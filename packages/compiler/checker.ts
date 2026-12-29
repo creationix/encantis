@@ -5230,35 +5230,6 @@ class CheckContext {
     return def?.kind === 'def' ? { parts: [], def } : { parts: [] }
   }
 
-  // Whether naming a place runs nothing and reads no memory: a name (a
-  // variable, a global, data), and from it steps that stay in the value they
-  // are in, a field, what the name points to, and an element of a fixed array
-  // at a constant index within it. A call runs, a step through a pointer that
-  // lies in memory loads it, and an index that is not a plain constant is
-  // checked or computed when the program runs: the receiver of a length that
-  // holds one of those is computed for it (2.4).
-  private placeRunsNothing(expr: AST.Expr): boolean {
-    let e = ungrouped(expr)
-    while (e.kind === 'MemberExpr' || e.kind === 'IndexExpr') {
-      const object = ungrouped(e.object)
-      const held = this.exprTypes.get(e.object) ?? this.exprTypes.get(object) ?? (object.kind === 'IdentExpr' ? typeOfSymbol(this.lookup(object.name)) : undefined)
-      if (!held) return false
-      const type = unwrap(held)
-      // (a name's own value is there, a pointer too; an array that lies in
-      // memory is its address, which is computed and not loaded)
-      const stays = type.kind === 'tuple' || (type.kind === 'array' && isValueArray(type))
-      if (!stays && object.kind !== 'IdentExpr' && !this.addressed.has(e.object) && !this.addressed.has(object)) return false
-      if (e.kind === 'IndexExpr') {
-        const of = pointeeArray(type) ?? (type.kind === 'array' ? type : null)
-        const length = of?.sizes?.[0]
-        const index = plainNumber(e.index) ? this.evalComptimeExpr(e.index) : null
-        if (typeof length !== 'number' || index?.kind !== 'int' || index.value < 0n || index.value >= BigInt(length)) return false
-      } else if (e.member.kind === 'type') return false
-      e = object
-    }
-    return e.kind === 'IdentExpr'
-  }
-
   private valueOf(expr: AST.Expr): StoredValue | null {
     const folded = this.constants.get(expr)
     if (folded && (this.inStorage || !isAddress(folded))) return folded
@@ -5341,9 +5312,21 @@ class CheckContext {
         const literal = ungrouped(expr.object)
         // A known size is a constant expression only when evaluating
         // the receiver is itself constant (see knownValue).
-        // A place is not read, as only its type is asked for: nothing runs
-        // where the receiver is a name and steps from it (placeRunsNothing)
-        const runs = !this.placeRunsNothing(literal) && !this.isConstantInitializer(literal)
+        // A variable is read with nothing run, and so is a part of one that
+        // lies in its registers (t.a, v[1]), and a field of what a local
+        // pointer points to, which lies there and is not loaded (p.a). A
+        // global is one in a function's body, where it is no pointer: no
+        // constant of the module names a global, and a test checks that
+        // one that is a pointer is set where it is read.
+        const reached = stepsFromName(literal)
+        const variable = reached && (this.readAs.get(reached.root) ?? this.lookup(reached.root.name))
+        const global = variable?.kind === 'global'
+        const read = global && this.currentScope !== this.moduleScope && unwrap(variable.type).kind !== 'pointer'
+        const held = variable && (variable.kind === 'local' || variable.kind === 'param' || read) ? variable.type : null
+        const pointer = held && !global && !isOptional(held) ? unwrap(held) : null
+        const pointee = pointer?.kind === 'pointer' && reached?.steps.every((step) => step[0] === '.') ? pointer.pointee : null
+        const part = !!reached && reached.steps.length > 0 && !!held && partAt(reached.root.name, pointee ?? held, reached.steps) !== null
+        const runs = literal.kind === 'IdentExpr' ? global && !held : !part && !this.isConstantInitializer(literal)
         if (runs) this.lengthRuns = true
         if (runs && !this.lengthsKnown) return null
         if (literal.kind === 'ArrayExpr') return { kind: 'int', value: BigInt(literal.elements.length) }
@@ -20670,6 +20653,20 @@ function partNamed(type: ResolvedType, step: string): { type: ResolvedType; name
   return null
 }
 
+// The name an expression starts with and the steps from it, each a field or
+// an element, parentheses aside: null for anything else
+function stepsFromName(expr: AST.Expr): { root: AST.IdentExpr; steps: string[] } | null {
+  const steps: string[] = []
+  let e = ungrouped(expr)
+  while (e.kind === 'MemberExpr' || e.kind === 'IndexExpr') {
+    const step = e.kind === 'MemberExpr' ? stepName(e) : '[0]'
+    if (step === null) return null
+    steps.unshift(step)
+    e = ungrouped(e.object)
+  }
+  return e.kind === 'IdentExpr' ? { root: e, steps } : null
+}
+
 // The part of a variable that steps lead to, with every way to write each
 function partAt(name: string, type: ResolvedType, steps: string[]): { type: ResolvedType; names: string[][] } | null {
   const names = [[name]]
@@ -20686,15 +20683,6 @@ function partAt(name: string, type: ResolvedType, steps: string[]): { type: Reso
 // (path: the steps from the variable to the part, null for an element that a
 // number picks)
 interface Part { sym: Symbol; root: AST.IdentExpr; key: string; picked: boolean; path: readonly (string | null)[] }
-
-// Whether an expression is numbers, names and operators alone, so that
-// working it out looks at no place
-function plainNumber(expr: AST.Expr): boolean {
-  const e = ungrouped(expr)
-  if (e.kind === 'BinaryExpr') return plainNumber(e.left) && plainNumber(e.right)
-  if (e.kind === 'UnaryExpr') return plainNumber(e.operand)
-  return e.kind === 'LiteralExpr' || e.kind === 'IdentExpr'
-}
 
 // Whether two parts of one variable may be the same, or one in the other
 function mayMeet(a: Part['path'], b: Part['path']): boolean {

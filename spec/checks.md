@@ -2417,7 +2417,7 @@ test "the last element of a field" {
 
 <!-- spec:end -->
 
-A place is not read for its length, as only its type is asked for. So the length is a constant index wherever its receiver is a place that runs nothing and reads no memory (#884): a variable, a global or `data`, and from it a field, what the name points to, and an element of a fixed array at a constant index within it.
+A place is not read for its length, as only its type is asked for. So the length is a constant index for more than a variable and its parts in registers (#884): for a field of what a local pointer points to, which lies there and is not loaded, and, in a function's body, for a global that is no pointer and a part of one.
 
 <!-- spec:begin compile -->
 
@@ -2428,46 +2428,28 @@ type U = (t: T, rows: [2][3]u8)
 
 global ga: [4]u8 = [1, 2, 3, 4]
 global gt: T = (a: [5, 6, 7, 8], n: 0)
-def one = 1
-global gn: u32 = ga.len + gt.a.len
-def width = ga.len
-global row: [width]u8 = [7; ga.len]
+global rows: [2][3]u8 = [[1, 2, 3], [4, 5, 6]]
 data t = (a: [9:u8, 8, 7, 6], n: 0:u32)
 data u = (t: (a: [9:u8, 8, 7, 6], n: 0:u32), rows: [[1:u8, 2, 3], [4, 5, 6]])
-data table = [(a: [1:u8, 2, 3, 4], n: 0:u32), (a: [5:u8, 6, 7, 8], n: 0:u32)]
 
 func array(p: *[4]u8) -> u8 => p[p.len - 1]
 func field(p: *T) -> u8 => p.a[p.a.len - 1]
-func target(p: *T) -> u8 => p.*.a[p.*.a.len - 1]
-func nested(p: *U) -> u8 => p.rows[1][p.rows[1].len - 1] + p.t.a[(p).t.a.len - 1]
+func nested(p: *U) -> u8 => p.t.a[(p).t.a.len - 1]
 func a_global() -> u8 => ga[ga.len - 1]
 func a_global_field() -> u8 => gt.a[gt.a.len - 1]
-func an_element() -> u8 => table[1].a[table[1].a.len - 1]
-func a_def() -> u8 => table[one].a[table[2 - one].a.len - 1]
+func a_global_row() -> u8 => rows[1][rows[0:u32].len - 1]
+func a_local(p: *U) -> u8 {
+  let q = &p.t
+  return q.a[q.a.len - 1]
+}
 
 test "the last element, through a pointer and of a global" {
-  assert array(&t.a) == 6 && field(t) == 6 && target(t) == 6
-  assert nested(u) == 6 + 6
-  assert a_global() == 4 && a_global_field() == 8 && gn == 8 && row.len == 4 && row[width - 1] == 7
-  assert an_element() == 8 && a_def() == 8
+  assert array(&t.a) == 6 && field(t) == 6 && nested(u) == 6 && a_local(u) == 6
+  assert a_global() == 4 && a_global_field() == 8 && a_global_row() == 6
 }
 ```
 
 <!-- spec:end -->
-
-The value of a global is still no constant, and a global declared below is not seen.
-
-```ents
-global x: [3]u8 = [1, 2, 3]
-global y: u8 = x[0]
-global n: u32 = z.len
-global z: [3]u8 = [1, 2, 3]
-```
-
-```errors
-global initializer must be a compile-time constant
-unknown identifier 'z'
-```
 
 Any other receiver is computed for what it does, and its length is no constant index. One that holds a call is computed for the call, once. A step through a pointer that lies in memory loads that pointer, which traps where it is not in memory, so the load stays, also where the length is an operand.
 
@@ -2476,12 +2458,16 @@ memory 1
 type T = (a: [4]u8, n: u32)
 type U = (q: *T)
 export func loaded(p: *U) -> u32 => p.q.a.len + 1
+export func fields(p: *T) -> u32 => p.a.len + 1
 ```
 
 ```wat
 (func $loaded (param $p i32) (result i32)
   (i32.add (block (result i32) (i32.load (local.get $p))
   (drop) (i32.const 4)) (i32.const 1))
+)
+(func $fields (param $p i32) (result i32)
+  (i32.add (i32.const 4) (i32.const 1))
 )
 ```
 
@@ -2508,8 +2494,8 @@ test "the call of a receiver runs once" {
 ```ents
 memory 1
 type T = (a: [4]u8, n: u32)
-data table = [(a: [1:u8, 2, 3, 4], n: 0:u32), (a: [5:u8, 6, 7, 8], n: 0:u32)]
 type U = (q: *T)
+data table = [(a: [1:u8, 2, 3, 4], n: 0:u32), (a: [5:u8, 6, 7, 8], n: 0:u32)]
 func pick() -> *T => &table[0]
 func last() -> u8 => pick().a[pick().a.len - 1]
 func through(p: *U) -> u8 => p.q.a[p.q.a.len - 1]
@@ -2522,6 +2508,21 @@ runtime index on *[4]u8 requires 'if let' or '??'
 runtime index on *[4]u8 requires 'if let' or '??'
 runtime index on *[4]u8 requires 'if let' or '??'
 array length must be a compile-time constant
+```
+
+No constant of the module names a global, its length either: a global's initializer and a `def` are as they were. And a global that is a pointer is read for its length, so that a test finds one that is not set.
+
+```ents
+memory 1
+type T = (a: [4]u8, n: u32)
+global x: [3]u8 = [1, 2, 3]
+global n: u32 = x.len
+def width = x.len
+```
+
+```errors
+global initializer must be a compile-time constant
+def value must be a compile-time constant
 ```
 
 The receiver of `.len` runs, and what it computes counts toward the 50000 registers of its function. A fill of a constant number has nothing to run: it is not written, its length is one constant, and it counts for nothing (#869). Any other literal is computed, and counts as often as it is written out.
