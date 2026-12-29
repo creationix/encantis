@@ -65,6 +65,7 @@ fn main() {
                 tally.compared, tally.unsupported, tally.same_errors, tally.other_places, tally.other_errors, tally.same_wasm, tally.other_wasm
             );
         }
+        Some("--syntax") => encantis_tools::syntax_diff::main(&cases, &args[1..]),
         None | Some("--list") | Some("--update") => {
             let list = args.first().is_some_and(|a| a == "--list");
             let mut by_file: BTreeMap<&str, [usize; 3]> = BTreeMap::new();
