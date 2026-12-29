@@ -42,6 +42,52 @@ jobs:
       - run: bun run examples:all
       - run: bun test
 
+  # The compiler in Rust (crates/, docs/design/rust-compiler.md), which grows
+  # beside the TypeScript one until it replaces it: its tests, with the cases
+  # of the spec that pass held by a ratchet, on each system.
+  rust:
+    name: Rust compiler (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release
+
+  # The same compiler, looked at once: formatting, lints, the core built for
+  # wasm32 (the editor runs it there), how much of the spec it passes (in the
+  # job's summary), and every case compared with the TypeScript compiler:
+  # errors, their places and the module's bytes. A difference that
+  # crates/tools/differs.txt does not list fails the job.
+  rust-checks:
+    name: Rust compiler (lints, wasm32, comparison)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - run: cargo fmt --check
+      - run: cargo clippy --release --all-targets -- -D warnings
+      - run: cargo check -p encantis-core --target wasm32-unknown-unknown
+      - run: cargo build --release -p encantis-tools
+      - name: How much of the spec passes
+        shell: bash   # with pipefail
+        run: |
+          { echo '```'; ./target/release/spec; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Compare with the TypeScript compiler
+        shell: bash   # with pipefail
+        run: |
+          ./target/release/spec --cases | bun crates/tools/oracle.ts > "$RUNNER_TEMP/oracle.jsonl"
+          ./target/release/spec --diff "$RUNNER_TEMP/oracle.jsonl" | tail -n 40 | tee -a "$GITHUB_STEP_SUMMARY"
+
   # The games that use Encantis, at the commits corpus/corpus.json pins, built
   # and tested with this compiler (corpus/README.md). Their sizes are in the
   # job's summary, and only a build, a test or a comparison that fails fails it.

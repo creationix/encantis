@@ -41,6 +41,8 @@ This is a bun workspace with four packages:
 
 - **`plugins/encantis/`** - Claude Code plugin: gives Claude Code's LSP tool `encantis lsp` for `.ents` files (`lspServers` in `.claude-plugin/plugin.json`). The repo is its marketplace (`.claude-plugin/marketplace.json`). Check both with `claude plugin validate ./` and `claude plugin validate ./plugins/encantis`.
 
+- **`crates/`** - The compiler in Rust, which grows beside the TypeScript one until it passes the whole spec and replaces it ([docs/design/rust-compiler.md](docs/design/rust-compiler.md)): `core` (the compiler; builds for wasm32), `cli` (the `ents` command), `tools` (the spec runner, the ratchet `passing.txt`, the comparison with the TypeScript compiler). `cargo test --release` runs its tests; `cargo run --release -p encantis-tools --bin spec` says how much of the spec it passes. A language change is made in both compilers, or listed in `crates/tools/differs.txt`.
+
 - **`corpus/`** - The games that use Encantis, pinned, built and tested with each compiler change (`bun run corpus`, [corpus/README.md](corpus/README.md))
 - **`examples/`** - Example programs
 - **`docs/`** - Language documentation
