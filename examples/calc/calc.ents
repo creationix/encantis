@@ -17,16 +17,17 @@
 // 0 traps. An expression that is wrong is reported on standard error by its
 // line and column, and the exit code is 1.
 //
-// It has the three stages of any compiler. The lexer (next_token) turns
-// bytes into tokens. The parser (expr, operand) emits code as it reads and
-// builds no tree: the wasm of `a + b` is a's code, b's code, then i64.add,
-// which is the order a parser finishes them in. The writer (wasm.ents) lays
-// the module out.
+// It has the three stages of any compiler, each in a file. The lexer
+// (lexer.ents) turns bytes into tokens. The parser (expr, operand, here)
+// emits code as it reads and builds no tree: the wasm of `a + b` is a's
+// code, b's code, then i64.add, which is the order a parser finishes them
+// in. The writer (wasm.ents) lays the module out.
 
 import "../../lib/wasi" ("read" "write" "exit")
 import "../../lib/text" ("eq")
 import "../../lib/stack" ("mark" "reset")
 import "../../lib/vec" ("Vec" "vec" "push" "push_within" "items")
+import "./lexer" ("Token" "End" "skip_blanks" "next_token")
 import "./wasm" (
   "local_get" "i64_const" "i64_add" "i64_sub" "i64_mul" "i64_div_s" "i64_rem_s" "end"
   "type_i64" "type_func"
@@ -35,63 +36,6 @@ import "./wasm" (
 )
 
 export memory
-
-// ---- The lexer ----
-
-enum Token {
-  Number(i64)
-  Name([]u8)
-  Plus, Minus, Star, Slash, Percent
-  Open, Close
-  End           // the end of the source
-  Unknown       // a character no token begins with
-  TooLarge      // a number past the largest i64
-}
-
-func is_blank(c: u8) -> bool => c == ' ' || c == '\t' || c == '\n' || c == '\r'
-func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
-func is_letter(c: u8) -> bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_'
-func in_name(c: u8) -> bool => is_letter(c) || is_digit(c)
-
-// s split where keep first says no: the bytes it kept, and the rest
-func split_while(s: []u8, comptime keep: (u8) -> bool) -> (head: []u8, rest: []u8) {
-  for i, c in s {
-    return (s[..i], s[i..]) when !keep(c)
-  }
-  return (s, "")
-}
-
-// The number its digits write, or TooLarge
-func number(digits: []u8) -> Token {
-  let value: i64 = 0
-  for c in digits {
-    let digit: i64 = c - '0'
-    return TooLarge when value > (0x7fffffffffffffff - digit) / 10
-    value = value * 10 + digit
-  }
-  return Number(value)
-}
-
-// The token of one character that c is
-func symbol(c: u8) -> Token =>
-  if c == '+' { Plus } elif c == '-' { Minus } elif c == '*' { Star }
-  elif c == '/' { Slash } elif c == '%' { Percent }
-  elif c == '(' { Open } elif c == ')' { Close } else { Unknown }
-
-// The token s begins with, and what follows it. s begins with no blank.
-func next_token(s: []u8) -> (tok: Token, rest: []u8) {
-  return (End, s) when s.len == 0
-  let c = s[0]
-  if is_digit(c) {
-    let (head:, rest: after) = s.split_while(is_digit)
-    return (number(head), after)
-  }
-  if is_letter(c) {
-    let (head:, rest: after) = s.split_while(in_name)
-    return (Name(head), after)
-  }
-  return (symbol(c), s[1..])
-}
 
 // ---- The parser ----
 
@@ -111,7 +55,7 @@ global names: *mut Vec([]u8)  // its parameters so far
 // Moves to the next token. The end of the source is where the last token
 // ends, before the blanks after it: that is where something is missing.
 func advance() {
-  let (rest: s) = rest.split_while(is_blank)
+  let s = skip_blanks(rest)
   at = size - if s.len == 0 { rest.len } else { s.len }
   (tok, rest) = next_token(s)
 }
@@ -352,32 +296,6 @@ export "_start" func main() {
     } elif let Module(module) = compiled {
       if !write_all(stdout, module) { give_up("the module could not be written to standard output") }
     }
-  }
-}
-
-test "the lexer" {
-  test "a number, an operator, a name" {
-    let (tok: first, rest: a) = next_token("42+x_1)")
-    assert if let Number(n) = first { n == 42 } else { false }
-    let (tok: second, rest: b) = next_token(a)
-    assert if let Plus = second { true } else { false }
-    let (tok: third, rest: c) = next_token(b)
-    assert if let Name(called) = third { eq(called, "x_1") } else { false }
-    assert eq(c, ")")
-  }
-
-  test "the end, and a character of no token" {
-    let (tok: last) = next_token("")
-    assert if let End = last { true } else { false }
-    let (tok: odd, rest: after) = next_token("$1")
-    assert if let Unknown = odd { true } else { false }
-    assert eq(after, "1")
-  }
-
-  test "a number is at most the largest i64" {
-    assert if let Number(n) = number("9223372036854775807") { n == 0x7fffffffffffffff } else { false }
-    assert if let TooLarge = number("9223372036854775808") { true } else { false }
-    assert if let TooLarge = number("99999999999999999999999") { true } else { false }
   }
 }
 
