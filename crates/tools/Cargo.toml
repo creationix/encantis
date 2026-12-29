@@ -7,6 +7,11 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+# `spec --release`: the optimized modules compared with the TypeScript
+# compiler's
+binaryen = ["encantis-cli/binaryen"]
+
 [dependencies]
 encantis-core = { path = "../core" }
 serde_json = "1"

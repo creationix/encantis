@@ -1,0 +1,192 @@
+//! `ents` beside the released command, on the same files: the same
+//! standard output, the same standard error and the same status, and for
+//! `lib` the same files with the same contents. What differs on purpose is
+//! in docs/design/rust-compiler.md ("Commands") and is not run here, but
+//! for the command's name and version, which are put in.
+//!
+//! It needs `bun`, the repository's packages installed and wabt's `wasm2c`,
+//! so it runs only where `ENTS_PARITY` is set, as CI sets it.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const AREA: &str = r#"export func add(a: i32, b: i32) -> i32 => a + b
+
+export func fact(n: u32) -> u32 {
+  let r: u32 = 1
+  for i in n {
+    r = r * (i + 1)
+  }
+  return r
+}
+
+func half(n: i32, d: i32) -> i32 => n / d
+
+test "adds" {
+  assert add(1, 2) == 3
+}
+
+test "group" {
+  test "fact" {
+    assert fact(5) == 120
+  }
+  test "wrong" {
+    assert fact(3) == 7
+  }
+}
+
+test "traps" {
+  assert half(1, 0) == 0
+}
+"#;
+
+/// The command lines both commands answer alike.
+const LINES: &[&[&str]] = &[
+    &["check"],
+    &["nope"],
+    &["check", "missing.ents"],
+    &["check", "a.ents"],
+    &["check", "a.ents", "--json"],
+    &["check", "a.ents", "--frob"],
+    &["check", "a.ents", "--chekcs"],
+    &["check", "a.ents", "--size"],
+    &["check", "err.ents"],
+    &["check", "err.ents", "--json"],
+    &["compile", "err.ents"],
+    &["compile", "a.ents", "--only", "x"],
+    &["wasm", "a.ents"],
+    &["wasm", "a.ents", "-o"],
+    &["wasm", "a.ents", "-o", "--size"],
+    &["wasm", "a.ents", "--size"],
+    &["wasm", "a.ents", "--size", "--json"],
+    &["wasm", "a.ents", "--size", "--json", "-o", "b.wasm"],
+    &["wasm", "none.ents", "-o", "sub/n.wasm"],
+    &["wasm", "a.ents", "--debug"],
+    &["wasm", "err.ents"],
+    &["lib", "a.ents", "--debug", "-O"],
+    &["lib", "a.ents", "--checks", "foo"],
+    &["lib", "a.ents", "--checks"],
+    &["lib", "a.ents", "--wasm2c", "/nope"],
+    &["lib", "a.ents", "--debug"],
+    &["lib", "a.ents", "--debug", "--checks", "guard", "-o", "guard"],
+    &["lib", "a.ents", "--debug", "--checks", "bounds", "-o", "./bounds/"],
+    &["lib", "a.ents", "--debug", "--checks", "none", "-o", "none"],
+    &["lib", "none.ents", "--debug", "--name", "9x-y", "-o", "named"],
+    &["lib", "err.ents", "--debug"],
+    &["test", "a.ents"],
+    &["test", "a.ents", "--only", "group"],
+    &["test", "a.ents", "--only", "group > fact", "--only", "adds"],
+    &["test", "a.ents", "--only", "grup"],
+    &["test", "a.ents", "--only", "zzzzzz"],
+    &["test", "a.ents", "--only", "grup", "--only", "adds"],
+    &["test", "a.ents", "--only"],
+    &["test", "missing.ents"],
+    &["test", "err.ents", "a.ents"],
+    &["test", "none.ents"],
+    &["test", "none.ents", "--json"],
+    &["test", "sub"],
+    &["test", "sub", "--only", "adds"],
+    &["run", "a.ents"],
+    &["run", "missing.ents"],
+    &["run", "missing.wasm"],
+    &["run", "b.wasm"],
+];
+
+/// With binaryen in this build: the optimized builds, and the library of
+/// each.
+#[cfg(feature = "binaryen")]
+const OPTIMIZED: &[&[&str]] = &[
+    &["wasm", "a.ents", "-O", "-o", "o.wasm"],
+    &["wasm", "a.ents", "--release", "-o", "r.wasm", "--size"],
+    &["wasm", "a.ents", "--strict-opt", "--size", "--json"],
+    &["lib", "a.ents", "-o", "release"],
+    &["lib", "a.ents", "-O", "--checks", "bounds", "-o", "oz"],
+];
+#[cfg(not(feature = "binaryen"))]
+const OPTIMIZED: &[&[&str]] = &[];
+
+fn files(dir: &Path) {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir.join("sub/deep")).unwrap();
+    std::fs::write(dir.join("a.ents"), AREA).unwrap();
+    std::fs::write(dir.join("err.ents"), "func f(a: i32) -> i64 => a + nope\n\nfunc g() -> i32 => 1.5\n").unwrap();
+    std::fs::write(dir.join("none.ents"), "export func g(a: i32) -> i32 => a\n").unwrap();
+    std::fs::write(dir.join("sub/one.ents"), AREA).unwrap();
+    std::fs::write(dir.join("sub/deep/two.ents"), "export func g(a: i32) -> i32 => a\n").unwrap();
+    std::fs::write(dir.join("sub/deep/three.ents"), AREA).unwrap();
+}
+
+/// Every file under a directory, by its path from there, with its bytes.
+fn tree(dir: &Path, from: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            tree(&path, from, out);
+        } else {
+            out.push((path.strip_prefix(from).unwrap().display().to_string(), std::fs::read(&path).unwrap()));
+        }
+    }
+}
+
+/// What the released command says with its own name and version, in this
+/// command's.
+fn named(text: &[u8], dir: &Path) -> String {
+    String::from_utf8_lossy(text)
+        .replace(&dir.canonicalize().unwrap().display().to_string(), "<dir>")
+        .replace("encantis dev", &format!("encantis {}", env!("CARGO_PKG_VERSION")))
+        .replace("encantis lib", "ents lib")
+        .replace("encantis wasm", "ents wasm")
+        .replace("encantis --help", "ents --help")
+}
+
+#[test]
+fn the_released_command_and_this_one_answer_alike() {
+    if std::env::var_os("ENTS_PARITY").is_none() {
+        eprintln!("not run: set ENTS_PARITY where bun, the packages and wasm2c are installed");
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let (theirs, ours) = (tmp.join("parity-released"), tmp.join("parity-ents"));
+    files(&theirs);
+    files(&ours);
+    let mut differ = Vec::new();
+    for line in LINES.iter().chain(OPTIMIZED) {
+        let released = Command::new("bun")
+            .arg(root.join("packages/cli/src/cli.ts"))
+            .args(*line)
+            .current_dir(&theirs)
+            .output()
+            .expect("bun runs the released command");
+        let here = Command::new(env!("CARGO_BIN_EXE_ents")).args(*line).current_dir(&ours).output().unwrap();
+        let mut said = |what: &str, a: String, b: String| {
+            if a != b {
+                differ.push(format!("{line:?} {what}\n--- released\n{a}\n--- ents\n{b}"));
+            }
+        };
+        said("status", format!("{:?}", released.status.code()), format!("{:?}", here.status.code()));
+        // (the usage lists what each command has)
+        if !matches!(line, [_]) {
+            said("standard output", named(&released.stdout, &theirs), named(&here.stdout, &ours));
+        }
+        said("standard error", named(&released.stderr, &theirs), named(&here.stderr, &ours));
+        // What each wrote: the same files, with the same contents
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        tree(&theirs, &theirs, &mut a);
+        tree(&ours, &ours, &mut b);
+        said(
+            "files",
+            format!("{:?}", a.iter().map(|(name, _)| name).collect::<Vec<_>>()),
+            format!("{:?}", b.iter().map(|(name, _)| name).collect::<Vec<_>>()),
+        );
+        for ((name, a), (_, b)) in a.iter().zip(&b) {
+            let text = name.ends_with(".c") || name.ends_with(".h") || name.ends_with(".md") || name.ends_with(".inc");
+            let same = if text { named(a, &theirs) == named(b, &ours) } else { a == b };
+            if !same {
+                differ.push(format!("{line:?} wrote another {name}"));
+            }
+        }
+    }
+    assert!(differ.is_empty(), "{} of {} command lines differ:\n{}", differ.len(), LINES.len() + OPTIMIZED.len(), differ.join("\n\n"));
+}

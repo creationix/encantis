@@ -1,0 +1,443 @@
+//! The command, run as a person runs it: what it prints, where, and how it
+//! ends. The texts are the released command's, which `parity.rs` holds
+//! them to where that command is at hand.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const AREA: &str = r#"export func add(a: i32, b: i32) -> i32 => a + b
+
+export func fact(n: u32) -> u32 {
+  let r: u32 = 1
+  for i in n {
+    r = r * (i + 1)
+  }
+  return r
+}
+
+func half(n: i32, d: i32) -> i32 => n / d
+
+test "adds" {
+  assert add(1, 2) == 3
+}
+
+test "group" {
+  test "fact" {
+    assert fact(5) == 120
+  }
+  test "wrong" {
+    assert fact(3) == 7
+  }
+}
+
+test "traps" {
+  assert half(1, 0) == 0
+}
+"#;
+
+struct Ran {
+    code: i32,
+    out: String,
+    err: String,
+}
+
+/// A directory of this test's own, empty.
+fn dir(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("commands-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn ents_in(dir: &Path, args: &[&str], input: &[u8]) -> Ran {
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ents"))
+        .args(args)
+        .current_dir(dir)
+        .env_remove("WASM2C")
+        .env_remove("WASM2C_RUNTIME")
+        .env("ENTS_TEST_VAR", "here")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    let done = child.wait_with_output().unwrap();
+    Ran { code: done.status.code().unwrap(), out: String::from_utf8(done.stdout).unwrap(), err: String::from_utf8(done.stderr).unwrap() }
+}
+
+fn ents(dir: &Path, args: &[&str]) -> Ran {
+    ents_in(dir, args, b"")
+}
+
+/// A file of a directory by its whole path, as the command names it.
+fn whole(dir: &Path, file: &[&str]) -> String {
+    // (the directory a process is in is the one it was started in, links followed where the system follows them)
+    let mut path = if cfg!(windows) { dir.to_path_buf() } else { dir.canonicalize().unwrap() };
+    path.extend(file);
+    path.display().to_string()
+}
+
+/// What a command ended with and what it said on standard error, where it
+/// said nothing on standard output.
+fn failed(dir: &Path, args: &[&str]) -> (i32, String) {
+    let ran = ents(dir, args);
+    assert_eq!(ran.out, "", "{args:?}");
+    (ran.code, ran.err)
+}
+
+#[test]
+fn help_and_the_version() {
+    let dir = dir("help");
+    let help = ents(&dir, &["--help"]);
+    assert_eq!((help.code, help.err.as_str()), (0, ""));
+    assert!(help.out.starts_with("Encantis Compiler\n\nUsage: ents <command> [options]\n\nCommands:\n  check <file> "));
+    assert!(help.out.ends_with("--unchecked, -s\n\n"));
+    for args in [&[][..], &["wasm", "a.ents", "--help"], &["--help", "--json"]] {
+        let ran = ents(&dir, args);
+        assert_eq!((ran.code, ran.out.as_str(), ran.err.as_str()), (0, help.out.as_str(), ""), "{args:?}");
+    }
+    let binaryen = if cfg!(feature = "binaryen") { "binaryen 129" } else { "built without binaryen" };
+    for args in [["--version"], ["version"]] {
+        let ran = ents(&dir, &args);
+        assert_eq!((ran.code, ran.out, ran.err.as_str()), (0, format!("ents {} ({binaryen})\n", env!("CARGO_PKG_VERSION")), ""));
+    }
+}
+
+#[test]
+fn what_is_wrong_with_the_arguments() {
+    let dir = dir("arguments");
+    std::fs::write(dir.join("a.ents"), AREA).unwrap();
+    let said = |args: &[&str]| failed(&dir, args);
+    assert_eq!(said(&["check", "a.ents", "--frob"]), (1, "Error: there is no flag --frob: ents --help lists them\n".to_string()));
+    assert_eq!(said(&["check", "a.ents", "--chekcs"]), (1, "Error: there is no flag --chekcs: did you mean --checks?\n".to_string()));
+    assert_eq!(said(&["wasm", "a.ents", "-o"]), (1, "Error: -o requires an output file\n".to_string()));
+    assert_eq!(
+        said(&["lib", "a.ents", "--checks", "foo"]),
+        (1, "Error: --checks is one of auto, guard, bounds, none, not foo\n".to_string())
+    );
+    assert_eq!(said(&["compile", "a.ents", "--only", "x"]), (1, "Error: --only is for test\n".to_string()));
+    assert_eq!(
+        said(&["wasm", "a.ents", "--debug"]),
+        (1, "Error: --debug is for lib (the other commands do not optimize unless asked)\n".to_string())
+    );
+    assert_eq!(
+        said(&["lib", "a.ents", "--debug", "-O"]),
+        (1, "Error: --debug translates the unoptimized module: it does not go with -O, --release or --strict-opt\n".to_string())
+    );
+    assert_eq!(said(&["check", "missing.ents"]), (1, "Error: File not found: missing.ents\n".to_string()));
+    assert_eq!(said(&["run", "missing.wasm"]), (1, "Error: File not found: missing.wasm\n".to_string()));
+    // What the released command has and this one waits for is said so
+    assert_eq!(said(&["fmt", "a.ents"]), (1, "Error: fmt is not supported by the new compiler yet\n".to_string()));
+    assert_eq!(
+        said(&["wasm", "a.ents", "--source-map"]),
+        (1, "Error: --source-map is not supported by the new compiler yet\n".to_string())
+    );
+    assert_eq!(
+        said(&["wasm", "a.ents", "--expect", "old.wasm"]),
+        (1, "Error: --expect is not supported by the new compiler yet\n".to_string())
+    );
+    // The usage goes to standard output, the error to standard error
+    let help = ents(&dir, &["--help"]).out;
+    let none = ents(&dir, &["check"]);
+    assert_eq!((none.code, none.out.as_str(), none.err.as_str()), (1, help.as_str(), "Error: Missing file argument\n"));
+    let unknown = ents(&dir, &["nope", "a.ents"]);
+    assert_eq!((unknown.code, unknown.out.as_str(), unknown.err.as_str()), (1, help.as_str(), "Error: Unknown command: nope\n"));
+}
+
+#[test]
+fn check_says_what_is_wrong_at_its_place() {
+    let dir = dir("check");
+    let path = |file: &str| whole(&dir, &[file]);
+    std::fs::write(dir.join("a.ents"), AREA).unwrap();
+    std::fs::write(dir.join("err.ents"), "func f(a: i32) -> i64 => a + nope\n\nfunc g() -> i32 => 1.5\n").unwrap();
+    std::fs::write(dir.join("bad.ents"), "export func f(a: i32) -> i32 {\n  return a +\n}\n").unwrap();
+    let ok = ents(&dir, &["check", "a.ents"]);
+    assert_eq!((ok.code, ok.out.as_str(), ok.err.as_str()), (0, "OK: 6 declarations across 1 module\n", ""));
+    let ok = ents(&dir, &["check", "a.ents", "--json"]);
+    assert_eq!((ok.code, ok.out.as_str(), ok.err.as_str()), (0, "{\"ok\":true,\"modules\":1,\"declarations\":6,\"warnings\":[]}\n", ""));
+    let (code, err) = failed(&dir, &["check", "err.ents"]);
+    let file = path("err.ents");
+    assert_eq!(code, 1);
+    assert!(err.starts_with(&format!("{file}:1:30: ")), "{err}");
+    assert_eq!(err.lines().count(), 2);
+    let json = ents(&dir, &["check", "err.ents", "--json"]);
+    assert_eq!((json.code, json.err.as_str()), (1, ""));
+    let said: serde_json::Value = serde_json::from_str(&json.out).unwrap();
+    assert_eq!(said[0]["file"], file.as_str());
+    assert_eq!((said[0]["line"].as_u64(), said[0]["col"].as_u64(), said[1]["line"].as_u64()), (Some(1), Some(30), Some(3)));
+    // A syntax error is the first one only, with its place and its line
+    let (code, err) = failed(&dir, &["check", "bad.ents"]);
+    assert_eq!(code, 1);
+    assert!(err.starts_with(&format!("{}: Line 3, col 1:\n  2 |   return a +\n> 3 | }}\n      ^\n", path("bad.ents"))), "{err}");
+    // Every command that builds says the same errors, and writes nothing
+    for command in ["compile", "wasm", "run"] {
+        assert_eq!(failed(&dir, &[command, "err.ents"]), failed(&dir, &["check", "err.ents"]));
+    }
+    assert!(!dir.join("err.wasm").exists());
+}
+
+#[test]
+fn wasm_writes_the_module_beside_the_source_and_measures_it() {
+    let dir = dir("wasm");
+    std::fs::write(dir.join("a.ents"), AREA).unwrap();
+    std::fs::write(dir.join("plain"), AREA).unwrap();
+    assert_eq!(failed(&dir, &["wasm", "a.ents"]), (0, "Wrote 111 bytes to a.wasm\n".to_string()));
+    let module = std::fs::read(dir.join("a.wasm")).unwrap();
+    assert_eq!((module.len(), &module[..4]), (111, &b"\0asm"[..]));
+    let unwritten = failed(&dir, &["wasm", "a.ents", "-o", "no-such-directory/b.wasm"]);
+    assert!(unwritten.0 == 1 && unwritten.1.starts_with("Error: couldn't write no-such-directory/b.wasm: "), "{}", unwritten.1);
+    assert_eq!(failed(&dir, &["wasm", "-o", "b.wasm", "a.ents"]), (0, "Wrote 111 bytes to b.wasm\n".to_string()));
+    assert_eq!(std::fs::read(dir.join("b.wasm")).unwrap(), module);
+    // (a source of another name is never what is written)
+    assert_eq!(failed(&dir, &["wasm", "plain"]), (0, "Wrote 111 bytes to plain.wasm\n".to_string()));
+    assert_eq!(std::fs::read_to_string(dir.join("plain")).unwrap(), AREA);
+    // --size without -o only measures
+    std::fs::remove_file(dir.join("a.wasm")).unwrap();
+    let size = ents(&dir, &["wasm", "a.ents", "--size"]);
+    assert_eq!((size.code, size.out.as_str(), size.err.as_str()), (0, "unoptimized  111\ngzip         111\nbrotli       89\n", ""));
+    assert!(!dir.join("a.wasm").exists());
+    let size = ents(&dir, &["wasm", "a.ents", "--size", "--json", "-o", "c.wasm"]);
+    assert_eq!(
+        (size.code, size.out.as_str(), size.err.as_str()),
+        (0, "{\"file\":\"c.wasm\",\"unoptimized\":111,\"optimized\":null,\"gzip\":111,\"brotli\":89}\n", "Wrote 111 bytes to c.wasm\n")
+    );
+    let text = ents(&dir, &["compile", "a.ents"]);
+    assert!(
+        text.out.starts_with("(module\n  (func $add (param $a i32) (param $b i32) (result i32)\n") && text.out.ends_with(")\n\n"),
+        "{}",
+        text.out
+    );
+    assert_eq!(failed(&dir, &["compile", "a.ents", "-o", "a.wat"]), (0, String::new()));
+    assert_eq!(format!("{}\n", std::fs::read_to_string(dir.join("a.wat")).unwrap()), text.out);
+}
+
+#[cfg(not(feature = "binaryen"))]
+#[test]
+fn without_binaryen_an_optimized_build_says_so() {
+    let dir = dir("unoptimized");
+    std::fs::write(dir.join("a.ents"), AREA).unwrap();
+    let why = "this ents was built without binaryen, which optimizes: build it with --features binaryen";
+    // -O falls back to the module as it is, and says so
+    assert_eq!(
+        failed(&dir, &["wasm", "a.ents", "-O"]),
+        (0, format!("Warning: {why}; writing the unoptimized module (--strict-opt makes this an error)\nWrote 111 bytes to a.wasm\n"))
+    );
+    let size = ents(&dir, &["wasm", "a.ents", "-O", "--size"]);
+    assert!(size.err.starts_with(&format!("Warning: {why}; measuring the unoptimized module")), "{}", size.err);
+    assert!(size.out.starts_with("unoptimized  111\ngzip "), "{}", size.out);
+    // --release and --strict-opt do not
+    std::fs::remove_file(dir.join("a.wasm")).unwrap();
+    assert_eq!(
+        failed(&dir, &["wasm", "a.ents", "--release"]),
+        (1, format!("Error: {why}\nNothing written: --release does not fall back to the unoptimized module\n"))
+    );
+    assert_eq!(
+        failed(&dir, &["wasm", "a.ents", "--strict-opt"]),
+        (1, format!("Error: {why}\nNothing written: --strict-opt does not fall back to the unoptimized module\n"))
+    );
+    assert!(!dir.join("a.wasm").exists());
+}
+
+#[cfg(feature = "binaryen")]
+#[test]
+fn an_optimized_build_is_binaryens() {
+    let dir = dir("optimized");
+    std::fs::write(dir.join("a.ents"), AREA).unwrap();
+    assert_eq!(failed(&dir, &["wasm", "a.ents", "-O"]), (0, "Optimized: 111 → 92 bytes (-17.1%)\nWrote 92 bytes to a.wasm\n".to_string()));
+    assert_eq!(
+        failed(&dir, &["wasm", "a.ents", "--release", "-o", "r.wasm"]),
+        (0, "Optimized for release: 111 → 92 bytes (-17.1%)\nWrote 92 bytes to r.wasm\n".to_string())
+    );
+    assert_eq!(
+        failed(&dir, &["wasm", "a.ents", "--strict-opt", "-o", "s.wasm"]).1,
+        "Optimized: 111 → 92 bytes (-17.1%)\nWrote 92 bytes to s.wasm\n"
+    );
+    let size = ents(&dir, &["wasm", "a.ents", "--release", "--size", "--json"]);
+    assert!(size.out.starts_with("{\"unoptimized\":111,\"optimized\":92,\"gzip\":"), "{}", size.out);
+    let size = ents(&dir, &["wasm", "a.ents", "-O", "--size"]);
+    assert!(size.out.starts_with("unoptimized  111\noptimized    92  -17.1%\ngzip "), "{}", size.out);
+    encantis_cli::validate(&std::fs::read(dir.join("r.wasm")).unwrap()).unwrap();
+}
+
+#[test]
+fn test_reports_each_test_and_how_many_passed() {
+    let dir = dir("test");
+    std::fs::write(dir.join("a.ents"), AREA).unwrap();
+    std::fs::write(dir.join("none.ents"), "export func g(a: i32) -> i32 => a\n").unwrap();
+    std::fs::write(dir.join("err.ents"), "func g() -> i32 => 1.5\n").unwrap();
+    std::fs::create_dir_all(dir.join("sub/deep")).unwrap();
+    std::fs::write(dir.join("sub/one.ents"), "test \"one\" { assert true }\n").unwrap();
+    std::fs::write(dir.join("sub/deep/two.ents"), "test \"two\" { assert 1 == 2 }\n").unwrap();
+    let report = "  pass: adds\n  pass: group > fact\n  FAIL: group > wrong\n         a.ents:22: assert fact(3) == 7\n  FAIL: traps\n         RuntimeError: Division by zero\n\n2 passed, 2 failed\n";
+    let all = ents(&dir, &["test", "a.ents"]);
+    assert_eq!((all.code, all.out.as_str(), all.err.as_str()), (1, report, ""));
+    let json = ents(&dir, &["test", "a.ents", "--json"]);
+    let results = "{\"passed\":2,\"failed\":2,\"results\":[{\"file\":\"a.ents\",\"name\":\"adds\",\"pass\":true},{\"file\":\"a.ents\",\"name\":\"group > fact\",\"pass\":true},{\"file\":\"a.ents\",\"name\":\"group > wrong\",\"pass\":false,\"error\":\"Unreachable code should not be executed\"},{\"file\":\"a.ents\",\"name\":\"traps\",\"pass\":false,\"error\":\"RuntimeError: Division by zero\"}]}\n";
+    assert_eq!((json.code, json.out, json.err.as_str()), (1, format!("{report}{results}"), ""));
+    // One test alone, or a group's
+    let group = ents(&dir, &["test", "a.ents", "--only", "group"]);
+    assert_eq!(
+        (group.code, group.out.as_str()),
+        (1, "  pass: group > fact\n  FAIL: group > wrong\n         a.ents:22: assert fact(3) == 7\n\n1 passed, 1 failed\n")
+    );
+    let two = ents(&dir, &["test", "a.ents", "--only", "group > fact", "--only", "adds"]);
+    assert_eq!((two.code, two.out.as_str(), two.err.as_str()), (0, "  pass: adds\n  pass: group > fact\n\n2 passed, 0 failed\n", ""));
+    assert_eq!(failed(&dir, &["test", "a.ents", "--only", "grup"]), (1, "Error: no test is named 'grup'. Near it:\n  group\n".to_string()));
+    assert_eq!(
+        failed(&dir, &["test", "a.ents", "--only", "zzzzzz"]),
+        (1, "Error: no test is named 'zzzzzz': without --only, every test is run and listed\n".to_string())
+    );
+    let some = ents(&dir, &["test", "a.ents", "--only", "grup", "--only", "adds"]);
+    assert_eq!((some.code, some.out.as_str()), (1, "  pass: adds\n\n1 passed, 0 failed\n"));
+    // A file with no tests is skipped, one that does not check is one failure
+    let none = ents(&dir, &["test", "none.ents"]);
+    assert_eq!((none.code, none.out.as_str(), none.err.as_str()), (0, "No tests found\n", ""));
+    let err = ents(&dir, &["test", "err.ents", "missing.ents"]);
+    assert_eq!((err.code, err.out.as_str()), (1, "\n0 passed, 2 failed\n"));
+    assert!(err.err.starts_with(&format!("{}:1:20: ", whole(&dir, &["err.ents"]))), "{}", err.err);
+    assert!(err.err.ends_with(&format!("{0}: Module not found: {0}\n", whole(&dir, &["missing.ents"]))), "{}", err.err);
+    // A directory is every .ents file under it, each by its whole path
+    let under = ents(&dir, &["test", "sub"]);
+    let two = whole(&dir, &["sub", "deep", "two.ents"]);
+    assert_eq!(
+        (under.code, under.out),
+        (1, format!("  pass: one\n  FAIL: two\n         {two}:1: test \"two\" {{ assert 1 == 2 }}\n\n1 passed, 1 failed\n"))
+    );
+}
+
+/// A program for a WASI host, as text.
+fn wasi_program(body: &str) -> Vec<u8> {
+    let text = format!(
+        r#"(module
+  (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "args_sizes_get" (func $args_sizes_get (param i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "args_get" (func $args_get (param i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "environ_sizes_get" (func $environ_sizes_get (param i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 8) "hello\n")
+  ;; Writes the bytes at an address to a stream
+  (func $write (param $fd i32) (param $at i32) (param $len i32)
+    (i32.store (i32.const 0) (local.get $at))
+    (i32.store (i32.const 4) (local.get $len))
+    (drop (call $fd_write (local.get $fd) (i32.const 0) (i32.const 1) (i32.const 100))))
+  (func (export "_start") {body})
+)"#
+    );
+    wat::parse_str(text).unwrap()
+}
+
+#[test]
+fn run_gives_a_program_wasi() {
+    let dir = dir("run");
+    std::fs::write(dir.join("a.ents"), AREA).unwrap();
+    // Standard output and error, and the status of proc_exit
+    std::fs::write(
+        dir.join("hello.wasm"),
+        wasi_program("(call $write (i32.const 1) (i32.const 8) (i32.const 6)) (call $write (i32.const 2) (i32.const 8) (i32.const 3)) (call $proc_exit (i32.const 7))"),
+    )
+    .unwrap();
+    let hello = ents(&dir, &["run", "hello.wasm"]);
+    assert_eq!((hello.code, hello.out.as_str(), hello.err.as_str()), (7, "hello\n", "hel"));
+    // Its arguments are its name and what follows it, each ended by a 0
+    std::fs::write(
+        dir.join("args.wasm"),
+        wasi_program(
+            "(drop (call $args_sizes_get (i32.const 200) (i32.const 204))) (drop (call $args_get (i32.const 300) (i32.const 400)))
+             (call $write (i32.const 1) (i32.const 400) (i32.load (i32.const 204)))
+             (if (i32.ne (i32.load (i32.const 200)) (i32.const 4)) (then (unreachable)))
+             (if (i32.ne (i32.load (i32.const 304)) (i32.const 410)) (then (unreachable)))",
+        ),
+    )
+    .unwrap();
+    let args = ents(&dir, &["run", "args.wasm", "--help", "-o", "x y"]);
+    assert_eq!((args.code, args.out.as_str(), args.err.as_str()), (0, "args.wasm\0--help\0-o\0x y\0", ""));
+    // Standard input, to its end; the environment; and no file
+    std::fs::write(
+        dir.join("cat.wasm"),
+        wasi_program(
+            "(local $n i32)
+             (drop (call $environ_sizes_get (i32.const 200) (i32.const 204)))
+             (if (i32.eqz (i32.load (i32.const 200))) (then (unreachable)))
+             (if (i32.ne (call $path_open (i32.const 3) (i32.const 0) (i32.const 8) (i32.const 1) (i32.const 0) (i64.const 0) (i64.const 0) (i32.const 0) (i32.const 200)) (i32.const 52)) (then (unreachable)))
+             (if (i32.ne (call $fd_read (i32.const 5) (i32.const 0) (i32.const 1) (i32.const 100)) (i32.const 8)) (then (unreachable)))
+             (loop $more
+               (i32.store (i32.const 0) (i32.const 1000)) (i32.store (i32.const 4) (i32.const 4))
+               (drop (call $fd_read (i32.const 0) (i32.const 0) (i32.const 1) (i32.const 100)))
+               (local.set $n (i32.load (i32.const 100)))
+               (call $write (i32.const 1) (i32.const 1000) (local.get $n))
+               (br_if $more (local.get $n)))",
+        ),
+    )
+    .unwrap();
+    let cat = ents_in(&dir, &["run", "cat.wasm"], b"one two\nthree\n");
+    assert_eq!((cat.code, cat.out.as_str(), cat.err.as_str()), (0, "one two\nthree\n", ""));
+    // What stops a program before it starts, and a trap
+    std::fs::write(dir.join("trap.wasm"), wasi_program("(drop (i32.div_u (i32.const 1) (i32.load (i32.const 2000))))")).unwrap();
+    assert_eq!(failed(&dir, &["run", "trap.wasm"]), (1, "Error: trap.wasm trapped: RuntimeError: Division by zero\n".to_string()));
+    assert_eq!(
+        failed(&dir, &["run", "a.ents"]),
+        (1, "Error: a.ents exports no _start function to run: write export \"_start\" func main()\n".to_string())
+    );
+    std::fs::write(dir.join("nomem.wasm"), wat::parse_str("(module (func (export \"_start\")))").unwrap()).unwrap();
+    assert_eq!(
+        failed(&dir, &["run", "nomem.wasm"]),
+        (1, "Error: nomem.wasm does not export its memory as \"memory\", which WASI reads: write export memory\n".to_string())
+    );
+    let other = "(module (import \"env\" \"f\" (func)) (memory (export \"memory\") 1) (func (export \"_start\")))";
+    std::fs::write(dir.join("other.wasm"), wat::parse_str(other).unwrap()).unwrap();
+    assert_eq!(
+        failed(&dir, &["run", "other.wasm"]),
+        (1, "Error: other.wasm did not start: env.f is no function of WASI, and run gives a module no other import\n".to_string())
+    );
+}
+
+#[test]
+fn the_tests_host_stands_in_for_the_programs() {
+    // WASI writes where a test writes, an import of another module fails
+    // the test that calls it, and an imported global is 0
+    let module = r#"(module
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "clock_time_get" (func $clock (param i32 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
+      (import "env" "draw" (func $draw (param i32)))
+      (import "env" "level" (global $level i32))
+      (memory (export "mem") 1)
+      (data (i32.const 8) "out\n")
+      (func (export "test:writes")
+        (i32.store (i32.const 0) (i32.const 8)) (i32.store (i32.const 4) (i32.const 4))
+        (if (call $fd_write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 100)) (then (unreachable)))
+        (if (i32.ne (i32.load (i32.const 100)) (i32.const 4)) (then (unreachable)))
+        (if (i32.ne (call $fd_write (i32.const 3) (i32.const 0) (i32.const 1) (i32.const 100)) (i32.const 8)) (then (unreachable)))
+        (if (call $fd_read (i32.const 0) (i32.const 0) (i32.const 1) (i32.const 100)) (then (unreachable)))
+        (if (i32.load (i32.const 100)) (then (unreachable)))
+        (if (i32.ne (call $clock (i32.const 0) (i64.const 0) (i32.const 100)) (i32.const 52)) (then (unreachable)))
+        (if (global.get $level) (then (unreachable))))
+      (func (export "test:draws") (call $draw (i32.const 1)))
+      (func (export "test:exits") (call $proc_exit (i32.const 3)))
+      (func (export "test:after"))
+    )"#;
+    let mut said = Vec::new();
+    encantis_cli::run_tests_each(&wat::parse_str(module).unwrap(), &mut |_, _| true, &mut |_, name, failure| {
+        said.push(format!("{name}: {}", failure.map_or("passes".to_string(), |f| f.trap)));
+    })
+    .unwrap();
+    assert_eq!(
+        said,
+        [
+            "test:writes: passes",
+            "test:draws: Error: host import env.draw isn't available in tests",
+            "test:exits: Error: proc_exit(3) during a test",
+            "test:after: passes"
+        ]
+    );
+    // A module that does not start runs none of its tests
+    let stops = "(module (func $start (unreachable)) (start $start) (func (export \"test:never\")))";
+    let ran = encantis_cli::run_tests_each(&wat::parse_str(stops).unwrap(), &mut |_, _| true, &mut |_, _, _| panic!("a test ran"));
+    assert!(ran.is_err());
+}
