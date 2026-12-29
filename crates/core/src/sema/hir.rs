@@ -24,11 +24,11 @@ pub struct Memory {
     pub export: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FuncId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GlobalId(pub u32);
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LocalId(pub u32);
 
 #[derive(Debug)]
@@ -41,8 +41,21 @@ pub struct Global {
     pub at: u32,
 }
 
+/// A variable of the function around a nested function that it uses: its
+/// own variable `local` for `outer` there, which it takes as a parameter,
+/// and gives back where it assigns it.
+#[derive(Clone, Copy, Debug)]
+pub struct Capture {
+    pub outer: LocalId,
+    pub local: LocalId,
+    pub written: bool,
+}
+
 #[derive(Debug)]
 pub struct Func {
+    /// What a call names it by: functions are written in another order
+    /// than they are numbered in
+    pub id: FuncId,
     pub name: String,
     /// The first `params` locals are the parameters.
     pub params: usize,
@@ -54,6 +67,13 @@ pub struct Func {
     pub export: Option<String>,
     /// A `test` block: the name it is exported under in a test build.
     pub test: Option<String>,
+    /// A test, or a function declared in one
+    pub of_test: bool,
+    /// Of a nested function: what it captures, in the order the function
+    /// around it declares them
+    pub captures: Vec<Capture>,
+    /// The function a nested function is declared in
+    pub nested_in: Option<FuncId>,
     pub span: Span,
 }
 
@@ -248,13 +268,10 @@ pub enum Stmt {
         label: Option<String>,
         body: Vec<Stmt>,
     },
-    /// `for var in count`. `held` is the local the count is kept in where it
-    /// has to be evaluated once, before the loop. `breaks`: the body leaves
-    /// the loop with a `break`.
+    /// `for var in count`. `breaks`: the body leaves the loop with a `break`.
     For {
         var: LocalId,
         count: Expr,
-        held: Option<LocalId>,
         body: Vec<Stmt>,
         breaks: bool,
     },

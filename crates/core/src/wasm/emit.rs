@@ -148,6 +148,7 @@ fn write<'a>(out: &mut we::Function, instr: &'a Instr, labels: &mut Vec<Option<&
         Instr::F32Const(v) => drop(out.instruction(&I::F32Const((*v).into()))),
         Instr::F64Const(v) => drop(out.instruction(&I::F64Const((*v).into()))),
         Instr::LocalGet(i) => drop(out.instruction(&I::LocalGet(*i))),
+        Instr::LocalTake(i) => drop(out.instruction(&I::LocalSet(*i))),
         Instr::LocalSet(i, value) => {
             write(out, value, labels);
             out.instruction(&I::LocalSet(*i));

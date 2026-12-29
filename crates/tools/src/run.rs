@@ -21,8 +21,14 @@ pub enum Outcome {
 /// What the compiler says of a source: its error messages, or what it does
 /// not support.
 pub fn messages(compiled: &Compiled) -> Result<Vec<String>, String> {
-    if let Some(d) = compiled.unsupported().next() {
-        return Err(d.message.clone());
+    // (each thing it does not do, once, so that a list shows what a case waits for)
+    let mut missing: Vec<&str> = compiled.unsupported().map(|d| d.message.as_str()).collect();
+    missing.sort();
+    missing.dedup();
+    if !missing.is_empty() {
+        let suffix = " is not supported by the new compiler yet";
+        let what: Vec<&str> = missing.iter().map(|m| m.strip_suffix(suffix).unwrap_or(m)).collect();
+        return Err(format!("{}{suffix}", what.join(" | ")));
     }
     Ok(compiled.errors().map(|d| d.message.clone()).collect())
 }

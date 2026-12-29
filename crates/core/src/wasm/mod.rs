@@ -75,6 +75,9 @@ pub enum Instr {
     F64Const(f64),
     LocalGet(u32),
     LocalSet(u32, Box<Instr>),
+    /// `local.set` of the value the instruction before it left: a result
+    /// of a call that gives back several
+    LocalTake(u32),
     LocalTee(u32, Box<Instr>),
     GlobalGet(u32),
     GlobalSet(u32, Box<Instr>),
@@ -224,7 +227,7 @@ impl Instr {
             }
         };
         match self {
-            Instr::LocalGet(n) => *n = to[*n as usize],
+            Instr::LocalGet(n) | Instr::LocalTake(n) => *n = to[*n as usize],
             Instr::LocalSet(n, a) | Instr::LocalTee(n, a) => {
                 *n = to[*n as usize];
                 a.renumber(to);

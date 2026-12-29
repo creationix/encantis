@@ -11,7 +11,7 @@ use num_traits::ToPrimitive;
 
 use crate::diag::Diagnostic;
 use crate::sema::consts::{low_bits, Const};
-use crate::sema::hir::{self, Builtin, Conversion, Expr, ExprKind, Place, Program, Stmt};
+use crate::sema::hir::{self, Builtin, Conversion, Expr, ExprKind, Place, Program, Stmt, Ty};
 use crate::sema::types::{TyId, TyKind, ValType};
 use crate::syntax::ast::BinOp;
 use crate::wasm::{Export, ExportKind, Func, Global, Import, Instr, Memory, Module, Op};
@@ -75,8 +75,13 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
         let ty = program.types.val_type(global.ty).expect("a global has a value");
         module.globals.push(Global { name: global.name.clone(), ty, mutable: true, init: constant(program, &global.value, global.ty) });
     }
+    // A call names a function by its id, and its number is its place
+    let mut places = vec![0; program.funcs.iter().map(|f| f.id.0 as usize + 1).max().unwrap_or(0)];
     for (i, func) in program.funcs.iter().enumerate() {
-        let lowered = FuncLower::new(program, func, imports, asserts, &mut helpers).lower();
+        places[func.id.0 as usize] = i;
+    }
+    for (i, func) in program.funcs.iter().enumerate() {
+        let lowered = FuncLower::new(program, func, &places, imports, asserts, &mut helpers).lower();
         let deep = nesting(&lowered.body);
         if deep > MAX_NESTING {
             let what = match &func.test {
@@ -182,6 +187,10 @@ struct FuncLower<'a> {
     /// written: their locals are named by it
     kept_calls: Vec<(&'static str, u32)>,
     helpers: &'a mut Vec<Helper>,
+    /// Where each function is among the program's, by its id
+    places: &'a [usize],
+    /// How many counts of loops are kept in locals so far
+    counts: u32,
     frames: Vec<Frame>,
     /// The deferred calls of each open block, in the order written
     deferred: Vec<Vec<Expr>>,
@@ -199,20 +208,29 @@ fn narrow(program: &Program, ty: TyId) -> Option<(u16, bool)> {
 }
 
 impl<'a> FuncLower<'a> {
-    fn new(program: &'a Program, func: &'a hir::Func, imports: u32, asserts: bool, helpers: &'a mut Vec<Helper>) -> FuncLower<'a> {
+    fn new(
+        program: &'a Program,
+        func: &'a hir::Func,
+        places: &'a [usize],
+        imports: u32,
+        asserts: bool,
+        helpers: &'a mut Vec<Helper>,
+    ) -> FuncLower<'a> {
         let mut locals = vec![None; func.locals.len()];
         let mut slots = Vec::new();
         for (i, local) in func.locals.iter().enumerate() {
             let Some(ty) = program.types.val_type(local.ty) else { continue };
-            let class = if i < func.params {
-                0
-            } else if local.temp {
-                2
-            } else {
-                1
+            // A nested function takes what it captures after its own
+            // parameters, in the order the function around it declares them
+            let capture = func.captures.iter().find(|c| c.local.0 as usize == i);
+            let order = match capture {
+                Some(capture) => (0, 1, capture.outer.0),
+                None if i < func.params => (0, 0, i as u32),
+                None if local.temp => (2, 0, i as u32),
+                None => (1, local.at, i as u32),
             };
             locals[i] = Some(slots.len() as u32);
-            slots.push(Slot { name: local.name.clone(), ty, order: (class, if class == 1 { local.at } else { 0 }, i as u32) });
+            slots.push(Slot { name: local.name.clone(), ty, order });
         }
         FuncLower {
             program,
@@ -221,6 +239,8 @@ impl<'a> FuncLower<'a> {
             slots,
             kept_calls: Vec::new(),
             helpers,
+            places,
+            counts: 0,
             frames: Vec::new(),
             deferred: Vec::new(),
             imports,
@@ -248,9 +268,55 @@ impl<'a> FuncLower<'a> {
         self.imports + self.program.funcs.len() as u32 + at as u32
     }
 
+    /// The function a call names.
+    fn callee(&self, id: hir::FuncId) -> (u32, &'a hir::Func) {
+        let place = self.places[id.0 as usize];
+        (self.imports + place as u32, &self.program.funcs[place])
+    }
+
+    /// This function's local for a variable that a nested function it calls
+    /// captures: its own variable where it declares that function, and its
+    /// own capture of the variable where it is another nested function.
+    fn captured(&self, callee: &hir::Func, capture: &hir::Capture) -> u32 {
+        let local = if callee.nested_in == Some(self.func.id) {
+            capture.outer
+        } else {
+            self.func.captures.iter().find(|c| c.outer == capture.outer).expect("what a nested function it calls captures").local
+        };
+        self.locals[local.0 as usize].expect("a captured variable has a local")
+    }
+
+    /// A call of a function: its number, its arguments and, for a nested
+    /// function, the variables it captures; and the locals of the ones it
+    /// writes, which its results after its own go back to, the last first.
+    fn call(&mut self, id: hir::FuncId, args: &[Expr]) -> (Instr, Vec<u32>) {
+        let (number, callee) = self.callee(id);
+        let mut passed: Vec<Instr> = args.iter().map(|a| self.kept(a)).collect();
+        let mut written = Vec::new();
+        for capture in &callee.captures {
+            let local = self.captured(callee, capture);
+            passed.push(Instr::LocalGet(local));
+            if capture.written {
+                written.push(local);
+            }
+        }
+        (Instr::Call(number, passed), written)
+    }
+
+    /// The captured variables this function writes, read where it returns:
+    /// they go back after its own results.
+    fn give_back(&self, out: &mut Vec<Instr>) {
+        for capture in self.func.captures.iter().filter(|c| c.written) {
+            out.push(Instr::LocalGet(self.locals[capture.local.0 as usize].expect("a captured variable has a local")));
+        }
+    }
+
     fn lower(mut self) -> Func {
         let types = &self.program.types;
-        let results: Vec<ValType> = types.val_type(self.func.result).into_iter().collect();
+        let mut results: Vec<ValType> = types.val_type(self.func.result).into_iter().collect();
+        for capture in self.func.captures.iter().filter(|c| c.written) {
+            results.extend(types.val_type(self.func.locals[capture.local.0 as usize].ty));
+        }
         let mut body = Vec::new();
         let stmts = &self.func.body;
         self.deferred.push(Vec::new());
@@ -262,12 +328,16 @@ impl<'a> FuncLower<'a> {
                         self.value_or_effect(value, &mut body);
                     }
                     self.run_deferred(1, &mut body);
+                    self.give_back(&mut body);
                 }
                 _ => self.stmt(stmt, &mut body),
             }
         }
         if !exits(stmts) {
             self.run_deferred(1, &mut body);
+            if self.func.ends {
+                self.give_back(&mut body);
+            }
         }
         self.deferred.pop();
         let returned = matches!(stmts.last(), Some(Stmt::Return { when: None, .. }));
@@ -279,7 +349,7 @@ impl<'a> FuncLower<'a> {
         let mut used = vec![false; self.slots.len()];
         for instr in &body {
             instr.walk(&mut |i| {
-                if let Instr::LocalGet(n) | Instr::LocalSet(n, _) | Instr::LocalTee(n, _) = i {
+                if let Instr::LocalGet(n) | Instr::LocalSet(n, _) | Instr::LocalTee(n, _) | Instr::LocalTake(n) = i {
                     used[*n as usize] = true;
                 }
             });
@@ -365,6 +435,17 @@ impl<'a> FuncLower<'a> {
                     Place::Global(global) => Instr::GlobalSet(global.0, value),
                 });
             }
+            Stmt::Expr(Expr { kind: ExprKind::Call(id, args), ty, .. }) if self.callee(*id).1.captures.iter().any(|c| c.written) => {
+                // A call that writes captured variables, as a statement: no block
+                let (call, written) = self.call(*id, args);
+                out.push(call);
+                out.extend(written.iter().rev().map(|&local| Instr::LocalTake(local)));
+                if let Ty::Is(ty) = ty {
+                    if self.val_type(*ty).is_some() {
+                        out.push(Instr::Drop);
+                    }
+                }
+            }
             Stmt::Expr(e) => {
                 let (instr, _) = self.expr(e);
                 if self.val_type(e.ty()).is_some() {
@@ -415,7 +496,7 @@ impl<'a> FuncLower<'a> {
                 self.frames.pop();
                 out.push(Instr::Block { label, result: None, body });
             }
-            Stmt::For { var, count, held, body, breaks } => self.count_loop(*var, count, *held, body, *breaks, out),
+            Stmt::For { var, count, body, breaks } => self.count_loop(*var, count, body, *breaks, out),
             Stmt::Defer(call) => self.deferred.last_mut().expect("a statement is in a block").push(call.clone()),
             Stmt::Return { value, when } => {
                 // The value is computed, then every open block's deferred
@@ -425,6 +506,7 @@ impl<'a> FuncLower<'a> {
                     self.value_or_effect(value, &mut then);
                 }
                 self.run_deferred(self.deferred.len(), &mut then);
+                self.give_back(&mut then);
                 then.push(Instr::Return);
                 match when {
                     None => out.extend(then),
@@ -495,15 +577,7 @@ impl<'a> FuncLower<'a> {
         }
     }
 
-    fn count_loop(
-        &mut self,
-        var: hir::LocalId,
-        count: &Expr,
-        held: Option<hir::LocalId>,
-        body: &[Stmt],
-        breaks: bool,
-        out: &mut Vec<Instr>,
-    ) {
+    fn count_loop(&mut self, var: hir::LocalId, count: &Expr, body: &[Stmt], breaks: bool, out: &mut Vec<Instr>) {
         let i = self.locals[var.0 as usize].expect("a loop variable has a local");
         let signed = matches!(self.program.types.int(count.ty()), Some((_, true)));
         let constant = match count.constant() {
@@ -514,9 +588,14 @@ impl<'a> FuncLower<'a> {
         if matches!(constant, Some(n) if n <= 0) {
             return;
         }
+        // The count is read once, before the loop: into a local of its own
+        // unless it is a number, or a variable the body does not change
+        let held = self.count_is_held(count, body).then(|| {
+            self.slots.push(Slot { name: "__tmp".into(), ty: ValType::I32, order: (2, 0, 0) });
+            self.slots.len() as u32 - 1
+        });
         let n = match held {
             Some(held) => {
-                let held = self.locals[held.0 as usize].expect("a held count has a local");
                 let value = Box::new(self.kept(count));
                 out.push(Instr::LocalSet(held, value));
                 Instr::LocalGet(held)
@@ -527,6 +606,11 @@ impl<'a> FuncLower<'a> {
         self.frames.push(Frame { break_label: "break".into(), continue_label: Some("continue".into()), blocks: self.deferred.len() });
         let body = self.block(body);
         self.frames.pop();
+        // (the counts of the loops in its body are numbered before its own)
+        if let Some(held) = held {
+            self.slots[held as usize].order = (2, 1, self.counts);
+            self.counts += 1;
+        }
         let step = Instr::LocalTee(i, Box::new(Instr::op2(Op::I32Add, Instr::LocalGet(i), Instr::I32Const(1))));
         let again = Instr::BrIf("__next".into(), Box::new(Instr::op2(Op::I32LtU, step, n.clone())));
         let the_loop =
@@ -544,6 +628,66 @@ impl<'a> FuncLower<'a> {
             then: vec![the_loop],
             otherwise: Vec::new(),
         });
+    }
+
+    /// Whether a loop's count has to be evaluated once into a local of its
+    /// own: anything but a number, or a variable the body does not change.
+    fn count_is_held(&self, count: &Expr, body: &[Stmt]) -> bool {
+        match &count.kind {
+            ExprKind::Const(_) | ExprKind::Error => false,
+            ExprKind::Convert(Conversion::Widen, inner) if matches!(inner.kind, ExprKind::Local(_) | ExprKind::Global(_)) => {
+                self.count_is_held(inner, body)
+            }
+            ExprKind::Local(local) => self.changes(body, Place::Local(*local)),
+            ExprKind::Global(global) => self.changes(body, Place::Global(*global)),
+            _ => true,
+        }
+    }
+
+    /// Whether statements may change a variable: they assign it, or call a
+    /// function that may (any function a global, and a nested function the
+    /// variables it writes).
+    fn changes(&self, body: &[Stmt], place: Place) -> bool {
+        let expr = |e: &Expr| self.expr_changes(e, place);
+        body.iter().any(|stmt| match stmt {
+            Stmt::Set(target, value) => *target == place || expr(value),
+            Stmt::Expr(e) | Stmt::Defer(e) => expr(e),
+            Stmt::If { branches, otherwise } => {
+                branches.iter().any(|(c, b)| expr(c) || self.changes(b, place)) || self.changes(otherwise, place)
+            }
+            Stmt::While { cond, body } => expr(cond) || self.changes(body, place),
+            Stmt::Loop { body, .. } | Stmt::Do { body, .. } => self.changes(body, place),
+            Stmt::For { var, count, body, .. } => Place::Local(*var) == place || expr(count) || self.changes(body, place),
+            Stmt::Return { value, when } => value.as_ref().is_some_and(expr) || when.as_ref().is_some_and(expr),
+            Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(expr),
+            Stmt::Assert { cond, .. } => expr(cond),
+        })
+    }
+
+    fn expr_changes(&self, e: &Expr, place: Place) -> bool {
+        use ExprKind::*;
+        let expr = |e: &Expr| self.expr_changes(e, place);
+        match &e.kind {
+            Call(id, args) => {
+                let callee = self.callee(*id).1;
+                let writes = match place {
+                    Place::Global(_) => true,
+                    Place::Local(local) => {
+                        let slot = self.locals[local.0 as usize];
+                        callee.captures.iter().any(|c| c.written && Some(self.captured(callee, c)) == slot)
+                    }
+                };
+                writes || args.iter().any(expr)
+            }
+            Builtin(_, args) => args.iter().any(expr),
+            If { branches, otherwise } => {
+                let block = |b: &hir::Block| self.changes(&b.stmts, place) || b.value.as_ref().is_some_and(|v| expr(v));
+                branches.iter().any(|(c, b)| expr(c) || block(b)) || otherwise.as_ref().is_some_and(block)
+            }
+            Neg(a) | Complement(a) | Not(a) | Convert(_, a) => expr(a),
+            Binary(_, a, b) | Compare(_, a, b) | And(a, b) | Or(a, b) => expr(a) || expr(b),
+            Error | Const(_) | Local(_) | Global(_) => false,
+        }
     }
 
     // ------------------------------------------------------------- expressions
@@ -627,8 +771,15 @@ impl<'a> FuncLower<'a> {
             }
             ExprKind::Convert(how, a) => self.convert(*how, a, ty),
             ExprKind::Call(func, args) => {
-                let args = args.iter().map(|a| self.kept(a)).collect();
-                (Instr::Call(self.imports + func.0, args), true)
+                let (call, written) = self.call(*func, args);
+                if written.is_empty() {
+                    return (call, true);
+                }
+                // In the middle of an expression the call and the writes
+                // back are a block, whose value is the call's own result
+                let mut body = vec![call];
+                body.extend(written.iter().rev().map(|&local| Instr::LocalTake(local)));
+                (Instr::Block { label: String::new(), result: self.val_type(ty), body }, true)
             }
             ExprKind::Builtin(builtin, args) => {
                 let operand = args[0].ty();
@@ -1112,7 +1263,7 @@ fn changes(code: &Instr, read: &Instr) -> bool {
     let mut found = false;
     code.walk(&mut |i| {
         found |= match (read, i) {
-            (Instr::LocalGet(n), Instr::LocalSet(m, _) | Instr::LocalTee(m, _)) => n == m,
+            (Instr::LocalGet(n), Instr::LocalSet(m, _) | Instr::LocalTee(m, _) | Instr::LocalTake(m)) => n == m,
             (Instr::GlobalGet(n), Instr::GlobalSet(m, _)) => n == m,
             (Instr::GlobalGet(_), Instr::Call(..)) => true,
             _ => false,

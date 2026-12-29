@@ -5,6 +5,7 @@ pub mod check;
 pub mod consts;
 mod expr;
 pub mod hir;
+mod nested;
 pub mod types;
 
 pub use check::{check, Checked, Options};

@@ -42,7 +42,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let tests = matches!(command.as_str(), "check" | "test");
+    // (ENTS_TESTS: the test build as text, to read what a test compiles to)
+    let tests = matches!(command.as_str(), "check" | "test") || std::env::var_os("ENTS_TESTS").is_some();
     let compiled = compile(&source, Options { tests });
     let index = LineIndex::new(&source);
     for d in &compiled.diagnostics {

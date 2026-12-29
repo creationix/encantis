@@ -178,8 +178,12 @@ fn instr(out: &mut String, i: &Instr, func: &Func, module: &Module, names: &[&st
             out.push(')');
         }
         Instr::Drop => out.push_str("(drop)"),
+        Instr::LocalTake(n) => out.push_str(&format!("(local.set ${})", local_name(func, *n))),
         Instr::Block { label, result, body } => {
-            out.push_str(&format!("(block ${label}"));
+            out.push_str("(block");
+            if !label.is_empty() {
+                out.push_str(&format!(" ${label}"));
+            }
             if let Some(ty) = result {
                 out.push_str(&format!(" (result {})", ty.text()));
             }

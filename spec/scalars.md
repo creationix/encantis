@@ -940,4 +940,958 @@ func f(n: u32) -> u32 => min(nope, 2, 1 + true)
 min expects 2 arguments, got 3
 ```
 
+## A call of what is no function
+
+A variable hides a function of its name, and no builtin.
+
+```ents
+global g: u32 = 1
+def d = 2
+def e = 2.5
+func f(a: u32, b: f64) -> u32 {
+  let x = a(1)
+  let y = g(2)
+  let z = d(3)
+  let w = e()
+  let v = b(1, nope)
+  return x
+}
+```
+
+```errors
+cannot call non-function type: u32
+cannot call non-function type: u32
+cannot call non-function type: int(2)
+cannot call non-function type: float(2.5)
+cannot call non-function type: f64
+```
+
+```ents
+func f(a: u32) -> u32 {
+  let min: u32 = 1
+  return min(a, 2) + min
+}
+```
+
+## A variable with a name of the module
+
+A variable takes no name of a global or a def, and what is refused leaves the name with what had it. A function's name it takes.
+
+```ents
+global total: u32 = 0
+func h() -> u32 {
+  for total in 2 { }
+  let total: u32 = 1
+  return total
+}
+```
+
+```errors
+'total' is already declared: a loop variable cannot reuse the name of a global (first declared at 1:8)
+'total' is already declared in this scope (first declared at 1:8)
+```
+
+```ents
+def d = 1
+func size() -> u32 => 4
+func h() -> u32 {
+  let size: u32 = 1
+  let d: u32 = 2
+  for size in 2 { }
+  for d in 2 { }
+  return size
+}
+```
+
+```errors
+'d' is already declared in this scope (first declared at 1:5)
+'size' is already declared: a loop variable cannot reuse the name of a variable in scope (first declared at 4:7)
+'d' is already declared: a loop variable cannot reuse the name of a def (first declared at 1:5)
+```
+
+```ents
+global total: u32 = 0
+func size() -> u32 => 4
+func h(total: u32, size: u32) -> u32 => total + size
+```
+
+```ents
+func h(a: u32) -> u32 {
+  let a: u32 = 1
+  for a in 2 { }
+  for i in 2 { let i: u32 = 2 }
+  for i in 2 { }
+  if a > 1 { let b: u32 = 1 }
+  let b: u32 = 2
+  return a + b
+}
+```
+
+```errors
+'a' is already declared in this scope (first declared at 1:8)
+'a' is already declared: a loop variable cannot reuse the name of a parameter (first declared at 1:8)
+'i' is already declared in this scope (first declared at 4:7)
+```
+
+```ents
+func h(a: u32) -> u32 {
+  let max: u32 = 1
+  let u32: u32 = 2
+  let sqrt = 2.0
+  return max + max(1, 2)
+}
+```
+
+```ents
+global total: u32 = 0
+func h() -> u32 {
+  if true { let total: u32 = 1 }
+  let x = total
+  return x
+}
+```
+
+```errors
+'total' is already declared in this scope (first declared at 1:8)
+```
+
+## Nested functions
+
+A nested function is a function of the module, after the one that declares it. It takes the variables it uses after its own parameters, in the order they are declared, and gives back the ones it assigns after its own result. A call that takes some back is a block in the middle of an expression, and flat as a statement.
+
+```ents
+func order() -> u32 {
+  let n: u32 = 1
+  func bump() -> u32 {
+    n += 1
+    return n
+  }
+  func show(a: u32) -> u32 => a * 100 + n
+  return show(bump()) * 10 + n
+}
+```
+
+```ents
+func f() -> u32 {
+  let x: u32
+  func put() { x = 1 }
+  put()
+  return x
+}
+```
+
+```errors
+'x' may be unassigned here: a nested function captures it where the function is declared, so assign it before that
+```
+
+```ents
+func f() -> u32 {
+  let x: u32
+  func get() -> u32 => x
+  x = 2
+  return get()
+}
+```
+
+```errors
+'x' may be unassigned here: a nested function captures it where the function is declared, so assign it before that
+```
+
+```ents
+global seen: u32 = 0
+func later() -> u32 {
+  let n: u32 = 0
+  func bump() { n += 10 }
+  func work() -> u32 {
+    defer bump()
+    n += 1
+    return n
+  }
+  let r = work()
+  return r * 100 + n
+}
+```
+
+```ents
+func steps(n: u32) -> u32 {
+  let count: u32 = 0
+  func step(k: u32) {
+    if k == 0 { return }
+    count += 1
+    if k % 2 == 0 { step(k / 2) } else { step(k - 1) }
+  }
+  func tens(k: u32) -> u32 => k * 10
+  step(n)
+  count = tens(count) / 10
+  return count
+}
+```
+
+```ents
+func a(p: u32, q: u32, r: u32) -> u32 {
+  let x: u32 = 1
+  let y: u32 = 2
+  func g() -> u32 {
+    y = y + r
+    return x + p
+  }
+  func h(k: u32) -> u32 {
+    let z = g() + k
+    x = z
+    return z
+  }
+  g()
+  let w = h(3) + g()
+  if h(1) > 2 { return g() }
+  return w + x + y
+}
+```
+
+```ents
+func f(n: u32) -> u32 {
+  func(x: u32) -> u32 => x + 1
+  for i in n {
+    func stop() { break }
+    func next() { continue }
+  }
+  func outer() -> u32 {
+    func inner() -> u32 => 1
+    return inner()
+  }
+  return outer()
+}
+```
+
+```errors
+a function declared in a function body needs a name: func name(x: T) -> R => ...
+cannot break out of a nested function
+cannot continue out of a nested function
+a nested function cannot declare a function: declare 'inner' before 'outer', in the function around it
+```
+
+```ents
+func parity(n: u32) -> bool {
+  func even(k: u32) -> bool => if k == 0 { true } else { odd(k - 1) }
+  func odd(k: u32) -> bool => if k == 0 { false } else { even(k - 1) }
+  return even(n)
+}
+func f(n: u32) -> u32 {
+  let a = twice(n)
+  func twice(x: u32) -> u32 => x * 2
+  let b = twice(n)
+  if n > 3 {
+    func half(x: u32) -> u32 => x / 2
+  }
+  return half(a + b)
+}
+```
+
+```errors
+'odd' is used before its declaration: a nested function is seen from its declaration to the end of its block, so it calls itself and those declared before it
+'twice' is used before its declaration: a nested function is seen from its declaration to the end of its block, so it calls itself and those declared before it
+'half' is seen only in the block it is declared in
+```
+
+```ents
+global total: u32 = 0
+func size() -> u32 => 4
+func f(n: u32) -> u32 {
+  func total() -> u32 => 1
+  func size() -> u32 => 2
+  func n() -> u32 => 3
+  for i in 3 {
+    func keep() { }
+  }
+  for i in 3 {
+    func keep() { }
+  }
+  return 0
+}
+```
+
+```errors
+'total' is already declared: a nested function cannot reuse the name of a global (first declared at 1:8)
+'size' is already declared: a nested function cannot reuse the name of a function of the module (first declared at 2:6)
+'n' is already declared: a nested function cannot reuse the name of a parameter (first declared at 3:8)
+'keep' is already declared in 'f': a nested function's name is its own in the whole function that declares it (first declared at 8:10)
+```
+
+```ents
+func g() -> u32 {
+  for i in 3 {
+    func step() { }
+  }
+  for step in 3 { }
+  if true {
+    func tick() { }
+  }
+  let tick: u32 = 4
+  return tick
+}
+```
+
+```errors
+'step' is already declared in 'g': a nested function's name is its own in the whole function that declares it (first declared at 3:10)
+'tick' is already declared in 'g': a nested function's name is its own in the whole function that declares it (first declared at 7:10)
+```
+
+```ents
+func f(x: u32) -> u32 {
+  func g(x: u32) -> u32 => x + 1
+  return g(x)
+}
+```
+
+```errors
+'x' is already declared: a parameter of a nested function cannot reuse the name of a parameter (first declared at 1:8)
+```
+
+```ents
+func f() -> u32 {
+  func early() -> u32 => late
+  let late: u32 = 5
+  return early()
+}
+```
+
+```errors
+'late' is declared after 'early': a nested function uses only the variables declared before it
+```
+
+```ents
+func f(x: u32) -> u32 {
+  func inc(y: u32) -> u32 => y + 1
+  let g = inc
+  return inc + 1
+}
+```
+
+```errors
+'inc' is a nested function: it can only be called
+'inc' is a nested function: it can only be called
+```
+
+```ents
+func passes(n: u32) -> u32 {
+  let runs: u32 = 0
+  func stop() { n = 0 }
+  for i in n {
+    runs += 1
+    stop()
+  }
+  return runs
+}
+```
+
+```ents
+func f(n: u32) -> u32 {
+  for i in n {
+    func bad() { i = 3 }
+    func ok() -> u32 => i
+    bad()
+  }
+  return 1
+}
+```
+
+```errors
+cannot assign to 'i': a loop variable is read-only: copy it into a let to change it
+```
+
+```ents
+func area(w: u32, h: u32) -> u32 {
+  func double(x: u32) -> u32 => x * 2
+  func max(a: u32, b: u32) -> u32 => a
+  return w.double() * h + max(w, h)
+}
+```
+
+```ents
+func f(c: bool) -> u32 {
+  let x: u32
+  let y: u32 = 1
+  func both() -> u32 {
+    x = y
+    return x
+  }
+  if c { return both() + x }
+  return y
+}
+```
+
+```errors
+'x' may be unassigned here: a nested function captures it where the function is declared, so assign it before that
+```
+
+```ents
+func f(a: u32) -> f64 {
+  let s: f64 = 1.5
+  let b: i64 = 2
+  func mix(k: u8) -> f64 {
+    b += a to i64
+    s = s * 2.0
+    return s + b to f64 + k to f64
+  }
+  mix(1)
+  let t = mix(2) + mix(3)
+  return t
+}
+```
+
+```ents
+func f(a: u32) -> u32 {
+  func unused() -> u32 => a
+  func nothing() {}
+  nothing()
+  return a
+}
+```
+
+```ents
+func f(a: u32) -> u32 {
+  func w() -> u32 {
+    a = 5
+    return 1
+  }
+  let b = a + w() + a
+  a += w()
+  return w().max(a) + b
+}
+```
+
+```ents
+func f(c: bool, a: u32) -> u32 {
+  let x: u32 = 1
+  let y: u32 = 2
+  func g() -> u32 {
+    if c { x += a } else { y += 1 }
+    return x + y
+  }
+  func h() {
+    if c { return }
+    for i in a {
+      x += g()
+      continue when x > 100
+      y = 0
+    }
+  }
+  h()
+  return g() + x.min(g())
+}
+```
+
+```ents
+func f(n: u32) -> u32 {
+  let t: u32 = 0
+  func add(k: u32) { t += k }
+  func loops() {
+    for i in n {
+      add(i)
+      n = 0
+    }
+    for j in t { add(j) }
+  }
+  loops()
+  for i in t { add(1) }
+  return t
+}
+```
+
+```ents
+func f(n: u32) -> u32 {
+  func fact(k: u32) -> u32 => if k < 2 { 1 } else { k * fact(k - 1) }
+  func sum(k: u32) -> u32 {
+    return 0 when k == 0
+    n += 1
+    return k + sum(k - 1)
+  }
+  return fact(n) + sum(n)
+}
+```
+
+```ents
+func f(n: u32) -> u32 {
+  func g() -> u32 => 1
+  let g: u32 = 2
+  func n() {}
+  func h(m: u32, m: u32) -> u32 => g
+  let k = h(1)
+  return g() + nope
+}
+```
+
+```errors
+'g' is already declared in 'f': a nested function's name is its own in the whole function that declares it (first declared at 2:8)
+'n' is already declared: a nested function cannot reuse the name of a parameter (first declared at 1:8)
+parameter 'm' is declared twice
+'g' is a nested function: it can only be called
+'h' expected 2 arguments, got 1
+unknown identifier 'nope'
+```
+
+```ents
+func f(n: u32) -> u32 {
+  loop {
+    func stop() { break }
+    func skip() -> u32 {
+      loop { break }
+      do out { break out }
+      return 1
+    }
+    return skip()
+  }
+}
+```
+
+```errors
+cannot break out of a nested function
+```
+
+```ents
+global g: u32 = 5
+def d = 3
+func f(n: u32) -> u32 {
+  let acc: u32 = 0
+  func step(k: u32) -> u32 {
+    acc += k * d
+    g += 1
+    return acc + g
+  }
+  defer step(1)
+  while n > 0 {
+    n -= 1
+    acc = step(n) + acc
+  }
+  return acc + step(2)
+}
+```
+
+```ents
+func f() -> u32 {
+  func keep() -> u32 => 1
+  func keep() -> u32 => 2
+  if true { func keep() -> u32 => 3 }
+  if true { func other() -> u32 => 3 }
+  if true { func other() -> u32 => 3 }
+  let other: u32 = 1
+  return keep()
+}
+```
+
+```errors
+'keep' is already declared: a nested function cannot reuse the name of a nested function in scope (first declared at 2:8)
+'keep' is already declared: a nested function cannot reuse the name of a nested function in scope (first declared at 2:8)
+'other' is already declared in 'f': a nested function's name is its own in the whole function that declares it (first declared at 5:18)
+'other' is already declared in 'f': a nested function's name is its own in the whole function that declares it (first declared at 5:18)
+```
+
+```ents
+func f() -> u32 {
+  func h() -> u32 => 1
+  func g() -> u32 {
+    let h: u32 = 2
+    return h
+  }
+  return g()
+}
+```
+
+```errors
+'h' is already declared in this scope (first declared at 2:8)
+```
+
+## Declarations in a test
+
+A test's functions are nested functions of the test, and its defs are seen from their declaration on. A group's are seen by the tests in it that follow them; its variables never have a value.
+
+```ents
+def wide = 3
+test "a test's def is seen from its declaration on" {
+  let before: u32 = wide
+  def wide = 10
+  assert before == 3
+  assert wide == 10
+}
+test "next" { assert wide == 3 }
+```
+
+```ents
+test "g" {
+  let seen: u32 = 0
+  func see(x: u32) { seen += x }
+  see(2)
+  see(3)
+  assert seen == 5
+}
+```
+
+```ents
+test "a" {
+  func is_even(n: u32) -> bool => if n == 0 { true } elif n == 1 { false } else { is_even(n - 2) }
+  func is_odd(n: u32) -> bool => !is_even(n)
+  assert is_even(10)
+  assert !is_odd(4)
+}
+test "b" {
+  func is_even(n: u32) -> bool => n % 2 == 0
+  assert is_even(6)
+}
+```
+
+```ents
+test "a" {
+  func helper() -> u32 => 1
+  assert helper() == 1
+}
+test "b" {
+  assert helper() == 1
+}
+export func use() -> u32 => helper()
+```
+
+```errors
+unknown identifier 'helper'
+unknown identifier 'helper'
+```
+
+```ents
+test "p" {
+  let x: u32 = 4
+  func double(x: u32) -> u32 => x * 2
+  assert double(x) == 8
+}
+```
+
+```errors
+'x' is already declared: a parameter of a nested function cannot reuse the name of a variable in scope (first declared at 2:7)
+```
+
+```ents
+def size = 4
+func hash(k: u32) -> u32 => k
+global g: u32 = 0
+test "what a test cannot declare" {
+  func size() -> u32 => 4
+  func g() -> u32 => 4
+  func hash(k: u32) -> u32 => 0
+  func twice(x: u32) -> u32 => x * 2
+  func twice(x: u64) -> u64 => x * 2
+  test "nested" {
+    func twice(x: u32) -> u32 => x
+    assert twice(1) == 1
+  }
+}
+```
+
+```errors
+'size' is already declared: a function declared in a test cannot reuse the name of a def (first declared at 1:5)
+'g' is already declared: a function declared in a test cannot reuse the name of a global (first declared at 3:8)
+'hash' is already declared: a function declared in a test cannot reuse the name of a function of the module (first declared at 2:6)
+'twice' is already declared: a function declared in a test cannot reuse the name of a nested function in scope (first declared at 8:8)
+'twice' is already declared: a function declared in a test cannot reuse the name of a nested function in scope (first declared at 8:8)
+```
+
+```ents
+global calls: u32 = 0
+export func area(w: u32, h: u32) -> u32 {
+  calls += 1
+  return w * h
+}
+test "a square" {
+  assert area(3, 3) == 9
+}
+test "rectangles" {
+  def wide = 10
+  func strip(h: u32) -> u32 => area(wide, h)
+  test "one row" {
+    assert strip(1) == wide
+  }
+  test "no rows" {
+    assert strip(0) == 0
+  }
+}
+test "the tests share one instance of the module" {
+  assert calls == 3
+}
+```
+
+```ents
+test "rectangles" {
+  let base: u32 = 1
+  func plus(x: u32) -> u32 => x + base
+  test "inner" {
+    assert plus(1) == 2
+    assert base == 1
+  }
+}
+```
+
+```errors
+a test that holds tests runs only them: move this statement into a test of its own
+'base' is a variable of the group "rectangles", whose statements are never run (12.3): a function declared at its top cannot use it
+'base' is a variable of the group "rectangles", whose statements are never run (12.3): a test nested in it cannot use it
+```
+
+```ents
+test "group" {
+  test "inner" {
+    assert late() == 1
+    assert d == 2
+  }
+  func late() -> u32 => 1
+  def d = 2
+  test "after" {
+    assert late() == 1
+    assert d == 2
+    func late() -> u32 => 2
+    def d = 3
+    func mine() -> u32 => d
+    assert mine() == 3
+  }
+}
+```
+
+```errors
+unknown identifier 'late'
+unknown identifier 'd'
+'late' is already declared: a function declared in a test cannot reuse the name of a nested function in scope (first declared at 6:8)
+```
+
+```ents
+test "t" {
+  def a = 1
+  def a = 2
+  let b: u32 = 1
+  def b = 2
+  def c = 3
+  let c: u32 = 4
+  func f() -> u32 => 1
+  def f = 2
+  def h = 5
+  func h() -> u32 => 1
+  assert a + b + c == 6
+}
+```
+
+```errors
+'c' is already declared in this scope (first declared at 6:7)
+'h' is already declared: a function declared in a test cannot reuse the name of a def (first declared at 10:7)
+```
+
+```ents
+test "t" {
+  func () -> u32 => 1
+  func a() -> u32 {
+    func b() -> u32 => 1
+    return b()
+  }
+  func gen(comptime T: type, x: T) -> T => x
+  inline func sq(x: u32) -> u32 => x * x
+  loop {
+    func stop() { break }
+    break
+  }
+  assert a == 1
+}
+```
+
+```errors
+a function declared in a test needs a name: func name(x: T) -> R => ...
+a nested function cannot declare a function: declare 'b' before 'a', in the test around it
+a generic function is declared at module level, not inside a test
+an inline function is declared at module level, not inside a test
+cannot break out of a nested function
+'a' is a nested function: it can only be called
+```
+
+```ents
+test "outer" {
+  def n = 2
+  func twice(x: u32) -> u32 => x * n
+  test "mid" {
+    def m = 3
+    func thrice(x: u32) -> u32 => twice(x) + x * (m - n)
+    test "leaf" {
+      let v: u32 = 5
+      func add(x: u32) { v += thrice(x) }
+      add(1)
+      assert v == 8
+    }
+    test "leaf 2" {
+      assert thrice(2) == 6 && twice(2) == 4 && m + n == 5
+    }
+  }
+}
+```
+
+```ents
+test "g" {
+  let v: u32 = 1
+  test "leaf" {
+    v = 2
+    let v: u32 = 3
+    func v() {}
+  }
+  func f() { v = 2 }
+}
+```
+
+```errors
+a test that holds tests runs only them: move this statement into a test of its own
+'v' is a variable of the group "g", whose statements are never run (12.3): a test nested in it cannot use it
+'v' is already declared: a function declared in a test cannot reuse the name of a variable in scope (first declared at 5:9)
+'v' is a variable of the group "g", whose statements are never run (12.3): a function declared at its top cannot use it
+```
+
+```ents
+test "g" {
+  func helper() -> u32 => 1
+  test "leaf" {
+    let helper: u32 = 3
+    assert helper == 3
+  }
+  test "leaf 2" {
+    def helper = 4
+    assert helper == 4
+  }
+}
+```
+
+```errors
+'helper' is already declared in this scope (first declared at 2:8)
+```
+
+## Names in a test
+
+A nested function's name is its own in its whole test, and a group's function is no name for a variable of a test in it.
+
+```ents
+func f() -> u32 {
+  func keep() -> u32 => 1
+  func keep() -> u32 => 2
+  if true { func keep() -> u32 => 3 }
+  if true { func other() -> u32 => 3 }
+  if true { func other() -> u32 => 3 }
+  let other: u32 = 1
+  return keep()
+}
+```
+
+```errors
+'keep' is already declared: a nested function cannot reuse the name of a nested function in scope (first declared at 2:8)
+'keep' is already declared: a nested function cannot reuse the name of a nested function in scope (first declared at 2:8)
+'other' is already declared in 'f': a nested function's name is its own in the whole function that declares it (first declared at 5:18)
+'other' is already declared in 'f': a nested function's name is its own in the whole function that declares it (first declared at 5:18)
+```
+
+```ents
+test "t" {
+  func keep() -> u32 => 1
+  let keep: u32 = 1
+  if true { func other() -> u32 => 3 }
+  if true { func other() -> u32 => 3 }
+  let other: u32 = 1
+  for keep in 3 {}
+  assert late() == 1
+  if true { assert other() == 1 }
+  func late() -> u32 => 1
+}
+```
+
+```errors
+'keep' is already declared in test "t": a nested function's name is its own in the whole test that declares it (first declared at 2:8)
+'other' is already declared in test "t": a nested function's name is its own in the whole test that declares it (first declared at 4:18)
+'other' is already declared in test "t": a nested function's name is its own in the whole test that declares it (first declared at 4:18)
+'keep' is already declared in test "t": a nested function's name is its own in the whole test that declares it (first declared at 2:8)
+'late' is used before its declaration: a nested function is seen from its declaration to the end of its block, so it calls itself and those declared before it
+cannot call non-function type: u32
+```
+
+```ents
+test "g" {
+  let x: u32 = nope
+  assert 1
+  nope2()
+  def d = nope3
+  func f() -> u32 => nope4
+  test "leaf" { assert d == 1 }
+}
+```
+
+```errors
+a test that holds tests runs only them: move this statement into a test of its own
+unknown identifier 'nope'
+condition must be bool, not int(1)
+unknown identifier 'nope2'
+unknown identifier 'nope3'
+unknown identifier 'nope4'
+```
+
+```ents
+def d = 1
+test "g" {
+  def d = 2
+  func f() -> u32 => d
+  def d = 3
+  test "leaf" {
+    assert f() == 2 && d == 3
+    def d = 4
+    assert f() == 2 && d == 4
+  }
+  test "leaf 2" { 
+    let d: u32 = 5
+    assert d == 5
+    let f: u32 = 1
+  }
+}
+test "after" { assert d == 1 }
+```
+
+```errors
+'d' is already declared in this scope (first declared at 5:7)
+'f' is already declared in this scope (first declared at 4:8)
+```
+
+```ents
+test "g" {
+  func f() -> u32 => 1
+  test "a" {
+    test "b" {
+      func f() -> u32 => 1
+      func g() -> u32 => f()
+      assert g() == 1
+    }
+    func g() -> u32 => 2
+  }
+  test "a" {
+    assert f() == 1
+  }
+}
+test "g" {
+  func f() -> u32 => 2
+  assert f() == 2
+}
+```
+
+```errors
+'f' is already declared: a function declared in a test cannot reuse the name of a nested function in scope (first declared at 2:8)
+```
+
+```ents
+test "t" {
+  let n: u32 = 3
+  func bump() { n += 1 }
+  defer bump()
+  for i in n { bump() }
+  assert n == 6
+  func max(a: u32, b: u32) -> u32 => a
+  assert max(1, 2) == 1
+  assert unknown == 1
+}
+```
+
+```errors
+unknown identifier 'unknown'
+```
+
 <!-- spec:end -->

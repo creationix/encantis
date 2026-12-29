@@ -579,7 +579,11 @@ impl<'a> Checker<'a> {
 
     fn name(&mut self, name: &ast::Name) -> Expr {
         let span = name.span;
-        if let Some(binding) = self.lookup_local(&name.text) {
+        if self.lookup_nested(&name.text).is_some() {
+            self.error(span.start, format!("'{}' is a nested function: it can only be called", name.text));
+            return Expr::error(span);
+        }
+        if let Some(binding) = self.lookup_local(&name.text, span.start) {
             let local = binding.local;
             let ty = self.locals[local.0 as usize].ty;
             return self.read_place(Place::Local(local), ty, span);
@@ -605,11 +609,21 @@ impl<'a> Checker<'a> {
             }
             Some(Symbol::Other) => Expr::error(span),
             None => {
-                let message = self.unknown_identifier(&name.text);
+                let message = self.unknown_identifier(&name.text, span.start);
                 self.error(span.start, message);
                 Expr::error(span)
             }
         }
+    }
+
+    /// A call of a name that is a value: no value is a function.
+    fn call_of_value(&mut self, name: &ast::Name, span: Span) -> Expr {
+        let value = self.name(name);
+        if !value.is_error() {
+            let shown = self.show_ty(&value.ty);
+            self.error(name.span.start, format!("cannot call non-function type: {shown}"));
+        }
+        Expr::error(span)
     }
 
     /// A variable read. A local has to have a value on every path to here,
@@ -636,7 +650,10 @@ impl<'a> Checker<'a> {
 
     /// The message for a name nothing declares: a variable of a block that
     /// has ended, or the nearest name there is.
-    pub fn unknown_identifier(&self, name: &str) -> String {
+    pub fn unknown_identifier(&self, name: &str, at: u32) -> String {
+        if let Some(unseen) = self.unseen_name(name, at) {
+            return unseen;
+        }
         for scope in self.scopes.iter().rev() {
             if let Some((_, at)) = scope.ended.iter().find(|(n, _)| n == name) {
                 let (line, col) = self.lines.line_col(self.source, *at);
@@ -1081,18 +1098,25 @@ impl<'a> Checker<'a> {
                 return Expr::error(span);
             }
         };
-        if self.lookup_local(&name.text).is_some() {
-            self.unsupported(span, "a call of a variable");
-            return Expr::error(span);
+        match self.lookup_nested(&name.text) {
+            Some(Some(id)) => return self.call_func(id, name, None, args, span),
+            // (one refused where it is declared: nothing more is said of its calls)
+            Some(None) => return Expr::error(span),
+            None => {}
+        }
+        let positional = args.iter().all(|a| a.name.is_none() && a.value.is_some());
+        if self.lookup_local(&name.text, name.span.start).is_some() {
+            // A variable hides a function of its name, and no builtin
+            match Builtin::named(&name.text) {
+                Some(builtin) if positional => return self.builtin(builtin, None, args, span),
+                _ => return self.call_of_value(name, span),
+            }
         }
         let positional = args.iter().all(|a| a.name.is_none() && a.value.is_some());
         match self.visible_symbol(&name.text) {
             Some(Symbol::Func(id)) => self.call_func(id, name, None, args, span),
             Some(Symbol::Other) => Expr::error(span),
-            Some(Symbol::Global(_) | Symbol::Def(_)) => {
-                self.unsupported(span, "a call of a variable");
-                Expr::error(span)
-            }
+            Some(Symbol::Global(_) | Symbol::Def(_)) => self.call_of_value(name, span),
             None if is_primitive(&name.text) => {
                 self.error(
                     span.start,
@@ -1113,7 +1137,7 @@ impl<'a> Checker<'a> {
                     Expr::error(span)
                 }
                 None => {
-                    let message = self.unknown_identifier(&name.text);
+                    let message = self.unknown_identifier(&name.text, name.span.start);
                     self.error(name.span.start, message);
                     for arg in args {
                         if let Some(value) = arg.value {
@@ -1158,6 +1182,8 @@ impl<'a> Checker<'a> {
         for (i, (arg, &param)) in args.iter().zip(rest).enumerate() {
             values.push(self.check_to(arg.value.unwrap(), param, &format!("argument {}: ", i + 1)));
         }
+        // (a nested function is passed what it captures, after the arguments)
+        self.nested_call(id, span.start);
         if params.len() != got || values.iter().any(Expr::is_error) || result == TyId::ERROR {
             return Expr { kind: ExprKind::Error, ty: is(result), span };
         }
@@ -1175,8 +1201,14 @@ impl<'a> Checker<'a> {
         }
         // The function, or what has its name in its place: a variable hides
         // a function, and nothing hides a builtin
-        let local = self.lookup_local(&name.text).map(|b| (b.local, b.param));
-        let symbol = if local.is_some() { None } else { self.visible_symbol(&name.text) };
+        let nested = self.lookup_nested(&name.text);
+        let local = if nested.is_some() { None } else { self.lookup_local(&name.text, at).map(|b| (b.local, b.param)) };
+        let symbol = match nested {
+            Some(Some(id)) => Some(Symbol::Func(id)),
+            Some(None) => Some(Symbol::Other),
+            None if local.is_some() => None,
+            None => self.visible_symbol(&name.text),
+        };
         let hidden = match (local, symbol) {
             (Some((local, param)), _) => Some((if param { "parameter" } else { "variable" }, self.show(self.locals[local.0 as usize].ty))),
             (None, Some(Symbol::Global(id))) => Some(("global", self.show(self.globals[id.0 as usize].ty))),

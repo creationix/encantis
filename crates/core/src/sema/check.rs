@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 
 use super::expr::Taken;
+use super::nested::{own_names, FuncCx, Outer};
 
 use super::consts::Const;
 use super::hir::{self, FuncId, GlobalId, LocalId, Place, Program, Stmt, Ty};
@@ -47,6 +48,12 @@ pub(super) struct FuncInfo {
     pub name: String,
     pub params: Vec<TyId>,
     pub result: TyId,
+    /// Of a nested function: the variables of the function around it that
+    /// it uses, and whether it assigns each. Known once its body is checked.
+    pub captures: Option<Vec<(LocalId, bool)>>,
+    /// Of a nested function: how many functions and groups are around the
+    /// one that declares it
+    pub home: usize,
 }
 
 pub(super) struct GlobalInfo {
@@ -67,6 +74,21 @@ pub(super) struct Binding {
     pub at: u32,
     pub loop_var: bool,
     pub param: bool,
+    /// A `def` of a test, which is no variable: `local` is none of its own
+    pub def: Option<usize>,
+}
+
+/// What a name declared in a body is, where it is seen.
+#[derive(Clone, Copy)]
+pub enum Named {
+    Local {
+        local: LocalId,
+        loop_var: bool,
+        param: bool,
+    },
+    Def(usize),
+    /// A nested function: none where it was refused and is a name alone
+    Func(Option<FuncId>),
 }
 
 #[derive(Default)]
@@ -74,10 +96,20 @@ pub(super) struct Scope {
     pub names: Vec<Binding>,
     /// The variables of the blocks that ended in this one, and where each was declared
     pub ended: Vec<(String, u32)>,
+    /// The nested functions declared in the block so far
+    pub funcs: Vec<NestedName>,
     /// The variables the block's deferred calls read that had no value
     /// where the `defer` is, and where each is read: they need one at
     /// every way out of the block
     pub deferred: Vec<(LocalId, u32)>,
+}
+
+/// A nested function's name in the block that declares it. One refused as
+/// a function is known by its name alone.
+pub struct NestedName {
+    pub name: String,
+    pub id: Option<FuncId>,
+    pub at: u32,
 }
 
 /// Which locals are assigned at a place in a body; `None` where control
@@ -100,7 +132,7 @@ enum FrameKind {
     Do,
 }
 
-struct Frame {
+pub struct Frame {
     kind: FrameKind,
     label: Option<String>,
     /// What is assigned at each `break` that leaves it
@@ -133,7 +165,7 @@ pub(super) struct Checker<'a> {
     // The function being checked
     pub locals: Vec<hir::Local>,
     pub scopes: Vec<Scope>,
-    frames: Vec<Frame>,
+    pub frames: Vec<Frame>,
     /// Which locals have a value on every path to here; None where control
     /// does not reach.
     pub state: Option<Vec<bool>>,
@@ -142,7 +174,17 @@ pub(super) struct Checker<'a> {
     pub branches: Option<(Assigned, Assigned)>,
     /// In a deferred call: the reads of variables that have no value yet
     pub pending: Option<Vec<(LocalId, u32)>>,
-    result: TyId,
+    pub result: TyId,
+    /// What is known of the function being checked, and the functions
+    /// around it where it is a nested one
+    pub cx: FuncCx,
+    pub outer: Vec<Outer>,
+    /// The nested functions checked, of the module function being checked
+    pub nested_done: Vec<hir::Func>,
+    /// The nested functions refused their names, by where each name is
+    pub refused_nested: std::collections::HashSet<u32>,
+    /// The names the tests and their groups have in the test build
+    test_paths: std::collections::HashSet<String>,
 }
 
 impl<'a> Checker<'a> {
@@ -168,6 +210,11 @@ impl<'a> Checker<'a> {
             branches: None,
             pending: None,
             result: TyId::UNIT,
+            cx: FuncCx::default(),
+            outer: Vec::new(),
+            nested_done: Vec::new(),
+            refused_nested: Default::default(),
+            test_paths: Default::default(),
         }
     }
 
@@ -206,7 +253,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn line_col(&self, offset: u32) -> String {
+    pub fn line_col(&self, offset: u32) -> String {
         let (line, col) = self.lines.line_col(self.source, offset);
         format!("{line}:{col}")
     }
@@ -262,7 +309,7 @@ impl<'a> Checker<'a> {
                     if self.declare(name, Symbol::Func(id), at).is_some() {
                         continue;
                     }
-                    self.funcs.push(FuncInfo { name: name.text.clone(), params: Vec::new(), result: TyId::ERROR });
+                    self.funcs.push(FuncInfo { name: name.text.clone(), params: Vec::new(), result: TyId::ERROR, captures: None, home: 0 });
                     let export = export.map(|written| written.unwrap_or_else(|| name.text.clone()));
                     if let Some(export) = &export {
                         exports.push((export.clone(), at, decl));
@@ -389,10 +436,10 @@ impl<'a> Checker<'a> {
         }
         // The tests' export names
         let mut test_funcs: Vec<TestFunc<'a>> = Vec::new();
-        let mut misplaced: Vec<u32> = Vec::new();
         for decl in &tests {
-            self.collect_tests(decl, "", "", &mut test_funcs, &mut misplaced);
+            self.collect_tests(decl, "", "", &mut test_funcs);
         }
+        self.test_paths = test_funcs.iter().map(|t| t.export.clone()).collect();
         for (i, test) in test_funcs.iter().enumerate() {
             if let Some(first) = test_funcs[..i].iter().find(|t| t.export == test.export) {
                 let message = format!(
@@ -482,24 +529,18 @@ impl<'a> Checker<'a> {
                     next_func += 1;
                     let func = self.function(*id, decl, export.clone(), outer.span);
                     self.program.funcs.push(func);
+                    // Its nested functions follow it, in the order written
+                    self.program.funcs.append(&mut self.nested_done);
                 }
                 DeclKind::Test(_) => {
                     // What is wrong in one test declaration is said in the
                     // order it is written
                     let said = self.diagnostics.len();
-                    for &at in misplaced.iter().filter(|&&at| decl.span.start <= at && at < decl.span.end) {
-                        self.error(at, "a test that holds tests runs only them: move this statement into a test of its own");
-                    }
-                    while let Some(test) = test_funcs.get(next_test) {
-                        if test.span.start >= decl.span.end {
-                            break;
-                        }
-                        next_test += 1;
-                        let func = self.test(&test.export, test.test, test.span);
-                        if options.tests {
-                            self.program.funcs.push(func);
-                        }
-                    }
+                    // (nothing of the function checked before it is around it)
+                    self.begin_function(TyId::UNIT);
+                    self.scopes.clear();
+                    self.cx = FuncCx::default();
+                    self.test_tree(decl, "", &test_funcs, &mut next_test, options.tests);
                     self.diagnostics[said..].sort_by_key(|d| d.span.start);
                 }
                 _ => {}
@@ -508,7 +549,7 @@ impl<'a> Checker<'a> {
         // A function's number is its place among the functions declared,
         // which a test between them must not move: tests come after.
         if options.tests {
-            let (tests, funcs): (Vec<_>, Vec<_>) = std::mem::take(&mut self.program.funcs).into_iter().partition(|f| f.test.is_some());
+            let (tests, funcs): (Vec<_>, Vec<_>) = std::mem::take(&mut self.program.funcs).into_iter().partition(|f| f.of_test);
             self.program.funcs = funcs;
             self.program.funcs.extend(tests);
         }
@@ -540,13 +581,96 @@ impl<'a> Checker<'a> {
     }
 
     pub fn lookup_symbol(&self, name: &str) -> Option<Symbol> {
+        // (a test's own def is before the module's name)
+        if let Some((Named::Def(id), ..)) = self.scoped(name) {
+            return Some(Symbol::Def(id));
+        }
         self.by_name.get(name).map(|&i| self.symbols[i].1)
+    }
+
+    /// What a name declared in a body means here, how many functions out
+    /// it is declared (0: in this one), and where. The innermost block's
+    /// is the name's, and in one block the one declared last.
+    pub fn scoped(&self, name: &str) -> Option<(Named, usize, u32)> {
+        let levels = std::iter::once(&self.scopes).chain(self.outer.iter().rev().map(|outer| &outer.scopes));
+        for (level, scopes) in levels.enumerate() {
+            for scope in scopes.iter().rev() {
+                let variable = scope.names.iter().rev().find(|b| b.name == name);
+                let func = scope.funcs.iter().rev().find(|f| f.name == name);
+                let of = |b: &Binding| match b.def {
+                    Some(def) => Named::Def(def),
+                    None => Named::Local { local: b.local, loop_var: b.loop_var, param: b.param },
+                };
+                match (variable, func) {
+                    (Some(b), Some(f)) if f.at > b.at => return Some((Named::Func(f.id), level, f.at)),
+                    (Some(b), _) => return Some((of(b), level, b.at)),
+                    (None, Some(f)) => return Some((Named::Func(f.id), level, f.at)),
+                    (None, None) => {}
+                }
+            }
+        }
+        None
+    }
+
+    /// A `test` declaration: a test's statements are a function's, and a
+    /// group's declarations are seen by the tests in it that follow them.
+    fn test_tree(&mut self, decl: &'a Decl, prefix: &str, tests: &[TestFunc<'a>], next: &mut usize, keep: bool) {
+        let ast = self.ast;
+        let DeclKind::Test(test) = &decl.kind else { return };
+        let is_test = |s: StmtId| matches!(&ast.stmt(s).kind, StmtKind::Item(d) if matches!(d.kind, DeclKind::Test(_)));
+        let written = String::from_utf8_lossy(&test.name.bytes).into_owned();
+        if !test.items.iter().any(|&s| is_test(s)) {
+            let Some(leaf) = tests.get(*next) else { return };
+            *next += 1;
+            let func = self.test(&leaf.export, written, leaf.test, leaf.span);
+            let mut nested = std::mem::take(&mut self.nested_done);
+            if keep {
+                self.program.funcs.push(func);
+                self.program.funcs.append(&mut nested);
+            }
+            return;
+        }
+        // A group: no function, and a name of its own for what it declares
+        let own: String = written.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        let name = if prefix.is_empty() { own } else { format!("{prefix}__{own}") };
+        let mut path = format!("test:{name}");
+        let mut n = 1;
+        while !self.test_paths.insert(path.clone()) {
+            n += 1;
+            path = format!("test:{name}~{n}");
+        }
+        let id = FuncId(self.funcs.len() as u32);
+        self.funcs.push(FuncInfo { name: path.clone(), params: Vec::new(), result: TyId::UNIT, captures: None, home: 0 });
+        let cx =
+            FuncCx { id, path, own: own_names(ast, None, &test.items, decl.span), test: Some(written), group: true, ..FuncCx::default() };
+        self.enter(cx, TyId::UNIT);
+        let mut said = false;
+        let mut out = Vec::new();
+        for &item in &test.items {
+            match &ast.stmt(item).kind {
+                StmtKind::Item(inner) if matches!(inner.kind, DeclKind::Test(_)) => self.test_tree(inner, &name, tests, next, keep),
+                StmtKind::Item(_) => self.statement(item, &mut out),
+                _ => {
+                    // Its statements are never run: they are checked, so
+                    // that what they declare is known by name
+                    if !said {
+                        said = true;
+                        self.error(
+                            ast.stmt(item).span.start,
+                            "a test that holds tests runs only them: move this statement into a test of its own",
+                        );
+                    }
+                    self.statement(item, &mut out);
+                }
+            }
+        }
+        self.leave_nested();
     }
 
     /// The leaf tests of a `test` declaration, with the names they are
     /// exported under: a group's name, `__`, and the test's. `misplaced`
     /// gets the first statement of each group that holds tests and more.
-    fn collect_tests(&mut self, decl: &'a Decl, prefix: &str, shown: &str, out: &mut Vec<TestFunc<'a>>, misplaced: &mut Vec<u32>) {
+    fn collect_tests(&mut self, decl: &'a Decl, prefix: &str, shown: &str, out: &mut Vec<TestFunc<'a>>) {
         let DeclKind::Test(test) = &decl.kind else { return };
         let written = String::from_utf8_lossy(&test.name.bytes).into_owned();
         let own: String = written.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
@@ -557,18 +681,12 @@ impl<'a> Checker<'a> {
             _ => None,
         };
         let nested: Vec<&'a Decl> = test.items.iter().filter_map(|&s| item(s)).filter(|d| matches!(d.kind, DeclKind::Test(_))).collect();
-        if let Some(func) = test.items.iter().filter_map(|&s| item(s)).find(|d| !matches!(d.kind, DeclKind::Test(_))) {
-            self.unsupported(func.span, "a declaration in a test");
-        }
         if nested.is_empty() {
             out.push(TestFunc { export: format!("test:{name}"), shown, test, span: decl.span });
             return;
         }
-        if let Some(&other) = test.items.iter().find(|&&s| item(s).is_none()) {
-            misplaced.push(self.ast.stmt(other).span.start);
-        }
         for decl in nested {
-            self.collect_tests(decl, &name, &shown, out, misplaced);
+            self.collect_tests(decl, &name, &shown, out);
         }
     }
 
@@ -719,6 +837,7 @@ impl<'a> Checker<'a> {
     // -------------------------------------------------------------- functions
 
     fn begin_function(&mut self, result: TyId) {
+        self.outer.clear();
         self.locals.clear();
         self.let_values.clear();
         self.scopes.clear();
@@ -734,42 +853,17 @@ impl<'a> Checker<'a> {
         let (name, result) = (info.name.clone(), info.result);
         let types = info.params.clone();
         self.begin_function(result);
-        let mut n = 0;
-        for param in &f.sig.params {
-            let ParamKind::Value { name, ty: _ } = &param.kind else { continue };
-            let ty = types[n];
-            n += 1;
-            let local = self.new_local(name.as_ref().map_or("", |n| n.text.as_str()), ty, name.as_ref().map_or(0, |n| n.span.start));
-            self.assign(local);
-            if let Some(name) = name {
-                if let Some(Symbol::Def(_)) = self.lookup_symbol(&name.text) {
-                    let first = self.by_name[&name.text];
-                    let _ = first;
-                    self.error(name.span.start, format!("'{}' is already declared: a parameter cannot reuse the name of a def", name.text));
-                }
-                self.scopes[0].names.push(Binding { name: name.text.clone(), local, at: name.span.start, loop_var: false, param: true });
-            }
-        }
-        let params = self.locals.len();
-        let body = match &f.body {
-            Body::Block(block) => {
-                let body = self.block(*block);
-                if result != TyId::UNIT && result != TyId::ERROR && self.state.is_some() {
-                    self.error(span.start, "a block body returns with 'return x'; for a single expression write '=> x'");
-                }
-                body
-            }
-            Body::Arrow(value) => {
-                let value = self.check_to(*value, result, "");
-                self.state = None;
-                if result == TyId::UNIT {
-                    vec![Stmt::Expr(value)]
-                } else {
-                    vec![Stmt::Return { value: Some(value), when: None }]
-                }
-            }
+        let stmts: &[StmtId] = match &f.body {
+            Body::Block(block) => &self.ast.block(*block).stmts,
+            Body::Arrow(_) => &[],
         };
+        self.cx = FuncCx { id, path: name.clone(), own: own_names(self.ast, Some(&f.sig), stmts, decl.span), ..FuncCx::default() };
+        let (params, body) = self.signature_and_body(f, &types, result, span);
         hir::Func {
+            id,
+            of_test: false,
+            captures: Vec::new(),
+            nested_in: None,
             name,
             params,
             locals: std::mem::take(&mut self.locals),
@@ -782,18 +876,35 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn test(&mut self, name: &str, test: &'a ast::TestDecl, span: Span) -> hir::Func {
-        self.begin_function(TyId::UNIT);
+    fn test(&mut self, name: &str, written: String, test: &'a ast::TestDecl, span: Span) -> hir::Func {
+        // (a test is no function a call names: its number is its own)
+        let id = FuncId(self.funcs.len() as u32);
+        self.funcs.push(FuncInfo { name: name.to_string(), params: Vec::new(), result: TyId::UNIT, captures: None, home: 0 });
+        let cx = FuncCx {
+            id,
+            path: name.to_string(),
+            own: own_names(self.ast, None, &test.items, span),
+            test: Some(written),
+            ..FuncCx::default()
+        };
+        // The groups around it are set aside: it sees what they declare
+        self.enter(cx, TyId::UNIT);
         self.scopes.push(Scope::default());
         let body = self.statements(&test.items);
         self.end_scope();
+        let ends = self.state.is_some();
+        let (locals, _) = self.leave_nested();
         hir::Func {
+            id,
+            of_test: true,
+            captures: Vec::new(),
+            nested_in: None,
             name: name.to_string(),
             params: 0,
-            locals: std::mem::take(&mut self.locals),
+            locals,
             result: TyId::UNIT,
             body,
-            ends: self.state.is_some(),
+            ends,
             export: None,
             test: Some(name.to_string()),
             span,
@@ -822,7 +933,8 @@ impl<'a> Checker<'a> {
     pub fn assigned(&self, local: LocalId) -> bool {
         match &self.state {
             None => true,
-            Some(state) => state.get(local.0 as usize).copied().unwrap_or(false),
+            // (a captured variable has its value from where the function is called)
+            Some(state) => state.get(local.0 as usize).copied().unwrap_or(false) || self.cx.captures.iter().any(|c| c.local == local),
         }
     }
 
@@ -919,6 +1031,22 @@ impl<'a> Checker<'a> {
         match &stmt.kind {
             StmtKind::Item(decl) => match &decl.kind {
                 DeclKind::Test(_) => {}
+                DeclKind::Func(f) => self.nested_function(decl, f),
+                DeclKind::Def { name, value } if self.cx.test.is_some() => {
+                    // A test's own def, from here to the end of the test.
+                    // It takes any name, and is the name from here on.
+                    let id = self.defs.len();
+                    self.defs.push(DefState::Pending(*value));
+                    self.defs_above = id;
+                    self.def_value(id);
+                    self.defs_above = self.defs.len();
+                    let local = LocalId(u32::MAX);
+                    let binding =
+                        Binding { name: name.text.clone(), local, at: name.span.start, loop_var: false, param: false, def: Some(id) };
+                    self.scopes.last_mut().unwrap().names.push(binding);
+                }
+                DeclKind::Import(_) => self.unsupported(decl.span, "an import"),
+                DeclKind::Data(_) => self.unsupported(decl.span, "data"),
                 _ => self.unsupported(decl.span, "a declaration in a body"),
             },
             StmtKind::Let { pattern, ty, value } => {
@@ -1083,6 +1211,7 @@ impl<'a> Checker<'a> {
                 let when = when.map(|c| self.when(c));
                 let Some(frame) = frame else {
                     match label {
+                        None if self.cx.nested.is_some() => self.error(at, "cannot break out of a nested function"),
                         None => self.error(at, "cannot break outside a loop or do"),
                         Some(label) => {
                             self.error(label.span.start, format!("'{}' names no do block or loop around this break", label.text))
@@ -1120,6 +1249,9 @@ impl<'a> Checker<'a> {
                     None => {
                         match label {
                             Some(label) => self.unsupported(label.span, "a continue that names no loop"),
+                            None if self.cx.nested.is_some() && self.frames.is_empty() => {
+                                self.error(at, "cannot continue out of a nested function")
+                            }
                             None if self.frames.is_empty() => self.error(at, "cannot continue outside a loop"),
                             None => {
                                 // The word after `continue` is where the released compiler says it
@@ -1184,17 +1316,42 @@ impl<'a> Checker<'a> {
     fn bind(&mut self, name: &ast::Name, local: LocalId, loop_var: bool) {
         // A name is one variable to the end of its block: no block inside
         // declares it again
-        let first = self.scopes.iter().find_map(|scope| scope.names.iter().find(|b| b.name == name.text).map(|b| b.at));
-        if let Some(first) = first {
-            let first = self.line_col(first);
-            self.error(name.span.start, format!("'{}' is already declared in this scope (first declared at {first})", name.text));
+        // (nor has it the name of a global or a def of the module; a
+        // function's name it may have, which it hides)
+        let taken = self.taken(&name.text).filter(|(kind, _)| *kind != "a function of the module");
+        if let Some(nested) = self.nested_named_before(&name.text, name.span.start) {
+            let message = self.own_name_error(&name.text, nested);
+            self.error(name.span.start, message);
+            // (a nested function seen here stays the name)
+            if self.lookup_nested(&name.text).is_some() {
+                return;
+            }
+        } else if let Some((kind, first)) = taken {
+            let first = first.map_or(String::new(), |first| format!(" (first declared at {})", self.line_col(first)));
+            let message = if loop_var {
+                format!("'{}' is already declared: a loop variable cannot reuse the name of {kind}{first}", name.text)
+            } else {
+                format!("'{}' is already declared in this scope{first}", name.text)
+            };
+            self.error(name.span.start, message);
+            // (the name stays what had it, unless that is a function)
+            if kind != "a nested function in scope" {
+                return;
+            }
         }
-        self.scopes.last_mut().unwrap().names.push(Binding { name: name.text.clone(), local, at: name.span.start, loop_var, param: false });
+        self.scopes.last_mut().unwrap().names.push(Binding {
+            name: name.text.clone(),
+            local,
+            at: name.span.start,
+            loop_var,
+            param: false,
+            def: None,
+        });
     }
 
     /// The variable a name assigns to, and its type.
     fn place(&mut self, name: &ast::Name) -> Option<(Place, TyId)> {
-        if let Some(binding) = self.lookup_local(&name.text) {
+        if let Some(binding) = self.lookup_local(&name.text, name.span.start) {
             let (local, loop_var) = (binding.local, binding.loop_var);
             if loop_var {
                 self.error(
@@ -1203,6 +1360,7 @@ impl<'a> Checker<'a> {
                 );
                 return None;
             }
+            self.wrote(local);
             return Some((Place::Local(local), self.locals[local.0 as usize].ty));
         }
         match self.lookup_symbol(&name.text) {
@@ -1213,15 +1371,11 @@ impl<'a> Checker<'a> {
             }
             Some(Symbol::Other) => None,
             None => {
-                let message = self.unknown_identifier(&name.text);
+                let message = self.unknown_identifier(&name.text, name.span.start);
                 self.error(name.span.start, message);
                 None
             }
         }
-    }
-
-    pub fn lookup_local(&self, name: &str) -> Option<&Binding> {
-        self.scopes.iter().rev().find_map(|scope| scope.names.iter().rev().find(|b| b.name == name))
     }
 
     fn if_statement(&mut self, branches: &[ast::IfBranch], else_block: Option<ast::BlockId>) -> Stmt {
@@ -1280,7 +1434,6 @@ impl<'a> Checker<'a> {
             Some(n) if n > 0 => self.program.types.ranged(TyId::U32, n),
             _ => TyId::U32,
         };
-        let count_ty = self.program.types.base(ty);
         self.scopes.push(Scope::default());
         let var =
             self.new_local(value.name.as_ref().map_or("_", |n| n.text.as_str()), var_ty, value.name.as_ref().map_or(0, |n| n.span.start));
@@ -1294,91 +1447,6 @@ impl<'a> Checker<'a> {
         let frame = self.frames.pop().unwrap();
         self.end_scope();
         self.state = frame.breaks.into_iter().fold(entry, |state, at_break| Self::join(state, Some(at_break)));
-        let held = count_is_held(&count, &body).then(|| {
-            let held = self.new_local("__tmp", count_ty, 0);
-            self.locals[held.0 as usize].temp = true;
-            held
-        });
-        out.push(Stmt::For { var, count, held, body, breaks: frame.broke });
-    }
-}
-
-/// Whether a loop's count has to be evaluated once into a local of its own:
-/// anything but a number, or a variable the body does not change.
-fn count_is_held(count: &hir::Expr, body: &[Stmt]) -> bool {
-    use hir::ExprKind;
-    match &count.kind {
-        ExprKind::Const(_) | ExprKind::Error => false,
-        ExprKind::Convert(hir::Conversion::Widen, inner) if matches!(inner.kind, ExprKind::Local(_) | ExprKind::Global(_)) => {
-            count_is_held(inner, body)
-        }
-        ExprKind::Local(local) => changes(body, Place::Local(*local)),
-        ExprKind::Global(global) => changes(body, Place::Global(*global)),
-        _ => true,
-    }
-}
-
-/// Whether statements may change a variable: they assign it, or it is a
-/// global and they call a function.
-fn changes(body: &[Stmt], place: Place) -> bool {
-    let global = matches!(place, Place::Global(_));
-    let in_expr = |e: &hir::Expr| global && calls(e);
-    body.iter().any(|stmt| match stmt {
-        Stmt::Set(target, value) => *target == place || in_expr(value) || expr_changes(value, place),
-        Stmt::Expr(e) | Stmt::Defer(e) => in_expr(e) || expr_changes(e, place),
-        Stmt::If { branches, otherwise } => branches.iter().any(|(c, b)| in_expr(c) || changes(b, place)) || changes(otherwise, place),
-        Stmt::While { cond, body } => in_expr(cond) || changes(body, place),
-        Stmt::Loop { body, .. } | Stmt::Do { body, .. } => changes(body, place),
-        Stmt::For { var, count, body, .. } => Place::Local(*var) == place || in_expr(count) || changes(body, place),
-        Stmt::Return { value, when } => value.as_ref().is_some_and(in_expr) || when.as_ref().is_some_and(in_expr),
-        Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(in_expr),
-        Stmt::Assert { cond, .. } => in_expr(cond),
-    })
-}
-
-/// Whether an expression holds statements that change a variable (the
-/// blocks of an `if` that gives a value).
-fn expr_changes(e: &hir::Expr, place: Place) -> bool {
-    use hir::ExprKind::*;
-    match &e.kind {
-        If { branches, otherwise } => {
-            branches.iter().any(|(c, b)| {
-                expr_changes(c, place) || changes(&b.stmts, place) || b.value.as_ref().is_some_and(|v| expr_changes(v, place))
-            }) || otherwise.as_ref().is_some_and(|b| changes(&b.stmts, place) || b.value.as_ref().is_some_and(|v| expr_changes(v, place)))
-        }
-        Neg(a) | Complement(a) | Not(a) | Convert(_, a) => expr_changes(a, place),
-        Binary(_, a, b) | Compare(_, a, b) | And(a, b) | Or(a, b) => expr_changes(a, place) || expr_changes(b, place),
-        Call(_, args) | Builtin(_, args) => args.iter().any(|a| expr_changes(a, place)),
-        Error | Const(_) | Local(_) | Global(_) => false,
-    }
-}
-
-fn calls(e: &hir::Expr) -> bool {
-    use hir::ExprKind::*;
-    match &e.kind {
-        Call(..) => true,
-        Neg(a) | Complement(a) | Not(a) | Convert(_, a) => calls(a),
-        Binary(_, a, b) | Compare(_, a, b) | And(a, b) | Or(a, b) => calls(a) || calls(b),
-        Builtin(_, args) => args.iter().any(calls),
-        If { branches, otherwise } => {
-            let block = |b: &hir::Block| b.stmts.iter().any(stmt_calls) || b.value.as_ref().is_some_and(|v| calls(v));
-            branches.iter().any(|(c, b)| calls(c) || block(b)) || otherwise.as_ref().is_some_and(block)
-        }
-        Error | Const(_) | Local(_) | Global(_) => false,
-    }
-}
-
-fn stmt_calls(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Set(_, value) | Stmt::Expr(value) | Stmt::Defer(value) => calls(value),
-        Stmt::If { branches, otherwise } => {
-            branches.iter().any(|(c, b)| calls(c) || b.iter().any(stmt_calls)) || otherwise.iter().any(stmt_calls)
-        }
-        Stmt::While { cond, body } => calls(cond) || body.iter().any(stmt_calls),
-        Stmt::Loop { body, .. } | Stmt::Do { body, .. } => body.iter().any(stmt_calls),
-        Stmt::For { count, body, .. } => calls(count) || body.iter().any(stmt_calls),
-        Stmt::Return { value, when } => value.as_ref().is_some_and(calls) || when.as_ref().is_some_and(calls),
-        Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(calls),
-        Stmt::Assert { cond, .. } => calls(cond),
+        out.push(Stmt::For { var, count, body, breaks: frame.broke });
     }
 }
