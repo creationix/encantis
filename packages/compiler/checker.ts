@@ -2264,12 +2264,13 @@ class CheckContext {
   private withNamesDeclared(module: AST.Module, defs: boolean): AST.Module {
     // The names that are no defs, whose uses the parser took for a def's
     const others = new Set<number>()
-    const named = (decl: AST.ImportDecl, item: AST.ImportItem): AST.ImportItem => {
+    const named = (decl: AST.ImportDecl, item: AST.ImportItem, inTest: boolean): AST.ImportItem => {
       if (item.item.kind !== 'ImportName') return item
       const { ident, span } = item.item
       const exported = this.exportsOf(decl)?.get(item.name)
-      // Checked on its own, the module cannot know what any of them is
-      if (!this.moduleExports) {
+      // Checked on its own, the module cannot know what any of them is (one
+      // of a test that is not checked is nothing to it)
+      if (!this.moduleExports && !(inTest && this.options.includeTests === false)) {
         this.typesFromElsewhere ??= item.span.start
         this.namesFromElsewhere = true
       }
@@ -2286,13 +2287,13 @@ class CheckContext {
       if (upper) return as({ kind: 'ImportTypeFunc', ident, params: null, span })
       return as(exported?.kind === 'global' ? { kind: 'ImportGlobal', ident, type: null, span } : { kind: 'ImportFunc', ident, signature: null, span })
     }
-    const declared = <T extends AST.Declaration | AST.TestItem>(decls: T[]): T[] => decls.map((decl) => {
-      if (decl.kind === 'ImportDecl' && decl.items.some(({ item }) => item.kind === 'ImportName')) return { ...decl, items: decl.items.map((item) => named(decl, item)) }
+    const declared = <T extends AST.Declaration | AST.TestItem>(decls: T[], inTest: boolean): T[] => decls.map((decl) => {
+      if (decl.kind === 'ImportDecl' && decl.items.some(({ item }) => item.kind === 'ImportName')) return { ...decl, items: decl.items.map((item) => named(decl, item, inTest)) }
       if (decl.kind !== 'TestDecl') return decl
-      const children = declared(decl.children)
+      const children = declared(decl.children, true)
       return children.some((child, i) => child !== decl.children[i]) ? { ...decl, children } : decl
     })
-    const decls = declared(module.decls)
+    const decls = declared(module.decls, false)
     if (decls.every((decl, i) => decl === module.decls[i])) return module
     return { ...module, decls, ...(module.defUses ? { defUses: module.defUses.filter((use) => !others.has(use.decl)) } : {}) }
   }

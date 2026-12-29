@@ -334,9 +334,10 @@ async function parseFilePos(arg: string): Promise<{ file: string; line: number; 
   }
   if (nameIdx === -1) {
     // A name imported alone is in quotes
-    const quoted = lineText.indexOf(`"${third}"`) + 1
-    const module = quoted > 0 ? parse(source).module : null
-    if (module && importedAloneAt(module, lineStart + quoted) === lineStart + quoted) nameIdx = quoted
+    const module = lineText.includes(`"${third}"`) ? parse(source).module : null
+    for (let at = lineText.indexOf(`"${third}"`); module && at !== -1; at = lineText.indexOf(`"${third}"`, at + 1)) {
+      if (importedAloneAt(module, lineStart + at + 1) === lineStart + at + 1) { nameIdx = at + 1; break }
+    }
   }
   if (nameIdx === -1) {
     console.error(`'${third}' not found on line ${line + 1} of ${file}`)

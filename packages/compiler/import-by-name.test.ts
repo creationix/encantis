@@ -7,6 +7,7 @@ import { resolve } from 'node:path'
 import { typecheck, typecheckProgram } from './checker'
 import { programToWat } from './codegen'
 import { parse } from './parser'
+import { findReferences, rename } from './queries'
 import { loadFiles, runTestsOfFiles, wasmOfWat } from './test-utils'
 
 const LIB = `export def stone = 2
@@ -160,6 +161,26 @@ func f() -> u32 => nope + 1`)).toEqual([
     // (also where one is imported again, which only its program says is the same)
     const again = 'import "./lib" ("total" func total(v: *(x: u32)) -> u32 "total")'
     expect(typecheck(parse(again).module!).errors.map((e) => e.message)).toEqual([])
+  })
+
+  test('in a test that is not checked, hides no error of the module', () => {
+    const module = parse('func wrong() -> u32 => true\ntest "t" { import "./lib" ("total") }').module!
+    expect(typecheck(module, { includeTests: false }).errors).toHaveLength(1)
+    expect(typecheck(module).partial).toBeTruthy()
+  })
+
+  test('is found where it is imported and used, each kind from either', () => {
+    const source = `${alone(NAMES)}${USES}`
+    const modules = new Map([[MAIN, { module: parse(source).module!, source }], [LIB_AT, { module: lib, source: LIB }]])
+    const check = typecheckProgram(modules, MAIN).results.get(MAIN)!
+    for (const name of NAMES) {
+      const quoted = source.indexOf(`"${name}"`) + 1
+      const use = [...source.matchAll(new RegExp(`(?<![\\w"])${name}(?!\\w)`, 'g'))].at(-1)!.index
+      const [from, back] = [quoted, use].map((at) => rename(source, check.module, check, at))
+      expect([name, from?.alone, from?.locations.length]).toEqual([name, true, findReferences(source, check.module, check, use)!.references.length + 1])
+      expect([name, back]).toEqual([name, from])
+      expect(from!.locations.map((l) => l.offset)).toEqual(expect.arrayContaining([quoted, use]))
+    }
   })
 
   test('is checked again from the same tree', () => {

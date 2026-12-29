@@ -365,8 +365,9 @@ function definitionOf(
 ): number | undefined {
   const start = wordStart(source, offset)
   // The name of an import of it alone declares it, or is one more place of
-  // the function an earlier import has
-  if (importedAloneAt(module, start) === start) return checkResult.symbolRefs.get(start) ?? (checkResult.references.has(start) ? start : undefined)
+  // the function an earlier import has (a generic is recorded where its
+  // import starts, at the quote)
+  if (importedAloneAt(module, start) === start) return checkResult.symbolRefs.get(start) ?? [start, start - 1].find((at) => checkResult.references.has(at))
   // A variant whose name an earlier declaration has is declared where its
   // enum declares it, and a pattern on the enum names it.
   const clash = clashingVariantAt(module, checkResult, start)
