@@ -57,6 +57,8 @@ let scope = mark()
 defer reset(scope)
 ```
 
+What a scope frees is everything allocated since its mark, wherever in the program it was allocated. So a container of an outer scope that grows inside an inner one moves its storage into the inner scope's memory, and loses it at the reset: a `Vec` that a push grows there does (`vec.ents`, below). Give such a container its room before the mark.
+
 Freed memory keeps what it held until it is allocated again, so a program that reads it often seems to work. In a test, turn the checks on:
 
 ```text
@@ -84,8 +86,12 @@ Only `data` declares a writable cell: memory a function needs afresh on each cal
 | --- | --- |
 | `vec(T, cap) -> *mut Vec(T)` | An empty Vec with room for `cap` |
 | `v.push(x)`, `v.pop() -> T`, `v.last() -> T` | At the end. One at the top of the stack grows in place; any other is copied |
-| `v.items() -> []T`, `v.items_mut() -> []mut T` | The elements, until the next push |
+| `v.reserve(n)` | Makes room for `n` more, so that the next `n` are pushed without allocating |
+| `v.push_within(x) -> bool` | At the end, if there is room; never allocates, and false when it is full |
+| `v.items() -> []T`, `v.items_mut() -> []mut T` | The elements, until the next push or reserve, which may move them |
 | `v.clear()` | Empties it |
+
+A `push` that grows the Vec allocates at the top of the stack, in the innermost open scope, in place or by copying. So a Vec of an outer scope that a push grows inside an inner one keeps its header after that scope's reset, and points into memory that is freed and used again: every element is lost where it was copied, and the new ones where it was extended. A Vec that will be pushed to inside a scope needs its room before the mark: `vec(T, cap)` with room for all it will hold, or `v.reserve(n)`. In the scope, `assert v.push_within(x)` traps where that was not enough, where `push` would allocate.
 
 An element that is a fixed array lies in place (reference 2.5): `Vec([3]i32)` holds rows of three, 12 bytes each, and pushes a `[3]i32`; so does a struct with an array field, `Vec((cells: [3]i32))`. For pointers to rows that lie elsewhere, say so: `Vec(*[3]i32)`.
 
@@ -144,6 +150,8 @@ A bitset of `w * 32` bits over a `*mut [w]u32`, such as `data seen = mut [0:u32;
 | `m.insert(k, v) -> bool` | Set `k`'s value (true where `k` is new) |
 | `m.lookup(k) -> ?*mut V`, `m.get_or(k, fallback) -> V` | `k`'s value, to change in place or to read |
 
+A set or a map doubles its table on the add or insert that would make it more than half full, and the new table is allocated in the innermost open scope. So one of an outer scope that doubles inside an inner one keeps its header after that scope's reset, and points into memory that is freed and used again, as a `Vec` does when a push grows it. One that will grow inside a scope needs its table before the mark: a table of `2^bits` slots holds `2^(bits - 1)` keys without doubling.
+
 `hash: (K) -> u32` and `eq: (K, K) -> bool` are comptime function parameters of the set's and the map's type: the names of the functions that hash and compare a key, from any module, given once where the set or map is made. Every operation finds them in the type, and a set made with one pair cannot be used with another. Each pair is its own copy of the functions, which call it directly. `set.ents` has them for `u32`, `u64`, `i32`, `i64`, `[]u8` and `[]u32` (`hash_u32`, `eq_u32`, ..., `hash_bytes`, `eq_bytes`, `hash_words`, `eq_words`). For a key type of your own, write them anywhere:
 
 ```text
@@ -171,16 +179,11 @@ A generic is in the program only for the types it is used with, and one the prog
 
 ## Using them
 
-Source imports list the functions they use, with their signatures:
+Source imports list what they use by name:
 
 ```ents
-import "../lib/io" (
-  "read_all" func read_all(buf: []mut u8) -> []u8
-  "print_u64" func print_u64(n: u64)
-)
-import "../lib/text" (
-  "next_line" func next_line(s: []u8) -> (line: []u8, rest: []u8)
-)
+import "../lib/io" ("read_all" "print_u64")
+import "../lib/text" ("next_line")
 
 export memory
 
@@ -194,19 +197,11 @@ export "_start" func main() {
 
 `examples/aoc/day1.ents` is a complete program: `encantis run examples/aoc/day1.ents < input.txt`.
 
-The generics of the containers are imported with their signatures too, and a generic type as the function it is:
+The generics of the containers are imported the same way:
 
 ```text
-import "../lib/stack" (
-  "mark" func mark() -> u32
-  "reset" func reset(m: u32)
-)
-import "../lib/vec" (
-  "Vec" func Vec(comptime T: type) -> type
-  "vec" func vec(comptime T: type, cap: u32) -> *mut Vec(T)
-  "push" func push(comptime T: type, v: *mut Vec(T), x: T)
-  "items" func items(comptime T: type, v: *Vec(T)) -> []T
-)
+import "../lib/stack" ("mark" "reset")
+import "../lib/vec" ("Vec" "vec" "push" "items")
 
 export func total(n: u32) -> (sum: u32) {
   let scope = mark()

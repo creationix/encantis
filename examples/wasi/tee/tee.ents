@@ -4,11 +4,7 @@
 // program, with the error's code as its exit status.
 // Usage: echo "hello" | ./tee.ents
 
-import "../../../lib/wasi" (
-  "read" func read(fd: u32, buf: []mut u8) -> (n: u32, err: u16)
-  "write" func write(fd: u32, bytes: []u8) -> (n: u32, err: u16)
-  "exit" func exit(code: u32)
-)
+import "../../../lib/wasi" ("read" "write" "exit")
 
 export memory
 
@@ -79,7 +75,7 @@ export "_start" func main() {
 }
 
 test "the names of error codes" {
-  import "../../../lib/text" "eq" func eq(a: []u8, b: []u8) -> bool
+  import "../../../lib/text" ("eq")
   assert eq(errno_name(8), "EBADF")
   assert eq(errno_name(eio), "EIO")
   assert eq(errno_name(76), "ENOTCAPABLE")

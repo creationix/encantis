@@ -154,7 +154,7 @@ The compiler's command-line tool is `encantis`:
 
 | Command | What it does |
 |---|---|
-| `encantis check <file>` | Parses and checks a program, its `test` blocks included; prints each error as `file:line:col: message` |
+| `encantis check <file>` | Parses and checks a program, its `test` blocks included; prints each error as `file:line:col: message`; `--unchecked` lists the places where the program is taken at its word |
 | `encantis compile <file> [-o out.wat]` | Writes the program as WebAssembly text (WAT) |
 | `encantis wasm <file> [-o out.wasm]` | Writes the binary module, without `-o` next to the source (`a.wasm` for `a.ents`); `-O` also optimizes it with binaryen, `--release` optimizes harder for size; `--size`, `--functions`, `--compare old.wasm` and `--expect old.wasm` say what its bytes are |
 | `encantis lib <file> [-o dir] [--checks auto\|guard\|bounds\|none] [--debug]` | Writes the program as a C library for a native program to link (an Android or iOS app, a desktop program): wabt's `wasm2c`, installed separately, translates the release build of the binary module (as `encantis wasm --release` writes it), and the directory gets its C, its header, wasm2c's runtime, an FFI layer (`<name>-ffi.h` and `<name>-ffi.c`: each export as a plain C function that catches its own trap, for dart:ffi, JNI, Swift or C, written for a program that takes no imports) and a README that shows how to call it and build it for each platform |
@@ -162,6 +162,25 @@ The compiler's command-line tool is `encantis`:
 | `encantis test <file or directory>` | Runs the `test` blocks of each file ([Tests](#12-tests)); `--only "<name>"` runs one of them, or a group |
 | `encantis fmt <file...>` | Formats source files in place; `fmt --check` only reports the files that need it, and `fmt <file> -o <out>` writes one file formatted to `out` (`-o -` to stdout), leaving it as it is |
 | `encantis ast <file>` | Prints the syntax tree as JSON |
+
+`check --unchecked` lists each place of a program that says something of an address, a length or a range that nothing checks, in any build. It refuses nothing, and changes no byte of the module: it says where to look when memory holds what it shouldn't, and a change that adds a line to it is worth a second look.
+
+```text
+$ encantis check table.ents --unchecked
+table.ents:4:33: index of a many-pointer: func at(p: [*]u32, i: u32) -> u32 => p[i]
+lib/stack.ents:81:78: pointer from a number: export inline func alloc_one(comptime T: type) -> *mut T => alloc(sizeof(T)) as *mut T
+2 unchecked places in 2 files
+```
+
+| What it says | The place |
+|---|---|
+| `index of a many-pointer` | `p[i]` on a `[*]T`, read, written or with its address taken: also `xs.ptr[i]`, which leaves out the check of `xs[i]` |
+| `length of a slice` | a length the program states: a range of a many-pointer `p[0..n]`, a pair `(p, n)`, and an assignment to `.len`, or to `.ptr`, which keeps the length ([9.4](#94-slice-construction)) |
+| `pointer from a number` | `n as *T`. `encantis test` checks that it isn't 0 |
+| `pointer to another type` | `p as *u32` of a `*u8`: that the memory holds such values, and enough of them |
+| `cast to a range` | `x as u32#4`, where neither the type of `x` nor its value, if that is known, is sure to fit. `encantis test` checks it ([12.5](#125-running-tests)) |
+
+The places are those of the program's code, in all of its modules: a test block is left out, and so is a generic that nothing calls. A place in a generic is listed once, whatever it is instantiated with. With `--json` it is an array of objects with `file`, `line`, `col`, `what` and `text`. What the host gives is on trust too, and isn't listed ([What the host sees](#what-the-host-sees)).
 
 `lib --checks` chooses how the library checks each load and store. `guard` reserves address space around the module's memory, so an access outside it faults and traps, at no cost per access (64-bit only). `bounds` checks each access and traps, on any platform, a little slower. `none` checks no load or store and does not count the call depth: an access out of bounds reads or writes the host program's own memory, and very deep recursion crashes it. `auto`, the default, is guard pages on 64-bit and bounds checks elsewhere. Every other trap stays (`unreachable`, a failed `assert`, division by zero), and a trap returns to the host's `wasm_rt_impl_try()`. `lib` translates the release build, the program a web page runs: if binaryen cannot optimize the module, it exits with an error and writes nothing. `-O` translates binaryen's `-Oz` build instead, and `--debug` the unoptimized module.
 
@@ -1685,9 +1704,11 @@ A value has a range when the compiler can see one:
 - an operator with a constant `K` whose value is known: a literal, a `def`, typed or not, a value parameter, the `.len` of a fixed array however it is reached (`p.*.len`), `sizeof(T)`, a typed literal (`7:u32`), or arithmetic on these (`x & (n - 1)`, `x % (2 * 4)`, `x >> (32 - 3)`), but not an `if` of constants. With a typed `def m = 7:u32`, `x & m` is a `u32#8`, and `x % sizeof(u64)` a `u32#8`. A constant with no type is its exact value ([Comptime Literal Promotion](#comptime-literal-promotion)): `x & ((0 - 1) + 16)` is a `u32#16`; a typed one is computed in its type, so `x & ~15:u32` is a `u32#4294967281`. A constant count is below the value's width ([4.2](#42-bitwise-operators)). A ranged operand widened to the other operand's type keeps its range: with `i: u8#4`, `i * p.len` for a `*[2]T` is a `u32#7`:
   - `x + K`, with `x` ranged (`#N`), is `#(N + K)`, and `x * K` (K above 0) is `#((N - 1) * K + 1)`: a `u32#4 * 2` is a `u32#7`. The constant may stand on either side;
   - `K - x`, with `x` ranged (`#N`) and `K` at least `N - 1`, is `#(K + 1)`: with `i: u32#32`, `31 - i` is a `u32#32`, so a reverse walk `s[31 - i]` needs no check. Where `K` is below `N - 1` the difference can wrap, and it is a plain `u32`;
-  - for any unsigned `x`, ranged or not, `x & K` (either side) is `#(K + 1)`, `x % K` (K above 0, on the right) is `#K`, and `x >> K` keeps the bits that are left, in every unsigned type: a `u32 >> 29` is a `u32#8`, a `u32#256 >> 5` a `u32#8`, a `u8 >> 2` a `u8#64`. A constant with a type is such an `x` too. When both operands give bounds, the tighter one holds. Both `12:u32 & 7` and `7:u32 & max(255:u32, 5)` are `u32#8`. A literal count must be below the width of `x`'s type ([4.2](#42-bitwise-operators)): `x >> 32` on a `u32` is an error. When `x` has a smaller range of its own, it keeps that one;
+  - for any unsigned `x`, ranged or not, `x & K` (either side) is `#(K + 1)`, `x % K` (K above 0, on the right) is `#K`, `x / K` (K above 0, on the right) is at most the most `x` is over K, and `x >> K` keeps the bits that are left, in every unsigned type: a `u32 >> 29` is a `u32#8`, a `u32#256 >> 5` and a `u32#256 / 32` a `u32#8`, a `u8 >> 2` a `u8#64`. A constant with a type is such an `x` too. When both operands give bounds, the tighter one holds. Both `12:u32 & 7` and `7:u32 & max(255:u32, 5)` are `u32#8`. A literal count must be below the width of `x`'s type ([4.2](#42-bitwise-operators)): `x >> 32` on a `u32` is an error. When `x` has a smaller range of its own, it keeps that one;
   - a `u8` or a `u16` is bounded by its width, so a `u8` indexes a `*[256]T` with no check. Its arithmetic wraps, and the `x + K` and `x * K` rules above are for an `x` with a range of its own, so with `b: u8`, `b + 1` and `b * 3` are plain `u8`s, bounded by the width, and index a `*[256]T` with no check too. A ranged `u8` or `u16` whose N + K (or (N - 1) * K + 1) passes the width wraps too, and is then a plain `u8` or `u16`: with `b: u8#200`, `b + 100` and `b * 2` are `u8`s, and index a `*[256]T` with no check. A `u32` whose bound would pass 2^32 is a plain `u32` the same way;
 - a sum or a product of two ranged values, where it can't wrap: with `x` a `#N` and `y` a `#M`, `x + y` is `#(N + M - 1)` and `x * y` is `#((N - 1) * (M - 1) + 1)`, the most each can be added or multiplied, and one more. With `row: u32#5` and `k: u32#6`, `row * 8 + k` is at most 4 * 8 + 5, a `u32#38`. Where that most is past the largest value of the type they are computed in, it may wrap, and is plain: a `u8#200 + u8#100` is a `u8`. A value with no range of its own gives none: with `n: u32`, `row + n` is a `u32`;
+- a remainder by a ranged value, which it is below: with `n: u32#85`, `i % n` is a `u32#84` for any `i: u32`, as a divisor of 0 traps. Of a ranged or a constant `x`, `x % n` and `x / n` are at most `x`, whatever `n` is: `9 / n` is a `u32#10`;
+- `x - y` with `x` ranged (`#N`), where a comparison says that `y` is at most `x` (**Two values**, below), so that it can't wrap: it is at most `x`, and `x - K` is `#(N - K)`. With `n: u32#49`, `n - 1` is a `u32#48` after `if n > 0`, or after `return when i >= n`, and fits a place that takes only that. `n -= 1` is the same of a ranged variable or field. As for all that is known of two values, both are of 32 bits or fewer: a `u64` less a value is a plain `u64`;
 - `min` of an unsigned type when any operand is ranged or a constant: it is at most each operand, so it has the smallest of their ranges, a constant `K`'s being `#(K + 1)` whatever range its type has (`min(n, 2:u32#8)` is a `u32#3`). With `n: u32`, `min(n, 8)` is a `u32#9`, and with `i: u32#4`, `min(i, 2)` is a `u32#3` and `min(i, 7)` a `u32#4`;
 - **values that join**: the elements of an array literal, the branches of an `if`, a value and the fallback of its `??`, and the operands of `max`. Values that agree on a type ([3.3](#33-variables)) keep the larger of their bounds in it. A ranged value's bound is its own, a plain unsigned value's is the number of values of its type (256 for a `u8`), and a constant's is its value plus one; a bound that is all of the agreed type is the plain type. With `x: u32`, `b: u8`, `w: u64#9` and `j: u32`, `[x & 15, 255]` is two `u32#256`s, which fit a `[2]u8`, and so are `if c { x & 15 } else { b }` and `max(x & 15, 255)` a `u32#256`; `[w, j]` is two `u64#4294967296`s, which fit a `[2]u32`; and `[x & 15, x]` is two `u32`s. Each field of tuples that join, and each element of arrays that do, has its own. A named struct whose parts have ranges joins as the struct it names: with `rs: []R` and `type R = (a: u32#16, n: u8)`, `rs[y] ?? (a: x, n: 1)` is an `(a: u32, n: u8)`, and `rs[y] ?? (a: x & 7, n: 1)` is an `R`, as the fallback is one. Signed types have no range, so `if c { x & 15 } else { -1 }` is an error, as before;
 - a comparison that narrows it, and a `let` of a ranged value, up to the variable's first assignment (below);
@@ -1696,7 +1717,7 @@ A value has a range when the compiler can see one:
 
 A place that takes its type from its value takes the plain type, for a range is a fact about a value and other values will be written to the place: a variable, a `global`, a `data`, a literal laid out (`&[…]`) and an inferred type argument ([8.2](#82-calling-a-generic-function)) alike. `global v = [5:u32, 6]` is a `[2]u32`, `data t = [0:u32#4, 7]` a `*[2]u32` and `let p = &[x & 15, 3]` a `*[2]u32`. To keep the range, write the place's type: `let p: *[2]u32#16 = &[x & 15, 3]`. A named struct is a type that was written, and its fields keep the ranges they were declared with: `&R(x & 15, 1)` is a `*R`. An index in the value is no part of it: with `t: *[16]u32` and `k: u32#5`, `&[t[max(k, 9)], 1]` needs no check. A `let` is a variable of the plain type with the range up to its first assignment (**Assigning**, below): after `let a = [x & 3, b]`, `a[0]` is a `u32#4`, its own range, and `a[1]` a `u32#256`, the one the elements agreed on. What lies in memory has no such range, since a write through a pointer could change it.
 
-Nothing else gives a range: `x - K` (the constant on the right), `x / K`, `x | K`, `x << K`, and any operator on two variables but the `+` and `*` of two ranged ones, are plain `u32`s. So a proven index is written with the operators that keep one: `h >> 5`, not `h / 32`. A range bounds a value from above only, so `(K1 + x) - K2` drops the range `K1 + x` has; the constant part written first, `(K1 - K2) + x`, keeps it, and the error says so where that would fit: with `x = u % 36`, `0x41 + x - 10` given for a `u8` is `cannot assign u32 to u8: a range bounds a value from above only, so '-' drops it; write the constant part first, 0x37 + x`.
+Nothing else gives a range: `x - y` where nothing says that `y` is at most `x`, `x | K`, `x << K`, and any other operator on two variables are plain `u32`s. So a proven index is written with the operators that keep one: `x * 8`, not `x << 3`. A range bounds a value from above only, and no comparison says anything of `K1 + x`, so `(K1 + x) - K2` drops the range `K1 + x` has; the constant part written first, `(K1 - K2) + x`, keeps it, and the error says so where that would fit: with `x = u % 36`, `0x41 + x - 10` given for a `u8` is `cannot assign u32 to u8: a range bounds a value from above only, so '-' drops it; write the constant part first, 0x37 + x`.
 
 <!-- spec:begin compile -->
 
@@ -1744,6 +1765,9 @@ func masked(x: u32) -> u32 => squares[x & 7]
 func top(x: u32) -> u32 => squares[x >> 29]
 func odd(i: u32#4) -> u32 => squares[i * 2 + 1]
 func bucket(h: u32#256) -> u32 => squares[h >> 5]
+func shelf(h: u32#256) -> u32 => squares[h / 32]
+func next(i: u32, n: u32#9) -> u32 => squares[(i + 1) % n]   // below n
+func before(i: u32#9) -> u32 => if i > 0 { squares[i - 1] } else { 0 }
 func evens() -> (total: u32) {
   total = 0
   for i in 4 { total += squares[i * 2] }
@@ -1812,7 +1836,7 @@ An index whose range may pass the length proves nothing, and is checked like any
 ```ents
 data squares = [0:u32, 1, 4, 9, 16, 25, 36, 49]
 
-func a(h: u32#256) -> u32 => squares[h / 32]
+func a(i: u32#4) -> u32 => squares[i << 1]
 func b(i: u32#8) -> u32 => squares[i - 1]
 func c(i: u32#8) -> u32 => squares[i + 1]
 func d(i: u32#4, j: u32#4) -> u32 => squares[i - j]      // may wrap
@@ -2145,20 +2169,31 @@ cannot assign u32 to u32#8
 cannot assign u32 to u32#8
 ```
 
-**Two values.** A comparison of two unsigned numbers is also a fact about the pair: after `assert from <= end && end <= row.len`, `from` is at most `end`, so `row[from..end]` is proven, and after `assert i < s.len`, `i` is below the length of `s`, so `s[i]` is. `<`, `<=` and `==` say it, with `>` and `>=` the other way round, and so do their opposites where they are false. `x != 0` says what `x > 0` does, that `x` is at least 1; `!=` says nothing of any other number, or of two values. Each side is a constant or a sum: a variable or a part of one, the `len` of a slice, a field or an element in memory, or what `+`, `-` and a product with a constant make of them ([Filling and Copying](#filling-and-copying)). The `len` of a type view is its own: `b < s.u32.len` proves `s.u32[b]`, and `b < s.len` doesn't, as `s.u32` has fewer elements. Where the length of the source is a number, so is the view's: that many bytes over the width of the view's element, rounded down. `let v = row[..8]` has 8 elements, so `v.u32` has 2 and `v.u32[1]` is proven. A variable that a `let` gives a sum is that sum, so after `let n = s.len`, `at <= n` and `at <= s.len` are one fact.
+**Two values.** A comparison of two unsigned numbers is also a fact about the pair: after `assert from <= end && end <= row.len`, `from` is at most `end`, so `row[from..end]` is proven, and after `assert i < s.len`, `i` is below the length of `s`, so `s[i]` is. `<`, `<=` and `==` say it, with `>` and `>=` the other way round, and so do their opposites where they are false. `x != 0` says what `x > 0` does, that `x` is at least 1; `!=` says nothing of any other number, or of two values. What is above another value is above 0 too, whatever the other is: after `return when i >= s.len`, and in the body of a `for` over `s`, `s.len` is at least 1. Each side is a constant or a sum: a variable or a part of one, the `len` of a slice, a field or an element in memory, or what `+`, `-` and a product with a constant make of them ([Filling and Copying](#filling-and-copying)). The `len` of a type view is its own: `b < s.u32.len` proves `s.u32[b]`, and `b < s.len` doesn't, as `s.u32` has fewer elements. Where the length of the source is a number, so is the view's: that many bytes over the width of the view's element, rounded down. `let v = row[..8]` has 8 elements, so `v.u32` has 2 and `v.u32[1]` is proven. A variable that a `let` gives a sum is that sum, so after `let n = s.len`, `at <= n` and `at <= s.len` are one fact.
 
-A fact is used as it was compared, and never rearranged, as a sum may wrap: `at + 4 <= s.len` says nothing of `at`, which may be the largest number, so a range `s[at..at + 4]` needs to know that `at + 4` did not wrap as well: `at <= at + 4`, or a number that `at` is at most (below). Nor are two facts put together, but through a number: from `a <= b` and `b <= c` nothing is known of `a` and `c`, and from `a <= 8` and `8 <= c`, `a <= c` is.
+A fact is used as it was compared, and never rearranged, as a sum may wrap: `at + 4 <= s.len` says nothing of `at`, which may be the largest number, so a range `s[at..at + 4]` needs to know that `at + 4` did not wrap as well: `at <= at + 4`, or a number that `at` is at most (below). Nor are two facts put together, but through a number: from `a <= b` and `b <= c` nothing is known of `a` and `c`, and from `a <= 8` and `8 <= c`, `a <= c` is. So after `a.len == b.len`, an `i` below `a.len` proves `a[i]` and not `b[i]`. Take the slice that has the length instead: `b[..a.len]` is proven by the comparison, its length is `a.len`, and `i` is in it. The compiler keeps no length that nothing reads, so in a release build it compiles to what `b.ptr[i]` does:
+
+```ents
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  let other = b[..a.len]
+  for i, c in a {
+    return false when c != other[i]
+  }
+  return true
+}
+```
 
 **A sum that cannot wrap.** One thing is worked out, of a sum and its own constant: the constant moves the sum the way it says, where the sum cannot wrap. A sum is its values and one constant, however it is written: `n - 1 - 1` and `n + 1 - 3` are `n` less 2, and `n - m - 1` is `n - m` less 1. With `x` the values and `K` a constant of 1 or more:
 
-- `x - K` is below `x` where `x` is known to be at least `K`. A comparison of `x` with a constant says so (`x > 0`, `x >= 1` and `x != 0` say it of 1), and nothing else does. `x - K` is then below all that `x` is known to be at most. After `assert v.len > 0`, `v.len - 1` is below `v.len`, so `v[v.len - 1]`, the last element, is proven. After `assert n > 0 && n <= v.len`, `v[n - 1]` is, and `v[n - 2]` is not.
+- `x - K` is below `x` where `x` is known to be at least `K`. A comparison of `x` with a constant says so (`x > 0`, `x >= 1` and `x != 0` say it of 1), and `i < x` says it of 1. Nothing else does. `x - K` is then below all that `x` is known to be at most. After `assert v.len > 0`, `v.len - 1` is below `v.len`, so `v[v.len - 1]`, the last element, is proven. After `assert n > 0 && n <= v.len`, `v[n - 1]` is, and `v[n - 2]` is not.
 - `x + K` is above `x` where `x` is known to be at most 4294967295 - `K`. `x + K` is then above all that is known to be at most `x`. After `assert at <= 1000 && at + 4 <= s.len`, `at` is below `at + 4`, so `s[at..at + 4]` is proven.
 
-What `x` is at most is known as it is of any value: `x` is the same sum, or a comparison said so, or the most `x` can be is at most the least the other can. The most `x` can be is a constant it was compared with, or, where `x` is one value, what the range of its type says: a `len: u32#(n + 1)` is at most `n`, so `buf[len - 1]` is proven on a `*[n]T` after `assert len > 0`, and with `at: u32#13`, `row[at..at + 4]` is proven on a `*[16]u8`. Each fact used must hold where the sum is read.
+What `x` is at most is known as it is of any value: `x` is the same sum, or a comparison said so, or the most `x` can be is at most the least the other can. The most `x` can be is a constant it was compared with, or, where `x` is one value, what the range of its type says: a `len: u32#(n + 1)` is at most `n`, so `buf[len - 1]` is proven on a `*[n]T` after `assert len > 0`, and with `at: u32#13`, `row[at..at + 4]` is proven on a `*[16]u8`. Each fact used must hold where the sum is read. A place that a call in the expression may write is read as two values, before the call and after it, and nothing is known between them: with an `f` that writes `n`, `n - f()[..n].len` may wrap.
 
 Nothing else is worked out. The sum that is moved is the index or the bound itself, set against its own values: after `assert i <= 1000 && i + 1 < s.len`, `s[i]` is not proven, as `i + 1`, which was compared, is another sum than `i`. What is taken away must be a constant: `a <= b && b <= s.len` says nothing of `b - a`. And a sum of narrower numbers, which wraps at their width, is no sum here: with `n: u8`, write `n as u32 - 1`.
 
-A fact holds where a narrowing does and lasts as long, up to the first write of anything it reads: what lies in memory is written by any write to memory and any call. A global may be written under another name, and makes no fact: copy it to a local first. Facts are used for three things: whether an index is below the length of what it is into ([4.7](#47-bounds-checked-indexing)), which takes a `<`, as `i <= s.len` is not enough; the bounds of a range ([4.8](#48-slicerange-syntax)); and whether the bytes of a fill or copy fit in 32 bits. A fact gives no variable a type: only a range does, and a ranged parameter or field takes only that.
+A fact holds where a narrowing does and lasts as long, up to the first write of anything it reads: what lies in memory is written by any write to memory and any call. A global may be written under another name, and makes no fact: copy it to a local first. The copy is a value of its own: after `let n = t.n` and `let cells = t.cells[0..n]`, `cells` has `n` elements, whatever is then written to memory, so `for i in n` proves `cells[i]` in a loop that stores. Facts are used for four things: whether an index is below the length of what it is into ([4.7](#47-bounds-checked-indexing)), which takes a `<`, as `i <= s.len` is not enough; the bounds of a range ([4.8](#48-slicerange-syntax)); whether the bytes of a fill or copy fit in 32 bits; and whether a difference of a ranged value keeps a range ([Ranged Integers](#ranged-integers)). A fact gives no variable a type: only a range does, and a ranged parameter or field takes only that.
 
 ```ents
 data row = mut [0:u8; 16]
@@ -2203,6 +2238,14 @@ func four_at(s: []u8, at: u32) -> []u8 {
   return s[at..at + 4]
 }
 func four_of(at: u32#13) -> []mut u8 => row[at..at + 4]
+type Table = (n: u32, cells: [*]mut u8)
+data table = mut Table(5, row)
+
+func clear(t: *mut Table) {
+  let n = t.n                               // the size is a field beside the pointer
+  let cells = t.cells[0..n]                 // n elements, also after a store
+  for i in n { cells[i] = 0 }
+}
 
 test "a comparison of two values proves the range between them" {
   row[3] = 5
@@ -2218,6 +2261,12 @@ test "a number taken or added that cannot wrap" {
   assert before(row, 4) == 5 && before(row[..4], 4) == 5
   assert all_but_last(row).len == 15 && all_but_last(row[..0]).len == 0
   assert four_at(row, 12).len == 4 && four_of(12).len == 4
+}
+test "a table as long as a field says" {
+  row[4] = 6
+  row[5] = 7
+  table.clear()
+  assert row[4] == 0 && row[5] == 7
 }
 ```
 
@@ -2342,7 +2391,7 @@ runtime index on []u8 requires 'if let' or '??'
 runtime index on []u8 requires 'if let' or '??'
 ```
 
-Nothing else narrows: a signed variable, a field or an element in memory (`p.at < 12`, `ids[1] < 12`), a global or a part of one, and a comparison with a value that has no range. What lies in memory and a global aren't narrowed since a call, or a write through any pointer that reaches it, could change them between the comparison and the use: copy one to a local before the comparison (`let i = row.n`) and compare that. (An unsigned field or element in memory has facts all the same: after `assert p.at < 12`, `buf[p.at]` is proven up to the next write to memory or call, and only where a `u32#12` is wanted does `p.at` need the local.) A signed number may be negative: cast it before the comparison to the unsigned type of its width (`let i = s as u32` for an `i32`, `as u64` for an `i64`), which makes a negative one too large, and compare that with a number of that type. An error at a use that the comparison would have proven of a variable says so, up to a write that may be of the place, and writes out the `let` where it is sure to fit. A range bounds from above only, so `assert n > 0` gives `n - 1` no range. It is a fact all the same: `n - 1` is then below all that `n` is at most, which proves an index or a range (**A sum that cannot wrap**, above), and gives nothing a type. Narrowing is of ranges only: neither an `if` nor an `assert` makes an optional plain (`assert p != none` leaves `p` a `?*T`: write `if let`). A `let` that copies a ranged field is a variable of the plain type, narrowed to the field's range, and narrows further like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
+Nothing else narrows: a signed variable, a field or an element in memory (`p.at < 12`, `ids[1] < 12`), a global or a part of one, and a comparison with a value that has no range. What lies in memory and a global aren't narrowed since a call, or a write through any pointer that reaches it, could change them between the comparison and the use: copy one to a local before the comparison (`let i = row.n`) and compare that. (An unsigned field or element in memory has facts all the same: after `assert p.at < 12`, `buf[p.at]` is proven up to the next write to memory or call, and only where a `u32#12` is wanted does `p.at` need the local.) A signed number may be negative: cast it before the comparison to the unsigned type of its width (`let i = s as u32` for an `i32`, `as u64` for an `i64`), which makes a negative one too large, and compare that with a number of that type. An error at a use that the comparison would have proven of a variable says so, up to a write that may be of the place, and writes out the `let` where it is sure to fit. A range bounds from above only, so `assert n > 0` gives `n - 1` no range. It is a fact all the same: `n - 1` is then below all that `n` is at most, which proves an index or a range (**A sum that cannot wrap**, above), and gives nothing a type. A comparison of an optional with `none` narrows by the same rule, to its plain form ([2.5](#25-pointer-types)). A `let` that copies a ranged field is a variable of the plain type, narrowed to the field's range, and narrows further like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
 
 **How long it lasts.** What a comparison says of a value is so when it runs, and what a `let` gives is so when it is given, so each lasts up to the first write that can have run since. A variable is written where it is the root of an assignment's target that assigns it or a part of it (`x = v`, `x += v`, `t.0 = v`), a name in a pattern that is assigned (`(i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). What the assignment computes is read before it, so `x = buf[x]` reads a narrowed `x`; from the end of the assignment on, `x` is of its declared type again, also after the block the assignment is in, or the branch, where that can go on there. What can have run since is what the order the code runs in says:
 
@@ -2595,7 +2644,7 @@ test "a number counted from 1 is moved to 0, then compared" {
 
 **At the host's edge.** A range in what the host gives, an export's parameter, a host import's result, an imported global or a value the host writes in an exported global, is a promise the host keeps, and one in memory behind a pointer is a promise both sides keep; nothing checks either ([What the host sees](#what-the-host-sees)): to take a value the host can't vouch for, take the plain type and narrow it. A module built with `--check-host` checks the range of an export's parameter and of a host import's result where it comes in, and traps where the host broke it.
 
-**A cast is a promise.** `x as u32#N` gives `x` the range with no check: it is how a program states a fact the compiler cannot see, or one that gives no type: `lib/fixedvec.ents` writes `(v.len - 1) as u32#n` after `assert v.len > 0` for the length it stores back, a `u32#(n + 1)`, where the index `v.buf[v.len - 1]` needs no cast ([A sum that cannot wrap](#ranged-integers)). A value outside the range is then used as if it were in it, and an index proven by it reads or writes past the array unchecked. Where the fact is not certain, compare instead, and let narrowing give the range.
+**A cast is a promise.** `x as u32#N` gives `x` the range with no check: it is how a program states a fact the compiler cannot see, or one that gives no type: `lib/fixedvec.ents` writes `(v.len - 1) as u32#n` after `assert v.len > 0` for the length it stores back, a `u32#(n + 1)`, where the index `v.buf[v.len - 1]` needs no cast ([A sum that cannot wrap](#ranged-integers)). A value outside the range is then used as if it were in it, and an index proven by it reads or writes past the array unchecked. **Only `encantis test` checks it:** there the cast traps, and the report names its type and place ([12.5](#125-running-tests)). A constant is known when the program is compiled, so a wrong promise about one is an error in every build: `9 as u32#4` is `cannot cast 9 to u32#4: it is 9, not below 4`. In a generic a number of it is such a constant in each instance, and the generic is refused where it is declared for a cast that no number makes right, as `n as u32#n`. Where the fact is not certain, compare instead, and let narrowing give the range.
 
 **Memory is typed, so a range in it holds.** A `*mut u32#8` takes only `u32#8` values (a `*mut u32#4` is no `*mut u32`, [Every Implicit Conversion](#every-implicit-conversion)), so a ranged field read through a pointer (`h.players`, with `players: u32#8`) has its range, and proves an index or bounds a fill as any ranged value does, with no check where it is loaded. What can put another value there is a pointer cast (`arena as *Header` over memory written as plain `u32`s, or an address made from a number) or the host: the cast is where the program takes the memory on trust, as `x as u32#N` takes a value, and the host keeps the ranges in what it shares ([What the host sees](#what-the-host-sees)).
 
@@ -2829,7 +2878,7 @@ func get(p: *u32) -> u32 => 1 + *p
 
 <!-- spec:end -->
 
-**An address from a number.** A plain pointer (`*T`, `*[N]T`, `*[!]T`, `[*]T`, mutable or not) is an address, and making one from a number takes a cast. Use `as` for a constant (`0x100 as *u8`) or an integer of up to 32 bits (`x as *u32`). A wider integer needs `to` to drop its high bits ([2.10](#explicit-casts)). For example, `let p: *u8 = 256` is `cannot assign int(256) to *u8: an address needs an explicit cast (256 as *u8)`. A slice is never a number: `cannot assign int(0) to []u8`. Address 0 is null, so no plain pointer is 0: the compiler places no data there ([9.0](#90-data-layout)), `data x @ 0` is refused ([3.2](#32-data-declarations-data)), and a host that gives 0 for a plain pointer traps where it comes in ([9.7](#97-traps)). Nor is a 0 cast to one: `0 as *u8` is an error where the compiler knows the value, as a literal, a `def`, constant arithmetic or a comptime number in an instance ([8.4](#84-instances)). It doesn't know every constant: `(1 < 0) as *u8` and `popcnt(0:u32) as *u8` are not caught. A generic is refused where it is declared only for a 0 that no number changes, and not for each of those: `(n * 0) as *u8` is refused there, `(n ^ n) as *u8` in its instances, and `(n % 2) as *u8` in an instance whose `n` is even. As with any constant, an instance is refused for one in a branch that it doesn't take: `if n == 0 { return none }`, then `return n as *u8`, is an error for an `n` of 0. A variable is not a constant, so cast a copy there: `let k = n`, then `return k as *u8`. Some ways still make one, and nothing refuses or checks them yet: a cast of an integer that is 0 when it runs; many-pointer arithmetic that reaches 0, `p - 1` with `p` at address 1; the `.ptr` of an empty slice, which may be 0; and a plain pointer in a global imported from the host, which is trusted to be one ([7.1](#host-imports)). A global declared with no value holds 0 until the program sets it, which `encantis test` checks ([3.3](#globals-with-no-value)). Such a pointer passes for a `?*T` as none. So a program with a pointer or slice has at least 1 page of memory: `memory 0` is refused there ([7.3](#73-memory-declarations)). Where "no pointer" is one of the values, the type is an optional, `?*T`, whose none is 0 (below). A global that is always set before it is read is declared with no value instead, `global words: [*]mut u32`.
+**An address from a number.** A plain pointer (`*T`, `*[N]T`, `*[!]T`, `[*]T`, mutable or not) is an address, and making one from a number takes a cast. Use `as` for a constant (`0x100 as *u8`) or an integer of up to 32 bits (`x as *u32`). A wider integer needs `to` to drop its high bits ([2.10](#explicit-casts)). For example, `let p: *u8 = 256` is `cannot assign int(256) to *u8: an address needs an explicit cast (256 as *u8)`. A slice is never a number: `cannot assign int(0) to []u8`. Address 0 is null, so no plain pointer is 0: the compiler places no data there ([9.0](#90-data-layout)), `data x @ 0` is refused ([3.2](#32-data-declarations-data)), and a host that gives 0 for a plain pointer traps where it comes in ([9.7](#97-traps)). Nor is a 0 cast to one: `0 as *u8` is an error where the compiler knows the value, as a literal, a `def`, constant arithmetic or a comptime number in an instance ([8.4](#84-instances)). It doesn't know every constant: `(1 < 0) as *u8` and `popcnt(0:u32) as *u8` are not caught. A generic is refused where it is declared only for a 0 that no number changes, and not for each of those: `(n * 0) as *u8` is refused there, `(n ^ n) as *u8` in its instances, and `(n % 2) as *u8` in an instance whose `n` is even. As with any constant, an instance is refused for one in a branch that it doesn't take: `if n == 0 { return none }`, then `return n as *u8`, is an error for an `n` of 0. A variable is not a constant, so cast a copy there: `let k = n`, then `return k as *u8`. A cast of an integer that is 0 when it runs makes one too, and only `encantis test` checks it: there it traps, at the cast ([12.5](#125-running-tests)). Some other ways still make one, and nothing refuses or checks them yet: many-pointer arithmetic that reaches 0, `p - 1` with `p` at address 1; the `.ptr` of an empty slice, which may be 0; and a plain pointer in a global imported from the host, which is trusted to be one ([7.1](#host-imports)). A global declared with no value holds 0 until the program sets it, which `encantis test` checks ([3.3](#globals-with-no-value)). Such a pointer passes for a `?*T` as none. So a program with a pointer or slice has at least 1 page of memory: `memory 0` is refused there ([7.3](#73-memory-declarations)). Where "no pointer" is one of the values, the type is an optional, `?*T`, whose none is 0 (below). A global that is always set before it is read is declared with no value instead, `global words: [*]mut u32`.
 
 <!-- spec:begin compile -->
 
@@ -3097,7 +3146,7 @@ cannot assign none to *u8: only an optional (?*T, ?[]T) has a none
 
 <!-- spec:end -->
 
-**Resolving.** An optional is used as its plain form only once it is resolved, and two things resolve one: `if let v = x { ... }`, which gives the plain value `v` in its first branch ([`if let` Bindings](#if-let-bindings)), and `x ?? fallback`, which is `x`'s value, or `fallback` where `x` is none ([The `??` Operator](#the--operator)). Until then nothing is read through it: indexing it (`q[0]`), dereferencing it (`p.*`), a member of it (`p.x`, `s.len`, `s.ptr`, a type view), a range of it, a loop over it, moving it (`p + 4`) and casting it to a number are all errors (`cannot index ?*[3]i32: it may be none — resolve it with 'if let' or '??' first`). It can be compared, as above, and passed where an optional is wanted.
+**Resolving.** An optional is used as its plain form only once it is resolved, and three things resolve one: `if let v = x { ... }`, which gives the plain value `v` in its first branch ([`if let` Bindings](#if-let-bindings)); `x ?? fallback`, which is `x`'s value, or `fallback` where `x` is none ([The `??` Operator](#the--operator)); and a comparison of a local variable with `none`, where the comparison says it is not none (below). Until then nothing is read through it: indexing it (`q[0]`), dereferencing it (`p.*`), a member of it (`p.x`, `s.len`, `s.ptr`, a type view), a range of it, a loop over it, moving it (`p + 4`) and casting it to a number are all errors (`cannot index ?*[3]i32: it may be none — resolve it with 'if let' or '??' first`). It can be compared, as above, and passed where an optional is wanted.
 
 <!-- spec:begin compile -->
 
@@ -3122,17 +3171,64 @@ test "if let and ?? give the plain pointer" {
 }
 ```
 
-A comparison with `none` asks and resolves nothing: it does not change the type of `x`, inside an `if` or after a guard, so `return 0 when p == none` leaves `p` a `?*u32`. An early exit on none is written with `if let ... else`, or with a fallback:
+A comparison with `none` resolves a local variable (a parameter, a `let`, or a part of one held in registers, `t.at` or `a[1]`) wherever `x != none` must have been true, or `x == none` false. It is the one rule by which a comparison narrows a range, with the same places and the same end (**Narrowing**, [2.2](#22-primitive-types)): on the right of an `&&`, in the branch of an `if`, in the body of a `while`, in the rest of a block after `return ... when p == none`, `if p == none { ... }` that leaves, or `assert p != none`, up to the first write of `p` that can have run since. There `p` is a `*T`, read, passed and copied as any other (`let q = p` is a `*T` too), and assigning to it still takes a `?*T`. A tuple or an array read whole keeps its type: after `assert t.at != none`, `t.at` is a `*T`, and `t` is still a `(at: ?*T, ...)`. The two have the same registers, so nothing runs but the comparison:
 
 ```ents
-func read(p: ?*u32) -> u32 {
-  return 0 when p == none
-  return p.*
+type Node = (next: ?*Node, value: u32)
+
+data tail: *Node = (none, 30)
+data head: *Node = (tail, 10)
+
+func value_of(n: ?*Node) -> u32 {
+  return 0 when n == none
+  return n.value                        // n is a *Node here
+}
+func total(first: ?*Node) -> (sum: u32) {
+  sum = 0
+  let at = first
+  while at != none {
+    sum += at.value
+    at = at.next                        // from here on at may be none again
+  }
+}
+func both(a: ?[]u8, b: ?[]u8) -> u32 {
+  assert a != none && b != none         // none is a trap
+  return a.len + b.len
+}
+func is_big(n: ?*Node) -> bool => n != none && n.value > 20
+
+test "a comparison with none" {
+  assert value_of(head) == 10 && value_of(none) == 0
+  assert total(head) == 40
+  assert both("ab", "c") == 3
+  assert is_big(tail) && !is_big(head) && !is_big(none)
+}
+```
+
+A global, and a field or an element in memory, are not resolved by a comparison, since a call or a write through a pointer could change them before they are read again: copy one to a local, or bind it with `if let`. After a write a comparison says nothing more:
+
+```ents
+type Node = (next: ?*Node, value: u32)
+
+func second(n: *Node) -> u32 {
+  return 0 when n.next == none
+  return n.next.value
+}
+func moved(n: ?*Node, other: ?*Node) -> u32 {
+  return 0 when n == none
+  n = other
+  return n.value
+}
+func either(a: ?*Node, b: ?*Node) -> u32 {
+  return 0 when a == none && b == none
+  return a.value
 }
 ```
 
 ```errors
-cannot dereference ?*u32: it may be none — resolve it with 'if let' or '??' first
+cannot use .value on ?*Node: it may be none — resolve it with 'if let' or '??' first. A comparison with none doesn't resolve n.next, a place in memory, since a call or a write through a pointer could change it: copy it to a local before the comparison, and compare that
+cannot use .value on ?*Node: it may be none — resolve it with 'if let' or '??' first. 'n' was compared with none, but 'n' is assigned on line 9: compare it again before this
+cannot use .value on ?*Node: it may be none — resolve it with 'if let' or '??' first
 ```
 
 No number is none, a plain slice has no none, and an optional is only ever equal or not to another of its type:
@@ -5176,7 +5272,7 @@ What a cast refuses:
 - **A function's name** to a number or an address: a function has no run-time value ([Function Types and Pointers](#function-types-and-pointers)).
 - **Between a wide integer and a float**: `cannot cast u128 to f64: not supported yet`. *Not implemented.* Cast through `u64` or `i64` where the value fits one.
 
-A cast to a ranged type (`x to u32#8`) takes what a cast to its plain type takes and gives the same value: with `x: u64`, `x to u32#8` keeps the low 32 bits, as `x to u32` does. It then gives that value the range with no check. It says the value is in range, and the compiler takes the program's word for it, as it does for a many-pointer's index. An index it proves is not bounds-checked, so a wrong one reads or writes past the array. Write it only where the value is known to be in range (the library's `FixedVec` writes `(v.len - 1) as u32#n` after `assert v.len > 0`); otherwise compare, which narrows the range and is the check ([Ranged Integers](#ranged-integers)).
+A cast to a ranged type (`x to u32#8`) takes what a cast to its plain type takes and gives the same value: with `x: u64`, `x to u32#8` keeps the low 32 bits, as `x to u32` does. It then gives that value the range with no check, except in `encantis test`, which checks the value it keeps ([12.5](#125-running-tests)). It says the value is in range, and the compiler takes the program's word for it, as it does for a many-pointer's index. An index it proves is not bounds-checked, so a wrong one reads or writes past the array. Write it only where the value is known to be in range (the library's `FixedVec` writes `(v.len - 1) as u32#n` after `assert v.len > 0`); otherwise compare, which narrows the range and is the check ([Ranged Integers](#ranged-integers)).
 
 <!-- spec:begin compile -->
 
@@ -5805,7 +5901,7 @@ test "a set is made with as, and read as its struct" {
 
 **A brand belongs to the module that declares it.** It is known by that module and its name there, so two modules' brands of one name and one type are two brands: where `ropes.ents` and `cells.ents` each declare `type RopeId = brand u32`, an id of one is no id of the other, and a module that declares a `RopeId` of its own has neither.
 
-A module exports a brand with `export type RopeId = brand u32`, by its name, and another module uses it only by importing it. The import writes the declaration again, as a function's import writes its signature ([7.1](#71-imports)), alone or in a group, and under the name of the module's choosing: `import "./ropes" "RopeId" type Rope = brand u32` is `ropes.ents`'s `RopeId`, called `Rope` here. A module imports a brand from the module that declares it, which every module that imports it agrees on, through any number of modules between: a module that imports `RopeId` and exports `func shelve(id: RopeId) -> RopeId` gives and takes `ropes.ents`'s ids. A module exports only the brands it declares.
+A module exports a brand with `export type RopeId = brand u32`, by its name, and another module uses it only by importing it. It is imported by its name, `import "./ropes" ("RopeId")`, or, under a name of the module's choosing, with its declaration written again, as for a function ([7.1](#71-imports)): `import "./ropes" "RopeId" type Rope = brand u32` is `ropes.ents`'s `RopeId`, called `Rope` here. A module imports a brand from the module that declares it, which every module that imports it agrees on, through any number of modules between: a module that imports `RopeId` and exports `func shelve(id: RopeId) -> RopeId` gives and takes `ropes.ents`'s ids. A module exports only the brands it declares.
 
 <!-- spec:begin compile -->
 
@@ -5821,8 +5917,7 @@ export func length(id: RopeId) -> u32 => id as u32
 // main.ents
 import "./ropes" (
   "RopeId" type Rope = brand u32
-  "new_rope" func new_rope() -> Rope
-  "length" func length(id: Rope) -> u32
+  "new_rope" "length"
 )
 
 export func f() -> u32 {
@@ -5880,7 +5975,7 @@ Where each declaration can stand:
 
 Anything else is a syntax error at its keyword: a `def`, `data`, `global` or `type` in a function body, a `global`, `type`, `enum`, `memory` or `export` in a test. `export` before a `func` in a body is a syntax error too (`export is written at module level: a function declared in a body cannot be exported`).
 
-**Order.** The declarations of a module can stand in any order. A function body sees every name of the module, declared above it or below it, and a type sees every type and `def` of the module wherever they are declared (`type Row = [n]u8` can come before `def n = 4`). A value worked out when the program is compiled sees only what is declared above it: the value of a `def`, the values of a `data` block and the initializer of a `global` can name the defs and the data declared before them, and a name declared further down is `unknown identifier`, followed by the declaration's own error: `def value must be a compile-time constant`, `global initializer must be a compile-time constant`, or `data 'xs' is laid out at compile time: its values must be constants`.
+**Order.** The declarations of a module can stand in any order. A function body sees every name of the module, declared above it or below it, and a type sees every type and `def` of the module wherever they are declared (`type Row = [n]u8` can come before `def n = 4`). A test sees the module as a function body does, in the `def`s and the `data` it declares too ([12.4](#124-declarations-in-a-test)). A value worked out when the program is compiled sees only what is declared above it: the value of a `def`, the values of a `data` block and the initializer of a `global` can name the defs and the data declared before them, and a name declared further down is `unknown identifier`, followed by the declaration's own error: `def value must be a compile-time constant`, `global initializer must be a compile-time constant`, or `data 'xs' is laid out at compile time: its values must be constants`.
 
 <!-- spec:begin compile -->
 
@@ -6115,6 +6210,28 @@ test "a def is its value, above its declaration too" {
   assert above() == below()
   assert above() == 1.00000011920928955078125   // the f32 nearest the literal
 }
+```
+
+<!-- spec:end -->
+
+So does a test, in its statements and in what it declares, and a type, where a sign before the name of a def of a written number is the number's, as it is below the def: `-tenth` is -0.1, which an `f32` rounds. The name of a def of a codepoint is the number, and no quote written there: it fills a `*u8`, where `'a'` is refused as no string ([Codepoint Literals](#codepoint-literals)).
+
+<!-- spec:begin compile -->
+
+```ents
+type Row = [(1.0:f32 * -tenth + 4.0:f32) to u32]u8   // -0.1 as an f32
+
+test "a test and a type see the defs below them" {
+  data cell = mut size
+  data initial: *u8 = letter
+  def twice = size * 2
+  cell.* += 1
+  assert cell.* == 5 && twice == 8 && initial.* == 97 && sizeof(Row) == 3
+}
+
+def size = 4
+def tenth = 0.1
+def letter = 'a'
 ```
 
 <!-- spec:end -->
@@ -10166,7 +10283,7 @@ Compound assignment combines an operation with assignment, on any target:
 
 The target is evaluated once, so `xs[next()] += 1` calls `next` one time. The result goes back into `x`, so `n` widens to the type of `x`, never the other way: with `total: u32` and `small: u8`, `total += small` is fine and `small += total` is an error (`cannot assign u32 to u8`): write `small += total as u8`. A shift count (`x <<= n`) can be any integer type, and the shift keeps `x`'s type: with `s: u8` and `n: u32`, `s <<= n` shifts and keeps the low 8 bits, as `s = s << n` does, since `s << n` is a `u8` ([4.2](#42-bitwise-operators)). A many-pointer takes `+=` and `-=` of a count of elements ([4.6](#46-pointer-operations)).
 
-The result has to fit a range `x`'s type carries ([Ranged Integers](#ranged-integers)), as in the plain `x = x op n`, whose `x` on the right is read with the range it has there (after `assert i < 5`, an `i: u32#16` takes `i += 11`): with `let i: u32#16 = k & 15`, `i &= 7`, `i >>= 1` and `i %= 9` keep it, while `i += 1` and `i *= 3` give a range past it (`cannot assign u32#17 to u32#16 (the result of '+=')`, `cannot assign u32#46 to u32#16 (the result of '*=')`), and `i -= 1`, `i <<= 1`, `i /= 2`, `i |= 1` and `i ^= 1` give a plain `u32` (`cannot assign u32 to u32#16 (the result of '-=')`): all are errors, since `buf[i]` on a `*[16]u8` is proven by the range. With a plain variable `n`, `i += n` is refused at `n` (`cannot assign u32 to u32#16`), and with a ranged one it is checked by the range of the sum, as `i *= n` is by the product's: with `n: u32#2`, `i *= n` keeps `i` a `u32#16`, and `i += n` can be 16. Either way `i` keeps the range it is declared with: after `i &= 7` it is still a `u32#16`. To step a ranged index, bring it back into range (`i = (i + 1) & 15`) or keep it in a plain `u32`. A `let` with no type, `let i = k & 15`, is such a plain `u32`: its range lasts up to its first assignment, a compound one too, and any result can be assigned to it ([Ranged Integers](#ranged-integers)).
+The result has to fit a range `x`'s type carries ([Ranged Integers](#ranged-integers)), as in the plain `x = x op n`, whose `x` on the right is read with the range it has there (after `assert i < 5`, an `i: u32#16` takes `i += 11`): with `let i: u32#16 = k & 15`, `i &= 7`, `i >>= 1`, `i /= 2` and `i %= 9` keep it, while `i += 1` and `i *= 3` give a range past it (`cannot assign u32#17 to u32#16 (the result of '+=')`, `cannot assign u32#46 to u32#16 (the result of '*=')`), and `i -= 1` where `i` may be 0, `i <<= 1`, `i |= 1` and `i ^= 1` give a plain `u32` (`cannot assign u32 to u32#16 (the result of '-=')`): all are errors, since `buf[i]` on a `*[16]u8` is proven by the range. With a plain variable `n`, `i += n` is refused at `n` (`cannot assign u32 to u32#16`), and with a ranged one it is checked by the range of the sum, as `i *= n` is by the product's: with `n: u32#2`, `i *= n` keeps `i` a `u32#16`, and `i += n` can be 16. Either way `i` keeps the range it is declared with: after `i &= 7` it is still a `u32#16`. To step a ranged index, bring it back into range (`i = (i + 1) & 15`) or keep it in a plain `u32`. A `let` with no type, `let i = k & 15`, is such a plain `u32`: its range lasts up to its first assignment, a compound one too, and any result can be assigned to it ([Ranged Integers](#ranged-integers)).
 
 <!-- spec:begin compile -->
 
@@ -10190,11 +10307,18 @@ func mix(h: u32, b: u8) -> u32 {
   return h
 }
 
+func toward_zero(i: u32#16) -> u32 {
+  i /= 2                        // at most 7
+  if i > 0 { i -= 1 }           // i is not 0, so it does not wrap
+  return counts[i]
+}
+
 test "compound assignment" {
   tally(17, 3)
   tally(1, 4)
   assert counts[1] == 7
   assert calls == 2
+  assert toward_zero(5) == 7    // counts[1]
   assert mix(0, 1) == 0x20003260
 }
 ```
@@ -10723,7 +10847,7 @@ When the left side is mutable (a `?*mut T`, a `?[]mut T`, or an index or range o
 
 #### `if let` Bindings
 
-`if let name = value { ... }` runs its first branch when `value` has a value, with `name` bound to it, or nothing where it is `_`: an optional pointer or slice that is not none, or an index ([4.7](#47-bounds-checked-indexing)) or range ([4.8](#48-slicerange-syntax)) that is in range. Otherwise it runs its `else` branch, if it has one. The binding has the plain type: a `*T` for a `?*T`, a `[]T` for a `?[]T`, the element for an index. With a variant pattern in the place of the name, `if let Grey(b) = c`, it tests an enum value for a variant instead ([Variant Patterns](#variant-patterns)). There is no `while let`: a chain of optional pointers is walked by a `loop` whose `if let` leaves it at none:
+`if let name = value { ... }` runs its first branch when `value` has a value, with `name` bound to it, or nothing where it is `_`: an optional pointer or slice that is not none, or an index ([4.7](#47-bounds-checked-indexing)) or range ([4.8](#48-slicerange-syntax)) that is in range. Otherwise it runs its `else` branch, if it has one. The binding has the plain type: a `*T` for a `?*T`, a `[]T` for a `?[]T`, the element for an index. With a variant pattern in the place of the name, `if let Grey(b) = c`, it tests an enum value for a variant instead ([Variant Patterns](#variant-patterns)). A chain of optional pointers is walked by a [`while let`](#while-let), or by the `loop` it stands for, whose `if let` leaves it at none:
 
 <!-- spec:begin compile -->
 
@@ -11900,6 +12024,7 @@ Used as a statement, an `if` has no value to agree on: its branches can end in a
 | Loop | Runs its body |
 |---|---|
 | `while condition body` | as long as the condition holds, tested before each pass |
+| `while let pattern = value body` | as long as the value matches, computed and tested before each pass ([`while let`](#while-let)) |
 | `for x in iterable body` | once for each number of a count, or for each element of an array or slice |
 | `loop body` | until a `break` or a `return` leaves it |
 
@@ -11932,6 +12057,77 @@ test "while and loop" {
   assert digits(0) == 1
   assert digits(4096) == 4
 }
+```
+
+<!-- spec:end -->
+
+#### `while let`
+
+`while let p = value { … }` runs its body as long as an `if let p = value` would run its branch, with the same names bound: an optional that is not none, an index or a range that is in range, or a variant of an enum ([5.1](#51-conditionals)). The value is computed again before each pass, one after a `continue` too. It is exactly `loop { if let p = value { … } else { break } }`, compiles to the same wasm, and needs no rule of its own: a `break` leaves it, a `continue` goes to the next test, and a name is seen in the body alone. It has no `elif` and no `else`.
+
+Like a `while` it may run no pass, so what the body alone assigns may be unassigned after it. A plain pointer is never none, so a `while let` over one is left only by a `break` or a `return`.
+
+<!-- spec:begin compile -->
+
+```ents
+type Node = (next: ?*Node, value: u32)
+
+func sum(at: ?*Node) -> (total: u32) {
+  total = 0
+  while let node = at {
+    total += node.value
+    at = node.next
+  }
+}
+
+enum Token { Number(value: u32) Skip End }
+
+data text = "12 7"
+
+// The token at p, of one digit.
+func token(p: u32) -> Token {
+  let c = text[p] ?? 0
+  return if c == 0 { End } elif c == ' ' { Skip } else { Number(c - '0') }
+}
+
+// The digits before the first space, added up.
+func first_word() -> (total: u32) {
+  let p: u32 = 0
+  total = 0
+  while let Number(value) = token(p) {
+    total += value
+    p += 1
+  }
+}
+
+// Where x is in xs, or xs.len.
+func find(xs: []u8, x: u8) -> (i: u32) {
+  i = 0
+  while let y = xs[i] {
+    break when y == x
+    i += 1
+  }
+}
+
+test "while let" {
+  let last: *Node = &(none, 3)
+  let first: *Node = &(last, 4)
+  assert sum(first) == 7
+  assert sum(none) == 0
+  assert first_word() == 3
+  assert find("lantern", 't') == 3
+  assert find("lantern", 'z') == 7
+}
+```
+
+```ents
+func f(n: u32) {
+  while let x = n { }
+}
+```
+
+```errors
+while let requires an optional expression or bounds-checked index
 ```
 
 <!-- spec:end -->
@@ -13502,12 +13698,13 @@ import "module" "name" Item
 
 import "module" (
   "name" Item
-  "name" Item
+  "name"                                       its name alone, from a source module only
   ...
 )
 
 Item = func local(parameters) -> results        a function; local and -> results may be left out
      | global local: Type                       a global
+     | def local                                a def, from a source module only
      | func Name(comptime parameters) -> type   a generic type, from a source module only
 ```
 
@@ -13515,6 +13712,7 @@ Item = func local(parameters) -> results        a function; local and -> results
 - The second string is the name the other side exports. `local` is the name the thing has in this module. The two may differ, so an import renames. Without a local name (`"now" func() -> f64`) the local name is the import's; one that is not an identifier, such as `"console.log"`, then cannot be called, so give it a local name. In WAT such an import is named with a `%` before its name, each character a WAT name cannot hold written as `%XX` (`$%console.log`, `$%two%20words`), a name no declaration has: a nested function `log` of a function `console` is `$console.log`.
 - The declaration is written as one in the module would be, without a body: a function's parameters and results as in [3.4](#34-functions) (a host function's parameters may be types without names, `func(i32, i32)`), a global's type after a colon, with no value.
 - The grouped form takes one or more items, one after another, with no commas between them, each with its name: `import "env" (func now() -> f64)` is `an import names what it imports: write '"now" func now(…)'`. An import, like a declaration, can span lines.
+- What another source file exports is imported by its name alone, `import "./util" ("add" "limit")`: what it is and its types are what that file declares ([Source modules](#source-modules)).
 - An import stands at module level, anywhere in the file, and its names are module-level names like those the module declares: they can be used above the import, and a `let` can take an imported function's, which it hides, but not an imported global's (`'width' is already declared in this scope`). An import inside a `test` block is part of the program only when the tests are built, and only for the files whose tests are run ([Tests](#12-tests)).
 
 A local name is one function, as a name the module declares is ([One Function per Name](#one-function-per-name)): two imports under one local name are an error (`'log' is already declared`), unless they import the same function of another source module again. The same import can be taken twice under two local names.
@@ -13585,7 +13783,9 @@ cannot assign to 'width': a global imported from the host is read-only
 
 A module string that starts with `./`, `../` or `/` names another source file: a path from the directory of the importing file (`/`: from the root of the file system), to which `.ents` is added unless it ends in `.ents`. What is imported is what that file exports ([7.2](#72-exports)), and the two are compiled into one wasm module: a call of an imported function is a direct `call`, and an imported global is the other module's global itself, read and written as any global is. Imported under two names it is one variable with two names: what is assigned to one is what the other reads.
 
-Each file is one module, however many modules import it and however they write its path, through a symbolic link too (the module is named by the path it was first read by): its globals and its data exist once in the program. Two files, the second importing the first under names of its own:
+Each file is one module, however many modules import it and however they write its path, through a symbolic link too (the module is named by the path it was first read by): its globals and its data exist once in the program.
+
+An import gives the name of what it takes, in quotes. The name alone, `"calls"`, is all it needs: a function, a global, a def, a generic, a generic type or a brand is imported as the other file declares it, under its own name. A declaration after the name, as a host import has, gives it another name here:
 
 <!-- spec:begin compile -->
 
@@ -13612,7 +13812,7 @@ test "count" {
 // main.ents
 import "./stats" (
   "count" func count_of(s: []u8, c: u8) -> u32
-  "calls" global calls: u32
+  "calls"
 )
 
 export func lines(text: []u8) -> u32 => count_of(text, '\n') + 1
@@ -13628,7 +13828,9 @@ test "lines" {
 
 <!-- spec:end -->
 
-The declaration an import writes is what a reader of the importing file sees, and what an editor knows of the function when it checks that file without the other (below), so it is written as the export is. When the program is checked, the types a function's import writes (of its parameters and results) and those a global's import writes are checked against the export's, and a difference is an error at the import that shows both: an import that writes `"tally" func tally(x: u32) -> u64` for an export `tally() -> u32` is `import 'tally' of './util' writes func(x: u32) -> u64, but the module exports func() -> u32`. Parameter names are not compared. An import can write `(a: u32)` for the parameter `(x: u32)`. What is imported is the export, with its own signature. If a function's signatures disagree, the checker reports the mismatch at each import that writes it, a second import of the same function in a file or a test block included, and checks the calls of each against the signature it wrote. The signature of a generic, and the parameters of a generic type, are not compared, but for the classes of a generic function's type parameters ([8.3](#83-requirements)), which a file checked alone holds its calls to: an import that writes `comptime T: type` for an export's `comptime T: ord` is `import 'larger' of './lib' writes comptime T: type, but the module declares comptime T: ord`, and one that leaves a type parameter out, or writes no comptime parameter at all, is an error too. Otherwise one that writes `"Bag" func Bag(comptime T: type, comptime U: type) -> type` for an export with one parameter is applied as the export is, `Bag(u32)`. The kind must match, and the name must be exported:
+A name alone is exactly that import with the declaration written out: the same wasm, the same errors. It goes in the parentheses, also where it is the only one, since without them the module's next declaration would read as its own: `import "./stats" "calls"` is ``a name imported alone goes in parentheses: import "./stats" ("calls")``. It is the thing's name in this module too, so it has to be one: `"max-items"` needs a declaration (`"max-items" def max_items`), and so does a type exported by a name that starts with a lower case letter, or anything else by one with an upper case letter. An editor shows the declaration where the name is hovered. A host import always writes its declaration, since only the host knows what the name is.
+
+A declaration an import does write is written as the export is. When the program is checked, the types a function's import writes (of its parameters and results) and those a global's import writes are checked against the export's, and a difference is an error at the import that shows both: an import that writes `"tally" func tally(x: u32) -> u64` for an export `tally() -> u32` is `import 'tally' of './util' writes func(x: u32) -> u64, but the module exports func() -> u32`. Parameter names are not compared. An import can write `(a: u32)` for the parameter `(x: u32)`. What is imported is the export, with its own signature. If a function's signatures disagree, the checker reports the mismatch at each import that writes it, a second import of the same function in a file or a test block included, and checks the calls of each against the signature it wrote. The signature of a generic, and the parameters of a generic type, are not compared, but for the classes of a generic function's type parameters ([8.3](#83-requirements)), which a file checked alone holds its calls to: an import that writes `comptime T: type` for an export's `comptime T: ord` is `import 'larger' of './lib' writes comptime T: type, but the module declares comptime T: ord`, and one that leaves a type parameter out, or writes no comptime parameter at all, is an error too. Otherwise one that writes `"Bag" func Bag(comptime T: type, comptime U: type) -> type` for an export with one parameter is applied as the export is, `Bag(u32)`. The kind must match, and the name must be exported:
 
 | Mistake | Error |
 |---|---|
@@ -13636,11 +13838,50 @@ The declaration an import writes is what a reader of the importing file sees, an
 | Types other than the export's | `import 'add' of './util' writes func(a: u32) -> u32, but the module exports func(a: u32, b: u32) -> u32` |
 | `func` for a global or a generic type | `'counter' in './util' is not a function` |
 | `global` for a function or a generic | `'add' in './util' is not a global` |
+| `def` for anything but a def | `'add' in './util' is not a def` |
 | `func Name(...) -> type` for anything but a generic type | `'add' in './util' is not a generic type` |
+| A name alone that can't be one here | `"max-items" can't be a name here: give it one in its declaration, as in "max-items" def its_name` |
+| A name alone of the host | `"log" of the host needs its declaration, as in "log" func log(x: i32): only the host knows what it is` |
 | A path that names no file | `Module not found: /home/me/app/util.ents` |
 | Modules that import each other, directly or through others | `Import cycle detected: a.ents → b.ents → a.ents` |
 
 The source modules of a program form a graph without cycles: when two modules need each other, what both need goes into a third that each imports.
+
+A `def` is imported as `"stone"`, or as `"stone" def rock` under another name: its value stays where it is declared, and the import is that constant. It stands wherever a def of the module can ([3.1](#31-definitions-def)), in a type above its import too, and each use is the value, as a use of a def of the module is: a literal where one is wanted (`data top = mut stone`, `&stone`), and the same wasm, with nothing in it for the export or the import. An untyped def takes the types its value takes where it is declared. The name is the importing module's: another declaration of it is an error, as for a def:
+
+<!-- spec:begin compile -->
+
+```ents
+// blocks.ents
+export def stone = 2
+export def width = 16
+export def cells = width * width
+export "limit" def max_items = 300
+```
+
+```ents
+// main.ents
+import "./blocks" (
+  "stone" "cells"
+  "limit" def most
+)
+
+data map = mut [0:u8; cells]
+data top = mut stone:u8
+
+export func is_solid(i: u32#cells) -> bool => map[i] == stone
+func room(items: u16) -> u16 => most - min(items, most)
+
+test "the constants of another file" {
+  map[7] = stone
+  assert is_solid(7) && !is_solid(8)
+  assert room(298) == 2 && top.* == 2
+}
+```
+
+<!-- spec:end -->
+
+The host has no def to give: `import "env" "x" def x` is `a host import cannot be a def: its value is known only to the host, so import a global`.
 
 Types are structural, so a struct type that two modules share is declared again (or written out) in each; a `type` is not imported. A brand is: it is its module's own, and an import writes its declaration again, `"RopeId" type RopeId = brand u32` ([2.13](#across-modules-and-at-the-host)).
 
@@ -13662,30 +13903,23 @@ import "../lib/set" (
 Each takes a name of its own, which can be its export name:
 
 ```ents
-import "../lib/set" (
-  "hash_u32" func hash_u32(k: u32) -> u32
-  "hash_u64" func hash_u64(k: u64) -> u32
-  "hash_bytes" func hash_bytes(k: []u8) -> u32
-)
+import "../lib/set" ("hash_u32" "hash_u64" "hash_bytes")
 
 export func mix(id: u32, at: u64, name: []u8) -> u32 => hash_u32(id) ^ hash_u64(at) ^ hash_bytes(name)
 ```
 
 <!-- spec:end -->
 
-A generic function is imported with its signature, comptime parameters included, and a generic type as the function it is, with no body: `func`, its upper-case name, its parameters and `-> type`. Both are the generics of the module that declares them ([8.8](#88-generics-across-modules)). A generic is renamed on import as a function is, which is how two libraries' generics of one name are used in one module: `lib/vec.ents` and `lib/fixedvec.ents` both have a `push`, and a generic's name is unique in its module, so a module that uses both imports one of them under another name:
+A generic function and a generic type are imported by their names too. Where one's declaration is written, a generic function's is its signature, comptime parameters included, and a generic type's the function it is, with no body: `func`, its upper-case name, its parameters and `-> type`. Both are the generics of the module that declares them ([8.8](#88-generics-across-modules)). A generic is renamed on import as a function is, which is how two libraries' generics of one name are used in one module: `lib/vec.ents` and `lib/fixedvec.ents` both have a `push`, and a generic's name is unique in its module, so a module that uses both imports one of them under another name:
 
 <!-- spec:begin compile -->
 
 ```ents
 import "../lib/fixedvec" (
-  "FixedVec" func FixedVec(comptime n: u32, comptime T: type) -> type
+  "FixedVec"
   "push" func fixed_push(comptime n: u32, comptime T: type, v: *mut FixedVec(n, T), x: T) -> bool
 )
-import "../lib/vec" (
-  "Vec" func Vec(comptime T: type) -> type
-  "push" func push(comptime T: type, v: *mut Vec(T), x: T)
-)
+import "../lib/vec" ("Vec" "push")
 
 data cells = mut [0:u32; 2]
 data recent: *mut FixedVec(2, u32) = mut (0, cells)
@@ -13705,11 +13939,11 @@ test "the fixed one fills up" {
 
 <!-- spec:end -->
 
-When a file is checked without the files it imports (the editor's web worker, a reference example), what an import writes is all there is of it: an imported function is the signature its import writes, and its calls are checked against that. A generic type is unknown there, and so is anything made of it: such a file lists no errors, and has one warning, `imported generic types are resolved only when the program is checked`. The command line and the desktop editor check the program, every module with the modules it imports.
+When a file is checked without the files it imports (the editor's web worker, a reference example), what an import writes is all there is of it: an imported function is the signature its import writes, and its calls are checked against that. A generic type is unknown there, and so is anything made of it, and so is a def's value: a file that imports one lists no errors, and has one warning, `imported generic types are resolved only when the program is checked` (`imported defs are ...`). So does a file that imports anything by its name alone (`imported names are ...`). The command line and the desktop editor check the program, every module with the modules it imports.
 
 ### 7.2 Exports
 
-`export` before a declaration gives it a name outside the module. What can be exported is a function, a global, the memory ([7.3](#73-memory-declarations)), a generic function or generic type, and a brand (`export type RopeId = brand u32`, by its own name, [2.13](#across-modules-and-at-the-host)), which other source modules can then import. `data`, `def` and an import cannot be exported (a syntax error), nor a `type` that is no brand (an error that says so): a module shares data through a function or a global that holds its address.
+`export` before a declaration gives it a name outside the module. What can be exported is a function, a global, the memory ([7.3](#73-memory-declarations)), a `def`, a generic function or generic type, and a brand (`export type RopeId = brand u32`, by its own name, [2.13](#across-modules-and-at-the-host)), which other source modules can then import. Defs, generics and brands are for source modules only: the wasm has no export of them. `data` and an import cannot be exported (a syntax error), nor a `type` that is no brand (an error that says so): a module shares data through a function or a global that holds its address.
 
 The export name is the declaration's own name, and `"memory"` for the memory. `export "name"` before the declaration gives another name, any string, also one with a double quote, a backslash or a character outside ASCII (so can the names an import writes), as long as it is UTF-8 text: a byte that is part of no character is refused (`export "a\x80"`: ``an export's name is UTF-8 text: \x80 is no character of it``); the declaration keeps its own name in the module. Each export name is used once in a module. Any two exports of one name are refused at the second, as where `export "f"` gives a function another one's name (``export name 'f' is used twice: give one an explicit name, as in export "f_2" func k(...)``). An exported global of several values is exported under the name of each part (`size_w` and `size_h` for `size` below), and those names count as its exports: beside it, `export func size_w()` is `export name 'size_w' is used twice`:
 
@@ -14018,7 +14252,7 @@ export func peek(p: u32) -> u32 => (p as *u32).*
 
 test "the loads read memory" {
   assert shade(Plain) == 0
-  assert peek(0) == 0
+  assert peek(8) == 0
 }
 ```
 
@@ -14115,7 +14349,7 @@ A **type parameter** is written `comptime T: type`. Its name starts with an uppe
 Rules:
 
 1. Comptime parameters may appear anywhere in the parameter list; by convention they come first, in the order a type writes them: a value parameter `n` before a type parameter `T`, as in `[n]T`. A parameter's type may mention any comptime parameter of the same function.
-2. `comptime` is only written in the parameter list of a named function declared with `func` at module level, and in the signature a source import writes for such a function ([7.1](#71-imports)). Every parameter of such a function has a name.
+2. `comptime` is only written in the parameter list of a named function declared with `func` at module level, and in the signature a source import may write for such a function ([7.1](#71-imports)). Every parameter of such a function has a name.
 3. A function with a comptime parameter is a *generic function*. It is not a value: it cannot be stored, passed as an argument, or exported to the host (`generic function 'larger' must be called`). It can only be called. Its name is unique in its module.
 4. A type parameter's name is its own: it is not the name of a type the module declares, before or after the function, and no two parameters of the function share a name.
 5. A generic function is checked where it is declared, whether or not anything calls it, and once: its parameter list by the rules above, what a comptime parameter may be (a type, an integer type or a function type, [8.9](#89-not-implemented)), the case of each comptime parameter's name ([8.6](#86-comptime-function-parameters), [8.7](#87-comptime-value-parameters)), that no parameter has a def's name ([3.4](#34-functions)), and its signature and body for every type its type parameters could be given, by what their classes allow ([8.3](#83-requirements)). One that is never called is checked all the same, and nothing is emitted for it. An instance checks only what depends on the numbers it is given: ranges, lengths and comptime arithmetic ([Errors in an instance](#errors-in-an-instance)).
@@ -14464,8 +14698,9 @@ func hash_bytes(k: []u8) -> (h: u32) {
 func eq_u32(a: u32, b: u32) -> bool => a == b
 func eq_bytes(a: []u8, b: []u8) -> bool {
   return false when a.len != b.len
+  let other = b[..a.len]
   for i, c in a {
-    return false when c != (b[i] ?? 0)
+    return false when c != other[i]
   }
   return true
 }
@@ -14489,8 +14724,9 @@ func hash_bytes(k: []u8) -> (h: u32) {
 func eq_u32(a: u32, b: u32) -> bool => a == b
 func eq_bytes(a: []u8, b: []u8) -> bool {
   return false when a.len != b.len
+  let other = b[..a.len]
   for i, c in a {
-    return false when c != (b[i] ?? 0)
+    return false when c != other[i]
   }
   return true
 }
@@ -15621,19 +15857,12 @@ test "trace" {
 
 ### 8.8 Generics Across Modules
 
-`export func larger(comptime T: ord, ...)` and `export func Vec(comptime T: type) -> type` make a generic importable by other source modules; to the host they give nothing. A source import names what it uses with its signature, as for any function ([7.1](#71-imports)), comptime parameters included, and a generic type as the function it is. An export name works for a generic as for any function ([7.2](#72-exports)): `export "biggest" func larger(comptime T: ord, ...)` and `export "Two" func Pair(comptime T: type) -> type` are imported as `"biggest"` and `"Two"`, under any local name the import gives, and `"larger"` is then `'larger' is not exported from './glib'`. A module beside the library of [`lib/`](../lib/README.md):
+`export func larger(comptime T: ord, ...)` and `export func Vec(comptime T: type) -> type` make a generic importable by other source modules; to the host they give nothing. A source import takes them by name, as any function, or with their declarations written ([7.1](#71-imports)). An export name works for a generic as for any function ([7.2](#72-exports)): `export "biggest" func larger(comptime T: ord, ...)` and `export "Two" func Pair(comptime T: type) -> type` are imported as `"biggest"` and `"Two"`, under those names or any the import gives, and `"larger"` is then `'larger' is not exported from './glib'`. A module beside the library of [`lib/`](../lib/README.md):
 
 ```ents
 // main.ents, next to lib/
-import "./lib/stack" (
-  "mark" func mark() -> u32
-  "reset" func reset(m: u32)
-)
-import "./lib/vec" (
-  "Vec" func Vec(comptime T: type) -> type
-  "vec" func vec(comptime T: type, cap: u32) -> *mut Vec(T)
-  "push" func push(comptime T: type, v: *mut Vec(T), x: T)
-)
+import "./lib/stack" ("mark" "reset")
+import "./lib/vec" ("Vec" "vec" "push")
 
 // How many of 0 to n - 1 are odd.
 export func odd(n: u32) -> u32 {
@@ -15649,7 +15878,7 @@ export func odd(n: u32) -> u32 {
 }
 ```
 
-What a generic's import writes is not compared with the export, but for the classes of its type parameters: the generic is the one the other module declares, with its own signature, and calls are checked against that ([7.1](#71-imports)).
+What a generic's import writes, where it writes a declaration, is not compared with the export, but for the classes of its type parameters: the generic is the one the other module declares, with its own signature, and calls are checked against that ([7.1](#71-imports)).
 
 **An instance belongs to the module that declares the generic**, whichever module asks for it: its body's names are that module's names, its errors are reported against that module's source, and its code is emitted with that module's functions. A second module that also pushes to a `Vec(u32)` uses the same instance: the program has one `push<u32>`. A generic type applied in another module is the type its body gives, as in its own. A value argument is computed in the module that writes it, with that module's `def`s.
 
@@ -15659,15 +15888,8 @@ What a generic's import writes is not compared with the export, but for the clas
 
 ```ents
 // cells.ents, next to lib/
-import "./lib/stack" (
-  "mark" func mark() -> u32
-  "reset" func reset(m: u32)
-)
-import "./lib/set" (
-  "Set" func Set(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> type
-  "hashset" func hashset(comptime K: type, bits: u32, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> *mut Set(K, hash, eq)
-  "add" func add(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, s: *mut Set(K, hash, eq), k: K) -> bool
-)
+import "./lib/stack" ("mark" "reset")
+import "./lib/set" ("Set" "hashset" "add")
 
 type Cell = (x: i32, y: i32)
 
@@ -17073,7 +17295,7 @@ A few operations are calls of a function that the compiler adds to the module, o
 - `$__mul_hi`, for `mul_hi` ([10.2](#102-integer-builtins));
 - `$__w…`, one for each operation on a wide integer (`u128` to `u512`) that the program uses: arithmetic, shifts and rotations, the comparisons `<`, `<=`, `>` and `>=`, negation, `min`, `max`, `abs`, sign extension, and the store of one into an array literal. `&`, `|`, `^`, `~`, `==` and `!=` are written in place, one `i64` instruction for each limb (`==` joins the limbs' `i64.eq`s with `i32.and`), where each operand is a variable, a field or a constant; with an operand that is a call or another computed value they are a `$__w…` call too;
 
-`encantis test` compiles each `test` block as a function of its own, and imports `__assert_fail` from the module `test`: there a false `assert` calls it with the source position before it traps, so the runner can say where. The position is the offset of the `assert` in its file, passed as a constant: nothing is laid out for it. There too, each read of a plain pointer in a global that has no value ([3.3](#globals-with-no-value)) is tested for 0 first, and calls it with a negative number, which says which read it is. A program built otherwise has none of this.
+`encantis test` compiles each `test` block as a function of its own, and imports `__assert_fail` from the module `test`: there a false `assert` calls it with the source position before it traps, so the runner can say where. The position is the offset of the `assert` in its file, passed as a constant: nothing is laid out for it. There too, each read of a plain pointer in a global that has no value ([3.3](#globals-with-no-value)) is tested for 0 first, and calls it with a negative number, which says which read it is. So is a cast to a ranged type or of a number to a plain pointer, whose value goes through a function (`$__cast_below_i32`, `$__cast_not_0`) that tests it and gives it back. A program built otherwise has none of this.
 
 ---
 
@@ -17399,7 +17621,7 @@ argument 1 of 'apply' must be the name of a function: k is a comptime function p
 
 `encantis test file.ents` checks the module with its tests, compiles it, starts one instance of it and runs its tests in the order they are written. Given a directory, it does this for every `.ents` file under it, each the entry of a program of its own: a module that two of them import starts afresh for each, and the files run in no set order. Only the tests of the files named are run, not those of the modules they import.
 
-A test passes when its statements run to their end (or to a `return`). It fails when an `assert` in it is false or when anything it calls traps: a false `assert` in a function, an import the test host does not provide (below), a division by zero, an access past the end of memory, a read of a global that is not set (below). Each test is reported on a line of its own, a failing `assert` of the test's own statements with its file, line and source, such a read with these and the global's name, any other trap with what the engine says of it (`RuntimeError: Division by zero`), and a summary follows. Were the last `assert` of `no rows` above `assert strip(0) == 1`, in a file `area.ents`, `encantis test area.ents` would print:
+A test passes when its statements run to their end (or to a `return`). It fails when an `assert` in it is false or when anything it calls traps: a false `assert` in a function, an import the test host does not provide (below), a division by zero, an access past the end of memory, a read of a global that is not set or a cast that is not true (both below). Each test is reported on a line of its own, a failing `assert` of the test's own statements with its file, line and source, such a read with these and the global's name, such a cast with these and its type, any other trap with what the engine says of it (`RuntimeError: Division by zero`), and a summary follows. Were the last `assert` of `no rows` above `assert strip(0) == 1`, in a file `area.ents`, `encantis test area.ents` would print:
 
 ```text
   pass: a square
@@ -17449,6 +17671,40 @@ test "first" {
 test "second" {
   assert next() == 9      // ready is true, and gen is still set
 }
+```
+
+<!-- spec:end -->
+
+**Casts that are not true.** Two casts say something of their value that no other build checks: one to a ranged type, that it is in the range ([2.1](#ranged-integers)), and one of a number to a plain pointer, that it is not 0 ([2.5](#25-pointer-types)). Here each traps where that is wrong, whatever is done with the value, and the report names the cast's type and place:
+
+```text
+  FAIL: past the table
+         pick.ents:3: the cast to u32#4 is not true: the value is 4 or more: func pick(x: u32) -> u32 => table[x as u32#4]
+```
+
+What is checked is what the cast gives: `x to u32#4` keeps the low 32 bits of a `u64`, and those have to be below 4. A cast in a function, a generic's instance or an inline function is checked wherever the tests reach it, in any module of the program. A constant outside the range is an error before any test runs. A cast of one pointer to another, such as one to a `*[4]u32#4`, is not checked: it takes what is in the memory on trust.
+
+<!-- spec:begin compile -->
+
+```ents
+data table = [10:u32, 20, 30, 40]
+
+func pick(x: u32) -> u32 => table[x as u32#4]
+func low(x: u64) -> u32#4 => x to u32#4
+
+test "casts that are true" {
+  assert pick(3) == 40
+  assert low(4294967298) == 2      // the low 32 bits are 2
+}
+```
+
+```ents
+func over() -> u32#4 => 9 as u32#4
+func cut() -> u32#4 => (4294967299:u64) to u32#4      // the low 32 bits are 3
+```
+
+```errors
+cannot cast 9 to u32#4: it is 9, not below 4
 ```
 
 <!-- spec:end -->
@@ -17572,7 +17828,7 @@ test "only declares" {
 
 ## 13. The Library
 
-The directory `lib/` holds modules written in Encantis for what most programs need: text input and output over WASI, parsing bytes, a bump allocator, and containers. They are source files: a program imports from them by relative path, restating each signature it uses ([7.1](#71-imports)), or copies a file next to its own. [`lib/README.md`](../lib/README.md) and the comments of each file give more detail.
+The directory `lib/` holds modules written in Encantis for what most programs need: text input and output over WASI, parsing bytes, a bump allocator, and containers. They are source files: a program imports what it uses of them by relative path and name ([7.1](#71-imports)), or copies a file next to its own. [`lib/README.md`](../lib/README.md) and the comments of each file give more detail.
 
 ### 13.1 Importing a Library Module
 
@@ -17581,21 +17837,10 @@ A program in a directory beside `lib/`, which reads numbers one to a line and gi
 <!-- spec:begin compile -->
 
 ```ents
-import "../lib/stack" (
-  "mark" func mark() -> u32
-  "reset" func reset(m: u32)
-)
-import "../lib/vec" (
-  "Vec" func Vec(comptime T: type) -> type
-  "vec" func vec(comptime T: type, cap: u32) -> *mut Vec(T)
-  "push" func push(comptime T: type, v: *mut Vec(T), x: T)
-  "items_mut" func items_mut(comptime T: type, v: *mut Vec(T)) -> []mut T
-)
-import "../lib/sort" "sort" func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool)
-import "../lib/text" (
-  "next_line" func next_line(s: []u8) -> (line: []u8, rest: []u8)
-  "parse_u64" func parse_u64(s: []u8) -> (value: u64, rest: []u8, ok: bool)
-)
+import "../lib/stack" ("mark" "reset")
+import "../lib/vec" ("Vec" "vec" "push" "items_mut")
+import "../lib/sort" ("sort")
+import "../lib/text" ("next_line" "parse_u64")
 
 func ascending(a: u64, b: u64) -> bool => a < b
 
@@ -17624,7 +17869,7 @@ test "the median of three numbers" {
 
 <!-- spec:end -->
 
-Each import names the module by its path from the importing file, without `.ents`, and lists what it uses: the name the module exports, in quotes, then the declaration. A generic function is imported with its comptime parameters, and a generic type as the function it is (`func Vec(comptime T: type) -> type`, [8.8](#88-generics-across-modules)). Each of the library's generics is compiled once for each type it is used with: `vec(u64, 16)` and `xs.push(value)` are a `vec` and a `push` for `u64`, and `sorted.sort(ascending)` a `sort` that calls `ascending` directly. `let scope = mark()` and `defer reset(scope)` free what the function allocates on the stack, on every way out of it.
+Each import names the module by its path from the importing file, without `.ents`, and lists what it uses by the names the module exports, in quotes, generics and generic types ([8.8](#88-generics-across-modules)) included. Each of the library's generics is compiled once for each type it is used with: `vec(u64, 16)` and `xs.push(value)` are a `vec` and a `push` for `u64`, and `sorted.sort(ascending)` a `sort` that calls `ascending` directly. `let scope = mark()` and `defer reset(scope)` free what the function allocates on the stack, on every way out of it.
 
 What a program gets of a library module: a generic is in the program only for the types it is used with, so a container costs what the same code written for one type would. The ordinary functions and the data of an imported module are in the program whether it uses them or not, as for any module: `stack.ents` brings its 256 KiB stack (zeros, which take no bytes in the `.wasm` file, [9.0](#90-data-layout)) and five functions, which `vec.ents`, `set.ents`, `map.ents` and `sort.ents` all import; `set.ents` brings its twelve `hash` and `eq` functions, and `map.ents` those too. `fixedvec.ents`, `ring.ents` and `bits.ents` hold generics only and import nothing. A module's tests are never part of a program that imports it.
 
@@ -17650,14 +17895,8 @@ For programs that a WASI host runs, such as `encantis run`. The program exports 
 <!-- spec:begin compile -->
 
 ```ents
-import "../lib/io" (
-  "read_all" func read_all(buf: []mut u8) -> []u8
-  "print_u64" func print_u64(n: u64)
-)
-import "../lib/text" (
-  "next_line" func next_line(s: []u8) -> (line: []u8, rest: []u8)
-  "parse_u64" func parse_u64(s: []u8) -> (value: u64, rest: []u8, ok: bool)
-)
+import "../lib/io" ("read_all" "print_u64")
+import "../lib/text" ("next_line" "parse_u64")
 
 export memory
 
@@ -17726,12 +17965,7 @@ What `alloc` and `alloc_n` give is not written yet, and holds what was there bef
 
 ```ents
 // beside lib/
-import "./lib/stack" (
-  "mark" func mark() -> u32
-  "reset" func reset(m: u32)
-  "zeroed_one" func zeroed_one(comptime T: type) -> *mut T
-  "alloc_n" func alloc_n(comptime T: type, n: u32) -> []mut T
-)
+import "./lib/stack" ("mark" "reset" "zeroed_one" "alloc_n")
 
 // The bits set at each of the four low places, over all of the bytes
 func count(bits: []u8) -> [4]u32 {
@@ -17770,13 +18004,7 @@ Freed memory keeps what it held until it is allocated again, so a program that r
 
 ```ents
 // beside lib/
-import "./lib/stack" (
-  "mark" func mark() -> u32
-  "reset" func reset(m: u32)
-  "alloc" func alloc(n: u32) -> u32
-  "checks_on" func checks_on() -> u32
-  "all_freed" func all_freed(start: u32)
-)
+import "./lib/stack" ("mark" "reset" "alloc" "checks_on" "all_freed")
 
 // A pointer to freed memory: a mistake.
 func half(x: f32) -> *f32 {
@@ -17821,11 +18049,15 @@ A release build of a program that only tests with them is the build without them
 |---|---|
 | `vec(comptime T: type, cap: u32) -> *mut Vec(T)` | An empty Vec with room for `cap` elements (at least one) |
 | `push(comptime T: type, v: *mut Vec(T), x: T)` | Adds `x` at the end. When it is full, one at the top of the stack grows in place; any other is copied to storage twice its size |
+| `reserve(comptime T: type, v: *mut Vec(T), n: u32)` | Makes room for `n` more elements, so that the next `n` are pushed without allocating. Where there is less, it allocates just that much, in place or by copying |
+| `push_within(comptime T: type, v: *mut Vec(T), x: T) -> bool` | Adds `x` at the end if there is room, and never allocates; false, with nothing changed, when it is full |
 | `pop(comptime T: type, v: *mut Vec(T)) -> T` | Takes the last element off. Traps when there is none |
 | `last(comptime T: type, v: *Vec(T)) -> T` | The last element. Traps when there is none |
-| `items(comptime T: type, v: *Vec(T)) -> []T` | The elements, valid until the next push |
+| `items(comptime T: type, v: *Vec(T)) -> []T` | The elements, valid until the next push or reserve, which may move them |
 | `items_mut(comptime T: type, v: *mut Vec(T)) -> []mut T` | The same, to change in place |
 | `clear(comptime T: type, v: *mut Vec(T))` | Empties it and keeps its storage |
+
+What a `push` or a `reserve` allocates is in the innermost open scope of the stack ([13.4](#134-stack-a-bump-allocator)), and is freed with it. So a Vec of an outer scope needs its room before the mark of a scope it is pushed in: `v.reserve(n)`, then `mark()`, then `assert v.push_within(x)`, which traps where the room was not enough and never allocates.
 
 An element type that is a fixed array lies in place ([Nesting](#nesting)): a `Vec([3]i32)` holds rows of three, 12 bytes each, and pushes a `[3]i32`.
 
@@ -18047,8 +18279,9 @@ data planets: *[4]Planet = [("Mercury", 0), ("Venus", 0), ("Earth", 1), ("Mars",
 
 func same(a: []u8, b: []u8) -> bool {
   return false when a.len != b.len
+  let other = b[..a.len]
   for i, c in a {
-    return false when c != (b[i] ?? 0)
+    return false when c != other[i]
   }
   return true
 }
@@ -18181,7 +18414,7 @@ The plan is to compile such a function and run it, as the module itself would ru
 
 **Not implemented:** `module` and `use` are syntax errors.
 
-Source modules ([7.1](#71-imports)) import the functions, globals and generics another file exports, each by its signature, and a type is declared again where it is used. A module system would import a module's names without restating them:
+Source modules ([7.1](#71-imports)) import what another file exports by path and name, but for a type that is no brand, which is declared again where it is used. A module system would name modules, share their types, and import a module whole:
 
 ```ents
 // In math/vector.ents
@@ -18196,7 +18429,7 @@ use math.vector (Vec3, dot)
 use math.vector as vec
 ```
 
-**Why:** Larger projects split their code across files, and restating every signature at each import is what that costs without one.
+**Why:** Larger projects split their code across files, and declaring the types they share again in each is what that costs without one.
 
 ### 15.4 Operator Overloading via Method Calls
 

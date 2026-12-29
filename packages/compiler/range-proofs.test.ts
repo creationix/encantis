@@ -47,6 +47,67 @@ function same(copy: string, ...before: string[]): boolean {
   return check.lengthChecked.size === 0
 }
 
+// The two are read one after the other, and a call between them may write what
+// both read: they are then not one number, though they are written alike
+describe('a call that writes what an expression reads twice', () => {
+  const f = (type: string, set: string, value: string) => errs(`export func f(n: u32#17) -> ${type} {
+    func get() -> [*]mut u8 { ${set}  return row.ptr }
+    return ${value}
+  }`)
+  const CASES: [string, string, string][] = [
+    ['a difference', 'u32#17', 'n - get()[..n].len'],
+    ['a range', 'u32', 'row[n..get()[..n].len].len'],
+    ['a range of a slice made of it', 'u32', 'row[..n][get()[..n].len..].len'],
+    ['an index that cancels', 'u8', 'row[2 * n - n - get()[..n].len]'],
+    ['an index in a block', 'u8', 'row[n - (if n > 3 { get() } else { row.ptr })[..n].len]'],
+  ]
+  test('but one in a branch that leaves, which no value is computed after', () => {
+    const range = (leaves: string) => errs(`export func f(n: u32#17, b: bool) -> u32 => row[n..(if b { n = 0  ${leaves} } else { row.ptr })[..n].len].len`)
+    expect(range('return 0')).toEqual([])
+    expect(range('row.ptr').length).toBe(1)
+  })
+  for (const [name, type, value] of CASES) {
+    test(name, () => {
+      expect(f(type, 'n = 2', value).length).toBe(1)
+      expect(f(type, '', value)).toEqual([])
+    })
+  }
+})
+
+// What a write writes is known by the type of its variable, whenever it is
+// first asked what is written: a call before the `let` asks before the
+// variable is declared
+describe('a write through a slice declared later writes no length of it', () => {
+  const f = (...lines: string[]) => errs(`export func f(${PARAMS}) {\n${lines.join('\n')}\n}`)
+  const LOOP = 'for k in n { xs[k] = 0 }'
+  test('after a call, a reassigned count, and in a nested function', () => {
+    for (const lines of [
+      ['let n = p.used', 'call()', 'let xs = d[..n]', LOOP],
+      ['let n = p.used', 'call()', 'let xs = d[..n]', 'for k in n { call()  xs[k] = 0 }'],
+      ['let n = a', 'n += 1', 'let xs = d[..n]', LOOP],
+      ['let n = a', 'n += 1', 'let m = n', 'let xs = d[..m]', 'for k in m { xs[k] = 0 }'],
+      ['let n = p.used', 'call()', 'if a > 3 { let xs = d[..n]', `${LOOP} }`],
+      ['let n = s.len', 'let xs = d[..n]', 'func inner() -> u8 { for k in n { return xs[k] }  return 0 }', 'for k, x in s { xs[k] = x }'],
+      ['let n = p.used', 'call()', 'let r = (xs: d[..n], m: n)', 'for k in r.xs.len { r.xs[k] = 0 }'],
+    ]) expect({ lines, errors: f(...lines) }).toEqual({ lines, errors: [] })
+  })
+
+  test('and one of the slice, its length or its count still ends the proof', () => {
+    for (const lines of [
+      ['let n = p.used', 'call()', 'let xs = d[..n]', 'for k in n { xs[k] = 0  xs = s }'],
+      ['let n = p.used', 'call()', 'let xs = d[..n]', 'for k in n { xs = s  xs[k] = 0 }'],
+      ['let n = p.used', 'call()', 'let xs = d[..n]', 'n = 90', LOOP],
+      ['let n = p.used', 'call()', 'let xs = d[..n]', 'for k in n { xs[k] = 0  xs.len = 0 }'],
+      ['let n = p.used', 'call()', 'let xs = d[..n]', 'p.used = 90', 'for k in p.used { xs[k] = 0 }'],
+      ['let n = p.used', 'call()', 'let r = (xs: d[..n], m: n)', 'for k in r.xs.len { r.xs[k] = 0  r.xs = s }'],
+      ['let n = p.used', 'call()', 'let r = (xs: d[..n], m: n)', 'for k in r.xs.len { r.xs[k] = 0  r = (s, 1) }'],
+      // (an array in registers holds its elements)
+      ['let n = p.used', 'call()', 'let v = [a, b]', 'assert v[0] < s.len', 'for _ in 2 { s[v[0]] = 0  v[0] = 99 }'],
+      ['let n = p.used', 'call()', 'let xs = d[..n]', 'func swap() { xs = s }', 'for k in n { swap()  xs[k] = 0 }'],
+    ]) expect({ lines, refused: f(...lines).length > 0 }).toEqual({ lines, refused: true })
+  })
+})
+
 describe('two compared variables prove the range between them (#657)', () => {
   test('a let of a tuple or of a generic\'s result says how to hold a range that may be none', () => {
     const start = `func gen(comptime T: type, v: T) -> T => v\nexport func f(${PARAMS}) {\nassert a <= b && b <= 16\n`
@@ -102,6 +163,26 @@ describe('two compared variables prove the range between them (#657)', () => {
     expect(proves('row[a..a + c]', 'assert a + c <= 16')).toBe(false)
     expect(proves('row[a + 1..b]', 'assert a < b && b <= 16')).toBe(false)
     expect(proves('row[a..b]', 'let e = a + c', 'assert b <= 16', 'assert a <= e && e <= b')).toBe(false)
+  })
+
+  // `let n = p.used`, then a range up to `n`: its length is `n`, whatever is
+  // written to memory after
+  test('a slice as long as a local copy of what is in memory, past a write to memory', () => {
+    const lets = ['let n = p.used', 'let xs = d[0..n]']
+    for (const write of ['p.used = 3', 'd[0] = 1', 'call()', 'count = 2']) {
+      expect([write, proves('xs[..b]', ...lets, write, 'assert b <= n')]).toEqual([write, true])
+      expect([write, proves('xs[..b]', ...lets, 'assert b <= n', write)]).toEqual([write, true])
+      // (not of the place in memory, which may be another number now)
+      expect([write, proves('xs[..b]', ...lets, write, 'assert b <= p.used')]).toEqual([write, write === 'count = 2'])
+    }
+    for (const write of ['n = 40', 'xs = row', 'xs.len = 2', 'if c == 1 { n += 1 }']) {
+      expect([write, proves('xs[..b]', ...lets, write, 'assert b <= n')]).toEqual([write, false])
+    }
+    expect(proves('xs[..b]', 'let n = count', 'let xs = d[0..n]', 'call()', 'assert b <= n')).toBe(true)
+    // the loop over a table whose size is a field beside it, which it writes
+    const table = 'let n = p.used  let xs = d[0..n]  let ys = d[n..n + n]'
+    expect(errs(`export func f(${PARAMS}) { ${table}  for k in n { xs[k] = 1  p.cap = k } }`)).toEqual([])
+    expect(errs(`export func f(${PARAMS}) { ${table}  for k in n { xs[k] = 1  n += 1 } }`)).toHaveLength(1)
   })
 
   test('not signed ones, or a global', () => {
@@ -457,6 +538,9 @@ describe('two lengths that are one sum are not compared (#642)', () => {
     }
     expect(same('loop { d[a..e] = s  a += 1 }', 'let e = a + s.len')).toBe(false)
     expect(same('e = e + 1\nd[..e] = q[..e + 1]', 'let e = a')).toBe(false)
+    // Also where it was given a variable that was given a sum: each lasts by itself
+    expect(same('d[n..e] = s', 'let n = p.used', 'let e = n + s.len', 'call()')).toBe(true)
+    expect(same('d[n..e] = s', 'let n = p.used', 'let e = n + s.len', 'call()', 'n = 1')).toBe(false)
     // What a slice was given
     expect(same('d[c..c + b - a] = r', 'let r = q[a..b]')).toBe(true)
     expect(same('d[c..c + b - a] = r', 'let r = q[a..b]', 'a = 1')).toBe(false)

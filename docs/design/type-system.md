@@ -31,6 +31,7 @@
 | Effects (§5.11) | ~~**E1:** inferred effects with no syntax~~ Removed (§5.20) until a rule needs them |
 | Inference (§5.21) | **Literal types.** Concrete operands agree, every literal value must fit and destinations only widen. |
 | Simplification pass (§5.20) | **Address 0 is null:** `?*T` is 4 bytes with 0 for none, and `!*T`, `nullable` and the tagged `?*T` are gone. **No counted arrays** (`*[#]T`). **An unproven index traps** unless proven (still an error under `--checks none`). **Globals always take a value.** **Linear types deferred** past the Rust rewrite. **No effects** (2026-12-10) |
+| Proofs and memory safety (§5.22) | **Facts combine:** from `a <= b` and `b <= c`, `a <= c`, and `min(a, b)` is at most each. **Tests check a cast to a range.** No bound on a raw pointer, no `requires` or `ensures`, no checked cast into a range, no test parameters. Returning freed memory stays with `checks_on()` for now, and linear marks aren't scheduled (2026-12-28) |
 
 **Why it comes first:** three of the eight patterns in #367 that made the TypeScript compiler fragile are type-inference problems:
 - speculative checks that write and then undo;
@@ -961,6 +962,28 @@ This replaces "a plain pointer is never 0" (§9 rule 5).
 A `let` fixes its type where it is declared. A `def` can keep a literal type. A range proof such as the one from `x & 3` can justify an index until the variable's first write. It never changes the variable's type.
 
 The solver and alternatives below are historical. §5.21 replaces their inference rules.
+
+### 5.22 Proofs and memory safety
+
+**Decided by the owner on 2026-12-28,** on the [review page](../../review/memory-proofs.md), which has the options, the measurements and what the agents' reports corrected. The second change is implemented. The first is made in the Rust compiler alone.
+
+**Two changes:**
+
+- **Facts combine.** From `a <= b` and `b <= c`, `a <= c`, and `<` where either is `<`. `==` counts as `<=` both ways, and `min(a, b)` of unsigned numbers is at most each of them. The numbers are compared as they are and no sum is rearranged, since a sum may wrap. What is concluded holds only while every fact it came from does. This replaces "nor are two facts put together, but through a number" in the reference. It holds for ranges as for indexes: one that becomes proven is the plain pair, with the corner at address 0 that every proven range has ([#764](https://github.com/creationix/encantis/issues/764)). ([#790](https://github.com/creationix/encantis/issues/790), [#818](https://github.com/creationix/encantis/issues/818))
+- **`encantis test` checks a cast to a range,** at the cast, on the value after it is converted. The same holds for a cast of a number to a plain pointer, which must not be 0. No other build changes. ([#800](https://github.com/creationix/encantis/issues/800))
+
+**Left as it is:**
+
+- **No bound on a raw pointer** ([#816](https://github.com/creationix/encantis/issues/816)). A slice in a local, `b.offsets[0..n]`, says the same and compiles to the same bytes.
+- **No facts across a call** ([#793](https://github.com/creationix/encantis/issues/793), [#817](https://github.com/creationix/encantis/issues/817)). If they come, `requires` and `ensures` are one design, for the Rust checker.
+- **No checked cast into a range** ([#805](https://github.com/creationix/encantis/issues/805)). A comparison narrows the variable.
+- **No parameters on a test** ([#794](https://github.com/creationix/encantis/issues/794)). A loop tries every value.
+
+**Later:**
+
+- **An index that only goes down** ([#789](https://github.com/creationix/encantis/issues/789)) waits for the Rust checker, as it needs a fact that survives a write in a loop.
+- **Returning freed memory** ([#792](https://github.com/creationix/encantis/issues/792)) stays with `checks_on()` for now, and the owner wants to come back to it. A partial check has to refuse only what is certainly wrong ([#806](https://github.com/creationix/encantis/issues/806)). That isn't a decision against full regions (§5.9).
+- **Linear marks** ([#807](https://github.com/creationix/encantis/issues/807)) aren't scheduled. The design of §5.9 is kept, and comes back when a `reset` was forgotten in real code that `defer` couldn't have prevented. Monkey Fist has none: of its 74 marks, 10 have no `defer reset`, and none of those misses its `reset`. This replaces "past the Rust rewrite" in §5.20.
 
 
 ## 6. The chosen design, worked through

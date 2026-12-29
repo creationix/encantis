@@ -4,7 +4,7 @@
 // renames that go from one file to another are found by them.
 // =============================================================================
 
-import { type ExportDecl, importedLocal, type Module, type TypeDecl } from '@encantis/compiler/ast';
+import { type ExportDecl, importedAlone, importedLocal, type Module, type TypeDecl } from '@encantis/compiler/ast';
 import { type ProgramCheckResult, type TypeCheckResult, typecheck } from '@encantis/compiler/checker';
 import { getSourceImports, isSourceImport, resolveModulePath } from '@encantis/compiler/loader';
 import { parse } from '@encantis/compiler/parser';
@@ -41,7 +41,7 @@ export function exportedAt(module: Module, text: string, name: string): { offset
   if (!decl) return null;
   const item = decl.item;
   const ident =
-    item.kind === 'FuncDecl' || item.kind === 'TypeFuncDecl'
+    item.kind === 'FuncDecl' || item.kind === 'TypeFuncDecl' || item.kind === 'DefDecl'
       ? item.ident
       : item.kind === 'GlobalDecl' && item.pattern.kind === 'IdentPattern'
         ? item.pattern.name
@@ -70,12 +70,13 @@ export function sharedNames(module: Module, check: TypeCheckResult, text: string
   for (const decl of getSourceImports(module, true)) {
     const from = uriOf(decl.module);
     if (from === null) continue;
-    for (const { name: exported, item, span } of decl.items) {
+    for (const each of decl.items) {
+      const { name: exported, item, span } = each;
       const quoted = span.start;
       // (an import with no name here is at the name it is exported by)
       const local = importedLocal(item);
       const name = local ?? /^"[^"]*"/.exec(text.slice(quoted, quoted + 300))?.[0] ?? '';
-      const at = item.kind === 'TypeDecl' ? item.ident.span.start : local ? nameAfter(text, local, item.span.start) : quoted;
+      const at = importedAlone(each) ? item.span.start : item.kind === 'TypeDecl' ? item.ident.span.start : local ? nameAfter(text, local, item.span.start) : quoted;
       shared.push({ uri: from, exported, name, at, uses: local ? usesOf(at) : [], quoted });
     }
   }
@@ -117,7 +118,15 @@ export function checkedAlone(text: string): { module: Module; check: TypeCheckRe
   const parsed = parse(text);
   const recovered = parsed.module ? null : recoverParse(text, parse, parsed);
   const module = parsed.module ?? recovered?.module;
-  return module ? { module, check: typecheck(module, { source: recovered?.text ?? text }) } : null;
+  if (!module) return null;
+  const check = typecheck(module, { source: recovered?.text ?? text });
+  return { module: check.module, check };
+}
+
+// Whether a module imports names alone: what each is (a function, a def, a
+// global) is known only in its program, not of the module on its own
+export function importsAlone(module: Module): boolean {
+  return getSourceImports(module, true).some((decl) => decl.items.some(importedAlone));
 }
 
 // The files a name is looked for in, by their URIs: the language server's

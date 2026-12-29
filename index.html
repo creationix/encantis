@@ -8,8 +8,8 @@
 <meta name="description" content="Encantis is a small systems programming language that compiles to WebAssembly you could have written by hand: explicit types, direct control of memory, no runtime.">
 <meta property="og:title" content="Encantis">
 <meta property="og:description" content="A systems language for WebAssembly: the module you would have written by hand, with types, tests and tools.">
-<meta property="og:image" content="https://encantis.revision.site/site/share.png">
-<meta property="og:url" content="https://encantis.revision.site/">
+<meta property="og:image" content="https://encantis.org/site/share.png">
+<meta property="og:url" content="https://encantis.org/">
 <meta name="twitter:card" content="summary_large_image">
 <script type="module" src="/site/highlight.js"></script>
 <style>
@@ -109,7 +109,7 @@ section > .wrap > .lede { max-width: 40rem; margin-bottom: 3rem; }
         <a class="button" href="#install">Install</a>
         <a class="button" href="/docs/encantis.md">Reference</a>
       </div>
-      <p class="release">Latest release <a id="release" href="https://github.com/creationix/encantis/releases/latest">0.9.1</a> · MIT or Apache-2.0</p>
+      <p class="release">Latest release <a id="release" href="https://github.com/creationix/encantis/releases/latest">0.9.4</a> · MIT or Apache-2.0</p>
       <p class="status"><b>Pre-1.0, in active development.</b> The language still changes between releases, sometimes in ways that break code. Each change is in the <a href="/devlog/">devlog</a> with why it was made.</p>
     </div>
     <figure class="listing tabs">
@@ -405,9 +405,11 @@ encantis fmt gcd.ents                # format it</code></pre>
     <p class="lede">What changed in each release, and why.</p>
     <ul class="posts">
       <li><time datetime="2026-12-28">28 December 2026</time><div><a href="/devlog/blood.md">Encantis and Blood, measured</a><p>The same eight programs in both, each at its default release and at its smallest, and why a language's promises are in every module.</p></div></li>
+      <li><time datetime="2026-12-28">28 December 2026</time><div><a href="/devlog/0.9.4.md">Encantis 0.9.4: say it once</a><p>Source files share their constants with export def, while let loops for as long as a value matches, and a comparison with none is enough to use an optional.</p></div></li>
+      <li><time datetime="2026-12-28">28 December 2026</time><div><a href="/devlog/0.9.3.md">Encantis 0.9.3: what the comparison said</a><p>Remainders, quotients and guarded differences keep their ranges, and a wrong proof that a call could cause is refused.</p></div></li>
+      <li><time datetime="2026-12-28">28 December 2026</time><div><a href="/devlog/0.9.2.md">Encantis 0.9.2: taken at its word</a><p>Tests that check what a cast promises, a report of every place that nothing checks, and a Vec that makes its room before a scope.</p></div></li>
       <li><time datetime="2026-12-22">22 December 2026</time><div><a href="/devlog/0.9.1.md">Encantis 0.9.1: written by hand</a><p>The last element proven by the test for an empty slice, a proven range as the pair written by hand, and a size report for each function.</p></div></li>
       <li><time datetime="2026-12-22">22 December 2026</time><div><a href="/devlog/0.9.md">Encantis 0.9: proof by comparison</a><p>A comparison proves the index after it, brands, globals that wait for their value, copies that move bytes, and source maps.</p></div></li>
-      <li><time datetime="2026-12-18">18 December 2026</time><div><a href="/devlog/0.8.1.md">Encantis 0.8.1: a better wasm</a><p>Named blocks and loops, inline functions, a host checked against its types, and idioms as small as their loops.</p></div></li>
     </ul>
     <p style="margin-top:1.5rem"><a href="/devlog/">All posts →</a></p>
   </div>

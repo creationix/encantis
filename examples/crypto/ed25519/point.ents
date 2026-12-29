@@ -7,20 +7,8 @@
 // operation takes points and gives a new one, and nothing is in memory.
 
 import "./field" (
-  "zero" func zero() -> Fe
-  "one" func one() -> Fe
-  "add" func add(f: Fe, g: Fe) -> Fe
-  "sub" func sub(f: Fe, g: Fe) -> Fe
-  "negate" func negate(f: Fe) -> Fe
-  "mul" func mul(f: Fe, g: Fe) -> Fe
-  "square" func square(f: Fe) -> Fe
-  "carry" func carry(h: Fe) -> Fe
-  "reduce" func reduce(f: Fe) -> Fe
-  "invert" func invert(z: Fe) -> Fe
-  "equals" func equals(f: Fe, g: Fe) -> bool
-  "curve_d" func curve_d() -> Fe
-  "pow252m2" func pow252m2(z: Fe) -> Fe
-  "sqrt_m1" func sqrt_m1() -> Fe
+  "mask51" "zero" "one" "add" "sub" "negate" "mul" "square" "carry" "reduce" "invert" "equals"
+  "curve_d" "pow252m2" "sqrt_m1"
 )
 
 type Fe = (u64, u64, u64, u64, u64)
@@ -28,8 +16,6 @@ type Point = (x: Fe, y: Fe, z: Fe, t: Fe)
 
 // What point_decode gives: the point an encoding names, or that it names none
 enum Decoded { Invalid, Valid(Point) }
-
-def mask51 = 0x7FFFFFFFFFFFF:u64 // 2^51 - 1
 
 // The neutral point: x = 0, y = 1
 export func identity() -> Point => (zero(), one(), one(), zero())

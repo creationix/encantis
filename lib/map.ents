@@ -9,22 +9,19 @@
 // The keys are hashed and compared as a Set's are (see ./set): a map is made
 // with hash and eq for its key type, which are part of its type, those of
 // ./set for the common key types or the module's own for its key type.
+//
+// The table is on the stack, in the scope that was innermost when it was
+// allocated, and lives until that scope resets the stack. A map that
+// doubles allocates a new table, so one that doubles inside an inner scope
+// moves there, and that scope's reset frees the table while the map still
+// points to it. So a map of an outer scope needs its table before the mark
+// of any scope it grows in. A table of 2^bits slots doubles on the insert
+// that would make it more than half full, so make the map with bits enough
+// that 2^bits is twice the keys it will hold.
 
-import "./stack" (
-  "checks_on" func checks_on() -> u32
-  "reset" func reset(m: u32)
-  "alloc_one" func alloc_one(comptime T: type) -> *mut T
-  "zeroed" func zeroed(n: u32) -> u32
-)
+import "./stack" ("checks_on" "mark" "reset" "alloc_one" "zeroed")
 
-import "./set" (
-  "hash_u32" func hash_u32(k: u32) -> u32
-  "eq_u32" func eq_u32(a: u32, b: u32) -> bool
-  "hash_bytes" func hash_bytes(k: []u8) -> u32
-  "eq_bytes" func eq_bytes(a: []u8, b: []u8) -> bool
-  "hash_words" func hash_words(k: []u32) -> u32
-  "eq_words" func eq_words(a: []u32, b: []u32) -> bool
-)
+import "./set" ("hash_u32" "eq_u32" "hash_bytes" "eq_bytes" "hash_words" "eq_words")
 
 func Entry(comptime K: type, comptime V: type) -> type => (used: bool, hash: u32, key: K, value: V)
 export func Map(comptime K: type, comptime V: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> type => (slots: [*]mut Entry(K, V), mask: u32, count: u32)
@@ -71,7 +68,9 @@ export func get_or(comptime K: type, comptime V: type, comptime hash: (K) -> u32
   return m.slots[i].value
 }
 
-// Sets k's value. True where k is new.
+// Sets k's value. True where k is new. Doubles the table first when the
+// insert would make it more than half full: in the innermost open scope
+// (above).
 export func insert(comptime K: type, comptime V: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, m: *mut Map(K, V, hash, eq), k: K, v: V) -> bool {
   let h = hash(k)
   let i = m.place_of(h, k)
@@ -149,4 +148,20 @@ test "a map from strings, counted" {
   assert counts.get_or("to", 0) == 2
   assert counts.get_or("not", 0) == 1
   assert counts.get_or("is", 0) == 0
+}
+
+// A map that doubles inside an inner scope loses its table at the reset. The
+// bytes are read, not get_or: in the junk every slot reads as used, so a
+// probe of it never finds an empty one.
+test "a table that doubles inside an inner scope is freed with it" {
+  let start = checks_on()
+  let m = map(u32, u32, 1, hash_u32, eq_u32)  // 2 slots
+  assert m.insert(1, 10)
+  let inner = mark()
+  assert m.insert(2, 20)                      // half full: the table doubles, above inner
+  assert m.mask == 3 && m.count == 2
+  reset(inner)
+  let table = m.slots as [*]u32               // the map still names the table, which is freed
+  assert table[0] == 0x7FF07FF0
+  reset(start)
 }

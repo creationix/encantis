@@ -156,7 +156,7 @@ The games that use Encantis are built and tested with each compiler change too: 
 - [Spec tests](spec/): how the language parses and checks, as markdown examples that run as tests.
 - [lib](lib/): helpers for reading input, parsing text and printing, and generic containers (a growable array, a hash set, a hash map, a stable sort) on a bump stack, written in Encantis.
 - [Examples](examples/): allocators, data structures, generic functions and types, crypto (BLAKE2b, SHA-2, Ed25519, Gimli), wide integers (u128) and WASI programs, each with inline tests.
-- [Browser games](examples/browser/): Lantern, a small complete game (about 5 KB compressed with its host and page; keyboard, gamepad and touch), a starter template, and the host contract they share. [Play it here](https://encantis.revision.site/examples/browser/).
+- [Browser games](examples/browser/): Lantern, a small complete game (about 5 KB compressed with its host and page; keyboard, gamepad and touch), a starter template, and the host contract they share. [Play it here](https://encantis.org/examples/browser/).
 
 ## Development
 

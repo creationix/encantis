@@ -23,7 +23,7 @@ The first attempt wasn't wasted. It proved the spec is strong enough to carry a 
 
 ## The second attempt
 
-The second compiler is designed from first principles. Its rule is that the reference is the specification, and the existing compilers are oracles and nothing more: they answer what a program does where the reference is silent, and they're never a model for how to structure the code.
+The second compiler is designed from first principles. Its rule is that the reference is the specification, and the existing compilers are oracles and nothing more: they answer what a program does where the reference is silent, and they're never a model for how to structure the code. Where the rewrite wants to disagree with the old compiler rather than copy it, the [rules of the rewrite](rewrite-rules.md) say how: every difference is deliberate and ends in the reference, an area's rules are reviewed at the milestone that rebuilds it, and what changes is decided against real programs, not against the old compiler's convenience.
 
 Its first milestone is a walking skeleton: programs of integers, floats and booleans go all the way through parsing, checking, code generation, a validated module and the test runner. Anything it can't do yet fails with a clear "not supported by the new compiler yet", never with a wrong answer. It checks itself three ways:
 

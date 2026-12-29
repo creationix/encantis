@@ -11,7 +11,7 @@
 
 type Fe = (u64, u64, u64, u64, u64)
 
-def mask51 = 0x7FFFFFFFFFFFF:u64 // 2^51 - 1
+export def mask51 = 0x7FFFFFFFFFFFF:u64 // 2^51 - 1
 
 // The limbs of 2p, which sub adds so that no limb goes below zero
 def two_p0 = 0xFFFFFFFFFFFDA:u64 // 2 * (2^51 - 19)

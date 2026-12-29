@@ -171,16 +171,20 @@ A module, one source file, is a list of declarations in any order. Statements st
 ### Imports
 
 ```ebnf
-ImportDecl      = "import" stringLiteral "(" ImportGroupItem+ ")"   -- group
+ImportDecl      = "import" stringLiteral "(" ImportListItem+ ")"    -- group
                 | "import" stringLiteral ImportGroupItem            -- single
+ImportListItem  = ImportGroupItem | ImportName
+ImportName      = importedName                                      -- name
+                | stringLiteral                                     -- noName: an error
 ImportGroupItem = stringLiteral ImportItem
 ImportItem      = "func" typeIdent ParamList "->" "type"            -- typeFunc: a generic type
                 | "func" ident? FuncSignature                       -- func
                 | "global" ident TypeAnnotation                     -- global
+                | "def" ident                                       -- def
                 | TypeDecl                                          -- type: a brand
 ```
 
-The first string names the module: a host module (`"env"`, `"wasi_snapshot_preview1"`), or another source file when it starts with `./`, `../` or `/`. The second names what is imported, and the declaration after it gives the name it is known by here and its signature:
+The first string names the module: a host module (`"env"`, `"wasi_snapshot_preview1"`), or another source file when it starts with `./`, `../` or `/`. The second names what is imported, and the declaration after it gives the name it is known by here and its signature. In parentheses, a name of another source file may stand alone, and is then what that file declares. `importedName` is a string that holds an `ident` or a `typeIdent` and nothing else; any other string alone is an error that says to give it a name.
 
 ```encantis
 import "env" "log" func log(msg: []u8)
@@ -191,9 +195,11 @@ import "wasi_snapshot_preview1" (
 )
 
 import "env" "memory_offset" global offset: i32
+
+import "./containers" ("Vec" "vec" "push")
 ```
 
-**Generics from another source module:** a generic function is imported with its signature, comptime parameters included. A generic type is imported as the function it is, with no body: `func`, its upper-case name, its parameter list and `-> type`. This is the only import item whose name is upper-case.
+**Generics from another source module:** where its declaration is written, a generic function is imported with its signature, comptime parameters included, and a generic type as the function it is, with no body: `func`, its upper-case name, its parameter list and `-> type`. This is the only import item whose name is upper-case.
 
 ```encantis
 import "./containers" (
@@ -205,7 +211,7 @@ import "./containers" (
 
 An imported function may be written without a name, but then nothing can call it.
 
-**A brand from another source module** is imported by writing its declaration again, under the name it has here (the reference, 2.13). Any other type declaration parses as an import item, so that the checker can say that only a brand is imported.
+**A brand from another source module** is imported by its name, or by writing its declaration again, under the name it has here (the reference, 2.13). Any other type declaration parses as an import item, so that the checker can say that only a brand is imported.
 
 ```encantis
 import "./ropes" (
@@ -220,13 +226,14 @@ import "./ropes" (
 ExportDecl = "export" TypeDecl                   -- type: a brand, by its name
            | "export" stringLiteral Exportable   -- named
            | "export" Exportable                 -- unnamed
-Exportable = FuncDecl | GlobalDecl | MemoryDecl
+Exportable = FuncDecl | GlobalDecl | DefDecl | MemoryDecl
 ```
 
 ```encantis
 export func add(a: i32, b: i32) -> i32 => a + b    // exported as "add"
 export "_start" func main() { }                    // exported as "_start"
 export global counter: i32 = 0
+export def stone = 2                               // for other source files only
 export memory                                      // exported as "memory"
 export memory 8
 export "mem" memory 8
@@ -639,7 +646,8 @@ The target of `AssignmentStmt` is a name followed by accesses. `PatternAssignStm
 ### Loops
 
 ```ebnf
-WhileStmt  = "while" Expr Block
+WhileStmt  = "while" "let" LetPattern "=" Expr Block  -- whileLet
+           | "while" Expr Block                       -- while
 ForStmt    = "for" ForBinding "in" Expr Block
 ForBinding = bindingName "," "&"? bindingName   -- withIndex
            | "&"? bindingName                   -- valueOnly
@@ -650,6 +658,10 @@ DoStmt     = "do" ident? Block
 ```encantis
 while count < 10 {
   count += 1
+}
+
+while let n = at {              // as long as the pattern of an if let matches
+  at = n.next
 }
 
 for i in 10 { total += i }       // 0 to 9
@@ -674,6 +686,8 @@ do found {                       // wasm's block: break leaves it
   missing()
 }
 ```
+
+The pattern of a `while let` is an `if let`'s ([Patterns](#patterns)). No `elif` or `else` follows its block.
 
 A label (`again`, `found`) names a `loop` or a `do` for the `break` and `continue` inside it; `while` and `for` have none. Labels are a namespace of their own (reference 5.3).
 

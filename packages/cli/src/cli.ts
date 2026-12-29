@@ -8,11 +8,12 @@ import { BuildError, type HostItem, moduleToWat, programToWat, programToWatWithT
 import { getSourceImports, loadModule } from '@encantis/compiler/loader'
 import { bigintReplacer } from '@encantis/compiler/utils'
 import { formatEncantis } from '@encantis/compiler/formatter'
-import { gotoDefinition, hover, hoverText, documentSymbols, signatureHelp, workspaceSymbols } from '@encantis/compiler/queries'
+import { gotoDefinition, hover, hoverText, documentSymbols, importedAloneAt, signatureHelp, workspaceSymbols } from '@encantis/compiler/queries'
 import { LineMap } from '@encantis/compiler/position'
 import { inCommentOrQuote } from '@encantis/compiler/comments'
 import { wholeName } from '@encantis/compiler/scan'
 import { createTestHost } from '@encantis/compiler/test-host'
+import { uncheckedPlaces } from '@encantis/compiler/unchecked'
 import { unlink } from 'node:fs/promises'
 import { basename, join, relative, resolve } from 'node:path'
 import { CHECKS, type Checks, findWasm2c, LibError, type LibOptions, libName, sourcesWritten, writeLib } from './lib'
@@ -35,6 +36,7 @@ Usage: encantis <command> [options]
 
 Commands:
   check <file>                    Parse and check file for errors
+  check <file> --unchecked        List the places where the program is taken at its word
   ast <file> [-o out]             Parse file and output AST as JSON
   meta <file> [-o out]            Generate meta.json (types, symbols, hints)
   compile <file> [-o out]         Compile file to WAT
@@ -92,7 +94,10 @@ Options:
                   a.wasm), for a browser's DevTools to show, step through and break in the
                   .ents source. The code is the same as without it, in every mode; the
                   module also gets its functions' names and the map's address
-  --json          Output as JSON (for query commands, --size, --functions, --compare
+  --unchecked     With check: list each place of the program that nothing checks, in any
+                  build: an index of a many-pointer, a length stated for a slice, a
+                  pointer made from a number or to another type, and a cast to a range
+  --json          Output as JSON (for query commands, --unchecked, --size, --functions, --compare
                   and --expect)
   --checks <mode> With lib: how memory accesses are checked (default auto: guard pages
                   on 64-bit, else bounds checks; none checks no load or store)
@@ -125,6 +130,7 @@ let strictOpt = false
 let debugBuild = false
 let sizeReport = false
 let functionsReport = false
+let uncheckedReport = false
 // The build to compare with, of --compare or --expect
 let other: { flag: string; file: string } | undefined
 let checks: Checks = 'auto'
@@ -149,7 +155,7 @@ function flagValue(flag: string, i: number): string {
 }
 
 const FLAGS = [...(command === 'fmt' ? ['--check'] : []), '--check-host', '--checks', '--compare', '--debug', '--expect', '--functions', '--help', '--json', '--name', '--only',
-  '--optimize', '--release', '--size', '--source-map', '--start', '--strict-opt', '--wasm2c', '--wasm2c-runtime', '-O', '-o', '-s']
+  '--optimize', '--release', '--size', '--source-map', '--start', '--strict-opt', '--unchecked', '--wasm2c', '--wasm2c-runtime', '-O', '-o', '-s']
 
 // Ends with an error for a flag there is none of, which names the nearest
 function unknownFlag(flag: string): never {
@@ -193,6 +199,8 @@ for (let i = 1; i < args.length; i++) {
     sizeReport = true
   } else if (args[i] === '--functions') {
     functionsReport = true
+  } else if (args[i] === '--unchecked') {
+    uncheckedReport = true
   } else if (args[i] === '--compare' || args[i] === '--expect') {
     if (other) {
       console.error(`Error: ${other.flag === args[i] ? `${args[i]} takes one file` : '--expect compares too: give one of --compare and --expect'}`)
@@ -253,6 +261,11 @@ if (command === 'lsp') {
 
 if (only.length > 0 && command !== 'test') {
   console.error('Error: --only is for test')
+  process.exit(1)
+}
+
+if (uncheckedReport && command !== 'check') {
+  console.error('Error: --unchecked is for check')
   process.exit(1)
 }
 
@@ -318,6 +331,13 @@ async function parseFilePos(arg: string): Promise<{ file: string; line: number; 
   let nameIdx = -1
   for (let at = lineText.indexOf(third); at !== -1; at = lineText.indexOf(third, at + 1)) {
     if (wholeName(lineText, at, third.length) && !inCommentOrQuote(source, lineStart + at)) { nameIdx = at; break }
+  }
+  if (nameIdx === -1) {
+    // A name imported alone is in quotes
+    const module = lineText.includes(`"${third}"`) ? parse(source).module : null
+    for (let at = lineText.indexOf(`"${third}"`); module && at !== -1; at = lineText.indexOf(`"${third}"`, at + 1)) {
+      if (importedAloneAt(module, lineStart + at + 1) === lineStart + at + 1) { nameIdx = at + 1; break }
+    }
   }
   if (nameIdx === -1) {
     console.error(`'${third}' not found on line ${line + 1} of ${file}`)
@@ -388,7 +408,8 @@ switch (command) {
 
   case 'check': {
     const entryPath = resolve(inputFile)
-    const load = await loadModule(entryPath, { includeTests: true })
+    // (what a program is taken at its word for is the program's, without its tests)
+    const load = await loadModule(entryPath, { includeTests: !uncheckedReport })
 
     if (load.errors.length > 0) {
       if (jsonOutput) {
@@ -401,8 +422,8 @@ switch (command) {
       process.exit(1)
     }
 
-    const check = typecheckProgram(load.modules, entryPath, { includeTests: true })
-    if (!jsonOutput) printCheckWarnings(check, load.modules)
+    const check = typecheckProgram(load.modules, entryPath, { includeTests: !uncheckedReport })
+    if (!jsonOutput && !uncheckedReport) printCheckWarnings(check, load.modules)
 
     if (check.errors.length > 0) {
       if (jsonOutput) {
@@ -411,6 +432,29 @@ switch (command) {
         printCheckErrors(check, load.modules)
       }
       process.exit(1)
+    }
+
+    if (uncheckedReport) {
+      const modules = [...load.modules].map(([path, m]) => [path, check.results.get(path)?.module ?? m.module] as const)
+      const sources = new Map<string, { map: LineMap; lines: string[] }>()
+      const places = uncheckedPlaces([...modules.filter(([path]) => path === entryPath), ...modules.filter(([path]) => path !== entryPath)], check.results).map(({ path, offset, what }) => {
+        let source = sources.get(path)
+        if (!source) {
+          const text = load.modules.get(path)?.source ?? ''
+          source = { map: new LineMap(text), lines: text.split('\n') }
+          sources.set(path, source)
+        }
+        const { line, col } = source.map.offsetToPosition(offset)
+        return { file: path, line: line + 1, col: col + 1, what, text: source.lines[line].trim() }
+      })
+      if (jsonOutput) {
+        console.log(JSON.stringify(places))
+      } else {
+        for (const p of places) console.log(`${relative(process.cwd(), p.file)}:${p.line}:${p.col}: ${p.what}: ${p.text}`)
+        const files = new Set(places.map((p) => p.file)).size
+        console.log(places.length === 0 ? 'Nothing is unchecked' : `${places.length} unchecked place${places.length > 1 ? 's' : ''} in ${files} file${files > 1 ? 's' : ''}`)
+      }
+      break
     }
 
     const moduleCount = load.modules.size
@@ -950,15 +994,18 @@ switch (command) {
           // What it says of itself: a trap's, what the engine says of it
           let error = failedOffset !== null ? e.message : trapMessage(e)
           if (failedOffset !== null) {
-            // The read of a global that is not set, and an assert of another
-            // module's inline function, are of the build's list, by -(its
-            // place + 1)
+            // The read of a global that is not set, a cast that is not true and
+            // an assert of another module's inline function are of the build's
+            // list, by -(its place + 1)
             const site = failedOffset < 0 ? failureSites[-failedOffset - 1] : undefined
             const text = site ? load.modules.get(site.path)?.source ?? '' : source
             const loc = offsetToLineCol(text, site ? site.offset : failedOffset)
             const line = text.split('\n')[loc.line - 1]?.trim() ?? ''
-            if (site?.unset !== undefined) error = `'${site.unset}' is read before it is set`
-            detail = `\n         ${site ? relative(process.cwd(), site.path) : testFile}:${loc.line}: ${site?.unset !== undefined ? `${error}: ` : ''}${line}`
+            const said = site?.unset !== undefined ? `'${site.unset}' is read before it is set`
+              : site?.cast ? `the cast to ${site.cast.type} is not true: the value is ${site.cast.limit === undefined ? '0' : `${site.cast.limit} or more`}`
+              : null
+            if (said) error = said
+            detail = `\n         ${site ? relative(process.cwd(), site.path) : testFile}:${loc.line}: ${said ? `${said}: ` : ''}${line}`
           } else {
             detail = `\n         ${error}`
           }
@@ -1130,7 +1177,7 @@ function printCheckWarnings(check: ProgramCheckResult, modules: Map<string, { so
 // imports other source files and they can be read, so that what it imports
 // is known; else on its own, by the signatures its imports write. The
 // checker's tables are keyed by the nodes of the module it checked, which is
-// then the loader's.
+// then not the one given.
 async function checkedInProgram(
   file: string,
   parsed: Module,
@@ -1139,9 +1186,10 @@ async function checkedInProgram(
     const load = await loadModule(file, { includeTests: true })
     const check = load.errors.length === 0 ? typecheckProgram(load.modules, load.entry.path, { includeTests: true }) : null
     const result = check?.results.get(load.entry.path)
-    if (result) return { module: load.entry.module, check: result, sources: new Map([...load.modules].map(([path, loaded]) => [path, loaded.source])) }
+    if (result) return { module: result.module, check: result, sources: new Map([...load.modules].map(([path, loaded]) => [path, loaded.source])) }
   }
-  return { module: parsed, check: typecheck(parsed) }
+  const check = typecheck(parsed)
+  return { module: check.module, check }
 }
 
 function placeText({ file, line, col }: Place): string {

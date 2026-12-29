@@ -6,9 +6,16 @@
 //
 // The header (ptr, len, cap) is in memory and a Vec is used through the
 // pointer vec returns, so the functions that change it take a *mut Vec(T).
-// Storage is on the stack: it lives until the scope that made the Vec resets
-// the stack. A Vec whose storage is at the top of the stack grows in place;
-// any other is copied to new storage twice its size.
+// Storage is on the stack, in the scope that was innermost when it was
+// allocated, and lives until that scope resets the stack. A push that grows
+// the Vec allocates, whether it extends the storage in place or copies it,
+// so one inside an inner scope puts the new elements, or all of them,
+// there, and that scope's reset frees them while the Vec still points to
+// them. So a Vec of an outer scope needs its room before the mark of any
+// scope it is pushed in: make it with room for all it will hold, or reserve
+// that, and push_within, which never allocates, says if it was not enough. A Vec
+// whose storage is at the top of the stack grows in place; any other is
+// copied to new storage twice its size.
 //
 // Each element type is its own copy of each function (push<u32>,
 // push<<x:i32|y:i32>>), and a type the program never pushes costs nothing.
@@ -17,14 +24,7 @@
 // Vec([3]i32) is a [*]mut [3]i32, rows of 12 bytes one after another, and
 // so is it for a struct with an array field, Vec((cells: [3]i32)).
 
-import "./stack" (
-  "mark" func mark() -> u32
-  "checks_on" func checks_on() -> u32
-  "reset" func reset(m: u32)
-  "alloc" func alloc(n: u32) -> u32
-  "alloc_one" func alloc_one(comptime T: type) -> *mut T
-  "extend" func extend(n: u32) -> u32
-)
+import "./stack" ("mark" "checks_on" "reset" "alloc" "alloc_one" "extend")
 
 export func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
 
@@ -38,8 +38,9 @@ export func vec(comptime T: type, cap: u32) -> *mut Vec(T) {
   return v
 }
 
-// Adds x at the end, growing the storage when it is full. Traps when twice
-// the storage is more bytes than a u32 counts.
+// Adds x at the end, growing the storage when it is full: in the innermost
+// open scope (above), in place or by copying. Traps when twice the storage
+// is more bytes than a u32 counts.
 export func push(comptime T: type, v: *mut Vec(T), x: T) {
   if v.len == v.cap {
     assert v.cap <= 0x7FFFFFFF / max(1, sizeof(T))
@@ -57,6 +58,34 @@ export func push(comptime T: type, v: *mut Vec(T), x: T) {
   v.len += 1
 }
 
+// Makes room for n more elements, so that the next n are pushed without
+// allocating. Where there is less, it allocates just that much, in the
+// innermost open scope, in place or by copying: call it before the mark of a
+// scope that pushes to a Vec of an outer one. Traps when the bytes are more
+// than a u32 counts.
+export func reserve(comptime T: type, v: *mut Vec(T), n: u32) {
+  return when n <= v.cap - v.len
+  assert n <= 0xFFFFFFFF / max(1, sizeof(T)) - v.len
+  let room = v.len + n
+  if (v.ptr as u32) + v.cap * sizeof(T) == mark() {
+    extend((room - v.cap) * sizeof(T))
+  } else {
+    let moved = alloc(room * sizeof(T)) as [*]mut T
+    moved[..v.len] = v.ptr[..v.len]
+    v.ptr = moved
+  }
+  v.cap = room
+}
+
+// Adds x at the end if there is room, and never allocates. Returns whether it
+// did: false when the Vec is full.
+export func push_within(comptime T: type, v: *mut Vec(T), x: T) -> bool {
+  return false when v.len == v.cap
+  v.ptr[v.len] = x
+  v.len += 1
+  return true
+}
+
 // Takes the last element off. Traps when there is none.
 export func pop(comptime T: type, v: *mut Vec(T)) -> T {
   assert v.len > 0
@@ -70,11 +99,12 @@ export func last(comptime T: type, v: *Vec(T)) -> T {
   return v.ptr[v.len - 1]
 }
 
-// The elements, in the order they were pushed. Valid until the next push.
+// The elements, in the order they were pushed. Valid until the next push or
+// reserve, either of which may move them.
 export func items(comptime T: type, v: *Vec(T)) -> []T => v.ptr[..v.len]
 
 // The elements, to change in place (to sort them, say). Valid until the
-// next push.
+// next push or reserve.
 export func items_mut(comptime T: type, v: *mut Vec(T)) -> []mut T => v.ptr[..v.len]
 
 // Empties the Vec and keeps its storage.
@@ -83,6 +113,42 @@ export func clear(comptime T: type, v: *mut Vec(T)) {
 }
 
 type Pt = (x: i32, y: i32)
+
+test "room reserved before a scope is kept after it" {
+  let start = checks_on()
+  defer reset(start)
+  let v = vec(u32, 1)
+  v.push(1)
+  let above = vec(u32, 1)     // v is not at the top: reserve copies it
+  v.reserve(2)
+  assert v.cap == 3 && v.len == 1
+  let at = mark()
+  v.reserve(2)                // there is room: nothing is allocated
+  assert mark() == at
+  let scope = mark()
+  assert v.push_within(2)
+  assert v.push_within(3)
+  assert !v.push_within(4)    // full, and nothing is added
+  assert mark() == scope      // none of them allocated
+  reset(scope)
+  above.push(9)
+  assert v.items().len == 3
+  assert v.pop() == 3
+  assert v.pop() == 2
+  assert v.pop() == 1
+}
+
+test "reserve at the top of the stack extends in place" {
+  let start = checks_on()
+  defer reset(start)
+  let v = vec(u32, 2)
+  v.push(5)
+  let ptr = v.ptr
+  v.reserve(7)
+  assert v.ptr == ptr
+  assert v.cap == 8
+  assert mark() == ptr as u32 + 32
+}
 
 test "numbers, growing in place at the top of the stack" {
   let scope = checks_on()

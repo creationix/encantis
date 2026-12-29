@@ -3,7 +3,7 @@
 
 import type * as AST from './ast'
 import { argValue, partBinding, ungroupedType } from './ast'
-import { blockTerminates, isAddress, settled, typeKey, isNoneLiteral, isRefusedType, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, setPatternNames, isCallableName, type CapturedVar, type InstanceInfo, type StoredValue, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
+import { blockTerminates, isAddress, settled, typeKey, isExactShift, isNoneLiteral, isRefusedType, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, setPatternNames, isCallableName, type CapturedVar, type InstanceInfo, type StoredValue, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
 import { elementAt, rangeCount, rangeOf, rangeSlice, strideOf, viewCount, type Words } from './ranges'
 import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import type { LoadedModule } from './loader'
@@ -746,7 +746,7 @@ function narrowOf(expr: AST.Expr, type: ResolvedType, ctx: CodegenContext): Narr
   const raw = plain || narrowName(lookupExprType(expr, ctx)) !== name ? null
     : expr.kind === 'BinaryExpr' ? lowBitsBinary(expr, ctx)
     : expr.kind === 'UnaryExpr' ? lowBitsUnary(expr, type, ctx)
-    : expr.kind === 'CastExpr' ? narrowCast(expr, type, ctx)
+    : expr.kind === 'CastExpr' && !castPromise(expr, ctx) ? narrowCast(expr, type, ctx)
     : null
   return raw ?? { wat: exprToWat(expr, ctx), clean: true }
 }
@@ -1912,13 +1912,14 @@ function binaryToWat(expr: AST.BinaryExpr, ctx: CodegenContext): string {
     }
     const range = testedRange(value, ctx)
     const element = range ? null : testedAddress(value, ctx)
+    if (!range && !element && op === '==') return `(i32.eqz ${optionalAddress(type, exprToWat(value, ctx))})`
     const present = range ? [...range.setup, range.fits].join('\n') : element ? `${element.setup}${element.fits}` : presentToWat(type, exprToWat(value, ctx))
     return op === '!=' ? present : `(i32.eqz ${present})`
   }
   const left = exprToWat(expr.left, ctx)
   const shifted = SHIFT_OPS.has(op) ? lookupExprType(expr, ctx) : undefined
   let right = shifted
-    ? countToWat(expr.right, shifted, op === '>>' && ctx.types.has(typeKey(expr.right.span.start, 'ExactShift')), ctx)
+    ? countToWat(expr.right, shifted, isExactShift(expr, ctx.types), ctx)
     : exprToWat(expr.right, ctx)
 
   // Logical (short-circuit)
@@ -1955,7 +1956,7 @@ function binaryToWat(expr: AST.BinaryExpr, ctx: CodegenContext): string {
   // Literal shifts are exact. Wasm masks the count, so split an
   // oversized right shift into width - 1 and one more sign/zero fill.
   // The left operand and the count each run once, in source order.
-  if (op === '>>' && ctx.types.has(typeKey(expr.right.span.start, 'ExactShift'))) {
+  if (isExactShift(expr, ctx.types)) {
     const width = Math.max(4, byteSize(operandType) ?? 4) * 8
     const tmp = scratchLocal(ctx, 'i32')
     const count = `(local.get ${tmp})`
@@ -2413,6 +2414,9 @@ export interface FailureSite {
   // of its part that is not set (`gen`, `heap.items`); else an assert of an
   // inline function of another module, put in at a test's call
   unset?: string
+  // A cast whose value is not what it says, by what it says it is
+  // (castPromise)
+  cast?: { type: string; limit?: bigint }
 }
 
 // The inline functions whose bodies are being put in, innermost last
@@ -2910,9 +2914,11 @@ function unsetParts(type: ResolvedType, shown: string, names: string[]): (UnsetP
   return parts
 }
 
-// Whether a read of one checks that it is set: in a test build alone
-// (reference 12.5)
-let unsetChecked = false
+// Whether what a program is trusted with is checked, the read of a global
+// that is not set and a cast's promise: in a test build alone (reference 12.5)
+let trustChecked = false
+// The functions of cast checks that the build calls, by name
+const castChecks = new Set<string>()
 // The module whose code is being written
 let modulePath = ''
 
@@ -2981,7 +2987,7 @@ function registersOf(expr: AST.Expr, ctx: CodegenContext): Registers | null {
     const sym = namedSymbol(expr, ctx)
     if (sym?.kind !== 'global') return null
     const own = globalNames(expr.name, sym.type, ctx)
-    return unsetChecked && sym.unset ? { names: own, global: true, unset: unsetParts(sym.type, expr.name, own) } : { names: own, global: true }
+    return trustChecked && sym.unset ? { names: own, global: true, unset: unsetParts(sym.type, expr.name, own) } : { names: own, global: true }
   }
   // The variable first: only then is the value in registers to be counted
   const of = memberOf(expr, ctx)
@@ -4356,7 +4362,7 @@ function isSingleExpr(wat: string): boolean {
 // A `to` from one i64 register. Its low bits are already the bits a
 // same-width store or a sign extension takes.
 function fromI64(expr: AST.Expr, ctx: CodegenContext): AST.Expr | null {
-  if (expr.kind !== 'CastExpr' || expr.op !== 'to' || ctx.constants.has(expr)) return null
+  if (expr.kind !== 'CastExpr' || expr.op !== 'to' || ctx.constants.has(expr) || castPromise(expr, ctx)) return null
   const from = valueType(expr.expr, ctx)
   return from && RT.intBitWidth(from) === 64 ? expr.expr : null
 }
@@ -4452,11 +4458,17 @@ function heldPair(wat: string, ctx: CodegenContext): { setup: string; first: str
   return { setup: `${wat} (local.set ${b}) (local.set ${a})`, first: `(local.get ${a})`, second: `(local.get ${b})` }
 }
 
-// 1 where an optional of `type` holds a value, else 0: its address is not
-// 0 (a ?[]T's length is dropped).
+// The address of an optional of `type`, 0 for none: a ?[]T's length is
+// dropped, or not read where it is a plain read.
+function optionalAddress(type: ResolvedType, wat: string): string {
+  if (unwrap(type).kind !== 'slice') return wat
+  const parts = trySplitMultiValue(wat, 2)
+  return parts && isSimple(parts[1]) ? parts[0] : `(block (result i32) ${wat} (drop))`
+}
+
+// 1 where an optional of `type` holds a value, else 0
 function presentToWat(type: ResolvedType, wat: string): string {
-  const address = unwrap(type).kind === 'slice' ? `(block (result i32) ${wat} (drop))` : wat
-  return `(i32.ne ${address} (i32.const 0))`
+  return `(i32.ne ${optionalAddress(type, wat)} (i32.const 0))`
 }
 
 // Whether two slices are equal: both words are. Two ?[]Ts are equal where
@@ -4540,7 +4552,55 @@ function emitConversion(inner: string, fromType: ResolvedType, toType: ResolvedT
   return inner
 }
 
+// What a cast says of its value that nothing in the module checks, where this
+// build does: that it is below the limit of a ranged type, or, of a number
+// made a plain pointer, that it is not 0 (reference 2.10)
+function castPromise(expr: AST.CastExpr, ctx: CodegenContext): FailureSite['cast'] | null {
+  const type = trustChecked ? lookupExprType(expr, ctx) : undefined
+  if (!type) return null
+  const to = unwrap(type)
+  if (to.kind === 'primitive' && to.max !== undefined) return { type: RT.typeToString(type), limit: to.max }
+  const from = lookupExprType(expr.expr, ctx)
+  return to.kind === 'pointer' && !to.optional && from && unwrap(from).kind === 'primitive' ? { type: RT.typeToString(type) } : null
+}
+
+// A cast, whose value once converted goes through a function that checks its
+// promise and gives it back, where that is checked
 function castToWat(expr: AST.CastExpr, ctx: CodegenContext): string {
+  const value = conversionToWat(expr, ctx)
+  const cast = castPromise(expr, ctx)
+  if (!cast) return value
+  const site = `(i32.const ${-failureSites.push({ path: modulePath, offset: expr.opSpan.start % INSTANCE_STRIDE, cast })})`
+  const checked = (name: string, args: string) => {
+    castChecks.add(name)
+    return `(call ${name} ${args} ${site})`
+  }
+  if (cast.limit === undefined) return checked('$__cast_not_0', value)
+  // One i32, or the i64 parts of a wider number, least significant first
+  const slots = typeToWasm(lookupExprType(expr, ctx) as ResolvedType)
+  const limits = slots.map((slot, i) => `(${slot}.const ${slot === 'i64' ? BigInt.asUintN(64, cast.limit! >> BigInt(i * 64)) : cast.limit})`)
+  return checked(`$__cast_below_${slots.join('_')}`, `${value} ${limits.join(' ')}`)
+}
+
+// The functions of those checks: each fails at its site, or gives the value back
+function castCheckFuncs(): string[] {
+  const check = (name: string, slots: string[], limits: string[], fails: string) => `(func ${name} (param ${slots.join(' ')}${limits.map((slot) => ` ${slot}`).join('')} i32) (result ${slots.join(' ')})
+  (if ${fails} (then (call $__assert_fail (local.get ${slots.length + limits.length})) (unreachable)))
+  ${slots.map((_, i) => `(local.get ${i})`).join(' ')})`
+  return [...castChecks].sort().map((name) => {
+    if (name === '$__cast_not_0') return check(name, ['i32'], [], '(i32.eqz (local.get 0))')
+    const slots = name.slice('$__cast_below_'.length).split('_')
+    // Below: a part is, and those above it are equal
+    const below = slots.reduce((rest, slot, i) => {
+      const [x, limit] = [`(local.get ${i})`, `(local.get ${slots.length + i})`]
+      const less = `(${slot}.lt_u ${x} ${limit})`
+      return rest ? `(i32.or ${less} (i32.and (${slot}.eq ${x} ${limit}) ${rest}))` : less
+    }, '')
+    return check(name, slots, slots, `(i32.eqz ${below})`)
+  })
+}
+
+function conversionToWat(expr: AST.CastExpr, ctx: CodegenContext): string {
   const type = lookupExprType(expr, ctx)
   const narrow = type && narrowCast(expr, type, ctx)
   if (narrow) return settle(narrow, type)
@@ -5614,7 +5674,8 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
       const after = c.after
       c.after = () => body.stmts.slice(body.stmts.indexOf(s) + 1)
       try {
-        return marked(stmtToWat(s, c), s)
+        // (the break that ends a while let is of its test, in whose mark it is)
+        return s.kind === 'BreakStmt' && s.implied ? stmtToWat(s, c) : marked(stmtToWat(s, c), s)
       } finally {
         c.after = after
       }
@@ -6475,7 +6536,9 @@ function dataOf(sources: LiteralSource[], options: Parameters<typeof buildMemory
 }
 
 // checkHost: check that every value from the host is of its type (--check-host)
-export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult, options?: { checkHost?: boolean }): string {
+export function moduleToWat(_module: AST.Module, checkResult: TypeCheckResult, options?: { checkHost?: boolean }): string {
+  // (as it was checked: the tables are keyed by the nodes of that)
+  const { module } = checkResult
   // What such a module's types are is known only in its program.
   if (checkResult.partial) {
     throw new Error('a module that imports a generic type is compiled as part of its program: compile the program from its entry module')
@@ -6487,7 +6550,7 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult, op
   }
   hostEntered = new WeakSet()
   checkHost = !!options?.checkHost
-  unsetChecked = false
+  trustChecked = false
   marks = null
   for (const decl of module.decls) if (decl.kind === 'ExportDecl' && decl.item.kind === 'FuncDecl') hostEntered.add(decl.item)
   // The inline functions this build puts in somewhere: the others are
@@ -6556,7 +6619,7 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult, op
 
   // Collect exports (skip memory exports as they're handled inline above)
   for (const decl of module.decls) {
-    if (decl.kind === 'ExportDecl' && decl.item.kind !== 'MemoryDecl' && !isGenericExport(decl)) {
+    if (decl.kind === 'ExportDecl' && decl.item.kind !== 'MemoryDecl' && !isSourceExport(decl)) {
       parts.push(exportToWat(decl, ctx))
     }
   }
@@ -6682,10 +6745,10 @@ function literalFates(
 }
 
 // A generic is never exported to the host: there is no one function to
-// export, and a generic type is not there at run time at all. Its `export`
-// only makes it importable by other source modules.
-function isGenericExport(decl: AST.ExportDecl): boolean {
-  return decl.item.kind === 'TypeFuncDecl' || (decl.item.kind === 'FuncDecl' && isGenericDecl(decl.item))
+// export, and a generic type is not there at run time at all, nor is a def.
+// Its `export` only makes it importable by other source modules.
+function isSourceExport(decl: AST.ExportDecl): boolean {
+  return decl.item.kind === 'DefDecl' || decl.item.kind === 'TypeFuncDecl' || (decl.item.kind === 'FuncDecl' && isGenericDecl(decl.item))
 }
 
 function tidyRawWat(wat: string): string {
@@ -6796,7 +6859,7 @@ function testBuildNames(
           const ident = imported.item.ident
           const symbols = checkResults.get(path)?.symbols
           const sym = symbols && importedGlobal(imported.item, symbols)
-          const type = sym?.kind === 'global' ? sym.type : resolveAstType(imported.item.type)
+          const type = sym?.kind === 'global' ? sym.type : resolveAstType(imported.item.type as AST.Type)
           globals.set(`${id}.${ident}`, claimGlobalNames(ident, type, claimed).map((w) => `${id}.${w}`))
           names.imports.set(imported, `${id}.${ident}`)
         }
@@ -6973,7 +7036,8 @@ function getMemoryDecl(module: AST.Module): { exportName: string | null; min: nu
 function importItemToWat(moduleName: string, item: AST.ImportItem, ctx: CodegenContext, watName?: string, wrappers?: string[], hosts?: HostItem[]): string {
   const imp = item.item
 
-  if (imp.kind === 'ImportFunc') {
+  // (one of the host has its declaration written)
+  if (imp.kind === 'ImportFunc' && imp.signature) {
     const name = ctx.funcNames.get(imp) ?? imp.ident ?? item.name
     // Get function type from signature
     const params: string[] = []
@@ -7042,7 +7106,7 @@ function importItemToWat(moduleName: string, item: AST.ImportItem, ctx: CodegenC
     return `  (import ${watString(moduleName)} ${watString(item.name)} (func $${wrapper?.inner ?? funcName} ${paramsStr} ${resultsStr}))${rangesNote(ranges)}`
   }
 
-  if (imp.kind === 'ImportGlobal') {
+  if (imp.kind === 'ImportGlobal' && imp.type) {
     // As exported: one wasm global per value, named with its part's suffix.
     const sym = importedGlobal(imp, ctx.symbols)
     const type = sym?.kind === 'global' ? sym.type : resolveAstType(imp.type)
@@ -7438,7 +7502,15 @@ function unnamedImportName(item: AST.ImportItem, funcNames: ReadonlyMap<AST.Func
   return prefix ? `${prefix}$${wat}` : wat
 }
 
-export function programToWat(
+export function programToWat(...build: Parameters<typeof buildProgram>): string {
+  try {
+    return buildProgram(...build)
+  } finally {
+    trustChecked = false
+  }
+}
+
+function buildProgram(
   loadedModules: Map<string, LoadedModule>,
   checkedModules: Map<string, TypeCheckResult>,
   entryPath: string,
@@ -7455,7 +7527,8 @@ export function programToWat(
   // A module that only the tests of a module not tested import was loaded
   // and checked for those tests, and is no part of this build (12.4)
   const build = modulesOfTestBuild(loadedModules, entryPath, tested)
-  const modules = new Map([...loadedModules].filter(([path]) => build.has(path)))
+  // (each as it was checked: the tables are keyed by the nodes of that)
+  const modules = new Map([...loadedModules].filter(([path]) => build.has(path)).map(([path, loaded]) => [path, { ...loaded, module: checkedModules.get(path)?.module ?? loaded.module }]))
   const checkResults = new Map([...checkedModules].filter(([path]) => build.has(path)))
   // Build name map: for each module, collect function/global names and mangle them
   const nameMap = new Map<string, string>()
@@ -7475,7 +7548,8 @@ export function programToWat(
   const perModuleExports = new Map<string, Map<string, string>>()
   hostEntered = new WeakSet()
   checkHost = !!options?.checkHost
-  unsetChecked = !!options?.includeTests
+  trustChecked = !!options?.includeTests
+  castChecks.clear()
   marks = options?.marks ?? null
   // Each module's prefix, empty for the entry's
   const prefixes = new Map<string, string>()
@@ -7787,7 +7861,7 @@ export function programToWat(
     const entryResult = checkResults.get(entryPath)!
     const ctx = createContext(entryResult, refsOf(entryPath), entryNameMap, dataSection.totalSize)
     for (const decl of entryModule.module.decls) {
-      if (decl.kind === 'ExportDecl' && decl.item.kind !== 'MemoryDecl' && !isGenericExport(decl)) {
+      if (decl.kind === 'ExportDecl' && decl.item.kind !== 'MemoryDecl' && !isSourceExport(decl)) {
         parts.push(exportToWat(decl, ctx, options?.hosts))
       }
     }
@@ -7818,6 +7892,7 @@ export function programToWat(
   if (parts.some(p => p.includes('$__mul_hi'))) {
     parts.push(MUL_HI_WAT)
   }
+  parts.push(...castCheckFuncs())
 
   if (!hasMemory && needsMemory(parts)) parts.splice(memoryAt, 0, memoryDeclWat(memDecl, dataSection.totalSize))
   parts.push(')')

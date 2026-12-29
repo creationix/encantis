@@ -169,10 +169,11 @@ describe('a number taken from a value that is at least it, or added to one that 
     ['by the type of a u8, past the array', 'func f(p: *[254]u8, n: u8) -> u8 { assert n > 0  return p[n as u32 - 1] }', false],
     ['by the type of a variable given the difference', `${H}func f(n: u32#17) -> u8 { assert n > 0  let i = n - 1  return row[i] }`, true],
     ['by the type of what a copy was given, the copy written since', `${H}func f(n: u32#17, m: u32) -> u8 { assert n > 0  let k: u32 = n  let i = k - 1  k = m  return row[i] }`, true],
-    ['by a type, written since', `${H}func f(n: u32#17) -> u8 { assert n > 0  let i = n - 1  n = 0  return row[i] }`, false],
+    ['by a type, given before a write', `${H}func f(n: u32#17) -> u8 { assert n > 0  let i = n - 1  n = 0  return row[i] }`, true],
+    ['by a type, written since', `${H}func f(n: u32#17) -> u8 { assert n > 0  n = 0  let i = n - 1  return row[i] }`, false],
     ['by a type, the difference written since', `${H}func f(n: u32#17, m: u32) -> u8 { assert n > 0  let i = n - 1  i = m  return row[i] }`, false],
     ['by a type, in memory, after a call', `${H}func f(p: *(len: u32#17)) -> u8 { assert p.len > 0  call()  return row[p.len - 1] }`, false],
-    ['by a type, in memory, given before a call', `${H}func f(p: *(len: u32#17)) -> u8 { assert p.len > 0  let i = p.len - 1  call()  return row[i] }`, false],
+    ['by a type, in memory, given before a call', `${H}func f(p: *(len: u32#17)) -> u8 { assert p.len > 0  let i = p.len - 1  call()  return row[i] }`, true],
     ['added, with room by its type', `${H}func f(at: u32#13) -> []mut u8 => row[at..at + 4]`, true],
     ['added, past the array by its type', `${H}func f(at: u32#14) -> []mut u8 => row[at..at + 4]`, false],
     ['added, a u8 that wraps at its width', `${H}func f(at: u8) -> []mut u8 { assert at <= 12  return row[at..at + 4] }`, false],
@@ -216,7 +217,7 @@ describe('a number taken from a value that is at least it, or added to one that 
     test(`${name}: ${proven ? 'proven' : 'refused'}`, () => {
       const errors = errorsOf(source)
       if (proven) expect(errors).toEqual([])
-      else expect(errors.join('\n')).toMatch(/requires 'if let' or '\?\?'|it may be none|cannot use .len on \?/)
+      else expect(errors.join('\n')).toMatch(/requires 'if let' or '\?\?'|may exceed|it may be none|cannot use .len on \?/)
     })
   }
 

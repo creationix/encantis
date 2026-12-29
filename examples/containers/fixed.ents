@@ -7,35 +7,23 @@
 // names of their own: FixedVec's push is imported as fixed_push, and called
 // so, as a method too.
 
-import "../../lib/stack" (
-  "mark" func mark() -> u32
-  "reset" func reset(m: u32)
-  "checks_on" func checks_on() -> u32
-  "all_freed" func all_freed(start: u32)
-)
-import "../../lib/fixedalloc" "fixedvec" func fixedvec(comptime n: u32, comptime T: type) -> *mut FixedVec(n, T)
+import "../../lib/stack" ("mark" "reset" "checks_on" "all_freed")
+import "../../lib/fixedalloc" ("fixedvec")
 
-import "../../lib/vec" (
-  "Vec" func Vec(comptime T: type) -> type
-  "vec" func vec(comptime T: type, cap: u32) -> *mut Vec(T)
-  "push" func push(comptime T: type, v: *mut Vec(T), x: T)
-)
+import "../../lib/vec" ("Vec" "vec" "push")
 
 import "../../lib/fixedvec" (
-  "FixedVec" func FixedVec(comptime n: u32, comptime T: type) -> type
+  "FixedVec"
   "push" func fixed_push(comptime n: u32, comptime T: type, v: *mut FixedVec(n, T), x: T) -> bool
 )
 
 import "../../lib/ring" (
-  "Ring" func Ring(comptime n: u32#2147483649, comptime T: type) -> type
+  "Ring"
   "push" func record(comptime n: u32, comptime T: type, r: *mut Ring(n, T), x: T)
-  "oldest" func oldest(comptime n: u32, comptime T: type, r: *Ring(n, T), i: u32#n) -> T
+  "oldest"
 )
 
-import "../../lib/bits" (
-  "set_bit" func set_bit(comptime w: u32, b: *mut [w]u32, i: u32#(w * 32))
-  "count_bits" func count_bits(comptime w: u32, b: *[w]u32) -> u32
-)
+import "../../lib/bits" ("set_bit" "count_bits")
 
 type Cell = (x: i32, y: i32)
 

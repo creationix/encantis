@@ -123,6 +123,35 @@ func scratch() -> u32 {
   leaks()
   return when mark() != 0
   assert false`],
+  // A push that grows a Vec allocates in the innermost open scope, so the
+  // storage of a Vec made before the mark is above it (#796)
+  ['a Vec of an outer scope, extended inside an inner one', `
+func add_more(v: *mut Vec(u32)) {
+  let scope = mark()
+  defer reset(scope)
+  v.push(12)                  // full: it grows, above the mark
+}`, `
+  let scope = mark()
+  defer reset(scope)
+  let v = vec(u32, 2)
+  v.push(10)
+  v.push(11)
+  add_more(v)
+  assert v.len == 3 && v.ptr[2] == 12`],
+  ['a Vec of an outer scope, copied inside an inner one: every element is lost', `
+func add_more(v: *mut Vec(u32)) {
+  let scope = mark()
+  defer reset(scope)
+  v.push(12)                  // full, and not at the top: it is copied above the mark
+}`, `
+  let scope = mark()
+  defer reset(scope)
+  let v = vec(u32, 2)
+  v.push(10)
+  v.push(11)
+  extend(8)                   // v is no longer at the top of the stack
+  add_more(v)
+  assert v.len == 3 && v.ptr[0] == 10 && v.ptr[2] == 12`],
 ]
 
 describe('each mistake is caught with the checks on, and not without', () => {
@@ -191,6 +220,19 @@ func totals(n: u32) -> *Vec(u32) {
   }
   reset(pass)
   assert best.* == 49`],
+  ['a Vec of an outer scope with its room before the mark, pushed to inside it', `
+func add_more(v: *mut Vec(u32)) {
+  let scope = mark()
+  defer reset(scope)
+  v.push(12)                  // room left: nothing is allocated, and the Vec stays
+}`, `
+  let scope = mark()
+  defer reset(scope)
+  let v = vec(u32, 4)
+  v.push(10)
+  v.push(11)
+  add_more(v)
+  assert v.len == 3 && v.cap == 4 && v.ptr[2] == 12`],
 ]
 
 describe('a correct program passes with the checks on', () => {

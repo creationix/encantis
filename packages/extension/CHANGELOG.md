@@ -1,5 +1,66 @@
 # Changelog
 
+## 0.9.4
+
+0.9.4 shares constants between source files, adds `while let`, and takes a comparison with `none` as proof that an optional is there. [The 0.9.4 devlog post](https://encantis.org/devlog/0.9.4.md) explains the changes.
+
+### Features
+
+- `export def stone = 2` is imported by another source file as `import "./blocks" "stone" def stone`, and stands wherever a def of the file can. Rename, definition, references and hover work across the files (#846, #849).
+- `while let p = value { ... }` loops as long as an `if let` would match: an optional, a checked index or range, or a variant of an enum (#843).
+- A local optional compared with `none` is resolved where the comparison holds: after `return 0 when p == none`, `p.value` is accepted. An error at a use says why a comparison doesn't count there (#844).
+- A test sees the defs declared below it in its own `def` and `data` (#849).
+
+### Fixes
+
+- **Breaking**: after `p` is compared with `none`, `let q = p` is a plain pointer. Write `let q: ?*T = p` for one that may be none later (#844).
+- **Breaking**: a def that doesn't fit its type, as `def n = 200 + 100:u8`, is refused also where a generic type in a signature measures it first (#846).
+- A test's `data n` takes the name from a `def n` of the file, as the reference says (#849).
+- A sum of many constants counts as one against the size limit of a function (#849).
+
+## 0.9.3
+
+0.9.3 fixes a proof that was wrong in 0.9.2, and keeps the ranges of remainders, quotients and guarded differences. [The 0.9.3 devlog post](https://encantis.org/devlog/0.9.3.md) explains the changes.
+
+### Features
+
+- `x % n` is below a ranged `n`, so `ring[(i + 1) % n]` is proven. `x % n` and `x / n` are at most a ranged or constant `x`, and `x / 32` has the range that `x >> 5` does (#836, #841).
+- What is above another value is at least 1: after `return when i >= n`, and in the body of a `for`, `xs[n - 1]` is proven (#836).
+- `x - y` keeps the range of `x` where a comparison says that `y` is at most `x`, also as `x -= y`: with `count: u32#49`, `if count > 0 { count -= 1 }` is accepted (#836).
+
+### Fixes
+
+- **Breaking**: a wrong proof is refused. In `row[n..f()[..n].len]`, where `f` writes `n`, the two reads of `n` were taken as one value, and the slice could be longer than memory with no trap (#836).
+- A slice made after a call, as `let xs = many(n)[..n]`, keeps its proof in a loop that writes it, and so does one whose count was reassigned before it (#836).
+
+## 0.9.2
+
+0.9.2 has `encantis test` check what a cast promises, lists every place that nothing checks (`encantis check --unchecked`), and gives `lib/vec.ents` a `reserve`. [The 0.9.2 devlog post](https://encantis.org/devlog/0.9.2.md) explains the changes, with the two breaking ones to migrate by.
+
+### Features
+
+- `encantis test` checks a cast to a range, `x as u32#4`, and a number cast to a plain pointer, `n as *u8`, which must not be 0. A wrong one fails the test with the cast's place, where it was believed. No other build changes (#800).
+- `lib/vec.ents` has `reserve(n)`, which makes room for `n` more, and `push_within(x)`, which never allocates and gives `false` when the Vec is full: with them a scope can rely on the room made before it (#798). The library says now that a Vec, a Set or a Map that grows inside a scope loses its storage at the scope's `reset` (#796, #803).
+- A slice as long as a local copy of a field keeps its proof past a write to memory: after `let n = b.n` and `let xs = b.offsets[0..n]`, `for i in n { xs[i] = v }` is a plain store, where it was refused (#821).
+
+### Fixes
+
+- **Breaking**: a constant cast outside its range is an error, `cannot cast 9 to u32#4: it is 9, not below 4`, where it was accepted and was 9. In a generic it is one where the generic is declared, if no number makes the cast right (#826).
+- A generic that writes an element picked by a number, as `vs[n % 3] = a`, is no longer refused where it is declared for what only its sample number makes wrong (#773).
+
+### Smaller and faster
+
+- `lib/text.ents`, `lib/set.ents` and `lib/sort.ents` prove the indexes they left unchecked. `eq` and `starts_with` of `lib/text.ents` are 197 bytes where they were 212.
+
+### Editor and tools
+
+- `encantis check --unchecked` lists each place of a program that nothing checks, in any build: an index of a many-pointer, a length stated for a slice, a pointer made from a number or to another type, and a cast to a range. `--json` gives them as objects (#801).
+- A function's callers and callees include the calls in an `assert`.
+
+### Messages
+
+- An error about an index in a generic shows the expression, `index 300 << m`, where it could show a number that nobody wrote (#782).
+
 ## 0.9.1
 
 0.9.1 proves the last element from the test for an empty slice (`v[v.len - 1]`), makes a proven range the pair written by hand, adds a size report for each function (`encantis wasm --functions`, `--compare`, `--expect`), and names the `let` to write where its default type is what an error refuses. [The 0.9.1 devlog post](https://encantis.revision.site/devlog/0.9.1.md) explains the changes, with the two breaking ones to migrate by.

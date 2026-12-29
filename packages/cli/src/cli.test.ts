@@ -4,7 +4,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -34,6 +34,25 @@ async function encantis(command: string, ...flags: string[]) {
     await rm(dir, { recursive: true })
   }
 }
+
+describe('check --unchecked', () => {
+  test('lists what nothing checks, and exits 0', async () => {
+    // (the paths printed are from the real folder, and macOS's is behind a link)
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'encantis-cli-')))
+    try {
+      const file = join(dir, 'a.ents')
+      await writeFile(file, 'export memory\nexport func f(p: [*]u32, i: u32) -> u32 {\n  return p[i]\n}\n')
+      const run = (...flags: string[]) => Bun.spawnSync([process.execPath, CLI, ...flags], { cwd: dir })
+      const plain = run('check', file, '--unchecked')
+      expect(plain.stdout.toString()).toBe('a.ents:3:12: index of a many-pointer: return p[i]\n1 unchecked place in 1 file\n')
+      expect(plain.exitCode).toBe(0)
+      expect(JSON.parse(run('check', file, '--unchecked', '--json').stdout.toString())).toEqual([{ file, line: 3, col: 12, what: 'index of a many-pointer', text: 'return p[i]' }])
+      expect(run('wasm', file, '--unchecked').stderr.toString()).toBe('Error: --unchecked is for check\n')
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+})
 
 describe('check errors on the command line', () => {
   const message = 'index 2 out of bounds for *[2]u32, in third(n = 2)'
@@ -382,6 +401,37 @@ export func three() -> u32 => add(1, 2)
     await inFiles('folder', async (ask) => {
       expect((await ask('.', 'references', 'lib.ents:3:r')).lines).toEqual(['lib.ents:3:49', 'lib.ents:6:3'])
       expect((await ask('.', 'references', 'lib.ents:4:r')).lines).toEqual(['lib.ents:3:49', 'lib.ents:6:3'])
+    })
+  })
+
+  test('a name imported alone is renamed where it is exported, and stays the name exported', async () => {
+    await inFiles('folder', async (ask, dir) => {
+      const one = 'import "../lib" ("add")\nexport func one() -> u32 => add(1, 2)\n'
+      await writeFile(join(dir, 'app/one.ents'), one)
+      expect((await ask('.', 'references', 'app/one.ents:2:add')).lines).toContain('app/one.ents:2:29')
+      // (at the import too, where the line names it in quotes)
+      expect((await ask('.', 'hover', 'app/one.ents:1:add')).lines).toEqual(['func add: func(a: u32, b: u32) -> u32'])
+      expect((await ask('.', 'references', 'app/one.ents:1:add')).lines).toContain('app/one.ents:2:29')
+      const refused = await ask('.', 'rename', 'app/one.ents:2:add')
+      expect([refused.exitCode, refused.stderr]).toEqual([1, expect.stringContaining("'add' is imported by its name alone, which is the name it is exported by")])
+      expect((await ask('.', 'rename', 'lib.ents:1:add')).lines).toEqual(['add: 2 locations', '  lib.ents:1:13', '  lib.ents:2:30', '  lib.ents:1:8 write "add" here, to export it by the name it has'])
+      // (also where one imported with its declaration is imported again)
+      await writeFile(join(dir, 'app/one.ents'), 'import "../lib" ("add" func add(a: u32, b: u32) -> u32 "add")\nexport func one() -> u32 => add(1, 2)\n')
+      for (const at of ['2:add', '1:add']) expect((await ask('.', 'rename', `app/one.ents:${at}`)).stderr).toContain("'add' is imported by its name alone")
+      expect((await ask('.', 'rename', 'lib.ents:1:add')).lines[0]).toBe('add: 2 locations')
+      await writeFile(join(dir, 'app/one.ents'), FILES['app/one.ents'])
+    })
+  })
+
+  test('a brand is renamed in the quotes of each import of it, however it is imported', async () => {
+    await inFiles('folder', async (ask, dir) => {
+      await writeFile(join(dir, 'ids.ents'), 'export type RopeId = brand u32\n')
+      await writeFile(join(dir, 'app/alone.ents'), 'import "../ids" ("RopeId")\nexport func f(a: RopeId) -> u32 => a as u32\n')
+      await writeFile(join(dir, 'app/other.ents'), 'import "../ids" "RopeId" type Rope = brand u32\nexport func f(a: Rope) -> u32 => a as u32\n')
+      await writeFile(join(dir, 'app/written.ents'), 'import "../ids" "RopeId" type RopeId = brand u32\nexport func f(a: RopeId) -> u32 => a as u32\n')
+      const { lines } = await ask('.', 'rename', 'ids.ents:1:RopeId')
+      expect(lines[0]).toBe('RopeId: 7 locations')
+      expect(lines.slice(1).map((l) => l.trim()).sort()).toEqual(['app/alone.ents:1:19', 'app/alone.ents:2:18', 'app/other.ents:1:18', 'app/written.ents:1:18', 'app/written.ents:1:31', 'app/written.ents:2:18', 'ids.ents:1:13'])
     })
   })
 

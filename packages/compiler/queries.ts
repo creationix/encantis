@@ -2,6 +2,7 @@
 // Used by both the LSP server and the CLI.
 
 import type * as AST from './ast'
+import { importedAlone } from './ast'
 import type { NestedFunc, TypeCheckResult, Symbol as CheckSymbol } from './checker'
 import { typeKey, typecheck, declaredName, genericAround, genericDeclaring, fieldNamedAt, readAsModuleName, spellString, shownTypeText, INSTANCE_STRIDE, refusedBindingAt, isRefusedType, foreignVariantAt } from './checker'
 import { parse } from './parser'
@@ -140,7 +141,7 @@ export function fieldLocations(check: FieldTables, given: readonly { file: strin
 // struct's, an enum's payload's, or a named result where its function declares
 // or uses it. Null for any other name, a shorthand's (`x:`, the variable's) too.
 export function fieldAt(source: string, module: AST.Module, checkResult: TypeCheckResult, offset: number): { name: string; declared: { file: string | null; offset: number }[] } | null {
-  const name = identAtOffset(source, offset)
+  const name = nameAt(source, module, offset)
   const start = wordStart(source, offset)
   if (!name || leftOutNameAt(module, checkResult, start) || clashingVariantAt(module, checkResult, start) || labelAt(module, start)) return null
   const defined = definitionOf(source, module, checkResult, offset, name)
@@ -264,6 +265,15 @@ function identAtOffset(source: string, offset: number): string | null {
   return DECLARATION_KEYWORDS.has(word) ? null : word
 }
 
+// The name at an offset: an identifier, or the name an import gives alone, in
+// its quotes
+function nameAt(source: string, module: AST.Module, offset: number): string | null {
+  const ident = identAtOffset(source, offset)
+  if (ident) return ident
+  const start = wordStart(source, offset)
+  return importedAloneAt(module, start) === start ? (/^[A-Za-z]\w*/.exec(source.slice(start))?.[0] ?? null) : null
+}
+
 // The keywords a declaration starts with (grammar `keyword`)
 const DECLARATION_KEYWORDS: ReadonlySet<string> = new Set(['func', 'inline', 'export', 'data', 'def', 'global', 'memory', 'import', 'type', 'enum'])
 
@@ -299,7 +309,7 @@ function funcDeclaredAt(module: AST.Module, checkResult: TypeCheckResult, offset
         if (decl.ident === name && offset >= decl.span.start && offset < decl.signature.span.start) return decl
       } else if (decl.kind === 'ImportDecl') {
         for (const { item: imported } of decl.items) {
-          if (imported.kind === 'ImportFunc' && imported.ident === name && offset >= imported.span.start && offset < imported.signature.span.start) return imported
+          if (imported.kind === 'ImportFunc' && imported.ident === name && offset >= imported.span.start && offset < (imported.signature?.span.start ?? imported.span.end)) return imported
         }
       }
     }
@@ -321,6 +331,9 @@ function valueDeclaredAt(module: AST.Module, offset: number, name: string): numb
       } else if ((decl.kind === 'DataDecl' || decl.kind === 'DefDecl') && decl.ident === name
         && offset > decl.span.start && offset < (decl.kind === 'DataDecl' && decl.type ? decl.type : decl.value).span.start) {
         return decl.span.start
+      } else if (decl.kind === 'ImportDecl') {
+        const def = decl.items.find(({ item }) => item.kind === 'ImportDef' && item.ident === name && offset >= item.span.start && offset < item.span.end)
+        if (def) return def.item.span.start
       }
     }
     return undefined
@@ -351,6 +364,10 @@ function definitionOf(
   name: string,
 ): number | undefined {
   const start = wordStart(source, offset)
+  // The name of an import of it alone declares it, or is one more place of
+  // the function an earlier import has (a generic is recorded where its
+  // import starts, at the quote)
+  if (importedAloneAt(module, start) === start) return checkResult.symbolRefs.get(start) ?? [start, start - 1].find((at) => checkResult.references.has(at))
   // A variant whose name an earlier declaration has is declared where its
   // enum declares it, and a pattern on the enum names it.
   const clash = clashingVariantAt(module, checkResult, start)
@@ -396,7 +413,7 @@ export function gotoDefinition(
   checkResult: TypeCheckResult,
   offset: number,
 ): DefinitionResult | null {
-  const name = identAtOffset(source, offset)
+  const name = nameAt(source, module, offset)
   if (!name) return null
 
   const label = labelAt(module, wordStart(source, offset))
@@ -550,7 +567,7 @@ export function hover(
   checkResult: TypeCheckResult,
   offset: number,
 ): HoverResult | null {
-  const name = identAtOffset(source, offset)
+  const name = nameAt(source, module, offset)
   if (!name) return null
 
   // A generic's own names come before the module's. What one of them is
@@ -604,7 +621,7 @@ export function hover(
     const called = calledType(module, checkResult, start)
     const type = called ?? (importedSym.kind === 'func' ? importedSym.type : undefined)
     const refused = type?.kind === 'func' && [...type.params, ...type.returns].some((f) => isRefusedType(f.type))
-    if (refused || !type) return { name, type: `${importedSym.kind === 'generic' && !called ? 'generic ' : ''}func${writtenSignature(source, imported.signature)}`, kind: importedSym.kind }
+    if (refused || !type) return { name, type: imported.signature ? `${importedSym.kind === 'generic' && !called ? 'generic ' : ''}func${writtenSignature(source, imported.signature)}` : symbolTypeString(importedSym, source), kind: importedSym.kind }
     return { name, type: typeToString(type), kind: importedSym.kind, ...(called ? callOf(source, module, checkResult, start, name) : {}) }
   }
   if (!testOwn && defined !== undefined && localDefinedAt(checkResult, defined)) {
@@ -715,7 +732,7 @@ export function findReferences(
   checkResult: TypeCheckResult,
   offset: number,
 ): ReferenceResult | null {
-  const name = identAtOffset(source, offset)
+  const name = nameAt(source, module, offset)
   if (!name) return null
 
   // A name of an enum or a type left out declares nothing
@@ -762,6 +779,9 @@ export interface RenameResult {
   declared?: { file: string | null; offset: number }[]
   // The name is a label's (labels are a namespace of their own)
   label?: true
+  // The name is imported alone (`"stone"`), so it is the name exported: one
+  // of these locations is in the import's quotes
+  alone?: true
 }
 
 export interface RenameLocation extends Location {
@@ -777,7 +797,7 @@ export function rename(
   checkResult: TypeCheckResult,
   offset: number,
 ): RenameResult | null {
-  const name = identAtOffset(source, offset)
+  const name = nameAt(source, module, offset)
   if (!name) return null
 
   // A label: where its do or loop names it and the branches that name it
@@ -797,19 +817,40 @@ export function rename(
   if (defOffset === undefined) return renameField(source, module, checkResult, wordStart(source, offset), name)
 
   const refs = new Set(checkResult.references.get(defOffset) ?? [])
+  const alone = importedAloneAt(module, defOffset)
+  // (also where a function imported with its declaration is imported again)
+  const named = alone !== undefined || [...refs].some((at) => importedAloneAt(module, at) === at)
   const locations: RenameLocation[] = [
-    { offset: nameFrom(source, name, defOffset), length: name.length },
+    { offset: alone ?? nameFrom(source, name, defOffset), length: name.length },
     ...[...refs].sort((a, b) => a - b).map(r => ({ offset: r, length: name.length })),
   ]
   // A result can be named both as a local and as a field at the call.
   const uses = fieldUses(checkResult, defOffset)
-  const named = new Map(locations.map(l => [l.offset, l]))
+  const placed = new Map(locations.map(l => [l.offset, l]))
   for (const offset of uses) {
-    const local = named.get(offset)
+    const local = placed.get(offset)
     if (!local) locations.push({ offset, length: name.length, field: true })
     else if (offset !== defOffset) local.both = true
   }
-  return { oldName: name, locations, ...(uses.length ? { declared: [{ file: null, offset: defOffset }] } : {}) }
+  return { oldName: name, locations, ...(uses.length ? { declared: [{ file: null, offset: defOffset }] } : {}), ...(named ? { alone: true as const } : {}) }
+}
+
+// What is said of renaming such a name where it is imported
+export function renamedAlone(name: string): string {
+  return `'${name}' is imported by its name alone, which is the name it is exported by: rename it in the file that exports it, or write its declaration after "${name}" to give it a name of its own here`
+}
+
+// Where the name of an import of a name alone is, for one defined at `defined`
+export function importedAloneAt(module: AST.Module, defined: number): number | undefined {
+  const find = (items: readonly (AST.Declaration | AST.TestItem)[]): number | undefined => {
+    for (const decl of items) {
+      const item = decl.kind === 'ImportDecl' ? decl.items.find((i) => importedAlone(i) && defined >= i.span.start && defined < i.span.end) : undefined
+      const found = item ? item.item.span.start : decl.kind === 'TestDecl' ? find(decl.children) : undefined
+      if (found !== undefined) return found
+    }
+    return undefined
+  }
+  return find(module.decls)
 }
 
 // The places that name the field this module declares where its name is
@@ -1010,6 +1051,16 @@ export function documentSymbols(
             length: item.pattern.name.length,
             exported: true,
           })
+        } else if (item.kind === 'DefDecl') {
+          const sym = checkResult.symbols.get(item.ident)
+          symbols.push({
+            name: item.ident,
+            kind: 'def',
+            type: sym ? symbolTypeString(sym, source) : '',
+            offset: item.span.start,
+            length: item.ident.length,
+            exported: true,
+          })
         }
         break
       }
@@ -1034,7 +1085,7 @@ export function signatureHelp(
   checkResult: TypeCheckResult,
   offset: number,
 ): SignatureInfo | null {
-  const name = identAtOffset(source, offset)
+  const name = nameAt(source, module, offset)
   if (!name) return null
 
   const start = wordStart(source, offset)
@@ -1079,16 +1130,16 @@ export function signatureHelp(
 // A parameter's type as its declaration writes it, where it did not resolve:
 // the parameter of its name (an instance has no comptime parameters), or the
 // one at its place
-export function writtenParam(source: string, decl: { signature: AST.FuncSignature } | null, param: { name?: string | null; type: ResolvedType }, i: number): string {
-  const input = decl?.signature.input
+export function writtenParam(source: string, decl: { signature: AST.FuncSignature | null } | null, param: { name?: string | null; type: ResolvedType }, i: number): string {
+  const input = decl?.signature?.input
   const fields = input?.kind === 'CompositeType' ? input.fields : []
   const field = fields.find((f) => param.name && f.ident === param.name) ?? (fields.some((f) => f.comptime) ? undefined : fields[i])
   return field && isRefusedType(param.type) ? source.slice(field.type.span.start, field.type.span.end) : typeToString(param.type)
 }
 
 // A result's type as its declaration writes it, where it did not resolve
-export function writtenResult(source: string, decl: { signature: AST.FuncSignature } | null, i: number, type: ResolvedType): string {
-  const list = decl?.signature.output
+export function writtenResult(source: string, decl: { signature: AST.FuncSignature | null } | null, i: number, type: ResolvedType): string {
+  const list = decl?.signature?.output
   const field = list?.kind === 'CompositeType' ? list.fields[i] : i === 0 ? null : undefined
   const at = field ? field.type : field === null ? list : undefined
   return at && isRefusedType(type) ? source.slice(at.span.start, at.span.end) : typeToString(type)
@@ -1204,11 +1255,13 @@ function symbolTypeString(sym: CheckSymbol, source?: string, signature?: AST.Fun
   // to show is the one it was written with.
   if (sym.kind === 'generic') {
     const { start, end } = sym.decl.signature.span
+    source = sym.owner.source ?? source
     return source ? `generic func${source.slice(start, end)}` : 'generic func'
   }
   // A generic type is a type once it is applied: until then, its declaration.
   if (sym.kind === 'typefunc') {
     const { start, end } = sym.decl.span
+    source = sym.owner.source ?? source
     const params = source ? source.indexOf('(', start) : -1
     return params >= 0 && params < end ? `generic type${source?.slice(params, end)}` : 'generic type'
   }

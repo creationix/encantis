@@ -12,6 +12,7 @@ import { BUILTIN_NAMES, f32Of, nanBitsAt } from './utils'
 import { earliest, endAt, isStart, NEVER, offsetOf, type Point, startAt } from './point'
 import { numberReach, type Reach } from './reach'
 import { holdsBrand, writer } from './written'
+import { copyOf, putImportedDefs } from './imported-defs'
 import {
   flatSuffixes,
   funcIn,
@@ -529,6 +530,8 @@ interface WriteIndex {
 // A variable's range where a comparison narrows it (Ranged Integers)
 interface Narrowed extends Held {
   type: ResolvedType
+  // Which part of its variable an optional that is not none is
+  path?: Part['path']
 }
 
 // A comparison of a place that doesn't narrow (a global, a field or an
@@ -581,7 +584,13 @@ interface PartWrite { key: string; text: string; type: ResolvedType | null }
 let nextVarId = 1
 
 // What declared a variable that a body alone sees (see bindName).
-export type BindingKind = 'loop' | 'if let'
+export type BindingKind = 'loop' | 'if let' | 'while let'
+
+// What a test that binds is called: a `while let` is a loop whose body is one
+// if let
+function letWord(arm: AST.IfExpr | AST.ElifBranch): 'if let' | 'while let' {
+  return arm.kind === 'IfExpr' && arm.whileLet ? 'while let' : 'if let'
+}
 
 // What makes a declaration the checker can meet more than once: a pattern of
 // a let, a named element of one, the variables of a for, an if let or elif
@@ -599,6 +608,15 @@ type Declaration = AST.Pattern | AST.PatternElement | AST.ForBinding | AST.IfExp
  */
 export function typeKey(offset: number, kind: string): string {
   return `${offset}:${kind}`
+}
+
+// The counts of the shifts of literals that are exact (`types`, ExactShift),
+// by node as well: the value of another module's def is all at the name it
+// stands for (putImportedDefs), where the count of a shift it is the count of
+// starts too
+const exactCounts = new WeakSet<AST.Expr>()
+export function isExactShift(expr: AST.BinaryExpr, types: Map<string, ResolvedType>): boolean {
+  return expr.op === '>>' && exactCounts.has(expr.right) && types.has(typeKey(expr.right.span.start, 'ExactShift'))
 }
 
 // === Type Check Result ===
@@ -636,6 +654,10 @@ export interface PendingLiteral {
 }
 
 export interface TypeCheckResult {
+  // The module as it was checked, whose nodes the tables here are keyed by:
+  // the one given, or where it imports defs, a copy with those that are
+  // numbers written out put in for their names (putImportedDefs)
+  module: AST.Module
   // Whether the module, checked on its own, imports a generic type from
   // another source module: its errors are not known (and not listed) until
   // the program is checked, and it cannot be compiled alone.
@@ -713,6 +735,8 @@ export interface TypeCheckResult {
   // Index expressions whose index is known to be in range of a length: if let
   // and ?? on one, or on its address, have no test to make.
   proven: Set<AST.IndexExpr>
+  // Casts to a range of a value known here, which is in it
+  castsInRange: Set<AST.CastExpr>
   // Places in memory that stand for their address, not their value: a fixed
   // array that lies in memory (a field of a struct a pointer points to, an
   // element of an array there) indexed by a run-time index, ranged, looped
@@ -866,6 +890,7 @@ export interface TypecheckOptions {
  */
 export function typecheck(module: AST.Module, options?: TypecheckOptions): TypeCheckResult {
   const ctx = contextFor(options)
+  module = ctx.withImports(module)
   ctx.checkModule(module)
   ctx.probeGenerics()
   checkModuleSize([{ ctx, module, entry: true }])
@@ -960,6 +985,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
       const item = decl.item
       if (item.kind === 'FuncDecl' && item.ident) exportedNames.add(ctx.funcNames.get(item) ?? item.ident)
       if (item.kind === 'GlobalDecl' && item.pattern.kind === 'IdentPattern') exportedNames.add(item.pattern.name)
+      if (item.kind === 'DefDecl') exportedNames.add(item.ident)
       if (item.kind === 'MemoryDecl') exportedNames.add('memory')
     }
   }
@@ -994,8 +1020,9 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
   // what is wrong with it: its errors would be about types it could not
   // know. It says so once instead.
   const partial = ctx.typesFromElsewhere !== undefined
-  if (partial) warnings.unshift({ offset: ctx.typesFromElsewhere as number, message: 'imported generic types are resolved only when the program is checked' })
+  if (partial) warnings.unshift({ offset: ctx.typesFromElsewhere as number, message: `imported ${ctx.namesFromElsewhere ? 'names' : ctx.defsFromElsewhere ? 'defs' : 'generic types'} are resolved only when the program is checked` })
   return {
+    module,
     partial,
     types: ctx.types,
     exprTypes: ctx.exprTypes,
@@ -1018,6 +1045,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
     funcNames: ctx.funcNames,
     unproven: ctx.unproven,
     proven: ctx.proven,
+    castsInRange: ctx.castsInRange,
     addressed: ctx.addressed,
     cells: ctx.cells,
     writable: ctx.writable,
@@ -1065,6 +1093,9 @@ function getExportedSymbols(module: AST.Module, { symbols, funcNames }: TypeChec
     } else if (item.kind === 'GlobalDecl' && item.pattern.kind === 'IdentPattern') {
       const sym = symbols.get(item.pattern.name)
       if (sym) exports.set(decl.name, sym)
+    } else if (item.kind === 'DefDecl') {
+      const sym = symbols.get(item.ident)
+      if (sym?.kind === 'def' && !isAddress(sym.value)) exports.set(decl.name, sym)
     }
   }
   // A brand is exported by its name, once its declaration is the one of the
@@ -1175,7 +1206,8 @@ export function typecheckProgram(
     ctx.tag = tags.get(path) as string
     ctx.inProgram = programRank.has(path)
     program.set(path, ctx)
-    ctx.checkModule(loaded.module)
+    const module = ctx.withImports(loaded.module)
+    ctx.checkModule(module)
     // A program has one memory, declared in one module at most: the
     // modules are checked in order, each after those it imports.
     // Only the modules of the build count: one that only another module's
@@ -1200,14 +1232,14 @@ export function typecheckProgram(
         }
       }
     }
-    checked.push({ path, ctx, module: loaded.module })
+    checked.push({ path, ctx, module })
     const grown = drain()
     for (const earlier of checked) {
       if (earlier.ctx !== ctx && grown.has(earlier.ctx)) results.set(earlier.path, finalize(earlier.ctx, earlier.module))
     }
-    const result = finalize(ctx, loaded.module)
+    const result = finalize(ctx, module)
     results.set(path, result)
-    moduleExports.set(path, getExportedSymbols(loaded.module, result))
+    moduleExports.set(path, getExportedSymbols(module, result))
   }
 
   visit(entryPath)
@@ -1402,6 +1434,7 @@ class CheckContext {
   // read as its optional: an element that is an optional already is that (#624)
   private unprovenElement = new WeakMap<AST.IndexExpr, ResolvedType>()
   lookUnproven: AST.IndexExpr[] = []
+  readonly castsInRange = new Set<AST.CastExpr>()
   proven = new Set<AST.IndexExpr>()
   // Places in memory reached through their address (see
   // TypeCheckResult.addressed). Whether one is depends only on its own
@@ -1526,6 +1559,10 @@ class CheckContext {
   // own: what that type is, and so what anything of it is, is known only
   // when the program is checked (see finalize).
   typesFromElsewhere?: number
+  // Whether that is a def
+  defsFromElsewhere = false
+  // Whether one is imported by its name alone
+  namesFromElsewhere = false
   // Multi-module support
   filePath?: string
   moduleExports?: Map<string, Map<string, Symbol>>
@@ -2215,6 +2252,84 @@ class CheckContext {
     return leaves
   }
 
+  // The module with what it imports by a name alone as if its declaration were
+  // written, and the defs it imports put in for their names
+  withImports(module: AST.Module): AST.Module {
+    // (the defs first: nothing resolved is in the module they are put in)
+    return this.withNamesDeclared(this.withImportedDefs(this.withNamesDeclared(module, true)), false)
+  }
+
+  // The module with each name its imports give alone (`"stone"`) made the item
+  // for what the other module exports by it: the defs, or everything else.
+  private withNamesDeclared(module: AST.Module, defs: boolean): AST.Module {
+    // The names that are no defs, whose uses the parser took for a def's
+    const others = new Set<number>()
+    const named = (decl: AST.ImportDecl, item: AST.ImportItem, inTest: boolean): AST.ImportItem => {
+      if (item.item.kind !== 'ImportName') return item
+      const { ident, span } = item.item
+      const exported = this.exportsOf(decl)?.get(item.name)
+      // Checked on its own, the module cannot know what any of them is (one
+      // of a test that is not checked is nothing to it)
+      if (!this.moduleExports && !(inTest && this.options.includeTests === false)) {
+        this.typesFromElsewhere ??= item.span.start
+        this.namesFromElsewhere = true
+      }
+      const upper = /^\p{Lu}/u.test(ident)
+      const as = (of: AST.ImportItem['item']): AST.ImportItem => ({ ...item, item: of })
+      // What is not found, or cannot have such a name, is said where it is imported
+      const isDef = !upper && !(exported?.kind === 'func' || exported?.kind === 'generic' || exported?.kind === 'global')
+      if (defs) return isDef ? as({ kind: 'ImportDef', ident, byName: true, span }) : item
+      others.add(span.start)
+      if (exported?.kind === 'type' && upper) {
+        const of = opaqueBrand(exported.type)?.of ?? RECOVERY
+        return as({ kind: 'TypeDecl', ident: { kind: 'TypeRef', name: ident, span }, brand: true, type: { kind: 'BoundType', name: typeToString(of), type: () => of, span }, span })
+      }
+      if (upper) return as({ kind: 'ImportTypeFunc', ident, params: null, span })
+      return as(exported?.kind === 'global' ? { kind: 'ImportGlobal', ident, type: null, span } : { kind: 'ImportFunc', ident, signature: null, span })
+    }
+    const declared = <T extends AST.Declaration | AST.TestItem>(decls: T[], inTest: boolean): T[] => decls.map((decl) => {
+      if (decl.kind === 'ImportDecl' && decl.items.some(({ item }) => item.kind === 'ImportName')) return { ...decl, items: decl.items.map((item) => named(decl, item, inTest)) }
+      if (decl.kind !== 'TestDecl') return decl
+      const children = declared(decl.children, true)
+      return children.some((child, i) => child !== decl.children[i]) ? { ...decl, children } : decl
+    })
+    const decls = declared(module.decls, false)
+    if (decls.every((decl, i) => decl === module.decls[i])) return module
+    return { ...module, decls, ...(module.defUses ? { defUses: module.defUses.filter((use) => !others.has(use.decl)) } : {}) }
+  }
+
+  // The module with the defs it imports put in for their names, as the parser
+  // puts in its own (imported-defs.ts)
+  private withImportedDefs(module: AST.Module): AST.Module {
+    return putImportedDefs(module, (decl, item) => {
+      const def = this.exportsOf(decl)?.get(item.name)
+      const owner = this.program?.get(resolveModulePath(decl.module, this.filePath as string, this.aliases))
+      if (!owner || def?.kind !== 'def' || owner.noDefs.has(def)) return undefined
+      const value = owner.defsAsWritten.get(def)?.value
+      if (!value) return null
+      // (one refused where it is declared has its error there)
+      return owner.errors.some((e) => value.span.start <= e.offset && e.offset < value.span.end) ? undefined : owner.withTypesResolved(value)
+    }, this.options.includeTests !== false)
+  }
+
+  // A def's value with each type written in it as what it is, since the names
+  // of this module mean nothing in another
+  private withTypesResolved(value: AST.Expr): AST.Expr {
+    const resolved = copyOf(value, null)
+    const visit = (node: unknown): void => {
+      if (Array.isArray(node)) node.forEach(visit)
+      if (node === null || typeof node !== 'object') return
+      const e = node as AST.Expr
+      if (e.kind !== 'AnnotationExpr' && e.kind !== 'CastExpr') return Object.values(e).forEach(visit)
+      const { type } = e
+      const is = this.attempt(() => this.resolveType(type))
+      e.type = { kind: 'BoundType', name: typeText(type), type: () => is, span: type.span }
+      visit(e.expr)
+    }
+    visit(resolved)
+    return resolved
+  }
+
   checkModule(module: AST.Module): void {
     this.moduleDecls = module.decls
     for (const { decl, at } of module.defUses ?? []) this.defUseAt.set(at, decl)
@@ -2305,11 +2420,11 @@ class CheckContext {
 
   // Pre-register type names so they can be referenced before their full definition
   preRegisterTypes(decl: AST.Declaration): void {
-    if (decl.kind === 'DefDecl') {
-      this.defNames.add(decl.ident)
-      if (!this.defDecls.has(decl.ident)) this.defDecls.set(decl.ident, decl)
-    }
     const declared = decl.kind === 'ExportDecl' ? decl.item : decl
+    if (declared.kind === 'DefDecl') {
+      this.defNames.add(declared.ident)
+      if (!this.defDecls.has(declared.ident)) this.defDecls.set(declared.ident, declared)
+    }
     if ((declared.kind === 'DataDecl' || declared.kind === 'FuncDecl') && declared.ident) this.valueNames.add(declared.ident)
     if (declared.kind === 'DataDecl' && !this.dataDecls.has(declared.ident)) this.dataDecls.set(declared.ident, declared)
     if (declared.kind === 'GlobalDecl' && declared.pattern.kind === 'IdentPattern') this.valueNames.add(declared.pattern.name)
@@ -2320,6 +2435,10 @@ class CheckContext {
           // which takes the brand of the module that declares it
           this.importedBrands.set(item.item, { decl: declared, item })
           this.preRegisterTypes(item.item)
+        } else if (item.item.kind === 'ImportDef') {
+          const { ident } = item.item
+          this.defNames.add(ident)
+          if (!this.defImports.has(ident)) this.defImports.set(ident, { decl: declared, item, imported: item.item })
         } else if (item.item.kind !== 'ImportTypeFunc') this.valueNames.add(item.item.ident ?? item.name)
       }
     }
@@ -2492,20 +2611,22 @@ class CheckContext {
             if (this.takenInTest(item, name, isSource ? imported : undefined, exported)) {
               // The module's import again: what this one writes is checked too
               const signature = item.item.signature
-              if (this.errors.length === errors && exported?.kind === 'func') this.writtenAsExported(item, decl.module, exported.type, () => this.resolveSignature(signature))
+              if (signature && this.errors.length === errors && exported?.kind === 'func') this.writtenAsExported(item, decl.module, exported.type, () => this.resolveSignature(signature))
               break
             }
           } else if (this.takenByGeneric(name, item.span.start) || this.takenByAnother(name, item.span.start, 'func')) {
             break
           }
           if (!inTest && !this.importedFuncs.has(name)) this.importedFuncs.set(name, { key: imported, at: item.item.span.start })
-          if (!isSource && isGenericSignature(item.item.signature)) {
+          // (null: a name alone, of a function the other module exports)
+          const { signature } = item.item
+          if (!isSource && signature && isGenericSignature(signature)) {
             this.error(item.span.start, `a host import cannot have comptime parameters`)
             break
           }
-          if (isSource) this.typeNamesUsedIn(item.item.signature)
-          if (!depExports && isGenericSignature(item.item.signature)) {
-            this.importSignature(name, item.item, inTest)
+          if (isSource && signature) this.typeNamesUsedIn(signature)
+          if (!depExports && signature && isGenericSignature(signature)) {
+            this.importSignature(name, item.item, signature, inTest)
             break
           }
           if (isSource && depExports) {
@@ -2515,17 +2636,18 @@ class CheckContext {
               // A generic is then known by the signature the import writes,
               // as in a file checked on its own, so that its calls say
               // nothing more of what is one mistake.
-              if (isGenericSignature(item.item.signature)) this.importSignature(name, item.item, inTest)
+              if (signature && isGenericSignature(signature)) this.importSignature(name, item.item, signature, inTest)
               break
             }
             // What the other module exports under the name is what is
             // imported, as for any function. The signature written here is
             // what a reader, and the editor checking this file alone, sees
             // of it: its types are those of the export (7.1).
-            const signature = item.item.signature
             if (exported.kind === 'generic') {
-              this.classesAsExported(item, decl.module, exported.decl)
-              this.resultsAsExported(item, exported)
+              if (signature) {
+                this.classesAsExported(item, signature, decl.module, exported.decl)
+                this.resultsAsExported(signature, exported)
+              }
               this.importGeneric(name, exported, item.span.start, inTest)
               // The editor finds one a test imports by its import
               if (inTest) this.funcSyms.set(item.item, exported)
@@ -2535,10 +2657,10 @@ class CheckContext {
               this.errors.push({ offset: item.span.start, message: `'${item.name}' in '${decl.module}' is not a function` })
               break
             }
-            const type = this.writtenAsExported(item, decl.module, exported.type, () => this.resolveSignature(signature))
+            const type = signature ? this.writtenAsExported(item, decl.module, exported.type, () => this.resolveSignature(signature)) : exported.type
             this.declareFunc(item.item, name, { kind: 'func', type, ...(exported.inline ? { inline: true as const } : {}) }, inTest, `${from}:${item.name}`)
-          } else {
-            const sig = this.resolveSignature(item.item.signature)
+          } else if (signature) {
+            const sig = this.resolveSignature(signature)
             const sym: Symbol = isSource ? { kind: 'func', type: sig } : { kind: 'func', type: sig, host: true }
             this.declareFunc(item.item, name, sym, inTest, isSource ? `${from}:${item.name}` : undefined)
           }
@@ -2548,6 +2670,9 @@ class CheckContext {
           // A module's own are registered with its type names (see
           // preRegisterTypes); one a test imports, where the test is.
           if (inTest) this.importTypeFunc(decl, item, item.item, depExports, true)
+          break
+        case 'ImportDef':
+          this.importDef(decl, item, item.item, inTest)
           break
         case 'TypeDecl':
           // Collected with the module's types (collectTypeDecl). A test
@@ -2563,7 +2688,7 @@ class CheckContext {
           if (origin !== undefined && this.globalOrigins.get(ident) === origin) {
             // The same global again: what this import writes is checked too
             const again = depExports?.get(item.name)
-            if (again?.kind === 'global') this.writtenAsExported(item, decl.module, again.type, () => this.resolveHeld(writtenType))
+            if (writtenType && again?.kind === 'global') this.writtenAsExported(item, decl.module, again.type, () => this.resolveHeld(writtenType))
             break
           }
           if (inTest) {
@@ -2583,10 +2708,10 @@ class CheckContext {
               this.errors.push({ offset: item.span.start, message: `'${item.name}' in '${decl.module}' is not a global` })
               break
             }
-            this.writtenAsExported(item, decl.module, exported.type, () => this.resolveHeld(writtenType))
+            if (writtenType) this.writtenAsExported(item, decl.module, exported.type, () => this.resolveHeld(writtenType))
             sym = exported.unset ? { kind: 'global', type: exported.type, unset: true } : { kind: 'global', type: exported.type }
           } else {
-            const type = this.resolveHeld(item.item.type)
+            const type = writtenType ? this.resolveHeld(writtenType) : RECOVERY
             sym = isSource ? { kind: 'global', type } : { kind: 'global', type, fromHost: true }
           }
           this.importedGlobalSyms.add(sym)
@@ -2607,6 +2732,92 @@ class CheckContext {
         }
       }
     }
+  }
+
+  // The defs the module imports, by name, for the types that name them above
+  // the import: each is imported there, ahead of its turn (collectDefsIn)
+  private readonly defImports = new Map<string, { decl: AST.ImportDecl; item: AST.ImportItem; imported: AST.ImportDef }>()
+  private importDefNamed(name: string): void {
+    const found = this.defImports.get(name)
+    if (!found || this.importedDefs.has(found.imported) || this.defDecls.has(name) || this.valueNames.has(name)) return
+    this.aheadOf(found.imported, () => this.importDef(found.decl, found.item, found.imported, false))
+  }
+
+  // Collects a def of the module, or an import of one, ahead of its turn,
+  // where a type names it. What is wrong with it is said at its turn: the
+  // type may be one a look resolves, whose errors go with it.
+  private aheadOf(node: AST.DefDecl | AST.ImportDef, collect: () => void): void {
+    const { currentScope, errors, applyStack } = this
+    this.currentScope = this.moduleScope
+    this.errors = []
+    this.applyStack = []
+    try {
+      collect()
+    } finally {
+      if (this.errors.length > 0) this.saidAhead.set(node, this.errors)
+      this.currentScope = currentScope
+      this.errors = errors
+      this.applyStack = applyStack
+    }
+  }
+  private readonly saidAhead = new Map<AST.DefDecl | AST.ImportDef, TypeError[]>()
+  // The turn of one that was collected ahead of it
+  private wasAhead(node: AST.DefDecl | AST.ImportDef): void {
+    const said = this.saidAhead.get(node)
+    if (!said) return
+    this.saidAhead.delete(node)
+    this.errors.push(...said)
+    this.errorsReported += said.length
+  }
+
+  // The defs of other modules imported already
+  private readonly importedDefs = new Set<AST.ImportDef>()
+  // The module that declares each, and what it is there, by its symbol here
+  private readonly defOwners = new WeakMap<Symbol, { owner: CheckContext; sym: Symbol }>()
+  // The names of defs that could not be imported, or whose value was refused
+  // where it is declared: each use is a refused value
+  private readonly noDefs = new WeakSet<Symbol>()
+
+  // A def of another module as a symbol of this one
+  private defImported(decl: AST.ImportDecl, item: AST.ImportItem): Extract<Symbol, { kind: 'def' }> | null {
+    const exported = this.exportsOf(decl)?.get(item.name)
+    if (exported?.kind !== 'def') return null
+    const owner = this.program?.get(resolveModulePath(decl.module, this.filePath as string, this.aliases))
+    // (one whose value was refused has none here either)
+    const sym = owner?.noDefs.has(exported) ? { ...exported, type: RECOVERY } : { ...exported }
+    if (owner) this.defOwners.set(sym, { owner, sym: exported })
+    if (sym.type === RECOVERY) this.noDefs.add(sym)
+    return sym
+  }
+
+  // "stone" def stone: a def of another source module, under a name of this one
+  private importDef(decl: AST.ImportDecl, item: AST.ImportItem, imported: AST.ImportDef, inTest: boolean): void {
+    if (this.importedDefs.has(imported)) return this.wasAhead(imported)
+    this.importedDefs.add(imported)
+    const { ident, span } = imported
+    if (inTest ? this.takenInTest(item, ident) : this.takenByGeneric(ident, item.span.start) || this.takenByAnother(ident, item.span.start, 'value')) return
+    const depExports = this.exportsOf(decl)
+    const exported = depExports?.get(item.name)
+    let sym: Symbol = { kind: 'def', type: RECOVERY, value: { kind: 'int', value: 0n } }
+    if (!isSourceImport(decl.module)) {
+      this.error(item.span.start, `a host import cannot be a def: its value is known only to the host, so import a global`)
+    } else if (exported?.kind === 'def') {
+      sym = this.defImported(decl, item) ?? sym
+    } else if (exported) {
+      this.error(item.span.start, imported.byName ? misnamed(item.name, decl.module, exported.kind) : `'${item.name}' in '${decl.module}' is not a def`)
+    } else if (depExports) {
+      this.error(item.span.start, `'${item.name}' is not exported from '${decl.module}'`)
+    } else if (!this.moduleExports) {
+      // Checked on its own, the module cannot know the value
+      this.typesFromElsewhere ??= item.span.start
+      this.defsFromElsewhere = true
+    }
+    // (a module that is not there has its error where the import is collected)
+    if (sym.type === RECOVERY) this.noDefs.add(sym)
+    if (inTest) this.moduleScope.symbols.set(`${ident}$${span.start}`, sym)
+    this.currentScope.symbols.set(ident, sym)
+    this.types.set(typeKey((imported.byName ? null : this.findIdentOffset(span.start, 'def')) ?? span.start, 'IdentPattern'), sym.type)
+    this.recordDeclared(ident, span.start, sym)
   }
 
   // A source import writes the export's types: a parameter's, a result's or
@@ -2644,10 +2855,9 @@ class CheckContext {
   }
 
   // The results an import of a generic names, which is compared with nothing
-  private resultsAsExported(item: AST.ImportItem, { decl, owner }: Symbol & { kind: 'generic' }): void {
-    if (item.item.kind !== 'ImportFunc') return
+  private resultsAsExported(written: AST.FuncSignature, { decl, owner }: Symbol & { kind: 'generic' }): void {
     const named = (type: AST.Type) => (type.kind === 'CompositeType' ? type.fields : [])
-    for (const [i, f] of named(item.item.signature.output).entries()) {
+    for (const [i, f] of named(written.output).entries()) {
       const theirs = named(decl.signature.output)[i]
       if (!f.ident || f.ident !== theirs?.ident) continue
       const at = (field: AST.Field) => field.identSpan?.start ?? field.span.start
@@ -2659,13 +2869,12 @@ class CheckContext {
   // A source import of a generic writes the classes of its type parameters
   // as the export declares them (8.3): the file checked alone holds its
   // calls to them.
-  private classesAsExported(item: AST.ImportItem, module: string, exported: AST.FuncDecl): void {
-    if (item.item.kind !== 'ImportFunc') return
-    if (item.item.signature.input.kind !== 'CompositeType' || !item.item.signature.input.fields.some((f) => f.comptime)) {
+  private classesAsExported(item: AST.ImportItem, signature: AST.FuncSignature, module: string, exported: AST.FuncDecl): void {
+    if (signature.input.kind !== 'CompositeType' || !signature.input.fields.some((f) => f.comptime)) {
       this.error(item.span.start, `import '${item.name}' of '${module}' writes no comptime parameters, but the module's '${exported.ident}' is generic`)
       return
     }
-    const written = genericParams({ ...exported, signature: item.item.signature }).filter(isTypeParam)
+    const written = genericParams({ ...exported, signature }).filter(isTypeParam)
     const declared = genericParams(exported).filter(isTypeParam)
     const shown = (p: AST.Field) => declaredClass(p) ?? 'type'
     for (const w of written) {
@@ -2754,11 +2963,11 @@ class CheckContext {
   // signature with their types filled in, as calls of the generic itself
   // would be; what its body requires of them is found out when the program
   // is checked.
-  private importSignature(name: string, imported: AST.ImportFunc, inTest = false): void {
+  private importSignature(name: string, imported: AST.ImportFunc, signature: AST.FuncSignature, inTest = false): void {
     const decl: AST.FuncDecl = {
       kind: 'FuncDecl',
       ident: name,
-      signature: imported.signature,
+      signature,
       body: { kind: 'Block', stmts: [], span: { start: imported.span.end, end: imported.span.end } },
       span: imported.span,
     }
@@ -2795,7 +3004,7 @@ class CheckContext {
     }
     // The parameters it writes are not compared with the export's, but are
     // written as a declaration's are: one class each
-    for (const p of imported.params) {
+    for (const p of imported.params ?? []) {
       const problem = joinedProblem(p)
       if (problem) this.error(p.type.span.start, problem)
     }
@@ -2804,6 +3013,7 @@ class CheckContext {
       // known by name, so that its uses say nothing, and the module is
       // checked as part of its program.
       this.typesFromElsewhere ??= at
+      if (!imported.params) this.namesFromElsewhere = true
       this.unknownTypeFunc(imported, at, inTest)
       return
     }
@@ -2816,7 +3026,7 @@ class CheckContext {
       return
     }
     if (exported.kind !== 'typefunc') {
-      this.error(at, `'${item.name}' in '${decl.module}' is not a generic type`)
+      this.error(at, imported.params ? `'${item.name}' in '${decl.module}' is not a generic type` : misnamed(item.name, decl.module, exported.kind))
       this.unknownTypeFunc(imported, at, inTest)
       return
     }
@@ -2901,7 +3111,7 @@ class CheckContext {
   // A generic type of which only the name is known: its uses say nothing.
   private unknownTypeFunc(imported: AST.ImportTypeFunc, at: number, inTest = false): void {
     const name = imported.ident
-    const decl: AST.TypeFuncDecl = { kind: 'TypeFuncDecl', ident: name, params: imported.params, body: { kind: 'TypeRef', name, span: imported.span }, span: imported.span }
+    const decl: AST.TypeFuncDecl = { kind: 'TypeFuncDecl', ident: name, params: imported.params ?? [], body: { kind: 'TypeRef', name, span: imported.span }, span: imported.span }
     const sym: Symbol = { kind: 'typefunc', decl, owner: this, cache: new Map(), valid: false }
     if (inTest) {
       if (this.lookup(name)) return
@@ -2937,6 +3147,9 @@ class CheckContext {
         break
       case 'GlobalDecl':
         this.collectGlobal(decl.item)
+        break
+      case 'DefDecl':
+        this.collectDef(decl.item)
         break
       case 'MemoryDecl':
         this.collectMemory(decl.span.start, decl.item)
@@ -2986,9 +3199,10 @@ class CheckContext {
   // places of the first import's name, which are no uses of it
   readonly importedAgain = new Set<number>()
 
-  // Where an import's local name is written: after `func`
+  // Where an import's local name is written: after `func`, or alone
   private localNameAt(decl: AST.ImportFunc): number | undefined {
     if (!this.source || !decl.ident) return undefined
+    if (!decl.signature) return decl.span.start
     const keyword = /^func\s+/.exec(this.source.slice(decl.span.start, decl.span.start + 64))
     return keyword && this.source.startsWith(decl.ident, decl.span.start + keyword[0].length) ? decl.span.start + keyword[0].length : undefined
   }
@@ -3051,12 +3265,13 @@ class CheckContext {
   // again what is wrong with it (its body, checked, says that). It is kept
   // out of funcSyms, which holds what is declared.
   private keepOwn(decl: AST.FuncDecl | AST.ImportFunc, exported?: Symbol): void {
-    if (isGenericSignature(decl.signature)) return
+    if (decl.signature && isGenericSignature(decl.signature)) return
     if (exported) {
       if (exported.kind === 'func') this.refusedOwn.set(decl, { kind: 'func', type: exported.type })
       return
     }
-    this.refusedOwn.set(decl, { kind: 'func', type: this.unsaid(() => this.resolveSignature(decl.signature)) })
+    const { signature } = decl
+    if (signature) this.refusedOwn.set(decl, { kind: 'func', type: this.unsaid(() => this.resolveSignature(signature)) })
   }
 
   // Runs `look` and takes back what it said: its errors, and the marks of
@@ -3128,7 +3343,7 @@ class CheckContext {
     // A def of the module declared after the function is not in scope
     // yet: it is found by its declaration.
     if (!this.defNames.has(field.ident)) return null
-    return { where: this.firstDeclared(this.defDecls.get(field.ident)?.span.start ?? 0) }
+    return { where: this.firstDeclared((this.defDecls.get(field.ident) ?? this.defImports.get(field.ident)?.imported)?.span.start ?? 0) }
   }
 
   // Enters a function of the module, declared or imported, under its name.
@@ -3229,6 +3444,8 @@ class CheckContext {
       let example = `export "${decl.name}_2" memory`
       if (item.kind === 'FuncDecl') {
         example = `export "${decl.name}_2" func ${item.ident ?? ''}(...)`
+      } else if (item.kind === 'DefDecl') {
+        example = `export "${decl.name}_2" def ${item.ident} = ...`
       } else if (item.kind === 'GlobalDecl') {
         example = `export "${decl.name}_2" global ${item.pattern.kind === 'IdentPattern' ? item.pattern.name : '...'}`
       }
@@ -3638,7 +3855,7 @@ class CheckContext {
   // A def's name is the constant its value is where it is declared (3.1)
   private inferDef(expr: AST.IdentExpr, type: ResolvedType): ResolvedType {
     const sym = this.readAs.get(expr)
-    if (sym?.kind === 'def' && this.defsAsWritten.has(sym)) this.constants.set(expr, sym.value)
+    if (sym?.kind === 'def' && (this.defsAsWritten.has(sym) || this.defOwners.has(sym))) this.constants.set(expr, sym.value)
     return type
   }
 
@@ -3648,12 +3865,19 @@ class CheckContext {
   // in it is laid out or kept.
   private defTakes(expr: AST.IdentExpr, type: ResolvedType, prefix: string, exact: boolean): boolean {
     const sym = this.readAs.get(expr)
+    // One of another module is checked there, and what is wrong is said here
+    const there = sym && this.defOwners.get(sym)
+    if (there) {
+      const said = there.owner.defRefuses(there.sym, type, prefix, exact)
+      if (said !== null) this.error(expr.span.start, said)
+      return said === null
+    }
     const def = sym && this.defsAsWritten.get(sym)
     if (!def) return true
     const to = unwrap(type)
     const key = `${typeToString(to)}:${to.kind === 'param' ? to.class : ''}:${exact}`
     if (def.fits.has(key)) return true
-    const value: AST.Expr = { ...structuredClone(def.value), span: expr.span }
+    const value: AST.Expr = { ...(cloneAst(def.value, 0, NO_SUBST) as AST.Expr), span: expr.span }
     const before = this.errorsReported
     const outer = this.currentScope
     this.currentScope = def.scope
@@ -3676,9 +3900,37 @@ class CheckContext {
     return true
   }
 
+  // Whether an expression is the name of a def of a written number, of this
+  // module or another, or of a def that is another name of one. The value
+  // stands for such a name where the parser or putImportedDefs put it; this
+  // is for a name that stayed one, in a type above the def or the import.
+  private namesNumber(expr: AST.Expr): boolean {
+    const sym = expr.kind === 'IdentExpr' ? this.readAs.get(expr) : undefined
+    const there = sym && this.defOwners.get(sym)
+    if (there) return there.owner.writesNumber(there.sym)
+    return sym !== undefined && this.writesNumber(sym)
+  }
+  private writesNumber(def: Symbol): boolean {
+    const value = this.defsAsWritten.get(def)?.value
+    return value !== undefined && (value.kind === 'LiteralExpr' || this.namesNumber(value))
+  }
+
+  // What is wrong with a def of this module taking a type in another, or null
+  private defRefuses(sym: Symbol, type: ResolvedType, prefix: string, exact: boolean): string | null {
+    const name: AST.IdentExpr = { kind: 'IdentExpr', name: '', span: { start: 0, end: 0 } }
+    this.readAs.set(name, sym)
+    const { errors } = this
+    this.errors = []
+    try {
+      return this.attempt(() => (this.defTakes(name, type, prefix, exact) ? null : this.errors.at(-1)?.message ?? null))
+    } finally {
+      this.errors = errors
+    }
+  }
+
   collectDef(decl: AST.DefDecl): void {
     // Collected already, where a type named it before its turn
-    if (this.collectedDefs.has(decl)) return
+    if (this.collectedDefs.has(decl)) return this.wasAhead(decl)
     this.collectedDefs.add(decl)
     if (this.currentScope === this.moduleScope && this.takenByGeneric(decl.ident, decl.span.start)) return
     if (this.currentScope === this.moduleScope && this.takenByAnother(decl.ident, decl.span.start, 'value')) return
@@ -3721,7 +3973,8 @@ class CheckContext {
     const sym = value
       ? { kind: 'def' as const, type, value }
       : { kind: 'def' as const, type, value: { kind: 'int' as const, value: 0n } }
-    if (value) this.defsAsWritten.set(sym, { value: decl.value, scope: this.currentScope, fits: new Set() })
+    if (!value) this.noDefs.add(sym)
+    else this.defsAsWritten.set(sym, { value: decl.value, scope: this.currentScope, fits: new Set() })
     this.moduleScope.symbols.set(defKey, sym)
     this.currentScope.symbols.set(decl.ident, sym)
     const defIdentOff = this.findIdentOffset(decl.span.start, 'def')
@@ -4969,7 +5222,7 @@ class CheckContext {
     if (expr.kind === 'IdentExpr') {
       const sym = this.readAs.get(expr) ?? this.lookup(expr.name)
       if (sym?.kind === 'def') {
-        return sym.value
+        return this.noDefs.has(sym) ? null : sym.value
       }
       // A variant of an enum left out, taken for a number to see whether
       // what is around it is a constant (constantBesidesLeftOut)
@@ -5261,6 +5514,13 @@ class CheckContext {
   // parser where the def's name is written: a refused value, its error said
   // at the def (`def unit: u32 = Point`), and nothing said where it is used.
   private refusedDefUse(expr: AST.Expr | AST.Type): boolean {
+    if (expr.kind === 'IdentExpr') {
+      const sym = this.lookup(expr.name)
+      if (sym && this.noDefs.has(sym)) {
+        this.recordReference(expr.name, expr.span.start)
+        return true
+      }
+    }
     const at = expr.span.start % INSTANCE_STRIDE
     const decl = this.defUseAt.get(at)
     return decl !== undefined && this.refusedDefs.get(decl) === expr.span.end - expr.span.start
@@ -5999,7 +6259,11 @@ class CheckContext {
       this.error(stmt.span.start, `${noOperator(stmt.op, targetType, valueType)}: a brand is compared, never computed with; write ${text} = (${text} as ${typeToString(shownBase(targetType))} ${op} …) as ${typeToString(targetType)}`)
       return
     }
-    const target = unwrap(this.resolvedFirst(stmt.span.start, targetType, `use '${stmt.op}' on`))
+    // It reads the variable before it writes it: one compared with none is
+    // its plain form there
+    const part = isOptional(targetType) ? this.partOf(stmt.target as AST.Expr) : null
+    const read = part ? this.partType(part, targetType, startAt(stmt.target.span.start)) : targetType
+    const target = unwrap(this.resolvedFirst(stmt.span.start, read, `use '${stmt.op}' on`))
     // A variable of a type parameter: as its operator does (paramOperands)
     if (target.kind === 'param') {
       const needed = operatorRequirement(op)
@@ -6082,7 +6346,8 @@ class CheckContext {
     // x on the right of x = x op v is read, with the range it has there
     const place = this.partOf(stmt.target as AST.Expr)
     const read = unwrap(place ? this.partType(place, target, startAt(stmt.target.span.start)) : target)
-    const result = constant?.kind === 'int' ? this.operatorRange(op, read, stmt.value, true)
+    const taken = op === '-' && this.difference(stmt.target as AST.Expr, stmt.value, read, target, startAt(stmt.value.span.start))
+    const result = taken ? taken : constant?.kind === 'int' ? this.operatorRange(op, read, stmt.value, true)
       : this.rangedOperands(op, read, this.exprTypes.get(stmt.value) ?? RECOVERY, target) ?? stripMax(target)
     if (typeAssignable(target, result)) return
     this.error(stmt.span.start, `cannot assign ${typeToString(result)} to ${typeToString(targetType)} (the result of '${stmt.op}')`)
@@ -6210,12 +6475,15 @@ class CheckContext {
     this.bindPattern(stmt.pattern, type, (name, field) => {
       // Each part held in registers is a variable: what it starts with is a
       // range it has up to its own first assignment.
-      const declared = stmt.type ? field : plainParts(field)
+      const plain = stmt.type ? field : plainParts(field)
+      const maybe = !stmt.type && stmt.value && stmt.pattern.kind === 'IdentPattern' && this.maybePresent.has(ungrouped(stmt.value))
+      const declared = maybe ? optionalOf(plain) : plain
       // (a part of an array literal has its own range where that is less
       // than the one its elements agreed on)
       const bounds = this.letBounds.get(stmt) ?? new Bounds()
       const add: AddRange = (key, type) => bounds.limit(key, type.max as bigint, sampledLook ? amountOf(type) : undefined)
-      if (stmt.value && stmt.pattern.kind === 'IdentPattern') this.valueRanges(declared, stmt.value, name, add)
+      if (maybe) bounds.present.set(name, { key: name, text: name, path: [] })
+      else if (stmt.value && stmt.pattern.kind === 'IdentPattern') this.valueRanges(declared, stmt.value, name, add)
       else partRanges(declared, field, name, add)
       if (!bounds.empty) this.letBounds.set(stmt, bounds)
       return declared
@@ -6464,7 +6732,7 @@ class CheckContext {
     if (nestedFirst && this.frame) {
       if (!this.declared.has(node)) this.error(at, this.ownNameError(name, this.frame, nestedFirst))
     } else if (taken && !this.declared.has(node)) {
-      const what = kind === 'loop' ? 'a loop variable' : 'an if let binding'
+      const what = kind === 'loop' ? 'a loop variable' : kind === 'if let' ? 'an if let binding' : 'a while let binding'
       this.error(at, `'${name}' is already declared: ${what} cannot reuse the name of ${taken}${this.declaredFirst(name, existing)}`)
     }
     if (!type) {
@@ -6912,7 +7180,7 @@ class CheckContext {
       case 'BoundType':
         // Not wrapped in named(): messages then print the argument (f64), not
         // the parameter (T).
-        return type.type
+        return type.type()
 
       case 'TypeType':
         this.error(type.span.start, `a parameter of type 'type' must be comptime: write 'comptime T: type'`)
@@ -7000,6 +7268,8 @@ class CheckContext {
     // of an enum left out is a refused value: the clash is its one error,
     // and what else is wrong is said.
     if (this.namesLeftOut(expr) && this.constantBesidesLeftOut(expr)) return null
+    // Nor does a def that could not be imported say more than its import
+    if (names.some((n) => this.refusedDefUse(n))) return null
     const unknown = names.find((name) => !this.lookup(name.name) && !this.isLeftOut(name.name) && !this.signatureNames?.has(name.name) && !this.valueNames.has(name.name))
     if (unknown) {
       if (!this.unknownInTypes.has(unknown.span.start)) this.error(unknown.span.start, this.unknownIdentifier(unknown.name, true))
@@ -7058,17 +7328,19 @@ class CheckContext {
   // its declaration is collected there, ahead of its turn.
   private collectDefsIn(expr: AST.Expr): void {
     if (this.currentScope !== this.moduleScope && !this.signatureNames) return
-    for (const name of unknownNames(expr)) {
-      const decl = this.defDecls.get(name.name)
-      if (!decl || this.collectedDefs.has(decl) || this.lookup(name.name) || this.namesBelow(decl.value)) continue
-      const scope = this.currentScope
-      this.currentScope = this.moduleScope
-      try {
-        this.collectDef(decl)
-      } finally {
-        this.currentScope = scope
-      }
+    for (const { name } of unknownNames(expr)) this.collectDefNamed(name)
+  }
+  private collectDefNamed(name: string): void {
+    if (this.lookup(name)) return
+    this.importDefNamed(name)
+    const decl = this.defDecls.get(name)
+    if (!decl || this.collectedDefs.has(decl) || this.namesBelow(decl.value)) return
+    // (with those above it that its value names)
+    for (const { name } of unknownNames(decl.value)) {
+      const above = this.defDecls.get(name) ?? this.defImports.get(name)?.imported
+      if (above && above.span.start < decl.span.start) this.collectDefNamed(name)
     }
+    this.aheadOf(decl, () => this.collectDef(decl))
   }
 
   // The module's data by name, and the data and defs being looked at by
@@ -7087,7 +7359,7 @@ class CheckContext {
       if (this.lookup(name) || seen.has(name)) return false
       seen.add(name)
       const def = this.defDecls.get(name)
-      return this.dataDecls.has(name) || (!!def && (this.lookingBelow.size > 0 || this.namesBelow(def.value, seen)))
+      return this.dataDecls.has(name) || (this.lookingBelow.size > 0 && this.defImports.has(name)) || (!!def && (this.lookingBelow.size > 0 || this.namesBelow(def.value, seen)))
     })
   }
 
@@ -7116,6 +7388,8 @@ class CheckContext {
   private symbolBelow(name: string): Symbol | null {
     const data = this.dataDecls.get(name)
     const value = data?.value ?? this.defDecls.get(name)?.value
+    const imported = value ? undefined : this.defImports.get(name)
+    if (imported) return this.defImported(imported.decl, imported.item)
     if (!value || this.lookingBelow.has(name)) return null
     this.lookingBelow.add(name)
     const outer = this.currentScope
@@ -7306,7 +7580,7 @@ class CheckContext {
         const use = held(item.pattern.span.start, name, this.types.get(typeKey(item.pattern.span.start, item.pattern.kind)))
         uses.globals.push(use)
         if (decl.kind === 'ExportDecl' && entry) uses.exports.push(use)
-      } else if (decl.kind === 'ExportDecl' && entry && !(item.kind === 'FuncDecl' && isGenericDecl(item)) && item.kind !== 'TypeFuncDecl') {
+      } else if (decl.kind === 'ExportDecl' && entry && !(item.kind === 'FuncDecl' && isGenericDecl(item)) && item.kind !== 'TypeFuncDecl' && item.kind !== 'DefDecl') {
         uses.exports.push({ at: decl.span.start, n: 1, shown: null })
       } else if (item.kind === 'ImportDecl' && !isSourceImport(item.module)) {
         for (const imported of item.items) {
@@ -7501,18 +7775,27 @@ class CheckContext {
       const own = () => {
         if (!held && !(part && isPlace(expr))) count(expr, Math.max(1, registers(type)), n)
       }
+      // A number the compiler worked out is written as one constant, and
+      // what it is made of is not computed (codegen's exprValueToWat): the
+      // value of a def is, at each use.
+      const constant = this.constants.get(expr)
+      const u = type && unwrap(type)
+      const folded = !!constant && !!u && (constant.kind === 'int' ? isInteger(u) || u.kind === 'comptime_int' : constant.kind === 'float' && (isFloat(u) || u.kind === 'comptime_float'))
       switch (expr.kind) {
         case 'BinaryExpr':
           own()
+          if (folded) return
           value(expr.left, n, false)
           value(expr.right, n, false)
           return
         case 'UnaryExpr':
           own()
+          if (folded) return
           value(expr.operand, n, expr.op === '&')
           return
         case 'CastExpr':
           own()
+          if (folded) return
           value(expr.expr, n, false)
           return
         case 'CallExpr': {
@@ -8272,12 +8555,12 @@ class CheckContext {
               ? f : { ...f, type: this.defaultType(f.type) })
           if (fields.some((f, i) => f.type !== object.fields[i].type)) this.meet(expr.object, object, tuple(fields))
         }
-        return partly ? type : this.readPart(expr, type)
+        return this.readPart(expr, type, partly)
       }
 
       case 'IndexExpr': {
         const type = this.inferIndex(expr, layout)
-        return partly ? type : this.readPart(expr, type)
+        return this.readPart(expr, type, partly)
       }
 
       case 'SliceExpr':
@@ -8440,13 +8723,20 @@ class CheckContext {
     // Record this as a reference to the symbol
     this.recordReference(expr.name, expr.span.start)
     this.readAs.set(expr, sym)
+    // mut n, where the def n is no literal (putImportedDefs puts mut on one
+    // that is): a refused value. Nothing is said of a def that has no value.
+    if (expr.mut !== undefined) {
+      if (!this.noDefs.has(sym)) this.error(expr.span.start, `mut goes before a literal (an array, a string or a tuple), not before ${expr.mut}`)
+      return RECOVERY
+    }
 
     switch (sym.kind) {
       case 'local':
       case 'param':
         // A variable assigned is given a value of its own type, not of a
         // range a comparison narrowed it to
-        return this.assignedRoots.has(expr) || whole !== expr ? sym.type : this.narrowedParts(sym.type, expr.name, sym, startAt(expr.span.start))
+        // (an optional is resolved also where a part of it is read)
+        return whole === expr ? (this.assignedRoots.has(expr) ? sym.type : this.resolvedType(sym.type, expr.name, sym, startAt(expr.span.start))) : !isOptional(sym.type) ? sym.type : this.resolvedType(sym.type, expr.name, sym, startAt(expr.span.start))
       case 'global':
       case 'def':
         return sym.type
@@ -9933,7 +10223,10 @@ class CheckContext {
     if (!comparison && isLiteralType(left) && isLiteralType(right)) {
       if (this.mixedLiterals([left, right], [expr.left, expr.right])) return RECOVERY
       if (!this.checkDivisor(op, expr, right, right)) return RECOVERY
-      if (op === '>>' && right.values.some(n => n >= 32n)) this.types.set(typeKey(expr.right.span.start, 'ExactShift'), right)
+      if (op === '>>' && right.values.some(n => n >= 32n)) {
+        this.types.set(typeKey(expr.right.span.start, 'ExactShift'), right)
+        exactCounts.add(expr.right)
+      }
       return this.lift(expr, op, [left, right])
     }
     if (op === '<<' && !this.stepFits(expr, leftType)) return RECOVERY
@@ -9965,7 +10258,16 @@ class CheckContext {
       const value = this.comptimeValue(expr)
       if (value) this.constants.set(expr, value)
     }
-    return this.typedConstantRange(expr, leftType, rightType, type) ?? this.rangedOperands(op, leftType, rightType, type) ?? type
+    const less = op === '-' ? this.difference(expr.left, expr.right, leftType, type, startAt(expr.span.end - 1)) : null
+    return this.tighter(this.tighter(less, this.typedConstantRange(expr, leftType, rightType, type)), this.rangedOperands(op, leftType, rightType, type)) ?? type
+  }
+
+  // The tighter of two ranges a value is known to have, each null for none
+  private tighter(a: ResolvedType | null, b: ResolvedType | null): ResolvedType | null {
+    const [x, y] = [a, b].map((t) => (t?.kind === 'primitive' && t.max !== undefined ? t : null))
+    if (!x || !y) return x ?? y ?? a ?? b
+    // (where a number decides either, which is less is one number's)
+    return this.rangeType(x.name, x.max! < y.max! ? x.max! : y.max!, () => computedAmount('min', [boundAmount(x), boundAmount(y)]))
   }
 
   // The number each operation on constants gives, so that the next step of a
@@ -10051,20 +10353,50 @@ class CheckContext {
     return op === '<<' || !wide ? '' : `To wrap, compute it in ${wide} and write to ${type} after it`
   }
 
-  // The range of a sum or a product of two ranged values, computed in
-  // `type`: at most the sum or the product of the most each can be (#641).
-  // Null where that may pass the type's width, and so wrap.
+  // The range of an operator on two values, computed in `type`. A sum or a
+  // product of two ranged ones is at most the sum or the product of the most
+  // each can be (#641), and null where that may pass the type's width, and so
+  // wrap. A remainder is below a ranged divisor, and neither it nor a quotient
+  // is more than a ranged dividend.
   private rangedOperands(op: string, left: ResolvedType, right: ResolvedType, type: ResolvedType): ResolvedType | null {
     const common = unwrap(type)
     const [a, b] = [unwrap(left), unwrap(right)]
-    if ((op !== '+' && op !== '*') || common.kind !== 'primitive' || a.kind !== 'primitive' || b.kind !== 'primitive') return null
+    if (common.kind !== 'primitive') return null
     const width = unsignedLimit(common)
-    if (width === null || a.max === undefined || b.max === undefined) return null
+    if (width === null) return null
+    if (op === '%' || op === '/') {
+      const own = a.kind !== 'primitive' || a.max === undefined ? null : this.rangeType(common.name, a.max, () => boundAmount(a))
+      // (a divisor of 0 traps, so one that is only 0 gives nothing)
+      if (op === '/' || b.kind !== 'primitive' || b.max === undefined || (b.max < 2n && granted.level === 0)) return own
+      const below = this.rangeType(common.name, b.max - 1n, () => mostOf(b))
+      return this.tighter(own, below)
+    }
+    if ((op !== '+' && op !== '*') || a.kind !== 'primitive' || a.max === undefined || b.kind !== 'primitive' || b.max === undefined) return null
     const most = (op === '+' ? a.max - 1n + (b.max - 1n) : (a.max - 1n) * (b.max - 1n)) + 1n
     return this.rangeType(common.name, most, () => {
       const [x, y] = [a, b].map((t) => (op === '+' ? boundAmount(t) : mostOf(t)))
       return computedAmount(op === '+' ? '-' : '+', [computedAmount(op, [x, y]), fixedAmount(1n)])
     }) ?? (most === width ? primitive(common.name) : null)
+  }
+
+  // The range of `from - by`, computed in `type`, of a ranged value: where a
+  // comparison says that `by` is at most `from`, it does not wrap, and is at
+  // most what `from` is, less a constant `by`. Null where nothing says so.
+  private difference(from: AST.Expr, by: AST.Expr, fromType: ResolvedType, type: ResolvedType, at: Point): ResolvedType | null {
+    const [own, common] = [unwrap(fromType), unwrap(type)]
+    if (own.kind !== 'primitive' || own.max === undefined || common.kind !== 'primitive' || unsignedLimit(common) === null) return null
+    const value = this.knownValue(by)
+    const less = value?.kind === 'int' ? value.value : 0n
+    // (what can only be 0 needs no comparison)
+    const none = value ? less === 0n : !sampledLook && this.mostOfType(by)?.value === 0n
+    const inOrder = () => {
+      const [low, high] = [by, from].map((side) => this.steadySums(this.unsignedSums(side), [from, by]))
+      return this.isBelow(low, high, this.mostOfType(by), at)
+    }
+    if (!none && !inOrder()) return null
+    // (one that never runs has one value at least)
+    return this.rangeType(common.name, own.max > less ? own.max - less : 1n, () =>
+      computedAmount('max', [computedAmount('-', [boundAmount(own), value ? this.amountIn(by) : fixedAmount(0n)]), fixedAmount(1n)]))
   }
 
   // The range of an operator with a constant that has a type of its own, a
@@ -10080,14 +10412,14 @@ class CheckContext {
       const keeps = own.kind === 'primitive' && own.max !== undefined && common.kind === 'primitive' && isUnsignedName(own.name) && isUnsignedName(common.name)
       return keeps ? this.rangeType(common.name, own.max as bigint, () => boundAmount(own)) ?? common : common
     }
-    const ranged = (r: ResolvedType) => (r.kind === 'primitive' && r.max !== undefined ? r : null)
     // Each side can supply a bound. operatorRange knows which side
     // may be constant for an operation such as remainder.
+    const ranged = (r: ResolvedType) => (r.kind === 'primitive' && r.max !== undefined ? r : null)
     const right = ranged(this.operatorRange(expr.op, base(leftType), expr.right, true))
-    const left = ranged(this.operatorRange(expr.op, base(rightType), expr.left, false))
-    const less = left && (!right || left.max! < right.max!) ? left : right
-    // (where a number decides either, which is less is one number's)
-    return less && left && right ? this.rangeType(less.name, less.max as bigint, () => computedAmount('min', [boundAmount(left), boundAmount(right)])) : less
+    // (of a number of a generic, which a sample stands for in the look, a known
+    // divisor says all there is to say)
+    if (right && sampledLook && this.reach(expr.left) > 0 && (expr.op === '/' || expr.op === '%')) return right
+    return this.tighter(right, ranged(this.operatorRange(expr.op, base(rightType), expr.left, false)))
   }
 
   // Whether a shift's count is one it may have, the shift refused where not
@@ -10147,10 +10479,13 @@ class CheckContext {
     // In x + 1 + ... the plain 1 gives no reason to re-evaluate the prefix.
     const shift = op === '>>' && constantOnRight
     const remainder = op === '%' && constantOnRight
+    const quotient = op === '/' && constantOnRight
+    // K / x and K % x are at most K
+    const dividend = (op === '/' || op === '%') && !constantOnRight
     const arithmetic = (op === '+' || op === '*') && base.max !== undefined
     // K - x, with x below N: from K - (N - 1) up to K, where that can't wrap
     const reversed = op === '-' && !constantOnRight && base.max !== undefined
-    if (op !== '&' && !shift && !remainder && !arithmetic && !reversed) return stripMax(written)
+    if (op !== '&' && !shift && !remainder && !quotient && !dividend && !arithmetic && !reversed) return stripMax(written)
     const value = this.knownValue(constant)
     if (value?.kind !== 'int') return stripMax(written)
     const operand = value.value
@@ -10165,11 +10500,11 @@ class CheckContext {
     }
     const decided = this.decided(constant) // a number decides which
     if (op === '&') return limit(operand + 1n, () => amount('+', by))
+    if (dividend) return this.rangeType(base.name, operand + 1n, () => amount('+', by)) ?? primitive(base.name)
     if (remainder && (operand > 0n || decided)) return limit(operand, () => by as Amount)
-    if (shift) {
-      const max = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
-      if (max !== null) return limit(((max - 1n) >> operand) + 1n, () => amount('+', amount('>>', amount('-'), by)))
-    }
+    const max = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
+    if (shift && max !== null) return limit(((max - 1n) >> operand) + 1n, () => amount('+', amount('>>', amount('-'), by)))
+    if (quotient && max !== null && (operand > 0n || decided)) return limit((max - 1n) / (operand || 1n) + 1n, () => amount('+', amount('/', amount('-'), amount('max', by))))
     if (base.max === undefined) return stripMax(written)
     // A sum or a product that may pass the type's width wraps, and is then
     // any value of the type: a u8#200 + 100 is a u8, never a u8#300.
@@ -10346,6 +10681,8 @@ class CheckContext {
     if ((!problem || isFloat(unwrap(from))) && this.castsNull(expr, to)) {
       return `cannot cast ${name || typeToString(from)} to ${typeToString(to)}: ${this.nullHint(to, expr)}`
     }
+    const past = problem ? null : this.castPast(expr, to)
+    if (past !== null) return `cannot cast ${name || typeToString(from)} to ${typeToString(to)}: ${past}`
     if (problem && unwrap(from).kind === 'array') {
       const casts = (address: ResolvedType) => !castProblem(address, to, expr.op, name)
       const address = this.addressWritten(operand, from)
@@ -10363,6 +10700,27 @@ class CheckContext {
     const t = unwrap(to)
     if (t.kind !== 'pointer' || t.optional) return false
     return this.isZero(expr.expr)
+  }
+
+  // Why the value a cast gives is not in the range it is cast to, as far as it
+  // is known here, as castsNull asks of an address: in the look at a generic's
+  // body, whether that is so for every number the generic may be given
+  private castPast(expr: AST.CastExpr, to: ResolvedType): string | null {
+    const t = unwrap(to)
+    if (t.kind !== 'primitive' || t.max === undefined) return null
+    const known = this.knownValue(expr.expr)
+    if (!known) return null
+    // (the steps of a constant fit their types: a variable's sum may wrap)
+    if (sampledLook && this.reach(expr) > 0) {
+      const value = this.amountIn(expr.expr)
+      const all = boundAmount(primitive(t.name))
+      return leastMore(value, boundAmount(t)) >= 0n && value.most() < all.least() ? 'no value it may have is in the range' : null
+    }
+    const value = castConstant(known, primitive(t.name), expr.op)
+    if (value?.kind !== 'int') return null
+    if (value.value >= t.max) return `it is ${value.value}, not below ${t.max}`
+    this.castsInRange.add(expr)
+    return null
   }
 
   // Whether a constant is the address 0 (the low 32 bits of a wider number):
@@ -10447,6 +10805,8 @@ class CheckContext {
   // A write of a variable or a part of one, noted for finishRangeHints
   private partWritten(target: AST.Expr): PartWrite | undefined {
     const place = this.partOf(target)
+    // (another number of a generic writes another part, and leaves this one)
+    if (sampledLook && place?.picked) this.picksWritten.set(place.sym, [...(this.picksWritten.get(place.sym) ?? []), place.path])
     const initial = place && this.initialRanges.get(place.sym)
     if (!place || !initial) return undefined
     const write: PartWrite = { key: place.key, text: this.textOf(ungrouped(target)) ?? place.key, type: null }
@@ -10714,7 +11074,7 @@ class CheckContext {
       const zero = to.kind === 'pointer' && !isOptional(to) && (from.kind === 'comptime_int' || isInteger(from)) && (this.writtenZero(expr) || this.isZero(expr))
       const why = zero ? `: ${this.nullHint(expected)}`
         : from.kind === 'comptime_int' && to.kind === 'pointer' ? `: an address needs an explicit cast (${addressCast(expr, from.values[0], this.source)} as ${typeToString(expected)})`
-        : unresolvedOptional(actual, expected) ? `: ${unresolvedOptional(actual, expected)}${this.endedAt.get(expr.span.start) ?? ''}`
+        : unresolvedOptional(actual, expected) ? `: ${unresolvedOptional(actual, expected)}${this.endedAt.get(expr.span.start) ?? this.askedHint(expr.span.start)}`
         : this.shiftHint(expr, from, to) ?? this.constantFirstHint(expr, to) ?? this.untypedLetHint(expr, from, expected) ?? this.layoutHint(expr, actual, to) ?? this.addressHint(expr, actual, (address) => typeAssignable(expected, address), prefix.startsWith('receiver')) ?? reordered(from, to, typeToString(expected))
       const [shownActual, shownExpected] = this.brandsShown(actual, expected) ?? shownApart(actual, expected)
       if (from.kind === 'comptime_int' && to.kind === 'primitive' && to.name === 'i32') {
@@ -10955,7 +11315,9 @@ class CheckContext {
     }
     if (scalar && expr.kind === 'IdentExpr' && !this.defTakes(expr, type, prefix, exact)) return true
     const targets = to.kind === 'param' ? classNumbers(to.class) ?? [] : [to]
-    if ((exact || operation) && own?.kind === 'comptime_float' && targets.some(t => t.kind === 'primitive' && !literalFits(own, t, true))) {
+    // (-f is one number for a def f of a written one)
+    const signed = expr.kind === 'UnaryExpr' && expr.op === '-' && this.namesNumber(expr.operand)
+    if ((exact || (operation && !signed)) && own?.kind === 'comptime_float' && targets.some(t => t.kind === 'primitive' && !literalFits(own, t, true))) {
       this.error(expr.span.start, `${prefix}cannot assign ${typeToString(own)} to ${typeToString(type)}: not exactly representable`)
       return true
     }
@@ -11000,7 +11362,7 @@ class CheckContext {
     } else if (expr.kind === 'UnaryExpr') {
       // A substituted number has no separate representation in a folded
       // negation. With n = 128, -n fits i8 even though n alone would not.
-      if (!(folded && expr.op === '-' && expr.operand.kind === 'LiteralExpr' && expr.operand.param !== undefined)) part(expr.operand, base, true)
+      if (!(folded && expr.op === '-' && (signed || (expr.operand.kind === 'LiteralExpr' && expr.operand.param !== undefined)))) part(expr.operand, base, true)
     } else if (scalar && expr.kind === 'CallExpr') {
       const call = this.calls.get(expr)
       if (call) part(call, base)
@@ -11245,7 +11607,7 @@ class CheckContext {
     const u = unwrap(type)
     if (!isOptional(u)) return type
     const done = typeof what === 'string' ? what : what()
-    this.error(offset, `cannot ${done} ${typeToString(type)}: it may be none — resolve it with 'if let' or '??' first${this.endedAt.get(offset) ?? ''}`)
+    this.error(offset, `cannot ${done} ${typeToString(type)}: it may be none — resolve it with 'if let' or '??' first${this.endedAt.get(offset) ?? this.askedHint(offset)}`)
     return unwrapOptional(u)
   }
 
@@ -11532,14 +11894,14 @@ class CheckContext {
     const fits = (length: Linear[]) => {
       // (with no write after the first of it is read, by a call in a bound)
       const at = startAt(expr.span.end - 1)
-      const [low, high] = [ends[0] ?? [constantSum(0n)], ends[1] ?? length]
+      const [low, high, limit] = [ends[0] ?? [constantSum(0n)], ends[1] ?? length, length].map((sums) => this.steadySums(sums, [expr.start, expr.end]))
       // (a range that a number decides is asked by its amount, below)
       const most = (of: typeof start): Most | null => {
         if (of.value !== null || of.max === null || this.numbersReach(expr)) return null
         const value = of.max - 1n
         return { value, amount: () => fixedAmount(value) }
       }
-      return this.isBelow(low, high, most(start), at) && (!expr.end || this.isBelow(high, length, most(end), at))
+      return this.isBelow(low, high, most(start), at) && (!expr.end || this.isBelow(high, limit, most(end), at))
     }
     if (objType.kind === 'slice') {
       elem = objType.element
@@ -11857,7 +12219,7 @@ class CheckContext {
   // Whether a comparison says that an index is below the length of what it is
   // into (Two values)
   private indexHeld(expr: AST.IndexExpr): boolean {
-    const [index, length] = this.indexSides(expr)
+    const [index, length] = this.indexSides(expr).map((sums) => this.steadySums(sums, [expr.index]))
     // (with no write after the first of it is read, by a call in the index)
     return this.isBelow(index, length, this.mostOfType(expr.index), startAt(expr.span.end - 1), true)
   }
@@ -11988,7 +12350,7 @@ class CheckContext {
       const idx = this.evalComptimeExpr(expr.index)
       const shown = typeToString(objType)
       return idx?.kind === 'int'
-        ? unproven(elem, `index ${idx.value} on ${shown}`, `: a slice's length is only known at run time`)
+        ? unproven(elem, `index ${(this.numbersReach(expr) && amountText(this.amountIn(expr.index))) || idx.value} on ${shown}`, `: a slice's length is only known at run time`)
         : unproven(elem, `runtime index on ${shown}`)
     }
 
@@ -12732,9 +13094,10 @@ class CheckContext {
   // when the pattern is not one name.
   private ifLetArm(arm: AST.IfExpr | AST.ElifBranch, branch: () => void): boolean {
     const pattern = arm.pattern
+    const word = letWord(arm)
     if (pattern && (pattern.kind === 'variant' || pattern.kind === 'constructor')) return this.ifLetVariant(arm, pattern, branch)
     if (!pattern || pattern.kind !== 'binding') {
-      this.error(arm.span.start, 'if let takes a name, or a variant pattern of an enum')
+      this.error(arm.span.start, `${word} takes a name, or a variant pattern of an enum`)
       return false
     }
     // Infer the value — allow runtime indexing for primitive elements
@@ -12742,7 +13105,7 @@ class CheckContext {
     const condType = this.defaultOperand(arm.condition)
     this.insideIfLetCondition = false
 
-    this.checksSomething(arm.condition, 'if let')
+    this.checksSomething(arm.condition, word)
     // Determine the unwrapped type
     let elemType: ResolvedType
     if (condType === RECOVERY) {
@@ -12756,9 +13119,9 @@ class CheckContext {
     } else {
       // An enum is taken apart by its variants: a name alone binds no one.
       const hint = unwrap(condType).kind === 'enum'
-        ? `: ${typeToString(condType)} is an enum, taken apart with a variant pattern, if let ${(unwrap(condType) as EnumRT).variants[0].name} = ${arm.condition.kind === 'IdentExpr' ? arm.condition.name : '...'}`
+        ? `: ${typeToString(condType)} is an enum, taken apart with a variant pattern, ${word} ${(unwrap(condType) as EnumRT).variants[0].name} = ${arm.condition.kind === 'IdentExpr' ? arm.condition.name : '...'}`
         : ''
-      this.error(arm.span.start, `if let requires an optional expression or bounds-checked index${hint}`)
+      this.error(arm.span.start, `${word} requires an optional expression or bounds-checked index${hint}`)
       elemType = condType
     }
     const unwrapped = elemType
@@ -12769,11 +13132,11 @@ class CheckContext {
     const prevScope = this.currentScope
     const then: Scope = { parent: prevScope, symbols: new Map() }
     // The binding is defined at its name, not at the value it is taken from
-    this.bindName(then, pattern.name, elemType, arm.span.start, 'if let', arm, pattern.span.start)
+    this.bindName(then, pattern.name, elemType, arm.span.start, word, arm, pattern.span.start)
     this.declare(arm)
     this.types.set(typeKey(arm.condition.span.start, 'IfLetBinding'), elemType)
     this.currentScope = then
-    this.copied(pattern.name, arm.condition, elemType, (address) => `write if let ${pattern.name} = ${address}`)
+    this.copied(pattern.name, arm.condition, elemType, (address) => `write ${word} ${pattern.name} = ${address}`)
     try {
       branch()
     } finally {
@@ -12787,6 +13150,7 @@ class CheckContext {
   // The value is a value like any other: an index into it is checked as
   // any index is, and a variant pattern tests one thing, its variant.
   private ifLetVariant(arm: AST.IfExpr | AST.ElifBranch, pattern: AST.LetPattern & { kind: 'variant' | 'constructor' }, branch: () => void): boolean {
+    const word = letWord(arm)
     const valueType = this.inferExpr(arm.condition)
     const said = this.declared.has(arm)
     const error = (message: string) => {
@@ -12801,14 +13165,14 @@ class CheckContext {
     const clashes = new Set<string>()
     for (const { name, at } of patternBindings(pattern, arm.span.start)) {
       const reported = this.errorsReported
-      this.bindName(then, name, null, arm.span.start, 'if let', arm, at)
+      this.bindName(then, name, null, arm.span.start, word, arm, at)
       if (this.errorsReported > reported) clashes.add(name)
     }
     const found = this.variantPattern(pattern, valueType, arm.condition, error)
-    const twice = found.bindings ? boundTwice(pattern, 'if let', clashes, error, (at) => this.firstDeclared(at)) : []
+    const twice = found.bindings ? boundTwice(pattern, word, clashes, error, (at) => this.firstDeclared(at)) : []
     this.declare(arm)
     const bindings = onceEach(found.bindings ?? patternBindings(pattern, arm.span.start).map((b) => ({ ...b, type: RECOVERY })), twice)
-    for (const b of bindings) this.bindName(then, b.name, b.type, arm.span.start, 'if let', arm, b.at)
+    for (const b of bindings) this.bindName(then, b.name, b.type, arm.span.start, word, arm, b.at)
     this.currentScope = then
     try {
       branch()
@@ -15245,7 +15609,7 @@ class CheckContext {
   // each variable holds, by its place's key (placeOf): each lasts as a
   // narrowing does, up to the first write of what it is of (firstWrite)
   private orders: Orders[] = []
-  private givens: Map<string, Given>[] = []
+  private givens: Map<string, Given[]>[] = []
 
   // The deferred expressions being checked, one inside another
   private deferDepth = 0
@@ -15288,6 +15652,13 @@ class CheckContext {
   }
   private readonly arms: Arm[] = []
 
+  // What an optional variable or part is where it is read: its plain form
+  // where a comparison says it is not none. One read as a part of a tuple or
+  // an array stays the optional its type says: no such type widens to it.
+  private resolvedType(type: ResolvedType, key: string, sym: Symbol, at: Point): ResolvedType {
+    return isOptional(type) ? this.narrowedType(key, sym, at) ?? type : this.narrowedParts(type, key, sym, at)
+  }
+
   // `type`, that of the part `key` names of the variable `sym`, as read at
   // `at`: a number with the range it has there, and a tuple or an array with
   // each of its parts so. A named type is itself, whatever its parts hold.
@@ -15325,16 +15696,29 @@ class CheckContext {
 
   // The type of a part of a variable where it is read: its own, or the
   // narrower range it has there. What is assigned is of its own type.
-  private readPart(expr: AST.Expr, type: ResolvedType): ResolvedType {
+  // (`partly`: only a part of it is read, or assigned)
+  private readPart(expr: AST.Expr, type: ResolvedType, partly: boolean): ResolvedType {
+    if (partly && !isOptional(type)) return type
     const part = this.partOf(expr)
-    return !part || this.assignedRoots.has(part.root) ? type : this.partType(part, type, startAt(expr.span.start))
+    if (!part || (this.assignedRoots.has(part.root) && !partly)) return type
+    const read = this.partType(part, type, startAt(expr.span.start))
+    if (sampledLook && isOptional(type) && !isOptional(read)) this.maybePresent.add(expr)
+    return read
   }
   private partType(part: Part, type: ResolvedType, at: Point): ResolvedType {
-    const any = sampledLook && (this.partsPicked.has(part.sym) || (part.picked && this.partsNarrowed.has(part.sym)))
-    return any ? anyRanges(type) : this.narrowedParts(type, part.key, part.sym, at)
+    const written = () => this.partsNarrowed.has(part.sym) && this.picksWritten.get(part.sym)?.some((path) => mayMeet(path, part.path))
+    const any = sampledLook && (this.partsPicked.has(part.sym) || (part.picked && this.partsNarrowed.has(part.sym)) || written())
+    // (a number may pick the one that was compared)
+    if (any && isOptional(type)) return this.narrowings.some((m) => [...m.values()].some((n) => n.sym === part.sym && n.path && mayMeet(n.path, part.path))) ? unwrapOptional(type) : type
+    return any ? anyRanges(type) : this.resolvedType(type, part.key, part.sym, at)
   }
+  // The optionals that a look reads as not none, which may be one for another
+  // number: a let of one is of the optional's type (checkLetStmt)
+  private readonly maybePresent = new WeakSet<AST.Expr>()
   // The variables a comparison narrows a part of that a number picks
   private readonly partsPicked = new WeakSet<Symbol>()
+  // The parts of a variable that are written where a number picks an element
+  private readonly picksWritten = new WeakMap<Symbol, Part['path'][]>()
 
   // The part of a local variable held in registers that an expression names
   // (t, t.0, t.at.x, a[1], the len of a slice), with the key its narrowing
@@ -15352,6 +15736,7 @@ class CheckContext {
     let key = e.name
     let type = sym.type
     let picked = false
+    const path: (string | null)[] = []
     for (const step of steps.reverse()) {
       const u = unwrap(type)
       if (u.kind !== 'tuple' && u.kind !== 'slice' && !(u.kind === 'array' && isValueArray(u))) return null
@@ -15364,9 +15749,10 @@ class CheckContext {
       const part = name === null ? null : partNamed(type, name)
       if (!part) return null
       key += part.names[0]
+      path.push(any ? null : part.names[0])
       type = part.type
     }
-    return { sym, root: e, key, picked }
+    return { sym, root: e, key, picked, path }
   }
 
   // Run check with the given bounds in effect, from the comparison at `at`
@@ -15388,9 +15774,10 @@ class CheckContext {
   private inFlow<T>(region: unknown, check: (after: (from: { span: { start: number } }, bounds: Bounds) => void, given: (stmt: AST.TestItem) => void) => T): T {
     const ranges = new Map<string, Narrowed>()
     const orders = new Orders()
-    const givens = new Map<string, Given>()
+    const givens = new Map<string, Given[]>()
     const compared = new Map<string, Compared>()
     const next = this.writes(region)
+    const asked = this.askedNone.length
     this.narrowings.push(ranges)
     this.comparisons.push(compared)
     this.orders.push(orders)
@@ -15402,6 +15789,7 @@ class CheckContext {
       this.comparisons.pop()
       this.orders.pop()
       this.givens.pop()
+      this.askedNone.length = asked
     }
   }
 
@@ -15421,6 +15809,25 @@ class CheckContext {
       if (!reads || reads.global) return null
       return held({ ...order, reads, next, from: at, sym: undefined, ...inside, first: (from, use) => this.firstWrite(reads, from, next, use) })
     }, (known) => this.holdsAt(known, at))
+    for (const [id, { key, text, path }] of bounds.present) {
+      const [name, ...steps] = keySteps(key)
+      const sym = this.lookup(name)
+      const part = sym && (sym.kind === 'local' || sym.kind === 'param') ? partAt(name, sym.type, steps) : null
+      if (!sym || !part) {
+        this.askedNone.push(held({ sym, text, next, parts: null, from: at, first: this.placeWrites(key, sym, next), ...inside }))
+        continue
+      }
+      const { names } = part
+      // A slice is none by its address, which a write of its ptr changes too
+      const address = partNamed(part.type, '.ptr')
+      const parts = address ? [names, [...names, address.names]] : [names]
+      const first = (from: Point, use?: Point) => earliest(...parts.map((p) => next.first(p, from, { use })))
+      const fact = held({ sym, type: unwrapOptional(part.type), path, from: at, first, ...inside })
+      this.askedNone.push(held({ ...fact, text, next, parts }))
+      if (fact.cut <= at) continue
+      if (steps.length > 0) this.partsNarrowed.add(sym)
+      types.set(id, fact)
+    }
     for (const [key, bound] of bounds.below) {
       const [name, ...steps] = keySteps(key)
       // (a hint is right where some number makes it so)
@@ -15434,10 +15841,7 @@ class CheckContext {
         // part of a global, or of anything in memory, or of a variable its
         // text has (the i of p[i]).
         if (steps.length === 0 && sym?.kind !== 'global') continue
-        const global = sym?.kind === 'global' && partAt(name, sym.type, steps)
-        const parts = global ? [[[this.variableNamed(name)], ...global.names.slice(1)]] : namesInText(key).map((n) => [[this.variableNamed(n)]])
-        const first = (from: Point, use?: Point) => earliest(global ? NEVER : next.first([[IN_MEMORY]], from, { use }), ...parts.map((part) => next.first(part, from, { within: true, use })))
-        compared.set(key, held({ sym, bound: told, from: at, first, called: next.first([[CALLED]], at), ...inside }))
+        compared.set(key, held({ sym, bound: told, from: at, first: this.placeWrites(key, sym, next), called: next.first([[CALLED]], at), ...inside }))
         continue
       }
       const first = (from: Point, use?: Point) => next.first(part.names, from, { use })
@@ -15457,6 +15861,36 @@ class CheckContext {
       if (least?.shown) writtenAs.set(type, `${type.name}#${least.shown}`)
       types.set(key, narrowed)
     }
+  }
+
+  // The first write that may be of a place that doesn't narrow, a global or a
+  // place in memory, by its key (placeKey)
+  private placeWrites(key: string, sym: Symbol | undefined, next: Writes): Held['first'] {
+    const [name, ...steps] = keySteps(key)
+    const global = sym?.kind === 'global' && partAt(name, sym.type, steps)
+    const parts = global ? [[[this.variableNamed(name)], ...global.names.slice(1)]] : namesInText(key).map((n) => [[this.variableNamed(n)]])
+    return (from, use) => earliest(global ? NEVER : next.first([[IN_MEMORY]], from, { use }), ...parts.map((part) => next.first(part, from, { within: true, use })))
+  }
+
+  // The optionals compared with none in the regions being checked, for the
+  // message of a use that such a comparison does not resolve (askedHint):
+  // the parts of a variable that make it so, or null for a place in memory
+  // or a global, which a comparison says nothing lasting of
+  private readonly askedNone: (Held & { text: string; next: Writes; parts: string[][][] | null })[] = []
+
+  // Why the optional written at an offset may be none though it was compared
+  // with none, and what to write
+  private askedHint(offset: number): string {
+    const written = this.source?.slice(offset % INSTANCE_STRIDE) ?? ''
+    const at = startAt(offset)
+    const known = this.askedNone.filter((a) => written.startsWith(a.text) && !/^\w/.test(written.slice(a.text.length)) && a.frame === this.frame && a.deferDepth === this.deferDepth)
+      .reduce<(typeof this.askedNone)[number] | null>((found, a) => (found && found.text.length > a.text.length ? found : a), null)
+    if (!known) return ''
+    const { text, next, parts } = known
+    const ended = !this.holdsAt(known, at)
+    if (parts) return ended ? `. '${text}' was compared with none, but ${this.writtenSince(parts, next, this.endOf(known, at), at)}: compare it again before this` : ''
+    const global = known.sym?.kind === 'global'
+    return ended ? '' : `. A comparison with none doesn't resolve ${text}, ${global ? 'a global, since a call' : 'a place in memory, since a call or a write through a pointer'} could change it: copy it to a local before the comparison, and compare that`
   }
 
   // Upper bounds (exclusive) that hold for variables when cond is true (or false).
@@ -15479,6 +15913,20 @@ class CheckContext {
     }
     const holds = truth ? e.op : NEGATED[e.op]
     if (!holds) return out
+    // An optional that is not none is its plain form (reference 2.5)
+    const optional = isNoneLiteral(e.right) ? e.left : isNoneLiteral(e.left) ? e.right : null
+    if (optional) {
+      const part = this.partOf(optional)
+      // (in a generic's look an element can be taken for one compared before,
+      // where a number may pick that one)
+      const asks = isOptional(this.exprTypes.get(optional) ?? RECOVERY) || (sampledLook && part !== null)
+      const key = holds === '!=' && asks ? this.placeKey(optional) : null
+      if (key === null) return out
+      if (sampledLook && part?.picked) this.partsPicked.add(part.sym)
+      const path = part?.path ?? []
+      out.present.set(part?.picked ? `${key} ${path.map((step) => step ?? '[_]').join('')}` : key, { key, text: this.textOf(optional) ?? key, path })
+      return out
+    }
     // Each side that is a variable is at most what the other side can be
     // (#120, #641): below it for `<`, where `>` is `<` the other way round.
     // A bound is a number, found where the comparison is made, so it holds
@@ -15504,15 +15952,16 @@ class CheckContext {
     }
     bound(e.left, holds, e.right)
     bound(e.right, FLIPPED[holds], e.left)
-    // Of two unsigned numbers, it says that one is at most the other. One
-    // that is not 0 is above 0, and != says nothing else.
+    // Of two unsigned numbers, it says that one is at most the other, and one
+    // that is above another is above 0, whatever the other is. One that is not
+    // 0 is above 0, and != says nothing else.
     const order = (low: AST.Expr, op: string, high: AST.Expr) => {
       if (op !== '<' && op !== '<=' && op !== '==' && op !== '!=') return
       const said = { compared: [this.textOf(low), this.textOf(high)] } satisfies Order['said']
       const strict = op === '<' || op === '!='
       const lows = this.unsignedSums(low)
-      const zero = lows.some((n) => isNumber(n) && constantOf(n).least() <= 0n) ? [constantSum(0n)] : []
-      for (const a of op === '!=' ? zero : lows) {
+      const above = op === '!=' ? lows.some((n) => isNumber(n) && constantOf(n).least() <= 0n) : op === '<' && !lows.some(isNumber) && this.mostOfType(low) !== null
+      for (const a of [...(op === '!=' ? [] : lows), ...(above ? [constantSum(0n)] : [])]) {
         for (const b of this.unsignedSums(high)) {
           if (isNumber(a) && isNumber(b)) continue
           // Below a number is at most the one before it
@@ -15527,19 +15976,51 @@ class CheckContext {
   }
 
   // What a for says of the number it counts: that it is below the count, or
-  // the length of what it walks, as that was where the loop started
+  // the length of what it walks, as that was where the loop started, which is
+  // at least 1 in the body, whether or not the number has a name
   private boundsOfLoop({ binding, iterable }: AST.ForStmt, count: boolean): Bounds {
     const out = new Bounds()
     const name = count ? binding.value : binding.index
-    const sym = name && this.lookup(name)
-    if (!sym || sym.kind !== 'local') return out
-    const low = valueSum(`${this.symId(sym)}`, { paths: [[[name]]], shared: false, global: false })
+    const sym = name ? this.lookup(name) : undefined
+    const low = sym?.kind === 'local' ? valueSum(`${this.symId(sym)}`, { paths: [[[name as string]]], shared: false, global: false }) : null
     const text = this.textOf(iterable)
-    const said = { compared: [name, text && !count ? `${text}.len` : text] } satisfies Order['said']
+    const said = { compared: [name ?? '0', text && !count ? `${text}.len` : text] } satisfies Order['said']
     for (const high of count ? this.unsignedSums(iterable) : this.sumsOf((asGiven) => this.lengthSum(iterable, asGiven))) {
-      if (!isNumber(high)) out.order({ low, high, strict: true, said })
+      if (isNumber(high)) continue
+      if (low) out.order({ low, high, strict: true, said })
+      out.order({ low: constantSum(1n), high, strict: false, said })
     }
     return out
+  }
+
+  // A sum, where nothing in the parts of an expression that are read with it
+  // writes what it reads: in `n - f()[..n].len`, f may write n between the two
+  // reads of it, which are then two numbers.
+  private steady<T extends Linear | null>(sum: T, parts: readonly (AST.Expr | null | undefined)[]): T | null {
+    if (!sum || isNumber(sum)) return sum
+    const writing = parts.filter((part) => part && this.mayWrite(part)) as AST.Expr[]
+    if (writing.length === 0) return sum
+    const [from, to] = [Math.min(...writing.map((part) => part.span.start)), Math.max(...writing.map((part) => part.span.end))]
+    // (a branch that leaves has written nothing for what is computed)
+    return this.firstWrite(sum, startAt(from), this.writes(writing), startAt(to)) === NEVER ? sum : null
+  }
+  private steadySums(sums: Linear[], parts: readonly (AST.Expr | null | undefined)[]): Linear[] {
+    return sums.filter((sum) => this.steady(sum, parts))
+  }
+  // Whether a part of an expression holds a call, or a block with a statement
+  private readonly writing = new WeakMap<object, boolean>()
+  private mayWrite(node: object): boolean {
+    const known = this.writing.get(node)
+    if (known !== undefined) return known
+    const { kind } = node as { kind?: string }
+    let writes = kind === 'CallExpr' || kind === 'PatternAssign' || !!kind?.endsWith('Stmt')
+    for (const key in node) {
+      if (writes) break
+      const part = (node as Record<string, unknown>)[key]
+      if (part && typeof part === 'object' && key !== 'span' && !ArrayBuffer.isView(part)) writes = this.mayWrite(part)
+    }
+    this.writing.set(node, writes)
+    return writes
   }
 
   // The sums a side of a comparison of unsigned numbers is (sumsOf): none
@@ -15666,17 +16147,23 @@ class CheckContext {
     return ''
   }
   private endedText({ said, reads, next }: Ordered, end: Point, from: Point, use: 'range' | 'index'): string {
-    const at = offsetOf(next.written(end)) % INSTANCE_STRIDE
-    const line = this.source ? ` on line ${lineAndColumn(this.source, at).split(':')[0]}` : ''
-    const written = reads.paths.find((path) => next.first(path, end, { within: reads.shared, use: from }) === end)
-    // (what a loop writes is written from its start)
-    const loop = isStart(end) && /^(loop|while|for)\b/.test(this.source?.slice(at) ?? '')
-    const name = written?.map((names) => names.at(-1)).join('')
-    const how = name === undefined ? `${loop ? 'the loop' : 'what is'}${line} may write what is in memory`
-      : loop ? `the loop${line} assigns '${name}'` : `'${name}' is assigned${line}`
+    const how = this.writtenSince(reads.paths, next, end, from, reads.shared)
     if ('filled' in said) return `. The fill or copy of ${said.filled === null ? 'a range' : `'${said.filled}'`} limited its count, but ${how}: compare ${use === 'index' ? 'the index' : 'the bounds'} before this ${use}`
     const [low, high] = said.compared
     return `. ${low === null || high === null ? 'Its bounds' : `'${low}' and '${high}'`} were compared, but ${how}: compare them again before this ${use}`
+  }
+
+  // What ended a fact at `end`: which of the places it is of was written, and
+  // where, or that it was memory
+  private writtenSince(paths: readonly string[][][], next: Writes, end: Point, from: Point, within = false): string {
+    const at = offsetOf(next.written(end)) % INSTANCE_STRIDE
+    const line = this.source ? ` on line ${lineAndColumn(this.source, at).split(':')[0]}` : ''
+    const written = paths.find((path) => next.first(path, end, { within, use: from }) === end)
+    // (what a loop writes is written from its start)
+    const loop = isStart(end) && /^(loop|while|for)\b/.test(this.source?.slice(at) ?? '')
+    const name = written?.map((names) => names.at(-1)).join('')
+    return name === undefined ? `${loop ? 'the loop' : 'what is'}${line} may write what is in memory`
+      : loop ? `the loop${line} assigns '${name}'` : `'${name}' is assigned${line}`
   }
 
   // === Sums (linear.ts) ===
@@ -15744,8 +16231,8 @@ class CheckContext {
     }
     const sums = e.kind === 'BinaryExpr' && (e.op === '+' || e.op === '-' || e.op === '*') && width(e) === 4 && (width(e.left) === 4 || width(e.right) === 4)
     if (sums) {
-      const left = this.sumOf(e.left, asGiven)
-      const right = left && this.sumOf(e.right, asGiven)
+      const left = this.steady(this.sumOf(e.left, asGiven), [e.left, e.right])
+      const right = left && this.steady(this.sumOf(e.right, asGiven), [e.left, e.right])
       return right && (e.op === '*' ? mulSums(left, right) : addSums(left, right, e.op === '-' ? -1n : 1n))
     }
     const value = this.evalComptimeExpr(e)
@@ -15784,8 +16271,8 @@ class CheckContext {
     // (a fallback that is never used is none of its length)
     while (e.kind === 'CoalesceExpr' && this.alwaysPresent(e.expr)) e = ungrouped(e.expr)
     if (e.kind === 'SliceExpr') {
-      const end = e.end ? this.sumOf(e.end, asGiven) : this.lengthSum(e.object, asGiven)
-      const start = e.start ? this.sumOf(e.start, asGiven) : constantSum(0n)
+      const [end, start] = [e.end ? this.sumOf(e.end, asGiven) : this.lengthSum(e.object, asGiven), e.start ? this.sumOf(e.start, asGiven) : constantSum(0n)]
+        .map((sum) => this.steady(sum, [(e as AST.SliceExpr).start, (e as AST.SliceExpr).end]))
       return start && end && addSums(end, start, -1n)
     }
     const type = this.exprTypes.get(e)
@@ -15828,8 +16315,8 @@ class CheckContext {
   private held(key: string, reads: Reads, at: Point, asGiven: boolean, picked = false): Linear {
     if (picked) return { ...valueSum(key, reads), picked }
     for (let i = this.givens.length - 1; asGiven && i >= 0; i--) {
-      const given = this.givens[i].get(key)
-      if (!given || !this.holdsAt(given, at)) continue
+      const given = this.givens[i].get(key)?.find((known) => this.holdsAt(known, at))
+      if (!given) continue
       this.givensRead++
       return given.sum
     }
@@ -15838,7 +16325,7 @@ class CheckContext {
 
   // The variables whose sums a range or a comparison in the function being
   // checked can ask for, by where the function is written: its instances name
-  // the same ones. One with no range and no index has none.
+  // the same ones. One with no range, index or difference has none.
   private readonly summed = new Map<number, Set<string>>()
   private summedNames(): Set<string> {
     if (!this.frame) return new Set()
@@ -15847,7 +16334,7 @@ class CheckContext {
     let names = this.summed.get(start)
     if (!names) {
       const text = this.source?.slice(start, start + span.end - span.start)
-      names = !text || /\.\.|\[/.test(text) ? sumNames(body) : new Set()
+      names = !text || /\.\.|\[|-[^>]/.test(text) ? sumNames(body) : new Set()
       this.summed.set(start, names)
     }
     return names
@@ -15855,8 +16342,11 @@ class CheckContext {
 
   // Notes the sum a let or an assignment gives a variable, or the length of
   // the slice it gives it, up to the first write of it or of what the sum
-  // reads: a call can write what is in memory.
-  private give(givens: Map<string, Given>, stmt: AST.TestItem, next: Writes): void {
+  // reads: a call can write what is in memory. Where that sum is of what other
+  // variables were given, it is noted of the variables too, which may last
+  // longer: after `let n = p.n`, the length of `q[..n]` is `p.n` up to a write
+  // to memory, and `n` up to a write of `n`.
+  private give(givens: Map<string, Given[]>, stmt: AST.TestItem, next: Writes): void {
     const target = stmt.kind === 'LetStmt' ? stmt.pattern : stmt.kind === 'AssignmentStmt' && stmt.op === '=' ? stmt.target : null
     if ((stmt.kind !== 'LetStmt' && stmt.kind !== 'AssignmentStmt') || !stmt.value || (target?.kind !== 'IdentPattern' && target?.kind !== 'IdentExpr')) return
     const { name } = target
@@ -15865,17 +16355,19 @@ class CheckContext {
     const type = unwrap(sym.type)
     const sliced = type.kind === 'slice' && !type.optional
     if (!sliced && !(isInteger(type) && (byteSize(type) ?? 8) <= 4)) return
-    const sum = sliced ? this.lengthSum(stmt.value) : this.sumOf(stmt.value)
+    const { value } = stmt
+    const sums = this.sumsOf((asGiven) => (sliced ? this.lengthSum(value, asGiven) : this.sumOf(value, asGiven)))
     const key = sliced ? `${this.symId(sym)}.len` : `${this.symId(sym)}`
     givens.delete(key)
     // What the variable was before is gone: x = x + 1 is no sum of x. And a
     // global can be written under another name, by whoever imports it twice:
     // what it is now is not known after this statement.
-    if (!sum || sum.global || (stmt.kind === 'AssignmentStmt' && sum.paths.some((path) => path[0][0] === name))) return
+    const lasting = sums.filter((sum) => !sum.global && !(stmt.kind === 'AssignmentStmt' && sum.paths.some((path) => path[0][0] === name)))
+    if (!lasting.length) return
     // (past the write the statement itself is)
     const at = startAt(stmt.span.end)
     const place = sliced ? [[name], ['.len']] : [[name]]
-    givens.set(key, held<Omit<Given, 'cut'>>({ sum, sym, frame: this.frame, deferDepth: this.deferDepth, from: at, first: (from, use) => earliest(next.first(place, from, { use }), this.firstWrite(sum, from, next, use)) }))
+    givens.set(key, lasting.map((sum) => held<Omit<Given, 'cut'>>({ sum, sym, frame: this.frame, deferDepth: this.deferDepth, from: at, first: (from, use) => earliest(next.first(place, from, { use }), this.firstWrite(sum, from, next, use)) })))
   }
 
   // Where something that a sum reads is first written
@@ -15923,7 +16415,7 @@ class CheckContext {
     // No more than the end, which the start is not past
     const { start, end } = target
     if (!end) return false
-    const [low, high] = [start, end].map((e) => (e ? this.sumsOf((asGiven) => this.sumOf(e, asGiven)) : [constantSum(0n)]))
+    const [low, high] = [start, end].map((e) => (e ? this.steadySums(this.sumsOf((asGiven) => this.sumOf(e, asGiven)), [start, end]) : [constantSum(0n)]))
     return this.isBelow(high, limit, this.mostOfType(end), at) && this.isBelow(low, high, start && this.mostOfType(start), at)
   }
 
@@ -16535,6 +17027,9 @@ class CheckContext {
     // with where each goes: to one of the first `outer` of these
     interface Target { kind: string; label: string | null; again: Write; after: Write }
     const targets: Target[] = []
+    // The writes of parts of variables declared later, by the name and the
+    // steps to the part, each with a target written so
+    const undeclared = new Map<string, Map<string, AST.LValue>>()
     const leavers: { outer: number; goes: Set<Write> }[] = []
     // Where a break's write is recorded, where it isn't written
     const landed = new Map<Point, Point>()
@@ -16634,11 +17129,18 @@ class CheckContext {
         write(path, end)
       }
       // A write through a pointer writes no variable but memory. (A variable
-      // this region declares is not known yet: its write counts either way.)
+      // this region declares is not known yet: its write is kept apart, and
+      // counts unless the variable is known by then to hold what leads there.)
       if (n.kind === 'AssignmentStmt') {
         const path = this.writtenPart(n.target)
         const sym = path && this.lookup(path[0])
-        if (path && !(sym && (sym.kind === 'local' || sym.kind === 'param') && !assignsItsRoot(n.target, sym.type))) write([this.variableNamed(path[0]), ...path.slice(1)], endAt(n.span.end))
+        const steps = sym ? null : stepsWritten(n.target)
+        if (path && steps) {
+          const key = `?${path[0]}${steps}`
+          const known = undeclared.get(path[0]) ?? new Map<string, AST.LValue>()
+          undeclared.set(path[0], known.set(key, n.target))
+          write([key, ...path.slice(1)], endAt(n.span.end))
+        } else if (path && !(sym && (sym.kind === 'local' || sym.kind === 'param') && !assignsItsRoot(n.target, sym.type))) write([this.variableNamed(path[0]), ...path.slice(1)], endAt(n.span.end))
         const known = sym && (sym.kind === 'local' || sym.kind === 'param' || sym.kind === 'global') ? sym.type : null
         if (n.target.kind !== 'IdentPattern' && n.target.kind !== 'TuplePattern' && targetRoot(n.target) !== n.target && !(known && assignsItsRoot(n.target, known))) write([IN_MEMORY], endAt(n.span.end))
       }
@@ -16661,6 +17163,16 @@ class CheckContext {
       for (const arg of n.args) if (arg.value?.kind === 'IdentExpr') call(arg.value.name)
     }
     walk(region, recordIn(whole))
+    // A path with the writes of its variable that were kept apart, but for
+    // those now known to write what it points to
+    const withUndeclared = (path: readonly string[][]): readonly string[][] => {
+      const kept = path.length === 0 ? [] : path[0].flatMap((name) => {
+        const sym = undeclared.has(name) ? this.lookup(name) : undefined
+        const type = sym?.kind === 'local' || sym?.kind === 'param' ? sym.type : null
+        return [...(undeclared.get(name) ?? [])].filter(([, target]) => !type || assignsItsRoot(target, type)).map(([key]) => key)
+      })
+      return kept.length > 0 ? [[...path[0], ...kept], ...path.slice(1)] : path
+    }
     // The first of some offsets, in order, that is not before `at`
     const firstFrom = (list: readonly Point[], at: Point): Point | undefined => {
       let [low, high] = [0, list.length]
@@ -16705,7 +17217,8 @@ class CheckContext {
       return found && found.start <= at ? found : undefined
     }
     return {
-      first: (path, from, within, use) => {
+      first: (named, from, within, use) => {
+        const path = withUndeclared(named)
         let cut = firstIn(written, path, from, within)
         for (let of = use && branchAt(whole, use); use && of; of = branchAt(of, use)) cut = earliest(cut, firstIn(of.written, path, from, within))
         return cut
@@ -17810,7 +18323,7 @@ export function typeText(type: AST.Type): string {
     case 'TypeApply':
       return `${type.name}(${type.args.map((a) => (a.kind === 'ValueArg' ? lengthText(a.value) : typeText(a))).join(', ')})`
     case 'BoundType':
-      return typeToString(type.type)
+      return typeToString(type.type())
     case 'PointerType':
       return `${type.optional ? '?' : ''}*${type.mutable ? 'mut ' : ''}${typeText(type.pointee)}`
     case 'IndexedType': {
@@ -18457,6 +18970,14 @@ export function callableName(item: AST.ImportItem): string {
   return isCallableName(item.name) ? item.name : `%${item.name}`
 }
 
+// What is said of a name alone that an import gives, of a thing whose name
+// in a module is written otherwise: a type's with an upper case letter first
+function misnamed(name: string, module: string, kind: Symbol['kind']): string {
+  const type = kind === 'typefunc' || kind === 'type'
+  const what = kind === 'typefunc' ? 'a generic type' : kind === 'type' ? 'a brand' : kind === 'global' || kind === 'def' ? `a ${kind}` : 'a function'
+  return `'${name}' in '${module}' is ${what}, whose name starts with ${type ? 'an upper' : 'a lower'} case letter: give it one here, with its declaration after "${name}"`
+}
+
 // A number literal as it would be written, for a message
 function literalText(grouped: AST.Expr): string | null {
   const expr = ungrouped(grouped)
@@ -18822,7 +19343,7 @@ function boundSubst(bound: ReadonlyMap<string, ResolvedType>, types?: ReadonlyMa
     const to = bound.get(name)
     if (!to) return undefined
     if (to.kind === 'comptime_int') return valueLiteral(name, to.values[0], types?.get(name), amountOf(to))
-    return { kind: 'BoundType', name, type: to, span: { start: 0, end: 0 } }
+    return { kind: 'BoundType', name, type: () => to, span: { start: 0, end: 0 } }
   }
 }
 
@@ -19811,7 +20332,7 @@ function eachNode(node: object, each: (node: object) => void): void {
   }
 }
 
-// The names in the indexes, ranges, copies, comparisons and counts of a body, and
+// The names in the indexes, ranges, copies, comparisons, differences and counts of a body, and
 // in what a let or an assignment before one gives a variable named so: no other sum is asked
 // for. From the last such statement to the first, one look at each finds them.
 function sumNames(body: object): Set<string> {
@@ -19822,7 +20343,7 @@ function sumNames(body: object): Set<string> {
     if (asked && n.kind === 'IdentExpr') names.add(n.name)
     const set = n.kind === 'LetStmt' ? n.pattern : n.kind === 'AssignmentStmt' ? n.target : null
     if (set?.kind === 'IdentPattern' || set?.kind === 'IdentExpr') given.push({ name: set.name, node })
-    const asks = asked || n.kind === 'SliceExpr' || n.kind === 'IndexExpr' || (n.kind === 'BinaryExpr' && n.op in FLIPPED) || (n.kind === 'AssignmentStmt' && n.target.kind === 'SliceExpr')
+    const asks = asked || n.kind === 'SliceExpr' || n.kind === 'IndexExpr' || (n.kind === 'BinaryExpr' && (n.op === '-' || n.op in FLIPPED)) || (n.kind === 'AssignmentStmt' && n.op === '-=') || (n.kind === 'AssignmentStmt' && n.target.kind === 'SliceExpr')
     for (const key in node) {
       const part = (node as Record<string, unknown>)[key]
       if (part && typeof part === 'object' && key !== 'span' && !ArrayBuffer.isView(part)) walk(part, asks || (n.kind === 'ForStmt' && key === 'iterable'))
@@ -19948,6 +20469,18 @@ function assignsItsRoot(target: AST.LValue, rootType: ResolvedType): boolean {
   return true
 }
 
+// The steps from its variable to what a target writes, as far as they decide
+// whether that is in the variable (assignsItsRoot): null where there are none
+function stepsWritten(target: AST.LValue): string | null {
+  let steps = ''
+  let t = target as AST.Expr | AST.Pattern
+  while (t.kind === 'MemberExpr' || t.kind === 'IndexExpr' || t.kind === 'SliceExpr' || t.kind === 'GroupExpr') {
+    if (t.kind !== 'GroupExpr') steps = `${(t.kind === 'MemberExpr' ? stepName(t) : t.kind === 'IndexExpr' ? '[0]' : null) ?? '.*'}${steps}`
+    t = t.kind === 'GroupExpr' ? t.expr : t.object
+  }
+  return steps || null
+}
+
 // A step from a variable to a part of it, as `.x` or `.0`; null for a step
 // that is none (.*, a type view)
 function stepName(step: AST.MemberExpr): string | null {
@@ -19983,7 +20516,14 @@ function partAt(name: string, type: ResolvedType, steps: string[]): { type: Reso
 }
 
 // A part of a local variable held in registers (CheckContext.partOf)
-interface Part { sym: Symbol; root: AST.IdentExpr; key: string; picked: boolean }
+// (path: the steps from the variable to the part, null for an element that a
+// number picks)
+interface Part { sym: Symbol; root: AST.IdentExpr; key: string; picked: boolean; path: readonly (string | null)[] }
+
+// Whether two parts of one variable may be the same, or one in the other
+function mayMeet(a: Part['path'], b: Part['path']): boolean {
+  return a.every((step, i) => i >= b.length || step === null || b[i] === null || step === b[i])
+}
 
 // How many elements an array has, and where the numbers are granted, how many it
 // has for every one of them: some number gives no more. One is always asked of.
@@ -20010,16 +20550,31 @@ function anyRanges(type: ResolvedType): ResolvedType {
   if (t.kind === 'primitive' && isUnsignedName(t.name)) {
     const any = lookRange(t.name, t.max ?? (unsignedLimit(t) as bigint), anyAmount)
     writtenAs.set(any, typeToString(type))
-    return any
+    // (a brand keeps its brand, the range under it, as in narrowedParts)
+    const brand = opaqueBrand(type)
+    return brand ? named(typeToString(type), any, brand) : any
   }
+  // (a named struct or array read whole is of its type: narrowedParts gives
+  // it no narrower one either)
+  if (type.kind === 'named') return type
   if (t.kind === 'tuple') return tuple(t.fields.map((f) => ({ ...f, type: anyRanges(f.type) })), t.extern)
-  return t.kind === 'array' && isValueArray(t) ? { ...t, element: anyRanges(t.element) } : type
+  if (t.kind !== 'array' || !isValueArray(t)) return type
+  const any = sameAmount({ ...t, element: anyRanges(t.element) }, t)
+  const written = writtenAs.get(t)
+  if (written !== undefined) writtenAs.set(any, written)
+  return any
 }
 
+// An optional that a comparison says is not none: as it is written, and which
+// part of its variable it is
+interface Present { key: string; text: string; path: Part['path'] }
+
 // What holds where some conditions do: the number each variable or part of
-// one is below, by its key (partOf), and what they order, by the sums
-// (orderKey).
+// one is below, by its key (partOf), what they order, by the sums (orderKey),
+// and the optionals that are not none, by their keys (one that a number picks by
+// its path too: its key is that of the one the look picks).
 class Bounds {
+  readonly present = new Map<string, Present>()
   readonly orders = new Map<string, Order>()
   // Whether a sum of one is another for another number
   loose = false
@@ -20028,7 +20583,7 @@ class Bounds {
   readonly amounts = new Map<string, Amount>()
 
   get empty(): boolean {
-    return this.below.size === 0 && this.orders.size === 0
+    return this.below.size === 0 && this.orders.size === 0 && this.present.size === 0
   }
 
   limit(key: string, most: bigint, amount: Amount | undefined): void {
@@ -20053,6 +20608,7 @@ class Bounds {
   and(other: Bounds): this {
     for (const [key, most] of other.below) this.limit(key, most, other.amounts.get(key))
     for (const order of other.orders.values()) this.order(order)
+    for (const [key, p] of other.present) this.present.set(key, p)
     return this
   }
 
@@ -20074,6 +20630,8 @@ class Bounds {
       if (both) this.orders.set(key, both)
       else this.orders.delete(key)
     }
+    const same = (a: Present, b: Present) => a.key === b.key || (sampledLook && keySteps(a.key)[0] === keySteps(b.key)[0] && mayMeet(a.path, b.path))
+    for (const [id, p] of this.present) if (!others.some((b) => b.present.has(id) || [...b.present.values()].some((o) => same(p, o)))) this.present.delete(id)
     return this
   }
 }
@@ -20607,7 +21165,7 @@ function takenName(sym: Symbol): string | null {
       return 'a global'
     case 'local':
       return sym.binding === 'loop' ? 'a loop variable in scope'
-        : sym.binding === 'if let' ? 'an if let binding in scope'
+        : sym.binding ? `${sym.binding === 'if let' ? 'an' : 'a'} ${sym.binding} binding in scope`
         : 'a variable in scope'
     case 'def':
       return sym.valueParam ? 'a comptime value parameter' : sym.value.kind === 'data_ptr' ? 'a data block' : 'a def'
@@ -20633,7 +21191,7 @@ function boundTwice(pattern: AST.LetPattern, kind: BindingKind, clashes: Set<str
     }
     if (clashes.has(name) || twice.includes(name)) continue
     twice.push(name)
-    error(`'${name}' is already declared: an if let binding cannot reuse the name of another in its pattern${where(seen)}`)
+    error(`'${name}' is already declared: ${kind === 'if let' ? 'an' : 'a'} ${kind} binding cannot reuse the name of another in its pattern${where(seen)}`)
   }
   return twice
 }

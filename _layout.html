@@ -4,6 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{title}} · Encantis</title>
+<!-- Also in /_head.html, which a README beside an empty _head.html (examples/browser/, site/cards/) does not get -->
+<script>try { const t = localStorage.getItem("theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t } catch {}</script>
+<link rel="stylesheet" href="/site/site.css">
+<script type="module" src="/site/theme.js"></script>
 <script type="module" src="/site/poll.js"></script>
 <script type="module" src="/site/highlight.js"></script>
 <script type="module" src="/site/doc.js"></script>

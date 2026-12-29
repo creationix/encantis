@@ -5471,7 +5471,7 @@ describe('examples/generics', () => {
       const [addWords, slotWords, hasWords] = ["add<''u32|hash_words|eq_words>", "slot<''u32|hash_words|eq_words>", "has<''u32|hash_words|eq_words>"]
       expect(funcs(wat).filter(name => !name.startsWith('__test'))).toEqual([
         'alloc', "hashset<''u32|hash_words|eq_words>", 'hashset<u32|hash_u32|eq_u32>', slotWords, slotU32, hasWords, 'has<u32|hash_u32|eq_u32>', addWords, addU32,
-        'hash_u32', 'eq_u32', 'hash_words', 'eq_words',
+        'hash_u32', 'eq_u32', 'hash_words', 'eq_words', '__cast_not_0',
       ])
       const calls = (name: string) => [...new Set([...funcWat(wat, name).matchAll(/\(call \$(\S+?)[\s)]/g)].map(m => m[1]))]
       expect(calls(addU32)).toEqual(['hash_u32', slotU32])
