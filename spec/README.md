@@ -68,6 +68,7 @@ UPDATE_SPEC=1 bun test spec
 - `syntax.md`: literals and enums, by grammar rule.
 - `checks.md`: programs the checker accepts or rejects, among them two functions of one name.
 - `enums.md`: enums held by value: variants and their payloads, the tag and the slots, where an enum is held, variant patterns in `if let`, `elif let` and `while let`, chains that name every variant, and the error for everything that is refused.
+- `optionals.md`: optionals without memory: `?Name` of what is no pointer, `none` where no optional is wanted or nothing gives it a type, `x == none` on what is never none, and `??` and `if let` on a value with nothing to resolve.
 - `generics.md`: generic functions, generic types, comptime function parameters, method calls and the calls a generic's body makes: how they parse, what is accepted, and the error for everything that is not.
 
 The format comes from an earlier parser experiment, kept in [`experiments/hand-written-compiler`](../experiments/hand-written-compiler).

@@ -5303,6 +5303,20 @@ func h() -> E => A
 A carries a payload: write A(n)
 ```
 
+The name of an enum that is refused is an enum's still, where a value is written.
+
+```ents
+enum Box { Full(n: Missing), Empty }
+global start: Box = Box
+func f() -> u32 => Box
+```
+
+```errors
+unknown type 'Missing'
+'Box' is an enum: a value of it is one of its variants (Full or Empty)
+'Box' is an enum: a value of it is one of its variants (Full or Empty)
+```
+
 What an enum that is refused is used for says nothing more.
 
 ```ents

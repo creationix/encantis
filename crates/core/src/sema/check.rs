@@ -369,6 +369,10 @@ pub(super) struct Checker<'a> {
     pub type_decls: Vec<TypeState<'a>>,
     /// The name of each of them
     pub type_names: Vec<&'a str>,
+    /// The enums that are refused for the type of a payload's field alone,
+    /// each with its variants as they are spoken: it is an enum still to
+    /// what writes its name where a value is
+    pub payload_refused: HashMap<&'a str, String>,
     /// The names of the variants of the enums that are left out, their
     /// name being another declaration's: a use of one says nothing more
     pub left_out: HashSet<&'a str>,
@@ -484,6 +488,7 @@ impl<'a> Checker<'a> {
             shorthand: HashMap::new(),
             type_decls: Vec::new(),
             type_names: Vec::new(),
+            payload_refused: HashMap::new(),
             left_out: HashSet::new(),
             left_out_enums: HashSet::new(),
             constant: false,
@@ -1775,8 +1780,10 @@ impl<'a> Checker<'a> {
         // runs is no constant, whether or not the global's type takes it)
         let mut runs = false;
         let around = std::mem::take(&mut self.cx.takes);
-        let expr = match declared {
-            Some(ty) => {
+        let expr = match (declared, self.written_none(value)) {
+            // (a `none` takes the global's type)
+            (Some(ty), Some(none_at)) => self.none_to(none_at, self.ast.expr(value).span, ty, ""),
+            (Some(ty), None) => {
                 // (a struct type written gives the literals of a set their layout)
                 let layout = self.is_compound(ty).then_some(ty);
                 let float = self.types().is_float(ty).then_some(ty);
@@ -1788,7 +1795,7 @@ impl<'a> Checker<'a> {
                 runs = !value.is_error() && !refused && matches!(value.ty, Ty::Is(_)) && !self.constants_alone(&value);
                 self.coerce(value, ty, "")
             }
-            None => {
+            (None, _) => {
                 let expr = self.infer(value);
                 self.defaulted(expr, Taken::Any)
             }
@@ -1986,14 +1993,18 @@ impl<'a> Checker<'a> {
             },
             TypeKind::Named(name) => self.named_type(name),
             TypeKind::Array { len, mut_after: _, of } => self.array_type(len, *of, written.span),
+            TypeKind::Optional(of) => self.optional_type(*of, written.span),
             other => {
                 let what = match other {
                     TypeKind::Apply { .. } => "a generic type",
-                    TypeKind::Optional(_) => "an optional type",
                     TypeKind::Pointer { .. } | TypeKind::ManyPointer { .. } => "a pointer type",
                     TypeKind::Slice { .. } => "a slice type",
                     TypeKind::Func { .. } => "a function type",
-                    TypeKind::Prim { .. } | TypeKind::Composite(_) | TypeKind::Named(_) | TypeKind::Array { .. } => unreachable!(),
+                    TypeKind::Prim { .. }
+                    | TypeKind::Composite(_)
+                    | TypeKind::Named(_)
+                    | TypeKind::Array { .. }
+                    | TypeKind::Optional(_) => unreachable!(),
                 };
                 self.unsupported(written.span, what);
                 TyId::ERROR

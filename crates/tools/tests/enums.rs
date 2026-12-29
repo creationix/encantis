@@ -1,5 +1,6 @@
-//! What this compiler says of enums that the TypeScript compiler says
-//! otherwise, each a decision (docs/design/rust-compiler.md).
+//! What this compiler says of enums and optionals that the TypeScript
+//! compiler says otherwise, each a decision (docs/design/rust-compiler.md)
+//! or a bug of that compiler.
 
 use encantis_core::diag::Severity;
 use encantis_core::{compile, Options};
@@ -71,4 +72,13 @@ fn a_refused_enum_says_one_error() {
 
     let unknown = "enum Box { Empty, Full(n: Missing) }\n".to_string() + &uses("Box", "Empty", "Full(n)");
     assert_eq!(said(&unknown), ["unknown type 'Missing'"]);
+}
+
+/// A `none` that a method is called on has nothing to take its type from.
+/// The TypeScript compiler says nothing of it, and then cannot write the
+/// call.
+#[test]
+fn a_none_that_a_method_is_called_on_has_no_type() {
+    let source = "func twice(n: u32) -> u32 => n * 2\nexport func h() -> u32 => none.twice()\n";
+    assert_eq!(said(source), ["none takes its type from where it is used: give it one, as in let p: ?*u8 = none"]);
 }

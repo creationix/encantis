@@ -5608,3 +5608,31 @@ func f(a: bool, b: bool, x: u8) -> u32 => if a { 1 } elif b { 1 } elif a { x as 
 --- branches-a-struct
 type P = (x: i32, y: i32)
 func f(a: bool, b: bool, x: u8, p: P) -> u32 => if a { p } elif b { x as u32 } else { x as i16 }
+--- optional-of-a-number-by-name
+type Count = u32
+func f(c: ?Count) -> u32 => 1
+--- none-given-to-a-number
+func d() -> u32 => none
+func e(x: u32) -> u32 {
+  let y: u32 = none
+  x = none
+  return none when x == 1
+  return 0
+}
+--- none-alone
+func e() {
+  let x = none
+}
+func j() -> u32 => none + 1
+func g() { if none { } }
+--- none-compared
+func f(x: u32) -> bool => x != none
+func g(x: bool) -> bool => none != x
+func a() -> bool => none == none
+--- coalesce-on-a-number
+func h(a: u32) -> u32 => a ?? 1
+func f(x: u32) -> u32 => x ?? none
+--- refused-enum-named-as-a-value
+enum Box { Full(n: Missing), Empty }
+global start: Box = Box
+func f() -> u32 => Box

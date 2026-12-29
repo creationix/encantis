@@ -584,7 +584,7 @@ impl<'a> Checker<'a> {
             let layout = layout.map(|f| f.ty);
             met.push(layout);
             let value = match (arg.value, &arg.name) {
-                (Some(value), _) => self.infer_with(value, layout),
+                (Some(value), _) => self.part_with(value, layout),
                 // `x:` is the variable of that name
                 (None, Some(name)) => {
                     let mut value = self.name(name);
@@ -689,7 +689,7 @@ impl<'a> Checker<'a> {
             TyKind::Array { elem, .. } => Some(*elem),
             _ => None,
         });
-        let mut parts: Vec<Expr> = elements.iter().map(|&e| self.infer_with(e, layout)).collect();
+        let mut parts: Vec<Expr> = elements.iter().map(|&e| self.part_with(e, layout)).collect();
         if parts.iter().any(Expr::is_error) {
             let met = vec![layout; parts.len()];
             self.parts_alone(parts, met);
@@ -716,7 +716,7 @@ impl<'a> Checker<'a> {
             _ => None,
         });
         let before = self.uses_so_far();
-        let mut element = self.infer_with(value, layout);
+        let mut element = self.part_with(value, layout);
         let after = self.uses_so_far();
         let at = self.ast.expr(count).span.start;
         let said = self.diagnostics.len();
@@ -2649,7 +2649,8 @@ impl<'a> Checker<'a> {
     pub fn returned(&mut self, value: ExprId) -> Expr {
         let result = self.result;
         let several = self.funcs.get(self.cx.id.0 as usize).is_some_and(|f| f.several);
-        if !several || result == TyId::ERROR {
+        // (a `none` takes the type of the results, as it does of one)
+        if !several || result == TyId::ERROR || self.written_none(value).is_some() {
             return self.check_to(value, result, "");
         }
         let before = std::mem::replace(&mut self.results_in_order, true);

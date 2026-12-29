@@ -53,6 +53,10 @@ impl<'a> Checker<'a> {
     /// Rule 3: an expression given to a place of a type. `prefix` says which
     /// place, where the message needs it (`argument 1: `).
     pub fn check_to(&mut self, e: ExprId, want: TyId, prefix: &str) -> Expr {
+        // (a `none` has no type of its own: it takes the place's)
+        if let Some(at) = self.written_none(e) {
+            return self.none_to(at, self.ast.expr(e).span, want, prefix);
+        }
         // (a struct type written gives the literals of a set their layout)
         let layout = self.is_compound(want).then_some(want);
         let around = std::mem::replace(&mut self.given_as, prefix.to_string());
@@ -892,10 +896,10 @@ impl<'a> Checker<'a> {
     }
 
     /// A type's name where a value is written: no value, and an enum's
-    /// says what its values are.
+    /// says what its values are, also where the enum is refused.
     fn type_as_value(&mut self, name: &ast::Name, span: Span) -> Expr {
         let ty = self.named_type(name);
-        let message = match self.enum_as_value(ty) {
+        let message = match self.enum_as_value(ty).or_else(|| self.refused_enum_as_value(name)) {
             Some(message) => message,
             None => format!("'{}' is a type; a type can only be passed for a comptime parameter", name.text),
         };
@@ -944,6 +948,12 @@ impl<'a> Checker<'a> {
                 value
             }
             ast::ExprKind::Unary { op, operand } => self.unary(*op, *operand, span),
+            ast::ExprKind::Binary { op: op @ (BinOp::Eq | BinOp::Ne), lhs, rhs }
+                if self.written_none(*lhs).or(self.written_none(*rhs)).is_some() =>
+            {
+                self.none_compared(*op, *lhs, *rhs, span)
+            }
+            ast::ExprKind::Binary { op: BinOp::Coalesce, lhs, rhs } => self.coalesce(*lhs, *rhs, span),
             ast::ExprKind::Binary { op, lhs, rhs } => {
                 self.operand = true;
                 let a = self.infer(*lhs);
@@ -1009,10 +1019,10 @@ impl<'a> Checker<'a> {
                 self.error(span.start, message);
                 Expr::error(span)
             }
+            ast::ExprKind::None => self.none_alone(span),
             other => {
                 let what = match other {
                     ast::ExprKind::Str(_) => "a string",
-                    ast::ExprKind::None => "none",
                     ast::ExprKind::TypeName(_) => "a capitalised name as a value",
                     ast::ExprKind::Unit => "() as a value",
                     ast::ExprKind::Type(_) => "a type as an argument",
@@ -1356,6 +1366,9 @@ impl<'a> Checker<'a> {
             self.infer(value);
             return Expr::error(span);
         }
+        if let Some(at) = self.written_none(value) {
+            return self.none_to(at, span, ty, "");
+        }
         // (the value is given to the variable's type, as in `x = x op e`)
         let float = self.types().is_float(ty).then_some(ty);
         let float_to = std::mem::replace(&mut self.float_to, float);
@@ -1466,10 +1479,7 @@ impl<'a> Checker<'a> {
         }
         match op {
             BinOp::And | BinOp::Or => unreachable!("taken above"),
-            BinOp::Coalesce => {
-                self.unsupported(span, "??");
-                Expr::error(span)
-            }
+            BinOp::Coalesce => unreachable!("taken where it is written"),
             BinOp::Shl | BinOp::Shr | BinOp::Rotl | BinOp::Rotr => self.shift(op, a, b, span),
             _ => self.arithmetic(op, a, b, span),
         }
@@ -1843,6 +1853,15 @@ impl<'a> Checker<'a> {
             );
             self.error(span.start, message);
             return Expr { kind: ExprKind::Error, ty: is(to), span };
+        }
+        // `none as T` gives the none its type, and `none to T` has no number
+        if let (Some(at), ast::Conversion::As | ast::Conversion::To) = (self.written_none(operand), how) {
+            let to = self.resolve_type(ty);
+            if to != TyId::ERROR && how == ast::Conversion::To {
+                self.error(span.start, "none has no numeric value for 'to'");
+                return Expr::error(span);
+            }
+            return self.none_to(at, span, to, "");
         }
         // What is wrong in the operand is said before what is wrong in the
         // type. (A tuple cast `as` a type is made one of it: the type first.)
@@ -2729,7 +2748,7 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        let mut value = tail.map(|e| Box::new(self.infer_with(e, layout)));
+        let mut value = tail.map(|e| Box::new(self.part_with(e, layout)));
         self.branch_if = None;
         if value.as_deref().is_some_and(unsettled) {
             self.branch_ifs.extend(around);

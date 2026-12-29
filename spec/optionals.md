@@ -1,0 +1,629 @@
+# Optionals
+
+Optional types and `none` (reference 2.5, Optional Types), as far as a program without memory can write them. Only a pointer and a slice have a none, and both lie in memory, so every program here is refused: the page holds what is said of each. The page is one compile region: each module is checked, and its `errors` block is what the compiler says.
+
+<!-- spec:begin compile -->
+
+## Only a pointer or a slice has a none
+
+`?` is written before a pointer, a slice or a name. A name that names a number is no optional.
+
+```ents
+type Count = u32
+func f(c: ?Count) -> u32 => 1
+```
+
+```errors
+cannot make Count optional: only a pointer or a slice has a none
+```
+
+Neither is one that names a struct, an enum or an array.
+
+```ents
+type P = (x: i32, y: i32)
+enum Color { Red, Blue }
+type A = [2]u8
+func f(c: ?P, d: ?Color, e: ?A) -> u32 => 1
+```
+
+```errors
+cannot make P optional: only a pointer or a slice has a none
+cannot make Color optional: only a pointer or a slice has a none
+cannot make A optional: only a pointer or a slice has a none
+```
+
+A name that names no type says that, and no more.
+
+```ents
+func f(g: ?Missing) -> u32 => 1
+```
+
+```errors
+unknown type 'Missing'
+```
+
+It is said wherever a type is written: a field, a payload, a name for the type, a global, a `let`, a result.
+
+```ents
+type Count = u32
+type P = (a: ?Count, b: u32)
+```
+
+```errors
+cannot make Count optional: only a pointer or a slice has a none
+```
+
+```ents
+type Count = u32
+enum Color { Red, Grey(l: ?Count) }
+```
+
+```errors
+cannot make Count optional: only a pointer or a slice has a none
+```
+
+```ents
+type Count = u32
+type Q = ?Count
+```
+
+```errors
+cannot make Count optional: only a pointer or a slice has a none
+```
+
+```ents
+type Count = u32
+global g: ?Count = 1
+```
+
+```errors
+cannot make Count optional: only a pointer or a slice has a none
+```
+
+```ents
+type Count = u32
+func f() {
+  let x: ?Count = 1
+}
+func h() -> ?Count => 1
+```
+
+```errors
+cannot make Count optional: only a pointer or a slice has a none
+cannot make Count optional: only a pointer or a slice has a none
+```
+
+So it is in a cast and in `sizeof`.
+
+```ents
+type Count = u32
+func g(x: u32) -> u32 => x as ?Count
+func h(x: u32) -> u32 => sizeof(?Count)
+```
+
+```errors
+cannot make Count optional: only a pointer or a slice has a none
+cannot make Count optional: only a pointer or a slice has a none
+```
+
+A type that names itself as an optional is no pointer either.
+
+```ents
+type R = ?R
+```
+
+```errors
+cannot make R optional: only a pointer or a slice has a none
+```
+
+Anything else after `?` is a syntax error.
+
+```ents
+func f(a: ?u32) -> u32 => 1
+```
+
+```errors
+Line 1, col 12
+```
+
+```ents
+func f(a: ?[4]u8) -> u32 => 1
+```
+
+```errors
+Line 1, col 12
+```
+
+```ents
+func f(a: ?(u32, u32)) -> u32 => 1
+```
+
+```errors
+Line 1, col 12
+```
+
+## None takes its type from where it is used
+
+`none` given to a place that is no optional is refused: a result, a `let`, an assignment, a `return ... when`.
+
+```ents
+func d() -> u32 => none
+```
+
+```errors
+cannot assign none to u32: only an optional (?*T, ?[]T) has a none
+```
+
+```ents
+func e(x: u32) -> u32 {
+  let y: u32 = none
+  x = none
+  return none when x == 1
+  return 0
+}
+```
+
+```errors
+cannot assign none to u32: only an optional (?*T, ?[]T) has a none
+cannot assign none to u32: only an optional (?*T, ?[]T) has a none
+cannot assign none to u32: only an optional (?*T, ?[]T) has a none
+```
+
+It is said where the `none` is, inside its parentheses.
+
+```ents
+func q() -> u32 => (none)
+```
+
+```errors
+cannot assign none to u32: only an optional (?*T, ?[]T) has a none
+```
+
+So is one given to a global, an argument, a field of a struct and a field of a payload. An argument and a field say which.
+
+```ents
+global g: u32 = none
+```
+
+```errors
+cannot assign none to u32: only an optional (?*T, ?[]T) has a none
+```
+
+```ents
+func take(n: u32) -> u32 => n
+func a() -> u32 => take(none)
+```
+
+```errors
+argument 1: cannot assign none to u32: only an optional (?*T, ?[]T) has a none
+```
+
+```ents
+type P = (x: i32, y: i32)
+func b() -> P => P(none, 1)
+```
+
+```errors
+field x: cannot assign none to i32: only an optional (?*T, ?[]T) has a none
+```
+
+```ents
+enum Color { Red, Grey(l: u8) }
+func c() -> Color => Grey(none)
+```
+
+```errors
+field l: cannot assign none to u8: only an optional (?*T, ?[]T) has a none
+```
+
+A place of a name says the name.
+
+```ents
+type Count = u32
+func d() -> Count => none
+func e() -> bool => none
+func f() -> f64 => none
+```
+
+```errors
+cannot assign none to Count: only an optional (?*T, ?[]T) has a none
+cannot assign none to bool: only an optional (?*T, ?[]T) has a none
+cannot assign none to f64: only an optional (?*T, ?[]T) has a none
+```
+
+A function of several results gives them as one value, and a `none` is none of it.
+
+```ents
+func f(c: bool) -> (a: u32, b: u32) {
+  return none when c
+  return (1, 2)
+}
+func g() -> (a: u32, b: u32) => none
+```
+
+```errors
+cannot assign none to (a: u32, b: u32): only an optional (?*T, ?[]T) has a none
+cannot assign none to (a: u32, b: u32): only an optional (?*T, ?[]T) has a none
+```
+
+A type written on the `none` is the place it is given to.
+
+```ents
+func f() -> u32 {
+  let x: u32 = (none: u32)
+  return x
+}
+```
+
+```errors
+cannot assign none to u32: only an optional (?*T, ?[]T) has a none
+```
+
+A compound assignment gives its right side to the variable's type.
+
+```ents
+func g(x: u32) -> u32 {
+  x += none
+  return x
+}
+```
+
+```errors
+cannot assign none to u32: only an optional (?*T, ?[]T) has a none
+```
+
+`none as T` gives the none its type, which has to be an optional. `to` converts a number, and none has none.
+
+```ents
+func e() -> u32 => none as u32
+```
+
+```errors
+cannot assign none to u32: only an optional (?*T, ?[]T) has a none
+```
+
+```ents
+func j() -> u32 => none to u32
+```
+
+```errors
+none has no numeric value for 'to'
+```
+
+```ents
+func k() -> u32 => none as Missing
+```
+
+```errors
+unknown type 'Missing'
+```
+
+A `none` with nothing to give it a type has none: the value of a `let`, a global or a `def` that writes no type.
+
+```ents
+func e() {
+  let x = none
+}
+```
+
+```errors
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+```
+
+```ents
+global h = none
+```
+
+```errors
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+```
+
+```ents
+def d = none
+```
+
+```errors
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+```
+
+```ents
+func f() -> u32 {
+  let (x, y) = none
+  return 0
+}
+```
+
+```errors
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+```
+
+An operand of an operator gives it no type, and neither does a condition or a statement.
+
+```ents
+func j() -> u32 => none + 1
+func f() -> u32 => -none
+func h() -> bool => !none
+func i() -> bool => none && true
+func k(x: u32) -> bool => x < none
+func l(x: u32) -> bool => none >= x
+```
+
+```errors
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+```
+
+```ents
+func g() { if none { } }
+func m() { assert none }
+func w() { while none { } }
+func k() { none }
+```
+
+```errors
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+```
+
+Nor does a loop's count, a member, an index, a call or a builtin.
+
+```ents
+func f() { for i in none { } }
+func k() -> u32 => none.x
+func l() -> u32 => none[0]
+func n() -> u32 => min(none, 1)
+```
+
+```errors
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+```
+
+`none` is a keyword, and no name.
+
+```ents
+func f() -> u32 {
+  let none = 1
+  return none
+}
+```
+
+```errors
+'none' is a keyword: choose another name
+```
+
+## What is no optional is never none
+
+`x == none` and `x != none` ask whether an optional is none. A value of another type is never none, and the comparison says so.
+
+```ents
+func g(a: u32) -> bool => a == none
+```
+
+```errors
+'==' cannot be applied to u32 and none: u32 is no optional, and is never none
+```
+
+```ents
+func f(x: u32) -> bool => x != none
+func g(x: bool) -> bool => none != x
+func h(x: (u32, u32)) -> bool => x == none
+```
+
+```errors
+'!=' cannot be applied to u32 and none: u32 is no optional, and is never none
+'!=' cannot be applied to none and bool: bool is no optional, and is never none
+'==' cannot be applied to (u32, u32) and none: (u32, u32) is no optional, and is never none
+```
+
+```ents
+type Count = u32
+enum Color { Red, Grey(l: u8) }
+func i(c: Count) -> bool => c == none
+func a(c: Color) -> bool => c == none
+```
+
+```errors
+'==' cannot be applied to Count and none: Count is no optional, and is never none
+'==' cannot be applied to Color and none: Color is no optional, and is never none
+```
+
+The comparison is refused wherever it is written: a condition, an operand of `&&`, an operand of `!`.
+
+```ents
+func f(x: u32) -> u32 => if x == none { 1 } else { 2 }
+func g(x: u32) -> bool => x == none && x != none
+func h(x: u32) -> bool => !(x == none)
+```
+
+```errors
+'==' cannot be applied to u32 and none: u32 is no optional, and is never none
+'==' cannot be applied to u32 and none: u32 is no optional, and is never none
+'!=' cannot be applied to u32 and none: u32 is no optional, and is never none
+'==' cannot be applied to u32 and none: u32 is no optional, and is never none
+```
+
+A constant is none either.
+
+```ents
+func n() -> bool => 1 == none
+func o() -> bool => 1.5 != none
+```
+
+```errors
+'==' cannot be applied to int(1) and none: int(1) is no optional, and is never none
+'!=' cannot be applied to float(1.5) and none: float(1.5) is no optional, and is never none
+```
+
+Two nones compare nothing.
+
+```ents
+func a() -> bool => none == none
+func p() -> bool => (none) == (none)
+func n() { assert none == none }
+```
+
+```errors
+none == none compares nothing: compare an optional with none
+none == none compares nothing: compare an optional with none
+none == none compares nothing: compare an optional with none
+```
+
+A side that is refused says its own error, and the comparison no more.
+
+```ents
+func m(x: u32) -> bool => missing == none
+```
+
+```errors
+unknown identifier 'missing'
+```
+
+## `??` and `if let` resolve an optional
+
+`x ?? y` is the value of an optional `x`, or `y` where it is none. An `x` that is no optional has nothing to resolve.
+
+```ents
+func h(a: u32) -> u32 => a ?? 1
+```
+
+```errors
+?? requires an optional expression or bounds-checked index
+```
+
+```ents
+func b(x: bool) -> bool => x ?? true
+func d(x: f64) -> f64 => 1.5 ?? x
+enum Color { Red, Grey(l: u8) }
+func e(c: Color) -> Color => c ?? Red
+```
+
+```errors
+?? requires an optional expression or bounds-checked index
+?? requires an optional expression or bounds-checked index
+?? requires an optional expression or bounds-checked index
+```
+
+The fallback is held to the type of `x`.
+
+```ents
+func f(x: u32) -> u32 => x ?? none
+```
+
+```errors
+?? requires an optional expression or bounds-checked index
+cannot assign none to u32: only an optional (?*T, ?[]T) has a none
+```
+
+```ents
+func c(x: (u32, u32)) -> (u32, u32) => x ?? 1
+```
+
+```errors
+?? requires an optional expression or bounds-checked index
+cannot assign int(1) to (u32, u32)
+```
+
+Each side says what is wrong in it.
+
+```ents
+func k(x: u32) -> u32 => x ?? missing
+func l(x: u32) -> u32 => missing ?? x
+```
+
+```errors
+?? requires an optional expression or bounds-checked index
+unknown identifier 'missing'
+unknown identifier 'missing'
+```
+
+Once that is said, `x ?? y` is `x`.
+
+```ents
+func c(x: (u32, u32)) -> u32 => x ?? (1, 2)
+func a(x: u32, y: u32) -> u32 => (x ?? y) ?? 1
+```
+
+```errors
+?? requires an optional expression or bounds-checked index
+cannot assign (u32, u32) to u32
+?? requires an optional expression or bounds-checked index
+?? requires an optional expression or bounds-checked index
+```
+
+```ents
+enum Color { Red, Grey(l: u8) }
+func d(c: Color) -> u32 => if let x = c ?? Red { 1 } else { 2 }
+```
+
+```errors
+?? requires an optional expression or bounds-checked index
+if let requires an optional expression or bounds-checked index: Color is an enum, taken apart with a variant pattern, if let Red = ...
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let y = x ?? 0
+  let z: u64 = x ?? 0
+  return y
+}
+```
+
+```errors
+?? requires an optional expression or bounds-checked index
+?? requires an optional expression or bounds-checked index
+```
+
+`??` takes one fallback: a second one is a syntax error.
+
+```ents
+func a(x: u32, y: u32) -> u32 => x ?? y ?? 1
+```
+
+```errors
+Line 1, col 41
+```
+
+A `none` on its left has no type.
+
+```ents
+func i(a: u32) -> u32 => none ?? a
+```
+
+```errors
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+```
+
+`if let name = value` gives the plain value of an optional, and a value that is no optional has none to give.
+
+```ents
+func f(x: u32) -> u32 {
+  if let v = x { return v }
+  return 0
+}
+```
+
+```errors
+if let requires an optional expression or bounds-checked index
+```
+
+```ents
+func f() -> u32 {
+  if let v = none { return 1 }
+  return 0
+}
+```
+
+```errors
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+```
+
+<!-- spec:end -->

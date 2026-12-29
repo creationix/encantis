@@ -17,7 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::check::{Assigned, Binding, Checker, Named, Scope, Symbol};
+use super::check::{Assigned, Binding, Checker, Named, Scope, Symbol, TypeState};
 use super::consts::Const;
 use super::expr::Taken;
 use super::hir::{Expr, ExprKind, LocalId, Place, Stmt, Ty};
@@ -71,7 +71,7 @@ impl<'a> Checker<'a> {
 
     /// The type of an `enum` declaration: its variants in order, each
     /// payload the struct of its fields.
-    pub fn enum_type(&mut self, decl: &ast::EnumDecl) -> TyId {
+    pub fn enum_type(&mut self, decl: &'a ast::EnumDecl) -> TyId {
         let mut variants = Vec::with_capacity(decl.variants.len());
         let mut refused = false;
         for variant in &decl.variants {
@@ -82,7 +82,10 @@ impl<'a> Checker<'a> {
                 let waits = match &written.kind {
                     ast::TypeKind::Pointer { .. } | ast::TypeKind::ManyPointer { .. } => Some("a pointer in an enum's payload"),
                     ast::TypeKind::Slice { .. } => Some("a slice in an enum's payload"),
-                    ast::TypeKind::Optional(_) => Some("an optional in an enum's payload"),
+                    // (an optional of a name says what the name is)
+                    ast::TypeKind::Optional(of) if !matches!(self.ast.ty(*of).kind, ast::TypeKind::Named(_)) => {
+                        Some("an optional in an enum's payload")
+                    }
                     _ => None,
                 };
                 let ty = match waits {
@@ -114,6 +117,13 @@ impl<'a> Checker<'a> {
             return TyId::ERROR;
         }
         if refused {
+            // (one that holds itself has said so, and is no enum to anything)
+            let itself =
+                matches!(self.lookup_symbol(&decl.name.text), Some(Symbol::Type(id)) if matches!(self.type_decls[id], TypeState::Done(_)));
+            if !itself {
+                let names: Vec<String> = decl.variants.iter().map(|v| v.name.text.clone()).collect();
+                self.payload_refused.insert(&decl.name.text, spoken_with(&names, "or"));
+            }
             return TyId::ERROR;
         }
         self.program.types.enumeration(variants)
@@ -137,6 +147,13 @@ impl<'a> Checker<'a> {
         let variants = self.types().variants(ty)?;
         let names: Vec<String> = variants.iter().map(|v| v.name.clone()).collect();
         Some(format!("'{}' is an enum: a value of it is one of its variants ({})", self.show(ty), spoken_with(&names, "or")))
+    }
+
+    /// The same of the name of an enum that is refused for the type of a
+    /// payload's field: its variants are the ones it is written with.
+    pub fn refused_enum_as_value(&self, name: &ast::Name) -> Option<String> {
+        let variants = self.payload_refused.get(name.text.as_str())?;
+        Some(format!("'{}' is an enum: a value of it is one of its variants ({variants})", name.text))
     }
 
     /// How a payload variant is written with its payload: its fields by
