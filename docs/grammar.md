@@ -211,10 +211,11 @@ import "./containers" (
 
 An imported function may be written without a name, but then nothing can call it.
 
-**A brand from another source module** is imported by its name, or by writing its declaration again, under the name it has here (the reference, 2.13). Any other type declaration parses as an import item, so that the checker can say that only a brand is imported.
+**A type from another source module** is imported by its name, or by writing its declaration again, under the name it has here (the reference, 7.1). An enum's declaration is no import item, and neither is a variant's: both are imported by name.
 
 ```encantis
 import "./ropes" (
+  "Point" "Shape" "Circle"
   "RopeId" type Rope = brand u32
   "length" func length(id: Rope) -> u32
 )
@@ -223,7 +224,8 @@ import "./ropes" (
 ### Exports
 
 ```ebnf
-ExportDecl = "export" TypeDecl                   -- type: a brand, by its name
+ExportDecl = "export" TypeDecl                   -- type: by its name
+           | "export" EnumDecl                   -- enum: by its name, and its variants by theirs
            | "export" stringLiteral Exportable   -- named
            | "export" Exportable                 -- unnamed
 Exportable = FuncDecl | GlobalDecl | DefDecl | MemoryDecl
@@ -238,9 +240,10 @@ export memory                                      // exported as "memory"
 export memory 8
 export "mem" memory 8
 export type RopeId = brand u32                     // exported as "RopeId"
+export enum Shape { Dot, Circle(r: f32) }          // exported as "Shape", "Dot" and "Circle"
 ```
 
-An export without a string takes the declaration's name. A type is exported only so, and only a brand: any other type declaration parses after `export`, so that the checker can say so. A function without a name, and one named with a capital (`func Area(w: u32) -> u32`, `upperName`), parse so that the checker can say what is wrong: a function has a lower-case name (the reference, 3.4).
+An export without a string takes the declaration's name. A type and an enum are exported only so: `export "P" type Point = ...` is a syntax error. A function without a name, and one named with a capital (`func Area(w: u32) -> u32`, `upperName`), parse so that the checker can say what is wrong: a function has a lower-case name (the reference, 3.4).
 
 ### Functions
 
@@ -361,7 +364,7 @@ enum Shape {
 }
 ```
 
-An enum is a type: its name is used where a type is, and each variant is a value, `Empty` or `Circle(1.5)` (reference 2.9). An enum declaration stands at module level only; `export enum` and an enum with type parameters are syntax errors. The commas between variants are optional, and a variant's field list is a struct's, never empty (`Empty()` is a syntax error).
+An enum is a type: its name is used where a type is, and each variant is a value, `Empty` or `Circle(1.5)` (reference 2.9). An enum declaration stands at module level only, and an enum with type parameters is a syntax error. The commas between variants are optional, and a variant's field list is a struct's, never empty (`Empty()` is a syntax error).
 
 ### Definitions
 
