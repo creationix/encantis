@@ -918,6 +918,30 @@ elements have different types: []u8 and int(0)
 elements have different types: *u8 and i32
 ```
 
+A number literal with its type, converted to a wider type, is one constant of that type, whether the conversion is a type written after it or a `to`. Widening an `f32` constant is exact, so nothing is left to run (#881).
+
+```ents
+export func a() -> f64 => (0.1:f32):f64
+export func b() -> f64 => (0.1:f32) to f64
+export func c() -> i64 => (5:i32):i64
+export func d(x: f32) -> f64 => (x):f64
+```
+
+```wat
+(func $a (result f64)
+  (f64.const 0.10000000149011612)
+)
+(func $b (result f64)
+  (f64.const 0.10000000149011612)
+)
+(func $c (result i64)
+  (i64.const 5)
+)
+(func $d (param $x f32) (result f64)
+  (f64.promote_f32 (local.get $x))
+)
+```
+
 ## Destructuring
 
 A named part of a pattern names a field of the value, in an assignment through a pattern as in a `let`. A part that names no field would leave its variable as it was.
@@ -2074,6 +2098,47 @@ rows of different lengths: this one has 2 elements and the first 1; give the row
 rows of different lengths: this one has 3 elements and the first 2; give the rows one length, or lay them out as slices, data rows: *[2][]i32 = ...
 ```
 
+## A many-pointer as a pointer
+
+A `[*]T` is a `*T`, the pointer to the element it points at, as writable as it was or less. `mut` never comes back by a conversion: a read-only many-pointer is no `*mut T`, which would be a write through read-only data (#878).
+
+```ents
+memory 1
+data ro = [1:u8, 2]
+func c(p: [*]u8) -> *mut u8 => p
+func o(p: [*]u8) -> ?*mut u8 => p
+test "a write through read-only data" {
+  let w = c(ro)
+  w.* = 9
+  assert ro[0] == 9
+}
+```
+
+```errors
+cannot assign [*]u8 to *mut u8
+cannot assign [*]u8 to ?*mut u8
+```
+
+<!-- spec:begin compile -->
+
+```ents
+memory 1
+data cells = mut [1:u8, 2]
+data ro = [3:u8, 4]
+func first(p: [*]u8) -> *u8 => p
+func cell(p: [*]mut u8) -> *mut u8 => p
+func seen(p: [*]mut u8) -> *u8 => p
+test "as writable as it was, or less" {
+  let w = cell(cells)
+  w.* = 9
+  assert cells[0] == 9
+  assert seen(cells).* == 9
+  assert first(ro).* == 3
+}
+```
+
+<!-- spec:end -->
+
 ## Bounds
 
 An index into a `*[N]T` needs no check when its type proves it's below `N`. Ranges come from `for i in N`, from `&` and `%` with a constant, from `>>` on a fixed-width value, and from the width of `u8` and `u16`.
@@ -2221,6 +2286,120 @@ func put(s: []mut u8, i: u32, v: u8) -> bool {
 func put_buf(i: u32, v: u8) {
   if let p = &buf[i] { p.* = v }
 }
+```
+
+## The length of a fixed array
+
+The `.len` of a fixed array is a constant of its type, and no place: nothing stores it, so nothing is assigned to it (#865). That holds for an array held by value, a part of one, and one that lies in memory.
+
+```ents
+memory 1
+type S = (a: [3]u8, n: u32)
+func by_value(a: [3]u8) -> u32 {
+  a.len = 7
+  return a.len
+}
+func in_memory(p: *mut [3]u8) { p.len = 7 }
+func a_field(s: S, p: *mut S) {
+  s.a.len = 7
+  p.a.len += 1
+}
+func an_address(p: *mut [3]u8, q: [*]mut u8) { p.ptr = q }
+```
+
+```errors
+cannot assign to .len: the length of [3]u8 is a constant of its type
+cannot assign to .len: the length of *mut [3]u8 is a constant of its type
+cannot assign to .len: the length of [3]u8 is a constant of its type
+cannot assign to .len: the length of [3]u8 is a constant of its type
+cannot assign to .ptr: the address of *mut [3]u8 is where it lies, and is not stored
+```
+
+The two parts of a slice are places, and so is a field a struct calls `len`.
+
+```ents
+memory 1
+type V = (ptr: [*]mut u8, len: u32)
+func parts(s: []mut u8, q: [*]mut u8, v: V, p: *mut V) -> u32 {
+  s.ptr = q
+  s.len = 1
+  v.len = 2
+  p.len = 3
+  return s.len + v.len
+}
+```
+
+An index computed from the length is a constant index, for a variable and for a part of one that lies in its registers (#875).
+
+<!-- spec:begin compile -->
+
+```ents
+type T = (a: [4]u8, n: u32)
+type U = (t: T, rows: [2][3]u8)
+
+export func f(a: [4]u8) -> u8 => a[a.len - 1]
+export func g(t: T) -> u8 => t.a[t.a.len - 1]
+func h(u: U) -> u8 => u.t.a[u.t.a.len - 1] + u.rows[u.rows.len - 1][u.rows[1].len - 1]
+func k(t: (T, u8)) -> u8 => t.0.a[t.0.a.len - 1]
+func grouped(t: T) -> u8 => t.a[((t).a).len - 1]
+
+test "the last element of a field" {
+  let t: T = (a: [5, 6, 7, 8], n: 0)
+  assert f(t.a) == 8 && g(t) == 8 && grouped(t) == 8
+  assert h((t: t, rows: [[1, 2, 3], [4, 5, 6]])) == 8 + 6
+  assert k((t, 1)) == 8
+}
+```
+
+```wat
+(func $g (param $t_a_0 i32) (param $t_a_1 i32) (param $t_a_2 i32) (param $t_a_3 i32) (param $t_n i32) (result i32)
+  (local.get $t_a_3)
+)
+```
+
+<!-- spec:end -->
+
+The receiver of `.len` runs, and what it computes counts toward the 50000 registers of its function. A fill of a constant number has nothing to run: it is not written, its length is one constant, and it counts for nothing (#869). Any other literal is computed, and counts as often as it is written out.
+
+```ents
+import "env" "next" func next() -> u8
+export func constants() -> u32 => [0:u8; 100000].len
+export func calls() -> u32 => [next(), 2].len
+```
+
+```wat
+(func $constants (result i32)
+  (i32.const 100000)
+)
+(func $calls (result i32)
+  (block (result i32) (call $next)
+  (drop) (i32.const 2))
+)
+```
+
+```ents
+import "env" "next" func next() -> u8
+export func calls() -> u32 => [next(); 100000].len
+```
+
+```errors
+function 'calls' needs more than 50000 registers
+```
+
+```ents
+export func reads(x: u8) -> u32 => [x; 100000].len
+```
+
+```errors
+function 'reads' needs more than 50000 registers
+```
+
+```ents
+export func nested() -> u32 => [[0:u8, 1]; 100000].len
+```
+
+```errors
+function 'nested' needs more than 50000 registers
 ```
 
 ## Nested arrays
@@ -3181,6 +3360,72 @@ func h(a: f64) -> f64 {
 cannot assign f64 to (v: f64)
 cannot assign (v: f64) to f64
 ```
+
+## Struct types by their names
+
+A field name is written once in a struct type, as in a literal: nothing would name the second field (#866).
+
+```ents
+type P = (x: i32, x: i64)
+export func f(p: P) -> i64 => p.x
+```
+
+```errors
+field 'x' is declared twice
+```
+
+```ents
+func f(p: *(x: i32, y: i32, x: i32)) -> i32 => p.y
+func g() -> i32 => (x: 1, x: 2).x
+```
+
+```errors
+field 'x' is declared twice
+field 'x' is given twice
+```
+
+Two struct types are one type when they have the same field names and types in the same order, and a value of one is never taken for another. Names drop only toward the unnamed tuple. One result that is a struct is held to that, as a variable or a parameter of the type is (#871); several results are filled by position, whatever the value's fields are called.
+
+```ents
+type A = (x: u8, y: u8)
+
+func take(b: (p: u8, q: u8)) -> u8 => b.p
+func a(v: (x: u8, y: u8)) -> ((p: u8, q: u8)) => v
+func b(v: A) -> ((p: u8, q: u8)) { return v }
+func c(v: A) -> u8 {
+  let w: (p: u8, q: u8) = v
+  return take(v)
+}
+```
+
+```errors
+cannot assign (x: u8, y: u8) to (p: u8, q: u8)
+cannot assign A to (p: u8, q: u8)
+cannot assign A to (p: u8, q: u8)
+argument 1: cannot assign A to (p: u8, q: u8)
+```
+
+<!-- spec:begin compile -->
+
+```ents
+type A = (x: u8, y: u8)
+
+func results(v: A) -> (p: u8, q: u8) => v           // several results, by position
+func literal() -> ((p: u8, q: u8)) => (1, 2)        // a literal, by position
+func named() -> ((p: u8, q: u8)) => (q: 2, p: 1)    // a literal, by name
+func same(v: (p: u8, q: u8)) -> ((p: u8, q: u8)) => v
+func unnamed(v: A) -> ((u8, u8)) => v               // names drop
+
+test "one struct result and several results" {
+  let v: A = (x: 1, y: 2)
+  assert results(v).q == 2
+  assert literal().p == 1 && named().q == 2
+  assert same((p: 3, q: 4)).q == 4
+  assert unnamed(v).1 == 2
+}
+```
+
+<!-- spec:end -->
 
 ## One error per mistake
 

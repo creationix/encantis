@@ -271,16 +271,35 @@ fn counts_bool(source: &str) -> bool {
     })
 }
 
-/// How many constants a module converts to another type where it runs.
+/// How many `f32` constants a module widens to `f64` where it runs.
 fn converted(text: &str) -> usize {
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    let conversion = |line: &str| {
-        ["f64.promote_f32", "f32.demote_f64", "i32.wrap_i64", "i64.extend_i32_"].iter().any(|c| line.starts_with(c))
-            || line.contains(".convert_i")
-            || line.contains(".trunc_")
-            || line.contains(".reinterpret_")
-    };
-    lines.windows(2).filter(|w| w[0].contains(".const ") && conversion(w[1])).count()
+    lines.windows(2).filter(|w| w[0].starts_with("f32.const ") && w[1].starts_with("f64.promote_f32")).count()
+}
+
+/// Whether a def's value calls something as a method: `(1.0:f32).abs()`.
+fn def_calls_method(source: &str) -> bool {
+    source.lines().filter(|line| line.trim_start().starts_with("def ")).any(|line| {
+        let bytes = line.as_bytes();
+        (1..bytes.len()).any(|i| {
+            bytes[i] == b'.'
+                && bytes.get(i + 1).is_some_and(|c| c.is_ascii_lowercase())
+                && line[i + 1..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').count()
+                    == line[i + 1..].find('(').unwrap_or(usize::MAX)
+        })
+    })
+}
+
+/// How many operations on floats a module has, constants aside.
+fn float_operations(text: &str) -> usize {
+    text.lines().map(str::trim).filter(|line| (line.starts_with("f32.") || line.starts_with("f64.")) && !line.contains(".const ")).count()
+}
+
+/// How many 64-bit constants a module cuts to 32 bits where it runs: the
+/// count of a shift written with a wider type.
+fn narrowed(text: &str) -> usize {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    lines.windows(2).filter(|w| w[0].starts_with("i64.const ") && w[1].starts_with("i32.wrap_i64")).count()
 }
 
 /// A module's text without the instructions that cut an integer to 8 or 16
@@ -333,6 +352,48 @@ fn first_difference(ours: &str, theirs: &str) -> (String, String) {
         lines.iter().enumerate().skip(from).take(16).map(|(i, l)| format!("{} {l}\n", if i == at { ">" } else { " " })).collect::<String>()
     };
     (format!("{} / {}", line(&a, at), line(&b, at)), format!("--- rust\n{}--- ts\n{}", around(&a), around(&b)))
+}
+
+/// Whether two modules, as printed, are the same but for the numbers their
+/// functions give their locals: each local of one is one local of the other.
+fn renumbered(a: &str, b: &str) -> bool {
+    use std::collections::HashMap;
+    let (a, b): (Vec<&str>, Vec<&str>) = (a.lines().map(str::trim).collect(), b.lines().map(str::trim).collect());
+    if a.len() != b.len() {
+        return false;
+    }
+    let local = |line: &str| -> Option<(String, String)> {
+        let (op, number) = line.split_once(' ')?;
+        (matches!(op, "local.get" | "local.set" | "local.tee") && number.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| (op.to_string(), number.to_string()))
+    };
+    let (mut to, mut back): (HashMap<String, String>, HashMap<String, String>) = (HashMap::new(), HashMap::new());
+    for (x, y) in a.iter().zip(&b) {
+        if x.starts_with("(func") {
+            to.clear();
+            back.clear();
+        }
+        match (local(x), local(y)) {
+            (Some((op, n)), Some((their_op, m))) => {
+                if op != their_op || *to.entry(n.clone()).or_insert_with(|| m.clone()) != m || *back.entry(m).or_insert(n.clone()) != n {
+                    return false;
+                }
+            }
+            (None, None) if x.starts_with("(local ") && y.starts_with("(local ") => {
+                let sorted = |line: &str| {
+                    let mut types: Vec<&str> = line.trim_end_matches(')').split(' ').skip(1).collect();
+                    types.sort_unstable();
+                    types.join(" ")
+                };
+                if sorted(x) != sorted(y) {
+                    return false;
+                }
+            }
+            (None, None) if x == y => {}
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// Whether the errors differ only by what the TypeScript compiler says of
@@ -397,10 +458,10 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         return Verdict::Skip("not supported yet");
     }
     if ours.errors != theirs.errors {
-        // The length of a place is a constant (a decision, issue 875): the
-        // TypeScript compiler takes it for one only of a named variable
+        // The length of a place is a constant (a decision): the TypeScript
+        // compiler takes it for none of a global (issue 884)
         if source.contains(".len") && length_of_a_place(&ours.errors, &theirs.errors) {
-            return Verdict::Skip("on purpose: the length of a place is a constant (#875)");
+            return Verdict::Skip("on purpose: the length of a global is a constant (#884)");
         }
         if said_again(&ours.errors, &theirs.errors, source) {
             return Verdict::Skip("on purpose: an error in a def's value is said once");
@@ -448,13 +509,35 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         let other_results = ran.starts_with("the exports give other");
         let (a, b) = (printed(ours.wasm.as_deref()), printed(theirs.wasm.as_deref()));
         if (converted(&b) > converted(&a) || counts_bool(source)) && !other_results {
-            return Verdict::Skip("on purpose: a constant converted to another type is one constant");
+            return Verdict::Skip("on purpose: a constant converted to another type is one constant (#890)");
+        }
+        // (and so is a shift's count of 64 bits, which the TypeScript
+        // compiler cuts to the shift's width where the program runs)
+        if narrowed(&b) > narrowed(&a) && !other_results {
+            return Verdict::Skip("on purpose: a constant converted to another type is one constant (a count of 64 bits)");
+        }
+        // A def is the number its value comes to (a decision): the
+        // TypeScript compiler writes a float operation out where a builtin
+        // in the def's value is called as a method
+        if def_calls_method(source) && float_operations(&b) > float_operations(&a) && !other_results {
+            return Verdict::Skip("on purpose: a def is the number it comes to");
+        }
+        // A memory exported under the empty name is exported, as a function
+        // or a global is (a decision): the TypeScript compiler leaves it out
+        if source.contains("export \"\" memory") && !other_results {
+            return Verdict::Skip("on purpose: a memory exported under the empty name is exported");
         }
         // The TypeScript compiler leaves out the cut of a value to 8 or 16
         // bits where it proves the value in range (crates/tools/differs.txt)
         let ((plain_a, masks_a), (plain_b, masks_b)) = (without_masks(&a), without_masks(&b));
         if plain_a == plain_b && masks_a > masks_b && !other_results {
             return Verdict::Skip("until range proofs: a value proven in range is not cut to its width");
+        }
+        // The locals of calls put in are numbered in the order the calls
+        // are written out (a decision): the TypeScript compiler places a
+        // deferred call's by a local it then leaves out
+        if source.contains("defer") && source.contains("inline") && renumbered(&a, &b) && !other_results {
+            return Verdict::Skip("on purpose: the locals of a deferred call put in are numbered where it is written out");
         }
         let (kind, shown) = first_difference(&a, &b);
         let what = if other_results { "wasm, and other results" } else { "wasm" };

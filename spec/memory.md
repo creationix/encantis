@@ -6191,7 +6191,7 @@ test "asserts of functions that hold" { assert must(2) == 2 && first(3) == 3 }
 
 A `[*]T` is a `*T` where one is wanted, the pointer to the element it points at, as writable as it was or less. `mut` never comes back by a conversion: a read-only many-pointer is no `*mut T`, in a result, a variable or an argument, since that would be a write through read-only data.
 
-```ents known-bug=#878
+```ents
 memory 1
 data ro = [1:u8, 2]
 func c(p: [*]u8) -> *mut u8 => p
@@ -6229,7 +6229,7 @@ test "as writable as it was, or less" {
 
 The `.len` of a fixed array is a constant of its type, and its `.ptr` is where it lies. Nothing stores either, so nothing is assigned to one: of an array held by value, of a part of one, and of one that lies in memory. The error names the type of what the length is read of. The value that was to be assigned is checked all the same.
 
-```ents known-bug=#865
+```ents
 memory 1
 type S = (a: [3]u8, n: u32)
 func by_value(a: [3]u8) -> u32 {
@@ -6252,7 +6252,7 @@ cannot assign to .len: the length of [3]u8 is a constant of its type
 cannot assign to .ptr: the address of *mut [3]u8 is where it lies, and is not stored
 ```
 
-```ents known-bug=#865
+```ents
 memory 1
 data d = mut [1:u8, 2, 3]
 global g: [3]u8 = [1, 2, 3]
@@ -6274,7 +6274,7 @@ cannot assign to .len: the length of [2]u8 is a constant of its type
 cannot assign to .ptr: the address of [*]mut u8 is where it lies, and is not stored
 ```
 
-```ents known-bug=#865
+```ents
 memory 1
 data d = mut [1:u8, 2, 3]
 func f(p: *mut [3]u8) {

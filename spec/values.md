@@ -6828,9 +6828,9 @@ export func run() -> i32 => f(true)
 
 ## Lengths, parts and members, as the fuzzer found them
 
-The length of an array is a constant, as `sizeof` is, wherever a constant is asked for (an index, a length, the count of a fill, a global's value, a def), where the array is a place that nothing runs for: a variable, a global, a part of either. The released compiler takes it for a constant only of a variable of the function's that is named (#875), so those cases carry the marker. Of anything that has to run (a call's result) it is known and no constant. Where no constant is asked for, what is computed with the length of a global or a part is written out. A part picked of a tuple literal of constants is the number it comes to. Where a type lays out an array literal or the branches of an `if`, each member is converted to that type from its own, not through the type the members agree on. Members that do not agree are listed as each is by itself: a literal by position has no field names there. Members of one type that are literals still agree part by part, so a literal that names some of its fields and not others is no member of a set a struct type lays out. A function declared in a body that always traps does not end the body that declares it.
+The length of an array is a constant, as `sizeof` is, wherever a constant is asked for (an index, a length, the count of a fill, a global's value, a def), where the array is a place that nothing runs for: a variable, a global, a part of either. The released compiler takes it for none of a global (#884), so those cases carry the marker. Of anything that has to run (a call's result) it is known and no constant. Where no constant is asked for, what is computed with the length of a global or a part is written out. A part picked of a tuple literal of constants is the number it comes to. Where a type lays out an array literal or the branches of an `if`, each member is converted to that type from its own, not through the type the members agree on. Members that do not agree are listed as each is by itself: a literal by position has no field names there. Members of one type that are literals still agree part by part, so a literal that names some of its fields and not others is no member of a set a struct type lays out. A function declared in a body that always traps does not end the body that declares it.
 
-```ents known-bug=#875
+```ents known-bug=#884
 global g = [1:u32, 2]
 export func f() -> u32 => g[g.len - 1]
 test "the last of a global" { assert f() == 2 }
@@ -6843,7 +6843,7 @@ func f() -> u32 {
 }
 ```
 
-```ents known-bug=#875
+```ents known-bug=#884
 global g = [1:u32, 2]
 func f() -> u32 => g[g.len]
 ```
@@ -6860,7 +6860,7 @@ export func f() -> u32 {
 }
 ```
 
-```ents known-bug=#875
+```ents known-bug=#884
 global g = (1:u32, [1:u32, 2])
 export func f() -> u32 => g.1[g.1.len - 1]
 test "the last of a part of a global" { assert f() == 2 }
@@ -6920,14 +6920,14 @@ type T = [g.len]u8
 array length must be a compile-time constant
 ```
 
-```ents known-bug=#875
+```ents known-bug=#884
 global g = [1:u32, 2]
 def n = g.len
 export func f() -> u32 => n
 test "a def of a global's length" { assert f() == 2 }
 ```
 
-```ents known-bug=#875
+```ents known-bug=#884
 global g = [1:u32, 2]
 global h: u32 = g.len
 global j = g.len - 1
@@ -6935,7 +6935,7 @@ export func f() -> u32 => h + j
 test "a global of a global's length" { assert f() == 3 }
 ```
 
-```ents known-bug=#875
+```ents
 export func f(p: (x: [2]u8, y: u8)) -> u32 {
   let a = [0:u8; p.x.len]
   return a.len + p.x.len
@@ -6943,12 +6943,12 @@ export func f(p: (x: [2]u8, y: u8)) -> u32 {
 test "a fill as long as a part" { assert f(([1, 2], 3)) == 4 }
 ```
 
-```ents known-bug=#875
+```ents
 export func f(p: (x: [2]u8, y: u8)) -> u8 => p.x[p.x.len - 1]
 test "the last of a part" { assert f(([1, 2], 3)) == 2 }
 ```
 
-```ents known-bug=#875
+```ents
 export func f(p: [2][3]u8) -> u8 => p[1][p[0].len - 1]
 test "the last of a row" { assert f([[1, 2, 3], [4, 5, 6]]) == 6 }
 ```
@@ -7358,13 +7358,13 @@ func f(c: bool) -> i32 {
 elements have different types: (u32, y: int(3)) (give the array its type)
 ```
 
-```ents known-bug=#875
+```ents known-bug=#884
 global g: (a: [2]u8, b: [3]u8) = ([1, 2], [3, 4, 5])
 export func f() -> u8 => g.b[g.a.len]
 test "a part's length as an index of another" { assert f() == 5 }
 ```
 
-```ents known-bug=#875
+```ents known-bug=#884
 global g: [3]u8 = [1, 2, 3]
 export func f() -> u32 {
   let a = [7:u32; g.len]
@@ -7373,7 +7373,7 @@ export func f() -> u32 {
 test "a fill as long as a global" { assert f() == 10 }
 ```
 
-```ents known-bug=#875
+```ents
 func f(m: [2][3]u8) -> u8 {
   let v = m
   return v[v.len - 1][v[0].len - 1]
@@ -7381,7 +7381,7 @@ func f(m: [2][3]u8) -> u8 {
 test "the last of the last row" { assert f([[1, 2, 3], [4, 5, 6]]) == 6 }
 ```
 
-```ents known-bug=#875
+```ents known-bug=#884
 global g = [1:u32, 2]
 export func f() -> u8 {
   let b: [g.len]u8 = [4, 5]
@@ -7390,7 +7390,7 @@ export func f() -> u8 {
 test "a type as long as a global" { assert f() == 5 }
 ```
 
-```ents known-bug=#875
+```ents
 export func f(p: (x: [2]u8, y: u8)) -> u8 {
   let b: [p.x.len]u8 = [4, 5]
   return b[p.x.len - 1]
@@ -7398,14 +7398,14 @@ export func f(p: (x: [2]u8, y: u8)) -> u8 {
 test "a type as long as a part" { assert f(([1, 2], 3)) == 5 }
 ```
 
-```ents known-bug=#875
+```ents known-bug=#884
 global g = [1:u32, 2]
 global k: [2]u8 = [1; g.len]
 export func f() -> u8 => k[1]
 test "a global filled as long as a global" { assert f() == 1 }
 ```
 
-```ents known-bug=#875
+```ents
 func f(p: (x: [3]u8, y: u8)) -> u8 => p.x[p.x.len]
 ```
 
@@ -8614,7 +8614,7 @@ cannot assign float(2.5) to i32
 
 ## Names in a receiver, parts in parentheses, the hint among constants
 
-A literal by position in a receiver has the field names of the first parameter as it has those of any type that lays it out, so a literal that names some of its fields and not others is refused there too; whether a member wins is asked of the names written. A part of a literal that is in parentheses says what is wrong where the parentheses start. A variable that was refused where it was declared takes any part of a pattern. In an array of constants alone, a constant that fits the type and is computed from one that does not says that with no hint.
+A literal by position in a receiver has the field names of the first parameter as it has those of any type that lays it out, so a literal that names some of its fields and not others is refused there too; whether a member wins is asked of the names written. A part of a literal that is in parentheses says what is wrong where the parentheses start. A variable that was refused where it was declared takes any part of a pattern. The hint on a constant element that does not fit is left out where the elements' type is unsigned and every element is a constant at least 0, the largest below the type's most.
 
 ```ents
 func f9(a10: (hi: (x: u32, y: f32), x: u32)) -> u32 => a10.x
@@ -8853,6 +8853,2789 @@ func f(a: u16) -> u8 {
 ```errors
 array elements must agree (widen 6:u16 or give this element a type): cannot assign int(70001) to u16
 array elements must agree (widen 6:u16 or give this element a type): cannot assign int(70000) to u16
+```
+
+## Two mistakes in one statement
+
+A statement that is refused still checks the parts of it that are something by themselves. The value assigned to a target that is refused is checked, against the target's type where it has one all the same (an element at an index that is refused, a part of it), and where it has none for what holds of every type: the count of a shift is an integer, and a constant count is not negative. What a defer holds that is no call is checked for its own errors, a name alone excepted. The arguments of a call that is refused for naming them are each checked. A break or continue says where it goes before what its condition is, and a cast what is wrong in its operand before what is wrong in its type. A literal with a part that is refused is refused whole, and each other part is still held to the field or element it is for where a type lays the literal out; a pattern by position is held to the number of parts written. A float literal, a bool and `()` are no loop counts.
+
+```ents
+func f(a: u32, b: (u32, u32)) -> u32 {
+  nope <<= -6
+  return 1
+}
+```
+
+```errors
+unknown identifier 'nope'
+shift count -6 is negative
+```
+
+```ents
+func f(a: u32, b: (u32, u32)) -> u32 {
+  nope <<<= -6
+  return 1
+}
+```
+
+```errors
+unknown identifier 'nope'
+shift count -6 is negative
+```
+
+```ents
+func f(a: u32, b: (u32, u32)) -> u32 {
+  nope >>= 1.5
+  return 1
+}
+```
+
+```errors
+unknown identifier 'nope'
+'>>=' needs an integer count, not float(1.5)
+```
+
+```ents
+func f(a: u32, b: (u32, u32)) -> u32 {
+  defer late() == 1
+  return 1
+}
+```
+
+```errors
+defer takes a call: defer f(x)
+unknown identifier 'late'
+```
+
+```ents
+func f(a: u32, b: (u32, u32)) -> u32 {
+  defer 1 + late()
+  return 1
+}
+```
+
+```errors
+defer takes a call: defer f(x)
+unknown identifier 'late'
+```
+
+```ents
+func f(a: u32, b: (u32, u32)) -> u32 {
+  nope[late()] = other()
+  return 1
+}
+```
+
+```errors
+unknown identifier 'nope'
+unknown identifier 'late'
+unknown identifier 'other'
+```
+
+```ents
+func f(a: u32, b: (u32, u32)) -> u32 {
+  break when late()
+  return 1
+}
+```
+
+```errors
+cannot break outside a loop or do
+unknown identifier 'late'
+```
+
+```ents
+func f(a: u32, b: (u32, u32)) -> u32 {
+  continue when late()
+  return 1
+}
+```
+
+```errors
+cannot continue outside a loop
+unknown identifier 'late'
+```
+
+```ents
+func f(a: u32, b: (u32, u32)) -> u32 {
+  let x = late() as Nope
+  return 1
+}
+```
+
+```errors
+unknown identifier 'late'
+unknown type 'Nope'
+```
+
+```ents
+func f(a: u32, b: (u32, u32)) -> u32 {
+  nope.0 <<= -1
+  return 1
+}
+```
+
+```errors
+unknown identifier 'nope'
+shift count -1 is negative
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  nope <<= true
+  return 1
+}
+```
+
+```errors
+unknown identifier 'nope'
+'<<=' needs an integer count, not bool
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  b.q <<= -1
+  return 1
+}
+```
+
+```errors
+no field 'q' on type (u32, u32)
+shift count -1 is negative
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  b.5 <<= -1
+  return 1
+}
+```
+
+```errors
+invalid tuple index
+shift count -1 is negative
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  c[9] <<= -1
+  return 1
+}
+```
+
+```errors
+index 9 out of bounds for [2]u32
+shift count -1 is negative
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  c[9] /= 0
+  return 1
+}
+```
+
+```errors
+index 9 out of bounds for [2]u32
+integer '/=' by zero: it always traps
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  c[a] <<= -1
+  return 1
+}
+```
+
+```errors
+dynamic index on value type [2]u32 — use a pointer or slice for dynamic access
+shift count -1 is negative
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  nope >>>= 1.5
+  return 1
+}
+```
+
+```errors
+unknown identifier 'nope'
+'>>>=' needs an integer count, not float(1.5)
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  nope <<= 2 - 8
+  return 1
+}
+```
+
+```errors
+unknown identifier 'nope'
+shift count -6 is negative
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  defer 1 + 1.5
+  return 1
+}
+```
+
+```errors
+defer takes a call: defer f(x)
+integer and float literals do not mix: write 1.0
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  defer 99999999999
+  return 1
+}
+```
+
+```errors
+defer takes a call: defer f(x)
+99999999999 doesn't fit i32
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  defer (a, late())
+  return 1
+}
+```
+
+```errors
+defer takes a call: defer f(x)
+unknown identifier 'late'
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  defer if a > 1 { late() }
+  return 1
+}
+```
+
+```errors
+defer takes a call: defer f(x)
+unknown identifier 'late'
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  defer -late()
+  return 1
+}
+```
+
+```errors
+defer takes a call: defer f(x)
+unknown identifier 'late'
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  defer (nope)
+  return 1
+}
+```
+
+```errors
+defer takes a call: defer f(x)
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  defer late().x
+  return 1
+}
+```
+
+```errors
+defer takes a call: defer f(x)
+unknown identifier 'late'
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  defer [late(); 2][0]
+  return 1
+}
+```
+
+```errors
+defer takes a call: defer f(x)
+unknown identifier 'late'
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  defer a as Nope
+  return 1
+}
+```
+
+```errors
+defer takes a call: defer f(x)
+unknown type 'Nope'
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  let x = late() to Nope
+  return 1
+}
+```
+
+```errors
+unknown identifier 'late'
+unknown type 'Nope'
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  break late when nope
+  return 1
+}
+```
+
+```errors
+'late' names no do block or loop around this break
+unknown identifier 'nope'
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  continue late when nope
+  return 1
+}
+```
+
+```errors
+'late' names no do block or loop around this continue
+unknown identifier 'nope'
+```
+
+```ents
+func f(c: [2]u32) { c[9] = 1.5 }
+```
+
+```errors
+index 9 out of bounds for [2]u32
+cannot assign float(1.5) to u32
+```
+
+```ents
+func f(c: [2]u32, a: u32) { c[a] = 1.5 }
+```
+
+```errors
+dynamic index on value type [2]u32 — use a pointer or slice for dynamic access
+cannot assign float(1.5) to u32
+```
+
+```ents
+func f(c: [2](u32, [2]f32), a: u32) { c[a].1[0] /= 0
+  c[a].1[1] %= 2
+  c[a].0 /= 0
+  c[a].7 <<= -1 }
+```
+
+```errors
+dynamic index on value type [2](u32, [2]f32) — use a pointer or slice for dynamic access
+integer literal at f32: write 0.0
+dynamic index on value type [2](u32, [2]f32) — use a pointer or slice for dynamic access
+'%' needs integer operands, not f32
+dynamic index on value type [2](u32, [2]f32) — use a pointer or slice for dynamic access
+integer '/=' by zero: it always traps
+dynamic index on value type [2](u32, [2]f32) — use a pointer or slice for dynamic access
+invalid tuple index
+shift count -1 is negative
+```
+
+```ents
+type P = (x: u32)
+func f() { defer (P(1)) }
+```
+
+```errors
+defer takes a call of a function: P(...) makes a value, which nothing would take
+```
+
+```ents
+func f(m: [2][2]u8, a: u32) { m[a] += 1 }
+```
+
+```errors
+dynamic index on value type [2][2]u8 — use a pointer or slice for dynamic access
+'+=' cannot be applied to [2]u8 and int(1)
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  c[a].7 <<= -1
+  return 1
+}
+```
+
+```errors
+dynamic index on value type [2]u32 — use a pointer or slice for dynamic access
+invalid tuple index
+shift count -1 is negative
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  d[a].1[0] /= 0
+  return 1
+}
+```
+
+```errors
+dynamic index on value type [2](u32, [2]f32) — use a pointer or slice for dynamic access
+integer literal at f32: write 0.0
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  d[a].1[5] = late()
+  return 1
+}
+```
+
+```errors
+dynamic index on value type [2](u32, [2]f32) — use a pointer or slice for dynamic access
+index 5 out of bounds for [2]f32
+unknown identifier 'late'
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  d[a].q = late()
+  return 1
+}
+```
+
+```errors
+dynamic index on value type [2](u32, [2]f32) — use a pointer or slice for dynamic access
+no field 'q' on type (u32, [2]f32)
+unknown identifier 'late'
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  d[9].0 = 1.5
+  return 1
+}
+```
+
+```errors
+index 9 out of bounds for [2](u32, [2]f32)
+cannot assign float(1.5) to u32
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  d[a].1[late()] = other()
+  return 1
+}
+```
+
+```errors
+dynamic index on value type [2](u32, [2]f32) — use a pointer or slice for dynamic access
+unknown identifier 'late'
+unknown identifier 'other'
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  b.5.x = late()
+  return 1
+}
+```
+
+```errors
+invalid tuple index
+unknown identifier 'late'
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  (nope, b.5) = (late(), other())
+  return 1
+}
+```
+
+```errors
+Line 2, col 3:
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let (x, y, z) = (late(), nope)
+  return 1
+}
+```
+
+```errors
+unknown identifier 'late'
+unknown identifier 'nope'
+tuple has 2 fields, but pattern has 3
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  for i in 1.5 { late() }
+  return 1
+}
+```
+
+```errors
+cannot iterate over float(1.5): use a count, a slice, or a pointer to a fixed-size array
+unknown identifier 'late'
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x: (u8, u8) = (late(), 300)
+  return 1
+}
+```
+
+```errors
+unknown identifier 'late'
+cannot assign int(300) to u8
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x: [2]u8 = [late(), 300]
+  return 1
+}
+```
+
+```errors
+unknown identifier 'late'
+cannot assign int(300) to u8
+```
+
+```ents
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x = f(a: late(), b: 1.5, c: nope)
+  return 1
+}
+```
+
+```errors
+'f' takes positional arguments
+unknown identifier 'late'
+unknown identifier 'nope'
+```
+
+```ents
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x: (u8, u8) = (late(), 1.5)
+  return 1
+}
+```
+
+```errors
+unknown identifier 'late'
+cannot assign float(1.5) to u8
+```
+
+```ents
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x: (p: u8, q: u8) = (q: late(), p: 300)
+  return 1
+}
+```
+
+```errors
+unknown identifier 'late'
+cannot assign int(300) to u8
+```
+
+```ents
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x: ((u8, u8), u8) = ((late(), 300), 300)
+  return 1
+}
+```
+
+```errors
+unknown identifier 'late'
+cannot assign int(300) to u8
+cannot assign int(300) to u8
+```
+
+```ents
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x = g((late(), 300))
+  return 1
+}
+```
+
+```errors
+unknown identifier 'late'
+argument 1: cannot assign int(300) to u8
+```
+
+```ents
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x: (u8, f32) = (late(), a)
+  return 1
+}
+```
+
+```errors
+unknown identifier 'late'
+an integer never becomes a float implicitly: write a to f32
+```
+
+```ents
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x: (u8, [2]u8) = (late(), 1)
+  return 1
+}
+```
+
+```errors
+unknown identifier 'late'
+cannot assign int(1) to [2]u8
+```
+
+```ents
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  b = (late(), 1.5)
+  return 1
+}
+```
+
+```errors
+unknown identifier 'late'
+cannot assign float(1.5) to u32
+```
+
+```ents
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  b = (1.5, late())
+  return 1
+}
+```
+
+```errors
+unknown identifier 'late'
+cannot assign float(1.5) to u32
+```
+
+```ents
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  return (late(), 300).1
+  return 1
+}
+```
+
+```errors
+unknown identifier 'late'
+```
+
+```ents
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let (x, y) = (late(), 1, 2)
+  return 1
+}
+```
+
+```errors
+unknown identifier 'late'
+tuple has 3 fields, but pattern has 2: a pattern by position has a part for each field, _ for one it skips
+```
+
+```ents
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let (x, y): (u8, u8) = (late(), 300)
+  return 1
+}
+```
+
+```errors
+unknown identifier 'late'
+cannot assign int(300) to u8
+```
+
+```ents
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x: (u8, u8) = (late(), -1)
+  return 1
+}
+```
+
+```errors
+unknown identifier 'late'
+cannot assign int(-1) to u8
+```
+
+```ents
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x: (u8, u8) = (nope, 1.5 + true)
+  return 1
+}
+```
+
+```errors
+unknown identifier 'nope'
+'+' cannot be applied to bool: cast it to an integer first
+```
+
+```ents
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x: (u8, (u8, u8)) = (late(), (300, nope))
+  return 1
+}
+```
+
+```errors
+unknown identifier 'late'
+unknown identifier 'nope'
+cannot assign int(300) to u8
+```
+
+```ents
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  for i in 1.5:f64 { }
+  return 1
+}
+```
+
+```errors
+a loop count must be an integer of at most 32 bits, not f64
+```
+
+```ents
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  for i in 5000000000 { }
+  return 1
+}
+```
+
+```errors
+5000000000 doesn't fit i32
+```
+
+```ents
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  min(a: late(), b: nope)
+  return 1
+}
+```
+
+```errors
+'min' takes positional arguments
+unknown identifier 'late'
+unknown identifier 'nope'
+```
+
+```ents
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  a.min(b: late())
+  return 1
+}
+```
+
+```errors
+'min' takes positional arguments
+unknown identifier 'late'
+```
+
+```ents
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  a.h(b: late())
+  return 1
+}
+```
+
+```errors
+'h' takes positional arguments
+unknown identifier 'late'
+```
+
+```ents
+func g(p: ((u8, u8), u8)) -> u8 => p.1
+func f() -> u8 => g(((late(), 300), 1))
+```
+
+```errors
+unknown identifier 'late'
+argument 1: cannot assign int(300) to u8
+```
+
+```ents
+func g(a: u8, p: [2]u8) -> u8 => a
+func f() -> u8 => g(1, [late(), 300])
+```
+
+```errors
+unknown identifier 'late'
+argument 2: cannot assign int(300) to u8
+```
+
+```ents
+type P = (x: u8, y: u8)
+func f() -> u8 => P(late(), 300).x + P(x: late(), y: 300).y
+```
+
+```errors
+unknown identifier 'late'
+field y: cannot assign int(300) to u8
+unknown identifier 'late'
+field y: cannot assign int(300) to u8
+```
+
+```ents
+func f() -> (u8, u8) => (late(), 300)
+```
+
+```errors
+unknown identifier 'late'
+cannot assign int(300) to u8
+```
+
+```ents
+global g: (u8, u8) = (late(), 300)
+```
+
+```errors
+unknown identifier 'late'
+cannot assign int(300) to u8
+```
+
+```ents
+func f(b: bool) {
+  for i in true { }
+  for i in b { }
+  for i in () { }
+}
+```
+
+```errors
+a loop count must be an integer of at most 32 bits, not bool
+a loop count must be an integer of at most 32 bits, not bool
+cannot iterate over (): use a count, a slice, or a pointer to a fixed-size array
+```
+
+## Where a value in parentheses says it does not fit
+
+What does not fit a type that is no number (a bool, `()`, a struct, a tuple, an array) says so inside the parentheses around it; a tuple written out starts at its own. For a number type it is said where the parentheses start.
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: bool = (300)
+  return 1
+}
+```
+
+```errors
+cannot assign int(300) to bool
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: () = (300)
+  return 1
+}
+```
+
+```errors
+cannot assign int(300) to ()
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: (u8, u8) = (300)
+  return 1
+}
+```
+
+```errors
+cannot assign int(300) to (u8, u8)
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: bool = (a)
+  return 1
+}
+```
+
+```errors
+cannot assign i32 to bool
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: () = (a)
+  return 1
+}
+```
+
+```errors
+cannot assign i32 to ()
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: (u8, u8) = (a)
+  return 1
+}
+```
+
+```errors
+cannot assign i32 to (u8, u8)
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: bool = (true)
+  return 1
+}
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: () = (true)
+  return 1
+}
+```
+
+```errors
+cannot assign bool to ()
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: (u8, u8) = (true)
+  return 1
+}
+```
+
+```errors
+cannot assign bool to (u8, u8)
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: bool = ((1, 2))
+  return 1
+}
+```
+
+```errors
+cannot assign (int(1), int(2)) to bool
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: () = ((1, 2))
+  return 1
+}
+```
+
+```errors
+cannot assign (int(1), int(2)) to ()
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: (u8, u8) = ((1, 2))
+  return 1
+}
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: bool = (t)
+  return 1
+}
+```
+
+```errors
+cannot assign (i32, i32) to bool
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: () = (t)
+  return 1
+}
+```
+
+```errors
+cannot assign (i32, i32) to ()
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: (u8, u8) = (t)
+  return 1
+}
+```
+
+```errors
+cannot assign (i32, i32) to (u8, u8)
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: bool = ([1, 2])
+  return 1
+}
+```
+
+```errors
+cannot assign [2]int(1|2) to bool
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: () = ([1, 2])
+  return 1
+}
+```
+
+```errors
+cannot assign [2]int(1|2) to ()
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: (u8, u8) = ([1, 2])
+  return 1
+}
+```
+
+```errors
+cannot assign [2]int(1|2) to (u8, u8)
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: bool = (if b { 1 } else { 2 })
+  return 1
+}
+```
+
+```errors
+cannot assign int(1|2) to bool
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: () = (if b { 1 } else { 2 })
+  return 1
+}
+```
+
+```errors
+cannot assign int(1|2) to ()
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: (u8, u8) = (if b { 1 } else { 2 })
+  return 1
+}
+```
+
+```errors
+cannot assign int(1|2) to (u8, u8)
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: bool = (f(a, b, t))
+  return 1
+}
+```
+
+```errors
+cannot assign i32 to bool
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: () = (f(a, b, t))
+  return 1
+}
+```
+
+```errors
+cannot assign i32 to ()
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: (u8, u8) = (f(a, b, t))
+  return 1
+}
+```
+
+```errors
+cannot assign i32 to (u8, u8)
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: u8 = ((1, 2))
+  return 1
+}
+```
+
+```errors
+cannot assign (int(1), int(2)) to u8
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: f32 = ((1, 2))
+  return 1
+}
+```
+
+```errors
+cannot assign (int(1), int(2)) to f32
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: u8 = (t)
+  return 1
+}
+```
+
+```errors
+cannot assign (i32, i32) to u8
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: f32 = (t)
+  return 1
+}
+```
+
+```errors
+cannot assign (i32, i32) to f32
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: u8 = ([1, 2])
+  return 1
+}
+```
+
+```errors
+cannot assign [2]int(1|2) to u8
+```
+
+```ents
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: f32 = ([1, 2])
+  return 1
+}
+```
+
+```errors
+cannot assign [2]int(1|2) to f32
+```
+
+```ents
+func f(a: i32) => (1)
+```
+
+```errors
+cannot assign int(1) to ()
+```
+
+```ents
+func f(a: i32) => ((if a > 1 { 1 } else { 2 }))
+```
+
+```errors
+cannot assign int(1|2) to ()
+```
+
+```ents
+func f(a: i32) => (a)
+```
+
+```errors
+cannot assign i32 to ()
+```
+
+```ents
+func f(a: i32) => (a + 1)
+```
+
+```errors
+cannot assign i32 to ()
+```
+
+```ents
+func f(a: i32) { let x: bool = (if a > 1 { 1 } else { 2 }) }
+```
+
+```errors
+cannot assign int(1|2) to bool
+```
+
+```ents
+func f(a: i32) { let x: () = (if a > 1 { 1 } else { 2 }) }
+```
+
+```errors
+cannot assign int(1|2) to ()
+```
+
+```ents
+func f(a: i32) -> bool => (if a > 1 { 1 } else { 2 })
+```
+
+```errors
+cannot assign int(1|2) to bool
+```
+
+```ents
+func f(a: i32) -> bool => (if a > 1 { a } else { 2 })
+```
+
+```errors
+cannot assign i32 to bool
+```
+
+```ents
+func f(a: i32) => (if a > 1 { a } else { 2 })
+```
+
+```errors
+cannot assign i32 to ()
+```
+
+```ents
+func f(a: i32) => if a > 1 { 1 } else { 2 }
+```
+
+```errors
+cannot assign int(1|2) to ()
+```
+
+```ents
+func f(a: i32) { return (if a > 1 { 1 } else { 2 }) }
+```
+
+```errors
+cannot assign int(1|2) to ()
+```
+
+```ents
+func f(a: i32) => (if a > 1 { 1.5 } else { 2.5 })
+```
+
+```errors
+cannot assign float(1.5|2.5) to ()
+```
+
+```ents
+func f(a: i32) -> (u8, u8) => (if a > 1 { 1 } else { 2 })
+```
+
+```errors
+cannot assign int(1|2) to (u8, u8)
+```
+
+```ents
+func f(a: i32) => (1 + 2)
+```
+
+```errors
+cannot assign int(3) to ()
+```
+
+```ents
+func f(a: i32) => ((1))
+```
+
+```errors
+cannot assign int(1) to ()
+```
+
+```ents
+func f(a: i32) -> () => (if a > 1 { 1 } else { 2 })
+```
+
+```errors
+cannot assign int(1|2) to ()
+```
+
+## A function at the top of a group, and deferred calls put in
+
+A function declared at the top of a group says its uses of the group's variables first, variable by variable, before what else is wrong with it. The locals of an inline function's body put in at a call are numbered in the order the calls are written out, a deferred call's where a way out first runs it.
+
+```ents
+test "g" {
+  let v = 1
+  test "leaf" {
+  }
+  func v() { v = 2 }
+}
+```
+
+```errors
+a test that holds tests runs only them: move this statement into a test of its own
+'v' is a variable of the group "g", whose statements are never run (12.3): a function declared at its top cannot use it
+'v' is already declared: a function declared in a test cannot reuse the name of a variable in scope (first declared at 2:7)
+```
+
+```ents
+test "g" {
+  let v = 1
+  func v() { v = 2 }
+}
+```
+
+```errors
+'v' is already declared: a function declared in a test cannot reuse the name of a variable in scope (first declared at 2:7)
+```
+
+```ents
+func f() {
+  let v = 1
+  func v() { v = 2 }
+}
+```
+
+```errors
+'v' is already declared: a nested function cannot reuse the name of a variable in scope (first declared at 2:7)
+```
+
+```ents
+test "g" {
+  let v = 1
+  test "leaf" {
+  }
+  func v() { nope() }
+}
+```
+
+```errors
+a test that holds tests runs only them: move this statement into a test of its own
+'v' is already declared: a function declared in a test cannot reuse the name of a variable in scope (first declared at 2:7)
+unknown identifier 'nope'
+```
+
+```ents
+test "g" {
+  let v = 1
+  test "leaf" {
+  }
+  func w() { v = 2 }
+  func v() { late() }
+  func w() { nope() }
+}
+```
+
+```errors
+a test that holds tests runs only them: move this statement into a test of its own
+'v' is a variable of the group "g", whose statements are never run (12.3): a function declared at its top cannot use it
+'v' is already declared: a function declared in a test cannot reuse the name of a variable in scope (first declared at 2:7)
+unknown identifier 'late'
+'w' is already declared: a function declared in a test cannot reuse the name of a nested function in scope (first declared at 5:8)
+unknown identifier 'nope'
+```
+
+```ents
+test "g" {
+  let v = 1
+  func v() { nope() }
+}
+```
+
+```errors
+'v' is already declared: a function declared in a test cannot reuse the name of a variable in scope (first declared at 2:7)
+unknown identifier 'nope'
+```
+
+```ents
+func f() {
+  let v = 1
+  func v() { nope() }
+}
+```
+
+```errors
+'v' is already declared: a nested function cannot reuse the name of a variable in scope (first declared at 2:7)
+unknown identifier 'nope'
+```
+
+```ents
+test "g" {
+  test "leaf" {
+  }
+  let v = 1
+  func v() { v = 2 }
+  let w = late()
+}
+```
+
+```errors
+a test that holds tests runs only them: move this statement into a test of its own
+'v' is a variable of the group "g", whose statements are never run (12.3): a function declared at its top cannot use it
+'v' is already declared: a function declared in a test cannot reuse the name of a variable in scope (first declared at 4:7)
+unknown identifier 'late'
+```
+
+```ents
+test "g" {
+  let v = 1
+  let u = 2
+  test "leaf" {
+  }
+  func w(a: u8) -> u8 { nope()
+    v = 2
+    late()
+    u = 3
+    v = u
+    return 300 }
+}
+```
+
+```errors
+a test that holds tests runs only them: move this statement into a test of its own
+'v' is a variable of the group "g", whose statements are never run (12.3): a function declared at its top cannot use it
+'v' is a variable of the group "g", whose statements are never run (12.3): a function declared at its top cannot use it
+'u' is a variable of the group "g", whose statements are never run (12.3): a function declared at its top cannot use it
+'u' is a variable of the group "g", whose statements are never run (12.3): a function declared at its top cannot use it
+unknown identifier 'nope'
+unknown identifier 'late'
+cannot assign int(300) to u8
+```
+
+```ents
+test "g" {
+  let v = 1
+  test "leaf" {
+    v = 2
+  }
+  func v() { v = 2 }
+  func x() { v = 3 }
+}
+```
+
+```errors
+a test that holds tests runs only them: move this statement into a test of its own
+'v' is a variable of the group "g", whose statements are never run (12.3): a test nested in it cannot use it
+'v' is a variable of the group "g", whose statements are never run (12.3): a function declared at its top cannot use it
+'v' is already declared: a function declared in a test cannot reuse the name of a variable in scope (first declared at 2:7)
+'v' is a variable of the group "g", whose statements are never run (12.3): a function declared at its top cannot use it
+```
+
+```ents
+global g: u32 = 0
+inline func f(a: u32) { let t = a * 2
+  g += t }
+inline func h(a: u64) -> u32 { let t = a + 1
+  return t as u32 }
+export func e(c: bool) -> u32 {
+  defer f(1)
+  let x = h(2)
+  defer f(h(3))
+  return 7 when c
+  let y: f32 = 1.5
+  f(4)
+  return x + h(5)
+}
+test "t" { assert e(true) == 7
+  assert e(false) == 9 }
+```
+
+```errors
+t as u32 on a u64 drops its high 32 bits: write t to u32
+```
+
+```ents
+global g: u32 = 0
+inline func f(a: u32) { let t = a * 2
+  g += t }
+export func e(c: bool) -> u32 {
+  f(1)
+  do {
+    defer f(2)
+    let q: u64 = 5
+    break when c
+    f(3)
+  }
+  defer f(4)
+  for i in 3 {
+    defer f(5)
+    continue when c
+    f(6)
+  }
+  return g
+}
+```
+
+```ents
+global g: u32 = 0
+inline func f(a: u32) { let t = a * 2
+  g += t }
+func k(a: u32) { g += a }
+inline func h(a: u64) -> u32 { let t = a + 1
+  defer f(8)
+  defer k(9)
+  return t as u32 }
+export func e(c: bool) -> u32 {
+  defer k(h(1) + h(2))
+  let z = h(3)
+  return 7 when c
+  return z
+}
+```
+
+```errors
+t as u32 on a u64 drops its high 32 bits: write t to u32
+```
+
+## A length that is measured, a field named once, one struct result
+
+A fill of a constant number that is only measured is not written: its length is a plain constant, which what is computed with it folds, and it counts for nothing toward the registers of its function. Any other literal that is measured is computed and counts. The length of an array is no place: nothing is assigned to it. A struct type names a field once. One result that is a struct is that struct, its names its own, and takes no struct of other names; several results are filled by position, and a literal fills one struct result by position or by name.
+
+```ents
+export func f() -> u32 => [0:u8; 100000].len
+```
+
+```ents
+export func f() -> u32 => [[0:u8, 1]; 100000].len
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here u8, written out 100000 times, is 100000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+export func f(x: u8) -> u32 => [x; 100000].len
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here u8, written out 100000 times, is 100000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+export func f() -> u32 => [1.5; 100000].len + [0:u8; 60000].len
+```
+
+```ents
+export func f() -> u32 => [0:u8; 100000].len - 1
+```
+
+```ents
+export func f() -> u32 => [1 + 2; 100000].len
+```
+
+```ents
+def k = 7:u8
+export func f() -> u32 => [k; 100000].len
+```
+
+```ents
+export func f() -> u32 => ([0:u8; 100000]).len
+```
+
+```ents
+export func f() -> u32 => [sizeof(u32); 100000].len
+```
+
+```ents
+export func f() -> u32 => [true; 100000].len
+```
+
+```ents
+type P = (x: u8, x: u8)
+```
+
+```errors
+field 'x' is declared twice
+```
+
+```ents
+func f(p: (a: u8, a: u16)) -> u8 => 1
+```
+
+```errors
+field 'a' is declared twice
+```
+
+```ents
+func g() -> (x: u8, y: u8) => (x: 1, y: 2)
+func f() -> (p: u8, q: u8) => g()
+```
+
+```ents
+func g() -> (x: u8, y: u8) => (x: 1, y: 2)
+func f() -> (p: u8, q: u8) { return g() }
+```
+
+```ents
+func g() -> (x: u8, y: u8) => (x: 1, y: 2)
+func f() -> (p: u8, q: u8) { let v = g()
+  return v }
+```
+
+```ents
+func f() -> (p: u8, q: u8) => (1, 2)
+```
+
+```ents
+func f() -> (p: u8, q: u8) => (q: 1, p: 2)
+```
+
+```ents
+type T = (p: u8, q: u8)
+func g() -> (x: u8, y: u8) => (x: 1, y: 2)
+func f() -> T => g()
+```
+
+```errors
+cannot assign (x: u8, y: u8) to T
+```
+
+```ents
+func f(v: [3]u8) { v.len = 3 }
+```
+
+```errors
+cannot assign to .len: the length of [3]u8 is a constant of its type
+```
+
+```ents
+global g: [3]u8 = [1, 2, 3]
+func f(p: (x: [3]u8, y: u8)) { g.len += 1
+  p.x.len = 2 }
+```
+
+```errors
+cannot assign to .len: the length of [3]u8 is a constant of its type
+cannot assign to .len: the length of [3]u8 is a constant of its type
+```
+
+```ents
+export func f() -> u32 => [0:u8; 3].len + [1.5; 2].len + [true; 4].len
+```
+
+```ents
+export func g(x: u8) -> u32 => [x; 3].len
+```
+
+```ents
+export func h() -> u32 => [[0:u8, 1]; 3].len
+```
+
+```ents
+func k() -> u8 => 1
+export func h() -> u32 => [k(); 3].len
+```
+
+```ents
+export func h() -> u32 => [1 + 2; 3].len + [sizeof(u32); 2].len
+```
+
+```ents
+export func f() -> u32 => [0:u8; 3].len + 1
+```
+
+```ents
+export func f() -> u32 => [0:u8; 3].len << 1
+```
+
+```ents
+export func f() -> f64 => [0:u8; 3].len to f64
+```
+
+```ents
+global g = [0:u8; 3].len + 1
+export func f() -> u32 => g
+```
+
+```ents
+type P = (x: i32, x: i64)
+export func f(p: P) -> i64 => p.x
+```
+
+```errors
+field 'x' is declared twice
+```
+
+```ents
+func f(p: (x: i32, y: Nope, x: i32, x: u8)) -> i32 => p.y
+```
+
+```errors
+unknown type 'Nope'
+field 'x' is declared twice
+field 'x' is declared twice
+```
+
+```ents
+type A = (x: u8, y: u8)
+func take(b: (p: u8, q: u8)) -> u8 => b.p
+func a(v: (x: u8, y: u8)) -> ((p: u8, q: u8)) => v
+func b(v: A) -> ((p: u8, q: u8)) { return v }
+func c(v: A) -> u8 {
+  let w: (p: u8, q: u8) = v
+  return take(v)
+}
+```
+
+```errors
+cannot assign (x: u8, y: u8) to (p: u8, q: u8)
+cannot assign A to (p: u8, q: u8)
+cannot assign A to (p: u8, q: u8)
+argument 1: cannot assign A to (p: u8, q: u8)
+```
+
+```ents
+type A = (x: u8, y: u8)
+func results(v: A) -> (p: u8, q: u8) => v
+func literal() -> ((p: u8, q: u8)) => (1, 2)
+func named() -> ((p: u8, q: u8)) => (q: 2, p: 1)
+func same(v: (p: u8, q: u8)) -> ((p: u8, q: u8)) => v
+func unnamed(v: A) -> ((u8, u8)) => v
+test "one struct result and several results" {
+  let v: A = (x: 1, y: 2)
+  assert results(v).q == 2
+  assert literal().p == 1 && named().q == 2
+  assert same((p: 3, q: 4)).q == 4
+  assert unnamed(v).1 == 2
+}
+```
+
+```ents
+type S = (a: [3]u8, n: u32)
+func by_value(a: [3]u8) -> u32 {
+  a.len = 7
+  return a.len
+}
+func a_field(s: S) {
+  s.a.len = late()
+  s.a.len += 1
+}
+```
+
+```errors
+cannot assign to .len: the length of [3]u8 is a constant of its type
+cannot assign to .len: the length of [3]u8 is a constant of its type
+unknown identifier 'late'
+cannot assign to .len: the length of [3]u8 is a constant of its type
+```
+
+```ents
+type V = (ptr: u32, len: u32)
+export func parts(v: V) -> u32 {
+  v.len = 2
+  return v.len
+}
+test "a field a struct calls len" { assert parts((1, 5)) == 2 }
+```
+
+```ents
+func next() -> u8 => 1
+export func calls() -> u32 => [next(), 2].len
+```
+
+```ents
+func next() -> u8 => 1
+export func calls() -> u32 => [next(); 100000].len
+```
+
+```errors
+function 'calls' needs more than 50000 registers, the most a wasm function has (here u8, written out 100000 times, is 100000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+## The hint among constants
+
+The hint names the element that decided the type. It is left out where the type is unsigned and every element is a constant at least 0 with the largest below the type's most: a signed type, a constant that is the type's most, a negative constant and an element that is no constant each bring it back.
+
+```ents
+func f(a: u8) { let v = [0 * 70000, 6:i16] }
+```
+
+```errors
+array elements must agree (widen 6:i16 or give this element a type): cannot assign int(70000) to i16
+```
+
+```ents
+func f(a: u8) { let v = [0 * 70000, -6:i16] }
+```
+
+```errors
+array elements must agree (widen -6:i16 or give this element a type): cannot assign int(70000) to i16
+```
+
+```ents
+func f(a: u8) { let v = [0 * 40000, 32767:i16] }
+```
+
+```errors
+array elements must agree (widen 32767:i16 or give this element a type): cannot assign int(40000) to i16
+```
+
+```ents
+func f(a: u8) { let v = [0 * 70000, 65535:u16] }
+```
+
+```errors
+array elements must agree (widen 65535:u16 or give this element a type): cannot assign int(70000) to u16
+```
+
+```ents
+func f(a: u8) { let v = [0 * 70000, 65534:u16] }
+```
+
+```errors
+cannot assign int(70000) to u16
+```
+
+```ents
+func f(a: u8) { let v = [9 * 70000 / 70000, 6:u16] }
+```
+
+```errors
+cannot assign int(630000) to u16
+cannot assign int(70000) to u16
+```
+
+```ents
+func f(a: u8) { let v = [0 * 70000, 6:u16, 65535] }
+```
+
+```errors
+array elements must agree (widen 6:u16 or give this element a type): cannot assign int(70000) to u16
+```
+
+```ents
+func f(a: u8) { let v = [0 * 70000, 6:u16, 7] }
+```
+
+```errors
+cannot assign int(70000) to u16
+```
+
+```ents
+func f(a: u8) { let v = [0 * 70000, 1:u16 + 5] }
+```
+
+```errors
+cannot assign int(70000) to u16
+```
+
+```ents
+func f(a: u8) { let v = [0 * 5000000000, 6:u32] }
+```
+
+```errors
+cannot assign int(5000000000) to u32
+```
+
+```ents
+func f(a: u8) { let v = [0 * 5000000000, 4294967295:u32] }
+```
+
+```errors
+array elements must agree (widen 4294967295:u32 or give this element a type): cannot assign int(5000000000) to u32
+```
+
+```ents
+func f(a: u8) { let v = [0 * 5000000000, 6:i32] }
+```
+
+```errors
+array elements must agree (widen 6:i32 or give this element a type): 5000000000 doesn't fit i32
+```
+
+```ents
+func f(a: u8) { let v = [0 * 5000000000, 6:u64] }
+```
+
+```ents
+func f(a: u8) { let v = [0 * 500, 0:u8] }
+```
+
+```errors
+cannot assign int(500) to u8
+```
+
+```ents
+func f(a: u8) { let v = [1 & -128, 6:u8] }
+```
+
+```errors
+cannot assign int(-128) to u8
+```
+
+```ents
+func f(a: u8) { let v = [0 * 500, 6:u8, a] }
+```
+
+```errors
+array elements must agree (widen 6:u8 or give this element a type): cannot assign int(500) to u8
+```
+
+```ents
+func f(a: u8) { let v = [0 * 500, 6:u8 + a] }
+```
+
+```errors
+array elements must agree (widen the other element or give this element a type): cannot assign int(500) to u8
+```
+
+```ents
+func f(a: u8) { let v = [0 * 500, 3:u8, 9:u8] }
+```
+
+```errors
+cannot assign int(500) to u8
+```
+
+```ents
+func f(a: u8) { let v = [0 * 500, if true { 3:u8 } else { 9:u8 }] }
+```
+
+```errors
+cannot assign int(500) to u8
+```
+
+```ents
+func f(a: u8) { let v = [3 / 2147483647, 255:u8] }
+```
+
+```errors
+array elements must agree (widen 255:u8 or give this element a type): cannot assign int(2147483647) to u8
+```
+
+```ents
+func g(p: [2]u8) { }
+func f(a: u8) { g([3 / 2147483647, 255:u8]) }
+```
+
+```errors
+array elements must agree (widen 255:u8 or give this element a type): cannot assign int(2147483647) to u8
+```
+
+```ents
+func f(a: u8) { let v = [0 * 70000, 6:u16] }
+```
+
+```errors
+cannot assign int(70000) to u16
+```
+
+```ents
+func g(p: [2]u8) { }
+func f(a: u8) { g([0 * 70000, 6:u16]) }
+```
+
+```errors
+cannot assign int(70000) to u16
+```
+
+```ents
+func f(a: u8) { let v = [0 & 70000, 6:u16] }
+```
+
+```errors
+cannot assign int(70000) to u16
+```
+
+```ents
+func g(p: [2]u8) { }
+func f(a: u8) { g([0 & 70000, 6:u16]) }
+```
+
+```errors
+cannot assign int(70000) to u16
+```
+
+```ents
+func f(a: u8) { let v = [6:u16, 0 * -2147483648] }
+```
+
+```errors
+cannot assign int(-2147483648) to u16
+```
+
+```ents
+func g(p: [2]u8) { }
+func f(a: u8) { g([6:u16, 0 * -2147483648]) }
+```
+
+```errors
+cannot assign int(-2147483648) to u16
+```
+
+```ents
+func f(a: u8) { let v = [1 % 0x7fffffff, 1, 1 + 5:u8, 4] }
+```
+
+```errors
+cannot assign int(2147483647) to u8
+```
+
+```ents
+func g(p: [4]u8) { }
+func f(a: u8) { g([1 % 0x7fffffff, 1, 1 + 5:u8, 4]) }
+```
+
+```errors
+cannot assign int(2147483647) to u8
+```
+
+```ents
+func f(a: u8) { let v = [1 & -128, -2147483648, 0x0:u8] }
+```
+
+```errors
+array elements must agree (widen the other element or give this element a type): cannot assign int(-128) to u8
+array elements must agree (widen the other element or give this element a type): cannot assign int(-2147483648) to u8
+```
+
+```ents
+func g(p: [3]u8) { }
+func f(a: u8) { g([1 & -128, -2147483648, 0x0:u8]) }
+```
+
+```errors
+array elements must agree (widen the other element or give this element a type): cannot assign int(-128) to u8
+array elements must agree (widen the other element or give this element a type): cannot assign int(-2147483648) to u8
+```
+
+```ents
+func f(a: u8) { let v = [300, 1:u8] }
+```
+
+```errors
+array elements must agree (widen 1:u8 or give this element a type): cannot assign int(300) to u8
+```
+
+```ents
+func g(p: [2]u8) { }
+func f(a: u8) { g([300, 1:u8]) }
+```
+
+```errors
+array elements must agree (widen 1:u8 or give this element a type): cannot assign int(300) to u8
+```
+
+```ents
+func f(a: u8) { let v = [1:u8, 300] }
+```
+
+```errors
+array elements must agree (widen 1:u8 or give this element a type): cannot assign int(300) to u8
+```
+
+```ents
+func g(p: [2]u8) { }
+func f(a: u8) { g([1:u8, 300]) }
+```
+
+```errors
+array elements must agree (widen 1:u8 or give this element a type): cannot assign int(300) to u8
+```
+
+```ents
+func f(a: u8) { let v = [a, 300] }
+```
+
+```errors
+array elements must agree (widen a or give this element a type): cannot assign int(300) to u8
+```
+
+```ents
+func g(p: [2]u8) { }
+func f(a: u8) { g([a, 300]) }
+```
+
+```errors
+array elements must agree (widen a or give this element a type): cannot assign int(300) to u8
+```
+
+```ents
+func f(a: u8) { let v = [300, a] }
+```
+
+```errors
+array elements must agree (widen a or give this element a type): cannot assign int(300) to u8
+```
+
+```ents
+func g(p: [2]u8) { }
+func f(a: u8) { g([300, a]) }
+```
+
+```errors
+array elements must agree (widen a or give this element a type): cannot assign int(300) to u8
+```
+
+```ents
+func f(a: u8) { let v = [70000 * 0, a] }
+```
+
+```errors
+array elements must agree (widen a or give this element a type): cannot assign int(70000) to u8
+```
+
+```ents
+func g(p: [2]u8) { }
+func f(a: u8) { g([70000 * 0, a]) }
+```
+
+```errors
+array elements must agree (widen a or give this element a type): cannot assign int(70000) to u8
+```
+
+```ents
+func f(a: u8) { let v = [a, 1 - 2] }
+```
+
+```errors
+array elements must agree (widen a or give this element a type): cannot assign int(-1) to u8
+```
+
+```ents
+func g(p: [2]u8) { }
+func f(a: u8) { g([a, 1 - 2]) }
+```
+
+```errors
+array elements must agree (widen a or give this element a type): cannot assign int(-1) to u8
+```
+
+```ents
+func f(a: u8) { let v = [1:u8, -1, 300] }
+```
+
+```errors
+array elements must agree (widen 1:u8 or give this element a type): cannot assign int(-1) to u8
+array elements must agree (widen 1:u8 or give this element a type): cannot assign int(300) to u8
+```
+
+```ents
+func g(p: [3]u8) { }
+func f(a: u8) { g([1:u8, -1, 300]) }
+```
+
+```errors
+array elements must agree (widen 1:u8 or give this element a type): cannot assign int(-1) to u8
+array elements must agree (widen 1:u8 or give this element a type): cannot assign int(300) to u8
+```
+
+```ents
+func f(a: u8) { let v = [256 - 1, 1:u8, 256] }
+```
+
+```errors
+array elements must agree (widen 1:u8 or give this element a type): cannot assign int(256) to u8
+array elements must agree (widen 1:u8 or give this element a type): cannot assign int(256) to u8
+```
+
+```ents
+func g(p: [3]u8) { }
+func f(a: u8) { g([256 - 1, 1:u8, 256]) }
+```
+
+```errors
+array elements must agree (widen 1:u8 or give this element a type): cannot assign int(256) to u8
+array elements must agree (widen 1:u8 or give this element a type): cannot assign int(256) to u8
+```
+
+## Numbers: what follows a refusal, and what is written once
+
+These are rules of numbers, found with values: a float literal that meets an integer proposes the float the value is given to; a refused meeting of a float and an integer is held to the float for the next operand only, and what is computed from it, stored, cast or called on is refused with it; a cast of what is refused is of its type, unless a constant in it is refused; past a condition that always traps no variable is read unassigned; a def whose value is refused is refused where it is named, and no variable of its name is read; a literal that does not fit i32 is named where it stands in a builtin's arguments, and a shift's left operand says which types would do. In the module, a cast that is written is kept once where a builtin uses it twice, a deferred call keeps its operands in the same locals each time it is written out, a body put in keeps its block where it returns from a loop that never runs, and a global with no type written has no range.
+
+```ents
+func id(v: f32) -> f32 => v
+func f(x: f32) -> f32 => 1:i8 * 2.0
+```
+
+```errors
+float literal 2.0 meets i8: write (1:i8) to f32
+```
+
+```ents
+func id(v: f32) -> f32 => v
+func f(x: f32) { let y: f32 = 1:i8 * 2.0 }
+```
+
+```errors
+float literal 2.0 meets i8: write (1:i8) to f32
+```
+
+```ents
+func id(v: f32) -> f32 => v
+func f(x: f32) { let y: f32 = 0.0
+ y = 1:i8 * 2.0 }
+```
+
+```errors
+float literal 2.0 meets i8: write (1:i8) to f32
+```
+
+```ents
+func id(v: f32) -> f32 => v
+func f(x: f32) { let y: f32 = 0.0
+ y += 1:i8 * 2.0 }
+```
+
+```errors
+float literal 2.0 meets i8: write (1:i8) to f32
+```
+
+```ents
+func id(v: f32) -> f32 => v
+func f(x: f32) { id(1:i8 * 2.0) }
+```
+
+```errors
+float literal 2.0 meets i8: write (1:i8) to f32
+```
+
+```ents
+global g: f32 = 1:i8 * 2.0
+```
+
+```errors
+float literal 2.0 meets i8: write (1:i8) to f32
+```
+
+```ents
+func id(v: f32) -> f32 => v
+func f(x: f32) { let p: (a: f32, b: u8) = (1:i8 * 2.0, 1) }
+```
+
+```errors
+float literal 2.0 meets i8: write (1:i8) to f32
+```
+
+```ents
+func id(v: f32) -> f32 => v
+func f(x: f32) { let p: [1]f32 = [1:i8 * 2.0] }
+```
+
+```errors
+float literal 2.0 meets i8: write (1:i8) to f32
+```
+
+```ents
+func id(v: f32) -> f32 => v
+func f(x: f32) -> f32 => abs(1:i8 * 2.0)
+```
+
+```errors
+float literal 2.0 meets i8: write (1:i8) to f32
+```
+
+```ents
+func id(v: f32) -> f32 => v
+func f(x: f32) -> f32 => if x > 1.0 { 1:i8 * 2.0 } else { 1.0 }
+```
+
+```errors
+float literal 2.0 meets i8: write (1:i8) to f32
+```
+
+```ents
+func id(v: f32) -> f32 => v
+func f(x: f32) -> f32 => (1:i8 * 2.0) to f32
+```
+
+```errors
+float literal 2.0 meets i8: write (1:i8) to f64
+```
+
+```ents
+func id(v: f32) -> f32 => v
+func f(x: f32) -> f32 => if 1:i8 * 2.0 > 1.0 { x } else { x }
+```
+
+```errors
+float literal 2.0 meets i8: write (1:i8) to f64
+```
+
+```ents
+func f() -> u64 => nope to f32
+```
+
+```errors
+unknown identifier 'nope'
+cannot assign f32 to u64
+```
+
+```ents
+func f() -> u64 => (1.5 / 0.5:u16) to f32
+```
+
+```errors
+cannot assign float(0.5) to u16
+float literal 1.5 meets u16: write (0.5:u16) to f64
+```
+
+```ents
+func f() -> u64 => (1:f64 + 1:i64) to f32
+```
+
+```errors
+integer literal at f64: write 1.0
+an integer never becomes a float implicitly: write (1:i64) to f64
+```
+
+```ents
+func f() -> u64 => (1.5 + 1:u16) to f32
+```
+
+```errors
+float literal 1.5 meets u16: write (1:u16) to f64
+cannot assign f32 to u64
+```
+
+```ents
+func f(a: f32) -> f32 => (1:f64 + 1:i64) * a
+```
+
+```errors
+integer literal at f64: write 1.0
+an integer never becomes a float implicitly: write (1:i64) to f64
+```
+
+```ents
+func f(a: f32, b: f64, c: i64) -> f32 => (b + c) * a
+```
+
+```errors
+an integer never becomes a float implicitly: write c to f64
+```
+
+```ents
+func f(a: f32, b: f64, c: i64) -> f32 => (b + c) + (c + a)
+```
+
+```errors
+an integer never becomes a float implicitly: write c to f64
+an integer never becomes a float implicitly: write c to f32
+```
+
+```ents
+func f(a: u8, b: f64, c: i64) -> u32 { let x = b + c
+ return x }
+```
+
+```errors
+an integer never becomes a float implicitly: write c to f64
+```
+
+```ents
+func f(a: u8, b: f64, c: i64) -> u32 => -(b + c)
+```
+
+```errors
+an integer never becomes a float implicitly: write c to f64
+```
+
+```ents
+func twice(a: u32) -> u32 => a
+func f() -> u32 => (1:f64 + 2.5).twice()
+```
+
+```errors
+integer literal at f64: write 1.0
+```
+
+```ents
+func twice(a: u32) -> u32 => a
+func f(b: f64, c: i64) -> u32 => (b + c).twice()
+```
+
+```errors
+an integer never becomes a float implicitly: write c to f64
+```
+
+```ents
+func twice(a: u32) -> u32 => a
+func f() -> u32 => (1:f64).twice()
+```
+
+```errors
+integer literal at f64: write 1.0
+```
+
+```ents
+func f() -> u32 => (1:f64 + 2.5) to f32
+```
+
+```errors
+integer literal at f64: write 1.0
+cannot assign f32 to u32
+```
+
+```ents
+func f(a: u32) -> (r: u32) {
+  if a / 0:u32 { r ^= 1 }
+}
+```
+
+```errors
+condition must be bool, not u32
+```
+
+```ents
+func f(a: u32) -> (r: u32) {
+  if a / 0:u32 > 1 { r ^= 1 }
+}
+```
+
+```ents
+func f(a: u32) -> (r: u32) {
+  if a / 0:u32 > 1 { r = 1 }
+  r += 1
+}
+```
+
+```ents
+func f(a: u32) -> (r: u32) {
+  if a / 0:u32 { r = 2 } else { r ^= 1 }
+  r += 1
+}
+```
+
+```errors
+condition must be bool, not u32
+```
+
+```ents
+global g4: i16 = (k1 as i8):i16
+```
+
+```errors
+unknown identifier 'k1'
+```
+
+```ents
+global g4: i16 = (k1 as i8) as i16
+```
+
+```errors
+unknown identifier 'k1'
+global initializer must be a compile-time constant
+```
+
+```ents
+global g4: i16 = (1.5 % 2) to i16
+```
+
+```errors
+'%' needs integer operands, not float(1.5)
+global initializer must be a compile-time constant
+```
+
+```ents
+global g4: i16 = ((1.5 % 2) to i8):i16
+```
+
+```errors
+'%' needs integer operands, not float(1.5)
+```
+
+```ents
+def b = c
+func f(a: u8, b: f32) -> u64 => b
+```
+
+```errors
+unknown identifier 'c'
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+```
+
+```ents
+global c: u8 = 1
+def b = c
+func f(a: u8, b: f32) -> u64 => b
+```
+
+```errors
+def value must be a compile-time constant
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 2:5)
+cannot assign f32 to u64
+```
+
+```ents
+def b = abs()
+func f(a: u8, b: f32) -> u64 => b
+```
+
+```errors
+abs expects 1 argument, got 0
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+```
+
+```ents
+def b = c
+func f(a: u8) -> u64 { let b: f32 = 1.0
+ return b }
+```
+
+```errors
+unknown identifier 'c'
+'b' is already declared in this scope (first declared at 1:5)
+```
+
+```ents
+func c() {}
+def b = c
+func f(a: u8, b: f32) -> u64 => b
+```
+
+```errors
+'c' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 2:5)
+```
+
+```ents
+func f() -> i32 => max(1, 9223372036854775807)
+```
+
+```errors
+9223372036854775807 doesn't fit i32
+```
+
+```ents
+func f() { let x = max(1, 9223372036854775807) }
+```
+
+```errors
+9223372036854775807 doesn't fit i32: write a type on the literals it is computed from
+```
+
+```ents
+func f(a: i32) -> i32 => a + max(1, 4294967296)
+```
+
+```errors
+4294967296 doesn't fit i32
+```
+
+```ents
+func f() {
+  defer abs(4294967296)
+}
+```
+
+```errors
+4294967296 doesn't fit i32
+```
+
+```ents
+func f() {
+  abs(4294967296)
+}
+```
+
+```errors
+4294967296 doesn't fit i32
+```
+
+```ents
+func f(a: u32) -> i64 => 4294967296 << a
+```
+
+```errors
+4294967296 doesn't fit i32: write the type it is used as, 4294967296:i64 or 4294967296:u64
+```
+
+```ents
+func f(a: u32) { let x = 4294967295 >>> a }
+```
+
+```errors
+4294967295 doesn't fit i32: write the type it is used as, 4294967295:u32 or 4294967295:i64
+```
+
+```ents
+func f(a: u32) { let x = (4294967295 + 1) >> a }
+```
+
+```errors
+4294967295 doesn't fit i32: write a type on the literals it is computed from
+```
+
+```ents
+global g2: i64 = 0
+global g3: i64 = 5
+export func f(v13: i32) { g2 = max(g3, v13 to i64) }
+```
+
+```ents
+export func f(v: (x: [2]i32, y: u8)) -> i64 => min(v.x[0] as i64, 1)
+```
+
+```ents
+func f() -> f64 {
+  defer max(7, if true { 1 } else { 1 })
+  return 1.0
+  let v14 = 1
+}
+```
+
+```ents
+func f(a: i32) -> f64 {
+  defer max(7, a + 1)
+  if a > 1 { return 1.0 }
+  let v14 = 1
+  return 2.0
+}
+```
+
+```ents
+func f(a: i32) -> f64 {
+  defer max(7, a + 1)
+  return 1.0
+  return 2.0
+}
+```
+
+```ents
+func f(a: i32) {
+  defer max(7, a + 1)
+  return
+  let v14 = 1
+}
+```
+
+```ents
+global g2: i32 = 0
+inline func f3() -> bool { for i4 in 0 { return true }
+  return true }
+export func f() { g2 += if f3() { abs(4) } else { 0b100 } }
+```
+
+```ents
+global g2: i32 = 0
+inline func f3() { for i4 in 0 { return }
+  g2 = 1 }
+export func f() { f3() }
+```
+
+```ents
+global g2: i32 = 0
+inline func f3() -> i32 { for i4 in 0 { if g2 > 1 { return 2 } }
+  return 1 }
+export func f() { g2 = f3() }
+```
+
+```ents
+global g2: i32 = 0
+inline func f3() -> i32 { for i4 in 0 { g2 = if g2 > 1 { return 2 } else { 3 } }
+  return 1 }
+export func f() { g2 = f3() }
+```
+
+```ents
+global g6 = min(1, 1:u32)
+export func put() { g6 = 70000 }
+export func f() -> u16 => g6 as u16
+```
+
+```ents
+global g6 = min(1, 1:u32)
+export func f() -> u32 { g6 += 70000
+ return (g6 as u8) + 1 }
+```
+
+```ents
+def k1 = -0.5 - abs(1.0:f32)
+export func f() -> f32 => k1
+```
+
+```ents
+def k1 = abs(1.0) * -10.0:f32
+export func f() -> f32 => k1
+```
+
+```ents
+def k1 = 1.5:f32 + 0.5
+export func f() -> f32 => k1
+```
+
+```ents
+type Step = (dx: i32, dy: i32)
+export "f" func f() -> i32 {
+  let s = (dx: 4294967295, dy: 2) as Step
+  return s.dx
+}
+```
+
+```errors
+4294967295 doesn't fit i32
+```
+
+```ents
+func f() -> i32 {
+  let s = [4294967296, 2] as [2]i32
+  return s[0]
+}
+```
+
+```errors
+4294967296 doesn't fit i32
 ```
 
 ## The registers of a signature
