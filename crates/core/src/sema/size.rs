@@ -650,8 +650,8 @@ fn find_in_stmt(stmt: &Stmt, spans: &[Span], found: &mut Option<TyId>) {
             stmts(body, found);
         }
         Stmt::Loop { body, .. } | Stmt::Do { body, .. } => stmts(body, found),
-        Stmt::For { count, body, .. } => {
-            find_in_expr(count, spans, found);
+        Stmt::For { count: head, body, .. } | Stmt::Each { of: head, body, .. } => {
+            find_in_expr(head, spans, found);
             stmts(body, found);
         }
         Stmt::Return { value, when } => {

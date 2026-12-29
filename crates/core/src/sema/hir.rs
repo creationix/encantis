@@ -585,8 +585,8 @@ pub fn each_expr<'e>(stmts: &'e [Stmt], visit: &mut dyn FnMut(&'e Expr)) {
                 each_expr(body, visit);
             }
             Stmt::Loop { body, .. } | Stmt::Do { body, .. } => each_expr(body, visit),
-            Stmt::For { count, body, .. } => {
-                of(count, visit);
+            Stmt::For { count: head, body, .. } | Stmt::Each { of: head, body, .. } => {
+                of(head, visit);
                 each_expr(body, visit);
             }
             Stmt::Return { value, when } => {
@@ -639,6 +639,23 @@ pub enum Stmt {
         count_continues: bool,
         body: Vec<Stmt>,
         breaks: bool,
+    },
+    /// `for x in xs`, `for i, x in xs`, `for &x in xs`: a pass for each
+    /// element of a sequence in memory, first to last. `of` is a slice,
+    /// the address of an array, or a terminated array; `var` takes the
+    /// element, or its `address`, and is none for `_`.
+    Each {
+        var: Option<LocalId>,
+        index: Option<LocalId>,
+        of: Expr,
+        elem: TyId,
+        address: bool,
+        body: Vec<Stmt>,
+        breaks: bool,
+        /// Where the statement starts: its locals are named after it
+        at: u32,
+        /// Where its body starts: they stand there among the function's
+        body_at: u32,
     },
     Return {
         value: Option<Expr>,

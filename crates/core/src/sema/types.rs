@@ -501,6 +501,18 @@ impl Types {
     }
 
     /// Whether a slice is in the type, behind a pointer or not.
+    /// Whether a pointer or a slice writes what it points to.
+    pub fn writes(&self, ty: TyId) -> bool {
+        matches!(
+            self.kind(ty),
+            TyKind::Pointer { mutable: true, .. } | TyKind::Many { mutable: true, .. } | TyKind::Slice { mutable: true, .. }
+        )
+    }
+
+    pub fn is_array(&self, ty: TyId) -> bool {
+        matches!(self.kind(ty), TyKind::Array { .. })
+    }
+
     /// Whether a value of the type has a bool among its parts.
     pub fn holds_bool(&self, ty: TyId) -> bool {
         let mut todo = vec![ty];

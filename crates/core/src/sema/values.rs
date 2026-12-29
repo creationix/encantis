@@ -1101,7 +1101,10 @@ impl<'a> Checker<'a> {
         if self.widens_by_parts(have, want) {
             self.error(span.start, format!("{prefix}cannot convert {from} to {to} implicitly: convert its fields"));
         } else {
-            let hint = self.reordered(have, want, &to);
+            let hint = match self.address_hint(&value, Some(want), prefix.starts_with("receiver")) {
+                Some(hint) => hint,
+                None => self.reordered(have, want, &to),
+            };
             self.error(span.start, format!("{prefix}cannot assign {from} to {to}{hint}"));
         }
         Expr::error(span)
@@ -1374,7 +1377,7 @@ impl<'a> Checker<'a> {
 
     /// The types of the values an `if` gives, branch by branch, and of
     /// any other value its own.
-    fn branch_types(&self, value: &Expr, shown: &mut Vec<String>) {
+    pub(super) fn branch_types(&self, value: &Expr, shown: &mut Vec<String>) {
         match &value.kind {
             ExprKind::If { branches, otherwise } => {
                 let blocks = branches.iter().map(|(_, block)| block).chain(otherwise.iter());

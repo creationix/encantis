@@ -21,6 +21,16 @@ use crate::span::{LineIndex, Span};
 use crate::syntax::ast::{self, AssignOp, Ast, Body, Cond, Decl, DeclKind, ExprId, ParamKind, PatternKind, StmtId, StmtKind, TypeKind};
 use crate::syntax::parser::is_primitive;
 
+/// A variable that holds a copy of a value in memory.
+pub struct Copied {
+    /// What it is a copy of, as written
+    pub of: String,
+    /// The address the variable would hold with a `&` written there
+    pub address: TyId,
+    /// How to write that
+    pub write: String,
+}
+
 pub struct Options {
     /// Whether the `test` blocks are functions of the program.
     pub tests: bool,
@@ -217,6 +227,16 @@ pub(super) struct Checker<'a> {
     /// The constant a `let` with no type was given, and where it is
     /// written, for a message about its type
     pub let_values: HashMap<LocalId, (Span, LitSet)>,
+    /// The variables that hold a copy of a value in memory, as a `let` or
+    /// a loop gave them: an error that refuses the copy says how to have
+    /// its address
+    pub copies: HashMap<LocalId, Copied>,
+    /// An assignment writes a part of its variable
+    pub writing_part: bool,
+    /// While the types are declared: the sequences in memory to look at
+    /// once they all are (where, as written, of what, whether a zero
+    /// ends it)
+    pub sequence_checks: Option<Vec<(u32, String, TyId, bool)>>,
     // The function being checked
     pub locals: Vec<hir::Local>,
     pub scopes: Vec<Scope>,
@@ -277,6 +297,10 @@ pub(super) struct Checker<'a> {
     pub writing: Option<ExprId>,
     /// How many turns among the data are taken
     pub data_order: u32,
+    /// The addresses of literals given no type, in the function being
+    /// checked, and its strings: laid out where it ends (`settle_data`)
+    pub fresh: Vec<hir::DataId>,
+    pub unplaced: Vec<hir::DataId>,
     /// The strings that have met the type of their place
     pub met: HashSet<hir::DataId>,
     /// The value being read is an `if` that is the value of a branch
@@ -312,6 +336,9 @@ impl<'a> Checker<'a> {
             defs_above: 0,
             globals_above: 0,
             let_values: HashMap::new(),
+            copies: HashMap::new(),
+            writing_part: false,
+            sequence_checks: Some(Vec::new()),
             locals: Vec::new(),
             scopes: Vec::new(),
             frames: Vec::new(),
@@ -335,6 +362,8 @@ impl<'a> Checker<'a> {
             in_length: None,
             writing: None,
             data_order: 0,
+            fresh: Vec::new(),
+            unplaced: Vec::new(),
             met: HashSet::new(),
             branch_tail: false,
             nested_branches: false,
@@ -603,6 +632,10 @@ impl<'a> Checker<'a> {
         for id in 0..self.type_decls.len() {
             self.type_decl(id);
         }
+        // (what a sequence in memory is of is looked at now that each is known)
+        for (at, written, elem, terminated) in self.sequence_checks.take().unwrap_or_default() {
+            self.sequence_check(at, &written, elem, terminated);
+        }
 
         // 2. Signatures: a constant's value may call a function, which is
         // then no constant, and says so
@@ -703,6 +736,7 @@ impl<'a> Checker<'a> {
         self.constant = false;
         self.defs_above = self.defs.len();
         self.globals_above = u32::MAX;
+        self.settle_data();
 
         // Two exports of one name would be one name for two things. A
         // global of several values is exported a wasm global a value, each
@@ -797,6 +831,7 @@ impl<'a> Checker<'a> {
                     }
                     next_func += 1;
                     let func = self.function(*id, decl, export.clone(), outer.span);
+                    self.settle_data();
                     self.program.funcs.push(func);
                     // Its nested functions follow it, in the order written
                     self.program.funcs.append(&mut self.nested_done);
@@ -1027,6 +1062,7 @@ impl<'a> Checker<'a> {
             let Some(leaf) = tests.get(*next) else { return };
             *next += 1;
             let func = self.test(&leaf.export, written, leaf.test, leaf.span);
+            self.settle_data();
             let mut nested = std::mem::take(&mut self.nested_done);
             if keep {
                 self.program.funcs.push(func);
@@ -1388,7 +1424,7 @@ impl<'a> Checker<'a> {
             TypeKind::Named(name) => self.named_type(name),
             TypeKind::Array { len, mut_after: false, of } => self.array_type(len, *of, written.span),
             TypeKind::Pointer { mutable, to } => self.pointer_type(*mutable, *to, written.span),
-            TypeKind::ManyPointer { mutable, to } => self.many_type(*mutable, *to),
+            TypeKind::ManyPointer { mutable, to } => self.many_type(*mutable, *to, written.span),
             TypeKind::Slice { mutable, of } => self.slice_type(*mutable, *of, written.span),
             other => {
                 let what = match other {
@@ -1415,6 +1451,7 @@ impl<'a> Checker<'a> {
         self.outer.clear();
         self.locals.clear();
         self.let_values.clear();
+        self.copies.clear();
         self.scopes.clear();
         self.scopes.push(Scope::default());
         self.frames.clear();
@@ -1726,9 +1763,13 @@ impl<'a> Checker<'a> {
                     }
                     return;
                 };
+                let copy = value.as_ref().and_then(|value| self.copy_of(value, ty, &name.text));
                 let local = self.new_local(&name.text, ty, name.span.start);
                 self.locals[local.0 as usize].plain_if_one = true;
                 self.bind(name, local, false);
+                if let Some(copy) = copy {
+                    self.copies.insert(local, copy);
+                }
                 if let Some(constant) = constant {
                     self.let_values.insert(local, constant);
                 }
@@ -1766,11 +1807,18 @@ impl<'a> Checker<'a> {
                     return;
                 }
                 let target_expr = ast.expr(*target);
-                let Some((place, ty)) = self.target(*target) else {
+                let part = !matches!(ungrouped(ast, *target), ast::ExprKind::Ident(_));
+                self.writing_part = part;
+                let found = self.target(*target);
+                self.writing_part = false;
+                let Some((place, ty)) = found else {
                     self.infer(*value);
                     return;
                 };
-                let part = !matches!(ungrouped(ast, *target), ast::ExprKind::Ident(_));
+                // (a variable assigned whole is no copy any more)
+                if let (Place::Local(local), false) = (place.root, part) {
+                    self.copies.remove(&local);
+                }
                 // A part is written to a variable that has a value
                 if let (Place::Local(local), true) = (place.root, part) {
                     if !self.assigned(local) {
@@ -1859,7 +1907,7 @@ impl<'a> Checker<'a> {
                 self.state = frame.breaks.into_iter().fold(end, |state, at_break| Self::join(state, Some(at_break)));
                 out.push(Stmt::Do { label, body });
             }
-            StmtKind::For { index, value, iter, body } => self.for_loop(index.as_ref(), value, *iter, *body, out),
+            StmtKind::For { index, value, iter, body } => self.for_loop(index.as_ref(), value, *iter, *body, at, out),
             StmtKind::Return { value, when } => {
                 if self.deferring.is_some() {
                     self.error(at, "cannot return from inside a deferred expression");
@@ -2088,10 +2136,13 @@ impl<'a> Checker<'a> {
         if let Some(binding) = self.lookup_local(&name.text, name.span.start) {
             let (local, loop_var) = (binding.local, binding.loop_var);
             if loop_var {
-                self.error(
-                    name.span.start,
-                    format!("cannot assign to '{}': a loop variable is read-only: copy it into a let to change it", name.text),
-                );
+                // (a part of a copy of an element that can be written says how)
+                let copy = self.copies.get(&local).filter(|copy| self.writing_part && self.types().writes(copy.address));
+                let why = match copy {
+                    Some(copy) => format!("a loop variable is a copy of the element: to change it in memory, {}", copy.write),
+                    None => "a loop variable is read-only: copy it into a let to change it".to_string(),
+                };
+                self.error(name.span.start, format!("cannot assign to '{}': {why}", name.text));
                 return None;
             }
             self.wrote(local);
@@ -2136,7 +2187,15 @@ impl<'a> Checker<'a> {
         Stmt::If { branches: out, otherwise }
     }
 
-    fn for_loop(&mut self, index: Option<&ast::ForName>, value: &ast::ForName, iter: ExprId, body: ast::BlockId, out: &mut Vec<Stmt>) {
+    fn for_loop(
+        &mut self,
+        index: Option<&ast::ForName>,
+        value: &ast::ForName,
+        iter: ExprId,
+        body: ast::BlockId,
+        at: u32,
+        out: &mut Vec<Stmt>,
+    ) {
         // A loop owns its count: a break there leaves the loop, and a
         // continue computes the count again
         self.frames.push(Frame {
@@ -2148,42 +2207,72 @@ impl<'a> Checker<'a> {
             scopes: self.scopes.len(),
         });
         let count = self.infer(iter);
+        // (a literal is shown as written)
+        let written = {
+            let mut shown = Vec::new();
+            self.branch_types(&count, &mut shown);
+            shown.pop().unwrap_or_default()
+        };
+        let float = matches!(&count.ty, Ty::Lit(set) if !set.is_int());
         let count = self.defaulted(count, Taken::Bits32);
         let frame = self.frames.last_mut().unwrap();
         let (count_breaks, count_continues) = (frame.broke, frame.continued);
         frame.broke = false;
+        // A sequence in memory is looped over element by element: a fixed
+        // array that lies there as the `*[N]T` it is there
+        let (count, elements) = self.sequence(count);
         let ty = count.ty();
-        if ty != TyId::ERROR {
-            match self.types().int(ty) {
-                Some((bits, _)) if bits <= 32 => {}
-                _ if self.types().is_number(ty) => {
-                    let shown = self.show(ty);
-                    self.error(count.span.start, format!("a loop count must be an integer of at most 32 bits, not {shown}"));
-                }
-                _ => self.unsupported(count.span, "a loop over elements"),
+        if let Some((elem, mutable, len)) = elements {
+            self.frames.pop();
+            if count_breaks || count_continues {
+                self.unsupported(count.span, "a break or continue in what a loop is over");
             }
+            return self.each_loop((index, value), count, (elem, mutable, len), body, at, out);
         }
-        if let Some(index) = index {
-            if ty != TyId::ERROR {
-                let name = value.name.as_ref().map_or("_", |n| n.text.as_str());
+        let name = value.name.as_ref().map_or("_", |n| n.text.as_str());
+        // A count is a number, or a bool, which is none
+        let counts = !float && (self.types().is_number(ty) || ty == TyId::BOOL);
+        let mut var_ty = None;
+        if ty == TyId::ERROR {
+        } else if counts {
+            if let Some(index) = index {
                 self.error(
                     index.span.start,
                     format!(
                         "a count loop has one variable: for {name} in n counts, and an index is for an element loop over an array or slice"
                     ),
                 );
+            } else if value.by_ref {
+                self.error(value.span.start, format!("a count loop has no elements to take the address of: for {name} in n counts"));
             }
-        }
-        if value.by_ref {
-            self.unsupported(value.span, "a loop variable by reference");
+            if !self.types().int(ty).is_some_and(|(bits, _)| bits <= 32) {
+                let shown = self.show(ty);
+                self.error(count.span.start, format!("a loop count must be an integer of at most 32 bits, not {shown}"));
+            }
+        } else {
+            // An array held in registers, in a variable or written out
+            // where it is looped over: its body says nothing more of it
+            if value.by_ref && self.types().is_array(ty) {
+                self.error(
+                    count.span.start,
+                    format!("for &{name} takes the address of each element: {written} is held in registers, which have no addresses"),
+                );
+            } else {
+                let hint = self
+                    .address_hint(&count, None, false)
+                    .unwrap_or_else(|| ": use a count, a slice, or a pointer to a fixed-size array".to_string());
+                self.error(count.span.start, format!("cannot iterate over {written}{hint}"));
+            }
+            var_ty = Some(TyId::ERROR);
         }
         // The variable is below the count: a constant's, or its range's
         let below = match count.constant() {
             Some(Const::Int(n)) => u64::try_from(n).ok(),
             _ => self.types().bound(ty).map(|b| b - 1),
         };
-        let var_ty = match below {
-            Some(n) if n > 0 => self.program.types.ranged(TyId::U32, n),
+        let var_ty = match (var_ty, below) {
+            (Some(ty), _) => ty,
+            (None, Some(n)) if n > 0 => self.program.types.ranged(TyId::U32, n),
             _ => TyId::U32,
         };
         self.scopes.push(Scope::default());
@@ -2199,7 +2288,74 @@ impl<'a> Checker<'a> {
         let frame = self.frames.pop().unwrap();
         self.end_scope();
         self.state = frame.breaks.into_iter().fold(entry, |state, at_break| Self::join(state, Some(at_break)));
+        if var_ty == TyId::ERROR {
+            return;
+        }
         out.push(Stmt::For { var, count, body, breaks: frame.broke, count_breaks, count_continues });
+    }
+}
+
+impl<'a> Checker<'a> {
+    /// `for x in xs` over a sequence in memory of `elem`s: `len` of them
+    /// behind a pointer to an array.
+    fn each_loop(
+        &mut self,
+        (index, value): (Option<&ast::ForName>, &ast::ForName),
+        of: hir::Expr,
+        (elem, mutable, len): (TyId, bool, Option<u32>),
+        body: ast::BlockId,
+        at: u32,
+        out: &mut Vec<Stmt>,
+    ) {
+        if self.types().open(elem) {
+            self.unsupported(of.span, "a type that names itself, read where it is declared");
+        }
+        self.frames.push(Frame {
+            kind: FrameKind::Loop,
+            label: None,
+            breaks: Vec::new(),
+            broke: false,
+            continued: false,
+            scopes: self.scopes.len(),
+        });
+        // The element by value, or its address, as writable as the sequence
+        let var_ty = if value.by_ref { self.program.types.pointer(mutable, elem) } else { elem };
+        // The index is below the length of a `*[N]T`
+        let index_ty = match len {
+            Some(n) if n > 0 => self.program.types.ranged(TyId::U32, n as u64),
+            _ => TyId::U32,
+        };
+        self.scopes.push(Scope::default());
+        let body_at = self.ast.block(body).span.start;
+        // (an element that is `_` is not loaded, and has no variable)
+        let var = value.name.as_ref().map(|name| self.new_local(&name.text, var_ty, body_at));
+        let counter = index.map(|index| self.new_local(index.name.as_ref().map_or("_", |n| n.text.as_str()), index_ty, body_at));
+        for (local, name) in [(counter, index.and_then(|index| index.name.as_ref())), (var, value.name.as_ref())] {
+            let Some(local) = local else { continue };
+            self.assign(local);
+            if let Some(name) = name {
+                self.cx.loop_vars.push((local, name.span.start));
+                self.bind(name, local, true);
+            }
+        }
+        // The variable holds a copy of its element
+        if let (Some(var), Some(name), false) = (var, &value.name, value.by_ref) {
+            if self.types().is_array(elem) || self.types().fields(elem).is_some() {
+                let address = self.program.types.pointer(mutable, elem);
+                let with_index = index.and_then(|index| index.name.as_ref()).map_or(String::new(), |index| format!("{}, ", index.text));
+                let with_index = if index.is_some() && with_index.is_empty() { "_, ".to_string() } else { with_index };
+                self.copies.insert(
+                    var,
+                    Copied { of: "the element".to_string(), address, write: format!("loop with for {with_index}&{}", name.text) },
+                );
+            }
+        }
+        let entry = self.state.clone();
+        let body = self.block(body);
+        let frame = self.frames.pop().unwrap();
+        self.end_scope();
+        self.state = frame.breaks.into_iter().fold(entry, |state, at_break| Self::join(state, Some(at_break)));
+        out.push(Stmt::Each { var, index: counter, of, elem, address: value.by_ref, body, breaks: frame.broke, at, body_at });
     }
 }
 

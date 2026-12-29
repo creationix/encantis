@@ -222,7 +222,9 @@ fn has_assert(body: &[Stmt]) -> bool {
         Stmt::If { branches, otherwise } => branches.iter().any(|(c, b)| expr_has_assert(c) || has_assert(b)) || has_assert(otherwise),
         Stmt::Loop { body, .. } | Stmt::Do { body, .. } => has_assert(body),
         // (a condition and a count can hold one, in the block of an `if`)
-        Stmt::While { cond: head, body } | Stmt::For { count: head, body, .. } => expr_has_assert(head) || has_assert(body),
+        Stmt::While { cond: head, body } | Stmt::For { count: head, body, .. } | Stmt::Each { of: head, body, .. } => {
+            expr_has_assert(head) || has_assert(body)
+        }
         Stmt::Set(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) => expr_has_assert(e),
         Stmt::Store(place, value) => expr_has_assert(place) || expr_has_assert(value),
         Stmt::Return { value, when } => value.iter().chain(when).any(expr_has_assert),
@@ -1248,6 +1250,7 @@ impl<'a> FuncLower<'a> {
                     self.count_loop(*var, count, body, *breaks, *count_continues, out);
                 }
             }
+            Stmt::Each { .. } => self.each_loop(stmt, out),
             Stmt::Defer(call) => self.deferred.last_mut().expect("a statement is in a block").push(call.clone()),
             Stmt::Return { value, when } => {
                 // The value is computed, then every open block's deferred
@@ -1435,6 +1438,12 @@ impl<'a> FuncLower<'a> {
             Stmt::While { cond, body } => expr(cond) || self.changes(body, place),
             Stmt::Loop { body, .. } | Stmt::Do { body, .. } => self.changes(body, place),
             Stmt::For { var, count, body, .. } => Place::Local(*var) == place || expr(count) || self.changes(body, place),
+            Stmt::Each { var, index, of, body, .. } => {
+                var.is_some_and(|var| Place::Local(var) == place)
+                    || index.is_some_and(|index| Place::Local(index) == place)
+                    || expr(of)
+                    || self.changes(body, place)
+            }
             Stmt::Return { value, when } => value.as_ref().is_some_and(expr) || when.as_ref().is_some_and(expr),
             Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(expr),
             Stmt::Assert { cond, .. } => expr(cond),

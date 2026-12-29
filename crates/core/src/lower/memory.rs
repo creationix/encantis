@@ -444,6 +444,217 @@ impl FuncLower<'_> {
         }
     }
 
+    /// `for x in xs` over a sequence in memory (`Stmt::Each`, reference
+    /// 11.3). A pointer walks from the first element by the element's
+    /// size, and each pass loads the element it is at, so none needs a
+    /// bounds check. A walk of a `*[N]T` is tested after each pass for the
+    /// pointer being at the end, a slice's counts the elements left, and a
+    /// terminated array's tests each element before its pass. With an
+    /// index, the loop is the count loop over it, and no pointer is stepped.
+    pub(super) fn each_loop(&mut self, stmt: &Stmt, out: &mut Vec<Instr>) {
+        let Stmt::Each { var, index, of, elem, address, body, breaks, at: named, body_at: at } = stmt else { return };
+        let (var, index, elem, address, breaks, named, at) = (*var, *index, *elem, *address, *breaks, *named, *at);
+        let types = &self.program.types;
+        let stride = types.size(elem) as u32;
+        let (slice, terminated, len) = match types.kind(of.ty()) {
+            TyKind::Slice { .. } => (true, false, None),
+            TyKind::Terminated { .. } => (false, true, None),
+            _ => (false, false, types.pointed_len(of.ty())),
+        };
+        let value: Vec<u32> = var.map_or(Vec::new(), |var| self.locals[var.0 as usize].clone());
+        let counter = index.map(|index| self.locals[index.0 as usize][0]);
+        // The body is written before what is looped over
+        self.frames.push(Frame { break_label: "break".into(), continue_label: Some("continue".into()), blocks: self.deferred.len() });
+        let pass = self.block(body);
+        self.frames.pop();
+        let iter = self.values(of);
+        let (ptr_name, end_name) =
+            (format!("__for_ptr_{named}"), if slice { format!("__for_left_{named}") } else { format!("__for_end_{named}") });
+        let bind = |lower: &mut Self, element: Vec<Instr>, out: &mut Vec<Instr>| {
+            if value.len() == 1 && element.len() == 1 {
+                let mut element = element;
+                out.push(Instr::LocalSet(value[0], Box::new(element.pop().unwrap())));
+            } else if !value.is_empty() {
+                out.extend(element);
+                out.extend(value.iter().rev().map(|&slot| Instr::LocalTake(slot)));
+            }
+            let _ = lower;
+        };
+        let start_index = counter.map(|i| Instr::LocalSet(i, Box::new(Instr::I32Const(0))));
+        let step_index = counter.map(|i| Instr::LocalSet(i, Box::new(Instr::op2(Op::I32Add, Instr::LocalGet(i), Instr::I32Const(1)))));
+        let block = |label: &str, body: Vec<Instr>| Instr::Block { label: label.into(), result: Vec::new(), body };
+        let the_loop = |body: Vec<Instr>| Instr::Loop { label: "__next".into(), result: Vec::new(), body };
+        let guarded = |cond: Instr, then: Instr| Instr::If {
+            label: Some("break".into()),
+            result: Vec::new(),
+            cond: Box::new(cond),
+            then: vec![then],
+            otherwise: Vec::new(),
+        };
+
+        // With an index, which the body cannot assign, the walk is the
+        // count loop over it: each element is at the first one's address
+        // plus the index times its size. The address, and a slice's
+        // length, are read where they are when each is a constant or a
+        // variable the body does not change, and held in a local otherwise.
+        if let (Some(i), true) = (counter, stride > 0 && (slice || (len.is_some_and(|n| n > 0) && !terminated))) {
+            let own: Vec<u32> = value.iter().copied().chain([i]).collect();
+            let kept = |code: &Instr| match code {
+                Instr::I32Const(_) => true,
+                Instr::LocalGet(n) => !own.contains(n) && !pass.iter().any(|instr| changes(instr, code)),
+                Instr::GlobalGet(_) => !pass.iter().any(|instr| changes(instr, code)),
+                _ => false,
+            };
+            let parts = match (slice, self.split(&iter, 2)) {
+                (true, true) => Some((iter[0].clone(), Some(iter[1].clone()))),
+                (true, false) => None,
+                (false, _) => Some((iter[0].clone(), None)),
+            };
+            let (keep_base, keep_count) = match &parts {
+                Some((p, n)) => {
+                    (kept(p) && n.as_ref().is_none_or(|n| !sets_local_of(std::slice::from_ref(n), p)), n.as_ref().is_none_or(kept))
+                }
+                None => (false, false),
+            };
+            let ptr = (!keep_base).then(|| self.named_local(ptr_name.clone(), ValType::I32, at));
+            let end = (!keep_count).then(|| self.named_local(end_name.clone(), ValType::I32, at));
+            let mut setup: Vec<Instr> = start_index.into_iter().collect();
+            let (base, count) = match parts {
+                None => {
+                    setup.extend(iter);
+                    setup.push(Instr::LocalTake(end.unwrap()));
+                    setup.push(Instr::LocalTake(ptr.unwrap()));
+                    (Instr::LocalGet(ptr.unwrap()), Instr::LocalGet(end.unwrap()))
+                }
+                Some((p, n)) => {
+                    let base = match ptr {
+                        Some(ptr) => {
+                            setup.push(Instr::LocalSet(ptr, Box::new(p)));
+                            Instr::LocalGet(ptr)
+                        }
+                        None => p,
+                    };
+                    let count = match (n, end) {
+                        (None, _) => Instr::I32Const(len.unwrap_or(0) as i32),
+                        (Some(n), Some(end)) => {
+                            setup.push(Instr::LocalSet(end, Box::new(n)));
+                            Instr::LocalGet(end)
+                        }
+                        (Some(n), None) => n,
+                    };
+                    (base, count)
+                }
+            };
+            let offset =
+                if stride == 1 { Instr::LocalGet(i) } else { Instr::op2(Op::I32Mul, Instr::LocalGet(i), Instr::I32Const(stride as i32)) };
+            let place = Instr::op2(Op::I32Add, base, offset);
+            let element = if address {
+                vec![place]
+            } else if value.is_empty() {
+                Vec::new()
+            } else {
+                self.load(elem, place, 0)
+            };
+            let mut inner = Vec::new();
+            bind(self, element, &mut inner);
+            inner.push(block("continue", pass));
+            let step = Instr::LocalTee(i, Box::new(Instr::op2(Op::I32Add, Instr::LocalGet(i), Instr::I32Const(1))));
+            inner.push(Instr::BrIf("__next".into(), Box::new(Instr::op2(Op::I32LtU, step, count.clone()))));
+            let walk = the_loop(inner);
+            out.extend(setup);
+            // A `*[N]T` with N above 0 has a first pass; a slice's length is tested
+            out.push(if slice {
+                guarded(count, walk)
+            } else if breaks {
+                block("break", vec![walk])
+            } else {
+                walk
+            });
+            return;
+        }
+
+        let ptr = self.named_local(ptr_name, ValType::I32, at);
+        let element = if address {
+            vec![Instr::LocalGet(ptr)]
+        } else if value.is_empty() {
+            Vec::new()
+        } else {
+            self.load(elem, Instr::LocalGet(ptr), 0)
+        };
+        let step = Instr::op2(Op::I32Add, Instr::LocalGet(ptr), Instr::I32Const(stride as i32));
+        out.extend(start_index);
+        if slice {
+            // The length is tested once, and then the elements left after each pass
+            let left = self.named_local(end_name, ValType::I32, at);
+            out.extend(iter);
+            out.push(Instr::LocalTake(left));
+            out.push(Instr::LocalTake(ptr));
+            let mut inner = Vec::new();
+            bind(self, element, &mut inner);
+            inner.push(block("continue", pass));
+            inner.push(Instr::LocalSet(ptr, Box::new(step)));
+            inner.extend(step_index);
+            let rest = Instr::LocalTee(left, Box::new(Instr::op2(Op::I32Sub, Instr::LocalGet(left), Instr::I32Const(1))));
+            inner.push(Instr::BrIf("__next".into(), Box::new(rest)));
+            out.push(guarded(Instr::LocalGet(left), the_loop(inner)));
+            return;
+        }
+        let first = iter.into_iter().next().unwrap_or(Instr::I32Const(0));
+        if terminated {
+            // Up to the first zero element, tested before each pass, where
+            // the variable is set: each element is loaded once
+            let (word, zero) = match stride {
+                1 => (MemOp::I32Load8U, Op::I32Eqz),
+                2 => (MemOp::I32Load16U, Op::I32Eqz),
+                8 => (MemOp::I64Load, Op::I64Eqz),
+                _ => (MemOp::I32Load, Op::I32Eqz),
+            };
+            out.push(Instr::LocalSet(ptr, Box::new(first)));
+            let mut inner = Vec::new();
+            let mut element = element;
+            let tested = match (address, value.len(), element.len()) {
+                (false, 1, 1) => Instr::LocalTee(value[0], Box::new(element.pop().unwrap())),
+                _ => Instr::Mem(word, 0, vec![Instr::LocalGet(ptr)]),
+            };
+            inner.push(Instr::BrIf("break".into(), Box::new(Instr::op1(zero, tested))));
+            if address {
+                bind(self, element, &mut inner);
+            }
+            inner.push(block("continue", pass));
+            inner.push(Instr::LocalSet(ptr, Box::new(step)));
+            inner.extend(step_index);
+            inner.push(Instr::Br("__next".into()));
+            out.push(block("break", vec![the_loop(inner)]));
+            return;
+        }
+        let count = len.unwrap_or(0);
+        // A `*[0]T` has no element: the pointer is evaluated, and there is no pass
+        if count == 0 {
+            out.push(first);
+            out.push(Instr::Drop);
+            return;
+        }
+        out.push(Instr::LocalSet(ptr, Box::new(first)));
+        let end = self.named_local(end_name, ValType::I32, at);
+        let mut inner = Vec::new();
+        bind(self, element, &mut inner);
+        inner.push(block("continue", pass));
+        inner.extend(step_index);
+        if stride == 0 {
+            // Elements of no bytes are all at one address: the walk counts its passes down
+            out.push(Instr::LocalSet(end, Box::new(Instr::I32Const(count as i32))));
+            let rest = Instr::LocalTee(end, Box::new(Instr::op2(Op::I32Sub, Instr::LocalGet(end), Instr::I32Const(1))));
+            inner.push(Instr::BrIf("__next".into(), Box::new(rest)));
+        } else {
+            // Any other has a pass, so the walk is tested after each one
+            let bytes = count.wrapping_mul(stride);
+            out.push(Instr::LocalSet(end, Box::new(Instr::op2(Op::I32Add, Instr::LocalGet(ptr), Instr::I32Const(bytes as i32)))));
+            let moved = Instr::LocalTee(ptr, Box::new(step));
+            inner.push(Instr::BrIf("__next".into(), Box::new(Instr::op2(Op::I32Ne, moved, Instr::LocalGet(end)))));
+        }
+        out.push(block("break", vec![the_loop(inner)]));
+    }
+
     /// A literal laid out in memory: its parts that are computed are
     /// stored, and its address is the value.
     pub(super) fn cell(&mut self, data: hir::DataId, stores: &[(u32, Expr)]) -> Instr {

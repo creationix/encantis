@@ -13,8 +13,10 @@ use num_traits::ToPrimitive;
 use super::check::{Checker, Named, Symbol};
 use super::consts::Const;
 use super::expr::Taken;
+use std::collections::HashSet;
+
 use super::hir::{DataId, Datum, Expr, ExprKind, Lay, Ty};
-use super::types::{TyId, TyKind};
+use super::types::{TyId, TyKind, Types};
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId, TypeKind, UnOp};
 
@@ -52,6 +54,10 @@ impl<'a> Checker<'a> {
             if elem == TyId::ERROR {
                 return TyId::ERROR;
             }
+            self.sequence_type(elem, span, false);
+            if !mutable {
+                self.sequence_type(elem, span, true);
+            }
             if mutable {
                 let shown = self.show(elem);
                 self.error(
@@ -66,15 +72,59 @@ impl<'a> Checker<'a> {
         if to == TyId::ERROR {
             return TyId::ERROR;
         }
+        if let TyKind::Array { elem, .. } = *self.types().kind(to) {
+            self.sequence_type(elem, span, false);
+        }
         self.program.types.pointer(mutable, to)
     }
 
-    pub fn many_type(&mut self, mutable: bool, to: ast::TypeId) -> TyId {
+    pub fn many_type(&mut self, mutable: bool, to: ast::TypeId, span: Span) -> TyId {
         let to = self.pointee(to);
         if to == TyId::ERROR {
             return TyId::ERROR;
         }
+        self.sequence_type(to, span, false);
         self.program.types.many(mutable, to)
+    }
+
+    /// A sequence in memory is of elements that have a size, so that
+    /// each has an address of its own; and one that a zero ends is of
+    /// integers or pointers (`terminated`). A type declared further down
+    /// is looked at once the types all are.
+    fn sequence_type(&mut self, elem: TyId, span: Span, terminated: bool) {
+        if elem == TyId::ERROR {
+            return;
+        }
+        let written = span.text(self.source).to_string();
+        match &mut self.sequence_checks {
+            Some(checks) if terminated || self.program.types.open(elem) => checks.push((span.start, written, elem, terminated)),
+            _ => self.sequence_check(span.start, &written, elem, terminated),
+        }
+    }
+
+    pub fn sequence_check(&mut self, at: u32, written: &str, elem: TyId, terminated: bool) {
+        let types = self.types();
+        if types.open(elem) {
+            return;
+        }
+        if terminated {
+            let ends = types.int(elem).is_some_and(|(bits, _)| bits <= 64)
+                || matches!(types.kind(elem), TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. });
+            if !ends {
+                self.error(
+                    at,
+                    format!("{written}: the elements of a terminated array are integers or pointers, which end it where they are zero"),
+                );
+            }
+        } else if types.size(elem) == 0 {
+            let shown = self.show(elem);
+            self.error(
+                at,
+                format!(
+                    "{written} is a sequence in memory of {shown}, which has no size: its elements would have no addresses of their own"
+                ),
+            );
+        }
     }
 
     pub fn slice_type(&mut self, mutable: bool, of: ast::TypeId, span: Span) -> TyId {
@@ -86,6 +136,7 @@ impl<'a> Checker<'a> {
         if of == TyId::ERROR {
             return TyId::ERROR;
         }
+        self.sequence_type(of, span, false);
         self.program.types.slice(mutable, of)
     }
 
@@ -174,6 +225,11 @@ impl<'a> Checker<'a> {
         let numeral = self.literal_number(written);
         let string = matches!(ast.expr(written).kind, ast::ExprKind::Str(_));
         let said = self.diagnostics.len();
+        // (the empty literal is of the type its place asks for)
+        if want.is_none() && matches!(&ast.expr(written).kind, ast::ExprKind::Array(elements) if elements.is_empty()) {
+            self.unsupported(span, "a literal in memory that takes its type from where it is given");
+            return Expr::error(span);
+        }
         let value = match want {
             Some(want) if laid && !string => {
                 let shown = self.program.types.pointer(false, want);
@@ -211,6 +267,8 @@ impl<'a> Checker<'a> {
             let cell = self.cell(value, false, span);
             if let (None, ExprKind::Data(id) | ExprKind::Cell { data: id, .. }) = (want, &cell.kind) {
                 self.open_cells.insert(*id);
+                // (with no type given it is laid out where its function ends)
+                self.fresh.push(*id);
             }
             return cell;
         }
@@ -594,6 +652,33 @@ impl<'a> Checker<'a> {
         self.data_order
     }
 
+    /// The end of a function, of a test, or of the module's declarations:
+    /// what was given no type there is laid out after what was. The
+    /// addresses of literals first, the last written first, and then the
+    /// strings that met no type, in the order written.
+    pub fn settle_data(&mut self) {
+        // (an outer one before those written in it, which keep their order)
+        let fresh = std::mem::take(&mut self.fresh);
+        let mut left: HashSet<DataId> = fresh.iter().copied().collect();
+        let mut todo: Vec<DataId> = Vec::new();
+        for id in fresh.into_iter().rev() {
+            todo.push(id);
+            while let Some(id) = todo.pop() {
+                if !left.remove(&id) {
+                    continue;
+                }
+                let order = self.next_order();
+                self.program.data[id.0 as usize].order = order;
+                let mut named = Vec::new();
+                self.program.data[id.0 as usize].bytes.named(&mut named);
+                todo.extend(named.into_iter().rev());
+            }
+        }
+        for id in std::mem::take(&mut self.unplaced) {
+            self.string_met(id);
+        }
+    }
+
     /// A string meets the type of its place: it is laid out in that
     /// turn, after what was laid out while it had no place yet.
     pub fn string_met(&mut self, id: DataId) {
@@ -799,6 +884,7 @@ impl<'a> Checker<'a> {
         let array = self.program.types.array(len, TyId::U8);
         let pointer = self.program.types.pointer(false, array);
         self.strings.insert(data, bytes.to_vec());
+        self.unplaced.push(data);
         Expr { kind: ExprKind::Data(data), ty: is(pointer), span }
     }
 
@@ -949,6 +1035,7 @@ impl<'a> Checker<'a> {
                 self.datas[id] = DataState::Refused;
                 return;
             };
+            self.string_met(data);
             let mut ty = value.ty();
             if let (true, TyKind::Pointer { to, .. }) = (mutable, self.types().kind(ty).clone()) {
                 ty = self.program.types.pointer(true, to);
@@ -1307,6 +1394,151 @@ impl<'a> Checker<'a> {
         }
         let address = self.moved(of, index, size, false, elem, span);
         Ok(Indexed::Element(self.place_at(address, elem, span)))
+    }
+
+    /// The address of a value that lies in memory, as it is written for
+    /// it: `&xs[i]` for `xs[i]`, `p` for `p.*`, and `(&a) ?? (&b)` for
+    /// `a ?? b`. With the type of the address. None for any other value,
+    /// and no text for one that is long.
+    fn address_written(&mut self, value: &Expr) -> Option<(TyId, Option<String>)> {
+        let ExprKind::At { .. } = value.kind else { return None };
+        let address = self.address_of(value.clone(), value.span).ty();
+        fn short(text: &str) -> Option<&str> {
+            (text.len() <= 60 && !text.contains('\n')).then_some(text)
+        }
+        fn ungrouped(text: &str) -> &str {
+            let mut text = text.trim();
+            while text.starts_with('(') && closes(text, 0) == Some(text.len() - 1) {
+                text = text[1..text.len() - 1].trim();
+            }
+            text
+        }
+        /// Where the bracket opened at `open` is closed
+        fn closes(text: &str, open: usize) -> Option<usize> {
+            let mut depth = 0;
+            for (i, c) in text.char_indices().skip(open) {
+                match c {
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(i);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+        /// Where a `??` stands outside every bracket
+        fn coalesce(text: &str) -> Option<usize> {
+            let mut depth = 0;
+            let bytes = text.as_bytes();
+            for (i, c) in bytes.iter().enumerate() {
+                match c {
+                    b'(' | b'[' | b'{' => depth += 1,
+                    b')' | b']' | b'}' => depth -= 1,
+                    b'?' if depth == 0 && bytes.get(i + 1) == Some(&b'?') => return Some(i),
+                    _ => {}
+                }
+            }
+            None
+        }
+        fn written(text: &str) -> Option<String> {
+            let text = ungrouped(text);
+            if let Some(at) = coalesce(text) {
+                let (a, b) = (written(&text[..at])?, written(&text[at + 2..])?);
+                return Some(format!("({a}) ?? ({b})"));
+            }
+            match text.strip_suffix(".*") {
+                Some(pointer) => short(pointer.trim_end()).map(str::to_string),
+                None => short(text).map(|text| format!("&{text}")),
+            }
+        }
+        Some((address, written(value.span.text(self.source))))
+    }
+
+    /// How to have the address of an array that was read whole (a row
+    /// `xs[i]`, a field `p.items`, a variable that copied one), after a
+    /// message that refuses its value. Nothing where the address would
+    /// be refused too, as what `want` takes.
+    pub fn address_hint(&mut self, value: &Expr, want: Option<TyId>, receiver: bool) -> Option<String> {
+        let Ty::Is(ty) = value.ty else { return None };
+        if !self.types().is_array(ty) {
+            return None;
+        }
+        let takes = |types: &Types, address: TyId| {
+            want.is_none_or(|want| {
+                types.same(address, want)
+                    || types.widens(address, want)
+                    || match (types.kind(address), types.kind(want)) {
+                        (TyKind::Pointer { mutable: has, to }, TyKind::Slice { mutable, of }) => {
+                            (*has || !*mutable) && matches!(types.kind(*to), TyKind::Array { elem, .. } if types.same(*elem, *of))
+                        }
+                        _ => false,
+                    }
+            })
+        };
+        if let ExprKind::Local(local) = value.kind {
+            if let Some(copy) = self.copies.get(&local) {
+                let name = &self.locals[local.0 as usize].name;
+                return takes(self.types(), copy.address)
+                    .then(|| format!(": {name} is a copy of {}; for its address, {}", copy.of, copy.write));
+            }
+        }
+        let (address, text) = self.address_written(value)?;
+        let text = text?;
+        if !takes(self.types(), address) {
+            return None;
+        }
+        Some(format!(": write {} for its address", if receiver { format!("({text})") } else { text }))
+    }
+
+    /// What a variable declared with `value` is a copy of: a value in
+    /// memory that holds parts, or another copy of one.
+    pub fn copy_of(&mut self, value: &Expr, ty: TyId, name: &str) -> Option<super::check::Copied> {
+        if !self.types().is_array(ty) && self.types().fields(ty).is_none() {
+            return None;
+        }
+        // A copy of a copy has its address where the first was made
+        if let ExprKind::Local(from) = value.kind {
+            let first = self.copies.get(&from)?;
+            let of = self.locals[from.0 as usize].name.clone();
+            return Some(super::check::Copied { of, address: first.address, write: first.write.clone() });
+        }
+        let (address, text) = self.address_written(value)?;
+        let of = value.span.text(self.source);
+        let of = if of.len() <= 60 && !of.contains('\n') { of.to_string() } else { "a value in memory".to_string() };
+        let text = text.unwrap_or_else(|| "&xs[i]".to_string());
+        Some(super::check::Copied { of, address, write: format!("write let {name} = {text}") })
+    }
+
+    /// What a loop walks the elements of: a slice, a pointer to an array,
+    /// a terminated array, and a fixed array that lies in memory, as the
+    /// `*[N]T` it is there. With the element's type, whether the elements
+    /// are written through it, and the length a `*[N]T` has.
+    pub fn sequence(&mut self, value: Expr) -> (Expr, Option<(TyId, bool, Option<u32>)>) {
+        if value.is_error() {
+            return (value, None);
+        }
+        // (an element or its fallback, `a ?? b`, is a value: it has two places)
+        let value = match (self.types().kind(value.ty()), &value.kind) {
+            (TyKind::Array { .. }, ExprKind::At { address, .. }) if !matches!(address.kind, ExprKind::Checked { .. }) => {
+                let span = value.span;
+                self.address_of(value, span)
+            }
+            _ => value,
+        };
+        let elements = match *self.types().kind(value.ty()) {
+            TyKind::Slice { mutable, of } => Some((of, mutable, None)),
+            TyKind::Terminated { elem } => Some((elem, false, None)),
+            TyKind::Pointer { mutable, to } => match *self.types().kind(to) {
+                TyKind::Array { len, elem } => Some((elem, mutable, Some(len))),
+                _ => None,
+            },
+            _ => None,
+        };
+        (value, elements)
     }
 
     /// `a ?? b`: the element `a` is where its index is in range, and else
@@ -1730,6 +1962,10 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Ident(name) => self.variable_type(&name.text),
             ast::ExprKind::Field { expr, name } => {
                 let of = self.part_type(*expr)?;
+                // (a slice's address is where its elements are)
+                if let (TyKind::Slice { mutable, of }, "ptr") = (self.types().kind(of), name.text.as_str()) {
+                    return self.types().many_of(*mutable, *of);
+                }
                 let index = self.types().field_named(of, &name.text)?;
                 Some(self.types().fields(of)?[index].ty)
             }
