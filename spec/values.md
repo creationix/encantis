@@ -7657,6 +7657,715 @@ test "t" {
 }
 ```
 
+## Receivers, hints and places, as the fuzzer found them
+
+The receiver of a method call that is written as a set (an array written out, an `if`) is first what it is by itself, as a member wins; where its members do not agree by themselves it is what the function's first parameter makes of it, and what is wrong with it by itself is said only where that parameter does not take it either. Each element that is a constant and does not fit the type the others agree on says so, with the element that decided the type, a def written as its value. Each branch that does not fit says so. A number for a struct or an array is said inside the parentheses around it. A literal with more fields than its type has says that before a field given twice. Of the literals in the branches of an `if` that are too large for an `i32`, the first written is named.
+
+```ents
+type P4 = (x: i32, y: u16, w: u8)
+func f9(c: bool, i: u32) -> i16 {
+  let (v24, v25, v26) = if c { P4() } else { (x: 1, y: 4, w: i) }
+  return 7
+}
+```
+
+```errors
+P4 expects 3 fields, got 0: no value for x, y and w
+cannot convert P4 to (x: i32, y: u16, w: u32) implicitly: convert its fields
+```
+
+```ents
+type P2 = ((u8, f64), bool)
+func f4(c: bool, i: u32) -> u32 {
+  let v = if c { P2() } else { ((i, 1.0), true) }
+  return 1
+}
+```
+
+```errors
+P2 expects 2 fields, got 0
+cannot convert P2 to ((u32, f64), bool) implicitly: convert its fields
+```
+
+```ents
+type Vec2 = (x: i8, scale: f32)
+func f() -> bool {
+  let v = Vec2().scale()
+  return v
+}
+```
+
+```errors
+Vec2 expects 2 fields, got 0: no value for x and scale
+```
+
+```ents
+type P1 = (f64, u16, i8)
+func f4(c: bool, i: u32) -> P1 => if c { P1(1.0) } elif i > 2 { (1.0, 2, 3) } else { (2.0, 3, 4) }
+```
+
+```errors
+P1 expects 3 fields, got 1
+```
+
+```ents
+def k1 = 0xC:u16
+func f9() -> u32 {
+  let v41 = [4294967295, k1]
+  return 1
+}
+```
+
+```errors
+array elements must agree (widen the other element or give this element a type): cannot assign int(4294967295) to u16
+```
+
+```ents
+def k2 = sizeof(u32)
+func f() -> u32 {
+  let v36 = [9223372036854775807, 1, k2]
+  return 1
+}
+```
+
+```errors
+array elements must agree (widen the other element or give this element a type): cannot assign int(9223372036854775807) to u32
+```
+
+```ents
+def k = 12:u16
+func f() -> u32 {
+  let v = [70000, k]
+  return 1
+}
+```
+
+```errors
+array elements must agree (widen 12:u16 or give this element a type): cannot assign int(70000) to u16
+```
+
+```ents
+def a = 3:u16
+def b = a
+func f() -> u32 {
+  let v = [70000, b]
+  return 1
+}
+```
+
+```errors
+array elements must agree (widen 3:u16 or give this element a type): cannot assign int(70000) to u16
+```
+
+```ents
+def a = 3:u16
+def b = a + 1
+func f() -> u32 {
+  let v = [70000, b]
+  return 1
+}
+```
+
+```errors
+array elements must agree (widen the other element or give this element a type): cannot assign int(70000) to u16
+```
+
+```ents
+func f(a3: i16) -> i16 {
+  let g1 = [4, -2147483648 & 1, a3]
+  return g1[0]
+}
+```
+
+```errors
+array elements must agree (widen a3 or give this element a type): cannot assign int(-2147483648) to i16
+```
+
+```ents
+func f(a: i8) -> i8 {
+  let v20 = [1 + a, 1 & 1000]
+  return v20[1]
+}
+```
+
+```errors
+array elements must agree (widen the other element or give this element a type): cannot assign int(1000) to i8
+```
+
+```ents
+func f7(n: u32) -> u32 {
+  let v15 = [-2147483648, n]
+  return v15[0]
+}
+```
+
+```errors
+array elements must agree (widen n or give this element a type): cannot assign int(-2147483648) to u32
+```
+
+```ents
+func f(r14: u8) -> i32 {
+  let v15: [3]i32 = [2147483647, 2147483647, r14]
+  return v15[0]
+}
+```
+
+```errors
+array elements must agree (widen r14 or give this element a type): cannot assign int(2147483647) to u8
+array elements must agree (widen r14 or give this element a type): cannot assign int(2147483647) to u8
+```
+
+```ents
+func f(r14: u8) -> i32 {
+  let v15 = [300, r14, 301, 1 + 400, -(500)]
+  return v15[0]
+}
+```
+
+```errors
+array elements must agree (widen r14 or give this element a type): cannot assign int(300) to u8
+array elements must agree (widen r14 or give this element a type): cannot assign int(301) to u8
+array elements must agree (widen r14 or give this element a type): cannot assign int(401) to u8
+array elements must agree (widen r14 or give this element a type): cannot assign int(-500) to u8
+```
+
+```ents
+func f(r14: u8) -> u8 {
+  let v15 = if r14 > 1 { r14 } elif r14 > 0 { 300 } else { 301 }
+  return v15
+}
+```
+
+```errors
+cannot assign int(300) to u8
+cannot assign int(301) to u8
+```
+
+```ents
+func f(r: u8, c: bool) -> u8 {
+  let v = [(r, 300), (r, r), (301, 302)]
+  return v[0].0
+}
+```
+
+```errors
+cannot assign int(300) to u8
+cannot assign int(301) to u8
+cannot assign int(302) to u8
+```
+
+```ents
+def k = (2:u16)
+func f() -> u32 {
+  let v = [70000, k]
+  return 1
+}
+```
+
+```errors
+array elements must agree (widen (2:u16) or give this element a type): cannot assign int(70000) to u16
+```
+
+```ents
+def k = 2:u16
+func f() -> u32 {
+  let k = 3:u16
+  let v = [70000, k]
+  return 1
+}
+```
+
+```errors
+'k' is already declared in this scope (first declared at 1:5)
+array elements must agree (widen 2:u16 or give this element a type): cannot assign int(70000) to u16
+```
+
+```ents
+func f(p: (x: u16, y: u8)) -> u32 {
+  let v = [70000, p.x, 70001]
+  let w = [300, p.y, 1 << 9]
+  return 1
+}
+```
+
+```errors
+array elements must agree (widen p.x or give this element a type): cannot assign int(70000) to u16
+array elements must agree (widen p.x or give this element a type): cannot assign int(70001) to u16
+array elements must agree (widen p.y or give this element a type): cannot assign int(300) to u8
+array elements must agree (widen p.y or give this element a type): cannot assign int(512) to u8
+```
+
+```ents
+global g: [2]u8 = [1, 2]
+def i = 1
+func f() -> u32 {
+  let w = [300, g[i]]
+  return 1
+}
+```
+
+```errors
+array elements must agree (widen g[1] or give this element a type): cannot assign int(300) to u8
+```
+
+```ents
+func f7(a8: (hi: u32, x: i8, y: u16), a9: (f64, u32)) -> u32 => a8.hi
+func e10(c: bool) -> u32 {
+  return if c { (1:u32, 1, 1) } else { (x: 9:i8, y: 0:u16, hi: 1:u32) }.f7((1.0, 8))
+}
+test "t" { assert e10(true) == 1 }
+```
+
+```ents
+type P3 = [2](h: bool, lo: i8, hi: f32)
+func f25(a26: P3, a27: (u8, u8)) -> i8 => a26[0].lo + a26[1].lo
+export func e29() -> i8 {
+  return ([(false, -11, -3.0), (lo: 1:i8, hi: 1.0:f32, h: false)]).f25((0, 5:u8))
+}
+test "t" { assert e29() == -10 }
+```
+
+```ents
+type P1 = (lo: i32, hi: i32, x: i32)
+func f10(a11: P1, a12: u32) -> i32 => a11.lo + a11.x
+func f13(v15: i32, c: bool, d: bool) -> i32 {
+  return (if c { (hi: v15, x: v15, lo: v15) } elif d { (lo: 6, hi: 2147483647, x: 8) } else { (lo: v15, hi: v15, x: 0xFF:u8) }).f10(2)
+}
+test "t" { assert f13(1, false, true) == 14  assert f13(1, false, false) == 256 }
+```
+
+```ents
+type Vec2 = (x: i8, scale: f32)
+func scale(v: Vec2) -> f32 => v.scale
+func f(c: bool) -> f32 => (if c { (1, 2.0) } else { (3, 4.0) }).scale()
+test "t" { assert f(true) == 2.0 }
+```
+
+```ents
+type Vec2 = (x: i8, scale: f32)
+func scale(v: Vec2) -> f32 => v.scale
+func f(c: bool) -> f32 => (if c { (x: 1, scale: 2.0) } else { (x: 3, scale: 4.0) }).scale()
+```
+
+```errors
+cannot call non-function type: float(2|4) ('scale' is a field here, and a field wins over the function 'scale': write scale(...))
+```
+
+```ents
+type Vec2 = (x: i8, scale: f32)
+func scale(v: Vec2) -> f32 => v.scale
+func f(c: bool) -> f32 => (if c { (x: 1, scale: 2.0) } else { (scale: 4.0, x: 3) }).scale()
+test "t" { assert f(false) == 4.0 }
+```
+
+```ents
+func wide(a: u16) -> u16 => a
+func f(c: bool, r: u8) -> u16 => (if c { r } else { 300 }).wide()
+test "t" { assert f(false, 1) == 300 }
+```
+
+```errors
+cannot assign int(300) to u8
+```
+
+```ents
+func sum(a: [2]u16) -> u16 => a[0] + a[1]
+func f(r: u8) -> u16 => [r, 300].sum()
+test "t" { assert f(1) == 301 }
+```
+
+```errors
+array elements must agree (widen r or give this element a type): cannot assign int(300) to u8
+```
+
+```ents
+type P = (x: u8, y: u8)
+func sum(a: [2]P) -> u8 => a[0].x + a[1].y
+func f(r: u8) -> u8 => [(r, 300), (y: r, x: r)].sum()
+```
+
+```errors
+cannot assign int(300) to u8
+```
+
+```ents
+type P = (x: u8, y: u8)
+func sum(a: [2]P) -> u8 => a[0].x + a[1].y
+func f(r: u8) -> u8 => [(r, r), (y: r, x: r), 5].sum()
+```
+
+```errors
+elements have different types: (u8, u8), (y: u8, x: u8) and int(5) (cast one explicitly)
+```
+
+```ents
+type P = (x: u8, y: u8)
+func sum(a: [2]P) -> u8 => a[0].x + a[1].y
+func f(r: u8, c: bool) -> u8 => [(r, r), if c { (y: r, x: r) } else { (r, 1) }].sum()
+test "t" { assert f(2, false) == 3 }
+```
+
+```ents
+type P = (x: u8, y: u8)
+func sum(a: [2]P, b: u8) -> u8 => a[0].x + a[1].y + b
+func f(r: u8, c: bool) -> u8 => [(r, r), (y: r, x: r)].sum([(r, r), (y: 1, x: 2)].sum(1))
+test "t" { assert f(2, false) == 8 }
+```
+
+```ents
+type P = (x: u8, y: u8)
+func len(a: [2]P) -> u8 => a[0].x
+func f(r: u8) -> u32 => [(r, r), (y: r, x: r)].len()
+```
+
+```errors
+cannot call non-function type: u32 ('len' is a field here, and a field wins over the function 'len': write len(...))
+```
+
+```ents
+type P = (x: u8, y: u8)
+func len(a: [2]P) -> u8 => a[0].x
+func f(r: u8) -> u32 => [(r, r), (r, r)].len()
+```
+
+```errors
+cannot call non-function type: u32 ('len' is a field here, and a field wins over the function 'len': write len(...))
+```
+
+```ents
+func sum(a: [2]u16) -> u16 => a[0] + a[1]
+func f(r: u8, q: i8) -> u16 => [r, q].sum()
+```
+
+```errors
+elements have different types: i8 and u8 (write a cast, as in x as T)
+```
+
+```ents
+global g7: (x: i32) = (x: 6, x: 6)
+```
+
+```errors
+(x: i32) expects 1 field, got 2
+```
+
+```ents
+type P2 = ((lo: u32, hi: u32), i8)
+func f8() {
+  let (v12, v13): P2 = ((lo: 1, hi: 1, lo: 1), 1)
+}
+```
+
+```errors
+(lo: u32, hi: u32) expects 2 fields, got 3
+```
+
+```ents
+global g7: (x: i32, y: i32) = (x: 6, x: 6)
+```
+
+```errors
+(x: i32, y: i32): field 'x' is given twice
+```
+
+```ents
+global g7: (x: i32, y: i32) = (x: 6, y: 1, x: 6)
+```
+
+```errors
+(x: i32, y: i32) expects 2 fields, got 3
+```
+
+```ents
+func f(p: (x: i32)) -> i32 => p.x
+func g() -> i32 => f((x: 1, x: 2))
+```
+
+```errors
+argument 1: (x: i32) expects 1 field, got 2
+```
+
+```ents
+type P = (x: i32)
+func g() -> i32 => P(x: 1, x: 2).x
+```
+
+```errors
+P expects 1 field, got 2
+```
+
+```ents
+type P = (x: i32, y: i32)
+func h(c: bool) -> P {
+  let w: P = if c { (y: 1, x: 4294967295) } else { (3, 4) }
+  return w
+}
+```
+
+```errors
+4294967295 doesn't fit i32
+```
+
+```ents
+func h(c: bool) -> i32 {
+  let (a, _) = if c { (1, 12) } else { (-7, 4294967295) }
+  return a
+}
+```
+
+```errors
+4294967295 doesn't fit i32: write the type it is used as, 4294967295:u32 or 4294967295:i64
+```
+
+```ents
+func h(c: bool) -> i32 {
+  let (a, b) = if c { (1, 12) } else { (-7, 4294967295) }
+  return a
+}
+```
+
+```errors
+4294967295 doesn't fit i32: write the type it is used as, 4294967295:u32 or 4294967295:i64
+```
+
+```ents
+func h(c: bool) -> i32 {
+  let b = if c { 12 } else { 4294967295 }
+  return 1
+}
+```
+
+```errors
+4294967295 doesn't fit i32: write the type it is used as, 4294967295:u32 or 4294967295:i64
+```
+
+```ents
+func h(c: bool) -> i32 {
+  let b = (1, 4294967295)
+  let d = [1, 4294967295]
+  return 1
+}
+```
+
+```errors
+4294967295 doesn't fit i32: write the type it is used as, 4294967295:u32 or 4294967295:i64
+4294967295 doesn't fit i32: write the type it is used as, 4294967295:u32 or 4294967295:i64
+```
+
+```ents
+global g4: u32 = 3
+func f9() {
+  let v16: (u32, u64) = (1 as u8)
+}
+```
+
+```errors
+cannot assign u8 to (u32, u64)
+```
+
+```ents
+global g4: u32 = 3
+func f9() {
+  let v14: (u32, i16) = (g4)
+}
+```
+
+```errors
+cannot assign u32 to (u32, i16)
+```
+
+```ents
+global g4: u32 = 3
+func f9() {
+  let v15: (u32, i16) = ((g4))
+}
+```
+
+```errors
+cannot assign u32 to (u32, i16)
+```
+
+```ents
+global g4: u32 = 3
+func f9() {
+  let v17: [2]u32 = (g4)
+}
+```
+
+```errors
+cannot assign u32 to [2]u32
+```
+
+```ents
+global g4: u32 = 3
+func f9() {
+  let v19: (u32, i16) = g4
+  let v20: (u32, i16) = (g4 + 1)
+  let v21: (u32, i16) = (1)
+  let v22: (u32, i16) = (1.5)
+}
+```
+
+```errors
+cannot assign u32 to (u32, i16)
+cannot assign u32 to (u32, i16)
+cannot assign int(1) to (u32, i16)
+cannot assign float(1.5) to (u32, i16)
+```
+
+```ents
+func h(c: bool) -> (u8, u8) {
+  let w: (u8, u8) = if c { (1, 300) } else { (3, 4) }
+  return w
+}
+```
+
+```errors
+cannot assign int(300|4) to u8
+```
+
+```ents
+func h(c: bool) -> i64 {
+  let w: (i64, i32) = if c { (1, 4294967295) } else { (3, 9223372036854775808) }
+  return w.0
+}
+```
+
+```errors
+cannot assign int(4294967295|9223372036854775808) to i32: write a type
+```
+
+```ents
+func h(c: bool) -> i32 {
+  let w: [2]i32 = if c { [1, 4294967295] } else { [3, 4294967296] }
+  return w[0]
+}
+```
+
+```errors
+4294967295 doesn't fit i32
+```
+
+```ents
+type P = (x: i32, y: i32)
+func k(p: P) -> i32 => p.x
+func h(c: bool) -> i32 => k(if c { (y: 1, x: 4294967295) } else { (3, 4) })
+```
+
+```errors
+argument 1: 4294967295 doesn't fit i32
+```
+
+```ents
+type P = (x: i32, y: i32)
+func k(p: P) -> i32 => p.x
+func h(c: bool) -> i32 => k((y: 1, x: 4294967295))
+```
+
+```errors
+4294967295 doesn't fit i32
+```
+
+```ents
+type P = (x: i32, y: i32)
+func k(p: P) -> i32 => p.x
+func h(c: bool) -> i32 => k((y: 1, x: 2.5))
+```
+
+```errors
+cannot assign float(2.5) to i32
+```
+
+```ents
+type P = (x: i32, y: u8)
+func k(p: P) -> i32 => p.x
+func h(c: u64) -> i32 => k((y: 300, x: 1))
+```
+
+```errors
+cannot assign int(300) to u8
+```
+
+```ents
+type P = (x: i32, y: u8)
+func k(p: P) -> i32 => p.x
+func h(c: bool) -> i32 => k(if c { (y: 300, x: 1) } else { (1, 2) })
+```
+
+```errors
+argument 1: cannot assign int(300|2) to u8
+```
+
+```ents
+type P = (x: i32, y: u8)
+func k(p: P) -> i32 => p.x
+func h(c: bool, d: u64) -> i32 => k(if c { (4294967295, 2) } else { (1, 2) })
+```
+
+```errors
+argument 1: 4294967295 doesn't fit i32
+```
+
+```ents
+func h(c: bool) -> i32 {
+  let w: (i32, i32) = if c { (1, 4294967295) } else { (4294967296, 3) }
+  return w.0
+}
+```
+
+```errors
+4294967295 doesn't fit i32
+```
+
+```ents
+func h(c: bool) -> i32 {
+  let w: [2]i32 = [4294967295, 4294967296]
+  let v: (i32, i32) = (4294967295, 4294967296)
+  return w[0]
+}
+```
+
+```errors
+4294967295 doesn't fit i32
+4294967295 doesn't fit i32
+4294967296 doesn't fit i32
+```
+
+```ents
+func h(c: bool) -> i32 {
+  let w: i32 = if c { 4294967295 } else { 4294967296 }
+  return w
+}
+```
+
+```errors
+4294967295 doesn't fit i32
+```
+
+```ents
+type P = (x: u8, y: u8)
+func pick(a: P, c: bool) -> u8 => a.x
+func f(r: u8, c: bool) -> u8 {
+  return (if c { (r, 1) } else { (y: r, x: r) }).pick(c)
+}
+```
+
+```ents
+type P = (x: u8, y: u8)
+func f(r: u8, c: bool) -> u8 {
+  if c { let t: [2]P = [(r, r), (y: r, x: r)] }
+  return 1
+}
+```
+
+```ents
+type P = (x: u8, y: u8)
+func f(r: u8, c: bool) -> u8 {
+  let t: [2]P = [(r, r), (y: r, x: r)]
+  return t[0].x
+}
+```
+
 ## The registers of a signature
 
 The parameters of a function are at most 1000 registers, and so are its results, said at the parameter or the result that goes over; an inline function's too.

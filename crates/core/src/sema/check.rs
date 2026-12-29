@@ -359,6 +359,12 @@ pub(super) struct Checker<'a> {
     /// Whether the statement being checked traps wherever it runs: an
     /// integer divided by a constant zero. Nothing is reached past it.
     pub trapped: bool,
+    /// Whether the layout an expression is given is only for a set that
+    /// does not agree by itself: the receiver of a method call is what it
+    /// is alone, and where it is nothing alone, what the function's first
+    /// parameter makes of it (`agree`). `met`: a set took the layout.
+    pub alone_first: bool,
+    pub met_layout: bool,
     /// A function of the module as a message shows its type:
     /// `func(a: u8) -> bool`
     pub func_shown: HashMap<u32, String>,
@@ -434,6 +440,8 @@ impl<'a> Checker<'a> {
             exact: false,
             assigned_root: None,
             trapped: false,
+            alone_first: false,
+            met_layout: false,
             func_shown: HashMap::new(),
             let_values: HashMap::new(),
             locals: Vec::new(),
@@ -2079,7 +2087,10 @@ impl<'a> Checker<'a> {
         for &stmt in stmts {
             // (one that traps in the condition of an if traps past the if)
             let around = std::mem::take(&mut self.trapped);
+            // (a statement in a receiver is no part of the receiver)
+            let alone_first = std::mem::take(&mut self.alone_first);
             self.statement(stmt, &mut out);
+            self.alone_first = alone_first;
             if self.trapped {
                 self.state = None;
             }

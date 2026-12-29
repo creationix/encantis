@@ -279,6 +279,8 @@ impl<'a> Checker<'a> {
                 None
             }
             LitSet::Ints(_) if types.is_float(want) => Some((at, format!("integer literal at {to}: {}", as_floats(value)))),
+            // (a number for a struct or an array is said inside the parentheses around it)
+            _ if self.is_compound(want) => Some((ungrouped(self.source, value.span), format!("cannot assign {} to {to}", set.show()))),
             _ => cannot(),
         }
     }
@@ -286,7 +288,7 @@ impl<'a> Checker<'a> {
     /// What to write for a literal too large for the `i32` it gets by
     /// default: it with a type that holds every value of the constant, and
     /// that its place takes. Nothing where no type is sure to do.
-    fn type_for_large(&self, n: &BigInt, values: &[BigInt], part: bool, taken: Taken) -> String {
+    pub(super) fn type_for_large(&self, n: &BigInt, values: &[BigInt], part: bool, taken: Taken) -> String {
         if matches!(taken, Taken::Nothing) {
             return String::new();
         }
@@ -798,7 +800,10 @@ impl<'a> Checker<'a> {
     /// false, if the two differ (`&&`, `||`, `!`).
     pub fn infer(&mut self, id: ExprId) -> Expr {
         self.deeper(1);
+        // (what is given no layout gives none of a receiver's on)
+        let alone_first = std::mem::take(&mut self.alone_first);
         let value = self.infer_unseen(id);
+        self.alone_first = alone_first;
         self.shallower(1);
         self.saw(id, &value);
         value
@@ -1936,14 +1941,6 @@ impl<'a> Checker<'a> {
     /// 4.9). What is said of the call is said at the method's name.
     fn method_call(&mut self, receiver: ExprId, name: &ast::Name, args: &[ast::Arg], span: Span) -> Expr {
         let at = name.span.start;
-        // (the receiver is in the name after the dot, which is in the call)
-        self.deeper(1);
-        let value = self.infer(receiver);
-        self.shallower(1);
-        if is_primitive(&name.text) {
-            self.unsupported(span, "a view of memory as a type");
-            return Expr::error(span);
-        }
         // The function, or what has its name in its place: a variable hides
         // a function, and nothing hides a builtin
         let nested = self.lookup_nested(&name.text);
@@ -1954,6 +1951,29 @@ impl<'a> Checker<'a> {
             None if local.is_some() => None,
             None => self.visible_symbol(&name.text),
         };
+        // A member wins, so the receiver is first what it is by itself. A
+        // set that is nothing by itself (an array written out, the
+        // branches of an `if`) may still be what the function's first
+        // parameter takes, as it is where it is written as the argument
+        let first = match symbol {
+            Some(Symbol::Func(id)) if !is_primitive(&name.text) => self.funcs[id.0 as usize].params.first().copied(),
+            _ => None,
+        };
+        let first = first.filter(|_| self.written_set(receiver));
+        // (the receiver is in the name after the dot, which is in the call)
+        self.deeper(1);
+        let around = (std::mem::replace(&mut self.alone_first, first.is_some()), std::mem::replace(&mut self.met_layout, false));
+        let value = match first {
+            Some(first) => self.infer_with(receiver, Some(first)),
+            None => self.infer(receiver),
+        };
+        let met_layout = std::mem::replace(&mut self.met_layout, around.1);
+        self.alone_first = around.0;
+        self.shallower(1);
+        if is_primitive(&name.text) {
+            self.unsupported(span, "a view of memory as a type");
+            return Expr::error(span);
+        }
         let hidden = match (local, symbol) {
             (Some((local, param)), _) => Some((if param { "parameter" } else { "variable" }, self.show(self.locals[local.0 as usize].ty))),
             (None, Some(Symbol::Global(id))) => Some(("global", self.show(self.globals[id.0 as usize].ty))),
@@ -1965,15 +1985,18 @@ impl<'a> Checker<'a> {
             Some(Symbol::Func(id)) => Some(id),
             _ => None,
         };
-        // A member wins: a field that is called is still the field
-        let member = match value.ty {
-            Ty::Is(ty) => match self.types().kind(ty) {
-                TyKind::Tuple(fields) => fields.iter().any(|f| f.name.as_deref() == Some(&name.text)),
-                TyKind::Array { .. } => name.text == "len" || name.text == "ptr",
-                _ => false,
-            },
-            Ty::Lit(_) => false,
-        };
+        // A member wins: a field that is called is still the field (of a
+        // receiver that is refused nothing more is said)
+        let member = !met_layout
+            && !value.refused()
+            && match value.ty {
+                Ty::Is(ty) => match self.types().kind(ty) {
+                    TyKind::Tuple(fields) => fields.iter().any(|f| f.name.as_deref() == Some(&name.text)),
+                    TyKind::Array { .. } => name.text == "len" || name.text == "ptr",
+                    _ => false,
+                },
+                Ty::Lit(_) => false,
+            };
         if member {
             let field = self.field(value, name, Span::new(span.start, name.span.end));
             if !field.is_error() {
@@ -2540,14 +2563,17 @@ impl<'a> Checker<'a> {
             self.error(at, format!("branches have different types: {} ({fix})", listed(shown)));
             return None;
         };
+        // (each member that does not fit says so)
+        let mut refused = false;
         for member in members.iter_mut() {
             let span = member.span;
             let value = std::mem::replace(&mut **member, Expr::error(span));
             let value = self.joined(value, agreed);
-            if value.is_error() {
-                return None;
-            }
+            refused |= value.is_error();
             **member = value;
+        }
+        if refused {
+            return None;
         }
         Some(is(agreed))
     }
@@ -2592,7 +2618,7 @@ fn settle_branches(value: &mut Expr, ty: &Ty) {
 
 /// Where an expression starts inside the parentheses around the whole of
 /// it: `((a + b))` starts at `a`, and `(a) + b` where it is written.
-fn ungrouped(source: &str, span: Span) -> u32 {
+pub(super) fn ungrouped(source: &str, span: Span) -> u32 {
     let bytes = source.as_bytes();
     let (mut start, mut end) = (span.start as usize, (span.end as usize).min(bytes.len()));
     loop {
@@ -2698,7 +2724,7 @@ fn operators_of(e: &Expr, out: &mut Vec<&'static str>) {
 /// The first literal of an expression that an `i32` cannot hold and an
 /// `i64` can, where it is, and whether it is a part of the value (not an
 /// operand it is computed from).
-fn large_leaf(types: &Types, value: &Expr, part: bool) -> Option<(BigInt, u32, bool)> {
+pub(super) fn large_leaf(types: &Types, value: &Expr, part: bool) -> Option<(BigInt, u32, bool)> {
     if !matches!(value.ty, Ty::Lit(_)) {
         return None;
     }

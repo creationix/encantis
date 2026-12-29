@@ -505,6 +505,10 @@ impl Gen<'_> {
 
     fn name(&mut self, prefix: &str) -> String {
         self.names += 1;
+        // (f32 and i8 are types, and no name of anything else)
+        if matches!(self.names, 8 | 16 | 32 | 64) {
+            self.names += 1;
+        }
         format!("{prefix}{}", self.names)
     }
 

@@ -3232,3 +3232,333 @@ test "t" {
   let v = (1, 2)
   assert v.0 == 1
 }
+--- ve-9c1
+type P4 = (x: i32, y: u16, w: u8)
+func f9(c: bool, i: u32) -> i16 {
+  let (v24, v25, v26) = if c { P4() } else { (x: 1, y: 4, w: i) }
+  return 7
+}
+--- ve-9c2
+type P2 = ((u8, f64), bool)
+func f4(c: bool, i: u32) -> u32 {
+  let v = if c { P2() } else { ((i, 1.0), true) }
+  return 1
+}
+--- ve-9c4
+type Vec2 = (x: i8, scale: f32)
+func f() -> bool {
+  let v = Vec2().scale()
+  return v
+}
+--- ve-9c7
+type P1 = (f64, u16, i8)
+func f4(c: bool, i: u32) -> P1 => if c { P1(1.0) } elif i > 2 { (1.0, 2, 3) } else { (2.0, 3, 4) }
+--- ve-10h1
+def k1 = 0xC:u16
+func f9() -> u32 {
+  let v41 = [4294967295, k1]
+  return 1
+}
+--- ve-10h2
+def k2 = sizeof(u32)
+func f() -> u32 {
+  let v36 = [9223372036854775807, 1, k2]
+  return 1
+}
+--- ve-10h3
+def k = 12:u16
+func f() -> u32 {
+  let v = [70000, k]
+  return 1
+}
+--- ve-10h4
+def a = 3:u16
+def b = a
+func f() -> u32 {
+  let v = [70000, b]
+  return 1
+}
+--- ve-10h5
+def a = 3:u16
+def b = a + 1
+func f() -> u32 {
+  let v = [70000, b]
+  return 1
+}
+--- ve-10h6
+func f(a3: i16) -> i16 {
+  let g1 = [4, -2147483648 & 1, a3]
+  return g1[0]
+}
+--- ve-10h7
+func f(a: i8) -> i8 {
+  let v20 = [1 + a, 1 & 1000]
+  return v20[1]
+}
+--- ve-10h8
+func f7(n: u32) -> u32 {
+  let v15 = [-2147483648, n]
+  return v15[0]
+}
+--- ve-10h9
+func f(r14: u8) -> i32 {
+  let v15: [3]i32 = [2147483647, 2147483647, r14]
+  return v15[0]
+}
+--- ve-10h10
+func f(r14: u8) -> i32 {
+  let v15 = [300, r14, 301, 1 + 400, -(500)]
+  return v15[0]
+}
+--- ve-10h11
+func f(r14: u8) -> u8 {
+  let v15 = if r14 > 1 { r14 } elif r14 > 0 { 300 } else { 301 }
+  return v15
+}
+--- ve-10h12
+func f(r: u8, c: bool) -> u8 {
+  let v = [(r, 300), (r, r), (301, 302)]
+  return v[0].0
+}
+--- ve-10h13
+def k = (2:u16)
+func f() -> u32 {
+  let v = [70000, k]
+  return 1
+}
+--- ve-10h14
+def k = 2:u16
+func f() -> u32 {
+  let k = 3:u16
+  let v = [70000, k]
+  return 1
+}
+--- ve-10h15
+func f(p: (x: u16, y: u8)) -> u32 {
+  let v = [70000, p.x, 70001]
+  let w = [300, p.y, 1 << 9]
+  return 1
+}
+--- ve-10h16
+global g: [2]u8 = [1, 2]
+def i = 1
+func f() -> u32 {
+  let w = [300, g[i]]
+  return 1
+}
+--- ve-11m1
+func f7(a8: (hi: u32, x: i8, y: u16), a9: (f64, u32)) -> u32 => a8.hi
+func e10(c: bool) -> u32 {
+  return if c { (1:u32, 1, 1) } else { (x: 9:i8, y: 0:u16, hi: 1:u32) }.f7((1.0, 8))
+}
+test "t" { assert e10(true) == 1 }
+--- ve-11m2
+type P3 = [2](h: bool, lo: i8, hi: f32)
+func f25(a26: P3, a27: (u8, u8)) -> i8 => a26[0].lo + a26[1].lo
+export func e29() -> i8 {
+  return ([(false, -11, -3.0), (lo: 1:i8, hi: 1.0:f32, h: false)]).f25((0, 5:u8))
+}
+test "t" { assert e29() == -10 }
+--- ve-11m3
+type P1 = (lo: i32, hi: i32, x: i32)
+func f10(a11: P1, a12: u32) -> i32 => a11.lo + a11.x
+func f13(v15: i32, c: bool, d: bool) -> i32 {
+  return (if c { (hi: v15, x: v15, lo: v15) } elif d { (lo: 6, hi: 2147483647, x: 8) } else { (lo: v15, hi: v15, x: 0xFF:u8) }).f10(2)
+}
+test "t" { assert f13(1, false, true) == 14  assert f13(1, false, false) == 256 }
+--- ve-11m4
+type Vec2 = (x: i8, scale: f32)
+func scale(v: Vec2) -> f32 => v.scale
+func f(c: bool) -> f32 => (if c { (1, 2.0) } else { (3, 4.0) }).scale()
+test "t" { assert f(true) == 2.0 }
+--- ve-11m5
+type Vec2 = (x: i8, scale: f32)
+func scale(v: Vec2) -> f32 => v.scale
+func f(c: bool) -> f32 => (if c { (x: 1, scale: 2.0) } else { (x: 3, scale: 4.0) }).scale()
+--- ve-11m6
+type Vec2 = (x: i8, scale: f32)
+func scale(v: Vec2) -> f32 => v.scale
+func f(c: bool) -> f32 => (if c { (x: 1, scale: 2.0) } else { (scale: 4.0, x: 3) }).scale()
+test "t" { assert f(false) == 4.0 }
+--- ve-11m7
+func wide(a: u16) -> u16 => a
+func f(c: bool, r: u8) -> u16 => (if c { r } else { 300 }).wide()
+test "t" { assert f(false, 1) == 300 }
+--- ve-11m8
+func sum(a: [2]u16) -> u16 => a[0] + a[1]
+func f(r: u8) -> u16 => [r, 300].sum()
+test "t" { assert f(1) == 301 }
+--- ve-11m9
+type P = (x: u8, y: u8)
+func sum(a: [2]P) -> u8 => a[0].x + a[1].y
+func f(r: u8) -> u8 => [(r, 300), (y: r, x: r)].sum()
+--- ve-11m10
+type P = (x: u8, y: u8)
+func sum(a: [2]P) -> u8 => a[0].x + a[1].y
+func f(r: u8) -> u8 => [(r, r), (y: r, x: r), 5].sum()
+--- ve-11m11
+type P = (x: u8, y: u8)
+func sum(a: [2]P) -> u8 => a[0].x + a[1].y
+func f(r: u8, c: bool) -> u8 => [(r, r), if c { (y: r, x: r) } else { (r, 1) }].sum()
+test "t" { assert f(2, false) == 3 }
+--- ve-11m12
+type P = (x: u8, y: u8)
+func sum(a: [2]P, b: u8) -> u8 => a[0].x + a[1].y + b
+func f(r: u8, c: bool) -> u8 => [(r, r), (y: r, x: r)].sum([(r, r), (y: 1, x: 2)].sum(1))
+test "t" { assert f(2, false) == 8 }
+--- ve-11m13
+type P = (x: u8, y: u8)
+func len(a: [2]P) -> u8 => a[0].x
+func f(r: u8) -> u32 => [(r, r), (y: r, x: r)].len()
+--- ve-11m14
+type P = (x: u8, y: u8)
+func len(a: [2]P) -> u8 => a[0].x
+func f(r: u8) -> u32 => [(r, r), (r, r)].len()
+--- ve-11m16
+func sum(a: [2]u16) -> u16 => a[0] + a[1]
+func f(r: u8, q: i8) -> u16 => [r, q].sum()
+--- ve-11d1
+global g7: (x: i32) = (x: 6, x: 6)
+--- ve-11d2
+type P2 = ((lo: u32, hi: u32), i8)
+func f8() {
+  let (v12, v13): P2 = ((lo: 1, hi: 1, lo: 1), 1)
+}
+--- ve-11d3
+global g7: (x: i32, y: i32) = (x: 6, x: 6)
+--- ve-11d4
+global g7: (x: i32, y: i32) = (x: 6, y: 1, x: 6)
+--- ve-11d5
+func f(p: (x: i32)) -> i32 => p.x
+func g() -> i32 => f((x: 1, x: 2))
+--- ve-11d6
+type P = (x: i32)
+func g() -> i32 => P(x: 1, x: 2).x
+--- ve-11w1
+type P = (x: i32, y: i32)
+func h(c: bool) -> P {
+  let w: P = if c { (y: 1, x: 4294967295) } else { (3, 4) }
+  return w
+}
+--- ve-11w2
+func h(c: bool) -> i32 {
+  let (a, _) = if c { (1, 12) } else { (-7, 4294967295) }
+  return a
+}
+--- ve-11w3
+func h(c: bool) -> i32 {
+  let (a, b) = if c { (1, 12) } else { (-7, 4294967295) }
+  return a
+}
+--- ve-11w4
+func h(c: bool) -> i32 {
+  let b = if c { 12 } else { 4294967295 }
+  return 1
+}
+--- ve-11w5
+func h(c: bool) -> i32 {
+  let b = (1, 4294967295)
+  let d = [1, 4294967295]
+  return 1
+}
+--- ve-12p1
+global g4: u32 = 3
+func f9() {
+  let v16: (u32, u64) = (1 as u8)
+}
+--- ve-12p2
+global g4: u32 = 3
+func f9() {
+  let v14: (u32, i16) = (g4)
+}
+--- ve-12p3
+global g4: u32 = 3
+func f9() {
+  let v15: (u32, i16) = ((g4))
+}
+--- ve-12p4
+global g4: u32 = 3
+func f9() {
+  let v17: [2]u32 = (g4)
+}
+--- ve-12p6
+global g4: u32 = 3
+func f9() {
+  let v19: (u32, i16) = g4
+  let v20: (u32, i16) = (g4 + 1)
+  let v21: (u32, i16) = (1)
+  let v22: (u32, i16) = (1.5)
+}
+--- ve-12w7
+func h(c: bool) -> (u8, u8) {
+  let w: (u8, u8) = if c { (1, 300) } else { (3, 4) }
+  return w
+}
+--- ve-12w8
+func h(c: bool) -> i64 {
+  let w: (i64, i32) = if c { (1, 4294967295) } else { (3, 9223372036854775808) }
+  return w.0
+}
+--- ve-12w9
+func h(c: bool) -> i32 {
+  let w: [2]i32 = if c { [1, 4294967295] } else { [3, 4294967296] }
+  return w[0]
+}
+--- ve-12w10
+type P = (x: i32, y: i32)
+func k(p: P) -> i32 => p.x
+func h(c: bool) -> i32 => k(if c { (y: 1, x: 4294967295) } else { (3, 4) })
+--- ve-13x1
+type P = (x: i32, y: i32)
+func k(p: P) -> i32 => p.x
+func h(c: bool) -> i32 => k((y: 1, x: 4294967295))
+--- ve-13x2
+type P = (x: i32, y: i32)
+func k(p: P) -> i32 => p.x
+func h(c: bool) -> i32 => k((y: 1, x: 2.5))
+--- ve-13x4
+type P = (x: i32, y: u8)
+func k(p: P) -> i32 => p.x
+func h(c: u64) -> i32 => k((y: 300, x: 1))
+--- ve-13x5
+type P = (x: i32, y: u8)
+func k(p: P) -> i32 => p.x
+func h(c: bool) -> i32 => k(if c { (y: 300, x: 1) } else { (1, 2) })
+--- ve-13x8
+type P = (x: i32, y: u8)
+func k(p: P) -> i32 => p.x
+func h(c: bool, d: u64) -> i32 => k(if c { (4294967295, 2) } else { (1, 2) })
+--- ve-13x9
+func h(c: bool) -> i32 {
+  let w: (i32, i32) = if c { (1, 4294967295) } else { (4294967296, 3) }
+  return w.0
+}
+--- ve-13x11
+func h(c: bool) -> i32 {
+  let w: [2]i32 = [4294967295, 4294967296]
+  let v: (i32, i32) = (4294967295, 4294967296)
+  return w[0]
+}
+--- ve-13x12
+func h(c: bool) -> i32 {
+  let w: i32 = if c { 4294967295 } else { 4294967296 }
+  return w
+}
+--- ve-14y1
+type P = (x: u8, y: u8)
+func pick(a: P, c: bool) -> u8 => a.x
+func f(r: u8, c: bool) -> u8 {
+  return (if c { (r, 1) } else { (y: r, x: r) }).pick(c)
+}
+--- ve-14y2
+type P = (x: u8, y: u8)
+func f(r: u8, c: bool) -> u8 {
+  if c { let t: [2]P = [(r, r), (y: r, x: r)] }
+  return 1
+}
+--- ve-14y3
+type P = (x: u8, y: u8)
+func f(r: u8, c: bool) -> u8 {
+  let t: [2]P = [(r, r), (y: r, x: r)]
+  return t[0].x
+}
