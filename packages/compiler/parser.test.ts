@@ -162,8 +162,10 @@ describe('parser', () => {
       expect(decl.variants.map((v) => source.slice(v.span.start, v.span.start + v.name.length))).toEqual(['North', 'East'])
     })
 
-    test('an enum is declared at module level only, and is not exported', () => {
-      expect(parse('export enum Dir { North }').errors).toHaveLength(1)
+    test('an enum is declared at module level only, and exported by its own name', () => {
+      const [dir] = parse('export enum Dir { North }').module!.decls
+      expect(dir).toMatchObject({ kind: 'EnumDecl', ident: 'Dir', exported: true, span: { start: 0, end: 25 } })
+      expect(parse('export "D" enum Dir { North }').errors).toHaveLength(1)
       expect(parse('func f() { enum Dir { North } }').errors).toHaveLength(1)
       expect(parse('test "t" { enum Dir { North } }').errors).toHaveLength(1)
       expect(parse('enum Color { Rgb() }').errors).toHaveLength(1)

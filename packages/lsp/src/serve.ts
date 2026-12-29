@@ -76,7 +76,7 @@ import { applyRename, planOfField, planRename, type RenamePlan, refusedName } fr
 import { fieldAt, fieldDeclared, fieldLocations, fieldReferences, payloadFieldNamed, rename, renamedAlone, resultReferences, leftOutNameAt, clashingVariantAt, hover as queryHover } from '@encantis/compiler/queries';
 import { fileOf, pathFor, pathOf, sameFileSystem, uriFor, uriOf } from './paths';
 import { literalAt, nameAfter, pieceAt } from './scan';
-import { checkedAlone, exportedAt, type FieldFound, type FileFields, fieldsOf, fieldsTo, type Files, importedIn, importersOf, importsAlone, referencesTo, sameNameIn, type SharedName, sharedNamed, sharedNames } from './shared';
+import { checkedAlone, exportedAt, type FieldFound, type FileFields, fieldsOf, fieldsTo, type Files, importedIn, exportedNameIn, importersOf, importsAlone, referencesTo, sameNameIn, type SharedName, sharedNamed, sharedNames } from './shared';
 import { typeToString } from '@encantis/compiler/types';
 import { branchGroupAt, branchHoverAt, labelAt, type BranchGroup } from '@encantis/compiler/branches';
 
@@ -1229,7 +1229,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const planned = planRename(text, analysis.module, analysis.check, word.start);
     if (!planned) return null;
     if ('refused' in planned) throw refuse(planned.refused);
-    if (planned.alone) throw refuse(renamedAlone(planned.name));
+    if (planned.alone) throw refuse(renamedAlone(planned.name, planned.alone));
     if (analysis.recovered?.unseenNames.has(planned.name)) throw refuse(`'${planned.name}' is also written where the text does not parse yet`);
     return { plan: planned, analysis, document, start: word.start };
   }
@@ -1403,11 +1403,13 @@ export function startServer(connection: Connection, options: ServerOptions = {})
       // A variant is named by a pattern on a value of its enum that another
       // module takes apart: also one whose name an earlier declaration has,
       // which is no symbol of the module (clashingVariantAt)
+      const importers = await importersRenamed(uri, found.start, plan.name, params.newName, renamed.text);
       if (analysis.check.symbols.get(plan.name)?.kind === 'variant' || clashingVariantAt(analysis.module, analysis.check, found.start) !== null) {
-        const elsewhere = await dependentProblem(uri, new Map([[fileOf(uri), renamed.text]]), params.newName, await listed());
+        const edited = new Map([[fileOf(uri), renamed.text], ...importers.map(({ change, text }) => [fileOf(change.textDocument.uri), text] as const)]);
+        const elsewhere = await dependentProblem(uri, edited, params.newName, await listed());
         if (elsewhere) throw refuse(elsewhere);
       }
-      changes = [{ textDocument: { uri, version: version as number | null }, edits: editsOf(analysis.text, renamed) }, ...(await importersRenamed(uri, found.start, plan.name, params.newName, renamed.text))];
+      changes = [{ textDocument: { uri, version: version as number | null }, edits: editsOf(analysis.text, renamed) }, ...importers.map(({ change }) => change)];
     }
     if (documents.get(uri)?.version !== version) throw refuse('The file changed while the rename was checked: try again');
     if (changes.some(({ textDocument: t }) => (documents.get(t.uri)?.version ?? null) !== t.version)) throw refuse('A file changed while the rename was checked: try again');
@@ -1483,50 +1485,42 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   // can't be had (it has another meaning there, or the file doesn't parse).
   // Each goes on working, as the name exported stays, and which ones keep
   // the old name is said. `own`: the text of the file, renamed.
-  async function importersRenamed(uri: string, start: number, name: string, newName: string, own: string): Promise<TextDocumentEdit[]> {
+  async function importersRenamed(uri: string, start: number, name: string, newName: string, own: string): Promise<{ change: TextDocumentEdit; text: string }[]> {
     const files = filesBy(reader());
     const renamed = (await files.shared(uri)).find((s) => s.uri === uri && (s.at === start || s.uses.includes(start)));
     if (!renamed) return [];
-    const changes: TextDocumentEdit[] = [];
+    const changes: { change: TextDocumentEdit; text: string }[] = [];
     const left: string[] = [];
     const stays: string[] = [];
-    // A brand is exported by its own name: each import of it names it anew,
-    // after its own name there is renamed, where that is the same, below
-    const quotes = new Map<string, { text: string; at: number[] }>();
-    if (renamed.byOwnName) {
-      for (const other of await importersOf(files, uri, renamed.exported)) {
-        const text = await files.read(other);
-        if (text === null) continue;
-        const at = (await files.shared(other)).flatMap((s) => (s.exported === renamed.exported && fileOf(s.uri) === fileOf(uri) && s.quoted !== undefined ? [s.quoted + 1] : []));
-        if (at.length > 0) quotes.set(other, { text, at });
-      }
-    }
+    // A type or a variant is exported by its own name: each import of it
+    // names it anew, after its own name there is renamed, where that is the
+    // same, below
+    const quotes = new Map((await exportedNameIn(files, renamed)).map(({ uri: other, text, at }) => [other, { text, at }]));
     for (const { uri: other, text, at: imported } of await sameNameIn(files, renamed)) {
       const document = documents.get(other);
       const analysis: Awaited<ReturnType<typeof closedAnalysis>> = document ? analysisOf(other, text) : await closedAnalysis(other, text);
       const plan = analysis && !analysis.recovered?.unseenNames.has(name) ? planRename(text, analysis.module, analysis.check, imported) : null;
       // A name imported alone is the name exported: it stays, but for a
-      // brand's, whose place in the quotes is one of the plan's
+      // type's or a variant's, whose place in the quotes is one of the plan's
       const edited = plan && !('refused' in plan) && (!plan.alone || renamed.byOwnName) ? applyRename(text, plan, newName, quotes.get(other)?.at) : null;
       // (a file that names it alone checks only with the file renamed)
       const instead = (plan && 'alone' in plan) || renamed.byOwnName ? new Map([[fileOf(uri), own]]) : undefined;
       if (!analysis || !edited || (await renameProblem(other, analysis, edited, newName, name, analysis.alone, instead))) {
-        // (a brand's import by name alone can't keep the old name here)
+        // (such an import of a type can't keep the old name here)
         const alone = plan !== null && 'alone' in plan;
         if (alone && renamed.byOwnName) throw refuse(`'${name}' can't be renamed to '${newName}': ${decodeURIComponent(other.replace(/^.*\//, ''))} imports it by its name alone, and can't have that name for it`);
         (alone ? stays : left).push(other.replace(/^.*\//, ''));
         continue;
       }
       const at = (offset: number) => offsetToPosition(text, offset);
-      changes.push({
-        textDocument: { uri: other, version: document?.version ?? null },
-        edits: edited.edits.map((e) => ({ range: { start: at(e.start), end: at(e.end) }, newText: e.newText })),
-      });
+      const edits = edited.edits.map((e) => ({ range: { start: at(e.start), end: at(e.end) }, newText: e.newText }));
+      changes.push({ change: { textDocument: { uri: other, version: document?.version ?? null }, edits }, text: edited.text });
       quotes.delete(other);
     }
     for (const [other, { text, at }] of quotes) {
       const edits = at.map((start) => ({ range: rangeAt(text, start, name.length), newText: newName }));
-      changes.push({ textDocument: { uri: other, version: documents.get(other)?.version ?? null }, edits });
+      const renamedText = at.reduceRight((t, start) => t.slice(0, start) + newName + t.slice(start + renamed.exported.length), text);
+      changes.push({ change: { textDocument: { uri: other, version: documents.get(other)?.version ?? null }, edits }, text: renamedText });
     }
     for (const [names, why] of [[left, `where it could not be renamed to '${newName}'`], [stays, 'where it is imported by its name alone']] as const) {
       if (names.length === 0) continue;
@@ -2000,7 +1994,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     };
     await add(item.uri, (to) => 'at' in to && to.at === holder.nameAt);
     if (holder.exported === undefined) return found;
-    for (const uri of await importersOf(filesBy(read), item.uri, holder.exported)) {
+    for (const uri of await importersOf(filesBy(read), item.uri, { exported: holder.exported })) {
       await add(uri, (to) => 'uri' in to && to.name === holder.exported && fileOf(to.uri) === own);
     }
     return found;

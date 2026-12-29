@@ -13,13 +13,9 @@ export memory
 
 import "../sha512/sha512" ("sha512")
 
-import "./point" ("base_point" "scalar_mult" "point_add" "point_eq" "point_encode" "point_decode")
+import "./point" ("Point" "base_point" "scalar_mult" "point_add" "point_eq" "point_encode" "point_decode")
 
 import "./scalar" ("sc_reduce" "sc_muladd" "sc_is_canonical")
-
-type Fe = (u64, u64, u64, u64, u64)
-type Point = (x: Fe, y: Fe, z: Fe, t: Fe)
-enum Decoded { Invalid, Valid(Point) }
 
 // The 64 bytes of a signature
 type Signature = (r: [32]u8, s: [32]u8)

@@ -373,8 +373,11 @@ class MetaBuilder {
       } else if (item.item.kind === 'ImportDef') {
         this.collectDef(item.item)
       } else if (item.item.kind === 'TypeDecl') {
-        // A brand of another module is a type of this one, declared here
+        // A type of another module is one of this one, declared here
         this.collectTypeDecl(item.item)
+      } else if (item.item.kind === 'ImportVariant') {
+        const { ident, span } = item.item
+        if (!this.checkResult.leftOut.has(item.item)) this.addVariant(ident, span.start)
       }
     }
   }
@@ -753,7 +756,6 @@ class MetaBuilder {
     const symbolIndex = this.addSymbol(decl.ident, 'type', e.kind === 'enum' ? enumText(e) : sym.type, decl.identSpan.start)
     this.typeRegistry.registerWithSymbol(sym.type, symbolIndex)
     for (const [index, v] of decl.variants.entries()) {
-      const variant = this.checkResult.symbols.get(v.name)
       // One whose name an earlier declaration has is its enum's all the same
       // (queries' clashingVariantAt), and no symbol of the module: its
       // declaration is shown as its enum's variant, as its patterns are
@@ -764,12 +766,19 @@ class MetaBuilder {
         if (hint) hint.declares = true
         continue
       }
-      if (variant?.kind !== 'variant' || this.checkResult.symbolDefOffsets.get(v.name) !== v.span.start) continue
-      // A payload variant as what it is constructed from: (r: u8) -> Color
-      const declared = e.kind === 'enum' ? e.variants[variant.index] : undefined
-      const shown = declared?.fields ? variantSignature(declared, decl.ident) : variant.type
-      this.addSymbol(v.name, 'variant', shown, v.span.start, String(variant.index))
+      this.addVariant(v.name, v.span.start)
     }
+  }
+
+  // A variant declared, or imported, at `at`: one with a payload as what it
+  // is constructed from, (r: u8) -> Color
+  private addVariant(name: string, at: number): void {
+    const variant = this.checkResult.symbols.get(name)
+    if (variant?.kind !== 'variant' || this.checkResult.symbolDefOffsets.get(name) !== at) return
+    const e = unwrap(variant.type)
+    const declared = e.kind === 'enum' ? e.variants[variant.index] : undefined
+    const shown = declared?.fields ? variantSignature(declared, typeToString(variant.type)) : variant.type
+    this.addSymbol(name, 'variant', shown, at, String(variant.index))
   }
 
   private collectDef(decl: AST.DefDecl | AST.ImportDef): void {
@@ -1192,6 +1201,9 @@ class MetaBuilder {
         const symbolIndex = this.symbolIndexByDef.get(item.item.span.start)
         if (symbolIndex !== undefined) this.addHint(this.importedGlobalOffset(item, item.item.ident), item.item.ident.length, this.symbols[symbolIndex].type, symbolIndex)
         if (item.item.type) this.generateHintsForTypeExpr(item.item.type)
+      } else if (item.item.kind === 'ImportVariant') {
+        const symbolIndex = this.symbolIndexByName.get(item.item.ident)
+        if (symbolIndex !== undefined && this.checkResult.symbolDefOffsets.get(item.item.ident) === item.item.span.start) this.addHint(item.item.span.start, item.item.ident.length, this.symbols[symbolIndex].type, symbolIndex)
       }
     }
   }

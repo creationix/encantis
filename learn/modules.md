@@ -38,6 +38,8 @@ test "square_sum" {
 
 A constant is shared the same way: `export def limit = 64` in one file, and `import "./util" ("limit")` in another. It's a number the compiler puts in at each use, so the host sees no export of it.
 
+So is a type: `export type Point = (x: f32, y: f32)`, and `import "./shapes" ("Point")`. An enum's variants are names of their own, so import the ones you build: after `export enum Shape { Dot, Circle(r: f32) }`, `import "./shapes" ("Shape" "Circle")` lets you write `Circle(2.0)`. Taking a `Shape` apart with `if let` needs no import.
+
 To give an import another name, write its declaration after the quoted one: `import "./util" "add" func plus(a: i32, b: i32) -> i32`. The compiler checks the types against what the other file really exports, and a difference is an error at the import.
 
 ## The library

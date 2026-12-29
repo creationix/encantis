@@ -616,7 +616,7 @@ func g() -> u8 => f(mk(1)) + f(gl) + f(Red)
     }
     // A unit variant, where it is declared and where it is a value or a pattern
     for (let n = 0; n < 3; n++) {
-      expect(s.at<Place[]>('onReferences', uri, COLORS, nth('Red', n), { context: { includeDeclaration: false } }).map(at)).toEqual(['3:33', '4:39'])
+      expect((await s.at<Promise<Place[]>>('onReferences', uri, COLORS, nth('Red', n), { context: { includeDeclaration: false } })).map(at)).toEqual(['3:33', '4:39'])
     }
   })
 
@@ -656,13 +656,16 @@ describe('an enum: what the editor says where names meet', () => {
     await s.open(main, mainText)
     const pattern = mainText.indexOf('None = num')
     expect(hovered(s, main, mainText, pattern)).toBe('```encantis\nvariant None: Json = 0\n```')
-    expect(s.at('onDefinition', main, mainText, pattern)).toBeNull()
-    expect(s.at('onReferences', main, mainText, pattern, { context: { includeDeclaration: true } })).toBeNull()
+    // (it is found where the other module declares it, though this one has no name for it)
+    const declared = s.at<Place>('onDefinition', main, mainText, pattern)
+    expect([declared.uri, at(declared)]).toEqual([json, '0:12'])
+    const found = await s.at<Promise<Place[]>>('onReferences', main, mainText, pattern, { context: { includeDeclaration: true } })
+    expect(found.map((p) => [p.uri, at(p)])).toEqual([[json, '0:12'], [main, '2:41']])
     await expect(s.at<Promise<WorkspaceEdit>>('onRenameRequest', main, mainText, pattern, { newName: 'Nothing' })).rejects.toThrow(
       "'None' here is a variant of Json that this module does not declare: rename it where it is declared",
     )
     // Token's None is used once, by k
-    expect(s.at<Place[]>('onReferences', main, mainText, mainText.indexOf('None,'), { context: { includeDeclaration: false } }).map(at)).toEqual(['7:28'])
+    expect((await s.at<Promise<Place[]>>('onReferences', main, mainText, mainText.indexOf('None,'), { context: { includeDeclaration: false } })).map(at)).toEqual(['7:28'])
   })
 
   test('a module that restates an enum takes apart a value of it with its own variants', async () => {
@@ -673,7 +676,7 @@ describe('an enum: what the editor says where names meet', () => {
     const files = new Map([[pathOf(json) as string, jsonText], [pathOf(main) as string, mainText]])
     const s = server({ findFiles: async () => [json, main], readFile: async (path) => files.get(path) ?? null })
     await s.open(main, mainText)
-    expect(s.at<Place[]>('onReferences', main, mainText, mainText.indexOf('None,'), { context: { includeDeclaration: true } }).map(at)).toEqual(['1:12', '2:41'])
+    expect((await s.at<Promise<Place[]>>('onReferences', main, mainText, mainText.indexOf('None,'), { context: { includeDeclaration: true } })).map(at)).toEqual(['1:12', '2:41'])
     expect(at(s.at<Place>('onDefinition', main, mainText, mainText.indexOf('Number(n)')))).toBe('1:18')
   })
 
@@ -744,7 +747,7 @@ describe('an enum: what the editor says where names meet', () => {
     // The first Q stands: its declaration and its use, never the second
     const use = text.indexOf('Q) ->')
     expect(at(s.at<Place>('onDefinition', uri, text, use))).toBe('0:5')
-    expect(s.at<Place[]>('onReferences', uri, text, use, { context: { includeDeclaration: true } }).map(at)).toEqual(['0:5', '3:10'])
+    expect((await s.at<Promise<Place[]>>('onReferences', uri, text, use, { context: { includeDeclaration: true } })).map(at)).toEqual(['0:5', '3:10'])
   })
 
   test("a variant whose name an earlier declaration has is its own enum's: hover, definition, references and rename", async () => {
@@ -1624,6 +1627,50 @@ describe('a brand across modules', () => {
     const own = s.at<{ contents: { value: string } } | null>('onHover', ropes, texts['ropes.ents'], texts['ropes.ents'].indexOf('RopeId =>'))
     // (as it is declared, in either)
     expect([own?.contents.value, hover?.contents.value]).toEqual(['```encantis\ntype RopeId = brand u32\n```', '```encantis\ntype RopeId = brand u32\n```'])
+  })
+})
+
+// A type and an enum are exported by their names, an enum's variants by
+// theirs, and a pattern names a variant with no import (reference 7.1)
+describe('an exported enum across modules', () => {
+  const texts: Record<string, string> = {
+    'shapes.ents': 'export type Point = (x: f32, y: f32)\nexport enum Shape { Dot, Circle(at: Point), Path([]Point) }\nexport func dot() -> Shape => Dot\n',
+    'main.ents': 'import "./shapes" ("Point" "Shape" "Circle" "dot")\nexport func f(p: Point) -> f32 => if let Circle(at) = Circle(p) { at.x } elif let Dot = dot() { 1.0 } else { 0.0 }\n',
+    'mid.ents': 'import "./shapes" ("Shape" "Dot")\nexport func make() -> Shape => Dot\n',
+    'far.ents': 'import "./mid" ("make")\nexport func g() -> u32 => if let Path(ps) = make() { ps.len } elif let Dot = make() { 1 } else { 0 }\n',
+    'apart.ents': 'enum Mine { Dot, Path }\nexport func h(m: Mine) -> bool => m == Dot || m == Path\n',
+  }
+  const shapes = `${ws}shapes.ents`
+  const far = `${ws}far.ents`
+
+  test('it, its variants and a type are renamed where they are declared, imported, and named by a pattern', async () => {
+    const s = serverOf(texts)
+    await s.open(shapes, texts['shapes.ents'])
+    for (const [name, files] of [['Point', 1], ['Shape', 2], ['Circle', 1], ['Path', 1], ['Dot', 3]] as const) {
+      const edit = await s.at<Promise<WorkspaceEdit>>('onRenameRequest', shapes, texts['shapes.ents'], texts['shapes.ents'].indexOf(name), { newName: 'Other' })
+      const others = Object.keys(texts).filter((file) => file !== 'apart.ents')
+      for (const file of others) expect(applied(texts[file], edit, `${ws}${file}`)).toBe(texts[file].replace(new RegExp(`\\b${name}\\b`, 'g'), 'Other'))
+      expect(others.filter((file) => file !== 'shapes.ents' && texts[file] !== applied(texts[file], edit, `${ws}${file}`)).length).toBe(files)
+      expect(applied(texts['apart.ents'], edit, `${ws}apart.ents`)).toBe(texts['apart.ents'])
+    }
+  })
+
+  test('a variant is found from a pattern that names it with no import, and refused a rename there', async () => {
+    const s = serverOf(texts)
+    const text = texts['far.ents']
+    await s.open(far, text)
+    const at = texts['shapes.ents'].split('\n')[1].indexOf('Path')
+    expect(s.at<unknown>('onDefinition', far, text, text.indexOf('Path'))).toEqual({ uri: shapes, range: { start: { line: 1, character: at }, end: { line: 1, character: at + 4 } } })
+    const refs = await s.at<Promise<{ uri: string; range: { start: { line: number; character: number } } }[]>>('onReferences', far, text, text.indexOf('Dot'), { context: { includeDeclaration: true } })
+    expect(refs.map((r) => `${r.uri.slice(ws.length)} ${r.range.start.line}`).sort()).toEqual(['far.ents 1', 'main.ents 1', 'mid.ents 0', 'mid.ents 1', 'shapes.ents 1', 'shapes.ents 2'])
+    await expect((async () => s.at<Promise<unknown>>('onRenameRequest', far, text, text.indexOf('Dot'), { newName: 'Other' }))()).rejects.toThrow('rename it where it is declared')
+  })
+
+  test('is not renamed to a name an importer has', async () => {
+    const taken: Record<string, string> = { ...texts, 'main.ents': `${texts['main.ents']}type Taken = u32\n` }
+    const s = serverOf(taken)
+    await s.open(shapes, taken['shapes.ents'])
+    await expect((async () => s.at<Promise<unknown>>('onRenameRequest', shapes, taken['shapes.ents'], taken['shapes.ents'].indexOf('Circle'), { newName: 'Taken' }))()).rejects.toThrow("'Circle' can't be renamed to 'Taken'")
   })
 })
 

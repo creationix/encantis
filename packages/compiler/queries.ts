@@ -427,8 +427,11 @@ export function gotoDefinition(
 // Where the struct field a name at `start` names is declared (`p.q`, a field
 // given by name, a part of a pattern), in this module (`file` null) or the
 // one that declares the struct; null where it is a field of a different
-// struct in each instance of a generic
+// struct in each instance of a generic. So is a variant that a pattern names
+// and this module has no name for, in the module of its enum.
 export function fieldDeclared(checkResult: TypeCheckResult, start: number): { file: string | null; offset: number } | null {
+  const variant = foreignVariantAt(checkResult, start)?.variant
+  if (variant?.at) return variant.at
   const places = checkResult.fieldNames.get(start)
   return places?.length === 1 ? places[0] : null
 }
@@ -780,8 +783,9 @@ export interface RenameResult {
   // The name is a label's (labels are a namespace of their own)
   label?: true
   // The name is imported alone (`"stone"`), so it is the name exported: one
-  // of these locations is in the import's quotes
-  alone?: true
+  // of these locations is in the import's quotes. 'enum': an enum's name or
+  // a variant's, which an import can give no other name
+  alone?: true | 'enum'
 }
 
 export interface RenameLocation extends Location {
@@ -820,6 +824,8 @@ export function rename(
   const alone = importedAloneAt(module, defOffset)
   // (also where a function imported with its declaration is imported again)
   const named = alone !== undefined || [...refs].some((at) => importedAloneAt(module, at) === at)
+  const sym = named ? checkResult.symbols.get(name) : undefined
+  const enumName = sym?.kind === 'variant' || (sym?.kind === 'type' && unwrap(sym.type).kind === 'enum')
   const locations: RenameLocation[] = [
     { offset: alone ?? nameFrom(source, name, defOffset), length: name.length },
     ...[...refs].sort((a, b) => a - b).map(r => ({ offset: r, length: name.length })),
@@ -832,12 +838,13 @@ export function rename(
     if (!local) locations.push({ offset, length: name.length, field: true })
     else if (offset !== defOffset) local.both = true
   }
-  return { oldName: name, locations, ...(uses.length ? { declared: [{ file: null, offset: defOffset }] } : {}), ...(named ? { alone: true as const } : {}) }
+  return { oldName: name, locations, ...(uses.length ? { declared: [{ file: null, offset: defOffset }] } : {}), ...(named ? { alone: enumName ? 'enum' as const : true as const } : {}) }
 }
 
 // What is said of renaming such a name where it is imported
-export function renamedAlone(name: string): string {
-  return `'${name}' is imported by its name alone, which is the name it is exported by: rename it in the file that exports it, or write its declaration after "${name}" to give it a name of its own here`
+export function renamedAlone(name: string, alone: true | 'enum'): string {
+  const own = alone === 'enum' ? '' : `, or write its declaration after "${name}" to give it a name of its own here`
+  return `'${name}' is imported by its name alone, which is the name it is exported by: rename it in the file that exports it${own}`
 }
 
 // Where the name of an import of a name alone is, for one defined at `defined`
@@ -952,7 +959,7 @@ export function documentSymbols(
           type: '',
           offset: decl.span.start,
           length: decl.ident.name.length,
-          exported: false,
+          exported: !!decl.exported,
         })
         break
       case 'EnumDecl': {
@@ -965,7 +972,7 @@ export function documentSymbols(
           type: sym ? symbolTypeString(sym, source) : '',
           offset: decl.identSpan.start,
           length: decl.ident.length,
-          exported: false,
+          exported: !!decl.exported,
         })
         for (const v of decl.variants) {
           const variant = checkResult.symbols.get(v.name)
@@ -975,7 +982,7 @@ export function documentSymbols(
             type: variant?.kind === 'variant' ? symbolTypeString(variant, source) : '',
             offset: v.span.start,
             length: v.name.length,
-            exported: false,
+            exported: !!decl.exported,
           })
         }
         break

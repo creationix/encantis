@@ -388,7 +388,7 @@ export func f() -> u32 => length(2)
       "main.ents:2:3 import 'RopeId' of './ropes' writes type RopeId = brand u64, but the module exports a brand of u32",
       "main.ents:5:18 'length' in './ropes' is not a brand",
       "main.ents:6:18 'Nope' is not exported from './ropes'",
-      "main.ents:7:18 an import of a type imports a brand: type Plain = ... is no brand. A type that is not a brand is the type it names, and is written as it is (reference 2.13)",
+      "main.ents:7:18 import 'RopeId' of './ropes' writes type Plain = u32, but the module exports a brand of u32",
     ])
     // Its name is one of the module's types, declared once
     expect(await said({
@@ -400,11 +400,7 @@ export func f() -> u32 => length(2)
     ])
   })
 
-  test('exported only where it is a brand, by its name, which no other export has', async () => {
-    expect(await said('export type Count = u32\nexport type Point = extern (x: u32, y: u32)\nexport func f(c: Count, p: Point) -> u32 => c + p.x\n')).toEqual([
-      '1:1 only a brand is exported: type Count is the type it names, which every module can write as it is, so it needs no export. Write export type Count = brand T for a type of its own',
-      '2:1 only a brand is exported: type Point is the type it names, which every module can write as it is, so it needs no export. Write export type Point = brand T for a type of its own',
-    ])
+  test('exported by its name, which no other export has', async () => {
     expect(await said('export "RopeId" func f() -> u32 => 1\nexport type RopeId = brand u32\n')).toEqual([
       "1:1 export name 'RopeId' is used twice: give one an explicit name, as in export \"RopeId_2\" func f(...)",
     ])

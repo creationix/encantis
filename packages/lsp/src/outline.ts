@@ -77,9 +77,9 @@ export function outline(module: Module, text: string, positionAt: (offset: numbe
         return [label(symbol, exported, decl.ident)];
       }
       case 'TypeDecl':
-        return [named(decl.ident.name, typeKind(decl.type), decl.span, decl.ident.span.start, undefined, fields(decl.type))];
+        return [label(named(decl.ident.name, typeKind(decl.type), decl.span, decl.ident.span.start, undefined, fields(decl.type)), decl.exported && { name: decl.ident.name }, decl.ident.name)];
       case 'EnumDecl':
-        return [named(decl.ident, SymbolKind.Enum, decl.span, decl.span.start, undefined, decl.variants.map((v) => named(v.name, SymbolKind.EnumMember, v.span)))];
+        return [label(named(decl.ident, SymbolKind.Enum, decl.span, decl.identSpan.start, undefined, decl.variants.map((v) => named(v.name, SymbolKind.EnumMember, v.span))), decl.exported && { name: decl.ident }, decl.ident)];
       case 'DataDecl':
         return [named(decl.ident, SymbolKind.Constant, decl.span)];
       case 'DefDecl':

@@ -4,7 +4,7 @@
 import { type Amount, amountOf, amountWithin, anyAmount, computedAmount, fixedAmount, givenAmount, leastMore, sameAmount, setAmount } from './amounts'
 import { literalByte, MOST_MOVED } from './literal-byte'
 import type * as AST from './ast'
-import { argValue, partBinding, ungroupedType, walkExpr } from './ast'
+import { argValue, exportedNames, partBinding, ungroupedType, walkExpr } from './ast'
 import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import { laidOutElements, oversized, placedSizes } from './data-pack'
 import { posix } from 'path'
@@ -61,6 +61,7 @@ import {
   enumIn,
   heldIn,
   variantToString,
+  enumText,
   type EnumRT,
   type EnumVariantRT,
   shownApart,
@@ -1075,7 +1076,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
 /** @deprecated Use typecheck() instead */
 export const check = typecheck
 
-function getExportedSymbols(module: AST.Module, { symbols, funcNames }: TypeCheckResult): Map<string, Symbol> {
+function getExportedSymbols(module: AST.Module, { symbols, funcNames, leftOut }: TypeCheckResult): Map<string, Symbol> {
   const exports = new Map<string, Symbol>()
   for (const decl of module.decls) {
     if (decl.kind !== 'ExportDecl') continue
@@ -1098,12 +1099,14 @@ function getExportedSymbols(module: AST.Module, { symbols, funcNames }: TypeChec
       if (sym?.kind === 'def' && !isAddress(sym.value)) exports.set(decl.name, sym)
     }
   }
-  // A brand is exported by its name, once its declaration is the one of the
-  // name (export type RopeId = brand u32)
+  // A type is exported by its name, and an enum's variants by theirs, where
+  // the declaration is the one of the name
   for (const decl of module.decls) {
-    if (decl.kind !== 'TypeDecl' || !decl.exported || exports.has(decl.ident.name)) continue
-    const sym = symbols.get(decl.ident.name)
-    if (sym?.kind === 'type' && opaqueBrand(sym.type)) exports.set(decl.ident.name, sym)
+    if (leftOut.has(decl)) continue
+    for (const { name, node } of exportedNames(decl)) {
+      const sym = symbols.get(name)
+      if (sym && !leftOut.has(node) && !exports.has(name)) exports.set(name, sym)
+    }
   }
   return exports
 }
@@ -1527,7 +1530,7 @@ class CheckContext {
   private readonly pendingTypeDecls = new Map<string, AST.TypeDecl>()
   private readonly typesDeclaredEarly = new Set<AST.TypeDecl>()
   // The brands of other modules an import writes again, with their import
-  private readonly importedBrands = new Map<AST.TypeDecl, { decl: AST.ImportDecl; item: AST.ImportItem }>()
+  private readonly importedTypes = new Map<AST.TypeDecl, { decl: AST.ImportDecl; item: AST.ImportItem }>()
   // Those whose import failed, and was said
   private readonly refusedBrands = new Set<Brand>()
   // The name each brand has in this module, by its key: its own, or the one
@@ -2281,9 +2284,11 @@ class CheckContext {
       if (defs) return isDef ? as({ kind: 'ImportDef', ident, byName: true, span }) : item
       others.add(span.start)
       if (exported?.kind === 'type' && upper) {
-        const of = opaqueBrand(exported.type)?.of ?? RECOVERY
-        return as({ kind: 'TypeDecl', ident: { kind: 'TypeRef', name: ident, span }, brand: true, type: { kind: 'BoundType', name: typeToString(of), type: () => of, span }, span })
+        const brand = opaqueBrand(exported.type)?.of
+        const of = brand ?? exported.type
+        return as({ kind: 'TypeDecl', ident: { kind: 'TypeRef', name: ident, span }, ...(brand ? { brand: true } : {}), type: { kind: 'BoundType', name: typeToString(of), type: () => of, span }, span })
       }
+      if (exported?.kind === 'variant') return as({ kind: 'ImportVariant', ident, span })
       if (upper) return as({ kind: 'ImportTypeFunc', ident, params: null, span })
       return as(exported?.kind === 'global' ? { kind: 'ImportGlobal', ident, type: null, span } : { kind: 'ImportFunc', ident, signature: null, span })
     }
@@ -2347,7 +2352,10 @@ class CheckContext {
     // that is checked where it is collected.
     for (const decl of module.decls) {
       if (decl.kind === 'TypeDecl' || decl.kind === 'EnumDecl') this.collectDeclaration(decl)
-      else if (decl.kind === 'ImportDecl') for (const { item } of decl.items) if (item.kind === 'TypeDecl') this.collectTypeDecl(item)
+      else if (decl.kind === 'ImportDecl') for (const each of decl.items) {
+        if (each.item.kind === 'TypeDecl') this.collectTypeDecl(each.item)
+        else if (each.item.kind === 'ImportVariant') this.importVariant(decl, each, each.item)
+      }
     }
     this.recountGrownTypes()
     this.reportTooLargeTypes()
@@ -2431,15 +2439,15 @@ class CheckContext {
     if (declared.kind === 'ImportDecl') {
       for (const item of declared.items) {
         if (item.item.kind === 'TypeDecl') {
-          // A brand of another module is a type declaration of this one,
-          // which takes the brand of the module that declares it
-          this.importedBrands.set(item.item, { decl: declared, item })
+          // A type of another module is a type declaration of this one,
+          // which takes the type of the module that declares it
+          this.importedTypes.set(item.item, { decl: declared, item })
           this.preRegisterTypes(item.item)
         } else if (item.item.kind === 'ImportDef') {
           const { ident } = item.item
           this.defNames.add(ident)
           if (!this.defImports.has(ident)) this.defImports.set(ident, { decl: declared, item, imported: item.item })
-        } else if (item.item.kind !== 'ImportTypeFunc') this.valueNames.add(item.item.ident ?? item.name)
+        } else if (item.item.kind !== 'ImportTypeFunc' && item.item.kind !== 'ImportVariant') this.valueNames.add(item.item.ident ?? item.name)
       }
     }
     if (decl.kind === 'TypeDecl' && !this.declaredSecond.has(decl)) {
@@ -2679,6 +2687,10 @@ class CheckContext {
           // declares no type, and imports none.
           if (inTest) this.error(item.span.start, `a test imports no type: import ${item.name} at the top of the module`)
           break
+        case 'ImportVariant':
+          // Collected with the types too (importVariant)
+          if (inTest) this.error(item.span.start, `a test imports no variant: import ${item.name} at the top of the module`)
+          break
         case 'ImportGlobal': {
           const ident = item.item.ident
           // Importing a global of another module twice is the same global
@@ -2835,7 +2847,7 @@ class CheckContext {
       return f.kind === 'func' ? func(f.params.map((p) => ({ ...p, name: null })), f.returns.map((r) => ({ ...r, name: null }))) : t
     }
     if (typeEquals(unnamed(written), unnamed(exported))) {
-      for (const [own, theirs] of fieldPairs(written, exported)) if (own.name === theirs.name && own.at && theirs.at) this.sameField(own.at.offset, theirs.at)
+      this.sameFieldsAs(written, exported)
       return exported
     }
     if (this.refusedBrands.size > 0 && holdsBrandOf(written, this.refusedBrands)) return exported
@@ -2845,6 +2857,11 @@ class CheckContext {
     const apart = mine === theirs ? brandsOfOtherTypes(written, exported) : ''
     this.error(item.span.start, `import '${item.name}' of '${module}' writes ${mine}, but the module exports ${theirs}${apart}`)
     return written
+  }
+
+  // The fields a type written in an import declares are the export's
+  private sameFieldsAs(written: ResolvedType, exported: ResolvedType): void {
+    for (const [own, theirs] of fieldPairs(written, exported)) if (own.name === theirs.name && own.at && theirs.at) this.sameField(own.at.offset, theirs.at)
   }
 
   readonly sameFields: TypeCheckResult['sameFields'] = new Map()
@@ -3041,19 +3058,47 @@ class CheckContext {
     this.recordDefinition(name, at)
   }
 
-  // The brand an import writes again (`"RopeId" type RopeId = brand u32`):
-  // the brand of the module that declares it, whatever name it has here.
-  // What it is written as is compared with the export, as a function's
-  // signature is; the brand is known by the module's path and the name it
-  // is exported by, also where the module is checked on its own.
-  private importBrand(decl: AST.ImportDecl, item: AST.ImportItem, written: AST.TypeDecl, resolved: ResolvedType): ResolvedType {
+  // A variant of another module's enum, by its name there: a name for its
+  // values here, as the enum's own module has it. (A pattern finds its
+  // variants in the value's enum, and needs none.)
+  private importVariant(decl: AST.ImportDecl, item: AST.ImportItem, { ident, span }: AST.ImportVariant): void {
+    const exported = this.exportsOf(decl)?.get(item.name)
+    if (exported?.kind !== 'variant' || this.declaredSecond.has(item.item)) return
+    this.moduleScope.symbols.set(ident, exported)
+    this.recordDefinition(ident, span.start)
+  }
+
+  // The type an import writes again (`"Point" type Spot = (x: u32, y: u32)`,
+  // `"RopeId" type Rope = brand u32`): the type of the module that declares
+  // it, whatever name it has here. What it is written as is compared with the
+  // export, as a function's signature is; a brand is known by the module's
+  // path and the name it is exported by, also where the module is checked on
+  // its own.
+  private importType(decl: AST.ImportDecl, item: AST.ImportItem, written: AST.TypeDecl, resolved: ResolvedType): ResolvedType {
     const at = item.span.start
     const shown = `type ${written.ident.name} = ${written.brand ? 'brand ' : ''}`
+    if (resolved === RECOVERY) return RECOVERY
     if (!written.brand) {
-      this.error(at, `an import of a type imports a brand: ${shown}... is no brand. A type that is not a brand is the type it names, and is written as it is (reference 2.13)`)
+      if (!isSourceImport(decl.module)) {
+        this.error(at, `a type is imported from a source module, and '${decl.module}' is the host's: declare it here, ${shown}${typeToString(resolved)}`)
+        return resolved
+      }
+      const depExports = this.exportsOf(decl)
+      const exported = depExports?.get(item.name)
+      if (!depExports || exported?.kind === 'type' && exported.type === RECOVERY) return resolved
+      if (!exported) this.error(at, `'${item.name}' is not exported from '${decl.module}'`)
+      else if (exported.kind !== 'type') this.error(at, `'${item.name}' in '${decl.module}' is not a type`)
+      else if (typeEquals(resolved, exported.type)) {
+        this.sameFieldsAs(resolved, exported.type)
+        return exported.type
+      } else {
+        const of = opaqueBrand(exported.type)?.of
+        const plain = unwrap(exported.type)
+        const theirs = of ? `a brand of ${typeToString(of)}` : plain.kind === 'enum' ? enumText(plain) : typeToString(plain)
+        this.error(at, `import '${item.name}' of '${decl.module}' writes ${shown}${typeToString(resolved)}, but the module exports ${theirs}`)
+      }
       return resolved
     }
-    if (resolved === RECOVERY) return RECOVERY
     if (!isSourceImport(decl.module)) {
       this.error(at, `a brand is imported from a source module, and '${decl.module}' is the host's: the host knows no brand`)
       return RECOVERY
@@ -3404,9 +3449,9 @@ class CheckContext {
     const written = new Set<string>()
     // Of several memory declarations the first is the module's memory.
     const memory = module.decls.find((d) => d.kind === 'MemoryDecl' || (d.kind === 'ExportDecl' && d.item.kind === 'MemoryDecl'))
-    // A brand is exported by its own name, which is unique among the
+    // A type is exported by its own name, which is unique among the
     // module's types: another export of the name is the second
-    for (const decl of module.decls) if (decl.kind === 'TypeDecl' && decl.exported && decl.brand) written.add(decl.ident.name)
+    for (const decl of module.decls) for (const { name } of exportedNames(decl)) written.add(name)
     for (const decl of module.decls) {
       if (decl.kind !== 'ExportDecl') continue
       // The names the test build exports its tests under are the tests'. Only
@@ -3529,6 +3574,11 @@ class CheckContext {
         for (const imported of item.items) {
           if (imported.item.kind === 'ImportTypeFunc') declare(imported.item.ident, this.nameAt(imported.item.span.start), imported.item)
           else if (imported.item.kind === 'TypeDecl') declare(imported.item.ident.name, imported.item.ident.span.start, imported.item)
+          else if (imported.item.kind === 'ImportVariant') {
+            declare(imported.item.ident, imported.item.span.start, imported.item)
+            const exported = this.exportsOf(item)?.get(imported.name)
+            if (exported?.kind === 'variant' && !this.variantNames.has(imported.item.ident)) this.variantNames.set(imported.item.ident, typeToString(exported.type))
+          }
         }
       }
     }
@@ -3703,12 +3753,9 @@ class CheckContext {
     }
     // A brand is a type of its own, known by the module that declares it and
     // its name there (reference 2.13): the type it is of under the brand.
-    // Another module uses it by importing it, writing the declaration again.
-    if (decl.exported && !decl.brand) {
-      this.error(decl.span.start, `only a brand is exported: type ${name} is the type it names, which every module can write as it is, so it needs no export. Write export type ${name} = brand T for a type of its own`)
-    }
-    const imported = this.importedBrands.get(decl)
-    if (imported) resolved = this.importBrand(imported.decl, imported.item, decl, resolved)
+    // Another module uses it by importing it.
+    const imported = this.importedTypes.get(decl)
+    if (imported) resolved = this.importType(imported.decl, imported.item, decl, resolved)
     else if (decl.brand && resolved !== RECOVERY) resolved = named(name, resolved, { key: `${this.filePath ?? ''}:${name}`, funcs: [], opaque: true, of: resolved, home: this.filePath ?? '' })
     const brand = opaqueBrand(resolved)
     if (brand && !this.brandNames.has(brand.key)) this.brandNames.set(brand.key, name)
@@ -7427,6 +7474,14 @@ class CheckContext {
     return { kind: 'def', type: literal.ptrType, value: { kind: 'data_ptr', id } }
   }
 
+  // The enums the module imports, each with its import
+  private importedEnums(): [{ decl: AST.ImportDecl; item: AST.ImportItem }, Symbol & { kind: 'type' }][] {
+    return [...this.importedTypes].flatMap(([written, from]) => {
+      const sym = this.moduleScope.symbols.get(written.ident.name)
+      return sym?.kind === 'type' && unwrap(sym.type).kind === 'enum' ? [[from, sym] as [typeof from, typeof sym]] : []
+    })
+  }
+
   // The names of the parameters of the signature being resolved, which a
   // length in it may name by mistake
   signatureNames: Map<string, 'param' | 'value'> | null = null
@@ -7441,6 +7496,11 @@ class CheckContext {
       if (at === undefined) continue
       const which = this.source ? `the let at ${lineAndColumn(this.source, at % INSTANCE_STRIDE)}` : 'a let'
       return `unknown identifier '${name}': ${which} is seen to the end of its block only`
+    }
+    // A variant of an enum imported without it: each is imported by its name
+    for (const [{ decl }, sym] of constant ? [] : this.importedEnums()) {
+      const of = unwrap(sym.type) as EnumRT
+      if (of.variants.some((v) => v.name === name)) return `unknown identifier '${name}': it is a variant of ${of.name}, and a variant is imported by its name too, as in import "${decl.module}" ("${name}")`
     }
     const similar = this.findSimilar(name, constant ? 'constant' : 'name')
     return `unknown identifier '${name}'${similar ? ` — did you mean '${similar}'?` : ''}`
@@ -18974,7 +19034,7 @@ export function callableName(item: AST.ImportItem): string {
 // in a module is written otherwise: a type's with an upper case letter first
 function misnamed(name: string, module: string, kind: Symbol['kind']): string {
   const type = kind === 'typefunc' || kind === 'type'
-  const what = kind === 'typefunc' ? 'a generic type' : kind === 'type' ? 'a brand' : kind === 'global' || kind === 'def' ? `a ${kind}` : 'a function'
+  const what = kind === 'typefunc' ? 'a generic type' : kind === 'type' ? 'a type' : kind === 'global' || kind === 'def' ? `a ${kind}` : 'a function'
   return `'${name}' in '${module}' is ${what}, whose name starts with ${type ? 'an upper' : 'a lower'} case letter: give it one here, with its declaration after "${name}"`
 }
 
