@@ -2246,12 +2246,8 @@ class CheckContext {
     return putImportedDefs(module, (decl, item) => {
       const def = this.exportsOf(decl)?.get(item.name)
       const owner = def && this.program?.get(resolveModulePath(decl.module, this.filePath as string, this.aliases))
-      const value = owner?.defsAsWritten.get(def as Symbol)?.value
-      if (def?.kind !== 'def' || value?.kind !== 'AnnotationExpr' || value.type.kind === 'PrimitiveType') return value ?? null
-      // (a name of a type of the other module: the type it is)
-      const type = opaqueBrand(def.type) ? null : unwrap(def.type)
-      if (type?.kind !== 'primitive' || type.max !== undefined || /128|256|512/.test(type.name)) return value
-      return { ...value, type: { kind: 'PrimitiveType', name: type.name as AST.PrimitiveType['name'], span: value.type.span } }
+      const value = def && owner?.defsAsWritten.get(def)?.value
+      return value && def.kind === 'def' ? literalOf(value, def.type, def.value) : null
     })
   }
 
@@ -20402,6 +20398,32 @@ function partAt(name: string, type: ResolvedType, steps: string[]): { type: Reso
 // (path: the steps from the variable to the part, null for an element that a
 // number picks)
 interface Part { sym: Symbol; root: AST.IdentExpr; key: string; picked: boolean; path: readonly (string | null)[] }
+
+// What a def was written as, for a module that imports it: its literals, what
+// computes with them, and the type written on it, by the name the language has
+// for it. Or null, for one that stays a name: of a brand or a wide integer,
+// which no literal is written in, or made of anything else, which is no literal
+// where it is declared either.
+function literalOf(value: AST.Expr, type: ResolvedType, constant: StoredValue): AST.Expr | null {
+  if (isLiteralType(type)) return isLiteralNumber(value) ? value : null
+  const { span } = value
+  let core = ungrouped(value)
+  while (core.kind === 'AnnotationExpr') core = ungrouped(core.expr)
+  const cast = core.kind === 'CastExpr' ? core : null
+  const written = cast ? cast.expr : core
+  if (!isLiteralNumber(written) && !(written.kind === 'LiteralExpr' && written.value.kind === 'bool')) return null
+  if (core === value && isBool(type)) return value
+  const of = unwrap(type)
+  if (opaqueBrand(type) || of.kind !== 'primitive' || WIDE.has(of.name)) return null
+  // (one refused where it is declared has its error there)
+  const bounds = integerBounds(of)
+  if (constant.kind === 'int' && bounds && (constant.value < bounds.min || constant.value > bounds.max || (of.max !== undefined && constant.value >= of.max))) return null
+  const bound: AST.Expr | undefined = of.max === undefined ? undefined : { kind: 'LiteralExpr', value: { kind: 'int', value: BigInt(of.max), radix: 10 }, span }
+  const typed: AST.Type = { kind: 'PrimitiveType', name: of.name as AST.PrimitiveType['name'], ...(bound && { bound }), span }
+  const literal: AST.Expr = cast ? { ...cast, type: typed } : { kind: 'AnnotationExpr', expr: core, type: typed, span }
+  return ungrouped(value) === value ? literal : { kind: 'TupleExpr', elements: [{ kind: 'Arg', name: null, value: literal, span }], span }
+}
+const WIDE: ReadonlySet<string> = new Set(['u128', 'i128', 'u256', 'i256', 'u512', 'i512'])
 
 // Whether two parts of one variable may be the same, or one in the other
 function mayMeet(a: Part['path'], b: Part['path']): boolean {

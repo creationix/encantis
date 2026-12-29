@@ -1,8 +1,9 @@
-// The defs of other modules that are numbers written out, put in for their
-// names. The parser does it for the defs of the file it reads (inlineDef); what
+// The defs of other modules, put in for their names as literals.
+// The parser does it for the defs of the file it reads (inlineDef); what
 // another file's def is, is known once that module is checked, so this runs
 // before each module is checked, and by the parser's rules: a name is the
-// number after the import, and anywhere in a body or a type.
+// value after the import, and anywhere in a body or a type. So is a def of the
+// module that is made of one.
 
 import type * as AST from './ast'
 import { negatedLiteral } from './ast'
@@ -13,8 +14,9 @@ interface Def { value: AST.Expr; decl: number; own: boolean }
 type Defs = Map<string, Def | null>
 
 // Gives the module itself where it imports no def, and a copy otherwise.
-// `written`: what the def an import names was written as, or null.
-export function putImportedDefs(given: AST.Module, written: (decl: AST.ImportDecl, item: AST.ImportItem) => AST.Expr | null): AST.Module {
+// `literal`: what the def an import names was written as, or null for one
+// that stays a name.
+export function putImportedDefs(given: AST.Module, literal: (decl: AST.ImportDecl, item: AST.ImportItem) => AST.Expr | null): AST.Module {
   if (importedDefNames(given.decls).size === 0) return given
   const module = structuredClone(given)
   const uses: AST.DefUse[] = []
@@ -32,13 +34,13 @@ export function putImportedDefs(given: AST.Module, written: (decl: AST.ImportDec
 
   const declare = (node: AST.ImportDecl | AST.DefDecl) => {
     if (node.kind === 'DefDecl') {
-      defs.set(node.ident, isWritten(node.value) ? { value: node.value, decl: node.span.start, own: true } : null)
+      defs.set(node.ident, literals(node.value) <= MOST ? { value: node.value, decl: node.span.start, own: true } : null)
       return
     }
     for (const item of node.items) {
       const { ident } = item.item
-      const value = item.item.kind === 'ImportDef' ? written(node, item) : null
-      if (typeof ident === 'string') defs.set(ident, value && isWritten(value) ? { value, decl: item.item.span.start, own: false } : null)
+      const value = item.item.kind === 'ImportDef' ? literal(node, item) : null
+      if (typeof ident === 'string') defs.set(ident, value && literals(value) <= MOST ? { value, decl: item.item.span.start, own: false } : null)
     }
   }
 
@@ -57,9 +59,9 @@ export function putImportedDefs(given: AST.Module, written: (decl: AST.ImportDec
         const value = writtenAt(def, node.span)
         if (node.mut) {
           // (mut goes on the literal itself, as the parser puts it)
-          const literal = value.kind === 'AnnotationExpr' && !typed ? value.expr : value
-          if (literal.kind !== 'LiteralExpr' && literal.kind !== 'TupleExpr') return
-          literal.mut = true
+          const written = value.kind === 'AnnotationExpr' && !typed ? value.expr : value
+          if (written.kind !== 'LiteralExpr' && written.kind !== 'TupleExpr') return
+          written.mut = true
         }
         uses.push({ decl: def.decl, at: node.span.start })
         change(node, value)
@@ -126,8 +128,11 @@ export function putImportedDefs(given: AST.Module, written: (decl: AST.ImportDec
     for (const [key, value] of Object.entries(node)) if (key !== 'span') walk(value, all || (node.kind === 'FuncDecl' && key === 'body'))
   }
 
-  // The module's defs first, each seeing those above it, for the bodies that
-  // use one declared below them
+  // The module's defs first, each seeing those above it, for the bodies and
+  // types that use one declared below them
+  for (const decl of module.decls) if (decl.kind === 'ImportDecl') declare(decl)
+  ofModule = defs
+  defs = new Map()
   for (const decl of module.decls) {
     const item = decl.kind === 'ExportDecl' ? decl.item : decl
     if (item.kind === 'ImportDecl' || item.kind === 'DefDecl') walk(item, false)
@@ -155,24 +160,23 @@ export function importedDefNames(items: readonly (AST.Declaration | AST.TestItem
   return names
 }
 
-// Whether a def's value is a number or a bool written out, or what operators
-// make of such: it reads the same in every module. One that names something, a
-// type of its module too, stays a name, whose constant the checker knows.
-function isWritten(e: AST.Expr): boolean {
+// How many literals a def's value is made of, where it is numbers and bools,
+// operators, and types of the language's own on them; Infinity where it is
+// anything else. One that names something stays a name, whose constant the
+// checker knows, and so does one of more than MOST: each def of a chain
+// (def b = a + a, def c = b + b) may be twice the one before it.
+const MOST = 64
+function literals(e: AST.Expr): number {
   switch (e.kind) {
-    case 'LiteralExpr': return e.param === undefined && (e.value.kind === 'int' || e.value.kind === 'float' || e.value.kind === 'bool')
-    case 'UnaryExpr': return e.op !== '&' && isWritten(e.operand)
-    case 'BinaryExpr': return isWritten(e.left) && isWritten(e.right)
-    case 'AnnotationExpr':
-    case 'CastExpr': return isPlain(e.type) && isWritten(e.expr)
-    case 'SizeofExpr': return isPlain(e.type)
-    case 'TupleExpr': return e.elements.length === 1 && !e.elements[0].name && e.elements[0].value !== null && isWritten(e.elements[0].value)
-    default: return false
+    case 'LiteralExpr': return e.param === undefined && (e.value.kind === 'int' || e.value.kind === 'float' || e.value.kind === 'bool') ? 1 : Infinity
+    case 'UnaryExpr': return e.op === '&' ? Infinity : literals(e.operand)
+    case 'BinaryExpr': return literals(e.left) + literals(e.right)
+    case 'CastExpr':
+    case 'AnnotationExpr': return e.type.kind === 'PrimitiveType' ? literals(e.expr) + (e.type.bound ? literals(e.type.bound) : 0) : Infinity
+    case 'TupleExpr': return e.elements.length === 1 && !e.elements[0].name && e.elements[0].value !== null ? literals(e.elements[0].value) : Infinity
+    default: return Infinity
   }
 }
-
-// Whether a type is one of the language's own
-const isPlain = (type: AST.Type) => type.kind === 'PrimitiveType' && (!type.bound || isWritten(type.bound))
 
 // A copy of a def's value where its name is written. The places of another
 // module's are none here: all of it is at the name.

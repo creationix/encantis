@@ -197,7 +197,7 @@ test('the names of exports are apart, a def\'s too', () => {
 // for the same, or compiles to the same bytes, with the def in the module and
 // with it imported
 describe('an imported def is what one of the module is', () => {
-  const VALUES = ['2', '-3', '128', '300', '0.5', '0.1', '1.5e30', 'true', '2:u8', '-3:i8', '0.5:f32', 'true:bool', '(7)', '1 + 1', '16 * 16', '~3', '-(2 * 3)', '1 << 40', '3 as u8', 'sizeof(u64)', '2:u32#9', '2:Byte', '0x1F', `'a'`]
+  const VALUES = ['2', '-3', '128', '300', '0.5', '0.1', '1.5e30', 'true', '2:u8', '-3:i8', '0.5:f32', 'true:bool', '(7)', '1 + 1', '1.0 / 4.0', '1.0 / 3.0', '(1 + 1):u8', '2:u8 + 1', '1 << 40 >> 38', '1.5 to u32', '300 as u8', '!true', '16 * 16', '~3', '-(2 * 3)', '1 << 40', '3 as u8', 'sizeof(u64)', '2:u32#9', '2:Byte', '(2:Byte)', '0x1F', `'a'`]
   const USES = [
     'data cell = n\nexport func f() -> u32 => cell as u32',
     'data cell: *u8 = n\nexport func f() -> u8 => cell.*',
@@ -211,6 +211,7 @@ describe('an imported def is what one of the module is', () => {
     'export func f() -> *bool => &n',
     'export func f() -> *u8 => &-n',
     'export func f() -> *i8 => &- -n',
+    'data cell = mut -n\nexport func f() { cell.* = 1 }',
     'def m = n\ndata cell = mut m\nexport func f() { cell.* = 1 }',
     'def m = n\ntype Row = [m]u8\nexport func f(p: *Row) -> u32 => p.len',
     'export func f() -> *(a: u8, b: u8) => &(n, n)',
@@ -251,6 +252,8 @@ describe('an imported def is what one of the module is', () => {
     'global g = n\nexport func f() -> u32 { g = n  return g as u32 }',
     'def m = n\nexport func f() -> i8 => -m',
     'def m = n + 1\nexport func f() -> u32 => m',
+    'def m = n * 2\nexport func f() -> *u32 => &m',
+    'export func f() -> *f64 => &n',
     'def m = n\ndata cell = m\nexport func f() -> *u8 => &m',
     'export func f() { n = 1 }',
     'export func f() { n.x = 1 }',
@@ -266,24 +269,29 @@ describe('an imported def is what one of the module is', () => {
   ]
   // What a module that starts with `head` is
   async function compiled(head: string, use: string, value: string): Promise<string> {
-    const [main, lib] = [`${head}\nexport memory\n${use}\n`, `${value.endsWith('Byte') ? 'type Byte = u8\n' : ''}export def n = ${value}\n`]
+    const [main, lib] = [`${head}\nexport memory\n${use}\n`, `${value.includes('Byte') ? 'type Byte = u8\n' : ''}export def n = ${value}\n`]
     const parsed = parse(main)
     // (mut before what is no literal is refused by the parser, or by the checker)
-    if (!parsed.module) return /mut [nm]/.test(use) ? 'no mut' : 'syntax error'
+    if (!parsed.module) return /mut -?[nm]/.test(use) ? 'no mut' : 'syntax error'
     const modules = new Map([[MAIN, { module: parsed.module, source: main }], [LIB, { module: parse(lib).module!, source: lib }]])
     const check = typecheckProgram(modules, MAIN)
-    if (check.errors.some((e) => e.message.startsWith('mut goes before a literal'))) return 'no mut'
+    if (check.errors.some((e) => /^mut goes|^`mut` lays out/.test(e.message))) return 'no mut'
     // (where its declaration is differs)
     if (check.errors.length > 0) return check.errors.map((e) => `${main.slice(0, e.offset).split('\n').length}:${e.offset - main.lastIndexOf('\n', e.offset)} ${e.message.replace(/first declared at [^)]*/, '').replaceAll('Byte', 'u8')}`).sort().join('\n')
     return Buffer.from(await wasmOfWat(programToWat(modules, check.results, MAIN))).toString('base64')
   }
-  // (an error in a def's parentheses is said where they are)
-  const same = (value: string, own: string, imported: string) => own === imported || (value === '(7)' && [own, imported].every((it) => it === 'no mut' || it.includes(' ')))
+  // The bytes are the same. So are the errors, but for one that is computed or
+  // in parentheses, where they say what it is made of or where that is.
+  const refused = (it: string) => it === 'no mut' || it.includes(' ')
+  const same = (value: string, own: string, imported: string) => own === imported
+    || (/[ (~!]/.test(value) && refused(own) && refused(imported))
+    // (known in the module that imports it: 9, for its 8 + 1)
+    || (value === 'sizeof(u64)' && !refused(own) && !refused(imported))
   for (const value of VALUES) {
     test(value, async () => {
       const differ: unknown[] = []
       for (const use of USES) {
-        const [own, imported] = [await compiled(`${value.endsWith('Byte') ? 'type Byte = u8  ' : ''}def n = ${value}`, use, value), await compiled('import "./lib" "n" def n', use, value)]
+        const [own, imported] = [await compiled(`${value.includes('Byte') ? 'type Byte = u8  ' : ''}def n = ${value}`, use, value), await compiled('import "./lib" "n" def n', use, value)]
         if (!same(value, own, imported)) differ.push({ use, own, imported })
       }
       expect(differ).toEqual([])
@@ -296,6 +304,28 @@ describe('an imported def is what one of the module is', () => {
     const modules = new Map(Object.entries(imports(rest)).map(([name, source]) => [name === 'main.ents' ? MAIN : LIB, { module: parse(source).module, source }]))
     return modules.get(MAIN)!.module ? typecheckProgram(modules as Map<string, { module: NonNullable<ReturnType<typeof parse>['module']>; source: string }>, MAIN).errors.map((e) => e.message) : ['no module']
   }
+
+  test('is its number where it is computed, however long the chain', async () => {
+    const lib = `export def bytes = sizeof(u64) - sizeof(u8)\nexport def cells = 16 * 16\nexport def low = ~3\nexport def third = 1.0 / 3.0\nexport def cast = 300 as u16\nexport def a = 1`
+    const chain = Array.from({ length: 24 }, (_, i) => `def a${i + 1} = a${i} | a${i}`).join('\n')
+    const main = `import "./lib" ("bytes" def bytes "cells" def cells "low" def low "third" def third "cast" def cast "a" def a0)\n${chain}
+test "t" {
+  let x: i64 = bytes  let y: i64 = cells  let z: i64 = low
+  assert x == 7 && y == 256 && z == -4 && cast == 300 && a24 == 1
+  assert third > 0.33 && third < 0.34 && (&cells:u32).* == 256
+}`
+    const { ran, failed } = await runTestsOfFiles({ 'main.ents': main, 'lib.ents': lib }, undefined, 'main.ents')
+    expect([ran, failed]).toEqual([['t'], []])
+  })
+
+  test('refused where it is declared is one error, and its bound may be imported below', () => {
+    const of = (source: string, lib: string) => typecheckProgram(new Map([[MAIN, { module: parse(source).module!, source }], [LIB, { module: parse(lib).module!, source: lib }]]), MAIN).errors.map((e) => e.message)
+    expect(of('import "./lib" "n" def n\nfunc f() -> u32 => n + n', 'export def n = 6 as u32#2')).toHaveLength(1)
+    expect(of('import "./lib" "n" def n\nfunc f() -> *u32 => &n', 'type Small = u32#8\nexport def n = 2:Small')).toEqual([])
+    expect(of('import "./lib" "n" def n\nfunc f() -> u32 => n + n', 'export def n = 1 / 0')).toHaveLength(1)
+    expect(of('import "./lib" "n" def n\nfunc f() -> u8 => n + n', 'export def n = 300:u8')).toHaveLength(1)
+    expect(of('func f() -> *u32 => &m\ndef m = 2:u32#n\nimport "./lib" "n" def n', 'export def n = 8')).toEqual([])
+  })
 
   test('gives way to what a test declares of its name', async () => {
     const tests = [
@@ -314,7 +344,9 @@ describe('an imported def is what one of the module is', () => {
   })
 
   test('mut goes before nothing else of its name', () => {
-    expect(wrong('export func f(m: u32) -> u32 => mut m')).toEqual(['no module'])
+    expect(wrong('export func f(m: u32) -> u32 => mut m')).toEqual(['mut goes before a literal (an array, a string or a tuple), not before m'])
+    expect(parse('func f(m: u32) -> u32 => mut m').errors).toHaveLength(1)
+    expect(wrong('test "t" { def m = n  data cell = mut m  cell.* = 3  assert cell.* == 3 }')).toEqual([])
     expect(wrong('export func f() -> u32 { test_only()  return 1 }\nfunc test_only() { let x = mut n }')).toHaveLength(1)
     const late = 'export func f(n: u32) -> u32 => mut n\ntest "t" { import "./blocks" "stone" def n }'
     expect(errs(late)).toEqual(['1: mut goes before a literal (an array, a string or a tuple), not before n'])

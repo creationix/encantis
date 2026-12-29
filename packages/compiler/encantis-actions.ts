@@ -314,8 +314,9 @@ function refusedArrayMut(node: ohm.Node, lb: ohm.Node, mut: ohm.Node): never {
   )
 }
 
-// Each name `mut` is written before, and the error where it is no imported def
-let mutNames: { name: string; error: LiteralError }[] = []
+// The first `mut` before a name: an error in a module that imports no def, and
+// the checker's to judge in one that does
+let mutBeforeName: LiteralError | null = null
 const mutBefore = (text: string) => `mut goes before a literal (an array, a string or a tuple), not before ${text}`
 
 // What `mut` can be written before: a literal laid out in memory.
@@ -414,7 +415,7 @@ export const semanticsActions: Record<string, SemanticAction> = {
       if (def?.ctorName === 'DefDecl') def.toAST()
     }
     moduleDefs = currentDefs
-    mutNames = []
+    mutBeforeName = null
     currentDefs = new Map()
     currentDefUses = []
     const module: AST.Module = {
@@ -423,10 +424,7 @@ export const semanticsActions: Record<string, SemanticAction> = {
       span: span(this),
     }
     if (currentDefUses.length > 0) module.defUses = currentDefUses
-    if (mutNames.length > 0) {
-      const imported = importedDefNames(module.decls)
-      for (const { name, error } of mutNames) if (imported.size === 0 || !(imported.has(name) || moduleDefs.has(name))) throw error
-    }
+    if (mutBeforeName && importedDefNames(module.decls).size === 0) throw mutBeforeName
     return module
   },
 
@@ -1744,10 +1742,11 @@ export const semanticsActions: Record<string, SemanticAction> = {
     // mut n: what n is, is known here for a def of the module whose value
     // names nothing, which stands there by now. It may be one the module
     // imports, or a def that is another name of one.
-    const named = expr.kind === 'AnnotationExpr' ? expr.expr : expr
+    let named = expr.kind === 'AnnotationExpr' ? expr.expr : expr
+    while (named.kind === 'UnaryExpr' && named.op === '-') named = named.operand
     if (named.kind === 'IdentExpr') {
       named.mut = true
-      mutNames.push({ name: named.name, error: new LiteralError(mutBefore(operand.sourceString), span(this)) })
+      mutBeforeName ??= new LiteralError(mutBefore(operand.sourceString), span(this))
       return expr
     }
     // mut "ab".fill() is mut of the call: the literal it is meant for is
