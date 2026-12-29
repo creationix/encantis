@@ -4,7 +4,7 @@
 
 ## What it does today
 
-Programs of numbers and booleans go all the way: functions, `def` and `global`, `let`, assignment, `if`/`elif`/`else` as statements and values, `while`, `loop`, `do`, `for i in n`, `break`/`continue`/`return` with `when`, `assert`, inline `test` blocks, casts (`as`, `to`, `asbits`, `within`, `:`), the float and bit builtins, literal types and exact constants. Everything else is one diagnostic, `X is not supported by the new compiler yet`, and no module: never a wrong answer.
+Programs of numbers and booleans go all the way: functions, nested functions with what they capture, inline functions, method calls, named results, `def` and `global`, `let`, assignment, `if`/`elif`/`else` as statements and values, `while`, `loop`, `do`, `for i in n`, `break`/`continue`/`return` with `when`, `defer`, `assert`, inline `test` blocks with their groups and their own declarations, casts (`as`, `to`, `asbits`, `within`, `:`), the float and bit builtins, literal types and exact constants. Everything else is one diagnostic, `X is not supported by the new compiler yet`, and no module: never a wrong answer.
 
 `cargo run --release -p encantis-tools --bin spec` prints how much of the spec passes, file by file.
 
@@ -22,8 +22,8 @@ Still to come: `crates/lsp` (the language server as a value: a message in, messa
 
 Each pass is a function from one value to the next. Nothing is recorded in side tables to be undone, and nothing is asked twice.
 
-1. **Syntax** (`core::syntax`). A hand-written lexer and recursive-descent parser give one tree in arenas, with typed ids (`ExprId`, `StmtId`, `TypeId`) and a span on every node. Brackets and prefixes nest at most 128 deep and an expression's tree at most 2000, so every later walk may recurse.
-2. **Checking** (`core::sema`). Names are resolved, types and constants evaluated, and bodies checked, in the order the reference gives errors in: declarations, then `def`s and globals in source order, then signatures, then bodies. The result is a typed tree (`sema::hir`) in which every name is the thing it names, every implicit conversion is a node of its own, and every constant is folded. Lowering reads no type rule.
+1. **Syntax** (`core::syntax`). A hand-written lexer and recursive-descent parser give one tree in arenas, with typed ids (`ExprId`, `StmtId`, `TypeId`) and a span on every node. A syntax error is the sentence the TypeScript parser gives, at the same place (`syntax::advice`). Brackets and prefixes nest at most 128 deep, and no part of the tree is more than 2000 deep, counted through the blocks and types an expression holds, so every later walk may recurse.
+2. **Checking** (`core::sema`). Names are resolved, types and constants evaluated, and bodies checked, in the order the reference gives errors in: declarations, then signatures, then `def`s and globals in source order (a constant's value may call a function, and is then no constant; what a signature says is said here, where the function is written), then bodies. The result is a typed tree (`sema::hir`) in which every name is the thing it names, every implicit conversion is a node of its own, and every constant is folded. Lowering reads no type rule.
 3. **Lowering** (`core::lower`). The typed tree becomes a tree of wasm instructions (`core::wasm::Instr`), folded as wasm text is. What is decided here is only which instructions say it: where a narrow integer is normalized, which form a loop takes.
 4. **Writing** (`core::wasm`). `emit` writes the binary with `wasm-encoder`; `wat` prints the same tree as text in the reference's style. Labels are names in the tree and depths in the binary.
 
@@ -39,6 +39,20 @@ An integer narrower than 32 bits lives in an `i32`. A variable holds it as the n
 
 The checker carries, through each body, which locals are assigned (`state`; `None` where control does not reach). A condition gives two states, one where it is true and one where it is false (`branches`), so that `&&`, `||`, `!`, `when` and `assert` each say what holds after them.
 
+### Functions in functions
+
+A nested function is a function of the module, named `parent.name` and written right after its parent (`sema::nested`). What it reads of its parent's variables it is passed, after its own parameters, and what it writes it gives back, after its own result, in the order the parent declares them; the caller sets them from the results. So a capture is two wasm values and no memory. Each function being checked has its own context (`FuncCx`), and the functions around it wait in a stack (`outer`), which is where a name that is not the function's own is looked up and marked captured.
+
+A `test` is checked the same way: a test is a function, a group of tests is a context whose statements are never run, and what a group declares is seen by the tests in it. The tests of a module run on one instance, in the order written (reference 12.3).
+
+### Inline functions
+
+A call of an inline function is its body where the call is (`FuncLower::put_in`): the arguments go into locals of the caller, one for each parameter, in order, and the body's variables are locals of the caller too. The body is in a block only where a `return` before its end has to leave it. An inline function is a function of the module only where it is exported.
+
+### The order of a function's locals
+
+Bytes are compared with the TypeScript compiler's, so the order of locals is part of the output and has one rule. Parameters first, with what a nested function captures. Then what the source declares, in the order a walk of the body finds it: a `let`'s variable and then what its value keeps, a loop's count and then its variable, a named result where it is first assigned. The locals of an inlined call go where a `let` written at the call would be declared. Last the compiler's own, in the order made, and a counted loop's body is written before its count. A local nothing uses is not declared, unless the source declares it.
+
 ### What is not supported yet
 
 `Diagnostic` has three severities: an error, a warning, and `Unsupported`. A program with an `Unsupported` diagnostic builds no module. A check that a later milestone decides is `Unsupported` where it would otherwise be an error the TypeScript compiler does not give: an integer narrowing that a range proof may accept, for one.
@@ -49,6 +63,7 @@ The checker carries, through each body, which locals are assigned (`state`; `Non
 - **The ratchet.** `crates/tools/passing.txt` lists the cases that pass, each by its file and a hash of its source. `cargo test` fails when one of them stops passing. `spec --update` rewrites the list when more pass.
 - **The TypeScript compiler.** `spec --cases | bun crates/tools/oracle.ts > oracle.jsonl` asks the TypeScript compiler about every case, and `spec --diff oracle.jsonl` compares: the same errors, at the same places, and for a module that builds, the same bytes. A difference is a bug of the Rust compiler or a decision; a decision is listed in `crates/tools/differs.txt` with why, and anything else fails CI.
 - **Bad input.** `no_text_panics` feeds every case cut short and spliced, and programs nested as deep as text allows, through the whole compiler: an error, never a panic.
+- **Syntax errors.** `spec --syntax oracle.jsonl` compares what both parsers say of every case: both read it, or both refuse it with the same sentence at the same place.
 - **Limits.** `crates/tools/tests/limits.rs` holds each limit the compiler sets at its edge.
 
 Heavy runs (a full build, the tests, the comparison) are made on a build machine, not on a laptop: the first build compiles `wasmtime`.
@@ -59,7 +74,10 @@ Heavy runs (a full build, the tests, the comparison) are made on a build machine
 - **A chain of `elif`s is one node.** `Instr::Chain` holds its tests in a row and is written as `if`s in `else`s in a loop, so a chain's length costs the compiler no stack and has one form.
 - **The compiler's own locals are named by order**, `$__tmp_0`, `$__tmp_1`, after the locals the source declares ([TS-isms 2](ts-isms.md)).
 - **No optimizer of its own.** The plain output is what a hand-writer emits. `-O` and `--release` stay binaryen's, added with the command parity milestone.
-- **`wasmtime` runs the tests**, with a fresh instance and a fuel bound for each test.
+- **`wasmtime` runs the tests**, on one instance as the reference says, with a fuel bound for each test.
+- **The compiler is given its stack.** It walks a program as deep as the program nests, 2000 at most, and needs under a tenth of `encantis_core::STACK` (64 MiB) for that built optimized, and under half built without. The core starts no thread, so what runs it gives it a thread of that size (`encantis_cli::with_stack`), or a wasm stack of it: the stack a system starts a program with, as little as 1 MiB, does not matter.
+- **An error in a `def`'s value is said once**, where the `def` is. The TypeScript compiler puts the value in at each use and says the error again there.
+- **A loop owns its condition and its count**: a `break` there leaves the loop, and a `continue` in a count computes the count again.
 
 ## Milestones
 
