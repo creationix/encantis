@@ -1418,6 +1418,588 @@ func n(x: i64) -> *u8 => x to *u8
 func o(x: i16) -> *u8 => x to *u8
 ```
 
+## Stores that read their place
+
+The place is found before the value is computed, and the value is computed whole before any of it is stored: a struct stored from its own fields takes them as they were, and an array copied onto a place that overlaps it is the array as it was.
+
+```ents
+type P = (a: u32, b: u32)
+data cell: *mut P = mut (1, 2)
+func swap() { cell.* = (cell.b, cell.a) }
+func sums() { cell.* = (cell.a + cell.b, cell.a - 1) }
+test "a struct stored from its own fields, swapped" {
+  cell.* = (cell.b, cell.a)
+  assert cell.a == 2
+  assert cell.b == 1
+}
+test "a struct stored from sums of its own fields" {
+  cell.* = (10, 20)
+  cell.* = (cell.a + cell.b, cell.a - 1)
+  assert cell.a == 30
+  assert cell.b == 9
+}
+```
+
+```ents
+data xs: *mut [4]u32 = mut [1, 2, 3, 4]
+func up(p: *mut [2]u32, q: *[2]u32) { p.* = q.* }
+func up3(p: *mut [3]u32, q: *[3]u32) { p.* = q.* }
+test "an array copied onto an overlapping place" {
+  let p: *mut [2]u32 = &xs[1]
+  let q: *[2]u32 = &xs[0]
+  p.* = q.*
+  assert xs[0] == 1
+  assert xs[1] == 1
+  assert xs[2] == 2
+  assert xs[3] == 4
+}
+```
+
+```errors
+cannot assign *mut u32 to *mut [2]u32
+cannot assign *mut u32 to *[2]u32
+```
+
+```ents
+data xs: *mut [4]u32 = mut [1, 2, 3, 4]
+test "an array copied down onto an overlapping place" {
+  let p: *mut [3]u32 = &xs[0]
+  let q: *[3]u32 = &xs[1]
+  p.* = q.*
+  assert xs[0] == 2
+  assert xs[1] == 3
+  assert xs[2] == 4
+  assert xs[3] == 4
+}
+```
+
+```errors
+cannot assign *mut u32 to *mut [3]u32
+cannot assign *mut u32 to *[3]u32
+```
+
+```ents
+type P = (a: u32, b: u32)
+data cells: *mut [2]P = mut [(1, 2), (3, 4)]
+global at: u32 = 0
+func next() -> u32 {
+  at += 1
+  return at
+}
+func store() { cells[0] = (next(), next()) }
+test "a store whose value calls what moves the index" {
+  cells[1].a = 100
+  cells[0] = (next(), next())
+  assert cells[0].a == 1
+  assert cells[0].b == 2
+}
+```
+
+```ents
+type P = (a: u32, b: u32)
+data one: *mut P = mut (1, 2)
+data two: *mut P = mut (3, 4)
+global g: *mut P = one
+func flip() -> u32 {
+  g = two
+  return 9
+}
+test "a store through a pointer in a global that the value changes" {
+  g.* = (flip(), 7)
+  assert one.a == 9 || two.a == 9
+  assert one.a + one.b + two.a + two.b == 1 + 2 + 3 + 4 - 1 - 2 + 9 + 7 || one.a + one.b + two.a + two.b == 1 + 2 + 9 + 7
+}
+```
+
+```ents
+type P = (a: u32, b: u32)
+data one: *mut P = mut (1, 2)
+data two: *mut P = mut (3, 4)
+global g: *mut P = one
+func flip() -> u32 {
+  g = two
+  return 9
+}
+func where() -> u32 {
+  g.* = (flip(), 7)
+  return one.a * 1000 + one.b * 100 + two.a * 10 + two.b
+}
+test "which place a store through a global writes" {
+  assert where() == 9734 || where() == 1297
+}
+```
+
+```ents
+type P = (a: u32, b: u32)
+data one: *mut P = mut (1, 2)
+data two: *mut P = mut (3, 4)
+global g: *mut P = one
+func flip() -> u32 {
+  g = two
+  return 9
+}
+func sum() -> u32 => g.a + flip() + g.a
+func pair() -> (u32, u32) => (g.b, flip() + g.b)
+test "a load before and after a call that moves the pointer" {
+  assert sum() == 1 + 9 + 3
+  g = one
+  let (x, y) = pair()
+  assert x == 2
+  assert y == 13
+}
+```
+
+```ents
+data xs: *mut [4]u32 = mut [1, 2, 3, 4]
+func pick(c: u32) -> (u32, u32) => if c == 0 { (xs[0], xs[1]) } elif c == 1 { (xs[2], xs[3]) } else { (xs[3], xs[0]) }
+test "an if chain of several registers read of memory" {
+  let (a, b) = pick(0)
+  assert a == 1 && b == 2
+  let (c, d) = pick(1)
+  assert c == 3 && d == 4
+  let (e, f) = pick(2)
+  assert e == 4 && f == 1
+}
+```
+
+```ents
+type P = (a: u32, b: u32)
+data cell: *mut P = mut (1, 2)
+func put(c: u32) {
+  cell.* = if c == 0 { (cell.b, cell.a) } elif c == 1 { (cell.a + 1, cell.b + 1) } else { (0, 0) }
+}
+test "an if chain stored onto the place it reads" {
+  put(0)
+  assert cell.a == 2 && cell.b == 1
+  put(1)
+  assert cell.a == 3 && cell.b == 2
+  put(2)
+  assert cell.a == 0 && cell.b == 0
+}
+```
+
+```ents
+data bytes: *mut [8]u8 = mut [1, 2, 3, 4, 5, 6, 7, 8]
+func span(c: u32) -> []u8 => if c == 0 { bytes[0..2] } elif c == 1 { bytes[2..5] } else { bytes[5..] }
+test "an if chain of slices" {
+  assert span(0).len == 2 && (span(0)[0] ?? 0) == 1
+  assert span(1).len == 3 && (span(1)[0] ?? 0) == 3
+  assert span(2).len == 3 && (span(2)[2] ?? 0) == 8
+}
+```
+
+```ents
+data xs: *mut [4]u32 = mut [1, 2, 3, 4]
+func add(p: *mut u32) { p.* += bump(p) }
+func add_global() { xs[0] += bump(&xs[0]) }
+test "a compound assignment whose value writes the place" {
+  let p: *mut u32 = &xs[0]
+  p.* += bump(p)
+  assert xs[0] == 1 + 5 || xs[0] == 10 + 5
+}
+func bump(p: *mut u32) -> u32 {
+  p.* = 10
+  return 5
+}
+```
+
+```ents
+data xs: *mut [4]u32 = mut [1, 2, 3, 4]
+global i: u32#4 = 0
+func step() -> u32 {
+  i = 2
+  return 7
+}
+test "a store to an element whose index the value changes" {
+  xs[i] = step()
+  assert xs[0] == 7 || xs[2] == 7
+  assert xs[0] + xs[2] == 7 + 3 || xs[0] + xs[2] == 1 + 7
+}
+func which() -> u32 {
+  i = 0
+  xs[0] = 1
+  xs[2] = 3
+  xs[i] = step()
+  return xs[0] * 10 + xs[2]
+}
+test "which element" {
+  assert which() == 73 || which() == 17
+}
+```
+
+## Stores that read their place, run
+
+The same rules as tests that run.
+
+```ents
+type P = (a: u32, b: u32)
+data cell: *mut P = mut (1, 2)
+test "a struct stored from its own fields" {
+  cell.* = (cell.b, cell.a)
+  assert cell.a == 2
+  assert cell.b == 1
+  cell.* = (cell.a + cell.b, cell.a - 1)
+  assert cell.a == 3
+  assert cell.b == 1
+}
+```
+
+```ents
+data xs: *mut [4]u32 = mut [1, 2, 3, 4]
+test "arrays copied onto overlapping places" {
+  let p = (&xs[1]) as *mut [2]u32
+  let q = (&xs[0]) as *[2]u32
+  p.* = q.*
+  assert xs[0] == 1 && xs[1] == 1 && xs[2] == 2 && xs[3] == 4
+  let r = (&xs[0]) as *mut [3]u32
+  let s = (&xs[1]) as *[3]u32
+  r.* = s.*
+  assert xs[0] == 1 && xs[1] == 2 && xs[2] == 4 && xs[3] == 4
+}
+```
+
+```ents
+type P = (a: u32, b: u32)
+data one: *mut P = mut (1, 2)
+data two: *mut P = mut (3, 4)
+global g: *mut P = one
+func flip() -> u32 {
+  g = two
+  return 9
+}
+test "a store through a global the value moves" {
+  g.* = (flip(), 7)
+  assert one.a == 9 && one.b == 7 && two.a == 3 && two.b == 4
+}
+test "loads around a call that moves the pointer" {
+  g = one
+  one.* = (1, 2)
+  let t = g.a + flip() + g.a
+  assert t == 1 + 9 + 3
+  g = one
+  let (x, y) = (g.b, flip() + g.b)
+  assert x == 2 && y == 13
+}
+```
+
+```ents
+data xs: *mut [4]u32 = mut [1, 2, 3, 4]
+global i: u32#4 = 0
+func step() -> u32 {
+  i = 2
+  return 7
+}
+func bump(p: *mut u32) -> u32 {
+  p.* = 10
+  return 5
+}
+test "the place is found before the value is computed" {
+  xs[i] = step()
+  assert xs[0] == 7 && xs[2] == 3
+  let p: *mut u32 = &xs[1]
+  p.* += bump(p)
+  assert xs[1] == 7
+  xs[3] += bump(&xs[3])
+  assert xs[3] == 9
+}
+```
+
+```ents
+type P = (a: u32, b: u32)
+data cell: *mut P = mut (1, 2)
+func put(c: u32) {
+  cell.* = if c == 0 { (cell.b, cell.a) } elif c == 1 { (cell.a + 1, cell.b + 1) } else { (0, 0) }
+}
+data bytes: *mut [8]u8 = mut [1, 2, 3, 4, 5, 6, 7, 8]
+func span(c: u32) -> []u8 => if c == 0 { bytes[0..2] } elif c == 1 { bytes[2..5] } else { bytes[5..] }
+test "if chains of several registers, stored and returned" {
+  put(0)
+  assert cell.a == 2 && cell.b == 1
+  put(1)
+  assert cell.a == 3 && cell.b == 2
+  put(2)
+  assert cell.a == 0 && cell.b == 0
+  assert span(0).len == 2 && (span(0)[0] ?? 0) == 1
+  assert span(1).len == 3 && (span(1)[0] ?? 0) == 3
+  assert span(2).len == 3 && (span(2)[2] ?? 0) == 8
+  let s = span(1)
+  let t = 0:u32
+  for x in s { t += x }
+  assert t == 12
+}
+```
+
+```ents
+data bytes: *mut [8]u8 = mut [1, 2, 3, 4, 5, 6, 7, 8]
+global s: []u8 = bytes
+test "a loop over a global slice the body replaces" {
+  let t = 0:u32
+  for x in s {
+    t += x
+    s = "ab"
+  }
+  assert t == 36
+  assert s.len == 2
+  s = bytes
+  let u = 0:u32
+  for i, x in s {
+    u += x + i
+    s = "ab"
+  }
+  assert u == 36 + 28
+  s = bytes
+  let v = 0:u32
+  for &x in s {
+    v += x.*
+    s = "ab"
+  }
+  assert v == 36
+}
+```
+
+```ents
+func sum3(p: *[3]u32) -> u32 => p[0] + p[1] + p[2]
+func twice(x: u32) -> u32 {
+  let cell = &[x, x * 2, x * 3]
+  let inner = &[cell[2], cell[1], cell[0]]
+  return sum3(cell) * 100 + inner[0]
+}
+test "a literal in memory with computed parts, called twice" {
+  assert twice(1) == 603
+  assert twice(5) == 3015
+  assert twice(1) == 603
+}
+```
+
+```ents
+type N = (v: u32, next: *N)
+data nodes: *mut [3]N = mut [(1, 64 as *N), (2, 64 as *N), (3, 64 as *N)]
+func walk(n: *N, steps: u32) -> (t: u32) {
+  t = 0
+  let at = n
+  for _ in steps {
+    t = t * 10 + at.v
+    at = at.next
+  }
+}
+test "a list in memory" {
+  nodes[0].next = &nodes[1]
+  nodes[1].next = &nodes[2]
+  nodes[2].next = &nodes[2]
+  assert walk(&nodes[0], 4) == 1233
+}
+```
+
+```ents
+data xs: *mut [6]u16 = mut [1, 2, 3, 4, 5, 6]
+test "loops with break, continue and a nested loop over memory" {
+  let t = 0:u32
+  for i, x in xs {
+    continue when x == 2
+    break when i == 4
+    let rest: []mut u16 = xs[i..]
+    for y in rest {
+      t += y
+      break when y == 5
+    }
+  }
+  assert t == (1 + 2 + 3 + 4 + 5) + (3 + 4 + 5) + (4 + 5)
+  for &x in xs { x.* *= 2 }
+  assert xs[5] == 12 && xs[0] == 2
+}
+```
+
+```ents
+type V = (x: f32, y: f64, n: i8, wide: u64)
+data vs: *mut [3]V = mut [(1.5, 2.5, -1, 1), (0.0, 0.0, 0, 0), (0.0, 0.0, 0, 0)]
+test "every scalar type through a copy between places" {
+  vs[1] = vs[0]
+  vs[2] = (vs[1].x * 2.0, vs[1].y - 0.5, vs[1].n - 100, vs[1].wide << 40)
+  assert vs[2].x == 3.0 && vs[2].y == 2.0 && vs[2].n == -101 && vs[2].wide == 1099511627776
+  let copy = vs[2]
+  vs[2].n = 5
+  assert copy.n == -101 && vs[2].n == 5
+}
+```
+
+## Lengths
+
+The `.len` of a `*[N]T` is the number its type gives, a `u32` constant where nothing has to run for it: of a variable, of `data`, of a string. It sizes a type and bounds an index. A `def` that reads the length of a literal is the number, and the literal is not laid out for it.
+
+```ents
+def n = "abc".len
+func f() -> u32 {
+  let a: [n]u8 = [1, 2, 3]
+  return a[0] + n
+}
+```
+
+```ents
+data t = [1:u8, 2, 3]
+func f() -> u32 {
+  let a: [t.len]u8 = [1, 2, 3]
+  return a[2] + t.len
+}
+```
+
+```ents
+func f(p: *[4]u8) -> u8 => p[p.len - 1]
+```
+
+```ents
+func f(p: *[4]u8) -> u8 => p[p.len]
+```
+
+```errors
+index 4 out of bounds for *[4]u8
+```
+
+```ents
+func f(p: *[4]u8) -> []u8 => p[1..p.len - 1]
+```
+
+```ents
+func f(p: *[4]u8) -> u32 => p.len * 2 + 1
+```
+
+```ents
+func f(p: *[4]u8) -> u32 {
+  let a: [p.len]u8 = [1, 2, 3, 4]
+  return a[3]
+}
+```
+
+```ents
+data t = [1:u8, 2, 3]
+func f() -> u8 => t[t.len - 1]
+```
+
+```ents
+global g: u32 = "abcd".len * 2
+func f() -> u32 => g
+```
+
+```ents
+data t = [1:u8, 2, 3]
+func f() -> u32 {
+  let a = [7:u8; t.len]
+  return a.len
+}
+```
+
+```ents
+func f() -> f64 => 1.5:f32
+global g: f64 = 2.5:f32
+func h() -> f64 => g
+```
+
+```ents
+func f() -> u32 => "abc".len
+```
+
+```ents
+data t = [1:u8, 2, 3]
+func f() -> u32 => t.len
+```
+
+```ents
+func f() -> u32 => (&[1:u8, 2]).len
+```
+
+```ents
+func g() -> *[4]u8 => "abcd"
+func f() -> u32 => g().len + 1
+```
+
+```ents
+func f(p: *[4]u8) -> u32 => p.*.len + 1
+```
+
+```ents
+type P = (xs: [4]u8, n: u8)
+func f(p: *P) -> u32 {
+  let a: [p.xs.len]u8 = [1, 2, 3, 4]
+  return a[0]
+}
+```
+
+```errors
+array length must be a compile-time constant
+```
+
+```ents
+func f(p: *[4]u8) -> u32 {
+  let a: [p.*.len]u8 = [1, 2, 3, 4]
+  return a[0]
+}
+```
+
+```errors
+array length must be a compile-time constant
+```
+
+```ents
+func f(s: []u8) -> u32 => "abc".ptr[0] + s.len
+```
+
+```ents
+data t = [1:u8, 2, 3]
+def n = t.len
+global g: u32 = n + 1
+func f() -> u32 => g
+```
+
+```ents
+func f(x: u32) -> u32 => x + "abc".len
+```
+
+```ents
+func f() -> u32 {
+  let n = "abc".len
+  return n
+}
+```
+
+```ents
+func f() -> u32 => "abc".len + 1
+```
+
+```ents
+func f(x: u32) -> u32 => x + (&[1:u8, 2]).len
+```
+
+```ents
+def n = "abc".len
+func f() -> u32 => n
+```
+
+```ents
+def n = "abc".len + 1
+func f(x: u32) -> u32 => x * n
+```
+
+```ents
+func f(x: u32) -> u32 => x * ("abc".len + 1)
+```
+
+```ents
+func f(x: u32) -> u32 => min(x, "abc".len)
+```
+
+```ents
+func g(x: u32) -> u32 => x
+func f() -> u32 => g("abc".len)
+```
+
+```ents
+func f(x: u32) -> bool => x < "abc".len
+```
+
+```ents
+global g: u32 = "abc".len
+func f() -> u32 => g
+```
+
 ## Elements with no size
 
 A sequence in memory is of elements that have a size, so that each has an address of its own, and an array a zero ends is of integers or pointers.

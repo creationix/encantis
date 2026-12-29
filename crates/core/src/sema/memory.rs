@@ -1415,7 +1415,7 @@ impl<'a> Checker<'a> {
             self.error(at, format!("{what} must be an integer of at most 32 bits, not {shown}"));
             return None;
         }
-        let value = self.defaulted(value, Taken::Nothing);
+        let value = self.defaulted(value, Taken::Bits32);
         (!value.is_error()).then_some(value)
     }
 

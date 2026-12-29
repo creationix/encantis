@@ -820,4 +820,209 @@ cannot assign to 'i': a loop variable is read-only: copy it into a let to change
 cannot assign to 'i': a loop variable is read-only: copy it into a let to change it
 ```
 
+## What is read once, and constants at the ends
+
+A slice a loop walks is read once, before the first pass, and so is what a range or a checked index is taken of, before its bounds. A constant index of an unsigned type is the number its bits are, so the bytes it is from the address are one constant that wraps at 32 bits, and one too large for an `i32` says how to write it.
+
+```ents
+data bytes: *mut [8]u8 = mut [1, 2, 3, 4, 5, 6, 7, 8]
+global s: []u8 = bytes
+func total() -> (t: u32) {
+  t = 0
+  for x in s {
+    t += x
+    s = "ab"
+  }
+}
+func counted() -> (t: u32) {
+  t = 0
+  for i, x in s {
+    t += x + i
+    s = "ab"
+  }
+}
+func by_ref() -> (t: u32) {
+  t = 0
+  for &x in s {
+    t += x.*
+    s = "ab"
+  }
+}
+```
+
+```ents
+func total(p: *[4]u32) -> (t: u32) {
+  t = 0
+  let q = p
+  for x in q {
+    t += x
+    q = p
+  }
+}
+func slices(s: []u32, z: []u32) -> (t: u32) {
+  t = 0
+  let q = s
+  for i, x in q {
+    t += x + i
+    q = z
+  }
+}
+```
+
+```ents
+global s: []u8 = "abcd"
+func flip() -> u32 {
+  s = "xy"
+  return 1
+}
+func a() -> u8 => s[flip()] ?? 7
+func b() -> u8 => s[0] ?? (flip() to u8)
+func c() -> u32 => s.len + flip() + s.len
+```
+
+```ents
+type S = (s: []u8, n: u32)
+func put(p: *mut S, s: []u8) {
+  p.* = (s, s.len)
+}
+func swap(p: *mut ([]u8, []u8)) {
+  p.* = (p.1, p.0)
+}
+func keep(p: *mut []u8, q: *[]u8) {
+  p.* = q.*
+}
+func both(p: *mut []u8) {
+  p.* = (p.ptr, p.len)
+}
+```
+
+```ents
+func g() -> (u32, u32) => (1, 2)
+func h() -> []u8 => "abc"
+func put(p: *mut (u32, u32), q: *mut []u8) {
+  p.* = g()
+  q.* = h()
+}
+func chain(p: *mut (u32, u32), c: u32) {
+  p.* = if c == 0 { g() } elif c == 1 { (p.1, p.0) } else { (c, c) }
+}
+func slice(q: *mut []u8, c: u32, s: []u8) {
+  q.* = if c == 0 { h() } elif c == 1 { s } else { q.* }
+}
+```
+
+```ents
+func over(c: u32, s: []u8, z: []u8) -> (t: u32) {
+  t = 0
+  for x in if c == 0 { s } elif c == 1 { z } else { "abc" } { t += x }
+}
+func ranged(c: u32, s: *[8]u8, z: *[8]u8) -> []u8 => (if c == 0 { s } else { z })[1..3]
+func len(c: u32, s: []u8, z: []u8) -> u32 => (if c == 0 { s } elif c == 1 { z } else { "abc" }).len
+```
+
+```ents
+func nothing(p: *[0]u8) -> (t: u32) {
+  t = 0
+  for x in p { t += x }
+}
+func one(p: *[1]u8) -> (t: u32) {
+  t = 0
+  for i, x in p { t += x + i }
+}
+func zero() -> (t: u32) {
+  t = 0
+  for i in 0 { t += i }
+}
+func empty(p: *[4]u8) -> []u8 => p[4..]
+func empty0(p: *[4]u8) -> []u8 => p[0..0]
+func all(p: *[4]u8) -> []u8 => p[..]
+func last(p: *[4]u8) -> []u8 => p[3..4]
+```
+
+```ents
+func far(p: *[1073741825]u32) -> u32 => p[1073741824]
+func far_ref(p: *[1073741825]u32) -> *u32 => &p[1073741824]
+func far_range(p: *[1073741825]u32) -> []u32 => p[1073741824..]
+func far_field(p: *(a: [1073741823]u32, b: u32, c: u32)) -> u32 => p.b + p.c
+func far_store(p: *mut [1073741825]u32) { p[1073741824] = 1 }
+```
+
+```errors
+array [1073741825]u32 is too large: 4294967300 bytes, more than the 4294967295 a 32-bit memory addresses
+array [1073741825]u32 is too large: 4294967300 bytes, more than the 4294967295 a 32-bit memory addresses
+array [1073741825]u32 is too large: 4294967300 bytes, more than the 4294967295 a 32-bit memory addresses
+type (a: [1073741823]u32, b: u32, c: u32) is too large: 4294967300 bytes, more than the 4294967295 a 32-bit memory addresses
+array [1073741825]u32 is too large: 4294967300 bytes, more than the 4294967295 a 32-bit memory addresses
+```
+
+```ents
+func wide(p: *[4294967295]u8) -> u8 => p[4294967294:u32]
+func wide_range(p: *[4294967295]u8) -> []u8 => p[4294967294:u32..]
+func wide_all(p: *[4294967295]u8) -> []u8 => p[..]
+func wide_loop(p: *[4294967295]u8) -> (t: u32) {
+  t = 0
+  for x in p { t += x }
+}
+func wide_index(p: *[4294967295]u8) -> (t: u32) {
+  t = 0
+  for i, x in p { t += x + (i to u32) }
+}
+```
+
+```ents
+func stride(p: *[3](u32, u8)) -> (t: u32) {
+  t = 0
+  for x in p { t += x.0 + x.1 }
+}
+func big(p: *[65536][65536]u8) -> u8 => p[65535][65535]
+func big_loop(p: *[3][65536]u8) -> (t: u32) {
+  t = 0
+  for &row in p { t += row[65535] }
+}
+```
+
+```errors
+array [65536][65536]u8 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses
+```
+
+```ents
+func a(p: [*]u8) -> u8 => p[4294967295:u32]
+func b(p: [*]u32) -> u32 => p[4294967295:u32]
+func c(p: [*]u32) -> *u32 => &p[4294967295:u32]
+func d(p: [*](u32, u32)) -> u32 => p[4294967295:u32].1
+func e(p: [*]u64, i: u32) -> u64 => p[i]
+func f(p: [*]u32) -> []u32 => p[4294967295:u32..4294967295:u32]
+func g(p: [*]u32) -> []u32 => p[1073741824..1073741825]
+```
+
+```ents
+func a(s: []u32) -> u32 => s[4294967295:u32] ?? 0
+func b(s: []u32) -> u32 => s[-1:i32] ?? 0
+func c(p: [*]u32) -> []u32 => p[-1:i32..2:i32]
+func d(p: [*]u32) -> []u32 => p[3000000000:u32..3000000001:u32]
+func e(p: [*]u16) -> u16 => p[-2:i32]
+func f(p: [*]u16) -> u16 => p[-2:i8]
+func g(p: [*]u16, i: i8) -> u16 => p[i]
+func h(s: []u16, i: i8) -> u16 => s[i] ?? 0
+func k(s: []u16) -> u16 => s[200:u8] ?? 0
+```
+
+```ents
+func a(p: *[4294967295]u8) -> u8 => p[4294967294]
+func b(p: *[4294967295]u8) -> []u8 => p[4294967294..]
+func c(p: *[4294967295]u8) -> []u8 => p[..4294967294]
+func d(p: [*]u8) -> u8 => p[4294967296]
+func e(p: [*]u8) -> u8 => p[5000000000]
+func f(s: []u8) -> u8 => s[4294967294] ?? 0
+```
+
+```errors
+4294967294 doesn't fit i32: write 4294967294:u32
+4294967294 doesn't fit i32: write 4294967294:u32
+4294967294 doesn't fit i32: write 4294967294:u32
+4294967296 doesn't fit i32
+5000000000 doesn't fit i32
+4294967294 doesn't fit i32: write 4294967294:u32
+```
+
 <!-- spec:end -->

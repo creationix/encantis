@@ -193,9 +193,12 @@ fn is_slice_in_memory(ptr: &Instr, len: &Instr) -> bool {
 /// The address of an element. A known index is a known number of bytes
 /// on, and an add of them, not the offset of a load: the address wraps at
 /// 32 bits, where a load at an offset past them traps.
-pub(super) fn element_at(ptr: Instr, index: Instr, size: u32) -> Instr {
+///
+/// `unsigned`: the index is of an unsigned type, so a constant of it is the
+/// number above 2147483647 that its bits are, and no negative one.
+pub(super) fn element_at(ptr: Instr, index: Instr, size: u32, unsigned: bool) -> Instr {
     match index {
-        Instr::I32Const(n) if n >= 0 => {
+        Instr::I32Const(n) if n >= 0 || unsigned => {
             let bytes = (n as u32).wrapping_mul(size);
             match ptr {
                 Instr::I32Const(start) if start >= 0 => Instr::I32Const(start.wrapping_add(bytes as i32)),
@@ -337,6 +340,11 @@ impl FuncLower<'_> {
     }
 
     /// An address moved by elements (`ExprKind::Move`).
+    /// Whether a value is of an unsigned integer type.
+    fn unsigned(&self, e: &Expr) -> bool {
+        self.program.types.int(e.ty()).is_some_and(|(_, signed)| !signed)
+    }
+
     pub(super) fn moved(&mut self, base: &Expr, index: &Expr, size: u32, back: bool) -> Instr {
         let base = self.address(base);
         let op = if back { Op::I32Sub } else { Op::I32Add };
@@ -375,6 +383,7 @@ impl FuncLower<'_> {
         let ty = e.ty();
         let result = if place { vec![ValType::I32] } else { self.types_of(ty) };
         let otherwise = if place { vec![self.address(fallback)] } else { self.values(fallback) };
+        let unsigned = self.unsigned(index);
         let index = self.kept(index);
         let object = self.values(of);
         let parts = match len {
@@ -430,7 +439,7 @@ impl FuncLower<'_> {
             None => (index.clone(), index),
         };
         let fits = Instr::op2(Op::I32LtU, tested, len);
-        let address = element_at(ptr, index, size);
+        let address = element_at(ptr, index, size, unsigned);
         let then = if place { vec![address] } else { self.load(ty, address, 0) };
         let test = Instr::If { label: None, result: result.clone(), cond: Box::new(fits), then, otherwise };
         if setup.is_empty() {
@@ -460,6 +469,7 @@ impl FuncLower<'_> {
         let at = e.span.start;
         let slice = matches!(self.program.types.kind(of.ty()), TyKind::Slice { .. });
         let object = self.values(of);
+        let starts = start;
         let start = start.map(|bound| self.kept(bound));
         let given = end.map(|bound| self.kept(bound));
         let mut setup: Vec<Instr> = Vec::new();
@@ -515,8 +525,10 @@ impl FuncLower<'_> {
             }
             _ => None,
         };
+        // (a constant of an unsigned type is the number its bits are)
+        let unsigned = starts.is_some_and(|bound| self.unsigned(bound));
         let known = |code: &Instr| match code {
-            Instr::I32Const(n) if *n >= 0 => Some(*n as u32),
+            Instr::I32Const(n) if *n >= 0 || unsigned => Some(*n as u32),
             _ => None,
         };
         let count = match added {
