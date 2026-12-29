@@ -152,7 +152,7 @@ fn expr_has_assert(e: &Expr) -> bool {
             expr_has_assert(a) || expr_has_assert(b)
         }
         ExprKind::Call(_, args) | ExprKind::Builtin(_, args) => args.iter().any(expr_has_assert),
-        ExprKind::Error | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) => false,
+        ExprKind::Error | ExprKind::AtFloat | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) => false,
     }
 }
 
@@ -872,7 +872,7 @@ impl<'a> FuncLower<'a> {
     /// own: anything but a number, or a variable the body does not change.
     fn count_is_held(&self, count: &Expr, body: &[Stmt]) -> bool {
         match &count.kind {
-            ExprKind::Const(_) | ExprKind::Error => false,
+            ExprKind::Const(_) | ExprKind::Error | ExprKind::AtFloat => false,
             ExprKind::Convert(Conversion::Widen, inner) if matches!(inner.kind, ExprKind::Local(_) | ExprKind::Global(_)) => {
                 self.count_is_held(inner, body)
             }
@@ -924,7 +924,7 @@ impl<'a> FuncLower<'a> {
             }
             Neg(a) | Complement(a) | Not(a) | Convert(_, a) => expr(a),
             Binary(_, a, b) | ShrExact(a, b) | Compare(_, a, b) | And(a, b) | Or(a, b) => expr(a) || expr(b),
-            Error | Const(_) | Local(_) | Global(_) => false,
+            Error | AtFloat | Const(_) | Local(_) | Global(_) => false,
         }
     }
 
@@ -956,7 +956,7 @@ impl<'a> FuncLower<'a> {
         let vt = self.val_type(ty);
         let is_narrow = narrow(self.program, ty).is_some();
         match &e.kind {
-            ExprKind::Error => unreachable!("a program with errors is not lowered"),
+            ExprKind::Error | ExprKind::AtFloat => unreachable!("a program with errors is not lowered"),
             ExprKind::Const(c) => (constant(self.program, c, ty), true),
             // (a variable of a type with no value, `()`, is in no local: a
             // read of it is nothing)
@@ -970,7 +970,12 @@ impl<'a> FuncLower<'a> {
             },
             ExprKind::Complement(a) => match vt {
                 Some(ValType::I64) => (Instr::op2(Op::I64Xor, self.expr(a).0, Instr::I64Const(-1)), true),
-                _ => (Instr::op2(Op::I32Xor, self.expr(a).0, Instr::I32Const(-1)), !is_narrow),
+                _ => {
+                    // (of a signed value in range it is in range)
+                    let (a, clean) = self.expr(a);
+                    let signed = matches!(self.program.types.int(ty), Some((_, true)));
+                    (Instr::op2(Op::I32Xor, a, Instr::I32Const(-1)), !is_narrow || (clean && signed))
+                }
             },
             ExprKind::Not(a) => (Instr::op1(Op::I32Eqz, self.kept(a)), true),
             ExprKind::Binary(op, a, b) => self.binary(*op, a, b, ty),
@@ -1313,7 +1318,14 @@ impl<'a> FuncLower<'a> {
             }
             BinOp::Div => {
                 let op = if signed { pick(Op::I32DivS, Op::I64DivS) } else { pick(Op::I32DivU, Op::I64DivU) };
-                (Instr::op2(op, self.kept(a), self.kept(b)), !(is_narrow && signed))
+                let quotient = Instr::op2(op, self.kept(a), self.kept(b));
+                // (the least value of a narrow signed type, divided by -1,
+                // is one past its range: it is brought back at once)
+                if is_narrow && signed {
+                    (self.normalize(quotient, ty), true)
+                } else {
+                    (quotient, true)
+                }
             }
             BinOp::Rem => {
                 let op = if signed { pick(Op::I32RemS, Op::I64RemS) } else { pick(Op::I32RemU, Op::I64RemU) };

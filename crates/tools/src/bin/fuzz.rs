@@ -6,7 +6,9 @@
 //!                           with the smallest program that shows it
 //!   fuzz --show S I         print program I of seed S
 //!   fuzz --file FILE...     what both compilers make of a source
-//!   fuzz --probes FILE      the same for each `--- NAME` section of a file
+//!   fuzz --probes FILE [--all]
+//!                           the same for each `--- NAME` section of a file:
+//!                           the ones that differ, or all of them
 //!   fuzz --serve            answer for the Rust compiler, a line a program
 //!
 //! `--mutants P`: P programs in a hundred are a case of the spec, changed
@@ -18,7 +20,7 @@ use std::io::Write;
 use encantis_tools::fuzz::{self, Config, Pair, Verdict};
 
 fn usage() -> ! {
-    eprintln!("usage: fuzz --seed S --count N [--workers W] [--mutants P] [--out FILE] [--keep] | --show S I | --file FILE... | --probes FILE | --serve");
+    eprintln!("usage: fuzz --seed S --count N [--workers W] [--mutants P] [--out FILE] [--keep] | --show S I | --file FILE... | --probes FILE [--all] | --serve");
     std::process::exit(2);
 }
 
@@ -88,11 +90,12 @@ fn run() {
                 eprintln!("{path}: {e}");
                 std::process::exit(1);
             });
+            let all = args.iter().any(|a| a == "--all");
             let mut pair = Pair::start();
             let (mut same, mut differ) = (0, 0);
             for part in text.split("\n--- ").map(|p| p.strip_prefix("--- ").unwrap_or(p)) {
                 let Some((name, source)) = part.split_once('\n') else { continue };
-                if show(&mut pair, name.trim(), source, false) {
+                if show(&mut pair, name.trim(), source, all) {
                     same += 1;
                 } else {
                     differ += 1;

@@ -49,6 +49,8 @@ pub struct FuncCx {
     /// Whether the body has assigned it
     pub result_claimed: bool,
     pub inline: bool,
+    /// The variables said to be unassigned: each is said once
+    pub unassigned: Vec<LocalId>,
     /// Its statements so far (`hir::Func::stmts`)
     pub stmts: Vec<(u32, u32, u32)>,
 }
@@ -321,9 +323,10 @@ impl<'a> Checker<'a> {
         self.cx.captures.push(hir::Capture { outer: theirs, local, written: false });
         self.scopes[0].names.push(Binding { name: name.clone(), local, at: declared, loop_var, param, def: None });
         if !assigned {
-            self.error(
+            self.flow_error(
                 at,
                 format!("'{name}' may be unassigned here: a nested function captures it where the function is declared, so assign it before that"),
+                true,
             );
             // (said once: the function around it goes on as if it had a value)
             if let Some(state) = self.outer.last_mut().and_then(|outer| outer.state.as_mut()) {
@@ -601,6 +604,7 @@ impl<'a> Checker<'a> {
             result: None,
             result_claimed: false,
             inline: false,
+            unassigned: Vec::new(),
             stmts: Vec::new(),
         };
         self.enter(cx, result);
@@ -679,22 +683,21 @@ impl<'a> Checker<'a> {
             self.scopes[0].names.push(Binding { name: name.text.clone(), local, at, loop_var: false, param: false, def: None });
             self.cx.result = Some(local);
         }
+        self.flow.push(Vec::new());
         let body = match &f.body {
             Body::Block(block) => {
                 let mut body = self.block(*block);
-                match self.cx.result {
-                    // The end of the body gives the named result back
-                    Some(local) if self.state.is_some() => {
-                        let state = self.state.take();
-                        let end = self.ast.block(*block).span.end.saturating_sub(1);
-                        let value = self.read_result(local, &state, end);
-                        body.push(Stmt::Return { value, when: None });
-                    }
-                    Some(_) => {}
-                    None if result != TyId::UNIT && result != TyId::ERROR && self.state.is_some() => {
-                        self.error(span.start, "a block body returns with 'return x'; for a single expression write '=> x'");
-                    }
-                    None => {}
+                let ends = self.state.is_some();
+                // The end of the body gives the named result back
+                if let (Some(local), true) = (self.cx.result, ends) {
+                    let state = self.state.take();
+                    let end = self.ast.block(*block).span.end.saturating_sub(1);
+                    let value = self.read_result(local, &state, end);
+                    body.push(Stmt::Return { value, when: None });
+                }
+                self.flow_said();
+                if self.cx.result.is_none() && result != TyId::UNIT && result != TyId::ERROR && ends {
+                    self.error(span.start, "a block body returns with 'return x'; for a single expression write '=> x'");
                 }
                 body
             }
@@ -703,6 +706,7 @@ impl<'a> Checker<'a> {
                 // before it returns, and what it wrote goes back)
                 let value = self.check_to(*value, result, "");
                 self.state = None;
+                self.flow_said();
                 vec![Stmt::Return { value: Some(value), when: None }]
             }
         };

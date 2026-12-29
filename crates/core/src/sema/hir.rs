@@ -144,6 +144,9 @@ impl Expr {
 pub enum ExprKind {
     /// Refused: an error was reported for it.
     Error,
+    /// An operator refused for an integer at a float: the float is the type
+    /// the operand next to it meets, and no place takes it
+    AtFloat,
     Const(Const),
     Local(LocalId),
     Global(GlobalId),

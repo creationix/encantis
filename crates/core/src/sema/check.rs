@@ -180,6 +180,11 @@ pub(super) struct Checker<'a> {
     /// Which locals have a value on every path to here; None where control
     /// does not reach.
     pub state: Option<Vec<bool>>,
+    /// What each body being checked has found unassigned (`flow_error`),
+    /// the innermost last
+    pub flow: Vec<Vec<Diagnostic>>,
+    /// Whether each def's value names something (`names_something`)
+    pub(super) def_named: std::collections::HashMap<usize, bool>,
     /// After a condition is inferred: what is assigned where it is true and
     /// where it is false, if the two differ.
     pub branches: Option<(Assigned, Assigned)>,
@@ -226,6 +231,8 @@ impl<'a> Checker<'a> {
             cx: FuncCx::default(),
             outer: Vec::new(),
             nested_done: Vec::new(),
+            flow: Vec::new(),
+            def_named: Default::default(),
             refused_nested: Default::default(),
             test_paths: Default::default(),
         }
@@ -235,6 +242,37 @@ impl<'a> Checker<'a> {
 
     pub fn error(&mut self, at: u32, message: impl Into<String>) {
         self.diagnostics.push(Diagnostic::error(Span::new(at, at), message));
+    }
+
+    /// Says that a variable may have no value where it is read. What is
+    /// assigned is looked at once the types of a body are, so it is said
+    /// after what else is wrong in the body (`flow_said`). `around`: it is
+    /// said of the body around the one being checked.
+    pub fn flow_error(&mut self, at: u32, message: impl Into<String>, around: bool) {
+        let diagnostic = Diagnostic::error(Span::new(at, at), message);
+        let body = self.flow.len().checked_sub(1 + around as usize);
+        match body {
+            Some(body) => self.flow[body].push(diagnostic),
+            None => self.diagnostics.push(diagnostic),
+        }
+    }
+
+    /// The end of a body: what it found unassigned is said.
+    pub fn flow_said(&mut self) {
+        let found = self.flow.pop().unwrap_or_default();
+        self.diagnostics.extend(found);
+    }
+
+    /// Says once that a variable may have no value: `before` reading it,
+    /// or returning.
+    pub fn unassigned(&mut self, local: LocalId, at: u32, before: &str) {
+        if self.cx.unassigned.contains(&local) {
+            return;
+        }
+        self.cx.unassigned.push(local);
+        let name = &self.locals[local.0 as usize].name;
+        let message = format!("'{name}' may be unassigned here: assign it on every path before {before}");
+        self.flow_error(at, message, false);
     }
 
     /// Says that the program uses what this compiler does not do yet.
@@ -279,6 +317,7 @@ impl<'a> Checker<'a> {
         let mut funcs: Vec<(FuncId, &'a Decl, Option<String>)> = Vec::new();
         let mut globals: Vec<(GlobalId, &'a Decl, Option<String>, u32)> = Vec::new();
         let mut tests: Vec<&'a Decl> = Vec::new();
+        let mut defs: Vec<(&'a Decl, usize)> = Vec::new();
         let mut memory: Option<u32> = None;
         let mut exports: Vec<(String, u32, &'a Decl)> = Vec::new();
         for outer in &ast.decls {
@@ -320,10 +359,10 @@ impl<'a> Checker<'a> {
                         self.declare(name, Symbol::Other, at);
                         continue;
                     }
+                    // (a second function of a name is checked as the first
+                    // is, though no call names it)
                     let id = FuncId(self.funcs.len() as u32);
-                    if self.declare(name, Symbol::Func(id), at).is_some() {
-                        continue;
-                    }
+                    let again = self.declare(name, Symbol::Func(id), decl.span.start).is_some();
                     self.funcs.push(FuncInfo {
                         name: name.text.clone(),
                         params: Vec::new(),
@@ -333,7 +372,7 @@ impl<'a> Checker<'a> {
                         inline: f.inline,
                         calls: Vec::new(),
                     });
-                    let export = export.map(|written| written.unwrap_or_else(|| name.text.clone()));
+                    let export = export.filter(|_| !again).map(|written| written.unwrap_or_else(|| name.text.clone()));
                     if let Some(export) = &export {
                         exports.push((export.clone(), at, decl));
                     }
@@ -356,7 +395,7 @@ impl<'a> Checker<'a> {
                         exports.push((export.clone(), at, decl));
                     }
                     let id = GlobalId(self.globals.len() as u32);
-                    if self.declare(name, Symbol::Global(id), at).is_some() {
+                    if self.declare(name, Symbol::Global(id), decl.span.start).is_some() {
                         continue;
                     }
                     self.globals.push(GlobalInfo { ty: TyId::ERROR });
@@ -366,11 +405,11 @@ impl<'a> Checker<'a> {
                     if export.is_some() {
                         self.unsupported(decl.span, "an exported def");
                     }
+                    // (the value of a second def of a name is checked too)
                     let id = self.defs.len();
-                    if self.declare(name, Symbol::Def(id), at).is_some() {
-                        continue;
-                    }
+                    self.declare(name, Symbol::Def(id), decl.span.start);
                     self.defs.push(DefState::Pending(*value, decl.span.start));
+                    defs.push((decl, id));
                 }
                 DeclKind::Memory { pages } => {
                     if let Some(first) = memory {
@@ -521,8 +560,8 @@ impl<'a> Checker<'a> {
                 _ => outer,
             };
             match &decl.kind {
-                DeclKind::Def { name, .. } => {
-                    if let Some(Symbol::Def(id)) = self.lookup_symbol(&name.text) {
+                DeclKind::Def { .. } => {
+                    if let Some(&(_, id)) = defs.iter().find(|(of, _)| std::ptr::eq(*of, decl)) {
                         if matches!(self.defs[id], DefState::Pending(..)) {
                             self.defs_above = id;
                             self.def_value(id);
@@ -574,9 +613,6 @@ impl<'a> Checker<'a> {
                     self.program.funcs.append(&mut self.nested_done);
                 }
                 DeclKind::Test(_) => {
-                    // What is wrong in one test declaration is said in the
-                    // order it is written
-                    let said = self.diagnostics.len();
                     // (a build without the tests says nothing of them)
                     if !options.tests {
                         continue;
@@ -586,7 +622,6 @@ impl<'a> Checker<'a> {
                     self.scopes.clear();
                     self.cx = FuncCx::default();
                     self.test_tree(decl, "", &test_funcs, &mut next_test, options.tests);
-                    self.diagnostics[said..].sort_by_key(|d| d.span.start);
                 }
                 _ => {}
             }
@@ -633,6 +668,24 @@ impl<'a> Checker<'a> {
             return Some(Symbol::Def(id));
         }
         self.by_name.get(name).map(|&i| self.symbols[i].1)
+    }
+
+    /// Whether a def's value names something: a builtin it calls, or a def
+    /// whose value does. One that names nothing is put in, as it is
+    /// written, where the def is named.
+    fn names_something(&self, e: ExprId) -> bool {
+        use ast::ExprKind::*;
+        let names = |e: &ExprId| self.names_something(*e);
+        match &self.ast.expr(e).kind {
+            Ident(name) => match self.visible_symbol(&name.text) {
+                Some(Symbol::Def(id)) => self.def_named.get(&id).copied().unwrap_or(true),
+                _ => true,
+            },
+            Call { .. } => true,
+            Paren(a) | Unary { operand: a, .. } | Cast { expr: a, .. } | Annotation { expr: a, .. } | Field { expr: a, .. } => names(a),
+            Binary { lhs, rhs, .. } => names(lhs) || names(rhs),
+            _ => false,
+        }
     }
 
     /// Whether an expression calls a function of the module: it is no
@@ -849,8 +902,15 @@ impl<'a> Checker<'a> {
         }
         let DefState::Pending(value, at) = std::mem::replace(&mut self.defs[id], DefState::Busy) else { unreachable!() };
         let was = std::mem::replace(&mut self.constant, true);
-        let expr = self.infer(value);
+        let mut expr = self.infer(value);
         self.constant = was;
+        // A value that names something is no text to put in where the def
+        // is named: the def is the number it comes to
+        let named = self.names_something(value);
+        self.def_named.insert(id, named);
+        if let (true, Ty::Is(_), Some(number)) = (named, &expr.ty, self.constant_value(&expr)) {
+            expr.kind = hir::ExprKind::Const(number);
+        }
         let value = if expr.is_error() {
             None
         } else if self.is_constant(&expr) {
@@ -966,8 +1026,7 @@ impl<'a> Checker<'a> {
         let variable = &self.locals[local.0 as usize];
         let ty = variable.ty;
         if !assigned {
-            let message = format!("'{}' may be unassigned here: assign it on every path before returning", variable.name);
-            self.error(at, message);
+            self.unassigned(local, at, "returning");
         }
         (ty != TyId::UNIT).then(|| hir::Expr { kind: hir::ExprKind::Local(local), ty: Ty::Is(ty), span: Span::new(at, at) })
     }
@@ -1068,7 +1127,7 @@ impl<'a> Checker<'a> {
             inline: f.inline,
             ..FuncCx::default()
         };
-        let (params, body) = self.signature_and_body(f, &types, result, span);
+        let (params, body) = self.signature_and_body(f, &types, result, decl.span);
         hir::Func {
             id,
             inline: f.inline,
@@ -1110,8 +1169,10 @@ impl<'a> Checker<'a> {
         // The groups around it are set aside: it sees what they declare
         self.enter(cx, TyId::UNIT);
         self.scopes.push(Scope::default());
+        self.flow.push(Vec::new());
         let body = self.statements(&test.items);
         self.end_scope();
+        self.flow_said();
         let ends = self.state.is_some();
         let (locals, cx) = self.leave_nested();
         hir::Func {
@@ -1199,8 +1260,7 @@ impl<'a> Checker<'a> {
         }
         unassigned.sort_by_key(|&(_, at)| at);
         for (local, at) in unassigned {
-            let name = self.locals[local.0 as usize].name.clone();
-            self.error(at, format!("'{name}' may be unassigned here: assign it on every path before reading it"));
+            self.unassigned(local, at, "reading it");
         }
     }
 
@@ -1359,17 +1419,25 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            StmtKind::Expr(e) => match &ast.expr(*e).kind {
-                ast::ExprKind::If { branches, else_block } => {
-                    let stmt = self.if_statement(branches, *else_block);
-                    out.push(stmt);
+            StmtKind::Expr(e) => {
+                // (in parentheses or not, an `if` that is a statement is
+                // one: its branches have no value to agree on)
+                let mut written = ast.expr(*e);
+                while let ast::ExprKind::Paren(inner) = &written.kind {
+                    written = ast.expr(*inner);
                 }
-                _ => {
-                    let value = self.infer(*e);
-                    let value = self.defaulted(value, Taken::Nothing);
-                    out.push(Stmt::Expr(value));
+                match &written.kind {
+                    ast::ExprKind::If { branches, else_block } => {
+                        let stmt = self.if_statement(branches, *else_block);
+                        out.push(stmt);
+                    }
+                    _ => {
+                        let value = self.infer(*e);
+                        let value = self.defaulted(value, Taken::Nothing);
+                        out.push(Stmt::Expr(value));
+                    }
                 }
-            },
+            }
             StmtKind::While { cond, body } => {
                 // A loop owns its condition: a break there leaves the loop
                 self.frames.push(Frame {
@@ -1474,6 +1542,10 @@ impl<'a> Checker<'a> {
                             self.error(label.span.start, format!("'{}' names no do block or loop around this break", label.text))
                         }
                     }
+                    // (refused, it is no way on from here all the same)
+                    if when.is_none() {
+                        self.state = None;
+                    }
                     return;
                 };
                 if self.deferring.is_some_and(|inside| frame < inside) {
@@ -1510,6 +1582,9 @@ impl<'a> Checker<'a> {
                             label.text
                         );
                         self.error(label.span.start, message);
+                        if when.is_none() {
+                            self.state = None;
+                        }
                         return;
                     }
                     None => {
@@ -1521,6 +1596,9 @@ impl<'a> Checker<'a> {
                             None if self.cx.nested.is_some() => self.error(at, "cannot continue out of a nested function"),
                             None if self.frames.is_empty() => self.error(at, "cannot continue outside a loop"),
                             None => self.error(at, "cannot continue outside a loop: a do has no head to continue to, and break leaves it"),
+                        }
+                        if when.is_none() {
+                            self.state = None;
                         }
                         return;
                     }
