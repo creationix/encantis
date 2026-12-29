@@ -333,7 +333,7 @@ impl<'a> Checker<'a> {
         let local = self.new_local(&name, ty, declared);
         self.assign(local);
         self.cx.captures.push(hir::Capture { outer: theirs, local, written: false });
-        self.scopes[0].names.push(Binding { name: name.clone(), local, at: declared, loop_var, param, def: None });
+        self.scopes[0].bind(Binding { name: name.clone(), local, at: declared, loop_var, param, def: None });
         if !assigned {
             self.error(
                 at,
@@ -708,7 +708,7 @@ impl<'a> Checker<'a> {
                         format!("'{}' is already declared: a parameter cannot reuse the name of a def{first}", name.text),
                     );
                 }
-                self.scopes[0].names.push(Binding {
+                self.scopes[0].bind(Binding {
                     name: name.text.clone(),
                     local,
                     at: name.span.start,
@@ -739,7 +739,7 @@ impl<'a> Checker<'a> {
             let local = self.new_local(&name.text, result, at);
             self.locals[local.0 as usize].result = true;
             self.locals[local.0 as usize].plain_if_one = true;
-            self.scopes[0].names.push(Binding { name: name.text.clone(), local, at, loop_var: false, param: false, def: None });
+            self.scopes[0].bind(Binding { name: name.text.clone(), local, at, loop_var: false, param: false, def: None });
             self.cx.results.push(local);
         }
         let body = match &f.body {

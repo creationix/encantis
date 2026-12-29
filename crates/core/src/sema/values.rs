@@ -12,6 +12,8 @@
 //! - A part of a variable is read and assigned where it is (`hir::Part`,
 //!   `hir::Target`).
 
+use std::collections::{HashMap, HashSet};
+
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
 
@@ -274,9 +276,10 @@ impl<'a> Checker<'a> {
     pub fn composite_type(&mut self, fields: &[ast::Field], span: Span) -> TyId {
         let mut out = Vec::with_capacity(fields.len());
         let mut refused = false;
-        for (i, field) in fields.iter().enumerate() {
+        let mut names: HashSet<&str> = HashSet::new();
+        for field in fields {
             if let Some(name) = &field.name {
-                if fields[..i].iter().any(|f| f.name.as_ref().is_some_and(|n| n.text == name.text)) {
+                if !names.insert(name.text.as_str()) {
                     // (the TypeScript compiler takes such a type, and its
                     // field of that name is the first)
                     self.unsupported(name.span, "a struct type with two fields of one name");
@@ -442,10 +445,12 @@ impl<'a> Checker<'a> {
         let mut fields = Vec::with_capacity(args.len());
         let mut refused = false;
         let mut twice = None;
+        let mut names: HashSet<&str> = HashSet::new();
+        let wanted_named = wanted.as_deref().map(first_of_name);
         for (i, arg) in args.iter().enumerate() {
             // The field of the layout it is for, by name or by its place
             let layout = wanted.as_ref().and_then(|fields| match &arg.name {
-                Some(name) => fields.iter().find(|f| f.name.as_deref() == Some(&name.text)),
+                Some(name) => wanted_named.as_ref().and_then(|named| named.get(name.text.as_str())).map(|&at| &fields[at]),
                 None => fields.get(i),
             });
             let layout = layout.map(|f| f.ty);
@@ -462,7 +467,7 @@ impl<'a> Checker<'a> {
                 (None, None) => Expr::error(arg.span),
             };
             if let Some(name) = &arg.name {
-                if twice.is_none() && args[..i].iter().any(|a| a.name.as_ref().is_some_and(|n| n.text == name.text)) {
+                if !names.insert(name.text.as_str()) && twice.is_none() {
                     twice = Some((arg.span.start, name.text.as_str()));
                 }
             }
@@ -590,14 +595,13 @@ impl<'a> Checker<'a> {
         if value.is_error() {
             return Expr::error(span);
         }
-        let shown = self.show_ty(&value.ty);
         if let Ty::Is(ty) = value.ty {
-            match self.types().kind(ty).clone() {
-                TyKind::Tuple(fields) => {
-                    if let Some(index) = fields.iter().position(|f| f.name.as_deref() == Some(&name.text)) {
-                        return self.part(value, index, span);
-                    }
-                }
+            // (the field is found in the type's table, and the type is not
+            // copied to look at: a struct of many fields is read often)
+            if let Some(index) = self.types().field_named(ty, &name.text) {
+                return self.part(value, index, span);
+            }
+            match *self.types().kind(ty) {
                 TyKind::Array { len, .. } if name.text == "len" => {
                     let len = Expr { kind: ExprKind::Const(Const::Int(BigInt::from(len))), ty: is(TyId::U32), span };
                     // The length is known, and is no constant to compute
@@ -610,12 +614,14 @@ impl<'a> Checker<'a> {
                     return Expr { kind: ExprKind::After(Box::new(value), Box::new(len)), ty: is(TyId::U32), span };
                 }
                 TyKind::Array { .. } if name.text == "ptr" => {
+                    let shown = self.show_ty(&value.ty);
                     self.error(span.start, format!("cannot take .ptr of {shown}: a fixed array held by value has no address"));
                     return Expr::error(span);
                 }
                 _ => {}
             }
         }
+        let shown = self.show_ty(&value.ty);
         self.error(span.start, format!("no field '{}' on type {shown}", name.text));
         Expr::error(span)
     }
@@ -744,14 +750,20 @@ impl<'a> Checker<'a> {
     fn give_fields(&mut self, given: Vec<Given<'a>>, at: u32, want: TyId, shown: &str, prefix: &str, span: Span) -> Expr {
         let fields: Vec<Field> = self.types().fields(want).map(<[Field]>::to_vec).unwrap_or_default();
         let before = self.diagnostics.len();
+        // (a field is found by its name in a table: a struct of many fields
+        // is given as many values)
+        let by_name = first_of_name(&fields);
         let field_of = |arg: &Given, i: usize| match &arg.name {
-            Some(name) => fields.iter().position(|f| f.name.as_deref() == Some(name)),
+            Some(name) => by_name.get(name.as_str()).copied(),
             None => (i < fields.len()).then_some(i),
         };
         if given.len() != fields.len() {
             // Too few: the fields that no value is for are named
-            let meant: Vec<Option<usize>> = given.iter().enumerate().map(|(i, arg)| field_of(arg, i)).collect();
-            let missing: Vec<&Field> = fields.iter().enumerate().filter(|(i, _)| !meant.contains(&Some(*i))).map(|(_, f)| f).collect();
+            let mut meant = vec![false; fields.len()];
+            for field in given.iter().enumerate().filter_map(|(i, arg)| field_of(arg, i)) {
+                meant[field] = true;
+            }
+            let missing: Vec<&Field> = fields.iter().enumerate().filter(|(i, _)| !meant[*i]).map(|(_, f)| f).collect();
             let named: Option<Vec<String>> = missing.iter().map(|f| f.name.clone()).collect();
             let hint = match named {
                 Some(names) if given.len() < fields.len() && !names.is_empty() => format!(": no value for {}", spoken(&names)),
@@ -959,8 +971,10 @@ impl<'a> Checker<'a> {
         if from.len() != to.len() || from.iter().any(|f| f.name.is_none()) || from.iter().zip(to).all(|(f, t)| f.name == t.name) {
             return String::new();
         }
-        let known = from.iter().all(|f| to.iter().any(|t| t.name == f.name));
-        let once = from.iter().enumerate().all(|(i, f)| !from[..i].iter().any(|g| g.name == f.name));
+        let wanted: HashSet<&Option<String>> = to.iter().map(|t| &t.name).collect();
+        let known = from.iter().all(|f| wanted.contains(&f.name));
+        let mut seen: HashSet<&Option<String>> = HashSet::new();
+        let once = from.iter().all(|f| seen.insert(&f.name));
         if !known || !once {
             return String::new();
         }
@@ -1139,9 +1153,10 @@ impl<'a> Checker<'a> {
                 }
             }
             (TyKind::Tuple(from), TyKind::Tuple(to)) if from.len() == to.len() => {
+                let named = first_of_name(&to);
                 for (i, f) in from.iter().enumerate() {
                     // (a field with a name is for the field of that name)
-                    let field = f.name.as_ref().and_then(|name| to.iter().find(|t| t.name.as_ref() == Some(name))).unwrap_or(&to[i]);
+                    let field = f.name.as_ref().and_then(|name| named.get(name.as_str())).map_or(&to[i], |&at| &to[at]);
                     if !self.literal_sets_fit(f.ty, field.ty, at, prefix) {
                         return false;
                     }
@@ -1335,6 +1350,8 @@ impl<'a> Checker<'a> {
             return Err(());
         }
         let mut fields = Vec::with_capacity(order.len());
+        let named: Vec<HashMap<&str, usize>> = shapes.iter().map(|shape| first_of_name(shape)).collect();
+        let written_named = written.as_deref().map(first_of_name);
         for (i, f) in order.iter().enumerate() {
             let mut column: Vec<Member> = Vec::new();
             for (j, shape) in shapes.iter().enumerate() {
@@ -1344,7 +1361,7 @@ impl<'a> Checker<'a> {
                 } else if !by_name[j] && (written.is_some() || literals[j].is_some()) {
                     Some(i)
                 } else if by_name[j] || !concrete[j] {
-                    shape.iter().position(|field| field.name == f.name)
+                    f.name.as_deref().and_then(|name| named[j].get(name).copied())
                 } else {
                     at_place
                 };
@@ -1354,7 +1371,7 @@ impl<'a> Checker<'a> {
                 column.extend(sites.into_iter().map(|site| (shape[index].ty, site)));
             }
             let inner = written.as_ref().and_then(|fields| match &f.name {
-                Some(name) => fields.iter().find(|field| field.name.as_ref() == Some(name)),
+                Some(name) => written_named.as_ref().and_then(|named| named.get(name.as_str())).map(|&at| &fields[at]),
                 None => fields.get(i),
             });
             let ty = self.agree_types(&column, elements, inner.map(|field| field.ty))?;
@@ -1542,7 +1559,7 @@ impl<'a> Checker<'a> {
                 if ty == TyId::ERROR {
                     return None;
                 }
-                let index = self.types().fields(ty).and_then(|fields| fields.iter().position(|f| f.name.as_deref() == Some(&name.text)));
+                let index = self.types().field_named(ty, &name.text);
                 match index {
                     Some(index) => Some(self.sub_target(target, ty, index)),
                     None => {
@@ -1602,8 +1619,9 @@ impl<'a> Checker<'a> {
     fn pattern_fields(&mut self, elems: &[PatternElem], fields: &[Field], shown: &str, at: u32) -> Vec<Option<usize>> {
         let by_position = elems.iter().all(|e| matches!(e, PatternElem::Positional(_)));
         let parts = elems.len();
+        let by_name = first_of_name(fields);
         let index_of = |elem: &PatternElem, i: usize| match elem {
-            PatternElem::Named { field, .. } => fields.iter().position(|f| f.name.as_deref() == Some(&field.text)),
+            PatternElem::Named { field, .. } => by_name.get(field.text.as_str()).copied(),
             PatternElem::Positional(_) => (i < fields.len()).then_some(i),
         };
         let indexes: Vec<Option<usize>> = elems.iter().enumerate().map(|(i, elem)| index_of(elem, i)).collect();
@@ -1612,9 +1630,9 @@ impl<'a> Checker<'a> {
             self.error(at, format!("tuple has {} fields, but pattern has {parts}{skip}", fields.len()));
             return indexes;
         }
-        let mut taken: Vec<usize> = Vec::new();
+        let mut taken = vec![false; fields.len()];
         for index in indexes.iter().flatten() {
-            if taken.contains(index) {
+            if std::mem::replace(&mut taken[*index], true) {
                 let name = match &fields[*index].name {
                     Some(name) => format!("field '{name}'"),
                     None => format!("field {index}"),
@@ -1622,7 +1640,6 @@ impl<'a> Checker<'a> {
                 self.error(at, format!("{name} of {shown} is taken by two parts of the pattern"));
                 break;
             }
-            taken.push(*index);
         }
         indexes
     }
@@ -1764,9 +1781,14 @@ impl<'a> Checker<'a> {
                 let fields: Option<Vec<Field>> = self.types().fields(own).map(<[Field]>::to_vec);
                 let Some(fields) = fields.filter(|_| literal) else { return self.default_of(own) };
                 let mut out = Vec::with_capacity(fields.len());
+                let mut by_name: HashMap<&str, &PatternElem> = HashMap::new();
+                for elem in elems {
+                    if let PatternElem::Named { field, .. } = elem {
+                        by_name.entry(field.text.as_str()).or_insert(elem);
+                    }
+                }
                 for (i, f) in fields.iter().enumerate() {
-                    let named =
-                        elems.iter().find(|e| matches!(e, PatternElem::Named { field, .. } if Some(&field.text) == f.name.as_ref()));
+                    let named = f.name.as_ref().and_then(|name| by_name.get(name.as_str()).copied());
                     let part = named.or_else(|| elems.get(i).filter(|e| matches!(e, PatternElem::Positional(_))));
                     let ty = match part {
                         None => self.default_of(f.ty),
@@ -1788,8 +1810,9 @@ impl<'a> Checker<'a> {
         // Each variable is assigned by one part: of two, one would be lost
         let mut names = Vec::new();
         Self::set_names(pattern, &mut names);
-        for (i, name) in names.iter().enumerate() {
-            if name.text != "_" && names[..i].iter().any(|n| n.text == name.text) {
+        let mut assigned: HashSet<&str> = HashSet::new();
+        for name in &names {
+            if name.text != "_" && !assigned.insert(name.text.as_str()) {
                 self.error(name.span.start, format!("'{}' is assigned by two parts of the pattern", name.text));
             }
         }
@@ -1989,4 +2012,15 @@ fn reads_length(value: &Expr) -> bool {
         ExprKind::Convert(_, a) | ExprKind::Neg(a) => reads_length(a),
         _ => false,
     }
+}
+
+/// Where the first field of each name is among the fields.
+fn first_of_name(fields: &[Field]) -> HashMap<&str, usize> {
+    let mut by_name = HashMap::with_capacity(fields.len());
+    for (i, field) in fields.iter().enumerate() {
+        if let Some(name) = &field.name {
+            by_name.entry(name.as_str()).or_insert(i);
+        }
+    }
+    by_name
 }

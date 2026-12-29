@@ -7,7 +7,7 @@
 //! What this compiler does not do yet is said as such (`Severity::Unsupported`)
 //! and stops the build: it never gives a wrong answer for it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::expr::Taken;
 use super::nested::{own_names, FuncCx, Outer};
@@ -112,6 +112,9 @@ pub enum Named {
 #[derive(Default)]
 pub(super) struct Scope {
     pub names: Vec<Binding>,
+    /// Where the binding of each name is among them, the last of a name:
+    /// a block of many variables looks none up among all of them
+    last: HashMap<String, usize>,
     /// The variables of the blocks that ended in this one, and where each was declared
     pub ended: Vec<(String, u32)>,
     /// The nested functions declared in the block so far
@@ -120,6 +123,19 @@ pub(super) struct Scope {
     /// where the `defer` is, and where each is read: they need one at
     /// every way out of the block
     pub deferred: Vec<(LocalId, u32)>,
+}
+
+impl Scope {
+    /// Declares a name in the block.
+    pub fn bind(&mut self, binding: Binding) {
+        self.last.insert(binding.name.clone(), self.names.len());
+        self.names.push(binding);
+    }
+
+    /// The variable of a name in the block: the one declared last.
+    pub fn named(&self, name: &str) -> Option<&Binding> {
+        self.last.get(name).map(|&at| &self.names[at])
+    }
 }
 
 /// A nested function's name in the block that declares it. One refused as
@@ -510,7 +526,7 @@ impl<'a> Checker<'a> {
 
         // 2. Signatures: a constant's value may call a function, which is
         // then no constant, and says so
-        let mut said_of: Vec<(*const Decl, Vec<Diagnostic>)> = Vec::new();
+        let mut said_of: HashMap<*const Decl, Vec<Diagnostic>> = HashMap::new();
         for (id, decl, _) in &funcs {
             let DeclKind::Func(f) = &decl.kind else { continue };
             let said = self.diagnostics.len();
@@ -536,7 +552,7 @@ impl<'a> Checker<'a> {
             info.result = result;
             info.several = several;
             // (what is wrong with a signature is said in the order written)
-            said_of.push((*decl as *const Decl, self.diagnostics.split_off(said)));
+            said_of.insert(*decl as *const Decl, self.diagnostics.split_off(said));
         }
 
         // 3. Constants and globals, in the order written
@@ -569,7 +585,7 @@ impl<'a> Checker<'a> {
                     self.globals_above = id.0 + 1;
                 }
                 DeclKind::Func(_) => {
-                    if let Some((_, said)) = said_of.iter_mut().find(|(of, _)| std::ptr::eq(*of, decl)) {
+                    if let Some(said) = said_of.get_mut(&(decl as *const Decl)) {
                         self.diagnostics.append(said);
                     }
                 }
@@ -583,8 +599,11 @@ impl<'a> Checker<'a> {
         // Two exports of one name would be one name for two things. A
         // global of several values is exported a wasm global a value, each
         // under the name with its part's suffix: size_w, size_h
-        let mut used: Vec<String> = Vec::new();
-        let mut written: Vec<&str> = Vec::new();
+        // (a global of many registers has as many names: each is looked up
+        // in a set, not among all the names so far)
+        let mut used: HashSet<String> = HashSet::new();
+        let mut written: HashSet<&str> = HashSet::new();
+        let global_of: HashMap<*const Decl, GlobalId> = globals.iter().map(|(id, of, ..)| (*of as *const Decl, *id)).collect();
         for (name, at, decl) in &exports {
             if name.starts_with("test:") {
                 self.error(
@@ -592,7 +611,7 @@ impl<'a> Checker<'a> {
                     format!("export name '{name}' begins with 'test:', which the test build gives its tests: give it another name"),
                 );
             }
-            let global = globals.iter().find(|(_, of, _, _)| std::ptr::eq(*of, *decl)).map(|(id, ..)| self.globals[id.0 as usize].ty);
+            let global = global_of.get(&(*decl as *const Decl)).map(|id| self.globals[id.0 as usize].ty);
             let names: Vec<String> = match global.map(|ty| self.types().registers(ty)) {
                 Some(parts) if parts.len() != 1 => parts
                     .iter()
@@ -601,7 +620,11 @@ impl<'a> Checker<'a> {
                     .collect(),
                 _ => vec![name.clone()],
             };
-            if let Some(twice) = names.iter().enumerate().find(|(i, n)| names[..*i].contains(n)).map(|(_, n)| n) {
+            let twice = {
+                let mut own: HashSet<&str> = HashSet::with_capacity(names.len());
+                names.iter().find(|n| !own.insert(n.as_str())).cloned()
+            };
+            if let Some(twice) = twice {
                 self.error(
                     *at,
                     format!("export name '{twice}' is given to two parts of global '{name}': rename one of the fields whose names make it"),
@@ -610,8 +633,8 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let taken =
-                if written.contains(&name.as_str()) { Some(name.clone()) } else { names.iter().find(|n| used.contains(n)).cloned() };
-            written.push(name);
+                if written.contains(name.as_str()) { Some(name.clone()) } else { names.iter().find(|n| used.contains(*n)).cloned() };
+            written.insert(name);
             let Some(taken) = taken else {
                 used.extend(names);
                 continue;
@@ -868,7 +891,7 @@ impl<'a> Checker<'a> {
         let levels = std::iter::once(&self.scopes).chain(self.outer.iter().rev().map(|outer| &outer.scopes));
         for (level, scopes) in levels.enumerate() {
             for scope in scopes.iter().rev() {
-                let variable = scope.names.iter().rev().find(|b| b.name == name);
+                let variable = scope.named(name);
                 let func = scope.funcs.iter().rev().find(|f| f.name == name);
                 let of = |b: &Binding| match b.def {
                     Some(def) => Named::Def(def),
@@ -1485,7 +1508,7 @@ impl<'a> Checker<'a> {
                     let local = LocalId(u32::MAX);
                     let binding =
                         Binding { name: name.text.clone(), local, at: name.span.start, loop_var: false, param: false, def: Some(id) };
-                    self.scopes.last_mut().unwrap().names.push(binding);
+                    self.scopes.last_mut().unwrap().bind(binding);
                 }
                 DeclKind::Import(_) => self.unsupported(decl.span, "an import"),
                 DeclKind::Data(_) => self.unsupported(decl.span, "data"),
@@ -1897,7 +1920,7 @@ impl<'a> Checker<'a> {
                 return;
             }
         }
-        self.scopes.last_mut().unwrap().names.push(Binding {
+        self.scopes.last_mut().unwrap().bind(Binding {
             name: name.text.clone(),
             local,
             at: name.span.start,

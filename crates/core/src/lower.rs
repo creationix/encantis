@@ -913,11 +913,11 @@ impl<'a> FuncLower<'a> {
     /// order written: one that comes after its field's place waits there
     /// in locals of the compiler's own.
     fn in_field_order(&mut self, parts: Vec<Vec<Instr>>, order: &[u32], types: &[Vec<ValType>]) -> Vec<Instr> {
-        let mut set = Vec::new();
+        let mut set = std::collections::HashSet::new();
         for instr in parts.iter().flatten() {
             instr.walk(&mut |i| {
                 if let Instr::LocalSet(n, _) | Instr::LocalTee(n, _) | Instr::LocalTake(n) = i {
-                    set.push(*n);
+                    set.insert(*n);
                 }
             });
         }

@@ -11,7 +11,7 @@
 //! is, and whether it is a constant the compiler writes as one number.
 //! Nothing is said of a function that has errors already.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::check::Checker;
 use super::consts::Const;
@@ -126,7 +126,8 @@ impl<'a> Checker<'a> {
         let mut counter =
             Counter { checker: self, span, site: span.start, foreign: false, uses: Vec::new(), blocks: Vec::new(), exits: HashMap::new() };
         // Each register of its parameters and variables
-        let captured: Vec<u32> = self.cx.captures.iter().map(|c| c.local.0).collect();
+        let captured: HashSet<u32> = self.cx.captures.iter().map(|c| c.local.0).collect();
+        let loop_vars: HashMap<u32, u32> = self.cx.loop_vars.iter().rev().map(|(var, at)| (var.0, *at)).collect();
         for (i, local) in self.locals.iter().enumerate() {
             let named_result = local.result && !block_body;
             if local.temp || local.name.is_empty() || local.name == "_" || captured.contains(&(i as u32)) || named_result {
@@ -135,7 +136,7 @@ impl<'a> Checker<'a> {
             let n = if local.ty == TyId::ERROR { 1 } else { self.types().count(local.ty) };
             let shown = if n > 1 { Shown::Variable(local.name.clone(), local.ty) } else { Shown::Nothing };
             // (a loop's variable is declared where its name is)
-            let at = self.cx.loop_vars.iter().find(|(var, _)| var.0 as usize == i).map_or(local.at, |(_, at)| *at);
+            let at = loop_vars.get(&(i as u32)).copied().unwrap_or(local.at);
             counter.uses.push(Use { at, n, shown });
         }
         match body {

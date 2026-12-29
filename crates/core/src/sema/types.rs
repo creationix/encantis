@@ -75,6 +75,17 @@ struct Facts {
     literal: bool,
 }
 
+/// What is asked of a struct of many fields at each use of a field: which
+/// field has a name, and which register each field starts at.
+#[derive(Debug)]
+struct Wide {
+    by_name: HashMap<String, u32>,
+    first: Vec<u32>,
+}
+
+/// A struct or tuple of more fields than this has those tables.
+const WIDE: usize = 16;
+
 /// The type being interned, in what is known of it, until it has its id.
 const SELF: TyId = TyId(u32::MAX);
 
@@ -106,6 +117,8 @@ pub struct Types {
     kinds: Vec<TyKind>,
     facts: Vec<Facts>,
     ids: HashMap<TyKind, TyId>,
+    /// The tables of the structs of many fields, by the struct's own id
+    wide: HashMap<TyId, Wide>,
 }
 
 impl TyId {
@@ -126,7 +139,7 @@ impl TyId {
 
 impl Default for Types {
     fn default() -> Types {
-        let mut types = Types { kinds: Vec::new(), facts: Vec::new(), ids: HashMap::new() };
+        let mut types = Types { kinds: Vec::new(), facts: Vec::new(), ids: HashMap::new(), wide: HashMap::new() };
         let int = |bits, signed| TyKind::Int { bits, signed, bound: None };
         // In the order of the constants above
         for kind in [
@@ -161,6 +174,20 @@ impl Types {
         for of in [&mut facts.bare, &mut facts.plain, &mut facts.unranged] {
             if *of == SELF {
                 *of = id;
+            }
+        }
+        if let TyKind::Tuple(fields) = &kind {
+            if fields.len() > WIDE {
+                let mut wide = Wide { by_name: HashMap::with_capacity(fields.len()), first: Vec::with_capacity(fields.len()) };
+                let mut registers: u64 = 0;
+                for (i, field) in fields.iter().enumerate() {
+                    if let Some(name) = &field.name {
+                        wide.by_name.entry(name.clone()).or_insert(i as u32);
+                    }
+                    wide.first.push(registers.min(u32::MAX as u64) as u32);
+                    registers = registers.saturating_add(self.count(field.ty));
+                }
+                self.wide.insert(id, wide);
             }
         }
         self.kinds.push(kind.clone());
@@ -309,13 +336,25 @@ impl Types {
         self.facts[ty.0 as usize].literal
     }
 
+    /// The field of a struct that has the name: the first of them.
+    pub fn field_named(&self, ty: TyId, name: &str) -> Option<usize> {
+        let fields = self.fields(ty)?;
+        match self.wide.get(&self.facts[ty.0 as usize].bare) {
+            Some(wide) => wide.by_name.get(name).map(|&index| index as usize),
+            None => fields.iter().position(|f| f.name.as_deref() == Some(name)),
+        }
+    }
+
     /// Which registers of a value of the type are field `index` of it:
     /// the first, and how many.
     pub fn field_registers(&self, ty: TyId, index: usize) -> (u32, u32) {
         match self.kind(ty) {
             TyKind::Tuple(fields) => {
-                let first: u64 = fields[..index].iter().map(|f| self.count(f.ty)).sum();
-                (first as u32, self.count(fields[index].ty) as u32)
+                let first = match self.wide.get(&self.facts[ty.0 as usize].bare) {
+                    Some(wide) => wide.first[index],
+                    None => fields[..index].iter().map(|f| self.count(f.ty)).sum::<u64>() as u32,
+                };
+                (first, self.count(fields[index].ty) as u32)
             }
             TyKind::Array { elem, .. } => {
                 let each = self.count(*elem);
