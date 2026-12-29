@@ -971,6 +971,16 @@ impl<'a> Checker<'a> {
             DefState::Pending(..) => {}
         }
         let DefState::Pending(value, at) = std::mem::replace(&mut self.defs[id], DefState::Busy) else { unreachable!() };
+        // A def is one number or bool: a tuple is none, also one given a type
+        let mut written = value;
+        while let ast::ExprKind::Paren(inner) | ast::ExprKind::Annotation { expr: inner, .. } = &self.ast.expr(written).kind {
+            written = *inner;
+        }
+        if matches!(self.ast.expr(written).kind, ast::ExprKind::Tuple(_)) {
+            self.error(at, "def cannot hold a tuple: a def is one number or bool — write a def for each part");
+            self.defs[id] = DefState::Done(None);
+            return None;
+        }
         let was = std::mem::replace(&mut self.constant, true);
         let expr = self.infer(value);
         self.constant = was;
@@ -980,6 +990,10 @@ impl<'a> Checker<'a> {
             Some(expr)
         } else if matches!(expr.ty, Ty::Lit(_)) || self.types().is_number(expr.ty()) || self.types().is_bool(expr.ty()) {
             // (a number that is computed where the program runs)
+            self.error(at, "def value must be a compile-time constant");
+            None
+        } else if self.is_compound(expr.ty()) && !Self::open(&expr) {
+            // (a struct made by its constructor is computed)
             self.error(at, "def value must be a compile-time constant");
             None
         } else {
@@ -1009,17 +1023,8 @@ impl<'a> Checker<'a> {
         });
         let Some(value) = value else {
             match (ty, declared) {
-                (Some(written), Some(declared)) if self.is_compound(declared) => {
-                    self.unsupported(self.ast.ty(written).span, "a global of a compound type with no value");
-                }
                 (Some(written), Some(declared)) if declared != TyId::ERROR => {
-                    let zero = if self.types().is_float(declared) {
-                        "0.0"
-                    } else if self.types().is_bool(declared) {
-                        "false"
-                    } else {
-                        "0"
-                    };
+                    let zero = self.empty_text(declared);
                     let written = self.ast.ty(written).span.text(self.source);
                     self.error(
                         name_at,
@@ -1077,6 +1082,7 @@ impl<'a> Checker<'a> {
     pub fn result_type(&mut self, sig: &'a ast::FuncSig) -> TyId {
         let Some(written) = sig.result else { return TyId::UNIT };
         let at = self.ast.ty(written).span.start;
+        let mut over = at;
         let ty = match &self.ast.ty(written).kind {
             TypeKind::Composite(fields) if !fields.is_empty() && (fields.len() > 1 || fields[0].name.is_some()) => {
                 let mut refused = false;
@@ -1095,9 +1101,16 @@ impl<'a> Checker<'a> {
                     }
                 }
                 let mut out = Vec::with_capacity(fields.len());
+                let mut registers = 0;
                 for field in fields {
                     let ty = self.resolve_type(field.ty);
                     refused |= ty == TyId::ERROR;
+                    // (the result that goes over is where it is said)
+                    let before = registers;
+                    registers += self.types().count(ty);
+                    if before <= MAX_REGISTERS && registers > MAX_REGISTERS {
+                        over = field.name.as_ref().map_or(self.ast.ty(field.ty).span.start, |name| name.span.start);
+                    }
                     out.push(super::types::Field { name: field.name.as_ref().map(|n| n.text.clone()), ty });
                 }
                 if refused {
@@ -1114,7 +1127,7 @@ impl<'a> Checker<'a> {
         let registers = self.types().count(ty);
         if registers > MAX_REGISTERS {
             self.error(
-                at,
+                over,
                 format!("the results are {registers} registers, more than the {MAX_REGISTERS} a wasm function gives back — give a large value back through a pointer"),
             );
             return TyId::ERROR;

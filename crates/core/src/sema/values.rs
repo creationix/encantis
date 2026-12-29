@@ -118,6 +118,35 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// What a value of the type is with nothing in it, as it is written:
+    /// `(0, 0.0)`, `[false; 3]`.
+    pub fn empty_text(&self, ty: TyId) -> String {
+        match self.types().kind(ty) {
+            TyKind::Tuple(fields) => {
+                let parts: Vec<String> = fields.iter().map(|f| self.empty_text(f.ty)).collect();
+                format!("({})", parts.join(", "))
+            }
+            TyKind::Array { len: 0, .. } => "[]".to_string(),
+            TyKind::Array { len, elem } => format!("[{}; {len}]", self.empty_text(*elem)),
+            _ if self.types().is_float(ty) => "0.0".to_string(),
+            _ if self.types().is_bool(ty) => "false".to_string(),
+            _ => "0".to_string(),
+        }
+    }
+
+    /// Whether a literal's type has an array of no elements in it, whose
+    /// element type nothing says.
+    pub fn empty_array_in(&self, ty: TyId) -> bool {
+        match self.types().written(ty) {
+            TyKind::Tuple(fields) => fields.iter().any(|f| self.empty_array_in(f.ty)),
+            TyKind::Array { len, elem } => {
+                (*len == 0 && matches!(self.types().written(*elem), TyKind::Lit(LitSet::Ints(values)) if values.is_empty()))
+                    || self.empty_array_in(*elem)
+            }
+            _ => false,
+        }
+    }
+
     /// The type a `type` declaration names. One that names itself, through
     /// others too, is said once, where it is declared.
     pub fn type_decl(&mut self, id: usize) -> TyId {
@@ -145,8 +174,9 @@ impl<'a> Checker<'a> {
                             waits = true;
                         }
                         TypeState::Busy(..) => {
-                            // The one being resolved that names it is inside it
-                            self.contains_itself(other);
+                            // This one is inside the one it names, which is
+                            // being resolved for it: it contains itself
+                            self.contains_itself(top);
                         }
                         TypeState::Done(_) => {}
                     }
@@ -247,7 +277,9 @@ impl<'a> Checker<'a> {
         for (i, field) in fields.iter().enumerate() {
             if let Some(name) = &field.name {
                 if fields[..i].iter().any(|f| f.name.as_ref().is_some_and(|n| n.text == name.text)) {
-                    self.error(name.span.start, format!("field '{}' is declared twice", name.text));
+                    // (the TypeScript compiler takes such a type, and its
+                    // field of that name is the first)
+                    self.unsupported(name.span, "a struct type with two fields of one name");
                     refused = true;
                 }
             }
@@ -409,6 +441,7 @@ impl<'a> Checker<'a> {
         let mut parts = Vec::with_capacity(args.len());
         let mut fields = Vec::with_capacity(args.len());
         let mut refused = false;
+        let mut twice = None;
         for (i, arg) in args.iter().enumerate() {
             // The field of the layout it is for, by name or by its place
             let layout = wanted.as_ref().and_then(|fields| match &arg.name {
@@ -429,9 +462,8 @@ impl<'a> Checker<'a> {
                 (None, None) => Expr::error(arg.span),
             };
             if let Some(name) = &arg.name {
-                if args[..i].iter().any(|a| a.name.as_ref().is_some_and(|n| n.text == name.text)) {
-                    self.error(arg.span.start, format!("field '{}' is given twice", name.text));
-                    refused = true;
+                if twice.is_none() && args[..i].iter().any(|a| a.name.as_ref().is_some_and(|n| n.text == name.text)) {
+                    twice = Some((arg.span.start, name.text.as_str()));
                 }
             }
             refused |= value.is_error();
@@ -442,8 +474,14 @@ impl<'a> Checker<'a> {
         if refused {
             return Expr::error(span);
         }
-        let names = args.iter().map(|arg| arg.name.as_ref().map(|name| (name.text.clone(), arg.span.start))).collect();
         let ty = self.program.types.tuple(fields);
+        if let Some((at, name)) = twice {
+            let default = self.default_of(ty);
+            let shown = self.show(default);
+            self.error(at, format!("{shown}: field '{name}' is given twice"));
+            return Expr::error(span);
+        }
+        let names = args.iter().map(|arg| arg.name.as_ref().map(|name| (name.text.clone(), arg.span.start))).collect();
         Expr { kind: ExprKind::Tuple { parts, order: None, literal: Some(names) }, ty: is(ty), span }
     }
 
@@ -609,6 +647,15 @@ impl<'a> Checker<'a> {
         if value.is_error() {
             return None;
         }
+        let integer = match &value.ty {
+            Ty::Lit(set) => set.is_int(),
+            Ty::Is(ty) => self.types().int(*ty).is_some_and(|(bits, _)| bits <= 32),
+        };
+        if !integer {
+            let shown = self.show_ty(&value.ty);
+            self.error(at, format!("an index must be an integer of at most 32 bits, not {shown}"));
+            return None;
+        }
         let number = match (&value.ty, value.constant()) {
             (Ty::Lit(set), _) => set.single(),
             (_, Some(c)) => Some(c.clone()),
@@ -645,7 +692,11 @@ impl<'a> Checker<'a> {
         let ty = match value.ty {
             Ty::Is(ty) if matches!(self.types().kind(ty), TyKind::Array { .. }) => ty,
             _ => {
-                self.unsupported(span, "an index");
+                if self.infer(index).is_error() {
+                    return Expr::error(span);
+                }
+                let shown = self.show_ty(&value.ty);
+                self.error(span.start, format!("cannot index type {shown} — indexing requires an array, slice, or pointer type"));
                 return Expr::error(span);
             }
         };

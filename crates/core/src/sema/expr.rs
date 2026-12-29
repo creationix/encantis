@@ -330,6 +330,10 @@ impl<'a> Checker<'a> {
             Ty::Lit(set) => set,
             // A compound literal: each literal in it takes its default
             Ty::Is(ty) if self.types().literal(ty) => {
+                if self.empty_array_in(ty) {
+                    self.error(span.start, "cannot infer element type of empty array literal");
+                    return Expr::error(span);
+                }
                 let to = self.default_of(ty);
                 return match self.follow(value, to, "") {
                     Ok(value) => value,
@@ -867,6 +871,12 @@ impl<'a> Checker<'a> {
     pub fn compound(&mut self, op: BinOp, target: Expr, value: ExprId, span: Span) -> Expr {
         let ty = target.ty();
         let value = self.infer(value);
+        // A struct, a tuple or an array has no operators
+        if !value.is_error() && [&target, &value].iter().any(|side| matches!(side.ty, Ty::Is(ty) if self.is_compound(ty))) {
+            let (left, right) = (self.show_ty(&target.ty), self.show_ty(&value.ty));
+            self.error(span.start, format!("'{}=' cannot be applied to {left} and {right}", op.text()));
+            return Expr::error(span);
+        }
         if matches!(op, BinOp::Div | BinOp::Rem) && !value.is_error() && self.zero_divisor(&format!("{}=", op.text()), &value, Some(ty)) {
             return Expr::error(span);
         }
@@ -885,12 +895,16 @@ impl<'a> Checker<'a> {
         }
         match op {
             BinOp::And | BinOp::Or => {
+                let mut refused = false;
                 for side in [&a, &b] {
                     if !self.is_bool(&side.ty) {
                         let shown = self.show_ty(&side.ty);
                         self.error(side.span.start, format!("operand of '{}' must be bool, not {shown}", op.text()));
-                        return Expr::error(span);
+                        refused = true;
                     }
+                }
+                if refused {
+                    return Expr::error(span);
                 }
                 let kind = if op == BinOp::And { ExprKind::And(Box::new(a), Box::new(b)) } else { ExprKind::Or(Box::new(a), Box::new(b)) };
                 Expr { kind, ty: is(TyId::BOOL), span }
@@ -1284,7 +1298,12 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Ident(name) => name,
             ast::ExprKind::TypeName(name) => {
                 if !matches!(self.lookup_symbol(&name.text), Some(Symbol::Type(_))) {
-                    self.unsupported(span, "a call of a capitalised name that is no type of the module");
+                    if self.lookup_symbol(&name.text).is_none() && !is_primitive(&name.text) {
+                        let message = self.unknown_identifier(&name.text, name.span.start);
+                        self.error(name.span.start, message);
+                    } else {
+                        self.unsupported(span, "a call of a capitalised name that is no type of the module");
+                    }
                     return Expr::error(span);
                 }
                 let ty = self.named_type(name);
