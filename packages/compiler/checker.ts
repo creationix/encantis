@@ -12,7 +12,7 @@ import { BUILTIN_NAMES, f32Of, nanBitsAt } from './utils'
 import { earliest, endAt, isStart, NEVER, offsetOf, type Point, startAt } from './point'
 import { numberReach, type Reach } from './reach'
 import { holdsBrand, writer } from './written'
-import { putImportedDefs } from './imported-defs'
+import { copyOf, putImportedDefs } from './imported-defs'
 import {
   flatSuffixes,
   funcIn,
@@ -2250,30 +2250,25 @@ class CheckContext {
       const value = owner.defsAsWritten.get(def)?.value
       if (!value) return null
       // (one refused where it is declared has its error there)
-      return owner.errors.some((e) => value.span.start <= e.offset && e.offset < value.span.end) ? undefined : owner.withPlainTypes(value)
-    }, ({ name, span }) => this.error(span.start, `mut goes before a literal (an array, a string or a tuple), not before ${name}`))
+      return owner.errors.some((e) => value.span.start <= e.offset && e.offset < value.span.end) ? undefined : owner.withTypesResolved(value)
+    }, ({ name, span }) => this.error(span.start, `mut goes before a literal (an array, a string or a tuple), not before ${name}`), this.options.includeTests !== false)
   }
 
-  // A def's value with each type written in it by the name the language has for
-  // it, as a name of this module means nothing in another; null where it has
-  // none, as a brand
-  private withPlainTypes(value: AST.Expr): AST.Expr | null {
-    const plain = structuredClone(value)
-    const name = (node: unknown): boolean => {
-      if (Array.isArray(node)) return node.every(name)
-      if (node === null || typeof node !== 'object') return true
+  // A def's value with each type written in it as what it is, since the names
+  // of this module mean nothing in another
+  private withTypesResolved(value: AST.Expr): AST.Expr {
+    const resolved = copyOf(value, null)
+    const visit = (node: unknown): void => {
+      if (Array.isArray(node)) node.forEach(visit)
+      if (node === null || typeof node !== 'object') return
       const e = node as AST.Expr
-      if ((e.kind === 'AnnotationExpr' || e.kind === 'CastExpr') && e.type.kind === 'TypeRef') {
-        const sym = this.moduleScope.symbols.get(e.type.name)
-        const of = sym?.kind === 'type' && !opaqueBrand(sym.type) ? unwrap(sym.type) : null
-        if (of?.kind !== 'primitive') return false
-        const { span } = e.type
-        const bound: AST.Expr | undefined = of.max === undefined ? undefined : { kind: 'LiteralExpr', value: { kind: 'int', value: BigInt(of.max), radix: 10 }, span }
-        e.type = { kind: 'PrimitiveType', name: of.name as AST.PrimitiveType['name'], ...(bound && { bound }), span }
-      }
-      return Object.values(e).every(name)
+      if (e.kind !== 'AnnotationExpr' && e.kind !== 'CastExpr') return Object.values(e).forEach(visit)
+      const { type } = e
+      e.type = { kind: 'BoundType', name: typeText(type), type: this.attempt(() => this.resolveType(type)), span: type.span }
+      visit(e.expr)
     }
-    return name(plain) ? plain : null
+    visit(resolved)
+    return resolved
   }
 
   checkModule(module: AST.Module): void {

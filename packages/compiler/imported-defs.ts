@@ -10,15 +10,16 @@ import { negatedLiteral } from './ast'
 
 // (`own`: a def of the module, whose value has its places in it)
 interface Def { value: AST.Expr; decl: number; own: boolean }
-// (null: a name that is something else there, in a test that declares it)
-type Defs = Map<string, Def | null>
+// (null: a name that stays one, or that is something else in a test that
+// declares it; 'refused': one that nothing is known of, nor said)
+type Defs = Map<string, Def | null | 'refused'>
 type Below = 'none' | 'types' | 'all'
 
 // Gives the module itself where it imports no def, and a copy otherwise.
 // `written`: what the def an import names was written as, null for one that
 // stays a name, undefined for one that is refused. `refuse`: `mut` before a name
-// that is no literal.
-export function putImportedDefs(given: AST.Module, written: (decl: AST.ImportDecl, item: AST.ImportItem) => AST.Expr | null | undefined, refuse: (name: AST.IdentExpr) => void): AST.Module {
+// that is no literal. `tests`: whether the module's tests are checked.
+export function putImportedDefs(given: AST.Module, written: (decl: AST.ImportDecl, item: AST.ImportItem) => AST.Expr | null | undefined, refuse: (name: AST.IdentExpr) => void, tests: boolean): AST.Module {
   if (importedDefNames(given.decls).size === 0) return given
   const module = structuredClone(given)
   const uses: AST.DefUse[] = []
@@ -29,28 +30,25 @@ export function putImportedDefs(given: AST.Module, written: (decl: AST.ImportDec
 
   let defs: Defs = new Map()
   let ofModule: Defs = new Map()
-  // (none is known of these, and so nothing is said of them)
-  const refused = new Set<string>()
   // The def a name is. `below`: whether one declared below it is known: 'all'
   // are in a body, and those imported are in a type.
   const defOf = (name: string, below: Below) => {
     const def = defs.get(name)
     if (def !== undefined || below === 'none') return def
     const later = ofModule.get(name)
-    return below === 'types' && later?.own ? undefined : later
+    return below === 'types' && later && later !== 'refused' && later.own ? undefined : later
   }
 
   const declare = (node: AST.ImportDecl | AST.DefDecl) => {
     if (node.kind === 'DefDecl') {
-      defs.set(node.ident, literals(node.value) <= MOST ? { value: node.value, decl: node.span.start, own: true } : null)
+      defs.set(node.ident, literals(node.value) < Infinity ? { value: node.value, decl: node.span.start, own: true } : null)
       return
     }
     for (const item of node.items) {
       const { ident } = item.item
       const value = item.item.kind === 'ImportDef' ? written(node, item) : null
       if (typeof ident !== 'string') continue
-      if (value === undefined) refused.add(ident)
-      defs.set(ident, value && literals(value) < Infinity ? { value, decl: item.item.span.start, own: false } : null)
+      defs.set(ident, value === undefined ? 'refused' : value && literals(value) < Infinity ? { value, decl: item.item.span.start, own: false } : null)
     }
   }
 
@@ -62,12 +60,14 @@ export function putImportedDefs(given: AST.Module, written: (decl: AST.ImportDec
       return
     }
     if (tree === null || typeof tree !== 'object' || tree instanceof Uint8Array) return
-    const node = tree as AST.Expr | AST.Declaration | AST.TestItem | AST.Arg
+    const node = tree as AST.Expr | AST.Declaration | AST.TestItem | AST.Arg | AST.BoundType
     switch (node.kind) {
+      case 'BoundType':
+        return
       case 'IdentExpr': {
         const def = defOf(node.name, below)
-        if (!def) {
-          if (node.mut && judging && !refused.has(node.name)) refuse(node)
+        if (!def || def === 'refused') {
+          if (node.mut && judging && !def) refuse(node)
           return
         }
         const value = writtenAt(def, node.span)
@@ -87,7 +87,7 @@ export function putImportedDefs(given: AST.Module, written: (decl: AST.ImportDec
       case 'Arg': {
         // The value of (n:) is the second n in (n: n)
         const def = node.value === null && node.name ? defOf(node.name, below) : undefined
-        if (def) {
+        if (def && def !== 'refused') {
           uses.push({ decl: def.decl, at: node.span.start })
           const { start } = node.span
           change(node, { ...node, value: writtenAt(def, { start, end: start + (node.name as string).length }) })
@@ -125,10 +125,11 @@ export function putImportedDefs(given: AST.Module, written: (decl: AST.ImportDec
         declare(node)
         return
       case 'DefDecl':
-        walk(node.value, below)
+        put(node, below)
         declare(node)
         return
       case 'TestDecl': {
+        if (!tests) return
         // A def of a test is the test's
         const outer = defs
         defs = new Map(outer)
@@ -142,6 +143,18 @@ export function putImportedDefs(given: AST.Module, written: (decl: AST.ImportDec
     }
     const inside = below === 'none' && TYPES.has(node.kind) ? 'types' : below
     for (const [key, value] of Object.entries(node)) if (key !== 'span') walk(value, node.kind === 'FuncDecl' && key === 'body' ? 'all' : inside)
+  }
+
+  // What a def's value names, put in it, unless that makes it more than MOST:
+  // each def of a chain (def b = a + a, def c = b + b), through any number of
+  // modules, may be twice the one before it. It stays as it is then, and its
+  // name a name.
+  const put = (def: AST.DefDecl, below: Below) => {
+    const [value, count] = [copyOf(def.value, null), uses.length]
+    walk(def.value, below)
+    if (uses.length === count || literals(def.value) <= MOST) return
+    def.value = value
+    uses.length = count
   }
 
   // The module's defs first, each seeing those above it, for the bodies and
@@ -177,23 +190,29 @@ export function importedDefNames(items: readonly (AST.Declaration | AST.TestItem
   return names
 }
 
-// How many literals a def's value is made of, where it is numbers and bools,
-// operators, and types of the language's own on them; Infinity where it is
-// anything else. One that names something stays a name, whose constant the
-// checker knows, and so does one of the module that is
-// more than MOST: each def of a chain (def b = a + a, def c = b + b) may be twice
-// the one before it.
 const MOST = 64
+
+// How many literals a def's value is made of, where it is numbers and bools,
+// operators, and types written on them; Infinity where it is anything else.
+// One that names something stays a name, whose constant the checker knows.
 function literals(e: AST.Expr): number {
   switch (e.kind) {
     case 'LiteralExpr': return e.param === undefined && (e.value.kind === 'int' || e.value.kind === 'float' || e.value.kind === 'bool') ? 1 : Infinity
     case 'UnaryExpr': return e.op === '&' ? Infinity : literals(e.operand)
     case 'BinaryExpr': return literals(e.left) + literals(e.right)
     case 'CastExpr':
-    case 'AnnotationExpr': return e.type.kind === 'PrimitiveType' ? literals(e.expr) + (e.type.bound ? literals(e.type.bound) : 0) : Infinity
+    case 'AnnotationExpr': return holdsName(e.type) ? Infinity : literals(e.expr)
     case 'TupleExpr': return e.elements.length === 1 && !e.elements[0].name && e.elements[0].value !== null ? literals(e.elements[0].value) : Infinity
     default: return Infinity
   }
+}
+
+// Whether a type names a def that was not put in
+function holdsName(tree: unknown): boolean {
+  if (Array.isArray(tree)) return tree.some(holdsName)
+  if (tree === null || typeof tree !== 'object') return false
+  const { kind } = tree as AST.Expr | AST.Type
+  return kind !== 'BoundType' && (kind === 'IdentExpr' || Object.values(tree).some(holdsName))
 }
 
 // A copy of a def's value where its name is written. The places of another
@@ -201,8 +220,12 @@ function literals(e: AST.Expr): number {
 function writtenAt({ value, own }: Def, span: AST.Span): AST.Expr {
   return { ...copyOf(value, own ? null : span), span: { ...span } }
 }
-function copyOf<T>(tree: T, span: AST.Span | null): T {
+
+// A copy of a part of the tree, all of it at `span` if there is one
+export function copyOf<T>(tree: T, span: AST.Span | null): T {
   if (Array.isArray(tree)) return tree.map((e) => copyOf(e, span)) as T
   if (tree === null || typeof tree !== 'object') return tree
+  // (a type that is resolved is one and the same everywhere)
+  if ((tree as { kind?: string }).kind === 'BoundType') return span ? { ...tree, span } : tree
   return Object.fromEntries(Object.entries(tree).map(([key, value]) => [key, copyOf(span && (key === 'span' || key === 'opSpan') ? span : value, span)])) as T
 }
