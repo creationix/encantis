@@ -16,7 +16,7 @@
 use num_bigint::BigInt;
 use num_traits::{FromPrimitive, One, Signed, ToPrimitive, Zero};
 
-use super::check::{Checker, Symbol};
+use super::check::{Checker, Symbol, Take};
 use super::consts::{self, Const, Float, LitSet, Refused, MAX_VALUES};
 use super::hir::{self, Builtin, Conversion, Expr, ExprKind, Place, Stmt, Ty};
 use super::types::{TyId, TyKind, Types};
@@ -660,6 +660,13 @@ impl<'a> Checker<'a> {
     /// says what is assigned where a condition is true and where it is
     /// false, if the two differ (`&&`, `||`, `!`).
     pub fn infer(&mut self, id: ExprId) -> Expr {
+        self.deeper(1);
+        let value = self.infer_at(id);
+        self.shallower(1);
+        value
+    }
+
+    fn infer_at(&mut self, id: ExprId) -> Expr {
         let ast = self.ast;
         let e = ast.expr(id);
         let span = e.span;
@@ -873,13 +880,20 @@ impl<'a> Checker<'a> {
                 let ty = self.globals[id.0 as usize].ty;
                 self.read_place(Place::Global(id), ty, span)
             }
-            Some(Symbol::Def(id)) => match self.def_value(id) {
-                Some(mut value) => {
-                    value.span = span;
-                    value
+            Some(Symbol::Def(id)) => {
+                // Its value is put in here, unless the body takes in too
+                // much with it
+                if !self.take(Take::Def(id), span.start) {
+                    return Expr::error(span);
                 }
-                None => Expr::error(span),
-            },
+                match self.def_value(id) {
+                    Some(mut value) => {
+                        value.span = span;
+                        value
+                    }
+                    None => Expr::error(span),
+                }
+            }
             Some(Symbol::Func(_)) => {
                 self.error(
                     span.start,
@@ -1629,9 +1643,9 @@ impl<'a> Checker<'a> {
         }
         // (a nested function is passed what it captures, after the arguments)
         self.nested_call(id, span.start);
-        let caller = self.cx.id.0 as usize;
-        if self.funcs[id.0 as usize].inline && caller < self.funcs.len() {
-            self.funcs[caller].calls.push((id, starts));
+        // (a call in a constant is refused, and puts in nothing)
+        if self.funcs[id.0 as usize].inline && !self.constant {
+            self.take(Take::Inline(id), starts);
         }
         if params.len() != got || values.iter().any(Expr::is_error) || result == TyId::ERROR {
             return Expr { kind: ExprKind::Error, ty: is(result), span };
@@ -1643,7 +1657,10 @@ impl<'a> Checker<'a> {
     /// 4.9). What is said of the call is said at the method's name.
     fn method_call(&mut self, receiver: ExprId, name: &ast::Name, args: &[ast::Arg], span: Span) -> Expr {
         let at = name.span.start;
+        // (the receiver is in the name after the dot, which is in the call)
+        self.deeper(1);
         let value = self.infer(receiver);
+        self.shallower(1);
         if is_primitive(&name.text) {
             self.unsupported(span, "a view of memory as a type");
             return Expr::error(span);
@@ -2005,6 +2022,7 @@ impl<'a> Checker<'a> {
     fn value_block(&mut self, block: ast::BlockId, wanted: bool) -> hir::Block {
         let ast = self.ast;
         let stmts = &ast.block(block).stmts;
+        self.deeper(1);
         self.scopes.push(Default::default());
         let tail = match stmts.last().map(|&s| &ast.stmt(s).kind) {
             Some(ast::StmtKind::Expr(e)) if wanted => Some(*e),
@@ -2017,7 +2035,17 @@ impl<'a> Checker<'a> {
         let stmts = self.statements(body);
         // (a trap in the value of a block is one of its branch alone)
         let trapped = self.trapped;
+        // (the value is the expression of a statement)
+        self.deeper(1);
         let value = tail.map(|e| Box::new(self.infer(e)));
+        self.shallower(1);
+        // (the deferred calls run after the value)
+        if value.is_some() {
+            self.falls_off(&[]);
+        } else {
+            self.falls_off(&stmts);
+        }
+        self.shallower(1);
         self.trapped = trapped;
         self.end_scope();
         hir::Block { stmts, value }

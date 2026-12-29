@@ -18,7 +18,18 @@ use super::types::{TyId, Types};
 use crate::diag::{Diagnostic, Severity};
 use crate::span::{LineIndex, Span};
 use crate::syntax::ast::{self, AssignOp, Ast, Body, Cond, Decl, DeclKind, ExprId, ParamKind, PatternKind, StmtId, StmtKind, TypeKind};
-use crate::syntax::parser::is_primitive;
+use crate::syntax::parser::{is_primitive, MAX_DEPTH};
+
+/// Inline bodies and def values are put in at most this deep, one inside
+/// another (reference 2.12).
+pub const MAX_PUT_IN: u32 = 100;
+/// One function takes in at most this many of them in all, counted through
+/// what each of them takes in.
+pub const MAX_TAKEN_IN: u32 = 10000;
+/// What a message about either names, and one about how deep they nest:
+/// the TypeScript compiler has no such limit, and what compares the two
+/// compilers knows a program over one by this.
+pub const PUT_IN: &str = "inline bodies and def values";
 
 pub struct Options {
     /// Whether the `test` blocks are functions of the program.
@@ -73,8 +84,76 @@ pub(super) struct FuncInfo {
     /// one that declares it
     pub home: usize,
     pub inline: bool,
-    /// The functions it calls, and where each call is
-    pub calls: Vec<(FuncId, u32)>,
+    /// What its body takes in, and once every body is checked, what that
+    /// comes to: none where it is refused
+    pub takes: Takes,
+    pub taken: Option<TakenIn>,
+}
+
+/// What is put in where it is named: a def's value, or the body of an
+/// inline function.
+#[derive(Clone, Copy)]
+pub enum Take {
+    Def(usize),
+    Inline(FuncId),
+}
+
+/// A name of a def, or a call of an inline function: where it is, how deep
+/// in its body, and how many times it is written out, which is once unless
+/// a deferred call holds it.
+pub struct Use {
+    pub what: Take,
+    pub at: u32,
+    pub depth: u32,
+    pub times: u32,
+}
+
+/// A deferred call that takes something in: it is written out at each way
+/// out of its block, and counts there.
+pub struct Deferred {
+    /// Its uses, among those of the body
+    uses: std::ops::Range<usize>,
+    /// What they take in, written out once
+    cost: u32,
+    /// How deep its statement is, and how deep the call is in itself
+    depth: u32,
+    height: u32,
+    /// How many ways out there are so far, and how much deeper than the
+    /// statement the deepest of them is
+    times: u32,
+    lift: u32,
+}
+
+/// What a body takes in (reference 2.12), as checking it finds it: the body
+/// of a function or a test, or the value of a def or a global.
+#[derive(Default)]
+pub struct Takes {
+    /// In the order checked
+    pub uses: Vec<Use>,
+    /// How deep in the body the part being checked is, as the parser counts
+    /// it (`MAX_DEPTH`), and the deepest part of the body
+    pub depth: u32,
+    pub deepest: u32,
+    /// The least the uses so far take in: what each def does, and each call
+    /// its one body
+    pub least: u32,
+}
+
+/// What a body takes in, counted through what those take in: how many
+/// bodies and values in all, how deep one inside another, and how deep its
+/// code nests with them put in.
+#[derive(Clone, Copy)]
+pub struct TakenIn {
+    pub total: u32,
+    pub deep: u32,
+    pub nest: u32,
+}
+
+pub(super) struct Def {
+    pub name: String,
+    pub state: DefState,
+    /// What its value takes in: none while it has no value
+    pub taken: Option<TakenIn>,
 }
 
 pub(super) struct GlobalInfo {
@@ -124,6 +203,8 @@ pub(super) struct Scope {
     /// where the `defer` is, and where each is read: they need one at
     /// every way out of the block
     pub deferred: Vec<(LocalId, u32)>,
+    /// The block's deferred calls that take something in
+    pub defers: Vec<Deferred>,
 }
 
 /// A nested function's name in the block that declares it. One refused as
@@ -178,7 +259,7 @@ pub(super) struct Checker<'a> {
     pub by_name: HashMap<String, usize>,
     pub funcs: Vec<FuncInfo>,
     pub globals: Vec<GlobalInfo>,
-    pub defs: Vec<DefState>,
+    pub defs: Vec<Def>,
     /// In a `def` or a global's value: functions are not declared yet.
     pub constant: bool,
     /// There too: how many of the defs are declared above it.
@@ -417,7 +498,8 @@ impl<'a> Checker<'a> {
                         captures: None,
                         home: 0,
                         inline: f.inline,
-                        calls: Vec::new(),
+                        takes: Takes::default(),
+                        taken: None,
                     });
                     let export = export.filter(|_| !again).map(|written| written.unwrap_or_else(|| name.text.clone()));
                     if let Some(export) = &export {
@@ -455,7 +537,7 @@ impl<'a> Checker<'a> {
                     // (the value of a second def of a name is checked too)
                     let id = self.defs.len();
                     self.declare(name, Symbol::Def(id), decl.span.start);
-                    self.defs.push(DefState::Pending(*value, decl.span.start));
+                    self.defs.push(Def { name: name.text.clone(), state: DefState::Pending(*value, decl.span.start), taken: None });
                     defs.push((decl, id));
                 }
                 DeclKind::Memory { pages } => {
@@ -624,28 +706,28 @@ impl<'a> Checker<'a> {
         // 3. Constants and globals, in the order written
         self.constant = true;
         self.funcs_above = 0;
-        let mut global_at = 0;
+        // (each list is in the order declared, so the next of it is looked at)
+        let (mut global_at, mut func_at, mut def_at) = (0, 0, 0);
         for (outer, first) in ast.decls.iter().zip(&mut said_first) {
             let decl = match &outer.kind {
                 DeclKind::Export { item, .. } => &**item,
                 _ => outer,
             };
             // (a signature before the name: the function is declared with it)
-            if let DeclKind::Func(_) = &decl.kind {
-                if let Some((_, said)) = said_of.iter_mut().find(|(of, _)| std::ptr::eq(*of, decl)) {
-                    self.diagnostics.append(said);
-                }
+            let func = funcs.get(func_at).filter(|(_, of, _)| std::ptr::eq(*of, decl)).map(|(id, ..)| *id);
+            if func.is_some() {
+                self.diagnostics.append(&mut said_of[func_at].1);
+                func_at += 1;
             }
             self.diagnostics.append(first);
-            if let DeclKind::Func(_) = &decl.kind {
-                if let Some((id, ..)) = funcs.iter().find(|(_, of, _)| std::ptr::eq(*of, decl)) {
-                    self.funcs_above = id.0 + 1;
-                }
+            if let Some(id) = func {
+                self.funcs_above = id.0 + 1;
             }
             match &decl.kind {
                 DeclKind::Def { .. } => {
-                    if let Some(&(_, id)) = defs.iter().find(|(of, _)| std::ptr::eq(*of, decl)) {
-                        if matches!(self.defs[id], DefState::Pending(..)) {
+                    if let Some(&(_, id)) = defs.get(def_at).filter(|(of, _)| std::ptr::eq(*of, decl)) {
+                        def_at += 1;
+                        if matches!(self.defs[id].state, DefState::Pending(..)) {
                             self.defs_above = id;
                             self.def_value(id);
                             self.defs_above = id + 1;
@@ -706,7 +788,7 @@ impl<'a> Checker<'a> {
                 _ => {}
             }
         }
-        self.inline_cycles();
+        self.put_in();
         // A function's number is its place among the functions declared,
         // which a test between them must not move: tests come after.
         if options.tests {
@@ -804,19 +886,220 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// An inline function that calls itself, directly or through other
-    /// inline functions, would be put in without end (reference 3.5). Said
-    /// once for the functions of one such round, at the first of them.
-    fn inline_cycles(&mut self) {
-        let mut said = vec![false; self.funcs.len()];
-        for f in 0..self.funcs.len() {
-            if !self.funcs[f].inline || said[f] {
+    // ------------------------------------------------------ what is put in
+
+    /// The part being checked is `levels` deeper in its body than what holds it.
+    pub fn deeper(&mut self, levels: u32) {
+        let takes = &mut self.cx.takes;
+        takes.depth += levels;
+        takes.deepest = takes.deepest.max(takes.depth);
+    }
+
+    pub fn shallower(&mut self, levels: u32) {
+        self.cx.takes.depth -= levels;
+    }
+
+    /// A name of a def or a call of an inline function, in the body being
+    /// checked. False where the body takes in too much with it for the
+    /// value to be put in: what takes it in says so, once it is counted
+    /// (`taken_in`).
+    pub fn take(&mut self, what: Take, at: u32) -> bool {
+        let least = self.least(what);
+        let takes = &mut self.cx.takes;
+        takes.least = takes.least.saturating_add(least);
+        takes.uses.push(Use { what, at, depth: takes.depth, times: 1 });
+        takes.least <= MAX_TAKEN_IN
+    }
+
+    /// The least a use takes in: itself, and for a def what its value does.
+    /// What an inline function's body takes in is known once every body is
+    /// checked.
+    fn least(&self, what: Take) -> u32 {
+        match what {
+            Take::Def(id) => self.defs[id].taken.map_or(1, |taken| taken.total.saturating_add(1)),
+            Take::Inline(_) => 1,
+        }
+    }
+
+    /// A deferred call was checked, from the `from`th use of the body on:
+    /// what it takes in counts where it is written out, not here.
+    fn deferred_takes(&mut self, from: usize, least: u32, deepest: u32) {
+        let takes = &self.cx.takes;
+        let uses = from..takes.uses.len();
+        let (depth, height) = (takes.depth, takes.deepest - takes.depth);
+        let cost = takes.uses[from..].iter().fold(0u32, |cost, used| cost.saturating_add(self.least(used.what).saturating_mul(used.times)));
+        let takes = &mut self.cx.takes;
+        takes.least = least;
+        takes.deepest = takes.deepest.max(deepest);
+        if !uses.is_empty() {
+            let defers = &mut self.scopes.last_mut().expect("a statement is in a block").defers;
+            defers.push(Deferred { uses, cost, depth, height, times: 0, lift: 0 });
+        }
+    }
+
+    /// A way out of the blocks from the `from`th open one on, at a
+    /// statement `depth` deep: their deferred calls are written out there
+    /// (reference 5.4), with what they take in.
+    fn written_deferred(&mut self, from: usize, depth: u32) {
+        let takes = &mut self.cx.takes;
+        for deferred in self.scopes[from..].iter_mut().flat_map(|scope| &mut scope.defers) {
+            deferred.times += 1;
+            deferred.lift = deferred.lift.max(depth.saturating_sub(deferred.depth));
+            takes.least = takes.least.saturating_add(deferred.cost);
+            takes.deepest = takes.deepest.max(depth + deferred.height);
+        }
+    }
+
+    /// The end of a block, where control falls off it: its deferred calls
+    /// are written out there, unless its last statement leaves it.
+    pub fn falls_off(&mut self, stmts: &[Stmt]) {
+        if !hir::exits(stmts) {
+            self.written_deferred(self.scopes.len() - 1, self.cx.takes.depth + 1);
+        }
+    }
+
+    /// What a body takes in, counted through what its defs and inline
+    /// functions take in (reference 2.12): a use counts one and what the
+    /// value or body put in takes in, is one deeper than the deepest in
+    /// it, and nests what is put in as deep as it is itself. Over a limit
+    /// is one error, at the use that goes over, and none where the body
+    /// takes in what is refused: nothing more is said of that.
+    fn taken_in(&mut self, takes: &Takes, body: &dyn Fn(&Self) -> String) -> Option<TakenIn> {
+        let mut all = TakenIn { total: 0, deep: 0, nest: takes.deepest };
+        for used in &takes.uses {
+            // (a value stands where its name does, a body in its call)
+            let (taken, around) = match used.what {
+                Take::Def(id) => (self.defs[id].taken?, used.depth.saturating_sub(1)),
+                Take::Inline(id) => (self.funcs[id.0 as usize].taken?, used.depth),
+            };
+            let total = all.total.saturating_add(taken.total.saturating_add(1).saturating_mul(used.times));
+            let (deep, nest) = (taken.deep + 1, around + taken.nest);
+            if deep > MAX_PUT_IN || total > MAX_TAKEN_IN || nest > MAX_DEPTH {
+                let (what, name, advice) = match used.what {
+                    Take::Def(id) => ("def", &self.defs[id].name, "write the number it comes to as its value"),
+                    Take::Inline(id) => ("inline", &self.funcs[id.0 as usize].name, "declare it without inline"),
+                };
+                let message = if deep > MAX_PUT_IN {
+                    format!("{what} '{name}' is put in {deep} deep here: {PUT_IN} are at most {MAX_PUT_IN} one inside another; {advice}")
+                } else if total > MAX_TAKEN_IN {
+                    format!(
+                        "{} takes in more than {MAX_TAKEN_IN} {PUT_IN}, counted through what each takes in (here '{name}' is {} of them); {advice}",
+                        body(self),
+                        taken.total.saturating_add(1)
+                    )
+                } else {
+                    format!(
+                        "{what} '{name}' put in here nests {nest} deep: operators, calls, statements and blocks nest {MAX_DEPTH} deep at most, counted through the {PUT_IN} put in; {advice}"
+                    )
+                };
+                self.error(used.at, message);
+                return None;
+            }
+            all = TakenIn { total, deep: all.deep.max(deep), nest: all.nest.max(nest) };
+        }
+        Some(all)
+    }
+
+    /// A function as a message names it.
+    fn shown_func(&self, f: usize) -> String {
+        let info = &self.funcs[f];
+        match info.name.strip_prefix("test:") {
+            Some(test) => format!("test '{test}'"),
+            None if info.inline => format!("inline '{}'", info.name),
+            None => format!("function '{}'", info.name),
+        }
+    }
+
+    /// The next inline function `f` calls, from its `from`th use on: the
+    /// use after the call, the function, and where the call is.
+    fn next_call(&self, f: usize, from: usize) -> Option<(usize, usize, u32)> {
+        self.funcs[f].takes.uses.get(from..)?.iter().enumerate().find_map(|(i, used)| match used.what {
+            Take::Inline(callee) => Some((from + i + 1, callee.0 as usize, used.at)),
+            Take::Def(_) => None,
+        })
+    }
+
+    /// What every function takes in, once every body is checked and before
+    /// any is put in (reference 2.12), and the inline functions that call
+    /// themselves. One walk of the calls of inline functions gives both:
+    /// it comes to each function after the ones it calls, where what those
+    /// take in is known, and finds the ones that call each other in a round
+    /// (Tarjan's strongly connected components). The walk keeps its own
+    /// list of where it is, so a long chain of calls costs it no stack.
+    fn put_in(&mut self) {
+        const NEW: u32 = u32::MAX;
+        let n = self.funcs.len();
+        let said_from = self.diagnostics.len();
+        // When each function was first reached, and the earliest reached
+        // that its calls lead back to
+        let (mut reached, mut back) = (vec![NEW; n], vec![0; n]);
+        // The functions reached whose round is not closed yet
+        let (mut open, mut is_open) = (Vec::new(), vec![false; n]);
+        // The round each function that calls itself is in, by its first
+        let mut round = vec![NEW; n];
+        let mut walk: Vec<(usize, usize)> = Vec::new();
+        let mut count = 0;
+        for root in 0..n {
+            if reached[root] != NEW {
                 continue;
             }
-            let calls = self.funcs[f].calls.clone();
-            for (callee, at) in calls {
-                let mut seen = vec![false; self.funcs.len()];
-                let Some(through) = self.leads_to(callee.0 as usize, f, &mut seen) else { continue };
+            walk.push((root, 0));
+            while let Some(&(f, from)) = walk.last() {
+                if reached[f] == NEW {
+                    (reached[f], back[f]) = (count, count);
+                    count += 1;
+                    open.push(f);
+                    is_open[f] = true;
+                }
+                if let Some((next, callee, _)) = self.next_call(f, from) {
+                    walk.last_mut().unwrap().1 = next;
+                    if reached[callee] == NEW {
+                        walk.push((callee, 0));
+                    } else if is_open[callee] {
+                        back[f] = back[f].min(reached[callee]);
+                    }
+                    continue;
+                }
+                walk.pop();
+                if let Some(&(caller, _)) = walk.last() {
+                    back[caller] = back[caller].min(back[f]);
+                }
+                if back[f] != reached[f] {
+                    continue;
+                }
+                // The functions reached from `f` on that lead back to it are
+                // one round; alone, it calls itself or it does not
+                let first = open.iter().rposition(|&g| g == f).expect("the function is open");
+                let alone = first + 1 == open.len()
+                    && !self.funcs[f].takes.uses.iter().any(|u| matches!(u.what, Take::Inline(g) if g.0 as usize == f));
+                for g in open.drain(first..) {
+                    is_open[g] = false;
+                    if !alone {
+                        round[g] = f as u32;
+                    }
+                }
+                if alone {
+                    let takes = std::mem::take(&mut self.funcs[f].takes);
+                    self.funcs[f].taken = self.taken_in(&takes, &|checker| checker.shown_func(f));
+                    self.funcs[f].takes = takes;
+                }
+            }
+        }
+        // An inline function that calls itself, directly or through other
+        // inline functions, would be put in without end (reference 3.5). Said
+        // once for the functions of one such round, at the first of them.
+        let mut said = vec![false; n];
+        let mut tried = vec![NEW; n];
+        let mut search = 0;
+        for f in 0..n {
+            if round[f] == NEW || said[f] {
+                continue;
+            }
+            let mut from = 0;
+            while let Some((next, callee, at)) = self.next_call(f, from) {
+                from = next;
+                search += 1;
+                let Some(through) = self.leads_to(callee, f, &round, &mut tried, search) else { continue };
                 let name = &self.funcs[f].name;
                 let via = if through.is_empty() {
                     String::new()
@@ -835,22 +1118,35 @@ impl<'a> Checker<'a> {
                 break;
             }
         }
+        // (in the order written)
+        self.diagnostics[said_from..].sort_by_key(|d| d.span.start);
     }
 
     /// The inline functions from `from` on that a call of `from` puts in
-    /// before it reaches `to`: none where `from` is `to`.
-    fn leads_to(&self, from: usize, to: usize, seen: &mut [bool]) -> Option<Vec<usize>> {
+    /// before it reaches `to`: none where `from` is `to`. Every function
+    /// between them is of the round of `to`, and each is tried once in a
+    /// search (`tried` holds the search that tried it).
+    fn leads_to(&self, from: usize, to: usize, round: &[u32], tried: &mut [u32], search: u32) -> Option<Vec<usize>> {
         if from == to {
             return Some(Vec::new());
         }
-        if !self.funcs[from].inline || seen[from] {
+        if round[from] != round[to] {
             return None;
         }
-        seen[from] = true;
-        for &(callee, _) in &self.funcs[from].calls {
-            if let Some(mut through) = self.leads_to(callee.0 as usize, to, seen) {
-                through.insert(0, from);
-                return Some(through);
+        tried[from] = search;
+        let mut path = vec![(from, 0)];
+        while let Some(&(f, at)) = path.last() {
+            let Some((next, callee, _)) = self.next_call(f, at) else {
+                path.pop();
+                continue;
+            };
+            path.last_mut().unwrap().1 = next;
+            if callee == to {
+                return Some(path.iter().map(|&(f, _)| f).collect());
+            }
+            if round[callee] == round[to] && tried[callee] != search {
+                tried[callee] = search;
+                path.push((callee, 0));
             }
         }
         None
@@ -915,7 +1211,8 @@ impl<'a> Checker<'a> {
             captures: None,
             home: 0,
             inline: false,
-            calls: Vec::new(),
+            takes: Takes::default(),
+            taken: None,
         });
         let cx =
             FuncCx { id, path, own: own_names(ast, None, &test.items, decl.span), test: Some(written), group: true, ..FuncCx::default() };
@@ -981,15 +1278,22 @@ impl<'a> Checker<'a> {
 
     /// The value of a `def`, checked where it is first asked for.
     pub fn def_value(&mut self, id: usize) -> Option<hir::Expr> {
-        match &self.defs[id] {
+        match &self.defs[id].state {
             DefState::Done(value) => return value.clone(),
             DefState::Busy => return None,
             DefState::Pending(..) => {}
         }
-        let DefState::Pending(value, at) = std::mem::replace(&mut self.defs[id], DefState::Busy) else { unreachable!() };
+        let DefState::Pending(value, at) = std::mem::replace(&mut self.defs[id].state, DefState::Busy) else { unreachable!() };
         let was = std::mem::replace(&mut self.constant, true);
+        // (what the value takes in is its own, not the body's that names the def)
+        let around = std::mem::take(&mut self.cx.takes);
         let mut expr = self.infer(value);
+        let takes = std::mem::replace(&mut self.cx.takes, around);
         self.constant = was;
+        // The defs it names are above it, so what they take in is known
+        let said = self.diagnostics.len();
+        let taken = self.taken_in(&takes, &|checker| format!("def '{}'", checker.defs[id].name));
+        let over = self.diagnostics.len() > said;
         // A value that names something is no text to put in where the def
         // is named: the def is the number it comes to
         let named = self.names_something(value);
@@ -997,7 +1301,7 @@ impl<'a> Checker<'a> {
         if let (true, Ty::Is(_), Some(number)) = (named, &expr.ty, self.constant_value(&expr)) {
             expr.kind = hir::ExprKind::Const(number);
         }
-        let value = if expr.is_error() || self.holds_refused(expr.span) {
+        let value = if over || expr.is_error() || self.holds_refused(expr.span) {
             None
         } else if self.is_constant(&expr) {
             Some(expr)
@@ -1009,7 +1313,8 @@ impl<'a> Checker<'a> {
             self.unsupported(expr.span, "a def whose value is not a number");
             None
         };
-        self.defs[id] = DefState::Done(value.clone());
+        self.defs[id].taken = taken.filter(|_| value.is_some());
+        self.defs[id].state = DefState::Done(value.clone());
         value
     }
 
@@ -1051,6 +1356,7 @@ impl<'a> Checker<'a> {
         // (a value of a type of its own that is computed where the program
         // runs is no constant, whether or not the global's type takes it)
         let mut runs = false;
+        let around = std::mem::take(&mut self.cx.takes);
         let expr = match declared {
             Some(ty) => {
                 let value = self.infer(value);
@@ -1062,9 +1368,13 @@ impl<'a> Checker<'a> {
                 self.defaulted(expr, Taken::Any)
             }
         };
+        let takes = std::mem::replace(&mut self.cx.takes, around);
         let ty = expr.ty();
         self.globals[id.0 as usize].ty = declared.unwrap_or(ty);
-        if self.holds_refused(expr.span) {
+        // (a value that takes in too much says so, and nothing more)
+        let said = self.diagnostics.len();
+        self.taken_in(&takes, &|_| format!("global '{name}'"));
+        if self.diagnostics.len() > said || self.holds_refused(expr.span) {
             return;
         }
         if ty == TyId::ERROR {
@@ -1224,6 +1534,7 @@ impl<'a> Checker<'a> {
             ..FuncCx::default()
         };
         let (params, body) = self.signature_and_body(f, &types, result, decl.span);
+        self.funcs[id.0 as usize].takes = std::mem::take(&mut self.cx.takes);
         hir::Func {
             id,
             inline: f.inline,
@@ -1253,7 +1564,8 @@ impl<'a> Checker<'a> {
             captures: None,
             home: 0,
             inline: false,
-            calls: Vec::new(),
+            takes: Takes::default(),
+            taken: None,
         });
         let cx = FuncCx {
             id,
@@ -1267,6 +1579,7 @@ impl<'a> Checker<'a> {
         self.scopes.push(Scope::default());
         self.flow.push(Vec::new());
         let body = self.statements(&test.items);
+        self.falls_off(&body);
         self.end_scope();
         self.flow_said();
         let ends = self.state.is_some();
@@ -1333,9 +1646,12 @@ impl<'a> Checker<'a> {
     /// A block's statements, in a scope of its own.
     pub fn block(&mut self, block: ast::BlockId) -> Vec<Stmt> {
         let ast = self.ast;
+        self.deeper(1);
         self.scopes.push(Scope::default());
         let stmts = self.statements(&ast.block(block).stmts);
+        self.falls_off(&stmts);
         self.end_scope();
+        self.shallower(1);
         stmts
     }
 
@@ -1364,6 +1680,13 @@ impl<'a> Checker<'a> {
         let state = self.state.clone();
         self.leave(self.scopes.len() - 1, &state);
         let scope = self.scopes.pop().expect("a scope to end");
+        // What its deferred calls take in, as often and as deep as written out
+        for deferred in scope.defers {
+            for used in &mut self.cx.takes.uses[deferred.uses] {
+                used.times = used.times.saturating_mul(deferred.times);
+                used.depth += deferred.lift;
+            }
+        }
         if let Some(parent) = self.scopes.last_mut() {
             // (the variables of its lets: a loop's variable is none)
             parent.ended.extend(scope.names.into_iter().filter(|b| !b.loop_var && !b.param && b.def.is_none()).map(|b| (b.name, b.at)));
@@ -1410,6 +1733,12 @@ impl<'a> Checker<'a> {
     }
 
     fn statement(&mut self, id: StmtId, out: &mut Vec<Stmt>) {
+        self.deeper(1);
+        self.statement_at(id, out);
+        self.shallower(1);
+    }
+
+    fn statement_at(&mut self, id: StmtId, out: &mut Vec<Stmt>) {
         let ast = self.ast;
         let stmt = ast.stmt(id);
         let at = stmt.span.start;
@@ -1423,7 +1752,7 @@ impl<'a> Checker<'a> {
                     // A test's own def, from here to the end of the test.
                     // It takes any name, and is the name from here on.
                     let id = self.defs.len();
-                    self.defs.push(DefState::Pending(*value, decl.span.start));
+                    self.defs.push(Def { name: name.text.clone(), state: DefState::Pending(*value, decl.span.start), taken: None });
                     self.defs_above = id;
                     self.def_value(id);
                     self.defs_above = self.defs.len();
@@ -1531,12 +1860,17 @@ impl<'a> Checker<'a> {
                 // (in parentheses or not, an `if` that is a statement is
                 // one: its branches have no value to agree on)
                 let mut written = ast.expr(*e);
+                // (the `if` is as deep as an expression is, with its parentheses)
+                let mut levels = 1;
                 while let ast::ExprKind::Paren(inner) = &written.kind {
                     written = ast.expr(*inner);
+                    levels += 1;
                 }
                 match &written.kind {
                     ast::ExprKind::If { branches, else_block } => {
+                        self.deeper(levels);
                         let stmt = self.if_statement(branches, *else_block);
+                        self.shallower(levels);
                         out.push(stmt);
                     }
                     _ => {
@@ -1636,6 +1970,7 @@ impl<'a> Checker<'a> {
                     (value, _) => value,
                 };
                 self.leave(0, &at_return);
+                self.written_deferred(0, self.cx.takes.depth);
                 let (when, after) = match guard {
                     Some((cond, _, when_false)) => (Some(cond), when_false),
                     None => (None, None),
@@ -1674,6 +2009,7 @@ impl<'a> Checker<'a> {
                     None => self.state.clone(),
                 };
                 self.leave(self.frames[frame].scopes, &at_break);
+                self.written_deferred(self.frames[frame].scopes, self.cx.takes.depth);
                 if let Some(state) = at_break {
                     self.frames[frame].breaks.push(state);
                 }
@@ -1728,6 +2064,7 @@ impl<'a> Checker<'a> {
                     None => self.state.clone(),
                 };
                 self.leave(self.frames[frame].scopes, &at_continue);
+                self.written_deferred(self.frames[frame].scopes, self.cx.takes.depth);
                 self.frames[frame].continued = true;
                 if when.is_none() {
                     self.state = None;
@@ -1760,7 +2097,11 @@ impl<'a> Checker<'a> {
                 // (and nothing in it leaves it: no return, and no break or
                 // continue of a loop around the defer)
                 let was = self.deferring.replace(self.frames.len());
+                // (and what it takes in, it takes in where it is written out)
+                let takes = &mut self.cx.takes;
+                let (from, least, deepest) = (takes.uses.len(), takes.least, std::mem::replace(&mut takes.deepest, takes.depth));
                 let value = self.infer(*e);
+                self.deferred_takes(from, least, deepest);
                 let value = self.defaulted(value, Taken::Nothing);
                 self.deferring = was;
                 let reads = std::mem::replace(&mut self.pending, outer).unwrap_or_default();

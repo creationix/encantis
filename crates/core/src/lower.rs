@@ -506,7 +506,7 @@ impl<'a> FuncLower<'a> {
                 _ => self.stmt(stmt, &mut body),
             }
         }
-        if !exits(stmts) {
+        if !hir::exits(stmts) {
             self.run_deferred(1, &mut body);
             if func.ends || back {
                 self.give_back(&mut body);
@@ -630,7 +630,7 @@ impl<'a> FuncLower<'a> {
             self.stmt(stmt, &mut out);
         }
         // (a block that ends by leaving ran them there)
-        if !exits(stmts) {
+        if !hir::exits(stmts) {
             self.run_deferred(1, &mut out);
         }
         self.deferred.pop();
@@ -1307,7 +1307,7 @@ impl<'a> FuncLower<'a> {
             // value where one is due: this never runs, and is for the validator
             None if result.is_some() => out.push(Instr::Unreachable),
             None => {
-                if !exits(&block.stmts) {
+                if !hir::exits(&block.stmts) {
                     self.run_deferred(1, &mut out);
                 }
             }
@@ -1573,12 +1573,6 @@ fn traps(op: Op) -> bool {
             | I64TruncF64S
             | I64TruncF64U
     )
-}
-
-/// Whether statements end by leaving their block: with a `return`, a `break`
-/// or a `continue` that has no condition.
-fn exits(stmts: &[Stmt]) -> bool {
-    matches!(stmts.last(), Some(Stmt::Return { when: None, .. } | Stmt::Break { when: None, .. } | Stmt::Continue { when: None, .. }))
 }
 
 /// Whether `code` can change what the plain read `read` gives: it sets the

@@ -339,6 +339,12 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
     if let Some(crash) = &ours.crash {
         return Verdict::Differ(format!("rust crash: {}", plain(crash)), format!("rust: {crash}\n"));
     }
+    // What is put in has limits in this compiler (a decision,
+    // docs/design/rust-compiler.md): the TypeScript one writes a program
+    // over them out, or gives up on it
+    if ours.errors.iter().any(|(message, _, _)| message.contains(encantis_core::sema::PUT_IN)) {
+        return Verdict::Skip("on purpose: what is put in has limits");
+    }
     if let Some(crash) = &theirs.crash {
         return Verdict::Differ(format!("ts crash: {}", plain(crash)), format!("ts: {crash}\n"));
     }

@@ -8,4 +8,4 @@ pub mod hir;
 mod nested;
 pub mod types;
 
-pub use check::{check, Checked, Options};
+pub use check::{check, Checked, Options, MAX_PUT_IN, MAX_TAKEN_IN, PUT_IN};

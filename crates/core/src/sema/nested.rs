@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use super::check::{Assigned, Binding, Checker, Frame, FuncInfo, Named, NestedName, Scope};
+use super::check::{Assigned, Binding, Checker, Frame, FuncInfo, Named, NestedName, Scope, Takes};
 use super::hir::{self, FuncId, LocalId, Stmt};
 use super::types::TyId;
 use crate::span::Span;
@@ -53,6 +53,8 @@ pub struct FuncCx {
     pub unassigned: Vec<LocalId>,
     /// Its statements so far (`hir::Func::stmts`)
     pub stmts: Vec<(u32, u32, u32)>,
+    /// What its body takes in so far (reference 2.12)
+    pub takes: Takes,
 }
 
 /// The function around a nested function, as it is where that one is declared.
@@ -272,7 +274,9 @@ impl<'a> Checker<'a> {
         self.branches = outer.branches;
         self.pending = outer.pending;
         self.result = outer.result;
-        (locals, replace(&mut self.cx, outer.cx))
+        let mut cx = replace(&mut self.cx, outer.cx);
+        self.funcs[cx.id.0 as usize].takes = std::mem::take(&mut cx.takes);
+        (locals, cx)
     }
 
     /// The variable a name is, at `at`. A variable of the function around a
@@ -533,7 +537,8 @@ impl<'a> Checker<'a> {
             captures: (!deeper).then(Vec::new),
             home,
             inline: false,
-            calls: Vec::new(),
+            takes: Takes::default(),
+            taken: None,
         });
         // (one in an inline function would be a function of each call's)
         if self.cx.inline {
@@ -597,6 +602,7 @@ impl<'a> Checker<'a> {
             inline: false,
             unassigned: Vec::new(),
             stmts: Vec::new(),
+            takes: Takes::default(),
         };
         self.enter(cx, result);
         let (count, body) = self.signature_and_body(f, &params, result, decl.span);

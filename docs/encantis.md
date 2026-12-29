@@ -5442,8 +5442,10 @@ A program has these limits. Each is checked when it is compiled, and going over 
 | a program's globals | 1000000 registers | the JS API's limit for a module |
 | a program's imports, and the entry module's exports | 100000 each | the same |
 | brackets and prefixes nested in source | 128 deep | the compiler's parser |
-| operators, calls, statements and blocks nested in source | 2000 deep | the compiler walks a program on its own stack. The command line released today reaches wabt's limit first (the next row) |
+| operators, calls, statements and blocks nested in source | 2000 deep | the compiler walks a program on its own stack, with what is put in (below). The command line released today reaches wabt's limit first (the next row) |
 | the code of one function, nested in wasm | 10000 `if`s, `block`s and `loop`s one inside another | the compiler's writer; no program is near it. The command line released today assembles with wabt and has wabt's limit instead: 7000, where a `block` or a `loop` counts 50 and an `if` 46, 30 and 28 in the condition of an `if`, a float constant 1200, any other instruction 30 |
+| the bodies of inline functions and the values of `def`s put in, one inside another | 100 deep | each is written out where it is called or named, with what it calls and names in turn. The command line released today has no such limit ([#864](https://github.com/creationix/encantis/issues/864)) |
+| the inline bodies and `def` values one function takes in | 10000 in all, counted through what each takes in | the same: a body that calls another twice doubles what is written out. The command line released today has no such limit ([#864](https://github.com/creationix/encantis/issues/864)) |
 | an array's length, and the size of any type in memory (an array or a struct) | 4294967295 elements, 4294967295 bytes | a 32-bit memory ([2.4](#24-fixed-arrays-value-type)) |
 | a program's data, with its zeros | 4294967296 bytes (4 GiB) | a 32-bit memory ([9.0](#90-data-layout)) |
 | a program's data segments, and the bytes in them | 100000, and 1073741824 bytes (1 GiB) | the JS API's limits for a module's data segments and for a module |
@@ -5611,6 +5613,17 @@ What needs no bracket nests too: each operand of an operator is inside it, so `a
 A function's code nests in wasm as its loops, `if`s and expressions nest in its source: a `while` is a `block` and a `loop`, a `for` a `block`, a `loop` and a `block`, an `if` an `if` for each branch ([11.3](#113-control-flow-instructions)), and an operator an instruction around its operands. A function's `if`s, `block`s and `loop`s are at most 10000 one inside another, as an `if` of 10000 `elif`s is; past it is one error, at the function (or the test): `function 'run' nests its code 12000 deep in wasm: its ifs, blocks and loops are at most 10000 one inside another`.
 
 The command line released today writes the module as text and assembles it with wabt, so until the compiler that writes the binary itself replaces it ([TS-isms](design/ts-isms.md)), its limit is wabt's and lower. wabt reads nested code on a stack of its own, and code nested deeper than that holds makes it fail, or never finish. So the deepest instruction of a function counts with each one around it, as much as wabt's stack was seen to take for it at most, with a little to spare: a `block` or a `loop` 50 and an `if` 46 (30 and 28 where they are the condition of an `if`, as each `||` of a chain `a || b || c` is), a float constant written in decimals 1200 (wabt reads one with the C library's `strtod`, whose stack frame is 8 KiB) and any other instruction 30, at most 7000 in all. That is 139 `block`s or `loop`s, 151 `if`s or 233 other instructions one inside another (the innermost counted), or a mix of them: 70 `while` loops one inside another are over the limit, 60 are not, and `x == 0 || x == 1 || ...` is within it up to 248 tests as a value, 247 as the condition of an `if` and 242 as that of a `while`. Going over is one error, at the function (or the test): `function 'run' nests its code 7620 deep in wasm, more than the 7000 that wasm text tools read`. It is found where the module is written out as wasm text (`encantis compile`, `wasm`, `run` and `test`), after the `if` chains of a function too deep have been written again in the form that nests less, so `encantis check` does not say it.
+
+The body of an inline function is put in at each call of it ([3.5](#35-inlining)), and the value of a `def` at each use of its name ([3.1](#31-definitions-def)), with the bodies and values those call and name put in in turn. So a short program can ask for far more than it writes: with `def a1 = a0 + a0`, `def a2 = a1 + a1` and so on, each value is twice the one before, and so is each body of inline functions that call the one before twice. Two limits hold that, and both are checked before anything is put in:
+
+- Bodies and values are put in at most 100 deep, one inside another. What a function calls or names is 1 deep in it, what that calls or names 2 deep, and so on. Deeper is one error at the call or the name that goes over: `inline 'a100' is put in 101 deep here: inline bodies and def values are at most 100 one inside another; declare it without inline`, and of a `def`, `def 'a100' is put in 101 deep here: inline bodies and def values are at most 100 one inside another; write the number it comes to as its value`.
+- One function takes in at most 10000 of them in all. A call of an inline function counts 1 and what its body takes in, and a use of a `def` counts 1 and what its value takes in: above, `a0` takes in nothing, `a1` 2, `a2` 6 and `a12` 8190, so `a13` is over the limit. More is one error at the call or the name that goes over: `function 'f' takes in more than 10000 inline bodies and def values, counted through what each takes in (here 'a12' is 8191 of them); declare it without inline`, and where it is a `def`, `write the number it comes to as its value`.
+
+What takes them in is whatever the call or the name is written in: a function, a nested function, a test, the value of a global, and an inline function or a `def` itself. Those two are held to the limits where they are declared, used or not, so the error is at the first that goes over, and what calls or names that one says nothing more. A deferred call counts once for each place it is written out ([Defer](#defer)): at each `return`, `break` and `continue` that leaves its block, and at the end of the block unless its last statement is one of those with no `when`.
+
+The 2000 levels a program nests are counted through what is put in too, since the compiler walks that as it walks the source. A value is as deep as its name, a body one deeper than its call, and what is in them is deeper by that much: a body 1000 deep called 1001 deep is `inline 'g' put in here nests 2001 deep: operators, calls, statements and blocks nest 2000 deep at most, counted through the inline bodies and def values put in; declare it without inline`. A deferred call is as deep as the way out it is written at.
+
+The command line released today has none of these limits. It writes out what the program asks for, and one that asks for too much runs it out of time or memory ([#864](https://github.com/creationix/encantis/issues/864)).
 
 ### 2.13 Brands
 
@@ -9379,6 +9392,8 @@ inline 'even' calls itself through 'odd'
 ```
 
 <!-- spec:end -->
+
+Inline functions that call inline functions are put in one inside another, at most 100 deep, and one function takes in at most 10000 bodies in all ([2.12](#212-limits)).
 
 An inline function differs from a `def`, which is a constant, and from an ordinary function, which is called:
 
