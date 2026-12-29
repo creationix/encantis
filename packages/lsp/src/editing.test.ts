@@ -1746,6 +1746,28 @@ describe('names imported alone', () => {
     expect(await calls()).toEqual(['two 2'])
   })
 
+  test('are found once the file that broke the program is mended, and hints stay where the file is checked without the other', async () => {
+    const files: Record<string, string> = {
+      'lib.ents': 'export func add(a: u32, b: u32) -> u32 => a + b\n',
+      'broken.ents': 'export def one = \n',
+      'main.ents': 'import "./lib" ("add")\nimport "./broken" ("one")\nfunc two() -> u32 => add(1, 1)\n',
+    }
+    const s = serverOf(files)
+    await s.open(lib, files['lib.ents'])
+    const [item] = await s.at<Promise<{ name: string }[]>>('prepare', lib, files['lib.ents'], files['lib.ents'].indexOf('add'))
+    const calls = async () => (await s.ask<Promise<{ from: { name: string } }[]>>('incoming', { item })).map((c) => c.from.name)
+    expect(await calls()).toEqual([])
+    files['broken.ents'] = 'export def one = 1\n'
+    expect(await calls()).toEqual(['two'])
+    // Without the other file, what does not depend on it is known all the same
+    for (const imported of ['("stone")', '"stone" def stone']) {
+      const text = `import "./gone" ${imported}\nfunc f(p: (x: u32)) -> u32 => p.x + 1\n`
+      const lone = serverOf({ 'main.ents': text })
+      await lone.open(main, text)
+      expect(lone.at<{ contents: { value: string } } | null>('onHover', main, text, text.indexOf('x + 1'))?.contents.value).toContain('u32')
+    }
+  })
+
   test('a brand is renamed where a file imports it alone and under another name', async () => {
     const both = 'import "./lib" ("RopeId" type Other = brand u32 "RopeId")\nexport func f(a: RopeId) -> Other => a\n'
     for (const open of [true, false]) {

@@ -2268,6 +2268,11 @@ class CheckContext {
       if (item.item.kind !== 'ImportName') return item
       const { ident, span } = item.item
       const exported = this.exportsOf(decl)?.get(item.name)
+      // Checked on its own, the module cannot know what any of them is
+      if (!this.moduleExports) {
+        this.typesFromElsewhere ??= item.span.start
+        this.namesFromElsewhere = true
+      }
       const upper = /^\p{Lu}/u.test(ident)
       const as = (of: AST.ImportItem['item']): AST.ImportItem => ({ ...item, item: of })
       // What is not found, or cannot have such a name, is said where it is imported
@@ -2804,8 +2809,7 @@ class CheckContext {
     } else if (!this.moduleExports) {
       // Checked on its own, the module cannot know the value
       this.typesFromElsewhere ??= item.span.start
-      if (imported.byName) this.namesFromElsewhere = true
-      else this.defsFromElsewhere = true
+      this.defsFromElsewhere = true
     }
     // (a module that is not there has its error where the import is collected)
     if (sym.type === RECOVERY) this.noDefs.add(sym)

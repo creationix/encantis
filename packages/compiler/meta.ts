@@ -125,7 +125,8 @@ export function buildMeta(
   const comments = extractComments(source)
   const checkResult = options?.checkResult ?? typecheck(module, { source })
 
-  const builder = new MetaBuilder(module, source, lineMap, comments, checkResult, options?.sources)
+  // (the checker's tables are by the nodes of the module as it checked it)
+  const builder = new MetaBuilder(checkResult.module, source, lineMap, comments, checkResult, options?.sources)
   return builder.build(options?.srcPath ?? 'file://./source.ents')
 }
 

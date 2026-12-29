@@ -118,7 +118,9 @@ export function checkedAlone(text: string): { module: Module; check: TypeCheckRe
   const parsed = parse(text);
   const recovered = parsed.module ? null : recoverParse(text, parse, parsed);
   const module = parsed.module ?? recovered?.module;
-  return module ? { module, check: typecheck(module, { source: recovered?.text ?? text }) } : null;
+  if (!module) return null;
+  const check = typecheck(module, { source: recovered?.text ?? text });
+  return { module: check.module, check };
 }
 
 // Whether a module imports names alone: what each is (a function, a def, a

@@ -1187,7 +1187,8 @@ async function checkedInProgram(
     const result = check?.results.get(load.entry.path)
     if (result) return { module: result.module, check: result, sources: new Map([...load.modules].map(([path, loaded]) => [path, loaded.source])) }
   }
-  return { module: parsed, check: typecheck(parsed) }
+  const check = typecheck(parsed)
+  return { module: check.module, check }
 }
 
 function placeText({ file, line, col }: Place): string {

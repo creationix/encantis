@@ -817,19 +817,21 @@ export function rename(
 
   const refs = new Set(checkResult.references.get(defOffset) ?? [])
   const alone = importedAloneAt(module, defOffset)
+  // (also where a function imported with its declaration is imported again)
+  const named = alone !== undefined || [...refs].some((at) => importedAloneAt(module, at) === at)
   const locations: RenameLocation[] = [
     { offset: alone ?? nameFrom(source, name, defOffset), length: name.length },
     ...[...refs].sort((a, b) => a - b).map(r => ({ offset: r, length: name.length })),
   ]
   // A result can be named both as a local and as a field at the call.
   const uses = fieldUses(checkResult, defOffset)
-  const named = new Map(locations.map(l => [l.offset, l]))
+  const placed = new Map(locations.map(l => [l.offset, l]))
   for (const offset of uses) {
-    const local = named.get(offset)
+    const local = placed.get(offset)
     if (!local) locations.push({ offset, length: name.length, field: true })
     else if (offset !== defOffset) local.both = true
   }
-  return { oldName: name, locations, ...(uses.length ? { declared: [{ file: null, offset: defOffset }] } : {}), ...(alone !== undefined ? { alone: true as const } : {}) }
+  return { oldName: name, locations, ...(uses.length ? { declared: [{ file: null, offset: defOffset }] } : {}), ...(named ? { alone: true as const } : {}) }
 }
 
 // What is said of renaming such a name where it is imported

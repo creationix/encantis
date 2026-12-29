@@ -628,8 +628,8 @@ export function startServer(connection: Connection, options: ServerOptions = {})
           const read = readBy(textDocument.uri);
           const program = getSourceImports(recovered.module, true).length > 0 ? await programOf(textDocument.uri, recovered.text, undefined, read) : null;
           if (generations.get(textDocument.uri) !== generation) return;
-          const module = program?.module ?? recovered.module;
-          const check = program?.checkResult ?? typecheck(module, { source: recovered.text });
+          const check = program?.checkResult ?? typecheck(recovered.module, { source: recovered.text });
+          const module = check.module;
           const meta = buildMeta(module, recovered.text, { srcPath: textDocument.uri, ...program, checkResult: check });
           // Checked on its own, a module that imports what it cannot know lists no
           // errors (see TypeCheckResult.partial): nothing would say what depends on what
@@ -675,6 +675,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
         sources = program?.sources;
         aliases = program?.aliases;
         check = program?.checkResult ?? typecheck(module, { source: text });
+        module = check.module;
         meta = buildMeta(module, text, { srcPath: textDocument.uri, ...program, checkResult: check });
       } catch (e) {
         // Never crash on partially written code — show the error as a diagnostic
@@ -1247,6 +1248,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const program = !alone && parsed.module && getSourceImports(module, true).length > 0 ? await programOf(uri, renamed.text, instead) : null;
     if (program) module = program.module;
     const check = program?.checkResult ?? typecheck(module, { source: renamed.text });
+    module = check.module;
     // An error the program has already may say where something is (`first
     // declared at 1:15`), which the rename moves, or name what is renamed:
     // it is the same error where it is said at the same place, the rename's
@@ -1541,7 +1543,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const { module } = parse(text);
     if (!module) return null;
     const check = typecheck(module, { source: text });
-    if (!check.partial) return { module, check, alone: true };
+    if (!check.partial) return { module: check.module, check, alone: true };
     const program = await programOf(uri, text);
     return program?.checkResult ? { module: program.module, check: program.checkResult } : null;
   }
@@ -1936,7 +1938,8 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const program = importsAlone(alone.module) ? await programOf(uri, text) : null;
     const { module, check } = program?.checkResult ? { module: program.module, check: program.checkResult } : alone;
     const found: FileCalls = { ...(program?.sources ? { sources: program.sources } : {}), ...callsIn(TextDocument.create(uri, 'encantis', 0, text), module, check), shared: sharedNames(module, check, text, uri, importedBy(uri)) };
-    callsOfFile.set(uri, found);
+    // (one whose program does not load may load the next time)
+    if (program || !importsAlone(module)) callsOfFile.set(uri, found);
     return found;
   }
 

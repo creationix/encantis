@@ -157,6 +157,9 @@ func f() -> u32 => nope + 1`)).toEqual([
     expect(errors.map((e) => e.message)).toEqual([])
     expect(warnings.map((w) => w.message).filter((m) => m.includes('resolved only'))).toEqual(['imported names are resolved only when the program is checked'])
     expect(partial).toBeTruthy()
+    // (also where one is imported again, which only its program says is the same)
+    const again = 'import "./lib" ("total" func total(v: *(x: u32)) -> u32 "total")'
+    expect(typecheck(parse(again).module!).errors.map((e) => e.message)).toEqual([])
   })
 
   test('is checked again from the same tree', () => {
