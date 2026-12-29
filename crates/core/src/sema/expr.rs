@@ -544,6 +544,17 @@ impl<'a> Checker<'a> {
                 value
             }
             ast::ExprKind::Call { callee, args } => self.call(*callee, args, span),
+            ast::ExprKind::Field { expr, name } => {
+                // A number has no members
+                let value = self.infer(*expr);
+                if is_primitive(&name.text) {
+                    self.unsupported(span, "a view of memory as a type");
+                } else if !value.is_error() {
+                    let shown = self.show_ty(&value.ty);
+                    self.error(span.start, format!("no field '{}' on type {shown}", name.text));
+                }
+                Expr::error(span)
+            }
             ast::ExprKind::If { branches, else_block } => self.if_value(branches, *else_block, span),
             other => {
                 let what = match other {
@@ -555,7 +566,7 @@ impl<'a> Checker<'a> {
                     ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. } => "an array literal",
                     ast::ExprKind::Sizeof(_) => "sizeof",
                     ast::ExprKind::Type(_) => "a type as an argument",
-                    ast::ExprKind::Field { .. } | ast::ExprKind::TupleIndex { .. } => "a field",
+                    ast::ExprKind::TupleIndex { .. } => "a field",
                     ast::ExprKind::Deref(_) | ast::ExprKind::Pun { .. } => "memory",
                     ast::ExprKind::Index { .. } | ast::ExprKind::Range { .. } => "an index",
                     _ => "this expression",
@@ -1064,10 +1075,7 @@ impl<'a> Checker<'a> {
         let ast = self.ast;
         let name = match &ast.expr(callee).kind {
             ast::ExprKind::Ident(name) => name,
-            ast::ExprKind::Field { .. } => {
-                self.unsupported(span, "a method call");
-                return Expr::error(span);
-            }
+            ast::ExprKind::Field { expr, name } => return self.method_call(*expr, name, args, span),
             _ => {
                 self.unsupported(span, "this call");
                 return Expr::error(span);
@@ -1079,30 +1087,7 @@ impl<'a> Checker<'a> {
         }
         let positional = args.iter().all(|a| a.name.is_none() && a.value.is_some());
         match self.visible_symbol(&name.text) {
-            Some(Symbol::Func(id)) => {
-                if !positional {
-                    self.error(span.start, format!("'{}' takes positional arguments", name.text));
-                    return Expr::error(span);
-                }
-                let info = &self.funcs[id.0 as usize];
-                let (params, result) = (info.params.clone(), info.result);
-                if params.len() != args.len() {
-                    let plural = if params.len() == 1 { "" } else { "s" };
-                    self.error(span.start, format!("'{}' expected {} argument{plural}, got {}", name.text, params.len(), args.len()));
-                    for arg in args {
-                        self.infer(arg.value.unwrap());
-                    }
-                    return Expr::error(span);
-                }
-                let mut values = Vec::new();
-                for (i, (arg, &param)) in args.iter().zip(&params).enumerate() {
-                    values.push(self.check_to(arg.value.unwrap(), param, &format!("argument {}: ", i + 1)));
-                }
-                if values.iter().any(Expr::is_error) || result == TyId::ERROR {
-                    return Expr::error(span);
-                }
-                Expr { kind: ExprKind::Call(id, values), ty: is(result), span }
-            }
+            Some(Symbol::Func(id)) => self.call_func(id, name, None, args, span),
             Some(Symbol::Other) => Expr::error(span),
             Some(Symbol::Global(_) | Symbol::Def(_)) => {
                 self.unsupported(span, "a call of a variable");
@@ -1121,7 +1106,7 @@ impl<'a> Checker<'a> {
                         self.error(span.start, format!("'{}' takes positional arguments", name.text));
                         return Expr::error(span);
                     }
-                    self.builtin(builtin, args, span)
+                    self.builtin(builtin, None, args, span)
                 }
                 None if matches!(name.text.as_str(), "view" | "cstr" | "cstr_len") => {
                     self.unsupported(span, &name.text);
@@ -1141,14 +1126,117 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn builtin(&mut self, builtin: Builtin, args: &[ast::Arg], span: Span) -> Expr {
-        let name = builtin.name();
-        if args.len() != builtin.arity() {
-            let plural = if builtin.arity() == 1 { "" } else { "s" };
-            self.error(span.start, format!("{name} expects {} argument{plural}, got {}", builtin.arity(), args.len()));
+    /// A call of the one function of a name. `receiver`: the call is
+    /// written `x.f(a)`, and `x`, which is its first argument, is checked.
+    fn call_func(&mut self, id: hir::FuncId, name: &ast::Name, receiver: Option<Expr>, args: &[ast::Arg], span: Span) -> Expr {
+        if !args.iter().all(|a| a.name.is_none() && a.value.is_some()) {
+            self.error(span.start, format!("'{}' takes positional arguments", name.text));
             return Expr::error(span);
         }
-        let mut values: Vec<Expr> = args.iter().map(|a| self.infer(a.value.unwrap())).collect();
+        let info = &self.funcs[id.0 as usize];
+        let (params, result) = (info.params.clone(), info.result);
+        let got = args.len() + receiver.is_some() as usize;
+        if params.len() != got {
+            let counted = |n: usize| format!("{n} argument{}", if n == 1 { "" } else { "s" });
+            // (the receiver is not one of what stands in the parentheses)
+            let message = match &receiver {
+                None => format!("'{}' expected {}, got {got}", name.text, counted(params.len())),
+                Some(_) if params.is_empty() => format!("'{}' expected 0 arguments, got {got}: the receiver is one", name.text),
+                Some(_) => format!("'{}' expected {} after the receiver, got {}", name.text, counted(params.len() - 1), got - 1),
+            };
+            self.error(span.start, message);
+        }
+        // Each argument that has a parameter is checked against it, also
+        // where their number is wrong; the call has its result's type then too
+        let mut values = Vec::new();
+        let mut rest = params.iter();
+        if let Some(receiver) = receiver {
+            if let Some(&param) = rest.next() {
+                values.push(self.coerce(receiver, param, "receiver: "));
+            }
+        }
+        for (i, (arg, &param)) in args.iter().zip(rest).enumerate() {
+            values.push(self.check_to(arg.value.unwrap(), param, &format!("argument {}: ", i + 1)));
+        }
+        if params.len() != got || values.iter().any(Expr::is_error) || result == TyId::ERROR {
+            return Expr { kind: ExprKind::Error, ty: is(result), span };
+        }
+        Expr { kind: ExprKind::Call(id, values), ty: is(result), span }
+    }
+
+    /// `x.f(a)`: the call `f(x, a)`, as `x` has no member `f` (reference
+    /// 4.9). What is said of the call is said at the method's name.
+    fn method_call(&mut self, receiver: ExprId, name: &ast::Name, args: &[ast::Arg], span: Span) -> Expr {
+        let at = name.span.start;
+        let value = self.infer(receiver);
+        if is_primitive(&name.text) {
+            self.unsupported(span, "a view of memory as a type");
+            return Expr::error(span);
+        }
+        // The function, or what has its name in its place: a variable hides
+        // a function, and nothing hides a builtin
+        let local = self.lookup_local(&name.text).map(|b| (b.local, b.param));
+        let symbol = if local.is_some() { None } else { self.visible_symbol(&name.text) };
+        let hidden = match (local, symbol) {
+            (Some((local, param)), _) => Some((if param { "parameter" } else { "variable" }, self.show(self.locals[local.0 as usize].ty))),
+            (None, Some(Symbol::Global(id))) => Some(("global", self.show(self.globals[id.0 as usize].ty))),
+            (None, Some(Symbol::Def(id))) => self.def_value(id).map(|value| ("def", self.show_ty(&value.ty))),
+            _ => None,
+        };
+        let builtin = if matches!(symbol, Some(Symbol::Func(_) | Symbol::Other)) { None } else { Builtin::named(&name.text) };
+        let func = match symbol {
+            Some(Symbol::Func(id)) => Some(id),
+            _ => None,
+        };
+        if value.is_error() || matches!(symbol, Some(Symbol::Other)) || (func.is_none() && builtin.is_none()) {
+            let mut shown = vec![self.show_ty(&value.ty)];
+            for arg in args {
+                if let Some(arg) = arg.value {
+                    let arg = self.infer(arg);
+                    shown.push(self.show_ty(&arg.ty));
+                }
+            }
+            if !value.is_error() && !matches!(symbol, Some(Symbol::Other)) {
+                let on = &shown[0];
+                let message = match hidden {
+                    Some((what, ty)) => {
+                        format!("no field '{0}' on type {on}, and '{0}' here is the {what} {0}: {ty}, which is no function", name.text)
+                    }
+                    None => format!("no field '{0}' on type {on}, and no function '{0}' accepts ({1})", name.text, shown.join(", ")),
+                };
+                self.error(at, message);
+            }
+            return Expr::error(span);
+        }
+        // The call has a place of its own, where the method's name is: the
+        // calls of a chain all start where the chain does
+        let written = Span::new(at, span.end);
+        let mut call = match func {
+            Some(id) => self.call_func(id, name, Some(value), args, written),
+            None => {
+                if !args.iter().all(|a| a.name.is_none() && a.value.is_some()) {
+                    self.error(at, format!("'{}' takes positional arguments", name.text));
+                    return Expr::error(span);
+                }
+                self.builtin(builtin.expect("a builtin where there is no function"), Some(value), args, written)
+            }
+        };
+        call.span = span;
+        call
+    }
+
+    fn builtin(&mut self, builtin: Builtin, receiver: Option<Expr>, args: &[ast::Arg], span: Span) -> Expr {
+        let name = builtin.name();
+        let got = args.len() + receiver.is_some() as usize;
+        if got != builtin.arity() {
+            let plural = if builtin.arity() == 1 { "" } else { "s" };
+            self.error(span.start, format!("{name} expects {} argument{plural}, got {got}", builtin.arity()));
+            return Expr::error(span);
+        }
+        let mut values: Vec<Expr> = receiver.into_iter().collect();
+        for arg in args {
+            values.push(self.infer(arg.value.unwrap()));
+        }
         if values.iter().any(Expr::is_error) {
             return Expr::error(span);
         }

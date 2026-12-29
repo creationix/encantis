@@ -732,12 +732,11 @@ impl<'a> FuncLower<'a> {
     /// An operand's code for its first use and for its second. A plain read
     /// is repeated, unless `between`, which runs between the two uses, can
     /// change what it reads; anything else is computed once, into a local.
-    fn use_twice(&mut self, raw: &Instr, wat: Instr, between: Option<&Instr>, local: impl FnOnce(&mut Self) -> u32) -> (Instr, Instr) {
+    fn use_twice(&mut self, raw: &Instr, wat: Instr, between: Option<&Instr>, local: u32) -> (Instr, Instr) {
         if raw.is_plain_read() && !between.is_some_and(|b| changes(b, raw)) {
             return (wat.clone(), wat);
         }
-        let n = local(self);
-        (Instr::LocalTee(n, Box::new(wat)), Instr::LocalGet(n))
+        (Instr::LocalTee(local, Box::new(wat)), Instr::LocalGet(local))
     }
 
     /// `min` or `max` of two integers of type `ty` (reference 11.2): a
@@ -748,6 +747,10 @@ impl<'a> FuncLower<'a> {
         let wide = vt == ValType::I64;
         let signed = matches!(self.program.types.int(ty), Some((_, true)));
         let call = self.kept_call(name);
+        // The locals its operands may be kept in stand before those of the
+        // calls in its operands, as the call does
+        let (name0, name1) = (self.kept_name(name, 0, call), self.kept_name(name, 1, call));
+        let kept = [self.kept_local(name0, vt, at), self.kept_local(name1, vt, at)];
         let ((a_raw, a_wat), (b_raw, b_wat)) = (self.operand(a, ty), self.operand(b, ty));
         let constant = |n: i64| if wide { Instr::I64Const(n) } else { Instr::I32Const(n as i32) };
         let is_const = |i: &Instr, n: i64| matches!(i, Instr::I64Const(v) if *v == n) || matches!(i, Instr::I32Const(v) if *v as i64 == n);
@@ -770,8 +773,7 @@ impl<'a> FuncLower<'a> {
                         Instr::op1(Op::I32Eqz, Instr::op1(Op::I32Eqz, wat))
                     };
                 }
-                let local_name = self.kept_name(name, nth, call);
-                let (x, again) = self.use_twice(&raw, wat, None, |s| s.kept_local(local_name, vt, at));
+                let (x, again) = self.use_twice(&raw, wat, None, kept[nth]);
                 if signed {
                     let (and, shr) = if wide { (Op::I64And, Op::I64ShrS) } else { (Op::I32And, Op::I32ShrS) };
                     return Instr::op2(and, x, Instr::op2(shr, again, constant(if wide { 63 } else { 31 })));
@@ -785,9 +787,8 @@ impl<'a> FuncLower<'a> {
         }
         // select takes both values and the comparison takes them again:
         // b runs between the two uses of a, nothing between the two of b
-        let (name0, name1) = (self.kept_name(name, 0, call), self.kept_name(name, 1, call));
-        let (a1, a2) = self.use_twice(&a_raw, a_wat, Some(&b_wat), |s| s.kept_local(name0, vt, at));
-        let (b1, b2) = self.use_twice(&b_raw, b_wat, None, |s| s.kept_local(name1, vt, at));
+        let (a1, a2) = self.use_twice(&a_raw, a_wat, Some(&b_wat), kept[0]);
+        let (b1, b2) = self.use_twice(&b_raw, b_wat, None, kept[1]);
         let op = match (min, signed, wide) {
             (true, true, false) => Op::I32LtS,
             (true, false, false) => Op::I32LtU,
@@ -805,15 +806,16 @@ impl<'a> FuncLower<'a> {
     /// signed x or its negation, which wraps for the most negative value as
     /// a negation does.
     fn abs(&mut self, a: &Expr, ty: TyId, at: u32) -> Instr {
-        let value = self.kept(a);
         if !matches!(self.program.types.int(ty), Some((_, true))) {
-            return value;
+            return self.kept(a);
         }
         let vt = self.val_type(ty).unwrap_or(ValType::I32);
         let wide = vt == ValType::I64;
         let call = self.kept_call("abs");
         let local_name = self.kept_name("abs", 0, call);
-        let (x, again) = self.use_twice(&value.clone(), value, None, |s| s.kept_local(local_name, vt, at));
+        let kept = self.kept_local(local_name, vt, at);
+        let value = self.kept(a);
+        let (x, again) = self.use_twice(&value.clone(), value, None, kept);
         let zero = || if wide { Instr::I64Const(0) } else { Instr::I32Const(0) };
         let negated = Instr::op2(if wide { Op::I64Sub } else { Op::I32Sub }, zero(), again.clone());
         let negated = self.normalize(negated, ty);

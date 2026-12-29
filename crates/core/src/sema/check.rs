@@ -66,6 +66,7 @@ pub(super) struct Binding {
     /// Where the name is declared
     pub at: u32,
     pub loop_var: bool,
+    pub param: bool,
 }
 
 #[derive(Default)]
@@ -746,7 +747,7 @@ impl<'a> Checker<'a> {
                     let _ = first;
                     self.error(name.span.start, format!("'{}' is already declared: a parameter cannot reuse the name of a def", name.text));
                 }
-                self.scopes[0].names.push(Binding { name: name.text.clone(), local, at: name.span.start, loop_var: false });
+                self.scopes[0].names.push(Binding { name: name.text.clone(), local, at: name.span.start, loop_var: false, param: true });
             }
         }
         let params = self.locals.len();
@@ -1188,7 +1189,7 @@ impl<'a> Checker<'a> {
             let first = self.line_col(first);
             self.error(name.span.start, format!("'{}' is already declared in this scope (first declared at {first})", name.text));
         }
-        self.scopes.last_mut().unwrap().names.push(Binding { name: name.text.clone(), local, at: name.span.start, loop_var });
+        self.scopes.last_mut().unwrap().names.push(Binding { name: name.text.clone(), local, at: name.span.start, loop_var, param: false });
     }
 
     /// The variable a name assigns to, and its type.
