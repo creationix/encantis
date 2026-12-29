@@ -547,3 +547,81 @@ fn a_constant_that_is_refused_says_what_it_did() {
     let said: Vec<String> = compile(source, Options::default()).diagnostics.into_iter().map(|d| d.message).collect();
     assert_eq!(said, ["unknown identifier 'k1'", "global initializer must be a compile-time constant"]);
 }
+
+/// What lies in memory takes in what it names as what is held in
+/// registers does (reference 2.12): a literal that is laid out, a store,
+/// an index, and the value of a `data`.
+#[test]
+fn memory_takes_in_as_many_as_the_limit_and_no_more() {
+    let list = |what: &str, count: u32| vec![what; count as usize].join(", ");
+    // A def named in a literal after `&`, and a call of an inline function
+    let named = |count: u32| {
+        format!(
+            "def k = 2\nfunc f() -> u32 {{\n  let p: *[{count}]u32 = &[{}]\n  return p[{}]\n}}\ntest \"it runs\" {{ assert f() == 2 }}\n",
+            list("k", count),
+            count - 1
+        )
+    };
+    assert_eq!(refused(&named(MAX_TAKEN_IN)), None);
+    let over = named(MAX_TAKEN_IN + 1);
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "k", 1, ITS_NUMBER), last(&over, "k]"))));
+    let called = |count: u32| {
+        format!(
+            "inline func g(x: u32) -> u32 => x + 1\nfunc f(x: u32) -> u32 {{\n  let p: *[{count}]u32 = &[{}]\n  return p[{}]\n}}\ntest \"it runs\" {{ assert f(1) == 2 }}\n",
+            list("g(x)", count),
+            count - 1
+        )
+    };
+    assert_eq!(refused(&called(MAX_TAKEN_IN)), None);
+    let over = called(MAX_TAKEN_IN + 1);
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "g", 1, NO_INLINE), last(&over, "g(x)]"))));
+
+    // The element of a fill that is laid out is stored for each element
+    let filled = |each: u32, count: u32| {
+        format!(
+            "inline func g(x: u32) -> u32 => x + 1\nfunc f(x: u32) -> u32 {{\n  let p: *[{count}]u32 = &[{}; {count}]\n  return p[{}]\n}}\ntest \"it runs\" {{ assert f(1) == {} }}\n",
+            vec!["g(x)"; each as usize].join(" + "),
+            count - 1,
+            2 * each
+        )
+    };
+    assert_eq!(refused(&filled(100, MAX_TAKEN_IN / 100)), None);
+    let over = filled(100, MAX_TAKEN_IN / 100 + 1);
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "g", 1, NO_INLINE), last(&over, "g(x);"))));
+
+    // A store's value and an index
+    let stored = |count: u32| {
+        format!(
+            "inline func g(x: u32) -> u32 => x + 1\ndata cells = mut [0:u32; 4]\nfunc f(p: *mut [4]u32, x: u32) {{\n{}}}\ntest \"it runs\" {{\n  f(cells, 1)\n  assert cells[0] == 2\n}}\n",
+            "  p[0] = g(x)\n".repeat(count as usize)
+        )
+    };
+    assert_eq!(refused(&stored(MAX_TAKEN_IN)), None);
+    let over = stored(MAX_TAKEN_IN + 1);
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "g", 1, NO_INLINE), last(&over, "g(x)\n}"))));
+    let indexed = |count: u32| {
+        format!(
+            "def k = 2\ndata cells = mut [0:u32; 4]\nfunc f(p: *mut [4]u32) {{\n{}}}\ntest \"it runs\" {{\n  f(cells)\n  assert cells[2] == 1\n}}\n",
+            "  p[k] = 1\n".repeat(count as usize)
+        )
+    };
+    assert_eq!(refused(&indexed(MAX_TAKEN_IN)), None);
+    let over = indexed(MAX_TAKEN_IN + 1);
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "k", 1, ITS_NUMBER), last(&over, "k] = 1\n}"))));
+
+    // The value of a data, by itself and through what a def takes in
+    let table = |count: u32| {
+        format!("def k = 2\ndata d = [{}]\nfunc f() -> i32 => d[{}]\ntest \"it runs\" {{ assert f() == 2 }}\n", list("k", count), count - 1)
+    };
+    assert_eq!(refused(&table(MAX_TAKEN_IN)), None);
+    let over = table(MAX_TAKEN_IN + 1);
+    assert_eq!(refused(&over), Some((takes_in_too_many("data 'd'", "k", 1, ITS_NUMBER), last(&over, "k]"))));
+    // (a12 takes in 8190: a name of it is 8191)
+    let through = |uses: &str| defs(13, 2, &format!("data d = [{uses}]\nfunc f() -> i32 => d[0]\n"));
+    assert_eq!(refused(&(through("a12, a9, a8, a0") + "test \"it runs\" { assert f() == 4096 }\n")), None);
+    let over = through("a12, a12");
+    assert_eq!(refused(&over), Some((takes_in_too_many("data 'd'", "a12", 8191, ITS_NUMBER), last(&over, "a12]"))));
+    // (a def in the element of a fill counts once, as in registers)
+    let fill = "def k = 2\ndata d = [k; 20000]\nfunc f() -> i32 => d[19999]\ntest \"it runs\" { assert f() == 2 }\n";
+    assert_eq!(refused(fill), None);
+}

@@ -711,7 +711,11 @@ impl<'a> Checker<'a> {
                     return Expr::error(span);
                 };
                 let around = self.laid_in.replace(shown);
+                let before = self.uses_so_far();
                 let mut one = self.laid_element(*value, elem);
+                // (an element that is computed is stored for each of them,
+                // with the inline bodies it takes in)
+                self.written_times(before..self.uses_so_far(), n);
                 self.laid_in = around;
                 // (a string among bytes is as many elements as it has bytes)
                 let each = one.len() as u64;

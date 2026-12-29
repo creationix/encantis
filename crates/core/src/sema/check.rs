@@ -1152,7 +1152,14 @@ impl<'a> Checker<'a> {
                     }
                     data_at += 1;
                     self.globals_above = global_at as u32;
+                    // (its value takes in the defs it names, as a global's does)
+                    let around = std::mem::take(&mut self.cx.takes);
                     self.data_decl(*id, d, decl.span);
+                    let takes = std::mem::replace(&mut self.cx.takes, around);
+                    let name = &d.name.text;
+                    if self.taken_in(&takes, &|_| format!("data '{name}'")).is_none() {
+                        self.datas[*id] = super::memory::DataState::Refused;
+                    }
                     self.globals_above = u32::MAX;
                     self.settle_data();
                 }
