@@ -323,6 +323,21 @@ impl<'a> Checker<'a> {
         Expr { kind: ExprKind::Convert(how, Box::new(value)), ty: is(ty), span }
     }
 
+    /// Whether an expression is a constant, as the value of a `def` is
+    /// (reference 3.1): literals and what is computed from them alone, and
+    /// no `if`, comparison or call among them.
+    pub fn is_constant(&self, value: &Expr) -> bool {
+        match value.ty {
+            Ty::Lit(_) => literals_alone(value),
+            Ty::Is(_) => self.constant_value(value).is_some(),
+        }
+    }
+
+    /// The number of an expression of constants (`consts::constant_value`).
+    pub fn constant_value(&self, value: &Expr) -> Option<Const> {
+        consts::constant_value(value, &|how, c, from, to| self.convert_const(how, c, from, to))
+    }
+
     /// What a constant is as another type. None where the conversion is
     /// left to run.
     fn convert_const(&self, how: Conversion, c: &Const, from: TyId, to: TyId) -> Option<Const> {
@@ -1565,6 +1580,16 @@ impl<'a> Checker<'a> {
             }
             is(TyId::UNIT)
         } else {
+            // What follows a way out of a branch is never its value: it is
+            // a statement there, which control does not reach
+            for (_, block, completes) in out.iter_mut() {
+                if !*completes {
+                    if let Some(value) = block.value.take() {
+                        let value = self.defaulted(*value, Taken::Nothing);
+                        block.stmts.push(Stmt::Expr(value));
+                    }
+                }
+            }
             // The set: the values of the branches control reaches the end of
             let mut members: Vec<&mut Expr> =
                 out.iter_mut().filter(|(_, _, completes)| *completes).filter_map(|(_, block, _)| block.value.as_deref_mut()).collect();
@@ -1664,7 +1689,7 @@ impl<'a> Checker<'a> {
 fn literals_alone(value: &Expr) -> bool {
     match &value.kind {
         ExprKind::Const(_) => true,
-        ExprKind::Neg(a) => literals_alone(a),
+        ExprKind::Neg(a) | ExprKind::Complement(a) => literals_alone(a),
         ExprKind::Binary(_, a, b) | ExprKind::ShrExact(a, b) => literals_alone(a) && literals_alone(b),
         ExprKind::Builtin(_, operands) => operands.iter().all(literals_alone),
         _ => false,

@@ -2817,6 +2817,354 @@ global initializer must be a compile-time constant
 unknown identifier 'nope'
 ```
 
+## A guarded return, a value of no register, a branch that leaves
+
+The condition of `return x when c` runs first, and what `x` assigns is assigned where the function returns alone. A variable of type `()` is in no local. What follows a way out of a branch is a statement control does not reach, and never the branch's value.
+
+```ents
+func f(c: bool) -> u32 {
+  let x: u32
+  return (if c { x = 1
+    x } else { x = 2
+    x }) when c
+  return x
+}
+```
+
+```errors
+'x' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func noop() { }
+func f() -> u32 {
+  let x = noop()
+  let y = x
+  x
+  return 1
+}
+```
+
+```ents
+func f(c: bool) -> u32 {
+  let v = if c { return 1
+    2.5:f64 } else { 3:u32 }
+  return v
+}
+```
+
+```ents
+global n: u32 = 0
+func note(x: u32) { n += x }
+func f(c: bool) -> u32 {
+  defer note(if c { return 1 } else { 2 })
+  return 5
+}
+```
+
+```errors
+cannot return from inside a deferred expression
+```
+
+```ents
+global live: bool = true
+def k = if live { 1 } else { 2 }
+def m = 1.0:f32 + 2.0:f32
+def p = if true { 1 } else { 2 }
+func f() -> u32 => k + p
+func g() -> f32 => m
+```
+
+```errors
+def value must be a compile-time constant
+def value must be a compile-time constant
+```
+
+```ents
+memory 1
+func f(u32) -> u32 => 0
+test "t" { assert f(1) == 0 }
+```
+
+```ents
+func f(c: bool, n: u32) -> u32 {
+  let t: u32 = 0
+  while (if c { assert n > 0
+    t < n } else { false }) { t += 1 }
+  return t
+}
+test "w" { assert f(true, 3) == 3 }
+```
+
+## A deferred expression, and a def's value
+
+Nothing in a deferred call leaves it: no `return`, and no `break` or `continue` of a loop around the `defer`. A def's value is literals and what is computed from them: float arithmetic of a type too, and no `if`, comparison or call.
+
+```ents
+global n: u32 = 0
+func note(x: u32) { n += x }
+func f(c: bool) -> u32 {
+  defer note(if c { return 1 } else { 2 })
+  return 5
+}
+```
+
+```errors
+cannot return from inside a deferred expression
+```
+
+```ents
+global n: u32 = 0
+func note(x: u32) { n += x }
+func f(c: bool) -> u32 {
+  loop {
+    defer note(if c { break } else { 2 })
+    defer note(if c { continue } else { 2 })
+    break
+  }
+  return 5
+}
+```
+
+```errors
+cannot break out of a deferred expression
+cannot continue out of a deferred expression
+```
+
+```ents
+global n: u32 = 0
+func note(x: u32) -> u32 { n += x
+  return n }
+func f(c: bool) -> u32 {
+  defer note(if c { return 1 when c
+    2 } else { 2 })
+  return 5
+}
+```
+
+```errors
+cannot return from inside a deferred expression
+```
+
+```ents
+func f(c: bool) -> u32 {
+  let v = if c { return 1
+    2.5:f64 } else { 3:u32 }
+  return v
+}
+```
+
+```ents
+global n: u32 = 0
+func note(x: u32) { n += x }
+func f(c: bool) -> u32 {
+  if c { return 1
+    note(2)
+    2.5:f64 } else { note(3) }
+  return 7
+}
+```
+
+```ents
+global n: u32 = 0
+func note(x: u32) { n += x }
+func f(c: bool) -> u32 {
+  loop {
+    let v = if c { break
+      note(2)
+      2:u32 } else { 3:u32 }
+    return v
+  }
+  return 7
+}
+```
+
+```ents
+func noop() { }
+func f() -> u32 {
+  let x = noop()
+  let y = x
+  x
+  return 1
+}
+```
+
+```ents
+func noop() { }
+func g(u: ()) { }
+func f() -> u32 {
+  let x = noop()
+  g(x)
+  let z: () = if true { x } else { noop() }
+  return 1
+}
+```
+
+```ents
+func f(c: bool) -> u32 {
+  let x: u32
+  return (if c { x = 1
+    x } else { x = 2
+    x }) when c
+  return x
+}
+```
+
+```errors
+'x' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func f(c: bool) -> u32 {
+  let x: u32
+  return x when (if c { x = 1
+    true } else { x = 2
+    c })
+  return x
+}
+```
+
+```ents
+func f(u32, b: u32) -> u32 => b
+export func g() -> u32 => f(1, 2)
+```
+
+```ents
+def c = 1 < 2
+def d = !true
+def e = 7:u32 / 0:u32
+def g = 7 % 0
+def h = true
+def i = h && true
+func f() -> bool => c
+```
+
+```errors
+def value must be a compile-time constant
+def value must be a compile-time constant
+def value must be a compile-time constant
+integer '%' by zero: it always traps
+def value must be a compile-time constant
+```
+
+```ents
+global n: u32 = 0
+func get() -> u32 { n += 1
+  return n }
+func note(x: u32) { n += x }
+export func f(c: bool) -> u32 {
+  let v = if c { return 1
+    get() } else { 3:u32 }
+  return v
+}
+export func g(c: bool) -> u32 {
+  if c { defer note(7)
+    return 1
+    get() } else { get() }
+  return 2
+}
+export func h(c: bool) -> u32 {
+  let v = if c { return 1
+    get() } else { return 2
+    get() }
+  return 3
+}
+export func i(c: bool) -> u32 {
+  let v = if c { defer get()
+    return 1
+    get() } else { 3:u32 }
+  return v
+}
+```
+
+```ents
+def m = 1.0:f32 + 2.0:f32
+def d = 1.5:f64 * 2.0:f64 - 0.25:f64
+def q = (0.1:f32 + 0.2:f32) / 3.0:f32
+def w = (1.0:f32 + 2.0:f32) to i32
+def a = 1.0:f32 / 0.0:f32
+def j = (1.0e10:f64 * 1.0:f64) within i32
+def t = min(1.0:f32, 2.0:f32)
+def r = abs(-1.5:f64)
+export func fm() -> f32 => m
+export func fd() -> f64 => d
+export func fq() -> f32 => q + 1.0
+export func fw() -> i32 => w
+export func fa() -> f32 => a
+export func fj() -> i32 => j
+export func ft() -> f32 => t
+export func fr() -> f64 => r
+```
+
+```ents
+global live: bool = true
+def k = if live { 1 } else { 2 }
+def p = if true { 1 } else { 2 }
+def q = 1 + (if true { 1 } else { 2 })
+def s = sqrt(2.0:f64)
+def u = 1.0:f32 < 2.0:f32
+def h = (1.0e10:f64) to i32
+def i = (1.0e10:f64 * 1.0:f64) to i32
+def e = 1.5:f64 == 1.5:f64 && true
+func f() -> u32 => k + p + q
+```
+
+```errors
+def value must be a compile-time constant
+def value must be a compile-time constant
+def value must be a compile-time constant
+def value must be a compile-time constant
+def value must be a compile-time constant
+def value must be a compile-time constant
+def value must be a compile-time constant
+def value must be a compile-time constant
+```
+
+```ents
+global a: i32 = (2.5:f64 + 1.0:f64) to i32
+global b: f32 = (1.0:f32 + 2.0:f32) * 2.0
+global c: i32 = (1.0e10:f64 * 1.0:f64) to i32
+global d: i32 = (1.0e10:f64 * 1.0:f64) within i32
+export func f() -> i32 => a + c + d
+```
+
+```errors
+global initializer must be a compile-time constant
+```
+
+```ents
+func noop() { }
+func g(u: ()) { }
+export func f() -> u32 {
+  let x = noop()
+  g(x)
+  let z: () = if true { x } else { noop() }
+  let w = z
+  return 1
+}
+```
+
+```ents
+global n: u32 = 0
+func note(x: u32) { n += x }
+export func f(c: bool) -> u32 {
+  loop {
+    defer note(if c { loop { break }
+      1 } else { 2 })
+    break
+  }
+  for i in 3 {
+    defer note(if c { 1 } else { continue
+      2 })
+  }
+  return 5
+}
+```
+
+```errors
+cannot continue out of a deferred expression
+```
+
 ## What a body declares
 
 A function in a body has a name and no comptime parameter, and a generic type is declared at module level. A function of the module has a name.

@@ -3,7 +3,7 @@
 //! its source; `cargo run -p encantis-tools --bin spec -- --update` rewrites
 //! the list when more pass.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use encantis_tools::run::{run_case, Outcome};
 use encantis_tools::spec::{all_cases, passing_path, repo_root};
@@ -13,12 +13,19 @@ fn what_passed_still_passes() {
     let listed: HashSet<String> = std::fs::read_to_string(passing_path()).expect("passing.txt").lines().map(str::to_string).collect();
     let cases = all_cases(&repo_root()).expect("the spec reads");
     let mut broken = Vec::new();
+    // By file: how many cases pass, and how many the list has
+    let mut passing: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut baseline: BTreeMap<&str, usize> = BTreeMap::new();
+    for key in &listed {
+        *baseline.entry(key.split(' ').next().unwrap_or("")).or_default() += 1;
+    }
     let mut newly = 0;
-    let mut found = 0;
     for case in &cases {
         let outcome = run_case(case);
+        if outcome == Outcome::Pass {
+            *passing.entry(case.file.as_str()).or_default() += 1;
+        }
         if listed.contains(&case.key()) {
-            found += 1;
             if outcome != Outcome::Pass {
                 broken.push(format!("{}: {outcome:?}", case.id()));
             }
@@ -27,8 +34,24 @@ fn what_passed_still_passes() {
         }
     }
     assert!(broken.is_empty(), "cases that passed no longer do:\n{}", broken.join("\n"));
-    // A case whose example was edited is a new case: the list is then stale
-    assert!(found > 0, "passing.txt lists no case of the spec: run spec --update");
+    // A case whose example was edited is a new case, under a new key, and
+    // the list no longer names it. It still has to pass: a file never has
+    // fewer passing cases than the list has for it. (An example that is
+    // taken out, or that now waits on what is not built yet, is a loss to
+    // look at: `spec --update`, and the list's diff shows it.)
+    let fewer: Vec<String> = baseline
+        .iter()
+        .filter_map(|(file, &had)| {
+            let has = passing.get(file).copied().unwrap_or(0);
+            (has < had).then(|| format!("{file}: {has} cases pass, and passing.txt lists {had}"))
+        })
+        .collect();
+    assert!(
+        fewer.is_empty(),
+        "fewer cases pass than passing.txt lists (a case was edited and no longer passes, or was taken out; \
+         if that is meant, run spec --update):\n{}",
+        fewer.join("\n")
+    );
     if newly > 0 {
         eprintln!("{newly} more cases pass than passing.txt lists: run spec --update");
     }

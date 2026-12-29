@@ -59,6 +59,7 @@ pub struct Outer {
     let_values: HashMap<LocalId, Span>,
     pub scopes: Vec<Scope>,
     frames: Vec<Frame>,
+    deferring: Option<usize>,
     state: Assigned,
     branches: Option<(Assigned, Assigned)>,
     pending: Option<Vec<(LocalId, u32)>>,
@@ -244,6 +245,7 @@ impl<'a> Checker<'a> {
             let_values: take(&mut self.let_values),
             scopes: take(&mut self.scopes),
             frames: take(&mut self.frames),
+            deferring: self.deferring.take(),
             state: self.state.replace(Vec::new()),
             branches: self.branches.take(),
             pending: self.pending.take(),
@@ -263,6 +265,7 @@ impl<'a> Checker<'a> {
         self.let_values = outer.let_values;
         self.scopes = outer.scopes;
         self.frames = outer.frames;
+        self.deferring = outer.deferring;
         self.state = outer.state;
         self.branches = outer.branches;
         self.pending = outer.pending;

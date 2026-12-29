@@ -6,6 +6,7 @@
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
 
+use super::hir::{Conversion, Expr, ExprKind};
 use super::types::{TyId, TyKind, Types};
 use crate::syntax::ast::BinOp;
 
@@ -283,20 +284,22 @@ pub fn low_bits(value: &BigInt) -> u64 {
     wrapped.to_u64().unwrap_or(0)
 }
 
-/// The number of an expression of constants, float arithmetic included,
-/// which a global's value has to be. `single`: it is computed as an `f32`.
-pub fn constant_value(e: &super::hir::Expr, single: bool) -> Option<Const> {
-    use super::hir::ExprKind;
+/// The number of an expression of constants, float arithmetic and
+/// conversions included, which a global's value has to be. `convert`: a
+/// constant as another type, where that is known when the program is
+/// compiled.
+pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId) -> Option<Const>) -> Option<Const> {
+    let value = |e: &Expr| constant_value(e, convert);
     match &e.kind {
         ExprKind::Const(c) => Some(c.clone()),
-        ExprKind::Neg(a) => match constant_value(a, single)? {
+        ExprKind::Neg(a) => match value(a)? {
             Const::Float(f) => Some(Const::Float(Float::computed(-f.value))),
             _ => None,
         },
-        ExprKind::ShrExact(..) => None,
-        ExprKind::Binary(op, a, b) => match (constant_value(a, single)?, constant_value(b, single)?) {
+        ExprKind::Binary(op, a, b) => match (value(a)?, value(b)?) {
             (Const::Float(x), Const::Float(y)) => {
-                let value = if single {
+                // (an f32 is computed as one)
+                let computed = if e.ty() == TyId::F32 {
                     let (x, y) = (narrow_f64(x.value), narrow_f64(y.value));
                     widen_f32(match op {
                         BinOp::Add => x + y,
@@ -308,10 +311,11 @@ pub fn constant_value(e: &super::hir::Expr, single: bool) -> Option<Const> {
                 } else {
                     float_op(*op, x.value, y.value).ok()?
                 };
-                Some(Const::Float(Float::computed(value)))
+                Some(Const::Float(Float::computed(computed)))
             }
             _ => None,
         },
+        ExprKind::Convert(how, a) => convert(*how, &value(a)?, a.ty(), e.ty()),
         _ => None,
     }
 }

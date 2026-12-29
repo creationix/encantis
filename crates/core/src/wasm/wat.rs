@@ -5,12 +5,6 @@ use super::{ExportKind, Func, Instr, Module};
 
 pub fn print(module: &Module) -> String {
     let mut out = String::from("(module\n");
-    if let Some(memory) = &module.memory {
-        match &memory.export {
-            Some(name) => out.push_str(&format!("  (memory (export {}) {})\n", quoted(name), memory.pages)),
-            None => out.push_str(&format!("  (memory {})\n", memory.pages)),
-        }
-    }
     for import in &module.imports {
         let mut sig = String::new();
         for p in &import.params {
@@ -20,6 +14,14 @@ pub fn print(module: &Module) -> String {
             sig.push_str(&format!(" (result {})", r.text()));
         }
         out.push_str(&format!("  (import {} {} (func ${}{sig}))\n", quoted(&import.module), quoted(&import.name), import.func));
+    }
+    // (after the imports: text has every import before what the module
+    // itself defines)
+    if let Some(memory) = &module.memory {
+        match &memory.export {
+            Some(name) => out.push_str(&format!("  (memory (export {}) {})\n", quoted(name), memory.pages)),
+            None => out.push_str(&format!("  (memory {})\n", memory.pages)),
+        }
     }
     let names: Vec<&str> = module.imports.iter().map(|i| i.func.as_str()).chain(module.funcs.iter().map(|f| f.name.as_str())).collect();
     for func in &module.funcs {
@@ -66,7 +68,11 @@ pub fn quoted(text: &str) -> String {
 fn function(out: &mut String, func: &Func, module: &Module, names: &[&str]) {
     out.push_str(&format!("  (func ${}", func.name));
     for (name, ty) in &func.params {
-        out.push_str(&format!(" (param ${name} {})", ty.text()));
+        // (a parameter written with no name has none)
+        match name.as_str() {
+            "" => out.push_str(&format!(" (param {})", ty.text())),
+            _ => out.push_str(&format!(" (param ${name} {})", ty.text())),
+        }
     }
     for ty in &func.results {
         out.push_str(&format!(" (result {})", ty.text()));
