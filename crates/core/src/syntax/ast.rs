@@ -113,11 +113,25 @@ pub struct ImportItem {
 
 #[derive(Clone, Debug)]
 pub enum ImportKind {
-    Func { name: Option<Name>, sig: FuncSig },
-    TypeFunc { name: Name, params: Vec<Param> },
-    Global { name: Name, ty: TypeId },
-    Def { name: Name },
+    Func {
+        name: Option<Name>,
+        sig: FuncSig,
+    },
+    TypeFunc {
+        name: Name,
+        params: Vec<Param>,
+    },
+    Global {
+        name: Name,
+        ty: TypeId,
+    },
+    Def {
+        name: Name,
+    },
     Type(TypeDecl),
+    /// `"stone"` alone, in parentheses: what the other file exports under
+    /// the name, as it declares it
+    Name(Name),
 }
 
 #[derive(Clone, Debug)]

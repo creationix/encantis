@@ -1421,6 +1421,76 @@ fn followed_as_name(here: &str) -> bool {
 /// from another language (let mut, a capitalised or reserved name, a C
 /// dereference, a function without a body, a Rust pattern), with the offset
 /// it is about. Each looks at the text around `pos` only, comments left out.
+/// `import "./lib" "stone"` at the end of the text, or with one declaration
+/// on a line after it and the text ending on that line: the module and the
+/// name, as written. The first import that the text ends so decides, and it
+/// gives nothing where the declaration has the name, as an import's own does.
+fn imported_alone(before: &str) -> Option<(&str, &str)> {
+    let bytes = before.as_bytes();
+    let mut from = 0;
+    while let Some(found) = before[from..].find("import") {
+        let at = from + found;
+        from = at + 6;
+        if at > 0 && is_word(bytes[at - 1]) {
+            continue;
+        }
+        if let Some((module, name, declared)) = alone_from(before, from) {
+            return (declared != Some(name)).then_some((module, name));
+        }
+    }
+    None
+}
+
+/// What follows an `import`, where it is a source module, a name, and then
+/// nothing or one declaration: the module, the name, and the name declared.
+fn alone_from(before: &str, after: usize) -> Option<(&str, &str, Option<&str>)> {
+    let bytes = before.as_bytes();
+    let at = |index: usize| bytes.get(index).copied().unwrap_or(0);
+    let word_end = |mut index: usize| {
+        while is_word(at(index)) {
+            index += 1;
+        }
+        index
+    };
+    // "./lib", "../lib" or "/lib"
+    let open = skip_space(bytes, after);
+    let dots = (open + 1..).take_while(|&index| at(index) == b'.').count();
+    if open == after || at(open) != b'"' || dots > 2 || at(open + 1 + dots) != b'/' {
+        return None;
+    }
+    let close = open + 1 + bytes[open + 1..].iter().position(|&b| b == b'"' || b == b'\n')?;
+    if bytes[close] != b'"' {
+        return None;
+    }
+    // "name"
+    let quote = skip_space(bytes, close + 1);
+    let end = word_end(quote + 1);
+    if quote == close + 1 || at(quote) != b'"' || !at(quote + 1).is_ascii_alphabetic() || at(end) != b'"' {
+        return None;
+    }
+    let (module, name) = (&before[open..=close], &before[quote + 1..end]);
+    if end + 1 == bytes.len() {
+        return Some((module, name, None));
+    }
+    // and on a line after it: func name, def name, global name, type Name
+    let mut line = end + 1;
+    while matches!(at(line), b' ' | b'\t') {
+        line += 1;
+    }
+    if at(line) != b'\n' {
+        return None;
+    }
+    let keyword = skip_space(bytes, line + 1);
+    let rest = &before[keyword..];
+    let length = ["func", "def", "global", "type"].iter().find(|word| rest.starts_with(**word))?.len();
+    let declared = skip_space(bytes, keyword + length);
+    let declared_end = word_end(declared);
+    if declared == keyword + length || declared_end == declared || bytes[declared_end..].contains(&b'\n') {
+        return None;
+    }
+    Some((module, name, Some(&before[declared..declared_end])))
+}
+
 fn common_mistake(source: &str, pos: usize, tried: &Tried) -> Option<Advice> {
     let code = without_comments(source);
     let code = code.as_str();
@@ -1493,6 +1563,12 @@ fn common_mistake(source: &str, pos: usize, tried: &Tried) -> Option<Advice> {
         if let Some(sentence) = second_conversion(code, before, here) {
             return said(pos, sentence);
         }
+    }
+
+    // A name imported alone, without its parentheses: the declaration on
+    // the next line reads as its own
+    if let Some((module, name)) = imported_alone(before) {
+        return said(pos, format!("a name imported alone goes in parentheses: import {module} (\"{name}\")"));
     }
 
     // An import in a group names what it imports, "name" func name(...)
@@ -2592,6 +2668,110 @@ mod tests {
             ("func f() { loop a { continue a /* b */ /* c", 1, 44, "Expected \"*/\""),
         ]);
         assert!(parse("func f() { loop a { break /* b */ a /* c */ } }").is_ok());
+    }
+
+    #[test]
+    fn a_name_imported_alone() {
+        assert!(parse("import \"./a\" (\"x\" \"Vec\" \"y\")").is_ok());
+        assert!(parse("import \"./a\" (\n  \"stone\" // one\n  \"cells\" /* two */ \"limit\" def most\n)").is_ok());
+        assert!(parse("import \"./a\" (\"x\" func f(a: u32) \"y\" \"z\" global g: u32)").is_ok());
+        // (a word that is a keyword only where the language reads one is a name)
+        assert!(parse("import \"./a\" (\"test\" \"int\" \"u32\")").is_ok());
+        all_say(&[
+            // A string that is no name needs one
+            (
+                "import \"./a\" (\"x\" \"set\")",
+                1,
+                19,
+                "\"set\" can't be a name here: give it one in its declaration, as in \"set\" def its_name",
+            ),
+            (
+                "import \"env\" (\"a b\" \"tick\")",
+                1,
+                15,
+                "\"a b\" can't be a name here: give it one in its declaration, as in \"a b\" def its_name",
+            ),
+            ("import \"./a\" (x\"zz\")", 1, 15, "x\"zz\" can't be a name here: give it one in its declaration, as in x\"zz\" def its_name"),
+            // Only another source file says what a name alone is
+            (
+                "import \"env\" (\"log\" func log(x: i32) \"tick\")",
+                1,
+                38,
+                "\"tick\" of the host needs its declaration, as in \"log\" func log(x: i32): only the host knows what it is",
+            ),
+            // Without the parentheses the next declaration reads as its own
+            ("import \"./a\" \"stone\"", 1, 21, "a name imported alone goes in parentheses: import \"./a\" (\"stone\")"),
+            ("import \"./a\" \"stone\"\nfunc f() {}", 2, 10, "a name imported alone goes in parentheses: import \"./a\" (\"stone\")"),
+            ("import \"../a\" \"stone\"\n\n  def k = 5", 3, 9, "a name imported alone goes in parentheses: import \"../a\" (\"stone\")"),
+            ("import \"./a\" \"x\" \"y\"", 1, 18, "a name imported alone goes in parentheses: import \"./a\" (\"x\")"),
+        ]);
+        // (an import with its declaration, and one of the host, say nothing of it)
+        assert!(parse("import \"./a\" \"f\"\nfunc f(x: i32)\nfunc g() {}").is_ok());
+        let place = |source: &str| (says(source).0, says(source).1);
+        assert!(says("import \"./a\" \"f\"\nfunc f() {}").2.starts_with("Expected"));
+        assert!(says("import \"env\" \"stone\"\nfunc f() {}").2.starts_with("Expected"));
+        assert_eq!(place("import \"./a\" (\"x\" 5)"), (1, 19));
+        assert_eq!(place("import \"./a\" (\"x\" \"k\" def)"), (1, 26));
+        assert_eq!(place("import \"./a\" ()"), (1, 15));
+    }
+
+    #[test]
+    fn mut_before_a_def() {
+        let not_before = |what: &str| format!("mut goes before a literal (an array, a string or a tuple), not before {what}");
+        // A def of another file, or a name that may be one, is left for the checker
+        for read in [
+            "import \"./a\" (\"stone\")\ndata hand = mut stone:u8",
+            "import \"./a\" (\"stone\" def most)\ndata hand = mut -most",
+            "import \"./a\" (\"stone\")\ndef two = f(stone)\ndata hand = mut two",
+            "test \"t\" { data hand = mut stone:u8 }\nimport \"./a\" (\"stone\")",
+            "import \"./a\" (\"stone\")\ntest \"t\" { data stone = [1] }\ndata hand = mut stone",
+            // A def that is numbers alone is those numbers
+            "test \"t\" { def k = 5\n test \"u\" { data d = mut k } }",
+            "def k = 5\ndata d = mut -k",
+            "def j = 5\ndef k = -j\ndata d = mut k",
+            "def n = 2:u8\ndata cell = mut n",
+            "def n = (2:u8)\ndata cell = mut n:u8",
+            "def n =mut 2:u8\ndata cell = mut n",
+            "def k = g()\ndata d = mut k(1)",
+            "data d = mut -mut'a'",
+            // (a name in a type of the value is a name of the value, and what a statement binds is none)
+            "def x = 4\ndef n = 2:u32#x\ndata d = mut n",
+            "def n = (if true { let x = 1\n 2 } else { 2 }, 1)\ndata d = mut n",
+            "def n = (x: , y: 2)\ndata d = mut n",
+        ] {
+            assert!(parse(read).is_ok(), "{read}");
+        }
+        assert_eq!(says("data hand = mut stone:u8\nimport \"./a\" (\"stone\")"), (1, 13, not_before("stone:u8")));
+        assert_eq!(says("import \"./a\" (\"stone\")\ndata hand = mut -stone:u8"), (2, 13, not_before("-stone:u8")));
+        assert_eq!(
+            says("import \"./a\" (\"stone\")\ntest \"t\" { data stone = [1]\n data hand = mut stone }"),
+            (3, 14, not_before("stone"))
+        );
+        assert_eq!(says("test \"t\" { def k = 5 }\ndata d = mut k"), (2, 10, not_before("k")));
+        assert_eq!(says("def k = 5:u8\ndata d = mut -k"), (2, 10, not_before("-k")));
+        assert_eq!(says("def n = 2:u8\ndata cell = mut n:u8"), (2, 13, not_before("n:u8")));
+        assert_eq!(says("def a = 5\ndef a = f()\ndata d = mut a"), (3, 10, not_before("a")));
+        assert_eq!(says("def n = 2:u32#x\ndata d = mut n"), (2, 10, not_before("n")));
+        assert_eq!(says("def n = (if true { for i in 3 { x = i } } else { 2 }, 1)\ndata d = mut n"), (2, 10, not_before("n")));
+        // Called or reached, a def that is a literal is the literal meant
+        assert_eq!(says("def k = 5\ndata d = mut k(1)"), (2, 10, "mut goes on the literal itself: write (mut k)(1)".to_string()));
+        assert_eq!(says("def k = (1, 2)\ndata d = mut k.0"), (2, 10, "mut goes on the literal itself: write (mut k).0".to_string()));
+        assert_eq!(says("def k = 5\ndata d = mut k(1):P"), (2, 10, not_before("k(1):P")));
+        assert_eq!(says("def k = g()\ndata d = mut k.0"), (2, 10, not_before("k.0")));
+    }
+
+    #[test]
+    fn the_defs_and_imports_are_looked_at_first() {
+        let beyond = |number: &str| format!("{number} is no number: it is beyond the largest finite f64, about 1.8e308");
+        assert_eq!(says("func f() -> f64 => 1.0e309\ndef k = 1.0e400"), (2, 9, beyond("1.0e400")));
+        assert_eq!(says("func f() -> f64 => 1.0e309\nexport def k = 1.0e400"), (2, 16, beyond("1.0e400")));
+        assert_eq!((says("func f() -> f64 => 1.0e309\nimport \"env\" (\"log\")").0), 2);
+        assert_eq!((says("import \"env\" (\"log\")\ndef k = 1.0e400").0), 1);
+        // What ends at a place comes before a literal that starts there
+        assert_eq!(
+            says("test \"t\" { def k = 5\n data d = mut k[3]12a }"),
+            (2, 11, "mut goes on the literal itself: write (mut k)[3]".to_string())
+        );
     }
 
     #[test]
