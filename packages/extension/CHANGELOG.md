@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.9.4
+
+0.9.4 shares constants between source files, adds `while let`, and takes a comparison with `none` as proof that an optional is there. [The 0.9.4 devlog post](https://encantis.org/devlog/0.9.4.md) explains the changes.
+
+### Features
+
+- `export def stone = 2` is imported by another source file as `import "./blocks" "stone" def stone`, and stands wherever a def of the file can. Rename, definition, references and hover work across the files (#846, #849).
+- `while let p = value { ... }` loops as long as an `if let` would match: an optional, a checked index or range, or a variant of an enum (#843).
+- A local optional compared with `none` is resolved where the comparison holds: after `return 0 when p == none`, `p.value` is accepted. An error at a use says why a comparison doesn't count there (#844).
+- A test sees the defs declared below it in its own `def` and `data` (#849).
+
+### Fixes
+
+- **Breaking**: after `p` is compared with `none`, `let q = p` is a plain pointer. Write `let q: ?*T = p` for one that may be none later (#844).
+- **Breaking**: a def that doesn't fit its type, as `def n = 200 + 100:u8`, is refused also where a generic type in a signature measures it first (#846).
+- A test's `data n` takes the name from a `def n` of the file, as the reference says (#849).
+- A sum of many constants counts as one against the size limit of a function (#849).
+
 ## 0.9.3
 
 0.9.3 fixes a proof that was wrong in 0.9.2, and keeps the ranges of remainders, quotients and guarded differences. [The 0.9.3 devlog post](https://encantis.org/devlog/0.9.3.md) explains the changes.
