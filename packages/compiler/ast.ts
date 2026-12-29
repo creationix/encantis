@@ -63,9 +63,8 @@ export interface ImportDecl extends BaseNode {
 export interface ImportItem extends BaseNode {
   kind: 'ImportItem'
   name: string
-  // A brand of another module, its declaration written again: type RopeId =
-  // brand u32 (reference 2.13)
-  item: ImportFunc | ImportTypeFunc | ImportGlobal | ImportDef | TypeDecl | ImportName
+  // (a TypeDecl: a type of another module, its declaration written again)
+  item: ImportFunc | ImportTypeFunc | ImportGlobal | ImportDef | TypeDecl | ImportVariant | ImportName
 }
 
 // "stone": a name alone, which is what the other module declares by it. In
@@ -74,6 +73,21 @@ export interface ImportItem extends BaseNode {
 export interface ImportName extends BaseNode {
   kind: 'ImportName'
   ident: string
+}
+
+// "Circle": a variant of an enum another source module exports, for its
+// values. Made of a name alone, so it is never written out.
+export interface ImportVariant extends BaseNode {
+  kind: 'ImportVariant'
+  ident: string
+}
+
+// The names an exported type gives other modules, each with where it is
+// written: its own, and an enum's variants'
+export function exportedNames(decl: Declaration): { name: string; at: number; node: TypeDecl | EnumDecl | EnumVariant }[] {
+  if (decl.kind === 'TypeDecl' && decl.exported) return [{ name: decl.ident.name, at: decl.ident.span.start, node: decl }]
+  if (decl.kind !== 'EnumDecl' || !decl.exported) return []
+  return [{ name: decl.ident, at: decl.identSpan.start, node: decl }, ...decl.variants.map((v) => ({ name: v.name, at: v.span.start, node: v }))]
 }
 
 // The name an import item has in the module, where it writes one: a
@@ -192,8 +206,8 @@ export interface TypeDecl extends BaseNode {
   // `type RopeId = brand u32`: a type of its own, which only itself, an
   // untyped constant and `as` give a value of (reference 2.13)
   brand?: true
-  // `export type RopeId = brand u32`: other modules import it by its name.
-  // The declaration stays one of the module; its span starts at `export`.
+  // `export type Point = (x: f32, y: f32)`: other modules import it by its
+  // name. The declaration stays one of the module; its span starts at `export`.
   exported?: true
 }
 
@@ -204,6 +218,8 @@ export interface EnumDecl extends BaseNode {
   // Where its name is written, after `enum`
   identSpan: Span
   variants: EnumVariant[]
+  // `export enum`: other modules import it, and each variant, by name
+  exported?: true
 }
 
 export interface EnumVariant extends BaseNode {
