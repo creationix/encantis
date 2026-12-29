@@ -352,6 +352,22 @@ pub(super) struct Checker<'a> {
     /// memory has the page that address 0, null, is in
     pub addressed: bool,
     /// Where the last cast of a place in memory is written: `p[1] as u32`
+    /// How many members of a set (the elements of an array literal, the
+    /// value of a repeat) the expression being checked is inside: what
+    /// one lays out waits for what the set is given to
+    pub agreeing: u32,
+    /// What the parts of the literal being checked laid out so far, where
+    /// it is one given a type: each has its turn when the literal is read
+    pub meeting: Option<Vec<hir::DataId>>,
+    /// How many elements of array literals laid out in memory the
+    /// expression being checked is inside
+    pub placing: u32,
+    /// How many times a value took something from the place it is given
+    /// to (a literal its type, a value a conversion), outside of what is
+    /// inferred by itself
+    pub took: u32,
+    /// Where the part of a tuple literal being given its place starts
+    pub part_at: Option<u32>,
     /// While the operator of a compound assignment is checked: a message
     /// shows it as it is written, `+=`
     pub compounding: bool,
@@ -366,6 +382,9 @@ pub(super) struct Checker<'a> {
     /// The addresses of literals given no type, in the function being
     /// checked, and its strings: laid out where it ends (`settle_data`)
     pub fresh: Vec<hir::DataId>,
+    /// Those of `fresh` that still wait (one that met a type since has
+    /// had its turn)
+    pub waiting: HashSet<hir::DataId>,
     pub unplaced: Vec<hir::DataId>,
     /// The strings that have met the type of their place
     pub met: HashSet<hir::DataId>,
@@ -444,11 +463,17 @@ impl<'a> Checker<'a> {
             writing: None,
             data_order: 0,
             fresh: Vec::new(),
+            waiting: HashSet::new(),
             unplaced: Vec::new(),
             met: HashSet::new(),
             branch_tail: false,
             nested_branches: false,
             disagreed: None,
+            agreeing: 0,
+            placing: 0,
+            meeting: None,
+            took: 0,
+            part_at: None,
             compounding: false,
             cast_place: None,
             under_address: None,
@@ -1961,7 +1986,7 @@ impl<'a> Checker<'a> {
                             };
                         }
                     }
-                    out.push(Stmt::Set(self.whole(Place::Local(local), ty), value));
+                    out.push(Stmt::Let(self.whole(Place::Local(local), ty), value));
                 }
             }
             StmtKind::Assign { target, op, value } => {

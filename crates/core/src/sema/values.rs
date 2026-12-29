@@ -555,6 +555,13 @@ impl<'a> Checker<'a> {
 
     /// `(a, b)`, `(x: 1, y: 2)`, `(x:, y:)`: its parts in the order written.
     pub fn tuple_literal(&mut self, args: &'a [ast::Arg], span: Span, layout: Option<TyId>) -> Expr {
+        let began = self.meets_begin(layout);
+        let value = self.tuple_written(args, span, layout);
+        self.meets_end(began);
+        value
+    }
+
+    fn tuple_written(&mut self, args: &'a [ast::Arg], span: Span, layout: Option<TyId>) -> Expr {
         let wanted: Option<Vec<Field>> = layout.and_then(|ty| self.types().fields(ty).map(<[Field]>::to_vec));
         let mut parts = Vec::with_capacity(args.len());
         let mut fields = Vec::with_capacity(args.len());
@@ -570,7 +577,16 @@ impl<'a> Checker<'a> {
             });
             let layout = layout.map(|f| f.ty);
             let value = match (arg.value, &arg.name) {
-                (Some(value), _) => self.infer_with(value, layout),
+                (Some(value), _) => {
+                    self.part_at = Some(self.ast.expr(self.ungrouped(value)).span.start);
+                    let value = self.infer_with(value, layout);
+                    // (a string given for a part that has a type meets it
+                    // there, in its turn)
+                    if let (ExprKind::Data(id), Some(_), 0) = (&value.kind, layout, self.placing) {
+                        self.string_met(*id);
+                    }
+                    value
+                }
                 // `x:` is the variable of that name
                 (None, Some(name)) => {
                     let value = self.name(name);
@@ -607,35 +623,54 @@ impl<'a> Checker<'a> {
 
     /// `[a, b, c]`: its elements agree on a type.
     pub fn array_literal(&mut self, elements: &[ExprId], span: Span, layout: Option<TyId>) -> Expr {
+        let began = self.meets_begin(layout);
+        let value = self.array_written(elements, span, layout);
+        self.meets_end(began);
+        value
+    }
+
+    fn array_written(&mut self, elements: &[ExprId], span: Span, layout: Option<TyId>) -> Expr {
         let layout = layout.and_then(|ty| match self.types().kind(ty) {
             TyKind::Array { elem, .. } => Some(*elem),
             _ => None,
         });
+        // (the members of a set: what one lays out waits for what the set
+        // is given to, also where the place decides what they agree on)
+        self.agreeing += 1;
         let mut parts: Vec<Expr> = elements.iter().map(|&e| self.infer_with(e, layout)).collect();
         if parts.iter().any(Expr::is_error) {
+            self.agreeing -= 1;
             return Expr::error(span);
         }
         let len = parts.len() as u32;
         let elem = if parts.is_empty() {
-            self.program.types.lit(LitSet::Ints(Vec::new()))
+            Some(self.program.types.lit(LitSet::Ints(Vec::new())))
         } else {
             let mut members: Vec<&mut Expr> = parts.iter_mut().collect();
-            match self.agree(&mut members, Set::Elements, layout) {
-                Some(ty) => self.id_of(&ty),
-                None => return Expr::error(span),
-            }
+            self.agree(&mut members, Set::Elements, layout).map(|ty| self.id_of(&ty))
         };
+        self.agreeing -= 1;
+        let Some(elem) = elem else { return Expr::error(span) };
         let ty = self.program.types.array(len, elem);
         Expr { kind: ExprKind::Tuple { literal: Some(vec![None; parts.len()]), parts, order: None }, ty: is(ty), span }
     }
 
     /// `[v; N]`: the value N times, each computed.
     pub fn repeat(&mut self, value: ExprId, count: ExprId, span: Span, layout: Option<TyId>) -> Expr {
+        let began = self.meets_begin(layout);
+        let value = self.repeat_written(value, count, span, layout);
+        self.meets_end(began);
+        value
+    }
+
+    fn repeat_written(&mut self, value: ExprId, count: ExprId, span: Span, layout: Option<TyId>) -> Expr {
         let layout = layout.and_then(|ty| match self.types().kind(ty) {
             TyKind::Array { elem, .. } => Some(*elem),
             _ => None,
         });
+        self.agreeing += 1;
         let mut element = self.infer_with(value, layout);
+        self.agreeing -= 1;
         let at = self.ast.expr(count).span.start;
         let Some(n) = self.repeat_count(count) else { return Expr::error(span) };
         if element.is_error() {
@@ -643,7 +678,10 @@ impl<'a> Checker<'a> {
         }
         let elem = {
             let mut members: Vec<&mut Expr> = vec![&mut element];
-            match self.agree(&mut members, Set::Elements, layout) {
+            self.agreeing += 1;
+            let agreed = self.agree(&mut members, Set::Elements, layout);
+            self.agreeing -= 1;
+            match agreed {
                 Some(ty) => self.id_of(&ty),
                 None => return Expr::error(span),
             }
@@ -961,6 +999,15 @@ impl<'a> Checker<'a> {
     /// `Point(1, 2)`, `Point(y: 2, x: 1)`: a value of a struct type, each
     /// argument for its field.
     pub fn constructor(&mut self, name: &ast::Name, ty: TyId, args: &'a [ast::Arg], span: Span) -> Expr {
+        // (a constructor is a value by itself: what it lays out has its
+        // turn where it is written, in an element of an array laid out too)
+        let placing = std::mem::take(&mut self.placing);
+        let value = self.constructed(name, ty, args, span);
+        self.placing = placing;
+        value
+    }
+
+    fn constructed(&mut self, name: &ast::Name, ty: TyId, args: &'a [ast::Arg], span: Span) -> Expr {
         if !matches!(self.types().kind(ty), TyKind::Tuple(_)) {
             for arg in args {
                 if let Some(value) = arg.value {
@@ -1760,14 +1807,25 @@ impl<'a> Checker<'a> {
         // Branches given the type of an address are each checked against it
         if let (Set::Branches, Some(want)) = (set, layout) {
             if self.types().is_pointer(want) {
+                // (branches of one type agree by themselves, and meet the
+                // place after; where the place decides, what a branch lays
+                // out waits, as a member of a set does)
+                let alone = members.windows(2).all(|pair| pair[0].ty == pair[1].ty);
+                self.agreeing += !alone as u32;
+                let mut refused = false;
                 for member in members.iter_mut() {
                     let span = member.span;
                     let value = std::mem::replace(&mut **member, Expr::error(span));
                     let value = self.coerce(value, want, "");
-                    if value.is_error() {
-                        return None;
+                    refused |= value.is_error();
+                    if refused {
+                        break;
                     }
                     **member = value;
+                }
+                self.agreeing -= !alone as u32;
+                if refused {
+                    return None;
                 }
                 return Some(is(want));
             }

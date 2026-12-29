@@ -271,6 +271,10 @@ impl<'a> Checker<'a> {
             self.under_address = Some(ast.expr(operand).span.start);
         }
         let mut literal_shown = None;
+        // (the part of a tuple literal that it is, and what it takes from
+        // its place)
+        let part = self.part_at.take() == Some(span.start);
+        let took = self.took;
         // (a cell that holds an address or a slice: of a string, or of
         // elements laid out apart)
         let held = match want {
@@ -350,11 +354,15 @@ impl<'a> Checker<'a> {
                         self.open_shown.insert(*id, shown);
                     }
                     // (with no type given it is laid out where its function ends)
-                    self.fresh.push(*id);
+                    if self.waiting.insert(*id) {
+                        self.fresh.push(*id);
+                    }
+                } else if self.placing > 0 || (self.agreeing > 0 && !self.in_data) || ((part || self.agreeing > 0) && self.took == took) {
+                    self.waits(&cell);
                 } else if self.open_cells.remove(id) {
                     // (looked at with no type before, it has one now, and
                     // its turn is where it is written)
-                    self.fresh.retain(|fresh| fresh != id);
+                    self.waiting.remove(id);
                 }
             }
             return cell;
@@ -637,6 +645,10 @@ impl<'a> Checker<'a> {
                     return Expr::error(span);
                 }
                 let cell = self.inner_cell(value, true, span);
+                // (in an element of an array laid out it waits for the array)
+                if self.placing > 0 {
+                    self.waits(&cell);
+                }
                 self.coerce(cell, want, prefix)
             }
             // (what is wrong with an element that is a slice is said where
@@ -765,6 +777,17 @@ impl<'a> Checker<'a> {
     /// element's place: one value, or the bytes of a string written among
     /// elements of one byte.
     fn laid_element(&mut self, element: ExprId, elem: TyId) -> Vec<Expr> {
+        // (what it names the address of is laid out with the array, where
+        // the array holds it)
+        self.agreeing += 1;
+        self.placing += 1;
+        let parts = self.laid_member(element, elem);
+        self.placing -= 1;
+        self.agreeing -= 1;
+        parts
+    }
+
+    fn laid_member(&mut self, element: ExprId, elem: TyId) -> Vec<Expr> {
         let span = self.ast.expr(element).span;
         let Some(bytes) = self.spread(element, elem) else {
             // (a string is bytes, and no element of another width)
@@ -1209,7 +1232,34 @@ impl<'a> Checker<'a> {
         let id = DataId(self.program.data.len() as u32);
         self.program.data.push(datum);
         self.cells.insert(key, id);
+        if let Some(met) = &mut self.meeting {
+            met.push(id);
+        }
         id
+    }
+
+    /// A literal written out that is given a type meets it once all of it
+    /// is read: what its parts lay out has its turn then, in the order
+    /// written, after what a value by itself in it (a call, a constructor)
+    /// laid out as it was read. True for the outermost such literal.
+    pub fn meets_begin(&mut self, layout: Option<TyId>) -> bool {
+        let begins = layout.is_some() && self.meeting.is_none();
+        if begins {
+            self.meeting = Some(Vec::new());
+        }
+        begins
+    }
+
+    pub fn meets_end(&mut self, began: bool) {
+        if !began {
+            return;
+        }
+        for id in self.meeting.take().unwrap_or_default() {
+            if !self.waiting.contains(&id) {
+                let order = self.next_order();
+                self.program.data[id.0 as usize].order = order;
+            }
+        }
     }
 
     /// The next turn among the data.
@@ -1225,7 +1275,7 @@ impl<'a> Checker<'a> {
     pub fn settle_data(&mut self) {
         // (an outer one before those written in it, which keep their order)
         let fresh = std::mem::take(&mut self.fresh);
-        let mut left: HashSet<DataId> = fresh.iter().copied().collect();
+        let mut left: HashSet<DataId> = std::mem::take(&mut self.waiting);
         let mut todo: Vec<DataId> = Vec::new();
         for id in fresh.into_iter().rev() {
             todo.push(id);
@@ -1245,12 +1295,56 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The address of a literal waits for the end of its function, as one
+    /// given no type does: in a function a member of a set, which meets
+    /// what the set is given to; a part of a tuple that takes nothing
+    /// from its place; and what an element of an array laid out names the
+    /// address of, but an array. A literal that holds its address lays it
+    /// out before, where it holds it. (A data's value is given its type
+    /// from the declaration down, so a member of a set in it that is no
+    /// such array waits as a part of a tuple does.)
+    fn waits(&mut self, cell: &Expr) {
+        if let ExprKind::Data(id) | ExprKind::Cell { data: id, .. } = &cell.kind {
+            self.open_cells.remove(id);
+            if self.waiting.insert(*id) {
+                self.fresh.push(*id);
+            }
+        }
+    }
+
+    /// The address of a literal that waited meets a type that is not its
+    /// own, through the branches of an `if`: it is laid out in that turn.
+    pub fn cells_met(&mut self, value: &Expr) {
+        if self.agreeing > 0 || self.waiting.is_empty() {
+            return;
+        }
+        match &value.kind {
+            ExprKind::Data(id) | ExprKind::Cell { data: id, .. } => {
+                if self.waiting.remove(id) {
+                    let order = self.next_order();
+                    self.program.data[id.0 as usize].order = order;
+                }
+            }
+            ExprKind::If { branches, otherwise } => {
+                for block in branches.iter().map(|(_, block)| block).chain(otherwise) {
+                    if let Some(value) = &block.value {
+                        self.cells_met(value);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// A string meets the type of its place: it is laid out in that
     /// turn, after what was laid out while it had no place yet.
     pub fn string_met(&mut self, id: DataId) {
         if self.strings.contains_key(&id) && self.met.insert(id) {
             let order = self.next_order();
             self.program.data[id.0 as usize].order = order;
+            if let Some(met) = &mut self.meeting {
+                met.push(id);
+            }
         }
     }
 
@@ -1416,7 +1510,7 @@ impl<'a> Checker<'a> {
                 let (id, more) = self.static_address(base)?;
                 Some((id, more.wrapping_add(*offset)))
             }
-            ExprKind::Move { base, index, size, back } => {
+            ExprKind::Move { base, index, size, back, .. } => {
                 let (id, more) = self.static_address(base)?;
                 let by = bytes(index)?.wrapping_mul(*size);
                 Some((id, if *back { more.wrapping_sub(by) } else { more.wrapping_add(by) }))
@@ -2428,7 +2522,7 @@ impl<'a> Checker<'a> {
                 if Self::data_len(&value).is_some_and(|len| self.index_proven(&index, len as u64)) {
                     let ExprKind::Tuple { mut parts, .. } = value.kind else { unreachable!("the slice of data") };
                     let size = self.types().size(of) as u32;
-                    let address = self.moved(parts.swap_remove(0), index, size, false, of, span);
+                    let address = self.moved(parts.swap_remove(0), index, size, None, of, span);
                     return Ok(Indexed::Element(self.place_at(address, of, span)));
                 }
                 // (of any other slice, only a comparison with its length
@@ -2466,7 +2560,7 @@ impl<'a> Checker<'a> {
                 return Ok(Indexed::Unproven { of, index, len: Some(len), elem });
             }
         }
-        let address = self.moved(of, index, size, false, elem, span);
+        let address = self.moved(of, index, size, None, elem, span);
         Ok(Indexed::Element(self.place_at(address, elem, span)))
     }
 
@@ -2737,11 +2831,14 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// An address moved by a number of elements: the address of one of them.
-    fn moved(&mut self, base: Expr, index: Expr, size: u32, back: bool, elem: TyId, span: Span) -> Expr {
+    /// An address moved by a number of elements: the address of one of
+    /// them. `back` says which way a move that is written goes; an index
+    /// gives none.
+    fn moved(&mut self, base: Expr, index: Expr, size: u32, back: Option<bool>, elem: TyId, span: Span) -> Expr {
         let mutable = self.types().writable(base.ty());
         let pointer = self.program.types.pointer(mutable, elem);
-        Expr { kind: ExprKind::Move { base: Box::new(base), index: Box::new(index), size, back }, ty: is(pointer), span }
+        let kind = ExprKind::Move { base: Box::new(base), index: Box::new(index), size, back: back == Some(true), picked: back.is_none() };
+        Expr { kind, ty: is(pointer), span }
     }
 
     /// An operator with an address among its operands. The operands
@@ -2784,17 +2881,22 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 let span = ast.expr(e).span;
-                let value = self.laid_elements(*operand, of, want, prefix);
-                if value.is_error() {
-                    return Some(Expr::error(span));
+                // A literal is constant: said before what is wrong with its parts
+                let writes = self.types().writable(want);
+                if writes {
+                    self.needs_mut(*operand, want, prefix);
                 }
-                if self.types().writable(want) {
-                    self.unsupported(span, "a writable cell that is no data's value");
+                let value = self.laid_elements(*operand, of, want, prefix);
+                if value.is_error() || writes {
                     return Some(Expr::error(span));
                 }
                 // (written with `&`, it may compute parts of its own, in a
                 // literal laid out as well)
-                return Some(self.cell(value, false, span));
+                let cell = self.cell(value, false, span);
+                if self.placing > 0 || (self.agreeing > 0 && !self.in_data) {
+                    self.waits(&cell);
+                }
+                return Some(cell);
             }
             _ => return None,
         };
@@ -2893,9 +2995,14 @@ impl<'a> Checker<'a> {
                     return Expr::error(span);
                 }
                 let size = self.types().size(to) as u32;
-                let mut moved = self.moved(a, b, size, op == ast::BinOp::Sub, to, span);
+                let mut moved = self.moved(a, b, size, Some(op == ast::BinOp::Sub), to, span);
                 moved.ty = is(a_ty);
                 return moved;
+            }
+            // (it moves by a number of 32 bits)
+            if !matches!(&b.ty, Ty::Is(ty) if self.types().is_address(*ty)) {
+                self.error(span.start, format!("'{text}' cannot be applied to {left} and {right}"));
+                return Expr::error(span);
             }
         }
         if let (true, ast::BinOp::Add, Ty::Lit(_) | Ty::Is(_)) = (pointer(&b.ty) && !pointer(&a.ty), op, &a.ty) {
@@ -2937,6 +3044,12 @@ impl<'a> Checker<'a> {
         };
         if let Some(why) = why {
             self.error(span.start, format!("'{text}' cannot be applied to {left} and {right}: {why}"));
+            return Expr::error(span);
+        }
+        // (a slice takes no arithmetic)
+        let slice = |ty: &Ty| matches!(ty, Ty::Is(ty) if matches!(self.types().kind(*ty), TyKind::Slice { .. }));
+        if slice(&a.ty) || slice(&b.ty) {
+            self.error(span.start, format!("'{text}' cannot be applied to {left} and {right}"));
             return Expr::error(span);
         }
         self.unsupported(span, "this operator on a pointer");

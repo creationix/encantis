@@ -170,8 +170,9 @@ impl<'a> Checker<'a> {
         if matches!(self.types().written(want), TyKind::Lit(_)) {
             return value;
         }
-        if let ExprKind::Data(id) = value.kind {
-            self.string_met(id);
+        // (a string in an element of an array laid out waits for the array)
+        if let (ExprKind::Data(id), 0) = (&value.kind, self.placing) {
+            self.string_met(*id);
         }
         // The empty literal, given for a slice, is the empty slice
         if let (TyKind::Slice { .. }, ExprKind::Tuple { parts, literal: Some(_), .. }) = (self.types().kind(want), &value.kind) {
@@ -202,12 +203,15 @@ impl<'a> Checker<'a> {
                 if !self.settle(&mut value, want) {
                     return Expr::error(span);
                 }
+                self.took += 1;
                 value
             }
             Ty::Is(have) => {
                 if have == want {
                     return value;
                 }
+                self.took += 1;
+                self.cells_met(&value);
                 // A string's bytes fill the integers of another type
                 value = match self.string_given(value, want, prefix) {
                     Ok(filled) => return filled,
@@ -867,7 +871,10 @@ impl<'a> Checker<'a> {
     /// says what is assigned where a condition is true and where it is
     /// false, if the two differ (`&&`, `||`, `!`).
     pub fn infer(&mut self, id: ExprId) -> Expr {
+        // (what is inferred by itself takes nothing from a place)
+        let took = self.took;
         let value = self.infer_unseen(id);
+        self.took = took;
         self.saw(id, &value);
         if let Ty::Is(ty) = value.ty {
             self.addressed |= self.types().holds_address(ty);
@@ -1239,8 +1246,9 @@ impl<'a> Checker<'a> {
                     Ty::Is(count) => self.types().int(*count).is_some(),
                     Ty::Lit(set) => set.is_int(),
                 };
-                // (what is shifted is looked at first)
-                if self.types().int(ty).is_none() && !value.is_error() {
+                // (what is shifted is looked at first; an address says
+                // what moves it)
+                if self.types().int(ty).is_none() && !value.is_error() && !self.types().is_pointer(ty) {
                     let shown = self.show_ty(&target.ty);
                     self.error(span.start, format!("'{}' needs integer operands, not {shown}", op.text()));
                     return Expr::error(span);
@@ -1551,6 +1559,11 @@ impl<'a> Checker<'a> {
     /// A shift or a rotation: the left operand's type is the result's, and
     /// the count has a type of its own.
     fn shift(&mut self, op: BinOp, a: Expr, b: Expr, span: Span) -> Expr {
+        // (an address is shifted as little as it is multiplied)
+        let (a, b) = match self.pointer_operands(op, a, b, span) {
+            Ok(refused) => return refused,
+            Err(both) => *both,
+        };
         let text = op.text();
         let rotation = matches!(op, BinOp::Rotl | BinOp::Rotr);
         // A struct, a tuple or an array has no operators
@@ -1772,6 +1785,15 @@ impl<'a> Checker<'a> {
     }
 
     fn call(&mut self, callee: ExprId, args: &'a [ast::Arg], span: Span) -> Expr {
+        // (a call is a value by itself: what its arguments lay out has
+        // its turn where it is written, in a literal that meets a type too)
+        let meeting = self.meeting.take();
+        let value = self.called(callee, args, span);
+        self.meeting = meeting;
+        value
+    }
+
+    fn called(&mut self, callee: ExprId, args: &'a [ast::Arg], span: Span) -> Expr {
         let ast = self.ast;
         let name = match &ast.expr(callee).kind {
             ast::ExprKind::Ident(name) => name,

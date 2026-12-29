@@ -230,7 +230,7 @@ struct Access {
 }
 
 impl FuncLower<'_> {
-    fn is_slice(&self, ty: TyId) -> bool {
+    pub(super) fn is_slice(&self, ty: TyId) -> bool {
         matches!(self.program.types.kind(ty), TyKind::Slice { .. })
     }
 
@@ -345,19 +345,28 @@ impl FuncLower<'_> {
         self.program.types.int(e.ty()).is_some_and(|(_, signed)| !signed)
     }
 
-    pub(super) fn moved(&mut self, base: &Expr, index: &Expr, size: u32, back: bool) -> Instr {
+    pub(super) fn moved(&mut self, base: &Expr, index: &Expr, size: u32, back: bool, picked: bool) -> Instr {
         let base = self.address(base);
         let op = if back { Op::I32Sub } else { Op::I32Add };
-        // An element a constant picks is so many bytes on
-        if let ExprKind::Const(Const::Int(n)) = &index.kind {
-            if let Some(n) = num_traits::ToPrimitive::to_u32(n) {
-                let bytes = n.wrapping_mul(size);
-                return match (bytes, &base) {
-                    (0, _) => base,
-                    (_, Instr::I32Const(constant)) if !back => Instr::I32Const(constant.wrapping_add(bytes as i32)),
-                    _ => Instr::op2(op, base, Instr::I32Const(bytes as i32)),
-                };
+        // An element a constant picks is so many bytes on, in the 32 bits
+        // of an address. What is written is what is emitted: a move by 0
+        // is an addition of 0.
+        // (an index below 0 is left as it is written)
+        let constant = match &index.kind {
+            ExprKind::Const(Const::Int(n)) if !picked || !num_traits::Signed::is_negative(n) => Some(n),
+            _ => None,
+        };
+        if let Some(n) = constant {
+            let bytes = (low_bits(n) as u32).wrapping_mul(size);
+            // (the first element is where the base is, and an element of
+            // what lies at an address that is known lies at one too)
+            if picked && num_traits::Zero::is_zero(n) {
+                return base;
             }
+            if let (true, Instr::I32Const(constant)) = (picked, &base) {
+                return Instr::I32Const(constant.wrapping_add(bytes as i32));
+            }
+            return Instr::op2(op, base, Instr::I32Const(bytes as i32));
         }
         let index = self.kept(index);
         let bytes = if size == 1 { index } else { Instr::op2(Op::I32Mul, index, Instr::I32Const(size as i32)) };

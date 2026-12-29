@@ -235,7 +235,7 @@ fn has_assert(body: &[Stmt]) -> bool {
         Stmt::While { cond: head, body } | Stmt::For { count: head, body, .. } | Stmt::Each { of: head, body, .. } => {
             expr_has_assert(head) || has_assert(body)
         }
-        Stmt::Set(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) => expr_has_assert(e),
+        Stmt::Set(_, e) | Stmt::Let(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) => expr_has_assert(e),
         Stmt::Store(place, value) => expr_has_assert(place) || expr_has_assert(value),
         Stmt::Return { value, when } => value.iter().chain(when).any(expr_has_assert),
         Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(expr_has_assert),
@@ -396,6 +396,9 @@ struct FuncLower<'a> {
     /// In the value of a store that reads its place: the address, and the
     /// bytes on from it
     stored: Option<(Instr, u32)>,
+    /// Where the length of a slice that comes off the stack is asked,
+    /// while its part is taken
+    len_at: Option<u32>,
 }
 
 /// Bits and signedness of an integer type narrower than its register.
@@ -477,6 +480,7 @@ impl<'a> FuncLower<'a> {
             imports,
             asserts,
             stored: None,
+            len_at: None,
         }
     }
 
@@ -637,6 +641,19 @@ impl<'a> FuncLower<'a> {
             instr.renumber(&to);
         }
         Func { name: self.func.name.clone(), params, results, locals, body }
+    }
+
+    /// Whether an address is of an element of data that has a name, which
+    /// an index picks.
+    fn data_element(&self, address: &Expr) -> bool {
+        match &address.kind {
+            // (a many-pointer has no length an index is proven by)
+            ExprKind::Move { base, picked: true, .. } => {
+                !matches!(self.program.types.kind(base.ty()), TyKind::Many { .. })
+                    && matches!(&base.kind, ExprKind::Data(id) if self.program.data.get(id.0 as usize).is_some_and(|datum| datum.name.is_some()))
+            }
+            _ => false,
+        }
     }
 
     /// Where a `let` written at `at` in the function would be declared:
@@ -826,8 +843,9 @@ impl<'a> FuncLower<'a> {
             Instr::Block { result, .. } | Instr::Loop { result, .. } | Instr::If { result, .. } | Instr::Chain { result, .. } => {
                 result.len() == 1
             }
-            // (a body put in at a call is the block of its results)
-            Instr::Seq(results, _) => *results == 1,
+            // (a body put in at a call that is one expression; what sets
+            // locals of its own first is taken from the stack)
+            Instr::Seq(results, body) => *results == 1 && matches!(body.as_slice(), [one] if self.one_value(one)),
             Instr::Call(number, _) => {
                 if *number >= self.imports + self.known.written {
                     // (a function the compiler adds gives one value)
@@ -997,7 +1015,10 @@ impl<'a> FuncLower<'a> {
         let mut body = value;
         body.extend((0..types.len() - start - count).map(|_| Instr::Drop));
         if start > 0 {
-            let temps: Vec<u32> = results.iter().map(|&ty| self.scratch_local(ty)).collect();
+            let temps: Vec<u32> = match self.len_at.take() {
+                Some(at) => vec![self.named_local(format!("__len_{at}"), ValType::I32, at)],
+                None => results.iter().map(|&ty| self.scratch_local(ty)).collect(),
+            };
             body.extend(temps.iter().rev().map(|&temp| Instr::LocalTake(temp)));
             body.extend((0..start).map(|_| Instr::Drop));
             body.extend(temps.iter().map(|&temp| Instr::LocalGet(temp)));
@@ -1118,7 +1139,13 @@ impl<'a> FuncLower<'a> {
                     _ => {
                         let value = self.values(of);
                         let types = self.types_of(of.ty());
-                        self.select_values(value, &types, first, count)
+                        // (the length of a slice that comes off the stack
+                        // waits in a local named after where it is asked)
+                        let len = matches!(&e.kind, ExprKind::Part { of: slice, index: 1 } if self.is_slice(slice.ty()));
+                        self.len_at = len.then_some(e.span.start);
+                        let selected = self.select_values(value, &types, first, count);
+                        self.len_at = None;
+                        selected
                     }
                 }
             }
@@ -1212,12 +1239,15 @@ impl<'a> FuncLower<'a> {
 
     fn stmt(&mut self, stmt: &Stmt, out: &mut Vec<Instr>) {
         match stmt {
-            Stmt::Set(target, value) => {
+            Stmt::Set(target, value) | Stmt::Let(target, value) => {
+                let declares = matches!(stmt, Stmt::Let(..));
                 let regs = self.registers(target);
                 let mut value = self.values(value);
-                // (what a range keeps is kept first, and its two values set apart)
+                // (what a range keeps is kept first, and its two values set
+                // apart, where a `let` takes them or they go to globals;
+                // a local assigned takes them off the stack)
                 if let [Instr::Block { label, result, body }] = value.as_mut_slice() {
-                    if label.is_empty() && result.len() == 2 && body.len() > 2 && regs.ids.len() == 2 {
+                    if label.is_empty() && result.len() == 2 && body.len() > 2 && regs.ids.len() == 2 && (regs.global || declares) {
                         let parts = body.split_off(body.len() - 2);
                         if self.split(&parts, 2) {
                             out.append(body);
@@ -1269,6 +1299,13 @@ impl<'a> FuncLower<'a> {
                 if let Ty::Is(ty) = ty {
                     out.extend((0..self.program.types.count(*ty)).map(|_| Instr::Drop));
                 }
+            }
+            // An element of data that an index proven in range picks is not
+            // loaded where nothing takes it: no load of it can trap. Its
+            // address is computed, for what that does.
+            Stmt::Expr(Expr { kind: ExprKind::At { address, .. }, .. }) if self.data_element(address) => {
+                let address = self.address(address);
+                effects_of(address, out);
             }
             Stmt::Expr(e) if self.compound(e.ty()) => {
                 let value = self.values(e);
@@ -1571,7 +1608,7 @@ impl<'a> FuncLower<'a> {
         // (an assignment to other registers of the variable changes none of these)
         let sets = |to: &hir::Target| to.root == read.root && to.first < read.first + read.count && read.first < to.first + to.count;
         body.iter().any(|stmt| match stmt {
-            Stmt::Set(target, value) => sets(target) || expr(value),
+            Stmt::Set(target, value) | Stmt::Let(target, value) => sets(target) || expr(value),
             Stmt::Store(to, value) => expr(to) || expr(value),
             Stmt::Unpack(takers, value) => takers.iter().any(|t| t.to.as_ref().is_some_and(sets)) || expr(value),
             Stmt::Expr(e) | Stmt::Defer(e) => expr(e),
@@ -1817,7 +1854,7 @@ impl<'a> FuncLower<'a> {
                 }
                 None => unreachable!("a place is read where it is stored to"),
             },
-            ExprKind::Move { base, index, size, back } => (self.moved(base, index, *size, *back), true),
+            ExprKind::Move { base, index, size, back, picked } => (self.moved(base, index, *size, *back, *picked), true),
             ExprKind::Checked { of, index, len, size, fallback, place } => {
                 (self.checked(e, of, index, *len, *size, fallback, *place), true)
             }
@@ -2213,8 +2250,17 @@ impl<'a> FuncLower<'a> {
 
 /// A 32-bit value in a 64-bit register. Of a constant it is the constant.
 fn extended(value: Instr, signed: bool) -> Instr {
+    use crate::wasm::MemOp::*;
     match value {
         Instr::I32Const(n) => Instr::I64Const(if signed { n as i64 } else { n as u32 as i64 }),
+        // A load is widened as it loads: an unsigned narrow one, which is
+        // not negative, either way; a signed one where its sign is
+        // extended; and a 32-bit one with the sign asked
+        Instr::Mem(I32Load8U, offset, address) => Instr::Mem(I64Load8U, offset, address),
+        Instr::Mem(I32Load16U, offset, address) => Instr::Mem(I64Load16U, offset, address),
+        Instr::Mem(I32Load8S, offset, address) if signed => Instr::Mem(I64Load8S, offset, address),
+        Instr::Mem(I32Load16S, offset, address) if signed => Instr::Mem(I64Load16S, offset, address),
+        Instr::Mem(I32Load, offset, address) => Instr::Mem(if signed { I64Load32S } else { I64Load32U }, offset, address),
         value => Instr::op1(if signed { Op::I64ExtendI32S } else { Op::I64ExtendI32U }, value),
     }
 }

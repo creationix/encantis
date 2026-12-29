@@ -173,10 +173,11 @@ struct Shared {
     /// The longest stretch of data with no gap
     longest: u64,
     /// Where each run of three bytes with one among them that is not zero
-    /// begins, in the order of the addresses
-    threes: HashMap<[u8; 3], Vec<u64>>,
-    /// Where each byte that is not zero is
-    ones: HashMap<u8, Vec<u64>>,
+    /// begins, in the order of the addresses, by the three bytes as one
+    /// number
+    threes: HashMap<u32, Vec<u32>, std::hash::BuildHasherDefault<Spread>>,
+    /// Where each byte that is not zero is, by the byte
+    ones: Vec<Vec<u32>>,
     /// Where three bytes of the last run begin that are not all there yet
     waiting: Vec<u64>,
     /// The last stretch of zeros, inside one run: where it starts and ends
@@ -248,7 +249,14 @@ impl Shared {
         };
         // Three bytes with one that is not zero among them begin at that
         // byte, or one or two before it, in the run
-        let mut starts = std::mem::take(&mut self.waiting);
+        let mut last = None;
+        for start in std::mem::take(&mut self.waiting) {
+            self.three(start, from, end, &head);
+            last = Some(start);
+        }
+        if self.ones.is_empty() {
+            self.ones.resize(256, Vec::new());
+        }
         for (i, &b) in head.iter().enumerate() {
             let at = from + i as u64;
             if b == 0 {
@@ -258,22 +266,38 @@ impl Shared {
                 self.zeros(zero_from, at);
             }
             zero_from = at + 1;
-            self.ones.entry(b).or_default().push(at);
-            let first = at.saturating_sub(2).max(run_start).max(starts.last().map_or(0, |last| last + 1));
-            starts.extend(first..=at);
+            if let Ok(at) = u32::try_from(at) {
+                self.ones[b as usize].push(at);
+            }
+            let first = at.saturating_sub(2).max(run_start).max(last.map_or(0, |last| last + 1));
+            for start in first..=at {
+                self.three(start, from, end, &head);
+                last = Some(start);
+            }
         }
         if end > zero_from {
             self.zeros(zero_from, end);
         }
         self.longest = self.longest.max(end - run_start);
         self.parts.push(Part { from, end, head, run_start });
-        for start in starts {
-            if start + 3 > end {
-                self.waiting.push(start);
-            } else {
-                let three = [self.byte(start), self.byte(start + 1), self.byte(start + 2)];
-                self.threes.entry(three).or_default().push(start);
-            }
+    }
+
+    /// Three bytes that begin at an address, some of them in the part
+    /// that is added (`from`, `end`, `head`): where they are all there,
+    /// the address is one of theirs; else it waits for the next part.
+    fn three(&mut self, start: u64, from: u64, end: u64, head: &[u8]) {
+        if start + 3 > end {
+            self.waiting.push(start);
+            return;
+        }
+        let at = |address: u64| match address.checked_sub(from) {
+            Some(i) => head.get(i as usize).copied().unwrap_or(0),
+            None => self.byte(address),
+        };
+        let key = three(at(start), at(start + 1), at(start + 2));
+        // (an address past 4 GiB is no data's)
+        if let Ok(start) = u32::try_from(start) {
+            self.threes.entry(key).or_default().push(start);
         }
     }
 
@@ -290,14 +314,14 @@ impl Shared {
         };
         let at = |i: usize| needle.get(i).copied().unwrap_or(0);
         if size < 3 {
-            let places = self.ones.get(&needle[first])?;
+            let places = self.ones.get(needle[first] as usize)?;
             return places
                 .iter()
-                .filter(|&&place| place >= first as u64)
-                .map(|&place| place - first as u64)
+                .filter(|&&place| place as u64 >= first as u64)
+                .map(|&place| place as u64 - first as u64)
                 .find(|&address| self.matches(needle, size, align, address));
         }
-        let mut best: Option<(&Vec<u64>, usize)> = None;
+        let mut best: Option<(&Vec<u32>, usize)> = None;
         let mut next = 0;
         for (i, &byte) in needle.iter().enumerate().skip(first) {
             if byte == 0 {
@@ -306,7 +330,7 @@ impl Shared {
             // (the three bytes that begin at it, or one or two before it)
             let last = (i as u64).min(size - 3) as usize;
             for start in i.saturating_sub(2).max(next)..=last {
-                let places = self.threes.get(&[at(start), at(start + 1), at(start + 2)])?;
+                let places = self.threes.get(&three(at(start), at(start + 1), at(start + 2)))?;
                 if best.is_none_or(|(least, _)| places.len() < least.len()) {
                     best = Some((places, start));
                 }
@@ -320,8 +344,8 @@ impl Shared {
         let (places, k) = best?;
         places
             .iter()
-            .filter(|&&place| place >= k as u64)
-            .map(|&place| place - k as u64)
+            .filter(|&&place| place as u64 >= k as u64)
+            .map(|&place| place as u64 - k as u64)
             .find(|&address| self.matches(needle, size, align, address))
     }
 
@@ -369,6 +393,32 @@ impl Shared {
             }
         }
         true
+    }
+}
+
+/// Three bytes as one number.
+fn three(a: u8, b: u8, c: u8) -> u32 {
+    a as u32 | (b as u32) << 8 | (c as u32) << 16
+}
+
+/// The hash of three bytes as one number: its bits spread over all.
+#[derive(Default)]
+struct Spread(u64);
+
+impl std::hash::Hasher for Spread {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = (self.0 ^ *b as u64).wrapping_mul(0x100000001b3);
+        }
+    }
+
+    fn write_u32(&mut self, n: u32) {
+        let spread = (n as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        self.0 = spread ^ (spread >> 32);
     }
 }
 
@@ -595,8 +645,10 @@ enum Step<'a> {
     Address(DataId, u32, u64),
     /// A copy of data laid out, and its address written at an offset
     Copy(DataId, u32, u64),
-    /// The copies of a repeat from `i` on, each with cells of its own
-    Each { of: &'a Lay, at: u64, i: u64, n: u64 },
+    /// The copies of a repeat from `i` on, each with cells of its own:
+    /// the first is of the cells as they are written, unless the repeat is
+    /// in a copy itself (`fresh`)
+    Each { of: &'a Lay, at: u64, i: u64, n: u64, fresh: bool },
     /// What lies at an offset, `size` bytes, again up to `n` times in all
     Fill { at: u64, size: u64, n: u64 },
 }
@@ -614,9 +666,6 @@ enum Target {
 struct Frame<'a> {
     target: Target,
     datum: &'a Datum,
-    /// A copy, and what is in one: the cells it holds the address of are
-    /// laid out anew
-    fresh: bool,
     /// Its bytes, as far as one that is not zero may be
     bytes: Vec<u8>,
     steps: Vec<Step<'a>>,
@@ -632,7 +681,35 @@ struct Laying<'a> {
     /// Whether a literal with no name is written through its address, or
     /// holds the address of one that is
     cells: Vec<Option<bool>>,
+    /// The turn of the literal whose steps are being planned
+    holder: u32,
     errors: Vec<Diagnostic>,
+}
+
+/// Whether each copy of a literal is laid out by itself: it is written
+/// through its address, or holds the address of one that is. (Data that
+/// has a name is itself wherever it is named.)
+fn holds_cells(data: &[Datum], id: DataId, cells: &mut [Option<bool>]) -> bool {
+    // (a literal names only what is written in it: as deep as literals nest)
+    let index = id.0 as usize;
+    let Some(datum) = data.get(index) else { return false };
+    if let Some(known) = cells[index] {
+        return known;
+    }
+    let holds = if datum.name.is_some() {
+        false
+    } else if datum.own {
+        true
+    } else {
+        // (no literal names itself: this never comes back)
+        cells[index] = Some(false);
+        let mut inner = Vec::new();
+        datum.bytes.named(&mut inner);
+        datum.bytes.copied(&mut inner);
+        inner.into_iter().any(|id| holds_cells(data, id, cells))
+    };
+    cells[index] = Some(holds);
+    holds
 }
 
 fn put(bytes: &mut [u8], at: u64, from: &[u8]) {
@@ -655,31 +732,12 @@ impl<'a> Laying<'a> {
     /// through its address, or holds the address of one that is. (Data
     /// that has a name is itself wherever it is named.)
     fn holds_cells(&mut self, id: DataId) -> bool {
-        let index = id.0 as usize;
-        let program = self.program;
-        let Some(datum) = program.data.get(index) else { return false };
-        if let Some(known) = self.cells[index] {
-            return known;
-        }
-        let holds = if datum.name.is_some() {
-            false
-        } else if datum.own {
-            true
-        } else {
-            // (no literal names itself: this never comes back)
-            self.cells[index] = Some(false);
-            let mut inner = Vec::new();
-            datum.bytes.named(&mut inner);
-            datum.bytes.copied(&mut inner);
-            inner.into_iter().any(|id| self.holds_cells(id))
-        };
-        self.cells[index] = Some(holds);
-        holds
+        holds_cells(&self.program.data, id, &mut self.cells)
     }
 
     /// Writes the bytes of a value that are known, at an offset, and
     /// gives what is left to do for it, each with its turn.
-    fn plan(&mut self, lay: &'a Lay, at: u64, fresh: bool, bytes: &mut [u8], steps: &mut Vec<(u32, Step<'a>)>) {
+    fn plan(&mut self, lay: &'a Lay, at: u64, fresh: bool, bytes: &mut [u8], steps: &mut Vec<((u8, u64), Step<'a>)>) {
         match lay {
             Lay::Bytes(known) => put(bytes, at, known),
             Lay::Zeros(_) => {}
@@ -693,20 +751,31 @@ impl<'a> Laying<'a> {
             Lay::Repeat(_, 0) => {}
             Lay::Repeat(of, n) => {
                 if self.copies(of, fresh) {
-                    steps.push((self.first_turn(of), Step::Each { of, at, i: 0, n: *n }));
+                    steps.push(((1, at), Step::Each { of, at, i: 0, n: *n, fresh }));
                 } else {
                     self.plan(of, at, fresh, bytes, steps);
                     if *n > 1 && of.used() > 0 {
                         // (after everything else of the literal is written)
-                        steps.push((u32::MAX, Step::Fill { at, size: of.size(), n: *n }));
+                        steps.push(((2, 0), Step::Fill { at, size: of.size(), n: *n }));
                     }
                 }
             }
             Lay::Address(id, more) => {
                 let step = if fresh && self.holds_cells(*id) { Step::Copy(*id, *more, at) } else { Step::Address(*id, *more, at) };
-                steps.push((self.turn(*id), step));
+                // (what waited for the literal that holds its address is
+                // laid out where the literal has it, after what had its
+                // turn before; and so is a copy, which is made for it)
+                let turn = self.turn(*id);
+                let key = if turn > self.holder || matches!(step, Step::Copy(..)) { (1, at) } else { (0, turn as u64) };
+                steps.push((key, step));
             }
-            Lay::Copy(id, more) => steps.push((self.turn(*id), Step::Copy(*id, *more, at))),
+            // (the first of the copies of a repeat is the cell itself)
+            Lay::Copy(id, more) if !fresh => {
+                let turn = self.turn(*id);
+                let key = if turn > self.holder { (1, at) } else { (0, turn as u64) };
+                steps.push((key, Step::Address(*id, *more, at)));
+            }
+            Lay::Copy(id, more) => steps.push(((1, at), Step::Copy(*id, *more, at))),
         }
     }
 
@@ -721,16 +790,6 @@ impl<'a> Laying<'a> {
         }
     }
 
-    /// The first turn among the data a value names.
-    fn first_turn(&self, lay: &Lay) -> u32 {
-        match lay {
-            Lay::Address(id, _) | Lay::Copy(id, _) => self.turn(*id),
-            Lay::Seq(parts) => parts.iter().map(|part| self.first_turn(part)).min().unwrap_or(u32::MAX),
-            Lay::Repeat(of, _) => self.first_turn(of),
-            Lay::Bytes(_) | Lay::Zeros(_) => u32::MAX,
-        }
-    }
-
     /// The steps of a value in the order of their turns, the next last.
     fn steps(&mut self, lay: &'a Lay, at: u64, fresh: bool, bytes: &mut [u8]) -> Vec<Step<'a>> {
         let mut steps = Vec::new();
@@ -742,10 +801,11 @@ impl<'a> Laying<'a> {
     fn frame(&mut self, target: Target, id: DataId, fresh: bool) -> Frame<'a> {
         let program = self.program;
         let datum = &program.data[id.0 as usize];
+        self.holder = datum.order;
         // (within the limits: what is over one alone is refused before)
         let mut bytes = vec![0; datum.bytes.used() as usize];
         let steps = self.steps(&datum.bytes, 0, fresh, &mut bytes);
-        Frame { target, datum, fresh, bytes, steps }
+        Frame { target, datum, bytes, steps }
     }
 
     /// Lays out a literal: what it holds the address of first, in the
@@ -810,11 +870,11 @@ impl<'a> Laying<'a> {
                         frames.push(inner);
                     }
                 }
-                Step::Each { of, at, i, n } => {
+                Step::Each { of, at, i, n, fresh } => {
                     if i + 1 < n {
-                        frame.steps.push(Step::Each { of, at, i: i + 1, n });
+                        frame.steps.push(Step::Each { of, at, i: i + 1, n, fresh });
                     }
-                    let fresh = frame.fresh;
+                    let fresh = fresh || i > 0;
                     let mut bytes = std::mem::take(&mut frame.bytes);
                     let steps = self.steps(of, at.saturating_add(of.size().saturating_mul(i)), fresh, &mut bytes);
                     if let Some(frame) = frames.last_mut() {
@@ -862,14 +922,15 @@ pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>
     }
     // (and what any of those holds the address of, or the address of a
     // copy of: the copy is laid out, and what it names in turn)
+    // (a cell that a repeat copies is laid out itself, for the first of
+    // the copies)
     let mut inner = vec![false; data.len()];
-    let mut seen = live.clone();
     let mut reached: Vec<usize> = (0..data.len()).filter(|&i| live[i]).collect();
     while let Some(i) = reached.pop() {
-        let (mut named, mut copied) = (Vec::new(), Vec::new());
+        let mut named = Vec::new();
         data[i].bytes.named(&mut named);
-        data[i].bytes.copied(&mut copied);
-        for (id, copy) in named.into_iter().map(|id| (id, false)).chain(copied.into_iter().map(|id| (id, true))) {
+        data[i].bytes.copied(&mut named);
+        for id in named {
             let id = id.0 as usize;
             if id >= data.len() {
                 continue;
@@ -877,11 +938,8 @@ pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>
             if data[id].name.is_none() {
                 inner[id] = true;
             }
-            if !copy && !live[id] {
+            if !live[id] {
                 live[id] = true;
-            }
-            if !seen[id] {
-                seen[id] = true;
                 reached.push(id);
             }
         }
@@ -947,6 +1005,7 @@ pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>
         done: vec![false; data.len()],
         placed: vec![false; data.len()],
         cells: vec![None; data.len()],
+        holder: 0,
         errors: Vec::new(),
     };
     for late in [false, true] {

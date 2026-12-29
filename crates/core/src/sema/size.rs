@@ -840,7 +840,9 @@ fn find_in_stmt(stmt: &Stmt, finals: &mut Finals) {
         }
     };
     match stmt {
-        Stmt::Set(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Assert { cond: e, .. } => find_in_expr(e, finals),
+        Stmt::Set(_, e) | Stmt::Let(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Assert { cond: e, .. } => {
+            find_in_expr(e, finals)
+        }
         Stmt::Store(place, value) => {
             find_in_expr(place, finals);
             find_in_expr(value, finals);

@@ -530,6 +530,9 @@ pub enum ExprKind {
         index: Box<Expr>,
         size: u32,
         back: bool,
+        /// An index picks the element: the first one is where the base
+        /// is. A move that is written is one also where it is by 0.
+        picked: bool,
     },
     /// `xs[i] ?? v`: the element of `of` at `index` where that is below
     /// its length, and else `fallback`. `of` is a slice, or the address of
@@ -705,9 +708,12 @@ pub fn each_expr<'e>(stmts: &'e [Stmt], visit: &mut dyn FnMut(&'e Expr)) {
     }
     for stmt in stmts {
         match stmt {
-            Stmt::Set(_, value) | Stmt::Unpack(_, value) | Stmt::Expr(value) | Stmt::Defer(value) | Stmt::Assert { cond: value, .. } => {
-                of(value, visit)
-            }
+            Stmt::Set(_, value)
+            | Stmt::Let(_, value)
+            | Stmt::Unpack(_, value)
+            | Stmt::Expr(value)
+            | Stmt::Defer(value)
+            | Stmt::Assert { cond: value, .. } => of(value, visit),
             Stmt::Store(place, value) => {
                 of(place, visit);
                 of(value, visit);
@@ -745,6 +751,9 @@ pub fn each_expr<'e>(stmts: &'e [Stmt], visit: &mut dyn FnMut(&'e Expr)) {
 #[derive(Clone, Debug)]
 pub enum Stmt {
     Set(Target, Expr),
+    /// `let x = v`: the first value of a variable, set as an assignment
+    /// sets it
+    Let(Target, Expr),
     /// A value written to a place in memory, an `ExprKind::At`: its address
     /// is computed once, before the value.
     Store(Expr, Expr),
