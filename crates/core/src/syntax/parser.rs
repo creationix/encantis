@@ -1390,6 +1390,12 @@ impl<'a> Parser<'a> {
             let decl = self.type_decl()?;
             return Ok(DeclKind::Export { name: None, item: Box::new(Decl { kind: DeclKind::Type(decl), span: self.since(start) }) });
         }
+        // (an enum is exported by its own name too, with its variants by theirs)
+        if self.at_kw(Kw::Enum) {
+            let start = self.span();
+            let kind = self.enum_decl()?;
+            return Ok(DeclKind::Export { name: None, item: Box::new(Decl { kind, span: self.since(start) }) });
+        }
         let name = if matches!(self.kind(), Tok::Str | Tok::HexStr) {
             Some(self.name_string("an export's name")?)
         } else {
@@ -1402,6 +1408,8 @@ impl<'a> Parser<'a> {
             Tok::Kw(Kw::Global) => self.global()?,
             Tok::Kw(Kw::Def) => self.def()?,
             Tok::Kw(Kw::Memory) => self.memory()?,
+            // (a type and an enum are exported only by their own names)
+            _ if name.is_none() => return self.fail("\"func\", \"global\", \"def\", \"memory\", \"type\" or \"enum\""),
             _ => return self.fail("\"func\", \"global\", \"def\" or \"memory\""),
         };
         Ok(DeclKind::Export { name, item: Box::new(Decl { kind, span: self.since(start) }) })
