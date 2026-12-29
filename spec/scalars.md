@@ -2140,4 +2140,345 @@ func f(c: bool, n: u32) -> u32 {
 }
 ```
 
+## Inline functions
+
+A call of an inline function is its body where the call is, each argument in the local of its parameter. A `return` before the body's end leaves a block around it; with none, the body's instructions stand side by side. An inline function that calls itself is refused.
+
+```ents
+global total: u32 = 0
+inline func square(x: i32) -> i32 => x * x
+inline func add(n: u32) { total += n }
+inline func unused(n: u32) -> u32 => n
+export func f(a: i32) -> i32 {
+  return square(a + 1)
+}
+export func g(a: u32, b: u32) {
+  add(a)
+  add(b * 2)
+}
+```
+
+```ents
+inline func clamp(x: i32, lo: i32, hi: i32) -> i32 {
+  return lo when x < lo
+  return hi when x > hi
+  return x
+}
+func level(raw: i32) -> i32 => clamp(raw / 4, 0, 255)
+func two(a: i32, b: i32) -> i32 {
+  let first = clamp(a, 1, 2)
+  let second: i32 = 5
+  return first + clamp(b, 3, 4) * clamp(second, 5, 6)
+}
+```
+
+```ents
+inline func inc(n: u32) -> u32 => n + 1
+inline func twice(x: u32) -> u32 => inc(inc(x))
+inline func both(x: u32) -> u32 {
+  let a = twice(x)
+  let b = inc(a)
+  return a + b
+}
+func f(y: u32) -> u32 {
+  let before: u32 = 1
+  let r = both(y)
+  let after: u32 = 2
+  return r + before + after + y.inc()
+}
+```
+
+```ents
+global log: u32 = 0
+func note(x: u32) { log += x }
+inline func sum(n: u32) -> u32 {
+  let t: u32 = 0
+  defer note(t)
+  for i in n {
+    continue when i == 2
+    t += i
+    break when t > 100
+  }
+  return t
+}
+func f(n: u32) -> u32 {
+  let r: u32 = 0
+  for k in 3 { r += sum(n + k) }
+  return r
+}
+```
+
+```ents
+inline func a(n: u32) -> u32 => if n == 0 { 0 } else { a(n - 1) }
+inline func even(n: u32) -> bool => if n == 0 { true } else { odd(n - 1) }
+inline func odd(n: u32) -> bool => if n == 0 { false } else { even(n - 1) }
+inline func three(n: u32) -> u32 => four(n)
+inline func four(n: u32) -> u32 => five(n)
+inline func five(n: u32) -> u32 => three(n)
+func plain(n: u32) -> u32 => user(n)
+inline func user(n: u32) -> u32 => plain(n)
+```
+
+```errors
+inline 'a' calls itself: its body would be put in at its own calls without end; declare it without inline
+inline 'even' calls itself through 'odd': its body would be put in at its own calls without end; declare it without inline
+inline 'three' calls itself through 'four', 'five': its body would be put in at its own calls without end; declare it without inline
+```
+
+```ents
+export inline func twice(x: u32) -> u32 => x * 2
+inline func named(x: u32) -> (r: u32) {
+  r = x
+  return when x > 5
+  r += 1
+}
+export func f(x: u32) -> u32 => twice(x) + named(x)
+test "t" {
+  assert twice(2) == 4
+  assert named(1) == 2 && named(9) == 9
+}
+```
+
+```ents
+inline func pick(c: bool, a: u32, b: u32) -> u32 {
+  if c { return a }
+  return b
+}
+inline func nothing() { }
+inline func early(c: bool) {
+  return when c
+  nothing()
+}
+func f(c: bool, x: u32) -> u32 {
+  nothing()
+  early(c)
+  pick(c, 1, 2)
+  return pick(!c, x, pick(c, x + 1, x + 2))
+}
+```
+
+```ents
+inline func wide(x: u64, y: f64) -> u64 {
+  let t: u64 = x + 1
+  let u: f64 = y * 2.0
+  return t + (u to u64)
+}
+func f(a: u32, x: u64) -> u64 {
+  let i: u32 = a
+  let d: f64 = 1.5
+  let w = wide(x, d)
+  let j: u64 = w
+  return j + min(wide(j, d), wide(w, 2.5))
+}
+```
+
+```ents
+inline func get(x: u8) -> u8 => x + 1
+inline func cmp(a: i8, b: i8) -> bool => a < b
+func f(a: u8, b: u32) -> u32 => get(a) + get(b as u8) + (if cmp(-1, 3) { 1 } else { 0 })
+```
+
+## The order of a function's locals
+
+A function's locals are in the order a walk of its body finds them: a `let`'s variable, then what its value keeps; a loop's count, then its variable. The locals of a body put in at a call go where a `let` written at the call would be declared: before the first variable declared after it.
+
+```ents
+func g(a: u32) -> u32 => a
+func f(a: u32) -> u32 {
+  let m = min(g(a + 1), g(a * 2))
+  let k = max(g(m * 2), a + 3)
+  return m + k
+}
+```
+
+```ents
+func g(a: u32) -> u32 => a
+func f(a: u32) -> u32 {
+  let t: u32 = 0
+  for i in min(g(a), g(a + 1)) { t += i }
+  return t
+}
+```
+
+```ents
+func g(a: u32) -> u32 => a
+inline func low(x: u32, y: u32) -> u32 {
+  let m = min(g(x), g(y))
+  let z = m + 1
+  return max(g(z), g(m))
+}
+func f(a: u32) -> u32 {
+  let p: u32 = 1
+  let q = low(a, p)
+  let r = min(g(q), g(p))
+  return q + r
+}
+```
+
+```ents
+inline func tri(n: u32) -> u32 {
+  let t: u32 = 0
+  for i in n + 1 { t += i }
+  return t
+}
+func f(a: u32) -> u32 {
+  let s: u32 = 0
+  for j in a + 2 { s += tri(j) }
+  for k in a + 3 { s += k }
+  return s + tri(a)
+}
+```
+
+```ents
+inline func sq(x: u32) -> u32 => x * x
+func f(a: u32, c: bool) -> u32 {
+  let u = sq(a) + sq(a + 1)
+  let v: u32 = 3
+  let w = if c { sq(u) } else { sq(v) }
+  return w
+}
+```
+
+```ents
+inline func sq(x: u32) -> u32 => x * x
+inline func quad(x: u32) -> u32 {
+  let h = sq(x)
+  return sq(h)
+}
+func f(a: u32) -> u32 {
+  let y: u32
+  y = quad(a)
+  let z = quad(quad(y))
+  return z
+}
+```
+
+## Inline functions among the rest
+
+In loops, deferred calls, nested functions and tests, and of narrow types.
+
+```ents
+global hits: u32 = 0
+inline func bump(by: u32) -> u32 {
+  hits += by
+  return hits
+}
+func f(n: u32) -> u32 {
+  let t: u32 = 0
+  func add(k: u32) { t += bump(k) }
+  defer bump(1)
+  for i in bump(n) { add(i) }
+  while bump(0) < 9 { add(1) }
+  return t + n.bump().bump()
+}
+```
+
+```ents
+inline func pick(c: bool, a: u32, b: u32) -> (r: u32) {
+  return a when c
+  return b
+}
+inline func keep(a: u32) -> (r: u32) {
+  if a > 3 { r = a } else { r = 3 }
+}
+func f(c: bool, x: u32) -> u32 {
+  let y = pick(c, x, 2)
+  let z = keep(y)
+  return y + z
+}
+```
+
+```ents
+inline func small(a: u8, b: i16) -> i16 => (a as i16) + b
+inline func wrap(a: u8) -> u8 => a * 2
+func f(x: u32, y: i32) -> i32 {
+  let s = small(x as u8, y as i16)
+  let w = wrap(wrap(x as u8))
+  return (s as i32) + (w as i32)
+}
+```
+
+```ents
+inline func a(x: u32) -> u32 => b(x) + 1
+inline func b(x: u32) -> u32 => c(x) + c(x + 1)
+inline func c(x: u32) -> u32 {
+  let t = x * 2
+  if t > 10 { return 10 }
+  return t
+}
+func f(x: u32) -> u32 => a(x) + a(a(x))
+```
+
+```ents
+inline func loops(n: u32) -> u32 {
+  let t: u32 = 0
+  for i in n * 2 {
+    for j in i + 1 { t += j }
+  }
+  let m = min(t * 2, n + t)
+  return m
+}
+func f(n: u32) -> u32 {
+  let a: u32 = 0
+  for i in n + 1 { a += loops(i) }
+  let b = max(loops(a) + 1, loops(n) * 2)
+  for k in b + 1 { a += k }
+  return a + b
+}
+```
+
+```ents
+inline func bad(x: u32) -> u32 => x + nope
+inline func two(x: u32, y: u32) -> u32 => x + y
+func f(x: u32) -> u32 => two(x) + two(1.5, x) + x.two()
+```
+
+```errors
+unknown identifier 'nope'
+'two' expected 2 arguments, got 1
+argument 1: cannot assign float(1.5) to u32
+'two' expected 1 argument after the receiver, got 0
+```
+
+```ents
+export inline func twice(x: u32) -> u32 => x * 2
+inline func half(x: u32) -> u32 {
+  assert x % 2 == 0
+  return x / 2
+}
+export func f(x: u32) -> u32 => half(twice(x))
+test "inline in a test" {
+  let v: u32 = 4
+  assert half(v) == 2 && twice(v) == 8
+  func local(k: u32) -> u32 => half(k) + v
+  assert local(6) == 7
+}
+```
+
+```ents
+inline func nothing() { }
+inline func unit(x: u32) { if x > 2 { return } }
+inline func stop(x: u32) -> u32 { loop { return x when x > 1 x += 1 } }
+func f(x: u32) -> u32 {
+  nothing()
+  unit(x)
+  let r = if x > 5 { stop(x) } else { stop(x + 1) }
+  return r
+}
+```
+
+```ents
+inline func first(x: u32) -> u32 {
+  defer note(x)
+  if x > 3 {
+    defer note(1)
+    return x when x > 9
+  }
+  return x + 1
+}
+global n: u32 = 0
+func note(x: u32) { n += x }
+func f(x: u32) -> u32 => first(x) + first(x + 1)
+```
+
 <!-- spec:end -->

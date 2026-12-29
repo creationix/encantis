@@ -184,6 +184,11 @@ fn write<'a>(out: &mut we::Function, instr: &'a Instr, labels: &mut Vec<Option<&
             labels.pop();
             out.instruction(&I::End);
         }
+        Instr::Seq(body) => {
+            for instr in body {
+                write(out, instr, labels);
+            }
+        }
         Instr::Loop { label, result, body } => {
             out.instruction(&I::Loop(block_type(*result)));
             labels.push(Some(label));

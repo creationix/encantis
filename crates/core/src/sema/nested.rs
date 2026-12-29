@@ -46,6 +46,11 @@ pub struct FuncCx {
     pub group: bool,
     /// The variable of its named result, `-> (total: u32)`
     pub result: Option<LocalId>,
+    /// Whether the body has assigned it
+    pub result_claimed: bool,
+    pub inline: bool,
+    /// Its statements so far (`hir::Func::stmts`)
+    pub stmts: Vec<(u32, u32, u32)>,
 }
 
 /// The function around a nested function, as it is where that one is declared.
@@ -516,7 +521,19 @@ impl<'a> Checker<'a> {
         let id = FuncId(self.funcs.len() as u32);
         let path = format!("{}.{}", self.cx.path, name.text);
         let home = self.outer.len();
-        self.funcs.push(FuncInfo { name: path.clone(), params: params.clone(), result, captures: (!deeper).then(Vec::new), home });
+        self.funcs.push(FuncInfo {
+            name: path.clone(),
+            params: params.clone(),
+            result,
+            captures: (!deeper).then(Vec::new),
+            home,
+            inline: false,
+            calls: Vec::new(),
+        });
+        // (one in an inline function would be a function of each call's)
+        if self.cx.inline {
+            self.unsupported(decl.span, "a function declared in an inline function");
+        }
         if bound {
             self.scopes.last_mut().unwrap().funcs.push(NestedName { name: name.text.clone(), id: Some(id), at: name_at });
         }
@@ -573,6 +590,9 @@ impl<'a> Checker<'a> {
             test: None,
             group: false,
             result: None,
+            result_claimed: false,
+            inline: false,
+            stmts: Vec::new(),
         };
         self.enter(cx, result);
         let (count, body) = self.signature_and_body(f, &params, result, decl.span);
@@ -587,6 +607,8 @@ impl<'a> Checker<'a> {
         self.funcs[id.0 as usize].captures = Some(captures.iter().map(|c| (c.outer, c.written)).collect());
         self.nested_done.push(hir::Func {
             id,
+            inline: false,
+            stmts: cx.stmts,
             name: path,
             params: count,
             locals,
@@ -644,6 +666,7 @@ impl<'a> Checker<'a> {
                 self.error(at, format!("'{}' is already declared: a named result cannot reuse the name of a def{first}", name.text));
             }
             let local = self.new_local(&name.text, result, at);
+            self.locals[local.0 as usize].result = true;
             self.scopes[0].names.push(Binding { name: name.text.clone(), local, at, loop_var: false, param: false, def: None });
             self.cx.result = Some(local);
         }

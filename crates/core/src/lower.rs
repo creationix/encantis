@@ -36,6 +36,7 @@ fn nesting_of(i: &Instr) -> u32 {
         Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => nesting_of(a),
         Instr::Op(_, args) | Instr::Call(_, args) => nesting(args),
         Instr::Block { body, .. } | Instr::Loop { body, .. } => 1 + nesting(body),
+        Instr::Seq(body) => nesting(body),
         Instr::If { cond, then, otherwise, .. } => 1 + nesting_of(cond).max(nesting(then)).max(nesting(otherwise)),
         // The kth test is in the else of the one before: k ifs deep
         Instr::Chain { arms, otherwise, .. } => {
@@ -75,13 +76,24 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
         let ty = program.types.val_type(global.ty).expect("a global has a value");
         module.globals.push(Global { name: global.name.clone(), ty, mutable: true, init: constant(program, &global.value, global.ty) });
     }
-    // A call names a function by its id, and its number is its place
+    // A call names a function by its id. An inline function is one of the
+    // module only where it is exported: its calls hold its body.
     let mut places = vec![0; program.funcs.iter().map(|f| f.id.0 as usize + 1).max().unwrap_or(0)];
+    let mut numbers = vec![u32::MAX; program.funcs.len()];
+    let mut written = 0;
     for (i, func) in program.funcs.iter().enumerate() {
         places[func.id.0 as usize] = i;
+        if !func.inline || func.export.is_some() {
+            numbers[i] = imports + written;
+            written += 1;
+        }
     }
+    let known = Known { places: &places, numbers: &numbers, written };
     for (i, func) in program.funcs.iter().enumerate() {
-        let lowered = FuncLower::new(program, func, &places, imports, asserts, &mut helpers).lower();
+        if numbers[i] == u32::MAX {
+            continue;
+        }
+        let lowered = FuncLower::new(program, func, known, imports, asserts, &mut helpers).lower();
         let deep = nesting(&lowered.body);
         if deep > MAX_NESTING {
             let what = match &func.test {
@@ -98,7 +110,7 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
         module.funcs.push(lowered);
         let export = func.export.as_ref().or(func.test.as_ref());
         if let Some(name) = export {
-            exports.push((func.span.start, Export { name: name.clone(), kind: ExportKind::Func(imports + i as u32) }));
+            exports.push((func.span.start, Export { name: name.clone(), kind: ExportKind::Func(numbers[i]) }));
         }
     }
     exports.sort_by_key(|(at, _)| *at);
@@ -166,8 +178,30 @@ struct Slot {
     name: String,
     ty: ValType,
     /// Parameters (0), then what the source declares and what a builtin
-    /// keeps an operand in, in source order (1), then the compiler's own (2)
+    /// keeps an operand in, in source order (1), then the compiler's own
+    /// (2). The locals of a body put in at a call (3, where the call is,
+    /// and their order among such) go among the declared ones, where a
+    /// `let` written at the call would.
     order: (u8, u32, u32),
+    /// A variable the source declares: a local though nothing reads it
+    declared: bool,
+}
+
+/// Where the functions of the program are: each one's place among them by
+/// its id, its number in the module by its place (none for an inline
+/// function that is not exported), and how many the module has.
+#[derive(Clone, Copy)]
+struct Known<'a> {
+    places: &'a [usize],
+    numbers: &'a [u32],
+    written: u32,
+}
+
+/// The block a body put in at a call is where a `return` before its end
+/// leaves it.
+struct Exit {
+    label: String,
+    used: bool,
 }
 
 /// The functions the compiler adds to a module, each once, after the
@@ -187,10 +221,23 @@ struct FuncLower<'a> {
     /// written: their locals are named by it
     kept_calls: Vec<(&'static str, u32)>,
     helpers: &'a mut Vec<Helper>,
-    /// Where each function is among the program's, by its id
-    places: &'a [usize],
+    known: Known<'a>,
     /// How many counts of loops are kept in locals so far
     counts: u32,
+    /// In a body put in at a call: the block a `return` leaves
+    exit: Option<Exit>,
+    /// How many bodies put in are being written, one in another
+    depth: u32,
+    /// There: the body's own variables and kept operands, by where each
+    /// is in its source, and after them what the compiler added and the
+    /// locals of the calls put in inside it, in the order made
+    own: Vec<(u32, u32)>,
+    scratch: Vec<u32>,
+    /// How many locals of calls put in have their place
+    spliced: u32,
+    /// How many calls of each inline function were put in: their locals
+    /// and blocks are named by it
+    inlined: Vec<(hir::FuncId, u32)>,
     frames: Vec<Frame>,
     /// The deferred calls of each open block, in the order written
     deferred: Vec<Vec<Expr>>,
@@ -211,7 +258,7 @@ impl<'a> FuncLower<'a> {
     fn new(
         program: &'a Program,
         func: &'a hir::Func,
-        places: &'a [usize],
+        known: Known<'a>,
         imports: u32,
         asserts: bool,
         helpers: &'a mut Vec<Helper>,
@@ -230,7 +277,7 @@ impl<'a> FuncLower<'a> {
                 None => (1, local.at, i as u32),
             };
             locals[i] = Some(slots.len() as u32);
-            slots.push(Slot { name: local.name.clone(), ty, order });
+            slots.push(Slot { name: local.name.clone(), ty, order, declared: !local.result });
         }
         FuncLower {
             program,
@@ -239,8 +286,14 @@ impl<'a> FuncLower<'a> {
             slots,
             kept_calls: Vec::new(),
             helpers,
-            places,
+            known,
             counts: 0,
+            exit: None,
+            depth: 0,
+            own: Vec::new(),
+            scratch: Vec::new(),
+            spliced: 0,
+            inlined: Vec::new(),
             frames: Vec::new(),
             deferred: Vec::new(),
             imports,
@@ -252,7 +305,13 @@ impl<'a> FuncLower<'a> {
     /// twice. It stands among the declared locals, where the call is.
     fn kept_local(&mut self, name: String, ty: ValType, at: u32) -> u32 {
         let n = self.slots.len() as u32;
-        self.slots.push(Slot { name, ty, order: (1, at, n) });
+        if self.depth > 0 {
+            // (in a body put in: among that body's own)
+            self.slots.push(Slot { name, ty, order: (3, 0, 0), declared: false });
+            self.own.push((at, n));
+        } else {
+            self.slots.push(Slot { name, ty, order: (1, at, n), declared: false });
+        }
         n
     }
 
@@ -265,13 +324,13 @@ impl<'a> FuncLower<'a> {
                 self.helpers.len() - 1
             }
         };
-        self.imports + self.program.funcs.len() as u32 + at as u32
+        self.imports + self.known.written + at as u32
     }
 
     /// The function a call names.
     fn callee(&self, id: hir::FuncId) -> (u32, &'a hir::Func) {
-        let place = self.places[id.0 as usize];
-        (self.imports + place as u32, &self.program.funcs[place])
+        let place = self.known.places[id.0 as usize];
+        (self.known.numbers[place], &self.program.funcs[place])
     }
 
     /// This function's local for a variable that a nested function it calls
@@ -289,8 +348,11 @@ impl<'a> FuncLower<'a> {
     /// A call of a function: its number, its arguments and, for a nested
     /// function, the variables it captures; and the locals of the ones it
     /// writes, which its results after its own go back to, the last first.
-    fn call(&mut self, id: hir::FuncId, args: &[Expr]) -> (Instr, Vec<u32>) {
+    fn call(&mut self, id: hir::FuncId, args: &[Expr], at: u32) -> (Instr, Vec<u32>) {
         let (number, callee) = self.callee(id);
+        if callee.inline {
+            return (self.put_in(callee, args, at), Vec::new());
+        }
         let mut passed: Vec<Instr> = args.iter().map(|a| self.kept(a)).collect();
         let mut written = Vec::new();
         for capture in &callee.captures {
@@ -317,8 +379,79 @@ impl<'a> FuncLower<'a> {
         for capture in self.func.captures.iter().filter(|c| c.written) {
             results.extend(types.val_type(self.func.locals[capture.local.0 as usize].ty));
         }
+        let mut body = self.body(!results.is_empty());
+        // The locals in their order, and the body with their numbers. A
+        // local a builtin set aside and did not need is not one, nor is one
+        // of a body put in that nothing uses.
+        let mut used = vec![false; self.slots.len()];
+        for instr in &body {
+            instr.walk(&mut |i| {
+                if let Instr::LocalGet(n) | Instr::LocalSet(n, _) | Instr::LocalTee(n, _) | Instr::LocalTake(n) = i {
+                    used[*n as usize] = true;
+                }
+            });
+        }
+        let kept = |i: &usize| used[*i] || self.slots[*i].declared || !matches!(self.slots[*i].order.0, 1 | 3);
+        let class = |class: u8| (0..self.slots.len()).filter(|&i| self.slots[i].order.0 == class).filter(kept).collect::<Vec<usize>>();
+        let mut declared = class(1);
+        declared.sort_by_key(|&i| self.slots[i].order);
+        // A local of a body put in at a call goes before the first declared
+        // one that a `let` written at the call would go before
+        let put_in = class(3);
+        let stamps: Vec<u32> =
+            if put_in.is_empty() { Vec::new() } else { declared.iter().map(|&i| self.declared_at(self.slots[i].order.1)).collect() };
+        let mut order: Vec<(usize, (u32, u32, u32))> = Vec::new();
+        order.extend(class(0).into_iter().map(|i| (i, (0, self.slots[i].order.1, self.slots[i].order.2))));
+        order.extend(declared.iter().enumerate().map(|(j, &i)| (i, (1, 2 * j as u32 + 1, 0))));
+        for i in put_in {
+            let (_, call, nth) = self.slots[i].order;
+            let before = stamps.iter().position(|&stamp| stamp > call).unwrap_or(stamps.len());
+            order.push((i, (1, 2 * before as u32, nth)));
+        }
+        order.extend(class(2).into_iter().map(|i| (i, (2, self.slots[i].order.1, self.slots[i].order.2))));
+        order.sort_by_key(|&(_, key)| key);
+        let mut to = vec![0; self.slots.len()];
+        let (mut params, mut locals, mut temps) = (Vec::new(), Vec::new(), 0);
+        let mut names = std::collections::HashSet::new();
+        for (number, &(i, _)) in order.iter().enumerate() {
+            to[i] = number as u32;
+            let slot = &self.slots[i];
+            let mut name = match slot.order.0 {
+                2 => {
+                    temps += 1;
+                    format!("__tmp_{}", temps - 1)
+                }
+                _ => slot.name.clone(),
+            };
+            // (a name of a call put in that the source also has)
+            while !name.is_empty() && !names.insert(name.clone()) {
+                name.push('_');
+            }
+            match slot.order.0 {
+                0 => params.push((name, slot.ty)),
+                _ => locals.push((name, slot.ty)),
+            }
+        }
+        for instr in &mut body {
+            instr.renumber(&to);
+        }
+        Func { name: self.func.name.clone(), params, results, locals, body }
+    }
+
+    /// Where a `let` written at `at` in the function would be declared:
+    /// what its innermost statement says (`hir::Func::stmts`).
+    fn declared_at(&self, at: u32) -> u32 {
+        let stmts = &self.func.stmts;
+        let after = stmts.partition_point(|&(start, ..)| start <= at);
+        stmts[..after].iter().rev().find(|&&(_, end, _)| at < end).map_or(0, |&(.., declares)| declares)
+    }
+
+    /// The body of the function being written: its statements, its deferred
+    /// calls where it ends, and what it gives back. `gives`: it has results.
+    fn body(&mut self, gives: bool) -> Vec<Instr> {
+        let func = self.func;
         let mut body = Vec::new();
-        let stmts = &self.func.body;
+        let stmts = &func.body;
         self.deferred.push(Vec::new());
         for (i, stmt) in stmts.iter().enumerate() {
             // A return that ends the body leaves its value where the body ends
@@ -335,46 +468,101 @@ impl<'a> FuncLower<'a> {
         }
         if !exits(stmts) {
             self.run_deferred(1, &mut body);
-            if self.func.ends {
+            if func.ends {
                 self.give_back(&mut body);
             }
         }
         self.deferred.pop();
         let returned = matches!(stmts.last(), Some(Stmt::Return { when: None, .. }));
-        if !results.is_empty() && !self.func.ends && !returned {
+        if gives && !func.ends && !returned {
             body.push(Instr::Unreachable);
         }
-        // The locals in their order, and the body with their numbers. A
-        // local a builtin set aside and did not need is not one.
-        let mut used = vec![false; self.slots.len()];
-        for instr in &body {
-            instr.walk(&mut |i| {
-                if let Instr::LocalGet(n) | Instr::LocalSet(n, _) | Instr::LocalTee(n, _) | Instr::LocalTake(n) = i {
-                    used[*n as usize] = true;
-                }
-            });
-        }
-        let mut order: Vec<usize> =
-            (0..self.slots.len()).filter(|&i| used[i] || self.slots[i].order.0 != 1 || i < self.func.locals.len()).collect();
-        order.sort_by_key(|&i| self.slots[i].order);
-        let mut to = vec![0; self.slots.len()];
-        let (mut params, mut locals, mut temps) = (Vec::new(), Vec::new(), 0);
-        for (number, &i) in order.iter().enumerate() {
-            to[i] = number as u32;
-            let slot = &self.slots[i];
-            match slot.order.0 {
-                0 => params.push((slot.name.clone(), slot.ty)),
-                1 => locals.push((slot.name.clone(), slot.ty)),
-                _ => {
-                    locals.push((format!("__tmp_{temps}"), slot.ty));
-                    temps += 1;
-                }
+        body
+    }
+
+    /// A call of an inline function: its body, put in where the call is
+    /// (reference 3.5). Each argument goes into the local of its parameter,
+    /// in order; the body's variables are locals of this function. A
+    /// `return` before the body's end leaves the block the body is then in.
+    fn put_in(&mut self, callee: &'a hir::Func, args: &[Expr], at: u32) -> Instr {
+        use std::mem::{replace, take};
+        // The arguments, evaluated where the call is
+        let values: Vec<Instr> = args.iter().map(|a| self.kept(a)).collect();
+        let call = match self.inlined.iter_mut().find(|(id, _)| *id == callee.id) {
+            Some((_, n)) => {
+                *n += 1;
+                *n
+            }
+            None => {
+                self.inlined.push((callee.id, 1));
+                1
+            }
+        };
+        let nth = if call == 1 { String::new() } else { format!("_{call}") };
+        let mut locals = vec![None; callee.locals.len()];
+        let (mut params, mut own) = (Vec::new(), Vec::new());
+        for (i, local) in callee.locals.iter().enumerate() {
+            let Some(ty) = self.val_type(local.ty) else { continue };
+            let slot = self.slots.len() as u32;
+            self.slots.push(Slot { name: local.name.clone(), ty, order: (3, 0, 0), declared: false });
+            locals[i] = Some(slot);
+            if i < callee.params {
+                params.push(slot);
+            } else {
+                own.push((local.at, slot));
             }
         }
-        for instr in &mut body {
-            instr.renumber(&to);
+        let exit = Exit { label: format!("__inline_{}{nth}", callee.name), used: false };
+        // The function being written is set aside for the body
+        let func = replace(&mut self.func, callee);
+        let was_locals = replace(&mut self.locals, locals);
+        let frames = take(&mut self.frames);
+        let deferred = take(&mut self.deferred);
+        let was_exit = self.exit.replace(exit);
+        let was_own = replace(&mut self.own, own);
+        let scratch = take(&mut self.scratch);
+        self.depth += 1;
+        let mut code = Vec::new();
+        let mut values = values.into_iter();
+        for i in 0..callee.params {
+            let Some(value) = values.next() else { break };
+            code.push(match self.locals[i] {
+                Some(slot) => Instr::LocalSet(slot, Box::new(value)),
+                None => value,
+            });
         }
-        Func { name: self.func.name.clone(), params, results, locals, body }
+        let result = self.val_type(callee.result);
+        code.extend(self.body(result.is_some()));
+        self.depth -= 1;
+        self.func = func;
+        self.locals = was_locals;
+        self.frames = frames;
+        self.deferred = deferred;
+        let exit = replace(&mut self.exit, was_exit).expect("the block of the body put in");
+        // Its locals: the parameters, the body's own in the order of its
+        // source, then what was added while it was written
+        let mut own = replace(&mut self.own, was_own);
+        own.sort();
+        let added = replace(&mut self.scratch, scratch);
+        let group: Vec<u32> = params.into_iter().chain(own.into_iter().map(|(_, slot)| slot)).chain(added).collect();
+        for &slot in &group {
+            let name = &mut self.slots[slot as usize].name;
+            *name = format!("__{}_{name}{nth}", callee.name);
+        }
+        if self.depth > 0 {
+            self.scratch.extend(group);
+        } else {
+            // (where the call is, in the function itself)
+            for slot in group {
+                self.slots[slot as usize].order = (3, at, self.spliced);
+                self.spliced += 1;
+            }
+        }
+        if exit.used {
+            Instr::Block { label: exit.label, result, body: code }
+        } else {
+            Instr::Seq(code)
+        }
     }
 
     fn val_type(&self, ty: TyId) -> Option<ValType> {
@@ -435,9 +623,9 @@ impl<'a> FuncLower<'a> {
                     Place::Global(global) => Instr::GlobalSet(global.0, value),
                 });
             }
-            Stmt::Expr(Expr { kind: ExprKind::Call(id, args), ty, .. }) if self.callee(*id).1.captures.iter().any(|c| c.written) => {
+            Stmt::Expr(Expr { kind: ExprKind::Call(id, args), ty, span }) if self.callee(*id).1.captures.iter().any(|c| c.written) => {
                 // A call that writes captured variables, as a statement: no block
-                let (call, written) = self.call(*id, args);
+                let (call, written) = self.call(*id, args, span.start);
                 out.push(call);
                 out.extend(written.iter().rev().map(|&local| Instr::LocalTake(local)));
                 if let Ty::Is(ty) = ty {
@@ -520,7 +708,14 @@ impl<'a> FuncLower<'a> {
                 }
                 self.run_deferred(self.deferred.len(), &mut then);
                 self.give_back(&mut then);
-                then.push(Instr::Return);
+                // (in a body put in at a call, it leaves that body's block)
+                then.push(match &mut self.exit {
+                    Some(exit) => {
+                        exit.used = true;
+                        Instr::Br(exit.label.clone())
+                    }
+                    None => Instr::Return,
+                });
                 match when {
                     None => out.extend(then),
                     Some(cond) => {
@@ -604,7 +799,7 @@ impl<'a> FuncLower<'a> {
         // The count is read once, before the loop: into a local of its own
         // unless it is a number, or a variable the body does not change
         let held = self.count_is_held(count, body).then(|| {
-            self.slots.push(Slot { name: "__tmp".into(), ty: ValType::I32, order: (2, 0, 0) });
+            self.slots.push(Slot { name: "__tmp".into(), ty: ValType::I32, order: (2, 0, 0), declared: false });
             self.slots.len() as u32 - 1
         });
         // (the count's own break and continue are the loop's: a continue
@@ -626,8 +821,13 @@ impl<'a> FuncLower<'a> {
         self.frames.pop();
         // (the counts of the loops in its body are numbered before its own)
         if let Some(held) = held {
-            self.slots[held as usize].order = (2, 1, self.counts);
-            self.counts += 1;
+            if self.depth > 0 {
+                self.slots[held as usize].order = (3, 0, 0);
+                self.scratch.push(held);
+            } else {
+                self.slots[held as usize].order = (2, 1, self.counts);
+                self.counts += 1;
+            }
         }
         let step = Instr::LocalTee(i, Box::new(Instr::op2(Op::I32Add, Instr::LocalGet(i), Instr::I32Const(1))));
         let again = Instr::BrIf("__next".into(), Box::new(Instr::op2(Op::I32LtU, step, n.clone())));
@@ -792,7 +992,7 @@ impl<'a> FuncLower<'a> {
             }
             ExprKind::Convert(how, a) => self.convert(*how, a, ty),
             ExprKind::Call(func, args) => {
-                let (call, written) = self.call(*func, args);
+                let (call, written) = self.call(*func, args, e.span.start);
                 if written.is_empty() {
                     return (call, true);
                 }

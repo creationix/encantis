@@ -91,6 +91,9 @@ pub enum Instr {
         result: Option<ValType>,
         body: Vec<Instr>,
     },
+    /// Instructions side by side that are one expression: the body of a
+    /// call put in, which no branch leaves. No instruction of its own.
+    Seq(Vec<Instr>),
     Loop {
         label: Label,
         /// What it gives where it is a value: a count computed again
@@ -205,7 +208,7 @@ impl Instr {
         match self {
             Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => a.walk(visit),
             Instr::Op(_, args) | Instr::Call(_, args) => all(args, visit),
-            Instr::Block { body, .. } | Instr::Loop { body, .. } => all(body, visit),
+            Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(body) => all(body, visit),
             Instr::If { cond, then, otherwise, .. } => {
                 cond.walk(visit);
                 all(then, visit);
@@ -236,7 +239,7 @@ impl Instr {
             }
             Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => a.renumber(to),
             Instr::Op(_, args) | Instr::Call(_, args) => all(args),
-            Instr::Block { body, .. } | Instr::Loop { body, .. } => all(body),
+            Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(body) => all(body),
             Instr::If { cond, then, otherwise, .. } => {
                 cond.renumber(to);
                 all(then);

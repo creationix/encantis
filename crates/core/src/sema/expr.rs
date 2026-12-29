@@ -1184,6 +1184,10 @@ impl<'a> Checker<'a> {
         }
         // (a nested function is passed what it captures, after the arguments)
         self.nested_call(id, span.start);
+        let caller = self.cx.id.0 as usize;
+        if self.funcs[id.0 as usize].inline && caller < self.funcs.len() {
+            self.funcs[caller].calls.push((id, name.span.start));
+        }
         if params.len() != got || values.iter().any(Expr::is_error) || result == TyId::ERROR {
             return Expr { kind: ExprKind::Error, ty: is(result), span };
         }

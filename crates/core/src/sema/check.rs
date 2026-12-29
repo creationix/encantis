@@ -54,6 +54,9 @@ pub(super) struct FuncInfo {
     /// Of a nested function: how many functions and groups are around the
     /// one that declares it
     pub home: usize,
+    pub inline: bool,
+    /// The functions it calls, and where each call is
+    pub calls: Vec<(FuncId, u32)>,
 }
 
 pub(super) struct GlobalInfo {
@@ -294,14 +297,8 @@ impl<'a> Checker<'a> {
                         continue;
                     };
                     let generic = f.sig.params.iter().any(|p| p.comptime || matches!(p.kind, ParamKind::Type { .. }));
-                    if generic || f.inline || f.sig.plain {
-                        let what = if generic {
-                            "a generic function"
-                        } else if f.inline {
-                            "an inline function"
-                        } else {
-                            "a function type written without parentheses"
-                        };
+                    if generic || f.sig.plain {
+                        let what = if generic { "a generic function" } else { "a function type written without parentheses" };
                         self.unsupported(decl.span, what);
                         self.declare(name, Symbol::Other, at);
                         continue;
@@ -310,7 +307,15 @@ impl<'a> Checker<'a> {
                     if self.declare(name, Symbol::Func(id), at).is_some() {
                         continue;
                     }
-                    self.funcs.push(FuncInfo { name: name.text.clone(), params: Vec::new(), result: TyId::ERROR, captures: None, home: 0 });
+                    self.funcs.push(FuncInfo {
+                        name: name.text.clone(),
+                        params: Vec::new(),
+                        result: TyId::ERROR,
+                        captures: None,
+                        home: 0,
+                        inline: f.inline,
+                        calls: Vec::new(),
+                    });
                     let export = export.map(|written| written.unwrap_or_else(|| name.text.clone()));
                     if let Some(export) = &export {
                         exports.push((export.clone(), at, decl));
@@ -550,6 +555,7 @@ impl<'a> Checker<'a> {
                 _ => {}
             }
         }
+        self.inline_cycles();
         // A function's number is its place among the functions declared,
         // which a test between them must not move: tests come after.
         if options.tests {
@@ -590,6 +596,58 @@ impl<'a> Checker<'a> {
             return Some(Symbol::Def(id));
         }
         self.by_name.get(name).map(|&i| self.symbols[i].1)
+    }
+
+    /// An inline function that calls itself, directly or through other
+    /// inline functions, would be put in without end (reference 3.5). Said
+    /// once for the functions of one such round, at the first of them.
+    fn inline_cycles(&mut self) {
+        let mut said = vec![false; self.funcs.len()];
+        for f in 0..self.funcs.len() {
+            if !self.funcs[f].inline || said[f] {
+                continue;
+            }
+            let calls = self.funcs[f].calls.clone();
+            for (callee, at) in calls {
+                let mut seen = vec![false; self.funcs.len()];
+                let Some(through) = self.leads_to(callee.0 as usize, f, &mut seen) else { continue };
+                let name = &self.funcs[f].name;
+                let via = if through.is_empty() {
+                    String::new()
+                } else {
+                    let names: Vec<String> = through.iter().map(|&g| format!("'{}'", self.funcs[g].name)).collect();
+                    format!(" through {}", names.join(", "))
+                };
+                let message = format!(
+                    "inline '{name}' calls itself{via}: its body would be put in at its own calls without end; declare it without inline"
+                );
+                self.error(at, message);
+                said[f] = true;
+                for g in through {
+                    said[g] = true;
+                }
+                break;
+            }
+        }
+    }
+
+    /// The inline functions from `from` on that a call of `from` puts in
+    /// before it reaches `to`: none where `from` is `to`.
+    fn leads_to(&self, from: usize, to: usize, seen: &mut [bool]) -> Option<Vec<usize>> {
+        if from == to {
+            return Some(Vec::new());
+        }
+        if !self.funcs[from].inline || seen[from] {
+            return None;
+        }
+        seen[from] = true;
+        for &(callee, _) in &self.funcs[from].calls {
+            if let Some(mut through) = self.leads_to(callee.0 as usize, to, seen) {
+                through.insert(0, from);
+                return Some(through);
+            }
+        }
+        None
     }
 
     /// What a name declared in a body means here, how many functions out
@@ -644,7 +702,15 @@ impl<'a> Checker<'a> {
             path = format!("test:{name}~{n}");
         }
         let id = FuncId(self.funcs.len() as u32);
-        self.funcs.push(FuncInfo { name: path.clone(), params: Vec::new(), result: TyId::UNIT, captures: None, home: 0 });
+        self.funcs.push(FuncInfo {
+            name: path.clone(),
+            params: Vec::new(),
+            result: TyId::UNIT,
+            captures: None,
+            home: 0,
+            inline: false,
+            calls: Vec::new(),
+        });
         let cx =
             FuncCx { id, path, own: own_names(ast, None, &test.items, decl.span), test: Some(written), group: true, ..FuncCx::default() };
         self.enter(cx, TyId::UNIT);
@@ -898,10 +964,18 @@ impl<'a> Checker<'a> {
             Body::Block(block) => &self.ast.block(*block).stmts,
             Body::Arrow(_) => &[],
         };
-        self.cx = FuncCx { id, path: name.clone(), own: own_names(self.ast, Some(&f.sig), stmts, decl.span), ..FuncCx::default() };
+        self.cx = FuncCx {
+            id,
+            path: name.clone(),
+            own: own_names(self.ast, Some(&f.sig), stmts, decl.span),
+            inline: f.inline,
+            ..FuncCx::default()
+        };
         let (params, body) = self.signature_and_body(f, &types, result, span);
         hir::Func {
             id,
+            inline: f.inline,
+            stmts: std::mem::take(&mut self.cx.stmts),
             of_test: false,
             captures: Vec::new(),
             nested_in: None,
@@ -920,7 +994,15 @@ impl<'a> Checker<'a> {
     fn test(&mut self, name: &str, written: String, test: &'a ast::TestDecl, span: Span) -> hir::Func {
         // (a test is no function a call names: its number is its own)
         let id = FuncId(self.funcs.len() as u32);
-        self.funcs.push(FuncInfo { name: name.to_string(), params: Vec::new(), result: TyId::UNIT, captures: None, home: 0 });
+        self.funcs.push(FuncInfo {
+            name: name.to_string(),
+            params: Vec::new(),
+            result: TyId::UNIT,
+            captures: None,
+            home: 0,
+            inline: false,
+            calls: Vec::new(),
+        });
         let cx = FuncCx {
             id,
             path: name.to_string(),
@@ -934,8 +1016,10 @@ impl<'a> Checker<'a> {
         let body = self.statements(&test.items);
         self.end_scope();
         let ends = self.state.is_some();
-        let (locals, _) = self.leave_nested();
+        let (locals, cx) = self.leave_nested();
         hir::Func {
+            inline: false,
+            stmts: cx.stmts,
             id,
             of_test: true,
             captures: Vec::new(),
@@ -954,7 +1038,7 @@ impl<'a> Checker<'a> {
 
     pub fn new_local(&mut self, name: &str, ty: TyId, at: u32) -> LocalId {
         let id = LocalId(self.locals.len() as u32);
-        self.locals.push(hir::Local { name: name.to_string(), ty, at, temp: false });
+        self.locals.push(hir::Local { name: name.to_string(), ty, at, temp: false, result: false });
         id
     }
 
@@ -1069,6 +1153,8 @@ impl<'a> Checker<'a> {
         let ast = self.ast;
         let stmt = ast.stmt(id);
         let at = stmt.span.start;
+        let declares = if matches!(stmt.kind, StmtKind::Let { .. }) { stmt.span.end } else { at };
+        self.cx.stmts.push((at, stmt.span.end, declares));
         match &stmt.kind {
             StmtKind::Item(decl) => match &decl.kind {
                 DeclKind::Test(_) => {}
@@ -1425,6 +1511,11 @@ impl<'a> Checker<'a> {
                 return None;
             }
             self.wrote(local);
+            // A named result is declared where it is first assigned
+            if self.cx.result == Some(local) && !self.cx.result_claimed {
+                self.cx.result_claimed = true;
+                self.locals[local.0 as usize].at = name.span.start;
+            }
             return Some((Place::Local(local), self.locals[local.0 as usize].ty));
         }
         match self.lookup_symbol(&name.text) {
@@ -1512,8 +1603,8 @@ impl<'a> Checker<'a> {
             _ => TyId::U32,
         };
         self.scopes.push(Scope::default());
-        let var =
-            self.new_local(value.name.as_ref().map_or("_", |n| n.text.as_str()), var_ty, value.name.as_ref().map_or(0, |n| n.span.start));
+        // (it is declared after what its count keeps in locals)
+        let var = self.new_local(value.name.as_ref().map_or("_", |n| n.text.as_str()), var_ty, self.ast.block(body).span.start);
         self.assign(var);
         if let Some(name) = &value.name {
             self.bind(name, var, true);

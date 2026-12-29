@@ -191,6 +191,11 @@ fn instr(out: &mut String, i: &Instr, func: &Func, module: &Module, names: &[&st
             sequence(out, body, 4, func, module, names);
             out.push_str("    )");
         }
+        Instr::Seq(body) => {
+            out.push('\n');
+            sequence(out, body, 4, func, module, names);
+            out.push_str("    ");
+        }
         Instr::Loop { label, result, body } => {
             out.push_str(&format!("(loop ${label}"));
             if let Some(ty) = result {

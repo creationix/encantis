@@ -65,6 +65,13 @@ pub struct Func {
     /// Whether control can reach the end of the body.
     pub ends: bool,
     pub export: Option<String>,
+    /// `inline func`: its body is put in at each call, and it is a function
+    /// of the module only where it is exported
+    pub inline: bool,
+    /// Its statements, each from where it starts to where it ends, with
+    /// where a `let` written there would be declared: after a `let`'s
+    /// value, at the start of any other
+    pub stmts: Vec<(u32, u32, u32)>,
     /// A `test` block: the name it is exported under in a test build.
     pub test: Option<String>,
     /// A test, or a function declared in one
@@ -87,6 +94,9 @@ pub struct Local {
     /// A local the compiler adds, to hold a value it computes once. These
     /// come after the variables the source declares.
     pub temp: bool,
+    /// A named result: a local only where the body assigns it, and
+    /// declared where it first does
+    pub result: bool,
 }
 
 /// The type an expression has while it is inferred: a concrete type, or the
