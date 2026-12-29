@@ -2571,6 +2571,30 @@ mod tests {
     }
 
     #[test]
+    fn operators_read_by_their_first_character() {
+        all_say(&[
+            ("func f(a: u32) -> u32 => a | || a", 1, 29, "Expected not \"|\""),
+            ("func f(a: u32) -> u32 => a & &= a", 1, 29, "Expected not \"&\""),
+            ("func f() { if let Box(min:, max: break ) = s { } }", 1, 34, "'break' is a keyword: choose another name"),
+        ]);
+        let place = |source: &str| (says(source).0, says(source).1);
+        assert_eq!(place("func f() { for &&x in v { } }"), (1, 17));
+        assert_eq!(place("func f(a: u32, b: u32) -> bool => a !=!= b"), (1, 39));
+        assert_eq!(place("func f(comptime T: int +=, x: T) {}"), (1, 25));
+        assert_eq!(place("func f(p: ?*=P) {}"), (1, 13));
+    }
+
+    #[test]
+    fn a_comment_after_break_ends_on_its_line() {
+        all_say(&[
+            ("func f() { loop { break /* a */ /* b\n } }", 1, 37, "Expected \"*/\""),
+            ("func f() { loop a { break a /* b\n } }", 1, 33, "Expected \"*/\""),
+            ("func f() { loop a { continue a /* b */ /* c", 1, 44, "Expected \"*/\""),
+        ]);
+        assert!(parse("func f() { loop a { break /* b */ a /* c */ } }").is_ok());
+    }
+
+    #[test]
     fn no_text_makes_the_advice_fail() {
         // Places inside characters of several bytes, and at each end
         let texts = ["ö", "*pö = 1", "func f() { *ö.x = 1 }", "let &é = é", "x as ö to é", "fn ö()", "(é, ö) += 1", "\"é", "'ö", "é:é:é"];

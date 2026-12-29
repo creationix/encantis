@@ -1480,15 +1480,43 @@ impl<'a> Parser<'a> {
     /// The label of a `break` or a `continue`: a name that ends the
     /// statement on its line.
     fn branch_label(&mut self) -> Option<Name> {
+        self.comment_on_line();
         if self.kind() != Tok::Ident || self.tok().newline_before {
             return None;
         }
         let after = self.tok_at(1);
         let ends = after.newline_before || matches!(after.kind, Tok::Eof | Tok::P(P::RBrace) | Tok::Kw(Kw::When));
+        let label = self.name().ok();
+        self.comment_on_line();
         if ends {
-            self.name().ok()
+            label
         } else {
+            self.pos -= 1;
             None
+        }
+    }
+
+    /// Between a `break` and its label, and after the label, a comment ends
+    /// on its line: one that does not is missed where the line ends.
+    fn comment_on_line(&mut self) {
+        let Some(before) = self.pos.checked_sub(1).and_then(|index| self.tokens.get(index)) else { return };
+        let bytes = self.source.as_bytes();
+        let mut at = before.span.end as usize;
+        loop {
+            while matches!(bytes.get(at), Some(b' ' | b'\t')) {
+                at += 1;
+            }
+            if !bytes[at.min(bytes.len())..].starts_with(b"/*") {
+                return;
+            }
+            let line = bytes[at..].iter().position(|&b| b == b'\n' || b == b'\r').map_or(bytes.len(), |end| at + end);
+            match bytes[at + 2..line].windows(2).position(|pair| pair == b"*/") {
+                Some(closed) => at += 2 + closed + 2,
+                None => {
+                    self.miss_at(line as u32, "\"*/\"");
+                    return;
+                }
+            }
         }
     }
 
@@ -1647,6 +1675,10 @@ impl<'a> Parser<'a> {
         let by_ref = self.at(P::Amp);
         if by_ref {
             self.bump();
+        } else if matches!(self.kind(), Tok::P(P::AndAnd | P::AmpEq)) {
+            // (the & of && is read, and the name is due at what follows it)
+            let after = self.span().start + 1;
+            self.miss_at(after, "a name");
         }
         let name = self.binding()?;
         Ok(ForName { name, by_ref, span: self.since(start) })
@@ -1743,7 +1775,10 @@ impl<'a> Parser<'a> {
                     self.bump();
                     None
                 }
-                _ => Some(field.clone()),
+                _ => {
+                    self.miss("a name");
+                    Some(field.clone())
+                }
             };
             return Ok(LetPatternElem::Named { field, binding });
         }
