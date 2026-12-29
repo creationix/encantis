@@ -15,7 +15,7 @@
 //! `[3]mut u8`, `mut x`) is reported once the whole source has been read: a
 //! syntax error anywhere in it comes first.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::advice::{self, Tried};
 use super::ast::*;
@@ -264,6 +264,13 @@ struct Parser<'a> {
     refused: Vec<Refusal>,
     /// The places where a word is read as two
     cuts: Vec<usize>,
+    /// The names a def may stand behind, each noted once where it is
+    /// declared (`known_at`: where those are), however often that is read
+    known: Vec<Known>,
+    known_at: HashSet<u32>,
+    /// Where the strings are that are refused as what they stand for, and
+    /// so are not looked at as strings
+    unread: HashSet<u32>,
     expr_memo: HashMap<usize, Option<(ExprId, usize, Vec<Refusal>)>>,
     type_memo: HashMap<usize, Option<(TypeId, usize, Vec<Refusal>)>>,
 }
@@ -271,13 +278,318 @@ struct Parser<'a> {
 /// What the parser read and the language refuses.
 #[derive(Clone, Debug)]
 struct Refusal {
-    /// Its place in the order these are found
+    /// Its place in the order these are found: where what is refused
+    /// starts, or (`ended`) where it ends, which is before a literal that
+    /// starts there
     order: u32,
+    ended: bool,
     span: Span,
     message: String,
-    /// The name `mut` stands before: a def of the module whose value is a
-    /// literal is that literal, written there
-    def: Option<String>,
+    /// The name `mut` stands before, which may be a def's, and what is
+    /// said where the def is a literal, written there
+    def: Option<MutName>,
+    literal: Option<String>,
+}
+
+/// A name `mut` stands before. Where it is a def's, what the def is decides:
+/// a literal is that literal, written there, and one known only once another
+/// file is read is left for the checker.
+#[derive(Clone, Debug)]
+struct MutName {
+    name: String,
+    at: u32,
+    how: MutBefore,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum MutBefore {
+    /// `mut k`, `mut -k`, `mut k:u8`: with a `-` before the name, which
+    /// only a number takes, or its type written after it, which a value
+    /// that has one does not take
+    Named { negated: bool, typed: bool },
+    /// `mut k(1, 2)`, a constructor's call unless `k` is a def's value
+    Called,
+    /// `mut k[0]`, `mut k.len`: refused, as meant for `k` where that is a literal
+    Reached,
+}
+
+/// A name a def may stand behind, noted where it is declared.
+#[derive(Clone, Debug)]
+struct Known {
+    name: String,
+    /// Where it is declared: its name, or the item of an import
+    at: u32,
+    /// Where its declaration ends: it is known from there on
+    from: u32,
+    what: KnownAs,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum KnownAs {
+    /// A def, and its value
+    Def(ExprId),
+    /// A def another file declares, or a name imported alone, which may be one
+    Imported,
+    /// The data of a body, which takes its name from a def
+    Data,
+}
+
+/// What a def is where its name is used.
+#[derive(Clone, Copy, Debug, Default)]
+struct DefIs {
+    /// The name stays there: its value names something, or is not known yet
+    stays: bool,
+    /// What it is, is known once the file that declares it is read
+    later: bool,
+    /// Its value, put in for the name, is one `mut` can stand before
+    literal: bool,
+    /// with no type written after it
+    plain: bool,
+    /// and a number as written, which a sign before the name negates
+    number: bool,
+}
+
+/// The defs of a source that read whole, to say what a name is at a place.
+/// The module is gone through twice, as the TypeScript parser does: a first
+/// look at the defs and imports of the module alone, each seeing those above
+/// it, and then everything in order. A body sees what the first look found
+/// where nothing above it has the name.
+struct Defs<'a> {
+    ast: &'a Ast,
+    /// In the order they are known from
+    known: Vec<Known>,
+    by_name: HashMap<&'a str, Vec<usize>>,
+    /// Which are declarations of the module itself
+    top: Vec<bool>,
+    /// The tests, and the bodies of the module's functions and tests, in order
+    tests: Vec<Span>,
+    bodies: Vec<Span>,
+    first: Vec<DefIs>,
+    then: Vec<DefIs>,
+}
+
+fn holds(span: &Span, at: u32) -> bool {
+    span.start <= at && at < span.end
+}
+
+impl<'a> Defs<'a> {
+    fn new(ast: &'a Ast, known: &'a [Known]) -> Defs<'a> {
+        fn item(decl: &Decl) -> &Decl {
+            match &decl.kind {
+                DeclKind::Export { item, .. } => item,
+                _ => decl,
+            }
+        }
+        // (a test in a test is one of its items)
+        fn tests_in(ast: &Ast, span: Span, test: &TestDecl, tests: &mut Vec<Span>) {
+            tests.push(span);
+            for &stmt in &test.items {
+                if let StmtKind::Item(decl) = &ast.stmt(stmt).kind {
+                    if let DeclKind::Test(inner) = &decl.kind {
+                        tests_in(ast, decl.span, inner, tests);
+                    }
+                }
+            }
+        }
+        let mut order: Vec<&Known> = known.iter().collect();
+        order.sort_by_key(|k| (k.from, k.at));
+        let mut declared = HashSet::new();
+        let (mut tests, mut bodies) = (Vec::new(), Vec::new());
+        for decl in &ast.decls {
+            let decl = item(decl);
+            match &decl.kind {
+                DeclKind::Def { name, .. } => {
+                    declared.insert(name.span.start);
+                }
+                DeclKind::Import(import) => declared.extend(import.items.iter().map(|item| item.span.start)),
+                DeclKind::Func(f) => bodies.push(match &f.body {
+                    Body::Block(block) => ast.block(*block).span,
+                    Body::Arrow(value) => ast.expr(*value).span,
+                }),
+                DeclKind::Test(test) => {
+                    bodies.push(decl.span);
+                    tests_in(ast, decl.span, test, &mut tests);
+                }
+                _ => {}
+            }
+        }
+        let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (index, k) in order.iter().enumerate() {
+            by_name.entry(k.name.as_str()).or_default().push(index);
+        }
+        let top = order.iter().map(|k| declared.contains(&k.at)).collect();
+        let count = order.len();
+        let known = order.into_iter().cloned().collect();
+        let mut defs =
+            Defs { ast, known, by_name, top, tests, bodies, first: vec![DefIs::default(); count], then: vec![DefIs::default(); count] };
+        // (each asks only of those before it, and of the first look)
+        for index in 0..count {
+            if defs.top[index] {
+                defs.first[index] = defs.judge(index, true);
+            }
+        }
+        for index in 0..count {
+            defs.then[index] = defs.judge(index, false);
+        }
+        defs
+    }
+
+    fn in_body(&self, at: u32) -> bool {
+        let after = self.bodies.partition_point(|body| body.start <= at);
+        after > 0 && holds(&self.bodies[after - 1], at)
+    }
+
+    /// The def a name is at a place, and whether it is as the first look
+    /// found it.
+    fn find(&self, name: &str, at: u32, first: bool) -> Option<(usize, bool)> {
+        let all = self.by_name.get(name)?;
+        if first {
+            return all.iter().rev().find(|&&i| self.top[i] && self.known[i].from <= at).map(|&i| (i, true));
+        }
+        let seen = all.iter().rev().find(|&&i| {
+            let k = &self.known[i];
+            // (what a test declares is the test's, and data takes a name in a body only)
+            k.from <= at
+                && self.tests.iter().all(|test| !holds(test, k.at) || holds(test, at))
+                && (!matches!(k.what, KnownAs::Data) || self.in_body(k.at))
+        });
+        match seen {
+            Some(&i) if matches!(self.known[i].what, KnownAs::Data) => None,
+            Some(&i) => Some((i, false)),
+            None if self.in_body(at) => all.iter().rev().find(|&&i| self.top[i]).map(|&i| (i, true)),
+            None => None,
+        }
+    }
+
+    fn is(&self, (index, first): (usize, bool)) -> DefIs {
+        if first {
+            self.first[index]
+        } else {
+            self.then[index]
+        }
+    }
+
+    fn judge(&self, index: usize, first: bool) -> DefIs {
+        match self.known[index].what {
+            KnownAs::Imported => DefIs { stays: true, later: true, ..DefIs::default() },
+            KnownAs::Data => DefIs::default(),
+            KnownAs::Def(value) => {
+                if self.holds_name(value, first) {
+                    DefIs { stays: true, later: self.uses_later(value, first), ..DefIs::default() }
+                } else {
+                    let (literal, plain, number) = self.shape(value, first);
+                    DefIs { stays: false, later: false, literal, plain, number }
+                }
+            }
+        }
+    }
+
+    /// The expressions an expression is made of, but for those in blocks.
+    fn parts(&self, value: ExprId) -> Vec<ExprId> {
+        let args = |args: &[Arg]| args.iter().filter_map(|arg| arg.value).collect::<Vec<_>>();
+        match &self.ast.expr(value).kind {
+            ExprKind::Int { .. }
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Codepoint(_)
+            | ExprKind::Bool(_)
+            | ExprKind::None
+            | ExprKind::Ident(_)
+            | ExprKind::TypeName(_)
+            | ExprKind::Unit
+            | ExprKind::Sizeof(_)
+            | ExprKind::Type(_) => Vec::new(),
+            ExprKind::Paren(inner) | ExprKind::Deref(inner) => vec![*inner],
+            ExprKind::Tuple(parts) => args(parts),
+            ExprKind::Array(parts) => parts.clone(),
+            ExprKind::Repeat { value, count } => vec![*value, *count],
+            ExprKind::Unary { operand, .. } => vec![*operand],
+            ExprKind::Binary { lhs, rhs, .. } => vec![*lhs, *rhs],
+            ExprKind::Cast { expr, .. }
+            | ExprKind::Annotation { expr, .. }
+            | ExprKind::Field { expr, .. }
+            | ExprKind::TupleIndex { expr, .. }
+            | ExprKind::Pun { expr, .. } => vec![*expr],
+            ExprKind::Call { callee, args: given } => [vec![*callee], args(given)].concat(),
+            ExprKind::Index { expr, index } => vec![*expr, *index],
+            ExprKind::Range { expr, from, to } => [Some(*expr), *from, *to].into_iter().flatten().collect(),
+            ExprKind::If { branches, .. } => branches
+                .iter()
+                .map(|branch| match &branch.cond {
+                    Cond::Expr(value) | Cond::Let { value, .. } => *value,
+                })
+                .collect(),
+        }
+    }
+
+    /// Whether a def's value names something, or lays out a literal: such a
+    /// def stays its name where it is used. A name in it that is a def of
+    /// numbers alone is those numbers.
+    fn holds_name(&self, value: ExprId, first: bool) -> bool {
+        let expr = self.ast.expr(value);
+        match &expr.kind {
+            ExprKind::Ident(name) => self.find(&name.text, expr.span.start, first).is_none_or(|found| self.is(found).stays),
+            ExprKind::Str(_) | ExprKind::Array(_) | ExprKind::Repeat { .. } | ExprKind::TypeName(_) | ExprKind::If { .. } => true,
+            ExprKind::Tuple(args) => args.iter().any(|arg| arg.value.is_none_or(|part| self.holds_name(part, first))),
+            _ => self.parts(value).into_iter().any(|part| self.holds_name(part, first)),
+        }
+    }
+
+    /// Whether a def's value names a def that is known later.
+    fn uses_later(&self, value: ExprId, first: bool) -> bool {
+        let expr = self.ast.expr(value);
+        match &expr.kind {
+            ExprKind::Ident(name) => self.find(&name.text, expr.span.start, first).is_some_and(|found| self.is(found).later),
+            _ => self.parts(value).into_iter().any(|part| self.uses_later(part, first)),
+        }
+    }
+
+    /// Whether a value that names nothing is a literal `mut` can stand
+    /// before, whether it is one with no type written after it, and
+    /// whether it is a number as written.
+    fn shape(&self, value: ExprId, first: bool) -> (bool, bool, bool) {
+        let expr = self.ast.expr(value);
+        match &expr.kind {
+            ExprKind::Int { .. } | ExprKind::Float(_) | ExprKind::Codepoint(_) => (true, true, true),
+            ExprKind::Bool(_) | ExprKind::None | ExprKind::Tuple(_) | ExprKind::Paren(_) | ExprKind::Unit => (true, true, false),
+            ExprKind::Annotation { expr: inner, .. } => (self.shape(*inner, first).1, false, false),
+            // (a mut before a literal is the literal)
+            ExprKind::Unary { op: UnOp::Mut, operand } => self.shape(*operand, first),
+            ExprKind::Ident(name) => self.find(&name.text, expr.span.start, first).map_or((false, false, false), |found| {
+                let is = self.is(found);
+                (is.literal, is.plain, is.number)
+            }),
+            // (a sign before a number is part of the number)
+            ExprKind::Unary { op: UnOp::Neg, operand } => {
+                let number = self.shape(*operand, first).2;
+                (number, number, number)
+            }
+            _ => (false, false, false),
+        }
+    }
+
+    /// What is said of a `mut` that was noted, where it stands: a def that
+    /// is numbers alone is those numbers, written where its name is, and
+    /// one known later is left for the checker.
+    fn says(&self, refusal: &Refusal) -> Option<String> {
+        let Some(name) = &refusal.def else { return Some(refusal.message.clone()) };
+        let is = self.find(&name.name, name.at, false).map(|found| self.is(found));
+        let written = is.filter(|is| !is.stays);
+        let meant = || refusal.literal.clone().unwrap_or_else(|| refusal.message.clone());
+        match name.how {
+            MutBefore::Named { negated, typed } => {
+                let takes = is.is_some_and(|is| match (is.stays, negated, typed) {
+                    (true, ..) => is.later,
+                    (false, true, _) => is.number,
+                    (false, false, true) => is.plain,
+                    (false, false, false) => is.literal,
+                });
+                (!takes).then(|| refusal.message.clone())
+            }
+            MutBefore::Called => written.map(|is| if is.plain { meant() } else { refusal.message.clone() }),
+            MutBefore::Reached => Some(if written.is_some_and(|is| is.plain) { meant() } else { refusal.message.clone() }),
+        }
+    }
 }
 
 const PRIMITIVES: &[&str] = &["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "u128", "u256", "u512", "f32", "f64", "bool"];
@@ -371,6 +683,9 @@ impl<'a> Parser<'a> {
             fatal: None,
             refused: Vec::new(),
             cuts: Vec::new(),
+            known: Vec::new(),
+            known_at: HashSet::new(),
+            unread: HashSet::new(),
             expr_memo: HashMap::new(),
             type_memo: HashMap::new(),
         }
@@ -519,87 +834,47 @@ impl<'a> Parser<'a> {
     /// Notes what was read and is refused; `order` is its place among the
     /// others, the offset its check comes at as the source is gone through.
     fn refuse(&mut self, order: u32, span: Span, message: String) {
-        self.refused.push(Refusal { order, span, message, def: None });
+        self.refused.push(Refusal { order, ended: false, span, message, def: None, literal: None });
     }
     /// The first thing the language refuses in a source that reads whole: a
-    /// literal that is none, or what the parser noted.
+    /// literal that is none, or what the parser noted. The defs and imports
+    /// of the module are looked at before the rest, so what is refused in
+    /// one comes first.
     fn first_refused(&mut self) -> Option<SyntaxError> {
-        let literals = self.tokens.iter().filter_map(|t| Some((t.span.start, 0, t.span, t.refused.clone()?)));
-        let noted = self.refused.iter().filter(|r| !self.names_literal(r)).map(|r| (r.order, 1, r.span, r.message.clone()));
-        // (a literal comes before what is noted at its own place)
-        let first = literals.chain(noted).min_by_key(|(order, kind, ..)| (*order, *kind));
+        let defs = self.refused.iter().any(|r| r.def.is_some()).then(|| Defs::new(&self.ast, &self.known));
+        let says = |r: &Refusal| match &defs {
+            Some(defs) => defs.says(r),
+            None => Some(r.message.clone()),
+        };
+        let looked: Vec<Span> = self
+            .ast
+            .decls
+            .iter()
+            .filter_map(|decl| {
+                let item = match &decl.kind {
+                    DeclKind::Export { item, .. } => item,
+                    _ => decl,
+                };
+                matches!(item.kind, DeclKind::Def { .. } | DeclKind::Import(_)).then_some(item.span)
+            })
+            .collect();
+        let late = |at: u32| {
+            let after = looked.partition_point(|span| span.start <= at);
+            !(after > 0 && at <= looked[after - 1].end)
+        };
+        let read = |t: &&Token| !self.unread.contains(&t.span.start);
+        let literals = self.tokens.iter().filter(read).filter_map(|t| Some((t.span.start, 1, t.span, t.refused.clone()?)));
+        let noted = self.refused.iter().filter_map(|r| Some((r.order, if r.ended { 0 } else { 2 }, r.span, says(r)?)));
+        // (a literal comes before what is noted at its own place, and after what ends there)
+        let first = literals.chain(noted).min_by_key(|(order, kind, ..)| (late(*order), *order, *kind));
         first.map(|(_, _, span, message)| SyntaxError { span, message })
     }
 
-    /// Whether the name `mut` was refused before is a def whose value is a
-    /// literal. The code of a body sees every def of the module, a value of
-    /// the module only those declared above it.
-    fn names_literal(&self, refusal: &Refusal) -> bool {
-        let Some(name) = &refusal.def else { return false };
-        fn item(decl: &Decl) -> &Decl {
-            match &decl.kind {
-                DeclKind::Export { item, .. } => item,
-                _ => decl,
-            }
-        }
-        let at = refusal.span.start;
-        let around = self.ast.decls.iter().find(|d| d.span.start <= at && at < d.span.end);
-        let in_body = around.is_some_and(|d| matches!(item(d).kind, DeclKind::Func(_) | DeclKind::Test(_)));
-        let visible = |d: &&Decl| in_body || d.span.start < at;
-        self.def_value(name, &visible).is_some_and(|value| self.is_literal(value, &visible, 0))
-    }
-
-    /// The value of the def of a name, the last declared of those seen.
-    fn def_value(&self, name: &str, visible: &impl Fn(&&Decl) -> bool) -> Option<ExprId> {
-        let defs = self.ast.decls.iter().filter(visible).filter_map(|d| {
-            let item = match &d.kind {
-                DeclKind::Export { item, .. } => item,
-                _ => d,
-            };
-            match &item.kind {
-                DeclKind::Def { name: declared, value } if declared.text == name => Some(*value),
-                _ => None,
-            }
-        });
-        defs.last()
-    }
-
-    /// Whether a def's value is a literal `mut` can stand before: a number,
-    /// or a tuple or a value in parentheses that names nothing.
-    fn is_literal(&self, value: ExprId, visible: &impl Fn(&&Decl) -> bool, depth: u32) -> bool {
-        let inner = match self.ast.expr(value).kind {
-            ExprKind::Annotation { expr, .. } => expr,
-            _ => value,
-        };
-        let shaped = match &self.ast.expr(inner).kind {
-            ExprKind::Ident(name) if depth < 16 => {
-                return self.def_value(&name.text, visible).is_some_and(|value| self.is_literal(value, visible, depth + 1));
-            }
-            ExprKind::Int { .. } | ExprKind::Float(_) | ExprKind::Codepoint(_) | ExprKind::Bool(_) | ExprKind::None => true,
-            ExprKind::Tuple(_) | ExprKind::Paren(_) | ExprKind::Unit => true,
-            _ => false,
-        };
-        shaped && self.names_nothing(inner, visible, depth)
-    }
-
-    /// Whether a value is numbers alone: no name but a def's that is, no
-    /// string and no array.
-    fn names_nothing(&self, value: ExprId, visible: &impl Fn(&&Decl) -> bool, depth: u32) -> bool {
-        if depth > 16 {
-            return false;
-        }
-        let all = |parts: &[ExprId]| parts.iter().all(|&part| self.names_nothing(part, visible, depth + 1));
-        match &self.ast.expr(value).kind {
-            ExprKind::Int { .. } | ExprKind::Float(_) | ExprKind::Codepoint(_) | ExprKind::Bool(_) | ExprKind::None | ExprKind::Unit => {
-                true
-            }
-            ExprKind::Ident(name) => self.def_value(&name.text, visible).is_some_and(|value| self.names_nothing(value, visible, depth + 1)),
-            ExprKind::Paren(inner) => all(&[*inner]),
-            ExprKind::Annotation { expr, .. } => all(&[*expr]),
-            ExprKind::Unary { operand, .. } => all(&[*operand]),
-            ExprKind::Binary { lhs, rhs, .. } => all(&[*lhs, *rhs]),
-            ExprKind::Tuple(args) => args.iter().all(|arg| arg.value.is_some_and(|value| self.names_nothing(value, visible, depth + 1))),
-            _ => false,
+    /// Notes a name a def may stand behind, known from where its
+    /// declaration ends.
+    fn know(&mut self, name: &str, at: u32, what: KnownAs) {
+        if self.known_at.insert(at) {
+            self.known.push(Known { name: name.to_string(), at, from: self.prev_end(), what });
         }
     }
     fn fatal<T>(&mut self, span: Span, message: String) -> PResult<T> {
@@ -796,7 +1071,7 @@ impl<'a> Parser<'a> {
                     ImportKind::Func { sig: s, .. } => sig(s),
                     ImportKind::TypeFunc { params: p, .. } => params(p),
                     ImportKind::Global { ty, .. } => of(ty),
-                    ImportKind::Def { .. } => 0,
+                    ImportKind::Def { .. } | ImportKind::Name(_) => 0,
                     ImportKind::Type(decl) => of(&decl.ty),
                 };
                 import.items.iter().map(item).max().unwrap_or(0)
@@ -937,20 +1212,60 @@ impl<'a> Parser<'a> {
         if group {
             self.bump();
             loop {
-                items.push(self.import_item()?);
+                items.push(self.import_item(true)?);
                 if self.at(P::RParen) {
                     self.bump();
                     break;
                 }
             }
+            // Only another source file says what a name alone is
+            let source = [&b"./"[..], b"../", b"/"].iter().any(|start| module.bytes.starts_with(start));
+            let alone = items.iter().find(|item| matches!(item.kind, ImportKind::Name(_)));
+            if let (false, Some(alone)) = (source, alone) {
+                let message = format!(
+                    "{} of the host needs its declaration, as in \"log\" func log(x: i32): only the host knows what it is",
+                    alone.span.text(self.source)
+                );
+                self.refused.push(Refusal { order: self.prev_end(), ended: true, span: alone.span, message, def: None, literal: None });
+            }
         } else {
-            items.push(self.import_item()?);
+            items.push(self.import_item(false)?);
+        }
+        for item in &items {
+            if let ImportKind::Def { name } | ImportKind::Name(name) = &item.kind {
+                let (name, at) = (name.text.clone(), item.span.start);
+                self.know(&name, at, KnownAs::Imported);
+            }
         }
         Ok(ImportDecl { module, items, group })
     }
 
-    fn import_item(&mut self) -> PResult<ImportItem> {
+    /// One thing an import names. In parentheses (`listed`) it may be a
+    /// name alone, which is then what the other file declares it as.
+    fn import_item(&mut self, listed: bool) -> PResult<ImportItem> {
         let start = self.span();
+        let declared = matches!(self.kind_at(1), Tok::Kw(Kw::Func | Kw::Global | Kw::Def | Kw::Type));
+        if listed && !declared && matches!(self.kind(), Tok::Str | Tok::HexStr) {
+            let name = self.string()?;
+            self.miss("\"func\", \"global\", \"def\" or \"type\"");
+            let text = name.span.text(self.source);
+            // ("stone", "Vec": a string that is a name as it is written)
+            let inner = Span::new(name.span.start + 1, name.span.end - 1);
+            let word = text.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')).filter(|word| {
+                let named = lex(word);
+                named.len() == 2 && matches!(named[0].kind, Tok::Ident | Tok::TypeIdent) && named[0].span.end as usize == word.len()
+            });
+            let ident = match word {
+                Some(word) => Name { text: word.to_string(), span: inner },
+                None => {
+                    let message = format!("{text} can't be a name here: give it one in its declaration, as in {text} def its_name");
+                    self.refuse(name.span.start, name.span, message);
+                    self.unread.insert(name.span.start);
+                    Name { text: String::new(), span: name.span }
+                }
+            };
+            return Ok(ImportItem { name, kind: ImportKind::Name(ident), span: self.since(start) });
+        }
         let name = self.name_string("the name an import gives")?;
         let kind = match self.kind() {
             Tok::Kw(Kw::Func) => {
@@ -1265,6 +1580,7 @@ impl<'a> Parser<'a> {
         };
         self.expect_eq()?;
         let value = self.expr()?;
+        self.know(&name.text, name.span.start, KnownAs::Data);
         Ok(DeclKind::Data(DataDecl { name, ty, place, value }))
     }
 
@@ -1272,7 +1588,9 @@ impl<'a> Parser<'a> {
         self.bump();
         let name = self.name()?;
         self.expect_eq()?;
-        Ok(DeclKind::Def { name, value: self.expr()? })
+        let value = self.expr()?;
+        self.know(&name.text, name.span.start, KnownAs::Def(value));
+        Ok(DeclKind::Def { name, value })
     }
 
     fn global(&mut self) -> PResult<DeclKind> {
@@ -2152,12 +2470,6 @@ impl<'a> Parser<'a> {
                     | ExprKind::Unit
             )
         };
-        let constructed = |ast: &Ast, e: ExprId| match &ast.expr(e).kind {
-            ExprKind::Call { callee, .. } => {
-                matches!(ast.expr(*callee).kind, ExprKind::Ident(_) | ExprKind::TypeName(_) | ExprKind::Call { .. })
-            }
-            _ => false,
-        };
         // (a mut before a mut is the one mut)
         let unmarked = |ast: &Ast, mut e: ExprId| {
             while let ExprKind::Unary { op: UnOp::Mut, operand } = ast.expr(e).kind {
@@ -2170,8 +2482,36 @@ impl<'a> Parser<'a> {
             ExprKind::Annotation { expr, .. } => unmarked(&self.ast, expr),
             _ => operand,
         };
-        if literal(&self.ast, inner) || constructed(&self.ast, inner) {
+        let typed = operand != inner;
+        if literal(&self.ast, inner) {
             return;
+        }
+        let text = self.ast.expr(operand).span.text(self.source);
+        let end = self.ast.expr(operand).span.end as usize;
+        let source = self.source;
+        let not_before = format!("mut goes before a literal (an array, a string or a tuple), not before {text}");
+        let on_literal =
+            |at: Span| format!("mut goes on the literal itself: write (mut {}){}", at.text(source), &source[at.end as usize..end]);
+        let noted = |how: MutBefore, name: &Name, literal: Option<String>| Refusal {
+            order: whole.end,
+            ended: true,
+            span: whole,
+            message: not_before.clone(),
+            def: Some(MutName { name: name.text.clone(), at: name.span.start, how }),
+            literal,
+        };
+        // A constructor's call, unless what is called is a def's value
+        if let ExprKind::Call { callee, .. } = &self.ast.expr(inner).kind {
+            let called = self.ast.expr(*callee);
+            let refusal = match &called.kind {
+                ExprKind::TypeName(_) | ExprKind::Call { .. } => return,
+                ExprKind::Ident(name) => Some(noted(MutBefore::Called, name, (!typed).then(|| on_literal(called.span)))),
+                _ => None,
+            };
+            if let Some(refusal) = refusal {
+                self.refused.push(refusal);
+                return;
+            }
         }
         // mut "ab".fill() is mut of the call: what the literal is the receiver of
         let mut receiver = operand;
@@ -2187,19 +2527,24 @@ impl<'a> Parser<'a> {
                 _ => break,
             };
         }
-        let text = self.ast.expr(operand).span.text(self.source);
-        let message = if receiver != operand && literal(&self.ast, receiver) {
-            let at = self.ast.expr(receiver).span;
-            let rest = &self.source[at.end as usize..self.ast.expr(operand).span.end as usize];
-            format!("mut goes on the literal itself: write (mut {}){rest}", at.text(self.source))
+        let reached = self.ast.expr(receiver);
+        let refusal = if receiver != operand && literal(&self.ast, receiver) {
+            Refusal { order: whole.end, ended: true, span: whole, message: on_literal(reached.span), def: None, literal: None }
         } else {
-            format!("mut goes before a literal (an array, a string or a tuple), not before {text}")
+            // (a - before a name negates what the name is, and a mut there is no more than the one)
+            let (mut named, mut negated) = (inner, false);
+            while let ExprKind::Unary { op: op @ (UnOp::Neg | UnOp::Mut), operand } = self.ast.expr(named).kind {
+                (named, negated) = (operand, negated || op == UnOp::Neg);
+            }
+            match (&self.ast.expr(named).kind, &reached.kind) {
+                (ExprKind::Ident(name), _) => noted(MutBefore::Named { negated, typed }, name, None),
+                // (a number takes a sign as part of it)
+                (ExprKind::Int { .. } | ExprKind::Float(_) | ExprKind::Codepoint(_), _) if negated => return,
+                (_, ExprKind::Ident(name)) if receiver != operand => noted(MutBefore::Reached, name, Some(on_literal(reached.span))),
+                _ => Refusal { order: whole.end, ended: true, span: whole, message: not_before.clone(), def: None, literal: None },
+            }
         };
-        let def = match &self.ast.expr(inner).kind {
-            ExprKind::Ident(name) => Some(name.text.clone()),
-            _ => None,
-        };
-        self.refused.push(Refusal { order: whole.end, span: whole, message, def });
+        self.refused.push(refusal);
     }
 
     fn unary(&mut self) -> PResult<ExprId> {
