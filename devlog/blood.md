@@ -458,6 +458,8 @@ No size counts unless every build of a program passed the same check: the same i
 
 The machine had 24 cores and 28 GB. Encantis was 0.9.4, Blood 0.0.26, Clang 21.1.8, `wasm-ld` from LLD 21.1.8, and binaryen 129 for both. Each build cost is the median of three. A Blood build was cold with a fresh store and cache, the standard library's precompiled store aside, as it ships. Memory is the most that the build and all it ran held at once, sampled every 10 ms. Speed was not measured.
 
+Found along the way: a Blood export with a stack frame leaks the frame on every trap, so an instance dies after a few thousand rejected calls ([reported](https://github.com/anomalyco/blood/issues/11371)). The harness re-instantiates the module every 64 traps to get around it.
+
 Blood is six days old, and its build will get better at all of this. The floor is a choice it could lower; the `@overflow(wrap)` build shows how much of the cold build is one promise. What will not change is that a promise is kept by code, and the code is in the module.
 
 ## Where to go next
