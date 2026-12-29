@@ -508,8 +508,9 @@ impl<'a> Checker<'a> {
         match converted {
             Some((number, _)) if matches!(value.kind, ExprKind::Const(_)) => Expr { kind: ExprKind::Const(number), ty: is(ty), span },
             Some((number, idle)) => {
+                let placed = value.placed();
                 let of = Expr { kind: ExprKind::Convert(how, Box::new(value)), ty: is(ty), span };
-                Expr { kind: ExprKind::Known { number, idle, of: Box::new(of) }, ty: is(ty), span }
+                Expr { kind: ExprKind::Known { number, idle, placed, of: Box::new(of) }, ty: is(ty), span }
             }
             None => Expr { kind: ExprKind::Convert(how, Box::new(value)), ty: is(ty), span },
         }
@@ -646,6 +647,7 @@ impl<'a> Checker<'a> {
         // (constants alone, and whether nothing runs for any of them)
         let plain = operands.iter().all(|e| matches!(e.kind, ExprKind::Const(_)));
         let idle = numbers.iter().all(|(_, idle)| *idle);
+        let placed = operands.iter().any(|e| e.placed());
         let first = &numbers[0].0;
         let second = numbers.get(1).map(|(number, _)| number);
         let mut picks = false;
@@ -717,12 +719,12 @@ impl<'a> Checker<'a> {
         match folded {
             None => true,
             Some(Ok(c)) => {
-                if plain || (picks && idle) {
+                if plain || (picks && idle && !placed) {
                     value.kind = ExprKind::Const(c);
                 } else {
                     let span = value.span;
                     let of = std::mem::replace(value, Expr::error(span));
-                    *value = Expr { kind: ExprKind::Known { number: c, idle, of: Box::new(of) }, ty: is(ty), span };
+                    *value = Expr { kind: ExprKind::Known { number: c, idle, placed, of: Box::new(of) }, ty: is(ty), span };
                 }
                 true
             }
@@ -1053,8 +1055,14 @@ impl<'a> Checker<'a> {
         }
         match self.visible_symbol(&name.text) {
             // A length is a constant, which neither a global nor a
-            // function is: the type that reads it says so
-            Some(Symbol::Global(_) | Symbol::Func(_)) if self.length_at.is_some() => {
+            // function is: the type that reads it says so. (In a body a
+            // global has its type, and the length of an array it holds is
+            // a constant: `[g.len]u8`.)
+            Some(Symbol::Global(_)) if self.length_at.is_some() && self.declaring => {
+                self.unsaid = true;
+                Expr::error(span)
+            }
+            Some(Symbol::Func(_)) if self.length_at.is_some() => {
                 self.unsaid = true;
                 Expr::error(span)
             }

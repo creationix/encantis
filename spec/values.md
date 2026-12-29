@@ -6828,15 +6828,12 @@ export func run() -> i32 => f(true)
 
 ## Lengths, parts and members, as the fuzzer found them
 
-The length of an array is a constant where the array is a variable of the function's that is named; of a global, and of a part of anything, it is known and no constant, so it gives no index, and what is computed with it is written out. A part picked of a tuple literal of constants is the number it comes to. Where a type lays out an array literal or the branches of an `if`, each member is converted to that type from its own, not through the type the members agree on. Members that do not agree are listed as each is by itself: a literal by position has no field names there. Members of one type that are literals still agree part by part, so a literal that names some of its fields and not others is no member of a set a struct type lays out. A function declared in a body that always traps does not end the body that declares it.
+The length of an array is a constant, as `sizeof` is, wherever a constant is asked for (an index, a length, the count of a fill, a global's value, a def), where the array is a place that nothing runs for: a variable, a global, a part of either. The released compiler takes it for a constant only of a variable of the function's that is named (#875), so those cases carry the marker. Of anything that has to run (a call's result) it is known and no constant. Where no constant is asked for, what is computed with the length of a global or a part is written out. A part picked of a tuple literal of constants is the number it comes to. Where a type lays out an array literal or the branches of an `if`, each member is converted to that type from its own, not through the type the members agree on. Members that do not agree are listed as each is by itself: a literal by position has no field names there. Members of one type that are literals still agree part by part, so a literal that names some of its fields and not others is no member of a set a struct type lays out. A function declared in a body that always traps does not end the body that declares it.
 
-```ents
+```ents known-bug=#875
 global g = [1:u32, 2]
-func f() -> u32 => g[g.len - 1]
-```
-
-```errors
-dynamic index on value type [2]u32 — use a pointer or slice for dynamic access
+export func f() -> u32 => g[g.len - 1]
+test "the last of a global" { assert f() == 2 }
 ```
 
 ```ents
@@ -6846,13 +6843,13 @@ func f() -> u32 {
 }
 ```
 
-```ents
+```ents known-bug=#875
 global g = [1:u32, 2]
 func f() -> u32 => g[g.len]
 ```
 
 ```errors
-dynamic index on value type [2]u32 — use a pointer or slice for dynamic access
+index 2 out of bounds for [2]u32
 ```
 
 ```ents
@@ -6863,13 +6860,10 @@ export func f() -> u32 {
 }
 ```
 
-```ents
+```ents known-bug=#875
 global g = (1:u32, [1:u32, 2])
-func f() -> u32 => g.1[g.1.len - 1]
-```
-
-```errors
-dynamic index on value type [2]u32 — use a pointer or slice for dynamic access
+export func f() -> u32 => g.1[g.1.len - 1]
+test "the last of a part of a global" { assert f() == 2 }
 ```
 
 ```ents
@@ -6926,50 +6920,37 @@ type T = [g.len]u8
 array length must be a compile-time constant
 ```
 
-```ents
+```ents known-bug=#875
 global g = [1:u32, 2]
 def n = g.len
 export func f() -> u32 => n
+test "a def of a global's length" { assert f() == 2 }
 ```
 
-```errors
-def value must be a compile-time constant
-```
-
-```ents
+```ents known-bug=#875
 global g = [1:u32, 2]
 global h: u32 = g.len
+global j = g.len - 1
+export func f() -> u32 => h + j
+test "a global of a global's length" { assert f() == 3 }
 ```
 
-```errors
-global initializer must be a compile-time constant
-```
-
-```ents
+```ents known-bug=#875
 export func f(p: (x: [2]u8, y: u8)) -> u32 {
   let a = [0:u8; p.x.len]
   return a.len + p.x.len
 }
+test "a fill as long as a part" { assert f(([1, 2], 3)) == 4 }
 ```
 
-```errors
-repeat count must be a compile-time integer
-```
-
-```ents
+```ents known-bug=#875
 export func f(p: (x: [2]u8, y: u8)) -> u8 => p.x[p.x.len - 1]
+test "the last of a part" { assert f(([1, 2], 3)) == 2 }
 ```
 
-```errors
-dynamic index on value type [2]u8 — use a pointer or slice for dynamic access
-```
-
-```ents
+```ents known-bug=#875
 export func f(p: [2][3]u8) -> u8 => p[1][p[0].len - 1]
-```
-
-```errors
-dynamic index on value type [3]u8 — use a pointer or slice for dynamic access
+test "the last of a row" { assert f([[1, 2, 3], [4, 5, 6]]) == 6 }
 ```
 
 ```ents
@@ -7375,6 +7356,80 @@ func f(c: bool) -> i32 {
 
 ```errors
 elements have different types: (u32, y: int(3)) (give the array its type)
+```
+
+```ents known-bug=#875
+global g: (a: [2]u8, b: [3]u8) = ([1, 2], [3, 4, 5])
+export func f() -> u8 => g.b[g.a.len]
+test "a part's length as an index of another" { assert f() == 5 }
+```
+
+```ents known-bug=#875
+global g: [3]u8 = [1, 2, 3]
+export func f() -> u32 {
+  let a = [7:u32; g.len]
+  return a[2] + a.len
+}
+test "a fill as long as a global" { assert f() == 10 }
+```
+
+```ents known-bug=#875
+func f(m: [2][3]u8) -> u8 {
+  let v = m
+  return v[v.len - 1][v[0].len - 1]
+}
+test "the last of the last row" { assert f([[1, 2, 3], [4, 5, 6]]) == 6 }
+```
+
+```ents known-bug=#875
+global g = [1:u32, 2]
+export func f() -> u8 {
+  let b: [g.len]u8 = [4, 5]
+  return b[g.len - 1]
+}
+test "a type as long as a global" { assert f() == 5 }
+```
+
+```ents known-bug=#875
+export func f(p: (x: [2]u8, y: u8)) -> u8 {
+  let b: [p.x.len]u8 = [4, 5]
+  return b[p.x.len - 1]
+}
+test "a type as long as a part" { assert f(([1, 2], 3)) == 5 }
+```
+
+```ents known-bug=#875
+global g = [1:u32, 2]
+global k: [2]u8 = [1; g.len]
+export func f() -> u8 => k[1]
+test "a global filled as long as a global" { assert f() == 1 }
+```
+
+```ents known-bug=#875
+func f(p: (x: [3]u8, y: u8)) -> u8 => p.x[p.x.len]
+```
+
+```errors
+index 3 out of bounds for [3]u8
+```
+
+```ents
+func h() -> [3]u8 => [1, 2, 3]
+func f(v: [3]u8) -> u8 => v[h().len - 1]
+```
+
+```errors
+dynamic index on value type [3]u8 — use a pointer or slice for dynamic access
+```
+
+```ents
+global g: [3]u8 = [1, 2, 3]
+export func f(p: (x: [3]u8, y: u8)) -> u32 {
+  let n = g.len - 1
+  let (a, b) = (p.x.len, p.x.len - 1)
+  return n + a + b + g.len + p.x.len * 2 + sizeof(u32)
+}
+test "written out where no constant is asked for" { assert f(([1, 2, 3], 4)) == 20 }
 ```
 
 ```ents

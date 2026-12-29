@@ -766,18 +766,22 @@ impl<'a> Checker<'a> {
                 TyKind::Array { len, .. } if name.text == "len" => {
                     // The length is a number the type gives. A variable,
                     // or a part of one, is not read for it; anything else
-                    // is computed first, for what it does. It is a
-                    // constant where it is a variable of the function's
-                    // that is named: of a global, and of a part of
-                    // anything, it is known and no constant, so it gives
-                    // no length, index or global
+                    // is computed first, for what it does. Of a place it
+                    // is a constant wherever one is asked for; of a global
+                    // and of a part it is written out as it stands where
+                    // none is (the bytes of the TypeScript compiler, which
+                    // takes it for no constant there: issue 875)
                     let number = Const::Int(len.into());
                     let len = Expr { kind: ExprKind::Size(len), ty: is(TyId::U32), span };
                     if matches!(value.kind, ExprKind::Local(_)) {
                         return len;
                     }
                     if is_place(&value) {
-                        return Expr { kind: ExprKind::Known { number, idle: false, of: Box::new(len) }, ty: is(TyId::U32), span };
+                        return Expr {
+                            kind: ExprKind::Known { number, idle: true, placed: true, of: Box::new(len) },
+                            ty: is(TyId::U32),
+                            span,
+                        };
                     }
                     let value = self.defaulted(value, Taken::Nothing);
                     if value.is_error() {

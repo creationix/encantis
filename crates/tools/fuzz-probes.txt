@@ -3733,3 +3733,51 @@ func f(a: u16) -> u8 {
   let v14 = [0 * 70001, 6:u16, 0 & 70000, a]
   return 1
 }
+--- vh-8a
+global g: (a: [2]u8, b: [3]u8) = ([1, 2], [3, 4, 5])
+export func f() -> u8 => g.b[g.a.len]
+test "a part's length as an index of another" { assert f() == 5 }
+--- vh-8b
+global g: [3]u8 = [1, 2, 3]
+export func f() -> u32 {
+  let a = [7:u32; g.len]
+  return a[2] + a.len
+}
+test "a fill as long as a global" { assert f() == 10 }
+--- vh-8c
+func f(m: [2][3]u8) -> u8 {
+  let v = m
+  return v[v.len - 1][v[0].len - 1]
+}
+test "the last of the last row" { assert f([[1, 2, 3], [4, 5, 6]]) == 6 }
+--- vh-8d
+global g = [1:u32, 2]
+export func f() -> u8 {
+  let b: [g.len]u8 = [4, 5]
+  return b[g.len - 1]
+}
+test "a type as long as a global" { assert f() == 5 }
+--- vh-8e
+export func f(p: (x: [2]u8, y: u8)) -> u8 {
+  let b: [p.x.len]u8 = [4, 5]
+  return b[p.x.len - 1]
+}
+test "a type as long as a part" { assert f(([1, 2], 3)) == 5 }
+--- vh-8f
+global g = [1:u32, 2]
+global k: [2]u8 = [1; g.len]
+export func f() -> u8 => k[1]
+test "a global filled as long as a global" { assert f() == 1 }
+--- vh-8g
+func f(p: (x: [3]u8, y: u8)) -> u8 => p.x[p.x.len]
+--- vh-8h
+func h() -> [3]u8 => [1, 2, 3]
+func f(v: [3]u8) -> u8 => v[h().len - 1]
+--- vh-8i
+global g: [3]u8 = [1, 2, 3]
+export func f(p: (x: [3]u8, y: u8)) -> u32 {
+  let n = g.len - 1
+  let (a, b) = (p.x.len, p.x.len - 1)
+  return n + a + b + g.len + p.x.len * 2 + sizeof(u32)
+}
+test "written out where no constant is asked for" { assert f(([1, 2, 3], 4)) == 20 }

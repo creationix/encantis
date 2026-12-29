@@ -178,6 +178,11 @@ impl Expr {
         }
     }
 
+    /// Whether the length of a global or of a part is in a known number.
+    pub fn placed(&self) -> bool {
+        matches!(self.kind, ExprKind::Known { placed: true, .. })
+    }
+
     /// The number of a constant the program is compiled with: one that
     /// nothing runs for.
     pub fn number(&self) -> Option<Const> {
@@ -268,6 +273,9 @@ pub enum ExprKind {
         /// computed from it, and is no constant to give a length, an
         /// index or a global.
         idle: bool,
+        /// The length of a global or of a part is in it: it is written
+        /// out as it stands also where a builtin picks one of constants
+        placed: bool,
         of: Box<Expr>,
     },
 }

@@ -335,6 +335,24 @@ fn first_difference(ours: &str, theirs: &str) -> (String, String) {
     (format!("{} / {}", line(&a, at), line(&b, at)), format!("--- rust\n{}--- ts\n{}", around(&a), around(&b)))
 }
 
+/// Whether the errors differ only by what the TypeScript compiler says of
+/// a length it takes for no constant: each error of its own is one of
+/// those, and each of ours is that an index is out of bounds.
+fn length_of_a_place(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)]) -> bool {
+    const NO_CONSTANT: [&str; 5] = [
+        "dynamic index on value type",
+        "repeat count must be a compile-time integer",
+        "global initializer must be a compile-time constant",
+        "def value must be a compile-time constant",
+        "array length must be a compile-time constant",
+    ];
+    let only_theirs = theirs.iter().filter(|e| !ours.contains(e));
+    let only_ours = ours.iter().filter(|e| !theirs.contains(e));
+    only_theirs.clone().count() > 0
+        && only_theirs.clone().all(|(message, _, _)| NO_CONSTANT.iter().any(|sentence| message.starts_with(sentence)))
+        && only_ours.clone().all(|(message, _, _)| message.contains("out of bounds for"))
+}
+
 pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
     if let Some(crash) = &ours.crash {
         return Verdict::Differ(format!("rust crash: {}", plain(crash)), format!("rust: {crash}\n"));
@@ -379,6 +397,11 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         return Verdict::Skip("not supported yet");
     }
     if ours.errors != theirs.errors {
+        // The length of a place is a constant (a decision, issue 875): the
+        // TypeScript compiler takes it for one only of a named variable
+        if source.contains(".len") && length_of_a_place(&ours.errors, &theirs.errors) {
+            return Verdict::Skip("on purpose: the length of a place is a constant (#875)");
+        }
         if said_again(&ours.errors, &theirs.errors, source) {
             return Verdict::Skip("on purpose: an error in a def's value is said once");
         }
