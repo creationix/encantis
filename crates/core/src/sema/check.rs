@@ -1378,7 +1378,8 @@ impl<'a> Checker<'a> {
             Some(ty) => self.check_to(value, ty, ""),
             None => {
                 let expr = self.infer(value);
-                self.defaulted(expr, Taken::Any)
+                let expr = self.defaulted(expr, Taken::Any);
+                self.unranged(expr)
             }
         };
         self.global_value = None;
@@ -1598,34 +1599,7 @@ impl<'a> Checker<'a> {
                 };
                 match bound {
                     None => prim,
-                    Some(ast::Bound::Number(n)) => match &self.ast.expr(*n).kind {
-                        ast::ExprKind::Int { negative: false, radix, digits } => {
-                            match (u128::from_str_radix(digits, *radix), self.types().int(prim)) {
-                                // (a type has no more values than its bits hold;
-                                // with all of them it is the type)
-                                (Ok(n), Some((bits, false))) if n > 1u128 << bits => {
-                                    let message =
-                                        format!("range bound {n} is too large for {}, which has {} values", name.text, 1u128 << bits);
-                                    self.error(written.span.start, message);
-                                    TyId::ERROR
-                                }
-                                (Ok(n), Some((bits, false))) if n == 1u128 << bits => prim,
-                                (Ok(n), Some((_, false))) if n > 0 => self.program.types.ranged(prim, n as u64),
-                                _ => {
-                                    self.unsupported(written.span, "this ranged integer");
-                                    TyId::ERROR
-                                }
-                            }
-                        }
-                        _ => {
-                            self.unsupported(written.span, "this ranged integer");
-                            TyId::ERROR
-                        }
-                    },
-                    Some(_) => {
-                        self.unsupported(written.span, "a ranged integer whose bound is a name or an expression");
-                        TyId::ERROR
-                    }
+                    Some(bound) => self.ranged_type(prim, &name.text, bound, written.span),
                 }
             }
             TypeKind::Composite(fields) => match fields.as_slice() {
@@ -1939,7 +1913,7 @@ impl<'a> Checker<'a> {
                         // (a `let` holds its value, whoever wrote the type)
                         let ty = match declared {
                             Some(_) => value.ty(),
-                            None => self.held(value.ty(), pattern.span.start),
+                            None => self.held(self.types().base(value.ty()), pattern.span.start),
                         };
                         let mut takers = Vec::new();
                         self.let_pattern(pattern, ty, &mut takers);

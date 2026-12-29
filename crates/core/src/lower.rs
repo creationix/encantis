@@ -1732,6 +1732,11 @@ impl<'a> FuncLower<'a> {
                 // through a function that fails where the cast is not
                 // true, and gives it back
                 let (value, normalized) = self.expr(value);
+                // (what is compared with a bound is the value the cast gives)
+                let (value, normalized) = match below {
+                    Some(_) if !normalized => (self.normalize(value, ty), true),
+                    _ => (value, normalized),
+                };
                 let site = self.site(*at, Fault::Cast { ty: self.program.types.show(ty), below: *below });
                 let args = match (below, vt) {
                     (None, _) => vec![value, Instr::I32Const(site)],

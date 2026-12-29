@@ -292,8 +292,11 @@ impl Types {
             }
             TyKind::Named { of, .. } => {
                 let facts = self.facts[of.0 as usize];
-                // (a name for a type with a range in it names that type)
-                Facts { unranged: if facts.unranged == *of { id } else { facts.unranged }, ..facts }
+                // (a name for an integer with a range names that integer;
+                // a named struct is a type that was written, and keeps the
+                // ranges of its fields)
+                let written = matches!(self.kind(*of), TyKind::Tuple(_));
+                Facts { unranged: if written || facts.unranged == *of { id } else { facts.unranged }, ..facts }
             }
             TyKind::Array { len, elem } => {
                 let of = self.facts[elem.0 as usize];
@@ -504,8 +507,9 @@ impl Types {
                     let (_, to_most) = self.int_range(to).unwrap();
                     return most <= to_most;
                 }
-                if tbound.is_some() {
-                    return false;
+                // And a plain unsigned type a range that holds all of it
+                if let Some(n) = tbound {
+                    return !*fs && *fb < 64 && 1u64 << *fb <= *n;
                 }
                 match (fs, ts) {
                     (false, false) | (true, true) => fb <= tb,

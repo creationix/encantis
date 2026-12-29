@@ -322,6 +322,23 @@ impl<'a> Checker<'a> {
                 if self.types().widens(have, want) {
                     return self.convert(Conversion::Widen, value, want);
                 }
+                // A constant of an unsigned type is its number: it is given
+                // to every integer type that holds it
+                if let (Some((Const::Int(n), _)), Some(_), Some((least, most))) =
+                    (value.known(), self.width(have), self.types().int_range(want))
+                {
+                    if BigInt::from(least) <= n && n <= BigInt::from(most) {
+                        // (every value it can be is a value of the type:
+                        // nothing is lost, and nothing is masked)
+                        let base = self.program.types.base(want);
+                        let mut value = self.convert(Conversion::Widen, value, base);
+                        value.ty = is(want);
+                        return value;
+                    }
+                    let (from, to) = (self.show(have), self.show(want));
+                    self.error(span.start, format!("{prefix}cannot assign {from} to {to}: {n} does not fit"));
+                    return Expr::error(span);
+                }
                 let (from, to) = (self.show(have), self.show(want));
                 let types = self.types();
                 if types.is_int(have) && types.is_float(want) {
@@ -607,7 +624,10 @@ impl<'a> Checker<'a> {
     fn convert(&mut self, how: Conversion, mut value: Expr, ty: TyId) -> Expr {
         let span = value.span;
         // (a name is the type it names: nothing is converted)
-        if how == Conversion::Widen && value.ty() != ty && self.types().same(value.ty(), ty) {
+        // (and a range is a fact of a value: one with another range, or
+        // with none, is the same registers)
+        let alike = |types: &super::types::Types| types.same(value.ty(), ty) || types.same(types.base(value.ty()), types.base(ty));
+        if how == Conversion::Widen && value.ty() != ty && alike(self.types()) {
             value.ty = is(ty);
             return value;
         }
@@ -1269,6 +1289,15 @@ impl<'a> Checker<'a> {
         let around = std::mem::replace(&mut self.compounding, true);
         let result = self.binary(op, target, value, span);
         self.compounding = around;
+        // The result has to fit a range the place's type carries, as in
+        // the plain `x = x op v`
+        if let (Ty::Is(given), true) = (&result.ty, self.types().bound(ty).is_some()) {
+            if !result.is_error() && self.types().is_int(*given) && !self.types().widens(*given, ty) {
+                let (from, to) = (self.show(*given), self.show(ty));
+                self.range_error(span.start, format!("cannot assign {from} to {to} (the result of '{}=')", op.text()));
+                return Expr::error(span);
+            }
+        }
         self.coerce(result, ty, "")
     }
 
@@ -1401,8 +1430,10 @@ impl<'a> Checker<'a> {
                     );
                     return Expr::error(span);
                 };
+                let operands = (self.operand(&a), self.operand(&b));
                 let (a, b) = (self.agreed(a, ty), self.agreed(b, ty));
-                self.operator(op, a, b, ty, span)
+                let value = self.operator(op, a, b, ty, span);
+                self.ranged(op, value, &operands.0, &operands.1)
             }
             (Ty::Is(concrete), Ty::Lit(set)) | (Ty::Lit(set), Ty::Is(concrete)) => {
                 let literal_first = matches!(a.ty, Ty::Lit(_));
@@ -1430,9 +1461,12 @@ impl<'a> Checker<'a> {
                 if !self.settle(&mut literal, ty) {
                     return Expr::error(span);
                 }
+                let (of_literal, of_other) = (self.operand(&literal), self.operand(&other));
                 let other = self.agreed(other, ty);
                 let (a, b) = if literal_first { (literal, other) } else { (other, literal) };
-                self.operator(op, a, b, ty, span)
+                let value = self.operator(op, a, b, ty, span);
+                let (of_a, of_b) = if literal_first { (of_literal, of_other) } else { (of_other, of_literal) };
+                self.ranged(op, value, &of_a, &of_b)
             }
         }
     }
@@ -1637,12 +1671,13 @@ impl<'a> Checker<'a> {
             self.unsupported(span, "a rotation of an integer narrower than 32 bits");
             return Expr::error(span);
         }
+        let operands = (self.operand(&a), self.operand(&b));
         let a = self.agreed(a, ty);
         let mut value = Expr { kind: ExprKind::Binary(op, Box::new(a), Box::new(b)), ty: is(ty), span };
         if !rotation && !self.fold(&mut value) {
             return Expr::error(span);
         }
-        value
+        self.ranged(op, value, &operands.0, &operands.1)
     }
 
     fn cast(&mut self, operand: ExprId, how: ast::Conversion, ty: ast::TypeId, span: Span) -> Expr {
@@ -1670,9 +1705,47 @@ impl<'a> Checker<'a> {
             return Expr::error(span);
         }
         let from = value.ty();
-        if self.types().bound(to).is_some() {
-            self.unsupported(span, "a cast to a ranged integer");
-            return Expr::error(span);
+        // A cast to a ranged type takes what a cast to its plain type
+        // takes and gives the same value, which it says is in the range
+        if let Some(below) = self.types().bound(to) {
+            let name = Some(value.span.text(self.source)).filter(|text| text.len() <= 40 && !text.contains('\n')).map(str::to_string);
+            let (shown_from, operand_end) = (self.show(value.ty()), value.span.end);
+            let base = self.program.types.base(to);
+            // No instruction saturates to a range: the type with none, then
+            // `min`, whose value has the range
+            if how == ast::Conversion::Within && self.types().is_float(from) {
+                let (written, target) = (value.span.text(self.source), self.ast.ty(ty).span.text(self.source));
+                let (shown, a_from) = (self.show(to), self.types().show_a(from));
+                let bits = self.types().int(base).map_or(32, |(bits, _)| bits);
+                let wide = if bits == 64 { "u64" } else { "u32" };
+                // (a bound that is a name or in parentheses is written again)
+                let bound =
+                    target.split_once('#').map(|(_, bound)| bound).filter(|b| b.starts_with(|c: char| c == '(' || c.is_ascii_lowercase()));
+                let most = bound.map_or_else(|| (below - 1).to_string(), |bound| format!("{bound} - 1"));
+                let narrow = if bits < 32 { format!(" as {target}") } else { String::new() };
+                let message = format!(
+                    "{written} within {shown} on {a_from} has no wasm instruction: saturate to {wide}, then to {shown}'s range, min({written} within {wide}, {most}){narrow}"
+                );
+                self.error(span.start, message);
+                return Expr::error(span);
+            }
+            let cast = self.cast_value(value, how, base, span);
+            if cast.is_error() {
+                return cast;
+            }
+            if let Some((Const::Int(n), _)) = cast.known() {
+                if n.is_negative() || n >= BigInt::from(below) {
+                    let (name, shown) = (name.unwrap_or(shown_from), self.show(to));
+                    self.error(span.start, format!("cannot cast {name} to {shown}: it is {n}, not below {below}"));
+                    return Expr::error(span);
+                }
+            }
+            // (the check of a test build fails where `as` or `to` is written)
+            let after = &self.source[operand_end as usize..span.end as usize];
+            let at = span.end - after.trim_start().len() as u32;
+            let mut cast = cast;
+            cast.ty = is(to);
+            return self.promised(cast, Some(below), at);
         }
         // A plain pointer is never 0: a cast of a constant that gives the
         // address 0 is refused, whatever the constant's type, where the
@@ -2189,6 +2262,14 @@ impl<'a> Checker<'a> {
                 });
             }
         }
+        // What a `max` is at most: the most of what its operands are
+        let widest = match builtin {
+            Builtin::Max => {
+                let types: Vec<TyId> = values.iter().map(|v| self.id_of(&v.ty)).collect();
+                Some(self.with_bounds(common, types.into_iter().zip(values.iter().map(Some))))
+            }
+            _ => None,
+        };
         let prefix = format!("{name}: ");
         let mut operands = Vec::new();
         for value in values.drain(..) {
@@ -2206,6 +2287,9 @@ impl<'a> Checker<'a> {
             if let Some(bound) = least.and_then(|n| n.to_u64()) {
                 value.ty = is(self.program.types.ranged(common, bound));
             }
+        }
+        if let (Some(widest), None) = (widest, value.known()) {
+            value.ty = is(widest);
         }
         value
     }
@@ -2440,6 +2524,9 @@ impl<'a> Checker<'a> {
             self.error(at, format!("branches have different types: {} ({fix})", shown.join(" and ")));
             return None;
         };
+        // The value keeps the largest of the members' bounds
+        let types: Vec<TyId> = members.iter().map(|m| self.id_of(&m.ty)).collect();
+        let joined = self.with_bounds(agreed, types.iter().copied().zip(members.iter().map(|m| Some(&**m))));
         for member in members.iter_mut() {
             let span = member.span;
             let value = std::mem::replace(&mut **member, Expr::error(span));
@@ -2449,7 +2536,7 @@ impl<'a> Checker<'a> {
             }
             **member = value;
         }
-        Some(is(agreed))
+        Some(is(joined))
     }
 }
 

@@ -302,7 +302,8 @@ impl<'a> Checker<'a> {
                 // and a message shows the one it is written with)
                 if laid {
                     literal_shown = Some(self.show_ty(&value.ty));
-                    self.defaulted(value, Taken::Nothing)
+                    let value = self.defaulted(value, Taken::Nothing);
+                    self.unranged(value)
                 } else {
                     value
                 }
@@ -1929,7 +1930,8 @@ impl<'a> Checker<'a> {
             }
             (None, _) => {
                 let value = self.infer(written);
-                self.defaulted(value, Taken::Any)
+                let value = self.defaulted(value, Taken::Any);
+                self.unranged(value)
             }
             // A cell of one value: a single-quoted literal is no address
             (Some(declared), Some(TyKind::Pointer { to, .. })) if one.is_some() => match self.codepoint_as_address(written, declared, "") {
@@ -3080,6 +3082,17 @@ impl<'a> Checker<'a> {
         value.ty = is(to);
         value.span = span;
         Ok(if number { self.promised(value, None, at) } else { value })
+    }
+
+    /// The value of a place that takes its type from it: of the plain
+    /// type, as a range is a fact about a value and other values will be
+    /// written to the place (reference, Ranged Integers). A named struct
+    /// is a type that was written, and keeps its ranges.
+    pub fn unranged(&self, mut value: Expr) -> Expr {
+        if let Ty::Is(ty) = value.ty {
+            value.ty = is(self.types().base(ty));
+        }
+        value
     }
 
     /// Where the `as` or `to` of a cast is written: after its operand and

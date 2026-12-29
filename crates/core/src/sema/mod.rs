@@ -7,6 +7,7 @@ mod expr;
 pub mod hir;
 mod memory;
 mod nested;
+mod proof;
 mod size;
 pub mod types;
 mod values;

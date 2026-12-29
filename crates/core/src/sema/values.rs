@@ -14,6 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
 
 use super::check::{Checker, Symbol, TypeState};
@@ -401,6 +402,63 @@ impl<'a> Checker<'a> {
         self.sized(ty, span)
     }
 
+    /// `u32#N`: the bound is a constant, a number, a name or an expression
+    /// in parentheses, of at least 1 and at most the values the type has.
+    pub fn ranged_type(&mut self, prim: TyId, name: &str, bound: &ast::Bound, span: Span) -> TyId {
+        let Some((bits, false)) = self.types().int(prim) else {
+            self.unsupported(span, "this ranged integer");
+            return TyId::ERROR;
+        };
+        // (a number is said of the type, and what is computed where it is
+        // written)
+        let (value, at, named) = match bound {
+            ast::Bound::Number(n) => (self.infer(*n), span.start, None),
+            ast::Bound::Name(named) => (self.name(named), named.span.start, Some(named)),
+            ast::Bound::Expr(e) => {
+                let named = match &self.ast.expr(*e).kind {
+                    ast::ExprKind::Ident(named) => Some(named),
+                    _ => None,
+                };
+                (self.infer(*e), self.ast.expr(*e).span.start, named)
+            }
+        };
+        let hint = |checker: &mut Self| named.map_or(String::new(), |named| checker.parameter_named_hint(named));
+        let bound = match Self::number_of(&value) {
+            _ if value.is_error() => {
+                if std::mem::take(&mut self.unsaid) {
+                    let hint = hint(self);
+                    self.error(at, format!("range bound must be a compile-time constant{hint}"));
+                }
+                return TyId::ERROR;
+            }
+            Some(Const::Int(n)) => n,
+            Some(Const::Float(_) | Const::Bool(_)) => {
+                let shown = self.show_ty(&value.ty);
+                self.error(at, format!("range bound must be an integer: it is {shown}"));
+                return TyId::ERROR;
+            }
+            None => {
+                let hint = hint(self);
+                self.error(at, format!("range bound must be a compile-time constant{hint}"));
+                return TyId::ERROR;
+            }
+        };
+        let all = BigInt::from(1u128 << bits);
+        if bound < BigInt::from(1) {
+            self.error(at, format!("range bound must be at least 1: {name}#{bound} has no values"));
+            return TyId::ERROR;
+        }
+        if bound > all {
+            self.error(at, format!("range bound {bound} is too large for {name}, which has {all} values"));
+            return TyId::ERROR;
+        }
+        // (with all of its values it is the type)
+        match bound.to_u64() {
+            Some(bound) if BigInt::from(bound) < all => self.program.types.ranged(prim, bound),
+            _ => prim,
+        }
+    }
+
     /// The number a length, a count or an index is written as: a literal's
     /// one value, or a constant's that nothing runs for.
     fn number_of(value: &Expr) -> Option<Const> {
@@ -419,6 +477,10 @@ impl<'a> Checker<'a> {
     /// given where the program is compiled.
     fn parameter_hint(&mut self, len: ExprId) -> String {
         let ast::ExprKind::Ident(name) = &self.ast.expr(len).kind else { return String::new() };
+        self.parameter_named_hint(name)
+    }
+
+    fn parameter_named_hint(&mut self, name: &ast::Name) -> String {
         let ty = match self.signature_param(&name.text).map(|param| &param.kind) {
             Some(ast::ParamKind::Value { ty, .. }) => self.ast.ty(*ty).span.text(self.source).to_string(),
             _ => match self.lookup_local(&name.text, name.span.start) {
@@ -1790,7 +1852,8 @@ impl<'a> Checker<'a> {
         let agreed =
             bases.iter().copied().find(|&ty| holds_all(ty) && fits(ty)).or_else(|| bases.iter().copied().find(|&ty| holds_all(ty)));
         match agreed {
-            Some(agreed) => Ok(agreed),
+            // (with the largest of the members' bounds)
+            Some(agreed) => Ok(self.with_bounds(agreed, members.iter().copied())),
             None if elements && members.iter().all(|&(ty, _)| types.is_number(ty) || literal(ty).is_some()) => {
                 let shown = type_names(members.iter().map(|&(ty, _)| types.show(ty)).collect());
                 let at = members[0].1.map_or(0, |site| site.span.start);
