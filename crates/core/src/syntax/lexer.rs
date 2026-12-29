@@ -250,7 +250,12 @@ fn scan_number(source: &str, start: usize, after_dot: bool) -> (usize, Tok, Opti
     };
     let dec = |b: u8| b.is_ascii_digit();
     let digit_at = |i: usize| bytes.get(i).is_some_and(u8::is_ascii_digit);
-    let tail_at = |i: usize| bytes.get(i).is_some_and(|&b| is_ident_char(b));
+    // What a number does not end before: a letter of any script, a digit or _
+    let tail = |i: usize| match source.get(i..).and_then(|rest| rest.chars().next()) {
+        Some(c) if c.is_ascii_alphanumeric() || c == '_' || (!c.is_ascii() && c.is_alphabetic()) => c.len_utf8(),
+        _ => 0,
+    };
+    let tail_at = |i: usize| tail(i) > 0;
     let whole = run(start, dec);
     if after_dot {
         return (whole, Tok::Int, None);
@@ -299,7 +304,9 @@ fn scan_number(source: &str, start: usize, after_dot: bool) -> (usize, Tok, Opti
         end += 1 + usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
         end = run(end, dec);
     }
-    end = run(end, is_ident_char);
+    while tail_at(end) {
+        end += tail(end);
+    }
     let text = &source[start..end];
     let digits_then = |from: usize, ok: fn(u8) -> bool| {
         let i = run(from, ok);

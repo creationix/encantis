@@ -114,7 +114,66 @@ pub fn parse_rule(source: &str, rule: Rule) -> Result<Ast, SyntaxError> {
         let message = format!("nested more than {MAX_NESTING} deep: {NESTING_LIMIT}");
         return Err(SyntaxError { span: Span::new(at as u32, at as u32), message });
     }
+    parse_words(source, rule, &[]).map_err(|failure| failure.error)
+}
+
+/// A source that does not parse: the error, the place the parser came to,
+/// and the word that starts there, if one does.
+struct Failure {
+    error: SyntaxError,
+    at: u32,
+    word: Option<Span>,
+}
+
+/// Parses a source, and where it fails at a word that starts with a shorter
+/// one, says what the grammar says, which reads no tokens: it reads the
+/// shorter word where that could stand. A keyword is read and then refused,
+/// as a longer name goes on (`defer` where `def` could stand fails after
+/// `def`), and the name of a number type is read as that type (`u32as u8`
+/// is `u32 as u8`). `cuts` are the places where a word is read as two.
+fn parse_words(source: &str, rule: Rule, cuts: &[usize]) -> Result<Ast, Failure> {
+    let failure = match parse_once(source, rule, cuts) {
+        Ok(ast) => return Ok(ast),
+        Err(failure) => failure,
+    };
+    let Some(word) = failure.word.filter(|_| cuts.len() < 3) else { return Err(failure) };
+    let text = word.text(source);
+    // (the x of x"..." is a name, and the string comes after it)
+    let string = text.starts_with("x\"") || text.starts_with("b\"");
+    if !string && !text.bytes().all(is_ident_char) {
+        return Err(failure);
+    }
+    let lengths = if string { 1..2 } else { 1..text.len() };
+    for length in lengths.rev() {
+        let start = &text[..length];
+        let keyword = Kw::of(start).is_some() || CLASSES.contains(&start) || matches!(start, "test" | "assert" | "brand");
+        if !keyword && !is_primitive(start) && !string {
+            continue;
+        }
+        let cut = word.start as usize + length;
+        let mut apart = cuts.to_vec();
+        apart.push(cut);
+        let read = parse_words(source, rule, &apart);
+        if read.as_ref().is_err_and(|apart| apart.at <= word.start) {
+            // (it could not stand there)
+            continue;
+        }
+        if !keyword {
+            return read;
+        }
+        let at = cut as u32;
+        let error = match advice::advise(source, cut, &Tried::default()) {
+            Some(advice) => SyntaxError { span: Span::new(advice.at as u32, advice.at as u32), message: advice.sentence },
+            None => SyntaxError { span: Span::new(at, at), message: "Expected not an identChar".to_string() },
+        };
+        return Err(Failure { error, at, word: None });
+    }
+    Err(failure)
+}
+
+fn parse_once(source: &str, rule: Rule, cuts: &[usize]) -> Result<Ast, Failure> {
     let mut p = Parser::new(source);
+    p.cut(cuts);
     let parsed = match rule {
         Rule::Module => p.module(),
         Rule::Expr => p.expr().map(|_| ()),
@@ -125,10 +184,15 @@ pub fn parse_rule(source: &str, rule: Rule) -> Result<Ast, SyntaxError> {
     let done = parsed.and_then(|()| if p.kind() == Tok::Eof { Ok(()) } else { p.fail("end of input") });
     match done {
         Ok(()) if p.fatal.is_none() => match p.first_refused() {
-            Some(refused) => Err(refused),
+            Some(error) => Err(Failure { at: error.span.start, error, word: None }),
             None => Ok(p.ast),
         },
-        _ => Err(p.error()),
+        _ => {
+            let at = p.furthest;
+            let starts = |t: &&Token| t.span.start == at && matches!(t.kind, Tok::Ident | Tok::Kw(_) | Tok::Str | Tok::HexStr | Tok::Error);
+            let word = if p.fatal.is_some() { None } else { p.tokens.iter().find(starts).map(|t| t.span) };
+            Err(Failure { error: p.error(), at, word })
+        }
     }
 }
 
@@ -204,6 +268,34 @@ pub fn is_primitive(name: &str) -> bool {
 }
 
 impl<'a> Parser<'a> {
+    /// Reads each word that a cut is inside of as two: what stands before
+    /// the cut, and the rest.
+    fn cut(&mut self, cuts: &[usize]) {
+        for &cut in cuts {
+            let inside = |t: &Token| (t.span.start as usize) < cut && cut < t.span.end as usize;
+            let Some(index) = self.tokens.iter().position(inside) else { continue };
+            let whole = self.tokens[index].clone();
+            let mut parts = Vec::new();
+            for (from, to) in [(whole.span.start as usize, cut), (cut, whole.span.end as usize)] {
+                let Some(text) = self.source.get(from..to) else { return };
+                for mut part in lex(text) {
+                    if part.kind != Tok::Eof {
+                        part.span = Span::new(part.span.start + from as u32, part.span.end + from as u32);
+                        part.fails_at += from as u32;
+                        part.joined = true;
+                        part.newline_before = false;
+                        parts.push(part);
+                    }
+                }
+            }
+            if let Some(first) = parts.first_mut() {
+                first.joined = whole.joined;
+                first.newline_before = whole.newline_before;
+            }
+            self.tokens.splice(index..index + 1, parts);
+        }
+    }
+
     fn new(source: &'a str) -> Parser<'a> {
         Parser {
             source,
@@ -326,13 +418,24 @@ impl<'a> Parser<'a> {
     /// wrong.
     fn miss(&mut self, what: &'static str) {
         let token = self.tok();
+        let text = token.span.text(self.source);
         let quoted = token.kind == Tok::Error && token.fails_at > token.span.start;
         let read = match what {
             "an expression" => true,
-            "a string" => !token.span.text(self.source).starts_with('\''),
+            "a string" => !text.starts_with('\''),
             _ => false,
         };
-        let at = if quoted && !read { token.span.start } else { self.here() };
+        // The b or x a word starts with is the start of a string where one
+        // is due: what is wrong comes after that letter
+        let letter =
+            what == "a string" && matches!(token.kind, Tok::Ident | Tok::Kw(_)) && (text.starts_with('x') || text.starts_with('b'));
+        let at = if letter {
+            token.span.start + 1
+        } else if quoted && !read {
+            token.span.start
+        } else {
+            self.here()
+        };
         self.miss_at(at, what);
     }
     /// Notes what could have stood at a place inside this token: after the
@@ -629,8 +732,15 @@ impl<'a> Parser<'a> {
         if !named {
             // (a string that does not read is read as far as it goes)
             let next = self.tok_at(1);
-            let string = next.kind == Tok::Error && !next.span.text(self.source).starts_with('\'');
-            let at = if string { next.fails_at } else { next.span.start };
+            let text = next.span.text(self.source);
+            let at = if next.kind == Tok::Error && !text.starts_with('\'') {
+                next.fails_at
+            } else if matches!(next.kind, Tok::Ident | Tok::Kw(_)) && (text.starts_with('x') || text.starts_with('b')) {
+                // (the letter a string may start with)
+                next.span.start + 1
+            } else {
+                next.span.start
+            };
             self.miss_at(at, "a string");
         }
         named
@@ -1156,7 +1266,13 @@ impl<'a> Parser<'a> {
                 let text = self.text().to_string();
                 let name = Name { text, span: self.bump() };
                 let mut bound = None;
-                if UNSIGNED.contains(&name.text.as_str()) && self.at(P::Hash) && self.tok().joined && self.tok_at(1).joined {
+                let ranged = UNSIGNED.contains(&name.text.as_str()) && self.at(P::Hash) && self.tok().joined;
+                if ranged && !self.tok_at(1).joined {
+                    // The bound is written right after the #
+                    let end = self.span().end;
+                    self.miss_at(end, "a bound: a decimal number, a name, or an expression in parentheses");
+                }
+                if ranged && self.tok_at(1).joined {
                     self.bump();
                     bound = Some(match self.kind() {
                         Tok::P(P::LParen) => {
@@ -1180,6 +1296,11 @@ impl<'a> Parser<'a> {
                 Ok(self.new_type(TypeKind::Prim { name, bound }, self.since(start)))
             }
             Tok::TypeIdent => self.named_type(),
+            Tok::P(P::Coalesce | P::StarEq) => {
+                // (the ? of ?? and the * of *= start a type, which is due after them)
+                self.miss_at(start.start + 1, "a type");
+                Err(Fail)
+            }
             _ => self.fail("a type"),
         }
     }
@@ -2001,8 +2122,12 @@ impl<'a> Parser<'a> {
             Tok::P(P::LBracket) => {
                 self.bump();
                 self.nested(|p| {
-                    if p.at(P::RBracket) {
-                        p.bump();
+                    // (an array of nothing may have its comma: [,])
+                    if p.at(P::RBracket) || p.at(P::Comma) {
+                        if p.at(P::Comma) {
+                            p.bump();
+                        }
+                        p.expect(P::RBracket)?;
                         return p.new_expr(ExprKind::Array(Vec::new()), p.since(start), &[]);
                     }
                     let first = p.expr()?;
