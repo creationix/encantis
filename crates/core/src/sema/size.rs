@@ -710,6 +710,11 @@ fn find_in_expr(e: &Expr, spans: &[Span], found: &mut Option<TyId>) {
             find_in_expr(base, spans, found);
             find_in_expr(index, spans, found);
         }
+        ExprKind::Checked { of, index, fallback, .. } => {
+            find_in_expr(of, spans, found);
+            find_in_expr(index, spans, found);
+            find_in_expr(fallback, spans, found);
+        }
         ExprKind::Cell { stores, .. } => {
             for (_, value) in stores {
                 find_in_expr(value, spans, found);

@@ -249,6 +249,7 @@ fn expr_has_assert(e: &Expr) -> bool {
         ExprKind::Call(_, args) | ExprKind::Builtin(_, args) => args.iter().any(expr_has_assert),
         ExprKind::At { address: a, .. } | ExprKind::Offset { base: a, .. } => expr_has_assert(a),
         ExprKind::Move { base, index, .. } => expr_has_assert(base) || expr_has_assert(index),
+        ExprKind::Checked { of, index, fallback, .. } => expr_has_assert(of) || expr_has_assert(index) || expr_has_assert(fallback),
         ExprKind::Cell { stores, .. } => stores.iter().any(|(_, value)| expr_has_assert(value)),
         ExprKind::Error | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Data(_) | ExprKind::Stored => false,
     }
@@ -491,6 +492,15 @@ impl<'a> FuncLower<'a> {
             self.slots.push(Slot { name, ty, order: (1, at, n), declared: false });
         }
         n
+    }
+
+    /// A local named after the place in the source that needs it: the one
+    /// of that name where the place has it already.
+    fn named_local(&mut self, name: String, ty: ValType, at: u32) -> u32 {
+        match self.slots.iter().position(|slot| !slot.declared && slot.name == name) {
+            Some(n) => n as u32,
+            None => self.kept_local(name, ty, at),
+        }
     }
 
     /// The number of a function the compiler adds.
@@ -1147,7 +1157,14 @@ impl<'a> FuncLower<'a> {
                                 out.push(Instr::Op(if signed { Op::I64ExtendI32S } else { Op::I64ExtendI32U }, Vec::new()))
                             }
                             (Some(ValType::F32), Some(ValType::F64)) => out.push(Instr::Op(Op::F64PromoteF32, Vec::new())),
-                            _ => {}
+                            // (a pointer to an array, for a slice: its length beside it)
+                            _ => {
+                                if let (Some(len), TyKind::Slice { .. }) =
+                                    (self.program.types.pointed_len(from), self.program.types.kind(to))
+                                {
+                                    out.push(Instr::I32Const(len as i32));
+                                }
+                            }
                         }
                     }
                     let regs = self.registers(target);
@@ -1450,6 +1467,7 @@ impl<'a> FuncLower<'a> {
             Binary(_, a, b) | ShrExact(a, b) | Compare(_, a, b) | And(a, b) | Or(a, b) | After(a, b) => expr(a) || expr(b),
             At { address: a, .. } | Offset { base: a, .. } => expr(a),
             Move { base, index, .. } => expr(base) || expr(index),
+            Checked { of, index, fallback, .. } => expr(of) || expr(index) || expr(fallback),
             Cell { stores, .. } => stores.iter().any(|(_, value)| expr(value)),
             Error | Const(_) | Local(_) | Global(_) | Size(_) | Data(_) | Stored => false,
         }
@@ -1644,6 +1662,9 @@ impl<'a> FuncLower<'a> {
                 None => unreachable!("a place is read where it is stored to"),
             },
             ExprKind::Move { base, index, size, back } => (self.moved(base, index, *size, *back), true),
+            ExprKind::Checked { of, index, len, size, fallback, place } => {
+                (self.checked(e, of, index, *len, *size, fallback, *place), true)
+            }
             // (the address is added as it is written: `&p.x` wraps, where a
             // load takes the offset as its own)
             ExprKind::Offset { base, offset } => {

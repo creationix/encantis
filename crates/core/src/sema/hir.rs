@@ -64,6 +64,10 @@ pub struct Datum {
     pub name: Option<String>,
     /// Where it is written
     pub span: Span,
+    /// Its turn among the data: counted where it is made, and for a
+    /// string where it meets the type of its place. Data is laid out in
+    /// this order.
+    pub order: u32,
 }
 
 /// Bytes of data, as they are written: a repeat is not written out, and
@@ -226,6 +230,22 @@ pub struct Expr {
 impl Expr {
     /// The concrete type: every expression has one once its statement is
     /// checked.
+    /// Whether this is a literal laid out in a cell of its own, with
+    /// parts stored when it is evaluated: its address, or the slice of
+    /// it. Among the stores of a cell it is in, it is evaluated for
+    /// those stores alone: its address is in the cell already.
+    pub fn is_inner_cell(&self) -> bool {
+        match &self.kind {
+            ExprKind::Cell { stores, .. } => !stores.is_empty(),
+            ExprKind::Tuple { parts, literal: None, .. } => {
+                parts.len() == 2
+                    && matches!(&parts[0].kind, ExprKind::Cell { stores, .. } if !stores.is_empty())
+                    && parts[1].constant().is_some()
+            }
+            _ => false,
+        }
+    }
+
     /// The expression and every expression it is computed from, the
     /// values of the blocks of an `if` among them.
     pub fn each<'e>(&'e self, visit: &mut dyn FnMut(&'e Expr)) {
@@ -240,6 +260,11 @@ impl Expr {
             ExprKind::Move { base, index, .. } => {
                 base.each(visit);
                 index.each(visit);
+            }
+            ExprKind::Checked { of, index, fallback, .. } => {
+                of.each(visit);
+                index.each(visit);
+                fallback.each(visit);
             }
             ExprKind::Cell { stores, .. } => stores.iter().for_each(|(_, value)| value.each(visit)),
             ExprKind::Tuple { parts, .. } => parts.iter().for_each(|part| part.each(visit)),
@@ -379,6 +404,18 @@ pub enum ExprKind {
         index: Box<Expr>,
         size: u32,
         back: bool,
+    },
+    /// `xs[i] ?? v`: the element of `of` at `index` where that is below
+    /// its length, and else `fallback`. `of` is a slice, or the address of
+    /// an array of `len` elements of `size` bytes each. Of a `place` it is
+    /// the address of the one or the other, and `fallback` is an address.
+    Checked {
+        of: Box<Expr>,
+        index: Box<Expr>,
+        len: Option<u32>,
+        size: u32,
+        fallback: Box<Expr>,
+        place: bool,
     },
     /// The address `offset` bytes on from `base`: `&p.x`
     Offset {

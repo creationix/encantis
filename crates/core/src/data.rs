@@ -462,6 +462,7 @@ impl Laying<'_> {
             stack.push((id, true));
             let mut named = Vec::new();
             self.program.data[index].bytes.named(&mut named);
+            named.sort_by_key(|inner| self.program.data.get(inner.0 as usize).map_or(0, |datum| datum.order));
             for inner in named.into_iter().rev() {
                 if (inner.0 as usize) < self.done.len() && !self.done[inner.0 as usize] {
                     stack.push((inner, false));
@@ -533,12 +534,15 @@ pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>
             }
         }
     }
+    let mut turns: Vec<usize> = (0..data.len()).collect();
+    turns.sort_by_key(|&i| data[i].order);
     for late in [false, true] {
         if late && !tests {
             break;
         }
         for first in [true, false] {
-            for (i, datum) in data.iter().enumerate() {
+            for &i in &turns {
+                let datum = &data[i];
                 if live[i] && datum.late == late && datum.first == first && laying.errors.is_empty() {
                     laying.lay(DataId(i as u32));
                 }

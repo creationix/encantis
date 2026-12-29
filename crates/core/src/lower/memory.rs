@@ -139,6 +139,75 @@ fn sets_local_of(code: &[Instr], address: &Instr) -> bool {
     found
 }
 
+/// Whether `second` can be evaluated before `first` for the same values:
+/// `first` does nothing else and cannot trap, and `second` changes nothing
+/// that it reads.
+fn commutes(first: &Instr, second: &[Instr]) -> bool {
+    is_droppable(first) && !alters(second, first)
+}
+
+/// Whether `code` can change what `read` gives, as far as that is locals
+/// and globals: by setting one it reads, or, where it reads a global, by a
+/// call.
+fn alters(code: &[Instr], read: &Instr) -> bool {
+    if sets_local_of(code, read) {
+        return true;
+    }
+    let mut globals = Vec::new();
+    read.walk(&mut |i| {
+        if let Instr::GlobalGet(n) = i {
+            globals.push(*n);
+        }
+    });
+    if globals.is_empty() {
+        return false;
+    }
+    let mut found = false;
+    for instr in code {
+        instr.walk(&mut |i| {
+            found |= match i {
+                Instr::Call(..) => true,
+                Instr::GlobalSet(n, _) | Instr::GlobalTake(n) => globals.contains(n),
+                _ => false,
+            }
+        });
+    }
+    found
+}
+
+/// Whether a slice's two values are read from one place in memory, its
+/// address and then its length 4 bytes on.
+fn is_slice_in_memory(ptr: &Instr, len: &Instr) -> bool {
+    match (ptr, len) {
+        (Instr::Mem(MemOp::I32Load, at, a), Instr::Mem(MemOp::I32Load, next, b)) => {
+            *next == at.wrapping_add(4)
+                && a.len() == 1
+                && b.len() == 1
+                && is_repeatable(&a[0])
+                && format!("{:?}", a[0]) == format!("{:?}", b[0])
+        }
+        _ => false,
+    }
+}
+
+/// The address of an element. A known index is a known number of bytes
+/// on, and an add of them, not the offset of a load: the address wraps at
+/// 32 bits, where a load at an offset past them traps.
+pub(super) fn element_at(ptr: Instr, index: Instr, size: u32) -> Instr {
+    match index {
+        Instr::I32Const(n) if n >= 0 => {
+            let bytes = (n as u32).wrapping_mul(size);
+            match ptr {
+                Instr::I32Const(start) if start >= 0 => Instr::I32Const(start.wrapping_add(bytes as i32)),
+                ptr if bytes == 0 => ptr,
+                ptr => Instr::op2(Op::I32Add, ptr, Instr::I32Const(bytes as i32)),
+            }
+        }
+        index if size == 1 => Instr::op2(Op::I32Add, ptr, index),
+        index => Instr::op2(Op::I32Add, ptr, Instr::op2(Op::I32Mul, index, Instr::I32Const(size as i32))),
+    }
+}
+
 /// A place as an address of its own, as a copy or a fill takes it.
 fn address_of(base: Instr, offset: u32) -> Instr {
     match (offset, &base) {
@@ -287,6 +356,94 @@ impl FuncLower<'_> {
         Instr::op2(op, base, bytes)
     }
 
+    /// `xs[i] ?? v` (`ExprKind::Checked`): the object and the index are
+    /// each evaluated once, in that order, whatever the test says. A part
+    /// is read where it is used, the address after the test, where that
+    /// changes nothing; any other is held in a local of the place's name.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn checked(
+        &mut self,
+        e: &Expr,
+        of: &Expr,
+        index: &Expr,
+        len: Option<u32>,
+        size: u32,
+        fallback: &Expr,
+        place: bool,
+    ) -> Instr {
+        let at = e.span.start;
+        let ty = e.ty();
+        let result = if place { vec![ValType::I32] } else { self.types_of(ty) };
+        let otherwise = if place { vec![self.address(fallback)] } else { self.values(fallback) };
+        let index = self.kept(index);
+        let object = self.values(of);
+        let parts = match len {
+            Some(len) => Some((object[0].clone(), Instr::I32Const(len as i32))),
+            None if self.split(&object, 2) => Some((object[0].clone(), object[1].clone())),
+            None => None,
+        };
+        let (keep_ptr, keep_len) = match &parts {
+            Some((ptr, len)) => {
+                // (a slice in memory is beside its length, so reading that
+                // traps where reading it would)
+                let beside = is_slice_in_memory(ptr, len) && is_repeatable(&index);
+                let after = [len.clone(), index.clone()];
+                let keep_ptr = !(beside || commutes(ptr, &after));
+                let keep_len = !(commutes(len, std::slice::from_ref(&index))
+                    || commutes(&index, std::slice::from_ref(len))
+                    || (is_repeatable(len) && is_repeatable(&index)));
+                (keep_ptr, keep_len)
+            }
+            None => (true, true),
+        };
+        let simple = matches!(index, Instr::LocalGet(_) | Instr::I32Const(_));
+        let keep_idx = !(simple && !sets_local_of(&object, &index));
+        let local =
+            |keep: bool, part: &str, lower: &mut Self| keep.then(|| lower.named_local(format!("__coal_{part}_{at}"), ValType::I32, at));
+        let idx_local = local(keep_idx, "idx", self);
+        let ptr_local = local(keep_ptr, "ptr", self);
+        let len_local = local(keep_len, "len", self);
+        let mut setup = Vec::new();
+        let (ptr, len) = match parts {
+            Some((ptr, len)) => {
+                let mut hold = |local: Option<u32>, value: Instr| match local {
+                    Some(local) => {
+                        setup.push(Instr::LocalSet(local, Box::new(value)));
+                        Instr::LocalGet(local)
+                    }
+                    None => value,
+                };
+                let ptr = hold(ptr_local, ptr);
+                (ptr, hold(len_local, len))
+            }
+            // (a slice that is computed, on the stack)
+            None => {
+                let (ptr, len) = (ptr_local.unwrap_or(0), len_local.unwrap_or(0));
+                setup.extend(object);
+                setup.push(Instr::LocalTake(len));
+                setup.push(Instr::LocalTake(ptr));
+                (Instr::LocalGet(ptr), Instr::LocalGet(len))
+            }
+        };
+        let (tested, index) = match idx_local {
+            Some(local) => (Instr::LocalTee(local, Box::new(index)), Instr::LocalGet(local)),
+            None => (index.clone(), index),
+        };
+        let fits = Instr::op2(Op::I32LtU, tested, len);
+        let address = element_at(ptr, index, size);
+        let then = if place { vec![address] } else { self.load(ty, address, 0) };
+        let test = Instr::If { label: None, result: result.clone(), cond: Box::new(fits), then, otherwise };
+        if setup.is_empty() {
+            return test;
+        }
+        setup.push(test);
+        if place {
+            Instr::Block { label: String::new(), result, body: setup }
+        } else {
+            Instr::Seq(result.len() as u32, setup)
+        }
+    }
+
     /// A literal laid out in memory: its parts that are computed are
     /// stored, and its address is the value.
     pub(super) fn cell(&mut self, data: hir::DataId, stores: &[(u32, Expr)]) -> Instr {
@@ -294,6 +451,19 @@ impl FuncLower<'_> {
         let mut body = Vec::new();
         // (each part's address is the cell's, that many bytes on)
         for (offset, value) in stores {
+            // (a cell inside this one stores its own parts, and its
+            // address is here already)
+            if value.is_inner_cell() {
+                let mut inner = self.values(value);
+                let count = inner.len();
+                inner.extend((0..count).map(|_| Instr::Drop));
+                if count == 1 {
+                    body.extend(inner);
+                } else {
+                    body.push(Instr::Block { label: String::new(), result: Vec::new(), body: inner });
+                }
+                continue;
+            }
             self.store_value(value.ty(), |_| Instr::I32Const(address.wrapping_add(*offset as i32)), 0, value, &mut body);
         }
         body.push(Instr::I32Const(address));

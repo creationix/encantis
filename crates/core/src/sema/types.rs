@@ -411,6 +411,8 @@ impl Types {
         self.intern(TyKind::Terminated { elem })
     }
     pub fn slice(&mut self, mutable: bool, of: TyId) -> TyId {
+        // (its address is a many-pointer of the type's own)
+        self.many(mutable, of);
         let plain = self.intern(TyKind::Slice { mutable: false, of });
         if mutable {
             self.intern(TyKind::Slice { mutable, of })
@@ -456,6 +458,26 @@ impl Types {
         false
     }
 
+    /// The many-pointer type to an element, where the program has it.
+    pub fn many_of(&self, mutable: bool, to: TyId) -> Option<TyId> {
+        self.ids.get(&TyKind::Many { mutable, to }).copied()
+    }
+
+    /// Whether a type holds an address that is no slice's: no value of it
+    /// can be written without one.
+    pub fn needs_address(&self, ty: TyId) -> bool {
+        let mut todo = vec![ty];
+        while let Some(ty) = todo.pop() {
+            match self.kind(ty) {
+                TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } => return true,
+                TyKind::Tuple(fields) => todo.extend(fields.iter().map(|f| f.ty)),
+                TyKind::Array { elem, .. } => todo.push(*elem),
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// Whether what lies in memory as a `from` is read as a `to` where it
     /// lies: the same bytes, and every value of the one a value of the
     /// other. Where it is `written` too, the two are one type.
@@ -479,6 +501,25 @@ impl Types {
     }
 
     /// Whether a slice is in the type, behind a pointer or not.
+    /// Whether a value of the type has a bool among its parts.
+    pub fn holds_bool(&self, ty: TyId) -> bool {
+        let mut todo = vec![ty];
+        let mut seen = 0;
+        while let Some(ty) = todo.pop() {
+            seen += 1;
+            if seen > 4096 {
+                return false;
+            }
+            match self.kind(ty) {
+                TyKind::Bool => return true,
+                TyKind::Array { elem, .. } => todo.push(*elem),
+                TyKind::Tuple(fields) => todo.extend(fields.iter().take(64).map(|f| f.ty)),
+                _ => {}
+            }
+        }
+        false
+    }
+
     pub fn holds_slice(&self, ty: TyId) -> bool {
         let mut todo = vec![ty];
         let mut seen = 0;

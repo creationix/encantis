@@ -273,6 +273,19 @@ pub(super) struct Checker<'a> {
     pub cast_place: Option<u32>,
     /// While the length of an array type is computed: where it is written
     pub in_length: Option<u32>,
+    /// The index of the element an assignment writes, while its place is read
+    pub writing: Option<ExprId>,
+    /// How many turns among the data are taken
+    pub data_order: u32,
+    /// The strings that have met the type of their place
+    pub met: HashSet<hir::DataId>,
+    /// The value being read is an `if` that is the value of a branch
+    pub branch_tail: bool,
+    /// The branches being agreed are those of such an `if`
+    pub nested_branches: bool,
+    /// The types of its branches, where they did not agree: the `if`
+    /// around it says so, of all of them
+    pub disagreed: Option<Vec<String>>,
     /// The global whose value is being checked: its name and its type as written
     pub global_value: Option<(String, Option<String>)>,
 }
@@ -320,6 +333,12 @@ impl<'a> Checker<'a> {
             open_cells: Default::default(),
             sig_params: Vec::new(),
             in_length: None,
+            writing: None,
+            data_order: 0,
+            met: HashSet::new(),
+            branch_tail: false,
+            nested_branches: false,
+            disagreed: None,
             cast_place: None,
             in_data: false,
             laid_in: None,
@@ -1159,7 +1178,7 @@ impl<'a> Checker<'a> {
             match (ty, declared) {
                 // A global that holds an address may have no value: it is
                 // 0 until the program sets it
-                (Some(_), Some(declared)) if declared != TyId::ERROR && self.types().holds_address(declared) => {
+                (Some(_), Some(declared)) if declared != TyId::ERROR && self.types().needs_address(declared) => {
                     self.globals[id.0 as usize].ty = declared;
                     let zeros = self
                         .types()
