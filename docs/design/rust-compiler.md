@@ -60,10 +60,10 @@ Bytes are compared with the TypeScript compiler's, so the order of locals is par
 ## How it is checked
 
 - **The spec.** `crates/tools` reads the cases the TypeScript spec runner reads (`spec/*.md` and the marked regions of the reference, the tutorial and the devlog) and holds each to its expectation: the errors, in order; valid wasm; `same-wasm` twins byte for byte; every `test` run.
-- **The ratchet.** `crates/tools/passing.txt` lists the cases that pass, each by its file and a hash of its source. `cargo test` fails when one of them stops passing. `spec --update` rewrites the list when more pass.
+- **The ratchet.** `crates/tools/passing.txt` lists the cases that pass, each by its file and a hash of its source. `cargo test` fails when one of them stops passing. An example that is edited is a new case under a new key, so the test also counts: a file never has fewer passing cases than the list has for it. `spec --update` rewrites the list when more pass, or when a case is taken out on purpose, and the list's diff shows what it loses.
 - **The TypeScript compiler.** `spec --cases | bun crates/tools/oracle.ts > oracle.jsonl` asks the TypeScript compiler about every case, and `spec --diff oracle.jsonl` compares: the same errors, at the same places, and for a module that builds, the same bytes. A difference is a bug of the Rust compiler or a decision; a decision is listed in `crates/tools/differs.txt` with why, and anything else fails CI.
 - **Bad input.** `no_text_panics` feeds every case cut short and spliced, and programs nested as deep as text allows, through the whole compiler: an error, never a panic.
-- **Syntax errors.** `spec --syntax oracle.jsonl` compares what both parsers say of every case: both read it, or both refuse it with the same sentence at the same place.
+- **Syntax errors.** `spec --syntax oracle.jsonl` compares what both parsers say of every case: both read it, or both refuse it with the same sentence at the same place. Both comparisons fail on a case the oracle has no answer for, so one that is cut short or that the TypeScript compiler threw on does not pass for the same.
 - **Limits.** `crates/tools/tests/limits.rs` holds each limit the compiler sets at its edge.
 
 Heavy runs (a full build, the tests, the comparison) are made on a build machine, not on a laptop: the first build compiles `wasmtime`.
@@ -77,6 +77,7 @@ Heavy runs (a full build, the tests, the comparison) are made on a build machine
 - **`wasmtime` runs the tests**, on one instance as the reference says, with a fuel bound for each test.
 - **The compiler is given its stack.** It walks a program as deep as the program nests, 2000 at most, and needs under a tenth of `encantis_core::STACK` (64 MiB) for that built optimized, and under half built without. The core starts no thread, so what runs it gives it a thread of that size (`encantis_cli::with_stack`), or a wasm stack of it: the stack a system starts a program with, as little as 1 MiB, does not matter.
 - **An error in a `def`'s value is said once**, where the `def` is. The TypeScript compiler puts the value in at each use and says the error again there.
+- **A constant converted to another type is one constant**, however the conversion is written. `(0.1:f32):f64` is `(f64.const 0.10000000149011612)`, as `(0.1:f32) to f64` is in both compilers and as `(5:i32):i64` is `(i64.const 5)`. The TypeScript compiler writes the widening of a float constant that a type annotation asks for as `(f64.promote_f32 (f32.const ...))`.
 - **A loop owns its condition and its count**: a `break` there leaves the loop, and a `continue` in a count computes the count again.
 
 ## Milestones

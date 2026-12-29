@@ -39,10 +39,11 @@ fn nesting_of(i: &Instr) -> u32 {
         Instr::Op(_, args) | Instr::Call(_, args) => nesting(args),
         Instr::Block { body, .. } | Instr::Loop { body, .. } => 1 + nesting(body),
         Instr::Seq(_, body) => nesting(body),
-        Instr::If { cond, then, otherwise, .. } => 1 + nesting_of(cond).max(nesting(then)).max(nesting(otherwise)),
+        // (a condition is written before its `if`, not in it)
+        Instr::If { cond, then, otherwise, .. } => nesting_of(cond).max(1 + nesting(then).max(nesting(otherwise))),
         // The kth test is in the else of the one before: k ifs deep
         Instr::Chain { arms, otherwise, .. } => {
-            let inner = arms.iter().enumerate().map(|(k, (cond, then))| k as u32 + 1 + nesting_of(cond).max(nesting(then)));
+            let inner = arms.iter().enumerate().map(|(k, (cond, then))| k as u32 + nesting_of(cond).max(1 + nesting(then)));
             inner.max().unwrap_or(0).max(arms.len() as u32 + nesting(otherwise))
         }
         _ => 0,
@@ -178,10 +179,12 @@ fn has_assert(body: &[Stmt]) -> bool {
     body.iter().any(|stmt| match stmt {
         Stmt::Assert { .. } => true,
         Stmt::If { branches, otherwise } => branches.iter().any(|(c, b)| expr_has_assert(c) || has_assert(b)) || has_assert(otherwise),
-        Stmt::While { body, .. } | Stmt::Loop { body, .. } | Stmt::Do { body, .. } | Stmt::For { body, .. } => has_assert(body),
+        Stmt::Loop { body, .. } | Stmt::Do { body, .. } => has_assert(body),
+        // (a condition and a count can hold one, in the block of an `if`)
+        Stmt::While { cond: head, body } | Stmt::For { count: head, body, .. } => expr_has_assert(head) || has_assert(body),
         Stmt::Set(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) => expr_has_assert(e),
-        Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_has_assert),
-        Stmt::Break { .. } | Stmt::Continue { .. } => false,
+        Stmt::Return { value, when } => value.iter().chain(when).any(expr_has_assert),
+        Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(expr_has_assert),
     })
 }
 
@@ -1417,7 +1420,11 @@ impl<'a> FuncLower<'a> {
         match &e.kind {
             ExprKind::Error => unreachable!("a program with errors is not lowered"),
             ExprKind::Const(c) => (constant(self.program, c, ty), true),
-            ExprKind::Local(local) => (Instr::LocalGet(self.locals[local.0 as usize][0]), true),
+            // (a variable of a type with no value, `()`, is in no local: a
+            // read of it is nothing)
+            ExprKind::Local(local) => {
+                (self.locals[local.0 as usize].first().map_or(Instr::Seq(0, Vec::new()), |&slot| Instr::LocalGet(slot)), true)
+            }
             ExprKind::Global(global) => (Instr::GlobalGet(self.known.globals[global.0 as usize]), true),
             ExprKind::Tuple { .. } | ExprKind::Repeat(..) | ExprKind::Part { .. } | ExprKind::After(..) => {
                 let mut values = self.values(e);

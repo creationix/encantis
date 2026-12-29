@@ -61,8 +61,9 @@ jobs:
   # The same compiler, looked at once: formatting, lints, the core built for
   # wasm32 (the editor runs it there), how much of the spec it passes (in the
   # job's summary), and every case compared with the TypeScript compiler:
-  # errors, their places and the module's bytes. A difference that
-  # crates/tools/differs.txt does not list fails the job.
+  # errors, their places and the module's bytes, and what each parser says
+  # of a syntax error. A difference that crates/tools/differs.txt does not
+  # list fails the job.
   rust-checks:
     name: Rust compiler (lints, wasm32, comparison)
     runs-on: ubuntu-latest
@@ -87,6 +88,10 @@ jobs:
         run: |
           ./target/release/spec --cases | bun crates/tools/oracle.ts > "$RUNNER_TEMP/oracle.jsonl"
           ./target/release/spec --diff "$RUNNER_TEMP/oracle.jsonl" | tail -n 40 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Compare syntax errors with the TypeScript parser
+        shell: bash   # with pipefail
+        run: |
+          ./target/release/spec --syntax "$RUNNER_TEMP/oracle.jsonl" | tail -n 40 | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The games that use Encantis, at the commits corpus/corpus.json pins, built
   # and tested with this compiler (corpus/README.md). Their sizes are in the

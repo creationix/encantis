@@ -28,6 +28,12 @@ pub struct Tally {
     pub other_wasm: usize,
     /// Other bytes that `differs.txt` lists, with why
     pub listed: usize,
+    /// Cases the oracle has no answer for: no row, or one that says the
+    /// TypeScript compiler threw
+    pub unanswered: usize,
+    /// Modules only this compiler builds: the TypeScript one has no errors
+    /// for them and writes none
+    pub only_built_here: usize,
     pub lines: Vec<String>,
 }
 
@@ -62,11 +68,27 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
         if Rule::named(case.rule()) != Some(Rule::Module) {
             continue;
         }
-        let Some(theirs) = oracle.get(&case.id()) else { continue };
-        if !theirs.get("parse").is_some_and(Value::is_null) {
+        // Every case has an answer: an oracle that lacks one is cut short,
+        // or is of another tree than this one
+        let answer = oracle.get(&case.id()).filter(|row| row.get("threw").is_none());
+        let Some((theirs, parse)) = answer.and_then(|row| Some((row, row.get("parse")?))) else {
+            tally.unanswered += 1;
+            let why = match oracle.get(&case.id()).and_then(|row| row.get("threw")) {
+                Some(threw) => format!("the TypeScript compiler threw: {threw}"),
+                None => "the oracle has no row for it".to_string(),
+            };
+            tally.lines.push(format!("{} is not answered: {why}", case.id()));
+            continue;
+        };
+        // (a syntax error is compared by `spec --syntax`)
+        if !parse.is_null() {
             continue;
         }
-        let Some(their_errors) = theirs.get("errors").and_then(Value::as_array) else { continue };
+        let Some(their_errors) = theirs.get("errors").and_then(Value::as_array) else {
+            tally.unanswered += 1;
+            tally.lines.push(format!("{} is not answered: the oracle's row has no errors", case.id()));
+            continue;
+        };
         tally.compared += 1;
         let source = &case.block.content;
         let compiled = compile(source, Options { tests: true });
@@ -106,9 +128,12 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
         if !ours.is_empty() {
             continue;
         }
-        let Some(their_wasm) = theirs.get("wasm").and_then(Value::as_str) else { continue };
         let plain = compile(source, Options { tests: false });
         let Some(module) = &plain.module else { continue };
+        let Some(their_wasm) = theirs.get("wasm").and_then(Value::as_str) else {
+            tally.only_built_here += 1;
+            continue;
+        };
         let same = hex(&emit(module)) == their_wasm;
         if let Some(why) = listed.get(&case.key()) {
             if same {

@@ -196,6 +196,9 @@ pub(super) struct Checker<'a> {
     pub locals: Vec<hir::Local>,
     pub scopes: Vec<Scope>,
     pub frames: Vec<Frame>,
+    /// In a deferred call: how many loops and `do`s were open where the
+    /// `defer` is. Those are not left from inside it.
+    pub deferring: Option<usize>,
     /// Which locals have a value on every path to here; None where control
     /// does not reach.
     pub state: Option<Vec<bool>>,
@@ -241,6 +244,7 @@ impl<'a> Checker<'a> {
             locals: Vec::new(),
             scopes: Vec::new(),
             frames: Vec::new(),
+            deferring: None,
             state: Some(Vec::new()),
             branches: None,
             pending: None,
@@ -971,9 +975,9 @@ impl<'a> Checker<'a> {
         self.constant = was;
         let value = if expr.is_error() {
             None
-        } else if expr.constant().is_some() || matches!(expr.ty, Ty::Lit(_)) {
+        } else if self.is_constant(&expr) {
             Some(expr)
-        } else if self.types().is_number(expr.ty()) || self.types().is_bool(expr.ty()) {
+        } else if matches!(expr.ty, Ty::Lit(_)) || self.types().is_number(expr.ty()) || self.types().is_bool(expr.ty()) {
             // (a number that is computed where the program runs)
             self.error(at, "def value must be a compile-time constant");
             None
@@ -1044,7 +1048,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let mut values = Vec::new();
-        if super::consts::constant_values(self.types(), &expr, &mut values) {
+        if self.constant_values(&expr, &mut values) {
             let ty = self.globals[id.0 as usize].ty;
             if values.is_empty() {
                 self.unsupported(span, "a global with no value");
@@ -1207,6 +1211,7 @@ impl<'a> Checker<'a> {
         self.scopes.clear();
         self.scopes.push(Scope::default());
         self.frames.clear();
+        self.deferring = None;
         self.state = Some(Vec::new());
         self.result = result;
     }
@@ -1629,8 +1634,18 @@ impl<'a> Checker<'a> {
             }
             StmtKind::For { index, value, iter, body } => self.for_loop(index.as_ref(), value, *iter, *body, out),
             StmtKind::Return { value, when } => {
+                if self.deferring.is_some() {
+                    self.error(at, "cannot return from inside a deferred expression");
+                }
                 let result = self.result;
                 let named = !self.cx.results.is_empty();
+                // The condition runs first, and holds where the value is
+                // computed: what the value assigns is assigned where the
+                // function returns, and nowhere past the statement
+                let guard = when.map(|c| self.bool_condition(c));
+                if let Some((_, when_true, _)) = &guard {
+                    self.state = when_true.clone();
+                }
                 let value = match value {
                     Some(value) => Some(self.returned(*value)),
                     None => {
@@ -1641,21 +1656,19 @@ impl<'a> Checker<'a> {
                         None
                     }
                 };
-                let when = when.map(|c| self.when(c));
-                let at_return = match &when {
-                    Some((_, when_true)) => when_true.clone(),
-                    None => self.state.clone(),
-                };
+                let at_return = self.state.clone();
                 // A bare return gives the named result back, as it is there
                 let value = match (value, named) {
                     (None, true) => self.read_result(&at_return, at),
                     (value, _) => value,
                 };
                 self.leave(0, &at_return);
-                if when.is_none() {
-                    self.state = None;
-                }
-                out.push(Stmt::Return { value, when: when.map(|(cond, _)| cond) });
+                let (when, after) = match guard {
+                    Some((cond, _, when_false)) => (Some(cond), when_false),
+                    None => (None, None),
+                };
+                self.state = after;
+                out.push(Stmt::Return { value, when });
             }
             StmtKind::Break { label, when } => {
                 let frame = match label {
@@ -1674,6 +1687,10 @@ impl<'a> Checker<'a> {
                     }
                     return;
                 };
+                if self.deferring.is_some_and(|inside| frame < inside) {
+                    // (it is no way on from here all the same)
+                    self.error(at, "cannot break out of a deferred expression");
+                }
                 // What is assigned where it breaks: where its condition is true
                 let at_break = match &when {
                     Some((_, when_true)) => when_true.clone(),
@@ -1719,6 +1736,10 @@ impl<'a> Checker<'a> {
                         return;
                     }
                 };
+                if self.deferring.is_some_and(|inside| frame < inside) {
+                    // (it is no way on from here all the same)
+                    self.error(at, "cannot continue out of a deferred expression");
+                }
                 let at_continue = match &when {
                     Some((_, when_true)) => when_true.clone(),
                     None => self.state.clone(),
@@ -1747,8 +1768,12 @@ impl<'a> Checker<'a> {
                 // needs its value there
                 let before = self.state.clone();
                 let outer = self.pending.replace(Vec::new());
+                // (and nothing in it leaves it: no return, and no break or
+                // continue of a loop around the defer)
+                let was = self.deferring.replace(self.frames.len());
                 let value = self.infer(*e);
                 let value = self.defaulted(value, Taken::Nothing);
+                self.deferring = was;
                 let reads = std::mem::replace(&mut self.pending, outer).unwrap_or_default();
                 self.state = before;
                 // A constructor is written as a call, and makes a value only

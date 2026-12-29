@@ -769,6 +769,37 @@ impl<'a> Checker<'a> {
         Expr { kind: ExprKind::Tuple { parts, order: (!in_place).then_some(order), literal: None }, ty: is(want), span }
     }
 
+    /// The numbers of a compound value of constants, one for each register,
+    /// in their order. False where it is no constant.
+    pub fn constant_values(&self, e: &Expr, out: &mut Vec<Const>) -> bool {
+        match &e.kind {
+            ExprKind::Tuple { parts, order, .. } => match order {
+                None => parts.iter().all(|part| self.constant_values(part, out)),
+                Some(order) => order.iter().all(|&part| self.constant_values(&parts[part as usize], out)),
+            },
+            ExprKind::Repeat(element, n) => {
+                let mut one = Vec::new();
+                if !self.constant_values(element, &mut one) {
+                    return false;
+                }
+                // (a repeat too large to hold was refused where its type is)
+                for _ in 0..*n {
+                    out.extend(one.iter().cloned());
+                }
+                true
+            }
+            // (a literal given its type is the literal)
+            ExprKind::Convert(_, inner) if matches!(e.ty, Ty::Is(ty) if self.is_compound(ty)) => self.constant_values(inner, out),
+            _ => match self.constant_value(e) {
+                Some(c) => {
+                    out.push(c);
+                    true
+                }
+                None => false,
+            },
+        }
+    }
+
     // ------------------------------------------------------------ conversions
 
     /// Whether a literal with names among its parts is the value.
