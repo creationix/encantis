@@ -4,6 +4,8 @@
 //! thing it names, and a constant is its number. Nothing here is looked up
 //! by a source offset.
 
+use num_bigint::BigInt;
+
 use super::consts::{Const, LitSet};
 use super::types::{TyId, Types};
 use crate::span::Span;
@@ -228,8 +230,6 @@ pub struct Expr {
 }
 
 impl Expr {
-    /// The concrete type: every expression has one once its statement is
-    /// checked.
     /// Whether this is a literal laid out in a cell of its own, with
     /// parts stored when it is evaluated: its address, or the slice of
     /// it. Among the stores of a cell it is in, it is evaluated for
@@ -254,7 +254,7 @@ impl Expr {
             ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Not(a) | ExprKind::Convert(_, a) | ExprKind::Repeat(a, _) => {
                 a.each(visit)
             }
-            ExprKind::Part { of, .. } => of.each(visit),
+            ExprKind::Part { of, .. } | ExprKind::Known { of, .. } => of.each(visit),
             ExprKind::At { address, .. } => address.each(visit),
             ExprKind::Offset { base, .. } => base.each(visit),
             ExprKind::Move { base, index, .. } => {
@@ -305,6 +305,8 @@ impl Expr {
         }
     }
 
+    /// The concrete type: every expression has one once its statement is
+    /// checked.
     pub fn ty(&self) -> TyId {
         match &self.ty {
             Ty::Is(ty) => *ty,
@@ -318,6 +320,71 @@ impl Expr {
 
     pub fn is_error(&self) -> bool {
         self.ty == Ty::Is(TyId::ERROR)
+    }
+
+    /// The number an expression is known to be where the program is
+    /// compiled, and whether nothing has to run for it (`ExprKind::Known`).
+    /// Each expression has its number at hand: none is computed again
+    /// from its operands.
+    pub fn known(&self) -> Option<(Const, bool)> {
+        match &self.kind {
+            ExprKind::Const(c) => Some((c.clone(), true)),
+            ExprKind::Size(n) => Some((Const::Int((*n).into()), true)),
+            ExprKind::Known { number, idle, .. } => Some((number.clone(), *idle)),
+            // (the length of what is computed first; an address of data is
+            // known as it stands, so nothing runs for its length)
+            ExprKind::After(first, second) => {
+                second.known().map(|(number, idle)| (number, idle && matches!(first.kind, ExprKind::Data(_))))
+            }
+            // The length of a range of constant bounds: its end minus its
+            // start, with nothing to run where it is a range of data
+            ExprKind::Part { of, index: 1 } => match &of.kind {
+                ExprKind::Range { of: ranged, start, end, len, .. } => {
+                    let bound = |bound: &Option<Box<Expr>>, unwritten: Option<u32>| match bound {
+                        Some(bound) => match bound.number()? {
+                            Const::Int(n) => Some(n),
+                            _ => None,
+                        },
+                        None => unwritten.map(BigInt::from),
+                    };
+                    let (start, end) = (bound(start, Some(0))?, bound(end, *len)?);
+                    (end >= start).then(|| (Const::Int(end - start), matches!(ranged.kind, ExprKind::Data(_))))
+                }
+                _ => None,
+            },
+            ExprKind::Error
+            | ExprKind::Local(_)
+            | ExprKind::Global(_)
+            | ExprKind::Neg(_)
+            | ExprKind::Complement(_)
+            | ExprKind::Not(_)
+            | ExprKind::Binary(..)
+            | ExprKind::ShrExact(..)
+            | ExprKind::Compare(..)
+            | ExprKind::And(..)
+            | ExprKind::Or(..)
+            | ExprKind::Convert(..)
+            | ExprKind::Call(..)
+            | ExprKind::Builtin(..)
+            | ExprKind::If { .. }
+            | ExprKind::Tuple { .. }
+            | ExprKind::Repeat(..)
+            | ExprKind::Part { .. }
+            | ExprKind::At { .. }
+            | ExprKind::Move { .. }
+            | ExprKind::Checked { .. }
+            | ExprKind::Range { .. }
+            | ExprKind::Offset { .. }
+            | ExprKind::Data(_)
+            | ExprKind::Cell { .. }
+            | ExprKind::Stored => None,
+        }
+    }
+
+    /// The number of a constant the program is compiled with: one that
+    /// nothing runs for.
+    pub fn number(&self) -> Option<Const> {
+        self.known().and_then(|(number, idle)| idle.then_some(number))
     }
 
     pub fn constant(&self) -> Option<&Const> {
@@ -384,11 +451,25 @@ pub enum ExprKind {
     /// The second, after the first is computed for what it does and
     /// dropped: `f().len`
     After(Box<Expr>, Box<Expr>),
-    /// `sizeof(T)`: the number of bytes, which the type gives. It is a
-    /// constant where one is asked for (a `def`, a global's value, an
-    /// index), and arithmetic with it is left as it is written:
-    /// `sizeof(T) + 1` is an addition.
+    /// A number the type gives: `sizeof(T)`, and the `.len` of an array
+    /// that is a variable or a part of one. Its number is known
+    /// (`Expr::known`), and what is computed with it is left as it is
+    /// written: `sizeof(T) + 1` is an addition.
     Size(u32),
+    /// An operation on numbers that are known, one of them no plain
+    /// constant (`sizeof(T) - 1`, `v.len * 2`, `sizeof(T) to f64`): the
+    /// number it comes to, which the next operation is computed from and
+    /// has to fit its type, and the operation as it is written, which is
+    /// what runs.
+    Known {
+        number: Const,
+        /// Nothing runs to know it. Not so for a length read of a value
+        /// that is computed (`h().len`): its number checks what is
+        /// computed from it, and is no constant to give a length, an
+        /// index or a global.
+        idle: bool,
+        of: Box<Expr>,
+    },
     /// The value in memory at `address` plus `offset` bytes, of the node's
     /// type: `p.*`, `p.x`, `p[i]`. It is a place: a part of it is the node
     /// with the part's offset and type, its address is `address` moved by

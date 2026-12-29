@@ -1260,11 +1260,13 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The number an index or a bound is written as: a literal's one
+    /// value, or a constant's that nothing runs for (`p.len - 1`, and not
+    /// `p.*.len - 1`, which reads through the pointer).
     fn index_number(&self, index: &Expr) -> Option<Const> {
-        match (&index.ty, index.constant()) {
-            (Ty::Lit(set), _) => set.single(),
-            (_, Some(c)) => Some(c.clone()),
-            _ => self.constant_value(index),
+        match &index.ty {
+            Ty::Lit(set) => set.single(),
+            Ty::Is(_) => index.number(),
         }
     }
 
@@ -1280,7 +1282,7 @@ impl<'a> Checker<'a> {
         let value = self.infer(of);
         let written = {
             let mut shown = Vec::new();
-            self.branch_types(&value, &mut shown);
+            self.branches_shown(&value, &mut shown);
             shown.pop().unwrap_or_default()
         };
         let value = self.defaulted(value, Taken::Nothing);

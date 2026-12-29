@@ -31,6 +31,9 @@ export function variant(source: string, decl: AST.FuncDecl, roll: (below: number
   const text = source.slice(start, end)
   const open = /\bfunc\s+[a-z]\w*\s*\(\s*/.exec(text)
   if (!open || decl.ident === null || new RegExp(`\\b${decl.ident}\\b`).test(text.slice(open[0].length + open.index))) return null
+  // (a generic's parameters need names, so `func f(u32)` has no generic)
+  const input = decl.signature.input
+  if (input.kind === 'CompositeType' && input.fields.some((f) => f.ident === null)) return null
   // (not in a comment, a string or a name, and no part of a float)
   const skipped = /\/\/[^\n]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[A-Za-z_]\w*|\d[\w]*(?:\.\d[\w]*)?/g
   const found = [...text.matchAll(skipped)].filter((m) => /^\d+$/.test(m[0]) && text[(m.index ?? 0) - 1] !== '.' && Number(m[0]) < 4294967295)

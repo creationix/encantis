@@ -1897,6 +1897,2357 @@ export "f" func f(c: bool) -> u32 {
 }
 ```
 
+## Arms, loops and globals that keep their registers
+
+An `elif` chain that assigns a struct keeps each of its arms. Two loops with `_` for their variable, one in the other, each count by themselves. `min` and `max` read a global before a call that sets it. An exported global of one register that is a struct or an array is exported by its own name.
+
+```ents
+func f(c: bool, d: bool) -> i32 {
+  let p: (i32, i32, i32) = (1, 2, 3)
+  p = if c { (7, 8, 9) } elif d { (p.1 + 10, p.0 + 10, 5) } else { (3, 4, 5) }
+  return p.0 * 100 + p.1
+}
+test "t" { assert f(false, true) == 1211 }
+```
+
+```ents
+func f(c: bool, d: bool) -> i64 {
+  let p: (i64, f32) = (1, 2.0)
+  p = if c { (7, 8.0) } elif d { (p.0 + 10, p.1 + 10.0) } else { (3, 4.0) }
+  return p.0
+}
+test "t" { assert f(false, true) == 11 }
+```
+
+```ents
+global seen: i32 = 0
+func tick(c: bool) -> bool { seen += 1  return c }
+func f(c: bool, d: bool) -> i32 {
+  let p: (i32, i32) = if tick(c) { (7, 8) } elif tick(d) { (seen, 10) } else { (3, 4) }
+  return p.0 * 100 + p.1
+}
+test "t" { assert f(false, true) == 210 && seen == 2 }
+```
+
+```ents
+func g(c: bool, d: bool) -> (i32, i32) => if c { (7, 8) } elif d { (9 + (c as i32), 10) } else { (3, 4) }
+func f(c: bool, d: bool) -> i32 {
+  let p = g(c, d)
+  return p.0 * 100 + p.1
+}
+test "t" { assert f(false, true) == 910 }
+```
+
+```ents
+func f(c: bool, d: bool) -> i32 {
+  let a = 0
+  let b = 0
+  (a, b) = if c { (7, 8) } elif d { (9 + (c as i32), 10) } else { (3, 4) }
+  let (x, y) = if c { (7, 8) } elif d { (9 + (c as i32), 10) } else { (3, 4) }
+  return a * 100 + b + x * 1000000 + y * 10000
+}
+test "t" { assert f(false, true) == 9100910 }
+```
+
+```ents
+type P = (x: i32, y: i32)
+global g: P = (0, 0)
+func f(c: bool, d: bool) -> i32 {
+  let q: (a: P, b: i32) = ((0, 0), 0)
+  q.a = if c { (7, 8) } elif d { (9 + (c as i32), 10) } else { (3, 4) }
+  g = if c { (7, 8) } elif d { (q.a.x + 1, 10) } else { (3, 4) }
+  return q.a.x * 100 + q.a.y + g.x * 1000000 + g.y * 10000
+}
+test "t" { assert f(false, true) == 10100910 }
+```
+
+```ents
+func f(c: bool, d: bool, e: bool) -> i32 {
+  let p: (i32, i32) = (1, 2)
+  p = if c { (7, 8) } elif d { (p.1 + 1, 10) } elif e { (5, 6) } else { (3, 4) }
+  return p.0 * 100 + p.1
+}
+test "t" { assert f(false, true, false) == 310 && f(false, false, true) == 506 && f(false, false, false) == 304 }
+```
+
+```ents
+export global g: (x: i32) = (x: 5)
+export func g_x() -> i32 => g.x
+```
+
+```ents
+export global h: [1]u8 = [7]
+export global h_0: u8 = 1
+export func f() -> u8 => h[0] + h_0
+```
+
+```ents
+export "pos" global p: (a: (b: f32)) = (a: (b: 1.5))
+export func pos_a_b() -> f32 => p.a.b
+```
+
+```ents
+export global g: (x: i32) = (x: 5)
+export global h: [1]u8 = [7]
+export global i: (a: (b: f32)) = (a: (b: 1.5))
+export func f() -> i32 { g.x += 1  return g.x }
+```
+
+```ents
+func f() -> i32 {
+  let r = 0
+  for _ in 3 { for _ in 2 { r += 1 } }
+  return r
+}
+test "t" { assert f() == 6 }
+```
+
+```ents
+func f() -> i32 {
+  let r = 0
+  for _ in 3 {
+    let _ = (r, 2)
+    let (_, b) = (r, 2)
+    for _ in 2 { r += b }
+  }
+  return r
+}
+test "t" { assert f() == 12 }
+```
+
+```ents
+func f() -> i32 {
+  let r = 0
+  for _ in 3 { for _ in 1 { r += 1 } }
+  return r
+}
+test "t" { assert f() == 3 }
+```
+
+```ents
+global seen: i32 = 0
+func tick(v: i32) -> i32 { seen += v  return v }
+func f(n: i32) -> i32 {
+  let t = 0
+  for _ in 2 {
+    let _ = [tick(1), tick(2)]
+    for _ in 2 { t += n }
+  }
+  return t
+}
+test "t" { assert f(5) == 20 && seen == 6 }
+```
+
+```ents
+type P = (x: i32, y: i32)
+global gp: P = (3, 0)
+func f(c: bool) -> i32 => max(gp.x, if c { gp = (gp.y, gp.x)  1 } else { 2 })
+test "max" {
+  assert f(true) == 3
+}
+```
+
+```ents
+global a: i32 = 3
+global b: i32 = 0
+func f(c: bool) -> i32 => max(a, if c { (a, b) = (b, a)  1 } else { 2 })
+test "max" {
+  assert f(true) == 3
+}
+```
+
+```ents
+func f(c: bool) -> i32 {
+  let a = 3
+  let b = 0
+  return max(a, if c { (a, b) = (b, a)  1 } else { 2 })
+}
+test "max" {
+  assert f(true) == 3
+}
+```
+
+```ents
+type P = (x: i32, y: i32)
+global gp: P = (3, 7)
+func f(c: bool) -> i32 => max(gp.x, if c { gp = (gp.y, gp.x)  1 } else { 2 })
+test "max" {
+  assert f(true) == 3
+}
+```
+
+```ents
+global a: i32 = 3
+global b: i32 = 7
+func f(c: bool) -> i32 => max(a, if c { (a, b) = (b, a)  1 } else { 2 })
+test "max" {
+  assert f(true) == 3
+}
+```
+
+## Literals inside literals
+
+An empty array literal is a part or a branch like any other. The element of a repeat meets the element type of the place, also where it names the fields in another order. A nested pattern assigned from a literal whose part is an existing value widens field by field.
+
+```ents
+func f(c: bool) -> u32 {
+  let v: [2][0]u8 = [[], []]
+  return 1
+}
+```
+
+```ents
+func f(c: bool) -> u32 {
+  let v: [0]u8 = if c { [] } else { [] }
+  return 1
+}
+```
+
+```ents
+func f(c: bool) -> u32 {
+  let v: (u8, [0]u8) = (1, [])
+  return 1
+}
+```
+
+```ents
+func f(c: bool) -> u32 {
+  let v: (u8, [0]u8) = if c { (1, []) } else { (2, []) }
+  return 1
+}
+```
+
+```ents
+func f(c: bool) -> u32 {
+  let v: [0][2]u8 = []
+  return 1
+}
+```
+
+```ents
+func f(c: bool) -> u32 {
+  let v: [1][0]u8 = [[]]
+  return 1
+}
+```
+
+```ents
+func g(a: [1][0]u8) -> u32 => 1
+func f(c: bool) -> u32 => g([[]])
+```
+
+```ents
+func f(c: bool) -> [1][0]u8 => [[]]
+```
+
+```ents
+func f(c: bool) -> u32 {
+  let v: [0]u8 = []
+  v = if c { [] } else { v }
+  return 1
+}
+```
+
+```ents
+func f(c: bool) -> u32 {
+  let v = [[], []]
+  let w = (1, [])
+  let x = []
+  return 1
+}
+```
+
+```errors
+cannot infer element type of empty array literal
+cannot infer element type of empty array literal
+cannot infer element type of empty array literal
+```
+
+```ents
+func f(c: bool) -> u32 {
+  let v: [2][0][0]u8 = [[]; 2]
+  let w: [2]([0]u8, u8) = [([], 1); 2]
+  return 1
+}
+```
+
+```ents
+func pick(p: bool, v: (u8, u8)) -> u32 {
+  let a: u16 = 0
+  let b: u16 = 0
+  let c: i64 = 0
+  (c, (a, b)) = if p { (5, v) } else { (6, v) }
+  return a:u32 * 10 + b
+}
+test "t" { assert pick(true, (1, 2)) == 12 && pick(false, (1, 2)) == 12 }
+```
+
+```ents
+func pick(p: bool, v: (u8, u8)) -> u32 {
+  let a: u16 = 0
+  let b: u16 = 0
+  let c: i64 = 0
+  (c, (a, b)) = (5, v)
+  return a:u32 * 10 + b
+}
+test "t" { assert pick(true, (1, 2)) == 12 && pick(false, (1, 2)) == 12 }
+```
+
+```ents
+func pick(p: bool, v: (u8, u8)) -> u32 {
+  let a: u16 = 0
+  let b: u16 = 0
+  let c: i64 = 0
+  (c, (a, b)) = (a, (b, a))
+  (c, (a, b)) = if p { (a, v) } else { (b, (b as u8, a as u8)) }
+  return a:u32 * 10 + b + (c as u32) * 100
+}
+test "t" { assert pick(true, (1, 2)) == 12 && pick(false, (1, 2)) == 0 }
+```
+
+```errors
+c as u32 on an i64 drops its high 32 bits: write c to u32
+```
+
+```ents
+func pick(p: bool, v: (u8, (u8, i8))) -> i64 {
+  let a: u16 = 0
+  let b: i64 = 0
+  let c: i64 = 0
+  (c, (a, b)) = if p { (5, v.1) } else { (6, (v.0, v.1.1)) }
+  (a, (c, b)) = if p { v } else { v }
+  (a, (c, b)) = if p { v } else { (1, (2, 3)) }
+  return a:i64 * 10 + b + c * 100
+}
+test "t" { assert pick(true, (1, (2, -3))) == 207 && pick(false, (1, (2, -3))) == 213 }
+```
+
+```ents
+type P = (lo: f32, z: u8)
+func f(c: bool) -> f32 {
+  let v: [2]P = [if c { (z: 1, lo: 2.0) } else { (2.5, 3) }; 2]
+  return v[0].lo
+}
+test "t" { assert f(true) == 2.0 && f(false) == 2.5 }
+```
+
+```ents
+func f(c: bool) -> f32 {
+  let v: [2]f32 = [if c { 1 } else { 2.5 }; 2]
+  return v[1]
+}
+test "t" { assert f(false) == 2.5 }
+```
+
+```errors
+integer and float literals do not mix: write 1.0
+```
+
+```ents
+type P = (lo: f32, z: u8)
+func g(v: [1][2]P) -> f32 => v[0][1].lo
+func f() -> f32 => g([[(z: 1, lo: 2.0), (2.5, 3)]; 1])
+test "t" { assert f() == 2.5 }
+```
+
+```ents
+type P = (lo: f32, z: u8)
+func f() -> f32 {
+  let v: [2](P, P) = [((z: 1, lo: 2.0), (2.5, 3)); 2]
+  return v[1].1.lo
+}
+test "t" { assert f() == 2.5 }
+```
+
+```ents
+type P = (lo: f32, z: u8)
+func f() -> f32 {
+  let v: [1][2]P = [[(z: 1, lo: 2.0), (2.5, 3)]]
+  return v[0][1].lo
+}
+test "t" { assert f() == 2.5 }
+```
+
+```ents
+func f(a: u8) -> u16 {
+  let v: [2][2]u16 = [[a, 300]; 2]
+  return v[1][1]
+}
+test "t" { assert f(1) == 300 }
+```
+
+```errors
+array elements must agree (widen a or give this element a type): cannot assign int(300) to u8
+```
+
+```ents
+func f(a: u8, c: bool) -> u16 {
+  let v: [2]u16 = [if c { a } else { 300 }; 2]
+  return v[1]
+}
+test "t" { assert f(1, false) == 300 }
+```
+
+```errors
+cannot assign int(300) to u8
+```
+
+```ents
+type P = (lo: f32, z: u8)
+func f() -> f32 {
+  let v: [1][2]P = [[(z: 1, lo: 2.0), (2.5, 3)]; 1]
+  return v[0][0].lo
+}
+test "t" { assert f() == 2.0 }
+```
+
+```ents
+type P = (lo: f32, z: u8)
+func f() -> f32 {
+  let v: [2]P = [(z: 1, lo: 2.0); 2]
+  let w: [2][1]P = [[(z: 1, lo: 2.0)]; 2]
+  let x: [1][2]P = [[(z: 1, lo: 2.0), (lo: 2.5, z: 3)]; 1]
+  return v[0].lo + w[1][0].lo + x[0][1].lo
+}
+test "t" { assert f() == 6.5 }
+```
+
+## Numbers that are known
+
+`sizeof(T)` and the `.len` of an array are numbers the compiler knows, and so is what is computed from them and from constants. Such a number is a length, a repeat count or a constant index. It is computed exactly and has to fit its type, it widens to one constant, and it is a loop's count with no local to hold it. A loop's count that is a part of a variable is read where it lies unless the body changes that part. A length that asks for the size of its own type is refused where the length is.
+
+```ents
+type Pt = (x: i32, y: i32)
+def n = sizeof(u32) * 2
+def m = sizeof(Pt)
+func f() -> u32 {
+  let a: [sizeof(u32) * 2]u8 = [0; 8]
+  let b: [sizeof(u32)]u8 = [0; sizeof(u32)]
+  let c = [0:u8; sizeof(u32) + 1]
+  let d: [n]u8 = [1; n]
+  let e: [m]u8 = [1; 8]
+  let g: [sizeof(Pt) * 4]u8 = [1; 32]
+  let h: [(sizeof(u32) as i32) - 9 + 10]u8 = [1; 5]
+  return a.len + b.len + c.len + d.len + e.len + g.len + h.len
+}
+test "t" { assert f() == 8 + 4 + 5 + 8 + 8 + 32 + 5 }
+```
+
+```ents
+func f() -> u32 => sizeof([sizeof(u32) * 2]u8) + sizeof([(200:u16) + 100]u8) + sizeof([300 as u8]u8) + sizeof([4 - 9 + 10]u8) + sizeof([0x10]u8) + sizeof([~0:u8]u8)
+test "t" { assert f() == 8 + 300 + 44 + 5 + 16 + 255 }
+```
+
+```ents
+func f() -> u32 {
+  let a: [300:u8]u8 = [0; 2]
+  let b: [1 << (4 - 5)]u8 = [0; 2]
+  let c: [sizeof(u32) - 9]u8 = [0; 2]
+  let d: [64 / 0]u8 = [0; 2]
+  let e: [4294967296]u8 = [0; 2]
+  let g = [0:u8; 64 / 0]
+  let h = [0:u8; sizeof(u32) - 9]
+  let i = [0:u8; 300:u8]
+  let j = [0:u8; 2][64 / 0]
+  let k = [0:u8; 2][sizeof(u32) - 9]
+  return 0
+}
+```
+
+```errors
+cannot assign int(300) to u8
+shift count -1 is negative
+-5 does not fit u32: a constant does not wrap. To wrap, write 4294967291:u32
+array length divides by zero
+array length 4294967296 is too large: an array has at most 4294967295 elements
+integer '/' by zero: it always traps
+-5 does not fit u32: a constant does not wrap. To wrap, write 4294967291:u32
+cannot assign int(300) to u8
+integer '/' by zero: it always traps
+-5 does not fit u32: a constant does not wrap. To wrap, write 4294967291:u32
+```
+
+```ents
+func f(n: u32) -> i32 {
+  let a = [1; n]
+  let b: [n]u8 = [0; 2]
+  let c: [2 - 3]u8 = [0; 2]
+  let d: [1.5]u8 = [0; 2]
+  let e: [4294967296]u8 = [0; 2]
+  let g: [64 / 0]u8 = [0; 2]
+  let h: [(200:u8) + 100]u8 = [0; 2]
+  let i: [sizeof(u32) - 9]u8 = [0; 2]
+  return 0
+}
+```
+
+```errors
+repeat count must be a compile-time integer
+array length must be a compile-time constant: 'n' is a parameter; to give it at compile time, write comptime n: u32
+array length cannot be negative: it is -1
+array length must be an integer: it is float(1.5)
+array length 4294967296 is too large: an array has at most 4294967295 elements
+array length divides by zero
+300 does not fit u8: a constant does not wrap. To wrap, write 44:u8
+-5 does not fit u32: a constant does not wrap. To wrap, write 4294967291:u32
+```
+
+```ents
+func f() -> i64 {
+  let a: i64 = sizeof(u8)
+  return a
+}
+```
+
+```ents
+func k(v: u64) -> u64 => v
+func f() -> u64 => k(sizeof((u8, u16)))
+```
+
+```ents
+func f(v: [4]u8) -> u32 {
+  let r: u32 = 0
+  for i in v.len { r += 1 }
+  return r
+}
+test "t" { assert f([1, 2, 3, 4]) == 4 }
+```
+
+```ents
+func f(v: [4]u8) -> u32 {
+  let r: u32 = 0
+  for i in sizeof(u32) { r += 1 }
+  for i in sizeof(u32) + 1 { r += 1 }
+  for i in v.len - 1 { r += 1 }
+  for i in (1, 5).1 { r += 1 }
+  return r
+}
+test "t" { assert f([1, 2, 3, 4]) == 4 + 5 + 3 + 5 }
+```
+
+```ents
+func f() -> u32 {
+  let r: u32 = 0
+  let p: [2]u32 = [3, 0]
+  for i in p[0] { p = [p[1], p[0]]  r += 1 }
+  for i in [4:u32, 5][1] { r += 10 }
+  for i in p.len { r += 100 }
+  return r
+}
+test "t" { assert f() == 253 }
+```
+
+```ents
+func f() -> u32 {
+  let x = sizeof(u32) - 9
+  return x
+}
+```
+
+```errors
+-5 does not fit u32: a constant does not wrap. To wrap, write 4294967291:u32
+```
+
+```ents
+func f() -> u32 => sizeof(u32) - 9 + 10
+```
+
+```errors
+-5 does not fit u32: a constant does not wrap. To wrap, write 4294967291:u32
+```
+
+```ents
+func f() -> u32 => sizeof(u32) * 1073741824
+```
+
+```errors
+4294967296 does not fit u32: a constant does not wrap. To wrap, write 0:u32
+```
+
+```ents
+func f() -> u32 => sizeof(u32) / 0
+```
+
+```errors
+integer '/' by zero: it always traps
+```
+
+```ents
+func f() -> u32 => sizeof(u32) << 40
+```
+
+```errors
+shift count 40 is not below the width of u32, 32 bits
+```
+
+```ents
+func f() -> u8 => sizeof(u32) as u8 + 255
+```
+
+```errors
+259 does not fit u8: a constant does not wrap. To wrap, write 3:u8
+```
+
+```ents
+func f() -> u8 => (sizeof(u32) + 300) as u8
+```
+
+```ents
+func f() -> i32 => -(sizeof(u32) as i32) - 2147483647
+```
+
+```errors
+-2147483651 does not fit i32: a constant does not wrap. To wrap, write 2147483645:i32
+```
+
+```ents
+func f() -> u32 => min(sizeof(u32), 2) - 3
+```
+
+```errors
+-1 does not fit u32: a constant does not wrap. To wrap, write 4294967295:u32
+```
+
+```ents
+func f() -> u32 => (if true { sizeof(u32) } else { 1 }) - 9
+```
+
+```ents
+global g: u32 = sizeof(u32) - 9
+```
+
+```errors
+-5 does not fit u32: a constant does not wrap. To wrap, write 4294967291:u32
+```
+
+```ents
+def d = sizeof(u32) - 9
+func f() -> u32 => d
+```
+
+```errors
+-5 does not fit u32: a constant does not wrap. To wrap, write 4294967291:u32
+```
+
+```ents
+func f(a: [4]u8) -> u8 => a[sizeof(u32) - 9]
+```
+
+```errors
+-5 does not fit u32: a constant does not wrap. To wrap, write 4294967291:u32
+```
+
+```ents
+func f(a: [4]u8) -> u8 => a[sizeof(u32) + 9]
+```
+
+```errors
+index 13 out of bounds for [4]u8
+```
+
+```ents
+func f() -> u32 => sizeof(u32) + 4294967295
+```
+
+```errors
+4294967299 does not fit u32: a constant does not wrap. To wrap, write 3:u32
+```
+
+```ents
+func f() -> u32 => sizeof(u32) + 1 + 2 + 3
+```
+
+```ents
+func f() -> u64 => sizeof(u32) + 1
+```
+
+```ents
+func f() -> u32 => ~sizeof(u32) + 5
+```
+
+```errors
+4294967296 does not fit u32: a constant does not wrap. To wrap, write 0:u32
+```
+
+```ents
+func f() -> u32 => (sizeof(u32) >> 1) - 3
+```
+
+```errors
+-1 does not fit u32: a constant does not wrap. To wrap, write 4294967295:u32
+```
+
+```ents
+func f() -> bool => sizeof(u32) - 9 > 2
+```
+
+```errors
+-5 does not fit u32: a constant does not wrap. To wrap, write 4294967291:u32
+```
+
+```ents
+func f() -> u32 => sizeof(u32) % 0
+```
+
+```errors
+integer '%' by zero: it always traps
+```
+
+```ents
+func f() -> u32 => 2 - sizeof(u32)
+```
+
+```errors
+-2 does not fit u32: a constant does not wrap. To wrap, write 4294967294:u32
+```
+
+```ents
+func f() -> u8 => sizeof(u32) as u8 + 1
+```
+
+```ents
+func f() -> i32 => sizeof(u32) as i32
+```
+
+```ents
+func f() -> f64 => sizeof(u32) to f64
+```
+
+```ents
+func f() -> u64 => (sizeof(u32) + 1) as u64 + 1
+```
+
+```ents
+func f() -> i32 => -(sizeof(u32) as i32)
+```
+
+```ents
+func f() -> u32 => min(sizeof(u32), 2)
+```
+
+```ents
+func f() -> i32 => abs(sizeof(u32) as i32)
+```
+
+```ents
+func f() -> u32 => (sizeof(u32) << 1) + (sizeof(u32) >> 1) + (sizeof(u32) <<< 1)
+```
+
+```ents
+func f(x: u32) -> u32 => x + sizeof(u32) * 2
+```
+
+```ents
+func f() -> bool => sizeof(u32) > 2
+```
+
+```ents
+func f() -> f32 => sizeof(u32) to f32 * 2.0
+```
+
+```ents
+func f(v: [4]u8) -> u32 => v.len - 5
+```
+
+```errors
+-1 does not fit u32: a constant does not wrap. To wrap, write 4294967295:u32
+```
+
+```ents
+func h() -> [4]u8 => [1, 2, 3, 4]
+func f() -> u32 => h().len - 5
+```
+
+```errors
+-1 does not fit u32: a constant does not wrap
+```
+
+```ents
+func f(v: [4]u8) -> u64 => v.len
+```
+
+```ents
+func h() -> [4]u8 => [1, 2, 3, 4]
+func f() -> u64 => h().len
+```
+
+```ents
+func f(v: [4]u8) -> u8 => v[v.len - 1]
+```
+
+```ents
+func f(v: [4]u8) -> [v.len]u8 => v
+```
+
+```errors
+array length must be a compile-time constant
+```
+
+```ents
+func h() -> [4]u8 => [1, 2, 3, 4]
+func f(v: [4]u8) -> [h().len]u8 => v
+```
+
+```errors
+array length must be a compile-time constant
+```
+
+```ents
+func f(v: [4]u8) -> u32 {
+  let a = [0:u8; v.len + 1]
+  return a.len
+}
+```
+
+```ents
+func f(v: [4]u8) -> u8 => v.len as u8 + 255
+```
+
+```errors
+259 does not fit u8: a constant does not wrap. To wrap, write 3:u8
+```
+
+```ents
+func f() -> u32 => ~sizeof(u32)
+```
+
+```ents
+func f() -> u64 => sizeof(u32) as u64 << 33
+```
+
+```ents
+func f() -> i64 => sizeof(u32) as i64 - 9
+```
+
+```ents
+func f() -> u32 => (1, sizeof(u32)).1 - 9
+```
+
+```errors
+-5 does not fit u32: a constant does not wrap. To wrap, write 4294967291:u32
+```
+
+```ents
+func f() -> u32 => [sizeof(u32), 2][0] + 1
+```
+
+```ents
+func f() -> u64 => [sizeof(u32), 2][0]
+```
+
+```ents
+def d = sizeof(u32) + 1
+func f() -> u64 => d
+func g() -> u32 => d - 9
+```
+
+```errors
+-4 does not fit u32: a constant does not wrap. To wrap, write 4294967292:u32
+```
+
+```ents
+def d = sizeof(u32)
+func f() -> u64 => d
+func g() -> u32 => d - 9
+func h() -> u32 => d + 1
+```
+
+```errors
+-5 does not fit u32: a constant does not wrap. To wrap, write 4294967291:u32
+```
+
+```ents
+global g: u32 = sizeof(u32) + 1
+global h: u64 = sizeof(u32)
+global i: u64 = sizeof(u32) + 1
+func f() -> u64 => g + h + i
+```
+
+```ents
+func f() -> u32 => 7:u32 + 1
+```
+
+```ents
+def m = 7:u32
+func f() -> u32 => m + 1
+```
+
+```ents
+func f() -> u64 => (7:u32 + 1) as u64
+```
+
+```ents
+func f() -> u32 => min(7:u32 + 1, 2)
+```
+
+```ents
+func tick() -> u32 => 1
+func f() -> u64 => [sizeof(u32), tick()][0]
+```
+
+```ents
+func tick() -> u32 => 1
+func f() -> u32 {
+  let r: u32 = 0
+  for i in [5:u32, tick()][0] { r += 1 }
+  for i in (sizeof(u32), 2).0 { r += 1 }
+  return r
+}
+```
+
+```ents
+func h() -> [4]u8 => [1, 2, 3, 4]
+func f() -> u32 {
+  let r: u32 = 0
+  for i in h().len { r += 1 }
+  return r
+}
+```
+
+```ents
+global g: [3]u8 = [1, 2, 3]
+func f(t: (a: [2]u8, b: u8)) -> u32 {
+  let r: u32 = 0
+  for i in g.len { r += 1 }
+  for i in t.a.len { r += 1 }
+  for i in (t, 3:u32).1 { r += 1 }
+  for i in (t.a.len, 3).0 { r += 1 }
+  for i in min(sizeof(u32), 9) { r += 1 }
+  for i in sizeof(u8) as u32 { r += 1 }
+  for i in sizeof(u8) as u8 { r += 1 }
+  return r
+}
+```
+
+```ents
+func h() -> [4]u8 => [1, 2, 3, 4]
+func f() -> u32 => min(h().len, 2)
+```
+
+```ents
+func f() -> i32 => abs(-(sizeof(u32) as i32))
+```
+
+```ents
+func f() -> f64 => abs(sizeof(u32) to f64) + min(sizeof(u32) to f64, 2.0)
+```
+
+```ents
+func f() -> f64 => abs(-2.5:f64) + min(1.0:f64, 2.0)
+```
+
+```ents
+func f(v: [4]u8) -> u8 => v[sizeof(u8)] + v[v.len - 1] + v[(1, 2).0] + v[min(sizeof(u8), 3)]
+```
+
+```ents
+func h() -> [4]u8 => [1, 2, 3, 4]
+func f(v: [4]u8) -> u8 => v[h().len - 1]
+```
+
+```errors
+dynamic index on value type [4]u8 — use a pointer or slice for dynamic access
+```
+
+```ents
+func f() -> u32 => sizeof(u32) - (9 - 5)
+```
+
+```ents
+func f() -> i64 => sizeof(u32) - 9
+```
+
+```errors
+-5 does not fit u32: a constant does not wrap. To wrap, write 4294967291:u32
+```
+
+```ents
+func f(v: [4]u8) -> u32 => (v.len + 1) * 2 - 11
+```
+
+```errors
+-1 does not fit u32: a constant does not wrap. To wrap, write 4294967295:u32
+```
+
+```ents
+func f(v: [4]u8) -> u16 => v.len as u16
+```
+
+```ents
+func f(v: [4]u8) -> u32 => min(v.len, 2)
+```
+
+```ents
+func tick() -> u32 => 1
+func f() -> u32 => (tick(), sizeof(u32)).1 - 9
+```
+
+```ents
+func tick() -> u32 => 1
+func f() -> u64 => (tick(), sizeof(u32)).1
+```
+
+```ents
+func f(c: bool) -> u32 => (if c { sizeof(u32) } else { sizeof(u32) }) - 9
+```
+
+```ents
+func f(x: u32) -> u32 => (x, sizeof(u32)).1 - 9
+```
+
+```ents
+func f(x: u32) -> u32 => (x, 4:u32).1 - 9
+```
+
+```ents
+func f(x: u32) -> u32 => (1, 4:u32).1 - 9
+```
+
+```errors
+-5 does not fit u32: a constant does not wrap. To wrap, write 4294967291:u32
+```
+
+```ents
+func f(x: u32) -> u32 => [1:u32, 4][1] - 9
+```
+
+```ents
+func f(x: u32) -> u32 => ((1, 4:u32), 2).0.1 - 9
+```
+
+```errors
+-5 does not fit u32: a constant does not wrap. To wrap, write 4294967291:u32
+```
+
+```ents
+func f(x: u32) -> u32 => [1, 2].len - 5
+```
+
+```errors
+-3 does not fit u32: a constant does not wrap. To wrap, write 4294967293:u32
+```
+
+```ents
+func f(x: u32) -> u32 => [x, 2].len - 5
+```
+
+```errors
+-3 does not fit u32: a constant does not wrap
+```
+
+```ents
+def d = sizeof(u32) + 1
+func f() -> u64 => d
+func g() -> u32 => d + 1
+func h(v: [8]u8) -> u8 => v[d]
+```
+
+```ents
+func f(v: [0]u8) -> u32 {
+  let r: u32 = 0
+  for i in v.len { r += 1 }
+  for i in sizeof(()) { r += 2 }
+  return r
+}
+```
+
+```ents
+func h() -> [4]u8 => [1, 2, 3, 4]
+func f() -> u32 {
+  let a = [0:u8; h().len]
+  let b: [h().len]u8 = [0; 4]
+  return a.len
+}
+```
+
+```errors
+repeat count must be a compile-time integer
+array length must be a compile-time constant
+```
+
+```ents
+func h() -> [4]u8 => [1, 2, 3, 4]
+func f() -> u32 => (h().len - 3) - 5
+```
+
+```errors
+-4 does not fit u32: a constant does not wrap
+```
+
+```ents
+func f(v: [4]u8) -> u32 {
+  let t = (v, 1)
+  return t.0.len + (v, 2).0.len + [v, v].len + [v, v][1].len
+}
+```
+
+```ents
+func f(v: [4]u8) -> u32 => -v.len
+```
+
+```errors
+-4 does not fit u32: a constant does not wrap. To wrap, write 4294967292:u32
+```
+
+```ents
+func f(v: [4]u8) -> i32 => -(v.len as i32) + (v.len as i32) * -1
+```
+
+```ents
+func f(x: u32) -> u32 => x % sizeof(u32) + x / (sizeof(u32) - 4)
+```
+
+```ents
+func f(x: u32) -> u32 => x << sizeof(u64) * 8
+```
+
+```errors
+shift count 64 is not below the width of u32, 32 bits
+```
+
+```ents
+func f(x: u32) -> u32 => x << (sizeof(u64) * 8 - 40)
+```
+
+```ents
+func f() -> f32 => sizeof(u32) to f32 + 16777216.0
+```
+
+```ents
+func f() -> bool => sizeof(u32) == 4 && sizeof(u8) < sizeof(u16)
+```
+
+```ents
+global g: bool = sizeof(u32) == 4
+def e = sizeof(u32) == 4
+```
+
+```errors
+global initializer must be a compile-time constant
+def value must be a compile-time constant
+```
+
+```ents
+global g: u32 = min(sizeof(u32), 2) + abs(-3) 
+def e = max(sizeof(u32), 9)
+func f() -> u32 => e + g
+```
+
+```errors
+cannot assign int(-3) to u32
+```
+
+```ents
+func f(v: [4]u8) -> u32 => v.len + 4294967295
+```
+
+```errors
+4294967299 does not fit u32: a constant does not wrap. To wrap, write 3:u32
+```
+
+```ents
+global n: u32 = 4
+func f(v: [4]u8) -> u8 => v[0 * n] 
+```
+
+```errors
+dynamic index on value type [4]u8 — use a pointer or slice for dynamic access
+```
+
+```ents
+global g: (n: u32, m: u32) = (3, 4)
+func tick() {}
+func f(t: (n: u32, m: u32)) -> u32 {
+  let s: u32 = 0
+  for i in t.n { s += i }
+  for i in t.m { s += i  t.n = 2 }
+  for i in t.m { s += i  t.m = 2 }
+  for i in g.n { s += i }
+  for i in g.n { s += i  tick() }
+  for i in g.m { s += i  g = (1, 2) }
+  for i in (t.n, 5:u32).1 { s += i }
+  for i in (5:u32, 6:u32).1 { s += i }
+  return s
+}
+test "t" { assert f((3, 4)) > 0 }
+```
+
+```ents
+type A = (a: u8, b: [sizeof(A)]u8)
+func f() -> u32 => sizeof(A)
+```
+
+```errors
+sizeof: cannot compute size of dynamically sized type
+```
+
+```ents
+type A = (a: u8, b: B)
+type B = [sizeof(A) + 1]u8
+func f() -> u32 => sizeof(A)
+```
+
+```errors
+sizeof: cannot compute size of dynamically sized type
+```
+
+```ents
+type A = [2]u8
+type B = [sizeof(A) + 1]u8
+func f(b: B) -> u32 => sizeof(B) + b.len
+test "t" { assert f([1, 2, 3]) == 6 }
+```
+
+```ents
+func f(b: [sizeof(B)]u8) -> u32 => 1
+type B = [sizeof(B)]u8
+```
+
+```errors
+sizeof: cannot compute size of dynamically sized type
+```
+
+```ents
+type A = (a: A)
+type B = [2]B
+type C = (a: [sizeof(u8)]C)
+```
+
+```errors
+type 'A' contains itself: a type can only refer to itself through a pointer or a slice
+type 'B' contains itself: a type can only refer to itself through a pointer or a slice
+type 'C' contains itself: a type can only refer to itself through a pointer or a slice
+```
+
+```ents
+type A = [sizeof(A)]u8
+type B = [sizeof(C)]u8
+type C = [sizeof(B)]u8
+func f() -> u32 => sizeof(A) + sizeof(B)
+```
+
+```errors
+sizeof: cannot compute size of dynamically sized type
+sizeof: cannot compute size of dynamically sized type
+```
+
+```ents
+def n = sizeof(T)
+type T = [n]u8
+func f() -> u32 => n
+```
+
+```errors
+sizeof: cannot compute size of dynamically sized type
+```
+
+## Values taken, assigned and named again
+
+A call whose value `let _` takes is a value: what it writes back is in the block that gives the value. `x op= v` checks `v` against the type of `x`, and a shift's count for being an integer. An index is refused on what is no array. The branches of an `if` among the branches of another are each named in the error. A name declared again is the new variable from there on, and the error names what had the name first.
+
+```ents
+type P = (x: i32, y: i32)
+func f(n: i32) -> i32 {
+  let p: P = (1, 2)
+  let total = 0
+  func step(k: i32) -> P {
+    p = (p.y, p.x + k)
+    total += 1
+    return (p.x, total)
+  }
+  step(1)
+  let (a, b) = step(2)
+  let c = step(3).y
+  let d = (step(4), step(5)).1.x
+  (p, total) = (step(6), step(7).x)
+  let _ = step(8)
+  return a + b * 10 + c * 100 + d * 1000 + p.x * 10000 + p.y * 100000 + total * 1000000
+}
+test "t" { assert f(0) == 16868322 }
+```
+
+```ents
+func f() -> i32 {
+  let t = 0
+  func s(k: i32) -> i32 { t += k  return t }
+  s(1)
+  let _ = s(2)
+  return t
+}
+test "t" { assert f() == 3 }
+```
+
+```ents
+func f() -> i32 {
+  let t = 0
+  func s(k: i32) -> (i32, i32) { t += k  return (t, k) }
+  s(1)
+  let _ = s(2)
+  let (_, _) = s(3)
+  let _: (i32, i32) = s(4)
+  return t
+}
+test "t" { assert f() == 10 }
+```
+
+```ents
+func f() -> i32 {
+  let t = 0
+  func s(k: i32) -> i32 { t += k  return t }
+  let _: i64 = s(2)
+  let _ = (s(3), s(4))
+  let _ = s(5) + 1
+  return t
+}
+test "t" { assert f() == 14 }
+```
+
+```ents
+func f(x: i64) -> i64 {
+  x += [1, 2]
+  return x
+}
+```
+
+```errors
+cannot assign [2]int(1|2) to i64
+```
+
+```ents
+func f(x: i64, p: (u8, u8), a: [2]u8, b: bool, y: f32) -> i64 {
+  x += [1, 2]
+  x += p
+  x += a
+  x <<= p
+  x <<= [1, 2]
+  x += (1, 2)
+  p += 1
+  p += p
+  p += [1, 2]
+  a += 1
+  p <<= 1
+  b += p
+  b &= p
+  b &= (true, false)
+  y += p
+  y /= (1, 2)
+  x /= [0, 0]
+  x += (x, x)
+  x -= (a: 1, b: 2)
+  return x
+}
+```
+
+```errors
+cannot assign [2]int(1|2) to i64
+cannot assign (u8, u8) to i64
+cannot assign [2]u8 to i64
+'<<=' needs an integer count, not (u8, u8)
+'<<=' needs an integer count, not [2]int(1|2)
+cannot assign (int(1), int(2)) to i64
+'+=' cannot be applied to (u8, u8) and int(1)
+'+=' cannot be applied to (u8, u8) and (u8, u8)
+'+=' cannot be applied to (u8, u8) and [2]int(1|2)
+'+=' cannot be applied to [2]u8 and int(1)
+'<<=' cannot be applied to (u8, u8) and int(1)
+'+' cannot be applied to bool: cast it to an integer first
+cannot assign (u8, u8) to bool
+cannot assign (bool, bool) to bool
+cannot assign (u8, u8) to f32
+cannot assign (int(1), int(2)) to f32
+cannot assign [2]int(0) to i64
+cannot assign (i64, i64) to i64
+cannot assign (a: int(1), b: int(2)) to i64
+```
+
+```ents
+func f(x: i64, p: (u8, u8), b: bool, y: f32) -> i64 {
+  x <<= true
+  x <<= 1.5
+  x <<= y
+  b += 1
+  b += b
+  b &= 1
+  b &= x
+  b &= b
+  y <<= 1
+  y <<= p
+  b <<= p
+  x &= b
+  x += b
+  return x
+}
+```
+
+```errors
+'<<=' needs an integer count, not bool
+'<<=' needs an integer count, not float(1.5)
+'<<=' needs an integer count, not f32
+'+' cannot be applied to bool: cast it to an integer first
+'+' cannot be applied to bool: cast it to an integer first
+cannot assign int(1) to bool
+cannot assign i64 to bool
+'<<' needs integer operands, not f32
+'<<' needs integer operands, not f32
+'<<' cannot be applied to bool: cast it to an integer first
+cannot assign bool to i64
+cannot assign bool to i64
+```
+
+```ents
+func f(x: i64, p: (u8, u8), b: bool, y: f32) -> i64 {
+  let a = b << 1
+  let c = 1 << b
+  let d = x << b
+  let e = y << 1
+  let g = x << y
+  let h = b << p
+  let i = x << p
+  let j = p << x
+  let k = x << 1.5
+  let l = b << b
+  return x
+}
+```
+
+```errors
+'<<' cannot be applied to bool: cast it to an integer first
+'<<' cannot be applied to bool: cast it to an integer first
+'<<' cannot be applied to bool: cast it to an integer first
+'<<' needs integer operands, not f32
+'<<' needs integer operands, not f32
+'<<' cannot be applied to bool and (u8, u8)
+'<<' cannot be applied to i64 and (u8, u8)
+'<<' cannot be applied to (u8, u8) and i64
+'<<' needs integer operands, not float(1.5)
+'<<' cannot be applied to bool: cast it to an integer first
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(p: P) -> i32 {
+  p.z = 1
+  p.2 = 1
+  p.x.y = 1
+  p = 1
+  p = (1, 2, 3)
+  p = (1.5, 2)
+  p.x = (1, 2)
+  p[0] = 1
+  let q: (i8, i8) = p
+  let r: (x: i64, y: i64) = p
+  let s: (i32, i32) = p
+  let t: (y: i32, x: i32) = p
+  let u: P = s
+  let v: [2]i32 = p
+  let w: (i32, i32) = [1, 2]
+  return 0
+}
+```
+
+```errors
+no field 'z' on type P
+invalid tuple index
+no field 'y' on type i32
+cannot assign int(1) to P
+cannot assign (int(1), int(2), int(3)) to P
+cannot assign float(1.5) to i32
+cannot assign (int(1), int(2)) to i32
+cannot index type P — indexing requires an array, slice, or pointer type
+cannot assign P to (i8, i8)
+cannot convert P to (x: i64, y: i64) implicitly: convert its fields
+cannot assign P to (y: i32, x: i32): its fields have the names of (y: i32, x: i32)'s in another order, and only a literal gives fields by name; give the value the type (y: i32, x: i32) where it is made
+cannot assign (i32, i32) to P
+cannot assign P to [2]i32
+cannot assign [2]int(1|2) to (i32, i32)
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(p: P) -> i32 {
+  p[0] = 1
+  return p[0]
+}
+```
+
+```errors
+cannot index type P — indexing requires an array, slice, or pointer type
+cannot index type P — indexing requires an array, slice, or pointer type
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(p: P, n: i32, b: bool, t: (i32, [2]i32)) -> i32 {
+  p[0] = 1
+  n[0] = 1
+  b[n] = true
+  p.x[1] = 2
+  t.0[0] = 1
+  t[1][0] = 1
+  p[q] = 1
+  p[0] += 1
+  p[0].x = 1
+  return p[0]
+}
+```
+
+```errors
+cannot index type P — indexing requires an array, slice, or pointer type
+cannot index type i32 — indexing requires an array, slice, or pointer type
+cannot index type bool — indexing requires an array, slice, or pointer type
+cannot index type i32 — indexing requires an array, slice, or pointer type
+cannot index type i32 — indexing requires an array, slice, or pointer type
+cannot index type (i32, [2]i32) — indexing requires an array, slice, or pointer type
+unknown identifier 'q' — did you mean 'p'?
+cannot index type P — indexing requires an array, slice, or pointer type
+cannot index type P — indexing requires an array, slice, or pointer type
+cannot index type P — indexing requires an array, slice, or pointer type
+```
+
+```ents
+type T = (x: u32, w: u32)
+func f(c: bool, d: bool, a: u32) -> u32 {
+  let v: T = if c { if d { T(w: a, x: a) } else { (x: a + 2, w: a) } } else { (95, w: a + 1) }
+  return v.x
+}
+test "t" { assert f(false, false, 1) == 95 }
+```
+
+```errors
+branches have different types: (int(95), w: u32), (x: u32, w: u32) and T: give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type T = (x: u32, w: u32)
+func f(c: bool, d: bool, a: u32) -> u32 {
+  let v: T = if c { if d { T(w: a, x: a) } else { (x: a + 2, w: a) } } else { (95, w: a + 1) }
+  return v.x
+}
+```
+
+```errors
+branches have different types: (int(95), w: u32), (x: u32, w: u32) and T: give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type T = (x: u32, w: u32)
+func f(c: bool, d: bool, a: u32, p: T, q: T) -> u32 {
+  let v = if c { if d { p } else { q } } else { (1, 2, 3) }
+  return v.x
+}
+```
+
+```errors
+branches have different types: (int(1), int(2), int(3)) and T: give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type T = (x: u32, w: u32)
+func f(c: bool, d: bool, a: u32, p: T) -> u32 {
+  let v = if c { if d { (a, a, a) } else { (a, a, 1) } } else { if d { (1, 2) } else { (3, 4) } }
+  return v.0
+}
+```
+
+```errors
+branches have different types: (int(1), int(2)), (int(3), int(4)), (u32, u32, int(1)) and (u32, u32, u32): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+func f(c: bool, d: bool, a: u32) -> u32 {
+  let v = if c { if d { [a, a] } else { [a, 1] } } else { if d { (1, 2) } else { (3, 4) } }
+  return v.0
+}
+```
+
+```errors
+branches have different types: (int(1), int(2)), (int(3), int(4)) and [2]u32: give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type T = (x: u32, w: u32)
+func f(c: bool, d: bool, a: u32, p: T) -> u32 {
+  let v = if c { do { let k = a  if d { p } else { (k, k, k) } } } else { (a, w: 1) }
+  return v.x
+}
+```
+
+```errors
+no field 'x' on type ()
+```
+
+```ents
+func f() -> i32 {
+  let p = (1, 2)
+  let p = (p.1, p.0, 7)
+  return p.2
+}
+```
+
+```errors
+'p' is already declared in this scope (first declared at 2:7)
+```
+
+```ents
+func f() -> i32 {
+  let p = (1, 2)
+  let q = p
+  let p = (p.1 + q.0, p.0)
+  let p = (p.1, p.0, 7)
+  return p.0 * 100 + p.1 * 10 + p.2
+}
+test "t" { assert f() == 137 }
+```
+
+```errors
+'p' is already declared in this scope (first declared at 2:7)
+'p' is already declared in this scope (first declared at 2:7)
+```
+
+```ents
+func f() -> i32 {
+  let p = (1, 2)
+  let p = 5
+  return p.0
+}
+```
+
+```errors
+'p' is already declared in this scope (first declared at 2:7)
+invalid tuple index
+```
+
+```ents
+func f() -> i32 {
+  let p = 5
+  let p = (1, 2)
+  return p + 1
+}
+```
+
+```errors
+'p' is already declared in this scope (first declared at 2:7)
+'+' cannot be applied to (i32, i32) and int(1)
+```
+
+```ents
+func f() -> i32 {
+  let p = 5
+  let p = (1, 2)
+  return p.0
+}
+```
+
+```errors
+'p' is already declared in this scope (first declared at 2:7)
+```
+
+```ents
+func f() -> i32 {
+  let p = (1, 2)
+  let p = (p.1, p.0, 7)
+  let q: bool = p
+  return p.2
+}
+```
+
+```errors
+'p' is already declared in this scope (first declared at 2:7)
+cannot assign (i32, i32, i32) to bool
+```
+
+```ents
+func f(p: i32) -> i32 {
+  let p = (1, 2)
+  let (p, q) = (true, false)
+  for p in 3 { let k: bool = p }
+  return p.0
+}
+```
+
+```errors
+'p' is already declared in this scope (first declared at 1:8)
+'p' is already declared in this scope (first declared at 1:8)
+'p' is already declared: a loop variable cannot reuse the name of a parameter (first declared at 1:8)
+cannot assign u32#3 to bool
+invalid tuple index
+```
+
+```ents
+func f() -> i32 {
+  let p = 5
+  let p = true
+  let q: i32 = p
+  return p + 1
+}
+```
+
+```errors
+'p' is already declared in this scope (first declared at 2:7)
+cannot assign bool to i32
+'+' cannot be applied to bool: cast it to an integer first
+```
+
+```ents
+func f() -> i32 {
+  let p: i64 = 5
+  let p: i32 = 6
+  return p
+}
+```
+
+```errors
+'p' is already declared in this scope (first declared at 2:7)
+```
+
+```ents
+global g: i32 = 1
+def d = 5
+func h() -> i32 => 1
+func f() -> i32 {
+  let g = (1, 2)
+  let d = true
+  let h = 2.5
+  let a: bool = g
+  let b: i64 = d
+  let c: bool = h
+  return 1
+}
+```
+
+```errors
+'g' is already declared in this scope (first declared at 1:8)
+'d' is already declared in this scope (first declared at 2:5)
+cannot assign (i32, i32) to bool
+cannot assign f64 to bool
+```
+
+```ents
+func f(x: i32) -> (r: i32) {
+  let r = true
+  let k: i64 = r
+  r = 5
+  return 1
+}
+```
+
+```errors
+'r' is already declared in this scope (first declared at 1:20): 'r' is a named result; assign it, r = …
+cannot assign bool to i64
+cannot assign int(5) to bool
+```
+
+```ents
+func f(x: i32) -> i32 {
+  func n() -> i32 => 1
+  let n = true
+  let k: i64 = n
+  let m = 5
+  func m() -> bool => true
+  let j: i64 = m
+  return n()
+}
+```
+
+```errors
+'n' is already declared in 'f': a nested function's name is its own in the whole function that declares it (first declared at 2:8)
+'n' is a nested function: it can only be called
+'m' is already declared: a nested function cannot reuse the name of a variable in scope (first declared at 5:7)
+```
+
+```ents
+func f(x: i32) -> i32 {
+  let a = 1
+  if x > 0 {
+    let a = true
+    let k: i64 = a
+  }
+  let k: bool = a
+  for a in 3 { let j: bool = a }
+  let (a, b) = (1.5, 2)
+  let m: bool = a
+  return 1
+}
+```
+
+```errors
+'a' is already declared in this scope (first declared at 2:7)
+cannot assign bool to i64
+cannot assign i32 to bool
+'a' is already declared: a loop variable cannot reuse the name of a variable in scope (first declared at 2:7)
+cannot assign u32#3 to bool
+'a' is already declared in this scope (first declared at 2:7)
+cannot assign f64 to bool
+```
+
+```ents
+func f(x: i32) -> i32 {
+  let x = (1, 2)
+  func n(x: bool) -> i32 { let k: i64 = x  return 1 }
+  func m() -> i32 { let x = true  let k: i64 = x  return 1 }
+  return x.0
+}
+```
+
+```errors
+'x' is already declared in this scope (first declared at 1:8)
+'x' is already declared: a parameter of a nested function cannot reuse the name of a parameter (first declared at 1:8)
+cannot assign bool to i64
+'x' is already declared in this scope (first declared at 1:8)
+cannot assign bool to i64
+```
+
+## What is counted as written
+
+A constant operation on typed numbers counts as an operation with its operands, though one constant is written for it; a number with no type counts once, with nothing in it. A part of a literal counts the literal, unless the literal is numbers alone.
+
+```ents
+func f() -> u32 => ([0:u8; 4000000000], 1).1
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here u8, written out 4000000000 times, is 4000000000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+func f() -> u32 => ([0:u8; 100000], 1).1
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here u8, written out 100000 times, is 100000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+func f() -> u8 {
+  let a = [0:u8; 20000]
+  let b = [1 + 1:u8; 20000]
+  return 0
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here u8, written out 20000 times, is 20000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+func f() -> u32 => ([0:u8; 100000], 1).1
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here u8, written out 100000 times, is 100000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+func f() -> u8 {
+  let a = [0:u8; 20000]
+  let b = [1 + 1:u8; 20000]
+  let c = [0:u8; 20000]
+  return 0
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here u8, written out 20000 times, is 20000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def z = 0:u8
+func f(n: u8) -> u8 {
+  let a = [0:u8; 20000]
+  let b = [z + 1; 20000]
+  let c = [0:u8; 20000]
+  return 0
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here u8, written out 20000 times, is 20000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def z = 0:u8
+func f(n: u8) -> u8 {
+  let a = [0:u8; 20000]
+  let b = [z; 20000]
+  let c = [0:u8; 20000]
+  return 0
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here c: [20000]u8 is 20000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def z = 0:u8
+func f(n: u8) -> u8 {
+  let a = [0:u8; 20000]
+  a = [z; 20000]
+  a = [z; 20000]
+  return 0
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here u8, written out 20000 times, is 20000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def z = 5
+func f(n: u8) -> u8 {
+  let a = [0:u8; 20000]
+  a = [z; 20000]
+  a = [z; 20000]
+  return 0
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here u8, written out 20000 times, is 20000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def z = 5 + 1
+func f(n: u8) -> u8 {
+  let a = [0:u8; 20000]
+  a = [z; 20000]
+  a = [z; 20000]
+  return 0
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here u8, written out 20000 times, is 20000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def k = [0:u8; 30000][0]
+def z = 0:u8
+func f() -> u8 {
+  let a = [z; 20000]
+  let b = [z + 1; 20000]
+  let c = [z; 20000]
+  return 0
+}
+func g() -> u8 {
+  let a = [z; 20000]
+  a = [z; 20000]
+  a = [z; 20000]
+  return 0
+}
+```
+
+```errors
+def value must be a compile-time constant
+function 'f' needs more than 50000 registers, the most a wasm function has (here u8, written out 20000 times, is 20000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+function 'g' needs more than 50000 registers, the most a wasm function has (here u8, written out 20000 times, is 20000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def z = 0:u8
+def w = 5
+def y = 5 + 1
+func g(k: u8) -> u8 => k
+func f(n: u8, c: bool, v: [4]u8) -> u8 {
+  let a = [0:u8; 15000]
+  let b = [1 + 1 + 1:u8; 10000]
+  return 0
+}
+```
+
+```ents
+def z = 0:u8
+def w = 5
+def y = 5 + 1
+func g(k: u8) -> u8 => k
+func f(n: u8, c: bool, v: [4]u8) -> u8 {
+  let a = [0:u8; 25000]
+  let b = [1 + 1 + 1:u8; 10000]
+  return 0
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here u8, written out 10000 times, is 10000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def z = 0:u8
+def w = 5
+def y = 5 + 1
+func g(k: u8) -> u8 => k
+func f(n: u8, c: bool, v: [4]u8) -> u8 {
+  let a = [0:u8; 5000]
+  let b = [0:u8; 10000]
+  b = [1 + 1 + 1:u8; 10000]
+  return 0
+}
+```
+
+```ents
+def z = 0:u8
+def w = 5
+def y = 5 + 1
+func g(k: u8) -> u8 => k
+func f(n: u8, c: bool, v: [4]u8) -> u8 {
+  let a = [0:u8; 15000]
+  let b = [0:u8; 10000]
+  b = [1 + 1 + 1:u8; 10000]
+  return 0
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here u8, written out 10000 times, is 10000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def z = 0:u8
+def w = 5
+def y = 5 + 1
+func g(k: u8) -> u8 => k
+func f(n: u8, c: bool, v: [4]u8) -> u8 {
+  let a = [0:u8; 15000]
+  let b = [z + 1; 10000]
+  return 0
+}
+```
+
+```ents
+def z = 0:u8
+def w = 5
+def y = 5 + 1
+func g(k: u8) -> u8 => k
+func f(n: u8, c: bool, v: [4]u8) -> u8 {
+  let a = [0:u8; 25000]
+  let b = [z + 1; 10000]
+  return 0
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here u8, written out 10000 times, is 10000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def z = 0:u8
+def w = 5
+def y = 5 + 1
+func g(k: u8) -> u8 => k
+func f(n: u8, c: bool, v: [4]u8) -> u8 {
+  let a = [0:u8; 5000]
+  let b = [0:u8; 10000]
+  b = [z + 1; 10000]
+  return 0
+}
+```
+
+```ents
+def z = 0:u8
+def w = 5
+def y = 5 + 1
+func g(k: u8) -> u8 => k
+func f(n: u8, c: bool, v: [4]u8) -> u8 {
+  let a = [0:u8; 15000]
+  let b = [0:u8; 10000]
+  b = [z + 1; 10000]
+  return 0
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here u8, written out 10000 times, is 10000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def z = 0:u8
+def w = 5
+def y = 5 + 1
+func g(k: u8) -> u8 => k
+func f(n: u8, c: bool, v: [4]u8) -> u8 {
+  let a = [0:u8; 15000]
+  let b = [1:u8 + 1; 10000]
+  return 0
+}
+```
+
+```ents
+def z = 0:u8
+def w = 5
+def y = 5 + 1
+func g(k: u8) -> u8 => k
+func f(n: u8, c: bool, v: [4]u8) -> u8 {
+  let a = [0:u8; 25000]
+  let b = [1:u8 + 1; 10000]
+  return 0
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here u8, written out 10000 times, is 10000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def z = 0:u8
+def w = 5
+def y = 5 + 1
+func g(k: u8) -> u8 => k
+func f(n: u8, c: bool, v: [4]u8) -> u8 {
+  let a = [0:u8; 5000]
+  let b = [0:u8; 10000]
+  b = [1:u8 + 1; 10000]
+  return 0
+}
+```
+
+```ents
+def z = 0:u8
+def w = 5
+def y = 5 + 1
+func g(k: u8) -> u8 => k
+func f(n: u8, c: bool, v: [4]u8) -> u8 {
+  let a = [0:u8; 15000]
+  let b = [0:u8; 10000]
+  b = [1:u8 + 1; 10000]
+  return 0
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here u8, written out 10000 times, is 10000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def z = 0:u8
+def w = 5
+def y = 5 + 1
+func g(k: u8) -> u8 => k
+func f(n: u8, c: bool, v: [4]u8) -> u8 {
+  let a = [0:u8; 35000]
+  let b = [300 as u8; 10000]
+  return 0
+}
+```
+
+```ents
+def z = 0:u8
+def w = 5
+def y = 5 + 1
+func g(k: u8) -> u8 => k
+func f(n: u8, c: bool, v: [4]u8) -> u8 {
+  let a = [0:u8; 25000]
+  let b = [0:u8; 10000]
+  b = [300 as u8; 10000]
+  return 0
+}
+```
+
+```ents
+def z = 0:u8
+def w = 5
+def y = 5 + 1
+func g(k: u8) -> u8 => k
+func f(n: u8, c: bool, v: [4]u8) -> u8 {
+  let a = [0:u8; 35000]
+  let b = [0:u8; 10000]
+  b = [300 as u8; 10000]
+  return 0
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here u8, written out 10000 times, is 10000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def z = 0:u8
+def w = 5
+def y = 5 + 1
+func g(k: u8) -> u8 => k
+func f(n: u8, c: bool, v: [4]u8) -> u8 {
+  let a = [0:u8; 35000]
+  let b = [-1 as u8; 10000]
+  return 0
+}
+```
+
+```ents
+def z = 0:u8
+def w = 5
+def y = 5 + 1
+func g(k: u8) -> u8 => k
+func f(n: u8, c: bool, v: [4]u8) -> u8 {
+  let a = [0:u8; 25000]
+  let b = [0:u8; 10000]
+  b = [-1 as u8; 10000]
+  return 0
+}
+```
+
+```ents
+def z = 0:u8
+def w = 5
+def y = 5 + 1
+func g(k: u8) -> u8 => k
+func f(n: u8, c: bool, v: [4]u8) -> u8 {
+  let a = [0:u8; 35000]
+  let b = [0:u8; 10000]
+  b = [-1 as u8; 10000]
+  return 0
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here u8, written out 10000 times, is 10000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def z = 0:u8
+def w = 5
+def y = 5 + 1
+func g(k: u8) -> u8 => k
+func f(n: u8, c: bool, v: [4]u8) -> u8 {
+  let a = [0:u8; 15000]
+  let b = [min(1, 2); 10000]
+  return 0
+}
+```
+
+```ents
+def z = 0:u8
+def w = 5
+def y = 5 + 1
+func g(k: u8) -> u8 => k
+func f(n: u8, c: bool, v: [4]u8) -> u8 {
+  let a = [0:u8; 25000]
+  let b = [min(1, 2); 10000]
+  return 0
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here i32, written out 10000 times, is 10000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def z = 0:u8
+def w = 5
+def y = 5 + 1
+func g(k: u8) -> u8 => k
+func f(n: u8, c: bool, v: [4]u8) -> u8 {
+  let a = [0:u8; 5000]
+  let b = [0:u8; 10000]
+  b = [min(1, 2); 10000]
+  return 0
+}
+```
+
+```ents
+def z = 0:u8
+def w = 5
+def y = 5 + 1
+func g(k: u8) -> u8 => k
+func f(n: u8, c: bool, v: [4]u8) -> u8 {
+  let a = [0:u8; 15000]
+  let b = [0:u8; 10000]
+  b = [min(1, 2); 10000]
+  return 0
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here u8, written out 10000 times, is 10000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+## A let holds its value
+
+The type a `let` infers is held by value like one that is written: more than 65536 parts are refused where the pattern is.
+
+```ents
+func f(x: u8) -> u8 {
+  let v = [x; 70000]
+  return v[0]
+}
+```
+
+```errors
+type '[70000]u8' is too large: written out in full it has more than 65536 parts
+```
+
+```ents
+func f(x: u8) -> u8 {
+  let (a, b) = ([x; 70000], x)
+  return b
+}
+```
+
+```errors
+type '([70000]u8, u8)' is too large: written out in full it has more than 65536 parts
+```
+
+```ents
+func f(x: u8) -> u8 {
+  let _ = [x; 70000]
+  return x
+}
+```
+
+```errors
+type '[70000]u8' is too large: written out in full it has more than 65536 parts
+```
+
+```ents
+func f(x: u8) -> u8 {
+  let v = [[x; 300]; 300]
+  return v[0][0]
+}
+```
+
+```errors
+type '[300][300]u8' is too large: written out in full it has more than 65536 parts
+```
+
+```ents
+func f(x: u8) -> u8 {
+  let v = ([x; 40000], [x; 40000])
+  return v.0[0]
+}
+```
+
+```errors
+type '([40000]u8, [40000]u8)' is too large: written out in full it has more than 65536 parts
+```
+
+```ents
+func f(x: u8) -> u8 {
+  let v = [x; 65535]
+  return v[0]
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here v: [65535]u8 is 65535) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+func f(x: u8) -> u8 {
+  let _ = [x; 60000]
+  return x
+}
+test "t" { assert f(3) == 3 }
+```
+
+```ents
+func f(x: u8) -> u8 {
+  [x; 60000]
+  return x
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here u8, written out 60000 times, is 60000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
 ## The registers of a signature
 
 The parameters of a function are at most 1000 registers, and so are its results, said at the parameter or the result that goes over; an inline function's too.

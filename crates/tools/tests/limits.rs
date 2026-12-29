@@ -50,6 +50,23 @@ fn code_nests_as_deep_as_the_limit_and_no_deeper() {
     assert_eq!(over.diagnostics[0].span.start, 0);
 }
 
+/// The count of a function's registers looks at the typed body once, not
+/// once for each `if`: four times the `if`s take about four times as long,
+/// where a count that walks the body for each takes sixteen times.
+#[test]
+fn many_ifs_are_counted_in_time_that_grows_with_them() {
+    let ifs = |n: usize| format!("func f(c: bool) -> i32 {{\n  let p = 1\n{}  return p\n}}\n", "  p = if c { 7 } else { p }\n".repeat(n));
+    let time = |n: usize| {
+        let source = ifs(n);
+        let start = std::time::Instant::now();
+        let compiled = compile(&source, Options::default());
+        assert!(compiled.module.is_some(), "{:?}", compiled.diagnostics.first());
+        start.elapsed().as_secs_f64()
+    };
+    let (few, many) = (time(3000), time(12000));
+    assert!(many < 8.0 * few + 0.5, "3000 ifs took {few} s and 12000 took {many} s");
+}
+
 const TOO_DEEP: &str = "nested more than 2000 deep: operators, calls, and the types and blocks in them nest 2000 deep at most";
 
 /// What compiling says first, or nothing where it gives a valid module.
