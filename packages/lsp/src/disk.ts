@@ -9,7 +9,7 @@ import { typecheckProgram } from '@encantis/compiler/checker';
 import { loadModule, resolveModulePath } from '@encantis/compiler/loader';
 import { pathFor, uriOf } from './paths';
 import type { FoundFiles } from './serve';
-import { checkedAlone, type Files, fieldsOf, type SharedName, sharedNames } from './shared';
+import { checkedAlone, type Files, fieldsOf, importsAlone, type SharedName, sharedNames } from './shared';
 
 // More files than a workspace of source has: past this many, the rest are
 // not looked for.
@@ -169,7 +169,10 @@ export function filesAround(file: string, incomplete: (why: string) => void): Fi
     async shared(uri) {
       const [path, text] = [pathFor(uri), await read(uri)];
       const alone = text === null ? null : checkedAlone(text);
-      return path && text !== null && alone ? sharedOnDisk(alone.module, alone.check, text, path) : [];
+      if (!path || text === null || !alone) return [];
+      const load = importsAlone(alone.module) ? await loadModule(path, { includeTests: true, readFile: (p) => read(uriOf(p)) }) : null;
+      const check = load?.errors.length === 0 ? typecheckProgram(load.modules, load.entry.path, { includeTests: true }).results.get(load.entry.path) : undefined;
+      return check ? sharedOnDisk(check.module, check, text, path) : sharedOnDisk(alone.module, alone.check, text, path);
     },
     async fields(uri) {
       const path = pathFor(uri);

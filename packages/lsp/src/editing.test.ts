@@ -1728,6 +1728,35 @@ describe('names imported alone', () => {
     expect(applied(text, def, main)).toBe(text)
   })
 
+  test('are found in a file that is not open: its calls and uses, and none of a local of the name', async () => {
+    const files = {
+      'lib.ents': 'export func add(a: u32, b: u32) -> u32 => a + b\n',
+      'main.ents': 'import "./lib" ("add")\nfunc two() -> u32 => add(1, 1)\nfunc own(add: u32) -> u32 => add + 1\nexport func go() -> u32 { let add = 2  return own(add) + two() }\n',
+    }
+    const s = serverOf(files)
+    await s.open(lib, files['lib.ents'])
+    type Item = { name: string }
+    const [item] = await s.at<Promise<Item[]>>('prepare', lib, files['lib.ents'], files['lib.ents'].indexOf('add'))
+    const calls = async () => (await s.ask<Promise<{ from: Item; fromRanges: unknown[] }[]>>('incoming', { item })).map((c) => `${c.from.name} ${c.fromRanges.length}`)
+    expect(await calls()).toEqual(['two 1'])
+    const refs = await s.at<Promise<{ uri: string; range: { start: { line: number; character: number } } }[]>>('onReferences', lib, files['lib.ents'], files['lib.ents'].indexOf('add'), { context: { includeDeclaration: false } })
+    expect(refs.map((r) => `${r.uri.slice(ws.length)} ${r.range.start.line}:${r.range.start.character}`)).toEqual(['main.ents 0:17', 'main.ents 1:21'])
+    // (and once its text is another)
+    files['main.ents'] = files['main.ents'].replace('add(1, 1)', 'add(1, 1) + add(2, 2)')
+    expect(await calls()).toEqual(['two 2'])
+  })
+
+  test('a brand is renamed where a file imports it alone and under another name', async () => {
+    const both = 'import "./lib" ("RopeId" type Other = brand u32 "RopeId")\nexport func f(a: RopeId) -> Other => a\n'
+    for (const open of [true, false]) {
+      const s = serverOf({ ...texts, 'main.ents': both })
+      if (open) await s.open(main, both)
+      await s.open(lib, texts['lib.ents'])
+      const brand = await s.at<Promise<WorkspaceEdit>>('onRenameRequest', lib, texts['lib.ents'], texts['lib.ents'].indexOf('RopeId'), { newName: 'Rope' })
+      expect(applied(both, brand, main)).toBe(both.replaceAll('RopeId', 'Rope'))
+    }
+  })
+
   test('a brand is not renamed to a name that a file importing it alone has', async () => {
     const s = serverOf({ ...texts, 'main.ents': `${text}type Rope = u8\n` })
     await s.open(lib, texts['lib.ents'])

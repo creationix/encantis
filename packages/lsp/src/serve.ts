@@ -76,7 +76,7 @@ import { applyRename, planOfField, planRename, type RenamePlan, refusedName } fr
 import { fieldAt, fieldDeclared, fieldLocations, fieldReferences, payloadFieldNamed, rename, renamedAlone, resultReferences, leftOutNameAt, clashingVariantAt, hover as queryHover } from '@encantis/compiler/queries';
 import { fileOf, pathFor, pathOf, sameFileSystem, uriFor, uriOf } from './paths';
 import { literalAt, nameAfter, pieceAt } from './scan';
-import { checkedAlone, exportedAt, type FieldFound, type FileFields, fieldsOf, fieldsTo, type Files, importedIn, importersOf, referencesTo, sameNameIn, type SharedName, sharedNamed, sharedNames } from './shared';
+import { checkedAlone, exportedAt, type FieldFound, type FileFields, fieldsOf, fieldsTo, type Files, importedIn, importersOf, importsAlone, referencesTo, sameNameIn, type SharedName, sharedNamed, sharedNames } from './shared';
 import { typeToString } from '@encantis/compiler/types';
 import { branchGroupAt, branchHoverAt, labelAt, type BranchGroup } from '@encantis/compiler/branches';
 
@@ -1490,15 +1490,13 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const stays: string[] = [];
     // A brand is exported by its own name: each import of it names it anew,
     // after its own name there is renamed, where that is the same, below
-    const quotes = new Map<string, TextDocumentEdit['edits']>();
+    const quotes = new Map<string, { text: string; at: number[] }>();
     if (renamed.byOwnName) {
       for (const other of await importersOf(files, uri, renamed.exported)) {
         const text = await files.read(other);
         if (text === null) continue;
-        const at = (offset: number) => offsetToPosition(text, offset);
-        const imports = (await files.shared(other)).filter((s) => s.exported === renamed.exported && fileOf(s.uri) === fileOf(uri) && s.quoted !== undefined);
-        const edits = imports.map((s) => ({ range: { start: at((s.quoted as number) + 1), end: at((s.quoted as number) + 1 + name.length) }, newText: newName }));
-        if (edits.length > 0) quotes.set(other, edits);
+        const at = (await files.shared(other)).flatMap((s) => (s.exported === renamed.exported && fileOf(s.uri) === fileOf(uri) && s.quoted !== undefined ? [s.quoted + 1] : []));
+        if (at.length > 0) quotes.set(other, { text, at });
       }
     }
     for (const { uri: other, text, at: imported } of await sameNameIn(files, renamed)) {
@@ -1507,22 +1505,27 @@ export function startServer(connection: Connection, options: ServerOptions = {})
       const plan = analysis && !analysis.recovered?.unseenNames.has(name) ? planRename(text, analysis.module, analysis.check, imported) : null;
       // A name imported alone is the name exported: it stays, but for a
       // brand's, whose place in the quotes is one of the plan's
-      const edited = plan && !('refused' in plan) && (!plan.alone || renamed.byOwnName) ? applyRename(text, plan, newName) : null;
-      const instead = plan && 'alone' in plan ? new Map([[fileOf(uri), own]]) : undefined;
+      const edited = plan && !('refused' in plan) && (!plan.alone || renamed.byOwnName) ? applyRename(text, plan, newName, quotes.get(other)?.at) : null;
+      // (a file that names it alone checks only with the file renamed)
+      const instead = (plan && 'alone' in plan) || renamed.byOwnName ? new Map([[fileOf(uri), own]]) : undefined;
       if (!analysis || !edited || (await renameProblem(other, analysis, edited, newName, name, analysis.alone, instead))) {
         // (a brand's import by name alone can't keep the old name here)
-        if (instead && renamed.byOwnName) throw refuse(`'${name}' can't be renamed to '${newName}': ${decodeURIComponent(other.replace(/^.*\//, ''))} imports it by its name alone, and can't have that name for it`);
-        (instead ? stays : left).push(other.replace(/^.*\//, ''));
+        const alone = plan !== null && 'alone' in plan;
+        if (alone && renamed.byOwnName) throw refuse(`'${name}' can't be renamed to '${newName}': ${decodeURIComponent(other.replace(/^.*\//, ''))} imports it by its name alone, and can't have that name for it`);
+        (alone ? stays : left).push(other.replace(/^.*\//, ''));
         continue;
       }
       const at = (offset: number) => offsetToPosition(text, offset);
       changes.push({
         textDocument: { uri: other, version: document?.version ?? null },
-        edits: [...(instead ? [] : (quotes.get(other) ?? [])), ...edited.edits.map((e) => ({ range: { start: at(e.start), end: at(e.end) }, newText: e.newText }))],
+        edits: edited.edits.map((e) => ({ range: { start: at(e.start), end: at(e.end) }, newText: e.newText })),
       });
       quotes.delete(other);
     }
-    for (const [other, edits] of quotes) changes.push({ textDocument: { uri: other, version: documents.get(other)?.version ?? null }, edits });
+    for (const [other, { text, at }] of quotes) {
+      const edits = at.map((start) => ({ range: rangeAt(text, start, name.length), newText: newName }));
+      changes.push({ textDocument: { uri: other, version: documents.get(other)?.version ?? null }, edits });
+    }
     for (const [names, why] of [[left, `where it could not be renamed to '${newName}'`], [stays, 'where it is imported by its name alone']] as const) {
       if (names.length === 0) continue;
       const message = `'${name}' keeps its name in ${names.map(decodeURIComponent).join(', ')}, ${why}`;
@@ -1812,9 +1815,13 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     holders: Holder[];
     calls: Call[];
     shared: SharedName[];
+    // The texts of the files of its program, by their paths, where it was
+    // checked in it
+    sources?: ReadonlyMap<string, string>;
   }
   // Those of an open document are kept with its analysis. Those of another
-  // file are kept while its text is the same, and its check is not.
+  // file are kept while its text is the same (and that of each file of its
+  // program, where it took that to check it), and its check is not.
   // `declared` has the holders of each file, for one that is only called.
   const callsOfAnalysis = new WeakMap<Analysis, FileCalls>();
   const callsOfFile = new Map<string, FileCalls>();
@@ -1919,11 +1926,16 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const text = await read(uri);
     if (text === null) return null;
     const known = callsOfFile.get(uri);
-    if (known?.document.getText() === text) return known;
+    if (known?.document.getText() === text) {
+      let same = true;
+      for (const [path, source] of known.sources ?? []) if ((await read(uriFor(path, uri))) !== source) same = false;
+      if (same) return known;
+    }
     const alone = checkedAlone(text);
     if (!alone) return null;
-    const { module, check } = alone;
-    const found = { ...callsIn(TextDocument.create(uri, 'encantis', 0, text), module, check), shared: sharedNames(module, check, text, uri, importedBy(uri)) };
+    const program = importsAlone(alone.module) ? await programOf(uri, text) : null;
+    const { module, check } = program?.checkResult ? { module: program.module, check: program.checkResult } : alone;
+    const found: FileCalls = { ...(program?.sources ? { sources: program.sources } : {}), ...callsIn(TextDocument.create(uri, 'encantis', 0, text), module, check), shared: sharedNames(module, check, text, uri, importedBy(uri)) };
     callsOfFile.set(uri, found);
     return found;
   }

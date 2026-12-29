@@ -121,6 +121,12 @@ export function checkedAlone(text: string): { module: Module; check: TypeCheckRe
   return module ? { module, check: typecheck(module, { source: recovered?.text ?? text }) } : null;
 }
 
+// Whether a module imports names alone: what each is (a function, a def, a
+// global) is known only in its program, not of the module on its own
+export function importsAlone(module: Module): boolean {
+  return getSourceImports(module, true).some((decl) => decl.items.some(importedAlone));
+}
+
 // The files a name is looked for in, by their URIs: the language server's
 // are the workspace's, an open one as the editor has it, and the commands'
 // are a folder's (disk.ts)
