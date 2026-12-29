@@ -1,7 +1,15 @@
-//! The types a value can have. A type is interned: two types are the same
-//! type exactly when their ids are equal.
+//! The types a value can have. A type is interned: two ids are equal exactly
+//! when the types are written alike, names included. A name is the type it
+//! names (reference 2.11), so two types are the same type when they are
+//! equal with every name taken out (`same`, `plain`).
+//!
+//! What a type is made of is known when it is interned, so what is asked of
+//! it (its registers, its size, what it counts) is computed then from its
+//! parts' answers: no walk here goes as deep as a type nests.
 
 use std::collections::HashMap;
+
+use super::consts::LitSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TyId(u32);
@@ -22,7 +30,56 @@ pub enum TyKind {
     },
     F32,
     F64,
+    /// A tuple, and with names a struct: its fields in order
+    Tuple(Vec<Field>),
+    /// `[N]T`, held by value
+    Array {
+        len: u32,
+        elem: TyId,
+    },
+    /// `type Name = T`: the type `of`, which a message shows by its name
+    Named {
+        name: String,
+        of: TyId,
+    },
+    /// The type of a literal that has met no concrete type yet, as a part
+    /// of a tuple or an array (`(1, x)` is an `(int(1), u8)`). Alone it is
+    /// `hir::Ty::Lit`, and no variable has it.
+    Lit(LitSet),
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Field {
+    pub name: Option<String>,
+    pub ty: TyId,
+}
+
+/// What is known of a type from its parts.
+#[derive(Clone, Copy, Debug)]
+struct Facts {
+    /// The type with the names taken off it: what `kind` reads
+    bare: TyId,
+    /// The type with every name in it taken out
+    plain: TyId,
+    /// The type with every range in it taken off: what a variable holds
+    unranged: TyId,
+    /// The wasm values a value of it is held in
+    registers: u64,
+    /// Its bytes in memory
+    size: u64,
+    /// What it counts as it is declared (reference 2.12): an array once
+    parts: u64,
+    /// What it counts held by value: an array once for each element
+    held: u64,
+    /// A literal type is among its parts
+    literal: bool,
+}
+
+/// The type being interned, in what is known of it, until it has its id.
+const SELF: TyId = TyId(u32::MAX);
+
+/// A type written out in full has at most this many parts (reference 2.12).
+pub const MAX_PARTS: u64 = 65536;
 
 /// The wasm value a scalar is held as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -47,6 +104,7 @@ impl ValType {
 #[derive(Debug)]
 pub struct Types {
     kinds: Vec<TyKind>,
+    facts: Vec<Facts>,
     ids: HashMap<TyKind, TyId>,
 }
 
@@ -68,7 +126,7 @@ impl TyId {
 
 impl Default for Types {
     fn default() -> Types {
-        let mut types = Types { kinds: Vec::new(), ids: HashMap::new() };
+        let mut types = Types { kinds: Vec::new(), facts: Vec::new(), ids: HashMap::new() };
         let int = |bits, signed| TyKind::Int { bits, signed, bound: None };
         // In the order of the constants above
         for kind in [
@@ -97,14 +155,223 @@ impl Types {
         if let Some(&id) = self.ids.get(&kind) {
             return id;
         }
+        // (what it is made of may be interned first: its plain form, say)
+        let mut facts = self.facts_of(&kind, SELF);
         let id = TyId(self.kinds.len() as u32);
+        for of in [&mut facts.bare, &mut facts.plain, &mut facts.unranged] {
+            if *of == SELF {
+                *of = id;
+            }
+        }
         self.kinds.push(kind.clone());
+        self.facts.push(facts);
         self.ids.insert(kind, id);
         id
     }
 
+    /// What a type being interned as `id` is, from what its parts are.
+    fn facts_of(&mut self, kind: &TyKind, id: TyId) -> Facts {
+        let scalar = |registers, size| Facts { bare: id, plain: id, unranged: id, registers, size, parts: 1, held: 1, literal: false };
+        match kind {
+            TyKind::Error | TyKind::Unit => scalar(0, 0),
+            TyKind::Bool => scalar(1, 1),
+            TyKind::Int { bits, signed, bound: Some(_) } => {
+                let unranged = self.intern(TyKind::Int { bits: *bits, signed: *signed, bound: None });
+                Facts { unranged, ..scalar(1, *bits as u64 / 8) }
+            }
+            TyKind::Int { bits, .. } => scalar(1, *bits as u64 / 8),
+            TyKind::F32 => scalar(1, 4),
+            TyKind::F64 => scalar(1, 8),
+            TyKind::Lit(_) => Facts { literal: true, ..scalar(1, 0) },
+            TyKind::Named { of, .. } => {
+                let facts = self.facts[of.0 as usize];
+                // (a name for a type with a range in it names that type)
+                Facts { unranged: if facts.unranged == *of { id } else { facts.unranged }, ..facts }
+            }
+            TyKind::Array { len, elem } => {
+                let of = self.facts[elem.0 as usize];
+                let n = *len as u64;
+                let plain = if of.plain == *elem { id } else { self.intern(TyKind::Array { len: *len, elem: of.plain }) };
+                let unranged = if of.unranged == *elem { id } else { self.intern(TyKind::Array { len: *len, elem: of.unranged }) };
+                Facts {
+                    bare: id,
+                    plain,
+                    unranged,
+                    registers: of.registers.saturating_mul(n),
+                    size: of.size.saturating_mul(n),
+                    parts: of.parts.saturating_add(1),
+                    held: of.held.saturating_mul(n.max(1)).saturating_add(1),
+                    literal: of.literal,
+                }
+            }
+            TyKind::Tuple(fields) => {
+                let mut facts = Facts { bare: id, plain: id, unranged: id, registers: 0, size: 0, parts: 1, held: 1, literal: false };
+                let mut plain = Vec::with_capacity(fields.len());
+                let mut unranged = Vec::with_capacity(fields.len());
+                for field in fields {
+                    let of = self.facts[field.ty.0 as usize];
+                    facts.registers = facts.registers.saturating_add(of.registers);
+                    facts.size = facts.size.saturating_add(of.size);
+                    facts.parts = facts.parts.saturating_add(of.parts);
+                    facts.held = facts.held.saturating_add(of.held);
+                    facts.literal |= of.literal;
+                    plain.push(Field { name: field.name.clone(), ty: of.plain });
+                    unranged.push(Field { name: field.name.clone(), ty: of.unranged });
+                }
+                if plain != *fields {
+                    facts.plain = self.intern(TyKind::Tuple(plain));
+                }
+                if unranged != *fields {
+                    facts.unranged = self.intern(TyKind::Tuple(unranged));
+                }
+                facts
+            }
+        }
+    }
+
+    /// What the type is, a name being the type it names.
     pub fn kind(&self, ty: TyId) -> &TyKind {
+        &self.kinds[self.facts[ty.0 as usize].bare.0 as usize]
+    }
+
+    /// The type as it is written: a name is a name.
+    pub fn written(&self, ty: TyId) -> &TyKind {
         &self.kinds[ty.0 as usize]
+    }
+
+    /// The type with the names taken off it: `(x: A, y: A)` for a `Point`
+    /// that names it.
+    pub fn bare(&self, ty: TyId) -> TyId {
+        self.facts[ty.0 as usize].bare
+    }
+
+    /// The type with every name in it taken out.
+    pub fn plain(&self, ty: TyId) -> TyId {
+        self.facts[ty.0 as usize].plain
+    }
+
+    /// Whether two types are one type: a name is the type it names.
+    pub fn same(&self, a: TyId, b: TyId) -> bool {
+        self.plain(a) == self.plain(b)
+    }
+
+    pub fn is_bool(&self, ty: TyId) -> bool {
+        matches!(self.kind(ty), TyKind::Bool)
+    }
+    pub fn is_unit(&self, ty: TyId) -> bool {
+        matches!(self.kind(ty), TyKind::Unit)
+    }
+
+    pub fn tuple(&mut self, fields: Vec<Field>) -> TyId {
+        self.intern(TyKind::Tuple(fields))
+    }
+    pub fn array(&mut self, len: u32, elem: TyId) -> TyId {
+        self.intern(TyKind::Array { len, elem })
+    }
+    pub fn named(&mut self, name: &str, of: TyId) -> TyId {
+        self.intern(TyKind::Named { name: name.to_string(), of })
+    }
+    pub fn lit(&mut self, set: LitSet) -> TyId {
+        self.intern(TyKind::Lit(set))
+    }
+
+    /// The fields of a tuple or a struct.
+    pub fn fields(&self, ty: TyId) -> Option<&[Field]> {
+        match self.kind(ty) {
+            TyKind::Tuple(fields) => Some(fields),
+            _ => None,
+        }
+    }
+
+    /// How many wasm values a value of the type is held in.
+    pub fn count(&self, ty: TyId) -> u64 {
+        self.facts[ty.0 as usize].registers
+    }
+
+    /// Its bytes in memory (reference 10.4).
+    pub fn size(&self, ty: TyId) -> u64 {
+        self.facts[ty.0 as usize].size
+    }
+
+    /// What the type counts written out in full (reference 2.12): as it is
+    /// declared, and `held` by value, where an array counts each element.
+    pub fn parts(&self, ty: TyId, held: bool) -> u64 {
+        let facts = &self.facts[ty.0 as usize];
+        if held {
+            facts.held
+        } else {
+            facts.parts
+        }
+    }
+
+    /// Whether a literal type is among its parts: it is no type to hold yet.
+    pub fn literal(&self, ty: TyId) -> bool {
+        self.facts[ty.0 as usize].literal
+    }
+
+    /// Which registers of a value of the type are field `index` of it:
+    /// the first, and how many.
+    pub fn field_registers(&self, ty: TyId, index: usize) -> (u32, u32) {
+        match self.kind(ty) {
+            TyKind::Tuple(fields) => {
+                let first: u64 = fields[..index].iter().map(|f| self.count(f.ty)).sum();
+                (first as u32, self.count(fields[index].ty) as u32)
+            }
+            TyKind::Array { elem, .. } => {
+                let each = self.count(*elem);
+                ((each * index as u64) as u32, each as u32)
+            }
+            _ => (0, 0),
+        }
+    }
+
+    /// The registers of a value of the type, in order, each with what
+    /// tells it apart in the name of a variable's local: `x`, `origin_x`,
+    /// `0`, and nothing for a value of one register that is no part.
+    pub fn registers(&self, ty: TyId) -> Vec<(String, ValType)> {
+        let mut out = Vec::new();
+        // (type, the name so far, whether it is a part)
+        let mut todo: Vec<(TyId, String, bool)> = vec![(ty, String::new(), false)];
+        while let Some((ty, prefix, part)) = todo.pop() {
+            let named = |inner: String| if part { format!("{prefix}_{inner}") } else { inner };
+            match self.kind(ty) {
+                TyKind::Tuple(fields) => {
+                    for (i, field) in fields.iter().enumerate().rev() {
+                        let name = field.name.clone().unwrap_or_else(|| i.to_string());
+                        todo.push((field.ty, named(name), true));
+                    }
+                }
+                TyKind::Array { len, elem } => {
+                    for i in (0..*len).rev() {
+                        todo.push((*elem, named(i.to_string()), true));
+                    }
+                }
+                _ => {
+                    if let Some(val) = self.val_type(ty) {
+                        out.push((prefix, val));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The wasm values a value of the type is held in, in order.
+    pub fn val_types(&self, ty: TyId) -> Vec<ValType> {
+        let mut out = Vec::new();
+        let mut todo = vec![ty];
+        while let Some(ty) = todo.pop() {
+            match self.kind(ty) {
+                TyKind::Tuple(fields) => todo.extend(fields.iter().rev().map(|f| f.ty)),
+                TyKind::Array { len, elem } => {
+                    if self.count(*elem) > 0 {
+                        todo.extend((0..*len).map(|_| *elem));
+                    }
+                }
+                _ => out.extend(self.val_type(ty)),
+            }
+        }
+        out
     }
 
     /// The primitive type of a name, if it is one this compiler has.
@@ -150,12 +417,10 @@ impl Types {
         }
     }
 
-    /// The type without its range: `u32` for `u32#6`.
-    pub fn base(&mut self, ty: TyId) -> TyId {
-        match *self.kind(ty) {
-            TyKind::Int { bits, signed, bound: Some(_) } => self.intern(TyKind::Int { bits, signed, bound: None }),
-            _ => ty,
-        }
+    /// The type without its ranges: `u32` for `u32#6`, `(u32, u8)` for
+    /// `(u32#6, u8)`.
+    pub fn base(&self, ty: TyId) -> TyId {
+        self.facts[ty.0 as usize].unranged
     }
 
     /// `base#bound`, or the base where the bound is all of it.
@@ -182,7 +447,7 @@ impl Types {
     /// Whether a value of `from` is a value of `to` with nothing written: the
     /// same type, or a number that widens within its kind (reference 2.10).
     pub fn widens(&self, from: TyId, to: TyId) -> bool {
-        if from == to || from == TyId::ERROR || to == TyId::ERROR {
+        if self.same(from, to) || from == TyId::ERROR || to == TyId::ERROR {
             return true;
         }
         match (self.kind(from), self.kind(to)) {
@@ -219,26 +484,57 @@ impl Types {
             }
             TyKind::F32 => ValType::F32,
             TyKind::F64 => ValType::F64,
-            TyKind::Unit | TyKind::Error => return None,
+            _ => return None,
         })
     }
 
     /// The type as a message shows it.
     pub fn show(&self, ty: TyId) -> String {
-        match self.kind(ty) {
-            TyKind::Error => "?".into(),
-            TyKind::Unit => "()".into(),
-            TyKind::Bool => "bool".into(),
-            TyKind::F32 => "f32".into(),
-            TyKind::F64 => "f64".into(),
-            TyKind::Int { bits, signed, bound } => {
-                let name = format!("{}{bits}", if *signed { 'i' } else { 'u' });
-                match bound {
-                    Some(n) => format!("{name}#{n}"),
-                    None => name,
+        // What is still to write: a type, or text between types
+        enum Piece {
+            Type(TyId),
+            Text(String),
+        }
+        let mut out = String::new();
+        let mut todo = vec![Piece::Type(ty)];
+        while let Some(piece) = todo.pop() {
+            let ty = match piece {
+                Piece::Text(text) => {
+                    out.push_str(&text);
+                    continue;
+                }
+                Piece::Type(ty) => ty,
+            };
+            match self.written(ty) {
+                TyKind::Error => out.push('?'),
+                TyKind::Unit => out.push_str("()"),
+                TyKind::Bool => out.push_str("bool"),
+                TyKind::F32 => out.push_str("f32"),
+                TyKind::F64 => out.push_str("f64"),
+                TyKind::Int { bits, signed, bound } => {
+                    out.push_str(&format!("{}{bits}", if *signed { 'i' } else { 'u' }));
+                    if let Some(n) = bound {
+                        out.push_str(&format!("#{n}"));
+                    }
+                }
+                TyKind::Lit(set) => out.push_str(&set.show()),
+                TyKind::Named { name, .. } => out.push_str(name),
+                TyKind::Array { len, elem } => {
+                    out.push_str(&format!("[{len}]"));
+                    todo.push(Piece::Type(*elem));
+                }
+                TyKind::Tuple(fields) => {
+                    out.push('(');
+                    todo.push(Piece::Text(")".into()));
+                    for (i, field) in fields.iter().enumerate().rev() {
+                        todo.push(Piece::Type(field.ty));
+                        let name = field.name.as_ref().map_or(String::new(), |name| format!("{name}: "));
+                        todo.push(Piece::Text(if i > 0 { format!(", {name}") } else { name }));
+                    }
                 }
             }
         }
+        out
     }
 
     /// The type with its article: `an i32`, `an f64`, `a u64`.

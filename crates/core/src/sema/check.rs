@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 use super::expr::Taken;
 use super::nested::{own_names, FuncCx, Outer};
+use super::values::MAX_REGISTERS;
 
 use super::consts::Const;
 use super::hir::{self, FuncId, GlobalId, LocalId, Place, Program, Stmt, Ty};
@@ -41,14 +42,26 @@ pub(super) enum Symbol {
     Func(FuncId),
     Global(GlobalId),
     Def(usize),
+    /// A `type`: its number among them
+    Type(usize),
     /// A declaration of a kind this compiler does not do yet
     Other,
+}
+
+/// A `type` declaration: resolved where it is first asked for.
+pub(super) enum TypeState<'a> {
+    Pending(&'a ast::TypeDecl, Span),
+    /// Being resolved: a use of it now is the type inside itself
+    Busy(&'a ast::TypeDecl, Span),
+    Done(TyId),
 }
 
 pub(super) struct FuncInfo {
     pub name: String,
     pub params: Vec<TyId>,
     pub result: TyId,
+    /// Its signature writes several results: they are filled by position
+    pub several: bool,
     /// Of a nested function: the variables of the function around it that
     /// it uses, and whether it assigns each. Known once its body is checked.
     pub captures: Option<Vec<(LocalId, bool)>>,
@@ -159,9 +172,20 @@ pub(super) struct Checker<'a> {
     /// with where each name is written
     pub symbols: Vec<(String, Symbol, u32)>,
     pub by_name: HashMap<String, usize>,
+    /// While the value a function with several results gives back is
+    /// looked at: its fields fill the results in order
+    pub results_in_order: bool,
     pub funcs: Vec<FuncInfo>,
     pub globals: Vec<GlobalInfo>,
     pub defs: Vec<DefState>,
+    /// The value each def is written with
+    pub def_exprs: Vec<ExprId>,
+    /// What each expression was inferred to be, for the count of a
+    /// function's registers (`size`)
+    pub seen: Vec<Option<super::size::Seen>>,
+    /// The type of the variable each `x:` of a literal names, by where it is
+    pub shorthand: HashMap<u32, TyId>,
+    pub type_decls: Vec<TypeState<'a>>,
     /// In a `def` or a global's value: functions are not declared yet.
     pub constant: bool,
     /// There too: how many of the defs are declared above it.
@@ -203,9 +227,14 @@ impl<'a> Checker<'a> {
             diagnostics: Vec::new(),
             symbols: Vec::new(),
             by_name: HashMap::new(),
+            results_in_order: false,
             funcs: Vec::new(),
             globals: Vec::new(),
             defs: Vec::new(),
+            def_exprs: Vec::new(),
+            seen: vec![None; ast.exprs.len()],
+            shorthand: HashMap::new(),
+            type_decls: Vec::new(),
             constant: false,
             defs_above: 0,
             let_values: HashMap::new(),
@@ -228,6 +257,21 @@ impl<'a> Checker<'a> {
 
     pub fn error(&mut self, at: u32, message: impl Into<String>) {
         self.diagnostics.push(Diagnostic::error(Span::new(at, at), message));
+    }
+
+    /// A function's name starts with a lower-case letter: a capitalised
+    /// name is a type's.
+    pub fn function_name(&mut self, f: &ast::FuncDecl) {
+        let Some(name) = &f.name else { return };
+        if name.text.starts_with(|c: char| c.is_ascii_uppercase()) {
+            self.error(
+                name.span.start,
+                format!(
+                    "a function's name starts with a lower-case letter: '{0}' is a type's name (a generic type is declared as func {0}(comptime T: type) -> type => ...)",
+                    name.text
+                ),
+            );
+        }
     }
 
     /// Says that the program uses what this compiler does not do yet.
@@ -321,6 +365,7 @@ impl<'a> Checker<'a> {
                         name: name.text.clone(),
                         params: Vec::new(),
                         result: TyId::ERROR,
+                        several: false,
                         captures: None,
                         home: 0,
                         inline: f.inline,
@@ -364,6 +409,7 @@ impl<'a> Checker<'a> {
                         continue;
                     }
                     self.defs.push(DefState::Pending(*value, decl.span.start));
+                    self.def_exprs.push(*value);
                 }
                 DeclKind::Memory { pages } => {
                     if let Some(first) = memory {
@@ -418,8 +464,19 @@ impl<'a> Checker<'a> {
                     self.declare(&f.name, Symbol::Other, at);
                 }
                 DeclKind::Type(t) => {
-                    self.unsupported(decl.span, "a type declaration");
-                    self.declare(&t.name, Symbol::Other, at);
+                    if export.is_some() {
+                        self.unsupported(decl.span, "an exported type");
+                    }
+                    if t.brand || t.extern_layout {
+                        self.unsupported(decl.span, if t.brand { "a brand" } else { "an extern struct" });
+                        self.declare(&t.name, Symbol::Other, at);
+                        continue;
+                    }
+                    let id = self.type_decls.len();
+                    if self.declare(&t.name, Symbol::Type(id), t.name.span.start).is_some() {
+                        continue;
+                    }
+                    self.type_decls.push(TypeState::Pending(t, decl.span));
                 }
                 DeclKind::Enum(e) => {
                     self.unsupported(decl.span, "an enum");
@@ -432,45 +489,15 @@ impl<'a> Checker<'a> {
                 DeclKind::Export { .. } => self.unsupported(decl.span, "an export of an export"),
             }
         }
-        for (i, (name, at, decl)) in exports.iter().enumerate() {
-            if name.starts_with("test:") {
-                self.error(
-                    *at,
-                    format!("export name '{name}' begins with 'test:', which the test build gives its tests: give it another name"),
-                );
-            } else if exports[..i].iter().any(|(n, _, _)| n == name) {
-                let written = match &decl.kind {
-                    DeclKind::Func(f) => format!("func {}(...)", f.name.as_ref().map_or("", |n| n.text.as_str())),
-                    DeclKind::Global { pattern, .. } => format!("global {}", pattern.span.text(self.source)),
-                    _ => "memory".to_string(),
-                };
-                self.error(
-                    *at,
-                    format!("export name '{name}' is used twice: give one an explicit name, as in export \"{name}_2\" {written}"),
-                );
-            }
-        }
         // The tests' export names
         let mut test_funcs: Vec<TestFunc<'a>> = Vec::new();
         for decl in &tests {
             self.collect_tests(decl, "", "", &mut test_funcs);
         }
         self.test_paths = test_funcs.iter().map(|t| t.export.clone()).collect();
-        // (what is wrong with a test is said where the tests are built)
-        let named = if options.tests { test_funcs.as_slice() } else { &[] };
-        for (i, test) in named.iter().enumerate() {
-            if let Some(first) = named[..i].iter().find(|t| t.export == test.export) {
-                let message = format!(
-                    "tests \"{}\" and \"{}\" are both exported as '{}' in the test build: give each test a name of its own",
-                    first.shown, test.shown, test.export
-                );
-                self.error(test.span.start, message);
-            }
-        }
-        for test in named {
-            if test.test.name.bytes.is_empty() {
-                self.error(test.span.start, "a test's name is empty: give it one");
-            }
+        // The types, in the order written: what is wrong with one is said once
+        for id in 0..self.type_decls.len() {
+            self.type_decl(id);
         }
 
         // 2. Signatures: a constant's value may call a function, which is
@@ -479,6 +506,7 @@ impl<'a> Checker<'a> {
         for (id, decl, _) in &funcs {
             let DeclKind::Func(f) = &decl.kind else { continue };
             let said = self.diagnostics.len();
+            self.function_name(f);
             let mut params = Vec::new();
             for (i, param) in f.sig.params.iter().enumerate() {
                 let ParamKind::Value { name, ty } = &param.kind else { continue };
@@ -489,12 +517,16 @@ impl<'a> Checker<'a> {
                         self.error(name.span.start, format!("parameter '{}' is declared twice", name.text));
                     }
                 }
-                params.push(self.resolve_type(*ty));
+                let param = self.resolve_type(*ty);
+                params.push(self.held(param, self.ast.ty(*ty).span.start));
             }
+            self.registers_of_params(&params, &f.sig);
             let result = self.result_type(&f.sig);
+            let several = self.several_results(&f.sig);
             let info = &mut self.funcs[id.0 as usize];
             info.params = params;
             info.result = result;
+            info.several = several;
             // (what is wrong with a signature is said in the order written)
             said_of.push((*decl as *const Decl, self.diagnostics.split_off(said)));
         }
@@ -537,6 +569,75 @@ impl<'a> Checker<'a> {
         self.constant = false;
         self.defs_above = self.defs.len();
 
+        // Two exports of one name would be one name for two things. A
+        // global of several values is exported a wasm global a value, each
+        // under the name with its part's suffix: size_w, size_h
+        let mut used: Vec<String> = Vec::new();
+        let mut written: Vec<&str> = Vec::new();
+        for (name, at, decl) in &exports {
+            if name.starts_with("test:") {
+                self.error(
+                    *at,
+                    format!("export name '{name}' begins with 'test:', which the test build gives its tests: give it another name"),
+                );
+            }
+            let global = globals.iter().find(|(_, of, _, _)| std::ptr::eq(*of, *decl)).map(|(id, ..)| self.globals[id.0 as usize].ty);
+            let names: Vec<String> = match global.map(|ty| self.types().registers(ty)) {
+                Some(parts) if parts.len() != 1 => parts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (suffix, _))| if suffix.is_empty() { format!("{name}_{i}") } else { format!("{name}_{suffix}") })
+                    .collect(),
+                _ => vec![name.clone()],
+            };
+            if let Some(twice) = names.iter().enumerate().find(|(i, n)| names[..*i].contains(n)).map(|(_, n)| n) {
+                self.error(
+                    *at,
+                    format!("export name '{twice}' is given to two parts of global '{name}': rename one of the fields whose names make it"),
+                );
+                used.extend(names);
+                continue;
+            }
+            let taken =
+                if written.contains(&name.as_str()) { Some(name.clone()) } else { names.iter().find(|n| used.contains(n)).cloned() };
+            written.push(name);
+            let Some(taken) = taken else {
+                used.extend(names);
+                continue;
+            };
+            let example = match &decl.kind {
+                DeclKind::Func(f) => format!("func {}(...)", f.name.as_ref().map_or("", |n| n.text.as_str())),
+                DeclKind::Global { pattern, .. } => match &pattern.kind {
+                    PatternKind::Name(name) => format!("global {}", name.text),
+                    _ => "global ...".to_string(),
+                },
+                _ => "memory".to_string(),
+            };
+            self.error(*at, format!("export name '{taken}' is used twice: give one an explicit name, as in export \"{name}_2\" {example}"));
+        }
+
+        // (what is wrong with a test is said where the tests are built)
+        let named = if options.tests { test_funcs.as_slice() } else { &[] };
+        let mut found: Vec<(u32, String)> = Vec::new();
+        for test in named {
+            if test.test.name.bytes.is_empty() {
+                found.push((test.span.start, "a test's name is empty: give it one".to_string()));
+            }
+        }
+        for (i, test) in named.iter().enumerate() {
+            if let Some(first) = named[..i].iter().find(|t| t.export == test.export) {
+                let message = format!(
+                    "tests \"{}\" and \"{}\" are both exported as '{}' in the test build: give each test a name of its own",
+                    first.shown, test.shown, test.export
+                );
+                found.push((test.span.start, message));
+            }
+        }
+        found.sort_by_key(|(at, _)| *at);
+        for (at, message) in found {
+            self.error(at, message);
+        }
+
         // 4. Bodies, in the order written
         let mut next_func = 0;
         let mut next_test = 0;
@@ -576,6 +677,52 @@ impl<'a> Checker<'a> {
             }
         }
         self.inline_cycles();
+        // The wasm module has at most 1000000 globals and 100000 exports: a
+        // global held by value is a wasm global for each of its registers,
+        // and an exported one an export for each. Going over is one error
+        // for each, where the count goes over.
+        let mut held: Vec<(u32, u64, Option<String>)> = Vec::new();
+        let mut exported: Vec<(u32, u64, Option<String>)> = Vec::new();
+        for (id, decl, export, _) in &globals {
+            let DeclKind::Global { pattern, .. } = &decl.kind else { continue };
+            let ty = self.globals[id.0 as usize].ty;
+            let n = if ty == TyId::ERROR { 1 } else { self.types().count(ty) };
+            let name = match &pattern.kind {
+                PatternKind::Name(name) => name.text.as_str(),
+                _ => "",
+            };
+            let shown = (n > 1).then(|| format!("{name}: {} is {n}", self.show(ty)));
+            held.push((pattern.span.start, n, shown.clone()));
+            if export.is_some() {
+                exported.push((pattern.span.start, n, shown));
+            }
+        }
+        for (_, at, decl) in &exports {
+            if !matches!(decl.kind, DeclKind::Global { .. }) {
+                exported.push((*at, 1, None));
+            }
+        }
+        let limits = [
+            (held, 1_000_000, "the program has more than 1000000 wasm globals", "keep a large value in memory, as data"),
+            (
+                exported,
+                100_000,
+                "the program exports more than 100000 wasm functions, globals and memories",
+                "share a large value through memory, behind a pointer",
+            ),
+        ];
+        for (mut uses, most, said, fix) in limits {
+            uses.sort_by_key(|(at, ..)| *at);
+            let mut total: u64 = 0;
+            for (at, n, shown) in uses {
+                total = total.saturating_add(n);
+                if total > most {
+                    let here = shown.map_or(String::new(), |shown| format!(" (here {shown})"));
+                    self.error(at, format!("{said}, the most a wasm module has{here} — {fix}"));
+                    break;
+                }
+            }
+        }
         // A function's number is its place among the functions declared,
         // which a test between them must not move: tests come after.
         if options.tests {
@@ -589,8 +736,9 @@ impl<'a> Checker<'a> {
     /// is declared already, having said so.
     fn declare(&mut self, name: &ast::Name, symbol: Symbol, at: u32) -> Option<usize> {
         if let Some(&first) = self.by_name.get(&name.text) {
-            // Two functions: the second says where the first is
-            let both_funcs = matches!((self.symbols[first].1, symbol), (Symbol::Func(_), Symbol::Func(_)));
+            // Two functions, or two types: the second says where the first is
+            let both_funcs =
+                matches!((self.symbols[first].1, symbol), (Symbol::Func(_), Symbol::Func(_)) | (Symbol::Type(_), Symbol::Type(_)));
             let whence = if both_funcs { format!(" (first declared at {})", self.line_col(self.symbols[first].2)) } else { String::new() };
             self.error(at, format!("'{}' is already declared{whence}", name.text));
             return Some(first);
@@ -755,6 +903,7 @@ impl<'a> Checker<'a> {
             name: path.clone(),
             params: Vec::new(),
             result: TyId::UNIT,
+            several: false,
             captures: None,
             home: 0,
             inline: false,
@@ -824,7 +973,7 @@ impl<'a> Checker<'a> {
             None
         } else if expr.constant().is_some() || matches!(expr.ty, Ty::Lit(_)) {
             Some(expr)
-        } else if self.types().is_number(expr.ty()) || expr.ty() == TyId::BOOL {
+        } else if self.types().is_number(expr.ty()) || self.types().is_bool(expr.ty()) {
             // (a number that is computed where the program runs)
             self.error(at, "def value must be a compile-time constant");
             None
@@ -849,13 +998,19 @@ impl<'a> Checker<'a> {
     ) {
         let name_at = name.span.start;
         let name = name.text.as_str();
-        let declared = ty.map(|ty| self.resolve_type(ty));
+        let declared = ty.map(|ty| {
+            let declared = self.resolve_type(ty);
+            self.held(declared, self.ast.ty(ty).span.start)
+        });
         let Some(value) = value else {
             match (ty, declared) {
+                (Some(written), Some(declared)) if self.is_compound(declared) => {
+                    self.unsupported(self.ast.ty(written).span, "a global of a compound type with no value");
+                }
                 (Some(written), Some(declared)) if declared != TyId::ERROR => {
                     let zero = if self.types().is_float(declared) {
                         "0.0"
-                    } else if declared == TyId::BOOL {
+                    } else if self.types().is_bool(declared) {
                         "false"
                     } else {
                         "0"
@@ -888,59 +1043,110 @@ impl<'a> Checker<'a> {
             }
             return;
         }
-        match super::consts::constant_value(&expr, expr.ty() == TyId::F32) {
-            Some(value) => {
-                let ty = self.globals[id.0 as usize].ty;
-                if self.types().val_type(ty).is_none() {
-                    self.unsupported(span, "a global with no value");
-                    return;
-                }
-                self.program.globals.push(hir::Global { name: name.to_string(), ty, value, export, at });
+        let mut values = Vec::new();
+        if super::consts::constant_values(self.types(), &expr, &mut values) {
+            let ty = self.globals[id.0 as usize].ty;
+            if values.is_empty() {
+                self.unsupported(span, "a global with no value");
+                return;
             }
-            None => self.error(expr.span.start, "global initializer must be a compile-time constant"),
+            self.program.globals.push(hir::Global { name: name.to_string(), ty, value: values, export, at });
+        } else {
+            self.error(expr.span.start, "global initializer must be a compile-time constant");
         }
     }
 
     // ------------------------------------------------------------------ types
 
-    /// The type a type expression writes.
-    /// The one named result of a signature, `-> (total: u32)`: a variable
-    /// of a block body, which the function gives back.
-    pub fn result_name(&self, sig: &'a ast::FuncSig) -> Option<&'a ast::Field> {
-        match &self.ast.ty(sig.result?).kind {
-            TypeKind::Composite(fields) => match fields.as_slice() {
-                [one] if one.name.is_some() => Some(one),
-                _ => None,
-            },
-            _ => None,
+    /// The results a signature names, `-> (q: u32, r: u32)`: variables of a
+    /// block body, which the function gives back.
+    pub fn result_names(&self, sig: &'a ast::FuncSig) -> Vec<&'a ast::Field> {
+        match sig.result.map(|ty| &self.ast.ty(ty).kind) {
+            Some(TypeKind::Composite(fields)) if fields.iter().all(|f| f.name.is_some()) => fields.iter().collect(),
+            _ => Vec::new(),
         }
     }
 
-    /// The type a function gives: a result with a name is its type.
+    /// The type a function gives: a result with a name is its type, and
+    /// several are a tuple, or a struct where they have names.
     pub fn result_type(&mut self, sig: &'a ast::FuncSig) -> TyId {
-        match (self.result_name(sig), sig.result) {
-            (Some(named), _) => self.resolve_type(named.ty),
-            (None, Some(ty)) => self.resolve_type(ty),
-            (None, None) => TyId::UNIT,
+        let Some(written) = sig.result else { return TyId::UNIT };
+        let at = self.ast.ty(written).span.start;
+        let ty = match &self.ast.ty(written).kind {
+            TypeKind::Composite(fields) if !fields.is_empty() && (fields.len() > 1 || fields[0].name.is_some()) => {
+                let mut refused = false;
+                for (i, field) in fields.iter().enumerate() {
+                    let Some(name) = &field.name else { continue };
+                    if fields[..i].iter().any(|f| f.name.as_ref().is_some_and(|n| n.text == name.text)) {
+                        self.error(name.span.start, format!("result '{}' is declared twice", name.text));
+                        refused = true;
+                    }
+                }
+                if fields.iter().any(|f| f.name.is_some()) {
+                    if let Some(unnamed) = fields.iter().find(|f| f.name.is_none()) {
+                        let at = self.ast.ty(unnamed.ty).span.start;
+                        self.error(at, "name every result or none: this result has no name, and another has one");
+                        refused = true;
+                    }
+                }
+                let mut out = Vec::with_capacity(fields.len());
+                for field in fields {
+                    let ty = self.resolve_type(field.ty);
+                    refused |= ty == TyId::ERROR;
+                    out.push(super::types::Field { name: field.name.as_ref().map(|n| n.text.clone()), ty });
+                }
+                if refused {
+                    TyId::ERROR
+                } else if let [one] = out.as_slice() {
+                    one.ty
+                } else {
+                    self.program.types.tuple(out)
+                }
+            }
+            _ => self.resolve_type(written),
+        };
+        let ty = self.held(ty, at);
+        let registers = self.types().count(ty);
+        if registers > MAX_REGISTERS {
+            self.error(
+                at,
+                format!("the results are {registers} registers, more than the {MAX_REGISTERS} a wasm function gives back — give a large value back through a pointer"),
+            );
+            return TyId::ERROR;
         }
+        ty
     }
 
     /// The named result where the function returns with no value: it has
     /// to be assigned on every path there.
-    pub fn read_result(&mut self, local: LocalId, at_return: &Assigned, at: u32) -> Option<hir::Expr> {
-        let assigned = match at_return {
-            None => true,
-            Some(state) => state.get(local.0 as usize).copied().unwrap_or(false),
-        };
-        let variable = &self.locals[local.0 as usize];
-        let ty = variable.ty;
-        if !assigned {
-            let message = format!("'{}' may be unassigned here: assign it on every path before returning", variable.name);
-            self.error(at, message);
+    pub fn read_result(&mut self, at_return: &Assigned, at: u32) -> Option<hir::Expr> {
+        let span = Span::new(at, at);
+        let mut parts = Vec::new();
+        for local in self.cx.results.clone() {
+            let assigned = match at_return {
+                None => true,
+                Some(state) => state.get(local.0 as usize).copied().unwrap_or(false),
+            };
+            let variable = &self.locals[local.0 as usize];
+            let ty = variable.ty;
+            if !assigned && !self.cx.results_said.contains(&local) {
+                let message = format!("'{}' may be unassigned here: assign it on every path before returning", variable.name);
+                self.error(at, message);
+                self.cx.results_said.push(local);
+            }
+            parts.push(hir::Expr { kind: hir::ExprKind::Local(local), ty: Ty::Is(ty), span });
         }
-        (ty != TyId::UNIT).then(|| hir::Expr { kind: hir::ExprKind::Local(local), ty: Ty::Is(ty), span: Span::new(at, at) })
+        let result = self.result;
+        if self.types().is_unit(result) {
+            return None;
+        }
+        if parts.len() == 1 {
+            return parts.pop();
+        }
+        Some(hir::Expr { kind: hir::ExprKind::Tuple { parts, order: None, literal: None }, ty: Ty::Is(result), span })
     }
 
+    /// The type a type expression writes.
     pub fn resolve_type(&mut self, ty: ast::TypeId) -> TyId {
         let written = self.ast.ty(ty);
         match &written.kind {
@@ -973,21 +1179,18 @@ impl<'a> Checker<'a> {
             TypeKind::Composite(fields) => match fields.as_slice() {
                 [] => TyId::UNIT,
                 [one] if one.name.is_none() => self.resolve_type(one.ty),
-                _ => {
-                    self.unsupported(written.span, "a struct or tuple type");
-                    TyId::ERROR
-                }
+                _ => self.composite_type(fields, written.span),
             },
+            TypeKind::Named(name) => self.named_type(name),
+            TypeKind::Array { len, mut_after: _, of } => self.array_type(len, *of, written.span),
             other => {
                 let what = match other {
-                    TypeKind::Named(_) => "a named type",
                     TypeKind::Apply { .. } => "a generic type",
                     TypeKind::Optional(_) => "an optional type",
                     TypeKind::Pointer { .. } | TypeKind::ManyPointer { .. } => "a pointer type",
                     TypeKind::Slice { .. } => "a slice type",
-                    TypeKind::Array { .. } => "an array type",
                     TypeKind::Func { .. } => "a function type",
-                    TypeKind::Prim { .. } | TypeKind::Composite(_) => unreachable!(),
+                    TypeKind::Prim { .. } | TypeKind::Composite(_) | TypeKind::Named(_) | TypeKind::Array { .. } => unreachable!(),
                 };
                 self.unsupported(written.span, what);
                 TyId::ERROR
@@ -1026,6 +1229,8 @@ impl<'a> Checker<'a> {
             ..FuncCx::default()
         };
         let (params, body) = self.signature_and_body(f, &types, result, span);
+        let owner = format!("function '{}'", f.name.as_ref().map_or("anonymous", |n| n.text.as_str()));
+        self.check_size(&owner, decl.span, self.counted(&f.body), &body, matches!(f.body, Body::Block(_)));
         hir::Func {
             id,
             inline: f.inline,
@@ -1052,6 +1257,7 @@ impl<'a> Checker<'a> {
             name: name.to_string(),
             params: Vec::new(),
             result: TyId::UNIT,
+            several: false,
             captures: None,
             home: 0,
             inline: false,
@@ -1070,6 +1276,8 @@ impl<'a> Checker<'a> {
         let body = self.statements(&test.items);
         self.end_scope();
         let ends = self.state.is_some();
+        let owner = format!("test \"{}\"", String::from_utf8_lossy(&test.name.bytes));
+        self.check_size(&owner, span, super::size::Counted::Stmts(&test.items), &body, true);
         let (locals, cx) = self.leave_nested();
         hir::Func {
             inline: false,
@@ -1092,7 +1300,7 @@ impl<'a> Checker<'a> {
 
     pub fn new_local(&mut self, name: &str, ty: TyId, at: u32) -> LocalId {
         let id = LocalId(self.locals.len() as u32);
-        self.locals.push(hir::Local { name: name.to_string(), ty, at, temp: false, result: false });
+        self.locals.push(hir::Local { name: name.to_string(), ty, at, temp: false, result: false, plain_if_one: false, alone: false });
         id
     }
 
@@ -1195,7 +1403,7 @@ impl<'a> Checker<'a> {
     fn bool_condition(&mut self, e: ExprId) -> (hir::Expr, Assigned, Assigned) {
         let cond = self.infer(e);
         let (when_true, when_false) = self.take_branches();
-        if cond.is_error() || cond.ty == Ty::Is(TyId::BOOL) {
+        if cond.is_error() || self.is_bool(&cond.ty) {
             return (cond, when_true, when_false);
         }
         let shown = self.show_ty(&cond.ty);
@@ -1218,6 +1426,7 @@ impl<'a> Checker<'a> {
                     // It takes any name, and is the name from here on.
                     let id = self.defs.len();
                     self.defs.push(DefState::Pending(*value, decl.span.start));
+                    self.def_exprs.push(*value);
                     self.defs_above = id;
                     self.def_value(id);
                     self.defs_above = self.defs.len();
@@ -1237,19 +1446,33 @@ impl<'a> Checker<'a> {
                 _ => self.unsupported(decl.span, "a declaration in a body"),
             },
             StmtKind::Let { pattern, ty, value } => {
+                let declared = ty.map(|ty| {
+                    let declared = self.resolve_type(ty);
+                    self.held(declared, self.ast.ty(ty).span.start)
+                });
                 let name = match &pattern.kind {
                     PatternKind::Name(name) => Some(name),
                     PatternKind::Discard => None,
                     PatternKind::Tuple(_) => {
-                        if value.is_none() {
+                        let Some(value) = value else {
                             self.error(pattern.span.start, "a declaration without a value needs one variable name");
-                        } else {
-                            self.unsupported(pattern.span, "a pattern in a let");
+                            return;
+                        };
+                        let value = match declared {
+                            Some(ty) => self.check_to(*value, ty, ""),
+                            None => {
+                                let value = self.infer(*value);
+                                self.defaulted(value, Taken::Any)
+                            }
+                        };
+                        let mut takers = Vec::new();
+                        self.let_pattern(pattern, value.ty(), &mut takers);
+                        if !value.is_error() {
+                            out.push(Stmt::Unpack(takers, value));
                         }
                         return;
                     }
                 };
-                let declared = ty.map(|ty| self.resolve_type(ty));
                 let value = match (declared, value) {
                     (Some(ty), Some(value)) => Some(self.check_to(*value, ty, "")),
                     (None, Some(value)) => {
@@ -1271,46 +1494,72 @@ impl<'a> Checker<'a> {
                         self.program.types.base(ty)
                     }
                 };
-                let local = self.new_local(name.map_or("_", |n| n.text.as_str()), ty, name.map_or(0, |n| n.span.start));
-                if let Some(name) = name {
-                    self.bind(name, local, false);
-                }
+                // `_` is no variable: its value is computed for what it does
+                let Some(name) = name else {
+                    if let Some(mut value) = value {
+                        if value.ty() != ty && !value.is_error() && !self.is_compound(ty) && !self.types().same(value.ty(), ty) {
+                            value = hir::Expr {
+                                span: value.span,
+                                ty: Ty::Is(ty),
+                                kind: hir::ExprKind::Convert(hir::Conversion::Widen, Box::new(value)),
+                            };
+                        }
+                        if !value.is_error() {
+                            out.push(Stmt::Expr(value));
+                        }
+                    }
+                    return;
+                };
+                let local = self.new_local(&name.text, ty, name.span.start);
+                self.locals[local.0 as usize].plain_if_one = true;
+                self.bind(name, local, false);
                 if let (None, Some(value)) = (declared, &value) {
                     self.let_values.insert(local, value.span);
                 }
                 if let Some(mut value) = value {
                     self.assign(local);
                     if value.ty() != ty && !value.is_error() {
-                        value = hir::Expr {
-                            span: value.span,
-                            ty: Ty::Is(ty),
-                            kind: hir::ExprKind::Convert(hir::Conversion::Widen, Box::new(value)),
-                        };
+                        if self.is_compound(ty) || self.types().same(value.ty(), ty) {
+                            value.ty = Ty::Is(ty);
+                        } else {
+                            value = hir::Expr {
+                                span: value.span,
+                                ty: Ty::Is(ty),
+                                kind: hir::ExprKind::Convert(hir::Conversion::Widen, Box::new(value)),
+                            };
+                        }
                     }
-                    out.push(Stmt::Set(Place::Local(local), value));
+                    out.push(Stmt::Set(self.whole(Place::Local(local), ty), value));
                 }
             }
             StmtKind::Assign { target, op, value } => {
                 let target_expr = ast.expr(*target);
-                let ast::ExprKind::Ident(name) = &target_expr.kind else {
-                    self.unsupported(target_expr.span, "an assignment to a field, an element or memory");
+                let Some((place, ty)) = self.target(*target) else {
                     self.infer(*value);
                     return;
                 };
-                let Some((place, ty)) = self.place(name) else {
-                    self.infer(*value);
-                    return;
-                };
+                let part = !matches!(ungrouped(ast, *target), ast::ExprKind::Ident(_));
+                // A part is written to a variable that has a value
+                if let (Place::Local(local), true) = (place.root, part) {
+                    if !self.assigned(local) {
+                        let name = self.locals[local.0 as usize].name.clone();
+                        self.error(
+                            target_expr.span.start,
+                            format!("'{name}' may be unassigned here: assign the whole variable before writing a part"),
+                        );
+                        self.assign(local);
+                    }
+                }
                 match op {
                     AssignOp::Set => {
                         let value = self.check_to(*value, ty, "");
-                        if let Place::Local(local) = place {
+                        if let (Place::Local(local), false) = (place.root, part) {
                             self.assign(local);
                         }
                         out.push(Stmt::Set(place, value));
                     }
                     AssignOp::Op(op) => {
-                        let read = self.read_place(place, ty, name.span);
+                        let read = self.infer(*target);
                         let value = self.compound(*op, read, *value, stmt.span);
                         out.push(Stmt::Set(place, value));
                     }
@@ -1381,11 +1630,11 @@ impl<'a> Checker<'a> {
             StmtKind::For { index, value, iter, body } => self.for_loop(index.as_ref(), value, *iter, *body, out),
             StmtKind::Return { value, when } => {
                 let result = self.result;
-                let named = self.cx.result;
+                let named = !self.cx.results.is_empty();
                 let value = match value {
-                    Some(value) => Some(self.check_to(*value, result, "")),
+                    Some(value) => Some(self.returned(*value)),
                     None => {
-                        if result != TyId::UNIT && result != TyId::ERROR && named.is_none() {
+                        if !self.types().is_unit(result) && result != TyId::ERROR && !named {
                             let shown = self.show(result);
                             self.error(at, format!("return needs a value: the function returns {shown}"));
                         }
@@ -1399,7 +1648,7 @@ impl<'a> Checker<'a> {
                 };
                 // A bare return gives the named result back, as it is there
                 let value = match (value, named) {
-                    (None, Some(local)) => self.read_result(local, &at_return, at),
+                    (None, true) => self.read_result(&at_return, at),
                     (value, _) => value,
                 };
                 self.leave(0, &at_return);
@@ -1502,12 +1751,27 @@ impl<'a> Checker<'a> {
                 let value = self.defaulted(value, Taken::Nothing);
                 let reads = std::mem::replace(&mut self.pending, outer).unwrap_or_default();
                 self.state = before;
+                // A constructor is written as a call, and makes a value only
+                if let ast::ExprKind::Call { callee, .. } = &call.kind {
+                    let callee = ast.expr(*callee);
+                    if let ast::ExprKind::TypeName(name) | ast::ExprKind::Ident(name) = &callee.kind {
+                        if matches!(self.visible_symbol(&name.text), Some(Symbol::Type(_)))
+                            && self.lookup_local(&name.text, name.span.start).is_none()
+                        {
+                            self.error(
+                                call.span.start,
+                                format!("defer takes a call of a function: {}(...) makes a value, which nothing would take", name.text),
+                            );
+                            return;
+                        }
+                    }
+                }
                 if let Some(scope) = self.scopes.last_mut() {
                     scope.deferred.extend(reads);
                 }
                 out.push(Stmt::Defer(value));
             }
-            StmtKind::PatternAssign { pattern, .. } => self.unsupported(pattern.span, "an assignment to a pattern"),
+            StmtKind::PatternAssign { pattern, value } => self.pattern_assign(pattern, *value, out),
         }
     }
 
@@ -1521,7 +1785,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Declares a variable's name in the innermost scope.
-    fn bind(&mut self, name: &ast::Name, local: LocalId, loop_var: bool) {
+    pub(super) fn bind(&mut self, name: &ast::Name, local: LocalId, loop_var: bool) {
         // A name is one variable to the end of its block: no block inside
         // declares it again
         // (nor has it the name of a global or a def of the module; a
@@ -1536,8 +1800,8 @@ impl<'a> Checker<'a> {
             }
         } else if let Some((kind, first)) = taken {
             let first = first.map_or(String::new(), |first| format!(" (first declared at {})", self.line_col(first)));
-            let result = match (self.scoped(&name.text), self.cx.result) {
-                (Some((Named::Local { local, .. }, 0, _)), Some(result)) if local == result => {
+            let result = match self.scoped(&name.text) {
+                Some((Named::Local { local, .. }, 0, _)) if self.cx.results.contains(&local) => {
                     format!(": '{0}' is a named result; assign it, {0} = …", name.text)
                 }
                 _ => String::new(),
@@ -1564,7 +1828,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The variable a name assigns to, and its type.
-    fn place(&mut self, name: &ast::Name) -> Option<(Place, TyId)> {
+    pub(super) fn place(&mut self, name: &ast::Name) -> Option<(Place, TyId)> {
         if let Some(binding) = self.lookup_local(&name.text, name.span.start) {
             let (local, loop_var) = (binding.local, binding.loop_var);
             if loop_var {
@@ -1576,15 +1840,15 @@ impl<'a> Checker<'a> {
             }
             self.wrote(local);
             // A named result is declared where it is first assigned
-            if self.cx.result == Some(local) && !self.cx.result_claimed {
-                self.cx.result_claimed = true;
+            if self.cx.results.contains(&local) && !self.cx.results_claimed.contains(&local) {
+                self.cx.results_claimed.push(local);
                 self.locals[local.0 as usize].at = name.span.start;
             }
             return Some((Place::Local(local), self.locals[local.0 as usize].ty));
         }
         match self.lookup_symbol(&name.text) {
             Some(Symbol::Global(id)) => Some((Place::Global(id), self.globals[id.0 as usize].ty)),
-            Some(Symbol::Def(_) | Symbol::Func(_)) => {
+            Some(Symbol::Def(_) | Symbol::Func(_) | Symbol::Type(_)) => {
                 self.error(name.span.start, format!("cannot assign to '{}': it is not a variable", name.text));
                 None
             }
@@ -1671,6 +1935,7 @@ impl<'a> Checker<'a> {
         let var = self.new_local(value.name.as_ref().map_or("_", |n| n.text.as_str()), var_ty, self.ast.block(body).span.start);
         self.assign(var);
         if let Some(name) = &value.name {
+            self.cx.loop_vars.push((var, name.span.start));
             self.bind(name, var, true);
         }
         let entry = self.state.clone();
@@ -1680,4 +1945,12 @@ impl<'a> Checker<'a> {
         self.state = frame.breaks.into_iter().fold(entry, |state, at_break| Self::join(state, Some(at_break)));
         out.push(Stmt::For { var, count, body, breaks: frame.broke, count_breaks, count_continues });
     }
+}
+
+/// What an expression is, through the parentheses around it.
+fn ungrouped(ast: &Ast, mut e: ExprId) -> &ast::ExprKind {
+    while let ast::ExprKind::Paren(inner) = &ast.expr(e).kind {
+        e = *inner;
+    }
+    &ast.expr(e).kind
 }

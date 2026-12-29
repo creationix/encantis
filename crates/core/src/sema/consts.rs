@@ -30,6 +30,14 @@ impl PartialEq for Float {
     }
 }
 
+impl Eq for Float {}
+
+impl std::hash::Hash for Float {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.value.to_bits().hash(state);
+    }
+}
+
 impl Float {
     pub fn computed(value: f64) -> Float {
         Float { value, text: None }
@@ -89,7 +97,7 @@ pub fn show_f64(value: f64) -> String {
 
 /// The values an expression of literals may be: integers or floats, never
 /// both, in the order they were first computed, each once.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LitSet {
     Ints(Vec<BigInt>),
     Floats(Vec<Float>),
@@ -313,6 +321,39 @@ pub fn constant_value(e: &super::hir::Expr, single: bool) -> Option<Const> {
             _ => None,
         },
         _ => None,
+    }
+}
+
+/// The numbers of a compound value of constants, one for each register,
+/// in their order. False where it is no constant.
+pub fn constant_values(types: &super::types::Types, e: &super::hir::Expr, out: &mut Vec<Const>) -> bool {
+    use super::hir::ExprKind;
+    match &e.kind {
+        ExprKind::Tuple { parts, order, .. } => match order {
+            None => parts.iter().all(|part| constant_values(types, part, out)),
+            Some(order) => order.iter().all(|&part| constant_values(types, &parts[part as usize], out)),
+        },
+        ExprKind::Repeat(element, n) => {
+            let mut one = Vec::new();
+            if !constant_values(types, element, &mut one) {
+                return false;
+            }
+            // (a repeat too large to hold was refused where its type is)
+            for _ in 0..*n {
+                out.extend(one.iter().cloned());
+            }
+            true
+        }
+        _ => {
+            let single = matches!(types.kind(e.ty()), super::types::TyKind::F32);
+            match constant_value(e, single) {
+                Some(c) => {
+                    out.push(c);
+                    true
+                }
+                None => false,
+            }
+        }
     }
 }
 

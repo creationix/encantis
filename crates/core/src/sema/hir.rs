@@ -35,7 +35,8 @@ pub struct LocalId(pub u32);
 pub struct Global {
     pub name: String,
     pub ty: TyId,
-    pub value: Const,
+    /// A constant for each register of its type, in their order
+    pub value: Vec<Const>,
     pub export: Option<String>,
     /// Where it is declared: the exports are in the order they are written
     pub at: u32,
@@ -97,6 +98,12 @@ pub struct Local {
     /// A named result: a local only where the body assigns it, and
     /// declared where it first does
     pub result: bool,
+    /// How its registers are named (`lower`): a `let` of one register has
+    /// the variable's own name, though it is a struct of one field
+    pub plain_if_one: bool,
+    /// A variable that shares its registers with no other of its name: a
+    /// loop's `_`
+    pub alone: bool,
 }
 
 /// The type an expression has while it is inferred: a concrete type, or the
@@ -161,7 +168,9 @@ pub enum ExprKind {
     Compare(BinOp, Box<Expr>, Box<Expr>),
     And(Box<Expr>, Box<Expr>),
     Or(Box<Expr>, Box<Expr>),
-    /// To the node's type
+    /// To the node's type. Of a struct, a tuple or an array, which no
+    /// conversion changes: a literal given its type, `(1, 2): Pair`, which
+    /// is a value from there on, and no destination converts its parts.
     Convert(Conversion, Box<Expr>),
     Call(FuncId, Vec<Expr>),
     Builtin(Builtin, Vec<Expr>),
@@ -170,6 +179,30 @@ pub enum ExprKind {
         branches: Vec<(Expr, Block)>,
         otherwise: Option<Block>,
     },
+    /// A tuple, a struct or an array made of its parts: `(a, b)`,
+    /// `(x: 1, y: 2)`, `Point(1, 2)`, `[a, b]`. The parts are in the order
+    /// written, which is the order they are computed in.
+    Tuple {
+        parts: Vec<Expr>,
+        /// Where names give the fields in another order than the type has
+        /// them: the part of each field
+        order: Option<Vec<u32>>,
+        /// Of a literal: the name each part is written with, and where. A
+        /// destination still converts a literal part by part, by those
+        /// names. A constructor's value is a value.
+        literal: Option<Vec<Option<(String, u32)>>>,
+    },
+    /// `[v; N]`: the value written out N times
+    Repeat(Box<Expr>, u32),
+    /// A part of a compound value: field or element `index` of it (`p.x`,
+    /// `t.0`, `a[2]`)
+    Part {
+        of: Box<Expr>,
+        index: u32,
+    },
+    /// The second, after the first is computed for what it does and
+    /// dropped: `f().len`
+    After(Box<Expr>, Box<Expr>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,15 +288,42 @@ pub struct Block {
     pub value: Option<Box<Expr>>,
 }
 
+/// A variable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     Local(LocalId),
     Global(GlobalId),
 }
 
+/// What is assigned: a variable, or a part of one. A part of a variable is
+/// some of its registers, one after another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub root: Place,
+    /// The first register of the variable that is assigned
+    pub first: u32,
+    /// How many are: all of them for the variable itself
+    pub count: u32,
+}
+
+/// A part of a pattern, for the registers of the value it stands at.
+#[derive(Clone, Debug)]
+pub struct Taker {
+    /// How many registers of the value
+    pub count: u32,
+    /// Where they go, or nowhere: `_`, or a field no part names
+    pub to: Option<Target>,
+    /// The type of the value's field and of the variable, where the
+    /// variable's is wider: converted as it is assigned
+    pub widen: Option<(TyId, TyId)>,
+}
+
 #[derive(Clone, Debug)]
 pub enum Stmt {
-    Set(Place, Expr),
+    Set(Target, Expr),
+    /// A pattern takes a value apart: `let (a, _, c) = v`, `(q, r) = v`.
+    /// The takers are in the order of the value's registers.
+    Unpack(Vec<Taker>, Expr),
     /// An expression whose value, if it has one, is dropped
     Expr(Expr),
     If {

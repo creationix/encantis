@@ -1,7 +1,7 @@
 //! A module as WebAssembly text, folded: what `compile` prints, and what the
 //! reference's `wat` blocks show.
 
-use super::{ExportKind, Func, Instr, Module};
+use super::{ExportKind, Func, Instr, Module, ValType};
 
 pub fn print(module: &Module) -> String {
     let mut out = String::from("(module\n");
@@ -142,6 +142,20 @@ pub fn float32_text(value: f32) -> String {
     float_text(value as f64)
 }
 
+/// `(result i32 i64)`, with a space before it or after it; nothing for no
+/// result.
+fn results(result: &[ValType], before: bool) -> String {
+    if result.is_empty() {
+        return String::new();
+    }
+    let types: Vec<&str> = result.iter().map(|ty| ty.text()).collect();
+    if before {
+        format!(" (result {})", types.join(" "))
+    } else {
+        format!("(result {}) ", types.join(" "))
+    }
+}
+
 fn instr(out: &mut String, i: &Instr, func: &Func, module: &Module, names: &[&str]) {
     match i {
         Instr::I32Const(v) => out.push_str(&format!("(i32.const {v})")),
@@ -178,29 +192,26 @@ fn instr(out: &mut String, i: &Instr, func: &Func, module: &Module, names: &[&st
             out.push(')');
         }
         Instr::Drop => out.push_str("(drop)"),
+        Instr::GlobalTake(n) => out.push_str(&format!("(global.set ${})", module.globals[*n as usize].name)),
         Instr::LocalTake(n) => out.push_str(&format!("(local.set ${})", local_name(func, *n))),
         Instr::Block { label, result, body } => {
             out.push_str("(block");
             if !label.is_empty() {
                 out.push_str(&format!(" ${label}"));
             }
-            if let Some(ty) = result {
-                out.push_str(&format!(" (result {})", ty.text()));
-            }
+            out.push_str(&results(result, true));
             out.push('\n');
             sequence(out, body, 4, func, module, names);
             out.push_str("    )");
         }
-        Instr::Seq(body) => {
+        Instr::Seq(_, body) => {
             out.push('\n');
             sequence(out, body, 4, func, module, names);
             out.push_str("    ");
         }
         Instr::Loop { label, result, body } => {
             out.push_str(&format!("(loop ${label}"));
-            if let Some(ty) = result {
-                out.push_str(&format!(" (result {})", ty.text()));
-            }
+            out.push_str(&results(result, true));
             out.push('\n');
             sequence(out, body, 4, func, module, names);
             out.push_str("    )");
@@ -210,9 +221,7 @@ fn instr(out: &mut String, i: &Instr, func: &Func, module: &Module, names: &[&st
             if let Some(label) = label {
                 out.push_str(&format!("${label} "));
             }
-            if let Some(ty) = result {
-                out.push_str(&format!("(result {}) ", ty.text()));
-            }
+            out.push_str(&results(result, false));
             instr(out, cond, func, module, names);
             out.push_str(" (then");
             if !then.is_empty() {
@@ -230,9 +239,7 @@ fn instr(out: &mut String, i: &Instr, func: &Func, module: &Module, names: &[&st
         Instr::Chain { result, arms, otherwise } => {
             for (i, (cond, then)) in arms.iter().enumerate() {
                 out.push_str("(if ");
-                if let Some(ty) = result {
-                    out.push_str(&format!("(result {}) ", ty.text()));
-                }
+                out.push_str(&results(result, false));
                 instr(out, cond, func, module, names);
                 out.push_str(" (then");
                 if !then.is_empty() {
