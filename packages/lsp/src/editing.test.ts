@@ -1674,6 +1674,25 @@ describe('an exported enum across modules', () => {
     await expect((async () => s.at<Promise<unknown>>('onRenameRequest', far, text, text.indexOf('Dot'), { newName: 'Other' }))()).rejects.toThrow('rename it where it is declared')
   })
 
+  test('an enum that is not exported is no export of its name, nor is a variant of it', async () => {
+    const files: Record<string, string> = {
+      'lib.ents': 'enum Local { Dot, Path }\nexport "Local" func local() -> u32 => 2\nexport "Dot" func dot() -> u32 => 1\nexport func make() -> Local => Dot\n',
+      'main.ents': 'import "./lib" ("Local" func l() -> u32 "Dot" func d() -> u32 "make")\nexport func f() -> u32 => l() + if let Dot = make() { d() } else { 0 }\n',
+    }
+    const s = serverOf(files)
+    const lib = `${ws}lib.ents`
+    await s.open(lib, files['lib.ents'])
+    const renamed = async (name: string) => {
+      const edit = await s.at<Promise<WorkspaceEdit>>('onRenameRequest', lib, files['lib.ents'], files['lib.ents'].indexOf(name), { newName: 'Other' })
+      return ['lib.ents', 'main.ents'].map((file) => applied(files[file], edit, `${ws}${file}`))
+    }
+    expect(await renamed('Local')).toEqual([files['lib.ents'].replace('enum Local', 'enum Other').replace('-> Local', '-> Other'), files['main.ents']])
+    expect(await renamed('Dot')).toEqual([files['lib.ents'].replace('{ Dot', '{ Other').replace('=> Dot', '=> Other'), files['main.ents'].replace('let Dot', 'let Other')])
+    // The function exported by the variant's name is found apart from it
+    const refs = await s.at<Promise<{ uri: string; range: { start: { line: number; character: number } } }[]>>('onReferences', lib, files['lib.ents'], files['lib.ents'].indexOf('dot()'), { context: { includeDeclaration: true } })
+    expect(refs.map((r) => `${r.uri.slice(ws.length)} ${r.range.start.line}`).sort()).toEqual(['lib.ents 2', 'main.ents 0', 'main.ents 1'])
+  })
+
   test("a field is renamed where an import writes one module's type as another's", async () => {
     const files: Record<string, string> = {
       'a.ents': 'export type P = (x: u32)\n',

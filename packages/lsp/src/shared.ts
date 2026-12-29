@@ -67,11 +67,11 @@ export function sharedNames(module: Module, check: TypeCheckResult, text: string
     shared.push({ uri, exported: decl.name, name: text.slice(at, at + length), at, uses: usesOf(at) });
   }
   for (const decl of module.decls) {
-    if (check.leftOut.has(decl)) continue;
+    if (check.leftOut.has(decl) || (decl.kind !== 'TypeDecl' && decl.kind !== 'EnumDecl')) continue;
     // (a variant is named by other modules' patterns, its enum exported or not)
     for (const { name, at, node } of exportedNames(decl.kind === 'EnumDecl' ? { ...decl, exported: true } : decl)) {
-      if (check.leftOut.has(node) || (node === decl && !decl.exported)) continue;
-      shared.push({ uri, exported: name, name, at, uses: usesOf(at), byOwnName: true, ...(node.kind === 'EnumVariant' ? { variant: true } : {}) });
+      if (check.leftOut.has(node) || (node.kind !== 'EnumVariant' && !decl.exported)) continue;
+      shared.push({ uri, exported: name, name, at, uses: usesOf(at), ...(decl.exported ? { byOwnName: true } : {}), ...(node.kind === 'EnumVariant' ? { variant: true } : {}) });
     }
   }
   for (const decl of getSourceImports(module, true)) {
@@ -101,6 +101,14 @@ export function sharedNames(module: Module, check: TypeCheckResult, text: string
     else foreign.set(key, { uri: from, exported: variant.name, name: variant.name, at: start, uses: [start], variant: true, patterns: true });
   }
   return [...shared, ...foreign.values()];
+}
+
+// Whether two are one name. Something else can be exported by the name of a
+// variant whose enum is not (`export "Dot" func ...` beside `enum E { Dot }`);
+// nothing else can by an exported one's.
+function sameShared(s: SharedName, shared: SharedName): boolean {
+  if (s.exported !== shared.exported || fileOf(s.uri) !== fileOf(shared.uri)) return false;
+  return shared.byOwnName === true || !!s.variant === !!shared.variant;
 }
 
 // The shared name written at `start`
@@ -225,13 +233,13 @@ function reaches(files: Files): (uri: string) => Promise<Set<string>> {
 // there, and in each file that imports it the import and its uses
 export async function referencesTo(files: Files, shared: SharedName, includeDeclaration: boolean): Promise<{ uri: string; text: string; places: { at: number; length: number }[] }[]> {
   const found: { uri: string; text: string; places: { at: number; length: number }[] }[] = [];
-  const { uri, exported } = shared;
+  const { uri } = shared;
   for (const file of [uri, ...(await importersOf(files, uri, shared))]) {
     const text = await files.read(file);
     if (text === null) continue;
     const places = new Map<number, number>();
     for (const s of await files.shared(file)) {
-      if (s.exported !== exported || fileOf(s.uri) !== fileOf(uri)) continue;
+      if (!sameShared(s, shared)) continue;
       if (file !== uri || includeDeclaration) places.set(s.at, s.name.length);
       for (const at of s.uses) places.set(at, s.name.length);
     }
@@ -335,27 +343,27 @@ export async function fieldsTo(files: Files, declared: readonly { uri: string; o
 // does, each with where its import names it: a rename there renames it here.
 // (One that gives it another name keeps that.)
 export async function sameNameIn(files: Files, shared: SharedName): Promise<{ uri: string; text: string; at: number }[]> {
-  const { uri, exported, name } = shared;
+  const { uri, name } = shared;
   const found: { uri: string; text: string; at: number }[] = [];
   for (const other of await importersOf(files, uri, shared)) {
     const text = await files.read(other);
-    const same = (await files.shared(other)).find((s) => s.exported === exported && s.name === name && !s.patterns && fileOf(s.uri) === fileOf(uri));
+    const same = (await files.shared(other)).find((s) => s.name === name && !s.patterns && sameShared(s, shared));
     if (text !== null && same) found.push({ uri: other, text, at: same.at });
   }
   return found;
 }
 
-// Where the files that import a name write the name it is exported by, for
-// one exported by its own name, which a rename there renames here: in the
+// Where other files write the name a type or a variant has where it is
+// declared, which a rename there renames here: in the
 // quotes of each import of it, also one that gives it another name, and in
 // the patterns that name a variant with no import
 export async function exportedNameIn(files: Files, shared: SharedName): Promise<{ uri: string; text: string; at: number[] }[]> {
-  if (!shared.byOwnName) return [];
+  if (!shared.byOwnName && !shared.variant) return [];
   const found: { uri: string; text: string; at: number[] }[] = [];
   for (const other of await importersOf(files, shared.uri, shared)) {
     const text = await files.read(other);
     if (text === null) continue;
-    const at = (await files.shared(other)).flatMap((s) => (s.exported !== shared.exported || fileOf(s.uri) !== fileOf(shared.uri) ? [] : s.patterns ? s.uses : s.quoted !== undefined ? [s.quoted + 1] : []));
+    const at = (await files.shared(other)).flatMap((s) => (!sameShared(s, shared) ? [] : s.patterns ? s.uses : s.quoted !== undefined ? [s.quoted + 1] : []));
     if (at.length > 0) found.push({ uri: other, text, at: at.sort((a, b) => a - b) });
   }
   return found;
