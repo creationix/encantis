@@ -63,7 +63,7 @@ impl<'a> Checker<'a> {
                     self.error(at, format!("{prefix}{message}"));
                     return Expr::error(span);
                 }
-                if !self.settle(&mut value, want) {
+                if !self.settle_as(&mut value, want, false, prefix) {
                     return Expr::error(span);
                 }
                 value
@@ -221,10 +221,28 @@ impl<'a> Checker<'a> {
                 }
             }
             LitSet::Floats(values) if types.is_float(want) => {
-                if let Some(inexact) = values.iter().find(|v| !consts::float_fits(types, v, want)) {
-                    let why = if inexact.text.is_none() && (inexact.value as f32).is_finite() { ": not exactly representable" } else { "" };
-                    // (said at the expression, inside the parentheses around it)
-                    let at = ungrouped(self.source, value.span);
+                // What is computed is the f32 exactly, and so is each
+                // literal it is computed from; a literal by itself is
+                // rounded, and the branches of an if say what is wrong
+                // with each of them
+                let operation = matches!(value.kind, ExprKind::Binary(..) | ExprKind::Neg(_) | ExprKind::Builtin(..));
+                let branches = matches!(value.kind, ExprKind::If { .. });
+                let fits = |f: &Float| {
+                    if *types.kind(want) != TyKind::F32 || !f.value.is_finite() {
+                        true
+                    } else if !branches && (self.exact || operation || f.text.is_none()) {
+                        consts::float_fits(types, &Float::computed(f.value), want)
+                    } else if f.text.is_some() {
+                        f.to_f32().is_finite()
+                    } else {
+                        (f.value as f32).is_finite()
+                    }
+                };
+                if let Some(inexact) = values.iter().find(|v| !fits(v)) {
+                    let why = if (inexact.value as f32).is_finite() { ": not exactly representable" } else { "" };
+                    // (said at the expression, inside the parentheses around
+                    // it; a literal written in them is said where they are)
+                    let at = if inexact.text.is_some() && self.exact { value.span.start } else { ungrouped(self.source, value.span) };
                     return Some((at, format!("cannot assign {} to {to}{why}", set.show())));
                 }
                 None
@@ -290,9 +308,19 @@ impl<'a> Checker<'a> {
     /// literals it is made of. Each step has to fit the type, as the whole
     /// does. False where one does not, which is said here.
     pub fn settle(&mut self, value: &mut Expr, ty: TyId) -> bool {
+        self.settle_as(value, ty, false, "")
+    }
+
+    /// `exact`: the literal is one an operation is computed from, which a
+    /// float literal is exactly. `prefix`: what the place says first of
+    /// what is wrong with a value given to it.
+    fn settle_as(&mut self, value: &mut Expr, ty: TyId, exact: bool, prefix: &str) -> bool {
         let Ty::Lit(set) = value.ty.clone() else { return true };
-        if let Some((at, message)) = self.literal_problem(value, &set, ty, Taken::Nothing) {
-            self.error(at, message);
+        self.exact = exact;
+        let problem = self.literal_problem(value, &set, ty, Taken::Nothing);
+        self.exact = false;
+        if let Some((at, message)) = problem {
+            self.error(at, format!("{prefix}{message}"));
             return false;
         }
         // The operands of an operator take the plain type: only what it
@@ -305,12 +333,12 @@ impl<'a> Checker<'a> {
                 }
                 true
             }
-            ExprKind::Neg(a) | ExprKind::Complement(a) => self.settle(a, base),
+            ExprKind::Neg(a) | ExprKind::Complement(a) => self.settle_as(a, base, true, prefix),
             ExprKind::Binary(op, a, b) => {
                 // Each operand says what is wrong with it
-                let left = self.settle(a, base);
+                let left = self.settle_as(a, base, true, prefix);
                 let shift = matches!(op, BinOp::Shl | BinOp::Shr);
-                let right = if shift { self.settle_default(b) } else { self.settle(b, base) };
+                let right = if shift { self.settle_default(b) } else { self.settle_as(b, base, true, prefix) };
                 left && right
             }
             ExprKind::ShrExact(a, b) => {
@@ -326,7 +354,7 @@ impl<'a> Checker<'a> {
             ExprKind::Builtin(_, operands) => {
                 let mut ok = true;
                 for operand in operands.iter_mut() {
-                    ok &= self.settle(operand, base);
+                    ok &= self.settle_as(operand, base, true, prefix);
                 }
                 ok
             }
@@ -334,11 +362,11 @@ impl<'a> Checker<'a> {
                 let mut ok = true;
                 for (_, block) in branches.iter_mut() {
                     if let Some(v) = &mut block.value {
-                        ok &= self.settle(v, ty);
+                        ok &= self.settle_as(v, ty, exact, prefix);
                     }
                 }
                 if let Some(v) = otherwise.as_mut().and_then(|b| b.value.as_mut()) {
-                    ok &= self.settle(v, ty);
+                    ok &= self.settle_as(v, ty, exact, prefix);
                 }
                 ok
             }
@@ -888,7 +916,10 @@ impl<'a> Checker<'a> {
                 // The negation of a float literal is the literal of the other sign
                 if let (true, ExprKind::Const(Const::Float(f))) = (negate, &a.kind) {
                     if matches!(ty, Ty::Lit(_)) {
-                        return Expr { kind: ExprKind::Const(Const::Float(negated(f))), ty, span };
+                        // (of one in parentheses, it is computed)
+                        let written = self.source.as_bytes().get(a.span.start as usize) != Some(&b'(');
+                        let float = if written { negated(f) } else { Float::computed(-f.value) };
+                        return Expr { kind: ExprKind::Const(Const::Float(float.clone())), ty: Ty::Lit(LitSet::Floats(vec![float])), span };
                     }
                 }
                 let kind = if negate { ExprKind::Neg(Box::new(a)) } else { ExprKind::Complement(Box::new(a)) };

@@ -33,7 +33,24 @@ pub struct Checked {
 pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
     let mut checker = Checker::new(ast, source);
     checker.module(options);
-    Checked { program: checker.program, diagnostics: checker.diagnostics }
+    // One error for one mistake: what is said at a place is said there once,
+    // also where a name like the unknown one is declared by then
+    let mut said: Vec<(u32, String)> = Vec::new();
+    let mut diagnostics = checker.diagnostics;
+    diagnostics.retain(|d| {
+        if !matches!(d.severity, crate::diag::Severity::Error) {
+            return true;
+        }
+        let message = match (d.message.find(" — did you mean '"), d.message.rfind("'?")) {
+            (Some(from), Some(to)) if from < to => format!("{}{}", &d.message[..from], &d.message[to + 2..]),
+            _ => d.message.clone(),
+        };
+        let key = (d.span.start, message);
+        let again = said.contains(&key);
+        said.push(key);
+        !again
+    });
+    Checked { program: checker.program, diagnostics }
 }
 
 #[derive(Clone, Copy)]
@@ -174,6 +191,9 @@ pub(super) struct Checker<'a> {
     /// The parts of constants that are refused where they are: a value
     /// that holds one is not said to be no constant too
     pub refused_parts: Vec<Span>,
+    /// Whether the literal being given a type is one an operation is
+    /// computed from
+    pub exact: bool,
     /// The value a `let` with no type was given, for a message about its type
     pub let_values: HashMap<LocalId, (Span, LitSet)>,
     // The function being checked
@@ -227,6 +247,7 @@ impl<'a> Checker<'a> {
             globals_above: 0,
             funcs_above: u32::MAX,
             refused_parts: Vec::new(),
+            exact: false,
             let_values: HashMap::new(),
             locals: Vec::new(),
             scopes: Vec::new(),
