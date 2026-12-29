@@ -5464,3 +5464,16 @@ export func f() -> f32 => k1
 --- vl-q47-r3
 def k1 = abs(1.0) * -10.0:f32
 export func f() -> f32 => k1
+--- vm-cast-struct-large
+type Step = (dx: i32, dy: i32)
+export "f" func f() -> i32 {
+  let s = (dx: 4294967295, dy: 2) as Step
+  return s.dx
+}
+--- vm-cast-array-large
+func f() -> i32 {
+  let s = [4294967296, 2] as [2]i32
+  return s[0]
+}
+--- vm-count-wide
+export func f(a: u32) -> u32 => a >>> 7:u64

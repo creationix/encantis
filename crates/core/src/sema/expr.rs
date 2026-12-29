@@ -325,6 +325,11 @@ impl<'a> Checker<'a> {
                 [first, second, ..] => format!(": write the type it is used as, {} or {}", typed(*first), typed(*second)),
             },
             Taken::Cast { how, to, direct } => {
+                // (a cast to a struct or an array converts no number: the
+                // literal is a part of what is cast, and no type is proposed)
+                if !(types.is_number(to) || types.is_bool(to)) {
+                    return String::new();
+                }
                 if how != ast::Conversion::Asbits && types.is_int(to) && types.bound(to).is_none() && fits(to) {
                     return format!(": write {}{}", typed(to), if direct { ", with no cast" } else { "" });
                 }
@@ -2006,7 +2011,9 @@ impl<'a> Checker<'a> {
             ast::ExprKind::TypeName(_) => true,
             ast::ExprKind::Ident(name) => name.text.starts_with(|c: char| c.is_ascii_uppercase()) || is_primitive(&name.text),
             ast::ExprKind::Paren(inner) => self.reads_as_type(*inner),
-            ast::ExprKind::Tuple(args) => !args.is_empty() && args.iter().all(|arg| arg.value.is_some_and(|value| self.reads_as_type(value))),
+            ast::ExprKind::Tuple(args) => {
+                !args.is_empty() && args.iter().all(|arg| arg.value.is_some_and(|value| self.reads_as_type(value)))
+            }
             _ => false,
         }
     }

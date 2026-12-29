@@ -2343,7 +2343,8 @@ impl<'a> Checker<'a> {
                     let known = self.refused_target.take();
                     match (op, known) {
                         (AssignOp::Op(op), _) => {
-                            let read = hir::Expr { kind: hir::ExprKind::Error, ty: Ty::Is(known.unwrap_or(TyId::ERROR)), span: target_expr.span };
+                            let read =
+                                hir::Expr { kind: hir::ExprKind::Error, ty: Ty::Is(known.unwrap_or(TyId::ERROR)), span: target_expr.span };
                             self.compound(*op, read, *value, stmt.span);
                         }
                         (AssignOp::Set, Some(ty)) => {

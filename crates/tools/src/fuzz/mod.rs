@@ -295,6 +295,13 @@ fn float_operations(text: &str) -> usize {
     text.lines().map(str::trim).filter(|line| (line.starts_with("f32.") || line.starts_with("f64.")) && !line.contains(".const ")).count()
 }
 
+/// How many 64-bit constants a module cuts to 32 bits where it runs: the
+/// count of a shift written with a wider type.
+fn narrowed(text: &str) -> usize {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    lines.windows(2).filter(|w| w[0].starts_with("i64.const ") && w[1].starts_with("i32.wrap_i64")).count()
+}
+
 /// A module's text without the instructions that cut an integer to 8 or 16
 /// bits, and how many it has.
 fn without_masks(text: &str) -> (String, usize) {
@@ -503,6 +510,11 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         let (a, b) = (printed(ours.wasm.as_deref()), printed(theirs.wasm.as_deref()));
         if (converted(&b) > converted(&a) || counts_bool(source)) && !other_results {
             return Verdict::Skip("on purpose: a constant converted to another type is one constant (#890)");
+        }
+        // (and so is a shift's count of 64 bits, which the TypeScript
+        // compiler cuts to the shift's width where the program runs)
+        if narrowed(&b) > narrowed(&a) && !other_results {
+            return Verdict::Skip("on purpose: a constant converted to another type is one constant (a count of 64 bits)");
         }
         // A def is the number its value comes to (a decision): the
         // TypeScript compiler writes a float operation out where a builtin

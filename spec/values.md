@@ -11615,6 +11615,29 @@ def k1 = 1.5:f32 + 0.5
 export func f() -> f32 => k1
 ```
 
+```ents
+type Step = (dx: i32, dy: i32)
+export "f" func f() -> i32 {
+  let s = (dx: 4294967295, dy: 2) as Step
+  return s.dx
+}
+```
+
+```errors
+4294967295 doesn't fit i32
+```
+
+```ents
+func f() -> i32 {
+  let s = [4294967296, 2] as [2]i32
+  return s[0]
+}
+```
+
+```errors
+4294967296 doesn't fit i32
+```
+
 ## The registers of a signature
 
 The parameters of a function are at most 1000 registers, and so are its results, said at the parameter or the result that goes over; an inline function's too.

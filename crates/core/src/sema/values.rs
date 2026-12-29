@@ -847,7 +847,8 @@ impl<'a> Checker<'a> {
                         return Expr { kind: ExprKind::Const(number), ty: is(TyId::U32), span };
                     }
                     // (a literal of numbers alone does nothing)
-                    if matches!(&value.kind, ExprKind::Tuple { parts, literal: Some(_), .. } if parts.iter().all(|part| part.number().is_some())) {
+                    if matches!(&value.kind, ExprKind::Tuple { parts, literal: Some(_), .. } if parts.iter().all(|part| part.number().is_some()))
+                    {
                         return len;
                     }
                     return Expr { kind: ExprKind::After(Box::new(value), Box::new(len)), ty: is(TyId::U32), span };
@@ -2040,9 +2041,7 @@ impl<'a> Checker<'a> {
                 // (the hint names the element that decided the type, where
                 // a literal does not fit it)
                 let prefix = match (peer, &value.ty) {
-                    (Some(peer), Ty::Lit(set @ LitSet::Ints(_)))
-                        if !ranged =>
-                    {
+                    (Some(peer), Ty::Lit(set @ LitSet::Ints(_))) if !ranged => {
                         let hint = hint.get_or_insert_with(|| {
                             let written =
                                 self.ast.exprs.iter().position(|e| e.span == peer).and_then(|e| self.expr_text(ExprId(e as u32), 0));
