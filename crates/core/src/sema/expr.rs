@@ -2437,7 +2437,10 @@ impl<'a> Checker<'a> {
                 // variants the last branch is the one left, with no test.
                 self.state = after;
                 match out.pop() {
-                    Some((_, block, completes)) if chain.two => (block, completes),
+                    Some((cond, mut block, completes)) if chain.two => {
+                        Self::untested(cond, &mut block.stmts);
+                        (block, completes)
+                    }
                     Some(last) => {
                         out.push(last);
                         (nothing(), false)
@@ -2567,7 +2570,7 @@ impl<'a> Checker<'a> {
         self.scopes.push(Default::default());
         let tail = match stmts.last().map(|&s| &ast.stmt(s).kind) {
             // (the trap `unreachable` is a statement, and no value)
-            Some(ast::StmtKind::Expr(e)) if wanted && !self.is_unreachable(*e) => Some(*e),
+            Some(ast::StmtKind::Expr(e)) if (wanted || self.leaves_variants(*e)) && !self.is_unreachable(*e) => Some(*e),
             _ => None,
         };
         let body = match tail {
@@ -2594,12 +2597,20 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        let value = tail.map(|e| Box::new(self.infer_with(e, layout)));
+        let mut value = tail.map(|e| Box::new(self.infer_with(e, layout)));
         self.branch_if = None;
         if value.as_deref().is_some_and(unsettled) {
             self.branch_ifs.extend(around);
         }
         self.shallower(1);
+        let mut stmts = stmts;
+        if !wanted {
+            // (a value that is not used is a statement after all)
+            if let Some(value) = value.take() {
+                let value = self.dropped(*value);
+                stmts.push(Stmt::Expr(value));
+            }
+        }
         // (the deferred calls run after the value)
         if value.is_some() {
             self.falls_off(&[]);
@@ -2610,6 +2621,16 @@ impl<'a> Checker<'a> {
         self.trapped = trapped;
         self.end_scope();
         hir::Block { stmts, value }
+    }
+
+    /// Whether an expression at the end of a branch is `if let`s that take
+    /// one name's variants apart and leave some out: where its branches
+    /// give values that is said, also where the value is not used.
+    fn leaves_variants(&mut self, e: ExprId) -> bool {
+        match &self.ast.expr(e).kind {
+            ast::ExprKind::If { branches, else_block: None } => self.variant_chain(branches).is_some_and(|chain| !chain.missing.is_empty()),
+            _ => false,
+        }
     }
 
     /// A member of a set as the type the set agreed on. A member that is an

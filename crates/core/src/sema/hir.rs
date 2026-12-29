@@ -480,6 +480,10 @@ pub enum Stmt {
     /// The `else` of an `if let` chain that names every variant, where no
     /// variant has the tag: a trap, and all there is of that branch.
     NoVariant,
+    /// A value put in a local of the compiler's own, where no test reads
+    /// it: the last branch of a chain on two variants (`ExprKind::Held`
+    /// where one does).
+    Hold(LocalId, Expr),
 }
 
 /// Whether statements end by leaving their block: with a `return`, a `break`

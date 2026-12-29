@@ -192,7 +192,7 @@ fn has_assert(body: &[Stmt]) -> bool {
         Stmt::Loop { body, .. } | Stmt::Do { body, .. } => has_assert(body),
         // (a condition and a count can hold one, in the block of an `if`)
         Stmt::While { cond: head, body } | Stmt::For { count: head, body, .. } => expr_has_assert(head) || has_assert(body),
-        Stmt::Set(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) => expr_has_assert(e),
+        Stmt::Set(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Hold(_, e) => expr_has_assert(e),
         Stmt::Return { value, when } => value.iter().chain(when).any(expr_has_assert),
         Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(expr_has_assert),
         Stmt::Unreachable | Stmt::NoVariant => false,
@@ -1245,6 +1245,17 @@ impl<'a> FuncLower<'a> {
         }
     }
 
+    /// A value put in a local of the compiler's own, which gets its wasm
+    /// locals here.
+    fn hold(&mut self, local: hir::LocalId, value: &Expr) -> Vec<Instr> {
+        let types = self.types_of(value.ty());
+        let mut body = self.values(value);
+        let temps: Vec<u32> = types.iter().map(|&ty| self.scratch_local(ty)).collect();
+        body.extend(temps.iter().rev().map(|&temp| Instr::LocalTake(temp)));
+        self.locals[local.0 as usize] = temps;
+        body
+    }
+
     /// A block's statements, and its deferred calls where control falls
     /// off its end.
     fn block(&mut self, stmts: &[Stmt]) -> Vec<Instr> {
@@ -1429,6 +1440,10 @@ impl<'a> FuncLower<'a> {
                 out.push(Instr::If { label: None, result: Vec::new(), cond: Box::new(cond), then, otherwise: Vec::new() });
             }
             Stmt::Unreachable | Stmt::NoVariant => out.push(Instr::Unreachable),
+            Stmt::Hold(local, value) => {
+                let held = self.hold(*local, value);
+                out.extend(held);
+            }
         }
     }
 
@@ -1619,7 +1634,7 @@ impl<'a> FuncLower<'a> {
         body.iter().any(|stmt| match stmt {
             Stmt::Set(target, value) => sets(target) || expr(value),
             Stmt::Unpack(takers, value) => takers.iter().any(|t| t.to.as_ref().is_some_and(sets)) || expr(value),
-            Stmt::Expr(e) | Stmt::Defer(e) => expr(e),
+            Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Hold(_, e) => expr(e),
             Stmt::If { branches, otherwise } => {
                 branches.iter().any(|(c, b)| expr(c) || self.changes(b, read)) || self.changes(otherwise, read)
             }
@@ -1706,11 +1721,7 @@ impl<'a> FuncLower<'a> {
             // A value computed once into a local of the compiler's own,
             // whose wasm locals are made here, and then what reads it
             ExprKind::Held { local, value, then } => {
-                let types = self.types_of(value.ty());
-                let mut body = self.values(value);
-                let temps: Vec<u32> = types.iter().map(|&ty| self.scratch_local(ty)).collect();
-                body.extend(temps.iter().rev().map(|&temp| Instr::LocalTake(temp)));
-                self.locals[local.0 as usize] = temps;
+                let mut body = self.hold(*local, value);
                 body.push(self.kept(then));
                 (Instr::Seq(1, body), true)
             }

@@ -5373,6 +5373,186 @@ global start: Box = Empty
 unknown type 'Missing'
 ```
 
+## What follows a mistake
+
+A branch whose value is refused has no pattern to check: the `if` has no value, as one with no `else`.
+
+```ents
+enum Bit { Off, On }
+func flip(b: Bit) -> Bit => if let Off = b { On } elif let On = missing { Off }
+```
+
+```errors
+unknown identifier 'missing'
+cannot assign () to Bit
+```
+
+```ents
+func f(d: Dir) -> u32 => if let West = d { 1 }
+```
+
+```errors
+unknown type 'Dir'
+cannot assign () to u32
+```
+
+```ents
+enum Bit { Off, On }
+func f(a: Bit) -> u8 => if let Off = a { 1 } elif let On = Bit { 2 }
+```
+
+```errors
+'Bit' is an enum: a value of it is one of its variants (Off or On)
+cannot assign () to u8
+```
+
+```ents
+func f() -> u32 => if let x = missing { 1 }
+```
+
+```errors
+unknown identifier 'missing'
+cannot assign () to u32
+```
+
+A name that a pattern binds and a variable has is refused once. In the branch it is the binding, and the variable is not asked for a value after it.
+
+```ents
+enum Found { Missing, At(i: u32) }
+func f(x: Found) -> u32 {
+  let total: u32
+  if let At(total) = x { total = 1 } else { total = 0 }
+  return total
+}
+```
+
+```errors
+'total' is already declared: an if let binding cannot reuse the name of a variable in scope (first declared at 3:7)
+```
+
+```ents
+enum Found { Missing, At(i: u32) }
+func f(x: Found) -> u32 {
+  let total: f64 = 0.5
+  if let At(total) = x { total = 1.5 }
+  return 0
+}
+```
+
+```errors
+'total' is already declared: an if let binding cannot reuse the name of a variable in scope (first declared at 3:7)
+cannot assign float(1.5) to u32
+```
+
+A variant that is refused in a global's value is the one error.
+
+```ents
+enum Color { Red, Rgb(r: u8, g: u8, b: u8), Grey(level: u8) }
+global g = Grey(Rgb)
+global h = Grey(missing)
+global i: Color = Rgb(1, 2)
+```
+
+```errors
+Rgb carries a payload: write Rgb(r, g, b)
+unknown identifier 'missing'
+Rgb expects 3 fields, got 2: no value for b
+```
+
+The value a message shows is the name that is written, or `...`.
+
+```ents
+enum Bit { Off, On }
+func mk() -> Bit => On
+func f(b: Bit) -> u8 {
+  if let x = On { return 2 }
+  if let y = mk() { return 2 }
+  if let z = b { return 2 }
+  return 0
+}
+```
+
+```errors
+if let requires an optional expression or bounds-checked index: Bit is an enum, taken apart with a variant pattern, if let Off = On
+if let requires an optional expression or bounds-checked index: Bit is an enum, taken apart with a variant pattern, if let Off = ...
+if let requires an optional expression or bounds-checked index: Bit is an enum, taken apart with a variant pattern, if let Off = b
+```
+
+An `if let` on an enum that is left out, its name being a type's, says nothing more.
+
+```ents
+type E = (a: f32, b: i64)
+enum E { P(n: u32), Q }
+func sum(e: E) -> f64 => if let P(p) = e { 1.0 } else { 2.0 }
+```
+
+```errors
+'E' is already declared (first declared at 1:6)
+```
+
+A chain that leaves variants out and gives values says so where it ends a branch, also where the `if` around it has no value.
+
+```ents
+enum Bit { Off, On }
+func g(c: bool, b: Bit) -> u32 {
+  let u = if c { if let Off = b { 1 } }
+  return 0
+}
+```
+
+```errors
+this if has a value only where one of its branches runs, and it takes no 'On': add an elif let for it, or an else
+```
+
+```ents
+enum Dir { North, South }
+enum Bit { Off, On }
+func f(d: Dir, b: Bit) -> u32 =>
+  if let Off = d {
+    if let Off = b { 1 }
+  } elif let South = d { 3 }
+```
+
+```errors
+Dir has no variant 'Off': its variants are North and South
+this if has a value only where one of its branches runs, and it takes no 'On': add an elif let for it, or an else
+cannot assign () to u32
+```
+
+```ents
+enum Bit { Off, On }
+global last: u32 = 0
+func note(n: u32) { last = n }
+func f(c: bool, b: Bit) -> u32 {
+  let u = if c { if let Off = b { note(1) } }
+  if c { if let On = b { 1 } }
+  return last
+}
+test "branches that give nothing" { assert f(true, Off) == 1 && f(false, Off) == 1 && f(true, On) == 1 }
+```
+
+A chain may name a unit variant in the place of a variable: it is the same value in each branch.
+
+```ents
+enum One { Only }
+enum Dir { North, South }
+enum Three { A, B, C }
+func one() -> u32 => if let Only = Only { 1 }
+func two() -> u32 => if let North = North { 1 } elif let South = North { 2 }
+func other() -> u32 => if let North = South { 1 } elif let South = South { 2 }
+func three() -> u32 => if let A = B { 1 } elif let B = B { 2 } elif let C = B { 3 }
+test "a chain on a variant" { assert one() == 1 && two() == 1 && other() == 2 && three() == 2 }
+```
+
+```ents
+enum Dir { North, South }
+func two() -> u32 => if let North = South { 1 } elif let South = North { 2 }
+```
+
+```errors
+cannot assign () to u32
+```
+
 ## Limits
 
 An enum counts as one part, each of its variants as one, and each field of a payload as its own parts. A type has at most 65536.

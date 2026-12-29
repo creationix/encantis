@@ -769,6 +769,7 @@ fn find_in_stmt(stmt: &Stmt, finals: &mut Finals) {
                 find_in_expr(when, finals);
             }
         }
+        Stmt::Hold(_, value) => find_in_expr(value, finals),
         Stmt::Unreachable | Stmt::NoVariant => {}
     }
 }

@@ -1792,9 +1792,9 @@ impl<'a> Checker<'a> {
                 return;
             }
             self.program.globals.push(hir::Global { name: name.to_string(), ty, value: values, export, at });
-        } else if !(expr.refused() && self.is_compound(ty)) || self.calls_function(value) {
-            // (a struct or an array that is refused says nothing more,
-            // unless it calls a function)
+        } else if !(expr.refused() && (self.is_compound(ty) || self.types().variants(ty).is_some())) || self.calls_function(value) {
+            // (a struct, an array or a variant that is refused says nothing
+            // more, unless it calls a function)
             self.error(expr.span.start, "global initializer must be a compile-time constant");
         }
     }
@@ -2873,7 +2873,10 @@ impl<'a> Checker<'a> {
                 // variants the last branch is the one left, with no test.
                 self.state = None;
                 match out.pop() {
-                    Some((_, last)) if chain.two => last,
+                    Some((cond, mut last)) if chain.two => {
+                        Self::untested(cond, &mut last);
+                        last
+                    }
                     Some(last) => {
                         out.push(last);
                         vec![Stmt::NoVariant]

@@ -40,8 +40,8 @@ pub struct Arm {
     /// values, which go first in its branch. The names are in a scope of
     /// their own around the branch, which `end_arm` ends.
     pub binds: Option<Vec<Stmt>>,
-    /// Of an `if let`: the value it takes apart is refused, so nothing is
-    /// known of what its branches take
+    /// Of an `if let`: its pattern names a variant of an enum that is
+    /// refused, so nothing is known of what its branches take
     pub unknown: bool,
 }
 
@@ -287,12 +287,16 @@ impl<'a> Checker<'a> {
         let after = self.state.clone();
         let span = value.span;
         let ty = value.ty();
-        if ty != TyId::ERROR {
+        if ty != TyId::ERROR && matches!(super::check::ungrouped(self.ast, written), ast::ExprKind::Index { .. }) {
+            // (an element that may not be there is one of a slice or of an
+            // array behind a pointer)
+            self.unsupported(span, "if let with an index");
+        } else if ty != TyId::ERROR {
             let hint = match self.types().variants(ty) {
                 // An enum is taken apart by its variants: a name alone binds no one
                 Some(variants) => {
                     let subject = match &self.ast.expr(written).kind {
-                        ast::ExprKind::Ident(name) => name.text.as_str(),
+                        ast::ExprKind::Ident(name) | ast::ExprKind::TypeName(name) => name.text.as_str(),
                         _ => "...",
                     };
                     format!(": {} is an enum, taken apart with a variant pattern, {word} {} = {subject}", self.show(ty), variants[0].name)
@@ -310,13 +314,7 @@ impl<'a> Checker<'a> {
             self.assign(local);
             self.bind_let(name, local);
         }
-        Arm {
-            cond: Expr::error(span),
-            when_true: self.state.clone(),
-            when_false: after,
-            binds: Some(Vec::new()),
-            unknown: ty == TyId::ERROR,
-        }
+        Arm { cond: Expr::error(span), when_true: self.state.clone(), when_false: after, binds: Some(Vec::new()), unknown: false }
     }
 
     /// `if let Grey(b) = c`, `elif let Red = c`: the branch runs where the
@@ -334,7 +332,8 @@ impl<'a> Checker<'a> {
         let _ = self.take_branches();
         let after = self.state.clone();
         let span = value.span;
-        let unknown = value.is_error();
+        let unknown =
+            value.is_error() && matches!(self.lookup_symbol(&name.text), Some(Symbol::Variant(of, _)) if self.type_decl(of) == TyId::ERROR);
         // The names it binds, in the order written
         let names: Vec<&ast::Name> = elems
             .iter()
@@ -348,6 +347,11 @@ impl<'a> Checker<'a> {
         for name in &names {
             if self.binding_clash(name, at, word) {
                 clashed.insert(&name.text);
+                // (the variable that has the name is not asked for a value
+                // after the branch: what is assigned in it is the binding)
+                if let Some((Named::Local { local, .. }, 0, _)) = self.scoped(&name.text) {
+                    self.assign(local);
+                }
             }
         }
         let found = self.variant_pattern(name, elems, called, &value, written, at);
@@ -466,17 +470,13 @@ impl<'a> Checker<'a> {
                     at,
                     format!("if let cannot compare a struct pattern yet: take it apart with let ({}) = {subject}", parts.join(", ")),
                 );
-            } else {
+            } else if !self.of_left_out(value.ty(), &name.text) {
                 self.error(at, format!("cannot take {shown} apart with the variant pattern {}: only an enum has variants", name.text));
             }
             return none;
         };
         let Some(index) = self.types().variant_named(ty, &name.text) else {
-            // (a variant of an enum that is left out, its name being
-            // declared already: that is its one error)
-            let left_out =
-                self.left_out.contains(name.text.as_str()) && self.declared_name(ty).is_some_and(|of| self.left_out_enums.contains(of));
-            if !left_out {
+            if !self.of_left_out(ty, &name.text) {
                 let names: Vec<String> = self.types().variants(ty).unwrap_or_default().iter().map(|v| v.name.clone()).collect();
                 self.error(at, format!("{shown} has no variant '{}': its variants are {}", name.text, spoken(&names)));
             }
@@ -541,6 +541,13 @@ impl<'a> Checker<'a> {
             }
         }
         found(Some(fields))
+    }
+
+    /// Whether a pattern names a variant of an enum that is left out, its
+    /// name being declared already, on a value of the type that has the
+    /// name: that is its one error.
+    fn of_left_out(&self, ty: TyId, variant: &str) -> bool {
+        self.left_out.contains(variant) && self.declared_name(ty).is_some_and(|of| self.left_out_enums.contains(of))
     }
 
     /// The value an `if let` takes apart, as a place its tag and its fields
@@ -623,23 +630,27 @@ impl<'a> Checker<'a> {
     // ----------------------------------------------------------------- chains
 
     /// Where every branch of an `if` is an `if let` or `elif let` with a
-    /// variant pattern on the same variable, an enum: the variants they
+    /// variant pattern on the same name, an enum: the variants they
     /// leave out, and the branches that name a variant again. Read from
     /// what is written, before any branch is checked: each pattern takes
     /// its whole variant, and the branches are tried in turn on one value.
-    pub fn variant_chain(&self, branches: &[ast::IfBranch]) -> Option<Chain> {
+    /// The name is a variable's, a global's or a unit variant's.
+    pub fn variant_chain(&mut self, branches: &[ast::IfBranch]) -> Option<Chain> {
         let mut subject: Option<(&str, TyId)> = None;
         let mut covered: HashSet<usize> = HashSet::new();
         let mut again = Vec::new();
         for branch in branches {
             let Cond::Let { pattern, value, .. } = &branch.cond else { return None };
             let (LetPatternKind::Variant(name) | LetPatternKind::Constructor { name, .. }) = &pattern.kind else { return None };
-            let ast::ExprKind::Ident(of) = super::check::ungrouped(self.ast, *value) else { return None };
+            let (ast::ExprKind::Ident(of) | ast::ExprKind::TypeName(of)) = super::check::ungrouped(self.ast, *value) else { return None };
             let ty = match subject {
                 Some((first, ty)) if first == of.text => ty,
                 Some(_) => return None,
                 None => {
-                    let ty = self.type_of_name(&of.text)?;
+                    let ty = match self.type_of_name(&of.text) {
+                        Some(ty) => ty,
+                        None => self.unit_variant_named(&of.text)?,
+                    };
                     self.types().variants(ty)?;
                     subject = Some((&of.text, ty));
                     ty
@@ -653,6 +664,24 @@ impl<'a> Checker<'a> {
         let variants = self.types().variants(subject?.1)?;
         let missing = variants.iter().enumerate().filter(|(index, _)| !covered.contains(index)).map(|(_, v)| v.name.clone()).collect();
         Some(Chain { missing, again, two: variants.len() == 2 })
+    }
+
+    /// The enum a name is a unit variant of, where it is one.
+    fn unit_variant_named(&mut self, name: &str) -> Option<TyId> {
+        if self.scoped(name).is_some() {
+            return None;
+        }
+        let Some(Symbol::Variant(of, index)) = self.lookup_symbol(name) else { return None };
+        let (ty, variant) = self.variant_of(of, index)?;
+        variant.payload.is_none().then_some(ty)
+    }
+
+    /// The last branch of a chain on two variants, which runs with no
+    /// test: a value its `if let` holds is still put where it is held.
+    pub fn untested(cond: Expr, stmts: &mut Vec<Stmt>) {
+        if let ExprKind::Held { local, value, .. } = cond.kind {
+            stmts.insert(0, Stmt::Hold(local, *value));
+        }
     }
 
     /// Says of each branch of a chain that names a variant again that it

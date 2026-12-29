@@ -3733,3 +3733,109 @@ func f(a: u16) -> u8 {
   let v14 = [0 * 70001, 6:u16, 0 & 70000, a]
   return 1
 }
+--- enum-global-refused-variant
+enum Color { Red, Rgb(r: u8, g: u8, b: u8), Grey(level: u8) }
+global g = Grey(Rgb)
+global h = Grey(missing)
+global i: Color = Rgb(1, 2)
+--- enum-let-name-clash
+enum Bit { Off, On }
+func f(b: Bit, c: Bit) -> u8 {
+  if let b = c { return 2 }
+  return 0
+}
+--- enum-let-name-value
+enum Bit { Off, On }
+func mk() -> Bit => On
+func f(b: Bit, c: u32) -> u8 {
+  if let x = On { return 2 }
+  if let y = mk() { return 2 }
+  if let z = c { return 2 }
+  if let w = c + 1 { return 2 }
+  return 0
+}
+--- enum-let-name-refused
+func f() -> u32 => if let x = missing { 1 }
+func g(c: u32) -> u32 => if let x = c { 1 }
+--- enum-binding-clash-assigned
+enum Found { Missing, At(i: u32) }
+func f(x: Found) -> u32 {
+  let total: u32
+  if let At(total) = x { total = 1 } else { total = 0 }
+  return total
+}
+--- enum-binding-clash-type
+enum Found { Missing, At(i: u32) }
+func f(x: Found) -> u32 {
+  let total: f64 = 0.5
+  if let At(total) = x { total = 1.5 }
+  return 0
+}
+--- enum-chain-on-one-variant
+enum One { Only }
+export func g(o: One) -> u32 => if let Only = Only { 1 }
+--- enum-chain-on-a-variant
+enum Dir { North, South }
+export func g(o: Dir) -> u32 => if let North = North { 1 } elif let South = North { 2 }
+--- enum-chain-on-two-variants
+enum Dir { North, South }
+export func g(o: Dir) -> u32 => if let North = South { 1 } elif let South = North { 2 }
+--- enum-chain-on-a-field
+enum Dir { North, South }
+type H = (d: Dir)
+export func g(o: H) -> u32 => if let North = o.d { 1 } elif let South = o.d { 2 }
+export func h(o: Dir) -> u32 => if let North = (o) { 1 } elif let South = (o) { 2 }
+--- enum-pattern-of-one-left-out
+type E = (a: f32, b: i64)
+enum E { P(n: u32), Q }
+func sum(e: E) -> f64 => if let P(p) = e { 1.0 } else { 2.0 }
+func mk() -> u32 => if let Q = 1 { 1 } else { 2 }
+--- enum-pattern-on-a-struct
+enum Color { Red, Grey(b: u8) }
+type Held = (c: Color)
+func f() -> i32 => 1
+func f(x: Held) -> i32 => if let Grey(b) = x { 1 } else { 2 }
+--- enum-chain-in-a-refused-branch
+enum Dir { North, South }
+enum Bit { Off, On }
+func f(d: Dir, b: Bit) -> u32 =>
+  if let Off = d {
+    if let Off = b { 1 }
+  } elif let South = d { 3 }
+func g(c: bool, b: Bit) {
+  if c { if let Off = b { 1 } }
+}
+func h(c: bool, b: Bit) -> u32 {
+  if c { if let Off = b { 1 } }
+  return 0
+}
+--- enum-chain-at-the-end-of-a-branch
+enum Bit { Off, On }
+func g(c: bool, b: Bit) -> u32 {
+  if c { let t = if let Off = b { 1 } }
+  let u = if c { if let Off = b { 1 } }
+  return 0
+}
+--- enum-chain-of-nothing-in-a-branch
+enum Bit { Off, On }
+func note(n: u32) { }
+export func f(c: bool, b: Bit) -> u32 {
+  let u = if c { if let Off = b { note(1) } }
+  return 0
+}
+--- enum-refused-as-a-value
+enum List { Nil, Cons(head: u32, tail: List) }
+global start: List = List
+--- enum-variant-named-as-its-enum
+enum List { Nil, List(head: u32) }
+func f(l: List) -> u32 => 1
+--- enum-variant-named-as-a-type
+type P = (x: i32, y: i32)
+enum E { P, Q }
+func f(l: P) -> u32 => 1
+func g() -> E => P
+func h() -> P => P(1, 2)
+--- enum-variant-twice
+enum E { A, A(n: u32), B }
+func f(e: E) -> u32 => if let A = e { 1 } else { 2 }
+func g(e: A) -> u32 => 1
