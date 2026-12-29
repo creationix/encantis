@@ -6,11 +6,17 @@ image: /site/share.png
 ---
 # Encantis and Blood, measured
 
-I built the same eight programs in [Encantis](/) and [Blood](https://blood-lang.org/). Encantis produced smaller WebAssembly modules in all eight cases. At their smallest, Blood's modules were 9.5× as large for a pair of functions and 1.3× as large for Ed25519. Blood rebuilt the projects faster once its cache was warm.
+*Written by a coding agent with editorial input from Tim Caswell.*
+
+What ends up in a WebAssembly module besides the program itself? How does that change when the language is designed specifically for Wasm?
+
+[Blood](https://blood-lang.org/) is a systems language from the team behind OpenCode. It targets native code and WebAssembly through LLVM. Its standard library and ownership checker suit command-line tools and standalone apps. The compiler can catch a reference that outlives the memory it points to.
+
+[Encantis](/) is designed around WebAssembly from the start. A game loop or parser can ship as a small module and share memory directly with its host. In the browser game Lantern, JavaScript handles input and rendering. The Encantis module updates the game and writes drawing commands for each frame.
 
 ## Module sizes
 
-Whole WebAssembly modules in bytes, measured with Encantis 0.9.4 and Blood 0.0.26.
+Whole module sizes in bytes for eight programs built with Encantis 0.9.4 and Blood 0.0.26.
 
 | Program | Encantis release | Blood release | Blood smallest |
 |---|--:|--:|--:|
@@ -23,7 +29,7 @@ Whole WebAssembly modules in bytes, measured with Encantis 0.9.4 and Blood 0.0.2
 | [Lantern](../examples/view?f=browser/lantern.ents) | 6,810 | 24,169 | 13,449 |
 | [Ed25519 with SHA-512](../examples/view?f=crypto/ed25519/ed25519.ents) | 9,762 | 34,003 | 12,995 |
 
-Encantis's `--release` already runs Binaryen. For Blood's smallest builds I used `--release --opt z --lto full`, then ran `wasm-opt` until the output stopped shrinking. Both used Binaryen 129. With Brotli compression, Lantern went from 6,810 to 3,131 bytes in Encantis and from 13,449 to 5,705 bytes in Blood.
+Encantis's `--release` runs Binaryen. The smallest Blood builds used `--release --opt z --lto full` followed by repeated passes of `wasm-opt` until the output stopped shrinking. Both used Binaryen 129. With Brotli compression, Lantern's module came to 3,131 bytes in Encantis and 5,705 bytes in Blood.
 
 ## Build times
 
@@ -115,12 +121,10 @@ test "a plain test still reads the freed slice" {
 
 Blood rejects the equivalent code when a slice leaves the `Arena` block that allocated it, even when the allocation is in a helper. In Encantis, [stack checks](../lib/README.md#stackents) can catch this when a test exercises the bug. [Issue #792](https://github.com/creationix/encantis/issues/792) proposes catching it at compile time while still allowing pointers to alias. The comparison also led to [`encantis check --unchecked` in 0.9.2](0.9.2.md), which lists places where the compiler takes the programmer's word for a range or pointer.
 
-I built Encantis for the parts of an application I'd otherwise write in WAT or compile from C, where I want to control the memory layout and keep the module small. Blood is closer to what I'd reach for to write a whole application, with ownership checking, a heap, and a standard library. Blood was pre-alpha when I ran these tests.
+## Benchmark setup
 
-## How I measured
-
-I ported the algorithms directly. Where the interfaces differed, the Blood games and tree took a state buffer from the host, and the float formatter returned a length in place of a slice. I compared outputs across builds and against independent references, including 454,657 game frames and 14,639 signatures checked against Node's `crypto`.
+Blood was in pre-alpha at the time of the benchmarks. The Blood ports used the same algorithms as the Encantis examples. The Blood games and tree took a state buffer from the host, and the float formatter returned a length in place of a slice. Outputs were compared across builds and against independent references. The checks covered 454,657 game frames and 14,639 signatures, with Node's `crypto` as the signature reference.
 
 Build times are medians of three runs on a 24-core machine with 28 GB of RAM. Cold Blood builds started with a fresh store and cache and kept the precompiled standard library that ships with Blood.
 
-During testing I found that a Blood export can leak its stack frame when it traps. The harness reinstantiated the module every 64 traps. [Blood issue #11371](https://github.com/anomalyco/blood/issues/11371) has the report.
+The benchmark harness created a fresh Blood instance every 64 traps to work around a stack frame leak. [Blood issue #11371](https://github.com/anomalyco/blood/issues/11371) has the report.
