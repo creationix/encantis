@@ -178,9 +178,21 @@ struct Parser<'a> {
     fatal: Option<SyntaxError>,
     /// What the parser read and the language refuses, each with its place in
     /// the order these are found: the first is the one reported.
-    refused: Vec<(u32, Span, String)>,
-    expr_memo: HashMap<usize, Option<(ExprId, usize)>>,
-    type_memo: HashMap<usize, Option<(TypeId, usize)>>,
+    refused: Vec<Refusal>,
+    expr_memo: HashMap<usize, Option<(ExprId, usize, Vec<Refusal>)>>,
+    type_memo: HashMap<usize, Option<(TypeId, usize, Vec<Refusal>)>>,
+}
+
+/// What the parser read and the language refuses.
+#[derive(Clone, Debug)]
+struct Refusal {
+    /// Its place in the order these are found
+    order: u32,
+    span: Span,
+    message: String,
+    /// The name `mut` stands before: a def of the module whose value is a
+    /// literal is that literal, written there
+    def: Option<String>,
 }
 
 const PRIMITIVES: &[&str] = &["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "u128", "u256", "u512", "f32", "f64", "bool"];
@@ -308,9 +320,20 @@ impl<'a> Parser<'a> {
             token.span.start
         }
     }
-    /// Notes what could have stood at this token, without failing.
+    /// Notes what could have stood at this token, without failing. A string
+    /// or a literal in single quotes that does not read is read as far as it
+    /// goes only where one could stand: anywhere else its quote is what is
+    /// wrong.
     fn miss(&mut self, what: &'static str) {
-        self.miss_at(self.here(), what);
+        let token = self.tok();
+        let quoted = token.kind == Tok::Error && token.fails_at > token.span.start;
+        let read = match what {
+            "an expression" => true,
+            "a string" => !token.span.text(self.source).starts_with('\''),
+            _ => false,
+        };
+        let at = if quoted && !read { token.span.start } else { self.here() };
+        self.miss_at(at, what);
     }
     /// Notes what could have stood at a place inside this token: after the
     /// part of it that reads as something else.
@@ -330,16 +353,88 @@ impl<'a> Parser<'a> {
     /// Notes what was read and is refused; `order` is its place among the
     /// others, the offset its check comes at as the source is gone through.
     fn refuse(&mut self, order: u32, span: Span, message: String) {
-        self.refused.push((order, span, message));
+        self.refused.push(Refusal { order, span, message, def: None });
     }
     /// The first thing the language refuses in a source that reads whole: a
     /// literal that is none, or what the parser noted.
     fn first_refused(&mut self) -> Option<SyntaxError> {
-        let literals = self.tokens.iter().filter_map(|t| Some((t.span.start, t.span, t.refused.clone()?)));
-        let noted = self.refused.iter().cloned();
+        let literals = self.tokens.iter().filter_map(|t| Some((t.span.start, 0, t.span, t.refused.clone()?)));
+        let noted = self.refused.iter().filter(|r| !self.names_literal(r)).map(|r| (r.order, 1, r.span, r.message.clone()));
         // (a literal comes before what is noted at its own place)
-        let first = literals.map(|r| (r.0, 0, r)).chain(noted.map(|r| (r.0, 1, r))).min_by_key(|(order, kind, _)| (*order, *kind));
-        first.map(|(_, _, (_, span, message))| SyntaxError { span, message })
+        let first = literals.chain(noted).min_by_key(|(order, kind, ..)| (*order, *kind));
+        first.map(|(_, _, span, message)| SyntaxError { span, message })
+    }
+
+    /// Whether the name `mut` was refused before is a def whose value is a
+    /// literal. The code of a body sees every def of the module, a value of
+    /// the module only those declared above it.
+    fn names_literal(&self, refusal: &Refusal) -> bool {
+        let Some(name) = &refusal.def else { return false };
+        fn item(decl: &Decl) -> &Decl {
+            match &decl.kind {
+                DeclKind::Export { item, .. } => item,
+                _ => decl,
+            }
+        }
+        let at = refusal.span.start;
+        let around = self.ast.decls.iter().find(|d| d.span.start <= at && at < d.span.end);
+        let in_body = around.is_some_and(|d| matches!(item(d).kind, DeclKind::Func(_) | DeclKind::Test(_)));
+        let visible = |d: &&Decl| in_body || d.span.start < at;
+        self.def_value(name, &visible).is_some_and(|value| self.is_literal(value, &visible, 0))
+    }
+
+    /// The value of the def of a name, the last declared of those seen.
+    fn def_value(&self, name: &str, visible: &impl Fn(&&Decl) -> bool) -> Option<ExprId> {
+        let defs = self.ast.decls.iter().filter(visible).filter_map(|d| {
+            let item = match &d.kind {
+                DeclKind::Export { item, .. } => item,
+                _ => d,
+            };
+            match &item.kind {
+                DeclKind::Def { name: declared, value } if declared.text == name => Some(*value),
+                _ => None,
+            }
+        });
+        defs.last()
+    }
+
+    /// Whether a def's value is a literal `mut` can stand before: a number,
+    /// or a tuple or a value in parentheses that names nothing.
+    fn is_literal(&self, value: ExprId, visible: &impl Fn(&&Decl) -> bool, depth: u32) -> bool {
+        let inner = match self.ast.expr(value).kind {
+            ExprKind::Annotation { expr, .. } => expr,
+            _ => value,
+        };
+        let shaped = match &self.ast.expr(inner).kind {
+            ExprKind::Ident(name) if depth < 16 => {
+                return self.def_value(&name.text, visible).is_some_and(|value| self.is_literal(value, visible, depth + 1));
+            }
+            ExprKind::Int { .. } | ExprKind::Float(_) | ExprKind::Codepoint(_) | ExprKind::Bool(_) | ExprKind::None => true,
+            ExprKind::Tuple(_) | ExprKind::Paren(_) | ExprKind::Unit => true,
+            _ => false,
+        };
+        shaped && self.names_nothing(inner, visible, depth)
+    }
+
+    /// Whether a value is numbers alone: no name but a def's that is, no
+    /// string and no array.
+    fn names_nothing(&self, value: ExprId, visible: &impl Fn(&&Decl) -> bool, depth: u32) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        let all = |parts: &[ExprId]| parts.iter().all(|&part| self.names_nothing(part, visible, depth + 1));
+        match &self.ast.expr(value).kind {
+            ExprKind::Int { .. } | ExprKind::Float(_) | ExprKind::Codepoint(_) | ExprKind::Bool(_) | ExprKind::None | ExprKind::Unit => {
+                true
+            }
+            ExprKind::Ident(name) => self.def_value(&name.text, visible).is_some_and(|value| self.names_nothing(value, visible, depth + 1)),
+            ExprKind::Paren(inner) => all(&[*inner]),
+            ExprKind::Annotation { expr, .. } => all(&[*expr]),
+            ExprKind::Unary { operand, .. } => all(&[*operand]),
+            ExprKind::Binary { lhs, rhs, .. } => all(&[*lhs, *rhs]),
+            ExprKind::Tuple(args) => args.iter().all(|arg| arg.value.is_some_and(|value| self.names_nothing(value, visible, depth + 1))),
+            _ => false,
+        }
     }
     fn fatal<T>(&mut self, span: Span, message: String) -> PResult<T> {
         if self.fatal.as_ref().is_none_or(|f| span.start < f.span.start) {
@@ -356,7 +451,7 @@ impl<'a> Parser<'a> {
         let tried = |what: &[&str]| self.expected.iter().any(|e| what.contains(e));
         let tried = Tried {
             eq: tried(&["\"=\""]),
-            name: tried(&["a name", "an expression"]),
+            name: tried(&["a name", "an expression", "a bound: a decimal number, a name, or an expression in parentheses"]),
             operand: tried(&["an expression"]),
             brace: tried(&["\"{\""]),
             arrow: tried(&["\"=>\""]),
@@ -377,9 +472,10 @@ impl<'a> Parser<'a> {
 
     fn enter(&mut self) -> PResult<()> {
         self.nesting += 1;
-        if self.nesting > MAX_NESTING {
-            let span = self.span();
-            return self.fatal(span, format!("nested more than {MAX_NESTING} deep: {NESTING_LIMIT}"));
+        // The text is counted before it is parsed. What it does not count,
+        // a prefix before an if, still nests a call here.
+        if self.nesting > 2 * MAX_NESTING {
+            return self.fatal(Span::default(), format!("nested too deeply to parse: {NESTING_LIMIT}"));
         }
         Ok(())
     }
@@ -399,12 +495,14 @@ impl<'a> Parser<'a> {
         if self.fatal.is_some() {
             return None;
         }
-        let (pos, nesting) = (self.pos, self.nesting);
+        let (pos, nesting, refused) = (self.pos, self.nesting, self.refused.len());
         match part(self) {
             Ok(value) => Some(value),
             Err(Fail) => {
                 self.pos = pos;
                 self.nesting = nesting;
+                // What was refused in a reading that is given up is not said
+                self.refused.truncate(refused);
                 None
             }
         }
@@ -529,8 +627,10 @@ impl<'a> Parser<'a> {
         }
         let named = matches!(self.kind_at(1), Tok::Str | Tok::HexStr);
         if !named {
+            // (a string that does not read is read as far as it goes)
             let next = self.tok_at(1);
-            let at = if next.kind == Tok::Error { next.fails_at } else { next.span.start };
+            let string = next.kind == Tok::Error && !next.span.text(self.source).starts_with('\'');
+            let at = if string { next.fails_at } else { next.span.start };
             self.miss_at(at, "a string");
         }
         named
@@ -562,12 +662,19 @@ impl<'a> Parser<'a> {
         let kind = match self.kind() {
             Tok::Kw(Kw::Func) => {
                 self.bump();
-                if self.kind() == Tok::TypeIdent {
-                    let name = self.type_name()?;
-                    let params = self.param_list()?;
-                    self.expect(P::Arrow)?;
-                    self.expect_kw(Kw::Type, "\"type\"")?;
-                    ImportKind::TypeFunc { name, params }
+                let generic = if self.kind() == Tok::TypeIdent {
+                    self.attempt(|p| {
+                        let name = p.type_name()?;
+                        let params = p.param_list()?;
+                        p.expect(P::Arrow)?;
+                        p.expect_kw(Kw::Type, "\"type\"")?;
+                        Ok(ImportKind::TypeFunc { name, params })
+                    })
+                } else {
+                    None
+                };
+                if let Some(generic) = generic {
+                    generic
                 } else {
                     let name = if self.kind() == Tok::Ident { Some(self.name()?) } else { None };
                     let sig = self.signature()?;
@@ -597,7 +704,12 @@ impl<'a> Parser<'a> {
             let decl = self.type_decl()?;
             return Ok(DeclKind::Export { name: None, item: Box::new(Decl { kind: DeclKind::Type(decl), span: self.since(start) }) });
         }
-        let name = if matches!(self.kind(), Tok::Str | Tok::HexStr) { Some(self.name_string("an export's name")?) } else { None };
+        let name = if matches!(self.kind(), Tok::Str | Tok::HexStr) {
+            Some(self.name_string("an export's name")?)
+        } else {
+            self.miss("a string");
+            None
+        };
         let start = self.span();
         let kind = match self.kind() {
             Tok::Kw(Kw::Func | Kw::Inline) => self.func()?,
@@ -759,7 +871,11 @@ impl<'a> Parser<'a> {
             self.bump();
             return Ok(Field { name: Some(name), ty: self.ty()? });
         }
-        if self.kind() != Tok::Ident {
+        if self.kind() == Tok::Ident {
+            // A name, as far as it is read, wants its type
+            let next = self.tok_at(1).span.start;
+            self.miss_at(next, "\":\"");
+        } else {
             self.miss("a name");
         }
         Ok(Field { name: None, ty: self.ty()? })
@@ -884,7 +1000,12 @@ impl<'a> Parser<'a> {
 
     fn memory(&mut self) -> PResult<DeclKind> {
         self.bump();
-        let negative = self.at(P::Minus) && self.kind_at(1) == Tok::Int;
+        let negative = self.at(P::Minus) && self.kind_at(1) == Tok::Int && self.tok_at(1).joined;
+        if self.at(P::Minus) && !negative {
+            // The sign of a size is part of the number
+            let end = self.span().end;
+            self.miss_at(end, "a digit");
+        }
         let pages = if self.kind() == Tok::Int || negative {
             let start = self.span();
             if negative {
@@ -946,16 +1067,19 @@ impl<'a> Parser<'a> {
     fn ty(&mut self) -> PResult<TypeId> {
         let at = self.pos;
         if let Some(known) = self.type_memo.get(&at) {
-            return match *known {
-                Some((id, end)) => {
-                    self.pos = end;
-                    Ok(id)
+            return match known {
+                Some((id, end, refused)) => {
+                    self.pos = *end;
+                    self.refused.extend(refused.iter().cloned());
+                    Ok(*id)
                 }
                 None => Err(Fail),
             };
         }
+        let refused = self.refused.len();
         let parsed = self.ty_unmemoized();
-        self.type_memo.insert(at, parsed.as_ref().ok().map(|&id| (id, self.pos)));
+        let known = parsed.as_ref().ok().map(|&id| (id, self.pos, self.refused[refused.min(self.refused.len())..].to_vec()));
+        self.type_memo.insert(at, known);
         parsed
     }
 
@@ -1424,16 +1548,19 @@ impl<'a> Parser<'a> {
     fn expr(&mut self) -> PResult<ExprId> {
         let at = self.pos;
         if let Some(known) = self.expr_memo.get(&at) {
-            return match *known {
-                Some((id, end)) => {
-                    self.pos = end;
-                    Ok(id)
+            return match known {
+                Some((id, end, refused)) => {
+                    self.pos = *end;
+                    self.refused.extend(refused.iter().cloned());
+                    Ok(*id)
                 }
                 None => Err(Fail),
             };
         }
+        let refused = self.refused.len();
         let parsed = self.coalesce();
-        self.expr_memo.insert(at, parsed.as_ref().ok().map(|&id| (id, self.pos)));
+        let known = parsed.as_ref().ok().map(|&id| (id, self.pos, self.refused[refused.min(self.refused.len())..].to_vec()));
+        self.expr_memo.insert(at, known);
         parsed
     }
 
@@ -1641,6 +1768,7 @@ impl<'a> Parser<'a> {
                     | ExprKind::Array(_)
                     | ExprKind::Repeat { .. }
                     | ExprKind::Tuple(_)
+                    | ExprKind::Paren(_)
                     | ExprKind::Unit
             )
         };
@@ -1650,8 +1778,16 @@ impl<'a> Parser<'a> {
             }
             _ => false,
         };
+        // (a mut before a mut is the one mut)
+        let unmarked = |ast: &Ast, mut e: ExprId| {
+            while let ExprKind::Unary { op: UnOp::Mut, operand } = ast.expr(e).kind {
+                e = operand;
+            }
+            e
+        };
+        let operand = unmarked(&self.ast, operand);
         let inner = match self.ast.expr(operand).kind {
-            ExprKind::Annotation { expr, .. } => expr,
+            ExprKind::Annotation { expr, .. } => unmarked(&self.ast, expr),
             _ => operand,
         };
         if literal(&self.ast, inner) || constructed(&self.ast, inner) {
@@ -1679,7 +1815,11 @@ impl<'a> Parser<'a> {
         } else {
             format!("mut goes before a literal (an array, a string or a tuple), not before {text}")
         };
-        self.refuse(whole.end, whole, message);
+        let def = match &self.ast.expr(inner).kind {
+            ExprKind::Ident(name) => Some(name.text.clone()),
+            _ => None,
+        };
+        self.refused.push(Refusal { order: whole.end, span: whole, message, def });
     }
 
     fn unary(&mut self) -> PResult<ExprId> {
@@ -1774,15 +1914,20 @@ impl<'a> Parser<'a> {
                 if self.tok().newline_before {
                     return Ok(e);
                 }
-                self.bump();
-                let args = self.nested(|p| {
-                    let args = if p.at(P::RParen) { Vec::new() } else { p.arg_list()? };
-                    p.expect(P::RParen)?;
-                    Ok(args)
-                })?;
+                // (arguments that do not read are no call: the ( starts
+                // what comes next, as the [ of no index does)
+                let call = self.attempt(|p| {
+                    p.bump();
+                    p.nested(|p| {
+                        let args = if p.at(P::RParen) { Vec::new() } else { p.arg_list()? };
+                        p.expect(P::RParen)?;
+                        Ok(args)
+                    })
+                });
+                let Some(args) = call else { return Ok(e) };
                 let children: Vec<ExprId> = std::iter::once(e).chain(args.iter().filter_map(|a| a.value)).collect();
                 e = self.new_expr(ExprKind::Call { callee: e, args }, self.since(start), &children)?;
-            } else if let Some(next) = self.access_suffix(e)? {
+            } else if let Some(next) = self.attempt(|p| p.access_suffix(e)).flatten() {
                 e = next;
             } else {
                 return Ok(e);
@@ -1892,19 +2037,31 @@ impl<'a> Parser<'a> {
                     self.bump();
                     return self.new_expr(ExprKind::Unit, self.since(start), &[]);
                 }
-                self.nested(|p| {
-                    let args = p.arg_list()?;
-                    p.expect(P::RParen)?;
-                    let span = p.since(start);
-                    // One value in parentheses is that value: there is no tuple of one.
-                    if let [Arg { name: None, value: Some(only), .. }] = args.as_slice() {
-                        if !matches!(p.ast.expr(*only).kind, ExprKind::Type(_)) {
-                            let only = *only;
-                            return p.new_expr(ExprKind::Paren(only), span, &[only]);
+                let listed = self.attempt(|p| {
+                    p.nested(|p| {
+                        let args = p.arg_list()?;
+                        p.expect(P::RParen)?;
+                        let span = p.since(start);
+                        // One value in parentheses is that value: there is no tuple of one.
+                        if let [Arg { name: None, value: Some(only), .. }] = args.as_slice() {
+                            if !matches!(p.ast.expr(*only).kind, ExprKind::Type(_)) {
+                                let only = *only;
+                                return p.new_expr(ExprKind::Paren(only), span, &[only]);
+                            }
                         }
-                    }
-                    let children: Vec<ExprId> = args.iter().filter_map(|a| a.value).collect();
-                    p.new_expr(ExprKind::Tuple(args), span, &children)
+                        let children: Vec<ExprId> = args.iter().filter_map(|a| a.value).collect();
+                        p.new_expr(ExprKind::Tuple(args), span, &children)
+                    })
+                });
+                if let Some(listed) = listed {
+                    return Ok(listed);
+                }
+                // What is no list is one value: (x: []u8), a name with a
+                // type that is no value, which a list reads as a field
+                self.nested(|p| {
+                    let only = p.expr()?;
+                    p.expect(P::RParen)?;
+                    p.new_expr(ExprKind::Paren(only), p.since(start), &[only])
                 })
             }
             Tok::TypeIdent => {
@@ -1950,6 +2107,11 @@ impl<'a> Parser<'a> {
             Tok::P(P::Arrow) => {
                 // (the - of -> reads as a sign)
                 self.miss_at(start.start + 1, "an expression");
+                Err(Fail)
+            }
+            Tok::Kw(Kw::Break) => {
+                // (the b of break reads as the start of a b"..." string)
+                self.miss_at(start.start + 1, "\"\\\"\"");
                 Err(Fail)
             }
             _ => self.fail("an expression"),

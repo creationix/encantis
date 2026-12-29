@@ -2492,6 +2492,12 @@ mod tests {
         assert_eq!((line, col), (1, 9 + 128));
         assert_eq!(sentence, "nested more than 128 deep: brackets, and prefixes such as -, * and [], nest 128 deep at most");
         assert_eq!(says(&deep("-", "", 200)).1, 9 + 128);
+        // What the count of the text leaves out is deep for the parser at some depth
+        let ifs = format!("def x = {} 1", "-if ".repeat(100_000));
+        assert_eq!(
+            says(&ifs),
+            (1, 1, "nested too deeply to parse: brackets, and prefixes such as -, * and [], nest 128 deep at most".to_string())
+        );
         assert_eq!(too_deep(&deep("[", "]", 100_000)), Some(8 + 128));
         // A bracket in a string or a comment nests nothing
         assert_eq!(too_deep(&format!("def s = \"{}\" // {}", "(".repeat(500), "[".repeat(500))), None);
