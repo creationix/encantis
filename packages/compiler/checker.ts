@@ -5313,9 +5313,10 @@ class CheckContext {
         // the receiver is itself constant (see knownValue).
         // A variable is read with nothing run, and so is a part of one that
         // lies in its registers (t.a, v[1]): a global is not.
-        const root = targetRoot(literal as AST.LValue)
-        const variable = root && (this.readAs.get(root) ?? this.lookup(root.name))
-        const part = literal !== root && !!variable && (variable.kind === 'local' || variable.kind === 'param') && assignsItsRoot(literal as AST.LValue, variable.type)
+        const reached = stepsFromName(literal)
+        const variable = reached && (this.readAs.get(reached.root) ?? this.lookup(reached.root.name))
+        const part = !!reached && reached.steps.length > 0 && !!variable && (variable.kind === 'local' || variable.kind === 'param')
+          && partAt(reached.root.name, variable.type, reached.steps) !== null
         const runs = literal.kind === 'IdentExpr' ? variable?.kind === 'global' : !part && !this.isConstantInitializer(literal)
         if (runs) this.lengthRuns = true
         if (runs && !this.lengthsKnown) return null
@@ -6167,7 +6168,8 @@ class CheckContext {
           const object = this.exprTypes.get(stmt.target.object)
           const of = object && unwrap(object)
           const held = of?.kind === 'pointer' ? unwrap(of.pointee) : of
-          if (object && held?.kind === 'array' && (name === 'len' || name === 'ptr')) {
+          // (one with no length has its error where the length is read)
+          if (object && held?.kind === 'array' && (name === 'ptr' || (name === 'len' && isValueArray(held)))) {
             this.error(stmt.target.span.start, name === 'len'
               ? `cannot assign to .len: the length of ${typeToString(object)} is a constant of its type`
               : `cannot assign to .ptr: the address of ${typeToString(object)} is where it lies, and is not stored`)
@@ -11808,7 +11810,9 @@ class CheckContext {
             }
             this.defaultOperand(expr.object, objType)
             const receiver = ungrouped(expr.object)
-            if (receiver.kind === 'RepeatExpr' && this.evalComptimeExpr(receiver.value)) {
+            // A literal of constants has nothing to run: it is not written,
+            // and its length is one constant (null where it has to run)
+            if (receiver.kind === 'RepeatExpr' || receiver.kind === 'ArrayExpr') {
               const length = this.evalComptimeExpr(expr)
               if (length) this.constants.set(expr, length)
             }
@@ -20633,6 +20637,20 @@ function partNamed(type: ResolvedType, step: string): { type: ResolvedType; name
   if (u.kind === 'slice' && (step === '.ptr' || step === '.len')) return { type: primitive('u32'), names: [step] }
   if (u.kind === 'array' && isValueArray(u) && step[0] === '[') return { type: u.element, names: [step] }
   return null
+}
+
+// The name an expression starts with and the steps from it, each a field or
+// an element, parentheses aside: null for anything else
+function stepsFromName(expr: AST.Expr): { root: AST.IdentExpr; steps: string[] } | null {
+  const steps: string[] = []
+  let e = ungrouped(expr)
+  while (e.kind === 'MemberExpr' || e.kind === 'IndexExpr') {
+    const step = e.kind === 'MemberExpr' ? stepName(e) : '[0]'
+    if (step === null) return null
+    steps.unshift(step)
+    e = ungrouped(e.object)
+  }
+  return e.kind === 'IdentExpr' ? { root: e, steps } : null
 }
 
 // The part of a variable that steps lead to, with every way to write each

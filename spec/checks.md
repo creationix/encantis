@@ -2341,10 +2341,11 @@ export func f(a: [4]u8) -> u8 => a[a.len - 1]
 export func g(t: T) -> u8 => t.a[t.a.len - 1]
 func h(u: U) -> u8 => u.t.a[u.t.a.len - 1] + u.rows[u.rows.len - 1][u.rows[1].len - 1]
 func k(t: (T, u8)) -> u8 => t.0.a[t.0.a.len - 1]
+func grouped(t: T) -> u8 => t.a[((t).a).len - 1]
 
 test "the last element of a field" {
   let t: T = (a: [5, 6, 7, 8], n: 0)
-  assert f(t.a) == 8 && g(t) == 8
+  assert f(t.a) == 8 && g(t) == 8 && grouped(t) == 8
   assert h((t: t, rows: [[1, 2, 3], [4, 5, 6]])) == 8 + 6
   assert k((t, 1)) == 8
 }
@@ -2363,11 +2364,15 @@ The receiver of `.len` runs, and what it computes counts toward the 50000 regist
 ```ents
 import "env" "next" func next() -> u8
 export func constants() -> u32 => [0:u8; 100000].len
+export func nested() -> u32 => [[0:u8, 1]; 100000].len
 export func calls() -> u32 => [next(), 2].len
 ```
 
 ```wat
 (func $constants (result i32)
+  (i32.const 100000)
+)
+(func $nested (result i32)
   (i32.const 100000)
 )
 (func $calls (result i32)
