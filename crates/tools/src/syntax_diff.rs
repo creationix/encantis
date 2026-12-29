@@ -41,7 +41,7 @@ pub struct Tally {
 /// first line says where. What is wrong is the rest of that line and all
 /// after it, where it has a rest (a literal the language refuses, which may
 /// have lines of its own), and else the last line, after the source lines.
-fn their_error(message: &str) -> (u32, u32, &str) {
+pub fn their_error(message: &str) -> (u32, u32, &str) {
     let first = message.lines().next().unwrap_or("");
     let last = message.lines().last().unwrap_or("");
     let place = first.strip_prefix("Line ").and_then(|rest| {

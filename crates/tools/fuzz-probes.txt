@@ -1,0 +1,2093 @@
+--- a-bool-or-int
+func f() { let v = true | 1 }
+--- a-int-or-bool
+func f() { let v = 1 | true }
+--- a-bool-plus-bool
+func f() { let v = true + true }
+--- a-bool-plus-int
+func f(a: i32) { let v = true + a }
+--- a-bool-and-var
+func f(a: i32) { let v = true & a }
+--- a-bool-lt-int
+func f(a: i32) { let v = true < a }
+--- a-bool-eq-lit
+func f(a: i32) { let v = true == 1 }
+--- a-bool-lt-bool
+func f(a: i32) { let v = true < false }
+--- a-bool-xor-float
+func f(a: f32) { let v = true ^ 1.5 }
+--- a-bool-rem
+func f(a: bool) { let v = a % a }
+--- a-bool-shift
+func f(a: bool) { let v = a << 1 }
+--- a-both-operands-not-bool
+func f() { while 1 && 7:u64 { } }
+--- a-both-operands-not-bool-or
+func f(a: i32, b: f32) -> bool => a || b
+--- a-right-not-bool
+func f(a: i32, b: bool) -> bool => b && a
+--- a-unassigned-or
+func f(g: bool) {
+  let v: i64
+  if g || v { }
+}
+--- a-unassigned-order
+func f(g: bool) {
+  let v: i64
+  let w = v + 1.5
+  let x: bool = 1
+}
+--- a-xor-float-compound
+func f(a: f32) { a ^= ~a }
+--- a-xor-float-compound-2
+func f(a: f32) { a ^= 1 }
+--- a-xor-float-compound-3
+func f(a: f32) { a ^= (9:u32) as u8 >> 3 }
+--- a-rem-float-compound
+func f(a: f32, b: i32) { a %= b }
+--- a-and-float-compound
+func f(a: f64) { a &= 1.5 }
+--- a-shl-float-compound
+func f(a: f64) { a <<= 1 }
+--- a-shl-float-compound-2
+func f(a: i32) { a <<= 1.5 }
+--- a-add-bool-compound
+func f(a: bool) { a += 1 }
+--- a-add-compound-wrong
+func f(a: u8, b: i32) { a += b }
+--- a-within-long
+func f(a: f64) { let v = (a + 1.0) within u8 }
+--- a-within-short
+func f(a: f64) { let v = a within u8 }
+--- a-within-paren
+func f(a: f64) { let v = (a) within u8 }
+--- a-within-call
+func f(a: f64) { let v = sqrt(a) within i8 }
+--- a-within-typed
+func f(a: f64) { let v = 1.5:f64 within i16 }
+--- a-within-lit
+func f(a: f64) { let v = 1.5 within i16 }
+--- a-within-neg
+func f(a: f64) { let v = -a within i16 }
+--- b-xor
+func f() -> bool => true ^ true
+--- b-and
+func f() -> bool => true & false
+--- b-or
+func f() -> bool => false | false
+--- b-eq
+func f() -> bool => true == false
+--- b-ne
+func f() -> bool => true != false
+--- b-not
+func f() -> bool => !true
+--- b-not-xor
+func f() -> bool => !(true ^ false)
+--- b-xor-not
+func f() -> bool => !true ^ false
+--- b-andand
+func f() -> bool => true && false
+--- b-lt
+func f() -> bool => 1 < 2
+--- b-lt-typed
+func f() -> bool => 1:u8 < 2:u8
+--- b-eq-xor
+func f() -> bool => (true ^ true) == (1 < 2)
+--- b-xor-andand
+func f() -> bool => (true && true) ^ true
+--- b-xor-var
+func f(a: bool) -> bool => a ^ (true ^ true)
+--- b-to-int
+func f() -> i32 => (true ^ true) to i32
+--- b-to-int-2
+func f() -> i32 => true to i32
+--- b-as-int
+func f() -> u8 => (false | true) as u8
+--- b-def-bool
+def k = true ^ false
+func f() -> bool => k
+--- b-global-bool
+global g = true ^ false
+func f() -> bool => g
+--- b-global-bool-2
+global g = !true
+func f() -> bool => g
+--- b-global-bool-3
+global g = 1 < 2
+func f() -> bool => g
+--- b-global-bool-4
+global g = true && false
+func f() -> bool => g
+--- b-global-bool-5
+global g = true == false
+func f() -> bool => g
+--- b-stmt-if
+func f() -> i32 {
+  (if true { 1 } else { 7 })
+  return 1
+}
+--- b-stmt-if-big
+func f() -> i32 {
+  (if true { 1:u32 } else { 4294967295 })
+  return 1
+}
+--- b-stmt-if-mixed
+func f(a: i32, b: f32) -> i32 {
+  (if true { a } else { b })
+  return 1
+}
+--- b-stmt-if-call
+func g() -> i32 => 1
+func f(a: i32, b: f32) -> i32 {
+  (if true { g() } else { g() + 1 })
+  return 1
+}
+--- b-stmt-if-double-paren
+func f(a: i32, b: f32) -> i32 {
+  ((if true { a } else { b }))
+  return 1
+}
+--- b-stmt-if-plus
+func f(a: i32) -> i32 {
+  (if true { a } else { 2 }) + 1
+  return 1
+}
+--- b-stmt-const
+func f(a: i32) -> i32 {
+  1 + 2
+  (a)
+  a + 1
+  return 1
+}
+--- b-defer-if
+func f(a: i32) -> i32 {
+  defer abs(if a > 1 { 1 } else { 2 })
+  return 1
+}
+--- b-last-if
+func f(a: i32) {
+  (if a > 1 { 1 } else { 2.5 })
+}
+--- b-arrow-if
+func f(a: i32) => (if a > 1 { 1 } else { 2 })
+--- c-export-no-return
+export func e() -> u32 { }
+--- c-export-named-no-return
+export "x" func e() -> u32 { }
+--- c-export-global-dup
+global g: bool = true
+export global g: bool = true
+--- c-export-func-dup
+func f() -> f64 => 1.0
+export "xf" func f() -> f64 => 1
+--- c-func-dup-body
+func f() -> f64 => 1.0
+func f() -> f64 => 1
+--- c-func-dup-body-2
+func f(a: i32) -> i32 => a
+func f(a: i32) -> i32 { let v: bool = a }
+func g() -> i32 => f(1)
+--- c-global-dup-value
+global g: bool = true
+global g: bool = 1
+func f() -> bool => g
+--- c-def-dup-value
+def g = 1
+def g = 1.5 + 1
+func f() -> i32 => g
+--- c-export-twice
+export func e() -> u32 => 1
+export "e" func e2() -> u32 => 1
+--- c-export-test-name
+export "test:x" func e() -> u32 => 1
+--- c-export-primitive
+export func u8() -> u32 => 1
+--- c-export-global-init
+export global g: u32 = 1.5
+--- c-export-global-notconst
+func f() -> u32 => 1
+export global g: u32 = f()
+--- c-export-inline
+export inline func e(a: i32) -> i32 { }
+--- c-unassigned-test
+test "t" {
+  let v: i64
+  let w = v + 1.5
+  let x: bool = 1
+}
+--- c-unassigned-nested
+func f() -> i32 {
+  let v: i64
+  func n() -> i64 {
+    let w: i64
+    let z: bool = 1
+    return w + v
+  }
+  let x: bool = 1
+  return 1
+}
+--- c-unassigned-result
+func f() -> (r: i32) {
+  let v: i64
+  let x: bool = 1
+  return when v > 1
+  let y: bool = 2
+}
+--- c-unassigned-defer
+func g(a: i64) { }
+func f() {
+  let v: i64
+  defer g(v)
+  let x: bool = 1
+}
+--- c-unassigned-arrow
+func f(a: bool) -> i64 => if a { 1.5 } else { 1 }
+--- c-unassigned-global
+global g: i32 = h
+global h: i32 = 1
+--- c-suggest-global
+global g1: u32 = g9
+func f4() -> i8 => 1
+--- c-suggest-global-2
+global g1: u32 = 1
+global g2: u32 = g3
+func f4() -> i8 => 1
+--- c-suggest-def
+def k1 = 1
+def k2 = k3
+func f4() -> i8 => 1
+--- c-suggest-def-2
+def k1 = 1
+def k2 = f5
+func f4() -> i8 => 1
+--- c-suggest-func
+global g1: u32 = 1
+func f4() -> u32 => g2
+--- c-suggest-func-2
+func f4() -> u32 => f5()
+--- c-suggest-global-call
+func f4() -> u32 => 1
+global g1: u32 = f5()
+--- c-suggest-global-call-2
+func f4() -> u32 => 1
+global g1: u32 = f4
+--- d-s1
+func f4() -> u32 => 1
+global g1: u32 = f5()
+--- d-s2
+func f4() -> u32 => 1
+global g1: u32 = f5
+--- d-s3
+func f4() -> u32 => 1
+def k1 = f5
+--- d-s4
+global g1: u32 = 1
+def k1 = g2
+--- d-s5
+def k1 = 1
+global g1: u32 = k2
+--- d-s6
+global g2: u32 = 1
+global g1: u32 = g3
+--- d-s7
+global g1: u32 = g3
+global g2: u32 = 1
+--- d-s8
+def k1 = k3
+def k2 = 1
+--- d-s9
+func f4(a: i32) -> u32 {
+  def k1 = f5
+  return 1
+}
+--- d-s10
+test "t" {
+  def k1 = f5
+  func f4() { }
+}
+--- d-s11
+func f4() -> u32 => 1
+global g1: u32 = f5(1) + 1
+func f6() -> u32 => g2
+--- e-sqrt
+func f() -> f64 => sqrt(4.0:f64 + 5.0)
+--- e-sqrt-lit
+func f() -> f64 => sqrt(4.0)
+--- e-ceil
+func f() -> f32 => ceil(1.5:f32 * 1.5)
+--- e-floor
+func f() -> f32 => floor(1.5:f32 * 1.5)
+--- e-trunc
+func f() -> f64 => trunc(1.5:f64 * 1.5)
+--- e-nearest
+func f() -> f64 => nearest(1.5:f64 * 1.5)
+--- e-nearest-lit
+func f() -> f64 => nearest(2.5)
+--- e-abs-int
+func f() -> i32 => abs(3:i32 - 5)
+--- e-abs-typed
+func f() -> i32 => abs(-5:i32)
+--- e-min-int
+func f() -> i32 => min(3:i32 * 2, 5)
+--- e-max-mixed
+func f(a: i32) -> i32 => max(3:i32 * 2, a)
+--- e-clz
+func f() -> u8 => clz(1:u32 + 2)
+--- e-clz-lit
+func f() -> u8 => clz(8)
+--- e-ctz
+func f() -> u8 => ctz(8:u64)
+--- e-popcnt
+func f() -> u8 => popcnt(255:u16)
+--- e-mul_hi
+func f() -> u64 => mul_hi(4:u64, 5:u64 + 1)
+--- e-min-cast
+func f() -> i32 => min(1.5:f64 to i32, 5)
+--- e-min-def
+def k = 2.5:f32 * 2.0
+func f() -> f32 => min(k, 1.0)
+--- e-min-global
+global g = min(2.5:f32 * 2.0, 1.0)
+func f() -> f32 => g
+--- e-float-add
+func f() -> f32 => 2.5:f32 * 2.0 + 1.0
+--- e-float-neg
+func f() -> f32 => -(2.5:f32 * 2.0)
+--- e-float-cast
+func f() -> f64 => (2.5:f32 * 2.0) to f64
+--- e-float-to-int
+func f() -> i32 => (2.5:f32 * 2.0) to i32
+--- e-abs-neg
+func f() -> f32 => abs(-(2.5:f32))
+--- e-copysign-nested
+func f() -> f32 => copysign(abs(2.5:f32 - 3.0), min(1.0, 2.0))
+--- e-bool-cast-shift
+func f() -> u32 => false as u32 << 1
+--- e-bool-cast-and
+func f() -> u8 => 0 & true as u8
+--- e-bool-cast-add
+func f() -> i32 => (true to i32) + 1
+--- e-bool-cast-def
+def k = true as u8
+func f() -> u8 => k + 1
+--- e-bool-cast-global
+global g: u8 = true as u8
+func f() -> u8 => g
+--- e-bool-cast-global-add
+global g: u8 = (true as u8) + 1
+func f() -> u8 => g
+--- e-bool-to-float
+func f() -> f64 => (true to f64) + 1.0
+--- e-bool-to-float-global
+global g: f64 = true to f64
+func f() -> f64 => g
+--- e-bool-min
+func f() -> u8 => min(true as u8, 1)
+--- e-int-cast-add
+func f() -> i64 => (3:i32 to i64) + 1
+--- e-int-cast-add-as
+func f() -> i64 => (3:i32 as i64) + 1
+--- e-int-narrow-add
+func f() -> i32 => (3:i64 to i32) + 1
+--- e-int-narrow-add-u8
+func f() -> u8 => (300:i32 as u8) + 1
+--- e-float-int-add
+func f() -> i32 => (3.5:f64 to i32) + 1
+--- e-int-float-add
+func f() -> f64 => (3:i32 to f64) + 1.0
+--- e-asbits-add
+func f() -> i32 => (1.0:f32 asbits i32) + 1
+--- f-g-sqrt
+global g = sqrt(4.0:f64)
+--- f-g-ceil
+global g = ceil(4.5:f64)
+--- f-g-abs
+global g = abs(-4.5:f64)
+--- f-g-abs-int
+global g = abs(-4:i32 + 1)
+--- f-g-min-int
+global g = min(4:i32 + 1, 3)
+--- f-g-copysign
+global g = copysign(4.5:f64, -1.0)
+--- f-g-clz
+global g = clz(4:u32)
+--- f-g-popcnt
+global g = popcnt(4:u32 + 1)
+--- f-g-mul-hi
+global g = mul_hi(4:u64, 5:u64)
+--- f-g-bool-cast
+global g: u8 = true as u8
+--- f-g-bool-cast-add
+global g: u8 = (true as u8) + 1
+--- f-g-bool-float
+global g: f64 = true to f64
+--- f-g-neg
+global g = -(4.5:f64 + 1.0)
+--- f-g-not
+global g = ~(4:i32 + 1)
+--- f-g-cmp
+global g = 4:i32 == 4
+--- f-g-nearest
+global g = nearest(4.5:f32)
+--- f-d-sqrt
+def k = sqrt(4.0:f64)
+func f() -> f64 => k
+--- f-d-abs
+def k = abs(-4.5:f64 + 1.0)
+func f() -> f64 => k
+--- f-d-clz
+def k = clz(4:u32)
+func f() -> u8 => k
+--- f-d-bool-cast
+def k = true to i32
+func f() -> i32 => k
+--- f-d-float-arith
+def k = 2.5:f32 * 2.0 + 1.0
+func f() -> f32 => k * k
+--- f-d-int-arith
+def k = (2:i32 + 3) * 2
+func f() -> i32 => k * k
+--- f-d-lit-arith
+def k = 2.5 * 2.0 + 1.0
+func f() -> f32 => k * k
+--- f-d-cast
+def k = 2.5:f64 to i32
+func f() -> i32 => k * k
+--- f-d-cast-float
+def k = 2:i32 to f64
+func f() -> f64 => k * 2.0
+--- f-d-neg
+def k = -(2.5:f32 * 2.0)
+func f() -> f32 => k
+--- f-d-asbits
+def k = 1.0:f32 asbits u32
+func f() -> u32 => k
+--- f-d-widen
+def k = (2:u8 + 1) as u32
+func f() -> u32 => k
+--- f-d-f32-widen
+def k = (2.5:f32 * 0.1) to f64
+func f() -> f64 => k
+--- g-a
+func f() -> f32 => min(1.0, 3.0) + -7.75:f32
+--- g-b
+func f() -> f32 => 1.0 + -7.75:f32
+--- g-c
+def k = 1.0 + -7.75:f32
+func f() -> bool => k > k
+--- g-c2
+def k = 1.0 + -7.75:f32
+func f() -> f32 => k
+--- g-c3
+def k = 1.0 + -7.75:f32
+func f() -> f32 => k + 1.0
+--- g-c4
+def k = 1.0 + -7.75:f32
+func f(a: f32) -> f32 => k + a
+--- g-c5
+def k = 1.0 + -7.75:f32
+func f(a: f32) -> bool => k > a
+--- g-c6
+func f(a: f32) -> bool => 1.0 + -7.75:f32 > a
+--- g-c7
+func f() -> bool => 1.0 + -7.75:f32 > 2.0 + 1.0:f32
+--- g-c8
+func f() -> bool => 1:i32 + 2 > 2:i32 + 1
+--- g-d
+def k = 2.5:f32 * 2.0 + 1.0
+func f() -> bool => k > k
+--- g-e
+func f() -> f32 => min(2.0:f32, 3.0) + 1.0
+--- g-f
+func f() -> f32 => abs(2.0:f32) * 3.0
+--- g-g
+func f() -> f32 => abs(2.0:f32 - 3.0) * 3.0
+--- g-h
+func f() -> f32 => min(2.0:f32 + 1.0, 3.0)
+--- g-i
+func f() -> f32 => min(2.0, 3.0:f32 + 1.0)
+--- g-j
+func f() -> f32 => max(abs(2.0:f32 - 3.0), 0.5)
+--- g-k
+func f() -> i32 => max(abs(2:i32 - 3), 5 + 1:i32)
+--- g-l
+func f() -> f64 => copysign(2.0:f64 * 3.0, -1.0) + 1.0
+--- g-m
+def k = true as u8
+func f() -> u8 => k
+--- g-n
+func f() -> u8 => max(true as u8, 0)
+--- g-o
+func f() -> i32 => -(true to i32)
+--- g-p
+func f() -> f64 => abs(true to f64)
+--- g-q
+func f() -> i64 => (true to i64) + 1
+--- h-a
+def k3 = min(1.0, 3.0) + -7.75:f32
+func f() -> bool => k3 > k3
+--- h-b
+func f() -> bool => min(1.0, 3.0) + -7.75:f32 > min(1.0, 3.0) + -7.75:f32
+--- h-c
+def k3 = min(1.0, 3.0) + -7.75:f32
+func f() -> f32 => k3
+--- h-d
+func f() -> f32 => min(1.0, 3.0) + -7.75:f32
+--- h-e
+func f() -> bool => min(1.0, 3.0) + -7.75:f32 > 1.0
+--- h-f
+func f(a: f32) -> bool => min(1.0, 3.0) + -7.75:f32 > a
+--- h-g
+func f(a: f32) -> f32 => min(1.0, 3.0) + a
+--- h-h
+func f(a: f32) -> f32 => (min(1.0, 3.0) + -7.75:f32) * a
+--- h-i
+func f(a: f32) -> f32 => (1.0 + -7.75:f32) * a
+--- h-j
+func f(a: f32) -> f32 => (abs(1.0) + -7.75:f32) * a
+--- h-k
+func f(a: f32) -> f32 => (abs(1.0:f32) + -7.75:f32) * a
+--- h-l
+func f(a: f32) -> f32 => (min(1.0, 3.0) * 2.0 + -7.75:f32) * a
+--- h-m
+func f(a: f32) -> f32 => (-7.75:f32 + min(1.0, 3.0)) * a
+--- h-n
+func f(a: i32) -> i32 => (min(1, 3) + -7:i32) * a
+--- i-if-result
+func f(c: bool, a: u8, b: u8) -> i64 => if c { a } else { b }
+--- i-if-let
+func f(c: bool, a: u8, b: u8) -> i64 {
+  let x: i64 = if c { a } else { b }
+  return x
+}
+--- i-if-operand
+func f(c: bool, a: u8, b: u8, x: i64) -> i64 => x + if c { a } else { b }
+--- i-if-nested
+func f(c: bool, a: u8, b: i64) -> i64 => if c { b } else { if c { a } else { 2:u8 } }
+--- i-if-nested-lit
+func f(c: bool, a: u8, b: i64) -> i64 => if c { b } else { if c { 0 } else { 2:u8 } }
+--- i-if-nested-mixed
+func f(c: bool, a: u8, b: u16) -> i64 => if c { b } else { if c { a } else { 2:u8 } }
+--- i-if-nested-let
+func f(c: bool, a: u8, b: i64) -> i64 {
+  let v = if c { b } else { if c { a } else { 2:u8 } }
+  return v
+}
+--- i-if-nested-arg
+func g(x: i64) -> i64 => x
+func f(c: bool, a: u8, b: i64) -> i64 => g(if c { a } else { if c { a } else { 2:u8 } })
+--- i-if-float
+func f(c: bool, a: f32, b: f64) -> f64 => if c { b } else { if c { a } else { 2.5:f32 } }
+--- i-if-call-inside
+func f(c: bool, a: u8, b: i64) -> i64 => if c { b } else { min(if c { a } else { 2:u8 }, 3) }
+--- i-if-paren
+func f(c: bool, a: u8, b: i64) -> i64 => if c { b } else { (if c { a } else { 2:u8 }) }
+--- i-if-stmts
+func f(c: bool, a: u8, b: i64) -> i64 => if c { b } else {
+  let k = a
+  if c { k } else { 2:u8 }
+}
+--- i-div-narrow
+func f(a: i8, b: i8) -> i8 => a / b * b
+--- i-div-narrow-cmp
+func f(a: i8, b: i8) -> bool => a / b < b
+--- i-div-narrow-let
+func f(a: i8, b: i8) -> i8 {
+  let v: i8 = a / b
+  return v
+}
+--- i-div-narrow-u
+func f(a: u8, b: u8) -> u8 => a / b * b
+--- i-compl-narrow
+func f(a: i16) -> i32 => min(1, ~a)
+--- i-compl-narrow-u
+func f(a: u16) -> u32 => min(1, ~a)
+--- i-compl-dirty
+func f(a: i8) -> i8 => ~(a + a)
+--- i-neg-narrow
+func f(a: i16) -> i32 => min(1, -a)
+--- j-hint-mismatch
+func f(a: u32) -> u32 {
+  let v = 1
+  return v & a
+}
+--- j-hint-mismatch-right
+func f(a: u32) -> u32 {
+  let v = 1
+  return a + v
+}
+--- j-hint-mismatch-nofit
+func f(a: u32) -> u32 {
+  let v = -1
+  return a + v
+}
+--- j-hint-mismatch-notconst
+func f(a: u32, b: i32) -> u32 {
+  let v = b
+  return a + v
+}
+--- j-hint-mismatch-float
+func f(a: f32) -> f32 {
+  let v = 1.5
+  return a + v
+}
+--- j-hint-mismatch-float-inexact
+func f(a: f32) -> f32 {
+  let v = 0.1
+  return a + v
+}
+--- j-hint-assign
+func f(a: u32) -> u32 {
+  let v = 1
+  return v
+}
+--- j-hint-assign-notconst
+func f(a: i32) -> u32 {
+  let v = a
+  return v
+}
+--- j-hint-assign-binary
+func f(a: i32) -> u32 {
+  let v = 1
+  return v + v
+}
+--- j-hint-assign-shift
+func f(a: i32) -> u32 {
+  let v = 1
+  let w = 2
+  return v << w
+}
+--- j-hint-long
+func f(a: u32) -> u32 {
+  let v = 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
+  return v & a
+}
+--- j-hint-cmp
+func f(a: u32) -> bool {
+  let v = 1
+  return v < a
+}
+--- j-break-in-if
+func f() -> i32 {
+  defer abs(if 1 { break } else { 2 })
+  return 1
+}
+--- j-break-order
+test "t" {
+  func n() {
+    defer abs(if true { break } else { })
+  }
+}
+--- j-test-order
+test "t" {
+  let v: i64
+  func n(a: i32) -> i32 {
+    let w: bool = 1
+    return a
+  }
+  let x = v + n(1.5)
+  let y: bool = 2
+}
+--- k-order-def-dup
+def mask = ~0:u64 << 8
+func over() -> u8 => 1
+func over() -> u32 => x
+--- k-order-param-dup
+func f() -> u64 => a
+func f(b: u64, b: i32) -> u64 => a
+--- k-order-global-dup
+global spare
+global spare: u32
+--- k-order-global-value
+global count: bool = 0
+global count: u64 = 0
+--- k-order-func-taken
+global f: u32 = 1.5
+func f(a: u32, a: u32) -> nope => 1
+--- k-order-primitive
+func i8() -> u32 => 1
+ func i8() {}
+--- k-order-primitive-sig
+func u32(a: u8, a: u8) -> nope => 1
+--- k-order-def-below
+func f(a: i32) -> i32 => 1
+def a = 1
+func f() -> f32 => a
+--- k-order-def-above
+def c = 1
+func narrow(c: u8) -> u8 => x
+func c() -> u8 => 1
+--- k-order-def-twice
+def b = 1
+func h(b: u8, b: u8) -> u8 => g
+--- k-order-def-result
+def d = 2
+func f(d: f64) -> (d: u32) { }
+--- k-order-export
+export func f() -> u32 => 1
+export "f" func g() -> u32 => 1
+global g1: u8 = 300
+--- k-order-export-test
+export "test:a" func g() -> u32 => 1
+global g1: u8 = 300
+func g() {}
+--- k-order-memory
+memory 1
+global a: u8 = 300
+memory 2
+global b: u8 = 300
+--- k-order-global-call
+global g: i32 = f()
+func f() -> i32 => 1
+--- k-nested-names
+func f() -> u32 {
+  func k(k: u32) -> (k: u32) { }
+}
+--- k-nested-def
+def d = 1
+func f() -> u32 {
+  func k(d: u32, d: u32) -> (d: u32) { return }
+  return 1
+}
+--- k-test-def
+def d = 1
+test "t" {
+  func k(d: u32) -> (d: u32) { return }
+}
+--- k-noname
+func (a: u32, a: u32) -> u32 => 1
+global a: u8 = 300
+--- k-result-def
+def d = 1
+func f() -> (d: u32) { }
+--- k-result-param-read
+func f(n: u32) -> (n: u32) {
+  while n { }
+}
+--- k-global-call-above
+func f() -> i32 => 1
+global g: i32 = f()
+--- k-def-call-below
+def k = f() + 1
+func f() -> i32 => 1
+--- k-def-call-below-near
+def k = fa() + 1
+func f() -> i32 => 1
+func fb() -> i32 => 1
+--- k-global-names-func-below
+global g: i32 = f
+func f() -> i32 => 1
+--- k-test-def-call
+test "t" {
+  def k = f()
+  assert k == 1
+}
+func f() -> i32 => 1
+--- k-refused-const-def
+def k1 = 4:u64 + 18446744073709551617
+--- k-refused-const-global
+global g2: u16 = 1:u16 * -300
+--- k-refused-const-global-more
+global g2: u16 = (1:u16 * -300) + 1:u16
+--- k-refused-const-neg
+global g2: u8 = -1 - 1:u8
+--- k-refused-cast
+global g2: i32 = (1.5 % 2) to i32
+--- k-refused-read
+global a: u16 = 1
+global g2: u16 = a * -300
+--- k-refused-cmp
+global g2: bool = 1.5 < 1:u8
+--- l-at-right-lit
+func f(a: u8) -> f64 => 1.5 + a
+--- l-at-right-lit-paren
+func f(a: u8) -> f64 => 1.5 + (a)
+--- l-at-right-is
+func f(a: u8, b: f32) -> f32 => b + a
+--- l-at-right-cmp
+func f(a: u8, b: f32) -> bool => b < a
+--- l-at-right-cmp-lit
+func f(a: u8) -> bool => 1.5 < a
+--- l-at-left-paren
+func f(a: u8) -> f64 => (a) + 1.5
+--- l-at-right-nested
+func f(a: u8) -> f64 => 1.5 + (2.5 * a)
+--- l-at-right-bit
+func f(a4: u16) -> bool => 2.0 > a4 | 1:u16
+--- l-at-if
+func f(a5: u32) -> u32 {
+  let a = if a5 > 1 { a5 } else { 1.0 }
+  return a5
+}
+--- l-at-if-first
+func f(a5: u32) -> u32 {
+  let a = if a5 > 1 { 1.0 } else { a5 }
+  return a5
+}
+--- l-at-if-is
+func f(a5: u32, b: f32) -> u32 {
+  let a = if a5 > 1 { b } else { a5 }
+  return a5
+}
+--- l-at-builtin
+func f(a: u8) -> f64 => min(1.5, a)
+--- l-at-builtin-is
+func f(a: u8, b: f64) -> f64 => max(b, a)
+--- l-at-if-three
+func f(a5: u32, b: f32) -> u32 {
+  let a = if a5 > 1 { 1.5 } elif a5 > 2 { b } else { a5 + 1 }
+  return a5
+}
+--- l-at-if-bool
+func f(a5: u32, b: bool) -> u32 {
+  let a = if a5 > 1 { 1.5 } elif a5 > 2 { b } else { a5 + 1 }
+  return a5
+}
+--- l-at-if-intlit
+func f(a5: u32, b: f32) -> u32 {
+  let a = if a5 > 1 { 1 } else { b }
+  return a5
+}
+--- l-at-if-intlit-is
+func f(a5: u32, b: f32) -> u32 {
+  let a = if a5 > 1 { 1 } elif a5 > 2 { a5 } else { 1.5 }
+  return a5
+}
+--- m-f32-neg-paren
+func e5() -> f32 {
+  let v10: f32 = -(0.1)
+  return v10
+}
+--- m-f32-neg
+func e5() -> f32 {
+  let v10: f32 = -0.1
+  return v10
+}
+--- m-f32-max
+func e5() -> f32 {
+  let v10: f32 = max(0.1, 1.0)
+  return v10
+}
+--- m-f32-abs
+func f1(c: bool) -> f32 {
+  return if c { abs(0.1) } else { 1.0 }
+}
+--- m-f32-if-min
+func f9(a10: f32, c: bool) -> f32 {
+  a10 -= if c { -1.0 } else { min(0.1, 0.5) }
+  return a10
+}
+--- m-f32-if-written
+func f9(c: bool) -> f32 => if c { 0.1 } else { 0.2 }
+--- m-f32-if-both
+func f9(c: bool) -> f32 => if c { abs(0.1) } else { -(0.2) }
+--- m-f32-mul-exact
+func f() -> f32 => 0.1 * 10.0
+--- m-f32-mul-inexact
+func f() -> f32 => 0.1 * 2.0
+--- m-f32-arg
+func g(a: f32) -> f32 => a
+func f() -> f32 => g(max(0.1, 1.0))
+--- m-f32-operand
+func f(a: f32) -> f32 => a * -(0.1)
+--- m-f32-operand-max
+func f(a: f32) -> f32 => a * max(0.1, 0.5)
+--- m-f32-operand-written
+func f(a: f32) -> f32 => a * 0.1 + -0.3
+--- m-f32-if-over
+func f9(c: bool) -> f32 => if c { 1e39 } else { 0.2 }
+--- m-f32-paren-leaf
+func f() -> f32 => (0.1) * 10.0
+--- m-f32-neg-neg
+func f() -> f32 => -(-0.5)
+--- m-f32-def
+def k = 0.1
+func f() -> f32 => -k
+--- m-f32-def-mul
+def k = 0.1
+func f() -> f32 => k * 10.0
+--- m-f32-global
+global g: f32 = max(0.1, 0.5)
+--- m-f64-all
+func f(c: bool) -> f64 => if c { abs(0.1) } else { -(0.2) * max(0.1, 0.3) }
+--- m-dup-def-error
+def k1 = -(-2)
+func f5() -> u32 => max(k1, k1)
+--- n-trap-assert-result
+func f3() -> (r7: i32) {
+  r7 = 1
+  assert false
+}
+--- n-trap-assert-unassigned
+def k1 = false
+func e23() -> (r24: bool) {
+  assert k1
+}
+--- n-trap-assert-plain
+func f() -> u32 { assert false }
+--- n-trap-assert-after
+func f(a: u32) -> (r: u32) {
+  assert false
+  r = a
+}
+--- n-trap-assert-if
+func f(a: u32) -> (r: u32) {
+  if a > 1 { assert false } else { r = 2 }
+}
+--- n-trap-assert-loop
+func f(a: u32) -> (r: u32) {
+  loop { assert 1 > 2 }
+}
+--- n-trap-assert-let
+func f(a: u32) -> u32 {
+  let x: u32
+  if a > 1 { assert false } else { x = 2 }
+  return x
+}
+--- n-trap-assert-true
+func f() -> (r: u32) { assert true }
+--- n-trap-assert-and
+func f() -> (r: u32) { assert true && false }
+--- n-trap-assert-not
+func f() -> (r: u32) { assert !true }
+--- n-trap-assert-cmp
+func f() -> (r: u32) { assert 1:u32 > 2 }
+--- n-trap-div
+func f(a: u32) -> (r: u32) {
+  r = a / 0:u32
+}
+--- n-trap-div-unassigned
+func f(a: u32) -> (r: u32) {
+  let x = a / 0:u32
+}
+--- n-trap-cast
+func f(a: u32) -> (r: i32) {
+  let x = (1e10:f64) to i32
+}
+--- n-trap-cast-ok
+func f(a: u32) -> (r: i32) {
+  let x = (1.5:f64) to i32
+}
+--- n-trap-test
+test "t" {
+  let x: u32
+  assert false
+  assert x == 1
+}
+--- n-trap-assert-defer
+func g() {}
+func f() -> (r: i32) {
+  defer g()
+  r = 1
+  assert false
+}
+--- n-trap-assert-nested
+func f() -> i32 {
+  func n() -> (r: i32) { assert false }
+  return n()
+}
+--- n-trap-assert-void
+func f(a: i32) {
+  assert false
+  a = 2
+}
+--- n-trap-div-compound
+func f(a: u32) -> (r: u32) {
+  a /= 0:u32
+}
+--- n-trap-rem
+func f(a: u32) -> (r: u32) {
+  let x = a % 0:u32
+}
+--- n-trap-div-if
+func f(a: u32) -> (r: u32) {
+  if a / 0:u32 > 1 { r = 1 }
+}
+--- n-trap-div-arrow
+func f(a: u32) -> u32 => a / 0:u32
+--- n-trap-div-return
+func f(a: u32) -> u32 { return a / 0:u32 }
+--- n-trap-div-def
+def z = 0:u32
+func f(a: u32) -> (r: u32) {
+  let x = a / z
+}
+--- n-trap-div-const
+func f(a: u32) -> (r: u32) {
+  let x = 1:u32 / 0:u32
+}
+--- o-fn-1
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t1(x: bool) -> bool => x == v
+--- o-fn-2
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t2(x: i32) -> i32 => r + x
+--- o-fn-3
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t3(x: i32) -> i32 => (u) << x
+--- o-fn-4
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t4(x: i32) -> i32 => x << w
+--- o-fn-5
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t5(x: i32) -> bool => u && x
+--- o-fn-6
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t6(x: i32) -> bool => !u
+--- o-fn-7
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t7(x: i32) -> i32 => -w
+--- o-fn-8
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t8(x: i32) -> i32 => v + r
+--- o-fn-9
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t9(x: i32) -> i32 => (v) as i32
+--- o-fn-10
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t10(x: f32) -> i32 => v to i32
+--- o-fn-11
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t11(x: f32) -> i32 => 1.5 + nope + v
+--- o-fn-12
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t12(x: f32) -> i32 { x += v
+ return 1 }
+--- o-fn-13
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t13(x: f32) -> i32 => v + 1.5:f32
+--- o-fn-14
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t14(x: bool) -> i32 => (if x { v } else { 1 })
+--- o-fn-15
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t15(x: bool) -> i32 => abs(v)
+--- o-fn-16
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t16(x: i32) -> i32 => v:i32
+--- o-fn-17
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t17(x: i32) -> i32 => x + min
+--- o-fn-18
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+global g: i32 = 1 + r
+--- o-fn-19
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+def d = u | 1
+--- o-fn-20
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t18(x: bool) -> bool => x || u
+--- o-fn-21
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t19(x: bool) -> bool => u || u
+--- o-fn-22
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t20(x: i32) -> f32 => v to nope
+--- o-fn-23
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t21(x: i32) -> bool => (v as i32) > 1.5
+--- o-fn-24
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t22(v: i32) -> i32 => v + 1
+--- o-fn-25
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t23() -> i32 { let v = 1
+ return v + 1 }
+--- o-fn-26
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t24(x: i32) -> i32 => x + r(1)
+--- o-fn-27
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t25(x: u32#8) -> i32 => x + u
+--- p-dead-if-return
+func e8() -> i32 {
+  assert false
+  return if 4 { 6 } else { 7 }
+}
+--- p-dead-if-ok
+func e8(c: bool) -> i32 {
+  assert false
+  return if c { 6 } else { 7 }
+}
+--- p-dead-if-assert
+test "t8" {
+  assert false
+  assert if 1 { true } else { true }
+}
+--- p-dead-if-annot
+func f() {
+  assert false
+  if 1 { 1 } else { 4294967295 }:u32
+}
+--- p-dead-if-leaves
+func e8(c: bool) -> i32 {
+  assert false
+  let x = if c { return 1 } else { 7 }
+  return x
+}
+--- p-dead-after-return
+func e8(c: bool) -> i32 {
+  return 1
+  let x: i32 = if c { 6 } else { 7 }
+}
+--- p-dead-loop-test
+test "t7" {
+  while true { }
+  assert false
+  assert if true { true } else { true }
+}
+--- p-dead-loop-plain
+test "t7" {
+  while true { }
+  assert false
+}
+--- p-dead-let
+func e8(c: bool) -> i32 {
+  assert false
+  let x: i32
+  let y = if c { x } else { 7 }
+  return y
+}
+--- p-lit-wrap-1
+func e7() -> u64 {
+  return -(1.5 / 0.1:f64) within u64
+}
+--- p-lit-wrap-2
+func f5() {
+  0b100 * (-2147483649 * 1:i32)
+}
+--- p-nan-payload
+func f10() -> i16 {
+  if 1.0 > max((-11:i64) asbits f64, 1.0) { }
+  return 1
+}
+--- p-cast-or
+export inline func f6(a7: u8) -> (r15: u16) {
+  r15 = 1
+  let v18 = 1 | (1 * a7) as u8
+}
+--- p-inline-defer
+inline func f3(a4: u32, a5: i32, a6: u64) { }
+func e9() -> u8 {
+  defer f3(1, 1, 0)
+  f3(min(6, 7), 1, 1)
+  return 1
+}
+--- p-method-lit
+func f5(a6: u32, a7: i8) -> f32 {
+  return 1.0
+}
+func f11(b: bool) -> f64 {
+  return 1.f5(b as i8)
+}
+--- p-method-fold
+func f() -> f32 => (2.0:f32).max(1.0)
+--- p-call-fold
+func f() -> f32 => max(2.0:f32, 1.0)
+--- p-min-cast-local
+func f(w: u32, a: i16) -> i16 {
+  a = (w to i16).min(-2)
+  return a
+}
+--- p-min-cast-local-call
+func f(w: u32, a: i16) -> i16 {
+  a = min(w to i16, -2)
+  return a
+}
+--- p-max-global-cast
+global g2 = false
+func f() -> bool => 1 != max(g2 as u16, 1)
+--- p-bool-cast-clean
+func f(b: bool, c: bool) -> i32 => (b as i8) + (c as u16) as i32
+--- p-bool-cast-max
+func f(b: bool) -> u16 => max(b as u16, 1)
+--- p-same-cast
+func f(a: u8, b: u8) -> u8 => ((a + b) as u8) / 2
+--- p-same-cast-i8
+func f(a: i8, b: i8) -> i32 => ((a * b) as i8) as i32
+--- p-same-cast-to
+func f(a: u8, b: u8) -> u8 => ((a + b) to u8) / 2
+--- p-same-cast-ranged
+func f(a: u8, b: u8) -> u8 => ((a + b) as u8#200) / 2
+--- p-nan-min
+func f() -> f64 => min(1.0, (-11:i64) asbits f64)
+--- p-nan-both
+func f() -> f64 => max((-11:i64) asbits f64, (-12:i64) asbits f64)
+--- p-nan-f32
+func f() -> f32 => max((-11:i32) asbits f32, 1.0)
+--- p-within-const-1
+func f() -> u8 => (300.5:f64) within u8
+--- p-within-const-2
+func f() -> u32 => (-1.0:f64) within u32
+--- p-within-const-3
+func f() -> i32 => (1e30:f64) within i32
+--- p-within-const-4
+func f() -> u8 => 300.0 within u8
+--- p-within-const-5
+func f() -> u8 => (0.0:f64 / 1.0) within u8
+--- p-within-const-6
+func f() -> u8 => (200.5:f64) within u8
+--- p-within-const-7
+func f() -> i64 => -(1.5:f32) within i64
+--- p-to-const-1
+func f() -> u8 => (300.0:f64) to u8
+--- p-to-const-2
+func f() -> u8 => (200.5:f64) to u8
+--- p-within-nan
+func f() -> u8 => ((-11:i64) asbits f64) within u8
+--- r-neg-within-1
+func f() -> u64 => -(15.0:f64 within u64)
+--- r-neg-within-2
+func f() -> u64 => -(15:u64)
+--- r-neg-within-3
+func f() -> u64 => -(1.5 / 0.1:f64) within u64
+--- r-neg-within-4
+func f() -> u64 => -(15.0:f64) within u64
+--- r-neg-within-5
+func f() -> u64 => (1.5 / 0.1:f64) within u64
+--- r-neg-within-6
+func f() -> u64 => -((1.5 / 0.1:f64) within u64)
+--- r-neg-within-7
+func f() -> i64 => -(1.5 / 0.1:f64) within i64
+--- r-neg-to-1
+func f() -> u64 => -(1.5 / 0.5:f64) to u64
+--- r-neg-as-1
+func f() -> u32 => -(7:u64) as u32
+--- r-cast-or-1
+func f(a7: u8) -> u8 {
+  let v18 = 1 | (1 * a7) as u8
+  return v18
+}
+--- r-cast-or-2
+func f(a7: u8) -> u8 {
+  let v18 = 1 | ((1 * a7) as u8)
+  return v18
+}
+--- r-cast-or-3
+func f(a7: u8) -> u8 {
+  let v18 = (a7 + a7) as u8
+  return v18 / 2
+}
+--- r-cast-or-4
+func f(a7: u8) -> u8 => 1 | (a7 * 3) as u8
+--- r-step-known-add
+func f() -> u8 => ((1.5 / 0.5:f64) to u8) + 255:u8
+--- r-step-known-ok
+func f() -> u8 => ((1.5 / 0.5:f64) to u8) + 250:u8
+--- r-step-known-mul
+func f() -> i8 => ((2.5 * 4.0:f32) to i8) * 100:i8
+--- r-step-known-shift
+func f() -> u8 => ((2.5 * 4.0:f32) to u8) << 6
+--- s-sug-nested-own
+test "g" {
+  func see() { seen += x }
+}
+--- s-sug-outer-param
+func f(n: u32) -> (total: u32) {
+  total = 1
+  func add() { total += k }
+}
+--- s-sug-loop-var
+func f() -> u32 {
+  for j in n { }
+    j += 1
+}
+--- s-sug-let-ended
+func f(c: bool) -> u32 {
+  if c { let jj = 1 }
+  return jj
+}
+--- s-sug-nested-func
+func f(c: bool) -> u32 {
+  func helper() -> u32 => 1
+  return helpe()
+}
+--- s-sug-order
+func f(ab: u32) -> u32 {
+  let ac = 1
+  func ad() -> u32 => 1
+  let ae = 2
+  return aa
+}
+--- s-sug-shadow
+func f(ab: u32) -> u32 {
+  func inner(ab: u32) -> u32 => aa
+  return inner(1)
+}
+--- s-sug-test-def
+test "t" {
+  def limit = 3
+  assert limi == 3
+}
+--- s-sug-group
+test "g" {
+  func helper() -> u32 => 1
+  test "leaf" {
+    assert helpe() == 1
+  }
+}
+--- s-sug-while-var
+func f() -> u32 {
+  while true { let q = 1 }
+  loop { let w = 1
+    break }
+  return q + w
+}
+--- s-sug-do
+func f() -> u32 {
+  do { let q = 1 }
+  for i in 3 { let z = i }
+  return q + z + i
+}
+--- s-sug-order-2
+func f(ab: u32) -> u32 {
+  let ac = 1
+  let ae = 2
+  return aa
+}
+--- s-sug-order-3
+func f(ab: u32) -> u32 {
+  func ad() -> u32 => aa
+  func ag() -> u32 => 1
+  let ac = 1
+  return ac
+}
+--- s-defer-not-call
+test "inner" {
+    defer late() == 1
+    assert d
+}
+--- s-group-var-func
+test "g" {
+  let v = 1
+  test "leaf" {
+  }
+  func v() { v = 2 }
+}
+--- s-assign-nested
+func x() -> u32 {
+  func get() -> u32 => 1
+  get = 2
+  return 1
+}
+--- s-assign-func
+func g() {}
+func x() -> u32 {
+  g = 2
+  return 1
+}
+--- s-let-def-name
+def k2 = 1
+func f6() {
+  let k2: u32
+  k2 = 1
+}
+--- s-let-def-name-read
+def k2 = 1
+func f6() -> u32 {
+  let k2: u32 = 5
+  return k2
+}
+--- s-let-global-name
+global k2 = 1
+func f6() -> i32 {
+  let k2: i32 = 5
+  k2 = 7
+  return k2
+}
+--- s-pattern-twice
+func pair() {
+  let (q, q): (u8, u32)
+}
+--- u-annot-bool
+global g = 4:bool + 1
+--- u-annot-f32-cmp
+global g = 4:f32 == 4
+--- u-annot-typed
+func f(a: u8) -> u8 => a + 300:u8
+--- u-annot-unknown
+func f(a: u8) -> f64 => nope:u32 + 1.5
+--- u-annot-const
+global g: u8 = 300:u8 + 1
+--- u-annot-def
+def k = 300:u8
+func f() -> u8 => k
+--- u-not-def
+def g = !1
+--- u-not-abs
+func f() -> f32 => abs(!1)
+--- u-not-global
+global g: bool = !1
+--- u-not-cond
+func f() -> u32 {
+  if !1 { return 1 }
+  return 2
+}
+--- u-global-cmp
+global g2: u8 = 1 < 1
+--- u-global-read
+global a: u32 = 1
+global g2: u8 = a
+--- u-global-lit
+global g2: u8 = 1.5
+--- u-global-and
+global g2: u8 = true && false
+--- u-param-twice-name
+func c(c: u32, b: u32, c: u32) -> u16 => a
+--- u-param-twice-type
+func c(c: u32, b: u32, c: f32) -> u32 => c
+--- u-defer-inline-1
+inline func bump(by: u32) -> u32 {
+  return 1
+}
+func f(n: u32) -> u32 {
+  defer bump(1)
+  return n.bump()
+}
+--- u-defer-inline-2
+inline func f3(a4: u32, a5: i32, a6: u64) { }
+func e9() -> u8 {
+  defer f3(1, 1, 0)
+  f3(min(6, 7), 1, 1)
+  return 1
+}
+--- u-defer-inline-3
+inline func bump(by: u32) -> u32 {
+  let x = by + 1
+  return x
+}
+func f(n: u32, c: bool) -> u32 {
+  defer bump(1)
+  let a = bump(n)
+  if c { return a }
+  defer bump(2)
+  let b = bump(a)
+  return b
+}
+--- u-defer-inline-4
+inline func bump(by: u32) -> u32 => by + 1
+func f(n: u32) -> u32 {
+  let t = 0
+  for i in n {
+    defer bump(i)
+    t += bump(t)
+  }
+  return t
+}
+--- v-exact-if-arg
+func f2(c: bool) -> f32 => max(if c { 1.0 } else { 0.1 }, 1.5)
+--- v-exact-if-operand
+func f2(c: bool) -> f32 => (if c { 1.0 } else { 0.1 }) * 2.0
+--- v-exact-if-plain
+func f2(c: bool) -> f32 => if c { 1.0 } else { 0.1 }
+--- v-unit-branch
+test "t7" {
+  assert if true { true } else { if true { } }
+}
+--- v-unit-branch-let
+func f(c: bool) -> u32 {
+  let x = if c { 1 } else { if c { } }
+  return 2
+}
+--- v-lit-among-bool
+test "t3" {
+  def k4 = true
+  assert if true { k4 } else { 1 }
+}
+--- v-lit-among-bool-3
+func f(c: bool, d: bool) -> bool => if c { 1 } elif d { d } else { 2 }
+--- v-lit-among-bool-first
+func f(c: bool, d: bool) -> bool => if c { 1.5 } else { d }
+--- v-defer-ret-1
+inline func f5(a6: u8) -> i32 => 1
+func e12() -> i32 {
+  defer f5(3)
+  return f5(1)
+}
+--- v-defer-ret-2
+inline func bump(by: u32) -> u32 {
+  return 1
+}
+func f(n: u32) -> u32 {
+  defer bump(1)
+  return n.bump()
+}
+--- v-defer-ret-3
+func g(x: u32) {}
+func f(n: u32) -> u32 {
+  defer g(max(n, 3))
+  return min(n, 7) + max(n, 2)
+}
+--- v-defer-ret-4
+inline func bump(by: u32) -> u32 => by + 1
+func f(n: u32, c: bool) -> u32 {
+  defer bump(1)
+  if c { return bump(n) }
+  defer bump(2)
+  return bump(n) + bump(3)
+}
+--- v-defer-ret-5
+inline func bump(by: u32) -> u32 {
+  let x = by + 1
+  return x
+}
+func f(n: u32, c: bool) -> u32 {
+  defer bump(1)
+  let a = bump(n)
+  if c { return a }
+  defer bump(2)
+  let b = bump(a)
+  return b
+}
+--- v-defer-ret-6
+inline func f5(a6: u8) -> i32 => 1
+func e12(c: bool) -> i32 {
+  defer f5(3)
+  if c { return f5(1) }
+  return f5(2)
+}
+--- v-defer-ret-7
+inline func f5(a6: u8) -> i32 => 1
+func e12(c: bool) -> i32 {
+  while c {
+    defer f5(3)
+    break when f5(1) == 1
+    continue when f5(2) == 1
+    return f5(4) when c
+  }
+  return 2
+}
+--- v-defer-ret-8
+inline func f5(a6: u8) -> i32 => 1
+func e12(c: bool) -> i32 {
+  defer f5(3)
+  return f5(4) when f5(5) == 1
+  return 2
+}
+--- v-defer-ret-9
+inline func f5(a6: u8) -> i32 => 1
+func e12(c: bool) {
+  for i in 3 {
+    defer f5(3)
+    if c { f5(6) }
+  }
+  defer f5(7)
+  if c { return }
+  f5(8)
+}
+--- v-defer-ret-10
+func g(x: u32) {}
+func f(n: u32, c: bool) -> u32 {
+  defer g(clz(n) + popcnt(n))
+  return min(n, 7) + max(n, 2) when min(n, 3) == max(n, 1)
+  return max(n, 9)
+}
+--- v-lit-among-bool-4
+func f(c: bool, d: bool) -> u32 {
+  let x = if c { 1 } elif d { d } else { 2.5 }
+  return 1
+}
+--- v-lit-among-unit
+func f(c: bool) -> u32 {
+  let x = if c { 1 } else { }
+  return 1
+}
+--- v-lit-among-two
+func f(c: bool, d: bool, e: u8) -> u32 {
+  let x = if c { 1 } elif d { d } else { e }
+  return 1
+}
+--- v-three-types
+func f(c: bool, d: bool, x: u8, y: f32) -> u32 {
+  let v = if c { c } elif d { x } else { y }
+  return 1
+}
+--- v-three-numbers
+func f(c: bool, d: bool, x: u8, y: f32, z: i64) -> u32 {
+  let v = if c { z } elif d { x } else { y }
+  return 1
+}
+--- v-lit-among-numbers
+func f(c: bool, d: bool, x: u8, y: f32) -> u32 {
+  let v = if c { 1 } elif d { x } else { y }
+  return 1
+}
+--- v-lit-float-among-numbers
+func f(c: bool, d: bool, x: u8, y: i32) -> u32 {
+  let v = if c { 1.5 } elif d { x } else { y }
+  return 1
+}
+--- v-three-types-2
+func f(c: bool, d: bool, x: u8, y: f32) -> u32 {
+  let v = if c { x } elif d { c } else { y }
+  return 1
+}
+--- v-three-types-3
+func f(c: bool, d: bool, x: u8, y: f32) -> u32 {
+  let v = if c { y } elif d { x } else { c }
+  return 1
+}
+--- v-three-types-4
+func f(c: bool, d: bool, x: u8, y: f32) -> u32 {
+  let v = if c { y } elif d { c } else { 2.5 }
+  return 1
+}
+--- v-three-types-5
+func f(c: bool, d: bool, x: u8, y: f32) -> u32 {
+  let v = if c { 1 } elif d { c } elif x > 1 { x } else { y }
+  return 1
+}
+--- v-three-types-6
+func f(c: bool, d: bool, x: u8, y: f32) -> bool => if c { x } elif d { c } else { 2.5 }
+--- w-cast-trap-1
+func e6() -> (r7: i32) {
+  r7 = 1
+  let v8 = (-2147483648 to f64) to u32
+}
+--- w-cast-trap-2
+func f() -> u32 {
+  let x = 1.0e10:f64 to i32
+}
+--- w-cast-trap-3
+def big = 300.5
+func f(c: bool) -> u8 {
+  let r: u8
+  if c { r = 1 } else { let y = (big:f32) to u8 }
+  return r
+}
+--- w-cast-trap-4
+func f() -> u32 {
+  let x = 3.5:f64 to i32
+  return 1
+}
+--- w-nested-trap-1
+func f2(a3: i32) {
+  func n6() {
+    assert false
+    a3 |= 1
+  }
+}
+--- w-nested-trap-2
+func f2(a3: i32) -> i32 {
+  func n6() -> i32 {
+    assert false
+    a3 |= 1
+  }
+  return n6() + a3
+}
+--- w-nested-trap-3
+func f2(a3: i32) -> i32 {
+  func n6() {
+    a3 |= 1
+    assert false
+  }
+  func n7() {
+    a3 |= 1
+    return when a3 == 1
+    assert false
+  }
+  n6()
+  n7()
+  return a3
+}
+--- w-branch-defer-1
+global g2 = 1.0
+func f7() -> u64 {
+  for i10 in 2 {
+    defer sqrt(g2)
+    defer sqrt(g2)
+    continue when true
+  }
+  return 1
+}
+--- w-branch-defer-2
+func f7(n: u32) -> u64 {
+  for i in n {
+    defer abs(1.5)
+    break when i == 3
+  }
+  return 1
+}
+--- w-inline-self-method
+inline func f2() {
+  1.f2()
+}
+--- w-inline-self-method-2
+inline func f2(a: u32) -> u32 => a.f2()
+--- w-if-annotated-branch
+func f4() {
+  g1 = if true { g1 } else { if true { 1 } else { 0 }:u16 }
+}
+global g1: i64 = 8
+--- w-if-paren-branch
+func f4(c: bool, x: u16, y: u16) -> i64 {
+  return if c { g1 } else { (if c { x } else { y }) }
+}
+global g1: i64 = 8
+--- w-if-plain-branch
+func f4(c: bool, x: u16, y: u16) -> i64 {
+  return if c { g1 } else { if c { x } else { y } }
+}
+global g1: i64 = 8
+--- w-if-cast-branch
+func f4(c: bool, x: u16, y: u16) -> i64 {
+  return if c { g1 } else { if c { x } else { y } as u32 }
+}
+global g1: i64 = 8
+--- w-def-refused-in-global
+def k1 = -4 | -2147483648
+global g2 = 1:i16 + k1
+--- w-def-refused-in-global-2
+def k1 = 100000
+global g2 = 1:i16 + k1
+--- w-lit-refused-in-global
+global g2 = 1:i16 + (4 | 100000)
+--- w-def-refused-in-def
+def k1 = -4 | -2147483648
+def k2 = 1:i16 + k1
+--- w-loop-var-let
+func f5() -> u32 {
+  for i6 in 4 {
+    let i6: u32
+    i6 = 8
+  }
+  return 1
+}
+--- w-shift-unknown
+func f5() -> u64 {
+  g3 <<<= -6
+  return 1
+}
+--- w-if-paren-annotated-branch
+func f4(c: bool, x: u16, y: u16) -> i64 {
+  return if c { g1 } else { (if c { x } else { y }:u16) }
+}
+global g1: i64 = 8
+--- w-branch-defer-3
+func g(x: f64) {}
+func f7(n: u32, v: f64) -> u64 {
+  for i in n {
+    defer g(v)
+    break when i == 3
+    continue when i == 2
+  }
+  return 1
+}
+--- w-inline-self-chain
+inline func a(x: u32) -> u32 => x.b()
+inline func b(x: u32) -> u32 => 1 + x.a()
+--- w-cast-trap-10
+func f() -> (r: i32) {
+  r = 1
+  if 1 > (4294967296.0:f32) to u8 { r = 2 }
+}
+--- w-cast-trap-11
+func f() -> (r: i32) {
+  r = 1
+  let b = 1 > (4294967296.0:f32) to u8
+}
+--- w-cast-trap-12
+func f() -> (r: i32) {
+  r = 1
+  let b = ((4294967296.0:f32) to u8) + 1
+}
+--- w-cast-trap-13
+func f() -> (r: i32) {
+  r = 1
+  while 1 > (4294967296.0:f32) to u8 { r = 2 }
+}
+--- w-cast-trap-14
+func f() -> (r: i32) {
+  r = 1
+  return 1 when ((4294967296.0:f32) to u8) > 1
+}
+--- w-cast-trap-15
+func f() -> (r: i32) {
+  r = 1
+  let b = 1 > 2 || 1 > (4294967296.0:f32) to u8
+}
+--- w-cast-trap-16
+func f() -> (r: i32) {
+  r = 1
+  r = if 1 > (4294967296.0:f32) to u8 { 1 } else { 2 }
+}
+--- w-cast-trap-17
+func f() -> (r: i32) {
+  r = 1
+  let b = max(1, (4294967296.0:f32) to u8)
+}
+--- w-cast-trap-18
+func f() -> (r: i32) {
+  r = 1
+  let b = ((-1.0:f32) to u8)
+}
+--- w-cast-trap-19
+func f() -> (r: i32) {
+  r = 1
+  let b = ((-0.5:f32) to u8)
+}
+--- w-cast-trap-20
+func f() -> (r: i32) {
+  r = 1
+  let b = ((2147483648.0:f32) to i8)
+}
+--- w-cast-trap-21
+func f() -> (r: i32) {
+  r = 1
+  let b = ((-2147483648.0:f32) to i8)
+}
+--- w-cast-trap-22
+func f() -> (r: i32) {
+  r = 1
+  let b = ((9223372036854775808.0:f64) to i64)
+}
+--- w-cast-trap-23
+func f() -> (r: i32) {
+  r = 1
+  let b = ((4294967296.0:f64) to i64)
+}
+--- w-cast-trap-24
+func f() -> (r: i32) {
+  r = 1
+  return 1 when 1 > (16777216.0:f32) to u8
+}
+--- w-cast-trap-25
+func f() -> (r: i32) {
+  r = 1
+  let b = if r == 1 { (4294967296.0:f32) to u8 } else { 2 }
+}
+--- w-cast-trap-26
+func f() -> (r: i32) {
+  r = 1
+  let b = r == 1 && 1 > (4294967296.0:f32) to u8
+}
+--- w-branch-defer-4
+global g2 = 1.0
+func f7() -> u64 {
+  for i10 in 2 {
+    defer sqrt(g2)
+    continue when true
+  }
+  return 1
+}
+--- w-branch-defer-5
+func f7(n: u32) -> u64 {
+  for i in n {
+    defer abs(1.5)
+    defer abs(2.5)
+    break when i == 3
+  }
+  return 1
+}
+--- w-branch-defer-6
+global g2 = 1.0
+func f7(n: u32) -> u64 {
+  for i in n {
+    defer sqrt(g2)
+    while true {
+      defer sqrt(g2)
+      break when i == 3
+      continue when i == 2
+    }
+    break when i == 3
+  }
+  return 1
+}
+--- x-method-chain-1
+inline func f4(a5: u64, a6: u32) -> u32 => 1
+func f7() -> u32 {
+  return f4(1, 1).f4(f4(1, 1))
+}
+--- x-method-chain-2
+inline func add(a: u32, b: u32) -> u32 {
+  let s = a + b
+  return s
+}
+func f(n: u32) -> u32 {
+  let x = n.add(1).add(add(n, 2)).add(3)
+  return x + add(x, 1).add(4)
+}
+--- x-method-chain-3
+inline func twice(a: u32) -> u32 => a * 2
+func f(n: u32) -> u32 => n.twice().twice() + twice(n).twice()
+--- x-method-receiver-plain
+inline func f7(a8: u64, a9: u32, a10: u16) -> f32 {
+  return 1.0
+}
+func f4(c: bool) -> f32 {
+  let v = 1.f7(1, 2)
+  return v + 2.f7(3, 4)
+}
+--- x-method-chain-4
+inline func add(a: u32, b: u32) -> u32 {
+  let s = a + b
+  return s
+}
+func f(n: u32) -> u32 {
+  defer n.add(1).add(2)
+  let x = add(n, 1).add(add(2, n)).add(add(n, 3).add(4))
+  if x > 3 { return x }
+  let y = x.add(1)
+  return y
+}
+--- x-elif-order-1
+inline func p(a: u32) -> bool => a > 1
+inline func q(b: u32) -> u32 => b + 1
+func f(n: u32) -> u32 {
+  if p(1) {
+    q(11)
+  } elif p(2) {
+    q(22)
+  } elif p(3) {
+    q(33)
+  } else {
+    q(44)
+  }
+  let v = if p(5) { q(55) } elif p(6) { q(66) } elif p(7) { q(77) } else { q(88) }
+  return v
+}
+--- x-elif-order-2
+def k2 = false
+inline func f3() {
+  let v4: i16 = 1
+}
+export func e8() -> f32 {
+  if k2 || k2 { } elif true {
+    f3()
+  } else {
+    f3()
+  }
+  return 1024.0
+}
+--- x-elif-order-3
+inline func f7(a8: u64, a9: u32, a10: u16) -> f32 {
+  return 1.0
+}
+func f4(g2: bool, c: bool) -> f32 {
+  let v20 = if c { 2.0 } elif !g2 { 1.f7(1, 2) } else { 1.f7(0x8, 5) }
+  return v20
+}
+--- x-elif-order-4
+func f(a: i8, b: i8, c: i8, n: u32) -> i8 {
+  if n == 1 {
+    return a / b
+  } elif n == 2 {
+    return min(b, c) / max(a, c)
+  } elif n == 3 {
+    return abs(c) % b
+  }
+  return if n == 4 { a % c } elif n == 5 { max(a, b) / c } elif n == 6 { b / abs(a) } else { c / b }
+}
+--- x-elif-order-5
+inline func q(b: u32) -> u32 => b + 1
+func f(n: u32) -> u32 {
+  if n == 1 {
+    q(1)
+  } elif n == 2 {
+    q(2)
+  }
+  if n == 3 { q(3) } else { q(4) }
+  return 1
+}
+--- x-return-when-trap-1
+def k1 = true
+func f11() -> (r16: u32) {
+  r16 = 2
+  return (-1024.0:f32) to u16 when k1
+}
+--- x-return-when-trap-2
+func e12(v15: bool) -> (r13: u64) {
+  r13 = 1
+  return (-1024.0:f64) to u64 when v15
+}
+--- x-return-when-trap-3
+func e12(v15: bool) -> (r13: u64) {
+  r13 = 1
+  return 1 when ((-1024.0:f64) to u64) > 1
+}
+--- x-return-trap-4
+func e12(v15: bool) -> u64 {
+  if v15 { return (-1024.0:f64) to u64 }
+  return 2
+}

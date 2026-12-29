@@ -1,0 +1,127 @@
+//! The differential fuzzer's command (docs/design/rust-compiler.md).
+//!
+//!   fuzz --seed S --count N [--workers W] [--mutants P] [--out FILE] [--keep]
+//!                           write N programs from seed S, compare both
+//!                           compilers on each, and list each difference once,
+//!                           with the smallest program that shows it
+//!   fuzz --show S I         print program I of seed S
+//!   fuzz --file FILE...     what both compilers make of a source
+//!   fuzz --probes FILE [--all]
+//!                           the same for each `--- NAME` section of a file:
+//!                           the ones that differ, or all of them
+//!   fuzz --serve            answer for the Rust compiler, a line a program
+//!
+//! `--mutants P`: P programs in a hundred are a case of the spec, changed
+//! (25 where it is not given). `--keep`: the programs are listed as found,
+//! not made small. It needs `bun` and the repository's `node_modules`.
+
+use std::io::Write;
+
+use encantis_tools::fuzz::{self, Config, Pair, Verdict};
+
+fn usage() -> ! {
+    eprintln!("usage: fuzz --seed S --count N [--workers W] [--mutants P] [--out FILE] [--keep] | --show S I | --file FILE... | --probes FILE [--all] | --serve");
+    std::process::exit(2);
+}
+
+fn main() {
+    encantis_cli::with_stack(run)
+}
+
+fn show(pair: &mut Pair, name: &str, source: &str, verbose: bool) -> bool {
+    let (ours, theirs) = pair.answers(source, false);
+    let verdict = fuzz::compare(source, &ours, &theirs);
+    match &verdict {
+        Verdict::Same(how) => {
+            if verbose {
+                println!("== {name}: the same: {how}");
+                for (message, line, col) in &ours.errors {
+                    println!("    {line}:{col} {message}");
+                }
+                if let Some((ran, failed)) = &ours.tests {
+                    println!("    tests: ran {ran:?}, failed {failed:?}");
+                }
+                if let Some(calls) = &ours.calls {
+                    println!("    calls: {calls:?}");
+                }
+            }
+            true
+        }
+        Verdict::Skip(why) => {
+            println!("== {name}: not compared: {why}");
+            true
+        }
+        Verdict::Differ(kind, detail) => {
+            println!("== {name}: {kind}\n{}", detail.trim_end());
+            false
+        }
+    }
+}
+
+fn run() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
+    let number = |flag: &str, or: u64| value(flag).map_or(or, |v| v.parse().unwrap_or_else(|_| usage()));
+    match args.first().map(String::as_str) {
+        Some("--serve") => fuzz::serve::serve(),
+        Some("--show") => {
+            let (Some(seed), Some(index)) = (args.get(1).and_then(|a| a.parse().ok()), args.get(2).and_then(|a| a.parse().ok())) else {
+                usage()
+            };
+            let mutants = number("--mutants", 25) as u32;
+            let cases = if mutants > 0 { fuzz::mutate::cases() } else { Vec::new() };
+            print!("{}", fuzz::program(seed, index, mutants, &cases).0);
+        }
+        Some("--file") => {
+            let mut pair = Pair::start();
+            let mut same = true;
+            for path in &args[1..] {
+                let source = std::fs::read_to_string(path).unwrap_or_else(|e| {
+                    eprintln!("{path}: {e}");
+                    std::process::exit(1);
+                });
+                same &= show(&mut pair, path, &source, true);
+            }
+            std::process::exit(if same { 0 } else { 1 });
+        }
+        Some("--probes") => {
+            let Some(path) = args.get(1) else { usage() };
+            let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
+                eprintln!("{path}: {e}");
+                std::process::exit(1);
+            });
+            let all = args.iter().any(|a| a == "--all");
+            let mut pair = Pair::start();
+            let (mut same, mut differ) = (0, 0);
+            for part in text.split("\n--- ").map(|p| p.strip_prefix("--- ").unwrap_or(p)) {
+                let Some((name, source)) = part.split_once('\n') else { continue };
+                if show(&mut pair, name.trim(), source, all) {
+                    same += 1;
+                } else {
+                    differ += 1;
+                }
+            }
+            println!("same {same}, differ {differ}");
+            std::process::exit(if differ == 0 { 0 } else { 1 });
+        }
+        Some(_) if value("--count").is_some() => {
+            let config = Config {
+                seed: number("--seed", 1),
+                count: number("--count", 1000),
+                workers: number("--workers", 4) as usize,
+                mutants: number("--mutants", 25) as u32,
+                out: value("--out").map(Into::into),
+                minimize: !args.iter().any(|a| a == "--keep"),
+            };
+            let report = fuzz::run(&config);
+            let mut text = Vec::new();
+            report.print(&mut text).expect("a report");
+            std::io::stdout().write_all(&text).expect("standard output");
+            if let Some(path) = &config.out {
+                std::fs::write(path, &text).unwrap_or_else(|e| eprintln!("{}: {e}", path.display()));
+            }
+            std::process::exit(if report.findings.is_empty() { 0 } else { 1 });
+        }
+        _ => usage(),
+    }
+}
