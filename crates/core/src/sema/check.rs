@@ -1135,6 +1135,8 @@ impl<'a> Checker<'a> {
         let calls = |e: &ExprId| self.calls_function(*e);
         match &self.ast.expr(e).kind {
             Paren(a) | Unary { operand: a, .. } | Cast { expr: a, .. } | Annotation { expr: a, .. } | Field { expr: a, .. } => calls(a),
+            TupleIndex { expr: a, .. } => calls(a),
+            Index { expr, index } => calls(expr) || calls(index),
             Binary { lhs, rhs, .. } => calls(lhs) || calls(rhs),
             Call { callee, args } => {
                 let named = match &self.ast.expr(*callee).kind {
@@ -1144,6 +1146,9 @@ impl<'a> Checker<'a> {
                 };
                 named || args.iter().filter_map(|a| a.value.as_ref()).any(calls)
             }
+            Tuple(args) => args.iter().filter_map(|a| a.value.as_ref()).any(calls),
+            Array(elements) => elements.iter().any(calls),
+            Repeat { value, count } => calls(value) || calls(count),
             _ => false,
         }
     }
@@ -1706,7 +1711,9 @@ impl<'a> Checker<'a> {
                 return;
             }
             self.program.globals.push(hir::Global { name: name.to_string(), ty, value: values, export, at });
-        } else {
+        } else if !(expr.refused() && self.is_compound(ty)) || self.calls_function(value) {
+            // (a struct or an array that is refused says nothing more,
+            // unless it calls a function)
             self.error(expr.span.start, "global initializer must be a compile-time constant");
         }
     }

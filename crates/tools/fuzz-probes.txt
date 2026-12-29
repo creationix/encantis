@@ -3562,3 +3562,76 @@ func f(r: u8, c: bool) -> u8 {
   let t: [2]P = [(r, r), (y: r, x: r)]
   return t[0].x
 }
+--- vf-15g1
+type P2 = (w: (y: u64, w: u32, h: bool), h: [1]bool, lo: (lo: i32, hi: i8))
+global g4 = P2((y: 1, w: f, h: true))
+--- vf-15g2
+type P4 = (i64, i32, u32)
+global g6: P4 = P4(256:i64, k1, 10:u16)
+def k1 = 12:i32
+--- vf-15g3
+type P4 = (i64, i32, u32)
+func h() -> i32 => 1
+global g6: P4 = P4(256:i64, h(), 10:u16)
+--- vf-15g4
+type P4 = (i64, i32, u32)
+func h() -> i32 => 1
+global g6: P4 = P4(256:i64, (h(), 2).0, 10.5)
+--- vf-15g5
+type P4 = (i64, i32, u32)
+func h() -> i32 => 1
+global g6: P4 = (256:i64, h(), 10.5)
+global g7 = [h(), 2.5]
+global g8: P4 = P4(1, 2)
+global g9: P4 = P4(1, 2.5, 3)
+--- vf-15o1
+func f() -> u32 => (1, 4294967295).0
+--- vf-15o2
+func f() -> u32 => (1, 2.5, 7).0
+test "t" { assert f() == 1 }
+--- vf-15o3
+func f() -> u32 => ((1, 4294967295), 2).1
+--- vf-15o4
+func f() -> u32 => (1, 4294967295:u32).0
+test "t" { assert f() == 1 }
+--- vf-15o5
+global g: u32 = (3, 9223372036854775808).0
+--- vf-15s1
+func f() -> u8 {
+  let x: [2][1]u8 = [[1, 2], [3, 0]]
+  return 1
+}
+--- vf-15s2
+global g6: (i64, (h: i8, lo: i32), u64) = (1:i32, (1, 5:i32))
+--- vf-15l1
+func f4() {
+  for i13 in 1 {
+    let v17 = [1, i13, -2147483648, 0]
+  }
+}
+--- vf-15l2
+func f4(n: u32) {
+  for i13 in n {
+    let v17 = [1, i13, -2147483648, 0]
+  }
+}
+--- vf-15l3
+func f4(n: u32) {
+  for i13 in 1 {
+    let v17 = [i13, 70000, 5000000000]
+  }
+}
+--- vf-15t1
+func f() -> (x: bool, y: i32) => (x: 1, x: 2)
+--- vf-15t2
+type P2 = (f32, u32, (x: u64, y: i32))
+func f4(c: bool) {
+  let v10: P2 = if c { (1.0, 1:u16, (x: 4, y: 1, x: 4)) } else { (1.0:f32, 1, (x: 1:u32, y: 1:i32)) }
+}
+--- vf-15t3
+type P = (x: i32, y: i32)
+func f(c: bool) -> P => if c { (x: 1, x: 2) } else { (x: 3, y: 4) }
+--- vf-15t5
+type P = (x: i32, y: i32)
+func k(p: P) -> i32 => p.x
+func f(c: bool) -> i32 => k((x: 1, x: 2.5))

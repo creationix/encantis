@@ -579,9 +579,9 @@ impl<'a> Checker<'a> {
             return Expr::error(span);
         }
         let ty = self.program.types.tuple(fields);
-        // (a layout with another number of fields says that first)
-        let counted = wanted.as_ref().is_some_and(|wanted| wanted.len() != args.len());
-        if let Some((at, name)) = twice.filter(|_| !counted) {
+        // (a struct type that takes the literal says so, after what it
+        // says of the number of fields and of each of them)
+        if let Some((at, name)) = twice.filter(|_| wanted.is_none()) {
             // What gives it a type is what has the field. With none, it
             // is a struct of its own with two fields of the name, which
             // numbers alone still say; the TypeScript compiler takes one
@@ -699,7 +699,7 @@ impl<'a> Checker<'a> {
         };
         // A part of a tuple literal that is constants alone is that part,
         // as the number it comes to: the others do nothing
-        if matches!(self.types().kind(of.ty()), TyKind::Tuple(_)) && self.numbers_alone(&of) {
+        if matches!(self.types().kind(of.ty()), TyKind::Tuple(_)) && self.numbers_alone(&of) && self.others_default(&of, index) {
             if let ExprKind::Tuple { mut parts, order, .. } = of.kind {
                 let at = order.map_or(index, |order| order[index] as usize);
                 let mut picked = parts.swap_remove(at);
@@ -727,6 +727,21 @@ impl<'a> Checker<'a> {
 
     /// Whether a value is a tuple literal of constant numbers, and of
     /// such literals: nothing runs for it.
+    /// Whether the parts of a tuple literal other than field `index` have
+    /// nothing to say where they take their default types.
+    fn others_default(&self, value: &Expr, index: usize) -> bool {
+        let ExprKind::Tuple { parts, order, .. } = &value.kind else { return false };
+        let at = order.as_ref().map_or(index, |order| order[index] as usize);
+        parts.iter().enumerate().all(|(i, part)| {
+            i == at
+                || match &part.ty {
+                    Ty::Lit(set @ LitSet::Ints(_)) => self.literal_problem(part, set, TyId::I32, Taken::Nothing).is_none(),
+                    Ty::Lit(_) => true,
+                    Ty::Is(ty) => !self.types().literal(*ty),
+                }
+        })
+    }
+
     fn numbers_alone(&self, value: &Expr) -> bool {
         match &value.kind {
             ExprKind::Tuple { parts, literal: Some(_), .. } if matches!(self.types().kind(value.ty()), TyKind::Tuple(_)) => {
@@ -1134,6 +1149,24 @@ impl<'a> Checker<'a> {
                     .collect();
                 format!("({})", parts.join(", "))
             }
+            // (an array written out of literals alone has its own numbers)
+            (ExprKind::Tuple { parts, literal: Some(_), .. }, TyKind::Array { len, .. }) if !parts.is_empty() => {
+                let mut all: Option<LitSet> = None;
+                for part in parts {
+                    let Ty::Lit(set) = &part.ty else { return self.show(ty) };
+                    all = match all {
+                        None => Some(set.clone()),
+                        Some(sofar) => match sofar.union(set) {
+                            Some(both) => Some(both),
+                            None => return self.show(ty),
+                        },
+                    };
+                }
+                match all {
+                    Some(set) => format!("[{len}]{}", set.show()),
+                    None => self.show(ty),
+                }
+            }
             _ => self.show(ty),
         }
     }
@@ -1222,7 +1255,8 @@ impl<'a> Checker<'a> {
             value.ty = is(want);
             return value;
         }
-        let (from, to) = (self.show(have), self.show(want));
+        // (a literal is shown as it is by itself, whatever it was held to)
+        let (from, to) = (self.shown_alone(&value, have), self.show(want));
         if self.widens_by_parts(have, want) {
             self.error(span.start, format!("{prefix}cannot convert {from} to {to} implicitly: convert its fields"));
         } else {
@@ -1905,7 +1939,7 @@ impl<'a> Checker<'a> {
         // still literals: they meet what the set does.
         if !matches!(self.types().written(agreed), TyKind::Lit(_)) {
             let peer = if set == Set::Elements && self.types().is_int(agreed) {
-                members.iter().find(|m| matches!(m.ty, Ty::Is(ty) if self.types().same(self.types().bare(ty), agreed) || ty == agreed))
+                members.iter().find(|m| matches!(m.ty, Ty::Is(ty) if self.types().same(self.types().base(ty), agreed) || ty == agreed))
             } else {
                 None
             };
