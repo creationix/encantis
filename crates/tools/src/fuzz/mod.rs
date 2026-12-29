@@ -1,0 +1,599 @@
+//! The differential fuzzer: programs inside what the Rust compiler does
+//! today, written from a seed (`gen`) or made of the spec's cases
+//! (`mutate`), are given to both compilers, and where they differ the
+//! program is made small (`reduce`) and the difference listed once for each
+//! pair of things said.
+//!
+//! Each compiler answers in a process of its own, a line in and a line out:
+//! `fuzz --serve` for this one and `bun crates/tools/fuzz-oracle.ts` for the
+//! TypeScript one. So no start is waited for, and a compiler that panics,
+//! dies or does not end is a finding and not the end of the run.
+
+pub mod gen;
+pub mod mutate;
+pub mod reduce;
+pub mod rng;
+pub mod serve;
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use crate::spec::repo_root;
+use crate::syntax_diff::their_error;
+
+/// One compiler, answering in its own process.
+pub struct Server {
+    command: Vec<String>,
+    child: Child,
+    stdin: ChildStdin,
+    lines: Receiver<String>,
+    wait: Duration,
+}
+
+impl Server {
+    pub fn start(command: &[String], wait: Duration) -> Server {
+        let mut child = Command::new(&command[0])
+            .args(&command[1..])
+            .current_dir(repo_root())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap_or_else(|e| panic!("cannot start {}: {e}", command.join(" ")));
+        let stdin = child.stdin.take().expect("its standard input");
+        let stdout = child.stdout.take().expect("its standard output");
+        let (send, lines) = channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if send.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Server { command: command.to_vec(), child, stdin, lines, wait }
+    }
+
+    pub fn rust(wait: Duration) -> Server {
+        let exe = std::env::current_exe().expect("this program's path").to_string_lossy().to_string();
+        Server::start(&[exe, "--serve".into()], wait)
+    }
+
+    pub fn typescript(wait: Duration) -> Server {
+        Server::start(&["bun".into(), "crates/tools/fuzz-oracle.ts".into()], wait)
+    }
+
+    fn restart(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        *self = Server::start(&self.command, self.wait);
+    }
+
+    /// The answer to a request, or why there is none: the process died, or
+    /// took longer than it is given. It is started again then.
+    pub fn ask(&mut self, request: &Value) -> Result<Value, String> {
+        if writeln!(self.stdin, "{request}").and_then(|_| self.stdin.flush()).is_err() {
+            self.restart();
+            return Err("the process died".into());
+        }
+        match self.lines.recv_timeout(self.wait) {
+            Ok(line) => serde_json::from_str(&line).map_err(|e| format!("an answer that is no JSON: {e}")),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                self.restart();
+                Err(format!("no answer in {} seconds", self.wait.as_secs()))
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                self.restart();
+                Err("the process died".into())
+            }
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// What a compiler makes of a program.
+#[derive(Clone, Debug, Default)]
+pub struct Answer {
+    /// It panicked, threw, died or did not end
+    pub crash: Option<String>,
+    /// A syntax error: its line, its column, its sentence
+    pub parse: Option<(u32, u32, String)>,
+    pub errors: Vec<(String, u32, u32)>,
+    pub unsupported: Vec<String>,
+    /// The module without its tests, in hex
+    pub wasm: Option<String>,
+    /// Why a program with no error has no module
+    pub build: Option<String>,
+    pub calls: Option<Vec<(String, String)>>,
+    pub tests: Option<(Vec<String>, Vec<String>)>,
+    pub test_build: Option<String>,
+    pub endless: bool,
+    pub wat: Option<String>,
+}
+
+fn strings(value: Option<&Value>) -> Vec<String> {
+    value.and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default()
+}
+
+impl Answer {
+    fn read(answer: Result<Value, String>, typescript: bool) -> Answer {
+        let value = match answer {
+            Ok(value) => value,
+            Err(why) => return Answer { crash: Some(why), ..Answer::default() },
+        };
+        let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
+        let mut out = Answer { crash: text("panic").or(text("threw")), ..Answer::default() };
+        out.parse = match value.get("parse") {
+            Some(Value::String(message)) if typescript => {
+                let (line, col, sentence) = their_error(message);
+                Some((line, col, sentence.to_string()))
+            }
+            Some(Value::Object(e)) => {
+                let n = |k: &str| e.get(k).and_then(Value::as_u64).unwrap_or(0) as u32;
+                Some((n("line"), n("col"), e.get("message").and_then(Value::as_str).unwrap_or("").to_string()))
+            }
+            _ => None,
+        };
+        if let Some(errors) = value.get("errors").and_then(Value::as_array) {
+            out.errors = errors
+                .iter()
+                .map(|e| {
+                    let n = |k: &str| e.get(k).and_then(Value::as_u64).unwrap_or(0) as u32;
+                    (e.get("message").and_then(Value::as_str).unwrap_or("").to_string(), n("line"), n("col"))
+                })
+                .collect();
+        }
+        out.unsupported = strings(value.get("unsupported"));
+        out.wasm = text("wasm");
+        out.build = text("build");
+        out.test_build = text("testBuild");
+        out.wat = text("wat");
+        out.endless = value.get("endless").and_then(Value::as_bool).unwrap_or(false);
+        out.calls = value
+            .get("calls")
+            .and_then(Value::as_array)
+            .map(|calls| calls.iter().filter_map(|c| Some((c.get(0)?.as_str()?.to_string(), c.get(1)?.as_str()?.to_string()))).collect());
+        out.tests = value.get("tests").map(|t| (strings(t.get("ran")), strings(t.get("failed"))));
+        out
+    }
+}
+
+/// How a program came out.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Verdict {
+    /// Both compilers say the same of it
+    Same(&'static str),
+    /// Not compared: outside what the Rust compiler does, or a difference on purpose
+    Skip(&'static str),
+    /// They differ: what kind of difference it is, in a line that is the
+    /// same for every program that shows it, and what each said
+    Differ(String, String),
+}
+
+/// A message without what is the program's own: its names and its numbers.
+pub fn plain(message: &str) -> String {
+    let mut out = String::new();
+    let mut chars = message.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\'' {
+            // ('name', and not the apostrophe of "doesn't")
+            let rest: String = chars.clone().take_while(|&c| c != '\'').collect();
+            let closed = chars.clone().nth(rest.chars().count()) == Some('\'');
+            if closed && !rest.is_empty() && !rest.contains(' ') {
+                out.push_str("'_'");
+                for _ in 0..rest.chars().count() + 1 {
+                    chars.next();
+                }
+                continue;
+            }
+            out.push(c);
+        } else if c.is_ascii_digit() {
+            let glued = out.chars().last().is_some_and(|p| (p.is_ascii_alphanumeric() && p != 'N') || p == '_');
+            if glued {
+                // (the 32 of u32 is the type's)
+                out.push(c);
+                continue;
+            }
+            while chars.peek().is_some_and(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '+') {
+                chars.next();
+            }
+            out.push('N');
+        } else {
+            out.push(c);
+        }
+    }
+    out.chars().take(160).collect()
+}
+
+fn listed(errors: &[(String, u32, u32)]) -> String {
+    if errors.is_empty() {
+        return "    (none)\n".into();
+    }
+    errors.iter().map(|(m, l, c)| format!("    {l}:{c} {m}\n")).collect()
+}
+
+/// An error in a def's value is said once by this compiler, where the def
+/// is, and by the TypeScript one again at each use (a decision,
+/// docs/design/rust-compiler.md): the errors are the same but for errors of
+/// the TypeScript compiler that it has said before.
+fn said_again(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)], source: &str) -> bool {
+    if !source.contains("def ") || ours.is_empty() || theirs.len() <= ours.len() {
+        return false;
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    let mut once: Vec<&(String, u32, u32)> = Vec::new();
+    for e in theirs {
+        if !seen.contains(&e.0.as_str()) {
+            seen.push(&e.0);
+            once.push(e);
+        }
+    }
+    once.len() == ours.len() && once.iter().zip(ours).all(|(a, b)| *a == b)
+}
+
+/// A module in hex as text, both compilers' by one printer.
+fn printed(hex: Option<&str>) -> String {
+    let Some(hex) = hex else { return String::new() };
+    let bytes: Vec<u8> = (0..hex.len() / 2).filter_map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()).collect();
+    wasmprinter::print_bytes(&bytes).unwrap_or_else(|e| format!("(no module: {e})"))
+}
+
+/// How many constants a module converts to another type where it runs.
+fn converted(text: &str) -> usize {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let conversion = |line: &str| {
+        ["f64.promote_f32", "f32.demote_f64", "i32.wrap_i64", "i64.extend_i32_"].iter().any(|c| line.starts_with(c))
+            || line.contains(".convert_i")
+            || line.contains(".trunc_")
+            || line.contains(".reinterpret_")
+    };
+    lines.windows(2).filter(|w| w[0].contains(".const ") && conversion(w[1])).count()
+}
+
+/// A module's text without the instructions that cut an integer to 8 or 16
+/// bits, and how many it has.
+fn without_masks(text: &str) -> (String, usize) {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let mut out = String::new();
+    let mut masks = 0;
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        if line == "i32.extend8_s" || line == "i32.extend16_s" {
+            masks += 1;
+        } else if (line == "i32.const 255" || line == "i32.const 65535") && lines.get(i + 1) == Some(&"i32.and") {
+            masks += 1;
+            i += 1;
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+        i += 1;
+    }
+    (out, masks)
+}
+
+/// A message without the ranges of its types: `u32` for `u32#8`.
+fn without_ranges(message: &str) -> String {
+    let mut out = String::new();
+    let mut chars = message.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '#' && chars.peek().is_some_and(char::is_ascii_digit) && out.chars().last().is_some_and(|p| p.is_ascii_digit()) {
+            while chars.peek().is_some_and(char::is_ascii_digit) {
+                chars.next();
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The first lines two texts differ at, without their numbers, and the
+/// lines around them in both.
+fn first_difference(ours: &str, theirs: &str) -> (String, String) {
+    let (a, b): (Vec<&str>, Vec<&str>) = (ours.lines().collect(), theirs.lines().collect());
+    let at = a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+    let line = |lines: &[&str], i: usize| lines.get(i).map_or("(end)".to_string(), |l| plain(l.trim()));
+    let around = |lines: &[&str]| {
+        let from = at.saturating_sub(6);
+        lines.iter().enumerate().skip(from).take(16).map(|(i, l)| format!("{} {l}\n", if i == at { ">" } else { " " })).collect::<String>()
+    };
+    (format!("{} / {}", line(&a, at), line(&b, at)), format!("--- rust\n{}--- ts\n{}", around(&a), around(&b)))
+}
+
+pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
+    if let Some(crash) = &ours.crash {
+        return Verdict::Differ(format!("rust crash: {}", plain(crash)), format!("rust: {crash}\n"));
+    }
+    if let Some(crash) = &theirs.crash {
+        return Verdict::Differ(format!("ts crash: {}", plain(crash)), format!("ts: {crash}\n"));
+    }
+    match (&ours.parse, &theirs.parse) {
+        (None, None) => {}
+        (Some((line, col, sentence)), Some((their_line, their_col, their_sentence))) => {
+            let generated = their_sentence.starts_with("Expected") && !their_sentence.contains("does not end before this declaration");
+            let same_place = (line, col) == (their_line, their_col);
+            if same_place && (generated || sentence == their_sentence) {
+                return Verdict::Same("a syntax error in both");
+            }
+            let kind = if generated { "another place".to_string() } else { format!("{} / {}", plain(sentence), plain(their_sentence)) };
+            return Verdict::Differ(
+                format!("syntax: {kind}"),
+                format!("rust: {line}:{col} {sentence}\nts:   {their_line}:{their_col} {their_sentence}\n"),
+            );
+        }
+        (Some((line, col, sentence)), None) => {
+            return Verdict::Differ(
+                format!("syntax: only rust refuses: {}", plain(sentence)),
+                format!("rust: {line}:{col} {sentence}\nts:   reads it\n"),
+            );
+        }
+        (None, Some((line, col, sentence))) => {
+            return Verdict::Differ(
+                format!("syntax: only ts refuses: {}", plain(sentence)),
+                format!("rust: reads it\nts:   {line}:{col} {sentence}\n"),
+            );
+        }
+    }
+    if !ours.unsupported.is_empty() {
+        return Verdict::Skip("not supported yet");
+    }
+    if ours.errors != theirs.errors {
+        if said_again(&ours.errors, &theirs.errors, source) {
+            return Verdict::Skip("on purpose: an error in a def's value is said once");
+        }
+        // The TypeScript compiler knows the range of `x % 8`, and its messages show it
+        let ranged = |errors: &[(String, u32, u32)]| errors.iter().map(|(m, l, c)| (without_ranges(m), *l, *c)).collect::<Vec<_>>();
+        if ours.errors.len() == theirs.errors.len() && ranged(&ours.errors) == ranged(&theirs.errors) && ours.errors == ranged(&ours.errors)
+        {
+            return Verdict::Skip("until range proofs: a message shows a range the TypeScript compiler computed");
+        }
+        let detail = format!("rust:\n{}ts:\n{}", listed(&ours.errors), listed(&theirs.errors));
+        // The first error that is another one, or at another place
+        let at = ours.errors.iter().zip(&theirs.errors).position(|(a, b)| a != b).unwrap_or(ours.errors.len().min(theirs.errors.len()));
+        let (a, b) = (ours.errors.get(at), theirs.errors.get(at));
+        let kind = match (a, b) {
+            (Some(a), Some(b)) if a.0 == b.0 => format!("errors: another place: {}", plain(&a.0)),
+            (Some(a), Some(b)) => format!("errors: {} / {}", plain(&a.0), plain(&b.0)),
+            (Some(a), None) => format!("errors: only rust: {}", plain(&a.0)),
+            (None, Some(b)) => format!("errors: only ts: {}", plain(&b.0)),
+            (None, None) => "errors".to_string(),
+        };
+        return Verdict::Differ(kind, detail);
+    }
+    if !ours.errors.is_empty() {
+        return Verdict::Same("refused by both, with the same errors");
+    }
+    if let Some(why) = &ours.build {
+        return Verdict::Differ(format!("rust builds no module: {}", plain(why)), format!("rust: {why}\n"));
+    }
+    if let Some(why) = &theirs.build {
+        return Verdict::Differ(format!("ts builds no module: {}", plain(why)), format!("ts: {why}\n"));
+    }
+    if ours.wasm != theirs.wasm {
+        let ran = match (&ours.calls, &theirs.calls) {
+            (Some(a), Some(b)) if a != b => format!("the exports give other results:\n  rust: {a:?}\n  ts:   {b:?}\n"),
+            (Some(a), Some(_)) if !a.is_empty() => "the exports give the same results\n".to_string(),
+            _ => String::new(),
+        };
+        let other_results = ran.starts_with("the exports give other");
+        let (a, b) = (printed(ours.wasm.as_deref()), printed(theirs.wasm.as_deref()));
+        if converted(&b) > converted(&a) && !other_results {
+            return Verdict::Skip("on purpose: a constant converted to another type is one constant");
+        }
+        // The TypeScript compiler leaves out the cut of a value to 8 or 16
+        // bits where it proves the value in range (crates/tools/differs.txt)
+        let ((plain_a, masks_a), (plain_b, masks_b)) = (without_masks(&a), without_masks(&b));
+        if plain_a == plain_b && masks_a > masks_b && !other_results {
+            return Verdict::Skip("until range proofs: a value proven in range is not cut to its width");
+        }
+        let (kind, shown) = first_difference(&a, &b);
+        let what = if other_results { "wasm, and other results" } else { "wasm" };
+        return Verdict::Differ(format!("{what}: {kind}"), format!("{ran}{shown}"));
+    }
+    if ours.endless {
+        return Verdict::Same("built by both, the same bytes");
+    }
+    if let (Some(a), Some(b)) = (&ours.calls, &theirs.calls) {
+        if a != b {
+            return Verdict::Differ("results: the same bytes give other results".into(), format!("rust: {a:?}\nts:   {b:?}\n"));
+        }
+    }
+    match (&ours.tests, &theirs.tests) {
+        (Some(a), Some(b)) if a == b => {}
+        (Some(a), Some(b)) => {
+            let kind = if a.0 != b.0 { "tests: other tests run" } else { "tests: other tests fail" };
+            return Verdict::Differ(kind.into(), format!("rust: ran {:?}, failed {:?}\nts:   ran {:?}, failed {:?}\n", a.0, a.1, b.0, b.1));
+        }
+        _ => {
+            if ours.test_build.is_some() || theirs.test_build.is_some() {
+                let said = |t: &Option<String>| t.clone().unwrap_or_else(|| "builds".into());
+                let kind = format!("test build: {} / {}", plain(&said(&ours.test_build)), plain(&said(&theirs.test_build)));
+                return Verdict::Differ(kind, format!("rust: {}\nts:   {}\n", said(&ours.test_build), said(&theirs.test_build)));
+            }
+        }
+    }
+    Verdict::Same("built by both, the same bytes")
+}
+
+/// Both compilers, for one worker.
+pub struct Pair {
+    /// (the Rust compiler answers in a hundredth of the time, so the workers share one process of it)
+    pub rust: Arc<Mutex<Server>>,
+    pub typescript: Server,
+    asked: u64,
+}
+
+impl Pair {
+    pub fn start() -> Pair {
+        Pair::beside(Arc::new(Mutex::new(Server::rust(Duration::from_secs(20)))))
+    }
+
+    /// A worker of its own TypeScript process, and a Rust process it shares.
+    pub fn beside(rust: Arc<Mutex<Server>>) -> Pair {
+        Pair { rust, typescript: Server::typescript(Duration::from_secs(40)), asked: 0 }
+    }
+
+    pub fn answers(&mut self, source: &str, wat: bool) -> (Answer, Answer) {
+        self.asked += 1;
+        let asked = self.rust.lock().unwrap().ask(&json!({ "id": self.asked, "content": source, "run": true, "wat": wat }));
+        let ours = Answer::read(asked, false);
+        // (a program that does not end here is not run there, where nothing stops it)
+        let run = !ours.endless && ours.crash.is_none();
+        let theirs = Answer::read(self.typescript.ask(&json!({ "id": self.asked, "content": source, "run": run, "wat": wat })), true);
+        (ours, theirs)
+    }
+
+    /// How a program comes out, and for bytes that differ, where.
+    pub fn verdict(&mut self, source: &str) -> Verdict {
+        let (ours, theirs) = self.answers(source, false);
+        compare(source, &ours, &theirs)
+    }
+}
+
+/// The programs that show one difference.
+#[derive(Default, Debug)]
+struct Found {
+    count: usize,
+    /// The shortest of them, with what was said, and which program it was
+    least: Option<(String, String, String)>,
+}
+
+pub struct Config {
+    pub seed: u64,
+    pub count: u64,
+    pub workers: usize,
+    /// How many programs in a hundred are made of a case of the spec
+    pub mutants: u32,
+    pub out: Option<PathBuf>,
+    pub minimize: bool,
+}
+
+/// A difference: its kind, how many programs showed it, the smallest, what
+/// each compiler said of that one, and which program it was.
+pub type Finding = (String, usize, String, String, String);
+
+/// What a run found: how the programs came out, and each difference once.
+pub struct Report {
+    pub tally: BTreeMap<String, usize>,
+    /// The kind, how many programs showed it, the smallest, what was said, where it came from
+    pub findings: Vec<Finding>,
+}
+
+/// Program `index` of a run: written from the seed, or made of a case.
+pub fn program(seed: u64, index: u64, mutants: u32, cases: &[String]) -> (String, String) {
+    let mut rng = rng::Rng::of(seed, index);
+    if !cases.is_empty() && rng.chance(mutants) {
+        (mutate::mutant(&mut rng, cases), format!("seed {seed} program {index}, of a case"))
+    } else {
+        (gen::program(&mut rng), format!("seed {seed} program {index}"))
+    }
+}
+
+pub fn run(config: &Config) -> Report {
+    let cases = Arc::new(if config.mutants > 0 { mutate::cases() } else { Vec::new() });
+    let tally: Arc<Mutex<BTreeMap<String, usize>>> = Arc::default();
+    let found: Arc<Mutex<BTreeMap<String, Found>>> = Arc::default();
+    let workers = config.workers.max(1);
+    let done = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let rust = Arc::new(Mutex::new(Server::rust(Duration::from_secs(20))));
+    std::thread::scope(|scope| {
+        for worker in 0..workers {
+            let (cases, tally, found, done, rust) = (cases.clone(), tally.clone(), found.clone(), done.clone(), rust.clone());
+            scope.spawn(move || {
+                let mut pair = Pair::beside(rust);
+                let mut mine: BTreeMap<String, usize> = BTreeMap::new();
+                let mut index = worker as u64;
+                while index < config.count {
+                    let (source, from) = program(config.seed, index, config.mutants, &cases);
+                    let verdict = pair.verdict(&source);
+                    let key = match &verdict {
+                        Verdict::Same(how) => how.to_string(),
+                        Verdict::Skip(why) => format!("not compared: {why}"),
+                        Verdict::Differ(..) => "differ".to_string(),
+                    };
+                    *mine.entry(key).or_default() += 1;
+                    if let Verdict::Differ(kind, detail) = verdict {
+                        let mut found = found.lock().unwrap();
+                        let entry = found.entry(kind).or_default();
+                        entry.count += 1;
+                        if entry.least.as_ref().is_none_or(|(least, _, _)| source.len() < least.len()) {
+                            entry.least = Some((source, detail, from));
+                        }
+                    }
+                    index += workers as u64;
+                    let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    if n % 5000 == 0 {
+                        eprintln!("{n} programs, {} differences so far", found.lock().unwrap().len());
+                    }
+                }
+                let mut tally = tally.lock().unwrap();
+                for (key, n) in mine {
+                    *tally.entry(key).or_default() += n;
+                }
+            });
+        }
+    });
+    let found = Arc::try_unwrap(found).expect("the workers are done").into_inner().unwrap();
+    let mut list: Vec<Finding> =
+        found.into_iter().filter_map(|(kind, f)| f.least.map(|(source, detail, from)| (kind, f.count, source, detail, from))).collect();
+    if config.minimize {
+        // Each difference's smallest program, made smaller while it shows the same one
+        let work = Arc::new(Mutex::new(std::mem::take(&mut list)));
+        let small: Arc<Mutex<Vec<Finding>>> = Arc::default();
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                let (work, small, rust) = (work.clone(), small.clone(), rust.clone());
+                scope.spawn(move || {
+                    let mut pair = Pair::beside(rust);
+                    loop {
+                        let Some((kind, count, source, detail, from)) = work.lock().unwrap().pop() else { break };
+                        let reduced =
+                            reduce::reduce(&source, 600, |candidate| matches!(pair.verdict(candidate), Verdict::Differ(k, _) if k == kind));
+                        let detail = match pair.verdict(&reduced) {
+                            Verdict::Differ(k, d) if k == kind => d,
+                            _ => detail,
+                        };
+                        small.lock().unwrap().push((kind, count, reduced, detail, from));
+                    }
+                });
+            }
+        });
+        list = Arc::try_unwrap(small).expect("the workers are done").into_inner().unwrap();
+    }
+    list.sort_by(|a, b| a.0.cmp(&b.0));
+    let tally = Arc::try_unwrap(tally).expect("the workers are done").into_inner().unwrap();
+    Report { tally, findings: list }
+}
+
+impl Report {
+    pub fn print(&self, out: &mut dyn Write) -> std::io::Result<()> {
+        for (n, (kind, count, source, detail, from)) in self.findings.iter().enumerate() {
+            writeln!(out, "== {} ({count} program{}; {from}): {kind}", n + 1, if *count == 1 { "" } else { "s" })?;
+            writeln!(out, "{}", source.trim_end())?;
+            writeln!(out, "--")?;
+            writeln!(out, "{}", detail.trim_end())?;
+            writeln!(out)?;
+        }
+        let total: usize = self.tally.values().sum();
+        writeln!(out, "{total} programs:")?;
+        for (how, n) in &self.tally {
+            writeln!(out, "  {n:>8}  {:>5.1}%  {how}", *n as f64 * 100.0 / total.max(1) as f64)?;
+        }
+        writeln!(out, "{} differences", self.findings.len())
+    }
+}
