@@ -2478,9 +2478,11 @@ impl Gen<'_> {
                     self.rng.pick(&fitting).clone()
                 }
             }
+            // (the length of a variable of the function's: that of a
+            // global, or of a part, is known and no constant)
             6 => match last {
-                Some(array) => format!("{array}.len - 1"),
-                None => format!("{n}"),
+                Some(array) if !array.contains(['.', '[']) && !array.starts_with('g') => format!("{array}.len - 1"),
+                _ => format!("{n}"),
             },
             _ => format!("{n}"),
         }

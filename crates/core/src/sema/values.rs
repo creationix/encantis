@@ -695,13 +695,16 @@ impl<'a> Checker<'a> {
             TyKind::Array { elem, .. } => *elem,
             _ => TyId::ERROR,
         };
-        // A part of a tuple literal that is numbers alone, each known with
-        // nothing to run, is that part: the others do nothing
+        // A part of a tuple literal that is constants alone is that part,
+        // as the number it comes to: the others do nothing
         if matches!(self.types().kind(of.ty()), TyKind::Tuple(_)) && self.numbers_alone(&of) {
             if let ExprKind::Tuple { mut parts, order, .. } = of.kind {
                 let at = order.map_or(index, |order| order[index] as usize);
                 let mut picked = parts.swap_remove(at);
                 picked.span = span;
+                if let Some(number) = self.constant_value(&picked) {
+                    picked.kind = ExprKind::Const(number);
+                }
                 return picked;
             }
             unreachable!("a tuple literal");
@@ -720,12 +723,12 @@ impl<'a> Checker<'a> {
         Expr { kind: ExprKind::Part { of: Box::new(of), index: index as u32 }, ty: self.ty_of(ty), span }
     }
 
-    /// Whether a value is a tuple literal of numbers that nothing runs
-    /// for, and of such literals.
+    /// Whether a value is a tuple literal of constant numbers, and of
+    /// such literals: nothing runs for it.
     fn numbers_alone(&self, value: &Expr) -> bool {
         match &value.kind {
             ExprKind::Tuple { parts, literal: Some(_), .. } if matches!(self.types().kind(value.ty()), TyKind::Tuple(_)) => {
-                parts.iter().all(|part| part.number().is_some() || self.numbers_alone(part))
+                parts.iter().all(|part| self.constant_value(part).is_some() || self.numbers_alone(part))
             }
             _ => false,
         }
@@ -746,10 +749,18 @@ impl<'a> Checker<'a> {
                 TyKind::Array { len, .. } if name.text == "len" => {
                     // The length is a number the type gives. A variable,
                     // or a part of one, is not read for it; anything else
-                    // is computed first, for what it does
+                    // is computed first, for what it does. It is a
+                    // constant where it is a variable of the function's
+                    // that is named: of a global, and of a part of
+                    // anything, it is known and no constant, so it gives
+                    // no length, index or global
+                    let number = Const::Int(len.into());
                     let len = Expr { kind: ExprKind::Size(len), ty: is(TyId::U32), span };
-                    if is_place(&value) {
+                    if matches!(value.kind, ExprKind::Local(_)) {
                         return len;
+                    }
+                    if is_place(&value) {
+                        return Expr { kind: ExprKind::Known { number, idle: false, of: Box::new(len) }, ty: is(TyId::U32), span };
                     }
                     let value = self.defaulted(value, Taken::Nothing);
                     if value.is_error() {
