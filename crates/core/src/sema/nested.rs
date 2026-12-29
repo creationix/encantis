@@ -699,13 +699,11 @@ impl<'a> Checker<'a> {
                 body
             }
             Body::Arrow(value) => {
+                // (an expression with no value is what the function does
+                // before it returns, and what it wrote goes back)
                 let value = self.check_to(*value, result, "");
                 self.state = None;
-                if result == TyId::UNIT {
-                    vec![Stmt::Expr(value)]
-                } else {
-                    vec![Stmt::Return { value: Some(value), when: None }]
-                }
+                vec![Stmt::Return { value: Some(value), when: None }]
             }
         };
         (params, body)

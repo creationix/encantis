@@ -569,6 +569,10 @@ impl<'a> Checker<'a> {
         match &e.kind {
             ast::ExprKind::Int { negative, radix, digits } => {
                 let value = consts::parse_int(*negative, *radix, digits);
+                if !consts::in_literal_range(&value) {
+                    self.error(span.start, consts::OUT_OF_RANGE);
+                    return Expr::error(span);
+                }
                 literal(Const::Int(value.clone()), LitSet::int(value))
             }
             ast::ExprKind::Codepoint(c) => {
@@ -669,7 +673,12 @@ impl<'a> Checker<'a> {
             }
             Some(Symbol::Other) => Expr::error(span),
             None => {
-                let message = self.unknown_identifier(&name.text, span.start);
+                // (a global that a constant does not see is unknown there,
+                // and no other name is meant)
+                let message = match self.lookup_symbol(&name.text) {
+                    Some(Symbol::Global(_)) => format!("unknown identifier '{}'", name.text),
+                    _ => self.unknown_identifier(&name.text, span.start),
+                };
                 self.error(span.start, message);
                 Expr::error(span)
             }
@@ -763,8 +772,12 @@ impl<'a> Checker<'a> {
                 let negate = op == UnOp::Neg;
                 let ty = match &a.ty {
                     Ty::Lit(LitSet::Ints(values)) => {
-                        let values = values.iter().map(|v| if negate { -v } else { -v - BigInt::one() });
-                        Ty::Lit(LitSet::Ints(dedup(values)))
+                        let values = dedup(values.iter().map(|v| if negate { -v } else { -v - BigInt::one() }));
+                        if !values.iter().all(consts::in_literal_range) {
+                            self.error(span.start, consts::OUT_OF_RANGE);
+                            return Expr::error(span);
+                        }
+                        Ty::Lit(LitSet::Ints(values))
                     }
                     Ty::Lit(LitSet::Floats(values)) if negate => Ty::Lit(LitSet::Floats(dedup(values.iter().map(negated)))),
                     Ty::Is(ty) if self.types().is_int(*ty) || (negate && self.types().is_float(*ty)) => is(self.program.types.base(*ty)),
@@ -1013,18 +1026,21 @@ impl<'a> Checker<'a> {
                 for x in xs {
                     for y in ys {
                         match consts::int_op(op, x, y) {
-                            Ok(v) => {
+                            Ok(v) if consts::in_literal_range(&v) => {
                                 if !out.contains(&v) {
                                     out.push(v);
                                 }
+                            }
+                            Ok(_) | Err(Refused::OutOfRange) => {
+                                self.error(span.start, consts::OUT_OF_RANGE);
+                                return None;
                             }
                             Err(Refused::DivisionByZero) => {
                                 self.error(span.start, format!("integer '{}' by zero: it always traps", op.text()));
                                 return None;
                             }
                             Err(Refused::ShiftCount) => {
-                                let how = if y.is_negative() { "negative" } else { "too large" };
-                                self.error(span.start, format!("shift count {y} is {how}"));
+                                self.error(span.start, format!("shift count {y} is negative"));
                                 return None;
                             }
                             Err(Refused::NotDefined) => {
@@ -1078,6 +1094,13 @@ impl<'a> Checker<'a> {
             }
         }
         if let (Ty::Lit(x), Ty::Lit(y), false) = (&a.ty, &b.ty, rotation) {
+            // (a count is an i32, as a literal with no type to meet is)
+            if let LitSet::Ints(counts) = y {
+                if let Some(count) = counts.iter().find(|c| !c.is_negative() && !consts::int_fits(self.types(), c, TyId::I32)) {
+                    self.error(b.span.start, format!("{count} doesn't fit i32"));
+                    return Expr::error(span);
+                }
+            }
             let Some(set) = self.lift(op, x, y, span) else { return Expr::error(span) };
             // A literal shifted by a literal is exact, whatever the count
             // (reference 2.9); one instruction is not, from 32 up

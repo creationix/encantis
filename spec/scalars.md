@@ -3381,6 +3381,185 @@ cannot assign float(0.30000000000000004) to f32: not exactly representable
 '+' cannot be applied to bool: cast it to an integer first
 ```
 
+## A constant sees what is above it, and a literal has a range
+
+The value of a global or a def sees no global declared below it. An arrow body with no value gives back what it wrote. A literal shifted right by a literal is exact for any count that is an `i32`, and an integer literal, written or computed, is in the range of the integer types together. A deferred call may stand in parentheses, and a group of tests has a name.
+
+```ents
+export global a: u32 = b + 1
+global b: u32 = 3
+export func f() -> u32 => a
+```
+
+```errors
+unknown identifier 'b'
+```
+
+```ents
+def d = b + 1
+global b: u32 = 3
+export func f() -> u32 => d
+```
+
+```errors
+unknown identifier 'b'
+```
+
+```ents
+global a: u32 = 3
+global b: u32 = a + 1
+export func f() -> u32 => b
+```
+
+```errors
+global initializer must be a compile-time constant
+```
+
+```ents
+export func f() -> u32 {
+  let n: u32 = 1
+  func bump() { n += 1 }
+  func wrapper() => bump()
+  wrapper()
+  return n
+}
+test "w" { assert f() == 2 }
+```
+
+```ents
+export func a() -> i32 => 1 >> 1025
+export func b() -> i32 => -1 >> 1025
+export func c() -> i32 => 1 >> 5000000000
+```
+
+```errors
+5000000000 doesn't fit i32
+```
+
+```ents
+export func a() -> i64 => 1 << 1025
+```
+
+```errors
+integer literal outside the range -2^63 to 2^512-1
+```
+
+```ents
+def too_small = -9223372036854775809
+def too_big = 18446744073709551616
+def fine = 18446744073709551615
+def low = -9223372036854775808
+```
+
+```errors
+integer literal outside the range -2^63 to 2^512-1
+```
+
+```ents
+export func a() -> i64 => 18446744073709551616 - 18446744073709551615
+export func b() -> u64 => 36893488147419103232 / 2
+```
+
+```errors
+cannot assign int(18446744073709551616) to i64
+cannot assign int(18446744073709551615) to i64
+cannot assign int(18446744073709551616) to u64
+```
+
+```ents
+global n: u32 = 0
+func note() { n += 1 }
+export func f() {
+  defer (note())
+  defer ((note()))
+}
+```
+
+```ents
+test "" { test "leaf" { assert true } }
+```
+
+```errors
+a test's name is empty: give it one
+```
+
+```ents
+test "a" { test "" { assert true } }
+test "b" { test "" { test "x" { assert true } } }
+```
+
+```errors
+a test's name is empty: give it one
+a test's name is empty: give it one
+```
+
+```ents
+def a = 1 << 600
+def b = 13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006084095
+def c = 13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006084095 + 1
+def d = 13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006084096
+def e = 1 >> 5000000000
+def f = 1 << 5000000000
+def g = 0 << 2000
+def h = -9223372036854775808 - 1
+def i = -(9223372036854775809)
+def j = ~9223372036854775808
+def k = abs(-9223372036854775808) * -2
+def l = 1 >> 1025
+def m = (1 << 511) * 2
+def n = min(-9223372036854775809, 1)
+def o = 7 >> -1
+def p = 1 << 1024
+```
+
+```errors
+integer literal outside the range -2^63 to 2^512-1
+integer literal outside the range -2^63 to 2^512-1
+integer literal outside the range -2^63 to 2^512-1
+5000000000 doesn't fit i32
+5000000000 doesn't fit i32
+integer literal outside the range -2^63 to 2^512-1
+integer literal outside the range -2^63 to 2^512-1
+integer literal outside the range -2^63 to 2^512-1
+integer literal outside the range -2^63 to 2^512-1
+integer literal outside the range -2^63 to 2^512-1
+integer literal outside the range -2^63 to 2^512-1
+shift count -1 is negative
+integer literal outside the range -2^63 to 2^512-1
+```
+
+```ents
+global n: u32 = 0
+func note() { n += 1 }
+func quiet() => note()
+func pick(c: bool) => if c { note() }
+export func f(c: bool) -> u32 {
+  let k: u32 = 1
+  func inner() => if c { k += 1 }
+  func other() => quiet()
+  inner()
+  other()
+  pick(c)
+  return k + n
+}
+test "w" { assert f(true) == 4 }
+```
+
+```ents
+export global a: u32 = a + 1
+def d = d + 1
+test "t" {
+  def e = a + 1
+  assert e == 2
+}
+```
+
+```errors
+unknown identifier 'a'
+unknown identifier 'd' — did you mean 'a'?
+def value must be a compile-time constant
+```
+
 ## What a body declares
 
 A function in a body has a name and no comptime parameter, and a generic type is declared at module level. A function of the module has a name.
