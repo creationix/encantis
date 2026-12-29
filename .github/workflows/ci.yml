@@ -147,9 +147,10 @@ jobs:
         with:
           path: .binaryen
           key: ${{ steps.binaryen.outputs.cache-primary-key }}
-      - name: The command's size
+      - name: The command's size, as built and stripped
         run: |
-          { echo '```'; ls -l target/release/ents*; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$RUNNER_OS" != Windows ]; then strip -o "$RUNNER_TEMP/ents-stripped" target/release/ents; fi
+          { echo '```'; ls -l target/release/ents* "$RUNNER_TEMP"/ents-stripped* 2>/dev/null || true; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
       # On Linux the tests also run the released command beside this one,
       # with the optimized builds and the library of each (tests/parity.rs)
       - uses: oven-sh/setup-bun@v2
