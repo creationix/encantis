@@ -7163,4 +7163,183 @@ func f(c: bool, d: bool, x: u8, y: f32) -> bool => if c { x } elif d { c } else 
 branches have different types: bool, float(2.5) and u8 (cast one explicitly)
 ```
 
+## A cast that always traps, and what a function that ends in a trap gives back
+
+A float known where the program is compiled that is no value of the integer type it is cast to with `to` traps where the cast runs, and nothing is reached past it. A nested function with no result of its own gives back the variables it writes where it ends, though nothing reaches there. A `break` or `continue` with a condition is an `if` around the branch where a deferred call runs first, though the call comes to nothing, unless it is a constant. An inline function that calls itself as a method is said where the receiver starts. An `if` with a type written on it is one value among the branches of another, and one in parentheses is its branches. A part of a def's value refused where the def is read is not also said to be no constant.
+
+```ents
+func e6() -> (r7: i32) {
+  r7 = 1
+  let v8 = (-2147483648 to f64) to u32
+}
+```
+
+```ents
+func f2(a3: i32) {
+  func n6() {
+    assert false
+    a3 |= 1
+  }
+}
+```
+
+```ents
+func f2(a3: i32) -> i32 {
+  func n6() -> i32 {
+    assert false
+    a3 |= 1
+  }
+  return n6() + a3
+}
+```
+
+```ents
+func f2(a3: i32) -> i32 {
+  func n6() {
+    a3 |= 1
+    assert false
+  }
+  func n7() {
+    a3 |= 1
+    return when a3 == 1
+    assert false
+  }
+  n6()
+  n7()
+  return a3
+}
+```
+
+```ents
+global g2 = 1.0
+func f7() -> u64 {
+  for i10 in 2 {
+    defer sqrt(g2)
+    defer sqrt(g2)
+    continue when true
+  }
+  return 1
+}
+```
+
+```ents
+func f7(n: u32) -> u64 {
+  for i in n {
+    defer abs(1.5)
+    break when i == 3
+  }
+  return 1
+}
+```
+
+```ents
+inline func f2() {
+  1.f2()
+}
+```
+
+```errors
+'f2' expected 0 arguments, got 1: the receiver is one
+inline 'f2' calls itself: its body would be put in at its own calls without end; declare it without inline
+```
+
+```ents
+inline func f2(a: u32) -> u32 => a.f2()
+```
+
+```errors
+inline 'f2' calls itself: its body would be put in at its own calls without end; declare it without inline
+```
+
+```ents
+func f4() {
+  g1 = if true { g1 } else { if true { 1 } else { 0 }:u16 }
+}
+global g1: i64 = 8
+```
+
+```ents
+func f4(c: bool, x: u16, y: u16) -> i64 {
+  return if c { g1 } else { (if c { x } else { y }) }
+}
+global g1: i64 = 8
+```
+
+```ents
+func f4(c: bool, x: u16, y: u16) -> i64 {
+  return if c { g1 } else { if c { x } else { y } }
+}
+global g1: i64 = 8
+```
+
+```ents
+func f4(c: bool, x: u16, y: u16) -> i64 {
+  return if c { g1 } else { if c { x } else { y } as u32 }
+}
+global g1: i64 = 8
+```
+
+```ents
+def k1 = -4 | -2147483648
+global g2 = 1:i16 + k1
+```
+
+```errors
+cannot assign int(-2147483648) to i16
+```
+
+```ents
+def k1 = 100000
+global g2 = 1:i16 + k1
+```
+
+```errors
+cannot assign int(100000) to i16
+```
+
+```ents
+global g2 = 1:i16 + (4 | 100000)
+```
+
+```errors
+cannot assign int(100004) to i16
+```
+
+```ents
+def k1 = -4 | -2147483648
+def k2 = 1:i16 + k1
+```
+
+```errors
+cannot assign int(-2147483648) to i16
+```
+
+```ents
+func f4(c: bool, x: u16, y: u16) -> i64 {
+  return if c { g1 } else { (if c { x } else { y }:u16) }
+}
+global g1: i64 = 8
+```
+
+```ents
+func g(x: f64) {}
+func f7(n: u32, v: f64) -> u64 {
+  for i in n {
+    defer g(v)
+    break when i == 3
+    continue when i == 2
+  }
+  return 1
+}
+```
+
+```ents
+inline func a(x: u32) -> u32 => x.b()
+inline func b(x: u32) -> u32 => 1 + x.a()
+```
+
+```errors
+inline 'a' calls itself through 'b': its body would be put in at its own calls without end; declare it without inline
+```
+
 <!-- spec:end -->

@@ -382,17 +382,17 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         {
             return Verdict::Skip("until range proofs: a message shows a range the TypeScript compiler computed");
         }
-        // The TypeScript compiler refuses a variable the name of a def, and
-        // an assignment to the name is then to the variable all the same
-        // (the def is what the name is read as)
+        // The TypeScript compiler refuses a variable the name of a def or
+        // of a loop's variable, and an assignment to the name is then to
+        // the variable all the same (what had the name is what it is read as)
         let refused =
             |name: &str| ours.errors.iter().any(|(m, _, _)| m.starts_with(&format!("'{name}' is already declared in this scope")));
         let extra = |(m, _, _): &(String, u32, u32)| {
-            m.strip_prefix("cannot assign to '").and_then(|rest| rest.strip_suffix("': it is not a variable")).is_some_and(refused)
+            m.strip_prefix("cannot assign to '").and_then(|rest| rest.split_once("': ")).is_some_and(|(name, _)| refused(name))
         };
         let without: Vec<_> = ours.errors.iter().filter(|e| !extra(e)).cloned().collect();
         if without.len() < ours.errors.len() && without == theirs.errors {
-            return Verdict::Skip("a bug of the TypeScript compiler: a variable refused the name of a def is assigned all the same");
+            return Verdict::Skip("a bug of the TypeScript compiler: a variable refused its name is assigned all the same");
         }
         // What the TypeScript compiler proves of a ranged integer decides
         // what both say of one

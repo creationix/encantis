@@ -1244,6 +1244,10 @@ impl<'a> Checker<'a> {
                     return Expr::error(span);
                 }
                 if !self.settle(&mut literal, ty) {
+                    // (a part of it refused: of constants alone, the same)
+                    if self.is_constant(&other) {
+                        self.refused_parts.push(span);
+                    }
                     return typed(span);
                 }
                 let other = self.agreed(other, ty);
@@ -1487,6 +1491,16 @@ impl<'a> Checker<'a> {
             self.unsupported(span, "a cast of this type");
             return Expr::error(span);
         }
+        // A float known here that is no value of the integer type traps
+        // where the cast runs (reference 2.10): nothing is reached past it
+        if how == ast::Conversion::To && self.types().is_float(from) {
+            if let (Some((least, most)), Some(Const::Float(f))) = (self.types().int_range(to), self.constant_value(&value)) {
+                let (least, most) = (BigInt::from(least), BigInt::from(most));
+                if !BigInt::from_f64(f.value.trunc()).is_some_and(|n| least <= n && n <= most) {
+                    self.trapped = true;
+                }
+            }
+        }
         let written = value.span.text(self.source).to_string();
         match cast_rule(self.types(), from, to, how, &written) {
             // (a cast to the type a value has is the value as it is)
@@ -1576,6 +1590,8 @@ impl<'a> Checker<'a> {
     /// A call of the one function of a name. `receiver`: the call is
     /// written `x.f(a)`, and `x`, which is its first argument, is checked.
     fn call_func(&mut self, id: hir::FuncId, name: &ast::Name, receiver: Option<Expr>, args: &[ast::Arg], span: Span) -> Expr {
+        // (a method call is where its receiver starts)
+        let starts = receiver.as_ref().map_or(span.start, |receiver| receiver.span.start);
         if !args.iter().all(|a| a.name.is_none() && a.value.is_some()) {
             self.error(span.start, format!("'{}' takes positional arguments", name.text));
             return Expr::error(span);
@@ -1609,7 +1625,7 @@ impl<'a> Checker<'a> {
         self.nested_call(id, span.start);
         let caller = self.cx.id.0 as usize;
         if self.funcs[id.0 as usize].inline && caller < self.funcs.len() {
-            self.funcs[caller].calls.push((id, name.span.start));
+            self.funcs[caller].calls.push((id, starts));
         }
         if params.len() != got || values.iter().any(Expr::is_error) || result == TyId::ERROR {
             return Expr { kind: ExprKind::Error, ty: is(result), span };
@@ -2002,8 +2018,10 @@ impl<'a> Checker<'a> {
     /// `if` is the values of its branches: each of them takes the type.
     fn joined(&mut self, mut value: Expr, ty: TyId) -> Expr {
         let other = matches!(value.ty, Ty::Is(have) if have != ty && have != TyId::ERROR);
+        // (an `if` with a type written on it is one value)
+        let plain = value.span.text(self.source).trim_end_matches([')', ' ', '\n']).ends_with('}');
         let ExprKind::If { branches, otherwise: Some(otherwise) } = &mut value.kind else { return self.coerce(value, ty, "") };
-        if !other {
+        if !other || !plain {
             return self.coerce(value, ty, "");
         }
         let mut refused = false;

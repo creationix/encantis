@@ -292,9 +292,11 @@ spec/generics.md f4ba75422298c97d
 spec/generics.md f8bb977daa81f900
 spec/scalars.md 0017179a7b81dd3d
 spec/scalars.md 001a36f3585adc07
+spec/scalars.md 0026c048d8345bbf
 spec/scalars.md 0078af404baa950d
 spec/scalars.md 010ac7041d3d9d6d
 spec/scalars.md 01734de2c7b2c2d0
+spec/scalars.md 01ba0465cce5eaf8
 spec/scalars.md 01c5136ca86d6a0e
 spec/scalars.md 01dd5da7b6f7cab4
 spec/scalars.md 0237270a288e09cd
@@ -313,6 +315,7 @@ spec/scalars.md 06f0b7b61737f077
 spec/scalars.md 0735d145d2b76e75
 spec/scalars.md 0751034b6b9d7c54
 spec/scalars.md 0769b6b3d9754047
+spec/scalars.md 078b4341e0e68a68
 spec/scalars.md 07b482ddd35b7530
 spec/scalars.md 080f8a12fc32f872
 spec/scalars.md 0827695f4d0c1862
@@ -324,6 +327,7 @@ spec/scalars.md 099ef5be6d0f7f32
 spec/scalars.md 0a2480140adcd420
 spec/scalars.md 0a2f8686584fb3ad
 spec/scalars.md 0a43571f0c339980
+spec/scalars.md 0a53cde293ee0313
 spec/scalars.md 0af234668507905d
 spec/scalars.md 0bfc848e4693c7c0
 spec/scalars.md 0c18ab3db0188e53
@@ -380,6 +384,7 @@ spec/scalars.md 1e78642f062435ff
 spec/scalars.md 1fba6795f64c569b
 spec/scalars.md 1fe701542c74510c
 spec/scalars.md 2056ba0198cf346c
+spec/scalars.md 208680cd4fd0c336
 spec/scalars.md 20dfbdbe23340c65
 spec/scalars.md 222c3f0814bbcddd
 spec/scalars.md 22dda30e773db1cf
@@ -468,6 +473,7 @@ spec/scalars.md 3e04280ba3cf11fb
 spec/scalars.md 3e18efdefd4ba8ac
 spec/scalars.md 3e402ed5918f701d
 spec/scalars.md 3eae642b114e4afc
+spec/scalars.md 3ee0e300c176ac70
 spec/scalars.md 3f366d04a97f9b72
 spec/scalars.md 3ff38d6d76dfa9b2
 spec/scalars.md 407c723cfd750729
@@ -503,6 +509,7 @@ spec/scalars.md 490bc9f5b4a04422
 spec/scalars.md 4a2b1f10b62b335d
 spec/scalars.md 4a55b0068a36ea56
 spec/scalars.md 4a8d03683893fdf3
+spec/scalars.md 4a9c000671aa2932
 spec/scalars.md 4b11f5bf3c9318e9
 spec/scalars.md 4b83c8a73e67e899
 spec/scalars.md 4c0c630b76c5fc66
@@ -541,6 +548,7 @@ spec/scalars.md 54e9a107ac131ca2
 spec/scalars.md 54ea5b6770ef8403
 spec/scalars.md 55446abad96b3ed8
 spec/scalars.md 55547fbc2d918212
+spec/scalars.md 55964dae71fdc019
 spec/scalars.md 55bdfea704f9a153
 spec/scalars.md 55f72a3d8b3c2d80
 spec/scalars.md 565683ea8de0a14a
@@ -575,6 +583,7 @@ spec/scalars.md 5d2b0812bd4a41bf
 spec/scalars.md 5da6294726eda812
 spec/scalars.md 5f304f263e4aef99
 spec/scalars.md 60029ff11a21a3da
+spec/scalars.md 6119a111c5fc9d97
 spec/scalars.md 61f26e7ae7dd1e40
 spec/scalars.md 61f2efb25cc44a5e
 spec/scalars.md 6215f0a02ebe024f
@@ -614,6 +623,7 @@ spec/scalars.md 71a825cdeb9b0b61
 spec/scalars.md 7256cdf5d748c9f7
 spec/scalars.md 726d33937520ead4
 spec/scalars.md 72cde638332d6b6d
+spec/scalars.md 72f75d1536b5ec42
 spec/scalars.md 7322eb0faa5072dd
 spec/scalars.md 73cdfe290ec04856
 spec/scalars.md 73de8e63fc64c3ae
@@ -636,6 +646,7 @@ spec/scalars.md 77f59b339e5ab604
 spec/scalars.md 7836f01f876cf72c
 spec/scalars.md 78819571b9ecf37a
 spec/scalars.md 7887f00e0036d01a
+spec/scalars.md 78c6eef316c31003
 spec/scalars.md 793eb9b377338d8a
 spec/scalars.md 796a4cc9312df465
 spec/scalars.md 7a284ec386d2d3f6
@@ -667,6 +678,7 @@ spec/scalars.md 841d5c380a4a3ff5
 spec/scalars.md 84304bf7de780179
 spec/scalars.md 8476873c8e313e45
 spec/scalars.md 84e21b2065857fac
+spec/scalars.md 8513c37f9b77f0cd
 spec/scalars.md 8585a8d1f95a1053
 spec/scalars.md 85996ddeaa2a7b5e
 spec/scalars.md 85c99aa72e0d2731
@@ -721,6 +733,7 @@ spec/scalars.md 985f14dc7423bcf6
 spec/scalars.md 989899fb24198a71
 spec/scalars.md 98a61ede83497758
 spec/scalars.md 996dc41affdb08fe
+spec/scalars.md 99c2c1ffb9dbaac9
 spec/scalars.md 9c8feb782e97dcb5
 spec/scalars.md 9c928fb5d92cc322
 spec/scalars.md 9ce1b66b26d41db9
@@ -802,10 +815,12 @@ spec/scalars.md b96b269f0ab5d0e4
 spec/scalars.md b9f8a1d1906161de
 spec/scalars.md b9fbb008081bbbcd
 spec/scalars.md ba11639c5d412127
+spec/scalars.md bb26482d81179403
 spec/scalars.md bb2998f34e4f6490
 spec/scalars.md bc285efacdb5fc61
 spec/scalars.md bc7180828a2a628a
 spec/scalars.md bd0c835de33cb5a1
+spec/scalars.md bd1d486e6ad49851
 spec/scalars.md bd2b18600bc81dd0
 spec/scalars.md bd4b9bfb7e5c48e2
 spec/scalars.md bd7933c43a2d4749
@@ -864,6 +879,7 @@ spec/scalars.md cc93a5cee04e3ae3
 spec/scalars.md cc93de5917b7600f
 spec/scalars.md ccccdf9731e29803
 spec/scalars.md cce87ac21cadcf40
+spec/scalars.md ccf0eacc5f562861
 spec/scalars.md cd6056a5a9ca702c
 spec/scalars.md ce21ad6062ee8777
 spec/scalars.md ceb06ec7140af290
@@ -871,6 +887,7 @@ spec/scalars.md cecd57a77ac68697
 spec/scalars.md cfc1f034389cdceb
 spec/scalars.md cffaac499732eaa5
 spec/scalars.md d0bd0e52aa3363ce
+spec/scalars.md d10a3880297bc926
 spec/scalars.md d1ed55610a1f4c15
 spec/scalars.md d208d8efe9ef462f
 spec/scalars.md d247dbc3fa17e5cf
@@ -952,10 +969,12 @@ spec/scalars.md e9704229f388572e
 spec/scalars.md e9816462bb8b93ab
 spec/scalars.md ea1f77403c101acd
 spec/scalars.md ea8d79da73acf574
+spec/scalars.md ec4f409e1f0bb436
 spec/scalars.md ec7b037b4fdf7b9b
 spec/scalars.md ecb4f2720738d46b
 spec/scalars.md ecbb4f106fe997ef
 spec/scalars.md ed193a408f83764f
+spec/scalars.md ede24fd448f53194
 spec/scalars.md ee07a1bdcb88182d
 spec/scalars.md ee40b8a8e96a6449
 spec/scalars.md ee53c67747223fb4

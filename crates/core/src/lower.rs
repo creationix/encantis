@@ -396,7 +396,8 @@ impl<'a> FuncLower<'a> {
         for capture in self.func.captures.iter().filter(|c| c.written) {
             results.extend(types.val_type(self.func.locals[capture.local.0 as usize].ty));
         }
-        let mut body = self.body(!results.is_empty());
+        let own = types.val_type(self.func.result).is_some();
+        let mut body = self.body(own, !own);
         // The locals in their order, and the body with their numbers. A
         // local a builtin set aside and did not need is not one, nor is one
         // of a body put in that nothing uses.
@@ -477,8 +478,10 @@ impl<'a> FuncLower<'a> {
     }
 
     /// The body of the function being written: its statements, its deferred
-    /// calls where it ends, and what it gives back. `gives`: it has results.
-    fn body(&mut self, gives: bool) -> Vec<Instr> {
+    /// calls where it ends, and what it gives back. `gives`: it has results
+    /// of its own. `back`: the variables it writes go back where it ends,
+    /// though nothing reaches there (what a function with no result ends in).
+    fn body(&mut self, gives: bool, back: bool) -> Vec<Instr> {
         let func = self.func;
         let mut body = Vec::new();
         let stmts = &func.body;
@@ -502,7 +505,7 @@ impl<'a> FuncLower<'a> {
         }
         if !exits(stmts) {
             self.run_deferred(1, &mut body);
-            if func.ends {
+            if func.ends || back {
                 self.give_back(&mut body);
             }
         }
@@ -566,7 +569,7 @@ impl<'a> FuncLower<'a> {
             });
         }
         let result = self.val_type(callee.result);
-        code.extend(self.body(result.is_some()));
+        code.extend(self.body(result.is_some(), false));
         self.depth -= 1;
         self.func = func;
         self.locals = was_locals;
@@ -787,10 +790,13 @@ impl<'a> FuncLower<'a> {
     fn branch(&mut self, label: String, blocks: usize, when: &Option<Expr>, out: &mut Vec<Instr>) {
         // (the deferred calls are written before the condition)
         let mut then = Vec::new();
+        // (a deferred call that comes to nothing is one all the same,
+        // unless it is a constant)
+        let deferred = self.deferred[blocks..].iter().flatten().any(|call| !matches!(call.kind, ExprKind::Const(_)));
         self.run_deferred(self.deferred.len() - blocks, &mut then);
         let cond = when.as_ref().map(|cond| self.kept(cond));
         match cond {
-            Some(cond) if then.is_empty() => out.push(Instr::BrIf(label, Box::new(cond))),
+            Some(cond) if !deferred => out.push(Instr::BrIf(label, Box::new(cond))),
             Some(cond) => {
                 then.push(Instr::Br(label));
                 out.push(Instr::If { label: None, result: None, cond: Box::new(cond), then, otherwise: Vec::new() });
