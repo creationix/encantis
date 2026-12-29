@@ -339,7 +339,7 @@ impl<'a> Checker<'a> {
             return TyId::ERROR;
         }
         let len = match Self::number_of(&value) {
-            _ if value.is_error() => {
+            _ if value.is_error() || value.refused() => {
                 // (what is wrong in it is said already, but for a
                 // parameter it names)
                 if std::mem::take(&mut self.unsaid) {
@@ -951,6 +951,17 @@ impl<'a> Checker<'a> {
                 }
                 None => false,
             },
+        }
+    }
+
+    /// Whether each number of a value is a constant (`constant_values`,
+    /// with none written out: the value may have no type that holds it yet).
+    pub fn constants_alone(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Tuple { parts, .. } => parts.iter().all(|part| self.constants_alone(part)),
+            ExprKind::Repeat(element, _) => self.constants_alone(element),
+            ExprKind::Convert(_, inner) if matches!(e.ty, Ty::Is(ty) if self.is_compound(ty)) => self.constants_alone(inner),
+            _ => self.constant_value(e).is_some(),
         }
     }
 
@@ -1823,7 +1834,7 @@ impl<'a> Checker<'a> {
 
     /// The variables of a pattern whose value is refused: each is known,
     /// so that its uses say nothing more.
-    fn refused_pattern(&mut self, pattern: &'a ast::Pattern) {
+    pub fn refused_pattern(&mut self, pattern: &'a ast::Pattern) {
         match &pattern.kind {
             PatternKind::Name(name) => {
                 self.bind_part(name, TyId::ERROR);

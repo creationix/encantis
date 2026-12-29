@@ -139,6 +139,12 @@ impl Expr {
         self.ty == Ty::Is(TyId::ERROR)
     }
 
+    /// Whether it is refused, with what is wrong said: also one that has
+    /// the type written on it all the same.
+    pub fn refused(&self) -> bool {
+        matches!(self.kind, ExprKind::Error | ExprKind::AtFloat)
+    }
+
     /// The number an expression is known to be where the program is
     /// compiled, and whether nothing has to run for it (`ExprKind::Known`).
     /// Each expression has its number at hand: none is computed again
@@ -151,6 +157,7 @@ impl Expr {
             // (the length of what is computed first)
             ExprKind::After(_, second) => second.known().map(|(number, _)| (number, false)),
             ExprKind::Error
+            | ExprKind::AtFloat
             | ExprKind::Local(_)
             | ExprKind::Global(_)
             | ExprKind::Neg(_)
@@ -189,6 +196,9 @@ impl Expr {
 pub enum ExprKind {
     /// Refused: an error was reported for it.
     Error,
+    /// An operator refused for an integer at a float: the float is the type
+    /// the operand next to it meets, and no place takes it
+    AtFloat,
     Const(Const),
     Local(LocalId),
     Global(GlobalId),

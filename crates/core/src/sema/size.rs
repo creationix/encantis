@@ -791,6 +791,6 @@ fn find_in_expr(e: &Expr, finals: &mut Finals) {
                 find_in_block(block, finals);
             }
         }
-        ExprKind::Error | ExprKind::Size(_) | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) => {}
+        ExprKind::Error | ExprKind::AtFloat | ExprKind::Size(_) | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) => {}
     }
 }

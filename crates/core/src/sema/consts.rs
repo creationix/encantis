@@ -6,7 +6,7 @@
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
 
-use super::hir::{Conversion, Expr, ExprKind};
+use super::hir::{Builtin, Conversion, Expr, ExprKind};
 use super::types::{TyId, TyKind, Types};
 use crate::syntax::ast::BinOp;
 
@@ -55,6 +55,22 @@ impl Float {
     /// The number as a message shows it.
     pub fn show(&self) -> String {
         show_f64(self.value)
+    }
+}
+
+/// A float as a program writes it: `0.0`, `2.5`, `1.0e300`.
+pub fn written_f64(value: f64) -> String {
+    if !value.is_finite() {
+        return show_f64(value);
+    }
+    let text = if value == 0.0 && value.is_sign_negative() { "-0".to_string() } else { show_f64(value).replace("e+", "e") };
+    // (a whole number has its `.0`, before an exponent too)
+    let digits =
+        text.trim_start_matches('-').chars().take_while(char::is_ascii_digit).count() + (text.len() - text.trim_start_matches('-').len());
+    if text[digits..].is_empty() || text[digits..].starts_with('e') {
+        format!("{}.0{}", &text[..digits], &text[digits..])
+    } else {
+        text
     }
 }
 
@@ -167,6 +183,14 @@ impl LitSet {
         match self {
             LitSet::Ints(v) => format!("int({})", v.iter().map(BigInt::to_string).collect::<Vec<_>>().join("|")),
             LitSet::Floats(v) => format!("float({})", v.iter().map(Float::show).collect::<Vec<_>>().join("|")),
+        }
+    }
+
+    /// The values as a program writes them: `300`, `2.0`, `1.5|-0.0`
+    pub fn show_written(&self) -> String {
+        match self {
+            LitSet::Ints(_) => self.show_values(),
+            LitSet::Floats(v) => v.iter().map(|f| written_f64(f.value)).collect::<Vec<_>>().join("|"),
         }
     }
 
@@ -321,7 +345,9 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
         ExprKind::Known { .. } => e.number(),
         ExprKind::Neg(a) => match value(a)? {
             Const::Float(f) => Some(Const::Float(Float::computed(-f.value))),
-            _ => None,
+            // (an integer that is no constant by itself: a bool counted)
+            Const::Int(v) => Some(Const::Int(-v)),
+            Const::Bool(_) => None,
         },
         ExprKind::Binary(op, a, b) => match (value(a)?, value(b)?) {
             (Const::Float(x), Const::Float(y)) => {
@@ -340,17 +366,35 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
                 };
                 Some(Const::Float(Float::computed(computed)))
             }
-            // (integers are computed where the tree is made: `Known`)
+            // (integers too: a step on a number that is computed where the
+            // program runs, a cast of float arithmetic)
+            (Const::Int(x), Const::Int(y)) => int_op(*op, &x, &y).ok().map(Const::Int),
             _ => None,
         },
         ExprKind::Convert(how, a) => convert(*how, &value(a)?, a.ty(), e.ty()),
+        // (these pick one of their operands, or its sign: nothing is rounded)
+        ExprKind::Builtin(builtin @ (Builtin::Min | Builtin::Max), operands) => match (value(&operands[0])?, value(&operands[1])?) {
+            (Const::Int(x), Const::Int(y)) => Some(Const::Int(if (*builtin == Builtin::Min) == (x < y) { x } else { y })),
+            (Const::Float(x), Const::Float(y)) => {
+                Some(Const::Float(Float::computed(float_min_max(*builtin == Builtin::Min, x.value, y.value))))
+            }
+            _ => None,
+        },
+        ExprKind::Builtin(Builtin::Abs, operands) => match value(&operands[0])? {
+            Const::Int(x) => Some(Const::Int(x.abs())),
+            Const::Float(x) => Some(Const::Float(Float::computed(x.value.abs()))),
+            Const::Bool(_) => None,
+        },
+        ExprKind::Builtin(Builtin::Copysign, operands) => match (value(&operands[0])?, value(&operands[1])?) {
+            (Const::Float(x), Const::Float(y)) => Some(Const::Float(Float::computed(x.value.copysign(y.value)))),
+            _ => None,
+        },
         // A part of a literal of numbers alone is its number where the
         // tree is made; what is left runs, or is no one number
         ExprKind::Part { .. } | ExprKind::After(..) | ExprKind::Tuple { .. } | ExprKind::Repeat(..) => None,
-        ExprKind::Error | ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Call(..) | ExprKind::Builtin(..) | ExprKind::If { .. } => {
-            None
-        }
-        // (integers and bools are computed where the tree is made)
+        ExprKind::Error | ExprKind::AtFloat | ExprKind::Local(_) | ExprKind::Global(_) => None,
+        ExprKind::Call(..) | ExprKind::Builtin(..) | ExprKind::If { .. } => None,
+        // (what gives a bool is computed where the tree is made, or runs)
         ExprKind::Complement(_)
         | ExprKind::Not(_)
         | ExprKind::ShrExact(..)
@@ -360,11 +404,15 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
     }
 }
 
-/// `min` or `max` of two floats, as the wasm instruction gives it: a NaN
+/// `min` or `max` of two floats, as the wasm instruction gives it: the NaN
 /// where either is one, and of the two zeros the negative one is less.
 pub fn float_min_max(min: bool, x: f64, y: f64) -> f64 {
-    if x.is_nan() || y.is_nan() {
-        return f64::NAN;
+    // (the NaN it is given, with its sign and its payload)
+    if x.is_nan() {
+        return x;
+    }
+    if y.is_nan() {
+        return y;
     }
     if x == y {
         // 0.0 and -0.0 compare equal

@@ -3599,4 +3599,4053 @@ a function needs a name: func name(x: T) -> R => ...
 a function needs a name: func name(x: T) -> R => ...
 ```
 
+## Operands that are no bool, and bools that are operands
+
+Each operand of `&&` and `||` is a bool, and each that is none is said. An operator says what it does not take of its left operand before its right, and a compound assignment of its variable first. A refused comparison is a bool all the same.
+
+```ents
+func f() { let v = true | 1 }
+```
+
+```errors
+mismatched operands for '|': bool and int(1) (cast one side explicitly)
+```
+
+```ents
+func f() { let v = 1 | true }
+```
+
+```errors
+mismatched operands for '|': bool and int(1) (cast one side explicitly)
+```
+
+```ents
+func f() { let v = true + true }
+```
+
+```errors
+'+' cannot be applied to bool: cast it to an integer first
+```
+
+```ents
+func f(a: i32) { let v = true + a }
+```
+
+```errors
+'+' cannot be applied to bool: cast it to an integer first
+```
+
+```ents
+func f(a: i32) { let v = true & a }
+```
+
+```errors
+mismatched operands for '&': bool and i32 (cast one side explicitly)
+```
+
+```ents
+func f(a: i32) { let v = true < a }
+```
+
+```errors
+'<' cannot be applied to bool: cast it to an integer first
+```
+
+```ents
+func f(a: i32) { let v = true == 1 }
+```
+
+```errors
+mismatched operands for '==': bool and int(1) (cast one side explicitly)
+```
+
+```ents
+func f(a: i32) { let v = true < false }
+```
+
+```errors
+'<' cannot be applied to bool: cast it to an integer first
+```
+
+```ents
+func f(a: f32) { let v = true ^ 1.5 }
+```
+
+```errors
+'^' needs integer operands, not float(1.5)
+```
+
+```ents
+func f(a: bool) { let v = a % a }
+```
+
+```errors
+'%' cannot be applied to bool: cast it to an integer first
+```
+
+```ents
+func f(a: bool) { let v = a << 1 }
+```
+
+```errors
+'<<' cannot be applied to bool: cast it to an integer first
+```
+
+```ents
+func f() { while 1 && 7:u64 { } }
+```
+
+```errors
+operand of '&&' must be bool, not int(1)
+operand of '&&' must be bool, not u64
+```
+
+```ents
+func f(a: i32, b: f32) -> bool => a || b
+```
+
+```errors
+operand of '||' must be bool, not i32
+operand of '||' must be bool, not f32
+```
+
+```ents
+func f(a: i32, b: bool) -> bool => b && a
+```
+
+```errors
+operand of '&&' must be bool, not i32
+```
+
+```ents
+func f(g: bool) {
+  let v: i64
+  if g || v { }
+}
+```
+
+```errors
+operand of '||' must be bool, not i64
+'v' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func f(g: bool) {
+  let v: i64
+  let w = v + 1.5
+  let x: bool = 1
+}
+```
+
+```errors
+float literal 1.5 meets i64: write v to f64
+cannot assign int(1) to bool
+'v' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func f(a: f32) { a ^= ~a }
+```
+
+```errors
+'^' needs integer operands, not f32
+'~' needs an integer, not f32
+```
+
+```ents
+func f(a: f32) { a ^= 1 }
+```
+
+```errors
+'^' needs integer operands, not f32
+```
+
+```ents
+func f(a: f32) { a ^= (9:u32) as u8 >> 3 }
+```
+
+```errors
+'^' needs integer operands, not f32
+```
+
+```ents
+func f(a: f32, b: i32) { a %= b }
+```
+
+```errors
+'%' needs integer operands, not f32
+```
+
+```ents
+func f(a: f64) { a &= 1.5 }
+```
+
+```errors
+'&' needs integer operands, not f64
+```
+
+```ents
+func f(a: f64) { a <<= 1 }
+```
+
+```errors
+'<<' needs integer operands, not f64
+```
+
+```ents
+func f(a: i32) { a <<= 1.5 }
+```
+
+```errors
+'<<=' needs an integer count, not float(1.5)
+```
+
+```ents
+func f(a: bool) { a += 1 }
+```
+
+```errors
+'+' cannot be applied to bool: cast it to an integer first
+```
+
+```ents
+func f(a: f64) { let v = (a + 1.0) within u8 }
+```
+
+```errors
+(a + 1.0) within u8 on an f64 has no wasm instruction: saturate to 32 bits, then to u8's range, min((a + 1.0) within u32, 255) as u8
+```
+
+```ents
+func f(a: f64) { let v = a within u8 }
+```
+
+```errors
+a within u8 on an f64 has no wasm instruction: saturate to 32 bits, then to u8's range, min(a within u32, 255) as u8
+```
+
+```ents
+func f(a: f64) { let v = (a) within u8 }
+```
+
+```errors
+(a) within u8 on an f64 has no wasm instruction: saturate to 32 bits, then to u8's range, min((a) within u32, 255) as u8
+```
+
+```ents
+func f(a: f64) { let v = sqrt(a) within i8 }
+```
+
+```errors
+sqrt(a) within i8 on an f64 has no wasm instruction: saturate to 32 bits, then to i8's range, max(min(sqrt(a) within i32, 127), -128) as i8
+```
+
+```ents
+func f(a: f64) { let v = 1.5 within i16 }
+```
+
+```errors
+1.5 within i16 on an f64 has no wasm instruction: saturate to 32 bits, then to i16's range, max(min(1.5 within i32, 32767), -32768) as i16
+```
+
+```ents
+func f(a: f64) { let v = -a within i16 }
+```
+
+```errors
+a within i16 on an f64 has no wasm instruction: saturate to 32 bits, then to i16's range, max(min(a within i32, 32767), -32768) as i16
+```
+
+## Constant bools, and an `if` that is a statement
+
+Two constant bools under `&`, `|` and `^` are one constant. An `if` in parentheses that is a statement is the statement: its branches give no value.
+
+```ents
+func f() -> bool => true ^ true
+```
+
+```ents
+func f() -> bool => true & false
+```
+
+```ents
+func f() -> bool => false | false
+```
+
+```ents
+func f() -> bool => true == false
+```
+
+```ents
+func f() -> bool => true != false
+```
+
+```ents
+func f() -> bool => !true
+```
+
+```ents
+func f() -> bool => !(true ^ false)
+```
+
+```ents
+func f() -> bool => !true ^ false
+```
+
+```ents
+func f() -> bool => true && false
+```
+
+```ents
+func f() -> bool => 1 < 2
+```
+
+```ents
+func f() -> bool => 1:u8 < 2:u8
+```
+
+```ents
+func f() -> bool => (true ^ true) == (1 < 2)
+```
+
+```ents
+func f() -> bool => (true && true) ^ true
+```
+
+```ents
+func f(a: bool) -> bool => a ^ (true ^ true)
+```
+
+```ents
+func f() -> i32 => (true ^ true) to i32
+```
+
+```ents
+func f() -> i32 => true to i32
+```
+
+```ents
+func f() -> u8 => (false | true) as u8
+```
+
+```ents
+def k = true ^ false
+func f() -> bool => k
+```
+
+```ents
+global g = true ^ false
+func f() -> bool => g
+```
+
+```ents
+global g = !true
+func f() -> bool => g
+```
+
+```errors
+global initializer must be a compile-time constant
+```
+
+```ents
+global g = 1 < 2
+func f() -> bool => g
+```
+
+```errors
+global initializer must be a compile-time constant
+```
+
+```ents
+global g = true && false
+func f() -> bool => g
+```
+
+```errors
+global initializer must be a compile-time constant
+```
+
+```ents
+global g = true == false
+func f() -> bool => g
+```
+
+```errors
+global initializer must be a compile-time constant
+```
+
+```ents
+func f() -> i32 {
+  (if true { 1 } else { 7 })
+  return 1
+}
+```
+
+```ents
+func f() -> i32 {
+  (if true { 1:u32 } else { 4294967295 })
+  return 1
+}
+```
+
+```errors
+4294967295 doesn't fit i32
+```
+
+```ents
+func f(a: i32, b: f32) -> i32 {
+  (if true { a } else { b })
+  return 1
+}
+```
+
+```ents
+func g() -> i32 => 1
+func f(a: i32, b: f32) -> i32 {
+  (if true { g() } else { g() + 1 })
+  return 1
+}
+```
+
+```ents
+func f(a: i32, b: f32) -> i32 {
+  ((if true { a } else { b }))
+  return 1
+}
+```
+
+```ents
+func f(a: i32) -> i32 {
+  (if true { a } else { 2 }) + 1
+  return 1
+}
+```
+
+```ents
+func f(a: i32) -> i32 {
+  1 + 2
+  (a)
+  a + 1
+  return 1
+}
+```
+
+```ents
+func f(a: i32) -> i32 {
+  defer abs(if a > 1 { 1 } else { 2 })
+  return 1
+}
+```
+
+```ents
+func f(a: i32) {
+  (if a > 1 { 1 } else { 2.5 })
+}
+```
+
+## A second declaration of a name, and a variable with no value
+
+The body of a second function of a name and the value of a second def are checked as the first are. What is wrong with an exported declaration is said where the declaration is. A variable read with no value is said after what else is wrong in its body, and once.
+
+```ents
+export func e() -> u32 { }
+```
+
+```errors
+a block body returns with 'return x'; for a single expression write '=> x'
+```
+
+```ents
+export "x" func e() -> u32 { }
+```
+
+```errors
+a block body returns with 'return x'; for a single expression write '=> x'
+```
+
+```ents
+global g: bool = true
+export global g: bool = true
+```
+
+```errors
+'g' is already declared
+```
+
+```ents
+func f() -> f64 => 1.0
+export "xf" func f() -> f64 => 1
+```
+
+```errors
+'f' is already declared (first declared at 1:6)
+integer literal at f64: write 1.0
+```
+
+```ents
+func f() -> f64 => 1.0
+func f() -> f64 => 1
+```
+
+```errors
+'f' is already declared (first declared at 1:6)
+integer literal at f64: write 1.0
+```
+
+```ents
+func f(a: i32) -> i32 => a
+func f(a: i32) -> i32 { let v: bool = a }
+func g() -> i32 => f(1)
+```
+
+```errors
+'f' is already declared (first declared at 1:6)
+cannot assign i32 to bool
+a block body returns with 'return x'; for a single expression write '=> x'
+```
+
+```ents
+global g: bool = true
+global g: bool = 1
+func f() -> bool => g
+```
+
+```errors
+'g' is already declared
+```
+
+```ents
+def g = 1
+def g = 1.5 + 1
+func f() -> i32 => g
+```
+
+```errors
+'g' is already declared
+integer and float literals do not mix: write 1.0
+```
+
+```ents
+export func e() -> u32 => 1
+export "e" func e2() -> u32 => 1
+```
+
+```errors
+export name 'e' is used twice: give one an explicit name, as in export "e_2" func e2(...)
+```
+
+```ents
+export "test:x" func e() -> u32 => 1
+```
+
+```errors
+export name 'test:x' begins with 'test:', which the test build gives its tests: give it another name
+```
+
+```ents
+export func u8() -> u32 => 1
+```
+
+```errors
+'u8' is a primitive type's name: a function cannot take it
+```
+
+```ents
+export global g: u32 = 1.5
+```
+
+```errors
+cannot assign float(1.5) to u32
+```
+
+```ents
+func f() -> u32 => 1
+export global g: u32 = f()
+```
+
+```errors
+global initializer must be a compile-time constant
+```
+
+```ents
+export inline func e(a: i32) -> i32 { }
+```
+
+```errors
+a block body returns with 'return x'; for a single expression write '=> x'
+```
+
+```ents
+test "t" {
+  let v: i64
+  let w = v + 1.5
+  let x: bool = 1
+}
+```
+
+```errors
+float literal 1.5 meets i64: write v to f64
+cannot assign int(1) to bool
+'v' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func f() -> i32 {
+  let v: i64
+  func n() -> i64 {
+    let w: i64
+    let z: bool = 1
+    return w + v
+  }
+  let x: bool = 1
+  return 1
+}
+```
+
+```errors
+cannot assign int(1) to bool
+'w' may be unassigned here: assign it on every path before reading it
+cannot assign int(1) to bool
+'v' may be unassigned here: a nested function captures it where the function is declared, so assign it before that
+```
+
+```ents
+func f() -> (r: i32) {
+  let v: i64
+  let x: bool = 1
+  return when v > 1
+  let y: bool = 2
+}
+```
+
+```errors
+cannot assign int(1) to bool
+cannot assign int(2) to bool
+'v' may be unassigned here: assign it on every path before reading it
+'r' may be unassigned here: assign it on every path before returning
+```
+
+```ents
+func g(a: i64) { }
+func f() {
+  let v: i64
+  defer g(v)
+  let x: bool = 1
+}
+```
+
+```errors
+cannot assign int(1) to bool
+'v' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func f(a: bool) -> i64 => if a { 1.5 } else { 1 }
+```
+
+```errors
+integer and float literals do not mix: write 1.0
+```
+
+```ents
+global g: i32 = h
+global h: i32 = 1
+```
+
+```errors
+unknown identifier 'h'
+```
+
+```ents
+global g1: u32 = g9
+func f4() -> i8 => 1
+```
+
+```errors
+unknown identifier 'g9'
+```
+
+```ents
+global g1: u32 = 1
+global g2: u32 = g3
+func f4() -> i8 => 1
+```
+
+```errors
+unknown identifier 'g3' — did you mean 'g1'?
+```
+
+```ents
+def k1 = 1
+def k2 = k3
+func f4() -> i8 => 1
+```
+
+```errors
+unknown identifier 'k3' — did you mean 'k1'?
+```
+
+```ents
+def k1 = 1
+def k2 = f5
+func f4() -> i8 => 1
+```
+
+```errors
+unknown identifier 'f5' — did you mean 'k1'?
+```
+
+```ents
+global g1: u32 = 1
+func f4() -> u32 => g2
+```
+
+```errors
+unknown identifier 'g2' — did you mean 'g1'?
+```
+
+```ents
+func f4() -> u32 => f5()
+```
+
+```errors
+unknown identifier 'f5' — did you mean 'f4'?
+```
+
+```ents
+func f4() -> u32 => 1
+global g1: u32 = f5()
+```
+
+```errors
+unknown identifier 'f5' — did you mean 'f4'?
+```
+
+```ents
+func f4() -> u32 => 1
+global g1: u32 = f4
+```
+
+```errors
+'f4' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter
+```
+
+## The name an unknown one is like
+
+A constant is offered no function declared below it.
+
+```ents
+func f4() -> u32 => 1
+global g1: u32 = f5()
+```
+
+```errors
+unknown identifier 'f5' — did you mean 'f4'?
+```
+
+```ents
+func f4() -> u32 => 1
+global g1: u32 = f5
+```
+
+```errors
+unknown identifier 'f5' — did you mean 'f4'?
+```
+
+```ents
+func f4() -> u32 => 1
+def k1 = f5
+```
+
+```errors
+unknown identifier 'f5' — did you mean 'f4'?
+```
+
+```ents
+global g1: u32 = 1
+def k1 = g2
+```
+
+```errors
+unknown identifier 'g2' — did you mean 'g1'?
+```
+
+```ents
+def k1 = 1
+global g1: u32 = k2
+```
+
+```errors
+unknown identifier 'k2' — did you mean 'k1'?
+```
+
+```ents
+global g2: u32 = 1
+global g1: u32 = g3
+```
+
+```errors
+unknown identifier 'g3' — did you mean 'g2'?
+```
+
+```ents
+global g1: u32 = g3
+global g2: u32 = 1
+```
+
+```errors
+unknown identifier 'g3'
+```
+
+```ents
+def k1 = k3
+def k2 = 1
+```
+
+```errors
+unknown identifier 'k3'
+```
+
+```ents
+test "t" {
+  def k1 = f5
+  func f4() { }
+}
+```
+
+```errors
+unknown identifier 'f5'
+```
+
+```ents
+func f4() -> u32 => 1
+global g1: u32 = f5(1) + 1
+func f6() -> u32 => g2
+```
+
+```errors
+unknown identifier 'f5' — did you mean 'f4'?
+unknown identifier 'g2' — did you mean 'g1'?
+```
+
+## Builtins of constants
+
+`min`, `max`, `abs` and `copysign` of constants are one constant, also where a float is computed among them or a bool is converted.
+
+```ents
+func f() -> f64 => sqrt(4.0:f64 + 5.0)
+```
+
+```ents
+func f() -> f64 => sqrt(4.0)
+```
+
+```ents
+func f() -> f32 => ceil(1.5:f32 * 1.5)
+```
+
+```ents
+func f() -> f32 => floor(1.5:f32 * 1.5)
+```
+
+```ents
+func f() -> f64 => trunc(1.5:f64 * 1.5)
+```
+
+```ents
+func f() -> f64 => nearest(1.5:f64 * 1.5)
+```
+
+```ents
+func f() -> f64 => nearest(2.5)
+```
+
+```ents
+func f() -> i32 => abs(3:i32 - 5)
+```
+
+```ents
+func f() -> i32 => abs(-5:i32)
+```
+
+```ents
+func f() -> i32 => min(3:i32 * 2, 5)
+```
+
+```ents
+func f(a: i32) -> i32 => max(3:i32 * 2, a)
+```
+
+```ents
+func f() -> u8 => clz(1:u32 + 2)
+```
+
+```ents
+func f() -> u8 => clz(8)
+```
+
+```ents
+func f() -> u8 => ctz(8:u64)
+```
+
+```ents
+func f() -> u8 => popcnt(255:u16)
+```
+
+```ents
+func f() -> u64 => mul_hi(4:u64, 5:u64 + 1)
+```
+
+```ents
+def k = 2.5:f32 * 2.0
+func f() -> f32 => min(k, 1.0)
+```
+
+```ents
+global g = min(2.5:f32 * 2.0, 1.0)
+func f() -> f32 => g
+```
+
+```ents
+func f() -> f32 => 2.5:f32 * 2.0 + 1.0
+```
+
+```ents
+func f() -> f32 => -(2.5:f32 * 2.0)
+```
+
+```ents
+func f() -> f64 => (2.5:f32 * 2.0) to f64
+```
+
+```ents
+func f() -> i32 => (2.5:f32 * 2.0) to i32
+```
+
+```ents
+func f() -> f32 => abs(-(2.5:f32))
+```
+
+```ents
+func f() -> f32 => copysign(abs(2.5:f32 - 3.0), min(1.0, 2.0))
+```
+
+```ents
+global g: u8 = true as u8
+func f() -> u8 => g
+```
+
+```ents
+global g: u8 = (true as u8) + 1
+func f() -> u8 => g
+```
+
+```ents
+func f() -> f64 => (true to f64) + 1.0
+```
+
+```ents
+global g: f64 = true to f64
+func f() -> f64 => g
+```
+
+```ents
+func f() -> u8 => min(true as u8, 1)
+```
+
+## What a constant is
+
+The value of a global or a def is a constant where it is computed from constants by operators, casts and those builtins. A value refused where it is has its error, and is said to be no constant only where a cast or a comparison still gives it a type.
+
+```ents
+global g = sqrt(4.0:f64)
+```
+
+```errors
+global initializer must be a compile-time constant
+```
+
+```ents
+global g = ceil(4.5:f64)
+```
+
+```errors
+global initializer must be a compile-time constant
+```
+
+```ents
+global g = abs(-4.5:f64)
+```
+
+```ents
+global g = abs(-4:i32 + 1)
+```
+
+```ents
+global g = min(4:i32 + 1, 3)
+```
+
+```ents
+global g = copysign(4.5:f64, -1.0)
+```
+
+```ents
+global g = clz(4:u32)
+```
+
+```errors
+global initializer must be a compile-time constant
+```
+
+```ents
+global g = popcnt(4:u32 + 1)
+```
+
+```errors
+global initializer must be a compile-time constant
+```
+
+```ents
+global g = mul_hi(4:u64, 5:u64)
+```
+
+```errors
+global initializer must be a compile-time constant
+```
+
+```ents
+global g: u8 = true as u8
+```
+
+```ents
+global g: u8 = (true as u8) + 1
+```
+
+```ents
+global g: f64 = true to f64
+```
+
+```ents
+global g = -(4.5:f64 + 1.0)
+```
+
+```ents
+global g = ~(4:i32 + 1)
+```
+
+```ents
+global g = 4:i32 == 4
+```
+
+```errors
+global initializer must be a compile-time constant
+```
+
+```ents
+global g = nearest(4.5:f32)
+```
+
+```errors
+global initializer must be a compile-time constant
+```
+
+```ents
+def k = sqrt(4.0:f64)
+func f() -> f64 => k
+```
+
+```errors
+def value must be a compile-time constant
+```
+
+```ents
+def k = abs(-4.5:f64 + 1.0)
+func f() -> f64 => k
+```
+
+```ents
+def k = clz(4:u32)
+func f() -> u8 => k
+```
+
+```errors
+def value must be a compile-time constant
+```
+
+```ents
+def k = true to i32
+func f() -> i32 => k
+```
+
+```ents
+def k = 2.5:f32 * 2.0 + 1.0
+func f() -> f32 => k * k
+```
+
+```ents
+def k = (2:i32 + 3) * 2
+func f() -> i32 => k * k
+```
+
+```ents
+def k = 2.5 * 2.0 + 1.0
+func f() -> f32 => k * k
+```
+
+```ents
+def k = -(2.5:f32 * 2.0)
+func f() -> f32 => k
+```
+
+```ents
+def k = (2:u8 + 1) as u32
+func f() -> u32 => k
+```
+
+```ents
+def k = (2.5:f32 * 0.1) to f64
+func f() -> f64 => k
+```
+
+## Float constants under an operator
+
+A float operator on constants is computed where the program is compiled, and a bool converted to a float is a number there.
+
+```ents
+func f() -> f32 => min(1.0, 3.0) + -7.75:f32
+```
+
+```ents
+func f() -> f32 => 1.0 + -7.75:f32
+```
+
+```ents
+def k = 1.0 + -7.75:f32
+func f() -> bool => k > k
+```
+
+```ents
+def k = 1.0 + -7.75:f32
+func f() -> f32 => k
+```
+
+```ents
+def k = 1.0 + -7.75:f32
+func f() -> f32 => k + 1.0
+```
+
+```ents
+def k = 1.0 + -7.75:f32
+func f(a: f32) -> f32 => k + a
+```
+
+```ents
+def k = 1.0 + -7.75:f32
+func f(a: f32) -> bool => k > a
+```
+
+```ents
+func f(a: f32) -> bool => 1.0 + -7.75:f32 > a
+```
+
+```ents
+func f() -> bool => 1.0 + -7.75:f32 > 2.0 + 1.0:f32
+```
+
+```ents
+func f() -> bool => 1:i32 + 2 > 2:i32 + 1
+```
+
+```ents
+def k = 2.5:f32 * 2.0 + 1.0
+func f() -> bool => k > k
+```
+
+```ents
+func f() -> f32 => min(2.0:f32, 3.0) + 1.0
+```
+
+```ents
+func f() -> f32 => abs(2.0:f32) * 3.0
+```
+
+```ents
+func f() -> f32 => abs(2.0:f32 - 3.0) * 3.0
+```
+
+```ents
+func f() -> f32 => min(2.0:f32 + 1.0, 3.0)
+```
+
+```ents
+func f() -> f32 => min(2.0, 3.0:f32 + 1.0)
+```
+
+```ents
+func f() -> f32 => max(abs(2.0:f32 - 3.0), 0.5)
+```
+
+```ents
+func f() -> i32 => max(abs(2:i32 - 3), 5 + 1:i32)
+```
+
+```ents
+func f() -> f64 => copysign(2.0:f64 * 3.0, -1.0) + 1.0
+```
+
+```ents
+def k = true as u8
+func f() -> u8 => k
+```
+
+```ents
+func f() -> u8 => max(true as u8, 0)
+```
+
+```ents
+func f() -> f64 => abs(true to f64)
+```
+
+## A def that calls a builtin
+
+A def whose value names nothing is its value where it is named. One that calls a builtin is the number it comes to.
+
+```ents
+def k3 = min(1.0, 3.0) + -7.75:f32
+func f() -> bool => k3 > k3
+```
+
+```ents
+func f() -> bool => min(1.0, 3.0) + -7.75:f32 > min(1.0, 3.0) + -7.75:f32
+```
+
+```ents
+def k3 = min(1.0, 3.0) + -7.75:f32
+func f() -> f32 => k3
+```
+
+```ents
+func f() -> f32 => min(1.0, 3.0) + -7.75:f32
+```
+
+```ents
+func f() -> bool => min(1.0, 3.0) + -7.75:f32 > 1.0
+```
+
+```ents
+func f(a: f32) -> bool => min(1.0, 3.0) + -7.75:f32 > a
+```
+
+```ents
+func f(a: f32) -> f32 => min(1.0, 3.0) + a
+```
+
+```ents
+func f(a: f32) -> f32 => (min(1.0, 3.0) + -7.75:f32) * a
+```
+
+```ents
+func f(a: f32) -> f32 => (1.0 + -7.75:f32) * a
+```
+
+```ents
+func f(a: f32) -> f32 => (abs(1.0) + -7.75:f32) * a
+```
+
+```ents
+func f(a: f32) -> f32 => (abs(1.0:f32) + -7.75:f32) * a
+```
+
+```ents
+func f(a: f32) -> f32 => (min(1.0, 3.0) * 2.0 + -7.75:f32) * a
+```
+
+```ents
+func f(a: f32) -> f32 => (-7.75:f32 + min(1.0, 3.0)) * a
+```
+
+```ents
+func f(a: i32) -> i32 => (min(1, 3) + -7:i32) * a
+```
+
+## An `if` among the branches of an `if`, narrow division, `~`
+
+The type the branches agree on is the type of each value an inner `if` gives. A narrow signed quotient is brought into its range where it is computed, and the complement of a signed value in range is in range.
+
+```ents
+func f(c: bool, a: u8, b: u8) -> i64 => if c { a } else { b }
+```
+
+```ents
+func f(c: bool, a: u8, b: u8) -> i64 {
+  let x: i64 = if c { a } else { b }
+  return x
+}
+```
+
+```ents
+func f(c: bool, a: u8, b: u8, x: i64) -> i64 => x + if c { a } else { b }
+```
+
+```ents
+func f(c: bool, a: u8, b: i64) -> i64 => if c { b } else { if c { a } else { 2:u8 } }
+```
+
+```ents
+func f(c: bool, a: u8, b: i64) -> i64 => if c { b } else { if c { 0 } else { 2:u8 } }
+```
+
+```ents
+func f(c: bool, a: u8, b: u16) -> i64 => if c { b } else { if c { a } else { 2:u8 } }
+```
+
+```ents
+func f(c: bool, a: u8, b: i64) -> i64 {
+  let v = if c { b } else { if c { a } else { 2:u8 } }
+  return v
+}
+```
+
+```ents
+func g(x: i64) -> i64 => x
+func f(c: bool, a: u8, b: i64) -> i64 => g(if c { a } else { if c { a } else { 2:u8 } })
+```
+
+```ents
+func f(c: bool, a: u8, b: i64) -> i64 => if c { b } else { min(if c { a } else { 2:u8 }, 3) }
+```
+
+```ents
+func f(c: bool, a: u8, b: i64) -> i64 => if c { b } else { (if c { a } else { 2:u8 }) }
+```
+
+```ents
+func f(c: bool, a: u8, b: i64) -> i64 => if c { b } else {
+  let k = a
+  if c { k } else { 2:u8 }
+}
+```
+
+```ents
+func f(a: i8, b: i8) -> i8 => a / b * b
+```
+
+```ents
+func f(a: i8, b: i8) -> bool => a / b < b
+```
+
+```ents
+func f(a: i8, b: i8) -> i8 {
+  let v: i8 = a / b
+  return v
+}
+```
+
+```ents
+func f(a: u8, b: u8) -> u8 => a / b * b
+```
+
+```ents
+func f(a: i16) -> i32 => min(1, ~a)
+```
+
+```ents
+func f(a: u16) -> u32 => min(1, ~a)
+```
+
+```ents
+func f(a: i8) -> i8 => ~(a + a)
+```
+
+```ents
+func f(a: i16) -> i32 => min(1, -a)
+```
+
+## A `let` with no type, a `break` that is refused, the order in a test
+
+A variable whose `let` wrote no type and gave it a constant is named where it meets another type, with the `let` to write. A refused `break` ends its path all the same. What is wrong in a test is said in the order it is checked: a nested function where it is declared.
+
+```ents
+func f(a: u32) -> u32 {
+  let v = 1
+  return v & a
+}
+```
+
+```errors
+mismatched operands for '&': i32 and u32 ('v' is an i32, as its let writes no type: write let v: u32 = 1)
+```
+
+```ents
+func f(a: u32) -> u32 {
+  let v = 1
+  return a + v
+}
+```
+
+```errors
+mismatched operands for '+': i32 and u32 ('v' is an i32, as its let writes no type: write let v: u32 = 1)
+```
+
+```ents
+func f(a: u32) -> u32 {
+  let v = -1
+  return a + v
+}
+```
+
+```errors
+mismatched operands for '+': i32 and u32 (write a cast, as in x as T)
+```
+
+```ents
+func f(a: u32, b: i32) -> u32 {
+  let v = b
+  return a + v
+}
+```
+
+```errors
+mismatched operands for '+': i32 and u32 (write a cast, as in x as T)
+```
+
+```ents
+func f(a: f32) -> f32 {
+  let v = 1.5
+  return a + v
+}
+```
+
+```errors
+cannot assign f64 to f32: 'v' is an f64, as its let writes no type: write let v: f32 = 1.5
+```
+
+```ents
+func f(a: f32) -> f32 {
+  let v = 0.1
+  return a + v
+}
+```
+
+```errors
+cannot assign f64 to f32: 'v' is an f64, as its let writes no type: write let v: f32 = 0.1
+```
+
+```ents
+func f(a: u32) -> u32 {
+  let v = 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
+  return v & a
+}
+```
+
+```errors
+mismatched operands for '&': i32 and u32 ('v' is an i32, as its let writes no type: write let v: u32 = ...)
+```
+
+```ents
+func f(a: u32) -> bool {
+  let v = 1
+  return v < a
+}
+```
+
+```errors
+mismatched operands for '<': i32 and u32 ('v' is an i32, as its let writes no type: write let v: u32 = 1)
+```
+
+```ents
+func f() -> i32 {
+  defer abs(if 1 { break } else { 2 })
+  return 1
+}
+```
+
+```errors
+condition must be bool, not int(1)
+cannot break outside a loop or do
+```
+
+```ents
+test "t" {
+  func n() {
+    defer abs(if true { break } else { })
+  }
+}
+```
+
+```errors
+cannot break out of a nested function
+abs requires a numeric type, got ()
+```
+
+```ents
+test "t" {
+  let v: i64
+  func n(a: i32) -> i32 {
+    let w: bool = 1
+    return a
+  }
+  let x = v + n(1.5)
+  let y: bool = 2
+}
+```
+
+```errors
+cannot assign int(1) to bool
+argument 1: cannot assign float(1.5) to i32
+cannot assign int(2) to bool
+'v' may be unassigned here: assign it on every path before reading it
+```
+
+## A declaration's errors in its turn
+
+What is wrong with a declaration is said in the order the declarations are written: a signature's names, then its types, then that its name is taken. The names of the exports come after them. A constant sees no function declared below it. A result with the name of a parameter is no variable.
+
+```ents
+def mask = ~0:u64 << 8
+func over() -> u8 => 1
+func over() -> u32 => x
+```
+
+```errors
+4722366482869645213440 does not fit u64: a constant does not wrap. To drop the bits past it, write 0xffffffffffffff00:u64
+'over' is already declared (first declared at 2:6)
+unknown identifier 'x'
+```
+
+```ents
+func f() -> u64 => a
+func f(b: u64, b: i32) -> u64 => a
+```
+
+```errors
+parameter 'b' is declared twice
+'f' is already declared (first declared at 1:6)
+unknown identifier 'a' — did you mean 'f'?
+unknown identifier 'a' — did you mean 'b'?
+```
+
+```ents
+global spare
+global spare: u32
+```
+
+```errors
+a global needs a type or a value
+'spare' is already declared
+```
+
+```ents
+global count: bool = 0
+global count: u64 = 0
+```
+
+```errors
+cannot assign int(0) to bool
+'count' is already declared
+```
+
+```ents
+func i8() -> u32 => 1
+ func i8() {}
+```
+
+```errors
+'i8' is a primitive type's name: a function cannot take it
+'i8' is already declared (first declared at 1:6)
+```
+
+```ents
+func f(a: i32) -> i32 => 1
+def a = 1
+func f() -> f32 => a
+```
+
+```errors
+'a' is already declared: a parameter cannot reuse the name of a def (first declared at 2:5)
+'f' is already declared (first declared at 1:6)
+integer literal at f32: write 1.0
+```
+
+```ents
+def c = 1
+func narrow(c: u8) -> u8 => x
+func c() -> u8 => 1
+```
+
+```errors
+'c' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+'c' is already declared
+unknown identifier 'x' — did you mean 'c'?
+```
+
+```ents
+def b = 1
+func h(b: u8, b: u8) -> u8 => g
+```
+
+```errors
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+parameter 'b' is declared twice
+unknown identifier 'g' — did you mean 'b'?
+```
+
+```ents
+def d = 2
+func f(d: f64) -> (d: u32) { }
+```
+
+```errors
+'d' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+result 'd' is already a parameter
+'d' is already declared: a named result cannot reuse the name of a def (first declared at 1:5)
+```
+
+```ents
+export func f() -> u32 => 1
+export "f" func g() -> u32 => 1
+global g1: u8 = 300
+```
+
+```errors
+cannot assign int(300) to u8
+export name 'f' is used twice: give one an explicit name, as in export "f_2" func g(...)
+```
+
+```ents
+export "test:a" func g() -> u32 => 1
+global g1: u8 = 300
+func g() {}
+```
+
+```errors
+cannot assign int(300) to u8
+'g' is already declared (first declared at 1:22)
+export name 'test:a' begins with 'test:', which the test build gives its tests: give it another name
+```
+
+```ents
+memory 1
+global a: u8 = 300
+memory 2
+global b: u8 = 300
+```
+
+```errors
+cannot assign int(300) to u8
+memory is already declared: a program has one memory declaration at most (first declared at 1:1)
+cannot assign int(300) to u8
+```
+
+```ents
+global g: i32 = f()
+func f() -> i32 => 1
+```
+
+```errors
+unknown identifier 'f'
+```
+
+```ents
+func f() -> u32 {
+  func k(k: u32) -> (k: u32) { }
+}
+```
+
+```errors
+result 'k' is already a parameter
+'k' is already declared: a parameter of a nested function cannot reuse the name of a nested function in scope (first declared at 2:8)
+'k' is already declared: a result of a nested function cannot reuse the name of a nested function in scope (first declared at 2:8)
+a block body returns with 'return x'; for a single expression write '=> x'
+```
+
+```ents
+def d = 1
+func f() -> u32 {
+  func k(d: u32, d: u32) -> (d: u32) { return }
+  return 1
+}
+```
+
+```errors
+'d' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+parameter 'd' is declared twice
+result 'd' is already a parameter
+'d' is already declared: a named result cannot reuse the name of a def (first declared at 1:5)
+```
+
+```ents
+def d = 1
+test "t" {
+  func k(d: u32) -> (d: u32) { return }
+}
+```
+
+```errors
+'d' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+result 'd' is already a parameter
+'d' is already declared: a named result cannot reuse the name of a def (first declared at 1:5)
+```
+
+```ents
+func (a: u32, a: u32) -> u32 => 1
+global a: u8 = 300
+```
+
+```errors
+a function needs a name: func name(x: T) -> R => ...
+cannot assign int(300) to u8
+```
+
+```ents
+def d = 1
+func f() -> (d: u32) { }
+```
+
+```errors
+'d' is already declared: a named result cannot reuse the name of a def (first declared at 1:5)
+'d' may be unassigned here: assign it on every path before returning
+```
+
+```ents
+func f(n: u32) -> (n: u32) {
+  while n { }
+}
+```
+
+```errors
+result 'n' is already a parameter
+condition must be bool, not u32
+```
+
+```ents
+func f() -> i32 => 1
+global g: i32 = f()
+```
+
+```errors
+global initializer must be a compile-time constant
+```
+
+```ents
+def k = f() + 1
+func f() -> i32 => 1
+```
+
+```errors
+unknown identifier 'f'
+```
+
+```ents
+def k = fa() + 1
+func f() -> i32 => 1
+func fb() -> i32 => 1
+```
+
+```errors
+unknown identifier 'fa'
+```
+
+```ents
+global g: i32 = f
+func f() -> i32 => 1
+```
+
+```errors
+unknown identifier 'f'
+```
+
+```ents
+test "t" {
+  def k = f()
+  assert k == 1
+}
+func f() -> i32 => 1
+```
+
+```errors
+def value must be a compile-time constant
+```
+
+```ents
+def k1 = 4:u64 + 18446744073709551617
+```
+
+```errors
+cannot assign int(18446744073709551617) to u64
+```
+
+```ents
+global g2: u16 = 1:u16 * -300
+```
+
+```errors
+cannot assign int(-300) to u16
+```
+
+```ents
+global g2: u16 = (1:u16 * -300) + 1:u16
+```
+
+```errors
+cannot assign int(-300) to u16
+```
+
+```ents
+global g2: u8 = -1 - 1:u8
+```
+
+```errors
+cannot assign int(-1) to u8
+```
+
+```ents
+global g2: i32 = (1.5 % 2) to i32
+```
+
+```errors
+'%' needs integer operands, not float(1.5)
+global initializer must be a compile-time constant
+```
+
+```ents
+global a: u16 = 1
+global g2: u16 = a * -300
+```
+
+```errors
+cannot assign int(-300) to u16
+global initializer must be a compile-time constant
+```
+
+```ents
+global g2: bool = 1.5 < 1:u8
+```
+
+```errors
+float literal 1.5 meets u8: write (1:u8) to f64
+global initializer must be a compile-time constant
+```
+
+## An integer where a float is
+
+A float that meets an integer says so at the integer, whichever side it is on, and between the branches of an `if` as between operands.
+
+```ents
+func f(a: u8) -> f64 => 1.5 + a
+```
+
+```errors
+float literal 1.5 meets u8: write a to f64
+```
+
+```ents
+func f(a: u8) -> f64 => 1.5 + (a)
+```
+
+```errors
+float literal 1.5 meets u8: write (a) to f64
+```
+
+```ents
+func f(a: u8, b: f32) -> f32 => b + a
+```
+
+```errors
+an integer never becomes a float implicitly: write a to f32
+```
+
+```ents
+func f(a: u8, b: f32) -> bool => b < a
+```
+
+```errors
+an integer never becomes a float implicitly: write a to f32
+```
+
+```ents
+func f(a: u8) -> bool => 1.5 < a
+```
+
+```errors
+float literal 1.5 meets u8: write a to f64
+```
+
+```ents
+func f(a: u8) -> f64 => (a) + 1.5
+```
+
+```errors
+float literal 1.5 meets u8: write (a) to f64
+```
+
+```ents
+func f(a: u8) -> f64 => 1.5 + (2.5 * a)
+```
+
+```errors
+float literal 2.5 meets u8: write a to f64
+```
+
+```ents
+func f(a4: u16) -> bool => 2.0 > a4 | 1:u16
+```
+
+```errors
+float literal 2.0 meets u16: write (a4 | 1:u16) to f64
+```
+
+```ents
+func f(a5: u32) -> u32 {
+  let a = if a5 > 1 { a5 } else { 1.0 }
+  return a5
+}
+```
+
+```errors
+float literal 1.0 meets u32: write a5 to f64
+```
+
+```ents
+func f(a5: u32, b: f32) -> u32 {
+  let a = if a5 > 1 { b } else { a5 }
+  return a5
+}
+```
+
+```errors
+an integer never becomes a float implicitly: write a5 to f32
+```
+
+```ents
+func f(a: u8) -> f64 => min(1.5, a)
+```
+
+```errors
+float literal 1.5 meets u8: write a to f64
+```
+
+```ents
+func f(a: u8, b: f64) -> f64 => max(b, a)
+```
+
+```errors
+an integer never becomes a float implicitly: write a to f64
+```
+
+```ents
+func f(a5: u32, b: f32) -> u32 {
+  let a = if a5 > 1 { 1.5 } elif a5 > 2 { b } else { a5 + 1 }
+  return a5
+}
+```
+
+```errors
+an integer never becomes a float implicitly: write (a5 + 1) to f32
+```
+
+```ents
+func f(a5: u32, b: f32) -> u32 {
+  let a = if a5 > 1 { 1 } else { b }
+  return a5
+}
+```
+
+```errors
+integer literal at f32: write 1.0
+```
+
+## A float literal for an `f32`
+
+A literal by itself is rounded to the `f32`. What an operator or a builtin computes is the `f32` exactly, and so is each literal it is computed from, and the negation of a literal in parentheses. The branches of an `if` each say what is wrong with them. An error is said once at a place.
+
+```ents
+func e5() -> f32 {
+  let v10: f32 = -(0.1)
+  return v10
+}
+```
+
+```errors
+cannot assign float(-0.1) to f32: not exactly representable
+```
+
+```ents
+func e5() -> f32 {
+  let v10: f32 = -0.1
+  return v10
+}
+```
+
+```ents
+func e5() -> f32 {
+  let v10: f32 = max(0.1, 1.0)
+  return v10
+}
+```
+
+```errors
+cannot assign float(0.1) to f32: not exactly representable
+```
+
+```ents
+func f1(c: bool) -> f32 {
+  return if c { abs(0.1) } else { 1.0 }
+}
+```
+
+```errors
+cannot assign float(0.1) to f32: not exactly representable
+```
+
+```ents
+func f9(a10: f32, c: bool) -> f32 {
+  a10 -= if c { -1.0 } else { min(0.1, 0.5) }
+  return a10
+}
+```
+
+```errors
+cannot assign float(0.1) to f32: not exactly representable
+```
+
+```ents
+func f9(c: bool) -> f32 => if c { 0.1 } else { 0.2 }
+```
+
+```ents
+func f9(c: bool) -> f32 => if c { abs(0.1) } else { -(0.2) }
+```
+
+```errors
+cannot assign float(0.1) to f32: not exactly representable
+cannot assign float(-0.2) to f32: not exactly representable
+```
+
+```ents
+func f() -> f32 => 0.1 * 10.0
+```
+
+```errors
+cannot assign float(0.1) to f32: not exactly representable
+```
+
+```ents
+func f() -> f32 => 0.1 * 2.0
+```
+
+```errors
+cannot assign float(0.2) to f32: not exactly representable
+```
+
+```ents
+func g(a: f32) -> f32 => a
+func f() -> f32 => g(max(0.1, 1.0))
+```
+
+```errors
+argument 1: cannot assign float(0.1) to f32: not exactly representable
+```
+
+```ents
+func f(a: f32) -> f32 => a * -(0.1)
+```
+
+```errors
+cannot assign float(-0.1) to f32: not exactly representable
+```
+
+```ents
+func f(a: f32) -> f32 => a * max(0.1, 0.5)
+```
+
+```errors
+cannot assign float(0.1) to f32: not exactly representable
+```
+
+```ents
+func f(a: f32) -> f32 => a * 0.1 + -0.3
+```
+
+```ents
+func f() -> f32 => (0.1) * 10.0
+```
+
+```errors
+cannot assign float(0.1) to f32: not exactly representable
+```
+
+```ents
+func f() -> f32 => -(-0.5)
+```
+
+```ents
+def k = 0.1
+func f() -> f32 => -k
+```
+
+```ents
+def k = 0.1
+func f() -> f32 => k * 10.0
+```
+
+```errors
+cannot assign float(0.1) to f32: not exactly representable
+```
+
+```ents
+global g: f32 = max(0.1, 0.5)
+```
+
+```errors
+cannot assign float(0.1) to f32: not exactly representable
+```
+
+```ents
+func f(c: bool) -> f64 => if c { abs(0.1) } else { -(0.2) * max(0.1, 0.3) }
+```
+
+```ents
+def k1 = -(-2)
+func f5() -> u32 => max(k1, k1)
+```
+
+```errors
+cannot assign int(-2) to u32
+```
+
+## A statement that always traps
+
+An `assert` of what is false as it is written, and an integer divided by a constant zero of its type, end the path they are on: a variable needs no value past them, and a body that ends there gives nothing back.
+
+```ents
+func f3() -> (r7: i32) {
+  r7 = 1
+  assert false
+}
+```
+
+```ents
+def k1 = false
+func e23() -> (r24: bool) {
+  assert k1
+}
+```
+
+```ents
+func f() -> u32 { assert false }
+```
+
+```ents
+func f(a: u32) -> (r: u32) {
+  assert false
+  r = a
+}
+```
+
+```ents
+func f(a: u32) -> (r: u32) {
+  if a > 1 { assert false } else { r = 2 }
+}
+```
+
+```ents
+func f(a: u32) -> (r: u32) {
+  loop { assert 1 > 2 }
+}
+```
+
+```ents
+func f(a: u32) -> u32 {
+  let x: u32
+  if a > 1 { assert false } else { x = 2 }
+  return x
+}
+```
+
+```ents
+func f() -> (r: u32) { assert true }
+```
+
+```errors
+'r' may be unassigned here: assign it on every path before returning
+```
+
+```ents
+func f() -> (r: u32) { assert true && false }
+```
+
+```errors
+'r' may be unassigned here: assign it on every path before returning
+```
+
+```ents
+func f() -> (r: u32) { assert !true }
+```
+
+```errors
+'r' may be unassigned here: assign it on every path before returning
+```
+
+```ents
+func f() -> (r: u32) { assert 1:u32 > 2 }
+```
+
+```errors
+'r' may be unassigned here: assign it on every path before returning
+```
+
+```ents
+func f(a: u32) -> (r: u32) {
+  r = a / 0:u32
+}
+```
+
+```ents
+func f(a: u32) -> (r: u32) {
+  let x = a / 0:u32
+}
+```
+
+```ents
+func f(a: u32) -> (r: i32) {
+  let x = (1.5:f64) to i32
+}
+```
+
+```errors
+'r' may be unassigned here: assign it on every path before returning
+```
+
+```ents
+func g() {}
+func f() -> (r: i32) {
+  defer g()
+  r = 1
+  assert false
+}
+```
+
+```ents
+func f() -> i32 {
+  func n() -> (r: i32) { assert false }
+  return n()
+}
+```
+
+```ents
+func f(a: i32) {
+  assert false
+  a = 2
+}
+```
+
+```ents
+func f(a: u32) -> (r: u32) {
+  a /= 0:u32
+}
+```
+
+```ents
+func f(a: u32) -> (r: u32) {
+  let x = a % 0:u32
+}
+```
+
+```ents
+func f(a: u32) -> (r: u32) {
+  if a / 0:u32 > 1 { r = 1 }
+}
+```
+
+```ents
+func f(a: u32) -> u32 => a / 0:u32
+```
+
+```ents
+func f(a: u32) -> u32 { return a / 0:u32 }
+```
+
+```ents
+def z = 0:u32
+func f(a: u32) -> (r: u32) {
+  let x = a / z
+}
+```
+
+```ents
+func f(a: u32) -> (r: u32) {
+  let x = 1:u32 / 0:u32
+}
+```
+
+## A function's name as an operand
+
+A function has no value. An operator and a cast say so with its type, `&&` and `||` of the operand that is no bool, and every other place of the name.
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t1(x: bool) -> bool => x == v
+```
+
+```errors
+'==' cannot be applied to bool and func(a: i32): 'v' is a function, which has no run-time value yet
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t2(x: i32) -> i32 => r + x
+```
+
+```errors
+'+' cannot be applied to func() -> (r: u32) and i32: 'r' is a function, which has no run-time value yet
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t3(x: i32) -> i32 => (u) << x
+```
+
+```errors
+'<<' cannot be applied to func(a: u8, b: f64) -> bool and i32: 'u' is a function, which has no run-time value yet
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t4(x: i32) -> i32 => x << w
+```
+
+```errors
+'<<' cannot be applied to i32 and func() -> i64: 'w' is a function, which has no run-time value yet
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t5(x: i32) -> bool => u && x
+```
+
+```errors
+operand of '&&' must be bool, not func(a: u8, b: f64) -> bool
+operand of '&&' must be bool, not i32
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t6(x: i32) -> bool => !u
+```
+
+```errors
+'u' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t7(x: i32) -> i32 => -w
+```
+
+```errors
+'w' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t8(x: i32) -> i32 => v + r
+```
+
+```errors
+'+' cannot be applied to func(a: i32) and func() -> (r: u32): 'v' is a function, which has no run-time value yet
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t9(x: i32) -> i32 => (v) as i32
+```
+
+```errors
+cannot cast func(a: i32) to i32: 'v' is a function, which has no run-time value yet
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t10(x: f32) -> i32 => v to i32
+```
+
+```errors
+cannot cast func(a: i32) to i32: 'v' is a function, which has no run-time value yet
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t11(x: f32) -> i32 => 1.5 + nope + v
+```
+
+```errors
+unknown identifier 'nope'
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t12(x: f32) -> i32 { x += v
+ return 1 }
+```
+
+```errors
+'v' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t13(x: f32) -> i32 => v + 1.5:f32
+```
+
+```errors
+'+' cannot be applied to func(a: i32) and f32: 'v' is a function, which has no run-time value yet
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t14(x: bool) -> i32 => (if x { v } else { 1 })
+```
+
+```errors
+'v' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t15(x: bool) -> i32 => abs(v)
+```
+
+```errors
+'v' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t16(x: i32) -> i32 => v:i32
+```
+
+```errors
+'v' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t17(x: i32) -> i32 => x + min
+```
+
+```errors
+unknown identifier 'min'
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+global g: i32 = 1 + r
+```
+
+```errors
+'+' cannot be applied to int(1) and func() -> (r: u32): 'r' is a function, which has no run-time value yet
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+def d = u | 1
+```
+
+```errors
+'|' cannot be applied to func(a: u8, b: f64) -> bool and int(1): 'u' is a function, which has no run-time value yet
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t18(x: bool) -> bool => x || u
+```
+
+```errors
+operand of '||' must be bool, not func(a: u8, b: f64) -> bool
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t19(x: bool) -> bool => u || u
+```
+
+```errors
+operand of '||' must be bool, not func(a: u8, b: f64) -> bool
+operand of '||' must be bool, not func(a: u8, b: f64) -> bool
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t21(x: i32) -> bool => (v as i32) > 1.5
+```
+
+```errors
+cannot cast func(a: i32) to i32: 'v' is a function, which has no run-time value yet
+float literal 1.5 meets i32: write (v as i32) to f64
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t22(v: i32) -> i32 => v + 1
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t23() -> i32 { let v = 1
+ return v + 1 }
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t24(x: i32) -> i32 => x + r(1)
+```
+
+```errors
+'r' expected 0 arguments, got 1
+mismatched operands for '+': i32 and u32 (write a cast, as in x as T)
+```
+
+```ents
+func v(a: i32) { }
+func r() -> (r: u32) { r = 1 }
+func u(a: u8, b: f64) -> bool => true
+inline func w() -> i64 => 1
+func t25(x: u32#8) -> i32 => x + u
+```
+
+```errors
+'+' cannot be applied to u32#8 and func(a: u8, b: f64) -> bool: 'u' is a function, which has no run-time value yet
+```
+
+## Code nothing reaches, a cast to the same type, a NaN under `min` and `max`
+
+The branches of an `if` that nothing reaches are read as elsewhere: one that ends gives its value. A cast to the type a value has is the value as it is, and a bool is an unsigned integer of one bit. `min` and `max` of a NaN are that NaN. A method call of a builtin on constants is computed as the call is.
+
+```ents
+func e8() -> i32 {
+  assert false
+  return if 4 { 6 } else { 7 }
+}
+```
+
+```errors
+condition must be bool, not int(4)
+```
+
+```ents
+func e8(c: bool) -> i32 {
+  assert false
+  return if c { 6 } else { 7 }
+}
+```
+
+```ents
+test "t8" {
+  assert false
+  assert if 1 { true } else { true }
+}
+```
+
+```errors
+condition must be bool, not int(1)
+```
+
+```ents
+func f() {
+  assert false
+  if 1 { 1 } else { 4294967295 }:u32
+}
+```
+
+```errors
+condition must be bool, not int(1)
+```
+
+```ents
+func e8(c: bool) -> i32 {
+  assert false
+  let x = if c { return 1 } else { 7 }
+  return x
+}
+```
+
+```ents
+func e8(c: bool) -> i32 {
+  return 1
+  let x: i32 = if c { 6 } else { 7 }
+}
+```
+
+```ents
+func e8(c: bool) -> i32 {
+  assert false
+  let x: i32
+  let y = if c { x } else { 7 }
+  return y
+}
+```
+
+```ents
+func e7() -> u64 {
+  return -(1.5 / 0.1:f64) within u64
+}
+```
+
+```errors
+-15 does not fit u64: a constant does not wrap. To wrap, write 18446744073709551601:u64
+```
+
+```ents
+func f10() -> i16 {
+  if 1.0 > max((-11:i64) asbits f64, 1.0) { }
+  return 1
+}
+```
+
+```ents
+export inline func f6(a7: u8) -> (r15: u16) {
+  r15 = 1
+  let v18 = 1 | (1 * a7) as u8
+}
+```
+
+```ents
+func f5(a6: u32, a7: i8) -> f32 {
+  return 1.0
+}
+func f11(b: bool) -> f64 {
+  return 1.f5(b as i8)
+}
+```
+
+```ents
+func f() -> f32 => (2.0:f32).max(1.0)
+```
+
+```ents
+func f() -> f32 => max(2.0:f32, 1.0)
+```
+
+```ents
+func f(w: u32, a: i16) -> i16 {
+  a = (w to i16).min(-2)
+  return a
+}
+```
+
+```ents
+func f(w: u32, a: i16) -> i16 {
+  a = min(w to i16, -2)
+  return a
+}
+```
+
+```ents
+global g2 = false
+func f() -> bool => 1 != max(g2 as u16, 1)
+```
+
+```ents
+func f(b: bool, c: bool) -> i32 => (b as i8) + (c as u16) as i32
+```
+
+```ents
+func f(b: bool) -> u16 => max(b as u16, 1)
+```
+
+```ents
+func f(a: u8, b: u8) -> u8 => ((a + b) as u8) / 2
+```
+
+```ents
+func f(a: i8, b: i8) -> i32 => ((a * b) as i8) as i32
+```
+
+```ents
+func f(a: u8, b: u8) -> u8 => ((a + b) to u8) / 2
+```
+
+```ents
+func f() -> f64 => min(1.0, (-11:i64) asbits f64)
+```
+
+```ents
+func f() -> f64 => max((-11:i64) asbits f64, (-12:i64) asbits f64)
+```
+
+```ents
+func f() -> f32 => max((-11:i32) asbits f32, 1.0)
+```
+
+```ents
+func f() -> u8 => (300.5:f64) within u8
+```
+
+```errors
+(300.5:f64) within u8 on an f64 has no wasm instruction: saturate to 32 bits, then to u8's range, min((300.5:f64) within u32, 255) as u8
+```
+
+```ents
+func f() -> u32 => (-1.0:f64) within u32
+```
+
+```ents
+func f() -> u8 => 300.0 within u8
+```
+
+```errors
+300.0 within u8 on an f64 has no wasm instruction: saturate to 32 bits, then to u8's range, min(300.0 within u32, 255) as u8
+```
+
+```ents
+func f() -> u8 => (0.0:f64 / 1.0) within u8
+```
+
+```errors
+(0.0:f64 / 1.0) within u8 on an f64 has no wasm instruction: saturate to 32 bits, then to u8's range, min((0.0:f64 / 1.0) within u32, 255) as u8
+```
+
+```ents
+func f() -> u8 => (200.5:f64) within u8
+```
+
+```errors
+(200.5:f64) within u8 on an f64 has no wasm instruction: saturate to 32 bits, then to u8's range, min((200.5:f64) within u32, 255) as u8
+```
+
+```ents
+func f() -> i64 => -(1.5:f32) within i64
+```
+
+```ents
+func f() -> u8 => (300.0:f64) to u8
+```
+
+```ents
+func f() -> u8 => (200.5:f64) to u8
+```
+
+```ents
+func f() -> u8 => ((-11:i64) asbits f64) within u8
+```
+
+```errors
+((-11:i64) asbits f64) within u8 on an f64 has no wasm instruction: saturate to 32 bits, then to u8's range, min(((-11:i64) asbits f64) within u32, 255) as u8
+```
+
+## A step on a number that is known
+
+An integer step whose operands are known has to fit its type, also where they are computed when the program runs: the cast of float arithmetic on constants is such a number.
+
+```ents
+func f() -> u64 => -(15:u64)
+```
+
+```errors
+-15 does not fit u64: a constant does not wrap. To wrap, write 18446744073709551601:u64
+```
+
+```ents
+func f() -> u64 => -(1.5 / 0.1:f64) within u64
+```
+
+```errors
+-15 does not fit u64: a constant does not wrap. To wrap, write 18446744073709551601:u64
+```
+
+```ents
+func f() -> u64 => -(15.0:f64) within u64
+```
+
+```errors
+-15 does not fit u64: a constant does not wrap. To wrap, write 18446744073709551601:u64
+```
+
+```ents
+func f() -> u64 => (1.5 / 0.1:f64) within u64
+```
+
+```ents
+func f() -> u64 => -((1.5 / 0.1:f64) within u64)
+```
+
+```errors
+-15 does not fit u64: a constant does not wrap. To wrap, write 18446744073709551601:u64
+```
+
+```ents
+func f() -> i64 => -(1.5 / 0.1:f64) within i64
+```
+
+```ents
+func f() -> u64 => -(1.5 / 0.5:f64) to u64
+```
+
+```errors
+-3 does not fit u64: a constant does not wrap. To wrap, write 18446744073709551613:u64
+```
+
+```ents
+func f(a7: u8) -> u8 {
+  let v18 = 1 | (1 * a7) as u8
+  return v18
+}
+```
+
+```ents
+func f(a7: u8) -> u8 {
+  let v18 = 1 | ((1 * a7) as u8)
+  return v18
+}
+```
+
+```ents
+func f(a7: u8) -> u8 {
+  let v18 = (a7 + a7) as u8
+  return v18 / 2
+}
+```
+
+```ents
+func f(a7: u8) -> u8 => 1 | (a7 * 3) as u8
+```
+
+```ents
+func f() -> u8 => ((1.5 / 0.5:f64) to u8) + 255:u8
+```
+
+```errors
+258 does not fit u8: a constant does not wrap. To wrap, write 2:u8
+```
+
+```ents
+func f() -> u8 => ((1.5 / 0.5:f64) to u8) + 250:u8
+```
+
+```ents
+func f() -> i8 => ((2.5 * 4.0:f32) to i8) * 100:i8
+```
+
+```errors
+1000 does not fit i8: a constant does not wrap. To wrap, write -24:i8
+```
+
+```ents
+func f() -> u8 => ((2.5 * 4.0:f32) to u8) << 6
+```
+
+```errors
+640 does not fit u8: a constant does not wrap. To drop the bits past it, write 0x80:u8
+```
+
+## The names an unknown one is like
+
+The names offered are those the place sees: each block's functions, then its variables, from the innermost block outwards and through the functions around a nested one, then the module's. A loop's variable is no `let` to point at once its loop has ended. A nested function is no variable to assign.
+
+```ents
+test "g" {
+  func see() { seen += x }
+}
+```
+
+```errors
+unknown identifier 'seen' — did you mean 'see'?
+unknown identifier 'x'
+```
+
+```ents
+func f(n: u32) -> (total: u32) {
+  total = 1
+  func add() { total += k }
+}
+```
+
+```errors
+unknown identifier 'k' — did you mean 'n'?
+```
+
+```ents
+func f() -> u32 {
+  for j in n { }
+    j += 1
+}
+```
+
+```errors
+unknown identifier 'n' — did you mean 'f'?
+unknown identifier 'j' — did you mean 'f'?
+a block body returns with 'return x'; for a single expression write '=> x'
+```
+
+```ents
+func f(c: bool) -> u32 {
+  if c { let jj = 1 }
+  return jj
+}
+```
+
+```errors
+unknown identifier 'jj': the let at 2:14 is seen to the end of its block only
+```
+
+```ents
+func f(c: bool) -> u32 {
+  func helper() -> u32 => 1
+  return helpe()
+}
+```
+
+```errors
+unknown identifier 'helpe' — did you mean 'helper'?
+```
+
+```ents
+func f(ab: u32) -> u32 {
+  let ac = 1
+  func ad() -> u32 => 1
+  let ae = 2
+  return aa
+}
+```
+
+```errors
+unknown identifier 'aa' — did you mean 'ad'?
+```
+
+```ents
+func f(ab: u32) -> u32 {
+  func inner(ab: u32) -> u32 => aa
+  return inner(1)
+}
+```
+
+```errors
+'ab' is already declared: a parameter of a nested function cannot reuse the name of a parameter (first declared at 1:8)
+unknown identifier 'aa' — did you mean 'ab'?
+```
+
+```ents
+test "t" {
+  def limit = 3
+  assert limi == 3
+}
+```
+
+```errors
+unknown identifier 'limi' — did you mean 'limit'?
+```
+
+```ents
+test "g" {
+  func helper() -> u32 => 1
+  test "leaf" {
+    assert helpe() == 1
+  }
+}
+```
+
+```errors
+unknown identifier 'helpe' — did you mean 'helper'?
+```
+
+```ents
+func f() -> u32 {
+  while true { let q = 1 }
+  loop { let w = 1
+    break }
+  return q + w
+}
+```
+
+```errors
+unknown identifier 'q': the let at 2:20 is seen to the end of its block only
+unknown identifier 'w': the let at 3:14 is seen to the end of its block only
+```
+
+```ents
+func f() -> u32 {
+  do { let q = 1 }
+  for i in 3 { let z = i }
+  return q + z + i
+}
+```
+
+```errors
+unknown identifier 'q': the let at 2:12 is seen to the end of its block only
+unknown identifier 'z': the let at 3:20 is seen to the end of its block only
+unknown identifier 'i' — did you mean 'f'?
+```
+
+```ents
+func f(ab: u32) -> u32 {
+  let ac = 1
+  let ae = 2
+  return aa
+}
+```
+
+```errors
+unknown identifier 'aa' — did you mean 'ac'?
+```
+
+```ents
+func x() -> u32 {
+  func get() -> u32 => 1
+  get = 2
+  return 1
+}
+```
+
+```errors
+cannot assign to 'get': it is not a variable
+```
+
+```ents
+func g() {}
+func x() -> u32 {
+  g = 2
+  return 1
+}
+```
+
+```errors
+cannot assign to 'g': it is not a variable
+```
+
+```ents
+def k2 = 1
+func f6() -> u32 {
+  let k2: u32 = 5
+  return k2
+}
+```
+
+```errors
+'k2' is already declared in this scope (first declared at 1:5)
+```
+
+```ents
+global k2 = 1
+func f6() -> i32 {
+  let k2: i32 = 5
+  k2 = 7
+  return k2
+}
+```
+
+```errors
+'k2' is already declared in this scope (first declared at 1:8)
+```
+
+## A value refused where it is has its type all the same
+
+A value refused the type written on it is of that type for what it is an operand of, and a refused `!` is a bool. A global's value that is computed where the program runs is said to be no constant, whether or not the global's type takes it. The second parameter of a name is what the name reads as, and the name is offered where the first was.
+
+```ents
+global g = 4:bool + 1
+```
+
+```errors
+cannot assign int(4) to bool
+'+' cannot be applied to bool: cast it to an integer first
+```
+
+```ents
+global g = 4:f32 == 4
+```
+
+```errors
+integer literal at f32: write 4.0
+integer literal at f32: write 4.0
+```
+
+```ents
+func f(a: u8) -> u8 => a + 300:u8
+```
+
+```errors
+cannot assign int(300) to u8
+```
+
+```ents
+func f(a: u8) -> f64 => nope:u32 + 1.5
+```
+
+```errors
+unknown identifier 'nope'
+float literal 1.5 meets u32: write ((nope):u32) to f64
+```
+
+```ents
+global g: u8 = 300:u8 + 1
+```
+
+```errors
+cannot assign int(300) to u8
+```
+
+```ents
+def k = 300:u8
+func f() -> u8 => k
+```
+
+```errors
+cannot assign int(300) to u8
+```
+
+```ents
+def g = !1
+```
+
+```errors
+operand of '!' must be bool, not int(1)
+def value must be a compile-time constant
+```
+
+```ents
+func f() -> f32 => abs(!1)
+```
+
+```errors
+operand of '!' must be bool, not int(1)
+abs requires a numeric type, got bool
+```
+
+```ents
+global g: bool = !1
+```
+
+```errors
+operand of '!' must be bool, not int(1)
+global initializer must be a compile-time constant
+```
+
+```ents
+func f() -> u32 {
+  if !1 { return 1 }
+  return 2
+}
+```
+
+```errors
+operand of '!' must be bool, not int(1)
+```
+
+```ents
+global g2: u8 = 1 < 1
+```
+
+```errors
+cannot assign bool to u8
+global initializer must be a compile-time constant
+```
+
+```ents
+global g2: u8 = 1.5
+```
+
+```errors
+cannot assign float(1.5) to u8
+```
+
+```ents
+global g2: u8 = true && false
+```
+
+```errors
+cannot assign bool to u8
+global initializer must be a compile-time constant
+```
+
+```ents
+func c(c: u32, b: u32, c: u32) -> u16 => a
+```
+
+```errors
+parameter 'c' is declared twice
+unknown identifier 'a' — did you mean 'c'?
+```
+
+```ents
+func c(c: u32, b: u32, c: f32) -> u32 => c
+```
+
+```errors
+parameter 'c' is declared twice
+cannot assign f32 to u32
+```
+
+```ents
+inline func bump(by: u32) -> u32 {
+  let x = by + 1
+  return x
+}
+func f(n: u32, c: bool) -> u32 {
+  defer bump(1)
+  let a = bump(n)
+  if c { return a }
+  defer bump(2)
+  let b = bump(a)
+  return b
+}
+```
+
+## Branches that do not agree, and the locals of a deferred call
+
+A literal among branches that are no numbers agrees with none of them, and a branch with no value leaves the `if` without one. The types of a disagreement are listed as a set, sorted. An integer and a float among the branches are said at the integer, whatever else is among them. A float literal in a branch of an `if` that an operation is computed from has to be the f32 exactly. The locals of an inline call that is deferred stand where a `let` written at the `defer` would, each further copy after the one before it, and where a `return`, a `break` or a `continue` runs them they are written before its condition and its value.
+
+```ents
+func f2(c: bool) -> f32 => max(if c { 1.0 } else { 0.1 }, 1.5)
+```
+
+```errors
+cannot assign float(1|0.1) to f32: not exactly representable
+```
+
+```ents
+func f2(c: bool) -> f32 => (if c { 1.0 } else { 0.1 }) * 2.0
+```
+
+```errors
+cannot assign float(2|0.2) to f32: not exactly representable
+```
+
+```ents
+func f2(c: bool) -> f32 => if c { 1.0 } else { 0.1 }
+```
+
+```ents
+test "t7" {
+  assert if true { true } else { if true { } }
+}
+```
+
+```errors
+condition must be bool, not ()
+```
+
+```ents
+func f(c: bool) -> u32 {
+  let x = if c { 1 } else { if c { } }
+  return 2
+}
+```
+
+```ents
+test "t3" {
+  def k4 = true
+  assert if true { k4 } else { 1 }
+}
+```
+
+```errors
+branches have different types: bool and int(1) (cast one explicitly)
+```
+
+```ents
+func f(c: bool, d: bool) -> bool => if c { 1 } elif d { d } else { 2 }
+```
+
+```errors
+branches have different types: bool, int(1) and int(2) (cast one explicitly)
+```
+
+```ents
+func f(c: bool, d: bool) -> bool => if c { 1.5 } else { d }
+```
+
+```errors
+branches have different types: bool and float(1.5) (cast one explicitly)
+```
+
+```ents
+inline func f5(a6: u8) -> i32 => 1
+func e12() -> i32 {
+  defer f5(3)
+  return f5(1)
+}
+```
+
+```ents
+inline func bump(by: u32) -> u32 {
+  return 1
+}
+func f(n: u32) -> u32 {
+  defer bump(1)
+  return n.bump()
+}
+```
+
+```ents
+func g(x: u32) {}
+func f(n: u32) -> u32 {
+  defer g(max(n, 3))
+  return min(n, 7) + max(n, 2)
+}
+```
+
+```ents
+inline func bump(by: u32) -> u32 => by + 1
+func f(n: u32, c: bool) -> u32 {
+  defer bump(1)
+  if c { return bump(n) }
+  defer bump(2)
+  return bump(n) + bump(3)
+}
+```
+
+```ents
+inline func bump(by: u32) -> u32 {
+  let x = by + 1
+  return x
+}
+func f(n: u32, c: bool) -> u32 {
+  defer bump(1)
+  let a = bump(n)
+  if c { return a }
+  defer bump(2)
+  let b = bump(a)
+  return b
+}
+```
+
+```ents
+inline func f5(a6: u8) -> i32 => 1
+func e12(c: bool) -> i32 {
+  defer f5(3)
+  if c { return f5(1) }
+  return f5(2)
+}
+```
+
+```ents
+inline func f5(a6: u8) -> i32 => 1
+func e12(c: bool) -> i32 {
+  while c {
+    defer f5(3)
+    break when f5(1) == 1
+    continue when f5(2) == 1
+    return f5(4) when c
+  }
+  return 2
+}
+```
+
+```ents
+inline func f5(a6: u8) -> i32 => 1
+func e12(c: bool) -> i32 {
+  defer f5(3)
+  return f5(4) when f5(5) == 1
+  return 2
+}
+```
+
+```ents
+inline func f5(a6: u8) -> i32 => 1
+func e12(c: bool) {
+  for i in 3 {
+    defer f5(3)
+    if c { f5(6) }
+  }
+  defer f5(7)
+  if c { return }
+  f5(8)
+}
+```
+
+```ents
+func g(x: u32) {}
+func f(n: u32, c: bool) -> u32 {
+  defer g(clz(n) + popcnt(n))
+  return min(n, 7) + max(n, 2) when min(n, 3) == max(n, 1)
+  return max(n, 9)
+}
+```
+
+```ents
+func f(c: bool, d: bool) -> u32 {
+  let x = if c { 1 } elif d { d } else { 2.5 }
+  return 1
+}
+```
+
+```errors
+branches have different types: bool, float(2.5) and int(1) (cast one explicitly)
+```
+
+```ents
+func f(c: bool) -> u32 {
+  let x = if c { 1 } else { }
+  return 1
+}
+```
+
+```ents
+func f(c: bool, d: bool, e: u8) -> u32 {
+  let x = if c { 1 } elif d { d } else { e }
+  return 1
+}
+```
+
+```errors
+branches have different types: bool, int(1) and u8 (cast one explicitly)
+```
+
+```ents
+func f(c: bool, d: bool, x: u8, y: f32) -> u32 {
+  let v = if c { c } elif d { x } else { y }
+  return 1
+}
+```
+
+```errors
+an integer never becomes a float implicitly: write x to f32
+```
+
+```ents
+func f(c: bool, d: bool, x: u8, y: f32, z: i64) -> u32 {
+  let v = if c { z } elif d { x } else { y }
+  return 1
+}
+```
+
+```errors
+an integer never becomes a float implicitly: write z to f32
+```
+
+```ents
+func f(c: bool, d: bool, x: u8, y: f32) -> u32 {
+  let v = if c { 1 } elif d { x } else { y }
+  return 1
+}
+```
+
+```errors
+an integer never becomes a float implicitly: write x to f32
+```
+
+```ents
+func f(c: bool, d: bool, x: u8, y: i32) -> u32 {
+  let v = if c { 1.5 } elif d { x } else { y }
+  return 1
+}
+```
+
+```errors
+float literal 1.5 meets u8: write x to f64
+```
+
+```ents
+func f(c: bool, d: bool, x: u8, y: f32) -> u32 {
+  let v = if c { x } elif d { c } else { y }
+  return 1
+}
+```
+
+```errors
+an integer never becomes a float implicitly: write x to f32
+```
+
+```ents
+func f(c: bool, d: bool, x: u8, y: f32) -> u32 {
+  let v = if c { y } elif d { x } else { c }
+  return 1
+}
+```
+
+```errors
+an integer never becomes a float implicitly: write x to f32
+```
+
+```ents
+func f(c: bool, d: bool, x: u8, y: f32) -> u32 {
+  let v = if c { y } elif d { c } else { 2.5 }
+  return 1
+}
+```
+
+```errors
+branches have different types: bool, f32 and float(2.5) (cast one explicitly)
+```
+
+```ents
+func f(c: bool, d: bool, x: u8, y: f32) -> u32 {
+  let v = if c { 1 } elif d { c } elif x > 1 { x } else { y }
+  return 1
+}
+```
+
+```errors
+branches have different types: bool, f32, int(1) and u8 (cast one explicitly)
+```
+
+```ents
+func f(c: bool, d: bool, x: u8, y: f32) -> bool => if c { x } elif d { c } else { 2.5 }
+```
+
+```errors
+branches have different types: bool, float(2.5) and u8 (cast one explicitly)
+```
+
+## A cast that always traps, and what a function that ends in a trap gives back
+
+A float known where the program is compiled that, truncated, is no value of the 32 or 64 bits the integer type is computed in traps where a cast with `to` runs, and nothing is reached past it; one in the right side of `&&` or `||`, or in the value of a branch, ends that side alone. A nested function with no result of its own gives back the variables it writes where it ends, though nothing reaches there. A `break` or `continue` with a condition is an `if` around the branch where deferred calls run first; one call that comes to nothing leaves the plain branch, two do not. An inline function that calls itself as a method is said where the receiver starts. An `if` with a type written on it is one value among the branches of another, and one in parentheses is its branches. A part of a def's value refused where the def is read is not also said to be no constant.
+
+```ents
+func e6() -> (r7: i32) {
+  r7 = 1
+  let v8 = (-2147483648 to f64) to u32
+}
+```
+
+```ents
+func f2(a3: i32) {
+  func n6() {
+    assert false
+    a3 |= 1
+  }
+}
+```
+
+```ents
+func f2(a3: i32) -> i32 {
+  func n6() -> i32 {
+    assert false
+    a3 |= 1
+  }
+  return n6() + a3
+}
+```
+
+```ents
+func f2(a3: i32) -> i32 {
+  func n6() {
+    a3 |= 1
+    assert false
+  }
+  func n7() {
+    a3 |= 1
+    return when a3 == 1
+    assert false
+  }
+  n6()
+  n7()
+  return a3
+}
+```
+
+```ents
+global g2 = 1.0
+func f7() -> u64 {
+  for i10 in 2 {
+    defer sqrt(g2)
+    defer sqrt(g2)
+    continue when true
+  }
+  return 1
+}
+```
+
+```ents
+func f7(n: u32) -> u64 {
+  for i in n {
+    defer abs(1.5)
+    break when i == 3
+  }
+  return 1
+}
+```
+
+```ents
+inline func f2() {
+  1.f2()
+}
+```
+
+```errors
+'f2' expected 0 arguments, got 1: the receiver is one
+inline 'f2' calls itself: its body would be put in at its own calls without end; declare it without inline
+```
+
+```ents
+inline func f2(a: u32) -> u32 => a.f2()
+```
+
+```errors
+inline 'f2' calls itself: its body would be put in at its own calls without end; declare it without inline
+```
+
+```ents
+func f4() {
+  g1 = if true { g1 } else { if true { 1 } else { 0 }:u16 }
+}
+global g1: i64 = 8
+```
+
+```ents
+func f4(c: bool, x: u16, y: u16) -> i64 {
+  return if c { g1 } else { (if c { x } else { y }) }
+}
+global g1: i64 = 8
+```
+
+```ents
+func f4(c: bool, x: u16, y: u16) -> i64 {
+  return if c { g1 } else { if c { x } else { y } }
+}
+global g1: i64 = 8
+```
+
+```ents
+func f4(c: bool, x: u16, y: u16) -> i64 {
+  return if c { g1 } else { if c { x } else { y } as u32 }
+}
+global g1: i64 = 8
+```
+
+```ents
+def k1 = -4 | -2147483648
+global g2 = 1:i16 + k1
+```
+
+```errors
+cannot assign int(-2147483648) to i16
+```
+
+```ents
+def k1 = 100000
+global g2 = 1:i16 + k1
+```
+
+```errors
+cannot assign int(100000) to i16
+```
+
+```ents
+global g2 = 1:i16 + (4 | 100000)
+```
+
+```errors
+cannot assign int(100004) to i16
+```
+
+```ents
+def k1 = -4 | -2147483648
+def k2 = 1:i16 + k1
+```
+
+```errors
+cannot assign int(-2147483648) to i16
+```
+
+```ents
+func f4(c: bool, x: u16, y: u16) -> i64 {
+  return if c { g1 } else { (if c { x } else { y }:u16) }
+}
+global g1: i64 = 8
+```
+
+```ents
+func g(x: f64) {}
+func f7(n: u32, v: f64) -> u64 {
+  for i in n {
+    defer g(v)
+    break when i == 3
+    continue when i == 2
+  }
+  return 1
+}
+```
+
+```ents
+inline func a(x: u32) -> u32 => x.b()
+inline func b(x: u32) -> u32 => 1 + x.a()
+```
+
+```errors
+inline 'a' calls itself through 'b': its body would be put in at its own calls without end; declare it without inline
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  if 1 > (4294967296.0:f32) to u8 { r = 2 }
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = 1 > (4294967296.0:f32) to u8
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = ((4294967296.0:f32) to u8) + 1
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  while 1 > (4294967296.0:f32) to u8 { r = 2 }
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  return 1 when ((4294967296.0:f32) to u8) > 1
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = 1 > 2 || 1 > (4294967296.0:f32) to u8
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  r = if 1 > (4294967296.0:f32) to u8 { 1 } else { 2 }
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = max(1, (4294967296.0:f32) to u8)
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = ((-1.0:f32) to u8)
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = ((-0.5:f32) to u8)
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = ((2147483648.0:f32) to i8)
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = ((-2147483648.0:f32) to i8)
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = ((9223372036854775808.0:f64) to i64)
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = ((4294967296.0:f64) to i64)
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  return 1 when 1 > (16777216.0:f32) to u8
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = if r == 1 { (4294967296.0:f32) to u8 } else { 2 }
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = r == 1 && 1 > (4294967296.0:f32) to u8
+}
+```
+
+```ents
+global g2 = 1.0
+func f7() -> u64 {
+  for i10 in 2 {
+    defer sqrt(g2)
+    continue when true
+  }
+  return 1
+}
+```
+
+```ents
+func f7(n: u32) -> u64 {
+  for i in n {
+    defer abs(1.5)
+    defer abs(2.5)
+    break when i == 3
+  }
+  return 1
+}
+```
+
+```ents
+global g2 = 1.0
+func f7(n: u32) -> u64 {
+  for i in n {
+    defer sqrt(g2)
+    while true {
+      defer sqrt(g2)
+      break when i == 3
+      continue when i == 2
+    }
+    break when i == 3
+  }
+  return 1
+}
+```
+
+## The locals of inline calls in a chain of method calls and in an elif chain
+
+An inline function called as a method of the result of another inline call is another call than its receiver: its locals stand after those of its arguments, as those of any call do, and not with the receiver's. The locals made for the parts of an `if` with `elif`s stand in the order the parts are written in: the first test and its branch, the `else`, then each `elif` from the last to the first. A cast that traps in the value of a `return` with a condition ends the path only where the condition holds.
+
+```ents
+inline func f4(a5: u64, a6: u32) -> u32 => 1
+func f7() -> u32 {
+  return f4(1, 1).f4(f4(1, 1))
+}
+```
+
+```ents
+inline func add(a: u32, b: u32) -> u32 {
+  let s = a + b
+  return s
+}
+func f(n: u32) -> u32 {
+  let x = n.add(1).add(add(n, 2)).add(3)
+  return x + add(x, 1).add(4)
+}
+```
+
+```ents
+inline func twice(a: u32) -> u32 => a * 2
+func f(n: u32) -> u32 => n.twice().twice() + twice(n).twice()
+```
+
+```ents
+inline func f7(a8: u64, a9: u32, a10: u16) -> f32 {
+  return 1.0
+}
+func f4(c: bool) -> f32 {
+  let v = 1.f7(1, 2)
+  return v + 2.f7(3, 4)
+}
+```
+
+```ents
+inline func add(a: u32, b: u32) -> u32 {
+  let s = a + b
+  return s
+}
+func f(n: u32) -> u32 {
+  defer n.add(1).add(2)
+  let x = add(n, 1).add(add(2, n)).add(add(n, 3).add(4))
+  if x > 3 { return x }
+  let y = x.add(1)
+  return y
+}
+```
+
+```ents
+inline func p(a: u32) -> bool => a > 1
+inline func q(b: u32) -> u32 => b + 1
+func f(n: u32) -> u32 {
+  if p(1) {
+    q(11)
+  } elif p(2) {
+    q(22)
+  } elif p(3) {
+    q(33)
+  } else {
+    q(44)
+  }
+  let v = if p(5) { q(55) } elif p(6) { q(66) } elif p(7) { q(77) } else { q(88) }
+  return v
+}
+```
+
+```ents
+def k2 = false
+inline func f3() {
+  let v4: i16 = 1
+}
+export func e8() -> f32 {
+  if k2 || k2 { } elif true {
+    f3()
+  } else {
+    f3()
+  }
+  return 1024.0
+}
+```
+
+```ents
+inline func f7(a8: u64, a9: u32, a10: u16) -> f32 {
+  return 1.0
+}
+func f4(g2: bool, c: bool) -> f32 {
+  let v20 = if c { 2.0 } elif !g2 { 1.f7(1, 2) } else { 1.f7(0x8, 5) }
+  return v20
+}
+```
+
+```ents
+func f(a: i8, b: i8, c: i8, n: u32) -> i8 {
+  if n == 1 {
+    return a / b
+  } elif n == 2 {
+    return min(b, c) / max(a, c)
+  } elif n == 3 {
+    return abs(c) % b
+  }
+  return if n == 4 { a % c } elif n == 5 { max(a, b) / c } elif n == 6 { b / abs(a) } else { c / b }
+}
+```
+
+```ents
+inline func q(b: u32) -> u32 => b + 1
+func f(n: u32) -> u32 {
+  if n == 1 {
+    q(1)
+  } elif n == 2 {
+    q(2)
+  }
+  if n == 3 { q(3) } else { q(4) }
+  return 1
+}
+```
+
+```ents
+def k1 = true
+func f11() -> (r16: u32) {
+  r16 = 2
+  return (-1024.0:f32) to u16 when k1
+}
+```
+
+```ents
+func e12(v15: bool) -> (r13: u64) {
+  r13 = 1
+  return (-1024.0:f64) to u64 when v15
+}
+```
+
+```ents
+func e12(v15: bool) -> (r13: u64) {
+  r13 = 1
+  return 1 when ((-1024.0:f64) to u64) > 1
+}
+```
+
+```ents
+func e12(v15: bool) -> u64 {
+  if v15 { return (-1024.0:f64) to u64 }
+  return 2
+}
+```
+
 <!-- spec:end -->
