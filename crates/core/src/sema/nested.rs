@@ -58,7 +58,7 @@ pub struct FuncCx {
 /// The function around a nested function, as it is where that one is declared.
 pub struct Outer {
     locals: Vec<hir::Local>,
-    let_values: HashMap<LocalId, Span>,
+    let_values: HashMap<LocalId, (Span, super::consts::LitSet)>,
     pub scopes: Vec<Scope>,
     frames: Vec<Frame>,
     deferring: Option<usize>,
@@ -517,16 +517,9 @@ impl<'a> Checker<'a> {
         }
         // Its signature
         let mut params = Vec::new();
-        for (i, param) in f.sig.params.iter().enumerate() {
-            let ParamKind::Value { name: param_name, ty } = &param.kind else { continue };
-            if let Some(param_name) = param_name {
-                let twice = f.sig.params[..i]
-                    .iter()
-                    .any(|p| matches!(&p.kind, ParamKind::Value { name: Some(n), .. } if n.text == param_name.text));
-                if twice {
-                    self.error(param_name.span.start, format!("parameter '{}' is declared twice", param_name.text));
-                }
-            }
+        self.signature_names(f);
+        for param in &f.sig.params {
+            let ParamKind::Value { ty, .. } = &param.kind else { continue };
             params.push(self.resolve_type(*ty));
         }
         let result = self.result_type(&f.sig);
@@ -572,10 +565,8 @@ impl<'a> Checker<'a> {
         }
         // Nor does its named result
         if let Some(ast::Field { name: Some(result_name), .. }) = self.result_name(&f.sig) {
-            let is_param =
-                f.sig.params.iter().any(|p| matches!(&p.kind, ParamKind::Value { name: Some(n), .. } if n.text == result_name.text));
             match self.taken(&result_name.text) {
-                Some((kind, first)) if !is_param && !matches!(kind, "a def" | "a global" | "a function of the module") => {
+                Some((kind, first)) if !matches!(kind, "a def" | "a global" | "a function of the module") => {
                     let first = first.map_or(String::new(), |first| format!(" (first declared at {})", self.line_col(first)));
                     self.error(
                         result_name.span.start,
@@ -637,6 +628,37 @@ impl<'a> Checker<'a> {
         });
     }
 
+    /// What is wrong with the names of a signature, in the order written: a
+    /// parameter's name is one parameter's and no def's, and so is the name
+    /// of a block body's result.
+    pub fn signature_names(&mut self, f: &'a ast::FuncDecl) {
+        let def = |this: &Self, name: &str| match this.taken(name) {
+            Some(("a def", first)) => Some(first.map_or(String::new(), |first| format!(" (first declared at {})", this.line_col(first)))),
+            _ => None,
+        };
+        let named = |p: &ast::Param, name: &str| matches!(&p.kind, ParamKind::Value { name: Some(n), .. } if n.text == name);
+        for (i, param) in f.sig.params.iter().enumerate() {
+            let ParamKind::Value { name: Some(name), .. } = &param.kind else { continue };
+            if f.sig.params[..i].iter().any(|p| named(p, &name.text)) {
+                self.error(name.span.start, format!("parameter '{}' is declared twice", name.text));
+            } else if let Some(first) = def(self, &name.text) {
+                self.error(
+                    name.span.start,
+                    format!("'{}' is already declared: a parameter cannot reuse the name of a def{first}", name.text),
+                );
+            }
+        }
+        if let (Some(ast::Field { name: Some(name), .. }), Body::Block(_)) = (self.result_name(&f.sig), &f.body) {
+            let at = name.span.start;
+            if f.sig.params.iter().any(|p| named(p, &name.text)) {
+                self.error(at, format!("result '{}' is already a parameter", name.text));
+            }
+            if let Some(first) = def(self, &name.text) {
+                self.error(at, format!("'{}' is already declared: a named result cannot reuse the name of a def{first}", name.text));
+            }
+        }
+    }
+
     /// A function's parameters as its first variables, and its body.
     pub fn signature_and_body(&mut self, f: &'a ast::FuncDecl, types: &[TyId], result: TyId, span: Span) -> (usize, Vec<Stmt>) {
         let mut n = 0;
@@ -647,17 +669,6 @@ impl<'a> Checker<'a> {
             let local = self.new_local(name.as_ref().map_or("", |n| n.text.as_str()), ty, name.as_ref().map_or(0, |n| n.span.start));
             self.assign(local);
             if let Some(name) = name {
-                if let Some(super::check::Symbol::Def(_)) = self.lookup_symbol(&name.text) {
-                    // (a nested function's says where the def is)
-                    let first = match self.taken(&name.text) {
-                        Some((_, Some(first))) if self.cx.nested.is_some() => format!(" (first declared at {})", self.line_col(first)),
-                        _ => String::new(),
-                    };
-                    self.error(
-                        name.span.start,
-                        format!("'{}' is already declared: a parameter cannot reuse the name of a def{first}", name.text),
-                    );
-                }
                 self.scopes[0].names.push(Binding {
                     name: name.text.clone(),
                     local,
@@ -672,15 +683,14 @@ impl<'a> Checker<'a> {
         // A named result is a variable of a block body, with no value yet
         if let (Some(ast::Field { name: Some(name), .. }), Body::Block(_)) = (self.result_name(&f.sig), &f.body) {
             let at = name.span.start;
-            if self.scopes[0].names.iter().any(|b| b.param && b.name == name.text) {
-                self.error(at, format!("result '{}' is already a parameter", name.text));
-            } else if let Some(("a def", first)) = self.taken(&name.text) {
-                let first = first.map_or(String::new(), |first| format!(" (first declared at {})", self.line_col(first)));
-                self.error(at, format!("'{}' is already declared: a named result cannot reuse the name of a def{first}", name.text));
-            }
             let local = self.new_local(&name.text, result, at);
             self.locals[local.0 as usize].result = true;
-            self.scopes[0].names.push(Binding { name: name.text.clone(), local, at, loop_var: false, param: false, def: None });
+            // (one refused a parameter's name is no variable: the name is the parameter)
+            if self.scopes[0].names.iter().any(|b| b.param && b.name == name.text) {
+                self.assign(local);
+            } else {
+                self.scopes[0].names.push(Binding { name: name.text.clone(), local, at, loop_var: false, param: false, def: None });
+            }
             self.cx.result = Some(local);
         }
         self.flow.push(Vec::new());

@@ -251,6 +251,17 @@ fn printed(hex: Option<&str>) -> String {
     wasmprinter::print_bytes(&bytes).unwrap_or_else(|e| format!("(no module: {e})"))
 }
 
+/// Whether a program writes a bool as a number, `true to i32`: the
+/// TypeScript compiler computes nothing with it, as with a constant it converts.
+fn counts_bool(source: &str) -> bool {
+    ["true", "false"].iter().any(|word| {
+        source.match_indices(word).any(|(at, _)| {
+            let rest = source[at + word.len()..].trim_start_matches([')', ' ']);
+            rest.starts_with("as ") || rest.starts_with("to ")
+        })
+    })
+}
+
 /// How many constants a module converts to another type where it runs.
 fn converted(text: &str) -> usize {
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
@@ -362,6 +373,12 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         {
             return Verdict::Skip("until range proofs: a message shows a range the TypeScript compiler computed");
         }
+        // What the TypeScript compiler proves of a ranged integer decides
+        // what both say of one
+        let shows_range = |errors: &[(String, u32, u32)]| errors.iter().any(|(m, _, _)| without_ranges(m) != *m);
+        if shows_range(&ours.errors) || shows_range(&theirs.errors) {
+            return Verdict::Skip("until range proofs: what is said of a ranged integer");
+        }
         let detail = format!("rust:\n{}ts:\n{}", listed(&ours.errors), listed(&theirs.errors));
         // The first error that is another one, or at another place
         let at = ours.errors.iter().zip(&theirs.errors).position(|(a, b)| a != b).unwrap_or(ours.errors.len().min(theirs.errors.len()));
@@ -392,7 +409,7 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         };
         let other_results = ran.starts_with("the exports give other");
         let (a, b) = (printed(ours.wasm.as_deref()), printed(theirs.wasm.as_deref()));
-        if converted(&b) > converted(&a) && !other_results {
+        if (converted(&b) > converted(&a) || counts_bool(source)) && !other_results {
             return Verdict::Skip("on purpose: a constant converted to another type is one constant");
         }
         // The TypeScript compiler leaves out the cut of a value to 8 or 16

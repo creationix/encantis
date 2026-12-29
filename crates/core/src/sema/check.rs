@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use super::expr::Taken;
 use super::nested::{own_names, FuncCx, Outer};
 
-use super::consts::Const;
+use super::consts::{Const, LitSet};
 use super::hir::{self, FuncId, GlobalId, LocalId, Place, Program, Stmt, Ty};
 use super::types::{TyId, Types};
 use crate::diag::{Diagnostic, Severity};
@@ -168,8 +168,14 @@ pub(super) struct Checker<'a> {
     pub defs_above: usize,
     /// And how many of the globals.
     pub globals_above: u32,
+    /// How many functions of the module are declared above the constant
+    /// being checked: it sees no function declared below it
+    pub funcs_above: u32,
+    /// The parts of constants that are refused where they are: a value
+    /// that holds one is not said to be no constant too
+    pub refused_parts: Vec<Span>,
     /// The value a `let` with no type was given, for a message about its type
-    pub let_values: HashMap<LocalId, Span>,
+    pub let_values: HashMap<LocalId, (Span, LitSet)>,
     // The function being checked
     pub locals: Vec<hir::Local>,
     pub scopes: Vec<Scope>,
@@ -219,6 +225,8 @@ impl<'a> Checker<'a> {
             constant: false,
             defs_above: 0,
             globals_above: 0,
+            funcs_above: u32::MAX,
+            refused_parts: Vec::new(),
             let_values: HashMap::new(),
             locals: Vec::new(),
             scopes: Vec::new(),
@@ -320,7 +328,14 @@ impl<'a> Checker<'a> {
         let mut defs: Vec<(&'a Decl, usize)> = Vec::new();
         let mut memory: Option<u32> = None;
         let mut exports: Vec<(String, u32, &'a Decl)> = Vec::new();
+        // What is wrong with a declaration's name is said in its turn,
+        // with what else is wrong with it
+        let mut said_from: Vec<usize> = Vec::new();
+        // (a function that has the name of what is no function has no
+        // signature looked at)
+        let mut taken: Vec<*const Decl> = Vec::new();
         for outer in &ast.decls {
+            said_from.push(self.diagnostics.len());
             let (decl, export) = match &outer.kind {
                 DeclKind::Export { name, item } => {
                     let name = match name {
@@ -349,9 +364,6 @@ impl<'a> Checker<'a> {
                         }
                         continue;
                     };
-                    if is_primitive(&name.text) {
-                        self.error(decl.span.start, format!("'{}' is a primitive type's name: a function cannot take it", name.text));
-                    }
                     let generic = f.sig.params.iter().any(|p| p.comptime || matches!(p.kind, ParamKind::Type { .. }));
                     if generic || f.sig.plain {
                         let what = if generic { "a generic function" } else { "a function type written without parentheses" };
@@ -362,7 +374,13 @@ impl<'a> Checker<'a> {
                     // (a second function of a name is checked as the first
                     // is, though no call names it)
                     let id = FuncId(self.funcs.len() as u32);
-                    let again = self.declare(name, Symbol::Func(id), decl.span.start).is_some();
+                    let first = self.declare(name, Symbol::Func(id), decl.span.start);
+                    let again = first.is_some();
+                    if first.is_some_and(|first| !matches!(self.symbols[first].1, Symbol::Func(_))) {
+                        taken.push(decl as *const Decl);
+                    } else if !again && is_primitive(&name.text) {
+                        self.error(decl.span.start, format!("'{}' is a primitive type's name: a function cannot take it", name.text));
+                    }
                     self.funcs.push(FuncInfo {
                         name: name.text.clone(),
                         params: Vec::new(),
@@ -478,6 +496,12 @@ impl<'a> Checker<'a> {
                 DeclKind::Export { .. } => self.unsupported(decl.span, "an export of an export"),
             }
         }
+        said_from.push(self.diagnostics.len());
+        let mut said_first: Vec<Vec<Diagnostic>> = Vec::new();
+        for from in said_from.iter().rev() {
+            said_first.push(self.diagnostics.split_off(*from));
+        }
+        said_first.reverse();
         for (i, (name, at, decl)) in exports.iter().enumerate() {
             if name.starts_with("test:") {
                 self.error(
@@ -532,15 +556,9 @@ impl<'a> Checker<'a> {
             let DeclKind::Func(f) = &decl.kind else { continue };
             let said = self.diagnostics.len();
             let mut params = Vec::new();
-            for (i, param) in f.sig.params.iter().enumerate() {
-                let ParamKind::Value { name, ty } = &param.kind else { continue };
-                if let Some(name) = name {
-                    let twice =
-                        f.sig.params[..i].iter().any(|p| matches!(&p.kind, ParamKind::Value { name: Some(n), .. } if n.text == name.text));
-                    if twice {
-                        self.error(name.span.start, format!("parameter '{}' is declared twice", name.text));
-                    }
-                }
+            self.signature_names(f);
+            for param in &f.sig.params {
+                let ParamKind::Value { ty, .. } = &param.kind else { continue };
                 params.push(self.resolve_type(*ty));
             }
             let result = self.result_type(&f.sig);
@@ -548,17 +566,37 @@ impl<'a> Checker<'a> {
             info.params = params;
             info.result = result;
             // (what is wrong with a signature is said in the order written)
-            said_of.push((*decl as *const Decl, self.diagnostics.split_off(said)));
+            let mut said = self.diagnostics.split_off(said);
+            if taken.contains(&(*decl as *const Decl)) {
+                said.clear();
+            }
+            said_of.push((*decl as *const Decl, said));
         }
+        // (what is wrong with the names of the exports and the tests is said
+        // once every declaration had its turn)
+        let said_last = self.diagnostics.split_off(said_from[0]);
 
         // 3. Constants and globals, in the order written
         self.constant = true;
+        self.funcs_above = 0;
         let mut global_at = 0;
-        for outer in &ast.decls {
+        for (outer, first) in ast.decls.iter().zip(&mut said_first) {
             let decl = match &outer.kind {
                 DeclKind::Export { item, .. } => &**item,
                 _ => outer,
             };
+            // (a signature before the name: the function is declared with it)
+            if let DeclKind::Func(_) = &decl.kind {
+                if let Some((_, said)) = said_of.iter_mut().find(|(of, _)| std::ptr::eq(*of, decl)) {
+                    self.diagnostics.append(said);
+                }
+            }
+            self.diagnostics.append(first);
+            if let DeclKind::Func(_) = &decl.kind {
+                if let Some((id, ..)) = funcs.iter().find(|(_, of, _)| std::ptr::eq(*of, decl)) {
+                    self.funcs_above = id.0 + 1;
+                }
+            }
             match &decl.kind {
                 DeclKind::Def { .. } => {
                     if let Some(&(_, id)) = defs.iter().find(|(of, _)| std::ptr::eq(*of, decl)) {
@@ -580,17 +618,14 @@ impl<'a> Checker<'a> {
                     self.global(*id, name, *ty, *value, decl.span, export.clone(), *at);
                     self.globals_above = id.0 + 1;
                 }
-                DeclKind::Func(_) => {
-                    if let Some((_, said)) = said_of.iter_mut().find(|(of, _)| std::ptr::eq(*of, decl)) {
-                        self.diagnostics.append(said);
-                    }
-                }
                 _ => {}
             }
         }
+        self.diagnostics.extend(said_last);
         self.constant = false;
         self.defs_above = self.defs.len();
         self.globals_above = u32::MAX;
+        self.funcs_above = u32::MAX;
 
         // 4. Bodies, in the order written
         let mut next_func = 0;
@@ -658,6 +693,7 @@ impl<'a> Checker<'a> {
             Symbol::Def(id) => !self.constant || *id < self.defs_above,
             // (nor a global declared below it; one above is no constant)
             Symbol::Global(id) => !self.constant || id.0 < self.globals_above,
+            Symbol::Func(id) => !self.constant || id.0 < self.funcs_above,
             _ => true,
         })
     }
@@ -688,6 +724,11 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether a constant's value holds a part refused where it is.
+    fn holds_refused(&self, value: Span) -> bool {
+        self.refused_parts.iter().any(|part| part.start >= value.start && part.end <= value.end)
+    }
+
     /// Whether an expression calls a function of the module: it is no
     /// constant then, whatever else is wrong with it.
     fn calls_function(&self, e: ExprId) -> bool {
@@ -698,8 +739,8 @@ impl<'a> Checker<'a> {
             Binary { lhs, rhs, .. } => calls(lhs) || calls(rhs),
             Call { callee, args } => {
                 let named = match &self.ast.expr(*callee).kind {
-                    Ident(name) => matches!(self.lookup_symbol(&name.text), Some(Symbol::Func(_))),
-                    Field { expr, name } => matches!(self.lookup_symbol(&name.text), Some(Symbol::Func(_))) || calls(expr),
+                    Ident(name) => matches!(self.visible_symbol(&name.text), Some(Symbol::Func(_))),
+                    Field { expr, name } => matches!(self.visible_symbol(&name.text), Some(Symbol::Func(_))) || calls(expr),
                     _ => false,
                 };
                 named || args.iter().filter_map(|a| a.value.as_ref()).any(calls)
@@ -911,7 +952,7 @@ impl<'a> Checker<'a> {
         if let (true, Ty::Is(_), Some(number)) = (named, &expr.ty, self.constant_value(&expr)) {
             expr.kind = hir::ExprKind::Const(number);
         }
-        let value = if expr.is_error() {
+        let value = if expr.is_error() || self.holds_refused(expr.span) {
             None
         } else if self.is_constant(&expr) {
             Some(expr)
@@ -971,6 +1012,9 @@ impl<'a> Checker<'a> {
         };
         let ty = expr.ty();
         self.globals[id.0 as usize].ty = declared.unwrap_or(ty);
+        if self.holds_refused(expr.span) {
+            return;
+        }
         if ty == TyId::ERROR {
             // A value of another type than the global's is still asked to
             // be a constant, and so is one that is refused and calls a function
@@ -1353,10 +1397,15 @@ impl<'a> Checker<'a> {
                     }
                 };
                 let declared = ty.map(|ty| self.resolve_type(ty));
+                // (the constant a let with no type gives its variable)
+                let mut constant = None;
                 let value = match (declared, value) {
                     (Some(ty), Some(value)) => Some(self.check_to(*value, ty, "")),
                     (None, Some(value)) => {
                         let value = self.infer(*value);
+                        if let Ty::Lit(set) = &value.ty {
+                            constant = Some(set.clone());
+                        }
                         Some(self.defaulted(value, Taken::Any))
                     }
                     (Some(_), None) => None,
@@ -1378,8 +1427,8 @@ impl<'a> Checker<'a> {
                 if let Some(name) = name {
                     self.bind(name, local, false);
                 }
-                if let (None, Some(value)) = (declared, &value) {
-                    self.let_values.insert(local, value.span);
+                if let (Some(value), Some(constant)) = (&value, constant) {
+                    self.let_values.insert(local, (value.span, constant));
                 }
                 if let Some(mut value) = value {
                     self.assign(local);

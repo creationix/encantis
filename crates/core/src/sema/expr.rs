@@ -101,25 +101,54 @@ impl<'a> Checker<'a> {
         if !types.is_number(want) || !types.is_number(value.ty()) {
             return String::new();
         }
-        // The variable itself, or an operand that gave the operator its type
-        fn find(value: &Expr, ty: TyId) -> Option<hir::LocalId> {
+        // The variable itself, or an operand that gave the operator its
+        // type: a shift has its left operand's
+        fn operands<'e>(value: &'e Expr, ty: TyId, out: &mut Vec<&'e Expr>) {
             match &value.kind {
-                ExprKind::Local(local) if value.ty() == ty => Some(*local),
-                ExprKind::Binary(_, a, b) | ExprKind::ShrExact(a, b) => find(a, ty).or_else(|| find(b, ty)),
-                _ => None,
+                ExprKind::Binary(BinOp::Shl | BinOp::Shr | BinOp::Rotl | BinOp::Rotr, a, _) | ExprKind::ShrExact(a, _) => {
+                    operands(a, ty, out)
+                }
+                ExprKind::Binary(_, a, b) => {
+                    operands(a, ty, out);
+                    operands(b, ty, out);
+                }
+                _ if value.ty() == ty => out.push(value),
+                _ => {}
             }
         }
-        let Some(local) = find(value, value.ty()) else { return String::new() };
-        let Some(written) = self.let_values.get(&local) else { return String::new() };
+        let mut found = Vec::new();
+        operands(value, value.ty(), &mut found);
+        found.into_iter().find_map(|operand| self.untyped_let(operand, want)).map_or(String::new(), |said| format!(": {said}"))
+    }
+
+    /// What is said of an operand that is a variable whose `let` wrote no
+    /// type and gave it a constant, where a value of the type `wanted` is:
+    /// the `let` to write, if the constant is a value of that type.
+    fn untyped_let(&self, operand: &Expr, wanted: TyId) -> Option<String> {
+        let ExprKind::Local(local) = operand.kind else { return None };
+        let (written, constant) = self.let_values.get(&local)?;
+        let types = self.types();
+        // (a range is not what arithmetic with the variable gives)
+        if types.bound(wanted).is_some() {
+            return None;
+        }
+        let fits = match constant {
+            LitSet::Ints(values) => types.is_int(wanted) && values.iter().all(|v| consts::int_fits(types, v, wanted)),
+            LitSet::Floats(values) => types.is_float(wanted) && values.iter().all(|v| consts::float_fits(types, v, wanted)),
+        };
+        if !fits {
+            return None;
+        }
         let local = &self.locals[local.0 as usize];
-        format!(
-            ": '{}' is {}, as its let writes no type: write let {}: {} = {}",
+        let value = written.text(self.source);
+        let value = if value.chars().count() <= 40 && !value.contains('\n') { value } else { "..." };
+        Some(format!(
+            "'{}' is {}, as its let writes no type: write let {}: {} = {value}",
             local.name,
             types.show_a(local.ty),
             local.name,
-            types.show(want),
-            written.text(self.source)
-        )
+            types.show(wanted)
+        ))
     }
 
     /// An operand as a message writes it before ` to f64`: in parentheses
@@ -1031,11 +1060,10 @@ impl<'a> Checker<'a> {
                     }
                     let mut shown = [self.show(ta), self.show(tb)];
                     shown.sort();
-                    self.error(
-                        span.start,
-                        format!("mismatched operands for '{text}': {} and {} (write a cast, as in x as T)", shown[0], shown[1]),
-                    );
-                    return Expr::error(span);
+                    let fix =
+                        self.untyped_let(&a, bb).or_else(|| self.untyped_let(&b, ba)).unwrap_or("write a cast, as in x as T".to_string());
+                    self.error(span.start, format!("mismatched operands for '{text}': {} and {} ({fix})", shown[0], shown[1]));
+                    return refused(span);
                 };
                 let (a, b) = (self.agreed(a, ty), self.agreed(b, ty));
                 self.operator(op, a, b, ty, span)
@@ -1051,14 +1079,20 @@ impl<'a> Checker<'a> {
                         self.show(concrete),
                         self.cast_operand(other.span)
                     );
-                    self.error(span.start, message);
-                    return Expr::error(span);
+                    // (said at the integer, whichever side it is written on)
+                    self.error(other.span.start, message);
+                    return if comparison { refused(span) } else { Expr::error(span) };
                 }
                 // A literal that is no value of the type is refused, and
                 // the operator computes in the type all the same
                 let typed = |span: Span| Expr { kind: ExprKind::Error, ty: if comparison { is(TyId::BOOL) } else { is(ty) }, span };
                 if let Some((at, message)) = self.literal_problem(&literal, &set, ty, Taken::Nothing) {
                     self.error(at, message);
+                    // (of constants alone, it is a constant refused: that
+                    // it is none is not said too)
+                    if self.is_constant(&other) {
+                        self.refused_parts.push(span);
+                    }
                     return typed(span);
                 }
                 // (and for zero as the number it is in the type the operator
@@ -1837,6 +1871,29 @@ impl<'a> Checker<'a> {
                 };
             }
             return all.map(Ty::Lit);
+        }
+        // An integer among floats is said at the integer, as an operand is
+        let types = self.types();
+        let integer = members.iter().find(|m| matches!(m.ty, Ty::Is(ty) if types.is_int(ty)));
+        if let (Some(integer), true) = (integer, concrete.iter().all(|&ty| types.is_number(ty))) {
+            let float = concrete.iter().copied().find(|&ty| types.is_float(ty));
+            let literal = members.iter().find_map(|m| match &m.ty {
+                Ty::Lit(set) if !set.is_int() => Some(set),
+                _ => None,
+            });
+            let operand = self.cast_operand(integer.span);
+            let message = match (float, literal) {
+                (Some(float), _) => Some(format!("an integer never becomes a float implicitly: write {operand} to {}", types.show(float))),
+                (None, Some(set)) => {
+                    Some(format!("float literal {} meets {}: write {operand} to f64", set.show_written(), types.show(integer.ty())))
+                }
+                (None, None) => None,
+            };
+            if let Some(message) = message {
+                let at = integer.span.start;
+                self.error(at, message);
+                return None;
+            }
         }
         // One of the types takes all the others by widening
         let bases: Vec<TyId> = concrete.iter().map(|&ty| self.program.types.base(ty)).collect();
