@@ -70,6 +70,9 @@ struct Counter<'c, 'a> {
     /// The ifs that give a value: its spans, and where it starts
     blocks: Vec<(Vec<Span>, TyId, u64, u32)>,
     exits: HashMap<StmtId, u64>,
+    /// In a literal after `&`, which is laid out in memory: its constants
+    /// are data, and only what is computed is stored by the function
+    laid: u32,
 }
 
 impl<'a> Checker<'a> {
@@ -123,8 +126,16 @@ impl<'a> Checker<'a> {
         if has_errors(self) {
             return;
         }
-        let mut counter =
-            Counter { checker: self, span, site: span.start, foreign: false, uses: Vec::new(), blocks: Vec::new(), exits: HashMap::new() };
+        let mut counter = Counter {
+            checker: self,
+            span,
+            site: span.start,
+            foreign: false,
+            uses: Vec::new(),
+            blocks: Vec::new(),
+            exits: HashMap::new(),
+            laid: 0,
+        };
         // Each register of its parameters and variables
         let captured: HashSet<u32> = self.cx.captures.iter().map(|c| c.local.0).collect();
         let loop_vars: HashMap<u32, u32> = self.cx.loop_vars.iter().rev().map(|(var, at)| (var.0, *at)).collect();
@@ -298,8 +309,21 @@ impl<'a> Counter<'_, 'a> {
                 self.value(*lhs, n, false, false);
                 self.value(*rhs, n, false, false);
             }
-            ast::ExprKind::Unary { operand, .. } | ast::ExprKind::Cast { expr: operand, .. } => {
+            ast::ExprKind::Unary { op: ast::UnOp::Ref, operand }
+                if matches!(
+                    ast.expr(self.inner(*operand).0).kind,
+                    ast::ExprKind::Tuple(_) | ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. }
+                ) =>
+            {
                 if own {
+                    self.count(&spans, seen, n);
+                }
+                self.laid += 1;
+                self.value(*operand, n, false, false);
+                self.laid -= 1;
+            }
+            ast::ExprKind::Unary { operand, .. } | ast::ExprKind::Cast { expr: operand, .. } => {
+                if own && !(self.laid > 0 && seen.folded) {
                     self.count(&spans, seen, n);
                 }
                 if seen.folded {
@@ -375,7 +399,16 @@ impl<'a> Counter<'_, 'a> {
             ast::ExprKind::Type(_) => {}
             // A name, a literal, sizeof
             _ => {
-                if own {
+                let constant = seen.folded
+                    || matches!(
+                        e.kind,
+                        ast::ExprKind::Int { .. }
+                            | ast::ExprKind::Float(_)
+                            | ast::ExprKind::Codepoint(_)
+                            | ast::ExprKind::Bool(_)
+                            | ast::ExprKind::Str(_)
+                    );
+                if own && !(self.laid > 0 && constant) {
                     self.count(&spans, seen, n);
                 }
             }
