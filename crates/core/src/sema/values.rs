@@ -1057,7 +1057,13 @@ impl<'a> Checker<'a> {
         // An enum's own name is no value, called or not
         if let Some(message) = self.enum_as_value(ty) {
             self.error(span.start, message);
-            self.infer_args(args);
+            // (a type's name among the arguments is one more of the same
+            // mistake: it says nothing)
+            for value in args.iter().filter_map(|arg| arg.value) {
+                if !matches!(self.ast.expr(value).kind, ast::ExprKind::TypeName(_)) {
+                    self.infer(value);
+                }
+            }
             return Expr::error(span);
         }
         if !matches!(self.types().kind(ty), TyKind::Tuple(_)) {

@@ -1783,7 +1783,9 @@ impl<'a> Checker<'a> {
                 let float_to = std::mem::replace(&mut self.float_to, float);
                 let value = self.infer_with(value, layout);
                 self.float_to = float_to;
-                runs = !value.is_error() && matches!(value.ty, Ty::Is(_)) && !self.constants_alone(&value);
+                // (a variant that is refused is a value of its enum all the same)
+                let refused = value.refused() && self.types().variants(value.ty()).is_some();
+                runs = !value.is_error() && !refused && matches!(value.ty, Ty::Is(_)) && !self.constants_alone(&value);
                 self.coerce(value, ty, "")
             }
             None => {

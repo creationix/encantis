@@ -5583,3 +5583,15 @@ func h() -> P => P(1, 2)
 enum E { A, A(n: u32), B }
 func f(e: E) -> u32 => if let A = e { 1 } else { 2 }
 func g(e: A) -> u32 => 1
+--- enum-global-of-an-unknown-type
+enum Color { Red, Rgb(r: u8, g: u8, b: u8), Grey(level: u8) }
+global i: Colour = Rgb(1, 2)
+global j: u32 = Rgb(1, 2)
+global k: Colour = Grey(1)
+--- enum-name-called-with-a-type
+enum Color { Red, Grey(level: u8) }
+enum Dir { North, South }
+type T = [2]u8
+func f() -> u32 => Color(missing)
+func g() -> u32 => Color(Dir)
+global n = Color(T)

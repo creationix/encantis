@@ -5448,6 +5448,39 @@ A variant that is refused in a global's value is the one error.
 
 ```ents
 enum Color { Red, Rgb(r: u8, g: u8, b: u8), Grey(level: u8) }
+global i: Colour = Rgb(1, 2)
+global j: u32 = Rgb(1, 2)
+global k: Colour = Grey(1)
+```
+
+```errors
+unknown type 'Colour' — did you mean 'Color'?
+Rgb expects 3 fields, got 2: no value for b
+Rgb expects 3 fields, got 2: no value for b
+cannot assign Color to u32
+unknown type 'Colour' — did you mean 'Color'?
+```
+
+An enum's name that is called says so once, whatever types its arguments name.
+
+```ents
+enum Color { Red, Grey(level: u8) }
+enum Dir { North, South }
+type T = [2]u8
+func f() -> u32 => Color(missing)
+func g() -> u32 => Color(Dir)
+global n = Color(T)
+```
+
+```errors
+'Color' is an enum: a value of it is one of its variants (Red or Grey)
+'Color' is an enum: a value of it is one of its variants (Red or Grey)
+unknown identifier 'missing'
+'Color' is an enum: a value of it is one of its variants (Red or Grey)
+```
+
+```ents
+enum Color { Red, Rgb(r: u8, g: u8, b: u8), Grey(level: u8) }
 global g = Grey(Rgb)
 global h = Grey(missing)
 global i: Color = Rgb(1, 2)
