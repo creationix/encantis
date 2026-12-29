@@ -1,0 +1,156 @@
+// The last stage of a compiler: a wasm module written byte by byte, into a
+// Vec(u8) of lib/vec. Nothing here knows the language that is compiled; it
+// knows the binary format, which is numbers in LEB128, names with their
+// length before them, and sections with their id and size before them.
+
+import "../../lib/vec" (
+  "Vec" func Vec(comptime T: type) -> type
+  "push" func push(comptime T: type, v: *mut Vec(T), x: T)
+  "reserve" func reserve(comptime T: type, v: *mut Vec(T), n: u32)
+)
+
+// The instructions calc.ents emits, and the two bytes of a type it writes
+export def local_get = 0x20:u8
+export def i64_const = 0x42:u8
+export def i64_add = 0x7c:u8
+export def i64_sub = 0x7d:u8
+export def i64_mul = 0x7e:u8
+export def i64_div_s = 0x7f:u8
+export def i64_rem_s = 0x81:u8
+export def end = 0x0b:u8
+export def type_i64 = 0x7e:u8
+export def type_func = 0x60:u8
+
+// The sections, by id. A module has them in this order, the custom ones
+// anywhere.
+export def section_custom = 0:u8
+export def section_type = 1:u8
+export def section_function = 3:u8
+export def section_export = 7:u8
+export def section_code = 10:u8
+
+// "\0asm", then version 1
+export func header(out: *mut Vec(u8)) {
+  out.bytes("\x00asm\x01\x00\x00\x00")
+}
+
+// n in unsigned LEB128: seven bits to a byte, the low ones first, and the
+// top bit set on every byte but the last.
+export func uleb(out: *mut Vec(u8), n: u32) {
+  let v = n
+  while v >= 0x80 {
+    out.push((v | 0x80) to u8)
+    v >>= 7
+  }
+  out.push(v)
+}
+
+// n in signed LEB128. It ends at the first byte after which only copies of
+// the sign are left, and whose own top bit of seven, 0x40, is the sign.
+export func sleb(out: *mut Vec(u8), n: i64) {
+  let v = n
+  loop {
+    let low = (v to u8) & 0x7f
+    v >>= 7
+    let last = v == 0 && low < 0x40 || v == -1 && low >= 0x40
+    out.push(if last { low } else { low | 0x80 })
+    break when last
+  }
+}
+
+// s as it is
+export func bytes(out: *mut Vec(u8), s: []u8) {
+  out.reserve(s.len)
+  out.ptr[out.len..out.len + s.len] = s
+  out.len += s.len
+}
+
+// s with its length before it: a name, or any vector of bytes
+export func name(out: *mut Vec(u8), s: []u8) {
+  out.uleb(s.len)
+  out.bytes(s)
+}
+
+// How many bytes uleb writes for n: one for each seven bits up to its highest
+// set bit, and one for 0.
+func uleb_len(n: u32) -> u32 => (38 - clz(n | 1)) / 7
+
+// Begins a part that has its size before it, the body of a section or of a
+// function. The size is known once the part is written, so this leaves one
+// byte for it, and gives where the part starts, for finish.
+export func sized(out: *mut Vec(u8)) -> u32 {
+  out.push(0)
+  return out.len
+}
+
+// Ends the part that starts at `start`: writes its size before it. A size of
+// 128 or more takes more than the byte left for it, and the part moves up to
+// make room.
+export func finish(out: *mut Vec(u8), start: u32) {
+  let size = out.len - start
+  let more = uleb_len(size) - 1
+  out.reserve(more)
+  out.ptr[start + more..start + more + size] = out.ptr[start..start + size]
+  out.len = start - 1
+  out.uleb(size)
+  out.len += size
+}
+
+// Begins a section: its id, then its body, which finish ends
+export func begin(out: *mut Vec(u8), id: u8) -> u32 {
+  out.push(id)
+  return out.sized()
+}
+
+test "the writer" {
+  import "../../lib/stack" (
+    "checks_on" func checks_on() -> u32
+    "reset" func reset(m: u32)
+  )
+  import "../../lib/vec" (
+    "vec" func vec(comptime T: type, cap: u32) -> *mut Vec(T)
+    "items" func items(comptime T: type, v: *Vec(T)) -> []T
+    "clear" func clear(comptime T: type, v: *mut Vec(T))
+  )
+  import "../../lib/text" "eq" func eq(a: []u8, b: []u8) -> bool
+
+  test "unsigned LEB128" {
+    let scope = checks_on()
+    defer reset(scope)
+    let out = vec(u8, 4)
+    for n in &[0:u32, 127, 128, 624485, 0xffffffff] { out.uleb(n) }
+    assert eq(out.items(), "\x00\x7f\x80\x01\xe5\x8e\x26\xff\xff\xff\xff\x0f")
+    assert uleb_len(0) == 1 && uleb_len(127) == 1 && uleb_len(128) == 2
+    assert uleb_len(624485) == 3 && uleb_len(0xffffffff) == 5
+  }
+
+  test "signed LEB128" {
+    let scope = checks_on()
+    defer reset(scope)
+    let out = vec(u8, 4)
+    for n in &[0:i64, 63, 64, -1, -64, -65, -123456] { out.sleb(n) }
+    assert eq(out.items(), "\x00\x3f\xc0\x00\x7f\x40\xbf\x7f\xc0\xbb\x78")
+    out.clear()
+    out.sleb(0x7fffffffffffffff)
+    out.sleb(-0x8000000000000000)
+    assert eq(out.items(), "\xff\xff\xff\xff\xff\xff\xff\xff\xff\x00\x80\x80\x80\x80\x80\x80\x80\x80\x80\x7f")
+  }
+
+  test "a size before its part, of one byte and of two" {
+    let scope = checks_on()
+    defer reset(scope)
+    let out = vec(u8, 4)
+    let small = out.begin(section_type)
+    out.name("abc")
+    out.finish(small)
+    assert eq(out.items(), "\x01\x04\x03abc")
+    out.clear()
+    let large = out.begin(section_code)
+    for i in 200 { out.push(i) }
+    out.finish(large)
+    let all = out.items()
+    assert all.len == 203
+    assert eq(all[..4] ?? all, "\x0a\xc8\x01\x00")
+    assert (all[202] ?? 0) == 199
+  }
+}

@@ -1,0 +1,437 @@
+#!/usr/bin/env encantis run
+// A compiler from start to end, for a language of one expression. It reads
+// the expression on standard input and writes a wasm module on standard
+// output, with no text format and no other tool between:
+//
+//   echo "(a + b) * 2 - a % 7" | encantis run calc.ents > calc.wasm
+//
+// The module exports one function, "calc". Each name in the expression is a
+// parameter of it, in the order the names first appear, and every value is an
+// i64: calc(3, 4) of the module above is 11.
+//
+//   expr    = operand (("+" | "-" | "*" | "/" | "%") operand)*
+//   operand = number | name | "(" expr ")" | "-" operand
+//
+// * / and % bind tighter than + and -, and each takes what is on its left
+// first. They are wasm's i64 instructions, so a sum wraps and a division by
+// 0 traps. An expression that is wrong is reported on standard error by its
+// line and column, and the exit code is 1.
+//
+// It has the three stages of any compiler. The lexer (next_token) turns
+// bytes into tokens. The parser (expr, operand) emits code as it reads and
+// builds no tree: the wasm of `a + b` is a's code, b's code, then i64.add,
+// which is the order a parser finishes them in. The writer (wasm.ents) lays
+// the module out.
+
+import "../../lib/io" (
+  "read_all" func read_all(buf: []mut u8) -> []u8
+  "print" func print(s: []u8)
+)
+import "../../lib/wasi" (
+  "write" func write(fd: u32, bytes: []u8) -> (n: u32, err: u16)
+  "exit" func exit(code: u32)
+)
+import "../../lib/text" "eq" func eq(a: []u8, b: []u8) -> bool
+import "../../lib/stack" (
+  "mark" func mark() -> u32
+  "reset" func reset(m: u32)
+)
+import "../../lib/vec" (
+  "Vec" func Vec(comptime T: type) -> type
+  "vec" func vec(comptime T: type, cap: u32) -> *mut Vec(T)
+  "push" func push(comptime T: type, v: *mut Vec(T), x: T)
+  "push_within" func push_within(comptime T: type, v: *mut Vec(T), x: T) -> bool
+  "items" func items(comptime T: type, v: *Vec(T)) -> []T
+)
+import "./wasm" (
+  "local_get" def local_get
+  "i64_const" def i64_const
+  "i64_add" def i64_add
+  "i64_sub" def i64_sub
+  "i64_mul" def i64_mul
+  "i64_div_s" def i64_div_s
+  "i64_rem_s" def i64_rem_s
+  "end" def end
+  "type_i64" def type_i64
+  "type_func" def type_func
+  "section_custom" def section_custom
+  "section_type" def section_type
+  "section_function" def section_function
+  "section_export" def section_export
+  "section_code" def section_code
+  "header" func header(out: *mut Vec(u8))
+  "uleb" func uleb(out: *mut Vec(u8), n: u32)
+  "sleb" func sleb(out: *mut Vec(u8), n: i64)
+  "bytes" func bytes(out: *mut Vec(u8), s: []u8)
+  "name" func name(out: *mut Vec(u8), s: []u8)
+  "sized" func sized(out: *mut Vec(u8)) -> u32
+  "begin" func begin(out: *mut Vec(u8), id: u8) -> u32
+  "finish" func finish(out: *mut Vec(u8), start: u32)
+)
+
+export memory
+
+// ---- The lexer ----
+
+enum Token {
+  Number(i64)
+  Name([]u8)
+  Plus, Minus, Star, Slash, Percent
+  Open, Close
+  End           // the end of the source
+  Unknown       // a character no token begins with
+  TooLarge      // a number past the largest i64
+}
+
+func is_blank(c: u8) -> bool => c == ' ' || c == '\t' || c == '\n' || c == '\r'
+func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
+func is_letter(c: u8) -> bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_'
+func in_name(c: u8) -> bool => is_letter(c) || is_digit(c)
+
+// s split where keep first says no: the bytes it kept, and the rest
+func split_while(s: []u8, comptime keep: (u8) -> bool) -> (head: []u8, rest: []u8) {
+  for i, c in s {
+    return (s[..i], s[i..]) when !keep(c)
+  }
+  return (s, "")
+}
+
+// The number its digits write, or TooLarge
+func number(digits: []u8) -> Token {
+  let value: i64 = 0
+  for c in digits {
+    let digit: i64 = c - '0'
+    return TooLarge when value > (0x7fffffffffffffff - digit) / 10
+    value = value * 10 + digit
+  }
+  return Number(value)
+}
+
+// The token of one character that c is
+func symbol(c: u8) -> Token =>
+  if c == '+' { Plus } elif c == '-' { Minus } elif c == '*' { Star }
+  elif c == '/' { Slash } elif c == '%' { Percent }
+  elif c == '(' { Open } elif c == ')' { Close } else { Unknown }
+
+// The token s begins with, and what follows it. s begins with no blank.
+func next_token(s: []u8) -> (tok: Token, rest: []u8) {
+  return (End, s) when s.len == 0
+  let c = s[0]
+  if is_digit(c) {
+    let (head:, rest: after) = s.split_while(is_digit)
+    return (number(head), after)
+  }
+  if is_letter(c) {
+    let (head:, rest: after) = s.split_while(in_name)
+    return (Name(head), after)
+  }
+  return (symbol(c), s[1..])
+}
+
+// ---- The parser ----
+
+// A wasm function takes 1000 parameters at most, in the engines of browsers
+def max_params = 1000
+// How deep operands nest: each level is calls on the engine's stack
+def max_depth = 200
+
+global size: u32 = 0          // the length of the source
+global tok: Token = End       // the token the parser is at
+global at: u32 = 0            // where it begins in the source
+global rest: []u8 = ""        // the source after it
+global problem: []u8 = ""     // what is wrong at `at`, once something is
+global code: *mut Vec(u8)     // the function's instructions so far
+global names: *mut Vec([]u8)  // its parameters so far
+
+// Moves to the next token. The end of the source is where the last token
+// ends, before the blanks after it: that is where something is missing.
+func advance() {
+  let (rest: s) = rest.split_while(is_blank)
+  at = size - if s.len == 0 { rest.len } else { s.len }
+  (tok, rest) = next_token(s)
+}
+
+func at_close() -> bool => if let Close = tok { true } else { false }
+func at_end() -> bool => if let End = tok { true } else { false }
+
+// Says what is wrong at the token the parser is at. The first problem said
+// is the one reported: the parser stops at it.
+func fail(why: []u8) -> bool {
+  problem = why
+  return false
+}
+
+// For a token that cannot be where it is: `wanted` says what can, unless the
+// lexer could not read it as a token at all.
+func unexpected(wanted: []u8) -> bool =>
+  if let Unknown = tok { fail("this character is no part of an expression") }
+  elif let TooLarge = tok { fail("a number is at most 9223372036854775807") }
+  else { fail(wanted) }
+
+// The index of the parameter called `called`, a new one for a new name;
+// not ok when there is no room for one more.
+func parameter(called: []u8) -> (index: u32, ok: bool) {
+  for i, known in names.items() {
+    return (i, true) when eq(known, called)
+  }
+  index = names.len
+  ok = names.push_within(called)
+}
+
+// An operand. Its code leaves one i64 on the stack.
+func operand(depth: u32) -> bool {
+  return fail("operands nest 200 deep at most") when depth > max_depth
+  if let Number(n) = tok {
+    code.push(i64_const)
+    code.sleb(n)
+  } elif let Name(called) = tok {
+    let (index, ok) = parameter(called)
+    return fail("a function has 1000 parameters at most") when !ok
+    code.push(local_get)
+    code.uleb(index)
+  } elif let Open = tok {
+    advance()
+    return false when !expr(1, depth + 1)
+    return unexpected("expected )") when !at_close()
+  } elif let Minus = tok {
+    // -x is 0 - x, so the 0 goes in before x's code
+    advance()
+    code.push(i64_const)
+    code.sleb(0)
+    return false when !operand(depth + 1)
+    code.push(i64_sub)
+    return true
+  } else {
+    return unexpected("expected a number, a name or (")
+  }
+  advance()
+  return true
+}
+
+// The instruction of a binary operator and how tightly it binds; 0 for a
+// token that is none.
+func binary(t: Token) -> (op: u8, binds: u32) =>
+  if let Plus = t { (i64_add, 1) } elif let Minus = t { (i64_sub, 1) }
+  elif let Star = t { (i64_mul, 2) } elif let Slash = t { (i64_div_s, 2) }
+  elif let Percent = t { (i64_rem_s, 2) } else { (0, 0) }
+
+// An expression of operators that bind at least `least` tightly: an operand,
+// then each such operator with what is on its right, which takes only the
+// operators that bind tighter, so that a - b - c is (a - b) - c.
+func expr(least: u32, depth: u32) -> bool {
+  return false when !operand(depth)
+  loop {
+    let (op, binds) = binary(tok)
+    return true when binds < least
+    advance()
+    return false when !expr(binds + 1, depth)
+    code.push(op)
+  }
+}
+
+// ---- The compiler ----
+
+enum Compiled {
+  Module([]u8)
+  Failed(at: u32, why: []u8)
+}
+
+// Compiles source to a wasm module, on the stack of lib/stack: the scope of
+// the caller frees it.
+func compile(source: []u8) -> Compiled {
+  names = vec([]u8, max_params)  // room for all, so only code grows while
+  code = vec(u8, 64)             // parsing: in place, at the top of the stack
+  size = source.len
+  rest = source
+  problem = ""
+  advance()
+  if expr(1, 0) && !at_end() { unexpected("expected an operator") }
+  return Failed(at, problem) when problem.len > 0
+  code.push(end)
+
+  let out = vec(u8, 64)
+  out.header()
+
+  // One type: (i64, ...) -> i64
+  let types = out.begin(section_type)
+  out.uleb(1)
+  out.push(type_func)
+  out.uleb(names.len)
+  for _ in names.len { out.push(type_i64) }
+  out.uleb(1)
+  out.push(type_i64)
+  out.finish(types)
+
+  // One function, of type 0
+  let functions = out.begin(section_function)
+  out.uleb(1)
+  out.uleb(0)
+  out.finish(functions)
+
+  // Function 0 is exported as "calc"
+  let exports = out.begin(section_export)
+  out.uleb(1)
+  out.name("calc")
+  out.push(0)
+  out.uleb(0)
+  out.finish(exports)
+
+  // Its body: no locals but the parameters, then the instructions
+  let bodies = out.begin(section_code)
+  out.uleb(1)
+  let body = out.sized()
+  out.uleb(0)
+  out.bytes(code.items())
+  out.finish(body)
+  out.finish(bodies)
+
+  // The parameters' names, for tools that show the module: subsection 2 of
+  // the custom section "name" has the names of each function's locals
+  let custom = out.begin(section_custom)
+  out.name("name")
+  let locals = out.begin(2)
+  out.uleb(1)
+  out.uleb(0)
+  out.uleb(names.len)
+  for i, called in names.items() {
+    out.uleb(i)
+    out.name(called)
+  }
+  out.finish(locals)
+  out.finish(custom)
+
+  return Module(out.items())
+}
+
+// ---- The program ----
+
+def stderr = 2:u32
+
+data input = mut [0:u8; 16384]
+
+// Writes n in decimal on standard error
+func complain_number(n: u32) {
+  if n >= 10 { complain_number(n / 10) }
+  write(stderr, &['0' + n % 10])
+}
+
+// Reports what is wrong at offset `at` of source, by its line and column
+func complain(source: []u8, at: u32, why: []u8) {
+  let line: u32 = 1
+  let column: u32 = 1
+  for c in source[..at] ?? source {
+    if c == '\n' {
+      line += 1
+      column = 1
+    } else {
+      column += 1
+    }
+  }
+  complain_number(line)
+  write(stderr, ":")
+  complain_number(column)
+  for part in &[": ", why, "\n"] { write(stderr, part) }
+}
+
+export "_start" func main() {
+  let scope = mark()
+  defer reset(scope)
+  let source = read_all(input)
+  if source.len == input.len {
+    complain(source, source.len, "an expression is shorter than 16 KiB")
+    exit(1)
+  }
+  let compiled = compile(source)
+  if let Module(module) = compiled {
+    print(module)
+  } elif let Failed(at: where, why:) = compiled {
+    complain(source, where, why)
+    exit(1)
+  }
+}
+
+test "the lexer" {
+  test "a number, an operator, a name" {
+    let (tok: first, rest: a) = next_token("42+x_1)")
+    assert if let Number(n) = first { n == 42 } else { false }
+    let (tok: second, rest: b) = next_token(a)
+    assert if let Plus = second { true } else { false }
+    let (tok: third, rest: c) = next_token(b)
+    assert if let Name(called) = third { eq(called, "x_1") } else { false }
+    assert eq(c, ")")
+  }
+
+  test "the end, and a character of no token" {
+    let (tok: last) = next_token("")
+    assert if let End = last { true } else { false }
+    let (tok: odd, rest: after) = next_token("$1")
+    assert if let Unknown = odd { true } else { false }
+    assert eq(after, "1")
+  }
+
+  test "a number is at most the largest i64" {
+    assert if let Number(n) = number("9223372036854775807") { n == 0x7fffffffffffffff } else { false }
+    assert if let TooLarge = number("9223372036854775808") { true } else { false }
+    assert if let TooLarge = number("99999999999999999999999") { true } else { false }
+  }
+}
+
+test "the compiler" {
+  import "../../lib/stack" "checks_on" func checks_on() -> u32
+
+  // The instructions of source, with the function's end; none where it is wrong
+  func instructions(source: []u8) -> []u8 =>
+    if let Module(_) = compile(source) { code.items() } else { "" }
+
+  // Where source is wrong, and what is
+  func wrong(source: []u8) -> (where: u32, why: []u8) =>
+    if let Failed(at: where, why:) = compile(source) { (where, why) } else { (0, "") }
+
+  test "a whole module" {
+    // (func (export "calc") (param $a i64) (result i64)
+    //   local.get $a  i64.const 2  i64.mul)
+    data doubled = [
+      0x00:u8, 'a', 's', 'm', 0x01, 0x00, 0x00, 0x00,
+      0x01, 0x06, 0x01, 0x60, 0x01, 0x7e, 0x01, 0x7e,                    // one type, (i64) -> i64
+      0x03, 0x02, 0x01, 0x00,                                            // one function, of type 0
+      0x07, 0x08, 0x01, 0x04, 'c', 'a', 'l', 'c', 0x00, 0x00,            // "calc" is function 0
+      0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x42, 0x02, 0x7e, 0x0b,  // its body
+      0x00, 0x0d, 0x04, 'n', 'a', 'm', 'e',                              // the custom section "name":
+      0x02, 0x06, 0x01, 0x00, 0x01, 0x00, 0x01, 'a'                      // local 0 of function 0 is "a"
+    ]
+    let scope = checks_on()
+    defer reset(scope)
+    assert if let Module(module) = compile("a * 2") { eq(module, doubled) } else { false }
+  }
+
+  test "operators bind as in arithmetic, the left one first" {
+    let scope = checks_on()
+    defer reset(scope)
+    assert eq(instructions("1 + 2 * 3"), "\x42\x01\x42\x02\x42\x03\x7e\x7c\x0b")
+    assert eq(instructions("(1 + 2) * 3"), "\x42\x01\x42\x02\x7c\x42\x03\x7e\x0b")
+    assert eq(instructions("7 - 2 - 1"), "\x42\x07\x42\x02\x7d\x42\x01\x7d\x0b")
+    assert eq(instructions("-5 % 3"), "\x42\x00\x42\x05\x7d\x42\x03\x81\x0b")
+  }
+
+  test "a name is one parameter, however often it is written" {
+    let scope = checks_on()
+    defer reset(scope)
+    assert eq(instructions("x * x + y / x"), "\x20\x00\x20\x00\x7e\x20\x01\x20\x00\x7f\x7c\x0b")
+    assert names.len == 2
+  }
+
+  test "what is wrong, and where" {
+    let scope = checks_on()
+    defer reset(scope)
+    let (where: a, why: missing) = wrong("(1 + 2 \n")
+    assert a == 6 && eq(missing, "expected )")
+    let (where: b, why: operator) = wrong("1 2")
+    assert b == 2 && eq(operator, "expected an operator")
+    let (where: c, why: character) = wrong("x + #")
+    assert c == 4 && eq(character, "this character is no part of an expression")
+    let (where: d, why: large) = wrong("9223372036854775808")
+    assert d == 0 && eq(large, "a number is at most 9223372036854775807")
+    let (where: e, why: empty) = wrong("")
+    assert e == 0 && eq(empty, "expected a number, a name or (")
+  }
+}

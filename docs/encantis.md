@@ -18404,6 +18404,7 @@ test "one count for each element type and test" {
 The directory `examples/` holds larger programs, each built and tested with the compiler:
 
 - [`examples/aoc/day1.ents`](../examples/aoc/day1.ents): a WASI program that reads its input and prints an answer, with the library's `io` and `text` ([The Library](#13-the-library)); `encantis run examples/aoc/day1.ents < input.txt`.
+- [`examples/calc/calc.ents`](../examples/calc/calc.ents): a compiler. It reads an expression and writes a wasm module that computes it, `echo "(a + b) * 2" | encantis run examples/calc/calc.ents > calc.wasm`: a lexer whose tokens are an enum, a parser that emits code as it reads, and [`wasm.ents`](../examples/calc/wasm.ents), which writes the binary format into a `Vec(u8)`.
 - [`examples/containers/main.ents`](../examples/containers/main.ents): the library's Vec, Set, Map and sort used with a struct type of the program's own.
 - [`examples/data/mesher/mesher.ents`](../examples/data/mesher/mesher.ents): a greedy mesher for a chunk of 16×16×16 blocks, a grid with neighbours laid out as nested arrays.
 - [`examples/generics/`](../examples/generics): generic functions and types, method calls and comptime function and value parameters.
