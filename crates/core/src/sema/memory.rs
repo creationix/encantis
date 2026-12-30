@@ -311,7 +311,23 @@ impl<'a> Checker<'a> {
             }
         };
         self.under_address = around;
+        // (`&p[1] as u32` is `&(p[1] as u32)`: where something in the cast
+        // of a place was refused, the & is taken as meant, and nothing
+        // more is said)
+        if self.diagnostics.len() != said && !self.cast_precedence(operand).is_empty() {
+            return Expr::error(span);
+        }
         if value.is_error() {
+            // (what has a type whatever it is of, a cast, a comparison, a
+            // size, is refused as the value it would have been)
+            let typed = match &ast.expr(self.ungrouped(operand)).kind {
+                ast::ExprKind::Cast { .. } | ast::ExprKind::Sizeof(_) => true,
+                ast::ExprKind::Binary { op, .. } => op.is_comparison(),
+                _ => false,
+            };
+            if typed {
+                self.error(span.start, "& requires a literal, a value in memory, or an element of an array, slice or many-pointer");
+            }
             return Expr::error(span);
         }
         if let ExprKind::At { .. } = value.kind {
@@ -368,11 +384,6 @@ impl<'a> Checker<'a> {
                 }
             }
             return cell;
-        }
-        // (a cast that is refused has said what is wrong with it, and
-        // that it binds tighter than the &)
-        if value.refused() && matches!(ast.expr(self.ungrouped(operand)).kind, ast::ExprKind::Cast { .. }) {
-            return Expr::error(span);
         }
         // A variable is held in registers, and so is a field of one
         let held = self.ungrouped(operand);
@@ -3309,7 +3320,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The type an expression was seen to have, or the one its form says.
-    fn seen_type(&mut self, e: ExprId) -> Option<TyId> {
+    pub(super) fn seen_type(&mut self, e: ExprId) -> Option<TyId> {
         match self.seen.get(e.0 as usize).copied().flatten() {
             Some(seen) => Some(seen.ty),
             None => self.part_type(e),

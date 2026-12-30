@@ -7706,4 +7706,182 @@ func g() -> u32 => f(&["ab"])
 argument 1: cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])
 ```
 
+## The address of what is refused
+
+What is refused inside the operand of `&` is said there, and the `&` says nothing more of a value it never saw. Three kinds of operand have their type whatever they are of, a cast, a comparison and a `sizeof`, so `&` refuses them as the values they would have been: none has an address. One cast is taken as meant: `&p[1] as u32` is `&(p[1] as u32)`, a cast of a place, and where anything in it is refused the `&` says nothing more, as the cast or the place has said what is wrong.
+
+```ents
+func a(a: u8) -> *u8 => &(v as u8)
+```
+
+```errors
+unknown identifier 'v' — did you mean 'a'?
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+```
+
+```ents
+func a(a: u8) -> *u8 => &v as u8
+```
+
+```errors
+unknown identifier 'v' — did you mean 'a'?
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+```
+
+```ents
+func a(a: f32) -> *u8 => &(a as u8)
+```
+
+```errors
+a as u8 on an f32 changes the kind of number: write a to u8
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+```
+
+```ents
+func a(a: u8) -> *u8 => &(nope(a) as u8)
+```
+
+```errors
+unknown identifier 'nope'
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+```
+
+```ents
+func a(a: u8) -> u32 => &(v to u32) as u32
+```
+
+```errors
+unknown identifier 'v' — did you mean 'a'?
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+```
+
+```ents
+func a(a: (u8, u8)) -> *u8 => &(a as u8)
+```
+
+```errors
+cannot cast (u8, u8) to u8
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+```
+
+```ents
+func a(p: *u8) -> u32 { let q: *u16 = &(p.* as u16)
+  let r = &(zip as u16)
+  return 1 }
+```
+
+```errors
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+unknown identifier 'zip' — did you mean 'p'?
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+```
+
+```ents
+func a(a: u8) -> *u8 => &a as bool
+```
+
+```errors
+cannot cast u8 to bool: compare it instead (a != 0)
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+```
+
+```ents
+func a(p: *[4]f32) -> u32 => &p[1] as u32
+```
+
+```errors
+p[1] as u32 on an f32 changes the kind of number: write p[1] to u32 (a cast binds tighter than &: for the address of p[1], write (&p[1]) as u32)
+```
+
+```ents
+func a(p: *[4]u8) -> bool => &p[1] as bool
+```
+
+```errors
+cannot cast u8 to bool: compare it instead ((p[1]) != 0) (a cast binds tighter than &: for the address of p[1], write (&p[1]) as bool)
+```
+
+```ents
+func a(p: *[4]u64, q: *[4]u8) -> u32 { let x: u32 = &p[1] as u32
+  let y = &q[9] as u32
+  let z = &(p[1] as u32) as u32
+  return x }
+```
+
+```errors
+p[1] as u32 on a u64 drops its high 32 bits: write p[1] to u32 (a cast binds tighter than &: for the address of p[1], write (&p[1]) as u32)
+index 9 out of bounds for *[4]u8
+p[1] as u32 on a u64 drops its high 32 bits: write p[1] to u32
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+```
+
+```ents
+func a(p: *[4]u64) -> u32 => &p[1] as u32 + 1
+```
+
+```errors
+p[1] as u32 on a u64 drops its high 32 bits: write p[1] to u32 (a cast binds tighter than &: for the address of p[1], write (&p[1]) as u32)
+```
+
+```ents
+type S = (a: u8, b: u32)
+func a(p: *S, s: []u8, t: (u8, u8)) -> u32 { let x = &p.zip as u32
+  let y = &s[1] as u32
+  let z = &t.5 as u32
+  let w = &p.b as u8
+  return 1 }
+```
+
+```errors
+no field 'zip' on type *S
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+index 1 on []u8 requires 'if let' or '??': a slice's length is only known at run time (as in xs[i] ?? v, or if let x = xs[i] { ... })
+invalid tuple index
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer (a cast binds tighter than &: for the address of p.b, write (&p.b) as u8)
+```
+
+```ents
+func a(a: u8) -> *u8 => &(nope + 1)
+```
+
+```errors
+unknown identifier 'nope'
+```
+
+```ents
+func a(a: u8) -> *u8 => &sizeof(Nope)
+```
+
+```errors
+unknown type 'Nope'
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+```
+
+```ents
+func a(a: u8) -> *u8 => &(nope == 1)
+```
+
+```errors
+unknown identifier 'nope'
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+```
+
+```ents
+func a(a: u8) -> *u8 => &abs(nope)
+```
+
+```errors
+unknown identifier 'nope'
+```
+
+```ents
+func a(a: u8) -> *u8 => &(a as bool)
+```
+
+```errors
+cannot cast u8 to bool: compare it instead (a != 0)
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+```
+
 <!-- spec:end -->

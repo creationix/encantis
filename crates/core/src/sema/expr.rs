@@ -2225,7 +2225,14 @@ impl<'a> Checker<'a> {
         let value = self.infer(operand);
         self.float_to = float_to;
         let to = early.unwrap_or_else(|| self.resolve_type(ty));
-        if matches!(value.kind, ExprKind::At { .. }) {
+        // (a place in memory, also one whose index was refused)
+        let place = matches!(value.kind, ExprKind::At { .. })
+            || (value.refused()
+                && match &self.ast.expr(self.ungrouped(operand)).kind {
+                    ast::ExprKind::Index { expr, .. } => self.seen_type(*expr).is_some_and(|of| self.types().is_pointer(of)),
+                    _ => false,
+                });
+        if place {
             self.cast_place = Some(span.start);
         }
         // Every value of a float literal type, truncated, is a value of
@@ -2434,6 +2441,7 @@ impl<'a> Checker<'a> {
                 } else {
                     String::new()
                 };
+
                 self.error(span.start, format!("{message}{hint}"));
                 Expr::error(span)
             }

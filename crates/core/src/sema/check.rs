@@ -605,6 +605,7 @@ pub(super) struct Checker<'a> {
     /// The cast written right after the `&` being checked, by where it
     /// starts
     pub under_address: Option<u32>,
+
     /// The index of the element an assignment writes, while its place is read
     pub writing: Vec<ExprId>,
     /// How many turns among the data are taken
@@ -740,6 +741,7 @@ impl<'a> Checker<'a> {
             compounding: false,
             cast_place: None,
             under_address: None,
+
             in_data: false,
             laid_in: None,
             coerced: None,
