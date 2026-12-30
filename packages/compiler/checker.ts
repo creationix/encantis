@@ -1714,10 +1714,14 @@ class CheckContext {
       switch (e.kind) {
         case 'LiteralExpr':
           return true
-        case 'IdentExpr': {
-          const kind = this.lookup(e.name)?.kind
-          return kind === 'def' || kind === 'func'
-        }
+        // (a name is none: a variable declared later may hide a def)
+        case 'CallExpr':
+          // A constructor of constants, or the size of a type
+          return e.callee.kind === 'IdentExpr' && (/^[A-Z]/.test(e.callee.name) || (e.callee.name === 'sizeof' && !this.lookup('sizeof')))
+            && (e.callee.name === 'sizeof' || e.args.every((arg) => {
+              const value = argValue(arg)
+              return !!value && constant(value)
+            }))
         case 'AnnotationExpr':
         case 'CastExpr':
           return constant(e.expr)
@@ -9848,7 +9852,8 @@ class CheckContext {
     // (the lesser and the greater are of numbers: a brand of a bool, a
     // pointer, a struct or an enum has none)
     const base = stripMax(brandBase(brand))
-    if (!isNumeric(base)) {
+    const number = unwrap(base)
+    if (!(number.kind === 'param' ? classNumbers(number.class) !== null : isNumeric(base))) {
       this.error(args[at].value.span.start, `${name} cannot be applied to ${typeToString(brand)}: it is a brand of ${typeToString(shownBase(brand))}, which is no number`)
       return RECOVERY
     }
@@ -17335,7 +17340,13 @@ class CheckContext {
       if (n.kind === 'PatternAssign') for (const p of setPatternNames(n.pattern)) write([this.variableNamed(p.name)], endAt(n.span.end))
       // A literal after & with a part that is computed is stored into its one
       // cell each time it runs: that is a write to memory too (#900)
-      if (n.kind === 'UnaryExpr' && n.op === '&' && this.storedWhenRun(n.operand)) write([IN_MEMORY], endAt(n.span.end))
+      // (each part is stored before the next is computed, so the write is
+      // at its start, after each part, and at its end)
+      if (n.kind === 'UnaryExpr' && n.op === '&' && this.storedWhenRun(n.operand)) {
+        const literal = ungrouped(n.operand)
+        const parts = literal.kind === 'TupleExpr' ? literal.elements : literal.kind === 'ArrayExpr' ? literal.elements : []
+        for (const at of [n.span.start, ...parts.map((part) => part.span.end), n.span.end]) write([IN_MEMORY], endAt(at))
+      }
       if (n.kind !== 'CallExpr') return
       const callee = n.callee.kind === 'IdentExpr' ? n.callee.name : n.callee.kind === 'MemberExpr' && n.callee.member.kind === 'field' ? n.callee.member.name : ''
       if (!/^[A-Z]/.test(callee) && (!BUILTIN_NAMES.has(callee) || this.lookup(callee))) write([CALLED], endAt(n.span.end))

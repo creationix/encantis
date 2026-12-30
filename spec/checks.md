@@ -3665,9 +3665,15 @@ func tuple(x: u32) -> u8 {
   let p = &(x, 3:u32)
   return buf[q.0]
 }
+func inside(q: *[2]u32, x: u32) -> u8 {
+  assert q[0] < 12
+  let p: *[2]u32 = &[x, buf[q[0]] as u32]   // x is stored before the second part is read
+  return 0
+}
 ```
 
 ```errors
+runtime index on *mut [12]u8 requires 'if let' or '??'
 runtime index on *mut [12]u8 requires 'if let' or '??'
 runtime index on *mut [12]u8 requires 'if let' or '??'
 ```
@@ -3679,14 +3685,14 @@ A literal of constants alone is laid out when the program is compiled, and write
 ```ents
 export memory
 data buf = mut [5:u8; 12]
-def three = 3
+type Pair = (a: u32, b: u32)
 
 func kept() -> u8 {
   let q: *[2]u32 = &[0:u32, 3]
   assert q[0] < 12
-  let p: *[2]u32 = &[1:u32, three]
-  let s = &(2:u32, 3:u32)
-  return buf[q[0]] + (p[0] + s.0) as u8
+  let p: *[2]u32 = &[1:u32, 3]
+  let s = &Pair(2, 3)
+  return buf[q[0]] + (p[0] + s.a) as u8
 }
 
 test "a literal of constants ends no fact" {
