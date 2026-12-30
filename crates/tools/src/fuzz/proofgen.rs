@@ -9,8 +9,10 @@
 //! writes what an earlier part read, a literal after `&` with a part
 //! that is computed, a repeat that runs no times, the length of a slice
 //! that is assigned, an enum taken apart by an `if let`, a chain or a
-//! `while let` whose branch writes the name it bound or the enum, a brand
-//! of a number read as one, an index or a range that an `if let` or a `??`
+//! `while let` whose branch writes the name it bound or the enum, held in
+//! registers or in memory (a field, an element, behind a pointer), with a
+//! pointer or an optional in its payload, a brand
+//! of a number read as one or an index of a table, an index or a range that an `if let` or a `??`
 //! tests, an optional pointer that is compared with `none` or bound and
 //! then given `none`.
 //!
@@ -40,11 +42,18 @@ type R = (n: u32#12, m: u32)
 enum E { No, One(n: u32), Two(a: u32, b: u32#12) }
 type Slot = (e: E, k: u32)
 type Id = brand u32
+type Ten = brand u32#12
+type Cell = (e: E, at: u32)
+enum F { Nil, On(p: *mut Cursor, k: u32), Way(way: ?*mut [48]u8) }
 type Link = (way: ?*mut [48]u8, k: u32)
 data far = mut [0:u8; 48]
 data link: *mut Link = mut (far, 3)
 data cur: *mut Cursor = mut (at: 3)
 data cells = mut [3:u32, 3, 3, 3]
+data cell: *mut Cell = mut (One(3), 3)
+data list: *mut [2]E = mut [One(3), No]
+data held = mut [On(cur, 3)]
+global table: *[Ten]u8 = buf as *[Ten]u8
 global seen: u32 = 0
 func keep(v: u8) { seen += v as u32 }
 func ten(i: u32#12) -> u8 => buf[i]
@@ -54,6 +63,11 @@ func settle(c: *mut Cursor, v: u32) -> u32 {
 }
 func cut(l: *mut Link) -> u32 {
   l.way = none
+  return 0
+}
+func change(c: *mut Cell, v: u32) -> u32 {
+  c.e = One(v)
+  c.at = v
   return 0
 }
 ";
@@ -216,6 +230,12 @@ impl Gen<'_> {
             })
         } else if place == "cs[1]" {
             Some(format!("cs[1] = {to}"))
+        } else if place == "w.at" {
+            Some(match self.rng.below(3) {
+                0 => format!("keep(change(w, {to}) as u8)"),
+                1 => format!("w.* = (One({to}), {to})"),
+                _ => format!("w.at = {to}"),
+            })
         } else if vars.contains(&place) {
             Some(match self.rng.below(3) {
                 0 => format!("{place} += 1"),
@@ -301,6 +321,56 @@ impl Gen<'_> {
         let statements = self.rng.range(1, 3) as usize;
         self.block(&format!("{open} {pattern} = {of}"), statements, last);
         self.scopes.pop();
+    }
+
+    /// An enum in memory whose payload holds a pointer or an optional,
+    /// taken apart: what the names are bound to is held in registers, and
+    /// what the pointer points to is not.
+    fn payload_of_addresses(&mut self) {
+        let total = self.total.clone();
+        let of = "f.*";
+        let to = ["Nil", "On(q, 40)", "Way(none)", "Way(far)", "On(q, x)"][self.rng.below(5)];
+        if self.rng.chance(50) {
+            let (p, k) = (self.name("p"), self.name("k"));
+            // (the pointer is of the one cursor)
+            let index = if self.rng.chance(60) { format!("{p}.at") } else { k.clone() };
+            let around = self.hot.replace(if index == k { k.clone() } else { "q.at".to_string() });
+            self.line(&format!("if let On({p}, {k}) = {of} {{"));
+            self.depth += 1;
+            self.scopes.push(Scope {
+                sources: vec![format!("{p}.at"), k.clone()],
+                vars: vec![k.clone(); 2],
+                places: vec![format!("{p}.at")],
+                ..Scope::default()
+            });
+            self.bound.push((k, of.to_string()));
+            self.line(&format!("return {total} when {index} >= 12"));
+            if self.rng.chance(40) {
+                self.line(&format!("{of} = {to}"));
+            }
+            self.between();
+            self.read(&index);
+            self.hot = around;
+        } else {
+            let way = self.name("o");
+            let around = self.hot.replace(way.clone());
+            self.line(&format!("if let Way({way}) = {of} {{"));
+            self.depth += 1;
+            self.scopes.push(Scope { optionals: vec![way.clone(); 2], ..Scope::default() });
+            self.line(&format!("return {total} when {way} == none"));
+            if self.rng.chance(40) {
+                self.line(&format!("{of} = {to}"));
+            }
+            self.between();
+            self.line(&format!("{total} += {way}[40]"));
+            self.hot = around;
+        }
+        self.scopes.pop();
+        self.depth -= 1;
+        self.line("}");
+        if self.rng.chance(20) {
+            self.otherwise();
+        }
     }
 
     /// What is written next is written on the line of the last brace.
@@ -842,6 +912,7 @@ impl Gen<'_> {
             if deep { 0 } else { 10 },                                     // 22: an index or a range tested
             4,                                                             // 23: an optional pointer is assigned
             3,                                                             // 24: a let of one
+            if deep { 0 } else { 6 },                                      // 25: a payload of addresses
         ];
         match self.rng.weighted(&weights) {
             0 => self.compared(),
@@ -1060,6 +1131,13 @@ impl Gen<'_> {
             }
             19 => {
                 let (name, a, b) = (self.name("e"), self.variant(), self.variant());
+                // (the address of one in memory is another way to it)
+                if self.rng.chance(25) {
+                    let of = *self.rng.pick(&["ls[1]", "ls[0]"]);
+                    self.line(&format!("let {name} = &{of}"));
+                    self.scope().enums.push(format!("{name}.*"));
+                    return;
+                }
                 let text = match self.rng.below(3) {
                     0 => format!("let {name} = {a}"),
                     1 => format!("let {name} = {}", self.enumerated()),
@@ -1070,6 +1148,14 @@ impl Gen<'_> {
             }
             20 => {
                 let (name, index) = (self.name("k"), self.index());
+                // (an index of a table is proven by its type)
+                if self.rng.chance(30) {
+                    self.line(&format!("let {name} = (({index}) % 12) as Ten"));
+                    self.between();
+                    self.line(&format!("{total} += table[{name}]"));
+                    self.scope().sources.push(format!("({name} as u32)"));
+                    return;
+                }
                 self.line(&format!("let {name} = ({index}) as Id"));
                 self.scope().sources.extend([format!("({name} as u32)"), format!("({name} as u32)")]);
                 self.ids.push(name);
@@ -1096,6 +1182,7 @@ impl Gen<'_> {
                 self.line(&text);
                 self.scope().optionals.push(name);
             }
+            25 => self.payload_of_addresses(),
             _ => {
                 let Some((name, param)) = self.nested.clone() else { return };
                 let text = match self.rng.below(4) {
@@ -1114,17 +1201,17 @@ impl Gen<'_> {
         let funcs = self.rng.range(1, 2) as usize;
         for f in 0..funcs {
             self.out.push_str(&format!(
-                "\nfunc f{f}(x: u32, y: u32, c: bool, d: u32, q: *mut Cursor, cs: *mut [4]u32, s: []u8, h: Holder, ps: [2]*mut Cursor, e: E, st: Slot, o: ?*mut [48]u8, lk: Link, l: *mut Link) -> u8 {{\n"
+                "\nfunc f{f}(x: u32, y: u32, c: bool, d: u32, q: *mut Cursor, cs: *mut [4]u32, s: []u8, h: Holder, ps: [2]*mut Cursor, e: E, st: Slot, o: ?*mut [48]u8, lk: Link, l: *mut Link, w: *mut Cell, ls: *mut [2]E, f: *mut F) -> u8 {{\n"
             ));
             self.total = self.name("total");
             let strings = |of: &[&str]| of.iter().map(|s| s.to_string()).collect::<Vec<String>>();
             self.scopes = vec![Scope {
-                sources: strings(&["x", "x", "y", "q.at", "q.at", "cs[1]", "h.k", "h.p.at", "tp.0.at", "ps[1].at", "st.k"]),
+                sources: strings(&["x", "x", "y", "q.at", "q.at", "cs[1]", "h.k", "h.p.at", "tp.0.at", "ps[1].at", "st.k", "w.at"]),
                 vars: strings(&["x", "x", "y", "h.k", "st.k"]),
-                places: strings(&["q.at", "q.at", "cs[1]", "h.p.at", "tp.0.at", "ps[1].at", "ps[0].at"]),
+                places: strings(&["q.at", "q.at", "cs[1]", "h.p.at", "tp.0.at", "ps[1].at", "ps[0].at", "w.at"]),
                 literals: Vec::new(),
                 funcs: Vec::new(),
-                enums: strings(&["e", "e", "st.e"]),
+                enums: strings(&["e", "e", "st.e", "w.e", "w.e", "ls[1]"]),
                 optionals: strings(&["o", "o", "lk.way"]),
             }];
             self.depth = 0;
@@ -1148,9 +1235,13 @@ impl Gen<'_> {
                 let to = *self.rng.pick(&["8", "12", "1"]);
                 let e = *self.rng.pick(&["No", "One(3)", "One(3)", "One(40)", "Two(3, 11)", "Two(2000, 5)"]);
                 let (o, way) = (*self.rng.pick(&["far", "none"]), *self.rng.pick(&["far", "none"]));
-                let held = *self.rng.pick(&["No", "One(5)", "One(2000)", "Two(3, 11)"]);
+                let variants = ["No", "One(5)", "One(2000)", "Two(3, 11)"];
+                let held = *self.rng.pick(&variants);
+                let (in_cell, listed) = (*self.rng.pick(&variants), *self.rng.pick(&variants));
+                let at = *self.rng.pick(&["3", "3", "40"]);
+                let address = *self.rng.pick(&["On(cur, 3)", "On(cur, 40)", "Way(far)", "Way(none)", "Way(far)"]);
                 self.out.push_str(&format!(
-                    "test \"f{f} run {run}\" {{\n  cur.at = 3\n  cells[1] = 3\n  link.way = far\n  seen = 0\n  assert f{f}({x}, {y}, {c}, {d}, cur, cells, buf[0..{to}], (p: cur, k: {k}), [cur, cur], {e}, (e: {held}, k: {k}), {o}, (way: {way}, k: 3), link) == 0\n  assert seen == 0\n}}\n"
+                    "test \"f{f} run {run}\" {{\n  cur.at = 3\n  cells[1] = 3\n  link.way = far\n  cell.* = ({in_cell}, {at})\n  list[1] = {listed}\n  held[0] = {address}\n  seen = 0\n  assert f{f}({x}, {y}, {c}, {d}, cur, cells, buf[0..{to}], (p: cur, k: {k}), [cur, cur], {e}, (e: {held}, k: {k}), {o}, (way: {way}, k: 3), link, cell, list, &held[0]) == 0\n  assert seen == 0\n}}\n"
                 ));
             }
         }

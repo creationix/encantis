@@ -59,7 +59,7 @@ impl<'a> Checker<'a> {
             return self.none_to(at, self.ast.expr(e).span, want, prefix);
         }
         // A string's bytes are no bools: a bool is 0 or 1
-        if let Some(refused) = self.string_as_bools(e, want, prefix) {
+        if let Some(refused) = self.string_as_values(e, want, prefix) {
             return refused;
         }
         // A string is bytes in memory: no character, and no number
@@ -68,6 +68,10 @@ impl<'a> Checker<'a> {
         }
         // A single-quoted literal is a codepoint: no string, and no address
         if let Some(refused) = self.codepoint_as_address(e, want, prefix) {
+            return refused;
+        }
+        // A brand is made of typed values with `as`
+        if let Some(refused) = self.typed_literal_given(e, want, prefix) {
             return refused;
         }
         // A literal laid out for a pointer is of the type it points to
@@ -152,9 +156,10 @@ impl<'a> Checker<'a> {
         Some(Expr::error(span))
     }
 
-    /// A string given where its bytes would be bools, or lie among bool
-    /// elements: refused, once for the string.
-    pub(super) fn string_as_bools(&mut self, e: ExprId, want: TyId, prefix: &str) -> Option<Expr> {
+    /// A string given where its bytes would be bools or enums, or lie among
+    /// them: a byte is any byte, and a bool is 0 or 1 and an enum's tag
+    /// names a variant. Refused, once for the string.
+    pub(super) fn string_as_values(&mut self, e: ExprId, want: TyId, prefix: &str) -> Option<Expr> {
         let around = self.string_prefix.clone();
         let prefix = if prefix.is_empty() { around.as_str() } else { prefix };
         let ast = self.ast;
@@ -169,14 +174,21 @@ impl<'a> Checker<'a> {
             TyKind::Array { .. } | TyKind::Bool if self.laid_in.is_some() => want,
             _ => return None,
         };
-        if !self.types().holds_bool(bytes) {
-            return None;
-        }
+        let why = if self.types().holds_bool(bytes) {
+            "bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])".to_string()
+        } else {
+            let of = self.types().enum_in(bytes)?;
+            let variants = self.types().variants(of).unwrap_or_default().iter().take(2);
+            let written: Vec<String> =
+                variants.map(|v| if v.payload.is_some() { format!("{}(...)", v.name) } else { v.name.clone() }).collect();
+            format!(
+                "{} values — an enum's tag names a variant, and a string's bytes are any byte; write the variants as an array literal ([{}])",
+                self.show(of),
+                written.join(", ")
+            )
+        };
         let span = ast.expr(e).span;
-        self.error(
-            span.start,
-            format!("{prefix}cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])"),
-        );
+        self.error(span.start, format!("{prefix}cannot use a string literal as {why}"));
         self.string_size(written.len(), want, span, prefix);
         Some(Expr::error(span))
     }
@@ -2664,7 +2676,7 @@ impl<'a> Checker<'a> {
     }
 
     /// A value cast to a type that is known to hold it.
-    fn cast_value(&mut self, value: Expr, how: ast::Conversion, to: TyId, span: Span) -> Expr {
+    pub(super) fn cast_value(&mut self, value: Expr, how: ast::Conversion, to: TyId, span: Span) -> Expr {
         let from = value.ty();
         // (a brand is made and read with `as`)
         let value = match self.brand_cast(value, to, how, span) {
@@ -2678,7 +2690,7 @@ impl<'a> Checker<'a> {
                     return slice;
                 }
                 Err(value) => {
-                    let (from, shown) = (self.show(value.ty()), self.show(to));
+                    let (from, shown) = (self.show(value.ty()), self.show(self.cast_as.unwrap_or(to)));
                     let hint = self.optional_cast_hint(&value, to).unwrap_or_default();
                     self.error(span.start, format!("cannot cast {from} to {shown}{hint}"));
                     return Expr::error(span);
@@ -2749,7 +2761,7 @@ impl<'a> Checker<'a> {
         let written = shown(value.span.text(self.source)).to_string();
         match cast_rule(self.types(), from, to, self.cast_as.unwrap_or(to), how, &written) {
             // (a cast to the type a value has is the value as it is)
-            Ok(Some(_)) if from == to && self.types().int(to).is_some() => {
+            Ok(Some(_)) if from == to && (self.types().int(to).is_some() || self.types().is_bool(to)) => {
                 let mut value = value;
                 value.span = span;
                 value
@@ -4000,7 +4012,7 @@ pub(super) fn shown(written: &str) -> &str {
 
 /// The conversion a message is about: the operand with it, or the
 /// keyword and the type alone where the operand is not shown.
-fn cast_named(written: &str, how: &str, to: &str) -> String {
+pub(super) fn cast_named(written: &str, how: &str, to: &str) -> String {
     if written.is_empty() {
         format!("'{how} {to}'")
     } else {
@@ -4040,7 +4052,7 @@ pub fn cast_rule(
             ));
         }
         if from_address && types.is_bool(to) && how == ast::Conversion::As {
-            return Err(format!("cannot cast {shown_from} to bool: compare its address instead (({x} as u32) != 0)"));
+            return Err(format!("cannot cast {shown_from} to {shown_to}: compare its address instead (({x} as u32) != 0)"));
         }
     }
     let (from, to) = (if from_address { TyId::U32 } else { from }, if to_address { TyId::U32 } else { to });
@@ -4053,7 +4065,7 @@ pub fn cast_rule(
                 Ok(Some(Conversion::Widen))
             } else if types.is_bool(to) {
                 let zero = if from_float { "0.0" } else { "0" };
-                Err(format!("cannot cast {shown_from} to bool: compare it instead ({} != {zero})", as_operand(x)))
+                Err(format!("cannot cast {shown_from} to {shown_to}: compare it instead ({} != {zero})", as_operand(x)))
             } else if (from_int.is_some() || from_bool) && to_float || from_float && to_int.is_some() {
                 Err(format!("{} on {a_from} changes the kind of number: {fix}", what("as")))
             } else if from_float && to_float {

@@ -151,8 +151,12 @@ impl<'a> Checker<'a> {
             }
             TyKind::Array { len: 0, .. } => "[]".to_string(),
             TyKind::Array { len, elem } => format!("[{}; {len}]", self.empty_text(*elem)),
-            // (a unit variant where there is one, else the first variant)
-            TyKind::Enum(variants) => match (variants.iter().find(|v| v.payload.is_none()), variants.first()) {
+            // (a unit variant where there is one, else the first variant
+            // that can be written without an address)
+            TyKind::Enum(variants) => match (
+                variants.iter().find(|v| v.payload.is_none()),
+                variants.iter().find(|v| v.payload.is_some_and(|payload| !self.types().needs_address(payload))),
+            ) {
                 (Some(unit), _) => unit.name.clone(),
                 (None, Some(Variant { name, payload: Some(payload) })) => format!("{name}{}", self.empty_text(*payload)),
                 _ => "0".to_string(),
@@ -193,18 +197,8 @@ impl<'a> Checker<'a> {
             };
             if matches!(self.type_decls[top], TypeState::Pending(..)) {
                 self.type_decls[top] = TypeState::Busy(decl, span);
-                let mut named = Vec::new();
-                match decl {
-                    TypeSource::Type(decl) => self.names_in_type(decl.ty, false, &mut named),
-                    TypeSource::Enum(decl) => {
-                        for field in decl.variants.iter().flat_map(|v| &v.fields) {
-                            self.names_in_type(field.ty, false, &mut named);
-                        }
-                    }
-                }
                 let mut waits = false;
-                for (name, behind) in named {
-                    let Some(Symbol::Type(other)) = self.by_name.get(name).map(|&i| self.symbols[i].1) else { continue };
+                for (other, behind) in self.types_named(decl) {
                     match self.type_decls[other] {
                         TypeState::Pending(..) => {
                             todo.push(other);
@@ -212,10 +206,15 @@ impl<'a> Checker<'a> {
                         }
                         // (behind a pointer it is named, and stands in for itself)
                         TypeState::Busy(..) if behind => {}
-                        TypeState::Busy(..) => {
-                            // This one is inside the one it names, which is
-                            // being resolved for it: it contains itself
-                            self.contains_itself(top);
+                        // This one is inside the one it names, which is
+                        // being resolved for it: it contains itself
+                        TypeState::Busy(..) if self.holds_a_type(other, top) => self.contains_itself(top),
+                        // That one names this one behind a pointer alone,
+                        // where this one stands in for itself: it is first
+                        TypeState::Busy(decl, span) => {
+                            self.type_decls[other] = TypeState::Pending(decl, span);
+                            todo.push(other);
+                            waits = true;
                         }
                         TypeState::Done(_) => {}
                     }
@@ -237,13 +236,7 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let brand = matches!(decl, TypeSource::Type(decl) if decl.brand);
-            let ty = if of == TyId::ERROR {
-                TyId::ERROR
-            } else if self.types().parts(of, false) > MAX_PARTS {
-                self.error(
-                    span.start,
-                    format!("type '{}' is too large: written out in full it has more than {MAX_PARTS} parts", decl.name().text),
-                );
+            let ty = if of == TyId::ERROR || self.too_large(of, &decl.name().text, span.start) {
                 TyId::ERROR
             } else {
                 let name = &decl.name().text;
@@ -253,18 +246,7 @@ impl<'a> Checker<'a> {
                 if let Some(rec) = rec {
                     self.program.types.close(rec, named);
                 }
-                // (what lies in memory of an enum, and a brand of an address)
-                let waits = match (rec, brand) {
-                    (Some(_), _) if self.types().holds_enum(named) => Some("an enum in memory"),
-                    (_, true) if self.types().holds_address(named) => Some("a brand of an address"),
-                    _ => None,
-                };
-                if let Some(what) = waits {
-                    self.unsupported(span, what);
-                    TyId::ERROR
-                } else {
-                    named
-                }
+                named
             };
             self.type_decls[top] = TypeState::Done(ty);
         }
@@ -272,6 +254,40 @@ impl<'a> Checker<'a> {
             TypeState::Done(ty) => ty,
             _ => TyId::ERROR,
         }
+    }
+
+    /// The declared types that a declaration names, in the order written,
+    /// and whether each is behind a pointer there.
+    fn types_named(&self, decl: TypeSource<'a>) -> Vec<(usize, bool)> {
+        let mut named = Vec::new();
+        match decl {
+            TypeSource::Type(decl) => self.names_in_type(decl.ty, false, &mut named),
+            TypeSource::Enum(decl) => {
+                for field in decl.variants.iter().flat_map(|v| &v.fields) {
+                    self.names_in_type(field.ty, false, &mut named);
+                }
+            }
+        }
+        let declared = |(name, behind): (&str, bool)| match self.by_name.get(name).map(|&i| self.symbols[i].1) {
+            Some(Symbol::Type(id)) => Some((id, behind)),
+            _ => None,
+        };
+        named.into_iter().filter_map(declared).collect()
+    }
+
+    /// Whether a value of a declared type has one of another in it, by
+    /// what the declarations that are not resolved yet say.
+    fn holds_a_type(&self, id: usize, other: usize) -> bool {
+        let (mut todo, mut met) = (vec![id], HashSet::from([id]));
+        while let Some(id) = todo.pop() {
+            if id == other {
+                return true;
+            }
+            let (TypeState::Pending(decl, _) | TypeState::Busy(decl, _)) = &self.type_decls[id] else { continue };
+            let held = self.types_named(*decl).into_iter().filter(|&(_, behind)| !behind).map(|(id, _)| id);
+            todo.extend(held.filter(|&id| met.insert(id)));
+        }
+        false
     }
 
     fn contains_itself(&mut self, id: usize) {
@@ -294,11 +310,50 @@ impl<'a> Checker<'a> {
             match &ast.ty(ty).kind {
                 TypeKind::Named(name) => out.push((&name.text, behind)),
                 TypeKind::Composite(fields) => todo.extend(fields.iter().rev().map(|field| (field.ty, behind))),
-                TypeKind::Array { of, .. } => todo.push((*of, behind)),
+                TypeKind::Array { len, of, .. } => {
+                    let table = match len {
+                        ast::ArrayLen::Expr(len) => match &ast.expr(*len).kind {
+                            ast::ExprKind::TypeName(name) => Some(name),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    // (a table is of the brand it names, which is resolved
+                    // before it, and one of a plain `u32` is a slice)
+                    out.extend(table.map(|name| (name.text.as_str(), true)));
+                    todo.push((*of, behind || table.is_some_and(|name| self.names_a_slice(name))));
+                }
+                // (an optional of what is no address is no type, and says so)
+                TypeKind::Optional(of) => match &ast.ty(*of).kind {
+                    TypeKind::Named(name) if self.names_an_address(name) == Some(false) => {}
+                    _ => todo.push((*of, behind)),
+                },
                 TypeKind::Pointer { to, .. } | TypeKind::ManyPointer { to, .. } => todo.push((*to, true)),
                 TypeKind::Slice { of, .. } => todo.push((*of, true)),
                 _ => {}
             }
+        }
+    }
+
+    /// Whether a table of a declared brand is a slice: the brand is of
+    /// `u32`, which no range bounds.
+    pub(super) fn names_a_slice(&self, brand: &ast::Name) -> bool {
+        let (mut name, mut met) = (brand, HashSet::new());
+        loop {
+            let Some(Symbol::Type(id)) = self.lookup_symbol(&name.text) else { return false };
+            let mut ty = match &self.type_decls[id] {
+                TypeState::Done(ty) => return self.types().bound(*ty).is_none(),
+                TypeState::Pending(TypeSource::Type(decl), _) | TypeState::Busy(TypeSource::Type(decl), _) if met.insert(id) => decl.ty,
+                _ => return false,
+            };
+            name = loop {
+                match &self.ast.ty(ty).kind {
+                    TypeKind::Composite(fields) if fields.len() == 1 && fields[0].name.is_none() => ty = fields[0].ty,
+                    TypeKind::Named(name) => break name,
+                    TypeKind::Prim { name, bound: None } => return name.text == "u32",
+                    _ => return false,
+                }
+            };
         }
     }
 
@@ -373,44 +428,93 @@ impl<'a> Checker<'a> {
         if refused {
             return TyId::ERROR;
         }
-        if out.iter().any(|f| self.types().open(f.ty)) {
-            self.unsupported(span, "a type that names itself in a struct behind a pointer");
-            return TyId::ERROR;
-        }
         let ty = self.program.types.tuple(out);
         self.sized(ty, span)
     }
 
+    /// `[Name]T`, a table (reference 2.13): the slice of a brand of `u32`,
+    /// or the array of N of a brand of `u32#N`. It is a brand of what it is
+    /// that only the brand it names, or an untyped constant, indexes.
+    fn table_type(&mut self, name: &ast::Name, mutable: bool, of: ast::TypeId, span: Span) -> TyId {
+        // (a type that is being declared is no brand yet: what it is of
+        // may not name a table of it)
+        let declaring = match self.lookup_symbol(&name.text) {
+            Some(Symbol::Type(id)) => matches!(self.type_decls[id], TypeState::Busy(..)),
+            _ => false,
+        };
+        let index = if declaring { TyId::U32 } else { self.named_type(name) };
+        // (the elements of a slice are behind its address)
+        let slice = self.types().brand(index).is_some() && self.types().bound(index).is_none();
+        let elem = if slice { self.pointee(of) } else { self.resolve_type(of) };
+        if index == TyId::ERROR || elem == TyId::ERROR {
+            return TyId::ERROR;
+        }
+        let shown = |this: &Self, name: &str| format!("[{name}]{}{}", if mutable { "mut " } else { "" }, this.show(elem));
+        let written = shown(self, &name.text);
+        let types = self.types();
+        let Some(brand) = types.brand(index) else {
+            self.error(
+                span.start,
+                format!("{written} is no type: {0} is no brand: a table is indexed by one, type {0} = brand u32", name.text),
+            );
+            return TyId::ERROR;
+        };
+        if types.int(brand) != Some((32, false)) {
+            let of = types.brand_of(brand).map_or(String::new(), |of| self.show(of));
+            self.error(
+                span.start,
+                format!("{written} is no type: {} is a brand of {of}: only a brand of u32 or u32#N indexes a table", name.text),
+            );
+            return TyId::ERROR;
+        }
+        let bound = types.bound(brand);
+        if let (Some(bound), true) = (bound, mutable) {
+            let array = format!("[{}]{}", name.text, self.show(elem));
+            self.error(
+                span.start,
+                format!("{written} is no type: {array} is an array of {bound} elements, and mut is written after *, [] or [*], as in *mut {array}"),
+            );
+            return TyId::ERROR;
+        }
+        let of = match bound.map(u32::try_from) {
+            None => self.program.types.slice(mutable, elem),
+            Some(Ok(bound)) => {
+                let array = self.program.types.array(bound, elem);
+                self.sized(array, span)
+            }
+            Some(Err(_)) => TyId::ERROR,
+        };
+        if of == TyId::ERROR {
+            return TyId::ERROR;
+        }
+        // One table is one type, by whatever names its brand is written
+        let TyKind::Named { name: declared, .. } = self.types().written(brand).clone() else { return TyId::ERROR };
+        let own = shown(self, &declared);
+        let table = self.program.types.table(&own, of, brand);
+        if own == written {
+            table
+        } else {
+            self.program.types.named(&written, table)
+        }
+    }
+
     /// `[N]T`: the length is a constant.
-    pub fn array_type(&mut self, len: &ast::ArrayLen, of: ast::TypeId, span: Span) -> TyId {
+    pub fn array_type(&mut self, len: &ast::ArrayLen, mutable: bool, of: ast::TypeId, span: Span) -> TyId {
         let ast::ArrayLen::Expr(len) = len else {
             self.unsupported(span, "an array that a zero ends");
             return TyId::ERROR;
         };
-        let elem = self.resolve_type(of);
         let written = *len;
         let at = self.ast.expr(written).span.start;
-        // A type between the brackets would index a table by a brand,
-        // which a type of the module that is none is not
-        if let ast::ExprKind::TypeName(name) = &self.ast.expr(written).kind {
-            if let Some(Symbol::Type(id)) = self.lookup_symbol(&name.text) {
-                let brand = match self.type_decls[id] {
-                    TypeState::Done(ty) => ty == TyId::ERROR || self.types().brand(ty).is_some(),
-                    TypeState::Pending(TypeSource::Type(decl), _) | TypeState::Busy(TypeSource::Type(decl), _) => decl.brand,
-                    _ => false,
-                };
-                if brand {
-                    self.unsupported(span, "a table");
-                    return TyId::ERROR;
-                }
-                let shown = span.text(self.source);
-                self.error(
-                    span.start,
-                    format!("{shown} is no type: {0} is no brand: a table is indexed by one, type {0} = brand u32", name.text),
-                );
-                return TyId::ERROR;
-            }
+        // A type between the brackets indexes a table, where it is a brand
+        let table = match &self.ast.expr(written).kind {
+            ast::ExprKind::TypeName(name) if matches!(self.lookup_symbol(&name.text), Some(Symbol::Type(_))) => Some(name),
+            _ => None,
+        };
+        if let Some(name) = table {
+            return self.table_type(name, mutable, of, span);
         }
+        let elem = self.resolve_type(of);
         let around = self.length_at.replace(at);
         // (a type sees what is declared below it as well as above, also
         // where a constant writes it: a global's type, a `sizeof`. A def
@@ -465,10 +569,6 @@ impl<'a> Checker<'a> {
             }
         };
         if elem == TyId::ERROR {
-            return TyId::ERROR;
-        }
-        if self.types().open(elem) {
-            self.unsupported(span, "a type that names itself in an array behind a pointer");
             return TyId::ERROR;
         }
         let ty = self.program.types.array(len, elem);
@@ -569,7 +669,12 @@ impl<'a> Checker<'a> {
     }
 
     /// A type in memory is at most 4294967295 bytes.
-    fn sized(&mut self, ty: TyId, span: Span) -> TyId {
+    pub fn sized(&mut self, ty: TyId, span: Span) -> TyId {
+        // (one that holds a type being resolved is looked at once that is)
+        if self.types().open(ty) {
+            self.sized_checks.push((ty, span));
+            return ty;
+        }
         let bytes = self.types().size(ty);
         if bytes <= u32::MAX as u64 {
             return ty;
@@ -578,6 +683,15 @@ impl<'a> Checker<'a> {
         let what = if matches!(self.types().kind(ty), TyKind::Array { .. }) { "array" } else { "type" };
         self.error(span.start, format!("{what} {shown} is too large: {bytes} bytes, more than the 4294967295 a 32-bit memory addresses"));
         TyId::ERROR
+    }
+
+    /// Whether a declared type has more parts than one may have.
+    fn too_large(&mut self, of: TyId, name: &str, at: u32) -> bool {
+        let large = self.types().parts(of, false) > MAX_PARTS;
+        if large {
+            self.error(at, format!("type '{name}' is too large: written out in full it has more than {MAX_PARTS} parts"));
+        }
+        large
     }
 
     /// The type of a value held by value: a parameter, a result, a variable
@@ -893,6 +1007,9 @@ impl<'a> Checker<'a> {
             let part = self.part_with(element, layout);
             self.part_held(span, &part, None);
             parts.push(part);
+        }
+        if layout.is_some() {
+            self.set_met(elements, &parts);
         }
         if parts.iter().any(Expr::is_error) {
             let met = vec![layout; parts.len()];
@@ -1294,11 +1411,14 @@ impl<'a> Checker<'a> {
     /// The constant an index of an array held by value is, or what is
     /// wrong with it, said here: an index that is no element's (`true`),
     /// or what is no index of numbers at all.
-    fn constant_index(&mut self, of: TyId, index: ExprId) -> Result<usize, bool> {
+    ///
+    /// `hint`: how to have the address of what is indexed, where it is a
+    /// copy of what lies in memory.
+    fn constant_index(&mut self, of: TyId, index: ExprId, hint: Option<String>) -> Result<usize, bool> {
         let TyKind::Array { len, .. } = *self.types().kind(of) else { return Err(false) };
         let at = self.ast.expr(index).span.start;
         let value = self.infer(index);
-        if value.is_error() || self.brand_index(&value, at) {
+        if value.is_error() || self.brand_index(of, &value, at) {
             return Err(false);
         }
         let integer = match &value.ty {
@@ -1320,7 +1440,8 @@ impl<'a> Checker<'a> {
                 }
             },
             _ => {
-                self.error(at, format!("dynamic index on value type {shown} — use a pointer or slice for dynamic access"));
+                let hint = hint.unwrap_or_else(|| " — use a pointer or slice for dynamic access".to_string());
+                self.error(at, format!("dynamic index on value type {shown}{hint}"));
                 Err(true)
             }
         }
@@ -1352,7 +1473,7 @@ impl<'a> Checker<'a> {
     /// An expression as a message writes it: names, whole numbers, typed
     /// ones, fields, indexes and calls of them. None for anything else.
     /// `defs`: how many defs' values it is inside of, which has an end.
-    fn expr_text(&self, e: ExprId, defs: u32) -> Option<String> {
+    pub(super) fn expr_text(&self, e: ExprId, defs: u32) -> Option<String> {
         if let Some(value) = self.def_written(e) {
             return if defs < 32 { self.expr_text(value, defs + 1) } else { None };
         }
@@ -1390,7 +1511,7 @@ impl<'a> Checker<'a> {
     fn index_alone(&mut self, index: ExprId) -> bool {
         let at = self.ast.expr(index).span.start;
         let value = self.infer(index);
-        if value.is_error() || self.brand_index(&value, at) {
+        if value.is_error() || self.brand_index(TyId::ERROR, &value, at) {
             return false;
         }
         let integer = match &value.ty {
@@ -1439,7 +1560,8 @@ impl<'a> Checker<'a> {
                 return Expr::error(span);
             }
         };
-        match self.constant_index(ty, index) {
+        let hint = self.address_hint(&value, None, false);
+        match self.constant_index(ty, index, hint) {
             Ok(index) => self.part(value, index, span),
             // (the element has its type, whichever it is)
             Err(typed) => match *self.types().kind(ty) {
@@ -1452,11 +1574,16 @@ impl<'a> Checker<'a> {
     /// `Point(1, 2)`, `Point(y: 2, x: 1)`: a value of a struct type, each
     /// argument for its field.
     pub fn constructor(&mut self, name: &ast::Name, ty: TyId, args: &'a [ast::Arg], span: Span) -> Expr {
-        // (a constructor is a value by itself: what it lays out has its
-        // turn where it is written, in an element of an array laid out too)
-        let placing = std::mem::take(&mut self.placing);
-        let value = self.constructed(name, ty, args, span);
-        self.placing = placing;
+        self.by_itself(|this| this.constructed(name, ty, args, span))
+    }
+
+    /// A struct or a variant made by a call is a value by itself: what it
+    /// lays out has its turn where it is written, in an element of an array
+    /// laid out too.
+    pub(super) fn by_itself(&mut self, make: impl FnOnce(&mut Self) -> Expr) -> Expr {
+        let around = (std::mem::take(&mut self.placing), std::mem::take(&mut self.agreeing));
+        let value = make(self);
+        (self.placing, self.agreeing) = around;
         value
     }
 
@@ -2901,7 +3028,14 @@ impl<'a> Checker<'a> {
                     }
                     return None;
                 };
-                let Ok(index) = self.constant_index(ty, *index) else {
+                let hint = match &self.ast.expr(self.ungrouped(*of)).kind {
+                    ast::ExprKind::Ident(name) => match self.scoped(&name.text) {
+                        Some((super::check::Named::Local { local, .. }, 0, _)) => self.copy_hint(local),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let Ok(index) = self.constant_index(ty, *index, hint) else {
                     // (the element has its type, whichever it is)
                     self.refused_target = Some(elem);
                     return None;

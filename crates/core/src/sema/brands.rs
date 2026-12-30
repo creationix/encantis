@@ -23,7 +23,7 @@
 //! comparison is the one its type has.
 
 use super::check::{Checker, Symbol};
-use super::expr::{as_operand, cast_rule, Taken};
+use super::expr::{as_operand, cast_named, cast_rule, shown, Taken};
 use super::hir::{Builtin, Expr, ExprKind, Ty};
 use super::types::TyId;
 use crate::span::Span;
@@ -49,8 +49,7 @@ impl<'a> Checker<'a> {
 
     /// Whether two types are of one brand, or neither is of any.
     pub fn same_brand(&self, a: TyId, b: TyId) -> bool {
-        let brand = |ty: TyId| self.types().brand(ty).map(|brand| self.types().plain(brand));
-        brand(a) == brand(b)
+        self.types().same_brand(a, b)
     }
 
     /// An operand as a hint writes it before ` as T`: a name or a field of
@@ -123,6 +122,14 @@ impl<'a> Checker<'a> {
         if self.types().brand(have).is_some() {
             return Err(value);
         }
+        // (a table written out is its elements, of any value)
+        if self.types().is_array(want) && self.types().table_of(want).is_some() && Self::written(&value) {
+            let mut made = self.coerce(value, of, prefix);
+            if !made.is_error() {
+                made.ty = is(want);
+            }
+            return Ok(made);
+        }
         if self.types().is_bool(want) && self.written_bool(&value) {
             value.ty = is(want);
             return Ok(value);
@@ -139,6 +146,78 @@ impl<'a> Checker<'a> {
         Err(value)
     }
 
+    /// A literal laid out for a place that is an address: its address is a
+    /// value of a brand of one as a tuple written out is of a brand of a
+    /// struct.
+    pub fn literal_given(&mut self, value: Expr, want: TyId, prefix: &str) -> Expr {
+        let there = self.types().there(want);
+        if value.is_error() || self.types().brand(there).is_none() {
+            return self.coerce(value, want, prefix);
+        }
+        let of = self.types().unbranded(there);
+        let mut made = self.coerce(value, of, prefix);
+        if !made.is_error() {
+            made.ty = is(want);
+        }
+        made
+    }
+
+    /// A tuple or an array written out, or `&` before one, given to a brand
+    /// of an address: it is refused where a part of it has a type of its
+    /// own. (A table takes the elements of any literal.)
+    pub fn typed_literal_given(&mut self, e: ExprId, want: TyId, prefix: &str) -> Option<Expr> {
+        let ast = self.ast;
+        let there = self.types().there(want);
+        if !self.types().takes_pointer(want) || self.types().brand(there).is_none() || self.types().table_of(there).is_some() {
+            return None;
+        }
+        let mut literal = self.ungrouped(e);
+        while let ast::ExprKind::Unary { op: ast::UnOp::Ref | ast::UnOp::Mut, operand } = &ast.expr(literal).kind {
+            literal = self.ungrouped(*operand);
+        }
+        let kind = &ast.expr(literal).kind;
+        if !matches!(kind, ast::ExprKind::Tuple(_) | ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. })
+            || self.untyped_literal(literal)
+        {
+            return None;
+        }
+        // (a literal is constant: said before what is wrong with its parts)
+        if let (ast::ExprKind::Unary { op: ast::UnOp::Ref, operand }, true) =
+            (&ast.expr(self.ungrouped(e)).kind, self.types().writable(want))
+        {
+            self.needs_mut(*operand, want, prefix);
+        }
+        let value = self.infer(literal);
+        if !value.is_error() {
+            let (from, to) = (self.show_ty(&value.ty), self.show(want));
+            let at = ast.expr(literal).span.start;
+            self.error(at, format!("{prefix}cannot assign {from} to {to}: a brand is made from typed values with as, (…) as {to}"));
+        }
+        Some(Expr::error(ast.expr(e).span))
+    }
+
+    /// Whether an expression is written of untyped constants alone.
+    fn untyped_literal(&mut self, e: ExprId) -> bool {
+        let ast = self.ast;
+        let e = self.ungrouped(e);
+        match &ast.expr(e).kind {
+            ast::ExprKind::Tuple(parts) => parts.iter().all(|part| part.value.is_some_and(|value| self.untyped_literal(value))),
+            ast::ExprKind::Array(elements) => elements.iter().all(|&element| self.untyped_literal(element)),
+            ast::ExprKind::Repeat { value, .. } => self.untyped_literal(*value),
+            ast::ExprKind::Int { .. } | ast::ExprKind::Float(_) | ast::ExprKind::Codepoint(_) | ast::ExprKind::Str(_) => true,
+            ast::ExprKind::Bool(_) | ast::ExprKind::None => false,
+            _ => {
+                let said = self.diagnostics.len();
+                let value = self.infer(e);
+                self.diagnostics.truncate(said);
+                match value.ty {
+                    Ty::Lit(_) => true,
+                    Ty::Is(ty) => self.types().untyped(ty),
+                }
+            }
+        }
+    }
+
     /// Whether a value is a tuple or an array written out of untyped
     /// constants alone, whatever type the set it is a member of holds it
     /// to: it meets a brand as it does alone.
@@ -147,6 +226,11 @@ impl<'a> Checker<'a> {
             ExprKind::Tuple { literal: Some(_), constants, .. } | ExprKind::Repeat(_, _, constants) => *constants,
             _ => false,
         }
+    }
+
+    /// Whether a value is a tuple or an array written out, of any parts.
+    fn written(value: &Expr) -> bool {
+        matches!(&value.kind, ExprKind::Tuple { literal: Some(_), .. } | ExprKind::Repeat(..))
     }
 
     /// Whether members of a set are of two brands: such values agree on
@@ -372,9 +456,23 @@ impl<'a> Checker<'a> {
         true
     }
 
-    /// A brand as an index: it indexes only a table that claims it, and
-    /// nothing held by value is one. Whether it was one, and is said.
-    pub fn brand_index(&mut self, index: &Expr, at: u32) -> bool {
+    /// An index of a value of the type `of`: a table is indexed by the
+    /// brand it claims or an untyped constant, and a brand indexes only a
+    /// table that claims it. Whether it is another one, and that is said.
+    pub fn brand_index(&mut self, of: TyId, index: &Expr, at: u32) -> bool {
+        if let Some((table, claimed)) = self.types().table_of(of) {
+            let Ty::Is(ty) = index.ty else { return false };
+            if self.same_brand(ty, claimed) {
+                return false;
+            }
+            let (table, brand, shown) = (self.show(table), self.show(claimed), self.show(ty));
+            let hint = match self.types().brand(ty) {
+                Some(_) => String::new(),
+                None => format!(": {} as {brand} makes one", self.read_before_as(index.span)),
+            };
+            self.error(at, format!("{table} is indexed by {brand}, not {shown}{hint}"));
+            return true;
+        }
         // (what is no index without the brand is said to be none)
         let Some(brand) = self.brand_ty(&index.ty) else { return false };
         if !matches!(self.types().int(brand), Some((bits, _)) if bits <= 32) {
@@ -396,82 +494,48 @@ impl<'a> Checker<'a> {
         if self.types().brand(from).is_none() && self.types().brand(to).is_none() {
             return Err(value);
         }
-        let (shown_from, shown_to) = (self.show(from), self.show(to));
+        let cannot = format!("cannot cast {} to {}", self.show(from), self.show(to));
         if how != ast::Conversion::As {
             let with = match how {
                 ast::Conversion::To => "to",
                 ast::Conversion::Asbits => "asbits",
                 _ => "within",
             };
-            self.error(span.start, format!("cannot cast {shown_from} to {shown_to} with {with}: a brand is made and read with as"));
+            self.error(span.start, format!("{cannot} with {with}: a brand is made and read with as"));
             return Ok(Expr::error(span));
         }
-        let types = self.types();
-        let scalar = |ty: TyId| types.is_number(ty) || types.is_bool(ty);
-        if !scalar(from) || !scalar(to) {
-            // A struct, an array or an enum passes for the type it is
-            // held as, by another name
-            if !scalar(from) && !scalar(to) && self.passes(types.bare(from), types.bare(to)) {
-                let mut value = self.closed(value);
-                value.ty = is(to);
-                value.span = span;
-                return Ok(value);
-            }
-            // (an enum is cast to its own type alone, with a brand too)
-            let hint = if types.variants(from).is_some() {
-                ": an enum is no number; take it apart with if let"
-            } else if types.variants(to).is_some() {
-                ": an enum value is made by naming its variant"
-            } else {
-                ""
-            };
-            // (what is refused as an enum is a value of the enum all the same)
-            let an_enum = types.variants(to).is_some();
-            self.error(span.start, format!("cannot cast {shown_from} to {shown_to}{hint}"));
-            if an_enum {
-                return Ok(Expr { kind: ExprKind::Error, ty: is(to), span });
-            }
-            return Ok(Expr::error(span));
+        if self.types().same(from, to) {
+            let mut value = self.closed(value);
+            value.ty = is(to);
+            value.span = span;
+            return Ok(value);
         }
-        let (held_from, held_to) = (types.bare(from), types.bare(to));
-        // (an operand too long to show is `x`, and its fix is said in words;
-        // the operand is looked up where a cast is refused alone: every
-        // cast of a module would else walk the module)
-        let operand = value.span;
-        let long = super::expr::shown(operand.text(self.source)).is_empty();
-        Ok(match cast_rule(types, held_from, held_to, held_to, how, "") {
-            Ok(Some(_)) if held_from == held_to => {
-                value.ty = is(to);
-                value.span = span;
-                value
-            }
-            Ok(Some(how)) => {
-                value.ty = is(held_from);
-                let mut converted = self.convert(how, value, to);
-                converted.span = span;
-                converted
-            }
-            Ok(None) => {
-                self.unsupported(span, "this conversion");
-                Expr::error(span)
-            }
-            // (a `bool` is no number to convert to: what is said of one)
-            Err(_) if self.types().is_bool(to) => {
-                let zero = if self.types().is_float(from) { "0.0" } else { "0" };
-                let compared = if long { "x".to_string() } else { as_operand(&self.cast_operand(operand)) };
-                self.error(span.start, format!("cannot cast {shown_from} to {shown_to}: compare it instead ({compared} != {zero})"));
-                Expr::error(span)
-            }
-            Err(_) => {
-                let fix = if long {
-                    "write 'to' instead of 'as'".to_string()
-                } else {
-                    format!("write {} to {shown_to}", self.cast_operand(operand))
-                };
-                self.error(span.start, format!("cannot cast {shown_from} to {shown_to}: {fix}"));
-                Expr::error(span)
-            }
-        })
+        // The cast of the types the brands are of, whose error is said of
+        // the brands: what is refused is their cast, and why is the same
+        let (of_from, of_to) = (self.types().bare(from), self.types().bare(to));
+        value.ty = is(of_from);
+        let (operand, said) = (value.span, self.diagnostics.len());
+        let named = self.cast_as;
+        self.cast_as = named.or(Some(to));
+        let mut cast = self.cast_value(value, how, of_to, span);
+        self.cast_as = named;
+        let what = cast_named(shown(operand.text(self.source)), "as", &self.show(to));
+        let of_what =
+            [format!("cannot cast {} to {}", self.show(of_from), self.show(to)), format!("{what} on {}", self.types().show_a(of_from))];
+        for told in &mut self.diagnostics[said..] {
+            let Some(rest) = of_what.iter().find_map(|what| told.message.strip_prefix(what.as_str())) else { continue };
+            // (what the cast does to the number is no reason a brand has)
+            let why = rest.find(": ").map_or("", |at| &rest[at..]);
+            told.message = format!("{cannot}{why}");
+        }
+        // (what is refused as an enum is a value of the enum all the same)
+        if cast.is_error() && self.types().variants(to).is_some() {
+            return Ok(Expr { kind: ExprKind::Error, ty: is(to), span });
+        }
+        if !cast.is_error() {
+            cast.ty = is(to);
+        }
+        Ok(cast)
     }
 
     /// `(a, b) as Pair` of a brand `Pair`: the tuple written out is given

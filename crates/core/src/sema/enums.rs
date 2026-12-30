@@ -94,20 +94,7 @@ impl<'a> Checker<'a> {
         for variant in &decl.variants {
             let mut fields = Vec::with_capacity(variant.fields.len());
             for field in &variant.fields {
-                // (what lies in memory waits for it, and says so of the payload)
-                let written = self.ast.ty(field.ty);
-                let mut ty = match &written.kind {
-                    // (an optional of a name says what the name is)
-                    ast::TypeKind::Optional(of) if !matches!(self.ast.ty(*of).kind, ast::TypeKind::Named(_)) => {
-                        self.unsupported(written.span, "an optional in an enum's payload");
-                        TyId::ERROR
-                    }
-                    _ => self.resolve_type(field.ty),
-                };
-                if self.types().holds_address(ty) {
-                    self.unsupported(written.span, "an address in an enum's payload");
-                    ty = TyId::ERROR;
-                }
+                let ty = self.resolve_type(field.ty);
                 refused |= ty == TyId::ERROR;
                 fields.push(Field { name: field.name.as_ref().map(|n| n.text.clone()), ty });
             }
@@ -216,7 +203,7 @@ impl<'a> Checker<'a> {
                 value: GivenValue::Written(arg.value, arg.name.as_ref()),
             })
             .collect();
-        let value = self.give_fields(given, span.start, payload, &name.text, "", span);
+        let value = self.by_itself(|this| this.give_fields(given, span.start, payload, &name.text, "", span));
         match value.kind {
             ExprKind::Tuple { parts, order, .. } => Expr { kind: ExprKind::Variant { index, parts, order }, ty: is(ty), span },
             // (refused, it is still a value of its type)
@@ -516,7 +503,14 @@ impl<'a> Checker<'a> {
                     format!("if let cannot compare a struct pattern yet: take it apart with let ({}) = {subject}", parts.join(", ")),
                 );
             } else if !self.of_left_out(value.ty(), &name.text) {
-                self.error(at, format!("cannot take {shown} apart with the variant pattern {}: only an enum has variants", name.text));
+                let behind = matches!(*self.types().kind(value.ty()), TyKind::Pointer { to, .. } if self.types().variants(to).is_some());
+                let fix = if behind {
+                    let subject = self.written_text(written).unwrap_or_else(|| "...".to_string());
+                    format!("take apart what it points to, {subject}.*")
+                } else {
+                    "only an enum has variants".to_string()
+                };
+                self.error(at, format!("cannot take {shown} apart with the variant pattern {}: {fix}", name.text));
             }
             return none;
         };
@@ -653,7 +647,8 @@ impl<'a> Checker<'a> {
     /// Declares a name an `if let` binds, in the scope of its branch. What
     /// is wrong with the name is said already (`binding_clash`).
     fn bind_let(&mut self, name: &ast::Name, local: LocalId) {
-        self.locals[local.0 as usize].bound = true;
+        let variable = &mut self.locals[local.0 as usize];
+        (variable.bound, variable.plain_if_one) = (true, true);
         let first = self.taken(&name.text).filter(|(kind, _)| *kind != "a function of the module");
         let binding = Binding { name: name.text.clone(), local, at: name.span.start, loop_var: false, param: false, def: None, first };
         let scope = self.scopes.last_mut().expect("the scope of the branch");

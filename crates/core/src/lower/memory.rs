@@ -76,7 +76,7 @@ fn wide_ops(width: u32) -> (MemOp, MemOp, ValType) {
 
 /// Whether an address used `uses` times is written out at each: a local's
 /// read is, and a constant that takes no more bytes so than in a local.
-fn is_repeated(ptr: &Instr, uses: usize) -> bool {
+pub(super) fn is_repeated(ptr: &Instr, uses: usize) -> bool {
     match ptr {
         Instr::LocalGet(_) => true,
         Instr::I32Const(constant) => {
@@ -99,14 +99,14 @@ fn loads_memory(code: &Instr) -> bool {
 }
 
 /// Whether code reads memory, or could through a call.
-fn reads_memory(code: &Instr) -> bool {
+pub(super) fn reads_memory(code: &Instr) -> bool {
     let mut found = false;
     code.walk(&mut |i| found |= matches!(i, Instr::Call(..)) || matches!(i, Instr::Mem(op, ..) if !op.is_store()));
     found
 }
 
 /// Whether code writes memory, or could through a call.
-fn writes_memory(code: &Instr) -> bool {
+pub(super) fn writes_memory(code: &Instr) -> bool {
     let mut found = false;
     code.walk(&mut |i| found |= matches!(i, Instr::Call(..) | Instr::Bulk(..)) || matches!(i, Instr::Mem(op, ..) if op.is_store()));
     found
@@ -328,10 +328,10 @@ pub(super) struct CheckedIndex {
 
 /// The accesses of a value in memory: where each starts, its load, its
 /// store and the wasm value it is.
-struct Access {
-    offset: u32,
-    load: MemOp,
-    store: MemOp,
+pub(super) struct Access {
+    pub offset: u32,
+    pub load: MemOp,
+    pub store: MemOp,
     ty: ValType,
 }
 
@@ -341,7 +341,7 @@ impl FuncLower<'_> {
     }
 
     /// One access for each register of a type, in their order.
-    fn accesses(&self, ty: TyId) -> Vec<Access> {
+    pub(super) fn accesses(&self, ty: TyId) -> Vec<Access> {
         let program = self.program;
         program
             .types
@@ -382,6 +382,17 @@ impl FuncLower<'_> {
                 }
                 n
             }
+            // (an enum: its tag, and the fields of all its variants)
+            TyKind::Enum(variants) => {
+                let mut n = 1u64;
+                for payload in variants.iter().filter_map(|variant| variant.payload) {
+                    n = n.saturating_add(self.parts_up_to(payload, most));
+                    if n >= most {
+                        return most;
+                    }
+                }
+                n
+            }
             _ => 1,
         }
     }
@@ -400,6 +411,9 @@ impl FuncLower<'_> {
     /// compiler's own with the first load.
     #[inline(never)]
     pub(super) fn load(&mut self, ty: TyId, ptr: Instr, offset: u32) -> Vec<Instr> {
+        if self.program.types.holds_enum(ty) && self.program.types.size(ty) > 0 {
+            return self.load_holding(ty, ptr, offset);
+        }
         let accesses = self.accesses(ty);
         self.load_accesses(&accesses, self.is_slice(ty), self.compound(ty), ptr, offset)
     }
@@ -731,7 +745,7 @@ impl FuncLower<'_> {
         let iter = if walked.is_some() { Vec::new() } else { elements.pair() };
         let (ptr_name, end_name) =
             (format!("__for_ptr_{named}"), if slice { format!("__for_left_{named}") } else { format!("__for_end_{named}") });
-        let bind = |lower: &mut Self, element: Vec<Instr>, out: &mut Vec<Instr>| {
+        let bind = |element: Vec<Instr>, out: &mut Vec<Instr>| {
             if value.len() == 1 && element.len() == 1 {
                 let mut element = element;
                 out.push(Instr::LocalSet(value[0], Box::new(element.pop().unwrap())));
@@ -739,7 +753,6 @@ impl FuncLower<'_> {
                 out.extend(element);
                 out.extend(value.iter().rev().map(|&slot| Instr::LocalTake(slot)));
             }
-            let _ = lower;
         };
         let start_index = counter.map(|i| Instr::LocalSet(i, Box::new(Instr::I32Const(0))));
         let step_index = counter.map(|i| Instr::LocalSet(i, Box::new(Instr::op2(Op::I32Add, Instr::LocalGet(i), Instr::I32Const(1)))));
@@ -802,7 +815,9 @@ impl FuncLower<'_> {
             } else {
                 self.load(elem, place, 0)
             };
-            bind(self, element, &mut inner);
+            if !value.is_empty() {
+                self.set_registers(&Registers { global: false, ids: value.clone() }, element, &mut inner);
+            }
             inner.push(block("continue", pass));
             let step = Instr::LocalTee(walker, Box::new(Instr::op2(Op::I32Add, Instr::LocalGet(walker), Instr::I32Const(1))));
             inner.push(Instr::BrIf("__next".into(), Box::new(Instr::op2(Op::I32Ne, step, last))));
@@ -877,7 +892,7 @@ impl FuncLower<'_> {
                 self.load(elem, place, 0)
             };
             let mut inner = Vec::new();
-            bind(self, element, &mut inner);
+            bind(element, &mut inner);
             inner.push(block("continue", pass));
             let step = Instr::LocalTee(i, Box::new(Instr::op2(Op::I32Add, Instr::LocalGet(i), Instr::I32Const(1))));
             inner.push(Instr::BrIf("__next".into(), Box::new(Instr::op2(Op::I32LtU, step, count.clone()))));
@@ -911,7 +926,7 @@ impl FuncLower<'_> {
             out.push(Instr::LocalTake(left));
             out.push(Instr::LocalTake(ptr));
             let mut inner = Vec::new();
-            bind(self, element, &mut inner);
+            bind(element, &mut inner);
             inner.push(block("continue", pass));
             inner.push(Instr::LocalSet(ptr, Box::new(step)));
             inner.extend(step_index);
@@ -939,7 +954,7 @@ impl FuncLower<'_> {
             };
             inner.push(Instr::BrIf("break".into(), Box::new(Instr::op1(zero, tested))));
             if address {
-                bind(self, element, &mut inner);
+                bind(element, &mut inner);
             }
             inner.push(block("continue", pass));
             inner.push(Instr::LocalSet(ptr, Box::new(step)));
@@ -958,7 +973,7 @@ impl FuncLower<'_> {
         out.push(Instr::LocalSet(ptr, Box::new(first)));
         let end = self.named_local(end_name, ValType::I32, at);
         let mut inner = Vec::new();
-        bind(self, element, &mut inner);
+        bind(element, &mut inner);
         inner.push(block("continue", pass));
         inner.extend(step_index);
         if stride == 0 {
@@ -1071,6 +1086,9 @@ impl FuncLower<'_> {
                     return;
                 }
             }
+        }
+        if types.holds_enum(ty) && size > 0 {
+            return self.store_holding(ty, base, offset, value, out);
         }
         let accesses = self.accesses(ty);
         let (slice, compound) = (self.is_slice(ty), self.compound(ty));

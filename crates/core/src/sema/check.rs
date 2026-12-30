@@ -57,19 +57,25 @@ pub struct Copied {
     pub write: String,
 }
 
-pub struct Options {
+pub struct Options<'a> {
     /// Whether the `test` blocks are functions of the program.
     pub tests: bool,
+    /// Where an index or a range that the program tests is taken for one
+    /// that nothing proves (`compile_testing`)
+    pub tested: &'a [u32],
 }
 
 pub struct Checked {
     pub program: Program,
     pub diagnostics: Vec<Diagnostic>,
+    /// Where the program tests an index or a range that is proven
+    pub untested: Vec<u32>,
 }
 
 pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
     let mut checker = Checker::new(ast, source);
     checker.tests = options.tests;
+    checker.left_tested = options.tested.to_vec();
     checker.module(options);
     // (what is told once the whole module is checked)
     for (at, message) in std::mem::take(&mut checker.late_errors) {
@@ -100,7 +106,7 @@ pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
         };
         said.insert((d.span.start, message))
     });
-    Checked { program: checker.program, diagnostics }
+    Checked { program: checker.program, diagnostics, untested: checker.untested }
 }
 
 #[derive(Clone, Copy)]
@@ -511,6 +517,9 @@ pub(super) struct Checker<'a> {
     /// once they all are (where, as written, of what, whether a zero
     /// ends it)
     pub sequence_checks: Option<Vec<(u32, String, TyId, bool)>>,
+    /// The types that hold one being resolved, whose size is looked at
+    /// once it is known
+    pub sized_checks: Vec<(TyId, Span)>,
     // The function being checked
     pub locals: Vec<hir::Local>,
     pub scopes: Vec<Scope>,
@@ -669,6 +678,10 @@ pub(super) struct Checker<'a> {
     /// The indexes that `??`, `if let` or `&` test where nothing proves
     /// them, and whether the element is read (`&` takes its address)
     pub testing: Vec<(ExprId, bool)>,
+    /// Where those are that are proven, and where one is tested all the
+    /// same (`Options::tested`)
+    pub untested: Vec<u32>,
+    pub left_tested: Vec<u32>,
     /// How many turns among the data are taken
     pub data_order: u32,
     /// The addresses of literals given no type, in the function being
@@ -751,6 +764,7 @@ impl<'a> Checker<'a> {
             laid_types: HashMap::new(),
             writing_part: false,
             sequence_checks: Some(Vec::new()),
+            sized_checks: Vec::new(),
             locals: Vec::new(),
             scopes: Vec::new(),
             frames: Vec::new(),
@@ -777,6 +791,8 @@ impl<'a> Checker<'a> {
             untyped_cells: Default::default(),
             writing: Vec::new(),
             testing: Vec::new(),
+            untested: Vec::new(),
+            left_tested: Vec::new(),
             data_order: 0,
             fresh: Vec::new(),
             waiting: HashSet::new(),
@@ -1175,10 +1191,20 @@ impl<'a> Checker<'a> {
         // The types, in the order written: what is wrong with one is said
         // once, before the other declarations have their turn
         self.declaring = true;
+        let types_from = self.diagnostics.len();
         for id in 0..self.type_decls.len() {
             self.type_decl(id);
         }
-        // (what a sequence in memory is of is looked at now that each is known)
+        // (one that another names is resolved before it, and has its turn
+        // where it stands all the same)
+        self.diagnostics[types_from..].sort_by_key(|d| d.span.start);
+        // (the size of what holds one of them, and what a sequence in
+        // memory is of, are looked at now that each is known)
+        let mut sized = std::mem::take(&mut self.sized_checks);
+        sized.sort_by_key(|(_, span)| span.start);
+        for (ty, span) in sized {
+            self.sized(ty, span);
+        }
         for (at, written, elem, terminated) in self.sequence_checks.take().unwrap_or_default() {
             self.sequence_check(at, &written, elem, terminated);
         }
@@ -2091,7 +2117,8 @@ impl<'a> Checker<'a> {
             Some(expr)
         } else if matches!(expr.ty, Ty::Lit(_)) || self.types().is_number(expr.ty()) || self.types().is_bool(expr.ty()) {
             // (a number that is computed where the program runs)
-            self.error(at, "def value must be a compile-time constant");
+            let hint = self.unset_hint(self.ast.expr(value).span);
+            self.error(at, format!("def value must be a compile-time constant{hint}"));
             None
         } else if self.is_compound(expr.ty()) && !Self::open(&expr) {
             // (a struct made by its constructor is computed)
@@ -2147,21 +2174,19 @@ impl<'a> Checker<'a> {
                     self.globals[id.0 as usize].ty = declared;
                     let zeros = self
                         .types()
-                        .layout(declared)
+                        .val_types(declared)
                         .into_iter()
-                        .map(|(_, scalar)| {
+                        .map(|register| {
                             use super::consts::Const;
-                            use super::types::TyKind;
-                            hir::Init::Const(match self.types().kind(scalar) {
-                                TyKind::F32 | TyKind::F64 => Const::Float(super::consts::Float::computed(0.0)),
-                                TyKind::Bool => Const::Bool(false),
+                            hir::Init::Const(match register {
+                                crate::wasm::ValType::F32 | crate::wasm::ValType::F64 => Const::Float(super::consts::Float::computed(0.0)),
                                 _ => Const::Int(num_bigint::BigInt::from(0)),
                             })
                         })
                         .collect();
                     self.addressed |= self.program.types.holds_address(declared);
                     let mut unset = Vec::new();
-                    self.unset_parts(declared, name.to_string(), &mut unset);
+                    self.unset_parts(declared, name.to_string(), &[], &mut unset);
                     self.program.globals.push(hir::Global { name: name.to_string(), ty: declared, value: zeros, export, at, unset });
                 }
                 (Some(written), Some(declared)) if declared != TyId::ERROR => {
@@ -2253,7 +2278,8 @@ impl<'a> Checker<'a> {
             // A value of another type than the global's is still asked to
             // be a constant, and so is one that is refused and calls a function
             if runs || self.cast_runs || !matches!(expr.kind, hir::ExprKind::Error) || self.calls_function(value) {
-                self.error(expr.span.start, "global initializer must be a compile-time constant");
+                let hint = self.unset_hint(self.ast.expr(value).span);
+                self.error(expr.span.start, format!("global initializer must be a compile-time constant{hint}"));
             }
             return;
         }
@@ -2279,8 +2305,22 @@ impl<'a> Checker<'a> {
         {
             // (a struct, an array or a variant that is refused says nothing
             // more, unless it calls a function or holds a cast)
-            self.error(expr.span.start, "global initializer must be a compile-time constant");
+            let hint = self.unset_hint(self.ast.expr(value).span);
+            self.error(expr.span.start, format!("global initializer must be a compile-time constant{hint}"));
         }
+    }
+
+    /// What a constant that has to be known when the program is laid out
+    /// reads and cannot: the first global written in it that has no value
+    /// yet.
+    pub(super) fn unset_hint(&self, value: Span) -> String {
+        let unset = |name: &&str| self.program.globals.iter().any(|global| global.name == *name && !global.unset.is_empty());
+        let names = self.ast.exprs.iter().filter(|e| value.start <= e.span.start && e.span.end <= value.end);
+        let names = names.filter_map(|e| match &e.kind {
+            ast::ExprKind::Ident(name) => Some(name.text.as_str()),
+            _ => None,
+        });
+        names.into_iter().find(unset).map_or(String::new(), |name| format!(": '{name}' has no value until the program sets it"))
     }
 
     /// Whether a value is, as it is written, an element, a range or the
@@ -2311,23 +2351,37 @@ impl<'a> Checker<'a> {
     /// The plain pointers of a global declared with no value, for each
     /// register of its type: how a report names the one that is read
     /// before it is set (`gen`, `heap.items`, `ends[1]`).
-    fn unset_parts(&self, ty: TyId, path: String, out: &mut Vec<Option<String>>) {
+    fn unset_parts(&self, ty: TyId, path: String, tags: &[u32], out: &mut Vec<Option<hir::Unset>>) {
         use super::types::TyKind;
         match self.types().kind(ty).clone() {
-            TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } => out.push(Some(path)),
+            TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } => {
+                out.push(Some(hir::Unset { shown: path, tags: tags.to_vec() }));
+            }
             TyKind::Tuple(fields) => {
                 for (i, field) in fields.iter().enumerate() {
                     let part = match &field.name {
                         Some(name) => format!("{path}.{name}"),
                         None => format!("{path}.{i}"),
                     };
-                    self.unset_parts(field.ty, part, out);
+                    self.unset_parts(field.ty, part, tags, out);
                 }
             }
             TyKind::Array { len, elem } if self.types().count(elem) > 0 => {
                 for i in 0..len {
-                    self.unset_parts(elem, format!("{path}[{i}]"), out);
+                    self.unset_parts(elem, format!("{path}[{i}]"), tags, out);
                 }
+            }
+            // (the tag is a register of its own, and then the slots, of
+            // which the first variant has the first)
+            TyKind::Enum(variants) => {
+                let first = out.len();
+                let tags: Vec<u32> = tags.iter().copied().chain([first as u32]).collect();
+                out.push(None);
+                let payload = variants.first().and_then(|variant| variant.payload);
+                for field in payload.and_then(|payload| self.types().fields(payload)).unwrap_or_default() {
+                    self.unset_parts(field.ty, path.clone(), &tags, out);
+                }
+                out.resize(first + self.types().count(ty) as usize, None);
             }
             _ => out.extend((0..self.types().count(ty)).map(|_| None)),
         }
@@ -2516,7 +2570,7 @@ impl<'a> Checker<'a> {
                 _ => self.composite_type(fields, written.span),
             },
             TypeKind::Named(name) => self.named_type(name),
-            TypeKind::Array { len, mut_after: false, of } => self.array_type(len, *of, written.span),
+            TypeKind::Array { len, mut_after, of } => self.array_type(len, *mut_after, *of, written.span),
             TypeKind::Pointer { mutable, to } => self.pointer_type(*mutable, *to, written.span),
             TypeKind::ManyPointer { mutable, to } => self.many_type(*mutable, *to, written.span),
             TypeKind::Slice { mutable, of } => self.slice_type(*mutable, *of, written.span),
@@ -3799,6 +3853,7 @@ impl<'a> Checker<'a> {
         frame.broke = false;
         // A sequence in memory is looped over element by element: a fixed
         // array that lies there as the `*[N]T` it is there
+        let claimed = self.types().table_of(count.ty()).map(|(_, index)| index);
         let (count, elements) = self.sequence(count);
         let ty = count.ty();
         if let Some((elem, mutable, len)) = elements {
@@ -3806,7 +3861,7 @@ impl<'a> Checker<'a> {
             if count_breaks || count_continues {
                 self.unsupported(count.span, "a break or continue in what a loop is over");
             }
-            return self.each_loop((index, value), count, (elem, mutable, len), body, at, out);
+            return self.each_loop((index, value), count, (elem, mutable, len, claimed), body, at, out);
         }
         // (a count of a narrow type is below no number by its width alone:
         // the loop's variable has the range that the count's type writes)
@@ -3884,7 +3939,7 @@ impl<'a> Checker<'a> {
         // (an index a loop has no use for is declared all the same, as the
         // number it would be)
         if let Some(ast::ForName { name: Some(name), .. }) = index {
-            let local = self.new_local(&name.text, TyId::U32, self.ast.block(body).span.start);
+            let local = self.new_local(&name.text, claimed.unwrap_or(TyId::U32), self.ast.block(body).span.start);
             self.assign(local);
             self.bind(name, local, true);
         }
@@ -3911,12 +3966,13 @@ impl<'a> Checker<'a> {
 
 impl<'a> Checker<'a> {
     /// `for x in xs` over a sequence in memory of `elem`s: `len` of them
-    /// behind a pointer to an array.
+    /// behind a pointer to an array. `claimed`: the brand that indexes it,
+    /// where it is a table.
     fn each_loop(
         &mut self,
         (index, value): (Option<&ast::ForName>, &ast::ForName),
         of: hir::Expr,
-        (elem, mutable, len): (TyId, bool, Option<u32>),
+        (elem, mutable, len, claimed): (TyId, bool, Option<u32>, Option<TyId>),
         body: ast::BlockId,
         at: u32,
         out: &mut Vec<Stmt>,
@@ -3941,8 +3997,10 @@ impl<'a> Checker<'a> {
         });
         // The element by value, or its address, as writable as the sequence
         let var_ty = if value.by_ref { self.program.types.pointer(mutable, elem) } else { elem };
-        // The index is below the length of a `*[N]T`
+        // The index is below the length of a `*[N]T`, and that of a table
+        // is the brand it claims
         let index_ty = match len {
+            _ if claimed.is_some() => claimed.unwrap_or(TyId::U32),
             Some(n) if n > 0 => self.program.types.ranged(TyId::U32, n as u64),
             _ => TyId::U32,
         };

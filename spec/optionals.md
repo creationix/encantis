@@ -32,6 +32,24 @@ cannot make Color optional: only a pointer or a slice has a none
 cannot make A optional: only a pointer or a slice has a none
 ```
 
+A name of what is an optional already is that optional, a brand of one as well.
+
+```ents
+type Maybe = ?*u8
+type Again = ?Maybe
+type Line = brand ?[]u8
+type Row = (left: Line, right: ?Line)
+data rows: *[2]Row = [("ab", none), (none, "cde")]
+data byte: *u8 = 7
+func read(p: Again) -> u8 => if let q = p { q.* } else { 0 }
+func len(l: ?Line) -> u32 => if let s = l { s.len } else { 0 }
+test "one none" {
+  assert read(byte) == 7 && read(none) == 0
+  assert len(rows[0].left) == 2 && len(rows[0].right) == 0 && len(rows[1].right) == 3
+  assert rows[1].left == none
+}
+```
+
 A name that names no type says that, and no more.
 
 ```ents

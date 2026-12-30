@@ -9336,4 +9336,156 @@ cannot assign int(0) to [*]mut i32: a plain pointer is never 0: use ?[*]mut i32 
 argument 1: cannot assign int(0) to *u8: a plain pointer is never 0: use ?*u8 with none, or a real address such as a data cell
 ```
 
+## A slice given to a global is its parts
+
+A global that holds a slice is two wasm globals. A part of it given to it is computed whole before the first of the two is set.
+
+```ents
+data nums = mut [1:u32, 2, 3, 4]
+global rest: []u32 = nums
+global pair: (rest: []u32, n: u32) = (nums, 1)
+global maybe: ?[]u32 = none
+func skip(n: u32) { rest = rest[n..] ?? rest }
+func keep(n: u32) { if let r = rest[..n] { rest = r } }
+func sum(xs: []u32) -> (n: u32) {
+  n = 0
+  for x in xs { n += x }
+}
+test "parts of a global" {
+  skip(1)
+  assert rest.len == 3 && sum(rest) == 9
+  rest = rest[..]
+  keep(2)
+  assert rest.len == 2 && sum(rest) == 5
+  pair.rest = nums[..rest.len & 1]
+  assert pair.rest.len == 0 && pair.n == 1
+  pair = (rest[1..] ?? rest, 2)
+  assert sum(pair.rest) == 3 && pair.n == 2
+  maybe = nums[2..rest.len + 2]
+  assert maybe != none && sum(maybe ?? &[]) == 7
+}
+```
+
+## A loop over a part of structs
+
+```ents
+type Point = (x: u32, y: f32)
+data points: *[4]Point = [(1, 2.0), (3, 4.0), (5, 6.0), (7, 8.0)]
+func sum(n: u32) -> f32 {
+  let s: f32 = 0.0
+  for p in points[1..] { s += p.y }
+  for i, p in points[1..3] { s += p.y * (i to f32) }
+  if let some = points[n..] { for p in some { s += p.x to f32 } }
+  return s
+}
+test "each pass reads a whole struct" { assert sum(2) == 36.0 && sum(4) == 24.0 && sum(5) == 24.0 }
+```
+
+An element that is an array or a struct is one value where it is tested.
+
+```ents
+data rows: *[3][2]u16 = [[1, 2], [3, 4], [5, 6]]
+func f(n: u32) -> u32 {
+  let s: u32 = 0
+  if let r = rows[n] { s += r[0] * 10 + r[1] }
+  let row = rows[n + 1] ?? [7, 8]
+  return s * 100 + row[0] * 10 + row[1]
+}
+test "elements that are arrays" { assert f(0) == 1234 && f(2) == 5678 && f(3) == 78 }
+```
+
+## What cannot be written says what holds it
+
+```ents
+data nums: []u32 = [1, 2, 3]
+type Row = (v: [4]u8, n: u32)
+data rows = [Row([1, 2, 3, 4], 1), Row([5, 6, 7, 8], 2)]
+func f(i: u32#2, j: u32#4) {
+  nums[0] = 1
+  rows[i].v[j] = 1
+  rows[1].v[2] = 1
+}
+```
+
+```errors
+cannot write through const slice — use []mut for mutable access
+cannot write through const pointer — use *mut for mutable access
+cannot write through const pointer — use *mut for mutable access
+```
+
+A copy has no address, and what it was copied from does.
+
+```ents
+type Row = (xs: [4]u8, n: u32)
+data rows = mut [Row([1, 2, 3, 4], 1), Row([5, 6, 7, 8], 2)]
+func f(p: *Row, i: u32) -> u8 {
+  let r = p.xs
+  let whole = rows[0]
+  return (r[i] ?? 0) + (whole.xs[i] ?? 0)
+}
+func g(i: u32) -> u8 {
+  let r = &rows[1].xs
+  return r[i] ?? 0
+}
+```
+
+```errors
+dynamic index on value type [4]u8: r is a copy of p.xs; for its address, write let r = &p.xs
+dynamic index on value type [4]u8 — use a pointer or slice for dynamic access
+```
+
+## Types that name themselves
+
+A type refers to itself through an address, at any depth and through any type between.
+
+```ents
+type Node = (n: u32, next: ?*Node)
+type Pair = (left: ?*Pair, right: []Leaf)
+type Leaf = (up: ?*Pair, n: u32)
+data last: *Node = (3, none)
+data list: *Node = (1, &(2, last))
+data pair: *Pair = (none, [(none, 4), (none, 5)])
+func sum(from: ?*Node) -> (s: u32) {
+  s = 0
+  while let node = from {
+    s += node.n
+    from = node.next
+  }
+}
+test "a list and a tree" {
+  assert sum(list) == 6 && sum(last.next) == 0
+  assert pair.right.len == 2 && if let leaf = pair.right[1] { leaf.n == 5 && leaf.up == none } else { false }
+}
+```
+
+```ents
+type Row = [Id]Row
+type Id = brand u32
+type Grid = [Few][2]Cell
+type Few = brand u32#2
+type Cell = (up: ?*Grid, v: u32)
+data grid: *mut Grid = mut [[(none, 1), (none, 2)], [(none, 3), (none, 4)]]
+func at(g: *Grid, f: Few, i: u32#2) -> u32 => g[f][i].v
+test "tables of themselves" {
+  grid[1][0] = (grid, 9)
+  assert at(grid, 1, 0) == 9 && at(grid, 1, 1) == 4
+  assert if let up = grid[1][0].up { at(up, 0, 1) == 2 } else { false }
+}
+```
+
+```ents
+type A = (n: u32, a: A)
+type B = (n: u32, c: [2]C)
+type C = (b: B)
+type D = [3]D
+type E = ?E
+```
+
+```errors
+type 'A' contains itself: a type can only refer to itself through a pointer or a slice
+type 'C' contains itself: a type can only refer to itself through a pointer or a slice
+type 'D' contains itself: a type can only refer to itself through a pointer or a slice
+cannot make E optional: only a pointer or a slice has a none
+```
+
 <!-- spec:end -->

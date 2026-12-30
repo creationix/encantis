@@ -15,9 +15,11 @@ use std::collections::HashMap;
 
 use crate::sema::hir::{self, Builtin, Conversion, Expr, ExprKind, Place, Program, Stmt, Target, Ty};
 use crate::sema::types::{TyId, TyKind, ValType};
+use crate::sema::MAX_REGISTERS;
 use crate::syntax::ast::BinOp;
 use crate::wasm::{Export, ExportKind, Fault, Func, Global, Import, Instr, Memory, Module, Op, Site};
 
+mod enums;
 mod memory;
 mod optionals;
 
@@ -104,12 +106,19 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
     let mut global_first = Vec::with_capacity(program.globals.len());
     // (and for each wasm global: the name of a plain pointer that has no
     // value until the program sets it)
-    let mut unset: Vec<Option<String>> = Vec::new();
+    let mut unset: Vec<Option<hir::Unset>> = Vec::new();
+    let mut global_types: Vec<ValType> = Vec::new();
     let mut global_names: HashMap<String, ()> = HashMap::new();
     for global in &program.globals {
         global_first.push(module.globals.len() as u32);
         let registers = program.types.val_types(global.ty);
-        unset.extend((0..registers.len()).map(|i| global.unset.get(i).cloned().flatten()));
+        global_types.extend(&registers);
+        let start = unset.len() as u32;
+        unset.extend((0..registers.len()).map(|i| {
+            let mut part = global.unset.get(i).cloned().flatten()?;
+            part.tags.iter_mut().for_each(|tag| *tag += start);
+            Some(part)
+        }));
         // (a name another global has already takes a prefix)
         let named = |n: u32| -> Vec<String> {
             let prefix = if n == 0 { String::new() } else { format!("_{n}_") };
@@ -170,6 +179,7 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
         written,
         globals: &global_first,
         unset: &unset,
+        global_types: &global_types,
         gives: &gives,
         data: &layout.addresses,
     };
@@ -178,13 +188,22 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
         if numbers[i] == u32::MAX {
             continue;
         }
-        let lowered = FuncLower::new(program, func, known, imports, tests, &mut helpers, &mut sites).lower();
+        let (lowered, wide) = FuncLower::new(program, func, known, imports, tests, &mut helpers, &mut sites).lower();
+        let what = match &func.test {
+            Some(export) => format!("test '{}'", export.trim_start_matches("test:")),
+            None => format!("function '{}'", func.name),
+        };
+        if let Some(ty) = wide {
+            let (shown, registers) = (program.types.show(ty), program.types.count(ty) - 1);
+            errors.push(Diagnostic::error(
+                crate::span::Span::new(func.span.start, func.span.start),
+                format!(
+                    "{what} reads {shown} from memory, whose payload is {registers} registers, more than the {MAX_REGISTERS} a wasm block gives back — keep the payload behind a pointer"
+                ),
+            ));
+        }
         let deep = nesting(&lowered.body);
         if deep > MAX_NESTING {
-            let what = match &func.test {
-                Some(export) => format!("test '{}'", export.trim_start_matches("test:")),
-                None => format!("function '{}'", func.name),
-            };
             errors.push(Diagnostic::error(
                 crate::span::Span::new(func.span.start, func.span.start),
                 format!(
@@ -347,15 +366,20 @@ fn into_slot(value: Instr, own: ValType, slot: ValType) -> Instr {
     }
 }
 
-/// A register of a payload read out of its slot: what `into_slot` did, undone.
+/// A register of a payload read out of its slot: what `into_slot` did,
+/// undone, for a constant too.
 fn out_of_slot(value: Instr, own: ValType, slot: ValType) -> Instr {
     use ValType::*;
-    match (slot, own) {
+    match (slot, own, &value) {
         _ if own == slot => value,
-        (I64, I32) => Instr::op1(Op::I32WrapI64, value),
-        (I64, F64) => Instr::op1(Op::F64ReinterpretI64, value),
-        (I32, F32) => Instr::op1(Op::F32ReinterpretI32, value),
-        (I64, F32) => Instr::op1(Op::F32ReinterpretI32, Instr::op1(Op::I32WrapI64, value)),
+        (I64, I32, Instr::I64Const(n)) => Instr::I32Const(*n as i32),
+        (I64, I32, _) => Instr::op1(Op::I32WrapI64, value),
+        (I64, F64, Instr::I64Const(n)) => Instr::F64Const(f64::from_bits(*n as u64)),
+        (I64, F64, _) => Instr::op1(Op::F64ReinterpretI64, value),
+        (I32, F32, Instr::I32Const(n)) => Instr::F32Const(f32::from_bits(*n as u32)),
+        (I32, F32, _) => Instr::op1(Op::F32ReinterpretI32, value),
+        (I64, F32, Instr::I64Const(n)) => Instr::F32Const(f32::from_bits(*n as u32)),
+        (I64, F32, _) => Instr::op1(Op::F32ReinterpretI32, Instr::op1(Op::I32WrapI64, value)),
         _ => value,
     }
 }
@@ -395,7 +419,9 @@ struct Known<'a> {
     globals: &'a [u32],
     /// For each wasm global: how a report names it, where it is a plain
     /// pointer of a global declared with no value
-    unset: &'a [Option<String>],
+    unset: &'a [Option<hir::Unset>],
+    /// The wasm type of each wasm global
+    global_types: &'a [ValType],
     /// How many values a call of a function leaves, by its number
     gives: &'a HashMap<u32, u32>,
     /// The address of each literal laid out in memory
@@ -500,6 +526,9 @@ struct FuncLower<'a> {
     /// In a branch of an `if let` whose range's parts are held in locals:
     /// so are those of the ranges in it
     holding: bool,
+    /// An enum that is read of memory and holds more registers than a wasm
+    /// block gives, of those the function reads: no module has it
+    wide: Option<TyId>,
 }
 
 /// Bits and signedness of an integer type narrower than its register,
@@ -608,6 +637,7 @@ impl<'a> FuncLower<'a> {
             len_at: None,
             ranges: std::collections::HashMap::new(),
             holding: false,
+            wide: None,
         }
     }
 
@@ -624,6 +654,23 @@ impl<'a> FuncLower<'a> {
             self.counts += 1;
         }
         n
+    }
+
+    /// Code that is written only where all of it can be used: where it
+    /// gives none, the locals it added, and what else it counted, are
+    /// taken back.
+    fn tried<T>(&mut self, write: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        let lengths = (self.slots.len(), self.scratch.len(), self.own.len(), self.sites.len());
+        let counted = (self.counts, self.spliced, self.kept_calls.clone(), self.inlined.clone());
+        let made = write(self);
+        if made.is_none() {
+            self.slots.truncate(lengths.0);
+            self.scratch.truncate(lengths.1);
+            self.own.truncate(lengths.2);
+            self.sites.truncate(lengths.3);
+            (self.counts, self.spliced, self.kept_calls, self.inlined) = counted;
+        }
+        made
     }
 
     fn kept_local(&mut self, name: String, ty: ValType, at: u32) -> u32 {
@@ -662,19 +709,23 @@ impl<'a> FuncLower<'a> {
     /// build a plain pointer of a global declared with no value is tested
     /// first: while it is 0 the read fails, and says which it is.
     fn global_get(&mut self, n: u32, at: u32) -> Instr {
-        let name = match self.known.unset.get(n as usize) {
-            Some(Some(name)) if self.tests => name.clone(),
+        let part = match self.known.unset.get(n as usize) {
+            Some(Some(part)) if self.tests => part.clone(),
             _ => return Instr::GlobalGet(n),
         };
-        let site = self.site(at, Fault::Unset(name));
+        // (a slot of an enum may be an `i64`, which holds it extended)
+        let types = self.known.global_types;
+        let zero = |n: u32| Instr::op1(if types[n as usize] == ValType::I64 { Op::I64Eqz } else { Op::I32Eqz }, Instr::GlobalGet(n));
+        let test = part.tags.iter().map(|&tag| zero(tag)).chain([zero(n)]).reduce(|a, b| Instr::op2(Op::I32And, a, b));
+        let site = self.site(at, Fault::Unset(part.shown));
         let fails = Instr::If {
             label: None,
             result: Vec::new(),
-            cond: Box::new(Instr::op1(Op::I32Eqz, Instr::GlobalGet(n))),
+            cond: Box::new(test.expect("a test of the pointer itself")),
             then: vec![Instr::Call(0, vec![Instr::I32Const(site)]), Instr::Unreachable],
             otherwise: Vec::new(),
         };
-        Instr::Block { label: String::new(), result: vec![ValType::I32], body: vec![fails, Instr::GlobalGet(n)] }
+        Instr::Block { label: String::new(), result: vec![types[n as usize]], body: vec![fails, Instr::GlobalGet(n)] }
     }
 
     /// The number of a function the compiler adds.
@@ -745,7 +796,8 @@ impl<'a> FuncLower<'a> {
         }
     }
 
-    fn lower(mut self) -> Func {
+    /// The function, and the enum it reads that no wasm block gives.
+    fn lower(mut self) -> (Func, Option<TyId>) {
         let mut results: Vec<ValType> = self.types_of(self.func.result);
         for capture in self.func.captures.iter().filter(|c| c.written) {
             results.extend(self.types_of(self.func.locals[capture.local.0 as usize].ty));
@@ -820,7 +872,7 @@ impl<'a> FuncLower<'a> {
         for instr in &mut body {
             instr.renumber(&to);
         }
-        Func { name: self.func.name.clone(), params, results, locals, body }
+        (Func { name: self.func.name.clone(), params, results, locals, body }, self.wide)
     }
 
     /// Whether an address is of an element of data that has a name, which
@@ -1584,9 +1636,9 @@ impl<'a> FuncLower<'a> {
                 }
                 let regs = self.registers(target);
                 // (what a range keeps is kept first, and its two values set
-                // apart, where they go to globals; a local takes them off
-                // the stack)
-                let apart = regs.global || declares && !matches!(value.kind, ExprKind::Range { .. });
+                // apart, where a variable is declared with another value than
+                // the range itself)
+                let apart = declares && !matches!(value.kind, ExprKind::Range { .. });
                 let mut value = self.values(value);
                 if let [Instr::Block { label, result, body }] = value.as_mut_slice() {
                     if label.is_empty() && result.len() == 2 && body.len() > 2 && regs.ids.len() == 2 && apart {

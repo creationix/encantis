@@ -685,7 +685,18 @@ type P{i} = brand (a: B{i}, b: u32)
             n - 1
         )
     };
+    // (each names another one that is declared below it, round and round)
+    let trees = |n: usize| {
+        let list = (0..n).map(|i| format!("enum T{i} {{ A{i}, B{i}(a: *T{}, b: [I]T{}) }}\n", (i + 1) % n, (i * 7 + 3) % n));
+        format!("type I = brand u32\n{}func f(p: *mut T0, q: *T0) {{ let a = q.*  p.* = a }}\n", list.collect::<String>())
+    };
+    let in_memory = |n: usize| {
+        let list: Vec<String> = (0..n).map(|i| format!("V{i}(n: u32)")).collect();
+        format!("enum E {{ {} }}\nfunc f(p: *mut [2]E, q: *[2]E) {{ let a = q.*  p.* = a  p[1] = V3(1) }}\n", list.join(", "))
+    };
     for (what, few, many) in [
+        ("types that name each other", trees(1000), trees(4000)),
+        ("variants in memory", in_memory(1250), in_memory(5000)),
         ("brands", brands(2500), brands(10000)),
         ("brands of brands", brand_of_brand(250), brand_of_brand(1000)),
         ("variants", variants(1250), variants(5000)),
@@ -696,6 +707,33 @@ type P{i} = brand (a: B{i}, b: u32)
         let (few, many) = (time(few), time(many));
         assert!(many < 8.0 * few + 0.5, "{what}: a quarter took {few} s and the whole {many} s");
     }
+}
+
+/// An enum in memory is read by an `if` for each variant that has fields,
+/// whose value is the payload: a wasm block gives back 1000 registers. A
+/// store of one, and a copy from place to place, has no such value.
+#[test]
+fn an_enum_that_is_read_from_memory_is_what_a_wasm_block_gives_back() {
+    let source = |n: u32| {
+        format!(
+            "enum E {{ Gone, Has(xs: [{n}]u8) }}
+data es = mut [Gone, Has([7; {n}])]
+func copy() {{ es[0] = es[1]  es[1] = Gone }}
+func last(p: *E) -> u32 => if let Has(xs) = p.* {{ xs[{n} - 1] as u32 }} else {{ 0 }}
+test \"read\" {{ copy()  assert last(&es[0]) == 7 && last(&es[1]) == 0 }}
+"
+        )
+    };
+    let stored =
+        source(1001).replace("last(p: *E) -> u32 => if let Has(xs) = p.* { xs[1001 - 1] as u32 } else { 0 }", "last(p: *E) -> u32 => 0");
+    assert_eq!(refused(&source(1000)), None);
+    assert_eq!(refused(&stored.replace("last(&es[0]) == 7 && ", "")), None);
+    let (message, at) = refused(&source(1001)).expect("it is refused");
+    assert_eq!(at, source(1001).find("func last").unwrap());
+    assert_eq!(
+        message,
+        "function 'last' reads E from memory, whose payload is 1001 registers, more than the 1000 a wasm block gives back — keep the payload behind a pointer"
+    );
 }
 
 /// What lies in memory takes in what it names as what is held in
@@ -935,7 +973,7 @@ fn no_data_holds_its_own_address() {
     ] {
         for tests in [false, true] {
             let ast = encantis_core::syntax::parse(source).expect("it parses");
-            let checked = encantis_core::sema::check(&ast, source, &encantis_core::sema::Options { tests });
+            let checked = encantis_core::sema::check(&ast, source, &encantis_core::sema::Options { tests, tested: &[] });
             for (id, datum) in checked.program.data.iter().enumerate() {
                 assert!(!datum.bytes.names(encantis_core::sema::hir::DataId(id as u32)), "{source}");
             }

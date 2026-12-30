@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 
 use num_traits::Zero;
 
-use super::check::{Checker, Named, Symbol, TypeState};
+use super::check::{Checker, Named, Symbol, TypeSource, TypeState};
 use super::consts::Const;
 use super::expr::{ungrouped, Taken};
 use super::flow::Value;
@@ -80,17 +80,17 @@ impl<'a> Checker<'a> {
     }
 
     /// `?T`: only a pointer or a slice has a none, and `?` is written
-    /// before one or before a name. A name of anything else says so.
+    /// before one or before a name. A name of anything else says so, and
+    /// one of an optional is that optional.
     pub fn optional_type(&mut self, of: ast::TypeId, span: Span) -> TyId {
         let written = self.ast.ty(of);
         let resolved = match &written.kind {
             ast::TypeKind::Named(name) => {
-                // (the type that is being declared is no pointer, whatever it is)
-                let symbol = self.by_name.get(&name.text).map(|&i| self.symbols[i].1);
-                let own = matches!(symbol, Some(Symbol::Type(id)) if matches!(self.type_decls[id], TypeState::Busy(..)));
-                let named = if own { TyId::ERROR } else { self.named_type(name) };
+                // (one that is not resolved yet is what its declaration writes)
+                let names = self.names_an_address(name);
+                let named = if names == Some(false) { TyId::ERROR } else { self.named_type(name) };
                 // (a name that names no type says that, and no more)
-                if own || (named != TyId::ERROR && !self.types().is_pointer(named)) {
+                if names == Some(false) || (names.is_none() && named != TyId::ERROR && !self.types().takes_pointer(named)) {
                     self.error(span.start, format!("cannot make {} optional: only a pointer or a slice has a none", name.text));
                     return TyId::ERROR;
                 }
@@ -106,6 +106,39 @@ impl<'a> Checker<'a> {
             return TyId::ERROR;
         }
         self.program.types.optional(resolved)
+    }
+
+    /// Of a declared type that is not resolved yet: whether it is a pointer
+    /// or a slice, by what is written, also through the names of others.
+    pub(super) fn names_an_address(&self, name: &ast::Name) -> Option<bool> {
+        let (mut name, mut met) = (name, HashSet::new());
+        let mut undone = None;
+        loop {
+            let Some(Symbol::Type(id)) = self.by_name.get(&name.text).map(|&i| self.symbols[i].1) else { return undone };
+            let mut ty = match &self.type_decls[id] {
+                TypeState::Done(ty) => return undone.map(|_| self.types().takes_pointer(*ty)),
+                TypeState::Pending(TypeSource::Type(decl), _) | TypeState::Busy(TypeSource::Type(decl), _) => decl.ty,
+                _ => return Some(false),
+            };
+            undone = Some(false);
+            if !met.insert(id) {
+                return undone;
+            }
+            name = loop {
+                match &self.ast.ty(ty).kind {
+                    ast::TypeKind::Pointer { .. } | ast::TypeKind::ManyPointer { .. } | ast::TypeKind::Slice { .. } => return Some(true),
+                    ast::TypeKind::Composite(fields) if fields.len() == 1 && fields[0].name.is_none() => ty = fields[0].ty,
+                    ast::TypeKind::Optional(of) => ty = *of,
+                    ast::TypeKind::Named(name) => break name,
+                    // (a table of a brand of `u32` is a slice)
+                    ast::TypeKind::Array { len: ast::ArrayLen::Expr(len), .. } => {
+                        let slice = matches!(&self.ast.expr(*len).kind, ast::ExprKind::TypeName(brand) if self.names_a_slice(brand));
+                        return if slice { Some(true) } else { undone };
+                    }
+                    _ => return undone,
+                }
+            };
+        }
     }
 
     /// `none` given to a place of a type: only an optional has a none.

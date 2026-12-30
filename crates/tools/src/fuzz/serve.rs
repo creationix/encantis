@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 /// What a call of an export may use before it is taken not to end.
 const FUEL: u64 = 3_000_000;
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 

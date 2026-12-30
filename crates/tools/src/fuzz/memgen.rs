@@ -10,7 +10,10 @@
 //! and a range that nothing proves, tested by an `if let`, a `while let`,
 //! a `??` or a chain of them, the address of such an element, optional
 //! pointers and slices that are compared with `none`, given by an `if`
-//! and held in a struct in memory, a list of them.
+//! and held in a struct in memory, a list of them. In half of them enums
+//! lie in memory as well (`memgen/enums.rs`), and in a third tables and
+//! brands of addresses (`memgen/tables.rs`). One in twenty-five is a module
+//! of types that name each other instead (`memgen/types.rs`).
 //!
 //! What a function computes goes into one `u64`, so that every program is
 //! of types that agree, and an exported function with a number for its
@@ -21,6 +24,10 @@
 //! is said of a wrong program is compared too.
 
 use super::rng::Rng;
+
+mod enums;
+mod tables;
+mod types;
 
 /// The integer types: name, bits, signed.
 const INTS: [(&str, u32, bool); 8] = [
@@ -55,6 +62,8 @@ struct Gen<'r> {
     /// Whether there is a list of structs, each with an optional pointer to
     /// the next one and an optional string
     list: bool,
+    enums: Vec<enums::Enum>,
+    tables: Option<tables::Tables>,
     /// The mistake still to be made
     fault: Option<usize>,
 }
@@ -69,8 +78,22 @@ struct Params {
 const FAULTS: usize = 14;
 
 pub fn program(rng: &mut Rng) -> String {
+    if rng.chance(4) {
+        return types::program(rng);
+    }
     let fault = if rng.chance(33) { Some(rng.below(FAULTS)) } else { None };
-    let mut gen = Gen { rng, out: String::new(), arrays: Vec::new(), cell: None, slice: None, floats: false, list: false, fault };
+    let mut gen = Gen {
+        rng,
+        out: String::new(),
+        arrays: Vec::new(),
+        cell: None,
+        slice: None,
+        floats: false,
+        list: false,
+        enums: Vec::new(),
+        tables: None,
+        fault,
+    };
     gen.module();
     gen.out
 }
@@ -185,6 +208,12 @@ impl Gen<'_> {
             }
             self.list = true;
         }
+        if self.rng.chance(50) {
+            self.declare_enums();
+        }
+        if self.rng.chance(35) {
+            self.declare_tables();
+        }
         self.out.push('\n');
         let funcs = self.rng.range(1, 3) as usize;
         let fault_in = self.rng.below(funcs);
@@ -276,6 +305,16 @@ impl Gen<'_> {
         let (pi, qi) = (self.index(p.1), self.index(q.1));
         let (pm, qm) = (Self::mask(p.1), Self::mask(q.1));
         let op = *self.rng.pick(&["+=", "^=", "|=", "-="]);
+        if !self.enums.is_empty() && self.rng.chance(60) {
+            let text = self.enum_statement(n, op);
+            self.line(&text);
+            return;
+        }
+        if self.tables.is_some() && self.rng.chance(60) {
+            let text = self.table_statement(n, op);
+            self.line(&text);
+            return;
+        }
         let text = match self.rng.below(68) {
             0 => format!("acc {op} {}", self.wide(&format!("p[{pi}]"), p.0)),
             1 => format!("acc {op} {}", self.wide(&format!("p[x & {pm}]"), p.0)),
@@ -457,6 +496,18 @@ impl Gen<'_> {
     /// A statement that is refused, each for a reason of its own.
     fn mistake(&mut self, fault: usize, params: &Params) {
         let (p, q) = (params.read, params.write);
+        if !self.enums.is_empty() && self.rng.chance(70) {
+            let fault = self.rng.below(enums::FAULTS);
+            let text = self.enum_mistake(fault);
+            self.line(&text);
+            return;
+        }
+        if self.tables.is_some() && self.rng.chance(70) {
+            let fault = self.rng.below(tables::FAULTS);
+            let text = self.table_mistake(fault);
+            self.line(&text);
+            return;
+        }
         let text = match fault {
             0 => {
                 let past = p.1 + self.rng.below(3) as u32;

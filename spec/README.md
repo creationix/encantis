@@ -67,9 +67,9 @@ UPDATE_SPEC=1 bun test spec
 
 - `syntax.md`: literals and enums, by grammar rule.
 - `checks.md`: programs the checker accepts or rejects, among them two functions of one name.
-- `enums.md`: enums held by value: variants and their payloads, the tag and the slots, where an enum is held, variant patterns in `if let`, `elif let` and `while let`, chains that name every variant, and the error for everything that is refused.
+- `enums.md`: enums held by value: variants and their payloads, the tag and the slots, where an enum is held, variant patterns in `if let`, `elif let` and `while let`, chains that name every variant, enums in memory (behind a pointer, as an element, in data, with addresses in their payloads), and the error for everything that is refused.
 - `optionals.md`: optionals: `?Name` of what is no pointer, `none` where no optional is wanted or nothing gives it a type, `x == none` and what it resolves, and `??` and `if let` on an optional, on an index and on a range.
-- `brands.md`: brands without memory: what is a value of a brand, comparisons and what is never computed, builtins, casts, brands of a `bool`, a float, a struct, an array and an enum, and the names of number types with their constructors.
+- `brands.md`: brands: what is a value of a brand, comparisons and what is never computed, builtins, casts, brands of a `bool`, a float, a struct, an array, an enum, a pointer and a slice, tables (`[RopeId]T`), and the names of number types with their constructors.
 - `generics.md`: generic functions, generic types, comptime function parameters, method calls and the calls a generic's body makes: how they parse, what is accepted, and the error for everything that is not.
 
 The format comes from an earlier parser experiment, kept in [`experiments/hand-written-compiler`](../experiments/hand-written-compiler).

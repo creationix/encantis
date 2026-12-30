@@ -202,10 +202,21 @@ pub struct Global {
     /// Where it is declared: the exports are in the order they are written
     pub at: u32,
     /// Declared with no value: for each register that is a plain pointer,
-    /// how a report names it (`gen`, `heap.items`, `ends[1]`). It is 0
-    /// until the program sets it, and a test build checks each read of it
-    /// (reference 3.3). Empty for a global that has a value.
-    pub unset: Vec<Option<String>>,
+    /// how it is told to be set. It is 0 until the program sets it, and a
+    /// test build checks each read of it (reference 3.3). Empty for a
+    /// global that has a value.
+    pub unset: Vec<Option<Unset>>,
+}
+
+/// A register of a global that is a plain pointer with no value yet.
+#[derive(Clone, Debug)]
+pub struct Unset {
+    /// How a report names it: `gen`, `heap.items`, `ends[1]`
+    pub shown: String,
+    /// The registers of the global that are the tags of the enums it lies
+    /// in, the outermost first. All zeros are the first variant of each,
+    /// and a value of another variant is one the program gave.
+    pub tags: Vec<u32>,
 }
 
 /// A variable of the function around a nested function that it uses: its
@@ -539,6 +550,10 @@ pub enum ExprKind {
     /// the operand next to it meets, and no place takes it
     AtFloat,
     Const(Const),
+    /// What a variable holds. Claimed where the node's type is a plain
+    /// pointer or slice and the variable's an optional one: that the
+    /// address in it is not 0, as a `!= none` before told (what an
+    /// `if let` binds is a variable of the plain type).
     Local(LocalId),
     Global(GlobalId),
     Neg(Box<Expr>),
@@ -596,7 +611,8 @@ pub enum ExprKind {
     /// A value of an enum, made of its variant's tag and payload: `Red`,
     /// `Rgb(1, 2, 3)`. The parts are in the order written, as a tuple's
     /// are, and `order` says which part is which field where names give
-    /// them in another order.
+    /// them in another order. Claims nothing of its own: its parts are
+    /// given to the types of the fields.
     Variant {
         index: u32,
         parts: Vec<Expr>,
@@ -604,10 +620,15 @@ pub enum ExprKind {
     },
     /// The tag of an enum that is a place (a variable, a global, a part of
     /// one). Its type is `u32`, or `bool` for an enum of two variants,
-    /// whose tag is tested as one.
+    /// whose tag is tested as one. Claimed: that it is below how many
+    /// variants there are, which a store of anything else into the enum's
+    /// memory, or a pointer to bytes that hold none, makes wrong.
     Tag(Box<Expr>),
     /// Field `field` of variant `variant`, read out of the slots of an enum
-    /// that is a place: what a pattern binds a name to
+    /// that is a place: what a pattern binds a name to. Claimed: that the
+    /// tag is that variant's where it is read. The branch it is read in has
+    /// tested so, or is the last one of a chain that names both variants of
+    /// an enum of two, which is taken with no test.
     Payload {
         of: Box<Expr>,
         variant: u32,
@@ -677,7 +698,9 @@ pub enum ExprKind {
     /// element is `size` bytes. An address, or an element that is an
     /// optional itself, is of an optional type and is none where the index
     /// is out of range. Any other element stands only where what it is in
-    /// tests the index: a `Coalesce` or a `Bind`.
+    /// tests the index: a `Coalesce` or a `Bind`. Claims nothing: the index
+    /// is tested where it runs, with the length as it is there, and the
+    /// element is read after.
     Element {
         of: Box<Expr>,
         index: Box<Expr>,
@@ -697,13 +720,16 @@ pub enum ExprKind {
         len: Option<u32>,
         size: u32,
         /// Whether its bounds are tested where it runs: it is an optional
-        /// then, and none where they do not fit. Else they are proven to
+        /// then, and none where they do not fit, and it claims nothing.
+        /// Else they are claimed to
         tested: bool,
     },
-    /// The none of the node's type, an optional: the address 0
+    /// The none of the node's type, an optional: the address 0. Claims
+    /// nothing: no value of a plain type is one
     None,
     /// `x == none`, or `x != none` where `there`: a `bool`. `of` is an
-    /// optional, or a plain pointer or slice, which is never none
+    /// optional, or a plain pointer or slice, which is never none: that
+    /// its address is not 0 is claimed, and the answer written with no test
     IsNone {
         of: Box<Expr>,
         there: bool,
@@ -712,7 +738,7 @@ pub enum ExprKind {
     /// computed only then. `of` is an optional, or an element whose index
     /// is tested here. Of a `place`, `of` is the address of an element and
     /// `fallback` another one, and the value is the one or the other: what
-    /// lies there is read once.
+    /// lies there is read once. Claims nothing: `of` is tested here.
     Coalesce {
         of: Box<Expr>,
         fallback: Box<Expr>,
@@ -721,7 +747,9 @@ pub enum ExprKind {
     /// `if let to = value`, as the condition of its branch: whether the
     /// value is there. The branch begins with the variable set to it (none
     /// for `_`). A plain pointer or slice, and an element whose index is
-    /// proven, is always there, and the branch is always taken.
+    /// proven, is always there, and the branch is always taken: the index
+    /// is claimed as that of any element, and the address not to be 0. The
+    /// value of an optional is tested here, and claims nothing.
     Bind {
         value: Box<Expr>,
         to: Option<LocalId>,
@@ -1009,7 +1037,10 @@ pub enum Stmt {
     /// are still written after it.
     Unreachable,
     /// The `else` of an `if let` chain that names every variant, where no
-    /// variant has the tag: a trap, and all there is of that branch.
+    /// variant has the tag: a trap, and all there is of that branch. It is
+    /// itself the test of what the chain claims. (That of an enum of two
+    /// variants has none: its last branch is taken with no test, which the
+    /// `Tag` of the first and the last one's `Payload`s claim.)
     NoVariant,
 }
 

@@ -1,6 +1,6 @@
 # Enums
 
-Enums held by value (reference 2.9) and the patterns that take them apart (reference 6.3), with the errors they give. The page is one compile region: a module with no `errors` block is compiled and its tests are run, and an implementation that is compared with another (`spec --diff`) is held to the same bytes for it.
+Enums (reference 2.9), held by value and in memory, and the patterns that take them apart (reference 6.3), with the errors they give. The page is one compile region: a module with no `errors` block is compiled and its tests are run, and an implementation that is compared with another (`spec --diff`) is held to the same bytes for it.
 
 <!-- spec:begin compile -->
 
@@ -6332,41 +6332,544 @@ test "an operand that holds a value is written once" {
 }
 ```
 
-## What waits
+## Behind a pointer
 
-Enums that lie in memory, and what a host sees of an enum, wait for the milestones that bring memory and modules.
+An enum in memory is read as any value is, by the pointer's `.*`, and is written as one.
 
 ```ents
-enum Color { Red, Grey(b: u8) }
-func f(p: *Color) -> u8 => if let Grey(b) = p.* { b } else { 0 }
+enum Color { Red, Rgb(r: u8, g: u8, b: u8), Grey(level: u8) }
+data colors = mut [Grey(7)]
+func level(c: Color) -> u32 => if let Grey(l) = c { l as u32 } elif let Rgb(r, _, _) = c { r as u32 } else { 0 }
+func of(p: *Color) -> u32 => level(p.*)
+test "read and written" {
+  let spot = &colors[0]
+  assert of(spot) == 7
+  spot.* = Rgb(9, 8, 7)
+  assert of(spot) == 9
+  spot.* = Red
+  assert of(spot) == 0
+  let c = Grey(3)
+  spot.* = c
+  c = spot.*
+  assert level(c) == 3
+}
 ```
 
-```ents
-enum Color { Red, Grey(b: u8), Darker(c: *Color) }
-```
+A variant that is stored is stored as the struct of its tag and its fields. Any other value has the tag it has, and stores the fields of that variant.
 
 ```ents
-enum Json { Null, String([]u8), Array([]Json) }
+enum Shape { Dot, Circle(r: f32), Rect(w: f32, h: f32) }
+type Cell = (shape: Shape, id: u16)
+data cell: *mut Cell = mut (Dot, 1)
+func bigger(s: Shape) -> Shape => if let Circle(r) = s { Circle(r * 2.0) } elif let Rect(w, h) = s { Rect(w: w * 2.0, h: h * 2.0) } else { Dot }
+func area(s: Shape) -> f32 => if let Circle(r) = s { 3.0 * r * r } elif let Rect(w, h) = s { w * h } else { 0.0 }
+test "a field that is an enum" {
+  cell.shape = Rect(h: 2.0, w: 1.5)
+  assert area(cell.shape) == 3.0 && cell.id == 1
+  cell.shape = bigger(cell.shape)
+  assert area(cell.shape) == 12.0 && cell.id == 1
+  cell.* = Cell(Circle(1.0), 2)
+  assert area(cell.shape) == 3.0 && cell.id == 2
+  let copy = cell.*
+  cell.* = (Dot, 3)
+  assert area(copy.shape) == 3.0 && area(cell.shape) == 0.0
+}
 ```
 
-```ents
-enum Color { Red, Grey(b: u8) }
-data palette: *[2]Color = [Red, Grey(7)]
-```
+The bytes past a variant's fields stay as they were where one is stored, and a copy from one place to another moves all of them.
 
 ```ents
-enum Color { Red, Grey(b: u8) }
-func f(xs: []Color, i: u32) -> u8 {
-  if let c = xs[i] {
-    if let Grey(b) = c { return b }
+enum Small { Nothing, Byte(b: u8), Word(w: u32) }
+data smalls = mut [Word(0x04030201), Nothing]
+func byte(p: *Small, i: u32) -> u8 => (p as [*]u8)[i]
+test "the padding" {
+  let (a, b) = (&smalls[0], &smalls[1])
+  a.* = Byte(9)
+  assert byte(a, 0) == 1 && byte(a, 1) == 9 && byte(a, 2) == 2 && byte(a, 4) == 4
+  b.* = a.*
+  assert byte(b, 4) == 4
+  let held = a.*
+  b.* = Word(0)
+  b.* = held
+  assert byte(b, 1) == 9 && byte(b, 4) == 0
+}
+```
+
+What picks the place is computed once, and before the value.
+
+```ents
+enum Step { Stay, Go(n: u32), Turn(a: u32, b: u32) }
+data steps = mut [Stay, Stay, Stay]
+global calls: u32 = 0
+func next() -> u32#3 {
+  calls += 1
+  return calls % 3
+}
+func made(n: u32) -> Step => if n > 1 { Turn(n, calls) } else { Go(calls) }
+test "in the order written" {
+  steps[next()] = Go(calls * 10)
+  assert if let Go(n) = steps[1] { n == 10 } else { false }
+  steps[next()] = Turn(b: next(), a: calls)
+  assert if let Turn(a, b) = steps[2] { a == 3 && b == 0 } else { false }
+  steps[next()] = made(5)
+  assert if let Turn(a, b) = steps[1] { a == 5 && b == 4 } else { false }
+}
+```
+
+An enum in memory has an address, and a pointer to one is given to a function that changes it.
+
+```ents
+enum State { Idle, Running(ticks: u32), Done(code: u8) }
+data states = mut [Idle, Running(3)]
+func tick(s: *mut State) {
+  if let Running(ticks) = s.* { s.* = if ticks > 3 { Done(1) } else { Running(ticks + 1) } }
+}
+test "through its address" {
+  let s = &states[1]
+  tick(s)
+  assert if let Running(ticks) = s.* { ticks == 4 } else { false }
+  tick(s)
+  tick(&states[0])
+  assert if let Done(code) = states[1] { code == 1 } else { false }
+  assert if let Idle = states[0] { true } else { false }
+}
+```
+
+An optional pointer to one, a many-pointer and a cast are what they are for any type.
+
+```ents
+enum Color { Red, Grey(level: u8) }
+data colors = [Red, Grey(4), Grey(5)]
+func level(c: Color) -> u8 => if let Grey(l) = c { l } else { 0 }
+func maybe(p: ?*Color) -> u8 => if let c = p { level(c.*) } else { 9 }
+func second(p: [*]Color) -> u8 => level(p[1])
+test "pointers to enums" {
+  assert maybe(none) == 9 && maybe(&colors[2]) == 5
+  assert second(colors.ptr) == 4 && second(colors.ptr + 1) == 5
+  assert level((colors as *Color).*) == 0
+  assert (colors.ptr + 1) as u32 - colors as u32 == sizeof(Color)
+}
+```
+
+## Elements
+
+An element that is an enum is read by a constant index, by one that is proven, and by one that is tested.
+
+```ents
+enum Op { Push(n: i32), Add, Mul }
+data program = [Push(2), Push(3), Add, Push(4), Mul]
+data stack = mut [0:i32; 8]
+func run(ops: []Op) -> i32 {
+  let top: u32 = 0
+  for op in ops {
+    if let Push(n) = op {
+      if let cell = &stack[top] { cell.* = n }
+      top += 1
+    } else {
+      let (a, b) = (stack[top - 2] ?? 0, stack[top - 1] ?? 0)
+      top -= 1
+      if let cell = &stack[top - 1] { cell.* = if let Add = op { a + b } else { a * b } }
+    }
   }
-  return 0
+  return stack[0]
+}
+test "a walk of a program" { assert run(program) == 20 && run(program[..3]) == 5 }
+```
+
+```ents
+enum Item { Empty, Coin(n: u32), Key }
+data items = mut [Empty, Coin(5), Key, Coin(7)]
+func coins(xs: []Item, from: u32) -> u32 {
+  let sum: u32 = 0
+  while from < xs.len {
+    if let Coin(n) = xs[from] { sum += n }
+    from += 1
+  }
+  return sum
+}
+func at(xs: []Item, i: u32) -> u32 {
+  if let item = xs[i] {
+    if let Coin(n) = item { return n }
+    return 0
+  }
+  return 99
+}
+func or_key(xs: []Item, i: u32) -> bool => if let Key = xs[i] ?? Key { true } else { false }
+test "an index" {
+  assert coins(items, 0) == 12 && coins(items, 2) == 7
+  assert at(items, 1) == 5 && at(items, 2) == 0 && at(items, 4) == 99
+  assert or_key(items, 2) && or_key(items, 9) && !or_key(items, 0)
+}
+```
+
+A loop with an index, one over a part, and one that writes each element through its address.
+
+```ents
+enum Item { Empty, Coin(n: u32), Key }
+data items = mut [Empty, Coin(5), Key, Coin(7)]
+test "loops" {
+  let sum: u32 = 0
+  for i, item in items { if let Coin(n) = item { sum += n * i } }
+  assert sum == 26
+  for item in items[2..] { if let Coin(n) = item { sum += n } }
+  assert sum == 33
+  for i in items.len {
+    let item = &items[i]
+    if let Coin(n) = item.* { item.* = if n > 5 { Key } else { Coin(n + 1) } }
+  }
+  assert if let Coin(n) = items[1] { n == 6 } else { false }
+  assert if let Key = items[3] { true } else { false }
+}
+```
+
+A fixed array of enums is copied whole, into registers and back.
+
+```ents
+enum Cell { Free, Taken(by: u8) }
+type Board = (rows: [2][2]Cell, turn: u8)
+data board: *mut Board = mut ([[Free, Free], [Free, Taken(1)]], 2)
+func by(c: Cell) -> u8 => if let Taken(p) = c { p } else { 0 }
+test "arrays of enums" {
+  board.rows[0][1] = Taken(board.turn)
+  let row = board.rows[0]
+  board.rows[0] = [Taken(7), Free]
+  assert by(row[0]) == 0 && by(row[1]) == 2
+  assert by(board.rows[0][0]) == 7 && by(board.rows[0][1]) == 0
+  board.rows[1] = row
+  assert by(board.rows[1][1]) == 2 && board.turn == 2
+  let whole = board.*
+  whole.rows[1][0] = Taken(3)
+  board.* = whole
+  assert by(board.rows[1][0]) == 3 && by(board.rows[0][0]) == 7
+}
+```
+
+## In data, and after `&`
+
+A literal in memory lays each variant out as its tag, its fields and zeros.
+
+```ents
+enum Color { Red, Blue, Rgb(r: u8, g: u8, b: u8) }
+data palette: *[3]Color = [Blue, Rgb(10, 20, 30), Red]
+data one: *Color = Rgb(b: 3, r: 1, g: 2)
+test "the bytes" {
+  let b = palette as [*]u8
+  assert b[0] == 1 && b[1] == 0 && b[4] == 2 && b[5] == 10 && b[7] == 30 && b[8] == 0
+  let c = one as [*]u8
+  assert c[0] == 2 && c[1] == 1 && c[3] == 3
 }
 ```
 
 ```ents
+enum Shape { Dot, Circle(r: f32), Named(name: []u8, at: *(x: i32, y: i32)) }
+type Part = (shape: Shape, z: i32)
+data parts: *[3]Part = [(Dot, 1), (Named("box", &(3, 4)), 2), (Circle(1.5), 3)]
+test "strings and addresses in a payload" {
+  assert if let Named(name, at) = parts[1].shape { name.len == 3 && (name[0] ?? 0) == 'b' && at.y == 4 } else { false }
+  assert if let Circle(r) = parts[2].shape { r == 1.5 } else { false }
+  assert parts[2].z == 3
+  assert if let Dot = parts[0].shape { true } else { false }
+}
+```
+
+A part that is computed is stored each time it runs, and the variant's tag with it.
+
+```ents
+enum Shape { Dot, Circle(r: u32), Rect(w: u32, h: u32) }
+func area(shapes: []Shape) -> u32 {
+  let sum: u32 = 0
+  for shape in shapes {
+    if let Circle(r) = shape { sum += 3 * r * r }
+    if let Rect(w, h) = shape { sum += w * h }
+  }
+  return sum
+}
+func of(n: u32) -> u32 => area(&[Circle(n), Rect(2, n), if n > 2 { Dot } else { Circle(1) }])
+test "a list for a call" { assert of(2) == 19 && of(10) == 320 }
+```
+
+A variant is no literal by itself: it is written with its type, or as an element.
+
+```ents
+enum Color { Red, Grey(b: u8) }
+data a = Red
+data b = Grey(3)
+data c = mut Grey(3)
+func f() -> u32 {
+  let p = &Grey(7)
+  return 0
+}
+```
+
+```errors
+data value must be a literal (array, string, tuple, or scalar)
+data value must be a literal (array, string, tuple, or scalar)
+data value must be a literal (array, string, tuple, or scalar)
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+mut goes before a literal (an array, a string, a tuple or a constructor), not before Grey(3)
+```
+
+```ents
+enum Color { Red, Grey(b: u8) }
+data a: *Color = Grey(3)
+data spots = mut [Red]
+func level(c: Color) -> u8 => if let Grey(b) = c { b } else { 0 }
+test "with its type" {
+  assert level(a.*) == 3 && level(spots[0]) == 0
+  spots[0] = a.*
+  assert level(spots[0]) == 3
+}
+```
+
+A global holds the address of one, or one with addresses in it.
+
+```ents
+enum Text { Nothing, Is(s: []u8) }
+data texts = mut [Is("one"), Nothing]
+global current: *mut Text = &texts[0]
+global last: Text = Is("last")
+func len(t: Text) -> u32 => if let Is(s) = t { s.len } else { 0 }
+test "globals" {
+  assert len(current.*) == 3 && len(last) == 4
+  last = current.*
+  current = &texts[1]
+  current.* = Is("a longer one")
+  assert len(last) == 3 && len(texts[1]) == 12
+}
+```
+
+## Payloads that hold addresses
+
+A pointer, a slice and an optional in a payload are each their registers.
+
+```ents
+enum Ref { Nil, One(p: *mut u32), Many(s: []u32), Maybe(o: ?*mut u32) }
+data xs = mut [1:u32, 2, 3]
+func sum(r: Ref) -> u32 {
+  if let One(p) = r { return p.* }
+  if let Many(s) = r {
+    let sum: u32 = 0
+    for x in s { sum += x }
+    return sum
+  }
+  if let Maybe(o) = r { return if let p = o { p.* } else { 100 } }
+  return 0
+}
+test "addresses held" {
+  assert sum(One(&xs[1])) == 2 && sum(Many(xs)) == 6 && sum(Many(xs[1..])) == 5
+  assert sum(Maybe(none)) == 100 && sum(Maybe(&xs[2])) == 3
+  if let One(p) = One(&xs[0]) { p.* = 40 }
+  assert xs[0] == 40 && sum(Nil) == 0
+}
+```
+
+```ents
+enum Text { Empty, Is(s: ?[]u8) }
+data texts = mut [Is("abc"), Is(none), Empty]
+func len(t: *Text) -> u32 {
+  if let Is(s) = t.* {
+    return 9 when s == none
+    return s.len
+  }
+  return 0
+}
+test "an optional slice" {
+  assert len(&texts[0]) == 3 && len(&texts[1]) == 9 && len(&texts[2]) == 0
+  texts[1] = Is("zz")
+  assert len(&texts[1]) == 2
+}
+```
+
+A payload that holds the address of its own enum is a list or a tree.
+
+```ents
+enum List { End, Node(n: u32, next: *List) }
+data end: *List = End
+data three: *List = Node(3, end)
+data two: *List = Node(2, three)
+data list: *List = Node(1, two)
+func sum(l: *List) -> u32 {
+  let sum: u32 = 0
+  while let Node(n, next) = l.* {
+    sum += n
+    l = next
+  }
+  return sum
+}
+test "a list" { assert sum(list) == 6 }
+```
+
+```ents
+enum Json { Null, Number(f64), Text([]u8), List([]Json), Fields([](name: []u8, value: Json)) }
+data doc: *Json = Fields(&[("a", Number(1.5)), ("b", List(&[Null, Text("xyz"), Number(2.0)]))])
+func total(j: Json) -> f64 {
+  if let Number(x) = j { return x }
+  if let Text(s) = j { return s.len to f64 }
+  let sum: f64 = 0.0
+  if let List(js) = j { for each in js { sum += total(each) } }
+  if let Fields(fs) = j { for f in fs { sum += total(f.value) } }
+  return sum
+}
+test "a tree" { assert total(doc.*) == 6.5 }
+```
+
+Two enums name each other, and so do an enum and a struct.
+
+```ents
+enum Expr { Num(n: i32), Apply(c: *Call) }
+type Call = (op: Op, args: []Expr)
+enum Op { Add, Neg, Same(e: *Expr) }
+data nine: *Expr = Num(9)
+data call: *Expr = Apply(&(Add, &[Num(1), Apply(&(Neg, &[Num(5)])), Apply(&(Same(nine), &[]))]))
+func value(e: *Expr) -> i32 {
+  if let Num(n) = e.* { return n }
+  if let Apply(c) = e.* {
+    if let Same(other) = c.op { return value(other) }
+    let sum: i32 = 0
+    for i in c.args.len {
+      if let arg = &c.args[i] { sum += value(arg) }
+    }
+    return if let Neg = c.op { -sum } else { sum }
+  }
+  return 0
+}
+test "a tree of two types" { assert value(nine) == 9 && value(call) == 5 }
+```
+
+## Taken apart in place
+
+A pattern on a place in memory reads the enum once: its names are copies, and a write to the place changes none of them.
+
+```ents
+enum Slot { Free, Used(id: u32, left: u32) }
+data slots = mut [Used(5, 2)]
+func use(s: *mut Slot) -> u32 {
+  if let Used(id, left) = s.* {
+    s.* = if left > 1 { Used(id, left - 1) } else { Free }
+    left += 10
+    return id * 100 + left
+  }
+  return 0
+}
+test "names are copies" {
+  let slot = &slots[0]
+  assert use(slot) == 512 && use(slot) == 511 && use(slot) == 0
+}
+```
+
+```ents
+enum Token { End, Num(n: u32), Word(s: []u8) }
+type Lexer = (now: Token, count: u32)
+data lexer: *mut Lexer = mut (Num(3), 0)
+func advance(l: *mut Lexer) {
+  l.now = if let Num(n) = l.now { if n == 0 { Word("end") } else { Num(n - 1) } } else { End }
+  l.count += 1
+}
+test "while let on a field" {
+  let sum: u32 = 0
+  while let Num(n) = lexer.now {
+    sum += n
+    advance(lexer)
+  }
+  assert sum == 6 && lexer.count == 4
+  assert if let Word(s) = lexer.now { s.len == 3 } else { false }
+}
+```
+
+A chain that names every variant is complete for a value that stays the same: a variable. A place in memory may be written between two of its tests, so a chain over one is not.
+
+```ents
+enum Bit { Off, On(n: u32) }
+func held(b: Bit) -> u32 {
+  if let Off = b { return 0 } elif let On(n) = b { return n }
+}
+func loaded(p: *Bit) -> u32 {
+  let b = p.*
+  if let Off = b { return 0 } elif let On(n) = b { return n }
+}
+data bit: *Bit = On(4)
+test "a copy that is taken apart" { assert held(Off) == 0 && loaded(bit) == 4 }
+```
+
+```ents
+enum Bit { Off, On(n: u32) }
+func f(p: *Bit) -> u32 {
+  if let Off = p.* { return 0 } elif let On(n) = p.* { return n }
+}
+```
+
+```errors
+a block body returns with 'return x'; for a single expression write '=> x'
+```
+
+## What is refused of one in memory
+
+```ents
+enum Color { Red, Grey(b: u8) }
+func f(p: *Color, q: *mut Color, many: [*]Color, s: []Color) {
+  p.* = Red
+  q.* = 3
+  q.*.b = 4
+  many.* = Red
+  s[0] = Red
+  let w: *[!]Color = p
+  let n = p.* as u32
+}
+```
+
+```errors
+cannot write through const pointer — use *mut for mutable access
+cannot assign int(3) to Color
+no field 'b' on type Color: take a variant apart with if let
+cannot use .* on [*]Color - use [0] to access the first element
+cannot write through const pointer — use *mut for mutable access
+writing to an element of a slice needs its index checked: use if let on its address (&s[i]), or compare it with the length first (assert i < s.len)
+cannot write through const slice — use []mut for mutable access
+*[!]Color: the elements of a terminated array are integers or pointers, which end it where they are zero
+cannot assign *Color to *[!]Color
+cannot cast Color to u32: an enum is no number; take it apart with if let
+```
+
+```ents
+enum Color { Red, Grey(b: u8) }
+func f(p: *Color) -> u8 {
+  let c = p.*
+  let q = &c
+  if let Grey(b) = p { return b }
+  if let Blue(b) = p.* { return b }
+  return p.b
+}
+```
+
+```errors
+'c' has no address: a variable is held in registers
+cannot take *Color apart with the variant pattern Grey: take apart what it points to, p.*
+Color has no variant 'Blue': its variants are Red and Grey
+no field 'b' on type *Color
+```
+
+An enum holds none of itself but behind an address.
+
+```ents
+enum List { End, Node(n: u32, next: List) }
+enum Tree { Leaf, Fork([2]Tree) }
+enum Fine { One, Two(*[2]Fine) }
+```
+
+```errors
+type 'List' contains itself: a type can only refer to itself through a pointer or a slice
+type 'Tree' contains itself: a type can only refer to itself through a pointer or a slice
+```
+
+## What waits
+
+What a host sees of an enum waits for the milestone that brings modules.
+
+```ents
 export enum Shape { Dot, Circle(r: f32) }
 ```
+
+An enum is no address, so none is made optional.
 
 ```ents
 enum Color { Red, Grey(b: u8) }

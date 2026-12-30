@@ -25,6 +25,8 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use encantis_core::wasm::emit::emit;
+use encantis_core::{compile, compile_testing, Options};
 use serde_json::{json, Value};
 
 use crate::spec::repo_root;
@@ -212,6 +214,25 @@ fn line_shape(source: &str, line: u32) -> String {
         out.push(c);
     }
     out
+}
+
+/// Whether the module of the TypeScript compiler, `wasm`, is the one that
+/// is built here where some of the indexes and ranges that the program
+/// tests, and that are proven here, are tested all the same. (So nothing
+/// else differs: it is the same module, byte for byte.)
+fn but_for_tests(source: &str, wasm: &str) -> bool {
+    let options = Options { tests: false, check_host: false };
+    encantis_cli::with_stack(|| {
+        let proven = compile(source, options).untested;
+        // (all of them where there are too many to try each choice)
+        let choices = if proven.len() > 7 { 1..2 } else { 1..1 << proven.len() };
+        choices.into_iter().any(|choice: u32| {
+            let all = proven.len() > 7;
+            let tested: Vec<u32> = proven.iter().enumerate().filter(|(i, _)| all || choice >> i & 1 == 1).map(|(_, &at)| at).collect();
+            let module = compile_testing(source, options, &tested).module;
+            module.is_some_and(|module| serve::hex(&emit(&module)) == wasm)
+        })
+    })
 }
 
 /// How a program of proofs comes out, where that is not as any program
@@ -713,6 +734,13 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         return Verdict::Differ(format!("ts builds no module: {}", plain(why)), format!("ts: {why}\n"));
     }
     if ours.wasm != theirs.wasm {
+        // An index that a program tests and that is known to be in range
+        // is not tested (reference 4.7): which are known is a compiler's
+        // own, and more are here
+        let same_runs = ours.calls == theirs.calls && ours.tests == theirs.tests;
+        if same_runs && theirs.wasm.as_deref().is_some_and(|wasm| but_for_tests(source, wasm)) {
+            return Verdict::Skip("on purpose: an index that is tested is proven here alone, and the module is the same but for the test");
+        }
         let ran = match (&ours.calls, &theirs.calls) {
             (Some(a), Some(b)) if a != b => format!("the exports give other results:\n  rust: {a:?}\n  ts:   {b:?}\n"),
             (Some(a), Some(_)) if !a.is_empty() => "the exports give the same results\n".to_string(),
@@ -1030,5 +1058,31 @@ mod tests {
         assert!(matches!(verdict(&moved, &moved), Verdict::Differ(kind, _) if kind.contains("does not lay buf out")));
         // Any other program is compared as it always was
         assert!(matches!(compare("func f() {}\n", &passes, &refuses), Verdict::Differ(kind, _) if kind.starts_with("errors: only ts")));
+    }
+
+    /// A module that differs from the one built here in the test of an
+    /// index that is proven here is no difference; one that differs in
+    /// anything else is one, also beside such an index.
+    #[test]
+    fn a_test_that_is_left_out_is_all_that_differs() {
+        let read = |least: &str| {
+            format!(
+                "data xs = [1:u32, 2, 3]\nexport func f(i: u32, k: u32) -> u32 {{\n  return 9 when i >= 3\n  if let x = xs[i] {{ return x }}\n  return xs[k] ?? {least}\n}}\n"
+            )
+        };
+        let (source, other) = (read("4"), read("5"));
+        let options = Options { tests: false, check_host: false };
+        let proven = compile(&source, options).untested;
+        assert_eq!(proven, [source.find("i] {").unwrap() as u32]);
+        let built = |source: &str, tested: &[u32]| {
+            let module = compile_testing(source, options, tested).module.unwrap();
+            Answer { wasm: Some(serve::hex(&emit(&module))), tests: Some((vec![], vec![])), ..Answer::default() }
+        };
+        let ours = built(&source, &[]);
+        let tested = built(&source, &proven);
+        assert_ne!(ours.wasm, tested.wasm);
+        assert!(matches!(compare(&source, &ours, &tested), Verdict::Skip(why) if why.starts_with("on purpose: an index that is tested")));
+        assert!(matches!(compare(&source, &ours, &built(&other, &proven)), Verdict::Differ(..)));
+        assert!(matches!(compare(&source, &ours, &built(&other, &[])), Verdict::Differ(..)));
     }
 }

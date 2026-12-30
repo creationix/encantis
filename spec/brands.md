@@ -1,6 +1,6 @@
 # Brands
 
-Brands (reference 2.13) and the names of number types (reference 2.11), as far as a program without memory can write them, with the errors they give. The page is one compile region: a module with no `errors` block is compiled and its tests are run, and a module with one is refused with those errors.
+Brands (reference 2.13), of values held in registers and of addresses, the tables they index, and the names of number types (reference 2.11), with the errors they give. The page is one compile region: a module with no `errors` block is compiled and its tests are run, and a module with one is refused with those errors.
 
 <!-- spec:begin compile -->
 
@@ -1059,6 +1059,19 @@ func f(g: Flag) -> bool {
 '<' cannot be applied to bool: cast it to an integer first
 '==' cannot be applied to Flag and int(1): 1 is no bool, which Flag is a brand of
 '&' cannot be applied to Flag and Flag: a brand is compared, never computed with; g as bool reads it as a number, and as Flag makes one
+```
+
+A cast of a constant `bool`, to a brand of it or to `bool`, is a constant.
+
+```ents
+type Flag = brand bool
+def on = true as Flag
+def off = (false as Flag) as bool
+def plain = true as bool
+global now: Flag = on
+global later: bool = off
+func f() -> bool => (now as bool) && plain && !later
+test "constants" { assert f() }
 ```
 
 ## A brand of a float
@@ -2175,6 +2188,446 @@ type brand = u32
 
 ```errors
 Line 1, col 6
+```
+
+## A brand of a pointer or a slice
+
+What it holds is read as its type holds it, with no `as`: a length, an element, a field, a loop.
+
+```ents
+type Line = brand []u8
+type Point = (x: i32, y: i32)
+type Spot = brand *Point
+type Pen = brand *mut Point
+data points = mut [Point(1, 2), Point(3, 4)]
+func spaces(l: Line) -> (n: u32) {
+  n = 0
+  for c in l { if c == ' ' { n += 1 } }
+}
+func across(s: Spot) -> i32 => s.x + s.*.y
+func move(p: Pen, x: i32) { p.x += x }
+test "read as what they are of" {
+  let line = "a b c" as Line
+  assert line.len == 5 && spaces(line) == 2 && (line[2] ?? 0) == 'b'
+  let spot = (&points[1]) as Spot
+  assert across(spot) == 7
+  let pen = (&points[1]) as Pen
+  move(pen, 10)
+  assert across(spot) == 17 && pen.x == 13
+}
+```
+
+A part of a brand of a slice keeps the brand, and goes where the brand is wanted.
+
+```ents
+type Line = brand []u8
+func word(l: Line) -> Line {
+  for i, c in l {
+    if c == ' ' { return l[..i] ?? l }
+  }
+  return l
+}
+test "a part of a line" {
+  let first = word("one two" as Line)
+  assert first.len == 3
+  first = first[1..] ?? first
+  assert first.len == 2 && (first[0] ?? 0) == 'n'
+}
+```
+
+A slice that is no literal is made one with `as`, and a brand is read as the slice with `as`.
+
+```ents
+type Line = brand []u8
+type Other = brand []u8
+data text = "some text"
+func len(l: Line) -> u32 => l.len
+func f(s: []u8, l: Line, o: Other) -> u32 {
+  let a: Line = s
+  let b: []u8 = l
+  let c: Line = o
+  return len(text) + len(o) + len(l as []u8)
+}
+```
+
+```errors
+cannot assign []u8 to Line
+cannot assign Line to []u8
+cannot assign Other to Line
+argument 1: cannot assign *[9]u8 to Line
+argument 1: cannot assign Other to Line
+argument 1: cannot assign []u8 to Line
+```
+
+A literal laid out for a brand is its elements, in data and after `&`; a string is one too.
+
+```ents
+type Words = brand []u32
+type Line = brand []u8
+type Pair = brand *[2]u32
+type Point = (x: i32, y: i32)
+type Spot = brand *Point
+data primes: Words = [2, 3, 5, 7]
+data name: Line = "a name"
+data origin: Spot = (0, 7)
+data lists: *[2]Words = [[1, 2], [3]]
+func sum(w: Words) -> (n: u32) {
+  n = 0
+  for x in w { n += x }
+}
+func first(p: Pair) -> u32 => p[0]
+test "laid out for a brand" {
+  assert sum(primes) == 17 && name.len == 6 && origin.y == 7
+  assert sum(lists[0]) + sum(lists[1]) == 6
+  assert sum(&[1, 2, 3]) == 6 && first(&[8, 9]) == 8
+  let empty: Words = &[]
+  assert sum(empty) == 0
+}
+```
+
+One with a part that is computed or typed is a value of its type already, which `as` makes one of the brand.
+
+```ents
+type Words = brand []u32
+type Point = (x: i32, y: i32)
+type Spot = brand *Point
+data nums: *[3]u32 = [1, 2, 3]
+func f(n: u32) -> u32 {
+  let a: Words = &[1, n]
+  let b: Words = &[1:u32, 2]
+  let c: Words = nums
+  let d: Spot = &Point(1, 2)
+  let g: Words = (nums.ptr, 2)
+  return a.len
+}
+```
+
+```errors
+cannot assign [2]u32 to Words: a brand is made from typed values with as, (…) as Words
+cannot assign [2]u32#3 to Words: a brand is made from typed values with as, (…) as Words
+cannot assign *[3]u32 to Words
+cannot assign ([*]u32, int(2)) to Words: a brand is made from typed values with as, (…) as Words
+```
+
+```ents
+type Words = brand []u32
+type Point = (x: i32, y: i32)
+type Spot = brand *Point
+data nums: *[3]u32 = [1, 2, 3]
+func f(n: u32, x: i32) -> i32 {
+  let a = (&[1, n]) as Words
+  let b = nums as Words
+  let c = (&Point(1, 2)) as Spot
+  let d = (&(1, x)) as Spot
+  return (a.len + b.len) as i32 + c.y + d.y
+}
+test "made with as" { assert f(4, 5) == 12 }
+```
+
+A brand of a writable address is written through, and none is made of one that is read.
+
+```ents
+type Buffer = brand []mut u8
+type Counter = brand *mut u32
+data bytes = mut [0:u8; 4]
+data counts = mut [0:u32; 2]
+data fresh: Buffer = mut [1, 2, 3]
+func put(b: Buffer, i: u32, v: u8) { if let p = &b[i] { p.* = v } }
+func add(c: Counter) { c.* += 1 }
+test "written through" {
+  let buffer = bytes as Buffer
+  put(buffer, 2, 7)
+  put(buffer, 9, 7)
+  assert bytes[2] == 7
+  let counter = (&counts[1]) as Counter
+  add(counter)
+  add(counter)
+  assert counts[1] == 2 && (fresh[1] ?? 0) == 2
+}
+```
+
+```ents
+type Buffer = brand []mut u8
+type Pair = brand *mut [2]u8
+data bytes = [0:u8; 4]
+data a: Buffer = [1, 2]
+data b: Pair = [1, 2]
+func f(s: []u8) -> u32 {
+  let c = s as Buffer
+  let d = bytes as Buffer
+  return c.len + d.len
+}
+```
+
+```errors
+a literal is constant: write `mut [1, 2]` for a Buffer
+a literal is constant: write `mut [1, 2]` for a Pair
+cannot cast []u8 to Buffer
+cannot cast *[4]u8 to Buffer
+```
+
+Optional, a brand of an address has a `none`, and what is there is of the brand.
+
+```ents
+type Line = brand []u8
+data one: Line = "one"
+func len(l: ?Line) -> u32 => if let it = l { it.len } else { 0 }
+func pick(i: u32) -> ?Line {
+  if i == 0 { return one }
+  return none
+}
+test "optional" {
+  assert len(one) == 3 && len(none) == 0 && len("four" as Line) == 4
+  assert len(pick(0)) == 3 && len(pick(1)) == 0
+  assert (pick(1) ?? one).len == 3
+  let l = pick(0)
+  if l != none { assert l.len == 3 }
+}
+```
+
+One is held where any address is: in a struct, an array, an enum, a global.
+
+```ents
+type Line = brand []u8
+type Row = (text: Line, y: u32)
+enum Item { Gap, Is(l: Line), Maybe(l: ?Line) }
+data rows = mut [Row("first", 1), Row("second", 2)]
+data items: *[4]Item = [Gap, Is("abc"), Maybe(none), Maybe("de")]
+global last: Line = "last"
+func len(i: Item) -> u32 {
+  if let Is(l) = i { return l.len }
+  if let Maybe(l) = i { return if l == none { 10 } else { l.len } }
+  return 0
+}
+test "held by other values" {
+  assert rows[0].text.len == 5 && rows[1].text.len == 6
+  rows[0] = (last, 3)
+  last = rows[1].text
+  assert rows[0].text.len == 4 && last.len == 6
+  let sum: u32 = 0
+  for item in items { sum += len(item) }
+  assert sum == 15
+}
+```
+
+A brand of a brand is a third type.
+
+```ents
+type Line = brand []u8
+type Title = brand Line
+func len(t: Title) -> u32 => t.len
+func f(l: Line, t: Title) -> u32 {
+  let a: Line = t
+  return len(l)
+}
+```
+
+```errors
+cannot assign Title to Line
+argument 1: cannot assign Line to Title
+```
+
+## A table
+
+A table's index is its brand's, read, written and given to `&`.
+
+```ents
+type RopeId = brand u32
+type Rope = (len: u32, next: RopeId)
+type Ropes = [RopeId]mut Rope
+data cells = mut [Rope(0, 0), (5, 3), (7, 0), (9, 2)]
+func total(ropes: Ropes, from: RopeId) -> (sum: u32) {
+  sum = 0
+  while from != 0 {
+    let rope = ropes[from] ?? Rope(0, 0)
+    sum += rope.len
+    from = rope.next
+  }
+}
+func grow(ropes: Ropes, id: RopeId) { if let rope = &ropes[id] { rope.len += 1 } }
+test "a table of ropes" {
+  let ropes = cells as Ropes
+  assert total(ropes, 1) == 21 && total(ropes, 3) == 16 && total(ropes, 0) == 0
+  grow(ropes, 2)
+  grow(ropes, 4)
+  assert total(ropes, 1) == 22
+}
+```
+
+An index of a ranged brand is proven, and one that is loaded, computed or a loop's is too.
+
+```ents
+type Slot = brand u32#4
+type Pool = (used: [Slot]bool, last: Slot)
+data costs: *[Slot]u32 = [1, 2, 4, 8]
+data pool: *mut Pool = mut ([false, true, false, true], 0)
+func next(s: Slot) -> Slot => ((s as u32 + 1) & 3) as Slot
+func total() -> (sum: u32) {
+  sum = 0
+  for slot, used in pool.used { if used { sum += costs[slot] } }
+}
+test "proven by its type" {
+  assert total() == 10
+  pool.used[pool.last] = true
+  pool.last = next(pool.last)
+  assert costs[pool.last] == 2 && costs[next(next(pool.last))] == 8 && total() == 11
+  assert costs[3] == 8
+}
+```
+
+What indexes one is its brand or a constant with no type, and its brand indexes nothing else.
+
+```ents
+type RopeId = brand u32
+type Slot = brand u32#4
+def first = 0
+func f(ropes: [RopeId]mut u32, slots: *mut [Slot]u32, plain: []u32, r: RopeId, s: Slot, n: u32) -> u32 {
+  ropes[n] = 1
+  slots[n] = 1
+  slots[4] = 1
+  plain[s] = 1
+  let a = ropes[1:u32] ?? 0
+  let b = slots[r]
+  let c = ropes[s..]
+  let d = plain[r..]
+  let e = ropes[first] ?? (ropes[0] ?? 0)
+  return slots[first] + slots[3]
+}
+```
+
+```errors
+[RopeId]mut u32 is indexed by RopeId, not u32: n as RopeId makes one
+[Slot]u32 is indexed by Slot, not u32: n as Slot makes one
+index 4 out of bounds for *mut [Slot]u32
+Slot indexes only a table that claims it, [Slot]T: s as u32#4 reads it as a number
+cannot write through const slice — use []mut for mutable access
+[RopeId]mut u32 is indexed by RopeId, not u32: (1:u32) as RopeId makes one
+[Slot]u32 is indexed by Slot, not RopeId
+[RopeId]mut u32 is indexed by RopeId, not Slot
+RopeId indexes only a table that claims it, [RopeId]T: r as u32 reads it as a number
+```
+
+A part of one starts again at 0, so it is a plain slice; the whole of one is the table.
+
+```ents
+type RopeId = brand u32
+data cells = [1:u32, 2, 3, 4]
+func sum(ropes: [RopeId]u32) -> (n: u32) {
+  n = 0
+  for id, x in ropes { n += x * (id as u32) }
+}
+func plain(xs: []u32) -> (n: u32) {
+  n = 0
+  for i, x in xs { n += x * i }
+}
+test "parts" {
+  let ropes = cells as [RopeId]u32
+  assert sum(ropes) == 20 && sum(ropes[..]) == 20
+  let a: RopeId = 1
+  let b: RopeId = 3
+  assert plain(ropes[a..b] ?? &[]) == 3 && plain(ropes[a..] ?? &[]) == 11
+}
+```
+
+```ents
+type RopeId = brand u32
+func f(ropes: [RopeId]u32) -> [RopeId]u32 {
+  let a: [RopeId]u32 = ropes[1..] ?? ropes
+  return ropes[2..] ?? []
+}
+```
+
+```errors
+cannot assign [RopeId]u32 to []u32
+cannot assign []u32 to [RopeId]u32
+cannot assign []u32 to [RopeId]u32
+```
+
+A literal laid out for a table is its elements, typed ones as well, and a table's address is no array's.
+
+```ents
+type RopeId = brand u32
+type Slot = brand u32#2
+data a: [RopeId]u32 = [1, 2, 3]
+data b: *mut [Slot]u8 = mut "ab"
+func sum(xs: [RopeId]u32) -> (n: u32) {
+  n = 0
+  for x in xs { n += x }
+}
+func both(p: *[Slot]u8) -> u8 => p[0] + p[1]
+test "literals" {
+  let n: u32 = 5
+  assert sum(a) == 6 && sum(&[1, n]) == 6 && sum(&[n; 3]) == 15 && sum(&[]) == 0
+  b[1] = 1
+  assert both(b) == 'a' + 1
+  let held: [Slot]u32 = [n, 7]
+  assert held[1] == 7
+}
+```
+
+```ents
+type Slot = brand u32#2
+type Other = brand u32#2
+type RopeId = brand u32
+data short: *[Slot]u32 = [1]
+data pair = [1:u32, 2]
+func f(p: *[Slot]u32, q: *[Other]u32, xs: []u32) -> u32 {
+  let a: *[2]u32 = p
+  let b: *[Slot]u32 = pair
+  let c: *[Slot]u32 = q
+  let d: [RopeId]u32 = xs
+  let e: []u32 = d
+  return 0
+}
+```
+
+```errors
+cannot assign 1 element to *[Slot]u32
+cannot assign *[Slot]u32 to *[2]u32
+cannot assign *[2]u32 to *[Slot]u32
+cannot assign *[Other]u32 to *[Slot]u32
+cannot assign []u32 to [RopeId]u32
+cannot assign [RopeId]u32 to []u32
+```
+
+What claims a table is a brand of `u32`, or of a ranged one.
+
+```ents
+type Small = brand u8
+type Name = u32
+type Point = (x: i32, y: i32)
+type A = [Small]u32
+type B = [Name]u32
+type C = [Point]u32
+type D = [Missing]u32
+```
+
+```errors
+[Small]u32 is no type: Small is a brand of u8: only a brand of u32 or u32#N indexes a table
+[Name]u32 is no type: Name is no brand: a table is indexed by one, type Name = brand u32
+[Point]u32 is no type: Point is no brand: a table is indexed by one, type Point = brand u32
+unknown identifier 'Missing'
+```
+
+A type may hold a table of itself.
+
+```ents
+type NodeId = brand u32
+type Node = (left: NodeId, right: NodeId, value: i32, inner: [NodeId]Node)
+type Tree = (nodes: [NodeId]Node, root: NodeId)
+data leaves = [Node(0, 0, 5, &[]), Node(0, 0, 6, &[])]
+data nodes = [Node(0, 0, 0, &[]), Node(2, 3, 1, leaves as [NodeId]Node), Node(0, 0, 2, &[]), Node(0, 0, 3, &[])]
+func sum(nodes: [NodeId]Node, at: NodeId) -> i32 {
+  if at == 0 { return 0 }
+  if let node = nodes[at] {
+    return node.value + sum(nodes, node.left) + sum(nodes, node.right) + sum(node.inner, 1)
+  }
+  return 0
+}
+test "a tree in a table" {
+  let tree: Tree = (nodes as [NodeId]Node, 1)
+  assert sum(tree.nodes, tree.root) == 12
+}
 ```
 
 <!-- spec:end -->
