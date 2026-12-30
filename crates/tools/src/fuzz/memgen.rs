@@ -2,7 +2,11 @@
 //! 2.2, 2.5, 3.2, 4.6 to 4.8, 9.6): data of numbers, of a struct and of a
 //! slice, functions that take pointers and slices to it, and in them
 //! loads, stores, checked and proven indexes, ranges, loops over elements,
-//! addresses of parts and moves of a many-pointer.
+//! addresses of parts and moves of a many-pointer; nested functions that
+//! take the function's variables, write them and call themselves, deferred
+//! calls, a `let` with a ranged type, a `let` of a tuple's parts, an
+//! address held in a tuple, a literal after `&` with a part that is
+//! computed, and an array of no elements.
 //!
 //! What a function computes goes into one `u64`, so that every program is
 //! of types that agree, and an exported function with a number for its
@@ -254,7 +258,7 @@ impl Gen<'_> {
         let (pi, qi) = (self.index(p.1), self.index(q.1));
         let (pm, qm) = (Self::mask(p.1), Self::mask(q.1));
         let op = *self.rng.pick(&["+=", "^=", "|=", "-="]);
-        let text = match self.rng.below(35) {
+        let text = match self.rng.below(43) {
             0 => format!("acc {op} {}", self.wide(&format!("p[{pi}]"), p.0)),
             1 => format!("acc {op} {}", self.wide(&format!("p[x & {pm}]"), p.0)),
             2 => format!("for i in p.len {{ acc {op} {} }}", self.wide("p[i]", p.0)),
@@ -346,6 +350,30 @@ impl Gen<'_> {
             }
             33 => format!("if x < q.len {{ q[x] = {}\n    acc {op} {} }}", self.narrow(q.0), self.wide("q[x]", q.0)),
             24 if st == qt => format!("for i, v in s {{ if i < {} {{ q[i] = v }} }}", q.1),
+            // A nested function that takes what the function holds, and writes it
+            34 => format!(
+                "func nf{n}(k: u32) -> u64 {{\n    acc ^= k as u64\n    q[{qi}] = {}\n    return acc\n  }}\n  acc {op} nf{n}(x & 3)",
+                self.of_u32("k", q.0)
+            ),
+            // A deferred call, which runs where the function is left
+            35 => format!("func df{n}() {{ q[{qi}] {} 1 }}\n  defer df{n}()", self.rng.pick(&["+=", "^="])),
+            36 => format!("let r{n}: u32#{} = x & {pm}\n  acc {op} {}", pm + 1, self.wide(&format!("p[r{n}]"), p.0)),
+            // An address held in a tuple
+            37 => format!(
+                "let tp{n} = (q, x & {qm})\n  tp{n}.0[{qi}] = {}\n  acc {op} tp{n}.1 as u64 + {}",
+                self.narrow(q.0),
+                self.wide(&format!("tp{n}.0[tp{n}.1]"), q.0)
+            ),
+            // A literal after `&` with a part that is computed
+            38 => format!("let lp{n} = &[x, {}:u32]\n  acc {op} (lp{n}[0] + lp{n}[1]) as u64", self.rng.range(0, 9)),
+            39 => format!("let (ta{n}, tb{n}) = (x & {pm}, acc)\n  acc {op} ({}) ^ tb{n}", self.wide(&format!("p[ta{n}]"), p.0)),
+            // An array of no elements, whose element is not computed
+            40 => format!("let z{n} = [{}; 0]\n  acc {op} z{n}.len as u64 + {}", self.wide(&format!("p[{pi}]"), p.0), self.rng.range(1, 9)),
+            // A nested function that calls itself
+            41 => format!(
+                "func rc{n}(k: u32) -> u64 {{\n    return acc when k == 0\n    acc += {}\n    return rc{n}(k - 1)\n  }}\n  acc {op} rc{n}(x & 3)",
+                self.wide(&format!("p[{pi}]"), p.0)
+            ),
             _ => format!("acc {op} (p.len + q.len) as u64 + sizeof({pt}) as u64"),
         };
         self.line(&text);

@@ -1,6 +1,6 @@
 //! The differential fuzzer's command (docs/design/rust-compiler.md).
 //!
-//!   fuzz --seed S --count N [--workers W] [--mutants P] [--memory P] [--out FILE] [--keep]
+//!   fuzz --seed S --count N [--workers W] [--mutants P] [--memory P] [--proofs P] [--out FILE] [--keep]
 //!                           write N programs from seed S, compare both
 //!                           compilers on each, and list each difference once,
 //!                           with the smallest program that shows it
@@ -20,13 +20,20 @@
 //! (25 where it is not given), and `--memory P`: P of a hundred of the
 //! others are of data, pointers and slices (30). `--keep`: the programs are listed as found,
 //! not made small. It needs `bun` and the repository's `node_modules`.
+//!
+//! `--proofs P`: P of a hundred written programs are of range proofs (0),
+//! each with tests that fail where a function reads past its array. One
+//! that a compiler accepts and whose test fails is listed as UNSOUND. One
+//! that one compiler accepts and the other refuses, and whose tests pass,
+//! is no difference to mend by itself: those are counted and listed apart
+//! (`accepted here alone`, `refused here alone`), each kind once.
 
 use std::io::Write;
 
 use encantis_tools::fuzz::{self, Config, Pair, Verdict};
 
 fn usage() -> ! {
-    eprintln!("usage: fuzz --seed S --count N [--workers W] [--mutants P] [--memory P] [--out FILE] [--keep] | --show S I | --file FILE... | --probes FILE [--all] | --reduce FILE [--workers W] | --serve");
+    eprintln!("usage: fuzz --seed S --count N [--workers W] [--mutants P] [--memory P] [--proofs P] [--out FILE] [--keep] | --show S I | --file FILE... | --probes FILE [--all] | --reduce FILE [--workers W] | --serve");
     std::process::exit(2);
 }
 
@@ -57,7 +64,7 @@ fn show(pair: &mut Pair, name: &str, source: &str, verbose: bool) -> bool {
             println!("== {name}: not compared: {why}");
             true
         }
-        Verdict::Differ(kind, detail) => {
+        Verdict::Differ(kind, detail) | Verdict::Alone(kind, detail) => {
             println!("== {name}: {kind}\n{}", detail.trim_end());
             false
         }
@@ -76,7 +83,8 @@ fn run() {
             };
             let mutants = number("--mutants", 25) as u32;
             let cases = if mutants > 0 { fuzz::mutate::cases() } else { Vec::new() };
-            print!("{}", fuzz::program(seed, index, mutants, number("--memory", fuzz::MEMORY as u64) as u32, &cases).0);
+            let (memory, proofs) = (number("--memory", fuzz::MEMORY as u64) as u32, number("--proofs", 0) as u32);
+            print!("{}", fuzz::program(seed, index, mutants, memory, proofs, &cases).0);
         }
         Some("--file") => {
             let mut pair = Pair::start();
@@ -165,6 +173,7 @@ fn run() {
                 workers: number("--workers", 4) as usize,
                 mutants: number("--mutants", 25) as u32,
                 memory: number("--memory", fuzz::MEMORY as u64) as u32,
+                proofs: number("--proofs", 0) as u32,
                 out: value("--out").map(Into::into),
                 minimize: !args.iter().any(|a| a == "--keep"),
             };
