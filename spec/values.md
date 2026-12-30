@@ -14358,4 +14358,46 @@ cannot assign () to f64
 cannot iterate over (): use a count, a slice, or a pointer to a fixed-size array
 ```
 
+## A member wins, through a pointer too
+
+A field of the struct a pointer points to is a field of the pointer, and so are the address and the length of what has elements: a call of one is a call of what it holds, which is no function, also where a function of the name would take the receiver. A call of any other value says what it calls.
+
+```ents
+type P = (a: u32, b: u32)
+data z: *[!]u8 = "abc"
+func a(p: *P, x: u32) -> u32 => p.b + x
+func len(s: []u8) -> u32 => s.len
+func ptr(s: []u8) -> u32 => s.len
+func c(p: *P) -> u32 => p.a(1)
+func d(q: *(p: *P)) -> u32 => q.p.a(1)
+func e(s: []u8) -> u32 => s.len()
+func f(s: [*]u8) -> u32 => s.ptr(1)
+func g() -> u32 => z.ptr(1)
+func h(p: *[4]u8) -> u32 => p.len()
+func i(p: *[]u8) -> u32 => p.ptr()
+func j(x: u32) -> u32 => a(&(1, 2), x)(x)
+func k(p: *[4]u8, x: u32) -> u32 => p[0](x) + p.u8(nope)
+func l(x: u32) -> u32 => 5(x) + (x)(x)
+func m(x: (u32, u32)) -> u32 => x.0(1) + (1, 2)(3)
+func n(x: u32) -> u32 => (nope)(x)
+```
+
+```errors
+cannot call non-function type: u32 ('a' is a field here, and a field wins over the function 'a': write a(...))
+cannot call non-function type: u32 ('a' is a field here, and a field wins over the function 'a': write a(...))
+cannot call non-function type: u32 ('len' is a field here, and a field wins over the function 'len': write len(...))
+cannot call non-function type: [*]u8 ('ptr' is a field here, and a field wins over the function 'ptr': write ptr(...))
+cannot call non-function type: [*]u8 ('ptr' is a field here, and a field wins over the function 'ptr': write ptr(...))
+cannot call non-function type: u32 ('len' is a field here, and a field wins over the function 'len': write len(...))
+cannot call non-function type: [*]u8 ('ptr' is a field here, and a field wins over the function 'ptr': write ptr(...))
+cannot call non-function type: u32
+cannot call non-function type: u8
+cannot call non-function type: *[4]u8
+cannot call non-function type: int(5)
+cannot call non-function type: u32
+cannot call non-function type: u32
+cannot call non-function type: (int(1), int(2))
+unknown identifier 'nope'
+```
+
 <!-- spec:end -->

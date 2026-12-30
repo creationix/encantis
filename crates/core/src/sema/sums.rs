@@ -163,6 +163,10 @@ pub struct Sums {
     /// nothing is called, which may: by what the globals and memory were
     globals: HashMap<(GlobalId, u32, Value, Value), Value>,
     data: HashMap<DataId, Value>,
+    /// The length of a view: by the number of the length it is worked out
+    /// from, and the sizes of the elements there and here
+    views: HashMap<(Value, u32, u32), Value>,
+    view_of: HashMap<Value, (Value, u32, u32)>,
     /// The number of each pair of sums that a comparison was of
     pairs: HashMap<(Value, Value), u32>,
     /// The same by the lower one, and by the higher one
@@ -225,6 +229,17 @@ impl Sums {
     /// variable held the number at every call (`captured`).
     pub fn is_number(&mut self, value: Value, n: u32) {
         self.given.insert(value, n);
+    }
+
+    /// What the length of a view is worked out from: the number of that
+    /// length, and the sizes of the elements there and in the view.
+    pub fn viewed(&self, view: Value) -> Option<(Value, u32, u32)> {
+        self.view_of.get(&view).copied()
+    }
+
+    /// The length of a view of that length, where one was asked of.
+    pub fn view_as(&self, len: Value, from: u32, to: u32) -> Option<Value> {
+        self.views.get(&(len, from, to)).copied()
     }
 
     /// The number a value is, where it was made for one.
@@ -468,7 +483,7 @@ impl<'a> Checker<'a> {
                 Some(Sum::value(value))
             }
             // (the length of a range)
-            ExprKind::Part { of, index: 1 } if matches!(of.kind, ExprKind::Range { .. }) => self.length_sum(of),
+            ExprKind::Part { of, index: 1 } if matches!(of.kind, ExprKind::Range { .. } | ExprKind::View { .. }) => self.length_sum(of),
             // (a signed number that is known, as the unsigned one it is)
             ExprKind::Convert(_, inner) if base == TyId::U32 && self.width(inner.ty()).is_none() => {
                 self.signed_number(inner).map(|n| Sum::number(n as u32))
@@ -535,6 +550,32 @@ impl<'a> Checker<'a> {
                     Some(start) => end.add(&self.sum(start)?, u32::MAX),
                     None => Some(end),
                 }
+            }
+            // The length of a view is that many bytes over the size of its
+            // elements, rounded down: of a number it is one, and of any
+            // other a value of its own, the same for the same length
+            ExprKind::View { of, from, to } => {
+                let len = self.length_sum(of)?;
+                let viewed = |len: u32| super::hir::viewed_length(len, *from, *to);
+                if let Some(len) = len.as_number().and_then(viewed) {
+                    return Some(Sum::number(len));
+                }
+                let id = self.sum_id(&len);
+                let value = match self.sums.views.get(&(id, *from, *to)) {
+                    Some(&value) => value,
+                    None => {
+                        let value = self.make();
+                        self.sums.views.insert((id, *from, *to), value);
+                        self.sums.view_of.insert(value, (id, *from, *to));
+                        // (of a length that a variable was given as a
+                        // number, it is one for the same uses)
+                        if let Some(len) = self.number_given(id).and_then(viewed) {
+                            self.sums.is_number(value, len);
+                        }
+                        value
+                    }
+                };
+                Some(Sum::value(value))
             }
             // (a slice in memory: its length lies after its address)
             ExprKind::At { address, offset, element, when } => {

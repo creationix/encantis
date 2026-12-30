@@ -823,6 +823,23 @@ impl Types {
         }
     }
 
+    /// Whether `x.name` is a part of an `x` of the type: a field, also of
+    /// the struct a pointer points to, and the address and the length of
+    /// what has elements. A many-pointer has no length.
+    pub fn has_member(&self, ty: TyId, name: &str) -> bool {
+        if matches!(self.kind(ty), TyKind::Many { .. }) {
+            return name == "ptr";
+        }
+        let held = match *self.kind(ty) {
+            TyKind::Pointer { to, .. } => to,
+            _ => ty,
+        };
+        match self.kind(held) {
+            TyKind::Slice { .. } | TyKind::Array { .. } | TyKind::Terminated { .. } => matches!(name, "ptr" | "len"),
+            _ => self.field_named(held, name).is_some(),
+        }
+    }
+
     /// Which registers of a value of the type are field `index` of it:
     /// the first, and how many.
     pub fn field_registers(&self, ty: TyId, index: usize) -> (u32, u32) {

@@ -322,31 +322,8 @@ impl<'a> Checker<'a> {
 
     /// `(A, B)`, `(x: A, y: B)`: a tuple or a struct type.
     pub fn composite_type(&mut self, fields: &[ast::Field], span: Span) -> TyId {
-        let mut out = Vec::with_capacity(fields.len());
-        let mut refused = false;
-        for field in fields {
-            let ty = self.resolve_type(field.ty);
-            refused |= ty == TyId::ERROR;
-            out.push(Field { name: field.name.as_ref().map(|n| n.text.clone()), ty });
-        }
-        // Each name once, as in a literal: nothing would name the second
-        // field (issue 866). Said after what is wrong in the fields' types
-        let mut names: HashSet<&str> = HashSet::new();
-        for name in fields.iter().filter_map(|field| field.name.as_ref()) {
-            if !names.insert(name.text.as_str()) {
-                self.error(name.span.start, format!("field '{}' is declared twice", name.text));
-                refused = true;
-            }
-        }
-        if refused {
-            return TyId::ERROR;
-        }
-        if out.iter().any(|f| self.types().open(f.ty)) {
-            self.unsupported(span, "a type that names itself in a struct behind a pointer");
-            return TyId::ERROR;
-        }
-        let ty = self.program.types.tuple(out);
-        self.sized(ty, span)
+        let fields: Vec<_> = fields.iter().map(|field| (field.name.as_ref(), self.resolve_type(field.ty))).collect();
+        self.struct_of(&fields, span)
     }
 
     /// `[N]T`: the length is a constant.
@@ -520,7 +497,7 @@ impl<'a> Checker<'a> {
     }
 
     /// A type in memory is at most 4294967295 bytes.
-    fn sized(&mut self, ty: TyId, span: Span) -> TyId {
+    pub(super) fn sized(&mut self, ty: TyId, span: Span) -> TyId {
         let bytes = self.types().size(ty);
         if bytes <= u32::MAX as u64 {
             return ty;
@@ -1594,7 +1571,7 @@ impl<'a> Checker<'a> {
                 true
             }
             // (and so is a range of data)
-            ExprKind::Range { .. } => match self.static_slice(e) {
+            ExprKind::Range { .. } | ExprKind::View { .. } => match self.static_slice(e) {
                 Some(((id, more), len)) => {
                     out.push(super::hir::Init::Address(id, more));
                     out.push(super::hir::Init::Const(Const::Int(num_bigint::BigInt::from(len))));

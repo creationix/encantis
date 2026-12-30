@@ -678,6 +678,74 @@ impl FuncLower<'_> {
         Instr::Block { label: String::new(), result: vec![ValType::I32, ValType::I32], body: setup }
     }
 
+    /// The memory that a slice reaches seen as elements of another type
+    /// (`ExprKind::View`): the slice's address, and its length counted in
+    /// them, rounded down. Of the same size it is the slice. Where neither
+    /// size is a multiple of the other it is computed in 64 bits, where
+    /// the bytes of any slice fit.
+    #[inline(never)]
+    pub(super) fn view_values(&mut self, of: &Expr, from: u32, to: u32) -> Vec<Instr> {
+        let mut body = self.values(of);
+        if from == to {
+            return body;
+        }
+        let len = self.scratch_local(ValType::I32);
+        body.push(Instr::LocalTake(len));
+        let len = Instr::LocalGet(len);
+        let word = |n: u32| Instr::I32Const(n as i32);
+        body.push(if from.is_multiple_of(to) {
+            Instr::op2(Op::I32Mul, len, word(from / to))
+        } else if to.is_multiple_of(from) {
+            Instr::op2(Op::I32DivU, len, word(to / from))
+        } else {
+            let bytes = Instr::op2(Op::I64Mul, Instr::op1(Op::I64ExtendI32U, len), Instr::I64Const(from.into()));
+            Instr::op1(Op::I32WrapI64, Instr::op2(Op::I64DivU, bytes, Instr::I64Const(to.into())))
+        });
+        vec![Instr::Block { label: String::new(), result: vec![ValType::I32, ValType::I32], body }]
+    }
+
+    /// `cstr_len(z)`: the elements of an array that a zero ends, counted
+    /// up to the zero. And `cstr(z)`, the `slice` of them: the address,
+    /// computed once, and that count.
+    #[inline(never)]
+    pub(super) fn scan(&mut self, slice: bool, z: &Expr) -> Instr {
+        let stride = match self.program.types.kind(z.ty()) {
+            TyKind::Terminated { elem } => self.program.types.size(*elem) as u32,
+            _ => unreachable!("a scan is of an array that a zero ends"),
+        };
+        let mut first = self.address(z);
+        let start = slice.then(|| self.scratch_local(ValType::I32));
+        let start = start.map(|start| {
+            let address = std::mem::replace(&mut first, Instr::LocalGet(start));
+            Instr::LocalTee(start, Box::new(address))
+        });
+        let (at, n) = (self.scratch_local(ValType::I32), self.scratch_local(ValType::I32));
+        let (word, zero) = terminator(stride);
+        let count = || Instr::LocalGet(n);
+        let offset = if stride == 1 { count() } else { Instr::op2(Op::I32Mul, count(), Instr::I32Const(stride as i32)) };
+        let element = Instr::Mem(word, 0, vec![Instr::op2(Op::I32Add, Instr::LocalGet(at), offset)]);
+        let pass = vec![
+            Instr::BrIf("__scan".into(), Box::new(Instr::op1(zero, element))),
+            Instr::LocalSet(n, Box::new(Instr::op2(Op::I32Add, count(), Instr::I32Const(1)))),
+            Instr::Br("__next".into()),
+        ];
+        let body = vec![
+            Instr::LocalSet(at, Box::new(first)),
+            Instr::LocalSet(n, Box::new(Instr::I32Const(0))),
+            Instr::Block {
+                label: "__scan".into(),
+                result: Vec::new(),
+                body: vec![Instr::Loop { label: "__next".into(), result: Vec::new(), body: pass }],
+            },
+            count(),
+        ];
+        let counted = Instr::Block { label: String::new(), result: vec![ValType::I32], body };
+        match start {
+            None => counted,
+            Some(start) => Instr::Block { label: String::new(), result: vec![ValType::I32, ValType::I32], body: vec![start, counted] },
+        }
+    }
+
     /// `for x in xs` over a sequence in memory (`Stmt::Each`, reference
     /// 11.3). A pointer walks from the first element by the element's
     /// size, and each pass loads the element it is at, so none needs a
@@ -901,12 +969,7 @@ impl FuncLower<'_> {
         if terminated {
             // Up to the first zero element, tested before each pass, where
             // the variable is set: each element is loaded once
-            let (word, zero) = match stride {
-                1 => (MemOp::I32Load8U, Op::I32Eqz),
-                2 => (MemOp::I32Load16U, Op::I32Eqz),
-                8 => (MemOp::I64Load, Op::I64Eqz),
-                _ => (MemOp::I32Load, Op::I32Eqz),
-            };
+            let (word, zero) = terminator(stride);
             out.push(Instr::LocalSet(ptr, Box::new(first)));
             let mut inner = Vec::new();
             let mut element = element;
@@ -1214,5 +1277,16 @@ fn narrow_store(op: MemOp, value: Instr) -> (MemOp, Instr) {
             (op, operands[0].clone())
         }
         _ => (op, value),
+    }
+}
+
+/// How the element that ends an array of elements of so many bytes is
+/// read, and what is true of it alone: all its bits are zero.
+fn terminator(stride: u32) -> (MemOp, Op) {
+    match stride {
+        1 => (MemOp::I32Load8U, Op::I32Eqz),
+        2 => (MemOp::I32Load16U, Op::I32Eqz),
+        8 => (MemOp::I64Load, Op::I64Eqz),
+        _ => (MemOp::I32Load, Op::I32Eqz),
     }
 }

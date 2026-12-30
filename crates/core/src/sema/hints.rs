@@ -334,6 +334,23 @@ impl<'a> Checker<'a> {
         out
     }
 
+    /// The same of the length of a view: what it was when the length it is
+    /// worked out from was what that was before.
+    fn earlier_view(&self, value: Value) -> Vec<(Value, Option<Value>)> {
+        let Some((len, from, to)) = self.sums.viewed(value) else { return Vec::new() };
+        let sum = self.value_sum(len);
+        let mut out = Vec::new();
+        for held in sum.values() {
+            for (before, write) in self.earlier(held).into_iter().chain(self.earlier_read(held)) {
+                let len = sum.replaced(held, before).and_then(|sum| self.sums.id(&sum));
+                if let Some(view) = len.and_then(|len| self.sums.view_as(len, from, to)) {
+                    out.push((view, write));
+                }
+            }
+        }
+        out
+    }
+
     // ---------------------------------------------- a proof that was made
 
     /// The fact that says, as it is, that `low` is at most `high`, or less
@@ -407,6 +424,7 @@ impl<'a> Checker<'a> {
                 let mut was = vec![(value, None)];
                 was.extend(self.earlier(value));
                 was.extend(self.earlier_read(value));
+                was.extend(self.earlier_view(value));
                 was
             })
             .collect();
@@ -1029,5 +1047,5 @@ fn runs(text: &str) -> bool {
 
 /// The names of the functions the language has.
 fn is_builtin(name: &str) -> bool {
-    super::hir::Builtin::named(name).is_some() || matches!(name, "sizeof" | "cstr" | "cstr_len")
+    name == "sizeof" || super::hir::Builtin::named(name).is_some_and(|builtin| builtin != super::hir::Builtin::View)
 }

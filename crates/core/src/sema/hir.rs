@@ -325,7 +325,7 @@ impl Expr {
             }
             ExprKind::Part { of, .. } | ExprKind::Known { of, .. } | ExprKind::Promised { value: of, .. } => of.each(visit),
             ExprKind::At { address, .. } => address.each(visit),
-            ExprKind::Offset { base, .. } => base.each(visit),
+            ExprKind::Offset { base, .. } | ExprKind::View { of: base, .. } => base.each(visit),
             ExprKind::Move { base, index, .. } => {
                 base.each(visit);
                 index.each(visit);
@@ -412,27 +412,7 @@ impl Expr {
             ExprKind::After(first, second) => {
                 second.known().map(|(number, idle)| (number, idle && matches!(first.kind, ExprKind::Data(_))))
             }
-            // The length of a range of constant bounds: its end minus its
-            // start, with nothing to run where it is a range of data
-            ExprKind::Part { of, index: 1 } => match &of.kind {
-                ExprKind::Range { of: ranged, start, end, len, .. } => {
-                    let bound = |bound: &Option<Box<Expr>>, unwritten: Option<u32>| match bound {
-                        Some(bound) => match bound.number()? {
-                            Const::Int(n) => Some(n),
-                            _ => None,
-                        },
-                        None => unwritten.map(BigInt::from),
-                    };
-                    let (start, end) = (bound(start, Some(0))?, bound(end, *len)?);
-                    (end >= start).then(|| (Const::Int(end - start), matches!(ranged.kind, ExprKind::Data(_))))
-                }
-                // The length of data that is a slice: the address of the
-                // data with its number of elements
-                ExprKind::Tuple { parts, literal: None, .. } if parts.len() == 2 && matches!(parts[0].kind, ExprKind::Data(_)) => {
-                    parts[1].known()
-                }
-                _ => None,
-            },
+            ExprKind::Part { of, index: 1 } => of.known_length(),
             ExprKind::Error
             | ExprKind::AtFloat
             | ExprKind::Local(..)
@@ -456,12 +436,45 @@ impl Expr {
             | ExprKind::Move { .. }
             | ExprKind::Checked { .. }
             | ExprKind::Range { .. }
+            | ExprKind::View { .. }
             | ExprKind::Offset { .. }
             | ExprKind::Data(_)
             | ExprKind::Cell { .. }
             | ExprKind::Stored => None,
             // (a constant of which a cast says something is the constant)
             ExprKind::Promised { value, .. } => value.known(),
+        }
+    }
+
+    /// The length of a slice, as `known` gives a number.
+    fn known_length(&self) -> Option<(Const, bool)> {
+        match &self.kind {
+            // A range of constant bounds: its end minus its start, with
+            // nothing to run where it is a range of data
+            ExprKind::Range { of, start, end, len, .. } => {
+                let bound = |bound: &Option<Box<Expr>>, unwritten: Option<u32>| match bound {
+                    Some(bound) => match bound.number()? {
+                        Const::Int(n) => Some(n),
+                        _ => None,
+                    },
+                    None => unwritten.map(BigInt::from),
+                };
+                let (start, end) = (bound(start, Some(0))?, bound(end, *len)?);
+                (end >= start).then(|| (Const::Int(end - start), matches!(of.kind, ExprKind::Data(_))))
+            }
+            // Data that is a slice: the address of the data with its
+            // number of elements
+            ExprKind::Tuple { parts, literal: None, .. } if parts.len() == 2 && matches!(parts[0].kind, ExprKind::Data(_)) => {
+                parts[1].known()
+            }
+            ExprKind::View { of, from, to } => match of.known_length()? {
+                (Const::Int(n), idle) => {
+                    let len = viewed_length(u32::try_from(n).ok()?, *from, *to)?;
+                    Some((Const::Int(len.into()), idle))
+                }
+                _ => None,
+            },
+            _ => None,
         }
     }
 
@@ -620,6 +633,14 @@ pub enum ExprKind {
         len: Option<u32>,
         size: u32,
     },
+    /// `s.u32`: the memory that a slice reaches, seen as elements of `to`
+    /// bytes where the slice's are of `from`. It is the slice's address,
+    /// and as many elements as fit in its bytes.
+    View {
+        of: Box<Expr>,
+        from: u32,
+        to: u32,
+    },
     /// The address `offset` bytes on from `base`: `&p.x`
     Offset {
         base: Box<Expr>,
@@ -723,6 +744,13 @@ pub enum Builtin {
     Ctz,
     Popcnt,
     MulHi,
+    /// How many elements an array that a zero ends has, scanned for
+    CstrLen,
+    /// The slice of them
+    Cstr,
+    /// (No call of it is in the typed tree: a view is `ExprKind::View`, or
+    /// the address it is made of with another type)
+    View,
 }
 
 impl Builtin {
@@ -741,6 +769,9 @@ impl Builtin {
             "ctz" => Builtin::Ctz,
             "popcnt" => Builtin::Popcnt,
             "mul_hi" => Builtin::MulHi,
+            "cstr_len" => Builtin::CstrLen,
+            "cstr" => Builtin::Cstr,
+            "view" => Builtin::View,
             _ => return None,
         })
     }
@@ -760,12 +791,15 @@ impl Builtin {
             Builtin::Ctz => "ctz",
             Builtin::Popcnt => "popcnt",
             Builtin::MulHi => "mul_hi",
+            Builtin::CstrLen => "cstr_len",
+            Builtin::Cstr => "cstr",
+            Builtin::View => "view",
         }
     }
 
     pub fn arity(self) -> usize {
         match self {
-            Builtin::Copysign | Builtin::Min | Builtin::Max | Builtin::MulHi => 2,
+            Builtin::Copysign | Builtin::Min | Builtin::Max | Builtin::MulHi | Builtin::View => 2,
             _ => 1,
         }
     }
@@ -1062,4 +1096,12 @@ pub fn literal_byte(types: &Types, value: &Expr) -> Option<u8> {
 /// written out where it is left, and not again at its end.
 pub fn exits(stmts: &[Stmt]) -> bool {
     matches!(stmts.last(), Some(Stmt::Return { when: None, .. } | Stmt::Break { when: None, .. } | Stmt::Continue { when: None, .. }))
+}
+
+/// How many elements of `to` bytes lie in `len` of `from` bytes. None for
+/// more than a length holds: a slice of zero-filled memory would have to
+/// reach past the end of all memory for it, and there the length wraps
+/// (`FuncLower::view_values`).
+pub fn viewed_length(len: u32, from: u32, to: u32) -> Option<u32> {
+    u32::try_from(u64::from(len) * u64::from(from) / u64::from(to)).ok()
 }

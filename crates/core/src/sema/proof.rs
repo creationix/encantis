@@ -346,12 +346,13 @@ impl<'a> Checker<'a> {
         }
         let order = |pair: u32| self.state.as_ref().and_then(|state| state.facts.order(pair));
         // (what is below a value that is a number is below the number,
-        // and what is above one is above it; below 0 is nothing)
+        // and what is above one is above it; nothing is below 0, so what
+        // is said to be is where nothing runs, and 0 does for it)
         let most = as_a
             .into_iter()
             .chain(a.id.filter(|id| Some(*id) != as_a))
             .flat_map(|id| self.sums.above(id))
-            .filter_map(|&(high, pair)| u64::from(self.number_given(high)?).checked_sub(u64::from(order(pair)?)));
+            .filter_map(|&(high, pair)| Some(u64::from(self.number_given(high)?).saturating_sub(u64::from(order(pair)?))));
         let least = as_b
             .into_iter()
             .chain(b.id.filter(|id| Some(*id) != as_b))
@@ -363,7 +364,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The number that a sum is by the numbers its values were made for.
-    fn number_given(&self, id: Value) -> Option<u32> {
+    pub(super) fn number_given(&self, id: Value) -> Option<u32> {
         let mut sum = self.value_sum(id);
         for value in self.value_sum(id).values() {
             sum = sum.with_number(value, self.sums.given(value)?)?;

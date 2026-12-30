@@ -961,7 +961,7 @@ fn find_in_expr(e: &Expr, finals: &mut Finals) {
                 find_in_block(block, finals);
             }
         }
-        ExprKind::At { address: a, .. } | ExprKind::Offset { base: a, .. } => find_in_expr(a, finals),
+        ExprKind::At { address: a, .. } | ExprKind::Offset { base: a, .. } | ExprKind::View { of: a, .. } => find_in_expr(a, finals),
         ExprKind::Move { base, index, .. } => {
             find_in_expr(base, finals);
             find_in_expr(index, finals);

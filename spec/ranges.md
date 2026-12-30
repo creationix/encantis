@@ -4575,4 +4575,16 @@ test "indexes that are proven" {
 }
 ```
 
+## Below a variable that was given 0
+
+Nothing is below 0, so nothing runs after `return when i >= n` for an `n` that was given 0, and what is read there is as proven as after `return when i >= 0`.
+
+```ents
+data buf = [0:u8; 12]
+func constant(i: u32) -> u8 { return 0 when i >= 0  return buf[i] }
+func variable(i: u32) -> u8 { let n = 0:u32  return 0 when i >= n  return buf[i] }
+func length(i: u32) -> u8 { let s: []u8 = buf[..0]  return 0 when i >= s.len  return buf[i] }
+func viewed(i: u32) -> u8 { let s: []u8 = buf[..3]  return 0 when i >= s.u32.len  return buf[i] }
+```
+
 <!-- spec:end -->

@@ -8,7 +8,9 @@
 //! type on one path, a `let` of a tuple or an array whose later part
 //! writes what an earlier part read, a literal after `&` with a part
 //! that is computed, a repeat that runs no times, the length of a slice
-//! that is assigned, a fill of a range or a copy into one. A way out of
+//! that is assigned, a fill of a range or a copy into one, and any of
+//! these through a view of the memory as numbers of another type. A slice
+//! is read through views too, below the length of a view. A way out of
 //! what is around stands in every place one can (`leave`): with a label
 //! and without, to each loop and `do` around, out of a branch that a
 //! `do` or a loop is in, out of a condition and out of a count, and a
@@ -483,8 +485,13 @@ impl Gen<'_> {
         if place.ends_with(".at") {
             // (every address the functions are given is of the one cursor)
             let through = *self.rng.pick(&["q.at", "h.p.at", "tp.0.at", "ps[1].at", "ps[0].at"]);
-            Some(match self.rng.below(8) {
+            Some(match self.rng.below(11) {
                 0 => format!("keep(settle(q, {to}) as u8)"),
+                // (the place seen as numbers of another type: all are of
+                // the pointer's own memory)
+                8 => format!("{}.i32[0] = {to}", through.trim_end_matches(".at")),
+                9 => format!("{}.u8[..] = 1", through.trim_end_matches(".at")),
+                10 => format!("{}.u16[{}] = {to}", through.trim_end_matches(".at"), self.rng.below(2)),
                 1 => format!("{through} += 1"),
                 // (a range of one element, which is a store too)
                 2 | 3 => {
@@ -496,8 +503,12 @@ impl Gen<'_> {
                 _ => format!("{through} = {to}"),
             })
         } else if place == "cs[1]" {
-            Some(match self.rng.below(6) {
+            Some(match self.rng.below(10) {
                 0 => format!("cs[..] = {to}"),
+                6 => format!("cs.u8[{}] = 40", 4 + self.rng.below(4)),
+                7 => "cs.u64[0] = 0x2800000003".to_string(),
+                8 => format!("cs.i16[2..{}] = {to}", 3 + self.rng.below(6)),
+                9 => "cs.u64[..1] = [0x2800000003]".to_string(),
                 1 => format!("cs[1..2] = {to}"),
                 2 => format!("cs[..2] = [3, {to}]"),
                 3 => format!("cs[..2] = &[3:u32, {to}]"),
@@ -553,6 +564,7 @@ impl Gen<'_> {
     fn read(&mut self, index: &str) {
         let total = self.total.clone();
         let text = match self.rng.below(8) {
+            0 if self.rng.chance(30) => format!("if buf.i8[{index}] != 0 {{ {total} += 7 }}"),
             0 => format!("{total} += ten({index})"),
             1 => format!("keep(buf[{index}])"),
             2 => format!("defer keep(buf[{index}])"),
@@ -631,6 +643,7 @@ impl Gen<'_> {
             4,                                          // 14: beside a number that writes it
             4,                                          // 15: taken by a pattern
             24,                                         // 16: read in a loop, with ways through the rest of its body
+            8,                                          // 17: below the length of a view of a slice
         ]);
         let around = self.hot.replace(index.clone());
         match shape {
@@ -675,6 +688,51 @@ impl Gen<'_> {
                 });
                 if self.rng.chance(30) {
                     self.read(&index);
+                }
+            }
+            17 => {
+                let ty = *self.rng.pick(&["u16", "u16", "i16", "u32", "u8", "i8", "u64"]);
+                let (of, len) = (self.name("s"), 1 + self.rng.below(12));
+                // (what is read of 7s is none of them 0)
+                let read = |slice: &str| format!("if {slice}[{index}] != 0 {{ seen += 1 }}");
+                match self.rng.below(5) {
+                    0 => {
+                        self.line(&format!("return {total} when s.len > 12"));
+                        self.line(&format!("return {total} when {index} >= s.{ty}.len"));
+                        self.between();
+                        self.line(&read(&format!("s.{ty}")));
+                    }
+                    // (its length, or all of it, is another when it is read)
+                    1 | 2 => {
+                        let longer = *self.rng.pick(&["big[..]", "big[..40]"]);
+                        self.line(&format!("let {of}: []u8 = {longer}\nlet {of}v = {of}.{ty}"));
+                        let below = if self.rng.chance(50) { format!("{of}.{ty}") } else { format!("{of}v") };
+                        self.line(&format!("return {total} when {index} >= {below}.len"));
+                        let held = format!("{of} = buf[..{len}]");
+                        let once = match self.rng.below(3) {
+                            0 => held,
+                            // (where that did not run, nothing is read)
+                            1 => format!("if c {{ {held} }}\nreturn {total} when {of}.len != {len}"),
+                            _ => format!("for {of}i in 2 {{ if {of}i == d {{ {held} }} }}\nreturn {total} when {of}.len != {len}"),
+                        };
+                        self.line(&once);
+                        self.between();
+                        self.line(&read(&format!("{of}.{ty}")));
+                    }
+                    // (a view of what another view was measured by)
+                    3 => {
+                        let other = *self.rng.pick(&["u16", "u8", "u32"]);
+                        self.line(&format!("let {of}: []u8 = buf[..{len}]\nlet {of}v = {of}.{ty}"));
+                        self.line(&format!("return {total} when {index} >= {of}.{other}.len"));
+                        self.between();
+                        self.line(&read(&format!("{of}v")));
+                    }
+                    _ => {
+                        self.line(&format!("let {of} = buf[..{len}].{ty}"));
+                        self.line(&format!("return {total} when {index} >= {of}.len"));
+                        self.between();
+                        self.line(&read(&of));
+                    }
                 }
             }
             13 => {
@@ -1123,7 +1181,8 @@ impl Gen<'_> {
                 // (its bounds keep it in `cs` whatever runs, and its value
                 // is computed after them and before it writes)
                 let bounds = *self.rng.pick(&["..", "1..", "1..2", "..x & 3", "x & 1..", "..min(q.at, 4)"]);
-                let text = match self.rng.below(6) {
+                let text = match self.rng.below(7) {
+                    6 => format!("cs.i32[{bounds}] = {} as i32", self.large()),
                     0 | 1 => format!("cs[{bounds}] = {}", self.large()),
                     2 | 3 => format!("cs[{bounds}] = {}", self.effect()),
                     4 => format!("cs[1..3] = [{}, {}]", self.large(), self.effect()),

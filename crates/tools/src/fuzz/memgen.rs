@@ -7,7 +7,10 @@
 //! calls, a `let` with a ranged type, a `let` of a tuple's parts, an
 //! address held in a tuple, a literal after `&` with a part that is
 //! computed, and an array of no elements; ranges that are filled and copied
-//! into, with bounds that are constant, proven, or tested where they run.
+//! into, with bounds that are constant, proven, or tested where they run;
+//! views of all of these as numbers of another type and as structs of
+//! them, read, written, filled and copied into; and arrays that a zero
+//! ends, scanned.
 //!
 //! What a function computes goes into one `u64`, so that every program is
 //! of types that agree, and an exported function with a number for its
@@ -51,6 +54,8 @@ struct Gen<'r> {
     floats: bool,
     /// Data of structs of two numbers: their types and how many there are
     pairs: Option<(usize, usize, u32)>,
+    /// Data that a zero ends: the type of its elements
+    ended: Option<usize>,
     /// The mistake still to be made
     fault: Option<usize>,
 }
@@ -62,11 +67,12 @@ struct Params {
     slice: usize,
 }
 
-const FAULTS: usize = 12;
+const FAULTS: usize = 13;
 
 pub fn program(rng: &mut Rng) -> String {
     let fault = if rng.chance(33) { Some(rng.below(FAULTS)) } else { None };
-    let mut gen = Gen { rng, out: String::new(), arrays: Vec::new(), cell: None, slice: None, floats: false, pairs: None, fault };
+    let mut gen =
+        Gen { rng, out: String::new(), arrays: Vec::new(), cell: None, slice: None, floats: false, pairs: None, ended: None, fault };
     gen.module();
     gen.out
 }
@@ -177,6 +183,12 @@ impl Gen<'_> {
             self.out.push_str(&format!("data es = mut [{}]\ndata ns = mut [\"a\":[]u8, \"bc\", \"def\"]\n", parts.join(", ")));
             self.pairs = Some((a, b, len));
         }
+        if self.rng.chance(40) {
+            let (elem, len) = (self.rng.below(INTS.len()), self.rng.range(0, 5));
+            let numbers: Vec<String> = (0..len).map(|_| self.rng.range(1, 99).to_string()).collect();
+            self.out.push_str(&format!("data ze: *[!]{} = [{}]\n", self.ty(elem), numbers.join(", ")));
+            self.ended = Some(elem);
+        }
         self.out.push('\n');
         let funcs = self.rng.range(1, 3) as usize;
         let fault_in = self.rng.below(funcs);
@@ -268,7 +280,7 @@ impl Gen<'_> {
         let (pi, qi) = (self.index(p.1), self.index(q.1));
         let (pm, qm) = (Self::mask(p.1), Self::mask(q.1));
         let op = *self.rng.pick(&["+=", "^=", "|=", "-="]);
-        let text = match self.rng.below(58) {
+        let text = match self.rng.below(66) {
             0 => format!("acc {op} {}", self.wide(&format!("p[{pi}]"), p.0)),
             1 => format!("acc {op} {}", self.wide(&format!("p[x & {pm}]"), p.0)),
             2 => format!("for i in p.len {{ acc {op} {} }}", self.wide("p[i]", p.0)),
@@ -411,9 +423,93 @@ impl Gen<'_> {
             ),
             43..=52 => self.range_assigned(params, n),
             53..=55 if self.pairs.is_some() => self.elements_assigned(n),
+            56..=63 => self.viewed(params, n),
             _ => format!("acc {op} (p.len + q.len) as u64 + sizeof({pt}) as u64"),
         };
         self.line(&text);
+    }
+
+    /// How many elements of a type lie in so many of another.
+    fn count_as(len: u32, from: usize, to: usize) -> u32 {
+        len * (INTS[from].1 / 8) / (INTS[to].1 / 8)
+    }
+
+    /// Memory seen as elements of another type (reference 4.6, 10.5), and
+    /// an array that a zero ends.
+    fn viewed(&mut self, params: &Params, n: usize) -> String {
+        let (p, q) = (params.read, params.write);
+        let op = *self.rng.pick(&["+=", "^=", "-="]);
+        let to = self.rng.below(INTS.len());
+        let ty = self.ty(to);
+        // (as many as there are in all of an array, and at least none)
+        let (pn, qn) = (Self::count_as(p.1, p.0, to), Self::count_as(q.1, q.0, to));
+        let view = |name: &str, call: bool| if call { format!("view({ty}, {name})") } else { format!("{name}.{ty}") };
+        let call = self.rng.chance(30);
+        let (pv, qv, sv) = (view("p", call), view("q", false), view("s", call));
+        let value = self.filled(to, q);
+        let struct_of = {
+            let (a, b) = (self.rng.below(INTS.len()), self.rng.below(INTS.len()));
+            let (first, second) = (self.ty(a), self.ty(b));
+            let read = format!("({}) ^ ({})", self.wide("v.a", a), self.wide("v.b", b));
+            (format!("(a: {first}, b: {second})"), read)
+        };
+        match self.rng.below(24) {
+            0 | 1 if pn > 0 => {
+                let at = self.index(pn);
+                format!("acc {op} {}", self.wide(&format!("{pv}[{at}]"), to))
+            }
+            2 if pn > 0 => format!("acc {op} {}", self.wide(&format!("{pv}[x & {}]", Self::mask(pn)), to)),
+            3 => format!("for v in {pv} {{ acc {op} {} }}", self.wide("v", to)),
+            4 => format!("for i, v in {sv} {{ acc {op} ({}) * (i as u64 + 1) }}", self.wide("v", to)),
+            5 => format!("acc {op} ({pv}.len + {sv}.len) as u64"),
+            6 => format!("for i in {sv}.len {{ acc {op} {} }}", self.wide(&format!("{sv}[i]"), to)),
+            7 => format!("if x < {sv}.len {{ acc {op} {} }}", self.wide(&format!("{sv}[x]"), to)),
+            8 => {
+                let fallback = self.number(to);
+                format!("acc {op} {}", self.wide(&format!("({sv}[x & 7] ?? {fallback})"), to))
+            }
+            9 | 10 if qn > 0 => {
+                let (at, back) = (self.index(qn), self.index(q.1));
+                format!("{qv}[{at}] = {value}\n  acc {op} {}", self.wide(&format!("q[{back}]"), q.0))
+            }
+            11 if qn > 0 => format!("{qv}[x & {}] {} 1", Self::mask(qn), self.rng.pick(&["+=", "^="])),
+            12 => format!("let vs{n} = {sv}\n  acc {op} vs{n}.len as u64\n  for v in vs{n} {{ acc {op} {} }}", self.wide("v", to)),
+            // (a view of a view, and of a range)
+            13 => {
+                let other = INTS[self.rng.below(INTS.len())].0;
+                let from = self.index(p.1);
+                format!("acc {op} ({sv}.{other}.len + p[{from}..].{ty}.{other}.len) as u64")
+            }
+            14 => {
+                let from = self.index(p.1);
+                format!("for v in p[{from}..].{ty} {{ acc {op} {} }}", self.wide("v", to))
+            }
+            15 => format!("for v in view({}, s) {{ acc {op} {} }}", struct_of.0, struct_of.1),
+            16 => format!(
+                "let vp{n} = view({}, p)\n  acc {op} vp{n}.len as u64\n  for v in vp{n} {{ acc {op} {} }}",
+                struct_of.0, struct_of.1
+            ),
+            17 if pn > 0 => {
+                let at = self.index(pn);
+                format!("let vm{n} = p.ptr.{ty}\n  acc {op} {}", self.wide(&format!("vm{n}[{at}]"), to))
+            }
+            18 => format!("acc {op} (p.f32.len + s.f64.len) as u64\n  for v in s.f32 {{ acc {op} (v asbits u32) as u64 }}"),
+            19 if self.cell.is_some() => {
+                format!("for i, v in st.c.{ty} {{ acc {op} ({}) + i as u64 }}", self.wide("v", to))
+            }
+            20 => format!("(acc, x) = (acc {op_plain} {sv}.len as u64, {sv}.len)", op_plain = &op[..1]),
+            _ => match self.ended {
+                Some(elem) => match self.rng.below(6) {
+                    0 => format!("acc {op} cstr_len(ze) as u64"),
+                    1 => format!("for v in cstr(ze) {{ acc {op} {} }}", self.wide("v", elem)),
+                    2 => format!("acc {op} (cstr(ze).len + ze.cstr().{ty}.len) as u64"),
+                    3 => format!("let zs{n} = ze.cstr()\n  if x < zs{n}.len {{ acc {op} {} }}", self.wide(&format!("zs{n}[x]"), elem)),
+                    4 => format!("let zp{n} = ze\n  acc {op} {}", self.wide(&format!("(cstr(zp{n})[x & 3] ?? 9)"), elem)),
+                    _ => format!("for v in ze.cstr().{ty} {{ acc {op} {} }}", self.wide("v", to)),
+                },
+                None => format!("acc {op} {sv}.len as u64"),
+            },
+        }
     }
 
     /// The bounds of a range of so many elements, and how many it is of
@@ -472,11 +568,17 @@ impl Gen<'_> {
     fn range_assigned(&mut self, params: &Params, n: usize) -> String {
         let q = params.write;
         // What is written: the array, what a many-pointer to it reaches,
-        // or the array of a struct that lies in memory
-        let (before, target, elem, len, many) = match (self.cell, self.rng.below(5)) {
+        // the array of a struct that lies in memory, or a view of them
+        let to = self.rng.below(INTS.len());
+        let (before, target, elem, len, many) = match (self.cell, self.rng.below(6)) {
             (Some((_, _, c, len)), 0) => (String::new(), "st.c".to_string(), c, len, false),
             (_, 1 | 2) => (format!("let mq{n} = q.ptr\n  "), format!("mq{n}"), q.0, q.1, true),
             (_, 3) => (format!("let sq{n}: []mut {} = q\n  ", self.ty(q.0)), format!("sq{n}"), q.0, q.1, false),
+            (_, 4) if Self::count_as(q.1, q.0, to) > 0 => {
+                let many = self.rng.chance(30);
+                let name = if many { "q.ptr" } else { "q" };
+                (String::new(), format!("{name}.{}", self.ty(to)), to, Self::count_as(q.1, q.0, to), many)
+            }
             _ => (String::new(), "q".to_string(), q.0, q.1, false),
         };
         let (bounds, count) = self.bounds(len, many);
@@ -490,6 +592,12 @@ impl Gen<'_> {
         }
         if params.slice == elem {
             from.push(("s".into(), Some(0)));
+        }
+        if self.rng.chance(40) {
+            let (ty, p) = (self.ty(elem), params.read);
+            from.push((format!("p.{ty}"), Some(Self::count_as(p.1, p.0, elem))));
+            from.push((format!("s.{ty}"), Some(0)));
+            from.push((format!("q.{ty}"), Some(Self::count_as(q.1, q.0, elem))));
         }
         if let Some((_, _, c, len)) = self.cell {
             if c == elem {
@@ -510,12 +618,13 @@ impl Gen<'_> {
                 let (name, len) = self.rng.pick(&from).clone();
                 match (len, count) {
                     // (as many as are written: constant bounds, or the same)
-                    (Some(len), Some(count)) if name != "s" && count <= len => {
+                    // (a slice is written with a length of 0 here)
+                    (Some(len), Some(count)) if len > 0 && count <= len => {
                         let at = self.rng.below((len - count) as usize + 1);
                         format!("{name}[{at}..{}]", at as u32 + count)
                     }
                     (None, Some(count)) => format!("{name}[(x & 1)..(x & 1) + {count}]"),
-                    (Some(_), _) if name == "s" || self.rng.chance(30) => name,
+                    (Some(len), _) if len == 0 || self.rng.chance(30) => name,
                     _ => format!("{name}[{}]", if bounds == ".." { "..x & 3".into() } else { bounds.clone() }),
                 }
             }
@@ -579,6 +688,24 @@ impl Gen<'_> {
             7 if INTS[q.0].1 < 64 => format!("q[{}] = acc", self.index(q.1)),
             8 => format!("q[0..{}] = {}", q.1, self.rng.pick(&["1.5", "true", "\"ab\"", "acc", "nope", "p[0..0]", "&[1.5]", "(1, 2)"])),
             9 => format!("q[..{}] = q[0..{}]", q.1, self.index(q.1)),
+            11 => {
+                let wrong = [
+                    "q.u16 = 3",
+                    "s.u32.len = 1",
+                    "acc += x.u8 as u64",
+                    "acc += p.bool.len as u64",
+                    "acc += view(bool, p).len as u64",
+                    "acc += view((a: u8, b: bool), s).len as u64",
+                    "acc += view(p, u8).len as u64",
+                    "p.u8[0] = 1",
+                    "acc += cstr_len(p) as u64",
+                    "acc += s.u8[0] as u64",
+                    "acc += p.u8[400] as u64",
+                    "q.u8[0] = 1.5",
+                    "acc += acc.u8",
+                ];
+                self.rng.pick(&wrong).to_string()
+            }
             10 => format!("{} = 0", self.rng.pick(&["p[..]", "q.ptr[..]", "x[..]", "q[1.5..]", "q[..nope]"])),
             _ => {
                 let past = p.1 + 1 + self.rng.below(3) as u32;

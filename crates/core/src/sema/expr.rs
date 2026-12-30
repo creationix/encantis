@@ -747,7 +747,7 @@ impl<'a> Checker<'a> {
             ExprKind::Error | ExprKind::AtFloat | ExprKind::Local(..) | ExprKind::Global(..) | ExprKind::Not(_) => true,
             ExprKind::Compare(..) | ExprKind::And(..) | ExprKind::Or(..) | ExprKind::Convert(..) | ExprKind::Call(..) => true,
             // (what is read of memory, and an address, has its type)
-            ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Checked { .. } | ExprKind::Range { .. } => true,
+            ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Checked { .. } | ExprKind::Range { .. } | ExprKind::View { .. } => true,
             ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored | ExprKind::Promised { .. } => true,
         };
         value.ty = is(ty);
@@ -924,7 +924,13 @@ impl<'a> Checker<'a> {
             // (a bool is 0 or 1 as a float too)
             (Conversion::Convert, Const::Bool(b)) if types.is_float(to) => Some(Const::Float(Float::computed(*b as u8 as f64))),
             (Conversion::Widen | Conversion::Convert, Const::Float(f)) if types.is_float(to) => {
-                let value = if single(to) { consts::widen_f32(f.to_f32()) } else { f.value };
+                // (what is an f64 already is rounded from that, not from
+                // the decimal it was written with)
+                let value = match (single(to), single(from)) {
+                    (true, true) => consts::widen_f32(f.to_f32()),
+                    (true, false) => consts::widen_f32(consts::narrow_f64(f.value)),
+                    (false, _) => f.value,
+                };
                 Some(Const::Float(Float::computed(value)))
             }
             (Conversion::Bits, Const::Float(f)) => Some(Const::Int(if types.int(to).is_some_and(|(bits, _)| bits == 32) {
@@ -1018,7 +1024,9 @@ impl<'a> Checker<'a> {
             ExprKind::After(..) | ExprKind::Size(_) | ExprKind::Known { .. } => return true,
             // (what is read of memory, and an address, is known where the
             // program runs)
-            ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Checked { .. } | ExprKind::Range { .. } => return true,
+            ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Checked { .. } | ExprKind::Range { .. } | ExprKind::View { .. } => {
+                return true
+            }
             ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored | ExprKind::Promised { .. } => {
                 return true
             }
@@ -1293,7 +1301,6 @@ impl<'a> Checker<'a> {
             ast::ExprKind::TypeName(_) => "a capitalised name as a value",
             ast::ExprKind::Unit => "() as a value",
             ast::ExprKind::Type(_) => "a type as an argument",
-            ast::ExprKind::Pun { .. } => "a view of memory as a type",
             _ => "this expression",
         };
         self.unsupported(span, what);
@@ -1455,21 +1462,27 @@ impl<'a> Checker<'a> {
     fn infer_call(&mut self, callee: ExprId, args: &'a [ast::Arg], span: Span) -> Expr {
         let value = self.call(callee, args, span);
         // (a call may store: only what computes a value alone does not)
-        if !matches!(value.kind, ExprKind::Builtin(..) | ExprKind::Tuple { .. } | ExprKind::Const(_) | ExprKind::Known { .. }) {
+        let alone = matches!(value.kind, ExprKind::Builtin(..) | ExprKind::Tuple { .. } | ExprKind::Const(_) | ExprKind::Known { .. });
+        if !alone && !self.calls_view(callee) {
             self.stored();
             self.hints.called();
         }
         value
     }
 
+    /// Whether a call is `view(T, p)`, whose value is `p` or a part of it:
+    /// no function of the program has the name.
+    fn calls_view(&self, callee: ExprId) -> bool {
+        let ast::ExprKind::Ident(name) = &self.ast.expr(callee).kind else { return false };
+        Builtin::named(&name.text) == Some(Builtin::View)
+            && self.lookup_nested(&name.text).is_none()
+            && !matches!(self.visible_symbol(&name.text), Some(Symbol::Func(_) | Symbol::Other))
+    }
+
     /// `value.name`.
     #[inline(never)]
     fn infer_field(&mut self, id: ExprId, expr: ExprId, name: &ast::Name, span: Span) -> Expr {
         let value = self.infer(expr);
-        if is_primitive(&name.text) {
-            self.unsupported(span, "a view of memory as a type");
-            return Expr::error(span);
-        }
         // A fill of a constant number that is only measured has
         // nothing to run: it is not written, and its length is one
         // constant (any other literal is computed, then dropped)
@@ -1503,6 +1516,7 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Call { callee, args } => self.infer_call(*callee, args, span),
             ast::ExprKind::Field { expr, name } => self.infer_field(id, *expr, name, span),
             ast::ExprKind::TupleIndex { expr, index } => self.infer_tuple_index(*expr, index, span),
+            ast::ExprKind::Pun { expr, prim } => self.type_view(*expr, prim, span),
             ast::ExprKind::Index { expr, index } => self.infer_index(*expr, *index, span),
             ast::ExprKind::Range { expr, from, to } => self.range(*expr, *from, *to, span),
             ast::ExprKind::Tuple(args) => self.tuple_literal(args, span, None),
@@ -2637,7 +2651,15 @@ impl<'a> Checker<'a> {
             }
             ast::ExprKind::Field { expr, name } => return self.method_call(*expr, name, args, span),
             _ => {
-                self.unsupported(span, "this call");
+                if self.type_given(callee).is_some() {
+                    self.unsupported(span, "a call of a type in parentheses");
+                    return Expr::error(span);
+                }
+                let value = self.infer(callee);
+                if !value.is_error() {
+                    let shown = self.shown_type(&value);
+                    self.error(span.start, format!("cannot call non-function type: {shown}"));
+                }
                 return Expr::error(span);
             }
         };
@@ -2686,10 +2708,6 @@ impl<'a> Checker<'a> {
                     }
                     self.builtin(builtin, None, args, span)
                 }
-                None if matches!(name.text.as_str(), "view" | "cstr" | "cstr_len") => {
-                    self.unsupported(span, &name.text);
-                    Expr::error(span)
-                }
                 // (nothing is asked of the arguments of what is unknown)
                 None => {
                     let message = self.unknown_identifier(&name.text, name.span.start);
@@ -2713,7 +2731,7 @@ impl<'a> Checker<'a> {
 
     /// Whether an expression is written as a type is: a type's name, or
     /// types in parentheses.
-    fn reads_as_type(&self, e: ExprId) -> bool {
+    pub(super) fn reads_as_type(&self, e: ExprId) -> bool {
         match &self.ast.expr(e).kind {
             ast::ExprKind::TypeName(_) => true,
             ast::ExprKind::Ident(name) => name.text.starts_with(|c: char| c.is_ascii_uppercase()) || is_primitive(&name.text),
@@ -2774,7 +2792,7 @@ impl<'a> Checker<'a> {
 
     /// `x.f(a)`: the call `f(x, a)`, as `x` has no member `f` (reference
     /// 4.9). What is said of the call is said at the method's name.
-    fn method_call(&mut self, receiver: ExprId, name: &ast::Name, args: &[ast::Arg], span: Span) -> Expr {
+    fn method_call(&mut self, receiver: ExprId, name: &ast::Name, args: &'a [ast::Arg], span: Span) -> Expr {
         let at = name.span.start;
         // The function, or what has its name in its place: a variable hides
         // a function, and nothing hides a builtin
@@ -2805,10 +2823,6 @@ impl<'a> Checker<'a> {
         let met_layout = std::mem::replace(&mut self.met_layout, around.1);
         self.alone_first = around.0;
         self.shallower(1);
-        if is_primitive(&name.text) {
-            self.unsupported(span, "a view of memory as a type");
-            return Expr::error(span);
-        }
         let hidden = match (local, symbol) {
             (Some((local, param)), _) => Some((if param { "parameter" } else { "variable" }, self.show(self.locals[local.0 as usize].ty))),
             (None, Some(Symbol::Global(id))) => Some(("global", self.show(self.globals[id.0 as usize].ty))),
@@ -2825,14 +2839,10 @@ impl<'a> Checker<'a> {
         let member = !met_layout
             && !value.refused()
             && match value.ty {
-                Ty::Is(ty) => match self.types().kind(ty) {
-                    // (a literal by position has the names of the first
-                    // parameter's fields, which are not its own)
-                    TyKind::Tuple(_) if first.is_some() => self.owns_field(&value, &name.text),
-                    TyKind::Tuple(fields) => fields.iter().any(|f| f.name.as_deref() == Some(&name.text)),
-                    TyKind::Array { .. } => name.text == "len" || name.text == "ptr",
-                    _ => false,
-                },
+                // (a literal by position has the names of the first
+                // parameter's fields, which are not its own)
+                Ty::Is(ty) if first.is_some() && matches!(self.types().kind(ty), TyKind::Tuple(_)) => self.owns_field(&value, &name.text),
+                Ty::Is(ty) => self.types().has_member(ty, &name.text),
                 Ty::Lit(_) => false,
             };
         if member {
@@ -2919,13 +2929,17 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn builtin(&mut self, builtin: Builtin, receiver: Option<Expr>, args: &[ast::Arg], span: Span) -> Expr {
+    fn builtin(&mut self, builtin: Builtin, receiver: Option<Expr>, args: &'a [ast::Arg], span: Span) -> Expr {
         let name = builtin.name();
         let got = args.len() + receiver.is_some() as usize;
         if got != builtin.arity() {
             let plural = if builtin.arity() == 1 { "" } else { "s" };
-            self.error(span.start, format!("{name} expects {} argument{plural}, got {got}", builtin.arity()));
+            let which = if builtin == Builtin::View { ", a type and a pointer or slice" } else { "" };
+            self.error(span.start, format!("{name} expects {} argument{plural}{which}, got {got}", builtin.arity()));
             return Expr::error(span);
+        }
+        if builtin == Builtin::View {
+            return self.view(receiver, args, span);
         }
         let mut values: Vec<Expr> = receiver.into_iter().collect();
         for arg in args {
@@ -2977,6 +2991,8 @@ impl<'a> Checker<'a> {
                 Expr { kind: ExprKind::Builtin(builtin, vec![value]), ty: is(TyId::U8), span }
             }
             Builtin::Abs | Builtin::Min | Builtin::Max => self.numeric_builtin(builtin, values, span),
+            Builtin::Cstr | Builtin::CstrLen => self.scanned(builtin, values.remove(0), span),
+            Builtin::View => unreachable!("its first argument is a type"),
             Builtin::MulHi => {
                 // The product is of two u64s: that is the type the operands meet at
                 let mut ok = true;
@@ -3615,7 +3631,7 @@ fn literals_alone(value: &Expr) -> bool {
         }
         ExprKind::Compare(..) | ExprKind::And(..) | ExprKind::Or(..) | ExprKind::Call(..) | ExprKind::If { .. } => false,
         // (memory is read where the program runs)
-        ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Checked { .. } | ExprKind::Range { .. } => false,
+        ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Checked { .. } | ExprKind::Range { .. } | ExprKind::View { .. } => false,
         ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored | ExprKind::Promised { .. } => false,
     }
 }
@@ -3672,7 +3688,7 @@ fn operators_of(e: &Expr, out: &mut Vec<&'static str>) {
         ExprKind::Size(_) | ExprKind::Known { .. } => {}
         ExprKind::Error | ExprKind::AtFloat | ExprKind::Const(_) | ExprKind::Local(..) | ExprKind::Global(..) => {}
         ExprKind::Convert(..) | ExprKind::Call(..) | ExprKind::Builtin(..) => {}
-        ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Checked { .. } | ExprKind::Range { .. } => {}
+        ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Checked { .. } | ExprKind::Range { .. } | ExprKind::View { .. } => {}
         ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored | ExprKind::Promised { .. } => {}
     }
 }
@@ -3705,7 +3721,7 @@ pub(super) fn large_leaf(types: &Types, value: &Expr, part: bool) -> Option<(Big
         ExprKind::Builtin(_, args) => args.iter().find_map(|arg| large_leaf(types, arg, false)),
         ExprKind::Call(..) => None,
         // (what is read of memory has its type)
-        ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Checked { .. } | ExprKind::Range { .. } => None,
+        ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Checked { .. } | ExprKind::Range { .. } | ExprKind::View { .. } => None,
         ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored | ExprKind::Promised { .. } => None,
     }
 }

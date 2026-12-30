@@ -1285,6 +1285,7 @@ impl<'a> FuncLower<'a> {
             ExprKind::Part { .. } => self.part_values(e),
             // (a range is its address and its count, where nothing is kept for them)
             ExprKind::Range { .. } => self.range_values(e),
+            ExprKind::View { of, from, to } => self.view_values(of, *from, *to),
             // (a literal given its type is the literal)
             ExprKind::Convert(_, inner) if self.compound(ty) => self.values(inner),
             ExprKind::At { address, offset, .. } if self.compound(ty) => self.loaded(address, *offset, ty),
@@ -1775,6 +1776,7 @@ impl<'a> FuncLower<'a> {
             | ExprKind::Move { .. }
             | ExprKind::Checked { .. }
             | ExprKind::Range { .. }
+            | ExprKind::View { .. }
             | ExprKind::Offset { .. }
             | ExprKind::Data(_)
             | ExprKind::Cell { .. }
@@ -1788,14 +1790,18 @@ impl<'a> FuncLower<'a> {
         let count = self.program.types.count(e.ty()) as u32;
         let mut first = 0;
         let mut of = written(e);
-        while let ExprKind::Part { of: inner, index } = &of.kind {
-            first += self.program.types.field_registers(inner.ty(), *index as usize).0;
-            of = inner;
-        }
-        let root = match &of.kind {
-            ExprKind::Local(local, _) => Place::Local(*local),
-            ExprKind::Global(global, _) => Place::Global(*global),
-            _ => return None,
+        let root = loop {
+            of = match &of.kind {
+                ExprKind::Part { of: inner, index } => {
+                    first += self.program.types.field_registers(inner.ty(), *index as usize).0;
+                    inner
+                }
+                // (a view of elements of the same size is the slice)
+                ExprKind::View { of: slice, from, to } if from == to => slice,
+                ExprKind::Local(local, _) => break Place::Local(*local),
+                ExprKind::Global(global, _) => break Place::Global(*global),
+                _ => return None,
+            };
         };
         Some(hir::Target { root, first, count })
     }
@@ -1854,7 +1860,7 @@ impl<'a> FuncLower<'a> {
                 branches.iter().any(|(c, b)| expr(c) || block(b)) || otherwise.as_ref().is_some_and(block)
             }
             Neg(a) | Complement(a) | Not(a) | Convert(_, a) | Repeat(a, _) => expr(a),
-            Part { of, .. } | Known { of, .. } | Promised { value: of, .. } => expr(of),
+            Part { of, .. } | Known { of, .. } | View { of, .. } | Promised { value: of, .. } => expr(of),
             Tuple { parts, .. } => parts.iter().any(expr),
             Binary(_, a, b) | ShrExact(a, b) | Compare(_, a, b) | And(a, b) | Or(a, b) | After(a, b) => expr(a) || expr(b),
             At { address: a, .. } | Offset { base: a, .. } => expr(a),
@@ -2012,6 +2018,7 @@ impl<'a> FuncLower<'a> {
                 (self.checked(e, of, index, *len, *size, fallback, *place), true)
             }
             ExprKind::Range { of, start, end, len, size } => (self.range(e, of, (start.as_deref(), end.as_deref()), *len, *size), true),
+            ExprKind::View { .. } => (self.whole(e), true),
             ExprKind::Offset { base, offset } => (self.offset(base, *offset), true),
             ExprKind::Cell { data, stores } => (self.cell(*data, stores), true),
         }
@@ -2195,6 +2202,8 @@ impl<'a> FuncLower<'a> {
             Builtin::Abs if float => pick(Op::F32Abs, Op::F64Abs),
             Builtin::Min | Builtin::Max => return self.min_max(builtin == Builtin::Min, &args[0], &args[1], ty, at),
             Builtin::Abs => return self.abs(&args[0], ty, at),
+            Builtin::Cstr | Builtin::CstrLen => return self.scan(builtin == Builtin::Cstr, &args[0]),
+            Builtin::View => unreachable!("a view is no call in the typed tree"),
             Builtin::MulHi => {
                 let args = args.iter().map(|a| self.kept(a)).collect();
                 return Instr::Call(self.helper(Helper::MulHi), args);

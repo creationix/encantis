@@ -423,6 +423,7 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
         | ExprKind::Move { .. }
         | ExprKind::Checked { .. }
         | ExprKind::Range { .. }
+        | ExprKind::View { .. }
         | ExprKind::Offset { .. }
         | ExprKind::Data(_)
         | ExprKind::Cell { .. }

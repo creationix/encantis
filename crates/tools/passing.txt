@@ -6,6 +6,7 @@ devlog/0.3.md b24cea0c0475ef36
 devlog/0.5.md da32de8125bd2cc3
 devlog/0.5.md ed83bee5f31dce3b
 devlog/0.7.md 2eda825d0eefcebe
+devlog/0.7.md 3330e01229ac3749
 devlog/0.7.md 83914327e6e19930
 devlog/0.8.1.md 0362bc3e7d5738ad
 devlog/0.8.1.md 11239f36d0e76fd9
@@ -31,6 +32,7 @@ devlog/0.9.3.md c1f356f38f49617a
 devlog/0.9.3.md c79fa31c9b97cb8a
 devlog/0.9.3.md f79dd62676f0ca35
 devlog/0.9.6.md fbfcbfdadb91f174
+devlog/0.9.md 01397ac6c8f25fab
 devlog/0.9.md 349b27f73b63fbcf
 devlog/0.9.md 5a0c2bd20fba9ac5
 devlog/0.9.md 6e62b25bd10fa934
@@ -50,6 +52,7 @@ docs/encantis.md 0489c7af73f8913e
 docs/encantis.md 04a34ca518f0d7d7
 docs/encantis.md 05a415f8bf41d8fd
 docs/encantis.md 060e8cce3be9bd6b
+docs/encantis.md 066fbaed03dad8e4
 docs/encantis.md 089c26f4e6116406
 docs/encantis.md 09b9f9be0341ae6b
 docs/encantis.md 0a493b58da61fa7f
@@ -63,6 +66,7 @@ docs/encantis.md 106dad64c66b22a9
 docs/encantis.md 10ae9217d5462317
 docs/encantis.md 11e4bed6599422f8
 docs/encantis.md 120789a995bfea09
+docs/encantis.md 12f0040c3b534cde
 docs/encantis.md 1338f9b4036c3210
 docs/encantis.md 13b4b3112058e163
 docs/encantis.md 140ed77f451f08a5
@@ -121,6 +125,7 @@ docs/encantis.md 345d182d9d83e58a
 docs/encantis.md 34ae76c957eba3b2
 docs/encantis.md 34d635d0fbeb8ad8
 docs/encantis.md 3616522f15a7b4b9
+docs/encantis.md 36c92abbcaec9330
 docs/encantis.md 3799f8f8abffa611
 docs/encantis.md 37d4f266a85cb498
 docs/encantis.md 37dc96ae9fc14f21
@@ -203,15 +208,19 @@ docs/encantis.md 65cd73921a1f162b
 docs/encantis.md 664d7ab5d9ae11c0
 docs/encantis.md 672d621da4594e4a
 docs/encantis.md 67f30372f605ae10
+docs/encantis.md 6889f7f40de54463
 docs/encantis.md 6903e175487b89a3
+docs/encantis.md 69aaa46efa95e303
 docs/encantis.md 6a684574b8440632
 docs/encantis.md 6b108ad37d7f9865
 docs/encantis.md 6b7cd937ae4c7bb0
 docs/encantis.md 6b85c8bc6cfcbb41
 docs/encantis.md 6b9b9101ca3f0eb5
 docs/encantis.md 6bbbb67d621a6f8e
+docs/encantis.md 6bc3e454b377df83
 docs/encantis.md 6cb87cf01958bb83
 docs/encantis.md 6d873c9f463a539e
+docs/encantis.md 6e7d974c2ab797b3
 docs/encantis.md 6f0d8780a234d528
 docs/encantis.md 6f16eff4363b777d
 docs/encantis.md 6f1f2ef7c3df9b55
@@ -256,6 +265,7 @@ docs/encantis.md 8c299478e035501f
 docs/encantis.md 8d1052cb9a72b1ef
 docs/encantis.md 8d369ba12325e2ff
 docs/encantis.md 8de0e6533235822f
+docs/encantis.md 8e02e0df7621d286
 docs/encantis.md 8e634f6479e0251a
 docs/encantis.md 8edbbf664915ffcb
 docs/encantis.md 8f5de1b52ebd6c3c
@@ -267,6 +277,7 @@ docs/encantis.md 9592fd13ad9f4987
 docs/encantis.md 9637516280a329ee
 docs/encantis.md 965f22880e8feab8
 docs/encantis.md 974a54e1d1d5d7e7
+docs/encantis.md 97aaa4ba65bc6e37
 docs/encantis.md 980fbf4cf28d44e5
 docs/encantis.md 981a3e00438210a0
 docs/encantis.md 988757395fe5efba
@@ -284,9 +295,11 @@ docs/encantis.md a18e1c041461ca1f
 docs/encantis.md a32c6f2b1d28ccc3
 docs/encantis.md a3a1f79c250cd805
 docs/encantis.md a3c44db597892db5
+docs/encantis.md a44a0d546091061a
 docs/encantis.md a544969a5d262bdc
 docs/encantis.md a57802e8dc7f3944
 docs/encantis.md a61f5b7fe3dcf6ba
+docs/encantis.md a6836c200f3631ac
 docs/encantis.md a78830855d7cb5b7
 docs/encantis.md a7c8e0fa2e44545e
 docs/encantis.md a8673882d705a27b
@@ -302,6 +315,7 @@ docs/encantis.md aaa9046045c01b88
 docs/encantis.md acc922796dcbc44e
 docs/encantis.md ad426c5b43d7cecc
 docs/encantis.md ad9861cae07111e0
+docs/encantis.md aec73958a8cf3faf
 docs/encantis.md aeedc67234d517e7
 docs/encantis.md af1a8c011add97f2
 docs/encantis.md af7a95510b363728
@@ -403,6 +417,7 @@ docs/encantis.md f3cec6ae62fc8d0f
 docs/encantis.md f3da71f79b9e19a4
 docs/encantis.md f40c137c5587d010
 docs/encantis.md f43ae77392af543f
+docs/encantis.md f46880f1d7ea7a4d
 docs/encantis.md f49f7bc03a2b5dbe
 docs/encantis.md f656f6cb3558e022
 docs/encantis.md f7f4c52af39c0e07
@@ -459,12 +474,14 @@ learn/values.md b0adc9ed91efd4c1
 learn/values.md d400a2ff399da2bb
 learn/values.md fa30d0d83ec94f63
 learn/values.md ffeba7d5839da794
+learn/wasm.md 09671081b08dc22d
 learn/wasm.md 0aaeaa0ec9eafcc0
 learn/wasm.md 16f1b092144d04b7
 learn/wasm.md 21a4134ab080839d
 learn/wasm.md 29ec7862857bda55
 learn/wasm.md 2b8177cc7caf6919
 learn/wasm.md 3aff7034b81b68a2
+learn/wasm.md 4f2440135be85c87
 learn/wasm.md 6f3137d5b1472d53
 learn/wasm.md 7ee8c4dd05299369
 learn/wasm.md 834db3904605a297
@@ -487,6 +504,7 @@ spec/checks.md 0afe24e458aa1a35
 spec/checks.md 0b42244dc57162b3
 spec/checks.md 0c5c9fdf720d27f1
 spec/checks.md 0c74c1c64de800ef
+spec/checks.md 0cbd2fd33bab696c
 spec/checks.md 0ce5713e46c2ae78
 spec/checks.md 0d8c413a2824bb26
 spec/checks.md 0e281f46a9b403ba
@@ -574,6 +592,7 @@ spec/checks.md 8bf107be00a6ac8d
 spec/checks.md 8e6893765f7fb8d9
 spec/checks.md 8e8660f697fb39d0
 spec/checks.md 8ea23a8a1d22851d
+spec/checks.md 8f1556b259fbd2db
 spec/checks.md 917ec6857a60bb8b
 spec/checks.md 91b72cc786c3a7e5
 spec/checks.md 9226ddfa11ad13c5
@@ -592,6 +611,7 @@ spec/checks.md a0aa0d282e5fb35a
 spec/checks.md a2da626fc08b8f21
 spec/checks.md a3c4e9cc914d33f9
 spec/checks.md a3cc312f23a33edf
+spec/checks.md a5168d92783db4d3
 spec/checks.md a864b2d7c163d901
 spec/checks.md aa68364fd41186a9
 spec/checks.md ab35c27c4ce9bb43
@@ -602,6 +622,7 @@ spec/checks.md af97bf0682b00544
 spec/checks.md b3b170d0aac797b4
 spec/checks.md b40bace90193fec5
 spec/checks.md b918b22d3d9991aa
+spec/checks.md ba607957ad3e74c5
 spec/checks.md ba8555ac6e35b238
 spec/checks.md bbcd10ea45b6187f
 spec/checks.md bd30ddad52f0b449
@@ -634,6 +655,7 @@ spec/checks.md e6bd1eb75903724c
 spec/checks.md e731dc22747de7e0
 spec/checks.md ed0937f2d2068143
 spec/checks.md ed492de21252f257
+spec/checks.md ef96b37915c1b86a
 spec/checks.md f14c5e86e45308e3
 spec/checks.md f34ad9655183b011
 spec/checks.md f3a6456e505343e3
@@ -1820,6 +1842,7 @@ spec/ranges.md 7bd1c433464eebc4
 spec/ranges.md 7bdfa794c9c84202
 spec/ranges.md 7dac3ff5222253d9
 spec/ranges.md 7e4394b829a5888d
+spec/ranges.md 7e7bf1f20022e087
 spec/ranges.md 7fdfb089d51d0798
 spec/ranges.md 81d46eca2bc7165f
 spec/ranges.md 82719ed0265097e5
@@ -2585,6 +2608,7 @@ spec/scalars.md d208d8efe9ef462f
 spec/scalars.md d20cd498ba85523b
 spec/scalars.md d247dbc3fa17e5cf
 spec/scalars.md d2c078008d83159e
+spec/scalars.md d2e9f9ab7ae1e631
 spec/scalars.md d30eb0eaf205ae1b
 spec/scalars.md d348cc0660001584
 spec/scalars.md d3b516a17f9d51dd
@@ -2998,6 +3022,7 @@ spec/values.md 1962efe76e667b4d
 spec/values.md 19aa67be5391d1fd
 spec/values.md 19bb74f9398b8f22
 spec/values.md 19e54f99e0415f55
+spec/values.md 19e5a141f107c0ea
 spec/values.md 1a778da99af0046f
 spec/values.md 1a86904383c91e25
 spec/values.md 1ae4eb38c7ee03bc
@@ -4095,3 +4120,18 @@ spec/values.md ff1905506922247c
 spec/values.md ff2182585e658b30
 spec/values.md ff46ac3fafb95d03
 spec/values.md ffe9c6057081474a
+spec/views.md 073689fce3a79d65
+spec/views.md 2a6012cc60a20827
+spec/views.md 3732d802ac9b853f
+spec/views.md 3a9f72ff47ba868f
+spec/views.md 3bcf236939da3bfe
+spec/views.md 3e279876795800fd
+spec/views.md 5e55746c122f7585
+spec/views.md 61a9b114664cd143
+spec/views.md 81c1f0d61e71bce8
+spec/views.md ad5b376d5e36cb2e
+spec/views.md b0c94d3762fdc680
+spec/views.md b2e2aec9a00c04d5
+spec/views.md d3eda7f956080049
+spec/views.md f23d847c1f2057d7
+spec/views.md fd4d982017834055

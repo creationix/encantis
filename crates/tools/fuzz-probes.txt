@@ -7190,3 +7190,391 @@ func f37() -> u32 { let v = &[nothing()]  return v.len }
 func f38() -> u32 { let v = &nothing()  return 1 }
 func f39() -> u32 { let v = [nothing(); 2]  return v.len }
 func f40() -> u32 { let v = &(nothing(), nothing())  return 1 }
+--- view-errors
+type Pt = (x: i32, y: i32)
+type Flag = (on: bool, n: u8)
+type Row = (cells: [4]u8, n: u32, b: bool)
+data buf = mut [1:u8, 2, 3, 4, 5, 6, 7, 8]
+data sl: []mut u8 = mut [1, 2, 3, 4, 5, 6, 7]
+data z: *[!]u8 = "ada"
+data bl = mut [true, false]
+global g: u32 = 4
+func e1(p: *[8]u8) -> u32 => view(u32).len
+func e2(p: *[8]u8) -> u32 => view(p, p).len
+func e3(p: *[8]u8) -> u32 => p.view(u32).len
+func e4(p: *[8]u8) -> u32 => view(u32, 5).len
+func e5(p: *[8]u8, x: u32) -> u32 => view(u32, x).len
+func e6(x: u32) -> u8 => (x + 1).u8
+func e7(x: u64) -> u8 => x.u8
+func e8(x: u64) -> u32 => x.f32
+func e9(x: f32) -> u32 => x.f32
+func e10(x: bool) -> u32 => x.u8
+func e11(x: (u32, u32)) -> u32 => x.u8
+func e12(x: [4]u8) -> u32 => x.u32
+func e13() -> u32 => 5.u8
+func e14(p: *Row) -> u32 => p.n.u8
+func e15(p: *Row) -> u32 => p.cells.u32[0]
+func e16(p: *mut Row) { p.u32[0] = 1 }
+func e17(p: *mut Row) { p.cells.u32[0] = 1 }
+func e18(p: *Row) -> u32 => p.u32[3]
+func e19(p: *Row) -> u32 => p.bool[3]
+func e20() { bl.u8[0] = 1 }
+func e21() -> u32 => view(Row, buf).len
+func e23() -> u32 => view((u32, u8), buf)[1].0
+func e24() -> u32 => view([4]u8, buf)[1][0]
+func e25() -> u32 => view(u32#4, buf)[1]
+func e26() -> u32 => view(*u8, buf)[1]
+func e27() -> u32 => view(Nope, buf)[1]
+func e28() -> u32 => view((), buf).len
+func e29() -> u32 => buf.u8(3)
+func e30() -> u32 => buf.u32
+func e31() -> u32 => cstr_len()
+func e32() -> u32 => cstr_len(buf)
+func e33() -> u32 => cstr_len("abc")
+func e34() -> u32 => cstr_len(sl)
+func e35() -> u32 => cstr(g).len
+func e36() -> u32 => cstr(z)
+func e37() -> u32 => cstr(z)[0]
+func e38() -> u32 => z.cstr().len + z.cstr_len()
+func e39() -> u32 => cstr_len(z: 1)
+func e40() -> u32 => cstr_len(nope)
+func e41() -> u32 => view(u32, nope).len
+func e42() -> u32 => nope.u32.len
+func e43() -> u32 => view(nope, buf).len
+func e44() -> u32 => z.u32.len
+func e45() -> u32 => view(u32, z).len
+func e46() { buf.u32 = 5 }
+func e47() { sl.u32.len = 1 }
+func e49() { sl.u32.ptr = 1 }
+func e50() { buf.u32.len = 1 }
+func e51() { g.u8 = 1 }
+func e52() { sl.u16 += 1 }
+func e53() -> u32 => (&[1, 2]).u8[0]
+func e54() -> u32 => (&[1, 2]).u8[8]
+func e55() -> u32 => "abcd".u32[0]
+func e56() -> u32 => "abcd".u32[1]
+func e57() -> u32 => view(u32, "abcdefgh")[1]
+func e58() -> u32 => [1:u8, 2, 3, 4].u32[0]
+func e59() -> u32 => (&5:u32).u8[4]
+func e60(p: [*]Row) -> u32 => p.u8[400]
+func e61(p: [*]mut bool) { p.u8[400] = 1 }
+func e62(p: [*]mut u16) { p.u8[400] = 1 }
+func e63(s: []u8) -> u32 => s.u32[0]
+func e65(s: []u8) -> u32 { return 0 when s.len < 8  return s.u32[1] }
+func e66(s: []u8, i: u32) -> u32 { return 0 when i >= s.len  return s.u32[i] }
+func e67(s: []u8, i: u32) -> u32 { return 0 when i >= s.u32.len  return s.u32[i] }
+func e68(p: *()) -> u32 => p.u8.len
+func e69(s: []()) -> u32 => s.u8.len
+func e70(s: []*u8) -> u32 => s.u8.len
+func e71(s: []mut *u8) { s.u8[..1] = 0 }
+func e72(s: []mut u32) { s.u8[..1] = 0 }
+func e73(p: *mut [2]u32) { p.u8[..1] = 0 }
+func e74(p: *mut [2]u32) { p.u8[..9] = 0 }
+func e75(p: *mut [2]u32) { p.u8 = 0 }
+func e77(p: *[2]u32) { p.u8[3] = 0 }
+func e78(p: *Row) -> u32 => p.nope.u8
+--- view-forms
+type Pt = (x: i32, y: i32)
+type Row = (cells: [4]u8, n: u32, b: bool)
+type Big = (a: [3]u8, b: u16)
+data buf = mut [1:u8, 2, 3, 4, 5, 6, 7, 8]
+data sl: []mut u8 = mut [1, 2, 3, 4, 5, 6, 7, 8, 9]
+data z: *[!]u8 = "ada"
+data zw: *[!]u16 = [1, 2, 3]
+data zl: *[!]u64 = [1, 2]
+data rows = mut [[1:u8, 2, 3, 4], [5, 6, 7, 8]]
+data pts = mut [Pt(1, 2), Pt(3, 4)]
+global gs: []u8 = buf[..4]
+global gv: []u16 = buf.u16
+global gw: []u32 = view(u32, sl)
+global gn: u32 = sl.u32.len
+global gz: u32 = buf.u16.len
+global ga: u32 = 0
+func inc() -> u32 { ga += 1  return ga }
+func sla() -> []u8 { ga += 1  return buf[..5] }
+func g_1(p: *[8]u8) -> u32 => p.u32[1]
+func g_2(p: *mut [8]u8) { p.u32[1] = 0x01020304 }
+func g_3(p: *mut [8]u8, i: u32) { p.u16[i & 3] += 1 }
+func g_4(s: []u8) -> []u32 => s.u32
+func g_5(s: []u8) -> u32 => s.u32.len
+func g_6(s: []u8) -> u32 => (s.u32.ptr as u32)
+func g_7(s: []u32) -> []u8 => s.u8
+func g_8(s: []Pt) -> []i32 => s.i32
+func g_9(s: []Big) -> []Pt => view(Pt, s)
+func h_1(s: []u8) -> u32 { let v = s.u32  return v.len + v.len }
+func h_2(s: []u8) { gw = s.u32 }
+func h_3(s: []u8) -> (total: u32) { total = 0  for x in s.u32 { total += x } }
+func h_4(s: []u8) -> (total: u32) { total = 0  for i, x in s.u32 { total += x * i } }
+func h_5(s: []u8) -> (total: u32) { total = 0  for i in s.u32.len { total += s.u32[i] } }
+func h_6() -> []u32 => sla().u32
+func h_7() -> u32 => sla().u32.len
+func h_8() -> u32 => view(u16, sla()).len
+func h_9(s: [*]u8) -> [*]u32 => s.u32
+func i_1(s: [*]u8, i: u32) -> u32 => s.u32[i]
+func i_2(s: [*]u8, n: u32) -> []u32 => s.u32[..n]
+func i_3() -> u32 => sl.u32.len
+func i_4() -> u32 => sl[..5].u32.len
+func i_5() -> u32 => sl[1..].u16[3]
+func i_6() -> []u16 => sl[1..].u16
+func i_7() -> u32 => rows[1].u16[1]
+func i_8(i: u32) -> u32 => rows[i & 1].u16[1]
+func i_9(p: *Row) -> u32 => p.cells.u32[0]
+func j_1(p: *mut Row) { p.cells.u32[0] = 7 }
+func j_2(p: *Row) -> u32 => p.cells.u16.len
+func j_3() -> u32 => (&5:u32).u8[1]
+func j_4() -> u32 => "abcd".u32[0]
+func j_5() -> u32 => view(u32, &[1:u8, 2, 3, 4])[0]
+func j_6() -> f32 => pts.f32[1]
+func j_7() -> i32 => view((i32, i32), buf)[0].1
+func j_8() -> i32 => view((at: Pt), buf)[0].at.y
+func j_9() -> u32 => view([2]u16, buf)[1][1]
+func k_1() -> u32 => cstr_len(z)
+func k_2() -> []u8 => cstr(z)
+func k_3() -> u32 => cstr(z).len
+func k_4() -> u32 => cstr_len(zw) + cstr_len(zl)
+func k_5() -> []u64 => cstr(zl)
+func k_6(q: *[!]u8) -> (total: u32) { total = 0  for c in cstr(q) { total += c } }
+func k_7(q: *[!]u8) -> []u8 => q.cstr()
+func k_8(q: *[!]u8) -> u32 => q.cstr_len()
+func k_9() { buf.u32[..] = 0 }
+func l_1() { buf.u32[1..] = 5 }
+func l_2() { buf.u32[..] = &[1, 2] }
+func l_3() { buf[..4] = pts.u8[4..8] }
+func l_4(s: []mut u8) { s.u32[..] = 0 }
+func l_5(s: []mut u8, n: u32) { return when n > s.u32.len  s.u32[..n] = n }
+func l_6(s: []u8) -> u32 => s.view_it()
+func view_it(s: []u8) -> u32 => s.u32.len
+func l_7() -> u32 => buf[2..6].u16.len
+func l_8(p: *[3]u8) -> u32 => p.u16.len
+func l_9(p: *[3]u8) -> u32 => p.u16[0] + p.u8.u16.len
+func m_1(p: *[1]u8) -> u32 => p.u16.len
+func m_2() -> []u8 { let v = cstr(z)  return v }
+func m_3() -> u32 { let v = view(u32, buf)  return v[0] }
+func m_4(s: []u8) -> u32 { let t = (s.u32, 1:u32)  return t.0.len + t.1 }
+func m_5(s: []u8) -> u32 { let (a, b) = (s.u32, 1:u32)  return a.len + b }
+func m_6(c: bool, s: []u8) -> []u32 => if c { s.u32 } else { s[..0].u32 }
+func m_7(c: bool, s: []u8) -> []u32 => if c { s.u32 } else { view(u32, s) }
+func m_8(s: []u8) -> u32 => s.u32[inc()] ?? 0
+func m_9(s: []u8) -> u32 { let k = [s.u32, s.u32]  return k[0].len }
+data vd: [][]u16 = [buf.u16, sl.u16]
+data ve: *(a: []u32, b: u32) = (buf.u32, sl.u32.len)
+func n_1() -> u32 => vd[1].len + ve.a.len
+--- view-proofs
+type Pt = (x: i32, y: i32)
+type Row = (cells: [4]u8, n: u32, b: bool)
+type Count = u32
+type Few = u32#8
+type Node = (v: u32, next: [*]Node)
+type E = ()
+data buf = mut [0:u8; 12]
+data z: *[!]u8 = "ada"
+func t_1() -> u32 => view((u32), buf)[2]
+func t_2() -> u32 => view(((u32)), buf)[3]
+func t_3() -> u32 => view((u32, u32), buf).len
+func t_4() -> u32 => view((a: u32, b: u16), buf)[0].b
+func t_5() -> u32 => view((a: u32, a: u16), buf)[0].a
+func t_6() -> u32 => view([4]u8, buf)[0][5]
+func t_7() -> u32 => view([4](a: u8), buf)[0][3].a
+func t_8() -> u32 => view(Count, buf)[2]
+func t_9() -> u32 => view(Few, buf)[2]
+func u_1() -> u32 => view(Node, buf).len
+func u_2() -> u32 => view(E, buf).len
+func u_3() -> u32 => view([0]u8, buf).len
+func u_4() -> u32 => view([]u8, buf).len
+func u_5() -> u32 => view(*[4]u8, buf).len
+func u_6() -> u32 => view(bool, buf).len
+func u_7() -> u32 => view((u8, bool), buf).len
+func u_8() -> u32 => view((u8, nope), buf).len
+func u_9() -> u32 => view((u8, 5), buf).len
+func v_1() -> u32 => view(5, buf).len
+func v_2() -> u32 => view("u8", buf).len
+func v_3(u: u32) -> u32 => view(u, buf).len
+func v_4() -> u32 => view([u8], buf).len
+func v_5() -> u32 => view([4], buf).len
+func v_6() -> u32 => view(buf, u8).len
+func v_7() -> u32 => view(T: u32, buf).len
+func v_8() -> u32 => view(u32, p: buf).len
+func v_9() -> u32 => view(u32, buf, 3).len
+func w_1() -> u32 => view().len
+func w_2() -> u32 => view(u32, buf[..5]).len
+func w_3() -> u32 => view(u32, buf[..5])[1]
+func w_4() -> u32 => view(u32, buf[..13]).len
+func w_5(p: [*]u8) -> u32 => view(u32, p[..5])[1]
+func w_6(p: [*]u8) -> u32 => view(u32, p[..9])[1]
+func w_7() -> u32 => view(u32, view(u8, view(u64, buf)))[1]
+func w_8() -> u32 => view(u32, view(u8, view(u64, buf)))[2]
+func w_9() -> u32 => buf.u64.u32[2]
+func x_1(p: *Node) -> u32 => p.u32.len
+func x_2(p: []Node) -> u32 => p.u32.len
+func x_3(p: *[]u8) -> u32 => p.u32.len
+func x_4(p: **u32) -> u32 => p.u32.len
+func x_5(p: *mut *u32) { p.u32[0] = 0 }
+func x_6(p: *mut Pt) { p.u32[0] = 0 }
+func x_7(p: *mut Row) { p.u32[0] = 0 }
+func x_8(p: *mut Row) { p.cells.u32[0] = 0 }
+func x_9(p: *mut Row) { p.n.u32[0] = 0 }
+func y_3(p: *mut Row) -> u32 => (&p.b).u8[0]
+func y_5(p: []u32#8) -> u32 => p.u8.len
+func y_6(p: []mut u32#8) { p.u8[..0] = 0 }
+func y_7(n: u32) -> u32 { let v = buf[..n & 7]  return v.u8.len }
+func y_8(n: u32) -> u32 { let k = 8:u32  let v = buf[..k]  return v.u32[1] }
+func y_9(n: u32) -> u32 { let k = 8:u32  let v = buf[..k]  return v.u32[2] }
+func z_1(s: []u8) -> u32 { return 0 when s.len != 8  return s.u32[1] }
+func z_2(s: []u32, i: u32) -> u32 { return 0 when i >= s.len  return s.u8[i] }
+func z_3(s: []u8, i: u32) -> u32 { return 0 when i >= s.len  return s.u8[i] }
+func z_4(s: []u8, i: u32) -> u32 { return 0 when i >= s.len  return s.i8[i] as u32 }
+func z_5(s: []u32, i: u32) -> u32 { return 0 when i >= s.len  return s.i32[i] as u32 }
+func z_6(s: []u8, i: u32) -> u32 { let v = s.u32  return 0 when i >= v.len  return v[i] + s.u32[i] }
+func z_7(s: []u8, i: u32) -> u32 { return 0 when i >= s.u32.len  return s.i32[i] as u32 }
+func z_8(s: []u8, i: u32) -> u32 { return 0 when i >= s.u32.len  return view(u32, s)[i] }
+func z_9(s: []u8, i: u32) -> u32 { return 0 when i >= s.u32.len  return view((u16, u16), s)[i].0 }
+func a_1(s: []mut u8, i: u32) -> u32 { return 0 when i >= s.u32.len  s[..1] = 1  return s.u32[i] }
+func a_2(s: []mut u8, i: u32) -> u32 { return 0 when i >= s.u32.len  s = buf  return s.u32[i] }
+func a_3(s: []mut u8, i: u32) -> u32 { return 0 when i >= s.u32.len  s.len = 3  return s.u32[i] }
+func a_4(s: *mut (v: []u8), i: u32) -> u32 { return 0 when i >= s.v.u32.len  return s.v.u32[i] }
+func a_5(s: *mut (v: []u8), i: u32) -> u32 { return 0 when i >= s.v.u32.len  buf[0] = 1  return s.v.u32[i] }
+func a_6(s: *mut (v: []u8), i: u32) -> u32 { return 0 when i >= s.v.u32.len  s.v = buf  return s.v.u32[i] }
+func a_7(s: []u8) -> u32 { return 0 when s.u32.len == 0  return s.u32[s.u32.len - 1] }
+func a_8(s: []u8, n: u32) -> []u32 { assert n <= s.u32.len  return s.u32[..n] }
+func a_9(s: []u8, n: u32) -> []u32 { assert n <= s.u32.len  return s.u32[n..] }
+func b_1(s: []u8, t: []u8, i: u32) -> u32 { return 0 when s.len != t.len || i >= s.u32.len  return t.u32[i] }
+func b_2(s: []u8, i: u32) -> u32 { return 0 when i >= cstr(z).len  return cstr(z)[i] }
+func b_3(q: *[!]u8, i: u32) -> u32 { let v = cstr(q)  return 0 when i >= v.len  return v[i] }
+func b_4(q: *[!]u8, i: u32) -> u32 { return 0 when i >= cstr_len(q)  return cstr(q)[i] }
+func b_6() -> u32 { let k = [0:u8; buf.u32.len]  return k.len }
+func b_7() -> u32 { let k = [0:u8; view(u64, buf).len]  return k.len }
+func b_8() -> u32#4 => buf.u32.len
+func b_9(i: u32#3) -> u32 => buf.u32[i]
+func c_1(i: u32#4) -> u32 => buf.u32[i]
+func c_2() -> (n: u32) { n = 0  for i in buf.u32.len { n += buf.u32[i] } }
+func c_3() -> (n: u32) { n = 0  let v = buf[..9]  for i in v.u32.len { n += v.u32[i] } }
+--- view-places
+type Pt = (x: i32, y: i32)
+type Row = (cells: [4]u8, n: u32, b: bool)
+data buf = mut [0:u8; 12]
+data z: *[!]u8 = "ada"
+global g: []mut u8 = buf[..4]
+func wr() -> u32 { buf[0] += 1  return buf[0] }
+func a_1(s: []u8, i: u32) -> u32 { return 0 when i >= s.u32.len  for k in 3 { s = buf }  return s.u32[i] }
+func a_2(s: []u8, i: u32) -> u32 { return 0 when i >= s.u32.len  i += 1  return s.u32[i] }
+func a_3(s: []u8, i: u32) -> u32 { return 0 when i >= s.u32.len  for k in 3 { i += s.u32[i]  } return s.u32[i] }
+func a_4(s: *mut (v: []u8), i: u32) -> u32 { return 0 when i >= s.v.u32.len  let n = wr()  return s.v.u32[i] }
+func a_6(s: *mut (v: []u8), i: u32) -> u32 { let v = s.v  return 0 when i >= v.u32.len  let n = wr()  return v.u32[i] }
+func a_7(i: u32) -> u32 { return 0 when i >= g.u32.len  return g.u32[i] }
+func a_8(i: u32) -> u32 { let v = g.u32  return 0 when i >= v.len  g = buf  return v[i] }
+func a_9(s: []u8, i: u32) -> u32 { return 0 when i >= s.u32.len  return s.u32[wr()] }
+func b_1(s: []u8, i: u32) -> u32 { return 0 when i >= s.u32.len  return s.u32[i] + s.u32[(wr(), i).1] }
+func b_2(s: []u8) -> u32 { return 0 when s.u32.len < 3  return s.u32[2] }
+func b_3(s: []u8) -> u32 { return 0 when s.u32.len < 3  return s.u32[3] }
+func b_4(s: []u8) -> u32 { return 0 when s.u32.len < 3  return s.u32[..3].len }
+func b_5(s: []mut u8) { return when s.u32.len < 3  s.u32[..3] = 4 }
+func b_6(s: []mut u8) { return when s.u32.len < 3  s.u32[..3] = buf.u32 }
+func b_7(s: []mut u8) { return when s.u32.len != 3  s.u32[..] = buf.u32 }
+func b_8(s: []mut u8, t: []u8) { return when s.u32.len != t.u32.len  s.u32[..] = t.u32 }
+func b_9(s: []mut u8, t: []u8) { return when s.len != t.len  s.u32[..] = t.u32 }
+func c_1(s: []mut u8, t: []u8) { s.u32[..] = t.u32 }
+func c_2(s: []mut u8, t: []u8) { s.u32[..] = t.u8 }
+func c_3(s: []mut u8, t: []u8) { s[..].u32[..] = 1 }
+func c_4(s: []mut u8, t: [*]u8) { s.u32[..] = t.u32 }
+func c_5(p: *mut [4]u32) { p.u8[..] = 1 }
+func c_6(p: *mut [4]u32) { p.u8[2..6] = 1 }
+func c_7(p: *mut [4]u32) { p.u8[2..6] = p.u8[4..8] }
+func c_8(p: *mut [4]u32, i: u32) { p.u8[i & 7] = 1 }
+func c_9(p: *mut Pt) { p.i32[0] = 1 }
+func d_1(p: *mut Pt) { p.u8[..] = 0 }
+func d_2(p: *Row) -> u32 => p.n.u8
+func d_3(p: *Row) -> u32 => (&p.n).u8[3]
+func d_4(x: u32) -> u32 { let p = &x  return p.u8[1] }
+func d_5(x: u32) -> u32 { let p = &[x, x]  return p.u8[1] + p.u16[1] }
+func d_6(x: u64) -> u32 => (&[x, 1]).u8[9]
+func d_7(p: *u64) -> u64 => p.f64[0] as u64
+func d_8(p: *f64) -> u64 => p.u64[0]
+func d_9(p: *f64) -> u32 => p.u32[1] >> 20
+func e_1(p: *[3]f32) -> (f32, f32, f32) => view((f32, f32, f32), p)[0]
+func e_2(p: *[3]f32) -> f32 => view((x: f32, y: f32, z: f32), p)[0].y
+func e_6(s: []mut f32) { let v = view((x: f32, y: f32, z: f32), s)  return when v.len < 3  v[1].y = 2.0 }
+func e_8(s: []f32) -> (t: f32) { t = 0.0  for p in view((x: f32, y: f32, z: f32), s) { t += p.y } }
+func e_9(s: []f32) -> (t: f32) { t = 0.0  for i, p in view((x: f32, y: f32, z: f32), s) { t += p.y } }
+func f_1(s: []u8, i: u32) -> u32 => s.u32[i] ?? 7
+func f_2(i: u32) -> u32 => buf.u32[i] ?? 7
+func f_3(s: []u8) -> []u32 => s.u32 ?? s.u32
+func f_4(s: []u8, i: u32) -> u32 => (s.u32[i] ?? 7) + (view(u16, s)[i] ?? 7)
+func f_5(p: [*]u8) -> [*]i64 => view(i64, p)
+func f_6(p: [*]u8) -> u32 => p.u32.len
+func f_7(p: [*]mut u8) { p.u32[..5] = 7 }
+func f_8(p: [*]mut u8, n: u32) { p.u32[..n] = 0 }
+func g_2(p: *mut [8]u8) -> u32 { p.f32[0] = 1.5  return p.u32[0] }
+func g_3(p: *mut [8]u8) -> i32 { p.i16[0] = -1  return p.i16[0] + p.i8[1] }
+func g_4(p: *mut [8]u8) -> u32 { p.u8[0] = 300  return 0 }
+func g_5(p: *mut [8]u8) -> u32 { p.u32 += 1  return 0 }
+func g_7(p: *mut [8]u8) -> u32 { p.u32.* = 1  return p.u32.*[0] }
+func g_8(p: *mut [8]u8) -> u32 { let v = p.u32.*  return v[0] + v[1] }
+func g_9(p: *mut [8]u8) -> [2]u32 => p.u32.*
+func h_1(p: *mut [8]u8) -> [*]u32 => p.u32.ptr
+func h_2(p: *mut [8]u8) -> []u32 => p.u32
+func h_3(p: *mut [8]u8) -> *mut [8]i8 => p.i8
+func h_4(p: *mut [8]u8) -> *mut Pt => p.i32 as *mut Pt
+func h_5(p: *mut [8]u8) -> *mut [2]u32 => p.i32
+--- calls-of-values
+type P = (a: u32, b: u32)
+data buf = [1:u8, 2, 3, 4]
+func f(x: u32) -> u32 => x
+func a1(x: u32) -> u32 => (f)(x)
+func a2(x: u32) -> u32 => f(x)(x)
+func a3(x: u32) -> u32 => buf[0](x)
+func a4(x: u32) -> u32 => 5(x)
+func a7(x: u32) -> u32 => buf.u8(nope)
+func a8(x: u32) -> u32 => (x)(x)
+func a9(x: (u32, u32)) -> u32 => x.0(x)
+func b1(x: *u32) -> u32 => x.*(x)
+func b2(x: u32) -> u32 => (-x)(x)
+func b3(x: u32) -> u32 => [1, 2](x)
+func b4(x: u32) -> u32 => (1, 2)(x)
+func b5(x: u32) -> u32 => "ab"(x)
+func b6(x: u32) -> u32 => (nope)(x)
+func b7(x: u32) -> u32 => (x + 1.0)(x)
+func b8(x: u32) { f(x)(x) }
+func b9(x: u32) -> u32 => (min)(x, x)
+func c1(x: u32) -> u32 => buf.u8.len(x)
+func c2(x: u32) -> u32 => (if x > 1 { x } else { 2 })(x)
+func c3(x: u32) -> u32 => 1.5(x)
+func c4(x: u32) -> u32 => buf.len(x)
+--- calls-of-members
+type P = (a: u32, b: u32)
+data ps = [(a: 1:u32, b: 2:u32), (a: 3, b: 4)]
+data z: *[!]u8 = "abc"
+func a(p: P, x: u32) -> u32 => p.b + x
+func b(p: *P, x: u32) -> u32 => p.b + x
+func len(s: []u8) -> u32 => s.len
+func ptr(s: []u8) -> u32 => s.len
+func c1(p: *P) -> u32 => p.a(1)
+func c2(p: *P) -> u32 => p.b(1)
+func c3(s: []u8) -> u32 => s.len()
+func c4(s: []u8) -> u32 => s.ptr(1)
+func c5(s: [*]u8) -> u32 => s.ptr(1)
+func c6(s: [*]u8) -> u32 => s.len(1)
+func c7() -> u32 => z.ptr(1)
+func c9(p: *[4]u8) -> u32 => p.len()
+func d1(p: *[4]u8) -> u32 => p.ptr()
+func d2(p: *[]u8) -> u32 => p.len()
+func d3(p: *[]u8) -> u32 => p.ptr()
+func d4(s: [4]u8) -> u32 => s.len()
+func d5(p: *u32) -> u32 => p.len()
+func d6(p: **P) -> u32 => p.a(1)
+func d7() -> u32 => ps[1].a(1)
+func d8() -> u32 => ps.a(1)
+func d9(q: *(p: *P)) -> u32 => q.p.a(1)
+func e1(q: *P) -> u32 => q.nope(1)
+func e2(p: P) -> u32 => p.a(1)
+--- below-zero
+data buf = mut [0:u8; 12]
+func a1(i: u32) -> u8 { let s2: []u8 = buf[..0]  return 0 when i >= s2.len  return buf[i] }
+func a2(i: u32) -> u8 { let s2: []u8 = buf[..3]  return 0 when i >= s2.u32.len  return buf[i] }
+func a3(i: u32) -> u8 { let n = 0:u32  return 0 when i >= n  return buf[i] }
+func a4(i: u32) -> u8 { return 0 when i >= 0  return buf[i] }
+func a5(i: u32) -> u8 { return 0 when i >= buf[..3].u32.len  return buf[i] }
+func a6(i: u32) -> u8 { let s2: []u8 = buf[..5]  return 0 when i >= s2.u32.len  return buf[i] }
+func a7(i: u32) -> u8 { let s2: []u8 = buf[..5]  let v = s2.u32  return 0 when i >= v.len  return s2[i] }
+func a8(i: u32) -> u8 { let s2: []u8 = buf[..5]  let v = s2.u32  return 0 when i >= s2.u32.len  return s2[i] + v[i] as u8 }
+func a9(i: u32) -> u8 { let s2: []u8 = buf[..0]  let v = buf[..3]  return 0 when i >= s2.len  return v[i] }
+func b1(i: u32) -> u8 { let s2: []u8 = buf[..5]  let v = buf[..3]  return 0 when i >= s2.u32.len  return v[i] }

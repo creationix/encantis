@@ -1769,7 +1769,7 @@ impl<'a> Checker<'a> {
         if let Some((id, more)) = self.static_address(&value) {
             return Some(Lay::Address(id, more));
         }
-        if matches!(value.kind, ExprKind::Range { .. }) {
+        if matches!(value.kind, ExprKind::Range { .. } | ExprKind::View { .. }) {
             if let Some(((id, more), len)) = self.static_slice(&value) {
                 return Some(Lay::Seq(vec![Lay::Address(id, more), Lay::Bytes(len.to_le_bytes().to_vec())]));
             }
@@ -1946,6 +1946,10 @@ impl<'a> Checker<'a> {
             _ => None,
         };
         match &value.kind {
+            ExprKind::View { of, from, to } => {
+                let (at, len) = self.static_slice(of)?;
+                Some((at, super::hir::viewed_length(len, *from, *to)?))
+            }
             ExprKind::Range { of, start, end, len, size } => {
                 // (what is ranged: an array at an address, or a slice that
                 // is known itself)
@@ -3145,6 +3149,20 @@ impl<'a> Checker<'a> {
         Some(super::check::Copied { of, address, write: format!("write let {name} = {text}") })
     }
 
+    /// A fixed array that lies in memory, as the `*[N]T` it is there; any
+    /// other value as it is.
+    pub(super) fn in_place(&mut self, value: Expr) -> Expr {
+        let Ty::Is(ty) = value.ty else { return value };
+        // (an element or its fallback, `a ?? b`, is a value: it has two places)
+        match (self.types().kind(ty), &value.kind) {
+            (TyKind::Array { .. }, ExprKind::At { address, .. }) if !matches!(address.kind, ExprKind::Checked { .. }) => {
+                let span = value.span;
+                self.address_of(value, span)
+            }
+            _ => value,
+        }
+    }
+
     /// What a loop walks the elements of: a slice, a pointer to an array,
     /// a terminated array, and a fixed array that lies in memory, as the
     /// `*[N]T` it is there. With the element's type, whether the elements
@@ -3153,14 +3171,7 @@ impl<'a> Checker<'a> {
         if value.is_error() {
             return (value, None);
         }
-        // (an element or its fallback, `a ?? b`, is a value: it has two places)
-        let value = match (self.types().kind(value.ty()), &value.kind) {
-            (TyKind::Array { .. }, ExprKind::At { address, .. }) if !matches!(address.kind, ExprKind::Checked { .. }) => {
-                let span = value.span;
-                self.address_of(value, span)
-            }
-            _ => value,
-        };
+        let value = self.in_place(value);
         let elements = match *self.types().kind(value.ty()) {
             TyKind::Slice { mutable, of } => Some((of, mutable, None)),
             TyKind::Terminated { elem } => Some((elem, false, None)),
@@ -3703,6 +3714,9 @@ impl<'a> Checker<'a> {
         if named || !self.reaches_memory(target) {
             return None;
         }
+        if let Some(refused) = self.view_assigned(target) {
+            return Some(refused);
+        }
         // (an element written, or a part of one, is refused another way
         // than one read: the last index on the way to what is written)
         let mut on_the_way = target;
@@ -3850,8 +3864,8 @@ impl<'a> Checker<'a> {
         let ast = self.ast;
         match &ast.expr(target).kind {
             ast::ExprKind::Paren(inner) => self.reaches_memory(*inner),
-            // (a range is of what lies in memory)
-            ast::ExprKind::Deref(_) | ast::ExprKind::Range { .. } => true,
+            // (a range is of what lies in memory, and so is a view)
+            ast::ExprKind::Deref(_) | ast::ExprKind::Range { .. } | ast::ExprKind::Pun { .. } => true,
             ast::ExprKind::Ident(name) => self.name_is_pointer(name),
             // (the address and the length of a slice in registers are two of them)
             ast::ExprKind::Field { expr, name }
@@ -3899,6 +3913,10 @@ impl<'a> Checker<'a> {
         match &ast.expr(e).kind {
             ast::ExprKind::Paren(inner) => self.part_type(*inner),
             ast::ExprKind::Ident(name) => self.variable_type(&name.text),
+            ast::ExprKind::Pun { expr, prim } => {
+                let (of, to) = (self.part_type(*expr)?, Types::primitive(&prim.text)?);
+                self.view_type(of, to)
+            }
             ast::ExprKind::Field { expr, name } => {
                 let of = self.part_type(*expr)?;
                 // (a slice's address is where its elements are)

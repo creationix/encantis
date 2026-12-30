@@ -363,7 +363,7 @@ impl Claims<'_> {
             ExprKind::If { .. } | ExprKind::Tuple { .. } | ExprKind::Repeat(..) | ExprKind::After(..) => None,
             ExprKind::Not(_) | ExprKind::Compare(..) | ExprKind::And(..) | ExprKind::Or(..) => None,
             ExprKind::Move { within: None, .. } | ExprKind::Checked { place: true, .. } => None,
-            ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Promised { .. } => None,
+            ExprKind::Offset { .. } | ExprKind::View { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Promised { .. } => None,
             ExprKind::Error | ExprKind::AtFloat => None,
         };
         if let Some(claim) = claim {
@@ -475,6 +475,7 @@ impl Claims<'_> {
                     self.given(fallback, ty);
                 }
             }
+            ExprKind::View { of, .. } => self.expr(of),
             ExprKind::Range { of, start, end, .. } => {
                 self.expr(of);
                 for bound in start.iter_mut().chain(end.iter_mut()) {
