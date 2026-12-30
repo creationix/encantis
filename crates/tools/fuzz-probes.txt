@@ -6029,3 +6029,27 @@ func f() -> u32 {
   return v[0]
 }
 global n: u32 = 4
+--- y-operand-once-min
+export func f(a: u32, b: u32, c: i64) -> i64 {
+  let x = max(min(a * 2, b * 3), c)
+  let y = min(a * 5, b * 7)
+  return x + (y to i64)
+}
+--- y-operand-once-inline
+inline func h(a: u32) -> u32 {
+  let t = a * a
+  return t + 1
+}
+export func f(a: u32, c: i64) -> i64 => max(h(a), c) + min(h(a + 1), c)
+--- y-operand-once-read
+export func f(a: u8, c: i64) -> i64 => max(a, c) + min(a + 1, c)
+--- y-operand-once-global
+global g: u16 = 7
+def k = 3
+export func f(c: i64) -> i64 => max(g, c) + min(k, c) + max(g to u32, c)
+--- zo-operand-once-part
+export func f(p: (a: u8, b: u16), c: i64) -> i64 => max(p.a, c) + min(p.b, c)
+--- zo-operand-once-picked
+export func f(v: [3]u8, c: i64, i: u32) -> i64 => max(v[1], c) + min([v[0], 2:u8][1], c)
+--- zo-operand-once-len
+export func f(v: [3]u8, c: i64) -> i64 => max(v.len, c) + min((v, 1:u8).1, c)
