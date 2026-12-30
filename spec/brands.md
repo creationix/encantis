@@ -1,0 +1,1657 @@
+# Brands
+
+Brands (reference 2.13) and the names of number types (reference 2.11), as far as a program without memory can write them, with the errors they give. The page is one compile region: a module with no `errors` block is compiled and its tests are run, and a module with one is refused with those errors.
+
+<!-- spec:begin compile -->
+
+## A brand is a type of its own
+
+`type RopeId = brand u32` declares a brand. A value of it is a value of the brand, an untyped constant, or a value made one with `as`. It is read as a number with `as`.
+
+```ents
+type RopeId = brand u32
+type CellId = brand u32
+def first = 1
+
+func rope(id: RopeId) -> u32 => id as u32
+func made(n: u32, c: CellId, r: RopeId) -> u32 {
+  let a: RopeId = 3
+  let b: RopeId = 2 * first + 1
+  return rope(r) + rope(0) + rope(a) + rope(b) + rope(n as RopeId) + rope(c as RopeId)
+}
+
+test "a brand is made of a constant, of its own brand and with as" {
+  assert made(10, 20 as CellId, 30) == 3 + 3 + 10 + 20 + 30
+  assert rope(7) == 7
+}
+```
+
+A value of another brand is no value of it, and neither is a plain number. A brand is no number.
+
+```ents
+type RopeId = brand u32
+type CellId = brand u32
+
+func rope(id: RopeId) -> u32 => id as u32
+
+export func f(n: u32, c: CellId, r: RopeId) -> u32 {
+  let a = rope(c)
+  let b = rope(n)
+  let k: u32 = r
+  return 0
+}
+```
+
+```errors
+argument 1: cannot assign CellId to RopeId
+argument 1: cannot assign u32 to RopeId
+cannot assign RopeId to u32
+```
+
+That holds for every place a value is given to: a `let`, an assignment, a result, a `return ... when`, a global.
+
+```ents
+type RopeId = brand u32
+global next: RopeId = 1
+global count: u32 = 0
+
+func f(n: u32, r: RopeId) -> RopeId {
+  let a: RopeId = n
+  r = n
+  next = n
+  count = r
+  return n when r == 1
+  return n
+}
+```
+
+```errors
+cannot assign u32 to RopeId
+cannot assign u32 to RopeId
+cannot assign u32 to RopeId
+cannot assign RopeId to u32
+cannot assign u32 to RopeId
+cannot assign u32 to RopeId
+```
+
+A field of a struct and a part of a tuple or an array are places too.
+
+```ents
+type RopeId = brand u32
+type Rope = (id: RopeId, length: u32)
+type Row = [2]RopeId
+
+func f(n: u32, r: RopeId) {
+  let a = Rope(n, 1)
+  let b: Rope = (n, 1)
+  let c: Row = [n, 2]
+  let d: (RopeId, u32) = (n, r)
+}
+```
+
+```errors
+field id: cannot assign u32 to RopeId
+cannot assign u32 to RopeId
+cannot assign u32 to RopeId
+cannot assign u32 to RopeId
+cannot assign RopeId to u32
+```
+
+An argument says which it is, and a method call's receiver that it is the receiver.
+
+```ents
+type RopeId = brand u32
+type CellId = brand u32
+func take(r: RopeId, c: CellId) -> u32 => 0
+func id(r: RopeId) -> RopeId => r
+
+func f(r: RopeId, c: CellId, n: u32) -> u32 {
+  let a = take(c, r)
+  let b = take(n, n)
+  let d = n.id()
+  return take(1, 2) + take(r, c)
+}
+```
+
+```errors
+argument 1: cannot assign CellId to RopeId
+argument 2: cannot assign RopeId to CellId
+argument 1: cannot assign u32 to RopeId
+argument 2: cannot assign u32 to CellId
+receiver: cannot assign u32 to RopeId
+```
+
+A typed constant is a typed value: only an untyped one is a value of a brand.
+
+```ents
+type RopeId = brand u32
+def three = 3
+def typed = 3:u32
+
+func f() {
+  let a: RopeId = three
+  let b: RopeId = typed
+  let c: RopeId = (5:u32)
+  let d: RopeId = three * 2
+}
+```
+
+```errors
+cannot assign u32 to RopeId
+cannot assign u32 to RopeId
+```
+
+A variable whose `let` writes no type has a type, and is no constant.
+
+```ents
+type RopeId = brand u32
+func f() {
+  let m = 5
+  let a: RopeId = m
+}
+```
+
+```errors
+cannot assign i32 to RopeId
+```
+
+A constant is a value of the brand where it is one of the type the brand is of.
+
+```ents
+type RopeId = brand u32
+func f() {
+  let a: RopeId = -1
+  let b: RopeId = 4294967296
+  let c: RopeId = 5.0
+  let d: RopeId = true
+}
+```
+
+```errors
+cannot assign int(-1) to RopeId
+cannot assign int(4294967296) to RopeId
+cannot assign float(5) to RopeId
+cannot assign bool to RopeId
+```
+
+A brand of an integer is no float, as an integer is none, and it widens to no wider integer.
+
+```ents
+type RopeId = brand u32
+func f(r: RopeId) {
+  let b: f64 = r
+  let c: u64 = r
+}
+```
+
+```errors
+an integer never becomes a float implicitly: write r to f64
+cannot assign RopeId to u64
+```
+
+A name for a brand is the brand, as any name is the type it names.
+
+```ents
+type RopeId = brand u32
+type Alias = RopeId
+
+func back(a: Alias) -> RopeId => a
+test "a name for a brand is the brand" {
+  let r: RopeId = 4
+  let a: Alias = r
+  assert back(a) == r
+  assert a == 4
+}
+```
+
+A brand of a brand is another brand. `as` reads it as the brand it is of, or as the number.
+
+```ents
+type RopeId = brand u32
+type Deep = brand RopeId
+
+func f(r: RopeId, d: Deep, n: u32) -> u32 {
+  let v = d as RopeId
+  let u = d as u32
+  let t = n as Deep
+  let s = r as Deep
+  return u + (v as u32) + (t as u32) + (s as u32)
+}
+test "a brand of a brand" {
+  assert f(1, 2, 3) == 2 + 2 + 3 + 1
+}
+```
+
+```ents
+type RopeId = brand u32
+type Deep = brand RopeId
+
+func f(r: RopeId, d: Deep) -> bool {
+  let z: Deep = r
+  let w: RopeId = d
+  return d == r
+}
+```
+
+```errors
+cannot assign RopeId to Deep
+cannot assign Deep to RopeId
+'==' cannot be applied to Deep and RopeId: a brand compares with its own brand or a constant
+```
+
+A brand is declared once, as any type is.
+
+```ents
+type RopeId = brand u32
+type RopeId = brand u64
+```
+
+```errors
+'RopeId' is already declared (first declared at 1:6)
+```
+
+## A brand costs nothing
+
+A brand is checked and then gone: a value of it is held as its type is, and the module is the one the same program has with each brand the type it is of.
+
+```ents
+type RopeId = brand u32
+type Wide = brand i64
+type Real = brand f64
+
+global next: RopeId = 1
+global made = 4 as RopeId
+
+export func bump(r: RopeId) -> RopeId {
+  next = r
+  made = next
+  next = 5
+  return made
+}
+export func wide(w: Wide, x: Real) -> i64 => w as i64 + ((x as f64) to i64)
+
+test "globals and results of a brand" {
+  assert bump(9) == 9
+  assert next == 5
+  assert wide(-3, 2.5) == -1
+}
+```
+
+A brand is the type of a parameter, a result, a variable, a field and an element.
+
+```ents
+type RopeId = brand u32
+type Rope = (id: RopeId, length: u32)
+
+func longer(a: Rope, b: Rope) -> RopeId => if a.length > b.length { a.id } else { b.id }
+func ids() -> [3]RopeId => [1, 2, 3]
+
+test "a brand in a struct and in an array" {
+  let a = Rope(7, 10)
+  let b: Rope = (id: 8, length: 20)
+  assert longer(a, b) == 8
+  let row = ids()
+  assert row[2] == 3
+  let pair = (row[0], a.id)
+  assert pair.0 == 1 && pair.1 == 7
+}
+```
+
+## A brand is compared, never computed with
+
+A brand compares with a value of its own brand or an untyped constant, with the comparisons of the type it is of. The result is a `bool`.
+
+```ents
+type RopeId = brand u32
+
+func next(r: RopeId) -> RopeId => (r as u32 + 1) as RopeId
+
+test "ids compare" {
+  let r: RopeId = 3
+  assert r == 3
+  assert 3 == r
+  assert r != 4
+  assert r < next(r)
+  assert next(r) != r
+  assert r <= r && r >= r
+  assert next(r) > 3
+}
+```
+
+No arithmetic applies to it, no bitwise operator and no shift.
+
+```ents
+type RopeId = brand u32
+func f(r: RopeId, n: u32) {
+  let a = r + 1
+  let b = r - 1
+  let c = r * r
+  let d = r / n
+  let e = r % 2
+}
+```
+
+```errors
+'+' cannot be applied to RopeId and int(1): a brand is compared, never computed with; r as u32 reads it as a number, and as RopeId makes one
+'-' cannot be applied to RopeId and int(1): a brand is compared, never computed with; r as u32 reads it as a number, and as RopeId makes one
+'*' cannot be applied to RopeId and RopeId: a brand is compared, never computed with; r as u32 reads it as a number, and as RopeId makes one
+'/' cannot be applied to RopeId and u32: a brand is compared, never computed with; r as u32 reads it as a number, and as RopeId makes one
+'%' cannot be applied to RopeId and int(2): a brand is compared, never computed with; r as u32 reads it as a number, and as RopeId makes one
+```
+
+```ents
+type RopeId = brand u32
+func f(r: RopeId, n: u32) {
+  let a = r & 1
+  let b = r | n
+  let c = r ^ r
+  let d = r << 1
+  let e = r >> 1
+  let g = r <<< 1
+  let h = r >>> 1
+}
+```
+
+```errors
+'&' cannot be applied to RopeId and int(1): a brand is compared, never computed with; r as u32 reads it as a number, and as RopeId makes one
+'|' cannot be applied to RopeId and u32: a brand is compared, never computed with; r as u32 reads it as a number, and as RopeId makes one
+'^' cannot be applied to RopeId and RopeId: a brand is compared, never computed with; r as u32 reads it as a number, and as RopeId makes one
+'<<' cannot be applied to RopeId and int(1): a brand is compared, never computed with; r as u32 reads it as a number, and as RopeId makes one
+'>>' cannot be applied to RopeId and int(1): a brand is compared, never computed with; r as u32 reads it as a number, and as RopeId makes one
+'<<<' cannot be applied to RopeId and int(1): a brand is compared, never computed with; r as u32 reads it as a number, and as RopeId makes one
+'>>>' cannot be applied to RopeId and int(1): a brand is compared, never computed with; r as u32 reads it as a number, and as RopeId makes one
+```
+
+It is no operand on the right either, and no count of a shift.
+
+```ents
+type RopeId = brand u32
+func f(r: RopeId, n: u32) {
+  let a = n + r
+  let b = 1 + r
+  let c = n << r
+  let d = 1 << r
+}
+```
+
+```errors
+'+' cannot be applied to u32 and RopeId: a brand is compared, never computed with; r as u32 reads it as a number, and as RopeId makes one
+'+' cannot be applied to int(1) and RopeId: a brand is compared, never computed with; r as u32 reads it as a number, and as RopeId makes one
+'<<' cannot be applied to u32 and RopeId: a brand is compared, never computed with; r as u32 reads it as a number, and as RopeId makes one
+'<<' cannot be applied to int(1) and RopeId: a brand is compared, never computed with; r as u32 reads it as a number, and as RopeId makes one
+```
+
+The message names the operand that is the brand as it is written.
+
+```ents
+type RopeId = brand u32
+type Pair = (a: RopeId, b: u32)
+func f(p: Pair, row: [2]RopeId, n: u32) {
+  let a = p.a + 1
+  let b = n + row[1]
+  let c = n + 1 as RopeId
+  let d = (row[0]) + 1
+}
+```
+
+```errors
+'+' cannot be applied to RopeId and int(1): a brand is compared, never computed with; p.a as u32 reads it as a number, and as RopeId makes one
+'+' cannot be applied to u32 and RopeId: a brand is compared, never computed with; (row[1]) as u32 reads it as a number, and as RopeId makes one
+'+' cannot be applied to u32 and RopeId: a brand is compared, never computed with; (1 as RopeId) as u32 reads it as a number, and as RopeId makes one
+'+' cannot be applied to RopeId and int(1): a brand is compared, never computed with; (row[0]) as u32 reads it as a number, and as RopeId makes one
+```
+
+Nor does `-`, `~` or `!`.
+
+```ents
+type RopeId = brand u32
+func f(r: RopeId) {
+  let a = -r
+  let b = ~r
+  let c = !r
+}
+```
+
+```errors
+'-' cannot be applied to RopeId: a brand is compared, never computed with
+'~' cannot be applied to RopeId: a brand is compared, never computed with
+'!' cannot be applied to RopeId: a brand is compared, never computed with
+```
+
+A compound assignment computes, so a brand takes none. What is computed is computed with the number and made a brand again.
+
+```ents
+type RopeId = brand u32
+func f(r: RopeId, n: u32) {
+  r += 1
+  r -= n
+  r *= r
+  r <<= 1
+  r >>= n
+  r &= 3
+}
+```
+
+```errors
+'+=' cannot be applied to RopeId and int(1): a brand is compared, never computed with; write r = (r as u32 + …) as RopeId
+'-=' cannot be applied to RopeId and u32: a brand is compared, never computed with; write r = (r as u32 - …) as RopeId
+'*=' cannot be applied to RopeId and RopeId: a brand is compared, never computed with; write r = (r as u32 * …) as RopeId
+'<<=' cannot be applied to RopeId and int(1): a brand is compared, never computed with; write r = (r as u32 << …) as RopeId
+'>>=' cannot be applied to RopeId and u32: a brand is compared, never computed with; write r = (r as u32 >> …) as RopeId
+'&=' cannot be applied to RopeId and int(3): a brand is compared, never computed with; write r = (r as u32 & …) as RopeId
+```
+
+```ents
+type RopeId = brand u32
+type Pair = (a: RopeId, b: u32)
+func f(p: Pair) {
+  p.a += 1
+}
+```
+
+```errors
+'+=' cannot be applied to RopeId and int(1): a brand is compared, never computed with; write p.a = (p.a as u32 + …) as RopeId
+```
+
+On the right of one a brand computes with nothing either. A count says so, and any other value is given to the variable's type.
+
+```ents
+type RopeId = brand u32
+func f(r: RopeId, n: u32) {
+  n <<= r
+  n >>>= r
+  n += r
+  n -= r
+}
+```
+
+```errors
+'<<=' cannot be applied to u32 and RopeId: a brand is compared, never computed with; r as u32 reads it as a number
+'>>>=' cannot be applied to u32 and RopeId: a brand is compared, never computed with; r as u32 reads it as a number
+cannot assign RopeId to u32
+cannot assign RopeId to u32
+```
+
+It is written with the number.
+
+```ents
+type RopeId = brand u32
+func after(r: RopeId, n: u32) -> RopeId {
+  let next = r
+  next = (next as u32 + n) as RopeId
+  return next
+}
+test "the number is computed with" {
+  assert after(3, 4) == 7
+}
+```
+
+Compared with a value of another brand it is an error.
+
+```ents
+type RopeId = brand u32
+type CellId = brand u32
+func f(r: RopeId, c: CellId) -> bool {
+  let a = r == c
+  let b = c > r
+  return a
+}
+```
+
+```errors
+'==' cannot be applied to RopeId and CellId: a brand compares with its own brand or a constant
+'>' cannot be applied to CellId and RopeId: a brand compares with its own brand or a constant
+```
+
+Compared with a typed value of another type it is an error that says how to make one of the brand: `as` where that converts the value, and `to` first where it does not.
+
+```ents
+type RopeId = brand u32
+func f(r: RopeId, n: u32, a: u8, c: i32, e: bool) -> bool {
+  let x0 = r < n
+  let x1 = r == a
+  let x2 = r == c
+  let x3 = r == e
+  let x4 = n >= r
+  return x0
+}
+```
+
+```errors
+'<' cannot be applied to RopeId and u32: a brand compares with its own brand or a constant; n as RopeId makes one
+'==' cannot be applied to RopeId and u8: a brand compares with its own brand or a constant; a as RopeId makes one
+'==' cannot be applied to RopeId and i32: a brand compares with its own brand or a constant; c as RopeId makes one
+'==' cannot be applied to RopeId and bool: a brand compares with its own brand or a constant; e as RopeId makes one
+'>=' cannot be applied to u32 and RopeId: a brand compares with its own brand or a constant; n as RopeId makes one
+```
+
+```ents
+type RopeId = brand u32
+func f(r: RopeId, b: u64, d: f64) -> bool {
+  let x1 = r == b
+  let x2 = r == d
+  let x3 = (b * 2) < r
+  return x1
+}
+```
+
+```errors
+'==' cannot be applied to RopeId and u64: a brand compares with its own brand or a constant; (b to u32) as RopeId makes one
+'==' cannot be applied to RopeId and f64: a brand compares with its own brand or a constant; (d to u32) as RopeId makes one
+'<' cannot be applied to u64 and RopeId: a brand compares with its own brand or a constant; ((b * 2) to u32) as RopeId makes one
+```
+
+```ents
+type RopeId = brand u32
+def typed = 3:u32
+func f(r: RopeId, a: u8, t: (u32, u32)) -> bool {
+  let x1 = r == (a + 1)
+  let x2 = r == t
+  let x3 = r == typed
+  return x1
+}
+```
+
+```errors
+'==' cannot be applied to RopeId and u8: a brand compares with its own brand or a constant; (a + 1) as RopeId makes one
+'==' cannot be applied to RopeId and (u32, u32): a brand compares with its own brand or a constant
+'==' cannot be applied to RopeId and u32: a brand compares with its own brand or a constant; typed as RopeId makes one
+```
+
+A constant it is compared with is one of the type it is of.
+
+```ents
+type RopeId = brand u32
+func f(r: RopeId) -> bool {
+  let a = r == -1
+  let b = r == 1.5
+  let c = r == 4294967296
+  return a
+}
+```
+
+```errors
+'==' cannot be applied to RopeId and int(-1): -1 is no u32, which RopeId is a brand of
+'==' cannot be applied to RopeId and float(1.5): 1.5 is no u32, which RopeId is a brand of
+'==' cannot be applied to RopeId and int(4294967296): 4294967296 is no u32, which RopeId is a brand of
+```
+
+A def of an untyped constant is one, and so is a constant expression.
+
+```ents
+type RopeId = brand u32
+def three = 3
+def made = 3 as RopeId
+
+func same(r: RopeId) -> bool => r == three && r == three + 0 && r == made
+test "a brand compares with a def" {
+  assert same(3)
+  assert !same(4)
+  assert made == 3
+  assert made <= made
+}
+```
+
+A comparison of a brand is a condition as any comparison is.
+
+```ents
+type RopeId = brand u32
+func count(r: RopeId) -> u32 {
+  let n: u32 = 0
+  while r < 10 {
+    r = (r as u32 + 1) as RopeId
+    n += 1
+  }
+  return if r == 10 { n } else { 0 }
+}
+test "a brand in a condition" {
+  assert count(7) == 3
+}
+```
+
+## Builtins
+
+A brand is no operand of a builtin: each computes.
+
+```ents
+type RopeId = brand u32
+type Real = brand f64
+type Wide = brand i64
+func f(r: RopeId, x: Real, w: Wide) {
+  let a = clz(r)
+  let b = ctz(r)
+  let c = popcnt(r)
+  let d = abs(w)
+  let e = sqrt(x)
+  let g = floor(x)
+}
+```
+
+```errors
+clz cannot be applied to RopeId: a brand is compared, never computed with; r as u32 reads it as a number
+ctz cannot be applied to RopeId: a brand is compared, never computed with; r as u32 reads it as a number
+popcnt cannot be applied to RopeId: a brand is compared, never computed with; r as u32 reads it as a number
+abs cannot be applied to Wide: a brand is compared, never computed with; w as i64 reads it as a number
+sqrt cannot be applied to Real: a brand is compared, never computed with; x as f64 reads it as a number
+floor cannot be applied to Real: a brand is compared, never computed with; x as f64 reads it as a number
+```
+
+`min` and `max` compare. Of values of one brand, or of one and constants, they are that brand.
+
+```ents
+type RopeId = brand u32
+func f(r: RopeId) -> u32 {
+  let a = min(r, 3)
+  let b: u32 = a
+  let c = max(r, r)
+  let d: u32 = c
+  return 0
+}
+```
+
+```errors
+cannot assign RopeId to u32
+cannot assign RopeId to u32
+```
+
+Of a brand and a typed value of another type, or of another brand, they are an error.
+
+```ents
+type RopeId = brand u32
+type Wide = brand i64
+func f(r: RopeId, n: u32, w: Wide) {
+  let a = min(r, n)
+  let b = min(n, r)
+  let c = max(r, w)
+}
+```
+
+```errors
+min cannot be applied to RopeId and u32: a brand compares with its own brand or a constant
+min cannot be applied to RopeId and u32: a brand compares with its own brand or a constant
+max cannot be applied to RopeId and Wide: a brand compares with its own brand or a constant
+```
+
+A constant among their operands is one of the brand.
+
+```ents
+type RopeId = brand u32
+func f(r: RopeId) {
+  let a = min(r, 1.5)
+  let b = max(-1, r)
+}
+```
+
+```errors
+cannot assign float(1.5) to RopeId
+cannot assign int(-1) to RopeId
+```
+
+## A value of a brand is no number
+
+A constant of a brand is no length of an array and no repeat count.
+
+```ents
+type RopeId = brand u32
+def four = 4 as RopeId
+func f() {
+  let a: [four]u8 = [0; 4]
+}
+```
+
+```errors
+array length must be a number, not RopeId: four as u32 reads it as one
+```
+
+```ents
+type RopeId = brand u32
+def four = 4 as RopeId
+func f() {
+  let b = [1:u8; four]
+}
+```
+
+```errors
+repeat count must be a number, not RopeId: four as u32 reads it as one
+```
+
+It is no count of a loop.
+
+```ents
+type RopeId = brand u32
+def four = 4 as RopeId
+func f(r: RopeId) {
+  for i in four { }
+  for i in r { }
+}
+```
+
+```errors
+cannot iterate over RopeId: a brand is an id, not a count; four as u32 reads it as a number
+cannot iterate over RopeId: a brand is an id, not a count; r as u32 reads it as a number
+```
+
+It is no number where one is wanted, and a variable it gives its type to is of the brand.
+
+```ents
+type RopeId = brand u32
+def four = 4 as RopeId
+func f() {
+  let d: u32 = four
+  let g = four
+  let h: u32 = g
+  let b = four + 1
+}
+```
+
+```errors
+cannot assign RopeId to u32
+cannot assign RopeId to u32
+'+' cannot be applied to RopeId and int(1): a brand is compared, never computed with; four as u32 reads it as a number, and as RopeId makes one
+```
+
+It is a value of the brand.
+
+```ents
+type RopeId = brand u32
+def four = 4 as RopeId
+def five = four
+global start = four
+
+func same(r: RopeId) -> bool => r == four
+test "a def of a brand" {
+  let e: RopeId = five
+  assert same(e)
+  assert start == 4
+}
+```
+
+A brand indexes only a table that claims it, and nothing held by value is one.
+
+```ents
+type RopeId = brand u32
+func f(r: RopeId, n: u32) -> u32 {
+  let d = [1, 2, 3]
+  let e = d[r]
+  let c = n[r]
+  return e
+}
+```
+
+```errors
+RopeId indexes only a table that claims it, [RopeId]T: r as u32 reads it as a number
+RopeId indexes only a table that claims it, [RopeId]T: r as u32 reads it as a number
+```
+
+A brand of a number has no elements and no fields.
+
+```ents
+type RopeId = brand u32
+func f(r: RopeId) {
+  let a = r[0]
+  let b = r.x
+}
+```
+
+```errors
+cannot index type RopeId — indexing requires an array, slice, or pointer type
+no field 'x' on type RopeId
+```
+
+## A brand of `bool`
+
+A brand of `bool` is compared, as any brand is: `g == true` tests it. `true` and `false` written where one is wanted are values of it.
+
+```ents
+type Flag = brand bool
+def yes = true
+
+func flipped(g: Flag) -> Flag {
+  return false when g == true
+  return true
+}
+test "a flag is compared" {
+  let g: Flag = true
+  assert flipped(g) == false
+  assert flipped(false) == yes
+  assert g == (true)
+  let h: Flag = yes
+  assert h == g
+  assert g != false
+}
+```
+
+It is no condition: of an `if`, a `while`, an `assert` or a `when`.
+
+```ents
+type Flag = brand bool
+func f(g: Flag) -> u32 {
+  if g { return 1 }
+  while g { }
+  assert g
+  return 2 when g
+  return 0
+}
+```
+
+```errors
+condition must be bool, not Flag: a brand is compared, never tested; g == true tests it
+condition must be bool, not Flag: a brand is compared, never tested; g == true tests it
+condition must be bool, not Flag: a brand is compared, never tested; g == true tests it
+condition must be bool, not Flag: a brand is compared, never tested; g == true tests it
+```
+
+It is no operand of `&&`, `||` or `!`.
+
+```ents
+type Flag = brand bool
+func f(g: Flag, c: bool) {
+  let a = g && c
+  let b = c || g
+  let d = !g
+}
+```
+
+```errors
+operand of '&&' must be bool, not Flag: a brand is compared, never tested; g == true tests it
+operand of '||' must be bool, not Flag: a brand is compared, never tested; g == true tests it
+'!' cannot be applied to Flag: a brand is compared, never computed with
+```
+
+No brand is a condition.
+
+```ents
+type RopeId = brand u32
+type Pair = brand (a: u32, b: u32)
+func f(r: RopeId, p: Pair, c: bool) {
+  if r { }
+  while p { }
+  let a = r && c
+}
+```
+
+```errors
+condition must be bool, not RopeId: a brand is compared, never tested; r == true tests it
+condition must be bool, not Pair: a brand is compared, never tested; p == true tests it
+operand of '&&' must be bool, not RopeId: a brand is compared, never tested; r == true tests it
+```
+
+A `bool` that is computed is a `bool`, which `as` makes one.
+
+```ents
+type Flag = brand bool
+func f(c: bool) {
+  let e: Flag = c
+  let h: Flag = 1 == 1
+  let j: Flag = if c { true } else { false }
+  let p: Flag = !true
+}
+```
+
+```errors
+cannot assign bool to Flag
+cannot assign bool to Flag
+cannot assign bool to Flag
+cannot assign bool to Flag
+```
+
+```ents
+type Flag = brand bool
+func f(g: Flag, c: bool) -> bool {
+  let h: bool = g
+  let k = g == c
+  let b = g == (1 == 1)
+  return k
+}
+```
+
+```errors
+cannot assign Flag to bool
+'==' cannot be applied to Flag and bool: a brand compares with its own brand or a constant; c as Flag makes one
+'==' cannot be applied to Flag and bool: a brand compares with its own brand or a constant; (1 == 1) as Flag makes one
+```
+
+```ents
+type Flag = brand bool
+func flag(c: bool) -> Flag => (if c { true } else { false }) as Flag
+func plain(g: Flag) -> bool => g as bool
+test "as makes a flag and reads one" {
+  assert flag(true) == true
+  assert plain(flag(false)) == false
+  assert (3 > 2) as Flag == true
+}
+```
+
+It has the comparisons of a `bool`, and a constant it is compared with is a `bool`.
+
+```ents
+type Flag = brand bool
+func f(g: Flag) -> bool {
+  let l = g < g
+  let m = g == 1
+  let n = g & g
+  return l
+}
+```
+
+```errors
+'<' cannot be applied to bool: cast it to an integer first
+'==' cannot be applied to Flag and int(1): 1 is no bool, which Flag is a brand of
+'&' cannot be applied to Flag and Flag: a brand is compared, never computed with; g as bool reads it as a number, and as Flag makes one
+```
+
+## A brand of a float
+
+A brand of a float takes a float constant, and has the comparisons of a float.
+
+```ents
+type Real = brand f64
+
+func half(x: Real) -> Real => (x as f64 / 2.0) as Real
+test "a brand of a float" {
+  let a: Real = 1.5
+  assert a < 2.5
+  assert half(a) == 0.75
+  assert ((2.5:f32) as Real) == 2.5
+}
+```
+
+```ents
+type Real = brand f64
+func f(x: Real) -> bool {
+  let b: Real = 1
+  let e = x == 1
+  return e
+}
+```
+
+```errors
+integer literal at Real: write 1.0
+'==' cannot be applied to Real and int(1): 1 is no f64, which Real is a brand of
+```
+
+## Casts
+
+`as` makes a brand and reads one. The conversion is the one between the types they are held as: it may widen.
+
+```ents
+type RopeId = brand u32
+type CellId = brand u32
+type Small = brand u8
+
+func f(r: RopeId, s: Small, n: u8) -> u64 {
+  let a = r as u64
+  let b = s as RopeId
+  let c = n as RopeId
+  let d = r as CellId
+  let e = r as RopeId
+  let g = 5 as RopeId
+  return a + (b as u64) + (c as u64) + (d as u64) + (e as u64) + (g as u64)
+}
+test "as goes in and out of a brand" {
+  assert f(1, 2, 3) == 1 + 2 + 3 + 1 + 1 + 5
+}
+```
+
+Where `as` would not convert the number, `to` is what converts it, and that is said.
+
+```ents
+type RopeId = brand u32
+type Real = brand f64
+type Wide = brand i64
+func f(r: RopeId, w: u64, x: f32, y: Real, z: Wide) {
+  let a = w as RopeId
+  let b = x as RopeId
+  let c = r as f32
+  let d = y as f32
+  let e = z as i32
+}
+```
+
+```errors
+cannot cast u64 to RopeId: write w to RopeId
+cannot cast f32 to RopeId: write x to RopeId
+cannot cast RopeId to f32: write r to f32
+cannot cast Real to f32: write y to f32
+cannot cast Wide to i32: write z to i32
+```
+
+`to` and `asbits` make no brand and read none.
+
+```ents
+type RopeId = brand u32
+func f(n: u32, r: RopeId, w: u64) {
+  let a = n to RopeId
+  let b = r to u32
+  let d = r asbits u32
+  let k = w to RopeId
+  let l = r to f64
+}
+```
+
+```errors
+cannot cast u32 to RopeId with to: a brand is made and read with as
+cannot cast RopeId to u32 with to: a brand is made and read with as
+cannot cast RopeId to u32 with asbits: a brand is made and read with as
+cannot cast u64 to RopeId with to: a brand is made and read with as
+cannot cast RopeId to f64 with to: a brand is made and read with as
+```
+
+A `bool` is no number to convert to.
+
+```ents
+type RopeId = brand u32
+type Flag = brand bool
+func f(r: RopeId, n: u32) {
+  let b = n as Flag
+  let e = r as Flag
+  let h = r as bool
+}
+```
+
+```errors
+cannot cast u32 to Flag: compare it instead (n != 0)
+cannot cast RopeId to Flag: compare it instead (r != 0)
+cannot cast RopeId to bool: compare it instead (r != 0)
+```
+
+```ents
+type RopeId = brand u32
+type Flag = brand bool
+func f(g: Flag) -> u32 => (g as u32) + ((g as RopeId) as u32)
+test "a flag is read as a number with as" {
+  assert f(true) == 2
+  assert f(false) == 0
+}
+```
+
+## A name for a number has no constructor
+
+`Count(n)` is no cast, for a name and for a brand: a conversion is written `as` or `to`, and the message says which one takes the argument.
+
+```ents
+type RopeId = brand u32
+func f(n: u32) {
+  let p = RopeId(n)
+  let q = RopeId(3)
+}
+```
+
+```errors
+RopeId is u32, which has no constructor: to convert a number write x as RopeId
+RopeId is u32, which has no constructor: to convert a number write x as RopeId
+```
+
+```ents
+type Count = u32
+type Small = u8
+type Real = f64
+func f(n: u64, x: f64, b: bool, m: u32) {
+  let a = Count(n)
+  let h = Small(3)
+  let d = Count(x)
+  let e = Count(b)
+  let g = Real(m)
+  let k = Real(x)
+}
+```
+
+```errors
+Count is u32, which has no constructor: to convert a number write x to Count
+Small is u8, which has no constructor: to convert a number write x as Small
+Count is u32, which has no constructor: to convert a number write x to Count
+Count is u32, which has no constructor: to convert a number write x as Count
+Real is f64, which has no constructor: to convert a number write x to Real
+Real is f64, which has no constructor: to convert a number write x as Real
+```
+
+It says so whatever is given.
+
+```ents
+type Count = u32
+type Second = Count
+type B = bool
+func f(n: u32) {
+  let a = Count()
+  let c = Count(1, 2)
+  let g = Second(n)
+  let j = B(1)
+}
+```
+
+```errors
+Count is u32, which has no constructor: to convert a number write x as Count
+Count is u32, which has no constructor: to convert a number write x as Count
+Second is u32, which has no constructor: to convert a number write x as Second
+B is bool, which has no constructor: to convert a number write x as B
+```
+
+Nor is an array made by calling its name.
+
+```ents
+type A = [3]u32
+type Ids = brand [3]u32
+func f() {
+  let i = A(1, 2, 3)
+  let g = Ids(1, 2, 3)
+}
+```
+
+```errors
+cannot call non-function type: [3]u32
+cannot call non-function type: Ids
+```
+
+## A name is the type it names
+
+A name that is no brand is the type it names: a `Meters` passes where a `Feet` is wanted, and either is a `u32` in arithmetic.
+
+```ents
+type Meters = u32
+type Feet = u32
+type Count = u32
+
+func feet(m: Meters) -> Feet => m * 3
+func count(n: u64) -> Count => n to Count
+func more(c: Count) -> u32 => c + 1
+
+test "a name is the type it names" {
+  let m: Meters = 2
+  let f: Feet = feet(m)
+  assert f == 6
+  assert feet(f) == 18
+  assert count(4294967297) == 1
+  assert more(count(5)) == 6
+}
+```
+
+Messages say the name that was written.
+
+```ents
+type Count = u32
+type Small = u8
+func f(n: u64, c: Count) {
+  let b = n as Count
+  let k: Small = 300
+  let e: Count = -1
+  let x: Count = 1.5
+}
+```
+
+```errors
+n as Count on a u64 drops its high 32 bits: write n to Count
+cannot assign int(300) to Small
+cannot assign int(-1) to Count
+cannot assign float(1.5) to Count
+```
+
+## A brand of a struct
+
+A brand of a struct is made of a tuple written out of untyped constants, or of any tuple with `as`. Its fields are read and assigned as the struct's are.
+
+```ents
+type Pair = brand (a: u32, b: u32)
+type Trio = brand (u32, u32, u32)
+
+func sum(p: Pair) -> u32 => p.a + p.b
+func make(a: u32, b: u32) -> Pair => (a, b) as Pair
+
+test "a brand of a struct" {
+  let x: Pair = (1, 2)
+  let y: Pair = (b: 2, a: 1)
+  assert sum(x) == 3 && sum(y) == 3
+  let w = make(3, 4)
+  let v = (a: 5, b: 6) as Pair
+  let u = (7, 8) as Pair
+  assert sum(w) + sum(v) + sum(u) == 33
+  w.b = 10
+  assert sum(w) == 13
+  let (m, n) = w
+  assert m == 3 && n == 10
+  let q: Trio = (1, 2, 3)
+  assert q.0 + q.2 == 4
+}
+```
+
+A tuple written with a typed part is made one with `as`.
+
+```ents
+type Pair = brand (a: u32, b: u32)
+func f(a: u32) {
+  let z: Pair = (a, 2)
+  let y: Pair = (a: a, b: 1)
+}
+```
+
+```errors
+cannot assign (u32, int(2)) to Pair: a brand is made from typed values with as, (…) as Pair
+cannot assign (a: u32, b: int(1)) to Pair: a brand is made from typed values with as, (…) as Pair
+```
+
+A struct with the same fields is no value of it, and it is no value of the struct.
+
+```ents
+type Pair = brand (a: u32, b: u32)
+type Plain = (a: u32, b: u32)
+func f(p: Pair, q: Plain) {
+  let w: Pair = q
+  let v: Plain = p
+  let u: (u32, u32) = p
+}
+```
+
+```errors
+cannot assign Plain to Pair
+cannot assign Pair to Plain
+cannot assign Pair to (u32, u32)
+```
+
+`as` makes one of the struct, and reads it as the struct.
+
+```ents
+type Pair = brand (a: u32, b: u32)
+type Plain = (a: u32, b: u32)
+
+func sum(q: Plain) -> u32 => q.a + q.b
+test "as makes a brand of a struct and reads one" {
+  let q: Plain = (1, 2)
+  let p = q as Pair
+  let back = p as Plain
+  let t = p as (u32, u32)
+  assert sum(back) == 3
+  assert t.0 == 1 && t.1 == 2
+  assert p.b == 2
+}
+```
+
+A brand has no constructor.
+
+```ents
+type Pair = brand (a: u32, b: u32)
+func f(a: u32) {
+  let p = Pair(a, a)
+  let r = Pair(1, 2)
+  let x = Pair(a: 1, b: 2)
+}
+```
+
+```errors
+Pair is a brand, which has no constructor: it is made with as, (a, a) as Pair
+Pair is a brand, which has no constructor: it is made with as, (1, 2) as Pair
+Pair is a brand, which has no constructor: it is made with as, (a: 1, b: 2) as Pair
+```
+
+Its name is a type's where a value is written.
+
+```ents
+type Pair = brand (a: u32, b: u32)
+func f() {
+  let y = Pair
+}
+```
+
+```errors
+'Pair' is a type; a type can only be passed for a comptime parameter
+```
+
+The tuple that `as` makes one of is given to the struct the brand is of.
+
+```ents
+type RopeId = brand u32
+type Pair = brand (a: u32, b: u32)
+type Named = brand (a: RopeId, b: u32)
+func f(a: u32, r: RopeId) {
+  let x = (a, a, a) as Pair
+  let v = (r, a) as Pair
+  let z = (a, a) as Named
+}
+```
+
+```errors
+cannot assign (u32, u32, u32) to (a: u32, b: u32)
+cannot assign RopeId to u32
+cannot assign u32 to RopeId
+```
+
+What is no struct is no value of it with `as` either, and `to` makes none.
+
+```ents
+type RopeId = brand u32
+type Pair = brand (a: u32, b: u32)
+func f(a: u32, p: Pair) {
+  let y = a as Pair
+  let z = p as u32
+  let w = p as RopeId
+  let u = [a, a] as Pair
+  let t = p to (a: u32, b: u32)
+  let s = (a, a) to Pair
+}
+```
+
+```errors
+cannot cast u32 to Pair
+cannot cast Pair to u32
+cannot cast Pair to RopeId
+cannot cast [2]u32 to Pair
+cannot cast Pair to (a: u32, b: u32) with to: a brand is made and read with as
+cannot cast (u32, u32) to Pair with to: a brand is made and read with as
+```
+
+A struct has no operators, and a brand of one has none.
+
+```ents
+type Pair = brand (a: u32, b: u32)
+func f(p: Pair) -> bool {
+  let c = p + 1
+  let o = -p
+  return p == p
+}
+```
+
+```errors
+'+' cannot be applied to Pair and int(1): a brand is compared, never computed with; p as (a: u32, b: u32) reads it as a number, and as Pair makes one
+'-' cannot be applied to Pair: a brand is compared, never computed with
+'==' cannot be applied to (a: u32, b: u32) and (a: u32, b: u32)
+```
+
+A field of a brand is a brand, where the struct holds one.
+
+```ents
+type RopeId = brand u32
+type Pair = brand (a: RopeId, b: u32)
+
+func first(p: Pair) -> RopeId => p.a
+test "a brand in a brand" {
+  let x: Pair = (1, 2)
+  x.a = 3
+  let y = (first(x), 9) as Pair
+  assert first(y) == 3
+  assert y.b == 9
+}
+```
+
+```ents
+type RopeId = brand u32
+type Pair = brand (a: RopeId, b: u32)
+func f(p: Pair, r: RopeId) {
+  let v: u32 = p.a
+  p.b = r
+  let h = p.c
+}
+```
+
+```errors
+cannot assign RopeId to u32
+cannot assign RopeId to u32
+no field 'c' on type Pair
+```
+
+A brand held in a struct is given as a brand is.
+
+```ents
+type Pair = brand (a: u32, b: u32)
+type Plain = (a: u32, b: u32)
+type Holds = (p: Pair, n: u32)
+
+func total(h: Holds) -> u32 => h.p.a + h.p.b + h.n
+test "a brand held in a struct" {
+  let p: Pair = (1, 2)
+  let i: Holds = ((1, 2), 3)
+  let k: Holds = (p, 4)
+  assert total(i) == 6
+  assert total(k) == 7
+}
+```
+
+```ents
+type Pair = brand (a: u32, b: u32)
+type Plain = (a: u32, b: u32)
+type Holds = (p: Pair, n: u32)
+func f(q: Plain) {
+  let h: Holds = (q, 1)
+  let l = (q, 1) as Holds
+  let u: [2]Pair = [q, q]
+}
+```
+
+```errors
+cannot assign Plain to Pair
+cannot cast (Plain, i32) to Holds
+cannot assign Plain to Pair
+```
+
+## A brand of an array
+
+A brand of an array is made of an array written out of untyped constants, and its elements are read and assigned as the array's are.
+
+```ents
+type Ids = brand [3]u32
+
+func middle(i: Ids) -> u32 => i[1]
+test "a brand of an array" {
+  let x: Ids = [1, 2, 3]
+  assert middle(x) == 2
+  x[1] = 5
+  assert middle(x) == 5
+  assert x.len == 3
+  let z: [3]u32 = [7; 3]
+  let made = z as Ids
+  assert middle(made) == 7
+}
+```
+
+```ents
+type Ids = brand [3]u32
+func f(a: u32, i: Ids) -> bool {
+  let y: Ids = [a, 2, 3]
+  let d: [3]u32 = i
+  let b = i[3]
+  return i == i
+}
+```
+
+```errors
+cannot assign [3]u32 to Ids: a brand is made from typed values with as, (…) as Ids
+cannot assign Ids to [3]u32
+index 3 out of bounds for [3]u32
+'==' cannot be applied to [3]u32 and [3]u32
+```
+
+An array of a brand holds values of the brand.
+
+```ents
+type RopeId = brand u32
+type Row = [2]RopeId
+func f(a: u32, k: RopeId, r: Row) {
+  let v: Row = [a, 2]
+  let n: [3]RopeId = [a; 3]
+  let p: u32 = r[0]
+  let t = a + r[1]
+}
+```
+
+```errors
+cannot assign u32 to RopeId
+cannot assign u32 to RopeId
+cannot assign RopeId to u32
+'+' cannot be applied to u32 and RopeId: a brand is compared, never computed with; (r[1]) as u32 reads it as a number, and as RopeId makes one
+```
+
+```ents
+type RopeId = brand u32
+type Row = [2]RopeId
+
+func first(r: Row) -> RopeId => r[0]
+test "an array of a brand" {
+  let k: RopeId = 4
+  let w: Row = [1, 2]
+  let u: Row = [k, 2]
+  let o: [3]RopeId = [1; 3]
+  let s: [3]RopeId = [k; 3]
+  assert first(w) == 1 && first(u) == 4
+  assert o[2] == 1 && s[1] == k
+}
+```
+
+## A brand of an enum
+
+A brand of an enum is taken apart as the enum is. A variant is a value of the enum, which `as` makes one of the brand.
+
+```ents
+enum Color { Red, Green, Grey(l: u8) }
+type Shade = brand Color
+
+func light(s: Shade) -> u8 {
+  if let Red = s { return 1 }
+  if let Grey(l) = s { return l }
+  return 0
+}
+test "a brand of an enum" {
+  let c: Color = Grey(9)
+  let e = c as Shade
+  assert light(e) == 9
+  assert light(Red as Shade) == 1
+  let g = e as Color
+  assert light(g as Shade) == 9
+}
+```
+
+```ents
+enum Color { Red, Green, Grey(l: u8) }
+type Shade = brand Color
+func f(s: Shade, c: Color) {
+  let a: Shade = Red
+  let b: Shade = c
+  let d: Color = s
+  let h: Shade = Grey(3)
+}
+```
+
+```errors
+cannot assign Color to Shade
+cannot assign Color to Shade
+cannot assign Shade to Color
+cannot assign Color to Shade
+```
+
+It compares as the enum does, with its own brand.
+
+```ents
+enum Dir { North, South }
+type Way = brand Dir
+
+func same(a: Way, b: Way) -> bool => a == b
+test "a brand of an enum compares" {
+  assert same(North as Way, North as Way)
+  assert !same(North as Way, South as Way)
+}
+```
+
+```ents
+enum Dir { North, South }
+type Way = brand Dir
+func f(w: Way, d: Dir) -> bool {
+  let a = w == North
+  let c = w == d
+  let j = w + 1
+  return a
+}
+```
+
+```errors
+'==' cannot be applied to Way and Dir: a brand compares with its own brand or a constant; North as Way makes one
+'==' cannot be applied to Way and Dir: a brand compares with its own brand or a constant; d as Way makes one
+'+' cannot be applied to Way and int(1): a brand is compared, never computed with; w as Dir reads it as a number, and as Way makes one
+```
+
+## Brands among other values
+
+Beside a constant a brand is the type the values settle on, and beside a value of another type they settle on none.
+
+```ents
+type RopeId = brand u32
+
+func pick(c: bool, r: RopeId) -> RopeId => if c { r } else { 3 }
+test "a brand beside constants" {
+  let r: RopeId = 9
+  assert pick(true, r) == 9
+  assert pick(false, r) == 3
+  let row = [r, 2, 3]
+  assert row[1] == 2
+  let g: RopeId = if r == 9 { 1 } else { 2 }
+  assert g == 1
+}
+```
+
+```ents
+type RopeId = brand u32
+type CellId = brand u32
+func f(c: bool, r: RopeId, k: CellId, n: u32) {
+  let d = if c { r } else { n }
+  let e = [r, n]
+  let g = if c { r } else { k }
+}
+```
+
+```errors
+branches have different types: RopeId and u32 (write a cast, as in x as T)
+elements have different types: RopeId and u32 (write a cast, as in x as T)
+branches have different types: CellId and RopeId (write a cast, as in x as T)
+```
+
+A method is a call: its receiver is given as an argument is.
+
+```ents
+type RopeId = brand u32
+inline func next(r: RopeId) -> RopeId => (r as u32 + 1) as RopeId
+func id(r: RopeId) -> RopeId => r
+
+test "methods of a brand" {
+  let r: RopeId = 3
+  assert r.next().id() == 4
+  assert (5).id() == 5
+}
+```
+
+## Where a brand is written
+
+A brand is declared only as the body of a type: it is no type anywhere else.
+
+```ents
+type RopeId = brand u32
+type B = (a: brand u32)
+```
+
+```errors
+Line 2, col 14
+```
+
+```ents
+func f(a: brand u32) -> u32 => 1
+```
+
+```errors
+Line 1, col 11
+```
+
+`brand` is no keyword elsewhere: it is a name like any other.
+
+```ents
+func brand(brand: u32) -> u32 => brand + 1
+test "brand is a name" {
+  let brand = 2
+  assert brand == 2
+}
+```
+
+A type's name starts with a capital letter, a brand's too.
+
+```ents
+type brand = u32
+```
+
+```errors
+Line 1, col 6
+```
+
+<!-- spec:end -->

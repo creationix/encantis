@@ -622,7 +622,7 @@ fn what_is_put_in_counts_through_variants_and_patterns() {
 /// An enum costs time that grows with what is written: its variants, the
 /// enums of a module and the branches of a chain each take about four
 /// times as long where there are four times as many. So do the functions
-/// of a module that each give an `if`.
+/// of a module that each give an `if`, and the brands of a module.
 #[test]
 fn enums_take_time_that_grows_with_them() {
     let time = |source: String| {
@@ -653,7 +653,41 @@ fn enums_take_time_that_grows_with_them() {
     // (what an agreement of branches says is looked for only where it is said)
     let ifs =
         |n: usize| (0..n).map(|i| format!("func g{i}(a: u32, b: u32) -> u32 => if a == 0 {{ b }} else {{ 7 }}\n")).collect::<String>();
+    // (a brand is found by its own facts, whatever it is a brand of)
+    let brands = |n: usize| {
+        (0..n)
+            .map(|i| {
+                format!(
+                    "type B{i} = brand u32
+type P{i} = brand (a: B{i}, b: u32)
+                     func get{i}(b: B{i}, p: P{i}) -> bool => b == p.a && b == {i} && p.b == (b as u32) && max(b, 3) == b
+                     func make{i}(n: u32) -> P{i} => (n as B{i}, n) as P{i}
+"
+                )
+            })
+            .collect::<String>()
+    };
+    let brand_of_brand = |n: usize| {
+        let chain: String = (1..n)
+            .map(|i| {
+                format!(
+                    "type B{i} = brand B{}
+",
+                    i - 1
+                )
+            })
+            .collect();
+        format!(
+            "type B0 = brand u32
+{chain}func f(b: B{}) -> bool => b == 3 && (b as u32) == 3 && b == (3 as B0) as B{}
+",
+            n - 1,
+            n - 1
+        )
+    };
     for (what, few, many) in [
+        ("brands", brands(2500), brands(10000)),
+        ("brands of brands", brand_of_brand(250), brand_of_brand(1000)),
         ("variants", variants(1250), variants(5000)),
         ("enums", enums(1250), enums(5000)),
         ("branches", chain(500), chain(2000)),

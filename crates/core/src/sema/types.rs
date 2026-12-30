@@ -1,7 +1,9 @@
 //! The types a value can have. A type is interned: two ids are equal exactly
 //! when the types are written alike, names included. A name is the type it
 //! names (reference 2.11), so two types are the same type when they are
-//! equal with every name taken out (`same`, `plain`).
+//! equal with every name taken out (`same`, `plain`). A brand is a name
+//! that is a type of its own (reference 2.13): it is never taken out, and
+//! what it is held in, its size and its layout are its type's (`kind`).
 //!
 //! What a type is made of is known when it is interned, so what is asked of
 //! it (its registers, its size, what it counts) is computed then from its
@@ -37,10 +39,13 @@ pub enum TyKind {
         len: u32,
         elem: TyId,
     },
-    /// `type Name = T`: the type `of`, which a message shows by its name
+    /// `type Name = T`: the type `of`, which a message shows by its name.
+    /// `brand`: `type Name = brand T`, a type of its own that is held as
+    /// `of` is.
     Named {
         name: String,
         of: TyId,
+        brand: bool,
     },
     /// An enum: its variants in order (reference 2.9). Two enums are one
     /// type when their variants are written alike.
@@ -86,6 +91,15 @@ struct Facts {
     literal: bool,
     /// Whether it holds an enum by value, at any depth
     enums: bool,
+    /// The brand it is, as it is declared: its own for a brand, and for a
+    /// name what it names
+    brand: Option<TyId>,
+    /// The type a value of it is read as where a brand is compared: the
+    /// type its brand is of, and that one's if it is a brand too
+    unbranded: TyId,
+    /// Every value in it is of a literal type: a tuple or an array
+    /// written out of untyped constants alone
+    untyped: bool,
 }
 
 /// What is asked of a struct of many fields at each use of a field: which
@@ -194,10 +208,13 @@ impl Types {
         // (what it is made of may be interned first: its plain form, say)
         let mut facts = self.facts_of(&kind, SELF);
         let id = TyId(self.kinds.len() as u32);
-        for of in [&mut facts.bare, &mut facts.plain, &mut facts.unranged] {
+        for of in [&mut facts.bare, &mut facts.plain, &mut facts.unranged, &mut facts.unbranded] {
             if *of == SELF {
                 *of = id;
             }
+        }
+        if facts.brand == Some(SELF) {
+            facts.brand = Some(id);
         }
         if let TyKind::Tuple(fields) = &kind {
             if fields.len() > WIDE {
@@ -263,8 +280,20 @@ impl Types {
 
     /// What a type being interned as `id` is, from what its parts are.
     fn facts_of(&mut self, kind: &TyKind, id: TyId) -> Facts {
-        let scalar =
-            |registers, size| Facts { bare: id, plain: id, unranged: id, registers, size, parts: 1, held: 1, literal: false, enums: false };
+        let scalar = |registers, size| Facts {
+            bare: id,
+            plain: id,
+            unranged: id,
+            registers,
+            size,
+            parts: 1,
+            held: 1,
+            literal: false,
+            enums: false,
+            brand: None,
+            unbranded: id,
+            untyped: false,
+        };
         match kind {
             TyKind::Error | TyKind::Unit => scalar(0, 0),
             TyKind::Bool => scalar(1, 1),
@@ -275,11 +304,21 @@ impl Types {
             TyKind::Int { bits, .. } => scalar(1, *bits as u64 / 8),
             TyKind::F32 => scalar(1, 4),
             TyKind::F64 => scalar(1, 8),
-            TyKind::Lit(_) => Facts { literal: true, ..scalar(1, 0) },
+            TyKind::Lit(_) => Facts { literal: true, untyped: true, ..scalar(1, 0) },
+            TyKind::Named { name, of, brand: true } => {
+                let facts = self.facts[of.0 as usize];
+                // A brand keeps its name where names are taken out, and
+                // its range where a variable holds it: it is the brand of
+                // the plain type it is of
+                let plain =
+                    if facts.plain == *of { id } else { self.intern(TyKind::Named { name: name.clone(), of: facts.plain, brand: true }) };
+                Facts { plain, unranged: id, brand: Some(id), unbranded: facts.unbranded, untyped: false, ..facts }
+            }
             TyKind::Named { of, .. } => {
                 let facts = self.facts[of.0 as usize];
                 // (a name for a type with a range in it names that type)
-                Facts { unranged: if facts.unranged == *of { id } else { facts.unranged }, ..facts }
+                let unbranded = if facts.brand.is_some() { facts.unbranded } else { id };
+                Facts { unranged: if facts.unranged == *of { id } else { facts.unranged }, unbranded, ..facts }
             }
             TyKind::Array { len, elem } => {
                 let of = self.facts[elem.0 as usize];
@@ -296,13 +335,15 @@ impl Types {
                     held: of.held.saturating_mul(n.max(1)).saturating_add(1),
                     literal: of.literal,
                     enums: of.enums,
+                    brand: None,
+                    unbranded: id,
+                    untyped: of.untyped,
                 }
             }
             TyKind::Enum(variants) => {
                 // 1 for the enum, 1 for each variant, and what each field
                 // counts: a payload is a struct, which counts 1 and its fields
-                let mut facts =
-                    Facts { bare: id, plain: id, unranged: id, registers: 1, size: 0, parts: 1, held: 1, literal: false, enums: true };
+                let mut facts = Facts { enums: true, ..scalar(1, 0) };
                 let mut plain = Vec::with_capacity(variants.len());
                 let (mut widest, mut largest) = (0u64, 0u64);
                 for variant in variants {
@@ -327,8 +368,7 @@ impl Types {
                 facts
             }
             TyKind::Tuple(fields) => {
-                let mut facts =
-                    Facts { bare: id, plain: id, unranged: id, registers: 0, size: 0, parts: 1, held: 1, literal: false, enums: false };
+                let mut facts = Facts { untyped: !fields.is_empty(), ..scalar(0, 0) };
                 let mut plain = Vec::with_capacity(fields.len());
                 let mut unranged = Vec::with_capacity(fields.len());
                 for field in fields {
@@ -339,6 +379,7 @@ impl Types {
                     facts.held = facts.held.saturating_add(of.held);
                     facts.literal |= of.literal;
                     facts.enums |= of.enums;
+                    facts.untyped &= of.untyped;
                     plain.push(Field { name: field.name.clone(), ty: of.plain });
                     unranged.push(Field { name: field.name.clone(), ty: of.unranged });
                 }
@@ -393,7 +434,38 @@ impl Types {
         self.intern(TyKind::Array { len, elem })
     }
     pub fn named(&mut self, name: &str, of: TyId) -> TyId {
-        self.intern(TyKind::Named { name: name.to_string(), of })
+        self.intern(TyKind::Named { name: name.to_string(), of, brand: false })
+    }
+    /// `type Name = brand T`: a type of its own, held as `of` is.
+    pub fn branded(&mut self, name: &str, of: TyId) -> TyId {
+        self.intern(TyKind::Named { name: name.to_string(), of, brand: true })
+    }
+
+    /// The brand a type is, as it is declared: a name for a brand is the
+    /// brand. None for a type that is no brand.
+    pub fn brand(&self, ty: TyId) -> Option<TyId> {
+        self.facts[ty.0 as usize].brand
+    }
+
+    /// The type a brand is a brand of, as its declaration writes it.
+    pub fn brand_of(&self, ty: TyId) -> Option<TyId> {
+        match self.written(self.brand(ty)?) {
+            TyKind::Named { of, .. } => Some(*of),
+            _ => None,
+        }
+    }
+
+    /// The type a value of a brand is read as where it is compared: the
+    /// type the brand is of, and that one's if it is a brand too. A type
+    /// that is no brand is read as it is.
+    pub fn unbranded(&self, ty: TyId) -> TyId {
+        self.facts[ty.0 as usize].unbranded
+    }
+
+    /// Whether every value in a value of the type is of a literal type:
+    /// it is written out of untyped constants alone.
+    pub fn untyped(&self, ty: TyId) -> bool {
+        self.facts[ty.0 as usize].untyped
     }
     pub fn lit(&mut self, set: LitSet) -> TyId {
         self.intern(TyKind::Lit(set))
@@ -673,6 +745,10 @@ impl Types {
     pub fn widens(&self, from: TyId, to: TyId) -> bool {
         if self.same(from, to) || from == TyId::ERROR || to == TyId::ERROR {
             return true;
+        }
+        // (a brand is a value of its own brand alone, and nothing else is one of it)
+        if self.brand(from).is_some() || self.brand(to).is_some() {
+            return false;
         }
         match (self.kind(from), self.kind(to)) {
             (TyKind::F32, TyKind::F64) => true,

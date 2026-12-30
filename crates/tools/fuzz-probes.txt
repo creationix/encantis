@@ -5636,3 +5636,1049 @@ func f(x: u32) -> u32 => x ?? none
 enum Box { Full(n: Missing), Empty }
 global start: Box = Box
 func f() -> u32 => Box
+--- brand-a1
+type RopeId = brand u32
+type CellId = brand u32
+def first = 1
+func rope(id: RopeId) -> u32 => id as u32
+export func f(n: u32, c: CellId, r: RopeId) -> u32 {
+  let a: RopeId = 3
+  let b: RopeId = 2 * first + 1
+  return rope(r) + rope(0) + rope(a) + rope(b) + rope(n as RopeId) + rope(c as RopeId)
+}
+--- brand-a2
+type RopeId = brand u32
+type CellId = brand u32
+func rope(id: RopeId) -> u32 => id as u32
+export func f(n: u32, c: CellId, r: RopeId) -> u32 {
+  let a = rope(c)
+  let b = rope(n)
+  let k: u32 = r
+  return 0
+}
+--- brand-a3
+type RopeId = brand u32
+func next(r: RopeId) -> RopeId => (r as u32 + 1) as RopeId
+test "ids compare" {
+  let r: RopeId = 3
+  assert r == 3
+  assert r < next(r)
+  assert next(r) != r
+}
+--- brand-a4
+type RopeId = brand u32
+type CellId = brand u32
+export func f(r: RopeId, c: CellId, n: u32) -> bool {
+  let a = r + 1
+  let b = r == c
+  let d = r < n
+  return false
+}
+--- brand-a5
+type RopeId = brand u32
+type Flag = brand bool
+type Real = brand f32
+def four = 4 as RopeId
+export func f(n: u32, r: RopeId, x: Real, g: Flag) -> RopeId {
+  let a = clz(r)
+  let b = sqrt(x)
+  n <<= r
+  let c: u32 = four
+  if g { return 0 }
+  return min(r, 3)
+}
+--- brand-a6
+type Flag = brand bool
+func flipped(g: Flag) -> Flag {
+  return false when g == true
+  return true
+}
+test "a flag is compared" {
+  let g: Flag = true
+  assert flipped(g) == false
+}
+--- brand-a7
+type Pair = brand (a: u32, b: u32)
+export func f(a: u32) -> u32 {
+  let p = Pair(a, a)
+  let q = (a, a) as Pair
+  return q.b
+}
+--- brand-b1
+type RopeId = brand u32
+export func f(r: RopeId, n: u32) -> u32 {
+  let a = r - 1
+  let b = r * r
+  let c = r & 1
+  let d = r << 1
+  let e = -r
+  let g = ~r
+  let h = r / n
+  let i = n + r
+  let j = 1 + r
+  let k = n << r
+  let l = 1 << r
+  return 0
+}
+--- brand-b2
+type RopeId = brand u32
+export func f(r: RopeId, n: u32) -> u32 {
+  r += 1
+  r -= n
+  r <<= 1
+  n += r
+  n <<= r
+  r = r
+  r = 5
+  r = n
+  for i in r { }
+  return 0
+}
+--- brand-b3
+type RopeId = brand u32
+type CellId = brand u32
+export func f(r: RopeId, c: CellId, n: u32, x: f32) -> bool {
+  let a = r == -1
+  let b = r == 1.5
+  let d = r == 4294967296
+  let e = r != n
+  let g = n >= r
+  let h = c > r
+  let i = r == x
+  let j = 3 == r
+  let k = r == r && r <= r
+  return k
+}
+--- brand-b4
+type RopeId = brand u32
+type Real = brand f64
+type Wide = brand i64
+export func f(r: RopeId, x: Real, w: Wide) -> u32 {
+  let a = popcnt(r)
+  let b = ctz(r)
+  let c = abs(w)
+  let d = floor(x)
+  let e = max(r, r)
+  let g = min(x, 1.5)
+  let h = max(r, w)
+  let i = min(r, 1.5)
+  let j = max(1, r)
+  let k = min(r, x)
+  return 0
+}
+--- brand-b5
+type RopeId = brand u32
+def four = 4 as RopeId
+def five: RopeId = 5
+export func f() -> u32 {
+  let a: [four]u8 = [0; 4]
+  let b = [1:u8; four]
+  for i in four { }
+  let c: u32#four = 1
+  let d: u32 = five
+  let e: RopeId = four
+  return 0
+}
+--- brand-b6
+type Flag = brand bool
+export func f(g: Flag, c: bool) -> Flag {
+  if g { return true }
+  while g { }
+  assert g
+  return true when g
+  let a = g && c
+  let b = c || g
+  let d = !g
+  let e: Flag = c
+  let h: bool = g
+  let i = (if c { true } else { false }) as Flag
+  let j: Flag = if c { true } else { false }
+  let k = g == c
+  let l = g == g
+  let m = g != true
+  return i
+}
+--- brand-b7
+type RopeId = brand u32
+type CellId = brand u32
+export func f(n: u32, r: RopeId, c: CellId, w: u64, x: f32) -> u32 {
+  let a = n to RopeId
+  let b = r to u32
+  let d = r asbits u32
+  let e = w as RopeId
+  let g = x as RopeId
+  let h = r as u64
+  let i = r as CellId
+  let j = r as RopeId
+  let k = w to RopeId
+  let l = r as f32
+  let m = 5 as RopeId
+  let o = -1 as RopeId
+  let p = RopeId(n)
+  let q = RopeId(3)
+  return 0
+}
+--- brand-b8
+type Pair = brand (a: u32, b: u32)
+type Plain = (a: u32, b: u32)
+export func f(a: u32, p: Pair, q: Plain) -> u32 {
+  let x: Pair = (1, 2)
+  let y: Pair = (a: 1, b: 2)
+  let z: Pair = (a, 2)
+  let w: Pair = q
+  let v: Plain = p
+  let u = q as Pair
+  let t = p as Plain
+  let s = p.a + p.b
+  let (m, n) = p
+  let r = Pair(1, 2)
+  let o = p == p
+  p.a = 3
+  return s + m + n + u.a + t.b
+}
+--- brand-b9
+type RopeId = brand u32
+type Ids = brand [3]u32
+type Row = [2]RopeId
+export func f(a: u32, i: Ids, r: Row, k: RopeId) -> u32 {
+  let x: Ids = [1, 2, 3]
+  let y: Ids = [a, 2, 3]
+  let z = [a, 2, 3] as Ids
+  let w: Row = [1, 2]
+  let v: Row = [a, 2]
+  let u: Row = [k, 2]
+  let t = i[0] + r[1]
+  let s = i[1]
+  let q = r[0]
+  let p: u32 = r[0]
+  return s
+}
+--- brand-c1
+type RopeId = brand u32
+def four = 4 as RopeId
+export func f() -> u32 {
+  let a: [four]u8 = [0; 4]
+  return 0
+}
+--- brand-c2
+type RopeId = brand u32
+def four = 4 as RopeId
+export func f() -> u32 {
+  let b = [1:u8; four]
+  for i in four { }
+  let d: u32 = four
+  let e: RopeId = four
+  let g = four
+  let h: u32 = g
+  return 0
+}
+--- brand-c3
+type RopeId = brand u32
+def four = 4 as RopeId
+type T = u32#four
+--- brand-c4
+enum Color { Red, Green, Grey(l: u8) }
+type Shade = brand Color
+export func f(s: Shade, c: Color) -> u32 {
+  let a: Shade = Red
+  let b: Shade = c
+  let d: Color = s
+  let e = c as Shade
+  let g = s as Color
+  let h: Shade = Grey(3)
+  if let Red = s { return 1 }
+  if let Grey(l) = s { return l }
+  return 0
+}
+--- brand-c5
+enum Dir { North, South }
+type Way = brand Dir
+export func f(w: Way, d: Dir) -> bool {
+  let a = w == North
+  let b = w == w
+  let c = w == d
+  return a
+}
+--- brand-c6
+type RopeId = brand u32
+type Alias = RopeId
+type Deep = brand RopeId
+export func f(r: RopeId, a: Alias, d: Deep, n: u32) -> u32 {
+  let x: RopeId = a
+  let y: Alias = r
+  let z: Deep = r
+  let w: RopeId = d
+  let v = d as RopeId
+  let u = d as u32
+  let t = n as Deep
+  let s = r as Deep
+  let q = a == r
+  let p = d == r
+  return 0
+}
+--- brand-c7
+type Slot = brand u32#8
+type Small = u32#8
+export func f(s: Slot, n: u32, m: Small) -> u32 {
+  let a: Slot = 7
+  let b: Slot = 8
+  let c = n as Slot
+  let d = m as Slot
+  let e = s as u32
+  let g = s as Small
+  let h: Small = s
+  let i = s == 9
+  let j = s < 8
+  return e
+}
+--- brand-c8
+type RopeId = brand u32
+type B = (a: brand u32)
+--- brand-c9
+type RopeId = brand u32
+func brand(brand: u32) -> u32 => brand
+export func f(n: u32) -> u32 {
+  let brand = n
+  return brand(brand)
+}
+--- brand-d1
+type RopeId = brand u32
+global next: RopeId = 1
+global made = 4 as RopeId
+export func f(r: RopeId) -> RopeId {
+  next = r
+  made = next
+  next = 5
+  return made
+}
+--- brand-d2
+type RopeId = brand u32
+export func f(c: bool, r: RopeId, n: u32) -> RopeId {
+  let a = if c { r } else { 3 }
+  let b = [r, 2, 3]
+  let d = if c { r } else { n }
+  let e = [r, n]
+  let g = (r, n)
+  return a
+}
+--- brand-d3
+type RopeId = brand u32
+type CellId = brand u32
+export func f(c: bool, r: RopeId, k: CellId) -> RopeId {
+  let d = if c { r } else { k }
+  return r
+}
+--- brand-d4
+type RopeId = brand u32
+export func f(n: u32, r: RopeId) -> u32 {
+  let m = 5
+  let a: RopeId = m
+  let b: f64 = r
+  let c: u64 = r
+  let d: RopeId = (5:u32)
+  let e: RopeId = 5:u32
+  let g: RopeId = 5.0
+  let h: RopeId = -1
+  let i: RopeId = 4294967296
+  let j: RopeId = true
+  return 0
+}
+--- brand-d5
+type Real = brand f64
+type Wide = brand i64
+export func f(x: Real, w: Wide) -> bool {
+  let a: Real = 1.5
+  let b: Real = 1
+  let c: Wide = -3
+  let d = x < 2.5
+  let e = x == 1
+  let g = w > -1
+  let h = x as f64 + 1.0
+  let i = x as f32
+  let j = (2.5:f32) as Real
+  let k = w as i32
+  return d
+}
+--- brand-d6
+type RopeId = brand u32
+inline func next(r: RopeId) -> RopeId => (r as u32 + 1) as RopeId
+func id(r: RopeId) -> RopeId => r
+export func f(r: RopeId, n: u32) -> RopeId {
+  let a = r.next().id()
+  let b = n.next()
+  let c = (3).id()
+  return a
+}
+--- brand-d7
+type RopeId = brand u32
+export func f(r: RopeId, n: u32) -> u32 {
+  let a = min(r, 3)
+  let b: u32 = a
+  let c = max(3, r)
+  let d = min(r, n)
+  let e = min(n, r)
+  let g = min(r, r)
+  return 0
+}
+--- brand-d8
+type Pair = brand (a: u32, b: u32)
+type Trio = brand (u32, u32, u32)
+export func f(a: u32, p: Pair) -> u32 {
+  let x = Pair(a: 1, b: 2)
+  let y = Pair
+  let z: Pair = (b: 2, a: 1)
+  let w = (a, a) as Pair
+  let v = (a: a, b: a) as Pair
+  let u = (1, 2) as Pair
+  let t = p as (a: u32, b: u32)
+  let s = p as (u32, u32)
+  let r = (a, a, a) as Pair
+  let q: Trio = (1, 2, 3)
+  let o = q.0 + q.2
+  return o
+}
+--- brand-d9
+type RopeId = brand u32
+type Pair = brand (a: RopeId, b: u32)
+export func f(a: u32, r: RopeId, p: Pair) -> RopeId {
+  let x: Pair = (1, 2)
+  let y = (r, a) as Pair
+  let z = (a, a) as Pair
+  let w = p.a
+  let v: u32 = p.a
+  p.a = 3
+  p.b = r
+  return w
+}
+--- brand-e1
+type RopeId = brand u32
+type Deep = brand RopeId
+type Slot = brand u32#8
+type Pair = brand (a: u32, b: u32)
+type Flag = brand bool
+type Ids = brand [3]u32
+enum Dir { North, South }
+type Way = brand Dir
+export func f(d: Deep, s: Slot, p: Pair, g: Flag, i: Ids, w: Way) -> u32 {
+  let a = d + 1
+  let b = s + 1
+  let c = p + 1
+  let e = g & g
+  let h = i + 1
+  let j = w + 1
+  let k = clz(d)
+  let l = clz(s)
+  let m = d == -1
+  let n = s == -1
+  let o = -p
+  let q = !w
+  return 0
+}
+--- brand-e2
+type RopeId = brand u32
+export func f(r: RopeId, a: u8, b: u64, c: i32, d: f64, e: bool, t: (u32, u32)) -> bool {
+  let x1 = r == a
+  let x2 = r == b
+  let x3 = r == c
+  let x4 = r == d
+  let x5 = r == e
+  let x6 = r == t
+  let x7 = r == (a + 1)
+  let x8 = (b * 2) < r
+  return x1
+}
+--- brand-e3
+type Flag = brand bool
+def yes = true
+export func f(g: Flag, c: bool) -> bool {
+  let a = g == yes
+  let b = g == (1 == 1)
+  let d = g == !true
+  let e: Flag = yes
+  let h: Flag = 1 == 1
+  let i: Flag = !false
+  let j: Flag = (true)
+  let k = g == (true)
+  let l = g < g
+  let m = g == 1
+  return a
+}
+--- brand-e4
+type RopeId = brand u32
+def three = 3
+def typed = 3:u32
+def made = 3 as RopeId
+export func f(r: RopeId) -> bool {
+  let a: RopeId = three
+  let b: RopeId = typed
+  let c: RopeId = made
+  let d = r == three
+  let e = r == typed
+  let g = r == made
+  let h = r == three + 1
+  let i: RopeId = three * 2
+  let j = made == 3
+  let k = made < made
+  return d
+}
+--- brand-e5
+type RopeId = brand u32
+type Pair = brand (a: u32, b: u32)
+export func f(r: RopeId, n: u32, p: Pair) -> u32 {
+  let a = r[0]
+  let b = r.x
+  let c = n[r]
+  let d = [1, 2, 3]
+  let e = d[r]
+  let g = p.0
+  let h = p.c
+  let i = sizeof(RopeId) + sizeof(Pair)
+  return i
+}
+--- brand-e6
+type RopeId = brand u32
+export func f(r: RopeId, n: u32, c: bool) -> u32 {
+  let a = if r == 3 { 1 } else { 2 }
+  while r < 10 { r = (r as u32 + 1) as RopeId }
+  let b = r as u32 + n
+  let d = (n + 1) as RopeId
+  let e = n + 1 as RopeId
+  let g: RopeId = if c { 1 } else { 2 }
+  let h: RopeId = if c { r } else { 2 }
+  return a + b
+}
+--- brand-e7
+type RopeId = brand u32
+export func f(r: RopeId, n: u32) -> u32 {
+  r++
+  let a = r.len
+  r *= r
+  r >>= n
+  r &= 3
+  n -= r
+  n >>>= r
+  return 0
+}
+--- brand-e8
+type RopeId = brand u32
+type CellId = brand u32
+func take(r: RopeId, c: CellId) -> u32 => 0
+export func f(r: RopeId, c: CellId, n: u32) -> u32 {
+  let a = take(c, r)
+  let b = take(r: r, c: c)
+  let d = take(1, 2)
+  let e = take(n, n)
+  return a
+}
+--- brand-e9
+type Brand = brand u32
+type brand = u32
+--- brand-e3
+type Flag = brand bool
+def yes = true
+export func f(g: Flag, c: bool) -> bool {
+  let a = g == yes
+  let b = g == (1 == 1)
+  let e: Flag = yes
+  let h: Flag = 1 == 1
+  let j: Flag = (true)
+  let k = g == (true)
+  let l = g < g
+  let m = g == 1
+  let n: Flag = c
+  let o = g == c
+  let p: Flag = !true
+  return a
+}
+--- brand-e7
+type RopeId = brand u32
+export func f(r: RopeId, n: u32) -> u32 {
+  r *= r
+  r >>= n
+  r &= 3
+  n -= r
+  n >>>= r
+  n <<<= r
+  return 0
+}
+--- brand-f1
+type RopeId = brand u32
+type Pair = brand (a: u32, b: u32)
+type Plain = (a: u32, b: u32)
+type Holds = (p: Pair, n: u32)
+export func f(a: u32, p: Pair, q: Plain, r: RopeId) -> u32 {
+  let h: Holds = (q, 1)
+  let i: Holds = ((1, 2), 3)
+  let j: Holds = ((a, 2), 3)
+  let k: Holds = (p, 3)
+  let l = (q, 1) as Holds
+  let m = [a; 3]
+  let n: [3]RopeId = [a; 3]
+  let o: [3]RopeId = [1; 3]
+  let s: [3]RopeId = [r; 3]
+  let t: [2]Pair = [(1, 2), (3, 4)]
+  let u: [2]Pair = [q, q]
+  return 0
+}
+--- brand-f2
+type RopeId = brand u32
+type Pair = brand (a: u32, b: u32)
+export func f(a: u32, p: Pair, r: RopeId) -> u32 {
+  let x = (a, a, a) as Pair
+  let y = a as Pair
+  let z = p as u32
+  let w = p as RopeId
+  let v = (r, a) as Pair
+  let u = [a, a] as Pair
+  let t = p to (a: u32, b: u32)
+  let s = (a, a) to Pair
+  return 0
+}
+--- brand-f3
+type RopeId = brand u32
+type Pair = brand (a: u32, b: u32)
+export func f(a: u32, r: RopeId, p: Pair, c: bool) -> u32 {
+  for i in r { }
+  for i in p { }
+  for i in 0..r { }
+  for i in r..10 { }
+  while r { }
+  if p { }
+  return 0
+}
+--- brand-f4
+type RopeId = brand u32
+type Slot = brand u32#8
+export func f(r: RopeId, s: Slot, n: u32) -> u32 {
+  let a: Slot = 3
+  let b = s as u32
+  let c = s == 3
+  let d = s < s
+  let e: RopeId = s
+  let g = s as RopeId
+  return b
+}
+--- brand-f5
+type Count = u32
+type Meters = u32
+type Feet = u32
+type Small = u8
+func feet(m: Meters) -> Feet => m * 3
+export func f(n: u64, c: Count, s: Small) -> Count {
+  let a = Count(n)
+  let b = n as Count
+  let d = n to Count
+  let e: Small = c
+  let g: Count = s
+  let h = Small(3)
+  let i = u32(n)
+  let j: Feet = feet(c)
+  let k: Small = 300
+  return d + j
+}
+--- brand-f6
+type RopeId = brand u32
+type Ids = brand [3]u32
+type Pair = brand (a: u32, b: u32)
+export func f(i: Ids, p: Pair, r: RopeId) -> u32 {
+  let a = i[0]
+  let b = i[3]
+  let c = i.len
+  let d: [3]u32 = i
+  let e = p.a
+  let (x, y) = p
+  let (b: z) = p
+  i[1] = 5
+  p.b = 7
+  let g = Ids(1, 2, 3)
+  let h = RopeId(1)
+  let j = i == i
+  return a + e + x + z
+}
+--- brand-g1
+type RopeId = brand u32
+type Flag = brand bool
+type Pair = brand (a: u32, b: u32)
+export func f(r: RopeId, p: Pair, n: u32, g: Flag) -> u32 {
+  if r { }
+  while p { }
+  assert r
+  let a = r && g
+  let b = n as Flag
+  let c = g as u32
+  let d = g as RopeId
+  let e = r as Flag
+  let h = r as bool
+  return 0
+}
+--- brand-g2
+type Count = u32
+type Second = Count
+type Real = f64
+type A = [3]u32
+type B = bool
+export func f(x: f64, b: bool, n: u32) -> u32 {
+  let a = Count()
+  let c = Count(1, 2)
+  let d = Count(x)
+  let e = Count(b)
+  let g = Second(n)
+  let h = Real(n)
+  let i = A(1, 2, 3)
+  let j = B(1)
+  let k = Real(x)
+  return 0
+}
+--- brand-g3
+type RopeId = brand u32
+type Pair = brand (a: u32, b: u32)
+type Ids = brand [3]u32
+export func f(a: u32, p: Pair) -> u32 {
+  let x = (1, 2) as Pair
+  let y = [1, 2, 3] as Ids
+  let z = [a; 3] as Ids
+  let w = [a, a] as Ids
+  let v = (a, a) as Ids
+  let u = Pair(missing, 1)
+  let t = (a, missing) as Pair
+  let s = [1, 2, 3] as [3]u32
+  let q = (1, 2) as (a: u32, b: u32)
+  return x.a + y[0] + z[1]
+}
+--- brand-g4
+type RopeId = brand u32
+type Pair = brand (a: RopeId, b: u32)
+export func f(p: Pair, r: RopeId, n: u32) -> u32 {
+  p.a += 1
+  p.b += p.a
+  let a = p.a + 1
+  let b = p.a == r
+  let c = p.a == n
+  for i in p.a { }
+  let d = -p.a
+  let e = clz(p.a)
+  let g = min(p.a, 3)
+  return 0
+}
+--- brand-g5
+type RopeId = brand u32
+def four = 4 as RopeId
+def five = four
+global g = four
+export func f(r: RopeId) -> bool {
+  let a = four == 4
+  let b = four + 1
+  let c = r == four
+  let d: RopeId = five
+  let e: u32 = five
+  return a
+}
+--- brand-g6
+type RopeId = brand u32
+func rope(id: RopeId) -> u32 => id as u32
+test "brands cost nothing" {
+  let r: RopeId = 3
+  let s = (rope(r) + 1) as RopeId
+  assert s == 4
+  assert s > r
+  let t = if r == 3 { s } else { r }
+  assert t == s
+  let pair = (r, s)
+  assert pair.1 == 4
+}
+--- brand-h1
+type Pair = brand (a: u32, b: u32)
+type Holds = (p: Pair, n: u32)
+export func f(a: u32) -> u32 {
+  let j: Holds = ((a, 2), 3)
+  let k: [2]Pair = [(a, 1), (1, 2)]
+  let m = Holds((a, 2), 3)
+  return j.n
+}
+--- brand-h2
+type Pair = brand (a: u32, b: u32)
+export func f(c: bool, p: Pair) -> u32 {
+  let x: Pair = if c { (1, 2) } else { p }
+  let y: Pair = if c { (1, 2) } else { (3, 4) }
+  let z = if c { p } else { (1, 2) }
+  return x.a + y.a + z.a
+}
+--- brand-h3
+type RopeId = brand u32
+enum Node { Leaf(id: RopeId), Empty }
+export func f(n: Node, k: u32) -> u32 {
+  if let Leaf(id) = n { return id as u32 }
+  let a = Leaf(k)
+  let b = Leaf(3)
+  let c = Leaf(id: k)
+  return 0
+}
+--- brand-h4
+type Nothing = brand ()
+type Slot = brand u32#8
+type Wrapped = brand (u32)
+export func f(s: Slot, w: Wrapped, n: Nothing) -> u32 {
+  let a: Wrapped = 3
+  let b = w + 1
+  let c: Nothing = ()
+  let d = n == n
+  return w as u32
+}
+--- brand-h5
+type A = brand A
+type B = brand C
+type C = brand B
+type D = brand (a: D)
+export func f(a: A, b: B, d: D) -> u32 => 0
+--- brand-h6
+type RopeId = brand u32
+def none_id = 0xFFFF_FFFF as RopeId
+def typed = (3:u32) as RopeId
+def bad = 5 as RopeId + 1
+def cmp = none_id == 3
+export func f(r: RopeId) -> bool => r == none_id || cmp || r == typed
+--- brand-h7
+type RopeId = brand u32
+global a: RopeId = 5:u32
+global b: u32 = 5 as RopeId
+global c = (5 as RopeId) as u32
+global d: RopeId = 7
+export func f() -> u32 => c + (d as u32)
+--- brand-h8
+type Id = brand i32
+export func f(i: Id) -> bool => i == -1 && i > -5 && -i == 3
+--- brand-h9
+type Real = brand f64
+export func f(x: Real, n: u32, y: f32) -> bool {
+  let a = x == n
+  let b = x == y
+  let c = x as f32
+  let d = y as Real
+  let e = n as Real
+  return a
+}
+--- brand-i1
+type Pair = brand (a: u32, b: u8)
+export func f(n: u64) -> u32 {
+  let a = (1, 300) as Pair
+  let b = (n, 1) as Pair
+  let c = (1.5, 1) as Pair
+  let d = (b: 1, a: 2) as Pair
+  let e = (x: 1, a: 2) as Pair
+  return 0
+}
+--- brand-i2
+type RopeId = brand u32
+export func f(r: RopeId, n: u32) -> u32 {
+  let (a, b) = (r, n)
+  let c: (RopeId, RopeId) = (r, n)
+  let (d: u32, e) = (r, n)
+  let g: u32 = a
+  return b
+}
+--- brand-i3
+type RopeId = brand u32
+type Pair = brand (a: u32, b: u32)
+export func f(r: RopeId, p: Pair, n: u32) -> u32 {
+  let a = r as (u32)
+  let b = n as (RopeId)
+  let c = p as Pair
+  let d = (p) as (a: u32, b: u32)
+  let e = ((1, 2)) as Pair
+  let g = (((n, n))) as Pair
+  return a + (b as u32) + c.a + d.a + e.a + g.a
+}
+--- brand-i4
+type RopeId = brand u32
+type Other = RopeId
+type Third = brand Other
+export func f(r: RopeId, o: Other, t: Third) -> bool {
+  let a = r == o
+  let b = t == o
+  let c: Other = t
+  let d = Other(3)
+  let e = Third(3)
+  let g = o + 1
+  return a
+}
+--- brand-i5
+type RopeId = brand u32
+func rope(id: RopeId) -> u32 => id as u32
+export func f(n: u32, r: RopeId) -> u32 {
+  let a = rope(n + 1)
+  let b = rope(if n == 0 { 1 } else { 2 })
+  let c = rope(if n == 0 { r } else { 2 })
+  let d = rope({ let x = 3; x })
+  let e = rope(min(1, 2))
+  let g = rope(-(1))
+  return a
+}
+--- brand-i6
+type RopeId = brand u32
+export func f(r: RopeId) -> u32 {
+  let s = r
+  s = 5
+  s = 5:u32
+  let t: RopeId = 5 + 1
+  let u = [r; 2]
+  u[0] = 9
+  u[1] = 9:u32
+  return 0
+}
+--- brand-i7
+type Flag = brand bool
+def yes = true
+def also = yes
+export func f(g: Flag) -> bool {
+  let b: Flag = also
+  let c = g == yes
+  let e: Flag = (true)
+  let yes = false
+  let h: Flag = yes
+  return c
+}
+--- brand-i8
+type RopeId = brand u32
+type Ids = brand [3]RopeId
+type Grid = brand [2][2]u32
+export func f(n: u32) -> u32 {
+  let a: Ids = [1, 2, 3]
+  let b: Grid = [[1, 2], [3, 4]]
+  let c: Grid = [[n, 2], [3, 4]]
+  let d: Ids = [1; 3]
+  let e = [1; 3] as Ids
+  let g = [n, n, n] as Ids
+  for x in a { }
+  return b[1][0] + (a[0] as u32)
+}
+--- brand-j1
+type Flag = brand bool
+type Pair = brand (a: u32, b: u32)
+type Real = brand f64
+enum Dir { North, South }
+type Way = brand Dir
+type Wide = brand i64
+export func f(g: Flag, p: Pair, x: Real, w: Way, v: Wide) -> u32 {
+  for i in g { }
+  for i in p { }
+  for i in x { }
+  for i in w { }
+  for i in v { }
+  return 0
+}
+--- brand-j2
+type Flag = brand bool
+type Pair = brand (a: u32, b: u32)
+type Real = brand f64
+enum Dir { North, South }
+type Way = brand Dir
+export func f(g: Flag, p: Pair, x: Real, w: Way) -> u32 {
+  let d = [1, 2, 3]
+  let a = d[g]
+  let b = d[p]
+  let c = d[x]
+  let e = d[w]
+  return 0
+}
+--- brand-j3
+type Flag = brand bool
+type Pair = brand (a: u32, b: u32)
+type Real = brand f64
+def g = true as Flag
+def x = 1.5 as Real
+export func f() -> u32 {
+  let a: [g]u8 = [0; 1]
+  let b = [1:u8; x]
+  let c = [1:u8; g]
+  return 0
+}
+--- brand-j4
+type Flag = brand bool
+type Pair = brand (a: u32, b: u32)
+enum Dir { North, South }
+type Way = brand Dir
+export func f(g: Flag, p: Pair, w: Way) -> u32 {
+  let a = min(g, g)
+  let b = max(p, p)
+  let c = min(w, w)
+  let d = abs(p)
+  let e = clz(g)
+  return 0
+}
+--- brand-j5
+type Flag = brand bool
+def t = (true)
+def u = t
+def v = u
+export func f(g: Flag) -> bool {
+  let a: Flag = t
+  let b: Flag = v
+  let c: Flag = ((v))
+  return g == v
+}
+--- brand-k1
+type Plain = (a: u32, b: u32)
+enum Dir { North, South }
+type Row = [3]u32
+type Name = Dir
+type Wide = brand i64
+type Small = brand u8
+type Ids = brand [3]u32
+type Both = brand Plain
+export func f(q: Plain, d: Dir, r: Row, n: Name, v: Wide, s: Small, i: Ids, b: Both) -> u32 {
+  for x in q { }
+  for x in d { }
+  for x in r { }
+  for x in n { }
+  for x in b { }
+  let t = [1, 2, 3]
+  let a = t[v]
+  let c = t[s]
+  let e = t[i]
+  return 0
+}
+--- brand-k2
+type Flag = brand bool
+type Pair = brand (a: u32, b: u32)
+export func f(g: Flag, c: bool) -> bool {
+  let a = min(g, g)
+  let b = min(c, c)
+  return a == true
+}
+--- brand-k3
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair) -> u32 {
+  let b = max(p, p)
+  return b.a
+}
+--- brand-k4
+enum Dir { North, South }
+type Way = brand Dir
+export func f(w: Way) -> bool {
+  let c = min(w, w)
+  return c == w
+}
+--- brand-m1
+enum Color { Red, Green, Grey(l: u8) }
+type Shade = brand Color
+type Name = Color
+export func f(s: Shade, c: Color, n: Name) -> bool {
+  let a = s == s
+  let b = c == c
+  let d = n == n
+  let e = s < s
+  let g = s == Red
+  return a
+}
+--- brand-m2
+enum Dir { North, South }
+type Way = brand Dir
+type Name = Dir
+export func f(w: Way, d: Dir, n: Name) -> bool {
+  let a = w < w
+  let b = d < d
+  let c = n < n
+  let e = w == 1
+  let g = w + w
+  return a
+}

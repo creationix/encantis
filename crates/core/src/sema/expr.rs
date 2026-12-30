@@ -44,8 +44,9 @@ pub enum Taken {
 }
 
 impl<'a> Checker<'a> {
+    /// Whether a value is a `bool` to test: a brand of `bool` is none.
     pub(super) fn is_bool(&self, ty: &Ty) -> bool {
-        matches!(ty, Ty::Is(ty) if self.types().is_bool(*ty))
+        matches!(ty, Ty::Is(ty) if self.types().is_bool(*ty) && self.types().brand(*ty).is_none())
     }
 
     // ---------------------------------------------------------------- the rules
@@ -106,6 +107,14 @@ impl<'a> Checker<'a> {
                     value.ty = is(want);
                     return value;
                 }
+                // A brand takes its own brand, and `true` or `false` written
+                let branded = !self.same_brand(have, want);
+                if branded {
+                    value = match self.brand_made(value, have, want, prefix) {
+                        Ok(made) => return made,
+                        Err(value) => value,
+                    };
+                }
                 if self.types().widens(have, want) {
                     return self.convert(Conversion::Widen, value, want);
                 }
@@ -115,9 +124,11 @@ impl<'a> Checker<'a> {
                     let written = self.cast_operand(span);
                     self.error(span.start, format!("{prefix}an integer never becomes a float implicitly: write {written} to {to}"));
                 } else {
-                    let hint = self.untyped_let_hint(&value, want);
+                    // (a value of another brand is no value of this one,
+                    // whatever a `let` writes and whatever is proven of it)
+                    let hint = if branded { String::new() } else { self.untyped_let_hint(&value, want) };
                     let message = format!("{prefix}cannot assign {from} to {to}{hint}");
-                    if self.types().is_int(have) && self.types().is_int(want) {
+                    if !branded && self.types().is_int(have) && self.types().is_int(want) {
                         self.range_error(span.start, message);
                     } else {
                         // (for a type that is no number, it is said inside
@@ -504,7 +515,7 @@ impl<'a> Checker<'a> {
     }
 
     /// A conversion to a type, computed where its operand is a constant.
-    fn convert(&mut self, how: Conversion, mut value: Expr, ty: TyId) -> Expr {
+    pub(super) fn convert(&mut self, how: Conversion, mut value: Expr, ty: TyId) -> Expr {
         let span = value.span;
         // (what is refused is refused still, of the type it is converted to)
         if matches!(value.kind, ExprKind::Error) {
@@ -1305,6 +1316,16 @@ impl<'a> Checker<'a> {
         if a.is_error() {
             return Expr::error(span);
         }
+        // (a brand is compared, never computed with)
+        if self.brand_ty(&a.ty).is_some() {
+            let text = match op {
+                UnOp::Not => "!",
+                UnOp::Neg => "-",
+                _ => "~",
+            };
+            self.brand_unary(text, &a, span);
+            return if op == UnOp::Not { Expr { kind: ExprKind::Error, ty: is(TyId::BOOL), span } } else { Expr::error(span) };
+        }
         let shown = self.show_ty(&a.ty);
         match op {
             UnOp::Not => {
@@ -1359,6 +1380,14 @@ impl<'a> Checker<'a> {
     /// keeps its own.
     pub fn compound(&mut self, op: BinOp, target: Expr, value: ExprId, span: Span) -> Expr {
         let ty = target.ty();
+        // (a brand computes with nothing)
+        if self.brand_ty(&target.ty).is_some() && self.written_none(value).is_none() {
+            let value = self.infer(value);
+            if !value.is_error() {
+                self.brand_compound(op, &target, &value, span);
+            }
+            return Expr::error(span);
+        }
         // What the operator does not take is said of the variable, before
         // its value is looked at
         if let Some(problem) = self.operand_problem(op, &target.ty) {
@@ -1374,6 +1403,16 @@ impl<'a> Checker<'a> {
         let float_to = std::mem::replace(&mut self.float_to, float);
         let value = self.infer(value);
         self.float_to = float_to;
+        // (nor is a brand computed with on the right: a count says so, and
+        // any other value is given to the variable's type, as in `x = x op e`)
+        if self.brand_ty(&value.ty).is_some() {
+            if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Rotl | BinOp::Rotr) {
+                self.brand_count_of_shift(op, &target, &value, span);
+            } else {
+                self.coerce(value, ty, "");
+            }
+            return Expr::error(span);
+        }
         // A struct, a tuple or an array has no operators. (One on the right
         // of a number's is a value that does not meet the number's type.)
         if !value.is_error() && (self.is_compound(ty) || self.types().variants(ty).is_some()) {
@@ -1463,8 +1502,8 @@ impl<'a> Checker<'a> {
                 if side.is_error() {
                     refused = true;
                 } else if !self.is_bool(&side.ty) {
-                    let shown = self.show_ty(&side.ty);
-                    self.error(side.span.start, format!("operand of '{}' must be bool, not {shown}", op.text()));
+                    let (shown, tested) = (self.show_ty(&side.ty), self.brand_tested(side));
+                    self.error(side.span.start, format!("operand of '{}' must be bool, not {shown}{tested}", op.text()));
                     refused = true;
                 }
             }
@@ -1477,6 +1516,10 @@ impl<'a> Checker<'a> {
         if a.is_error() || b.is_error() {
             return Expr::error(span);
         }
+        // (a brand is compared, never computed with)
+        if self.brand_ty(&a.ty).or(self.brand_ty(&b.ty)).is_some() {
+            return self.brand_binary(op, a, b, span);
+        }
         match op {
             BinOp::And | BinOp::Or => unreachable!("taken above"),
             BinOp::Coalesce => unreachable!("taken where it is written"),
@@ -1487,7 +1530,7 @@ impl<'a> Checker<'a> {
 
     /// Arithmetic, bitwise operators and comparisons: the operands agree on
     /// a type, which an arithmetic or bitwise operator computes in.
-    fn arithmetic(&mut self, op: BinOp, a: Expr, b: Expr, span: Span) -> Expr {
+    pub(super) fn arithmetic(&mut self, op: BinOp, a: Expr, b: Expr, span: Span) -> Expr {
         let text = op.text();
         let comparison = op.is_comparison();
         // Two bools are compared for being equal, and take `&`, `|` and `^`
@@ -1867,6 +1910,18 @@ impl<'a> Checker<'a> {
         // type. (A tuple cast `as` a type is made one of it: the type first.)
         let made = how == ast::Conversion::As && matches!(super::check::ungrouped(self.ast, operand), ast::ExprKind::Tuple(..));
         let early = made.then(|| self.resolve_type(ty));
+        // (a tuple written out `as` a brand is given to the type the brand is of)
+        if let Some(to) = early {
+            if self.types().brand(to).is_some() && self.types().fields(to).is_some() {
+                return self.brand_literal_cast(operand, to, span);
+            }
+        }
+        self.cast_as(operand, how, early, ty, span)
+    }
+
+    /// A cast of an operand to a type, which is resolved already where a
+    /// tuple is made one of it.
+    fn cast_as(&mut self, operand: ExprId, how: ast::Conversion, early: Option<TyId>, ty: ast::TypeId, span: Span) -> Expr {
         // (what is cast is given to no place of a float type)
         let float_to = self.float_to.take();
         let value = self.infer(operand);
@@ -1903,6 +1958,11 @@ impl<'a> Checker<'a> {
             self.unsupported(span, "a cast to a ranged integer");
             return Expr::error(span);
         }
+        // (a brand is made and read with `as`)
+        let value = match self.brand_cast(value, to, how, span) {
+            Ok(cast) => return cast,
+            Err(value) => value,
+        };
         let scalar = |ty: TyId| self.types().is_number(ty) || self.types().is_bool(ty);
         if !scalar(from) || !scalar(to) {
             let (shown_from, shown_to) = (self.show(from), self.show(to));
@@ -2305,6 +2365,10 @@ impl<'a> Checker<'a> {
         if values.iter().any(Expr::is_error) {
             return Expr::error(span);
         }
+        // (a brand is compared, never computed with: `min` and `max` compare)
+        if values.iter().any(|v| self.brand_ty(&v.ty).is_some()) {
+            return self.brand_builtin(builtin, values, span);
+        }
         match builtin {
             Builtin::Sqrt | Builtin::Ceil | Builtin::Floor | Builtin::Trunc | Builtin::Nearest | Builtin::Copysign => {
                 // Floats: the operands meet at the wider type, and a literal
@@ -2378,7 +2442,7 @@ impl<'a> Checker<'a> {
 
     /// `min`, `max` and `abs`: the operands agree on a type as an operator's
     /// do, and literals alone are a literal type.
-    fn numeric_builtin(&mut self, builtin: Builtin, mut values: Vec<Expr>, span: Span) -> Expr {
+    pub(super) fn numeric_builtin(&mut self, builtin: Builtin, mut values: Vec<Expr>, span: Span) -> Expr {
         let name = builtin.name();
         if values.iter().all(|v| matches!(v.ty, Ty::Lit(_))) {
             let ints = values.iter().filter(|v| matches!(&v.ty, Ty::Lit(set) if set.is_int())).count();
@@ -3078,7 +3142,7 @@ pub(super) fn large_leaf(types: &Types, value: &Expr, part: bool) -> Option<(Big
 
 /// An operand as it is written next to an operator: a name, a number or
 /// what is in parentheses as it is, anything else in parentheses.
-fn as_operand(text: &str) -> String {
+pub(super) fn as_operand(text: &str) -> String {
     if !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') {
         return text.to_string();
     }

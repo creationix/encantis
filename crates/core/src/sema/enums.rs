@@ -132,7 +132,7 @@ impl<'a> Checker<'a> {
     /// The name an enum is declared with, whatever names it has since.
     fn declared_name(&self, mut ty: TyId) -> Option<&str> {
         let mut found = None;
-        while let TyKind::Named { name, of } = self.types().written(ty) {
+        while let TyKind::Named { name, of, .. } = self.types().written(ty) {
             found = Some(name.as_str());
             ty = *of;
         }

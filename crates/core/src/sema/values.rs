@@ -240,6 +240,8 @@ impl<'a> Checker<'a> {
                     format!("type '{}' is too large: written out in full it has more than {MAX_PARTS} parts", decl.name().text),
                 );
                 TyId::ERROR
+            } else if matches!(decl, TypeSource::Type(decl) if decl.brand) {
+                self.program.types.branded(&decl.name().text, of)
             } else {
                 self.program.types.named(&decl.name().text, of)
             };
@@ -377,6 +379,10 @@ impl<'a> Checker<'a> {
                 self.sizeless = false;
                 self.error(at, "sizeof: cannot compute size of dynamically sized type");
             }
+            return TyId::ERROR;
+        }
+        // (a constant of a brand is no number)
+        if !value.is_error() && self.brand_number("array length", &value, at) {
             return TyId::ERROR;
         }
         let len = match Self::number_of(&value) {
@@ -721,6 +727,9 @@ impl<'a> Checker<'a> {
         let at = self.ast.expr(count).span.start;
         let said = self.diagnostics.len();
         let counted = self.infer(count);
+        if !counted.is_error() && self.brand_number("repeat count", &counted, at) {
+            return Expr::error(span);
+        }
         let n = match Self::number_of(&counted) {
             Some(Const::Int(n)) if !counted.is_error() => n,
             _ => {
@@ -921,7 +930,7 @@ impl<'a> Checker<'a> {
         let TyKind::Array { len, .. } = *self.types().kind(of) else { return None };
         let at = self.ast.expr(index).span.start;
         let value = self.infer(index);
-        if value.is_error() {
+        if value.is_error() || self.brand_index(&value, at) {
             return None;
         }
         let integer = match &value.ty {
@@ -1013,7 +1022,7 @@ impl<'a> Checker<'a> {
     fn index_alone(&mut self, index: ExprId) -> bool {
         let at = self.ast.expr(index).span.start;
         let value = self.infer(index);
-        if value.is_error() {
+        if value.is_error() || self.brand_index(&value, at) {
             return false;
         }
         let integer = match &value.ty {
@@ -1064,6 +1073,20 @@ impl<'a> Checker<'a> {
                     self.infer(value);
                 }
             }
+            return Expr::error(span);
+        }
+        // A brand has no constructor, and neither has a name for a number
+        if self.types().brand(ty).is_some() && matches!(self.types().kind(ty), TyKind::Tuple(_)) {
+            return self.brand_constructor(name, args, span);
+        }
+        if self.types().is_number(ty) || self.types().is_bool(ty) {
+            return self.number_constructor(name, ty, args, span);
+        }
+        // (nor is an array made by calling its name)
+        if matches!(self.types().kind(ty), TyKind::Array { .. }) {
+            self.infer_args(args);
+            let shown = self.show(self.types().plain(ty));
+            self.error(span.start, format!("cannot call non-function type: {shown}"));
             return Expr::error(span);
         }
         if !matches!(self.types().kind(ty), TyKind::Tuple(_)) {
@@ -1301,6 +1324,10 @@ impl<'a> Checker<'a> {
             if self.types().same(have, want) {
                 continue;
             }
+            // (a brand is the type it is of only with `as`, written of it)
+            if !self.same_brand(have, want) {
+                return false;
+            }
             match (self.types().kind(have), self.types().kind(want)) {
                 (TyKind::Tuple(from), TyKind::Tuple(to)) if from.len() == to.len() => {
                     let unnamed = to.iter().all(|t| t.name.is_none());
@@ -1352,12 +1379,20 @@ impl<'a> Checker<'a> {
     /// its parts with the names dropped.
     pub fn coerce_compound(&mut self, mut value: Expr, have: TyId, want: TyId, prefix: &str) -> Expr {
         let span = value.span;
+        // A brand takes its own brand, and a literal of untyped constants
+        let branded = !self.same_brand(have, want);
+        if branded {
+            value = match self.brand_made(value, have, want, prefix) {
+                Ok(made) => return made,
+                Err(value) => value,
+            };
+        }
         let rows = match (self.types().kind(have), self.types().kind(want)) {
-            (TyKind::Array { len: a, .. }, TyKind::Array { len: b, .. }) => a == b,
+            (TyKind::Array { len: a, .. }, TyKind::Array { len: b, .. }) => !branded && a == b,
             _ => false,
         };
         let fields = match (self.types().kind(have), self.types().kind(want)) {
-            (TyKind::Tuple(from), TyKind::Tuple(to)) => from.len() == to.len() || self.named_literal(&value),
+            (TyKind::Tuple(from), TyKind::Tuple(to)) => !branded && (from.len() == to.len() || self.named_literal(&value)),
             _ => false,
         };
         if rows || fields {
@@ -1366,16 +1401,16 @@ impl<'a> Checker<'a> {
                 Err(value) => value,
             };
         }
-        if self.types().same(have, want) || (!self.types().literal(have) && self.passes(have, want)) {
+        if !branded && (self.types().same(have, want) || (!self.types().literal(have) && self.passes(have, want))) {
             value.ty = is(want);
             return value;
         }
         // (a literal is shown as it is by itself, whatever it was held to)
         let (from, to) = (self.shown_alone(&value, have), self.show(want));
-        if self.widens_by_parts(have, want) {
+        if !branded && self.widens_by_parts(have, want) {
             self.error(span.start, format!("{prefix}cannot convert {from} to {to} implicitly: convert its fields"));
         } else {
-            let hint = self.reordered(have, want, &to);
+            let hint = if branded { self.brand_literal_hint(&value, want) } else { self.reordered(have, want, &to) };
             // (for a type that is no number, inside the parentheses around
             // it, where it is no part of a literal; a tuple written out
             // starts at its own)

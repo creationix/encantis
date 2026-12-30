@@ -450,6 +450,24 @@ fn type_refused_whole(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)]
     in_a_type && theirs.len() > ours.len() && ours.iter().all(|e| rest.any(|t| t == e))
 }
 
+/// Whether the errors differ only by a tuple or an array with a typed
+/// part that this compiler refuses as a brand inside another literal,
+/// where the TypeScript compiler takes it as it is.
+fn brand_inside_a_literal(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)]) -> bool {
+    let alone = |e: &&(String, u32, u32)| e.0.contains(": a brand is made from typed values with as, ") && !theirs.contains(e);
+    ours.iter().any(|e| alone(&e)) && ours.iter().filter(|e| !alone(e)).eq(theirs.iter())
+}
+
+/// Whether this compiler refuses a `min` or a `max` of what is no number
+/// that the TypeScript compiler says nothing of: a brand of a `bool`, a
+/// struct or an enum.
+fn least_of_no_number(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)]) -> bool {
+    let said = |message: &str| {
+        message.starts_with("min requires a numeric type, got ") || message.starts_with("max requires a numeric type, got ")
+    };
+    ours.iter().any(|e| said(&e.0) && !theirs.contains(e))
+}
+
 pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
     if let Some(crash) = &ours.crash {
         return Verdict::Differ(format!("rust crash: {}", plain(crash)), format!("rust: {crash}\n"));
@@ -510,6 +528,12 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         }
         if type_refused_whole(&ours.errors, &theirs.errors, source) {
             return Verdict::Skip("on purpose: a type with a part that is refused is refused whole");
+        }
+        if source.contains("brand") && brand_inside_a_literal(&ours.errors, &theirs.errors) {
+            return Verdict::Skip("on purpose: a tuple with a typed part is no brand inside another literal either");
+        }
+        if source.contains("brand") && least_of_no_number(&ours.errors, &theirs.errors) {
+            return Verdict::Skip("on purpose: min and max are of numbers, with a brand too");
         }
         // The TypeScript compiler knows the range of `x % 8`, and its messages show it
         let ranged = |errors: &[(String, u32, u32)]| errors.iter().map(|(m, l, c)| (without_ranges(m), *l, *c)).collect::<Vec<_>>();

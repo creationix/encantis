@@ -183,6 +183,9 @@ pub(super) struct Def {
     pub state: DefState,
     /// What its value takes in: none while it has no value
     pub taken: Option<TakenIn>,
+    /// Whether its value is `true` or `false` as it is written, or a def
+    /// that is: an untyped constant, which a brand of `bool` takes
+    pub written_bool: bool,
 }
 
 pub(super) struct GlobalInfo {
@@ -739,7 +742,12 @@ impl<'a> Checker<'a> {
                     // (the value of a second def of a name is checked too)
                     let id = self.defs.len();
                     self.declare(name, Symbol::Def(id), decl.span.start);
-                    self.defs.push(Def { name: name.text.clone(), state: DefState::Pending(*value, decl.span.start), taken: None });
+                    self.defs.push(Def {
+                        name: name.text.clone(),
+                        state: DefState::Pending(*value, decl.span.start),
+                        taken: None,
+                        written_bool: false,
+                    });
                     self.def_exprs.push(*value);
                     defs.push((decl, id));
                 }
@@ -799,8 +807,8 @@ impl<'a> Checker<'a> {
                     if export.is_some() {
                         self.unsupported(decl.span, "an exported type");
                     }
-                    if t.brand || t.extern_layout {
-                        self.unsupported(decl.span, if t.brand { "a brand" } else { "an extern struct" });
+                    if t.extern_layout {
+                        self.unsupported(decl.span, "an extern struct");
                         self.declare(&t.name, Symbol::Other, at);
                         continue;
                     }
@@ -1693,6 +1701,7 @@ impl<'a> Checker<'a> {
         let around = std::mem::take(&mut self.cx.takes);
         let mut expr = self.infer(value);
         let takes = std::mem::replace(&mut self.cx.takes, around);
+        self.defs[id].written_bool = self.written_bool(&expr);
         self.constant = was;
         // The defs it names are above it, so what they take in is known
         let said = self.diagnostics.len();
@@ -2268,8 +2277,8 @@ impl<'a> Checker<'a> {
         if cond.is_error() || self.is_bool(&cond.ty) {
             return (cond, when_true, when_false);
         }
-        let shown = self.show_ty(&cond.ty);
-        self.error(cond.span.start, format!("condition must be bool, not {shown}"));
+        let (shown, tested) = (self.show_ty(&cond.ty), self.brand_tested(&cond));
+        self.error(cond.span.start, format!("condition must be bool, not {shown}{tested}"));
         (hir::Expr::error(cond.span), when_true, when_false)
     }
 
@@ -2293,7 +2302,12 @@ impl<'a> Checker<'a> {
                     // A test's own def, from here to the end of the test.
                     // It takes any name, and is the name from here on.
                     let id = self.defs.len();
-                    self.defs.push(Def { name: name.text.clone(), state: DefState::Pending(*value, decl.span.start), taken: None });
+                    self.defs.push(Def {
+                        name: name.text.clone(),
+                        state: DefState::Pending(*value, decl.span.start),
+                        taken: None,
+                        written_bool: false,
+                    });
                     self.def_exprs.push(*value);
                     self.defs_above = id;
                     self.def_value(id);
@@ -2995,6 +3009,10 @@ impl<'a> Checker<'a> {
             scopes: self.scopes.len(),
         });
         let mut count = self.infer(iter);
+        // (a brand is no count)
+        if !count.is_error() && self.brand_count(&count) {
+            count = hir::Expr::error(count.span);
+        }
         // (a float literal is no count, and takes no type to say so)
         if matches!(&count.ty, Ty::Lit(set) if !set.is_int()) && !count.is_error() {
             let shown = self.show_ty(&count.ty);
