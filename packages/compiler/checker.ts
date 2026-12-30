@@ -1704,48 +1704,6 @@ class CheckContext {
     walk(module.decls)
   }
 
-  // Whether what stands after & is stored when the program runs: it is no
-  // place, whose address is all that is taken, and not constants alone, which
-  // are laid out when the program is compiled. Told from how it is written,
-  // as the writes of a region are found before it is checked.
-  private storedWhenRun(operand: AST.Expr): boolean {
-    const constant = (expr: AST.Expr): boolean => {
-      const e = ungrouped(expr)
-      switch (e.kind) {
-        case 'LiteralExpr':
-          return true
-        // (a name is none: a variable declared later may hide a def)
-        case 'CallExpr':
-          // A constructor of constants, or the size of a type
-          return e.callee.kind === 'IdentExpr' && (/^[A-Z]/.test(e.callee.name) || (e.callee.name === 'sizeof' && !this.lookup('sizeof')))
-            && (e.callee.name === 'sizeof' || e.args.every((arg) => {
-              const value = argValue(arg)
-              return !!value && constant(value)
-            }))
-        case 'AnnotationExpr':
-        case 'CastExpr':
-          return constant(e.expr)
-        case 'UnaryExpr':
-          return constant(e.operand)
-        case 'BinaryExpr':
-          return constant(e.left) && constant(e.right)
-        case 'TupleExpr':
-          return e.elements.every((arg) => {
-            const value = argValue(arg)
-            return !!value && constant(value)
-          })
-        case 'ArrayExpr':
-          return e.elements.every(constant)
-        case 'RepeatExpr':
-          return constant(e.value)
-        default:
-          return false
-      }
-    }
-    const place = ungrouped(operand).kind
-    return place !== 'IdentExpr' && place !== 'MemberExpr' && place !== 'IndexExpr' && !constant(operand)
-  }
-
   // The inline functions already said to call themselves (refuseInlineCycles)
   private readonly inlineCycles = new Set<AST.FuncDecl>()
 
@@ -17341,11 +17299,9 @@ class CheckContext {
       // A literal after & with a part that is computed is stored into its one
       // cell each time it runs: that is a write to memory too (#900)
       // (each part is stored before the next is computed, so the write is
-      // at its start, after each part, and at its end)
-      if (n.kind === 'UnaryExpr' && n.op === '&' && this.storedWhenRun(n.operand)) {
-        const literal = ungrouped(n.operand)
-        const parts = literal.kind === 'TupleExpr' ? literal.elements : literal.kind === 'ArrayExpr' ? literal.elements : []
-        for (const at of [n.span.start, ...parts.map((part) => part.span.end), n.span.end]) write([IN_MEMORY], endAt(at))
+      // after each part and at its end)
+      if (n.kind === 'UnaryExpr' && n.op === '&' && storedWhenRun(n.operand)) {
+        for (const at of [...storedParts(n.operand), n.span.end]) write([IN_MEMORY], endAt(at))
       }
       if (n.kind !== 'CallExpr') return
       const callee = n.callee.kind === 'IdentExpr' ? n.callee.name : n.callee.kind === 'MemberExpr' && n.callee.member.kind === 'field' ? n.callee.member.name : ''
@@ -20650,7 +20606,45 @@ function mayWrite(node: unknown): boolean {
   if (Array.isArray(node)) return node.some(mayWrite)
   const { kind } = node as AST.TestItem | AST.Expr
   if (kind === 'CallExpr' || kind === 'AssignmentStmt' || kind === 'PatternAssign' || kind === 'FuncDecl') return true
+  if (kind === 'UnaryExpr' && (node as AST.UnaryExpr).op === '&' && storedWhenRun((node as AST.UnaryExpr).operand)) return true
   return codeEntries(node).some(mayWrite)
+}
+
+// Whether what stands after & may be stored when the program runs: it is no
+// place, whose address is all that is taken, and not literals alone, which
+// are laid out when the program is compiled. Told from how it is written,
+// as the writes of a region are found before it is checked, and so told of
+// more than is stored: a name, an operator or a call in it counts, whatever
+// its value turns out to be.
+function storedWhenRun(operand: AST.Expr): boolean {
+  const written = (expr: AST.Expr): boolean => {
+    const e = ungrouped(expr)
+    switch (e.kind) {
+      case 'LiteralExpr':
+        return true
+      case 'AnnotationExpr':
+        return written(e.expr)
+      case 'UnaryExpr':
+        return e.op === '-' && written(e.operand)
+      case 'TupleExpr':
+        return e.elements.every((arg) => !!arg.value && written(arg.value))
+      case 'ArrayExpr':
+        return e.elements.every(written)
+      case 'RepeatExpr':
+        return written(e.value)
+      default:
+        return false
+    }
+  }
+  const place = ungrouped(operand).kind
+  return place !== 'IdentExpr' && place !== 'MemberExpr' && place !== 'IndexExpr' && !written(operand)
+}
+
+// Where each part of a literal ends, the parts of its parts too
+function storedParts(expr: AST.Expr): number[] {
+  const e = ungrouped(expr)
+  const parts = e.kind === 'TupleExpr' ? e.elements.flatMap((arg) => arg.value ?? []) : e.kind === 'ArrayExpr' ? e.elements : e.kind === 'RepeatExpr' ? [e.value] : []
+  return parts.flatMap((part) => [...storedParts(part), part.span.end])
 }
 
 function codeEntries(node: object): unknown[] {

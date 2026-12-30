@@ -3670,33 +3670,43 @@ func inside(q: *[2]u32, x: u32) -> u8 {
   let p: *[2]u32 = &[x, buf[q[0]] as u32]   // x is stored before the second part is read
   return 0
 }
+func condition(q: *[2]u32, x: u32) -> u8 {
+  assert q[0] < 12
+  if (&[x, 3])[0] > 0 { return buf[q[0]] }
+  return 0
+}
 ```
 
 ```errors
 runtime index on *mut [12]u8 requires 'if let' or '??'
 runtime index on *mut [12]u8 requires 'if let' or '??'
 runtime index on *mut [12]u8 requires 'if let' or '??'
+runtime index on *mut [12]u8 requires 'if let' or '??'
 ```
 
-A literal of constants alone is laid out when the program is compiled, and writes nothing when it runs.
+A literal of numbers written out is laid out when the program is compiled, and writes nothing when it runs. The first part of a literal is computed before anything is stored, so it still reads through the fact.
 
 <!-- spec:begin compile -->
 
 ```ents
 export memory
 data buf = mut [5:u8; 12]
-type Pair = (a: u32, b: u32)
-
 func kept() -> u8 {
   let q: *[2]u32 = &[0:u32, 3]
   assert q[0] < 12
   let p: *[2]u32 = &[1:u32, 3]
-  let s = &Pair(2, 3)
-  return buf[q[0]] + (p[0] + s.a) as u8
+  let s = &(2:u32, -3:i32)
+  return buf[q[0]] + (p[0] + s.0) as u8
+}
+
+func first(q: *[2]u32, x: u32) -> u32 {
+  assert q[0] < 12
+  let p: *[2]u32 = &[buf[q[0]] as u32, x]
+  return p[0]
 }
 
 test "a literal of constants ends no fact" {
-  assert kept() == 8
+  assert kept() == 8 && first(&[1:u32, 2], 9) == 5
 }
 ```
 
