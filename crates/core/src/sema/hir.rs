@@ -89,6 +89,16 @@ pub enum Lay {
 }
 
 impl Lay {
+    /// Whether the bytes hold the address of the data `id`.
+    pub fn names(&self, id: DataId) -> bool {
+        match self {
+            Lay::Bytes(_) | Lay::Zeros(_) => false,
+            Lay::Seq(parts) => parts.iter().any(|part| part.names(id)),
+            Lay::Repeat(of, _) => of.names(id),
+            Lay::Address(named, _) | Lay::Copy(named, _) => *named == id,
+        }
+    }
+
     pub fn size(&self) -> u64 {
         match self {
             Lay::Bytes(bytes) => bytes.len() as u64,

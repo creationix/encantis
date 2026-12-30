@@ -625,3 +625,184 @@ fn memory_takes_in_as_many_as_the_limit_and_no_more() {
     let fill = "def k = 2\ndata d = [k; 20000]\nfunc f() -> i32 => d[19999]\ntest \"it runs\" { assert f() == 2 }\n";
     assert_eq!(refused(fill), None);
 }
+
+// ------------------------------------------- the stack the proofs walk on
+
+/// Programs that the compiler walks as deep as they are written, through
+/// the proofs of memory too. `deep` is how much of a shape there is: the
+/// links of a chain, or the terms of the chain at each of the 50 levels
+/// of a shape with brackets (brackets nest 128 deep at most, and a chain
+/// makes the rest of the depth).
+fn deep_shape(shape: &str, deep: u32) -> String {
+    let n = deep as usize;
+    let terms = " + 0".repeat(n);
+    let nested =
+        |innermost: &str, around: &dyn Fn(usize, &str) -> String| (0..50).fold(innermost.to_string(), |inner, level| around(level, &inner));
+    match shape {
+        // Each `if` says a fact of `a` and holds the next in a chain, and
+        // the innermost index is proven by the last
+        "ifs that teach" => {
+            let inner = nested("p[a]", &|level, inner| format!("(if a < {} {{ {inner}{terms} }} else {{ 0 }})", 256 + level));
+            format!("func f(p: *[256]u8, a: u32) -> u8 => {inner}\n")
+        }
+        // One condition: `&&` says every comparison on its true side
+        "a condition of comparisons" => {
+            let all: String = (0..n).map(|i| format!(" && a < {}", 256 + n - i)).collect();
+            format!("func f(p: *[256]u8, a: u32) -> u8 {{\n  if a < 256{all} {{ return p[a] }}\n  return 0\n}}\n")
+        }
+        // An index in an index: each is below 256 by the width of a u8
+        "an index in an index" => format!("func f(p: *[256]u8) -> u8 => {}\n", nested("p[0]", &|_, inner| format!("p[{inner}{terms}]"))),
+        // The end of each range is the length of the range inside it, in a sum
+        "a range in a bound" => {
+            format!("func f(p: *[256]u8) -> u32 => {}\n", nested("p[..4].len", &|_, inner| format!("p[..{inner}{terms}].len")))
+        }
+        // A range of a range: each starts at 0, which is at most any length
+        "a range of a range" => format!("func f(p: *[256]u8) -> u32 => p{}.len\n", "[0..]".repeat(n)),
+        "a range of a slice" => format!("func f(s: []u8) -> u32 => s{}.len\n", "[0..]".repeat(n)),
+        "a store through ranges" => format!("func f(p: *mut [256]u8) {{\n  p{}[0] = 1\n}}\n", "[0..]".repeat(n)),
+        "a loop over ranges" => {
+            format!(
+                "func f(p: *[256]u8) -> u8 {{\n  let t: u8 = 0\n  for x in p{} {{\n    t += x\n  }}\n  return t\n}}\n",
+                "[0..]".repeat(n)
+            )
+        }
+        // A sum of a ranged value and constants, which a range keeps below
+        // the length at every step
+        "a sum that keeps its range" => format!("func f(p: *[4096]u8, a: u32#8) -> u8 => p[a{}]\n", " + 1".repeat(n)),
+        // A difference whose order a comparison said, asked at each term
+        "a difference in order" => format!(
+            "func f(p: *[4096]u8, a: u32#4096, b: u32) -> u8 {{\n  if b <= a {{ return p[a{}] }}\n  return 0\n}}\n",
+            " - b + b".repeat(n / 2 + 1)
+        ),
+        // Reads of memory, each proven, in one sum and in one condition
+        "reads in a sum" => {
+            let reads: String = (0..n).map(|i| format!(" + p[{}]", i % 256)).collect();
+            format!("func f(p: *[256]u8) -> u32 => p[0]{reads}\n")
+        }
+        "reads in a condition" => {
+            let reads: String = (0..n).map(|i| format!(" && p[{}] < 5", i % 256)).collect();
+            format!("func f(p: *[256]u8) -> bool => p[0] < 5{reads}\n")
+        }
+        // Each call is the receiver of the next
+        "a chain of method calls" => {
+            format!("func g(p: *[256]u8) -> *[256]u8 => p\nfunc f(p: *[256]u8) -> u8 => p{}[0]\n", ".g()".repeat(n))
+        }
+        // What is refused at its innermost link is walked as deep before
+        // it is: nothing of the first link has what the second asks for
+        "a chain of .*, refused" => format!("func f(p: *u8) -> u8 => p{}\n", ".*".repeat(n)),
+        "a chain of [0], refused" => format!("func f(p: *[4]u8) -> u8 => p{}\n", "[0]".repeat(n)),
+        "a chain of .x, refused" => format!("func f(p: *(x: u8)) -> u8 => p{}\n", ".x".repeat(n)),
+        "a chain of .0, refused" => format!("func f(p: (u8, u8)) -> u8 => p{}\n", ".0".repeat(n)),
+        _ => unreachable!(),
+    }
+}
+
+/// The compiler walks a program as deep as it nests on the stack it is
+/// said to need (`encantis_core::STACK`): a tenth of it built optimized,
+/// half of it built without. That is so of the checker, with the proofs
+/// of memory, and of every pass after it, and of a program that is
+/// refused as of one that is accepted. Each shape is taken at the deepest
+/// the parser accepts, which is found here, so that a change of how the
+/// depth is counted moves the test with it.
+#[test]
+fn the_deepest_programs_of_memory_are_walked_on_the_stack_the_compiler_has() {
+    let part = if cfg!(debug_assertions) { 2 } else { 10 };
+    let shapes = [
+        ("ifs that teach", true),
+        ("a condition of comparisons", true),
+        ("an index in an index", true),
+        ("a range in a bound", true),
+        ("a range of a range", true),
+        ("a range of a slice", true),
+        ("a store through ranges", true),
+        ("a loop over ranges", true),
+        ("a sum that keeps its range", true),
+        ("a difference in order", true),
+        ("reads in a sum", true),
+        ("reads in a condition", true),
+        ("a chain of method calls", true),
+        ("a chain of .*, refused", false),
+        ("a chain of [0], refused", false),
+        ("a chain of .x, refused", false),
+        ("a chain of .0, refused", false),
+    ];
+    for (shape, accepted) in shapes {
+        let deepest = with_stack(|| {
+            let too_deep =
+                |deep: u32| compile(&deep_shape(shape, deep), Options::default()).diagnostics.iter().any(|d| d.message == TOO_DEEP);
+            // (the last that is not too deep, by halving: more of a shape
+            // is deeper)
+            let (mut low, mut high) = (1, MAX_DEPTH + 1);
+            assert!(!too_deep(low) && too_deep(high), "{shape}");
+            while high - low > 1 {
+                let middle = (low + high) / 2;
+                if too_deep(middle) {
+                    high = middle;
+                } else {
+                    low = middle;
+                }
+            }
+            low
+        });
+        let source = deep_shape(shape, deepest);
+        // (what is accepted is a valid module, with the stack the command
+        // line gives)
+        let whole = source.clone();
+        assert_eq!(with_stack(move || said(&whole).is_none()), accepted, "{shape} at {deepest}");
+        // The stack that is left when a pass overflows it is no test's to
+        // catch: the test ends there, with the name of this thread
+        let small = std::thread::Builder::new().name(format!("deepest: {shape}")).stack_size(encantis_core::STACK / part);
+        let walked = small.spawn(move || {
+            let compiled = compile(&source, Options::default());
+            // (and the passes after the checker: the bytes, and the text)
+            if let Some(module) = &compiled.module {
+                encantis_core::wasm::emit::emit(module);
+                encantis_core::wasm::wat::print(module);
+            }
+            compiled.module.is_some()
+        });
+        assert_eq!(walked.expect("a thread").join().ok(), Some(accepted), "{shape} at {deepest}");
+    }
+}
+
+/// No data holds its own address: a cell given the address of what is laid
+/// out where the cell itself is written is another cell, so a walk of the
+/// data ends. (`mut [5]` for a `*mut *mut [1]u8` once named itself, and
+/// the count of what it lays out did not end.)
+#[test]
+fn no_data_holds_its_own_address() {
+    for source in [
+        "data d: *(e: *mut *mut [1]u8) = (e: mut [5])\n",
+        "data d: *(e: *mut *[1]u8) = (e: mut [5])\n",
+        "data d: *[1]*mut *mut [1]u8 = [mut [5]]\n",
+        "data d: *(e: **mut [1]u8) = (e: mut [5])\n",
+        "data d: *(e: *mut []u8) = (e: mut [5])\n",
+        "data d: *(e: *mut *mut [1]u8) = (e: mut mut [5])\n",
+        "data d: *(e: *mut *(u8, u8)) = (e: mut (1, 2))\n",
+        "data d: *mut *mut [1]u8 = mut [5]\n",
+        "data d: *(e: **[1]u8) = (e: &[5])\n",
+        "data d: *[2]*mut *mut [1]u8 = [mut [5]; 2]\n",
+    ] {
+        for tests in [false, true] {
+            let ast = encantis_core::syntax::parse(source).expect("it parses");
+            let checked = encantis_core::sema::check(&ast, source, &encantis_core::sema::Options { tests });
+            for (id, datum) in checked.program.data.iter().enumerate() {
+                assert!(!datum.bytes.names(encantis_core::sema::hir::DataId(id as u32)), "{source}");
+            }
+            // (and what counts and lays the data out ends, on the stack a
+            // test has)
+            compile(source, Options { tests, check_host: false });
+        }
+    }
+}
+
+/// A value of more registers than a function has is refused where they
+/// are counted, and nothing writes it out to say what each holds. (A `let`
+/// of a fill of a billion numbers once asked for 16 GB to name them.)
+#[test]
+fn a_value_of_too_many_registers_is_not_written_out() {
+    for value in ["[1:u8 + 1; 1000025000]", "[[0:u8; 60000]; 60000]", "[(1:u8, 2:u32); 4000000000]"] {
+        let source = format!("func f() -> u8 {{\n  let b = {value}\n  b = {value}\n  return 0\n}}\n");
+        assert!(said(&source).is_some(), "{value}");
+    }
+}

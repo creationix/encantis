@@ -8955,4 +8955,164 @@ func a(p: *[16]u8) -> u8 => p[max(sizeof(u64) + 1, 3)]
 export func d() -> u16 => max(sizeof(u64) + 1, 3) as u8
 ```
 
+## A cell that holds an address is given an address
+
+A cell of data whose type is a pointer to a pointer, `*mut *mut [1]u8`, holds an address, and what it is given is the value of that address: `mut [5]` there is an array of one number given to a `*mut [1]u8`'s cell, which no address is. So a literal that is laid out apart is no value of a cell that holds an address, whatever lies between the two `mut`s, in a field, in an element and in a fill alike. What is behind `&`, and a cell of a struct that holds the address beside something else, is laid out and its address stored.
+
+No data holds its own address: each cell is another, and names only cells laid out for its value.
+
+```ents
+data d: *(e: *mut *mut [1]u8) = (e: mut [5])
+```
+
+```errors
+cannot assign [1]int(5) to *mut *mut [1]u8
+```
+
+```ents
+data d: *(e: *mut *mut [1]u8, f: []u8) = (f: [6], e: mut [5])
+```
+
+```errors
+cannot assign [1]int(5) to *mut *mut [1]u8
+```
+
+```ents
+data v: *(e: *mut *[1]u8) = (e: mut [5])
+```
+
+```errors
+cannot assign [1]int(5) to *mut *[1]u8
+```
+
+```ents
+data u: *[1]*mut *mut [1]u8 = [mut [5]]
+```
+
+```errors
+cannot assign [1]int(5) to *mut *mut [1]u8
+```
+
+```ents
+data q: *(e: **mut [1]u8) = (e: mut [5])
+```
+
+```errors
+cannot assign [1]int(5) to **mut [1]u8
+```
+
+```ents
+data o: *(e: *mut []u8) = (e: mut [5])
+```
+
+```errors
+cannot assign [1]int(5) to *mut []u8
+```
+
+```ents
+data m: *(e: *mut *mut *mut [1]u8) = (e: mut [5])
+```
+
+```errors
+cannot assign [1]int(5) to *mut *mut *mut [1]u8
+```
+
+```ents
+data w: *(e: *mut *mut [1]u8) = (e: mut mut [5])
+```
+
+```errors
+cannot assign [1]int(5) to *mut *mut [1]u8
+```
+
+```ents
+data a: *(e: *mut *mut [2]u8) = (e: mut [5; 2])
+```
+
+```errors
+cannot assign [2]int(5) to *mut *mut [2]u8
+```
+
+```ents
+data a: *(e: *mut *(u8, u8)) = (e: mut (1, 2))
+```
+
+```errors
+cannot assign (int(1), int(2)) to *(u8, u8)
+```
+
+```ents
+data a: *(e: *mut []u8) = (e: mut "ab")
+```
+
+```errors
+cannot assign *mut [2]u8 to *mut []u8
+```
+
+```ents
+data a: *(e: *mut *[2]u8) = (e: mut "ab")
+```
+
+```errors
+cannot assign *mut [2]u8 to *mut *[2]u8
+```
+
+```ents
+data a: *(e: *mut [*]u8) = (e: mut [1, 2])
+```
+
+```errors
+cannot assign [2]int(1|2) to *mut [*]u8
+```
+
+```ents
+data a: *(e: *mut *[!]u8) = (e: mut [1, 2])
+```
+
+```errors
+cannot assign [2]int(1|2) to *mut *[!]u8
+```
+
+```ents
+data d: *mut *mut [1]u8 = mut [5]
+export func f() -> u8 => d.*[0]
+```
+
+```ents
+data z: *(e: **[1]u8) = (e: &[5])
+export func f() -> u8 => z.e.*[0]
+```
+
+```ents
+data d: *(a: *[1]u8, b: *u8, c: *mut u8, e: *mut *mut [1]u8, f: []u8) = (f: [6], e: mut [5], c: mut 4, b: &3, a: [2])
+```
+
+```errors
+cannot assign [1]int(5) to *mut *mut [1]u8
+```
+
+```ents
+data a: *[2]*mut *mut [1]u8 = [mut [5]; 2]
+```
+
+```errors
+cannot assign [1]int(5) to *mut *mut [1]u8
+```
+
+```ents
+data a: *(e: *mut (p: *[1]u8, n: u8)) = (e: mut ([5], 1))
+export func f() -> u8 => a.e.p[0] + a.e.n
+```
+
+```ents
+data a: *mut []u8 = mut [1, 2]
+data b: *mut *[2]u8 = [1, 2]
+data c: *mut *mut [2]u8 = mut [1, 2]
+export func f() -> u32 => a.len + b.*[1] + c.*[0]
+```
+
+```errors
+a literal is constant: write `mut [1, 2]` for a *mut *[2]u8
+```
+
 <!-- spec:end -->

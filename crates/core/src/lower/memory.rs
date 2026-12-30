@@ -305,6 +305,7 @@ impl FuncLower<'_> {
     /// each register, at its place. The address is evaluated once: one
     /// that is more than a local or a constant goes into a local of the
     /// compiler's own with the first load.
+    #[inline(never)]
     pub(super) fn load(&mut self, ty: TyId, ptr: Instr, offset: u32) -> Vec<Instr> {
         let accesses = self.accesses(ty);
         self.load_accesses(&accesses, self.is_slice(ty), self.compound(ty), ptr, offset)
@@ -348,6 +349,7 @@ impl FuncLower<'_> {
     }
 
     /// An address: a pointer's value, a slice's first register.
+    #[inline(never)]
     pub(super) fn address(&mut self, e: &Expr) -> Instr {
         self.expr(e).0
     }
@@ -358,6 +360,7 @@ impl FuncLower<'_> {
         self.program.types.int(e.ty()).is_some_and(|(_, signed)| !signed)
     }
 
+    #[inline(never)]
     pub(super) fn moved(&mut self, base: &Expr, index: &Expr, size: u32, back: bool, picked: bool) -> Instr {
         let base = self.address(base);
         let op = if back { Op::I32Sub } else { Op::I32Add };
@@ -391,6 +394,7 @@ impl FuncLower<'_> {
     /// is read where it is used, the address after the test, where that
     /// changes nothing; any other is held in a local of the place's name.
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn checked(
         &mut self,
         e: &Expr,
@@ -482,12 +486,26 @@ impl FuncLower<'_> {
     /// local named after the range, so that it is computed once and in
     /// order.
     fn range_parts(&mut self, e: &Expr, of: &Expr, (start, end): (Option<&Expr>, Option<&Expr>), len: Option<u32>) -> RangeParts {
-        let at = e.span.start;
         let slice = matches!(self.program.types.kind(of.ty()), TyKind::Slice { .. });
+        let unsigned = start.is_some_and(|bound| self.unsigned(bound));
         let object = self.values(of);
-        let starts = start;
-        let start = start.map(|bound| self.kept(bound));
-        let given = end.map(|bound| self.kept(bound));
+        let bounds = (start.map(|bound| self.kept(bound)), end.map(|bound| self.kept(bound)));
+        self.kept_parts(e.span.start, slice, object, bounds, unsigned, len)
+    }
+
+    /// The parts of a range from the code of each: what it is a range of,
+    /// its start and its end. (`unsigned`: a start that is a constant of
+    /// an unsigned type is the number its bits are.)
+    #[inline(never)]
+    fn kept_parts(
+        &mut self,
+        at: u32,
+        slice: bool,
+        object: Vec<Instr>,
+        (start, given): (Option<Instr>, Option<Instr>),
+        unsigned: bool,
+        len: Option<u32>,
+    ) -> RangeParts {
         let mut setup: Vec<Instr> = Vec::new();
         let keep = |lower: &mut Self, code: Instr, name: &str, rest: &[&Instr], setup: &mut Vec<Instr>| -> Instr {
             let simple = matches!(code, Instr::LocalGet(_) | Instr::I32Const(_));
@@ -541,8 +559,6 @@ impl FuncLower<'_> {
             }
             _ => None,
         };
-        // (a constant of an unsigned type is the number its bits are)
-        let unsigned = starts.is_some_and(|bound| self.unsigned(bound));
         let known_first = match &first {
             Instr::I32Const(n) if *n >= 0 || unsigned => Some(*n as u32),
             _ => None,
@@ -562,6 +578,7 @@ impl FuncLower<'_> {
     /// start. Each part is read where it stands where it is a local or a
     /// constant that nothing after it sets, and else kept in a local
     /// named after the range, so that it is computed once and in order.
+    #[inline(never)]
     pub(super) fn range(
         &mut self,
         e: &Expr,
@@ -570,7 +587,27 @@ impl FuncLower<'_> {
         len: Option<u32>,
         size: u32,
     ) -> Instr {
-        let parts = self.range_parts(e, of, (start, end), len);
+        // (what a range is of may be a range, as deep as ranges go: this
+        // holds the code of the three while they are asked for, and the
+        // work on them is `ranged`)
+        let slice = matches!(self.program.types.kind(of.ty()), TyKind::Slice { .. });
+        let unsigned = start.is_some_and(|bound| self.unsigned(bound));
+        let object = self.values(of);
+        let bounds = (start.map(|bound| self.kept(bound)), end.map(|bound| self.kept(bound)));
+        self.ranged(e.span.start, slice, object, bounds, unsigned, (len, size))
+    }
+
+    #[inline(never)]
+    fn ranged(
+        &mut self,
+        at: u32,
+        slice: bool,
+        object: Vec<Instr>,
+        bounds: (Option<Instr>, Option<Instr>),
+        unsigned: bool,
+        (len, size): (Option<u32>, u32),
+    ) -> Instr {
+        let parts = self.kept_parts(at, slice, object, bounds, unsigned, len);
         Self::range_value(parts, size)
     }
 
@@ -871,6 +908,7 @@ impl FuncLower<'_> {
 
     /// A literal laid out in memory: its parts that are computed are
     /// stored, and its address is the value.
+    #[inline(never)]
     pub(super) fn cell(&mut self, data: hir::DataId, stores: &[(Option<u32>, Expr)]) -> Instr {
         let address = self.known.data[data.0 as usize] as i32;
         let mut body = Vec::new();

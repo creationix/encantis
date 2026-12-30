@@ -175,8 +175,15 @@ impl<'a> Checker<'a> {
     }
 
     /// `p.*`: what a pointer points to.
+    #[inline(never)]
     pub fn deref(&mut self, operand: ExprId, span: Span) -> Expr {
         let value = self.infer(operand);
+        self.deref_of(value, operand, span)
+    }
+
+    /// `value.*` (`deref`).
+    #[inline(never)]
+    fn deref_of(&mut self, value: Expr, operand: ExprId, span: Span) -> Expr {
         let value = self.defaulted(value, Taken::Nothing);
         if value.is_error() {
             return Expr::error(span);
@@ -234,6 +241,7 @@ impl<'a> Checker<'a> {
     }
 
     /// `&x`: the address of a place in memory, or of a literal laid out.
+    #[inline(never)]
     pub fn reference(&mut self, operand: ExprId, span: Span, want: Option<TyId>) -> Expr {
         self.reference_shown(operand, span, want, None, "")
     }
@@ -626,6 +634,15 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The literal below every `mut` written before it.
+    fn below_muts(&self, e: ExprId) -> ExprId {
+        let mut inner = self.ungrouped(e);
+        while let ast::ExprKind::Unary { op: UnOp::Mut, operand } = &self.ast.expr(inner).kind {
+            inner = self.ungrouped(*operand);
+        }
+        inner
+    }
+
     fn laid_as(&mut self, e: ExprId, want: TyId, shown: TyId, prefix: &str) -> Expr {
         let ast = self.ast;
         let inner = self.ungrouped(e);
@@ -664,6 +681,37 @@ impl<'a> Checker<'a> {
                 let ast::ExprKind::Str(bytes) = &ast.expr(literal).kind else { unreachable!() };
                 let copy = self.string_copy(bytes, ast.expr(literal).span);
                 self.coerce(copy, want, prefix)
+            }
+            // (a cell holds its value, and a literal that is laid out apart
+            // is no address by itself: `mut [5]` is a cell of an array,
+            // and no cell of the address of one)
+            TyKind::Pointer { to, .. }
+                if cell
+                    && matches!(
+                        self.types().kind(to),
+                        TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } | TyKind::Slice { .. }
+                    )
+                    && matches!(
+                        ast.expr(self.below_muts(e)).kind,
+                        ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. } | ast::ExprKind::Tuple(_)
+                    ) =>
+            {
+                let literal = self.below_muts(e);
+                if matches!(ast.expr(literal).kind, ast::ExprKind::Tuple(_)) {
+                    // (a struct is said of the cell's own type, and no `&`
+                    // is proposed: the cell would hold no value then)
+                    let value = self.infer(literal);
+                    if !value.is_error() {
+                        let (from, to) = (self.show_ty(&value.ty), self.show(to));
+                        self.error(ast.expr(literal).span.start, format!("{prefix}cannot assign {from} to {to}"));
+                    }
+                    return Expr::error(span);
+                }
+                let value = self.check_to(literal, want, prefix);
+                if !value.is_error() {
+                    self.unsupported(span, "a writable cell that holds the address of a literal");
+                }
+                Expr::error(span)
             }
             TyKind::Pointer { to, .. } if cell => {
                 let ast::ExprKind::Unary { operand, .. } = &ast.expr(inner).kind else { unreachable!() };
@@ -1257,11 +1305,18 @@ impl<'a> Checker<'a> {
 
     pub fn datum(&mut self, mut datum: Datum) -> DataId {
         datum.order = self.next_order();
-        // (an expression checked again lays its literal out once)
-        let key = (datum.span.start, datum.span.end, datum.first);
-        if let Some(&id) = self.cells.get(&key) {
-            self.program.data[id.0 as usize] = datum;
-            return id;
+        // (an expression checked again lays its literal out once. A cell
+        // that holds the address of what was laid out where it is written
+        // itself is another cell, the next at that place: no data holds
+        // its own address, so the data name each other in one direction,
+        // the later the earlier, and a walk of them ends)
+        let mut key = (datum.span.start, datum.span.end, datum.first, 0);
+        while let Some(&id) = self.cells.get(&key) {
+            if !datum.bytes.names(id) {
+                self.program.data[id.0 as usize] = datum;
+                return id;
+            }
+            key.3 += 1;
         }
         let id = DataId(self.program.data.len() as u32);
         self.program.data.push(datum);
@@ -1676,6 +1731,7 @@ impl<'a> Checker<'a> {
     }
 
     /// A string: its bytes laid out, and their address, a `*[N]u8`.
+    #[inline(never)]
     pub fn string(&mut self, bytes: &[u8], span: Span) -> Expr {
         let len = bytes.len() as u32;
         let data = self.datum(Datum {
@@ -2335,8 +2391,17 @@ impl<'a> Checker<'a> {
     /// `xs[a..b]`: the slice of a part of a sequence in memory, with no
     /// copy (reference 4.8). It is a `[]T` where its bounds are proven to
     /// fit, which `range_proven` says.
+    #[inline(never)]
     pub fn range(&mut self, of: ExprId, from: Option<ExprId>, to: Option<ExprId>, span: Span) -> Expr {
+        // (what a range is of may be a range, as deep as ranges go: the
+        // work on it is a function of its own)
         let value = self.infer(of);
+        self.range_of(value, from, to, span)
+    }
+
+    /// A range of a value (`range`).
+    #[inline(never)]
+    fn range_of(&mut self, value: Expr, from: Option<ExprId>, to: Option<ExprId>, span: Span) -> Expr {
         let written = {
             let mut shown = Vec::new();
             self.branches_shown(&value, &mut shown);
@@ -2774,6 +2839,7 @@ impl<'a> Checker<'a> {
 
     /// `a ?? b`: the element `a` is where its index is in range, and else
     /// `b` (reference 4.7).
+    #[inline(never)]
     pub fn coalesce(&mut self, lhs: ExprId, rhs: ExprId, span: Span) -> Expr {
         self.coalesce_to(lhs, rhs, span, None)
     }

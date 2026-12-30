@@ -1177,69 +1177,150 @@ impl<'a> Checker<'a> {
         }
         // (what a global's value is asked, once it is all checked)
         if self.global_value.is_some() {
-            let zero = match value.known() {
-                Some((Const::Int(n), _)) => (consts::low_bits(&n) as u32 == 0).then(|| n == BigInt::from(0)),
-                Some((Const::Bool(b), _)) => (!b).then_some(true),
-                Some((Const::Float(f), _)) => (f.value.trunc() == 0.0).then(|| f.value == 0.0 && f.value.is_sign_positive()),
-                None => None,
-            };
-            if let Some(exact) = zero {
-                self.zeros.insert(id.0, exact);
-            }
+            self.saw_zero(id, &value);
         }
         value
     }
 
+    /// In a global's value: whether what was inferred is zero, in its low
+    /// 32 bits or exactly.
+    #[inline(never)]
+    fn saw_zero(&mut self, id: ExprId, value: &Expr) {
+        let zero = match value.known() {
+            Some((Const::Int(n), _)) => (consts::low_bits(&n) as u32 == 0).then(|| n == BigInt::from(0)),
+            Some((Const::Bool(b), _)) => (!b).then_some(true),
+            Some((Const::Float(f), _)) => (f.value.trunc() == 0.0).then(|| f.value == 0.0 && f.value.is_sign_positive()),
+            None => None,
+        };
+        if let Some(exact) = zero {
+            self.zeros.insert(id.0, exact);
+        }
+    }
+
+    /// (This and `infer` are on the stack once for each level an expression
+    /// nests, 2000 deep at most, so they keep nothing there: what an arm
+    /// computes is computed in a function of its own that is not put in
+    /// here, `#[inline(never)]`. docs/design/rust-compiler.md, "The stack".)
     fn infer_unseen(&mut self, id: ExprId) -> Expr {
         let ast = self.ast;
         let e = ast.expr(id);
         let span = e.span;
         match &e.kind {
-            ast::ExprKind::Paren(inner) => {
-                let mut value = self.infer(*inner);
-                value.span = span;
-                return value;
-            }
+            ast::ExprKind::Paren(inner) => return self.infer_paren(*inner, span),
             ast::ExprKind::Binary { op, lhs, rhs } if self.function_named(*lhs).or(self.function_named(*rhs)).is_some() => {
                 return self.function_operand(*op, *lhs, *rhs, span);
             }
-            ast::ExprKind::Binary { op: op @ (BinOp::And | BinOp::Or), lhs, rhs } => {
-                // The right side runs only where the left is true (`&&`) or
-                // false (`||`): what it assigns is assigned on that path
-                let before = self.state.as_ref().map(|state| state.facts.clone());
-                let a = self.infer(*lhs);
-                let (a_true, a_false) = self.take_branches();
-                self.state = if *op == BinOp::And { a_true.clone() } else { a_false.clone() };
-                // (and a trap in it is not one the whole always runs into)
-                let trapped = self.trapped;
-                let b = self.infer(*rhs);
-                self.trapped = trapped;
-                let (b_true, b_false) = self.take_branches();
-                let (when_true, when_false) = if *op == BinOp::And {
-                    (b_true, self.either(a_false, b_false, &before))
-                } else {
-                    (self.either(a_true, b_true, &before), b_false)
-                };
-                self.state = self.join(when_true.clone(), when_false.clone());
-                self.branches = Some((when_true, when_false));
-                return self.binary(*op, a, b, span);
-            }
-            ast::ExprKind::Unary { op: UnOp::Not, operand } => {
-                let value = self.unary(UnOp::Not, *operand, span);
-                // (unary has inferred the operand, whose branches these are)
-                if let Some((when_true, when_false)) = self.branches.take() {
-                    self.branches = Some((when_false, when_true));
-                }
-                return value;
-            }
+            ast::ExprKind::Binary { op: op @ (BinOp::And | BinOp::Or), lhs, rhs } => return self.infer_logic(*op, *lhs, *rhs, span),
+            ast::ExprKind::Unary { op: UnOp::Not, operand } => return self.infer_not(*operand, span),
             _ => {}
         }
         self.said = None;
         let value = self.infer_plain(id);
-        // (a comparison says something of its operands where it holds, and
-        // where it does not)
-        self.branches = self.said.take().filter(|_| matches!(value.kind, ExprKind::Compare(..)));
+        self.said_branches(matches!(value.kind, ExprKind::Compare(..)));
         value
+    }
+
+    /// A comparison says something of its operands where it holds, and
+    /// where it does not: the two paths after it. Nothing else does.
+    #[inline(never)]
+    fn said_branches(&mut self, comparison: bool) {
+        self.branches = None;
+        if comparison {
+            std::mem::swap(&mut self.branches, &mut self.said);
+        }
+        self.said = None;
+    }
+
+    #[inline(never)]
+    fn infer_tuple_index(&mut self, expr: ExprId, index: &ast::Name, span: Span) -> Expr {
+        let value = self.infer(expr);
+        self.tuple_index(value, index, span)
+    }
+
+    #[inline(never)]
+    fn infer_index(&mut self, expr: ExprId, index: ExprId, span: Span) -> Expr {
+        let value = self.infer(expr);
+        self.index(value, index, span)
+    }
+
+    /// What is written where a value is and is none.
+    #[inline(never)]
+    fn no_value(&mut self, id: ExprId) -> Expr {
+        let e = self.ast.expr(id);
+        let span = e.span;
+        let what = match &e.kind {
+            ast::ExprKind::TypeName(name) if matches!(self.visible_symbol(&name.text), Some(Symbol::Type(_))) => {
+                self.error(span.start, format!("'{}' is a type; a type can only be passed for a comptime parameter", name.text));
+                return Expr::error(span);
+            }
+            ast::ExprKind::None => "none",
+            ast::ExprKind::TypeName(_) => "a capitalised name as a value",
+            ast::ExprKind::Unit => "() as a value",
+            ast::ExprKind::Type(_) => "a type as an argument",
+            ast::ExprKind::Pun { .. } => "a view of memory as a type",
+            _ => "this expression",
+        };
+        self.unsupported(span, what);
+        Expr::error(span)
+    }
+
+    #[inline(never)]
+    fn infer_paren(&mut self, inner: ExprId, span: Span) -> Expr {
+        let mut value = self.infer(inner);
+        value.span = span;
+        value
+    }
+
+    #[inline(never)]
+    fn infer_not(&mut self, operand: ExprId, span: Span) -> Expr {
+        let value = self.unary(UnOp::Not, operand, span);
+        // (unary has inferred the operand, whose branches these are)
+        if let Some((when_true, when_false)) = self.branches.take() {
+            self.branches = Some((when_false, when_true));
+        }
+        value
+    }
+
+    /// `a && b`, `a || b`. The right side runs only where the left is true
+    /// (`&&`) or false (`||`): what it assigns is assigned on that path.
+    #[inline(never)]
+    fn infer_logic(&mut self, op: BinOp, lhs: ExprId, rhs: ExprId, span: Span) -> Expr {
+        // (a chain of `&&` is as deep as it is long: this holds the two
+        // operands and what the left one decided, and the meeting of the
+        // paths is `logic_meets`)
+        let before = self.state.as_ref().map(|state| state.facts.clone());
+        let a = self.infer(lhs);
+        let decided = self.logic_right(op);
+        // (a trap in the right side is not one the whole always runs into)
+        let trapped = self.trapped;
+        let b = self.infer(rhs);
+        self.trapped = trapped;
+        self.logic_meets(op, decided, &before);
+        self.binary(op, a, b, span)
+    }
+
+    /// After the left side of `&&` or `||`: the path on which the right
+    /// side runs begins, and the one on which the left side decided is
+    /// given.
+    #[inline(never)]
+    fn logic_right(&mut self, op: BinOp) -> super::check::Assigned {
+        let (a_true, a_false) = self.take_branches();
+        let (runs, decided) = if op == BinOp::And { (a_true, a_false) } else { (a_false, a_true) };
+        self.state = runs;
+        decided
+    }
+
+    /// After the right side: where the whole is true and where it is false.
+    #[inline(never)]
+    fn logic_meets(&mut self, op: BinOp, decided: super::check::Assigned, before: &Option<super::flow::Facts>) {
+        let (b_true, b_false) = self.take_branches();
+        let (when_true, when_false) = if op == BinOp::And {
+            (b_true, self.either(decided, b_false, before))
+        } else {
+            (self.either(decided, b_true, before), b_false)
+        };
+        self.state = self.join(when_true.clone(), when_false.clone());
+        self.branches = Some((when_true, when_false));
     }
 
     /// What is assigned where the condition just inferred is true, and where
@@ -1248,9 +1329,10 @@ impl<'a> Checker<'a> {
         self.branches.take().unwrap_or_else(|| (self.state.clone(), self.state.clone()))
     }
 
-    fn infer_plain(&mut self, id: ExprId) -> Expr {
-        let ast = self.ast;
-        let e = ast.expr(id);
+    /// A number as it is written: every value its kind may be.
+    #[inline(never)]
+    fn number_literal(&mut self, id: ExprId) -> Expr {
+        let e = self.ast.expr(id);
         let span = e.span;
         let literal = |c: Const, set: LitSet| Expr { kind: ExprKind::Const(c), ty: Ty::Lit(set), span };
         match &e.kind {
@@ -1275,108 +1357,122 @@ impl<'a> Checker<'a> {
                 let float = Float { value, text: Some(clean) };
                 literal(Const::Float(float.clone()), LitSet::float(float))
             }
+            _ => unreachable!("a number"),
+        }
+    }
+
+    /// An operator on two operands, each inferred in its turn.
+    #[inline(never)]
+    fn infer_binary(&mut self, id: ExprId, op: BinOp, lhs: ExprId, rhs: ExprId, span: Span) -> Expr {
+        if op.is_comparison() {
+            return self.infer_comparison(id, op, lhs, rhs, span);
+        }
+        // (a chain of operators is as deep as it is long: this holds the
+        // two operands and no more)
+        self.operand = true;
+        let a = self.infer(lhs);
+        self.operand = true;
+        let b = self.infer(rhs);
+        self.comparing = None;
+        self.hints.comparing(id);
+        self.binary(op, a, b, span)
+    }
+
+    /// A comparison. Each side is the sum it is where it is computed: what
+    /// the other side writes is not in it.
+    #[inline(never)]
+    fn infer_comparison(&mut self, id: ExprId, op: BinOp, lhs: ExprId, rhs: ExprId, span: Span) -> Expr {
+        self.operand = true;
+        let a = self.infer(lhs);
+        let of_a = self.compared_side(&a);
+        self.operand = true;
+        let b = self.infer(rhs);
+        let of_b = self.compared_side(&b);
+        self.comparing = of_a.zip(of_b);
+        self.hints.comparing(id);
+        self.binary(op, a, b, span)
+    }
+
+    /// `value: T`: the value, held to the type written on it.
+    #[inline(never)]
+    fn annotated(&mut self, expr: ExprId, ty: ast::TypeId, span: Span) -> Expr {
+        let ty = self.resolve_type(ty);
+        let value = self.check_to(expr, ty, "");
+        let mut value = self.closed(value);
+        value.span = span;
+        // A value refused the type written on it is of that type
+        // all the same, and a part refused where it is
+        if value.is_error() && ty != TyId::ERROR {
+            self.refused_parts.push(span);
+            return Expr { kind: ExprKind::Error, ty: is(ty), span };
+        }
+        // (and so is one refused before the type was written on it)
+        if value.refused() {
+            self.refused_parts.push(span);
+        }
+        value
+    }
+
+    #[inline(never)]
+    fn infer_call(&mut self, callee: ExprId, args: &'a [ast::Arg], span: Span) -> Expr {
+        let value = self.call(callee, args, span);
+        // (a call may store: only what computes a value alone does not)
+        if !matches!(value.kind, ExprKind::Builtin(..) | ExprKind::Tuple { .. } | ExprKind::Const(_) | ExprKind::Known { .. }) {
+            self.memory_written();
+            self.hints.called();
+        }
+        value
+    }
+
+    /// `value.name`.
+    #[inline(never)]
+    fn infer_field(&mut self, id: ExprId, expr: ExprId, name: &ast::Name, span: Span) -> Expr {
+        let value = self.infer(expr);
+        if is_primitive(&name.text) {
+            self.unsupported(span, "a view of memory as a type");
+            return Expr::error(span);
+        }
+        // A fill of a constant number that is only measured has
+        // nothing to run: it is not written, and its length is one
+        // constant (any other literal is computed, then dropped)
+        let fill = name.text == "len" && matches!(self.ast.expr(self.ungrouped(expr)).kind, ast::ExprKind::Repeat { .. });
+        let around = std::mem::replace(&mut self.measuring, fill);
+        let value = self.field(value, name, span);
+        self.measuring = around;
+        if fill && matches!(value.kind, ExprKind::Const(_)) {
+            self.measured.insert(id.0);
+        }
+        value
+    }
+
+    fn infer_plain(&mut self, id: ExprId) -> Expr {
+        let ast = self.ast;
+        let e = ast.expr(id);
+        let span = e.span;
+        match &e.kind {
+            ast::ExprKind::Int { .. } | ast::ExprKind::Codepoint(_) | ast::ExprKind::Float(_) => self.number_literal(id),
             ast::ExprKind::Bool(b) => Expr { kind: ExprKind::Const(Const::Bool(*b)), ty: is(TyId::BOOL), span },
             ast::ExprKind::Ident(name) => self.name(name),
-            ast::ExprKind::Paren(inner) => {
-                let mut value = self.infer(*inner);
-                value.span = span;
-                value
-            }
+            ast::ExprKind::Paren(inner) => self.infer_paren(*inner, span),
             ast::ExprKind::Unary { op: UnOp::Ref, operand } => self.reference(*operand, span, None),
             ast::ExprKind::Unary { op, operand } => self.unary(*op, *operand, span),
             ast::ExprKind::Str(bytes) => self.string(bytes, span),
             ast::ExprKind::Deref(operand) => self.deref(*operand, span),
             ast::ExprKind::Binary { op: BinOp::Coalesce, lhs, rhs } => self.coalesce(*lhs, *rhs, span),
-            ast::ExprKind::Binary { op, lhs, rhs } => {
-                // (what is written while the operands are computed is not
-                // what was read)
-                // (each side of a comparison is the sum it is where it is
-                // computed: what the other side writes is not in it)
-                self.operand = true;
-                let a = self.infer(*lhs);
-                let of_a = if op.is_comparison() { self.compared_side(&a) } else { None };
-                self.operand = true;
-                let b = self.infer(*rhs);
-                let of_b = if op.is_comparison() { self.compared_side(&b) } else { None };
-                self.comparing = of_a.zip(of_b);
-                self.hints.comparing(id);
-                self.binary(*op, a, b, span)
-            }
+            ast::ExprKind::Binary { op, lhs, rhs } => self.infer_binary(id, *op, *lhs, *rhs, span),
             ast::ExprKind::Cast { expr, how, ty } => self.cast(*expr, *how, *ty, span),
-            ast::ExprKind::Annotation { expr, ty } => {
-                let ty = self.resolve_type(*ty);
-                let value = self.check_to(*expr, ty, "");
-                let mut value = self.closed(value);
-                value.span = span;
-                // A value refused the type written on it is of that type
-                // all the same, and a part refused where it is
-                if value.is_error() && ty != TyId::ERROR {
-                    self.refused_parts.push(span);
-                    return Expr { kind: ExprKind::Error, ty: is(ty), span };
-                }
-                // (and so is one refused before the type was written on it)
-                if value.refused() {
-                    self.refused_parts.push(span);
-                }
-                value
-            }
-            ast::ExprKind::Call { callee, args } => {
-                let value = self.call(*callee, args, span);
-                // (a call may store: only what computes a value alone does not)
-                if !matches!(value.kind, ExprKind::Builtin(..) | ExprKind::Tuple { .. } | ExprKind::Const(_) | ExprKind::Known { .. }) {
-                    self.memory_written();
-                    self.hints.called();
-                }
-                value
-            }
-            ast::ExprKind::Field { expr, name } => {
-                let value = self.infer(*expr);
-                if is_primitive(&name.text) {
-                    self.unsupported(span, "a view of memory as a type");
-                    return Expr::error(span);
-                }
-                // A fill of a constant number that is only measured has
-                // nothing to run: it is not written, and its length is one
-                // constant (any other literal is computed, then dropped)
-                let fill = name.text == "len" && matches!(self.ast.expr(self.ungrouped(*expr)).kind, ast::ExprKind::Repeat { .. });
-                let around = std::mem::replace(&mut self.measuring, fill);
-                let value = self.field(value, name, span);
-                self.measuring = around;
-                if fill && matches!(value.kind, ExprKind::Const(_)) {
-                    self.measured.insert(id.0);
-                }
-                value
-            }
-            ast::ExprKind::TupleIndex { expr, index } => {
-                let value = self.infer(*expr);
-                self.tuple_index(value, index, span)
-            }
-            ast::ExprKind::Index { expr, index } => {
-                let value = self.infer(*expr);
-                self.index(value, *index, span)
-            }
+            ast::ExprKind::Annotation { expr, ty } => self.annotated(*expr, *ty, span),
+            ast::ExprKind::Call { callee, args } => self.infer_call(*callee, args, span),
+            ast::ExprKind::Field { expr, name } => self.infer_field(id, *expr, name, span),
+            ast::ExprKind::TupleIndex { expr, index } => self.infer_tuple_index(*expr, index, span),
+            ast::ExprKind::Index { expr, index } => self.infer_index(*expr, *index, span),
             ast::ExprKind::Range { expr, from, to } => self.range(*expr, *from, *to, span),
             ast::ExprKind::Tuple(args) => self.tuple_literal(args, span, None),
             ast::ExprKind::Array(elements) => self.array_literal(elements, span, None),
             ast::ExprKind::Repeat { value, count } => self.repeat(*value, *count, span, None),
             ast::ExprKind::Sizeof(ty) => self.sizeof(*ty, span),
             ast::ExprKind::If { branches, else_block } => self.if_value(branches, *else_block, span, None),
-            ast::ExprKind::TypeName(name) if matches!(self.visible_symbol(&name.text), Some(Symbol::Type(_))) => {
-                self.error(span.start, format!("'{}' is a type; a type can only be passed for a comptime parameter", name.text));
-                Expr::error(span)
-            }
-            other => {
-                let what = match other {
-                    ast::ExprKind::None => "none",
-                    ast::ExprKind::TypeName(_) => "a capitalised name as a value",
-                    ast::ExprKind::Unit => "() as a value",
-                    ast::ExprKind::Type(_) => "a type as an argument",
-                    ast::ExprKind::Pun { .. } => "a view of memory as a type",
-                    _ => "this expression",
-                };
-                self.unsupported(span, what);
-                Expr::error(span)
-            }
+            _ => self.no_value(id),
         }
     }
 
@@ -1399,6 +1495,7 @@ impl<'a> Checker<'a> {
     }
 
     /// An operator with a function's name for an operand.
+    #[inline(never)]
     fn function_operand(&mut self, op: BinOp, lhs: ExprId, rhs: ExprId, span: Span) -> Expr {
         let text = op.text();
         let mut shown = Vec::new();
@@ -1441,6 +1538,7 @@ impl<'a> Checker<'a> {
         Expr::error(span)
     }
 
+    #[inline(never)]
     pub(super) fn name(&mut self, name: &ast::Name) -> Expr {
         let span = name.span;
         if self.lookup_nested(&name.text).is_some() {
@@ -1644,6 +1742,7 @@ impl<'a> Checker<'a> {
         }
     }
 
+    #[inline(never)]
     fn unary(&mut self, op: UnOp, operand: ExprId, span: Span) -> Expr {
         if matches!(op, UnOp::Ref | UnOp::Mut) {
             // (in the value of a `data`, a part written `mut` is the part)
@@ -1807,6 +1906,7 @@ impl<'a> Checker<'a> {
     /// An operator on two operands. One of them that is a refused meeting
     /// of a float and an integer is held to the float's type, and what is
     /// computed from it is refused as it is.
+    #[inline(never)]
     pub fn binary(&mut self, op: BinOp, a: Expr, b: Expr, span: Span) -> Expr {
         let held = matches!(a.kind, ExprKind::AtFloat) || matches!(b.kind, ExprKind::AtFloat);
         let value = self.binary_of(op, a, b, span);
@@ -2208,6 +2308,7 @@ impl<'a> Checker<'a> {
         self.ranged(op, value, &operands.0, &operands.1)
     }
 
+    #[inline(never)]
     fn cast(&mut self, operand: ExprId, how: ast::Conversion, ty: ast::TypeId, span: Span) -> Expr {
         // Not even as its own type: a function is no value to convert
         if let Some(id) = self.function_named(operand) {
@@ -2457,6 +2558,7 @@ impl<'a> Checker<'a> {
         }
     }
 
+    #[inline(never)]
     fn call(&mut self, callee: ExprId, args: &'a [ast::Arg], span: Span) -> Expr {
         // (a call is a value by itself: what its arguments lay out has
         // its turn where it is written, in a literal that meets a type too)
@@ -2466,6 +2568,7 @@ impl<'a> Checker<'a> {
         value
     }
 
+    #[inline(never)]
     fn called(&mut self, callee: ExprId, args: &'a [ast::Arg], span: Span) -> Expr {
         let ast = self.ast;
         let name = match &ast.expr(callee).kind {
@@ -3009,6 +3112,7 @@ impl<'a> Checker<'a> {
 
     /// An `if` whose value is used. Its branches that reach their end are a
     /// set (rule 2): their values agree on a type, or are literals together.
+    #[inline(never)]
     pub(super) fn if_value(
         &mut self,
         branches: &[ast::IfBranch],

@@ -355,40 +355,49 @@ impl<'a> Checker<'a> {
                 };
                 Some(Sum::value(value))
             }
-            // The length of a range is its end less its start, which it
-            // is proven to be at most
-            ExprKind::Part { of, index: 1 } => match &of.kind {
-                ExprKind::Range { of, start, end, len, .. } => {
-                    let end = match (end, len) {
-                        (Some(end), _) => self.sum(end)?,
-                        (None, Some(len)) => Sum::number(*len),
-                        (None, None) => self.length_sum(of)?,
-                    };
-                    match start {
-                        Some(start) => end.add(&self.sum(start)?, u32::MAX),
-                        None => Some(end),
-                    }
-                }
-                _ => None,
-            },
+            // (the length of a range)
+            ExprKind::Part { of, index: 1 } if matches!(of.kind, ExprKind::Range { .. }) => self.length_sum(of),
             _ => None,
         }
     }
 
-    /// The sum that the length of a slice is.
+    /// The sum that the length of a slice is. The slice is looked at where
+    /// it stands: no copy of it is made to ask, so a range of a range of a
+    /// range costs its depth, and not its size at every level.
     pub(super) fn length_sum(&mut self, slice: &Expr) -> Option<Sum> {
         let span = slice.span;
-        if let ExprKind::Tuple { parts, literal: None, .. } = &slice.kind {
+        match &slice.kind {
             // (data that is a slice: its address and its length)
-            return parts.get(1).and_then(|len| self.sum(len));
-        }
-        let len = match &slice.kind {
-            ExprKind::At { address, offset, element } => {
-                Expr { kind: ExprKind::At { address: address.clone(), offset: offset + 4, element: *element }, ty: Ty::Is(TyId::U32), span }
+            ExprKind::Tuple { parts, literal: None, .. } => parts.get(1).and_then(|len| self.sum(len)),
+            // The length of a range is its end less its start, which it
+            // is proven to be at most
+            ExprKind::Range { of, start, end, len, .. } => {
+                let end = match (end, len) {
+                    (Some(end), _) => self.sum(end)?,
+                    (None, Some(len)) => Sum::number(*len),
+                    (None, None) => self.length_sum(of)?,
+                };
+                match start {
+                    Some(start) => end.add(&self.sum(start)?, u32::MAX),
+                    None => Some(end),
+                }
             }
-            _ => Expr { kind: ExprKind::Part { of: Box::new(slice.clone()), index: 1 }, ty: Ty::Is(TyId::U32), span },
-        };
-        self.sum(&len)
+            // (a slice in memory: its length lies after its address)
+            ExprKind::At { address, offset, element } => {
+                let len = Expr {
+                    kind: ExprKind::At { address: address.clone(), offset: offset + 4, element: *element },
+                    ty: Ty::Is(TyId::U32),
+                    span,
+                };
+                self.sum(&len)
+            }
+            // (a variable or a part of one: its second register)
+            _ if self.register_read(slice).is_some() => {
+                let len = Expr { kind: ExprKind::Part { of: Box::new(slice.clone()), index: 1 }, ty: Ty::Is(TyId::U32), span };
+                self.sum(&len)
+            }
+            _ => None,
+        }
     }
 
     /// An expression as one side of a question about two numbers: none

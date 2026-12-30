@@ -548,7 +548,7 @@ pub(super) struct Checker<'a> {
     /// The `data` declarations, in the order written
     pub datas: Vec<super::memory::DataState>,
     /// The literal laid out for each expression, by where it is written
-    pub cells: HashMap<(u32, u32, bool), hir::DataId>,
+    pub cells: HashMap<(u32, u32, bool, u32), hir::DataId>,
     /// The bytes of each string laid out
     pub strings: HashMap<hir::DataId, Vec<u8>>,
     /// The literals laid out with the type they have by default: a place

@@ -158,7 +158,22 @@ impl<'a> Checker<'a> {
         if self.state.is_none() {
             return;
         }
-        for index in first..first + count {
+        // (a variable of more registers than a function has is refused
+        // where they are counted: only those that something asked of are
+        // looked at, however many it is said to have)
+        let written: Vec<u32> = if u64::from(count) > super::size::MAX_FUNCTION_REGISTERS {
+            let mut asked: Vec<u32> = self
+                .registers
+                .keys()
+                .filter(|(of, index)| *of == local.0 && *index >= first && index - first < count)
+                .map(|&(_, index)| index)
+                .collect();
+            asked.sort_unstable();
+            asked
+        } else {
+            (first..first + count).collect()
+        };
+        for index in written {
             // (a register that no fact was asked of has none to lose)
             let Some(&register) = self.registers.get(&(local.0, index)) else { continue };
             let made = self.make();
@@ -392,6 +407,12 @@ impl<'a> Checker<'a> {
     /// at most what the value's type says (reference, Ranged Integers:
     /// Assigning, Two values).
     pub(super) fn let_holds(&mut self, local: LocalId, value: &Expr, given: Option<TyId>) -> Vec<Option<u64>> {
+        // (nothing is said of a value of more registers than a function
+        // has: it is refused where they are counted, and is not written
+        // out here to be measured)
+        if self.types().count(value.ty()) > super::size::MAX_FUNCTION_REGISTERS {
+            return Vec::new();
+        }
         let mut held = Vec::new();
         self.registers_held(value, given, &mut held);
         for (index, (holds, most)) in held.iter().enumerate() {

@@ -663,6 +663,7 @@ impl<'a> Checker<'a> {
     }
 
     /// `(a, b)`, `(x: 1, y: 2)`, `(x:, y:)`: its parts in the order written.
+    #[inline(never)]
     pub fn tuple_literal(&mut self, args: &'a [ast::Arg], span: Span, layout: Option<TyId>) -> Expr {
         let began = self.meets_begin(layout);
         let value = self.tuple_written(args, span, layout);
@@ -803,6 +804,7 @@ impl<'a> Checker<'a> {
     }
 
     /// `[a, b, c]`: its elements agree on a type.
+    #[inline(never)]
     pub fn array_literal(&mut self, elements: &[ExprId], span: Span, layout: Option<TyId>) -> Expr {
         let began = self.meets_begin(layout);
         let value = self.array_written(elements, span, layout);
@@ -848,6 +850,7 @@ impl<'a> Checker<'a> {
     }
 
     /// `[v; N]`: the value N times, each computed.
+    #[inline(never)]
     pub fn repeat(&mut self, value: ExprId, count: ExprId, span: Span, layout: Option<TyId>) -> Expr {
         let began = self.meets_begin(layout);
         let value = self.repeat_written(value, count, span, layout);
@@ -920,6 +923,7 @@ impl<'a> Checker<'a> {
     }
 
     /// `sizeof(T)`: the bytes of the type in memory, a `u32` constant.
+    #[inline(never)]
     pub fn sizeof(&mut self, ty: ast::TypeId, span: Span) -> Expr {
         let ty = self.resolve_type(ty);
         if ty == TyId::ERROR {
@@ -1015,6 +1019,7 @@ impl<'a> Checker<'a> {
     }
 
     /// `value.name`: a field of a struct, or what an array has.
+    #[inline(never)]
     pub fn field(&mut self, value: Expr, name: &ast::Name, span: Span) -> Expr {
         if value.is_error() {
             return Expr::error(span);
@@ -1148,6 +1153,7 @@ impl<'a> Checker<'a> {
     }
 
     /// `value.0`: a part of a tuple or a struct, by its position.
+    #[inline(never)]
     pub fn tuple_index(&mut self, value: Expr, index: &ast::Name, span: Span) -> Expr {
         if value.is_error() {
             return Expr::error(span);
@@ -1289,6 +1295,7 @@ impl<'a> Checker<'a> {
     }
 
     /// `value[k]`: an element of an array held by value, by a constant.
+    #[inline(never)]
     pub fn index(&mut self, value: Expr, index: ExprId, span: Span) -> Expr {
         if value.is_error() {
             self.infer(index);
