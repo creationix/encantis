@@ -918,18 +918,35 @@ elements have different types: []u8 and int(0)
 elements have different types: *u8 and i32
 ```
 
-A number literal with its type, converted to a wider type, is one constant of that type, whether the conversion is a type written after it or a `to`. Widening an `f32` constant is exact, so nothing is left to run (#881).
+A constant with its type, widened, is one constant of the wider type, whether it is widened by a type written after it, by a `to`, or where it meets a wider type (#881, #890). Widening an `f32` constant is exact, so nothing is left to run. Arithmetic on floats that have their type is not folded: it runs, and its result is widened.
 
 ```ents
 export func a() -> f64 => (0.1:f32):f64
 export func b() -> f64 => (0.1:f32) to f64
 export func c() -> i64 => (5:i32):i64
 export func d(x: f32) -> f64 => (x):f64
+export func met() -> f64 => (1.0 + 1.0):f32
+export func stored() -> f64 {
+  let x: f64 = (-(0.5 + 0.25)):f32
+  return x
+}
+export func runs() -> f64 => ((0.1:f32) + (0.2:f32)):f32
 ```
 
 ```wat
 (func $a (result f64)
   (f64.const 0.10000000149011612)
+)
+(func $met (result f64)
+  (f64.const 2)
+)
+(func $stored (result f64)
+  (local $x f64)
+  (local.set $x (f64.const -0.75))
+  (local.get $x)
+)
+(func $runs (result f64)
+  (f64.promote_f32 (f32.add (f32.const 0.10000000149011612) (f32.const 0.20000000298023224)))
 )
 (func $b (result f64)
   (f64.const 0.10000000149011612)
@@ -1461,6 +1478,47 @@ data table: *[2]Mixed = [(1.5, 2, "x"), (1.0, 300, "y")]
 cannot assign float(1.5) to u64
 cannot assign float(1) to u64
 cannot assign int(300) to u8
+```
+
+A literal may give its first fields by position and the rest by name. It meets its struct as an element of an array and as the value of a branch, as it does in a `let` (#872): an element without a name is the field at its place.
+
+<!-- spec:begin compile -->
+
+```ents
+type T = (x: u32, w: u32)
+
+func element(a: u32) -> u32 {
+  let v: [2]T = [(a, w: a + 1), (w: 4, x: 3)]
+  return v[0].x * 1000 + v[0].w * 100 + v[1].x * 10 + v[1].w
+}
+func branch(c: bool, a: u32) -> u32 {
+  let v: T = if c { (a, w: a + 1) } else { (a + 2, w: a) }
+  return v.x * 10 + v.w
+}
+func result(c: bool, a: u32) -> T => if c { (a, w: a + 1) } else { (w: 1, x: 2) }
+func beside(c: bool, t: T) -> T => if c { (9, w: 8) } else { t }
+
+test "a literal of positions and names, as an element and a branch" {
+  assert element(1) == 1234
+  assert branch(true, 1) == 12 && branch(false, 1) == 31
+  assert result(true, 5).w == 6 && result(false, 5).x == 2
+  assert beside(true, (x: 1, w: 2)).x == 9 && beside(false, (x: 1, w: 2)).w == 2
+}
+```
+
+<!-- spec:end -->
+
+```ents
+type T = (x: u32, w: u32)
+
+func twice(a: u32) -> T {
+  let v: T = (a, x: a)
+  return v
+}
+```
+
+```errors
+T: field 'x' is given twice
 ```
 
 So is an element that is an array, in an array held in registers (`[2][3]u16`): a literal row is checked element by element against the row's element type, wherever the array meets its type, a `let`, an argument or a field.
@@ -2358,6 +2416,109 @@ test "the last element of a field" {
 ```
 
 <!-- spec:end -->
+
+A place is not read for its length, as only its type is asked for. So the length is a constant index for more than a variable and its parts in registers (#884): for a field of what a local pointer points to, which lies there and is not loaded. A global's length is still none (the rest of #884).
+
+<!-- spec:begin compile -->
+
+```ents
+memory 1
+type T = (a: [4]u8, n: u32)
+type U = (t: T, rows: [2][3]u8)
+
+data t = (a: [9:u8, 8, 7, 6], n: 0:u32)
+data u = (t: (a: [9:u8, 8, 7, 6], n: 0:u32), rows: [[1:u8, 2, 3], [4, 5, 6]])
+
+func array(p: *[4]u8) -> u8 => p[p.len - 1]
+func field(p: *T) -> u8 => p.a[p.a.len - 1]
+func nested(p: *U) -> u8 => p.t.a[(p).t.a.len - 1]
+func in_registers(v: [2][3]u8) -> u8 => v[1][v[0:u32].len - 1]
+func a_local(p: *U) -> u8 {
+  let q = &p.t
+  return q.a[q.a.len - 1]
+}
+
+test "the last element, through a pointer" {
+  assert array(&t.a) == 6 && field(t) == 6 && nested(u) == 6 && a_local(u) == 6
+  assert in_registers([[1, 2, 3], [4, 5, 6]]) == 6
+}
+```
+
+<!-- spec:end -->
+
+Any other receiver is computed for what it does, and its length is no constant index. One that holds a call is computed for the call, once. A step through a pointer that lies in memory loads that pointer, which traps where it is not in memory, so the load stays, also where the length is an operand.
+
+```ents
+memory 1
+type T = (a: [4]u8, n: u32)
+type U = (q: *T)
+export func loaded(p: *U) -> u32 => p.q.a.len + 1
+export func fields(p: *T) -> u32 => p.a.len + 1
+```
+
+```wat
+(func $loaded (param $p i32) (result i32)
+  (i32.add (block (result i32) (i32.load (local.get $p))
+  (drop) (i32.const 4)) (i32.const 1))
+)
+(func $fields (param $p i32) (result i32)
+  (i32.add (i32.const 4) (i32.const 1))
+)
+```
+
+<!-- spec:begin compile -->
+
+```ents
+memory 1
+type T = (a: [4]u8, n: u32)
+data table = [(a: [1:u8, 2, 3, 4], n: 0:u32), (a: [5:u8, 6, 7, 8], n: 0:u32)]
+global calls: u32 = 0
+func pick() -> *T {
+  calls += 1
+  return &table[0]
+}
+func measured() -> u32 => pick().a.len
+
+test "the call of a receiver runs once" {
+  assert measured() == 4 && calls == 1
+}
+```
+
+<!-- spec:end -->
+
+```ents
+memory 1
+type T = (a: [4]u8, n: u32)
+type U = (q: *T)
+data table = [(a: [1:u8, 2, 3, 4], n: 0:u32), (a: [5:u8, 6, 7, 8], n: 0:u32)]
+func pick() -> *T => &table[0]
+func last() -> u8 => pick().a[pick().a.len - 1]
+func through(p: *U) -> u8 => p.q.a[p.q.a.len - 1]
+func picked(i: u32#2) -> u8 => table[i].a[table[i].a.len - 1]
+func sized(s: [][2]u8) -> u32 => sizeof([s[0].len]u8)
+```
+
+```errors
+runtime index on *[4]u8 requires 'if let' or '??'
+runtime index on *[4]u8 requires 'if let' or '??'
+runtime index on *[4]u8 requires 'if let' or '??'
+array length must be a compile-time constant
+```
+
+No constant of the module names a global, its length either.
+
+```ents
+memory 1
+type T = (a: [4]u8, n: u32)
+global x: [3]u8 = [1, 2, 3]
+global n: u32 = x.len
+def width = x.len
+```
+
+```errors
+global initializer must be a compile-time constant
+def value must be a compile-time constant
+```
 
 The receiver of `.len` runs, and what it computes counts toward the 50000 registers of its function. A fill of a constant number has nothing to run: it is not written, its length is one constant, and it counts for nothing (#869). Any other literal is computed, and counts as often as it is written out.
 
@@ -3422,6 +3583,57 @@ test "one struct result and several results" {
   assert literal().p == 1 && named().q == 2
   assert same((p: 3, q: 4)).q == 4
   assert unnamed(v).1 == 2
+}
+```
+
+<!-- spec:end -->
+
+## Casts of values held by value
+
+A struct, a tuple and a fixed array held by value are cast only to a type they convert to implicitly and are held the same way as. Their parts stay as they are, as where the value is assigned: a part is not widened by `as` (#868).
+
+```ents
+memory 1
+func a(p: (u8, u8)) -> u16 => (p as (u16, u16)).0
+func b(v: [2]u8) -> u16 => (v as [2]u16)[0]
+func c(p: ([2]u8, u8)) -> u16 => (p as ([2]u16, u8)).0[0]
+func d(p: (x: i8, y: i8)) -> i32 => (p as (i32, i32)).0
+func e(p: (*mut u8, u32)) -> u32 => (p as (*u8, u32)).1
+```
+
+```errors
+cannot cast (u8, u8) to (u16, u16)
+cannot cast [2]u8 to [2]u16
+cannot cast ([2]u8, u8) to ([2]u16, u8)
+cannot cast (x: i8, y: i8) to (i32, i32)
+cannot cast (*mut u8, u32) to (*u8, u32)
+```
+
+Names drop, in the elements of an array too, a range is nothing in a register, and a struct is a struct of the same fields under another name.
+
+<!-- spec:begin compile -->
+
+```ents
+type P = (x: i32, y: i32)
+type Q = (x: i32, y: i32)
+
+func names(p: (dx: i32, dy: i32)) -> i32 => (p as (i32, i32)).0
+func same(p: P) -> i32 => (p as Q).y
+func ranged(p: (u32#4, u8)) -> u32 => (p as (u32, u8)).0
+func elements(v: [2]u8#4) -> u8 => (v as [2]u8)[1]
+func points(v: [2]P) -> i32 => (v as [2](i32, i32))[1].0
+func assigned(v: [2][2]P) -> i32 {
+  let w: [2][2](i32, i32) = v
+  return w[1][0].1
+}
+
+test "casts that keep every part" {
+  assert names((dx: 3, dy: 4)) == 3
+  assert same((x: 1, y: 2)) == 2
+  assert ranged((3, 9)) == 3
+  assert elements([1, 2]) == 2
+  assert points([(1, 2), (3, 4)]) == 3
+  assert assigned([[(1, 2), (3, 4)], [(5, 6), (7, 8)]]) == 6
 }
 ```
 

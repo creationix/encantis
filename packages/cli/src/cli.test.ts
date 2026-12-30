@@ -54,6 +54,26 @@ describe('check --unchecked', () => {
   })
 })
 
+describe('what a build writes beside its source', () => {
+  // (#886: a name without .ents was the output's name too)
+  test('a source whose name has no .ents is not written over', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-cli-'))
+    try {
+      const source = 'export func f() -> u32 => 1\n'
+      await writeFile(join(dir, 'prog'), source)
+      await writeFile(join(dir, 'named.ents'), source)
+      const run = (...flags: string[]) => Bun.spawnSync([process.execPath, CLI, ...flags], { cwd: dir })
+      expect(run('wasm', 'prog').stderr.toString()).toBe('Wrote 34 bytes to prog.wasm\n')
+      expect(await readFile(join(dir, 'prog'), 'utf8')).toBe(source)
+      expect((await readFile(join(dir, 'prog.wasm'))).subarray(0, 4).toString('latin1')).toBe('\0asm')
+      expect(run('wasm', 'named.ents').stderr.toString()).toBe('Wrote 34 bytes to named.wasm\n')
+      expect(existsSync(join(dir, 'named.ents.wasm'))).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+})
+
 describe('check errors on the command line', () => {
   const message = 'index 2 out of bounds for *[2]u32, in third(n = 2)'
 
