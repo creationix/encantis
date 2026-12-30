@@ -14404,3 +14404,151 @@ func f(x: u32) -> P {
   return p
 }
 ```
+
+## A length that runs, beside a number computed from floats
+
+The length of an array that a call gives is known, though the call runs. A step on it has to fit its type, and a shift count has to be below the width, also where the other number is computed from floats. It is no constant: a division by such a length of 0 does not count as a trap.
+
+```ents
+func h() -> [40]u32 { return [1; 40] }
+func z() -> [0]u32 { return [1; 0] }
+func f(x: u32) -> u32 => x << h().len
+```
+
+```errors
+shift count 40 is not below the width of u32, 32 bits
+```
+
+```ents
+func h() -> [40]u32 { return [1; 40] }
+func z() -> [0]u32 { return [1; 0] }
+func f(x: u32) -> u32 => x << (h().len - 9)
+```
+
+```ents
+func h() -> [40]u32 { return [1; 40] }
+func z() -> [0]u32 { return [1; 0] }
+func f(x: u32) -> u32 => x << (h().len + ((1.0:f64 - 1.0:f64) to u32))
+```
+
+```errors
+shift count 40 is not below the width of u32, 32 bits
+```
+
+```ents
+func h() -> [40]u32 { return [1; 40] }
+func z() -> [0]u32 { return [1; 0] }
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  if c { k = 1 } elif x / z().len > 1 { k = 2 }
+  return k
+}
+```
+
+```errors
+'k' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func h() -> [40]u32 { return [1; 40] }
+func z() -> [0]u32 { return [1; 0] }
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  if c { k = 1 } elif x / (z().len + ((1.0:f64 - 1.0:f64) to u32)) > 1 { k = 2 }
+  return k
+}
+```
+
+```errors
+'k' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func h() -> [40]u32 { return [1; 40] }
+func z() -> [0]u32 { return [1; 0] }
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  if c { k = 1 } elif x / (h().len - 40) > 1 { k = 2 }
+  return k
+}
+```
+
+```errors
+'k' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+type P = (n: u32, m: u32)
+func f(x: u32) -> P {
+  let p = P(x, 1)
+  p.n <<= ((30.0:f32 + 9.0:f32) to u32)
+  return p
+}
+```
+
+```errors
+shift count 39 is not below the width of u32, 32 bits
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let a = [1:u32, 2]
+  return x << (a.len + 31)
+}
+```
+
+```errors
+shift count 33 is not below the width of u32, 32 bits
+```
+
+```ents
+func f(x: i32) -> i32 => x << ((sizeof(u64) as i32) * 4)
+```
+
+```errors
+shift count 32 is not below the width of i32, 32 bits
+```
+
+```ents
+func h() -> [40]u32 { return [1; 40] }
+func z() -> [0]u32 { return [1; 0] }
+func f(x: u32) -> u32 => ((4294967295.0:f64 - 9.0:f64) to u32) + h().len
+```
+
+```errors
+4294967326 does not fit u32: a constant does not wrap
+```
+
+```ents
+func h() -> [40]u32 { return [1; 40] }
+func z() -> [0]u32 { return [1; 0] }
+func f(x: u32) -> u32 => h().len - ((50.0:f64 - 9.0:f64) to u32)
+```
+
+```errors
+-1 does not fit u32: a constant does not wrap
+```
+
+```ents
+func h() -> [40]u32 { return [1; 40] }
+func z() -> [0]u32 { return [1; 0] }
+func f(x: u32) -> u32 => h().len * ((50.0:f64 - 9.0:f64) to u32)
+```
+
+```ents
+func h() -> [40]u32 { return [1; 40] }
+func z() -> [0]u32 { return [1; 0] }
+func f(x: u32) -> u32 => min(h().len, ((50.0:f64 - 9.0:f64) to u32))
+```
+
+```ents
+func h() -> [40]u32 { return [1; 40] }
+func z() -> [0]u32 { return [1; 0] }
+func f(x: u32) -> u32 => h().len / ((1.0:f64 - 1.0:f64) to u32)
+```
+
+```ents
+func h() -> [40]u32 { return [1; 40] }
+func z() -> [0]u32 { return [1; 0] }
+func f(x: u32) -> u32 => ((50.0:f64 - 9.0:f64) to u32) / z().len
+```

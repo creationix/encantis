@@ -515,6 +515,7 @@ spec/scalars.md 24680abc628b7fd6
 spec/scalars.md 249ba668698d22b6
 spec/scalars.md 24f5d88fcc9852a0
 spec/scalars.md 2535df6a74681372
+spec/scalars.md 258b05c585436da7
 spec/scalars.md 25d07947ce7c1050
 spec/scalars.md 2659ce070a5ce63d
 spec/scalars.md 269f82d9642111eb
@@ -616,6 +617,7 @@ spec/scalars.md 4139bd56a6c93d51
 spec/scalars.md 4168fa58592ffa65
 spec/scalars.md 417009bebf13696b
 spec/scalars.md 41e5712ae0b80875
+spec/scalars.md 420a31f7a67629c7
 spec/scalars.md 426c9265d468c2a4
 spec/scalars.md 427f9ddfd7241b33
 spec/scalars.md 42c7fb4c50723c1d
@@ -716,6 +718,7 @@ spec/scalars.md 5ad427a4d6c94286
 spec/scalars.md 5b13ef339799d3d2
 spec/scalars.md 5b5d5348d837a681
 spec/scalars.md 5b8a5a4d3eda6b2e
+spec/scalars.md 5bb343e9ee019fa1
 spec/scalars.md 5cd12e9074d3d4b0
 spec/scalars.md 5cdea3440252bbd4
 spec/scalars.md 5d011abcdfe53b3f
@@ -746,6 +749,7 @@ spec/scalars.md 688cbe56851532ab
 spec/scalars.md 69e00f26f53754e3
 spec/scalars.md 69e64f549fc03a16
 spec/scalars.md 6a4433014addafda
+spec/scalars.md 6a4ecd9cc4502c76
 spec/scalars.md 6a68e2f9c654a687
 spec/scalars.md 6a7372a5b0ce2142
 spec/scalars.md 6aae39b28d568849
@@ -776,6 +780,7 @@ spec/scalars.md 7322eb0faa5072dd
 spec/scalars.md 73cdfe290ec04856
 spec/scalars.md 73de8e63fc64c3ae
 spec/scalars.md 73f7ef2826e0b0c4
+spec/scalars.md 742138cd4876ddb5
 spec/scalars.md 74d0261603a049b5
 spec/scalars.md 750e9b9e800cf997
 spec/scalars.md 7511f0e9014cb929
@@ -821,6 +826,7 @@ spec/scalars.md 7eac558502ab63c3
 spec/scalars.md 7ef96d7c8bc6bad1
 spec/scalars.md 7ef9afd25e5f6455
 spec/scalars.md 7f31b26d5df7cbcc
+spec/scalars.md 7f50ca44716d372c
 spec/scalars.md 7f9855093b5b074e
 spec/scalars.md 7fe836a9101cf065
 spec/scalars.md 80661253604db917
@@ -930,6 +936,7 @@ spec/scalars.md a498c26b64c32e93
 spec/scalars.md a5095dc4e5a0cfb9
 spec/scalars.md a5d361ece501cca5
 spec/scalars.md a60210b68ce606ff
+spec/scalars.md a60d132cb903cb71
 spec/scalars.md a60e8e0cc39e2e6b
 spec/scalars.md a67c96dd33d6c608
 spec/scalars.md a6eef3ec0da5989d
@@ -940,6 +947,7 @@ spec/scalars.md a7d3743c579cebd9
 spec/scalars.md a7e9747cf1b854b5
 spec/scalars.md a88ff058c00863a4
 spec/scalars.md a954e8e218946799
+spec/scalars.md a957ee5fd55b7ef0
 spec/scalars.md aa2f1f896cd167e0
 spec/scalars.md aa8e9e4623773830
 spec/scalars.md aa918baa4c3eb1b9
@@ -958,6 +966,7 @@ spec/scalars.md aded7335e75c46ac
 spec/scalars.md ae5524d6eeb3547f
 spec/scalars.md ae5d7d29356bd433
 spec/scalars.md ae7c88e2f3b83fd2
+spec/scalars.md af1174194148494e
 spec/scalars.md af30f06847c4608d
 spec/scalars.md af5cd988b53d525e
 spec/scalars.md af6cd070767d88b7
@@ -982,6 +991,7 @@ spec/scalars.md b74d723d64546f60
 spec/scalars.md b7f954623e613816
 spec/scalars.md b7fe0a9f904d301c
 spec/scalars.md b8f659a814c51da6
+spec/scalars.md b929ab18ba7d8f26
 spec/scalars.md b963d40288930e89
 spec/scalars.md b96b269f0ab5d0e4
 spec/scalars.md b9f8a1d1906161de
@@ -1049,6 +1059,7 @@ spec/scalars.md cabf9fb3a122a6ca
 spec/scalars.md cae28daef02e1cac
 spec/scalars.md cb3b2e9af78b2d28
 spec/scalars.md cb5c3965e58a58a1
+spec/scalars.md cbbe0e09cdb2b569
 spec/scalars.md cbc12fdbd6b60a77
 spec/scalars.md cc0592a24dc7cd38
 spec/scalars.md cc349f55a8a179fc
@@ -1128,6 +1139,8 @@ spec/scalars.md e08e33d882a66b97
 spec/scalars.md e0a9e7cebfa3ad7d
 spec/scalars.md e0d63b49a05ee67e
 spec/scalars.md e162c14f7d66a742
+spec/scalars.md e164ac8d7fed2d76
+spec/scalars.md e16d4c1c270637f7
 spec/scalars.md e27db6a0a0b4163e
 spec/scalars.md e280b8386be4dd43
 spec/scalars.md e2982feb6e22a061
@@ -1171,12 +1184,15 @@ spec/scalars.md ee07a1bdcb88182d
 spec/scalars.md ee40b8a8e96a6449
 spec/scalars.md ee53c67747223fb4
 spec/scalars.md ee5a73b1ffd39b7b
+spec/scalars.md ee5ad1d3786e3f9e
 spec/scalars.md eeaa951bac64c097
 spec/scalars.md ef62afe4b2e5f518
 spec/scalars.md ef96f297598bd50d
 spec/scalars.md f09362afb91c5919
 spec/scalars.md f10ca002fdddad2e
+spec/scalars.md f145c957db7673bf
 spec/scalars.md f14b1c48deaa676d
+spec/scalars.md f150a54217b38130
 spec/scalars.md f175627f9798de46
 spec/scalars.md f26a116912ada7ee
 spec/scalars.md f27d78488477ccf6
@@ -1200,6 +1216,7 @@ spec/scalars.md f6ccacf17e2572be
 spec/scalars.md f7bbb0d46229f20b
 spec/scalars.md f81dc7261d13f55b
 spec/scalars.md f85ed71f85f802d9
+spec/scalars.md f86103873792116e
 spec/scalars.md f863d9b0536a915d
 spec/scalars.md f89f5ab56157d2fa
 spec/scalars.md f8be9182eb4f5bca
@@ -1363,6 +1380,7 @@ spec/values.md 14e58cc95535d0c6
 spec/values.md 152612f319bc85a6
 spec/values.md 1571103c27a3b6b4
 spec/values.md 158c1d580332ab1b
+spec/values.md 15f044ef5da143d3
 spec/values.md 1630f1e37eda5718
 spec/values.md 16458e4471402343
 spec/values.md 169d88ef63dddd20
@@ -1385,6 +1403,7 @@ spec/values.md 19e54f99e0415f55
 spec/values.md 1a778da99af0046f
 spec/values.md 1a86904383c91e25
 spec/values.md 1ae4eb38c7ee03bc
+spec/values.md 1af8e4701e40180a
 spec/values.md 1b3c35468eed6f2b
 spec/values.md 1b50c29c66f2e19b
 spec/values.md 1b74ee8dcbcf18b5
@@ -1430,6 +1449,7 @@ spec/values.md 2325a6d1b5656fb9
 spec/values.md 232f41127ece06c7
 spec/values.md 23669374a939a954
 spec/values.md 23b0064c72d9ab69
+spec/values.md 23da3188fd7c2f4c
 spec/values.md 24056b90a3b524bc
 spec/values.md 2421e5c642eb01b1
 spec/values.md 2497c6a3403b02a2
@@ -1525,6 +1545,7 @@ spec/values.md 3901ec58b5679d8e
 spec/values.md 395591fcb15132c7
 spec/values.md 3958c94c6b39515b
 spec/values.md 39ba10c1ba9c23ca
+spec/values.md 3a2908c425591d6c
 spec/values.md 3aa146ca74be700e
 spec/values.md 3ab8f367a4407cde
 spec/values.md 3ae9af888ec3ddb8
@@ -1593,6 +1614,7 @@ spec/values.md 4a8b0871147d43c2
 spec/values.md 4a8e3ee2b0887ba0
 spec/values.md 4aaa94f26c2d6eed
 spec/values.md 4b1ddc0dd92f5975
+spec/values.md 4b3bf5c4c0a2d725
 spec/values.md 4b46cf3dbf55d73c
 spec/values.md 4b4c0d7e779efe73
 spec/values.md 4b7fb5808bba7c6d
@@ -1674,6 +1696,7 @@ spec/values.md 5a552a3d92cad2e3
 spec/values.md 5a76a26a1aa97750
 spec/values.md 5abf8e5fb4f5d7d8
 spec/values.md 5b611200ed1563f0
+spec/values.md 5b61997f5bd21e4d
 spec/values.md 5ba4a079875a0842
 spec/values.md 5bc27ac9f84da5ad
 spec/values.md 5c429baa4ec2097e
@@ -1704,6 +1727,7 @@ spec/values.md 61aab68d90b6cd15
 spec/values.md 61acf76cf532882b
 spec/values.md 61ae3ada3238e9eb
 spec/values.md 61ceb952bd2cf454
+spec/values.md 6221baca0ddcc91b
 spec/values.md 6230ae1caf87f1d6
 spec/values.md 62584d19ec4e3c3d
 spec/values.md 62a6a783129a13d2
@@ -1767,6 +1791,7 @@ spec/values.md 6dfea7965f7fe9ce
 spec/values.md 6e15604794abab68
 spec/values.md 6e57b24b724b1185
 spec/values.md 6e7dee2c9c070e96
+spec/values.md 6ea1e90d0f7bcb2b
 spec/values.md 6eb936ed82351c6a
 spec/values.md 6edaf4ab9d088106
 spec/values.md 6ee4f2c98bce4a3b
@@ -1832,6 +1857,7 @@ spec/values.md 79b2e52f9c61b7d0
 spec/values.md 7a2b7e34ace1cbb6
 spec/values.md 7a5e5c79cdd6382c
 spec/values.md 7a86c98b6a09f3c6
+spec/values.md 7a877d7ec5860d0f
 spec/values.md 7a97c0554ff3d88c
 spec/values.md 7aa26226756bc70b
 spec/values.md 7ad8a461e397659b
@@ -2043,6 +2069,7 @@ spec/values.md a56a1679054c64da
 spec/values.md a5763222a4662289
 spec/values.md a5e143e21f3f7f93
 spec/values.md a6180d7a2464e041
+spec/values.md a62b6ad9262284a2
 spec/values.md a69665bd41cd7006
 spec/values.md a696bc7c5e2e6f4d
 spec/values.md a6e2ca629070a7c9
@@ -2276,6 +2303,7 @@ spec/values.md d6871c8e76f30b26
 spec/values.md d689a0577e9611ed
 spec/values.md d68f96b24af1248f
 spec/values.md d694010d61f9fb13
+spec/values.md d695c8f65f1b427f
 spec/values.md d6d38b6fcd14d0ec
 spec/values.md d6f31af25e15b8f5
 spec/values.md d754252212b2ab46
@@ -2327,6 +2355,7 @@ spec/values.md dfb1947d0573ad1c
 spec/values.md dfd33013f4ac1dec
 spec/values.md dff523ae6f7234fa
 spec/values.md dff5b9e42cf0ba72
+spec/values.md dff8c75ce02f44f2
 spec/values.md e077f2c64d97e017
 spec/values.md e0797de491b0c9b3
 spec/values.md e07d6857269b687c
@@ -2352,6 +2381,7 @@ spec/values.md e3c52091f83bd9bb
 spec/values.md e4695e5a17dd1690
 spec/values.md e477b71b97b9378a
 spec/values.md e4d981952adc89d7
+spec/values.md e4f20a70810e15ac
 spec/values.md e506759d7a2d4385
 spec/values.md e517425e60f5eaeb
 spec/values.md e521dcd6d52565bb
@@ -2465,6 +2495,7 @@ spec/values.md fa60b01fb24e1b43
 spec/values.md fa8f3ad781685b58
 spec/values.md fb082cfe39a3e154
 spec/values.md fbdd246795f37d76
+spec/values.md fc01658c9738c898
 spec/values.md fc788cf700691441
 spec/values.md fc90e0e7c64d5866
 spec/values.md fcaa87b8617d828b
@@ -2476,6 +2507,7 @@ spec/values.md fd3aaca832554dd9
 spec/values.md fd52eb9ecc0274c5
 spec/values.md fd82bd2e591218e7
 spec/values.md fdb13a99a108d58c
+spec/values.md fdc407c3acd07f05
 spec/values.md fdce742dd24b1768
 spec/values.md fe0a4d2dfd071b8f
 spec/values.md fe96d326b05a509b

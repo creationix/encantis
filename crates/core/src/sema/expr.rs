@@ -664,7 +664,11 @@ impl<'a> Checker<'a> {
             }
             ExprKind::After(..) | ExprKind::Size(_) | ExprKind::Known { .. } => return true,
         };
-        let Some(numbers) = operands.iter().map(|e| e.known()).collect::<Option<Vec<(Const, bool)>>>() else {
+        // (beside a length that something runs for, a number computed from
+        // floats is known as well)
+        let runs = operands.iter().any(|e| matches!(e.known(), Some((_, false))));
+        let number = |e: &Expr| e.known().or_else(|| if runs { self.constant_value(e).map(|number| (number, true)) } else { None });
+        let Some(numbers) = operands.iter().map(|e| number(e)).collect::<Option<Vec<(Const, bool)>>>() else {
             return self.fold_computed(value);
         };
         // (constants alone, and whether nothing runs for any of them)
@@ -1378,12 +1382,13 @@ impl<'a> Checker<'a> {
         self.coerce(result, ty, "")
     }
 
-    /// A constant count, typed or not, is at least 0 and below the width
-    /// of the type that is shifted, where that is known. Says so.
+    /// A count known here, typed or not, is at least 0 and below the width
+    /// of the type that is shifted, where that is known: a constant, one
+    /// computed from floats, a length that something runs for. Says so.
     fn count_problem(&mut self, count: &Expr, of: Option<TyId>, at: u32) -> bool {
-        let counts: Vec<BigInt> = match (&count.ty, count.known()) {
+        let counts: Vec<BigInt> = match (&count.ty, count.known().map(|(number, _)| number).or_else(|| self.constant_value(count))) {
             (Ty::Lit(LitSet::Ints(counts)), _) => counts.clone(),
-            (_, Some((Const::Int(count), _))) => vec![count],
+            (_, Some(Const::Int(count))) => vec![count],
             _ => Vec::new(),
         };
         let bits = of.and_then(|ty| self.types().int(ty)).map(|(bits, _)| bits);
@@ -1636,8 +1641,10 @@ impl<'a> Checker<'a> {
 
     /// An operator on two operands of one concrete type.
     fn operator(&mut self, op: BinOp, a: Expr, b: Expr, ty: TyId, span: Span) -> Expr {
-        // (an integer divided by a zero of its type traps where it runs)
-        if matches!(op, BinOp::Div | BinOp::Rem) && matches!(&b.kind, ExprKind::Const(Const::Int(zero)) if zero.is_zero()) {
+        // (an integer divided by a zero of its type traps where it runs,
+        // also by one computed from floats, which is left to run. A length
+        // of 0 that something runs for is no constant)
+        if matches!(op, BinOp::Div | BinOp::Rem) && matches!(self.constant_value(&b), Some(Const::Int(zero)) if zero.is_zero()) {
             self.traps();
         }
         if op.is_comparison() {
