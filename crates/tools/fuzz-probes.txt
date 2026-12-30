@@ -2190,3 +2190,13 @@ export func f(a: u8, c: i64) -> i64 => max(a, c) + min(a + 1, c)
 global g: u16 = 7
 def k = 3
 export func f(c: i64) -> i64 => max(g, c) + min(k, c) + max(g to u32, c)
+--- y-operand-read-abs
+export func f(a: u16) -> u64 => (2:u64).max(abs(a))
+--- y-operand-read-abs-min
+export func f(a: u8, b: i64) -> i64 => min(b, abs(a))
+--- y-operand-read-paren
+export func f(a: u16, b: u64) -> u64 => max(((a)), b)
+--- y-operand-read-cast
+export func f(a: u16, b: u64) -> u64 => max(a to u32, b)
+--- y-operand-read-signed
+export func f(a: i16, b: i64) -> i64 => min(abs(a), b) + max(a, b)
