@@ -1771,9 +1771,10 @@ class CheckContext {
   foldTypedConstants(): void {
     const none = new WeakSet<AST.Expr>()
     for (const [expr, type] of this.exprTypes) {
-      // A typed literal is a constant too, so that one widened is the wider
-      // constant: 8:u32 where a u64 is wanted is (i64.const 8)
-      const literal = expr.kind === 'AnnotationExpr' && ungrouped(expr.expr).kind === 'LiteralExpr'
+      // A typed constant is a constant too, so that one widened is the wider
+      // constant: 8:u32 where a u64 is wanted is (i64.const 8), and
+      // (1.0 + 1.0):f32 where an f64 is wanted is (f64.const 2)
+      const literal = expr.kind === 'AnnotationExpr'
       const operation = expr.kind === 'BinaryExpr' || expr.kind === 'UnaryExpr' || expr.kind === 'CastExpr' || !!groupedExpr(expr)
       if ((!operation && !literal) || this.constants.has(expr) || none.has(expr)) continue
       const t = unwrap(type)
@@ -5312,11 +5313,15 @@ class CheckContext {
         // A known size is a constant expression only when evaluating
         // the receiver is itself constant (see knownValue).
         // A variable is read with nothing run, and so is a part of one that
-        // lies in its registers (t.a, v[1]): a global is not.
+        // lies in its registers (t.a, v[1]), and a field of what a local
+        // pointer points to, which lies there and is not loaded (p.a): a
+        // global is not.
         const reached = stepsFromName(literal)
         const variable = reached && (this.readAs.get(reached.root) ?? this.lookup(reached.root.name))
-        const part = !!reached && reached.steps.length > 0 && !!variable && (variable.kind === 'local' || variable.kind === 'param')
-          && partAt(reached.root.name, variable.type, reached.steps) !== null
+        const held = variable && (variable.kind === 'local' || variable.kind === 'param') ? variable.type : null
+        const pointer = held && !isOptional(held) ? unwrap(held) : null
+        const pointee = pointer?.kind === 'pointer' && reached?.steps.every((step) => step[0] === '.') ? pointer.pointee : null
+        const part = !!reached && reached.steps.length > 0 && !!held && partAt(reached.root.name, pointee ?? held, reached.steps) !== null
         const runs = literal.kind === 'IdentExpr' ? variable?.kind === 'global' : !part && !this.isConstantInitializer(literal)
         if (runs) this.lengthRuns = true
         if (runs && !this.lengthsKnown) return null
@@ -12947,7 +12952,9 @@ class CheckContext {
           const field = t.fields[i]
           if (!fixed || !f.name) return field.name === f.name ? field : undefined
           if (!byName[j] && (written?.kind === 'tuple' || literals[j])) return field
-          if (byName[j] || !isConcreteType(t)) return fieldNamed(t.fields, f.name)
+          // (a literal with names gives a field by its name, or by an
+          // element without one at the field's place: (a, w: b))
+          if (byName[j] || !isConcreteType(t)) return fieldNamed(t.fields, f.name) ?? (byName[j] && t.fields[i]?.name === null ? t.fields[i] : undefined)
           return field.name === f.name ? field : undefined
         })
         if (!column.every(f => f !== undefined)) return null
@@ -19596,6 +19603,11 @@ function zeroLiteral(type: ResolvedType): string | null {
 function namesDropped(type: ResolvedType, to: ResolvedType): ResolvedType {
   const t = unwrap(type)
   const u = unwrap(to)
+  // (in the elements of an array held by value as in the fields of a struct)
+  if (t.kind === 'array' && u.kind === 'array' && isValueArray(t) && isValueArray(u)) {
+    const element = namesDropped(t.element, u.element)
+    return element === t.element ? type : { ...t, element }
+  }
   if (t.kind !== 'tuple' || u.kind !== 'tuple' || t.fields.length !== u.fields.length) return type
   const unnamed = u.fields.every((f) => f.name === null)
   return { ...t, fields: t.fields.map((f, i) => ({ ...f, name: unnamed ? null : f.name, type: namesDropped(f.type, u.fields[i].type) })) }
@@ -19878,7 +19890,9 @@ function castRefused(from: ResolvedType, to: ResolvedType, op: AST.Conversion, w
   if (f.kind === 'pointer' && isOptional(f) && isBool(t)) return refused(cannot, `compare it with none instead (${x} != none)`)
   if (f.kind === 'pointer' && isOptional(f) && t.kind !== 'pointer') return refused(cannot, `it may be none — resolve it with 'if let' or '??' first`)
   if (!single(f) || !single(t)) {
-    const same = !single(f) && !single(t) && typeAssignable(to, from) && sameRepresentation(f, t)
+    // (a struct, a tuple or an array held by value keeps its parts as they
+    // are, as where it is assigned: converting them is for the program)
+    const same = !single(f) && !single(t) && typeAssignable(to, from) && fieldsKept(from, to) && sameRepresentation(f, t)
     return same ? null : refused(cannot)
   }
   const wide = (x: ResolvedType) => x.kind === 'primitive' && (byteSize(x) ?? 0) >= 16

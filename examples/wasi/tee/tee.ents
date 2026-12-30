@@ -1,4 +1,4 @@
-#!/usr/bin/env encantis run
+#!/usr/bin/env -S encantis run
 // A tee to standard error: copies standard input to standard output and to
 // standard error. A WASI error is reported on standard error and ends the
 // program, with the error's code as its exit status.
