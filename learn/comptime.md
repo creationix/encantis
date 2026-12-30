@@ -73,14 +73,16 @@ A `comptime` parameter can be a function. The copy calls it directly: no functio
 
 ```ents
 func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) {
-  let p = xs.ptr
   for i, x in xs {
-    let j = i
-    while j > 0 && before(x, p[j - 1]) {
-      p[j] = p[j - 1]
-      j -= 1
+    let hole = &xs[i]
+    let ahead = xs[..i]                  // sorted by now
+    while ahead.len > 0 && before(x, ahead[ahead.len - 1]) {
+      let last = &ahead[ahead.len - 1]
+      hole.* = last.*                    // up one, into the hole
+      hole = last
+      ahead = ahead[..ahead.len - 1]
     }
-    p[j] = x
+    hole.* = x
   }
 }
 

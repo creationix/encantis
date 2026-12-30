@@ -2644,7 +2644,7 @@ test "a number counted from 1 is moved to 0, then compared" {
 
 **At the host's edge.** A range in what the host gives, an export's parameter, a host import's result, an imported global or a value the host writes in an exported global, is a promise the host keeps, and one in memory behind a pointer is a promise both sides keep; nothing checks either ([What the host sees](#what-the-host-sees)): to take a value the host can't vouch for, take the plain type and narrow it. A module built with `--check-host` checks the range of an export's parameter and of a host import's result where it comes in, and traps where the host broke it.
 
-**A cast is a promise.** `x as u32#N` gives `x` the range with no check: it is how a program states a fact the compiler cannot see, or one that gives no type: `lib/fixedvec.ents` writes `(v.len - 1) as u32#n` after `assert v.len > 0` for the length it stores back, a `u32#(n + 1)`, where the index `v.buf[v.len - 1]` needs no cast ([A sum that cannot wrap](#ranged-integers)). A value outside the range is then used as if it were in it, and an index proven by it reads or writes past the array unchecked. **Only `encantis test` checks it:** there the cast traps, and the report names its type and place ([12.5](#125-running-tests)). A constant is known when the program is compiled, so a wrong promise about one is an error in every build: `9 as u32#4` is `cannot cast 9 to u32#4: it is 9, not below 4`. In a generic a number of it is such a constant in each instance, and the generic is refused where it is declared for a cast that no number makes right, as `n as u32#n`. Where the fact is not certain, compare instead, and let narrowing give the range.
+**A cast is a promise.** `x as u32#N` gives `x` the range with no check: it is how a program states a fact the compiler cannot see. One it can see needs none: `lib/fixedvec.ents` takes `v.len - 1` for a `u32#n` after `assert v.len > 0`, with `v.len` a `u32#(n + 1)`. A value outside the range is then used as if it were in it, and an index proven by it reads or writes past the array unchecked. **Only `encantis test` checks it:** there the cast traps, and the report names its type and place ([12.5](#125-running-tests)). A constant is known when the program is compiled, so a wrong promise about one is an error in every build: `9 as u32#4` is `cannot cast 9 to u32#4: it is 9, not below 4`. In a generic a number of it is such a constant in each instance, and the generic is refused where it is declared for a cast that no number makes right, as `n as u32#n`. Where the fact is not certain, compare instead, and let narrowing give the range.
 
 **Memory is typed, so a range in it holds.** A `*mut u32#8` takes only `u32#8` values (a `*mut u32#4` is no `*mut u32`, [Every Implicit Conversion](#every-implicit-conversion)), so a ranged field read through a pointer (`h.players`, with `players: u32#8`) has its range, and proves an index or bounds a fill as any ranged value does, with no check where it is loaded. What can put another value there is a pointer cast (`arena as *Header` over memory written as plain `u32`s, or an address made from a number) or the host: the cast is where the program takes the memory on trust, as `x as u32#N` takes a value, and the host keeps the ranges in what it shares ([What the host sees](#what-the-host-sees)).
 
@@ -2937,12 +2937,12 @@ func second() -> *u8 => at(1)
 func odd(comptime n: u32) -> *u8 => (n % 2) as *u8   // 0 for some numbers, which an instance refuses
 func third() -> *u8 => odd(3)
 func some(comptime n: u32) -> ?*u8 {
-  if n == 0 { return none }
+  return none when n == 0
   return n as *u8                                    // refused for 0, though it isn't reached
 }
 func fourth() -> ?*u8 => some(0)
 func copied(comptime n: u32) -> ?*u8 {
-  if n == 0 { return none }
+  return none when n == 0
   let k = n
   return k as *u8                                    // a variable: not checked
 }
@@ -2982,7 +2982,7 @@ data primes: *[!]u32 = [2, 3, 5, 7]
 
 func letters(z: *[!]u8) -> (count: u32) {
   count = 0
-  for c in z { count += 1 }
+  for _ in z { count += 1 }
 }
 func total(s: *[!]u32) -> (sum: u32) {
   sum = 0
@@ -3036,7 +3036,7 @@ test "a literal is its elements as laid out" {
   let n: u32 = 0
   for b in words { n += b }
   assert n == 'a' as u32 + 'b' + 'c' + 'd' + 'e'
-  assert (dashes[5] ?? 0) == '='
+  assert dashes[5] == '='
 }
 ```
 
@@ -4274,7 +4274,7 @@ test "the bytes of variants in data" {
   assert b[0] == 0 && b[5] == 3 && b[6] == 10 && b[8] == 30 && b[9] == 0 && b[10] == 5 && b[11] == 7
   let d = doc.u8
   assert d[0] == 3 && d[5] == 2 && d[9] == 2
-  assert if let String(s) = doc[0] { s.len == 2 && (s[1] ?? 0) == 'i' } else { false }
+  assert if let String(s) = doc[0] { s.len == 2 && s[1] == 'i' } else { false }
 }
 
 test "a struct that holds an enum is stored part by part" {
@@ -5154,10 +5154,10 @@ x within i8 on an f64 has no wasm instruction: saturate to 32 bits, then to i8's
 x within u32#8 on an f64 has no wasm instruction: saturate to u32, then to u32#8's range, min(x within u32, 7)
 ```
 
-Saturating to a narrow type is two steps: `within` to 32 bits, then `min` and `max` to the type's range, after which `as` is a free view. Narrowing the 32-bit result alone would wrap, as `to` does. A ranged type is reached the same way, with no cast: wasm saturates to the limits of the whole type, not to a range, so `x within u32#8` is refused, and `min(x within u32, 7)` is a `u32#8` by itself:
+Saturating to a narrow type is two steps: `within` to 32 bits, then `min` and `max` to the type's range. The `min` of an unsigned number with a constant is in range by itself, so `min(x within u32, 255)` is a `u8` with no cast; a signed type has no range, and takes an `as`, a free view. Narrowing the 32-bit result alone would wrap, as `to` does. A ranged type is reached the same way: wasm saturates to the limits of the whole type, not to a range, so `x within u32#8` is refused, and `min(x within u32, 7)` is a `u32#8` by itself:
 
 ```ents
-func byte(x: f64) -> u8 => min(x within u32, 255) as u8
+func byte(x: f64) -> u8 => min(x within u32, 255)
 func small(x: f64) -> i8 => max(min(x within i32, 127), -128) as i8
 func wrapped(x: f64) -> u8 => x to u8
 func slot(x: f64) -> u32#8 => min(x within u32, 7)
@@ -5777,8 +5777,8 @@ func spaces(n: Name) -> (count: u32) {
 test "a name is read as its bytes" {
   let who: Name = "rope walker"
   assert who.len == 11
-  assert (who[1] ?? 0) == 'o'
-  let short: Name = who[0..4] ?? who      // a part of a Name is a Name
+  assert who[1] == 'o'
+  let short: Name = who[..4]              // a part of a Name is a Name
   assert short.len == 4
   assert spaces(who) == 1
 }
@@ -6549,7 +6549,7 @@ test "mutable data is written through its name" {
   if let c = &counts[1] {
     c.* = 9
   }
-  assert (counts[1] ?? 0) == 9
+  assert counts[1] == 9
 }
 ```
 
@@ -7433,7 +7433,7 @@ func last_even(xs: []u32) -> u32 {
 
 func counts(n: u32) -> u32 {
   let total: u32 = 0
-  for i in n {
+  for _ in n {
     let seen: u32 = 0              // 0 again on every pass
     seen += 1
     total += seen
@@ -8639,7 +8639,7 @@ test "a nested function calls an earlier one" {
 export func steps(n: u32) -> u32 {
   let count: u32 = 0
   func step(k: u32) {                    // captures and writes count
-    if k == 0 { return }
+    return when k == 0
     count += 1
     if k % 2 == 0 { step(k / 2) } else { step(k - 1) }
   }
@@ -8667,7 +8667,7 @@ export func steps(n: u32) -> u32 {
 }
 
 func step(k: u32, count: u32) -> u32 {
-  if k == 0 { return count }
+  return count when k == 0
   count += 1
   if k % 2 == 0 { count = step(k / 2, count) } else { count = step(k - 1, count) }
   return count
@@ -8757,7 +8757,7 @@ func walk(steps: u32) -> (p: Point) {
     p.x += 1                             // p is captured as its two fields
     p.y -= 1
   }
-  for i in steps { step() }
+  for _ in steps { step() }
 }
 
 type Box = (arr: [3]u32, k: u32)
@@ -8872,7 +8872,7 @@ func at(i: u32) -> u32 {
 }
 
 func after(i: u32) -> u32 {
-  if i >= 4 { return 0 }
+  return 0 when i >= 4
   func get() -> u32 => buf[i]            // declared after the guard: so is every call
   return get()
 }
@@ -8915,7 +8915,7 @@ runtime index on *[4]u32 requires 'if let' or '??'
 func passes(n: u32) -> (runs: u32) {
   runs = 0
   func stop() { n = 0 }
-  for i in n {
+  for _ in n {
     runs += 1
     stop()                               // the count was read once, before the loop
   }
@@ -10151,7 +10151,7 @@ func digit_sum(n: u32) -> (total: u32) {
 func fib(n: u32) -> (a: u64) {
   a = 0
   let b: u64 = 1
-  for i in n {
+  for _ in n {
     (a, b) = (b, a + b)            // both are computed before either is assigned
   }
 }
@@ -11398,7 +11398,7 @@ test "an empty proven range is where its start computes, and a checked one is ne
   assert gone(s)
   assert !(s[n..] == none) && (s[n..] ?? "x").len == 0  // read where it is written, it is there
   let passes = 0
-  for b in part(s, n, n) { passes += 1 }
+  for _ in part(s, n, n) { passes += 1 }
   assert passes == 0
 }
 ```
@@ -11852,7 +11852,7 @@ func tick() { ticks += 1 }
 func sign(x: i32) -> i32 => if x < 0 { -1 } elif x > 0 { 1 } else { 0 }
 
 func run(n: u32) {
-  for i in n { tick() }
+  for _ in n { tick() }
   while ticks < 10 { tick() }
 }
 
@@ -11862,7 +11862,7 @@ func counted() -> u32 {
 }
 
 func dropped(xs: []u32) {
-  for x in xs { counted() }             // its u32 is dropped
+  for _ in xs { counted() }             // its u32 is dropped
   if xs.len > 2 { counted() } else { counted() }
 }
 
@@ -15186,15 +15186,16 @@ A **comptime function parameter**, `comptime before: (T, T) -> bool`, is given a
 
 ```ents
 func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) {
-  let p = xs.ptr
-  for i in xs.len {
-    let x = p[i]
-    let j = i
-    while j > 0 && before(x, p[j - 1]) {
-      p[j] = p[j - 1]
-      j -= 1
+  for i, x in xs {
+    let hole = &xs[i]
+    let ahead = xs[..i]                  // sorted by now
+    while ahead.len > 0 && before(x, ahead[ahead.len - 1]) {
+      let last = &ahead[ahead.len - 1]
+      hole.* = last.*                    // up one, into the hole
+      hole = last
+      ahead = ahead[..ahead.len - 1]
     }
-    p[j] = x
+    hole.* = x
   }
 }
 
@@ -15220,28 +15221,30 @@ test "one sort, two orders" {
 
 ```ents same-wasm
 func sort_ascending(xs: []mut i32) {
-  let p = xs.ptr
-  for i in xs.len {
-    let x = p[i]
-    let j = i
-    while j > 0 && ascending(x, p[j - 1]) {
-      p[j] = p[j - 1]
-      j -= 1
+  for i, x in xs {
+    let hole = &xs[i]
+    let ahead = xs[..i]                  // sorted by now
+    while ahead.len > 0 && ascending(x, ahead[ahead.len - 1]) {
+      let last = &ahead[ahead.len - 1]
+      hole.* = last.*                    // up one, into the hole
+      hole = last
+      ahead = ahead[..ahead.len - 1]
     }
-    p[j] = x
+    hole.* = x
   }
 }
 
 func sort_descending(xs: []mut i32) {
-  let p = xs.ptr
-  for i in xs.len {
-    let x = p[i]
-    let j = i
-    while j > 0 && descending(x, p[j - 1]) {
-      p[j] = p[j - 1]
-      j -= 1
+  for i, x in xs {
+    let hole = &xs[i]
+    let ahead = xs[..i]                  // sorted by now
+    while ahead.len > 0 && descending(x, ahead[ahead.len - 1]) {
+      let last = &ahead[ahead.len - 1]
+      hole.* = last.*                    // up one, into the hole
+      hole = last
+      ahead = ahead[..ahead.len - 1]
     }
-    p[j] = x
+    hole.* = x
   }
 }
 
@@ -15599,7 +15602,7 @@ func small(comptime n: u32) -> u8 => n
 func sign(comptime k: i8) -> u8 => k
 func count(comptime n: u64) -> (passes: u32) {
   passes = 0
-  for i in n { passes += 1 }
+  for _ in n { passes += 1 }
 }
 export func a() -> u8 => small(200)
 export func b() -> u8 => small(300)
@@ -16728,7 +16731,7 @@ test "an array field in memory is indexed there" {
   let copy = map.tiles[2]
   copy[0] = 9                                         // the copy changes, the map does not
   assert copy[0] == 9 && map.tiles[2][0] == 1
-  for i in 70 { spawn(1, 1) }
+  for _ in 70 { spawn(1, 1) }
   assert pool.count == 64
   let n = count_cell()
   n.* = 0
@@ -17129,7 +17132,7 @@ func points(s: []u8) -> []Pt => view(Pt, s)
 test "view sees bytes as structs" {
   let ps = points(raw)
   assert ps.len == 2                          // 20 bytes: two 8-byte points
-  assert (ps[1] ?? Pt(0, 0)).y == 4
+  assert ps[1].y == 4
   let first = view(Pt, raw)                   // a *mut [2]Pt
   first[0].x = 7
   assert raw[0] == 7
@@ -18376,7 +18379,7 @@ test "a planet is found by name" {
 
 <!-- spec:end -->
 
-`planets` is laid out in the data section: four structs, each a slice and a number. `for &p in planets` gives `p` the address of each, a `*Planet`, and `p.name` reads its field from memory. `find` returns an optional pointer, none (`0`) when no planet has the name, and `if let` gives the plain pointer where there is one ([Optional Types](#optional-types)). In `same`, `b[i]` is checked against `b.len` at run time, and `?? 0` gives the value to use when it is out of range ([4.7](#47-bounds-checked-indexing)).
+`planets` is laid out in the data section: four structs, each a slice and a number. `for &p in planets` gives `p` the address of each, a `*Planet`, and `p.name` reads its field from memory. `find` returns an optional pointer, none (`0`) when no planet has the name, and `if let` gives the plain pointer where there is one ([Optional Types](#optional-types)). In `same`, the return says that `b` is as long as `a`, so `b[..a.len]` is a plain slice and `other[i]` needs no check ([4.7](#47-bounds-checked-indexing)).
 
 ### 14.6 Month Names
 
