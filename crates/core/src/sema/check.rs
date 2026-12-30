@@ -199,12 +199,19 @@ pub(super) struct Scope {
     pub ended: Vec<(String, u32)>,
     /// The nested functions declared in the block so far
     pub funcs: Vec<NestedName>,
-    /// The variables the block's deferred calls read that had no value
-    /// where the `defer` is, and where each is read: they need one at
-    /// every way out of the block
-    pub deferred: Vec<(LocalId, u32)>,
+    /// The block's deferred calls, which run at every way out of it
+    pub deferred: Vec<DeferredCall>,
     /// The block's deferred calls that take something in
     pub defers: Vec<Deferred>,
+}
+
+/// What a deferred call asks of the ways out of its block, and does there.
+pub struct DeferredCall {
+    /// The variables it reads that had no value where the `defer` is, and
+    /// where each is read: they need one where the block is left
+    reads: Vec<(LocalId, u32)>,
+    /// It traps wherever it runs
+    traps: bool,
 }
 
 /// A nested function's name in the block that declares it. One refused as
@@ -215,9 +222,42 @@ pub struct NestedName {
     pub at: u32,
 }
 
+/// What is so on every path to a place in a body.
+#[derive(Clone, Debug, Default)]
+pub struct Flow {
+    /// Which locals have a value.
+    assigned: Vec<bool>,
+    /// Something before it traps wherever it runs: an integer divided by a
+    /// constant zero, `assert false`. Nothing runs from there on, so no
+    /// variable is asked for a value and a join takes the other path. It is
+    /// no way out of a block all the same, as a `return` is: what stands
+    /// there has its type, and is a branch's value (reference 4.2).
+    pub trapped: bool,
+}
+
+impl Flow {
+    /// With a value for each of `n` locals.
+    pub fn assigned_all(n: usize) -> Flow {
+        Flow { assigned: vec![true; n], trapped: false }
+    }
+
+    pub fn assign(&mut self, local: LocalId) {
+        let i = local.0 as usize;
+        if self.assigned.len() <= i {
+            self.assigned.resize(i + 1, false);
+        }
+        self.assigned[i] = true;
+    }
+
+    /// Whether the local has a value wherever this runs.
+    pub fn has(&self, local: LocalId) -> bool {
+        self.trapped || self.assigned.get(local.0 as usize).copied().unwrap_or(false)
+    }
+}
+
 /// Which locals are assigned at a place in a body; `None` where control
-/// does not reach it.
-pub type Assigned = Option<Vec<bool>>;
+/// does not reach it, past a `return`, a `break` or a `continue`.
+pub type Assigned = Option<Flow>;
 
 /// A `test` block that holds no other: a function of a test build.
 struct TestFunc<'a> {
@@ -239,7 +279,7 @@ pub struct Frame {
     kind: FrameKind,
     pub label: Option<String>,
     /// What is assigned at each `break` that leaves it
-    breaks: Vec<Vec<bool>>,
+    breaks: Vec<Flow>,
     broke: bool,
     continued: bool,
     /// How many blocks were open where it starts: a `break` or a
@@ -275,9 +315,6 @@ pub(super) struct Checker<'a> {
     /// Whether the literal being given a type is one an operation is
     /// computed from
     pub exact: bool,
-    /// Whether the statement being checked traps wherever it runs: an
-    /// integer divided by a constant zero. Nothing is reached past it.
-    pub trapped: bool,
     /// A function of the module as a message shows its type:
     /// `func(a: u8) -> bool`
     pub func_shown: HashMap<u32, String>,
@@ -292,7 +329,7 @@ pub(super) struct Checker<'a> {
     pub deferring: Option<usize>,
     /// Which locals have a value on every path to here; None where control
     /// does not reach.
-    pub state: Option<Vec<bool>>,
+    pub state: Assigned,
     /// What each body being checked has found unassigned (`flow_error`),
     /// the innermost last
     pub flow: Vec<Vec<Diagnostic>>,
@@ -335,14 +372,13 @@ impl<'a> Checker<'a> {
             funcs_above: u32::MAX,
             refused_parts: Vec::new(),
             exact: false,
-            trapped: false,
             func_shown: HashMap::new(),
             let_values: HashMap::new(),
             locals: Vec::new(),
             scopes: Vec::new(),
             frames: Vec::new(),
             deferring: None,
-            state: Some(Vec::new()),
+            state: Some(Flow::default()),
             branches: None,
             pending: None,
             result: TyId::UNIT,
@@ -1427,7 +1463,7 @@ impl<'a> Checker<'a> {
     pub fn read_result(&mut self, local: LocalId, at_return: &Assigned, at: u32) -> Option<hir::Expr> {
         let assigned = match at_return {
             None => true,
-            Some(state) => state.get(local.0 as usize).copied().unwrap_or(false),
+            Some(state) => state.has(local),
         };
         let variable = &self.locals[local.0 as usize];
         let ty = variable.ty;
@@ -1512,7 +1548,7 @@ impl<'a> Checker<'a> {
         self.scopes.push(Scope::default());
         self.frames.clear();
         self.deferring = None;
-        self.state = Some(Vec::new());
+        self.state = Some(Flow::default());
         self.result = result;
     }
 
@@ -1547,7 +1583,7 @@ impl<'a> Checker<'a> {
             locals: std::mem::take(&mut self.locals),
             result,
             body,
-            ends: self.state.is_some(),
+            ends: self.reached(),
             export,
             test: None,
             span,
@@ -1582,7 +1618,7 @@ impl<'a> Checker<'a> {
         self.falls_off(&body);
         self.end_scope();
         self.flow_said();
-        let ends = self.state.is_some();
+        let ends = self.reached();
         let (locals, cx) = self.leave_nested();
         hir::Func {
             inline: false,
@@ -1613,11 +1649,19 @@ impl<'a> Checker<'a> {
 
     pub fn assign(&mut self, local: LocalId) {
         if let Some(state) = &mut self.state {
-            let i = local.0 as usize;
-            if state.len() <= i {
-                state.resize(i + 1, false);
-            }
-            state[i] = true;
+            state.assign(local);
+        }
+    }
+
+    /// Whether control goes on from here.
+    pub fn reached(&self) -> bool {
+        self.state.as_ref().is_some_and(|state| !state.trapped)
+    }
+
+    /// What was just checked traps wherever it runs.
+    pub fn traps(&mut self) {
+        if let Some(state) = &mut self.state {
+            state.trapped = true;
         }
     }
 
@@ -1626,17 +1670,19 @@ impl<'a> Checker<'a> {
         match &self.state {
             None => true,
             // (a captured variable has its value from where the function is called)
-            Some(state) => state.get(local.0 as usize).copied().unwrap_or(false) || self.cx.captures.iter().any(|c| c.local == local),
+            Some(state) => state.has(local) || self.cx.captures.iter().any(|c| c.local == local),
         }
     }
 
     /// What is assigned where either path may have been taken.
-    pub(super) fn join(a: Option<Vec<bool>>, b: Option<Vec<bool>>) -> Option<Vec<bool>> {
+    pub(super) fn join(a: Assigned, b: Assigned) -> Assigned {
         match (a, b) {
             (None, other) | (other, None) => other,
+            // (nothing comes from a path that traps)
+            (Some(trap), other) | (other, Some(trap)) if trap.trapped => other,
             (Some(a), Some(b)) => {
-                let n = a.len().max(b.len());
-                Some((0..n).map(|i| a.get(i).copied().unwrap_or(false) && b.get(i).copied().unwrap_or(false)).collect())
+                let assigned = a.assigned.iter().zip(&b.assigned).map(|(a, b)| *a && *b).collect();
+                Some(Flow { assigned, trapped: false })
             }
         }
     }
@@ -1656,19 +1702,21 @@ impl<'a> Checker<'a> {
     }
 
     /// The blocks from the `from`th open one are left where `state` is
-    /// what is assigned: their deferred calls run there, and read their
-    /// variables as they are there.
-    fn leave(&mut self, from: usize, state: &Assigned) {
+    /// what is assigned: their deferred calls run there, the last first,
+    /// and read their variables as they are there. One that traps is the
+    /// last thing that runs.
+    fn leave(&mut self, from: usize, state: &mut Assigned) {
         let Some(state) = state else { return };
         let mut unassigned = Vec::new();
-        for scope in &mut self.scopes[from..] {
-            scope.deferred.retain(|&(local, at)| {
-                let assigned = state.get(local.0 as usize).copied().unwrap_or(false);
+        for call in self.scopes[from..].iter_mut().rev().flat_map(|scope| scope.deferred.iter_mut().rev()) {
+            call.reads.retain(|&(local, at)| {
+                let assigned = state.has(local);
                 if !assigned {
                     unassigned.push((local, at));
                 }
                 assigned
             });
+            state.trapped |= call.traps;
         }
         unassigned.sort_by_key(|&(_, at)| at);
         for (local, at) in unassigned {
@@ -1677,8 +1725,9 @@ impl<'a> Checker<'a> {
     }
 
     pub fn end_scope(&mut self) {
-        let state = self.state.clone();
-        self.leave(self.scopes.len() - 1, &state);
+        let mut state = self.state.take();
+        self.leave(self.scopes.len() - 1, &mut state);
+        self.state = state;
         let scope = self.scopes.pop().expect("a scope to end");
         // What its deferred calls take in, as often and as deep as written out
         for deferred in scope.defers {
@@ -1697,13 +1746,7 @@ impl<'a> Checker<'a> {
     pub fn statements(&mut self, stmts: &[StmtId]) -> Vec<Stmt> {
         let mut out = Vec::new();
         for &stmt in stmts {
-            // (one that traps in the condition of an if traps past the if)
-            let around = std::mem::take(&mut self.trapped);
             self.statement(stmt, &mut out);
-            if self.trapped {
-                self.state = None;
-            }
-            self.trapped = around;
         }
         out
     }
@@ -1945,16 +1988,8 @@ impl<'a> Checker<'a> {
                 if let Some((_, when_true, _)) = &guard {
                     self.state = when_true.clone();
                 }
-                // (a trap in the value is none where the condition does not hold)
-                let trapped = self.trapped;
                 let value = match value {
-                    Some(value) => {
-                        let value = self.check_to(*value, result, "");
-                        if guard.is_some() {
-                            self.trapped = trapped;
-                        }
-                        Some(value)
-                    }
+                    Some(value) => Some(self.check_to(*value, result, "")),
                     None => {
                         if result != TyId::UNIT && result != TyId::ERROR && named.is_none() {
                             let shown = self.show(result);
@@ -1963,13 +1998,13 @@ impl<'a> Checker<'a> {
                         None
                     }
                 };
-                let at_return = self.state.clone();
+                let mut at_return = self.state.clone();
                 // A bare return gives the named result back, as it is there
                 let value = match (value, named) {
                     (None, Some(local)) => self.read_result(local, &at_return, at),
                     (value, _) => value,
                 };
-                self.leave(0, &at_return);
+                self.leave(0, &mut at_return);
                 self.written_deferred(0, self.cx.takes.depth);
                 let (when, after) = match guard {
                     Some((cond, _, when_false)) => (Some(cond), when_false),
@@ -2004,11 +2039,11 @@ impl<'a> Checker<'a> {
                     self.error(at, "cannot break out of a deferred expression");
                 }
                 // What is assigned where it breaks: where its condition is true
-                let at_break = match &when {
+                let mut at_break = match &when {
                     Some((_, when_true)) => when_true.clone(),
                     None => self.state.clone(),
                 };
-                self.leave(self.frames[frame].scopes, &at_break);
+                self.leave(self.frames[frame].scopes, &mut at_break);
                 self.written_deferred(self.frames[frame].scopes, self.cx.takes.depth);
                 if let Some(state) = at_break {
                     self.frames[frame].breaks.push(state);
@@ -2059,11 +2094,11 @@ impl<'a> Checker<'a> {
                     // (it is no way on from here all the same)
                     self.error(at, "cannot continue out of a deferred expression");
                 }
-                let at_continue = match &when {
+                let mut at_continue = match &when {
                     Some((_, when_true)) => when_true.clone(),
                     None => self.state.clone(),
                 };
-                self.leave(self.frames[frame].scopes, &at_continue);
+                self.leave(self.frames[frame].scopes, &mut at_continue);
                 self.written_deferred(self.frames[frame].scopes, self.cx.takes.depth);
                 self.frames[frame].continued = true;
                 if when.is_none() {
@@ -2076,7 +2111,10 @@ impl<'a> Checker<'a> {
                 let (cond, when_true, _) = self.bool_condition(*cond);
                 // (and past one that is false as it is written, nothing runs)
                 let never = matches!(cond.kind, hir::ExprKind::Const(Const::Bool(false)));
-                self.state = if never { None } else { when_true };
+                self.state = when_true;
+                if never {
+                    self.traps();
+                }
                 out.push(Stmt::Assert { cond, offset: at });
             }
             StmtKind::Defer(e) => {
@@ -2105,9 +2143,9 @@ impl<'a> Checker<'a> {
                 let value = self.defaulted(value, Taken::Nothing);
                 self.deferring = was;
                 let reads = std::mem::replace(&mut self.pending, outer).unwrap_or_default();
-                self.state = before;
+                let traps = std::mem::replace(&mut self.state, before).is_some_and(|state| state.trapped);
                 if let Some(scope) = self.scopes.last_mut() {
-                    scope.deferred.extend(reads);
+                    scope.deferred.push(DeferredCall { reads, traps });
                 }
                 out.push(Stmt::Defer(value));
             }
@@ -2208,7 +2246,7 @@ impl<'a> Checker<'a> {
 
     fn if_statement(&mut self, branches: &[ast::IfBranch], else_block: Option<ast::BlockId>) -> Stmt {
         let mut out = Vec::new();
-        let mut after: Option<Vec<bool>> = None;
+        let mut after: Assigned = None;
         for branch in branches {
             let (cond, when_true, when_false) = self.condition(&branch.cond);
             self.state = when_true;

@@ -172,6 +172,10 @@ pub enum ExprKind {
     If {
         branches: Vec<(Expr, Block)>,
         otherwise: Option<Block>,
+        /// Whether a branch is not left by a `return`, a `break` or a
+        /// `continue`. Where each is, the `if` never gives a value, and
+        /// takes the type of where it stands
+        arrives: bool,
     },
 }
 
