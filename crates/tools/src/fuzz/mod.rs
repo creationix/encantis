@@ -319,6 +319,13 @@ fn without_masks(text: &str) -> (String, usize) {
     (out, masks)
 }
 
+/// A module's text without the sign extensions of 8 bits, and how many it has.
+fn without_extensions(text: &str) -> (String, usize) {
+    let lines = text.lines().map(str::trim);
+    let kept: Vec<&str> = lines.clone().filter(|line| *line != "i32.extend8_s").collect();
+    (kept.join("\n"), lines.count() - kept.len())
+}
+
 /// A message without the ranges of its types: `u32` for `u32#8`.
 fn without_ranges(message: &str) -> String {
     let mut out = String::new();
@@ -527,6 +534,14 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         // deferred call's by a local it then leaves out
         if source.contains("defer") && source.contains("inline") && renumbered(&a, &b) && !other_results {
             return Verdict::Skip("on purpose: the locals of a deferred call put in are numbered where it is written out");
+        }
+        // A bool is 0 or 1 (a decision): given an `i8` it is one as it
+        // stands, where the TypeScript compiler extends what `&`, `|` and
+        // `^` give of it (issue 896)
+        let ((plain_a, extended_a), (plain_b, extended_b)) = (without_extensions(&a), without_extensions(&b));
+        let given = source.contains(" to i8") || source.contains(" as i8");
+        if given && plain_a == plain_b && extended_b > extended_a && !other_results {
+            return Verdict::Skip("on purpose: a bool is 0 or 1 wherever it is a number");
         }
         let (kind, shown) = first_difference(&a, &b);
         let what = if other_results { "wasm, and other results" } else { "wasm" };

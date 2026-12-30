@@ -7672,6 +7672,19 @@ export func wider(v: u8) -> i16 => v to i16
 export func same(v: u8) -> i8 => v as i8
 ```
 
+An operator reads it as that number too: what `&`, `|` and `^` give of an `i8` that a bool was given and another `i8` is an `i8` as it stands. The released compiler extends it there, as it takes a bool for any byte where it looks at an operator (#896); the results are the same.
+
+```ents
+export func low(b: bool, c: i8) -> i8 => 100 % (b to i8 | c)
+export func less(b: bool) -> bool => (b to i8 ^ 1) < 1
+export func wide(b: bool) -> i32 => (b to i8 & 1) to i32
+test "a bool as an i8 among operators" {
+  assert low(true, -2) == 0 && low(false, 7) == 2
+  assert less(true) && !less(false)
+  assert wide(true) == 1 && wide(false) == 0
+}
+```
+
 ```ents
 def on = true
 global lit: f32 = true to f32

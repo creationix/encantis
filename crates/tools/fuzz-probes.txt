@@ -5899,3 +5899,27 @@ export func f() -> f64 => k
 func twice(n: u32) -> u32 => n * 2
 export func h() -> u32 => none.twice()
 export func k() -> u32 => twice(none)
+--- y-bool-i8-or
+export func f(b: bool, c: i8) -> i8 => 1 % (b to i8 | c)
+--- y-bool-i8-or-one
+export func f(b: bool) -> i8 => 1 % (b to i8 | 1)
+--- y-bool-i8-and
+export func f(b: bool) -> i8 => 1 % (b to i8 & 1)
+--- y-bool-i8-xor-shift
+export func f(b: bool) -> i8 => (b to i8 ^ 1) >> 1
+--- y-bool-i8-or-wide
+export func f(b: bool) -> i32 => (b to i8 | 1) to i32
+--- y-bool-i8-or-less
+export func f(b: bool) -> bool => (b to i8 | 1) < 0
+--- y-bool-i8-cmp-or
+export func f() -> i8 => 1 % ((9 != 1) to i8 | 1)
+--- y-bool-i8-both
+export func f(b: bool) -> i8 => 1 % (b to i8 | b to i8)
+--- y-bool-i8-rem
+export func f(b: bool) -> i8 => 1 % (b to i8)
+--- y-bool-i16-or
+export func f(b: bool) -> i16 => 100 / (b to i16 | 2)
+--- y-bool-i8-add
+export func f(b: bool) -> i8 => 1 % (b to i8 + 1)
+--- y-i8-or
+export func f(c: i8) -> i8 => 1 % (c | 1)
