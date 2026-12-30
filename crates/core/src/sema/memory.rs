@@ -470,12 +470,15 @@ impl<'a> Checker<'a> {
             }
             return Expr::error(span);
         }
-        // (an element at an index that was refused is somewhere)
-        if let (true, ast::ExprKind::Index { expr, .. }) = (value.refused(), &ast.expr(self.ungrouped(operand)).kind) {
-            let of = self.seen_type(*expr).filter(|&of| self.types().takes_pointer(of));
-            let Some(mutable) = of.map(|of| self.types().writable(of)) else { return Expr::error(span) };
-            let ty = self.program.types.pointer(mutable, value.ty());
-            return Expr { kind: ExprKind::Error, ty: is(ty), span };
+        // (a place on whose way an index was refused is somewhere, and its
+        // address has its type)
+        if value.refused() {
+            if let Some(ty) = self.refused_place(operand, value.ty()) {
+                return Expr { kind: ExprKind::Error, ty: is(ty), span };
+            }
+            if matches!(ast.expr(self.ungrouped(operand)).kind, ast::ExprKind::Index { .. }) {
+                return Expr::error(span);
+            }
         }
         let place = self.written_place(operand);
         match value.kind {
@@ -746,9 +749,13 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether what is read from memory is written as the place it is read
-    /// from. A cast, a type written on it, a `??` and an `if` give a value.
+    /// from. A cast, a type written on it, a `??` and an `if` give a value,
+    /// and so does the `.len` or the `.ptr` of a slice.
     fn written_place(&mut self, e: ExprId) -> bool {
         let e = self.ungrouped(e);
+        if self.is_member(e) {
+            return false;
+        }
         let of = match &self.ast.expr(e).kind {
             ast::ExprKind::Field { expr, .. } | ast::ExprKind::TupleIndex { expr, .. } | ast::ExprKind::Index { expr, .. } => *expr,
             kind => {
@@ -763,6 +770,47 @@ impl<'a> Checker<'a> {
         };
         let through = self.seen_type(of).is_some_and(|of| self.types().takes_pointer(of));
         through || self.written_place(of)
+    }
+
+    /// The type of the address or the slice that a written place is
+    /// reached through: the last one on the way to it. None for what no
+    /// address leads to.
+    fn reached_through(&mut self, e: ExprId) -> Option<TyId> {
+        let e = self.ungrouped(e);
+        if self.is_member(e) {
+            return None;
+        }
+        let of = match &self.ast.expr(e).kind {
+            ast::ExprKind::Field { expr, .. }
+            | ast::ExprKind::TupleIndex { expr, .. }
+            | ast::ExprKind::Index { expr, .. }
+            | ast::ExprKind::Deref(expr) => *expr,
+            _ => return None,
+        };
+        match self.seen_type(of) {
+            Some(of) if self.types().takes_pointer(of) => Some(of),
+            _ => self.reached_through(of),
+        }
+    }
+
+    /// The type of the address of a place of the type `ty` where something
+    /// on the way to it was refused: it writes where what the place is
+    /// reached through does.
+    fn refused_place(&mut self, e: ExprId, ty: TyId) -> Option<TyId> {
+        let through = self.reached_through(e)?;
+        Some(self.program.types.pointer(self.types().writable(through), ty))
+    }
+
+    /// Whether `x.name` is the length or the address of a slice or an
+    /// array, and no field of a struct: `x`, or what it points to, has no
+    /// fields.
+    fn is_member(&mut self, e: ExprId) -> bool {
+        let ast::ExprKind::Field { expr, .. } = &self.ast.expr(e).kind else { return false };
+        let Some(mut of) = self.seen_type(*expr) else { return false };
+        while let TyKind::Pointer { to, .. } = *self.types().kind(self.types().there(of)) {
+            of = to;
+        }
+        self.types().fields(of).is_none()
     }
 
     /// A literal laid out by itself with a type written on it: the literal,
@@ -3042,7 +3090,13 @@ impl<'a> Checker<'a> {
     pub fn range(&mut self, of: ExprId, from: Option<ExprId>, to: Option<ExprId>, span: Span) -> Expr {
         // (what a range is of may be a range, as deep as ranges go: the
         // work on it is a function of its own)
-        let value = self.infer(of);
+        let mut value = self.infer(of);
+        // (a row at an index that was refused is in memory all the same)
+        if value.refused() && self.types().is_array(value.ty()) {
+            if let Some(ty) = self.refused_place(of, value.ty()) {
+                value = Expr { ty: is(ty), ..value };
+            }
+        }
         self.range_of(value, from, to, span)
     }
 
@@ -3329,7 +3383,18 @@ impl<'a> Checker<'a> {
             TyKind::Array { .. } if matches!(&value.kind, ExprKind::At { address, .. } if matches!(address.kind, ExprKind::Coalesce { place: true, .. })) => {
                 return Err(value)
             }
-            TyKind::Array { len, elem } if matches!(value.kind, ExprKind::At { .. }) => (elem, Some(len), types.bare(ty)),
+            TyKind::Array { len, elem } if matches!(value.kind, ExprKind::At { .. }) => {
+                // (given to `&` it is the pointer to it that it is there)
+                let addressed = self.testing.iter().any(|&(tested, loads)| tested == index && !loads);
+                let shown = match &value.kind {
+                    ExprKind::At { address, .. } if addressed => {
+                        let mutable = types.writable(address.ty());
+                        self.program.types.pointer(mutable, ty)
+                    }
+                    _ => types.bare(ty),
+                };
+                (elem, Some(len), shown)
+            }
             TyKind::Pointer { to, .. } => match *types.kind(to) {
                 TyKind::Array { len, elem } => (elem, Some(len), ty),
                 // What a pointer points to is its one element

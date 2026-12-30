@@ -8079,6 +8079,90 @@ cannot cast u8 to bool: compare it instead (a != 0)
 & requires a literal, a value in memory, or an element of an array, slice or many-pointer
 ```
 
+An index that was refused leaves a place that is somewhere, so its address has its type, and so has that of a part of it. It writes where the pointer that the place is reached through does.
+
+```ents
+type T = (a: [4]u8, n: u32, t: (u8, u16), q: *mut [2]u32, m: [2][3]u8)
+type L = (len: u32, ptr: u32)
+func whole(p: *[2]T) -> u32 {
+  let x = &p[63].a
+  return x.len + (&p[63].t).1
+}
+func part(p: *[2]T) -> *u8 => &p[63].n
+func deeper(p: *mut [2]T) -> *mut u8 => &p[63].t.1
+func reads(p: *[2]T) -> *mut u32 => &p[63].n
+func through(p: *[2]T) -> *u8 => &p[63].q[1]
+func an_address(p: *[2]T) -> *u8 => &p[63].q
+func a_field(p: *[2]L) -> *u8 => &p[63].len
+func ranged(p: *[2]T) -> []u8 => p[0].m[9][0..2]
+func too_far(p: *[2]T) -> []u8 => p[0].m[9][0..9]
+```
+
+```errors
+index 63 out of bounds for *[2]T
+index 63 out of bounds for *[2]T
+index 63 out of bounds for *[2]T
+cannot assign *u32 to *u8
+index 63 out of bounds for *mut [2]T
+cannot assign *mut u16 to *mut u8
+index 63 out of bounds for *[2]T
+cannot assign *u32 to *mut u32
+index 63 out of bounds for *[2]T
+cannot assign *mut u32 to *u8
+index 63 out of bounds for *[2]T
+cannot assign **mut [2]u32 to *u8
+index 63 out of bounds for *[2]L
+cannot assign *u32 to *u8
+index 9 out of bounds for [2][3]u8
+index 9 out of bounds for [2][3]u8
+range 0..9 is out of bounds for *[3]u8
+```
+
+An array in memory whose element is given to `&` is the pointer to it that it is there, also where the index is refused.
+
+```ents
+type T = (a: [4]u8, m: [2][3]u8)
+func f(p: *T, q: *mut T) {
+  let a = &p.a[9]
+  let b = &q.m[1][9]
+  let c = p.a[9]
+}
+```
+
+```errors
+index 9 out of bounds for *[4]u8
+index 9 out of bounds for *mut [3]u8
+index 9 out of bounds for [4]u8
+```
+
+## The length and the address in a slice have no address
+
+They are parts of one value, wherever the slice lies. A field of a struct that has one of these names is a field.
+
+```ents
+type T = (n: u32, s: []mut u8)
+type L = (len: u32, ptr: u32)
+func f(w: *mut [2]T, p: *[]u8, o: *[2]*[3]u8, l: *mut L) {
+  let a = &w[1].s.len
+  let b = &w[1].s.ptr
+  let c = &p.*.len
+  let d = &p.*.ptr
+  let e = &o[0].len
+  let g = &o[0].ptr
+  let h = &l.len
+  h.* = l.ptr
+}
+```
+
+```errors
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+'w[1].s.ptr' is already a pointer ([*]mut u8): drop the &
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+'p.*.ptr' is already a pointer ([*]u8): drop the &
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+'o[0].ptr' is already a pointer ([*]u8): drop the &
+```
+
 ## What a pointer compares with
 
 A pointer compares with a pointer of its own type alone, by its address: `==` and `!=` for any, and the order of the addresses for two many-pointers. One that writes compares with one that does not. Two of other types, and a pointer with a number, compare as numbers, which the message shows how to write. Only a many-pointer is ordered: `<` on two plain pointers, two pointers to arrays or two terminated arrays is refused, even of one type. A slice compares with `==` and `!=` only, with a slice of its type, and a pointer is no slice.
