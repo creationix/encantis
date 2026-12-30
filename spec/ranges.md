@@ -891,7 +891,7 @@ data buf = mut [0:u8; 12]
 func c(i: u32, n: u32) -> u8 {
   assert i < 12
   do outer {
-    loop { break outer when n == 0  i = 50  break }
+    loop { break outer when n == 0  i = 50  break when n == 1 }
     return buf[i]
   }
   return buf[i]
@@ -1708,10 +1708,10 @@ runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if 
 
 ```ents
 data buf = mut [0:u8; 12]
-func b(i: u32) -> u8 {
+func b(i: u32, c: bool) -> u8 {
   func far() { i = 100 }
   assert i < 12
-  loop { defer far()  break }
+  loop { defer far()  break when c }
   return buf[i]
 }
 ```
@@ -1734,6 +1734,7 @@ func d(i: u32, c: bool) -> u8 {
   loop {
     defer far()
     break when c
+    continue when i > 3
     return 0
   }
   return buf[i]

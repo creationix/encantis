@@ -472,7 +472,7 @@ impl<'a> Checker<'a> {
     /// The root of a read of a global or of a part of one.
     fn global_read(value: &Expr) -> Option<GlobalId> {
         match &value.kind {
-            ExprKind::Global(id) => Some(*id),
+            ExprKind::Global(id, _) => Some(*id),
             ExprKind::Part { of, .. } => Self::global_read(of),
             _ => None,
         }
@@ -699,7 +699,7 @@ impl<'a> Checker<'a> {
     /// ranges its value had, that an expression reads.
     fn ranged_part(&self, value: &Expr) -> Option<(LocalId, TyId)> {
         match &value.kind {
-            ExprKind::Local(local) => Some((*local, *self.hints.ranged.get(local)?)),
+            ExprKind::Local(local, _) => Some((*local, *self.hints.ranged.get(local)?)),
             ExprKind::At { address, offset, .. } => {
                 let (local, ty) = self.ranged_part(address)?;
                 let leaves = self.types().layout(ty);

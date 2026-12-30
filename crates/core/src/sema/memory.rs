@@ -41,6 +41,17 @@ pub enum DataState {
     Refused,
 }
 
+/// How much of what is told of the parts of a literal was told at some
+/// point (`told_in`): the turns that data took, what still waits for one,
+/// and the errors.
+struct Told {
+    turns: usize,
+    fresh: usize,
+    unplaced: usize,
+    met: usize,
+    said: usize,
+}
+
 /// What the address of a literal is given to: the pointer type a message
 /// says it is, what place that is, and, where it is assigned to the
 /// elements of a range, their type.
@@ -177,8 +188,9 @@ impl<'a> Checker<'a> {
     // ----------------------------------------------------------------- places
 
     /// The place a pointer points to.
-    pub fn place_at(&self, address: Expr, ty: TyId, span: Span) -> Expr {
-        Expr { kind: ExprKind::At { address: Box::new(address), offset: 0, element: 0 }, ty: is(ty), span }
+    pub fn place_at(&mut self, address: Expr, ty: TyId, span: Span) -> Expr {
+        let when = self.now();
+        self.narrowed(Expr { kind: ExprKind::At { address: Box::new(address), offset: 0, element: 0, when }, ty: is(ty), span })
     }
 
     /// Whether a place in memory is written through its address.
@@ -239,7 +251,7 @@ impl<'a> Checker<'a> {
     /// picks from an array is that many bytes on from the array's address.
     fn address_of(&mut self, place: Expr, span: Span) -> Expr {
         let ty = place.ty();
-        let ExprKind::At { address, offset, element } = place.kind else { return Expr::error(span) };
+        let ExprKind::At { address, offset, element, .. } = place.kind else { return Expr::error(span) };
         let mutable = self.types().writable(address.ty());
         let pointer = self.program.types.pointer(mutable, ty);
         let inner = offset - element;
@@ -258,19 +270,35 @@ impl<'a> Checker<'a> {
     /// `&x`: the address of a place in memory, or of a literal laid out.
     #[inline(never)]
     pub fn reference(&mut self, operand: ExprId, span: Span, want: Option<TyId>) -> Expr {
-        // What may be stored into a cell where the program runs is a write
-        // of memory, and all of the literal is after it, from its start
-        // to its end: no part of it reads through what was known of
-        // memory before it (reference, Ranged Integers: Facts)
-        let stored = self.stored_when_run(operand);
-        if stored {
-            self.stored();
+        self.in_cell(operand, |checker| checker.reference_shown(operand, span, want, Shown::default()))
+    }
+
+    /// Reads what stands after `&`. What may be stored into a cell where
+    /// the program runs is a write of memory, and all of the literal is
+    /// after it, from its start to its end: no part of it reads through
+    /// what was known of memory before it (reference, Ranged Integers:
+    /// Facts). Nor through what an earlier part of it was compared by:
+    /// each part is stored before the next one is computed, and the cell
+    /// may be read through an address of it that was given out before
+    /// (`part_computed`).
+    fn in_cell<T>(&mut self, operand: ExprId, read: impl FnOnce(&mut Self) -> T) -> T {
+        if !self.stored_when_run(operand) {
+            return read(self);
         }
-        let value = self.reference_shown(operand, span, want, Shown::default());
-        if stored {
-            self.stored();
-        }
+        self.stored();
+        let around = std::mem::replace(&mut self.storing, true);
+        let value = read(self);
+        self.storing = around;
+        self.stored();
         value
+    }
+
+    /// A part of a literal has been computed. In one that is stored where
+    /// the program runs it is stored here.
+    pub(super) fn part_computed(&mut self) {
+        if self.storing {
+            self.stored();
+        }
     }
 
     /// `&literal`, assigned to elements of the type `cell`: it is one of
@@ -282,15 +310,8 @@ impl<'a> Checker<'a> {
         if !self.literal_form(*operand) {
             return None;
         }
-        let stored = self.stored_when_run(*operand);
-        if stored {
-            self.stored();
-        }
-        let value = self.reference_shown(*operand, self.ast.expr(e).span, None, Shown { cell: Some(cell), ..Shown::default() });
-        if stored {
-            self.stored();
-        }
-        Some(value)
+        let (operand, span) = (*operand, self.ast.expr(e).span);
+        Some(self.in_cell(operand, |checker| checker.reference_shown(operand, span, None, Shown { cell: Some(cell), ..Shown::default() })))
     }
 
     /// The type that a literal is laid out as whose address is assigned to
@@ -883,20 +904,24 @@ impl<'a> Checker<'a> {
                 let around = self.laid_in.replace(shown);
                 // An element that is a value by itself (a constructor, a
                 // call) is read before a literal meets the element type:
-                // what each lays out is laid out in that order
+                // what each lays out is laid out in that order, and what
+                // is wrong with each is said in it. (They are computed in
+                // the order they are written: `each_element`.)
                 let written = |checker: &Self, element: ExprId| {
                     matches!(
                         ast.expr(checker.ungrouped(element)).kind,
                         ast::ExprKind::Tuple(_) | ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. } | ast::ExprKind::Str(_)
                     )
                 };
-                let mut parts: Vec<Vec<Expr>> = elements.iter().map(|_| Vec::new()).collect();
-                for literal in [false, true] {
-                    for (i, &element) in elements.iter().enumerate() {
-                        if written(self, element) == literal {
-                            parts[i] = self.laid_element(element, elem);
-                        }
-                    }
+                let mut told = vec![self.told()];
+                let parts = self.each_element(elements, |checker, element| {
+                    let parts = checker.laid_element(element, elem);
+                    told.push(checker.told());
+                    parts
+                });
+                let (literals, others): (Vec<usize>, Vec<usize>) = (0..elements.len()).partition(|&i| written(self, elements[i]));
+                if literals.first().zip(others.last()).is_some_and(|(literal, other)| literal < other) {
+                    self.told_in(&told, others.into_iter().chain(literals));
                 }
                 let parts: Vec<Expr> = parts.into_iter().flatten().collect();
                 self.laid_in = around;
@@ -914,11 +939,7 @@ impl<'a> Checker<'a> {
                     return Expr::error(span);
                 };
                 let around = self.laid_in.replace(shown);
-                let before = self.uses_so_far();
-                let mut one = self.laid_element(*value, elem);
-                // (an element that is computed is stored for each of them,
-                // with the inline bodies it takes in)
-                self.written_times(before..self.uses_so_far(), n);
+                let (mut one, _) = self.repeated(*value, |_| Some(n), |checker| checker.laid_element(*value, elem));
                 self.laid_in = around;
                 // (a string among bytes is as many elements as it has bytes)
                 let each = one.len() as u64;
@@ -1449,8 +1470,7 @@ impl<'a> Checker<'a> {
         Expr { kind, ty: is(pointer), span }
     }
 
-    pub fn datum(&mut self, mut datum: Datum) -> DataId {
-        datum.order = self.next_order();
+    pub fn datum(&mut self, datum: Datum) -> DataId {
         // (an expression checked again lays its literal out once. A cell
         // that holds the address of what was laid out where it is written
         // itself is another cell, the next at that place: no data holds
@@ -1460,12 +1480,14 @@ impl<'a> Checker<'a> {
         while let Some(&id) = self.cells.get(&key) {
             if !datum.bytes.names(id) {
                 self.program.data[id.0 as usize] = datum;
+                self.takes_turn(id);
                 return id;
             }
             key.3 += 1;
         }
         let id = DataId(self.program.data.len() as u32);
         self.program.data.push(datum);
+        self.takes_turn(id);
         self.cells.insert(key, id);
         if let Some(met) = &mut self.meeting {
             met.push(id);
@@ -1491,16 +1513,62 @@ impl<'a> Checker<'a> {
         }
         for id in self.meeting.take().unwrap_or_default() {
             if !self.waiting.contains(&id) {
-                let order = self.next_order();
-                self.program.data[id.0 as usize].order = order;
+                self.takes_turn(id);
             }
         }
     }
 
-    /// The next turn among the data.
-    fn next_order(&mut self) -> u32 {
-        self.data_order += 1;
-        self.data_order
+    /// One of the data takes the next turn among them.
+    fn takes_turn(&mut self, id: DataId) {
+        self.turns.push(id);
+        self.program.data[id.0 as usize].order = self.turns.len() as u32;
+    }
+
+    /// How much has been told so far of what is laid out and of what is
+    /// wrong, each in its order.
+    fn told(&self) -> Told {
+        Told {
+            turns: self.turns.len(),
+            fresh: self.fresh.len(),
+            unplaced: self.unplaced.len(),
+            met: self.meeting.as_ref().map_or(0, Vec::len),
+            said: self.diagnostics.len(),
+        }
+    }
+
+    /// The parts of a literal, each told between two of `told`, are told
+    /// in another order than the one they are checked in.
+    fn told_in(&mut self, told: &[Told], order: impl Iterator<Item = usize> + Clone) {
+        fn sorted<T>(list: &mut Vec<T>, at: impl Fn(&Told) -> usize, told: &[Told], order: impl Iterator<Item = usize>) {
+            // (a list that was taken in between has them no more)
+            let in_turn = told.windows(2).all(|pair| at(&pair[0]) <= at(&pair[1])) && at(&told[told.len() - 1]) == list.len();
+            if in_turn {
+                let first = at(&told[0]);
+                let mut tail: Vec<Option<T>> = list.drain(first..).map(Some).collect();
+                for part in order {
+                    list.extend(tail[at(&told[part]) - first..at(&told[part + 1]) - first].iter_mut().filter_map(Option::take));
+                }
+            }
+        }
+        sorted(&mut self.fresh, |told| told.fresh, told, order.clone());
+        sorted(&mut self.unplaced, |told| told.unplaced, told, order.clone());
+        if let Some(meeting) = &mut self.meeting {
+            sorted(meeting, |told| told.met, told, order.clone());
+        }
+        sorted(&mut self.diagnostics, |told| told.said, told, order.clone());
+        // (one that has had another turn since has that one)
+        let first = told[0].turns;
+        let had: Vec<(DataId, u32)> = (first..).zip(&self.turns[first..]).map(|(turn, &id)| (id, turn as u32 + 1)).collect();
+        let last: Vec<bool> = had.iter().map(|&(id, turn)| self.program.data[id.0 as usize].order == turn).collect();
+        self.turns.truncate(first);
+        for part in order {
+            for at in told[part].turns..told[part + 1].turns {
+                self.turns.push(had[at - first].0);
+                if last[at - first] {
+                    self.program.data[had[at - first].0 .0 as usize].order = self.turns.len() as u32;
+                }
+            }
+        }
     }
 
     /// The end of a function, of a test, or of the module's declarations:
@@ -1518,8 +1586,7 @@ impl<'a> Checker<'a> {
                 if !left.remove(&id) {
                     continue;
                 }
-                let order = self.next_order();
-                self.program.data[id.0 as usize].order = order;
+                self.takes_turn(id);
                 let mut named = Vec::new();
                 self.program.data[id.0 as usize].bytes.named(&mut named);
                 todo.extend(named.into_iter().rev());
@@ -1556,8 +1623,7 @@ impl<'a> Checker<'a> {
         match &value.kind {
             ExprKind::Data(id) | ExprKind::Cell { data: id, .. } => {
                 if self.waiting.remove(id) {
-                    let order = self.next_order();
-                    self.program.data[id.0 as usize].order = order;
+                    self.takes_turn(*id);
                 }
             }
             ExprKind::If { branches, otherwise } => {
@@ -1575,8 +1641,7 @@ impl<'a> Checker<'a> {
     /// turn, after what was laid out while it had no place yet.
     pub fn string_met(&mut self, id: DataId) {
         if self.strings.contains_key(&id) && self.met.insert(id) {
-            let order = self.next_order();
-            self.program.data[id.0 as usize].order = order;
+            self.takes_turn(id);
             if let Some(met) = &mut self.meeting {
                 met.push(id);
             }
@@ -1831,7 +1896,7 @@ impl<'a> Checker<'a> {
             return Some(lay);
         }
         // (a slice's address and its length, each at its own address)
-        if !matches!(whole.kind, ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Tuple { .. }) {
+        if !matches!(whole.kind, ExprKind::Local(..) | ExprKind::Global(..) | ExprKind::Tuple { .. }) {
             self.unsupported(span, "a slice that is computed, among the elements of a literal in memory");
             return None;
         }
@@ -2354,8 +2419,9 @@ impl<'a> Checker<'a> {
     /// names it first, and else after all that the module lays out.
     fn many_last(&mut self, declared: TyId, data: DataId) {
         if matches!(self.types().kind(declared), TyKind::Many { .. }) {
-            let order = self.next_order();
-            self.program.data[data.0 as usize].order = order.saturating_add(u32::MAX / 2);
+            self.takes_turn(data);
+            let datum = &mut self.program.data[data.0 as usize];
+            datum.order = datum.order.saturating_add(u32::MAX / 2);
         }
     }
 
@@ -2935,7 +3001,7 @@ impl<'a> Checker<'a> {
                     }
             })
         };
-        if let ExprKind::Local(local) = value.kind {
+        if let ExprKind::Local(local, _) = value.kind {
             if let Some(copy) = self.copies.get(&local) {
                 let name = &self.locals[local.0 as usize].name;
                 return takes(self.types(), copy.address)
@@ -2957,7 +3023,7 @@ impl<'a> Checker<'a> {
             return None;
         }
         // A copy of a copy has its address where the first was made
-        if let ExprKind::Local(from) = value.kind {
+        if let ExprKind::Local(from, _) = value.kind {
             let first = self.copies.get(&from)?;
             let of = self.locals[from.0 as usize].name.clone();
             return Some(super::check::Copied { of, address: first.address, write: first.write.clone() });
@@ -3238,16 +3304,7 @@ impl<'a> Checker<'a> {
     /// the type the pointer points to. None for any other expression.
     pub fn reference_to(&mut self, e: ExprId, want: TyId, prefix: &str) -> Option<Expr> {
         let ast::ExprKind::Unary { op: UnOp::Ref, operand } = &self.ast.expr(self.ungrouped(e)).kind else { return None };
-        // (a write of memory, from its start to its end, as in `reference`)
-        let stored = self.stored_when_run(*operand);
-        if stored {
-            self.stored();
-        }
-        let value = self.reference_given(e, want, prefix);
-        if stored && value.is_some() {
-            self.stored();
-        }
-        value
+        self.in_cell(*operand, |checker| checker.reference_given(e, want, prefix))
     }
 
     fn reference_given(&mut self, e: ExprId, want: TyId, prefix: &str) -> Option<Expr> {

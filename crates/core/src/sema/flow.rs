@@ -11,9 +11,16 @@
 //! holds a new value, of which is known what is known of both.
 //!
 //! The maps are persistent: a copy shares everything with the map it is
-//! made from, and two maps are met in the time their difference takes. So
-//! a body's cost does not grow with what is known in it.
+//! made from, and two maps are met, or compared, in the time their
+//! difference takes. So a body's cost does not grow with what is known in
+//! it.
+//!
+//! An expression that reads a register or memory says when it does
+//! (`When`): the value it read is what was held there then, whatever has
+//! been written since. So what an expression is can be asked at any time,
+//! and is never what a register holds by the time it is asked.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::hir::LocalId;
@@ -91,6 +98,74 @@ impl<V: Clone> Trie<V> {
         children.iter().any(Option::is_some).then(|| Rc::new(Node::Inner(children)))
     }
 
+    /// The map with `count` keys from `first` on set, each to what `value`
+    /// gives for it.
+    pub fn set_run(&mut self, first: u32, count: u32, value: &impl Fn(u32) -> V) {
+        if count > 0 {
+            let run = (u64::from(first), u64::from(first) + u64::from(count));
+            self.root = Some(Self::with_run(self.root.as_ref(), 0, 0, run, value));
+        }
+    }
+
+    fn with_run(node: Option<&Rc<Node<V>>>, low: u64, depth: u32, run: (u64, u64), value: &impl Fn(u32) -> V) -> Rc<Node<V>> {
+        if depth == DEPTH {
+            return Rc::new(Node::Leaf(value(low as u32)));
+        }
+        let mut children: [Option<Rc<Node<V>>>; 16] = match node.map(|node| &**node) {
+            Some(Node::Inner(children)) => children.clone(),
+            _ => Default::default(),
+        };
+        let each = 1u64 << (4 * (DEPTH - 1 - depth));
+        for (i, child) in children.iter_mut().enumerate() {
+            let low = low + i as u64 * each;
+            if low < run.1 && low + each > run.0 {
+                *child = Some(Self::with_run(child.as_ref(), low, depth + 1, run, value));
+            }
+        }
+        Rc::new(Node::Inner(children))
+    }
+
+    /// Whether two maps are one: a copy that nothing was set in since.
+    fn is(&self, other: &Self) -> bool {
+        match (&self.root, &other.root) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    /// Each number that two maps have something else of, or only one of
+    /// them something. What is shared between the two is not looked at.
+    pub fn differing(&self, other: &Self, visit: &mut impl FnMut(u32))
+    where
+        V: PartialEq,
+    {
+        Self::differ(self.root.as_ref(), other.root.as_ref(), 0, visit);
+    }
+
+    fn differ(a: Option<&Rc<Node<V>>>, b: Option<&Rc<Node<V>>>, key: u32, visit: &mut impl FnMut(u32))
+    where
+        V: PartialEq,
+    {
+        let children = |node: Option<&Rc<Node<V>>>, i: usize| match node.map(|node| &**node) {
+            Some(Node::Inner(children)) => children[i].clone(),
+            _ => None,
+        };
+        match (a, b) {
+            (None, None) => {}
+            (Some(a), Some(b)) if Rc::ptr_eq(a, b) => {}
+            _ => match (a.map(|a| &**a), b.map(|b| &**b)) {
+                (Some(Node::Leaf(a)), Some(Node::Leaf(b))) if a == b => {}
+                (Some(Node::Leaf(_)), _) | (_, Some(Node::Leaf(_))) => visit(key),
+                _ => {
+                    for i in 0..16 {
+                        Self::differ(children(a, i).as_ref(), children(b, i).as_ref(), key << 4 | i as u32, visit);
+                    }
+                }
+            },
+        }
+    }
+
     /// What two maps make where two paths meet: `both` says what is known
     /// of a number that both have something of, and `one` of a number that
     /// only one has (and whether that is this map, with the number). What
@@ -158,6 +233,129 @@ pub struct Facts {
     lengths: Trie<u64>,
     /// The number of what memory holds: a store or a call gives it a new one
     memory: Value,
+    /// The number of what the globals hold: an assignment to one or a call
+    /// gives it a new one
+    globals: Value,
+}
+
+/// What the registers, memory and the globals hold at a place in a body.
+#[derive(Clone, Debug)]
+pub struct Held {
+    values: Trie<Value>,
+    memory: Value,
+    globals: Value,
+}
+
+impl Held {
+    pub fn value(&self, register: u32) -> Value {
+        self.values.get(register).copied().unwrap_or(register)
+    }
+
+    pub fn memory(&self) -> Value {
+        self.memory
+    }
+
+    pub fn globals(&self) -> Value {
+        self.globals
+    }
+
+    /// Each register that holds another value at another place.
+    pub fn differing(&self, other: &Held, visit: &mut impl FnMut(u32)) {
+        self.values.differing(&other.values, &mut |register| {
+            // (one that nothing has written holds the value of its number)
+            if self.value(register) != other.value(register) {
+                visit(register);
+            }
+        });
+    }
+}
+
+/// The numbers of the registers of a function's variables. A variable has
+/// one for each of its registers, one after another, from the first time
+/// that it is read or given something that is known, so that a write of it
+/// after that is said of each. Before that nothing is known of it.
+#[derive(Debug, Default)]
+pub struct Registers {
+    /// The number of the first register of each variable that has them,
+    /// and how many it has
+    first: HashMap<LocalId, (u32, u32)>,
+    /// The same, from the lowest number on
+    runs: Vec<(u32, LocalId, u32)>,
+}
+
+impl Registers {
+    /// The number of a register of a variable, where it has one.
+    pub fn of(&self, local: LocalId, index: u32) -> Option<u32> {
+        self.first.get(&local).filter(|(_, count)| index < *count).map(|(first, _)| first + index)
+    }
+
+    /// The number of the first register of a variable of `count`: none
+    /// where there are more than a function has, and it is refused where
+    /// they are counted.
+    pub fn number(&mut self, local: LocalId, count: u64) -> Option<u32> {
+        if let Some(&(first, _)) = self.first.get(&local) {
+            return Some(first);
+        }
+        let next = self.runs.last().map_or(0, |(first, _, count)| first + count);
+        if count > super::size::MAX_FUNCTION_REGISTERS || u64::from(next) + count > u64::from(FIRST_MADE) {
+            return None;
+        }
+        self.first.insert(local, (next, count as u32));
+        self.runs.push((next, local, count as u32));
+        Some(next)
+    }
+
+    /// The variable that a register is of, and which of its registers.
+    pub fn owner(&self, register: u32) -> Option<(LocalId, u32)> {
+        let after = self.runs.partition_point(|(first, ..)| *first <= register);
+        let &(first, local, count) = self.runs.get(after.checked_sub(1)?)?;
+        (register - first < count).then_some((local, register - first))
+    }
+}
+
+/// When a register, memory or a global is read: a number that `Moments`
+/// has what was held then under. The first is none: of what is read where
+/// nothing is reached, or is no read of the function's, nothing is known.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct When(u32);
+
+/// What was held at each moment something was read, up to the end of the
+/// statement that read it: nothing is asked of an expression after that.
+/// No number is given twice, so one that is let go of finds nothing.
+#[derive(Default)]
+pub struct Moments {
+    last: u32,
+    kept: Vec<(When, Held)>,
+}
+
+impl Moments {
+    /// The moment that this is.
+    pub fn now(&mut self, facts: &Facts) -> When {
+        if let Some((when, held)) = self.kept.last() {
+            if held.values.is(&facts.values) && held.memory == facts.memory && held.globals == facts.globals {
+                return *when;
+            }
+        }
+        self.last += 1;
+        let when = When(self.last);
+        self.kept.push((when, facts.held()));
+        when
+    }
+
+    /// What was held at a moment.
+    pub fn held(&self, when: When) -> Option<&Held> {
+        let at = self.kept.binary_search_by_key(&when, |(when, _)| *when).ok()?;
+        Some(&self.kept[at].1)
+    }
+
+    /// How many are kept, and only the first so many from here on.
+    pub fn kept(&self) -> usize {
+        self.kept.len()
+    }
+
+    pub fn keep(&mut self, count: usize) {
+        self.kept.truncate(count);
+    }
 }
 
 impl Facts {
@@ -166,9 +364,20 @@ impl Facts {
         self.values.get(register).copied().unwrap_or(register)
     }
 
+    /// What is held here.
+    pub fn held(&self) -> Held {
+        Held { values: self.values.clone(), memory: self.memory, globals: self.globals }
+    }
+
     /// The register is written: it holds the value `made`.
     pub fn write(&mut self, register: u32, made: Value) {
         self.values.set(register, Some(made));
+    }
+
+    /// `count` registers from `first` on are written: they hold the values
+    /// from `made` on.
+    pub fn write_run(&mut self, first: u32, count: u32, made: Value) {
+        self.values.set_run(first, count, &|register| made + (register - first));
     }
 
     pub fn most(&self, sum: Value) -> Option<u64> {
@@ -238,6 +447,11 @@ impl Facts {
         self.memory = made;
     }
 
+    /// Globals may have been.
+    pub fn globals_written(&mut self, made: Value) {
+        self.globals = made;
+    }
+
     /// What comparisons said is what they had said at an earlier place:
     /// the registers hold what they hold here, and memory is what it is.
     /// What was said since is said no more, and neither is what a fill
@@ -295,7 +509,8 @@ impl Facts {
             }
         }
         let memory = if self.memory == other.memory { self.memory } else { made(self.memory, other.memory) };
-        Facts { values, most, least, order, filled, lengths, memory }
+        let globals = if self.globals == other.globals { self.globals } else { made(self.globals, other.globals) };
+        Facts { values, most, least, order, filled, lengths, memory, globals }
     }
 }
 
@@ -305,17 +520,24 @@ impl Facts {
 pub struct Flow {
     assigned: Vec<bool>,
     pub facts: Facts,
+    /// Whether control does not reach here: code that is read as if it did
+    unreached: bool,
 }
 
 impl Flow {
-    /// Every one of so many locals assigned, and nothing known: what is
-    /// read where control does not reach.
-    pub fn all(locals: usize) -> Flow {
-        Flow { assigned: vec![true; locals], facts: Facts::default() }
+    /// What is read where control does not reach: that is read as if what
+    /// is before it had gone on, and no variable is asked for a value.
+    pub fn gone(self) -> Flow {
+        Flow { unreached: true, ..self }
+    }
+
+    /// Whether it is that: nothing that is said there runs.
+    pub fn unreached(&self) -> bool {
+        self.unreached
     }
 
     pub fn assigned(&self, local: LocalId) -> bool {
-        self.assigned.get(local.0 as usize).copied().unwrap_or(false)
+        self.unreached || self.assigned.get(local.0 as usize).copied().unwrap_or(false)
     }
 
     pub fn assign(&mut self, local: LocalId) {
@@ -326,12 +548,16 @@ impl Flow {
         self.assigned[i] = true;
     }
 
-    /// What holds where either path may have been taken.
+    /// What holds where either path may have been taken: one that is not
+    /// reached is none.
     pub fn meet(self, other: Flow, made: &impl Fn(Value, Value) -> Value) -> Flow {
+        if self.unreached != other.unreached {
+            return if self.unreached { other } else { self };
+        }
         let n = self.assigned.len().max(other.assigned.len());
         let assigned =
             (0..n).map(|i| self.assigned.get(i).copied().unwrap_or(false) && other.assigned.get(i).copied().unwrap_or(false)).collect();
-        Flow { assigned, facts: self.facts.meet(&other.facts, made) }
+        Flow { assigned, facts: self.facts.meet(&other.facts, made), unreached: self.unreached }
     }
 }
 
@@ -353,6 +579,60 @@ mod tests {
         b.set(7, None);
         b.set(FIRST_MADE + 3, None);
         assert!(b.root.is_none());
+    }
+
+    #[test]
+    fn a_run_of_numbers_is_set_at_once() {
+        let mut a: Trie<u64> = Trie::default();
+        a.set(3, Some(1));
+        a.set(40, Some(2));
+        let before = a.clone();
+        a.set_run(14, 20, &|key| u64::from(key) * 10);
+        assert_eq!((a.get(13), a.get(14), a.get(33), a.get(34)), (None, Some(&140), Some(&330), None));
+        assert_eq!((a.get(3), a.get(40)), (Some(&1), Some(&2)));
+        let mut found = Vec::new();
+        before.differing(&a, &mut |key| found.push(key));
+        assert_eq!(found, (14..34).collect::<Vec<_>>());
+        // One that was set again to what it was is no difference
+        let mut b = a.clone();
+        b.set(14, Some(140));
+        b.set(3, None);
+        b.set(FIRST_MADE, Some(5));
+        let mut found = Vec::new();
+        b.differing(&a, &mut |key| found.push(key));
+        assert_eq!(found, [3, FIRST_MADE]);
+    }
+
+    #[test]
+    fn a_register_has_its_variable() {
+        let mut registers = Registers::default();
+        assert_eq!(registers.of(LocalId(3), 0), None);
+        assert_eq!((registers.number(LocalId(3), 2), registers.number(LocalId(9), 0)), (Some(0), Some(2)));
+        assert_eq!((registers.number(LocalId(1), 5), registers.number(LocalId(3), 2)), (Some(2), Some(0)));
+        assert_eq!(registers.number(LocalId(4), 1 << 40), None);
+        assert_eq!((registers.of(LocalId(1), 4), registers.of(LocalId(4), 0)), (Some(6), None));
+        assert_eq!((registers.owner(1), registers.owner(2)), (Some((LocalId(3), 1)), Some((LocalId(1), 0))));
+        assert_eq!((registers.owner(6), registers.owner(7)), (Some((LocalId(1), 4)), None));
+    }
+
+    #[test]
+    fn a_moment_has_what_was_held_then() {
+        let mut moments = Moments::default();
+        let mut facts = Facts::default();
+        let first = moments.now(&facts);
+        assert_eq!(moments.now(&facts), first);
+        facts.write(4, 90);
+        facts.memory_written(91);
+        let second = moments.now(&facts);
+        assert_ne!(first, second);
+        let held = |moments: &Moments, when| moments.held(when).map(|held| (held.value(4), held.memory()));
+        assert_eq!((held(&moments, first), held(&moments, second)), (Some((4, 0)), Some((90, 91))));
+        // One that is let go of is found no more, whatever comes after it
+        moments.keep(1);
+        facts.write(4, 92);
+        let third = moments.now(&facts);
+        assert_eq!((held(&moments, second), held(&moments, third)), (None, Some((92, 91))));
+        assert_eq!(held(&moments, When::default()), None);
     }
 
     #[test]

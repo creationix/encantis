@@ -273,6 +273,7 @@ fn has_return(body: &[Stmt]) -> bool {
         Stmt::Set(_, e) | Stmt::Let(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Assert { cond: e, .. } => within(e),
         Stmt::Store(place, value) => within(place) || within(value),
         Stmt::Bulk(bulk) => within(&bulk.to) || within(&bulk.value),
+        Stmt::Unreachable => false,
         Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(within),
     })
 }
@@ -322,8 +323,10 @@ struct Slot {
 
 /// The places before the first of the locals that stand at one place in
 /// the source: those of a fill or a copy stand before those of the range it
-/// writes, which starts where it does.
-const FIRST_PLACES: u32 = 3;
+/// writes, which starts where it does, and so does the one of the length
+/// that is asked of a value.
+const FIRST_PLACES: u32 = LENGTH_PLACE + 1;
+const LENGTH_PLACE: u32 = 3;
 
 /// Assignments to memory, each before the ones it is inside of.
 fn innermost_first(stored: &[(u32, u32, u32)]) -> Vec<(u32, u32, u32)> {
@@ -1169,7 +1172,10 @@ impl<'a> FuncLower<'a> {
         body.extend((0..types.len() - start - count).map(|_| Instr::Drop));
         if start > 0 {
             let temps: Vec<u32> = match self.len_at.take() {
-                Some(at) => vec![self.named_local(format!("__len_{at}"), ValType::I32, at)],
+                Some(at) => {
+                    let name = format!("__len_{at}");
+                    vec![self.kept_local_as(name, ValType::I32, at, LENGTH_PLACE)]
+                }
                 None => results.iter().map(|&ty| self.scratch_local(ty)).collect(),
             };
             body.extend(temps.iter().rev().map(|&temp| Instr::LocalTake(temp)));
@@ -1251,8 +1257,8 @@ impl<'a> FuncLower<'a> {
             ExprKind::At { address, offset, .. } if self.compound(ty) => self.loaded(address, *offset, ty),
             ExprKind::After(first, second) => self.after_values(first, second, ty),
             _ if !self.compound(ty) => self.single(e, self.val_type(ty).is_some()),
-            ExprKind::Local(local) => self.locals[local.0 as usize].iter().map(|&slot| Instr::LocalGet(slot)).collect(),
-            ExprKind::Global(global) => self.global_values(*global, ty, e.span.start),
+            ExprKind::Local(local, _) => self.locals[local.0 as usize].iter().map(|&slot| Instr::LocalGet(slot)).collect(),
+            ExprKind::Global(global, _) => self.global_values(*global, ty, e.span.start),
             // One instruction leaves all of the value: a call, an `if`
             ExprKind::Call(..)
             | ExprKind::If { .. }
@@ -1567,6 +1573,7 @@ impl<'a> FuncLower<'a> {
                 let cond = Instr::op1(Op::I32Eqz, self.kept(cond));
                 out.push(Instr::If { label: None, result: Vec::new(), cond: Box::new(cond), then, otherwise: Vec::new() });
             }
+            Stmt::Unreachable => out.push(Instr::Unreachable),
         }
     }
 
@@ -1707,7 +1714,7 @@ impl<'a> FuncLower<'a> {
             ExprKind::Convert(Conversion::Widen, inner) if self.read_of(inner).is_some() => self.count_is_held(inner, body),
             // A variable or a part of one, unless the body may change the
             // registers that are read
-            ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Part { .. } => match self.read_of(count) {
+            ExprKind::Local(..) | ExprKind::Global(..) | ExprKind::Part { .. } => match self.read_of(count) {
                 Some(read) => self.changes(body, read),
                 None => true,
             },
@@ -1752,8 +1759,8 @@ impl<'a> FuncLower<'a> {
             of = inner;
         }
         let root = match &of.kind {
-            ExprKind::Local(local) => Place::Local(*local),
-            ExprKind::Global(global) => Place::Global(*global),
+            ExprKind::Local(local, _) => Place::Local(*local),
+            ExprKind::Global(global, _) => Place::Global(*global),
             _ => return None,
         };
         Some(hir::Target { root, first, count })
@@ -1787,6 +1794,7 @@ impl<'a> FuncLower<'a> {
             Stmt::Return { value, when } => value.as_ref().is_some_and(expr) || when.as_ref().is_some_and(expr),
             Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(expr),
             Stmt::Assert { cond, .. } => expr(cond),
+            Stmt::Unreachable => false,
         })
     }
 
@@ -1820,7 +1828,7 @@ impl<'a> FuncLower<'a> {
             Checked { of, index, fallback, .. } => expr(of) || expr(index) || expr(fallback),
             Range { of, start, end, .. } => expr(of) || start.iter().chain(end.iter()).any(|bound| expr(bound)),
             Cell { stores, .. } => stores.iter().any(|(_, value)| expr(value)),
-            Error | AtFloat | Const(_) | Local(_) | Global(_) | Size(_) | Data(_) | Stored => false,
+            Error | AtFloat | Const(_) | Local(..) | Global(..) | Size(_) | Data(_) | Stored => false,
         }
     }
 
@@ -1877,10 +1885,10 @@ impl<'a> FuncLower<'a> {
             of = inner;
         }
         match &of.kind {
-            ExprKind::Local(local) => {
+            ExprKind::Local(local, _) => {
                 self.locals[local.0 as usize][first..first + count].iter().map(|&slot| Instr::LocalGet(slot)).collect()
             }
-            ExprKind::Global(global) => {
+            ExprKind::Global(global, _) => {
                 let start = self.known.globals[global.0 as usize] + first as u32;
                 (start..start + count as u32).map(|n| self.global_get(n, e.span.start)).collect()
             }
@@ -1948,7 +1956,7 @@ impl<'a> FuncLower<'a> {
         match &e.kind {
             ExprKind::Error | ExprKind::AtFloat => unreachable!("a program with errors is not lowered"),
             ExprKind::Known { .. } => unreachable!("what a known number is written as is no known number"),
-            ExprKind::Const(_) | ExprKind::Size(_) | ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Data(_) => (self.leaf(e), true),
+            ExprKind::Const(_) | ExprKind::Size(_) | ExprKind::Local(..) | ExprKind::Global(..) | ExprKind::Data(_) => (self.leaf(e), true),
             ExprKind::Promised { value, below, at } => self.promised(value, *below, *at, ty),
             ExprKind::Tuple { .. } | ExprKind::Repeat(..) | ExprKind::Part { .. } | ExprKind::After(..) => (self.whole(e), true),
             ExprKind::Neg(a) => self.negated(a, ty),
@@ -1984,10 +1992,10 @@ impl<'a> FuncLower<'a> {
             ExprKind::Size(bytes) => Instr::I32Const(*bytes as i32),
             // (a variable of a type with no value, `()`, is in no local: a
             // read of it is nothing)
-            ExprKind::Local(local) => {
+            ExprKind::Local(local, _) => {
                 self.locals[local.0 as usize].first().map_or(Instr::Seq(0, Vec::new()), |&slot| Instr::LocalGet(slot))
             }
-            ExprKind::Global(global) => self.global_get(self.known.globals[global.0 as usize], e.span.start),
+            ExprKind::Global(global, _) => self.global_get(self.known.globals[global.0 as usize], e.span.start),
             ExprKind::Data(data) => Instr::I32Const(self.known.data[data.0 as usize] as i32),
             _ => unreachable!("no leaf"),
         }

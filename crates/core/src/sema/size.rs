@@ -917,6 +917,7 @@ fn find_in_stmt(stmt: &Stmt, finals: &mut Finals) {
                 find_in_expr(when, finals);
             }
         }
+        Stmt::Unreachable => {}
     }
 }
 
@@ -985,8 +986,8 @@ fn find_in_expr(e: &Expr, finals: &mut Finals) {
         | ExprKind::AtFloat
         | ExprKind::Size(_)
         | ExprKind::Const(_)
-        | ExprKind::Local(_)
-        | ExprKind::Global(_)
+        | ExprKind::Local(..)
+        | ExprKind::Global(..)
         | ExprKind::Data(_)
         | ExprKind::Stored => {}
     }

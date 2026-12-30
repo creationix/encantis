@@ -53,27 +53,15 @@ impl<'a> Checker<'a> {
     /// Rule 3: an expression given to a place of a type. `prefix` says which
     /// place, where the message needs it (`argument 1: `).
     pub fn check_to(&mut self, e: ExprId, want: TyId, prefix: &str) -> Expr {
-        // A string's bytes are no bools: a bool is 0 or 1
-        if let Some(refused) = self.string_as_bools(e, want, prefix) {
-            return refused;
-        }
-        // A string is bytes in memory: no character, and no number
-        if let Some(refused) = self.string_as_number(e, want, prefix) {
-            return refused;
-        }
-        // A single-quoted literal is a codepoint: no string, and no address
-        if let Some(refused) = self.codepoint_as_address(e, want, prefix) {
-            return refused;
-        }
-        // A literal laid out for a pointer is of the type it points to
-        if let Some(value) = self.reference_to(e, want, prefix) {
-            return self.coerce(value, want, prefix);
-        }
-        // An array literal where an address or a slice is wanted is laid
-        // out with the literal it is in, and nowhere else: `&` says so. In
-        // a `data`, a part written `mut` for a pointer is a cell.
-        if let Some(value) = self.literal_to(e, want, prefix) {
-            return value;
+        self.check_given(e, want, prefix).0
+    }
+
+    /// The same, with the type the value had before it was given to its
+    /// place, where it had one: the range in it is what a `let` with a
+    /// type written, or a field, holds.
+    pub(super) fn check_given(&mut self, e: ExprId, want: TyId, prefix: &str) -> (Expr, Option<TyId>) {
+        if let Some(value) = self.laid_or_refused(e, want, prefix) {
+            return (value, None);
         }
         // (a struct type written gives the literals of a set their layout,
         // and the type of an address the branches of an `if` theirs)
@@ -84,8 +72,7 @@ impl<'a> Checker<'a> {
         let value = self.infer_with(e, layout);
         self.given_as = given_as;
         self.float_to = float_to;
-        // (what a `let` with a type written is given, before it is that type)
-        self.given = match value.ty {
+        let had = match value.ty {
             Ty::Is(ty) => Some(ty),
             Ty::Lit(_) => None,
         };
@@ -93,7 +80,33 @@ impl<'a> Checker<'a> {
         let around = self.coerced.replace(e);
         let value = self.coerce(value, want, prefix);
         self.coerced = around;
-        value
+        let had = had.filter(|_| !value.is_error());
+        (value, had)
+    }
+
+    /// A literal given to a place that takes none such, which is refused,
+    /// or one that is laid out for its place. None for anything else.
+    fn laid_or_refused(&mut self, e: ExprId, want: TyId, prefix: &str) -> Option<Expr> {
+        // A string's bytes are no bools: a bool is 0 or 1
+        if let Some(refused) = self.string_as_bools(e, want, prefix) {
+            return Some(refused);
+        }
+        // A string is bytes in memory: no character, and no number
+        if let Some(refused) = self.string_as_number(e, want, prefix) {
+            return Some(refused);
+        }
+        // A single-quoted literal is a codepoint: no string, and no address
+        if let Some(refused) = self.codepoint_as_address(e, want, prefix) {
+            return Some(refused);
+        }
+        // A literal laid out for a pointer is of the type it points to
+        if let Some(value) = self.reference_to(e, want, prefix) {
+            return Some(self.coerce(value, want, prefix));
+        }
+        // An array literal where an address or a slice is wanted is laid
+        // out with the literal it is in, and nowhere else: `&` says so. In
+        // a `data`, a part written `mut` for a pointer is a cell.
+        self.literal_to(e, want, prefix)
     }
 
     /// The empty slice: no elements, at the first address its elements
@@ -430,7 +443,7 @@ impl<'a> Checker<'a> {
     /// type and gave it a constant, where a value of the type `wanted` is:
     /// the `let` to write, if the constant is a value of that type.
     fn untyped_let(&self, operand: &Expr, wanted: TyId) -> Option<String> {
-        let ExprKind::Local(local) = operand.kind else { return None };
+        let ExprKind::Local(local, _) = operand.kind else { return None };
         let (written, constant) = self.let_values.get(&local)?;
         let types = self.types();
         // (a range is not what arithmetic with the variable gives)
@@ -701,7 +714,7 @@ impl<'a> Checker<'a> {
             // None of these is a number with no type: a compound literal
             // is converted part by part, and a size has its type
             ExprKind::Tuple { .. } | ExprKind::Repeat(..) | ExprKind::Size(_) | ExprKind::Known { .. } => true,
-            ExprKind::Error | ExprKind::AtFloat | ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Not(_) => true,
+            ExprKind::Error | ExprKind::AtFloat | ExprKind::Local(..) | ExprKind::Global(..) | ExprKind::Not(_) => true,
             ExprKind::Compare(..) | ExprKind::And(..) | ExprKind::Or(..) | ExprKind::Convert(..) | ExprKind::Call(..) => true,
             // (what is read of memory, and an address, has its type)
             ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Checked { .. } | ExprKind::Range { .. } => true,
@@ -973,7 +986,7 @@ impl<'a> Checker<'a> {
             // Nothing else is computed here: a comparison, a logical
             // operator and an `if` run, and the other calls are no
             // operations on numbers
-            ExprKind::Error | ExprKind::AtFloat | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Not(_) => {
+            ExprKind::Error | ExprKind::AtFloat | ExprKind::Const(_) | ExprKind::Local(..) | ExprKind::Global(..) | ExprKind::Not(_) => {
                 return true
             }
             ExprKind::Compare(..) | ExprKind::And(..) | ExprKind::Or(..) | ExprKind::Convert(..) | ExprKind::Call(..) => return true,
@@ -1664,9 +1677,16 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-                self.narrowed(Expr { kind: ExprKind::Local(local), ty: is(ty), span })
+                // (the registers have their numbers from here on, so that
+                // each write after this is said of them)
+                self.register(local, 0);
+                let when = self.now();
+                self.narrowed(Expr { kind: ExprKind::Local(local, when), ty: is(ty), span })
             }
-            Place::Global(global) => Expr { kind: ExprKind::Global(global), ty: is(ty), span },
+            Place::Global(global) => {
+                let when = self.now();
+                Expr { kind: ExprKind::Global(global, when), ty: is(ty), span }
+            }
         }
     }
 
@@ -3142,15 +3162,8 @@ impl<'a> Checker<'a> {
         layout: Option<TyId>,
         inner: bool,
     ) -> Expr {
-        // Where nothing is reached the branches are read as where
-        // something is: one that ends gives its value, with no variable
-        // asked for one
-        if self.state.is_none() {
-            self.state = Some(super::flow::Flow::all(self.locals.len()));
-            let value = self.if_branches(branches, else_block, span, layout, inner);
-            self.state = None;
-            return value;
-        }
+        // (a branch that ends gives its value, reached or not)
+        self.goes_on();
         let mut out: Vec<(Expr, hir::Block, bool)> = Vec::new();
         let mut after: super::check::Assigned = None;
         for branch in branches {
@@ -3267,7 +3280,8 @@ impl<'a> Checker<'a> {
         self.scopes.push(Default::default());
         self.block_begins();
         let tail = match stmts.last().map(|&s| &ast.stmt(s).kind) {
-            Some(ast::StmtKind::Expr(e)) if wanted => Some(*e),
+            // (the trap `unreachable` is a statement, and no value)
+            Some(ast::StmtKind::Expr(e)) if wanted && !self.is_unreachable(*e) => Some(*e),
             _ => None,
         };
         let count = stmts.len() - usize::from(tail.is_some());
@@ -3287,6 +3301,9 @@ impl<'a> Checker<'a> {
             if let ast::ExprKind::If { else_block: Some(_), .. } = &ast.expr(id).kind {
                 self.branch_if = Some(ast.expr(id).span);
             }
+        }
+        if tail.is_some() {
+            self.goes_on();
         }
         let value = tail.map(|e| Box::new(self.infer_with(e, layout)));
         self.branch_if = None;
@@ -3555,7 +3572,9 @@ fn literals_alone(value: &Expr) -> bool {
         // any other part computes what it is a part of)
         ExprKind::Part { .. } | ExprKind::After(..) | ExprKind::Tuple { .. } | ExprKind::Repeat(..) => false,
         ExprKind::Size(_) | ExprKind::Known { .. } => false,
-        ExprKind::Error | ExprKind::AtFloat | ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Not(_) | ExprKind::Convert(..) => false,
+        ExprKind::Error | ExprKind::AtFloat | ExprKind::Local(..) | ExprKind::Global(..) | ExprKind::Not(_) | ExprKind::Convert(..) => {
+            false
+        }
         ExprKind::Compare(..) | ExprKind::And(..) | ExprKind::Or(..) | ExprKind::Call(..) | ExprKind::If { .. } => false,
         // (memory is read where the program runs)
         ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Checked { .. } | ExprKind::Range { .. } => false,
@@ -3613,7 +3632,7 @@ fn operators_of(e: &Expr, out: &mut Vec<&'static str>) {
         // (no operator of the value's own)
         ExprKind::Part { .. } | ExprKind::After(..) | ExprKind::Tuple { .. } | ExprKind::Repeat(..) => {}
         ExprKind::Size(_) | ExprKind::Known { .. } => {}
-        ExprKind::Error | ExprKind::AtFloat | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) => {}
+        ExprKind::Error | ExprKind::AtFloat | ExprKind::Const(_) | ExprKind::Local(..) | ExprKind::Global(..) => {}
         ExprKind::Convert(..) | ExprKind::Call(..) | ExprKind::Builtin(..) => {}
         ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Checked { .. } | ExprKind::Range { .. } => {}
         ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored | ExprKind::Promised { .. } => {}
@@ -3641,7 +3660,7 @@ pub(super) fn large_leaf(types: &Types, value: &Expr, part: bool) -> Option<(Big
         // (a literal that runs first is the number after it)
         ExprKind::After(_, second) => large_leaf(types, second, part),
         ExprKind::Part { .. } | ExprKind::Tuple { .. } | ExprKind::Repeat(..) | ExprKind::Size(_) | ExprKind::Known { .. } => None,
-        ExprKind::Error | ExprKind::AtFloat | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Not(_) => None,
+        ExprKind::Error | ExprKind::AtFloat | ExprKind::Const(_) | ExprKind::Local(..) | ExprKind::Global(..) | ExprKind::Not(_) => None,
         ExprKind::Compare(..) | ExprKind::And(..) | ExprKind::Or(..) | ExprKind::Convert(..) => None,
         // (a builtin of literals is a literal: the one to give a type is
         // among what it is computed from)

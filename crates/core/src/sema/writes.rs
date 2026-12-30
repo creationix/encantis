@@ -1,39 +1,52 @@
 //! What a part of a body may write, told from its syntax before it is
-//! checked. Three places need it, where code runs that is not next in the
-//! text: a loop, whose body runs again after itself; a nested function,
-//! which may be called anywhere in the rest of its block; and a deferred
-//! call, which runs where its block is left. What is known where such
-//! code starts holds in it only of what nothing that can have run since
-//! writes (reference, Ranged Integers: How long it lasts).
+//! checked, and the places where that is confirmed.
 //!
-//! It is the one place that says, before the code is checked, what a
-//! write is: the registers of the variable at the root of an assignment's
-//! target that the target is, or memory where the target is reached
-//! through an address (`Scan::target`, which follows the target through
-//! the type of its root); a name of a pattern that is
+//! Code that runs again, or later than it stands, is checked once, on
+//! what is assumed of the registers and memory there: a loop, a repeat and
+//! the count of a `for` run again after themselves; a nested function may
+//! be called anywhere in the rest of its block; a deferred call runs where
+//! its block is left. What is assumed is that they hold what they held
+//! where the code was first reached, but for what may have been written
+//! since, of which nothing is known (reference, Ranged Integers: How long
+//! it lasts). What that is, the syntax says (`Scan`).
+//!
+//! Nothing rests on the syntax being read right. Where control comes to
+//! such code again, the checker has the values that the registers and
+//! memory hold there, and holds the assumption to them:
+//!
+//! - at each edge back to the start of a loop, a repeat or a count
+//!   (`confirms_start`): each register that there was at the start holds the
+//!   value it held there, or was let go of there;
+//! - at each call of a nested function (`calls_nested`): each register of
+//!   which the function took what was known holds the value it held at the
+//!   declaration;
+//! - at each way out of a block with deferred calls (`runs_deferred`): each
+//!   register holds the value it held at the `defer`, or the call read it
+//!   as one of which nothing is known.
+//!
+//! One that does not is an error of the compiler's own, and no module is
+//! made. So a mistake in reading the syntax is a program refused, and
+//! never a wrong one.
+//!
+//! What a write is to the syntax: the registers of the variable at the
+//! root of an assignment's target that the target is, or memory where the
+//! target is reached through an address (`Scan::target`, which follows the
+//! target through the type of its root); a name of a pattern that is
 //! assigned; a name of a nested function that writes the variable; any
 //! call; and what stands after `&` and may be stored into a cell where
 //! the program runs (`stored_when_run`).
-//!
-//! What it says is held to what the code does. The checker says each
-//! write where it checks the statement that makes it, with the types it
-//! has there (`Checker::write`, `Checker::stored`), and each of them has
-//! to be one that every region around it was said to make
-//! (`expects_write`, `expects_store`). One that is not is an error of the
-//! compiler's own, and no module is made: what the syntax said is never
-//! less than what the checked code does.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use super::check::{Checker, Named, Symbol};
-use super::flow::Value;
+use super::flow::{Held, Value};
 use super::hir::{Builtin, LocalId};
 use super::sums::Sum;
 use super::types::{TyId, TyKind};
-use crate::syntax::ast::{self, Body, Cond, DeclKind, ExprId, ExprKind, PatternElem, PatternKind, StmtId, StmtKind, UnOp};
+use crate::syntax::ast::{self, BinOp, Body, Cond, DeclKind, ExprId, ExprKind, PatternElem, PatternKind, StmtId, StmtKind, UnOp};
 
-/// What a region may write.
+/// What a part of a body may write.
 #[derive(Clone, Debug, Default)]
 pub struct Written {
     /// The variables it assigns whole, or a part of them that is not
@@ -59,16 +72,7 @@ impl Written {
     /// Whether it was said to write `count` registers of a variable from
     /// `first` on.
     fn says(&self, name: &str, first: u32, count: u32) -> bool {
-        self.names.contains(name)
-            || self
-                .parts
-                .get(name)
-                .is_some_and(|parts| parts.contains(&(first, count)) || parts.iter().any(|&part| within(part, first, count)))
-    }
-
-    /// Whether it writes a register of a variable.
-    fn touches(&self, name: &str, register: u32) -> bool {
-        self.names.contains(name) || self.parts.get(name).is_some_and(|parts| parts.iter().any(|&part| within(part, register, 1)))
+        self.names.contains(name) || self.parts.get(name).is_some_and(|parts| parts.iter().any(|&part| within(part, first, count)))
     }
 
     /// The registers of a variable of `count` that it writes.
@@ -114,18 +118,8 @@ impl BlockWrites {
             || self.parts.get(name).is_some_and(|parts| parts.iter().any(|(&part, &last)| last > at && within(part, register, 1)))
     }
 
-    /// Whether the `at`th statement or one after it was said to write
-    /// `count` registers of a variable from `first` on.
-    fn says_from(&self, at: usize, name: &str, first: u32, count: u32) -> bool {
-        self.last.get(name).is_some_and(|&last| last >= at)
-            || self.parts.get(name).is_some_and(|parts| {
-                parts.get(&(first, count)).is_some_and(|&last| last >= at)
-                    || parts.iter().any(|(&part, &last)| last >= at && within(part, first, count))
-            })
-    }
-
     /// Whether a statement after the `at`th may write memory.
-    pub fn memory_after(&self, at: usize) -> bool {
+    fn memory_after(&self, at: usize) -> bool {
         self.memory.is_some_and(|last| last > at)
     }
 }
@@ -137,21 +131,58 @@ pub struct BlockAt<'a> {
     at: usize,
     /// What they write, once something asks
     writes: Option<Rc<BlockWrites>>,
-    /// How many variables the function had where that was last asked:
-    /// what was asked of is one of them
-    asked: u32,
     /// Whether a nested function of it has been passed
     nested: bool,
 }
 
-/// Code that is being checked, whose writes were said before: a loop, the
-/// element of a repeat, a deferred call.
-pub struct Region {
-    /// How many variables the function had where it starts: one declared
-    /// in it is not one that was known of before it
+/// Registers of variables, in runs: the first and how many.
+#[derive(Debug, Default)]
+struct Runs(BTreeMap<LocalId, Vec<(u32, u32)>>);
+
+impl Runs {
+    /// Whether `count` registers of a variable from `first` on are among them.
+    fn has(&self, local: LocalId, first: u32, count: u32) -> bool {
+        self.0.get(&local).is_some_and(|runs| runs.iter().any(|&run| within(run, first, count)))
+    }
+}
+
+/// Code that runs again after itself, as it was assumed to be where it
+/// starts: whichever pass this is, this is what is there.
+pub struct Start {
+    /// How many variables there were: one declared since is no one's that
+    /// anything was known of
     locals: u32,
-    /// What it was said to write, with what a branch that leaves it does
-    written: Written,
+    held: Held,
+    /// What was let go of there: nothing is known of it in any pass
+    renewed: Runs,
+    memory: bool,
+}
+
+/// The part of a statement or an expression that runs again after itself.
+#[derive(Clone, Copy)]
+pub(super) enum Again<'a> {
+    /// The condition of a `while`, and its body
+    While(&'a Cond, ast::BlockId),
+    /// The body of any other loop, of this name where it has one
+    Body(Option<&'a str>, ast::BlockId),
+    /// The count of a `for`: again where a `continue` is in it
+    Count(ExprId),
+    /// The element of a repeat
+    Element(ExprId),
+}
+
+/// A deferred call, as it was assumed to run where it was declared.
+pub struct Run {
+    /// What was there after it was. (None in code that nothing reaches.)
+    held: Option<Held>,
+    /// How many variables there were
+    locals: u32,
+    /// What the rest of the block writes: what the call read of that, it
+    /// read as something of which nothing is known
+    later: Option<Later>,
+    /// What the call itself writes
+    writes: Runs,
+    memory: bool,
 }
 
 /// A step of an assignment's target, from its root on.
@@ -187,6 +218,11 @@ impl Later {
     fn touches(&self, name: &str, register: u32) -> bool {
         self.writes.touches_after(self.at, name, register)
     }
+
+    /// Whether they may write memory.
+    fn memory(&self) -> bool {
+        self.writes.memory_after(self.at)
+    }
 }
 
 /// In a nested function: what can have written a variable of the function
@@ -195,6 +231,10 @@ impl Later {
 pub struct Capturing {
     own: Written,
     later: Option<Later>,
+    /// The registers of the function around it of which something was
+    /// taken, each with the value it held at the declaration: what each
+    /// call is held to
+    kept: Kept,
     /// The values of the function around it that a register of this one
     /// starts as, each with that register and with how much less the value
     /// is than the register: of a captured variable that nothing writes
@@ -202,10 +242,17 @@ pub struct Capturing {
     values: HashMap<Value, (Value, u32)>,
 }
 
+/// The registers of variables that hold a value, each with that value.
+pub type Kept = HashMap<(LocalId, u32), Value>;
+
 impl Capturing {
     /// What the nested function's own body writes.
     pub(super) fn own(&self) -> &Written {
         &self.own
+    }
+
+    pub(super) fn kept(self) -> Kept {
+        self.kept
     }
 }
 
@@ -214,94 +261,106 @@ impl Capturing {
 /// as they are there.
 pub struct Frozen {
     later: Option<Later>,
+    /// How many variables there were where it starts
+    locals: u32,
     read: HashSet<LocalId>,
+    /// What the call was found to write
+    wrote: Vec<(LocalId, u32, u32)>,
+    stored: bool,
 }
 
+/// Whether control can go from a place on to the start of the code that
+/// runs again, in one pass more: at once (`BACK`), or only if it can from
+/// the heads of loops inside that code, which are being walked and have a
+/// bit each. Nothing set: it cannot.
+type Reach = u64;
+
+const NOWHERE: Reach = 0;
+const BACK: Reach = 1 << 63;
+
+/// A loop or a `do` that the walk is in.
+struct Around<'a> {
+    label: Option<&'a str>,
+    /// From its head, where it has one: where a `continue` goes
+    head: Option<Reach>,
+    /// From what is after it: where a `break` goes
+    after: Reach,
+}
+
+/// A walk of a body for what it writes. It goes from the end to the start,
+/// so that it knows at each write whether a later pass can follow it: what
+/// is written on a way that leaves the loop for good is no matter to the
+/// loop. Where every write counts (`all`) it says all of them.
 struct Scan<'c, 'a> {
     checker: &'c Checker<'a>,
-    /// The nested functions the walk has passed, with what each writes
+    /// The nested functions that are seen where the walk is, with what
+    /// each writes
     declared: HashMap<&'a str, Rc<Written>>,
-    /// Whether the region is a loop's: a branch that leaves it for good
-    /// writes nothing that a later pass follows
-    leaving: bool,
-    /// How many loops and `do` blocks of the region the walk is in: an
-    /// unnamed `break` leaves the innermost
-    inner: usize,
-    /// In a branch that is looked at for whether it leaves: how many loops
-    /// of the branch the walk is in, and whether something in it goes on
-    /// to a later pass all the same
-    loops: usize,
-    again: bool,
-    /// What the branches that leave the loop write: nothing that a later
-    /// pass follows, and still written where the branch is checked
-    left: Written,
+    all: bool,
+    around: Vec<Around<'a>>,
+    /// How many loops have a bit in `Reach`
+    heads: u32,
+    /// What is written, by where control can go from it
+    out: BTreeMap<Reach, Written>,
 }
 
 impl<'a> Checker<'a> {
-    fn scan(&self, leaving: bool) -> Scan<'_, 'a> {
-        Scan { checker: self, declared: HashMap::new(), leaving, inner: 0, loops: 0, again: false, left: Written::default() }
+    fn scan(&self, all: bool, around: Vec<Around<'a>>) -> Scan<'_, 'a> {
+        Scan { checker: self, declared: HashMap::new(), all, around, heads: 0, out: BTreeMap::new() }
     }
 
-    /// What a loop writes that a later pass of it can follow: its
-    /// condition, where it has one, and its body.
-    /// Second: all that the loop writes, with what a branch that leaves
-    /// it for good does.
-    pub(super) fn loop_writes(&self, cond: Option<&'a Cond>, body: ast::BlockId) -> (Written, Written) {
-        let mut scan = self.scan(true);
-        let mut out = Written::default();
-        if let Some(cond) = cond {
-            scan.cond(cond, &mut out);
+    /// What code that runs again writes that a later pass of it can follow.
+    fn again_writes(&self, again: Again<'a>) -> Written {
+        let this = |label: Option<&'a str>| vec![Around { label, head: Some(BACK), after: NOWHERE }];
+        let mut scan;
+        match again {
+            Again::While(cond, body) => {
+                scan = self.scan(false, this(None));
+                let body = scan.block(body, BACK);
+                scan.cond(cond, body);
+            }
+            Again::Body(label, body) => {
+                scan = self.scan(false, this(label));
+                scan.block(body, BACK);
+            }
+            // (what is after the count is no later pass of it)
+            Again::Count(count) => {
+                scan = self.scan(false, this(None));
+                scan.expr(count, NOWHERE);
+            }
+            Again::Element(value) => {
+                scan = self.scan(false, Vec::new());
+                scan.expr(value, BACK);
+            }
         }
-        scan.block(body, &mut out);
-        let mut all = scan.left;
-        all.add(&out);
-        (out, all)
+        scan.out.remove(&BACK).unwrap_or_default()
     }
 
-    /// What an expression that is computed again and again writes, and
-    /// all that it writes.
-    pub(super) fn repeated_writes(&self, value: ExprId) -> (Written, Written) {
-        let mut out = Written::default();
-        let mut scan = self.scan(true);
-        scan.expr(value, &mut out);
-        let mut all = scan.left;
-        all.add(&out);
-        (out, all)
-    }
-
-    /// What an expression writes.
+    /// All that an expression writes.
     pub(super) fn expr_writes(&self, value: ExprId) -> Written {
-        let mut out = Written::default();
-        self.scan(false).expr(value, &mut out);
-        out
+        let mut scan = self.scan(true, Vec::new());
+        scan.expr(value, BACK);
+        scan.said()
     }
 
-    /// What the body of a function writes.
+    /// All that the body of a function writes.
     pub(super) fn body_writes(&self, body: &'a Body) -> Written {
-        let mut out = Written::default();
-        let mut scan = self.scan(false);
-        match body {
-            Body::Block(block) => scan.block(*block, &mut out),
-            Body::Arrow(value) => scan.expr(*value, &mut out),
-        }
-        out
+        self.scan(true, Vec::new()).body(body)
     }
 
     /// What the statements of a block write, each by its place in the block.
-    pub(super) fn block_writes(&self, stmts: &'a [StmtId]) -> BlockWrites {
-        let mut scan = self.scan(false);
+    fn block_writes(&self, stmts: &'a [StmtId]) -> BlockWrites {
+        let mut scan = self.scan(true, Vec::new());
         let mut writes = BlockWrites::default();
-        let mut nested = false;
+        let (mut nested, _) = scan.declares(stmts);
         for (at, &stmt) in stmts.iter().enumerate() {
-            let mut out = Written::default();
-            scan.stmt(stmt, &mut out);
+            scan.stmt(stmt, BACK);
             // (what the block's nested functions write counts as written
             // at the first of them: `first_nested`)
-            let declares = matches!(&self.ast.stmt(stmt).kind, StmtKind::Item(decl) if matches!(decl.kind, DeclKind::Func(_)));
-            if declares && !nested {
-                nested = true;
-                out.add(&self.nested_writes(&stmts[at..]));
+            if self.is_function(stmt) {
+                scan.adds(&std::mem::take(&mut nested), BACK);
             }
+            let out = scan.said();
             for name in out.names {
                 writes.last.insert(name, at);
             }
@@ -318,18 +377,9 @@ impl<'a> Checker<'a> {
         writes
     }
 
-    /// What the nested functions that a block declares write.
-    pub(super) fn nested_writes(&self, stmts: &'a [StmtId]) -> Written {
-        let mut out = Written::default();
-        let mut scan = self.scan(false);
-        for &stmt in stmts {
-            if let StmtKind::Item(decl) = &self.ast.stmt(stmt).kind {
-                if let DeclKind::Func(f) = &decl.kind {
-                    scan.function(f, &mut out);
-                }
-            }
-        }
-        out
+    /// Whether a statement declares a function.
+    fn is_function(&self, stmt: StmtId) -> bool {
+        matches!(&self.ast.stmt(stmt).kind, StmtKind::Item(decl) if matches!(decl.kind, DeclKind::Func(_)))
     }
 
     /// What a nested function of the name writes, where there is one that
@@ -404,167 +454,243 @@ impl<'a> Checker<'a> {
 }
 
 impl<'c, 'a> Scan<'c, 'a> {
-    fn block(&mut self, block: ast::BlockId, out: &mut Written) {
-        for &stmt in &self.checker.ast.block(block).stmts {
-            self.stmt(stmt, out);
+    /// What it was found to write since that was last asked.
+    fn said(&mut self) -> Written {
+        std::mem::take(&mut self.out).into_values().fold(Written::default(), |mut all, some| {
+            all.add(&some);
+            all
+        })
+    }
+
+    /// Where to put what is written at a place from which control can go
+    /// on as `after` says: nowhere, where that is no later pass.
+    fn out_at(&mut self, after: Reach) -> Option<&mut Written> {
+        let after = if self.all || after & BACK != 0 { BACK } else { after };
+        (after != NOWHERE).then(|| self.out.entry(after).or_default())
+    }
+
+    fn adds(&mut self, written: &Written, after: Reach) {
+        if let Some(out) = self.out_at(after) {
+            out.add(written);
         }
     }
 
-    /// A branch of an `if`: one that always leaves the loop, and from
-    /// which nothing goes on to a later pass, writes nothing for the loop.
-    fn branch(&mut self, block: ast::BlockId, out: &mut Written) {
-        if !self.leaving || !self.ends_leaving(&self.checker.ast.block(block).stmts) {
-            return self.block(block, out);
-        }
-        let mut own = Written::default();
-        let (was_again, was_loops) = (std::mem::replace(&mut self.again, false), std::mem::replace(&mut self.loops, 0));
-        self.block(block, &mut own);
-        let again = std::mem::replace(&mut self.again, was_again);
-        self.loops = was_loops;
-        self.left.add(&own);
-        if again {
-            out.add(&own);
-            // (where it goes on from is outside a branch around this one
-            // unless a loop of that branch is between them)
-            self.again |= was_loops == 0;
+    fn memory(&mut self, after: Reach) {
+        if let Some(out) = self.out_at(after) {
+            out.memory = true;
         }
     }
 
-    /// Whether statements end by leaving the loop of the region: a
-    /// `return`, a trap, a `break` of the loop itself, or an `if` whose
-    /// branches all do.
-    fn ends_leaving(&self, stmts: &[StmtId]) -> bool {
-        let ast = self.checker.ast;
-        let Some(&last) = stmts.last() else { return false };
-        match &ast.stmt(last).kind {
-            StmtKind::Return { when: None, .. } => true,
-            StmtKind::Break { label: None, when: None } => self.inner == 0,
-            StmtKind::Assert(e) => matches!(ast.expr(self.checker.ungrouped(*e)).kind, ExprKind::Bool(false)),
-            StmtKind::Expr(e) => match &ast.expr(self.checker.ungrouped(*e)).kind {
-                ExprKind::Ident(name) => name.text == "unreachable",
-                ExprKind::If { branches, else_block: Some(otherwise) } => {
-                    branches.iter().all(|branch| self.ends_leaving(&ast.block(branch.block).stmts))
-                        && self.ends_leaving(&ast.block(*otherwise).stmts)
-                }
-                _ => false,
-            },
-            _ => false,
+    /// The head of a loop inside the code: what can be reached from there
+    /// is known once the loop has been walked (`closes`).
+    fn opens(&mut self) -> Reach {
+        self.heads += 1;
+        // (one of too many to tell apart counts as one that goes back)
+        if self.heads > 62 {
+            BACK
+        } else {
+            1 << (self.heads - 1)
         }
     }
 
-    fn cond(&mut self, cond: &'a Cond, out: &mut Written) {
-        match cond {
-            Cond::Expr(e) => self.expr(*e, out),
-            Cond::Let { value, .. } => self.expr(*value, out),
+    /// The loop of a head has been walked, and `start` is what can be
+    /// reached from where it starts, by itself among it: a pass more
+    /// reaches nothing else.
+    fn closes(&mut self, head: Reach, start: Reach) -> Reach {
+        self.heads -= 1;
+        if head == BACK {
+            return start;
+        }
+        let from = start & !head;
+        let waiting: Vec<Reach> = self.out.keys().copied().filter(|after| after & head != 0).collect();
+        for after in waiting {
+            let written = self.out.remove(&after).unwrap_or_default();
+            self.adds(&written, (after & !head) | from);
+        }
+        from
+    }
+
+    /// All that the body of a function writes. A `return` in it goes back
+    /// to what called it, and a loop of it is no loop around it.
+    fn body(&mut self, body: &'a Body) -> Written {
+        let around = (std::mem::replace(&mut self.all, true), std::mem::take(&mut self.around), std::mem::take(&mut self.out));
+        match body {
+            Body::Block(block) => self.block(*block, BACK),
+            Body::Arrow(value) => self.expr(*value, BACK),
+        };
+        let own = self.said();
+        (self.all, self.around, self.out) = around;
+        own
+    }
+
+    /// The nested functions that statements declare are seen from here on,
+    /// each by those after it. Gives all that they write, and what the
+    /// names were before.
+    #[allow(clippy::type_complexity)]
+    fn declares(&mut self, stmts: &'a [StmtId]) -> (Written, Vec<(&'a str, Option<Rc<Written>>)>) {
+        let (mut all, mut before) = (Written::default(), Vec::new());
+        for &stmt in stmts {
+            let StmtKind::Item(decl) = &self.checker.ast.stmt(stmt).kind else { continue };
+            let DeclKind::Func(f) = &decl.kind else { continue };
+            let own = self.body(&f.body);
+            all.add(&own);
+            if let Some(name) = &f.name {
+                before.push((name.text.as_str(), self.declared.insert(&name.text, Rc::new(own))));
+            }
+        }
+        (all, before)
+    }
+
+    fn block(&mut self, block: ast::BlockId, after: Reach) -> Reach {
+        let stmts = &self.checker.ast.block(block).stmts;
+        let (nested, before) = self.declares(stmts);
+        let first = stmts.iter().position(|&stmt| self.checker.is_function(stmt));
+        let mut at = after;
+        for (i, &stmt) in stmts.iter().enumerate().rev() {
+            at = self.stmt(stmt, at);
+            // (what the nested functions of the block write counts as
+            // written at the first of them: `first_nested`)
+            if Some(i) == first {
+                self.adds(&nested, at);
+            }
+        }
+        for (name, before) in before.into_iter().rev() {
+            match before {
+                Some(before) => self.declared.insert(name, before),
+                None => self.declared.remove(name),
+            };
+        }
+        at
+    }
+
+    /// Where a `break` or a `continue` goes: the loop or the `do` it
+    /// names, or else the innermost, which for a `continue` is a loop.
+    fn exit(&self, label: &Option<ast::Name>, goes_on: bool) -> Reach {
+        let mut around = self.around.iter().rev();
+        let to = match label {
+            Some(label) => around.find(|around| around.label == Some(label.text.as_str())),
+            None => around.find(|around| !goes_on || around.head.is_some()),
+        };
+        to.map_or(NOWHERE, |to| if goes_on { to.head.unwrap_or(NOWHERE) } else { to.after })
+    }
+
+    /// The expressions, computed one after another.
+    fn exprs(&mut self, exprs: impl DoubleEndedIterator<Item = ExprId>, after: Reach) -> Reach {
+        exprs.rev().fold(after, |after, e| self.expr(e, after))
+    }
+
+    /// Whether the first is true, and the second where it is: an exit is
+    /// one where its condition holds, and what follows runs where it
+    /// does not.
+    fn when(&mut self, when: &Option<ExprId>, leaves: Reach, after: Reach) -> Reach {
+        match when {
+            Some(when) => self.expr(*when, leaves | after),
+            None => leaves,
         }
     }
 
-    /// A nested function that the walk passes: what it writes is written
-    /// where it is named.
-    fn function(&mut self, f: &'a ast::FuncDecl, out: &mut Written) {
-        let mut own = Written::default();
-        // (a `return` in it goes back to what called it, and a loop of it
-        // is no loop of the region)
-        let around = (self.leaving, self.inner, self.loops, self.again);
-        (self.leaving, self.inner, self.loops) = (false, 0, 0);
-        match &f.body {
-            Body::Block(block) => self.block(*block, &mut own),
-            Body::Arrow(value) => self.expr(*value, &mut own),
-        }
-        (self.leaving, self.inner, self.loops, self.again) = around;
-        out.add(&own);
-        if let Some(name) = &f.name {
-            self.declared.insert(&name.text, Rc::new(own));
-        }
-    }
-
-    fn stmt(&mut self, id: StmtId, out: &mut Written) {
+    /// `after`: where control can go from the end of the statement. Gives
+    /// where it can go from its start, as every step of the walk does.
+    fn stmt(&mut self, id: StmtId, after: Reach) -> Reach {
         let ast = self.checker.ast;
         match &ast.stmt(id).kind {
             StmtKind::Item(decl) => {
-                if let DeclKind::Func(f) = &decl.kind {
-                    // (declared only: it writes where it is named)
-                    let mut unnamed = Written::default();
-                    self.function(f, &mut unnamed);
+                // (it is declared here, and writes where it is named. In
+                // the rest of the block it counts as writing here too:
+                // what was compared outside a nested function holds in it
+                // only of what nothing writes at all)
+                if let (DeclKind::Func(ast::FuncDecl { name: Some(name), .. }), true) = (&decl.kind, self.all) {
+                    self.named(&name.text, after);
                 }
+                after
             }
-            StmtKind::Let { value, .. } => {
-                if let Some(value) = value {
-                    self.expr(*value, out);
-                }
-            }
+            StmtKind::Let { value, .. } => self.exprs(value.iter().copied(), after),
             StmtKind::While { cond, body } => {
-                self.inner += 1;
-                self.loops += 1;
-                self.cond(cond, out);
-                self.block(*body, out);
-                self.inner -= 1;
-                self.loops -= 1;
+                let head = self.opens();
+                self.around.push(Around { label: None, head: Some(head), after });
+                let body = self.block(*body, head);
+                let start = self.cond(cond, body | after);
+                self.around.pop();
+                self.closes(head, start)
             }
+            // (a loop owns its count: a `break` in it leaves the loop, and
+            // a `continue` computes the count again)
             StmtKind::For { iter, body, .. } => {
-                self.expr(*iter, out);
-                self.inner += 1;
-                self.loops += 1;
-                self.block(*body, out);
-                self.inner -= 1;
-                self.loops -= 1;
+                let head = self.opens();
+                self.around.push(Around { label: None, head: Some(head), after });
+                let body = self.block(*body, head);
+                let start = self.expr(*iter, body | after);
+                self.around.pop();
+                self.closes(head, start)
             }
-            StmtKind::Loop { body, .. } => {
-                self.inner += 1;
-                self.loops += 1;
-                self.block(*body, out);
-                self.inner -= 1;
-                self.loops -= 1;
+            StmtKind::Loop { label, body } => {
+                let head = self.opens();
+                self.around.push(Around { label: label.as_ref().map(|label| label.text.as_str()), head: Some(head), after });
+                let start = self.block(*body, head);
+                self.around.pop();
+                self.closes(head, start)
             }
-            StmtKind::Do { body, .. } => {
-                self.inner += 1;
-                self.block(*body, out);
-                self.inner -= 1;
+            StmtKind::Do { label, body } => {
+                self.around.push(Around { label: label.as_ref().map(|label| label.text.as_str()), head: None, after });
+                let start = self.block(*body, after);
+                self.around.pop();
+                start
             }
             StmtKind::Return { value, when } => {
-                for e in when.iter().chain(value) {
-                    self.expr(*e, out);
-                }
+                let leaves = self.exprs(value.iter().copied(), NOWHERE);
+                self.when(when, leaves, after)
             }
             StmtKind::Break { label, when } => {
-                // (one that is named may leave to a block inside the loop)
-                self.again |= label.is_some();
-                if let Some(when) = when {
-                    self.expr(*when, out);
-                }
+                let leaves = self.exit(label, false);
+                self.when(when, leaves, after)
             }
             StmtKind::Continue { label, when } => {
-                self.again |= label.is_some() || self.loops == 0;
-                if let Some(when) = when {
-                    self.expr(*when, out);
-                }
+                let leaves = self.exit(label, true);
+                self.when(when, leaves, after)
             }
-            StmtKind::Defer(e) | StmtKind::Assert(e) | StmtKind::Expr(e) => self.expr(*e, out),
+            // (one that is never true is a trap)
+            StmtKind::Assert(e) => {
+                let never = matches!(ast.expr(self.checker.ungrouped(*e)).kind, ExprKind::Bool(false));
+                self.expr(*e, if never { NOWHERE } else { after })
+            }
+            StmtKind::Expr(e) if self.checker.is_unreachable(*e) => NOWHERE,
+            StmtKind::Defer(e) | StmtKind::Expr(e) => self.expr(*e, after),
             StmtKind::PatternAssign { pattern, value } => {
-                self.expr(*value, out);
-                self.pattern(pattern, out);
+                self.pattern(pattern, after);
+                self.expr(*value, after)
             }
+            // (the target's address, then the value, then the write)
             StmtKind::Assign { target, value, .. } => {
-                self.expr(*value, out);
-                self.target(*target, out);
+                let computed = self.target(*target, after);
+                let value = self.expr(*value, after);
+                self.exprs(computed.into_iter(), value)
             }
         }
     }
 
-    fn pattern(&mut self, pattern: &ast::Pattern, out: &mut Written) {
+    fn cond(&mut self, cond: &'a Cond, after: Reach) -> Reach {
+        match cond {
+            Cond::Expr(e) => self.expr(*e, after),
+            Cond::Let { value, .. } => self.expr(*value, after),
+        }
+    }
+
+    fn assigned(&mut self, name: &str, after: Reach) {
+        if let Some(out) = self.out_at(after) {
+            out.names.insert(name.to_string());
+        }
+    }
+
+    fn pattern(&mut self, pattern: &ast::Pattern, after: Reach) {
         match &pattern.kind {
-            PatternKind::Name(name) => {
-                out.names.insert(name.text.clone());
-            }
+            PatternKind::Name(name) => self.assigned(&name.text, after),
             PatternKind::Discard => {}
             PatternKind::Tuple(elems) => {
                 for elem in elems {
                     match elem {
-                        PatternElem::Positional(inner) => self.pattern(inner, out),
-                        PatternElem::Named { field, binding } => {
-                            // (`x:` assigns `x`)
-                            out.names.insert(binding.as_ref().unwrap_or(field).text.clone());
-                        }
+                        PatternElem::Positional(inner) => self.pattern(inner, after),
+                        // (`x:` assigns `x`)
+                        PatternElem::Named { field, binding } => self.assigned(&binding.as_ref().unwrap_or(field).text, after),
                     }
                 }
             }
@@ -581,14 +707,17 @@ impl<'c, 'a> Scan<'c, 'a> {
     /// The root is the variable of its name that is seen where the scan
     /// starts. No declaration reuses a name that is seen where it stands
     /// (`'x' is already declared in this scope`), so that variable is the
-    /// one the name is in all of the region. A name that nothing is seen
-    /// by there is a variable the region declares, of a type not known
+    /// one the name is in all of the code walked. A name that nothing is
+    /// seen by there is a variable the code declares, of a type not known
     /// yet: a part of it is taken to be both.
-    fn target(&mut self, target: ExprId, out: &mut Written) {
+    ///
+    /// Gives what is computed for the target, in the order it is.
+    fn target(&mut self, target: ExprId, after: Reach) -> Vec<ExprId> {
         let ast = self.checker.ast;
         let mut at = target;
         // (from the end of the target to its root)
         let mut steps: Vec<Step<'a>> = Vec::new();
+        let mut computed = Vec::new();
         loop {
             match &ast.expr(at).kind {
                 ExprKind::Paren(inner) => at = *inner,
@@ -601,7 +730,7 @@ impl<'c, 'a> Scan<'c, 'a> {
                     at = *expr;
                 }
                 ExprKind::Index { expr, index } => {
-                    self.expr(*index, out);
+                    computed.push(*index);
                     // (an element that is written as a number is that one)
                     let written = match &ast.expr(self.checker.ungrouped(*index)).kind {
                         ExprKind::Int { negative: false, radix, digits } => u64::from_str_radix(digits, *radix).ok(),
@@ -611,9 +740,7 @@ impl<'c, 'a> Scan<'c, 'a> {
                     at = *expr;
                 }
                 ExprKind::Range { expr, from, to } => {
-                    for e in from.iter().chain(to) {
-                        self.expr(*e, out);
-                    }
+                    computed.extend(to.iter().chain(from));
                     steps.push(Step::Element(None));
                     at = *expr;
                 }
@@ -625,30 +752,33 @@ impl<'c, 'a> Scan<'c, 'a> {
                         Some(ty) => checker.reached(ty, steps.iter().rev().copied()),
                         None => (Reached::Either, None),
                     };
-                    match (reached, part) {
-                        (Reached::Memory, _) => {}
-                        (Reached::Variable, Some(part)) => {
-                            out.parts.entry(name.text.clone()).or_default().insert(part);
+                    if let Some(out) = self.out_at(after) {
+                        match (reached, part) {
+                            (Reached::Memory, _) => {}
+                            (Reached::Variable, Some(part)) => {
+                                out.parts.entry(name.text.clone()).or_default().insert(part);
+                            }
+                            _ => {
+                                out.names.insert(name.text.clone());
+                            }
                         }
-                        _ => {
-                            out.names.insert(name.text.clone());
-                        }
+                        out.memory |= reached != Reached::Variable;
                     }
-                    if reached != Reached::Variable {
-                        out.memory = true;
-                    }
-                    return;
+                    break;
                 }
                 _ => {
                     // (through a `.*`, a call's value, a cast)
-                    out.memory = true;
-                    return self.expr(at, out);
+                    self.memory(after);
+                    computed.push(at);
+                    break;
                 }
             }
         }
+        computed.reverse();
+        computed
     }
 
-    fn expr(&mut self, id: ExprId, out: &mut Written) {
+    fn expr(&mut self, id: ExprId, after: Reach) -> Reach {
         let ast = self.checker.ast;
         match &ast.expr(id).kind {
             ExprKind::Int { .. }
@@ -660,84 +790,89 @@ impl<'c, 'a> Scan<'c, 'a> {
             | ExprKind::TypeName(_)
             | ExprKind::Unit
             | ExprKind::Sizeof(_)
-            | ExprKind::Type(_) => {}
-            ExprKind::Ident(name) => self.named(&name.text, out),
-            ExprKind::Paren(a) | ExprKind::Deref(a) => self.expr(*a, out),
-            ExprKind::Unary { op: UnOp::Ref, operand } => {
-                out.memory |= self.checker.stored_when_run(*operand);
-                self.expr(*operand, out);
+            | ExprKind::Type(_) => after,
+            ExprKind::Ident(name) => {
+                self.named(&name.text, after);
+                after
             }
-            ExprKind::Unary { operand: a, .. }
+            ExprKind::Unary { op: UnOp::Ref, operand } => {
+                let start = self.expr(*operand, after);
+                // (from its start on: `reference`)
+                if self.checker.stored_when_run(*operand) {
+                    self.memory(start | after);
+                }
+                start
+            }
+            ExprKind::Paren(a)
+            | ExprKind::Deref(a)
+            | ExprKind::Unary { operand: a, .. }
             | ExprKind::Cast { expr: a, .. }
             | ExprKind::Annotation { expr: a, .. }
             | ExprKind::TupleIndex { expr: a, .. }
-            | ExprKind::Pun { expr: a, .. } => self.expr(*a, out),
+            | ExprKind::Pun { expr: a, .. } => self.expr(*a, after),
             ExprKind::Field { expr: a, name } => {
                 // (a method is named after its receiver)
-                self.expr(*a, out);
-                self.named(&name.text, out);
+                self.named(&name.text, after);
+                self.expr(*a, after)
             }
-            ExprKind::Tuple(args) => {
-                for arg in args {
-                    if let Some(value) = arg.value {
-                        self.expr(value, out);
-                    }
-                }
-            }
-            ExprKind::Array(elements) => {
-                for e in elements {
-                    self.expr(*e, out);
-                }
-            }
+            ExprKind::Tuple(args) => self.exprs(args.iter().filter_map(|arg| arg.value), after),
+            ExprKind::Array(elements) => self.exprs(elements.iter().copied(), after),
+            // (a loop of its own, which no exit in it is of)
             ExprKind::Repeat { value, count } => {
-                self.expr(*count, out);
-                self.loops += 1;
-                self.inner += 1;
-                self.expr(*value, out);
-                self.loops -= 1;
-                self.inner -= 1;
+                let head = self.opens();
+                let start = self.expr(*value, head | after);
+                let start = self.closes(head, start);
+                self.expr(*count, start)
             }
             ExprKind::Binary { .. } => {
                 // (a long chain nests in its left side: a loop, as deep as
-                // one operand)
-                let mut rights = Vec::new();
+                // one operand. The outermost has the last right side)
+                let mut after = after;
                 let mut first = id;
-                while let ExprKind::Binary { lhs, rhs, .. } = &ast.expr(first).kind {
-                    rights.push(*rhs);
+                while let ExprKind::Binary { op, lhs, rhs } = &ast.expr(first).kind {
+                    let right = self.expr(*rhs, after);
+                    // (one that may not run)
+                    after = if matches!(op, BinOp::And | BinOp::Or | BinOp::Coalesce) { right | after } else { right };
                     first = *lhs;
                 }
-                self.expr(first, out);
-                for rhs in rights.into_iter().rev() {
-                    self.expr(rhs, out);
-                }
+                self.expr(first, after)
             }
             ExprKind::Index { expr: a, index: b } => {
-                self.expr(*a, out);
-                self.expr(*b, out);
+                let index = self.expr(*b, after);
+                self.expr(*a, index)
             }
             ExprKind::Call { callee, args } => {
-                out.memory |= !self.computes_alone(*callee);
-                self.expr(*callee, out);
-                for arg in args {
-                    if let Some(value) = arg.value {
-                        self.expr(value, out);
+                // (what is called writes once its arguments are computed)
+                if !self.computes_alone(*callee) {
+                    self.memory(after);
+                }
+                let args = |scan: &mut Self| scan.exprs(args.iter().filter_map(|arg| arg.value), after);
+                match &ast.expr(*callee).kind {
+                    ExprKind::Ident(name) => {
+                        self.named(&name.text, after);
+                        args(self)
+                    }
+                    ExprKind::Field { expr: receiver, name } => {
+                        self.named(&name.text, after);
+                        let args = args(self);
+                        self.expr(*receiver, args)
+                    }
+                    _ => {
+                        let args = args(self);
+                        self.expr(*callee, args)
                     }
                 }
             }
             ExprKind::Range { expr: a, from, to } => {
-                self.expr(*a, out);
-                for e in from.iter().chain(to) {
-                    self.expr(*e, out);
-                }
+                let bounds = self.exprs(from.iter().chain(to).copied().collect::<Vec<_>>().into_iter(), after);
+                self.expr(*a, bounds)
             }
             ExprKind::If { branches, else_block } => {
-                for branch in branches {
-                    self.cond(&branch.cond, out);
-                    self.branch(branch.block, out);
-                }
-                if let Some(otherwise) = else_block {
-                    self.branch(*otherwise, out);
-                }
+                let otherwise = else_block.map_or(after, |block| self.block(block, after));
+                branches.iter().rev().fold(otherwise, |otherwise, branch| {
+                    let block = self.block(branch.block, after);
+                    self.cond(&branch.cond, block | otherwise)
+                })
             }
         }
     }
@@ -769,13 +904,15 @@ impl<'c, 'a> Scan<'c, 'a> {
     }
 
     /// A name that may be a nested function's: what that one writes.
-    fn named(&mut self, name: &str, out: &mut Written) {
-        match self.declared.get(name) {
-            Some(written) => {
-                let written = written.clone();
-                out.add(&written);
+    fn named(&mut self, name: &str, after: Reach) {
+        match self.declared.get(name).cloned() {
+            Some(written) => self.adds(&written, after),
+            None => {
+                let checker = self.checker;
+                if let Some(out) = self.out_at(after) {
+                    checker.named_writes(name, out);
+                }
             }
-            None => self.checker.named_writes(name, out),
         }
     }
 }
@@ -792,11 +929,12 @@ impl<'a> Checker<'a> {
     /// value is its value, and runs in the block as they do.
     pub fn statements_before(&mut self, stmts: &'a [StmtId], count: usize) -> Vec<super::hir::Stmt> {
         let mut out = Vec::new();
-        self.blocks.push(BlockAt { stmts, at: 0, writes: None, asked: 0, nested: false });
+        self.blocks.push(BlockAt { stmts, at: 0, writes: None, nested: false });
         for (at, &stmt) in stmts[..count].iter().enumerate() {
             if let Some(block) = self.blocks.last_mut() {
                 block.at = at;
             }
+            self.goes_on();
             self.first_nested(stmt, &stmts[at..]);
             // (one that traps in the condition of an if traps past the if)
             let around = std::mem::take(&mut self.trapped);
@@ -805,7 +943,7 @@ impl<'a> Checker<'a> {
             self.statement(stmt, &mut out);
             self.alone_first = alone_first;
             if self.trapped {
-                self.state = None;
+                self.leaves();
             }
             self.trapped = around;
         }
@@ -824,27 +962,20 @@ impl<'a> Checker<'a> {
     /// A block's nested functions may be called from its first one on, so
     /// what any of them writes counts as written there.
     fn first_nested(&mut self, stmt: StmtId, rest: &'a [StmtId]) {
-        let StmtKind::Item(decl) = &self.ast.stmt(stmt).kind else { return };
-        if !matches!(decl.kind, DeclKind::Func(_)) || self.blocks.last().is_none_or(|block| block.nested) {
+        if !self.is_function(stmt) || self.blocks.last().is_none_or(|block| block.nested) {
             return;
         }
         if let Some(block) = self.blocks.last_mut() {
             block.nested = true;
         }
-        let written = self.nested_writes(rest);
+        let (written, _) = self.scan(true, Vec::new()).declares(rest);
         self.cause = (self.ast.stmt(stmt).span.start, false);
-        self.wrote_all(&written);
-        // (and what any of them stores counts as stored there)
-        if written.memory {
-            self.memory_written();
-        }
+        self.renew_all(&written);
     }
 
     /// What the statements after the one being checked write.
     fn later(&mut self) -> Option<Later> {
-        let locals = self.locals.len() as u32;
-        let block = self.blocks.last_mut()?;
-        block.asked = locals;
+        let block = self.blocks.last()?;
         let (stmts, at) = (block.stmts, block.at);
         let writes = match &block.writes {
             Some(writes) => writes.clone(),
@@ -857,129 +988,180 @@ impl<'a> Checker<'a> {
         Some(Later { writes, at })
     }
 
-    /// Each variable that a region writes holds a value of which nothing
-    /// is known: where a loop starts, and at a block's first nested
-    /// function. Nothing is assigned here: what was known is let go of.
-    pub(super) fn wrote_all(&mut self, written: &Written) {
-        let around = std::mem::replace(&mut self.letting_go, true);
-        self.wrote(written, false);
-        self.letting_go = around;
+    // ------------------------------------------------- what is let go of
+
+    /// The registers that something writes, of the variables that are
+    /// seen here. (Of one that this function has not taken yet from the
+    /// function around it nothing is known.)
+    fn runs_of(&self, written: &Written) -> Runs {
+        let mut runs = Runs::default();
+        for name in written.names.iter().chain(written.parts.keys()) {
+            let Some(local) = self.variable_named(name) else { continue };
+            let count = self.types().count(self.locals[local.0 as usize].ty) as u32;
+            runs.0.insert(local, written.registers(name, count));
+        }
+        runs
     }
 
-    /// Each register that is said to be written holds a new value: of the
-    /// variables that this function takes from the one around it alone,
-    /// where `taken`.
-    pub(super) fn wrote(&mut self, written: &Written, taken: bool) {
-        let taken = |checker: &Self, local: LocalId| !taken || checker.cx.captures.iter().any(|c| c.local == local);
-        for name in &written.names {
-            if let Some(local) = self.variable_named(name).filter(|&local| taken(self, local)) {
-                let count = self.types().count(self.locals[local.0 as usize].ty) as u32;
-                self.write(local, 0, count);
+    /// Everything that was said to be written holds something of which
+    /// nothing is known. Gives the registers that do.
+    fn renew_all(&mut self, written: &Written) -> Runs {
+        let runs = self.runs_of(written);
+        self.renew_runs(&runs);
+        if written.memory {
+            self.memory_written();
+        }
+        runs
+    }
+
+    fn renew_runs(&mut self, runs: &Runs) {
+        for (&local, runs) in &runs.0 {
+            for &(first, count) in runs {
+                self.renew(local, first, count);
             }
         }
-        for (name, parts) in &written.parts {
-            if written.names.contains(name) {
-                continue;
+    }
+
+    // ------------------------------------------------ what is confirmed
+
+    /// Code that runs again after itself starts here: what a pass of it
+    /// writes that a later pass can follow is let go of, whichever pass
+    /// this is. What is assumed so is confirmed where control comes back
+    /// (`confirms_start`). None where nothing is reached.
+    pub(super) fn starts(&mut self, again: Again<'a>) -> Option<Start> {
+        self.state.as_ref()?;
+        let mut written = self.again_writes(again);
+        // (each element of a repeat that is stored is one before the next)
+        written.memory |= self.storing && matches!(again, Again::Element(_));
+        // (it is the loop that writes, where a pass follows another; the
+        // element of a repeat has no line of its own to name)
+        let looped = std::mem::replace(&mut self.cause.1, !matches!(again, Again::Element(_)));
+        let renewed = self.renew_all(&written);
+        self.cause.1 = looped;
+        // (nothing is said of the globals: each pass finds others)
+        self.globals_written();
+        let held = self.state.as_ref().filter(|state| !state.unreached()).map(|state| state.facts.held())?;
+        Some(Start { locals: self.locals.len() as u32, held, renewed, memory: written.memory })
+    }
+
+    /// Control goes back from here to where code that runs again starts:
+    /// what is there was assumed to be what was there at first.
+    pub(super) fn confirms_start(&mut self, start: &Option<Start>) {
+        let Some(start) = start else { return };
+        self.confirms(&start.held, start.locals, |_, local, index| start.renewed.has(local, index, 1), |_| start.memory);
+    }
+
+    /// The registers and memory hold here what they held at another place,
+    /// `held`, or what they hold here is `other` there: something of which
+    /// nothing was known. Of the first `locals` variables: the others were
+    /// not there.
+    fn confirms(&mut self, held: &Held, locals: u32, other: impl Fn(&Self, LocalId, u32) -> bool, other_memory: impl Fn(&Self) -> bool) {
+        let Some(state) = self.state.as_ref().filter(|state| !state.unreached()) else { return };
+        let here = state.facts.held();
+        let mut same = here.memory() == held.memory() || other_memory(self);
+        here.differing(held, &mut |register| {
+            same &= self.registers.owner(register).is_some_and(|(local, index)| local.0 >= locals || other(self, local, index));
+        });
+        if !same {
+            self.unexpected();
+        }
+    }
+
+    /// The deferred calls of an open block run here, the last declared
+    /// first: each finds what it was assumed to find, and what it writes
+    /// is written.
+    pub(super) fn runs_deferred(&mut self, scope: usize) {
+        if self.state.is_none() {
+            return;
+        }
+        let runs = std::mem::take(&mut self.scopes[scope].runs);
+        for run in runs.iter().rev() {
+            if let Some(held) = &run.held {
+                self.confirms(
+                    held,
+                    run.locals,
+                    |checker, local, index| {
+                        let name = &checker.locals[local.0 as usize].name;
+                        run.later.as_ref().is_none_or(|later| later.touches(name, index))
+                    },
+                    |_| run.later.as_ref().is_none_or(|later| later.memory()),
+                );
             }
-            if let Some(local) = self.variable_named(name).filter(|&local| taken(self, local)) {
-                for &(first, count) in parts {
+            self.renew_runs(&run.writes);
+            if run.memory {
+                self.memory_written();
+            }
+        }
+        self.scopes[scope].runs = runs;
+    }
+
+    /// A nested function is called in the function that declares it, or in
+    /// one declared beside it: the registers of which it took what was
+    /// known hold what they held where it was declared.
+    pub(super) fn calls_nested(&mut self, kept: &Kept, beside: bool) {
+        if self.state.as_ref().is_none_or(|state| state.unreached()) {
+            return;
+        }
+        let mut same = true;
+        for (&(theirs, index), &value) in kept {
+            same &= if beside {
+                // (the function that calls it took the same of the same
+                // variable, and never writes it: `writes_captured`)
+                self.capturing.as_ref().is_some_and(|capturing| capturing.kept.get(&(theirs, index)) == Some(&value))
+            } else {
+                // (in a deferred call, what it holds where that runs)
+                self.reads(theirs);
+                let register = self.registers.of(theirs, index);
+                register.zip(self.state.as_ref()).is_some_and(|(register, state)| state.facts.value(register) == value)
+            };
+        }
+        if !same {
+            self.unexpected();
+        }
+    }
+
+    /// Registers of a variable are written by the statement being checked.
+    /// In a nested function, those of a variable that it takes from the
+    /// function around it are among the ones its body was said to write:
+    /// what is called takes that for all that it writes, and what it took
+    /// of the others is so all through it. What a deferred call writes is
+    /// held to what it was said to once it has been checked (`defers`).
+    pub(super) fn writes(&mut self, local: LocalId, first: u32, count: u32) {
+        if let Some(frozen) = &mut self.frozen {
+            frozen.wrote.push((local, first, count));
+        }
+        let Some(capturing) = &self.capturing else { return };
+        let own = |name: &str| capturing.own.says(name, first, count);
+        if self.cx.captures.iter().any(|c| c.local == local) && !own(&self.locals[local.0 as usize].name) {
+            self.unexpected();
+        }
+    }
+
+    /// A nested function calls itself: what its body writes is written, of
+    /// the variables that it takes from the function around it. The body
+    /// is not checked yet, so that is what its syntax says.
+    pub(super) fn writes_own(&mut self) {
+        let Some(own) = self.capturing.as_ref().map(|capturing| capturing.own.clone()) else { return };
+        for (local, runs) in self.runs_of(&own).0 {
+            // (its own variables are the call's own)
+            if self.cx.captures.iter().any(|c| c.local == local) {
+                for (first, count) in runs {
                     self.write(local, first, count);
                 }
             }
         }
     }
 
-    /// Code starts whose writes were said before it is checked: each
-    /// write in it is held to `written` up to `region_ends`.
-    pub(super) fn region_begins(&mut self, written: Written) {
-        self.regions.push(Region { locals: self.locals.len() as u32, written });
-    }
-
-    pub(super) fn region_ends(&mut self) {
-        self.regions.pop();
-    }
-
-    /// A loop starts: what a pass of it writes that a later pass can
-    /// follow is written, whichever pass this is. Ended by `region_ends`.
-    pub(super) fn loop_starts(&mut self, cond: Option<&'a Cond>, body: ast::BlockId) {
-        if self.state.is_none() {
-            // (nothing is known in code that is not reached)
-            return self.region_begins(Written::default());
-        }
-        let (written, all) = self.loop_writes(cond, body);
-        // (it is the loop that writes, where a pass follows another)
-        self.cause.1 = true;
-        self.wrote_all(&written);
-        if written.memory {
-            self.memory_written();
-        }
-        self.cause.1 = false;
-        self.region_begins(all);
-    }
-
-    /// The value of a repeat is computed again for each element. Ended by
-    /// `region_ends`.
-    pub(super) fn repeat_starts(&mut self, value: ExprId) {
-        if self.state.is_none() {
-            return self.region_begins(Written::default());
-        }
-        let (written, all) = self.repeated_writes(value);
-        self.wrote_all(&written);
-        if written.memory {
-            self.memory_written();
-        }
-        self.region_begins(all);
-    }
-
-    /// Registers of a variable are written by the statement being
-    /// checked: every region around it was said to write them (the
-    /// module's first comment).
-    pub(super) fn expects_write(&mut self, local: LocalId, first: u32, count: u32) {
-        if self.letting_go || self.state.is_none() {
-            return;
-        }
-        let name = &self.locals[local.0 as usize].name;
-        // A loop, a repeat, a deferred call: of a variable there was
-        // where it starts
-        let mut said = self.regions.iter().all(|region| local.0 >= region.locals || region.written.says(name, first, count));
-        // The nested function being checked: of a variable it takes from
-        // the function around it
-        if let Some(capturing) = &self.capturing {
-            said &= !self.cx.captures.iter().any(|c| c.local == local) || capturing.own.says(name, first, count);
-        }
-        // A block whose later statements were asked of: of a variable
-        // there was where they were
-        said &= self.blocks.iter().all(|block| match &block.writes {
-            Some(writes) if local.0 < block.asked => writes.says_from(block.at, name, first, count),
-            _ => true,
-        });
-        if !said {
-            self.unexpected();
+    /// Memory is written by the statement being checked.
+    pub(super) fn stores(&mut self) {
+        if let Some(frozen) = &mut self.frozen {
+            frozen.stored = true;
         }
     }
 
-    /// Memory is written by the statement being checked: every region
-    /// around it was said to write memory.
-    pub(super) fn expects_store(&mut self) {
-        if self.state.is_none() {
-            return;
-        }
-        let mut said = self.regions.iter().all(|region| region.written.memory);
-        if let Some(capturing) = &self.capturing {
-            said &= capturing.own.memory;
-        }
-        said &= self.blocks.iter().all(|block| match &block.writes {
-            Some(writes) => writes.memory.is_some_and(|last| last >= block.at),
-            None => true,
-        });
-        if !said {
-            self.unexpected();
-        }
-    }
-
-    /// The statement being checked writes what the syntax around it did
-    /// not say: what was kept across it may be wrong, so the module is
-    /// refused. No program should come to this.
+    /// What was assumed of the code being checked is not so, as far as the
+    /// checker can tell: what was proven of it may be wrong, so the module
+    /// is refused. No program should come to this.
     fn unexpected(&mut self) {
         // (a program that is refused already makes no module, and what
         // the checker does to go on after an error is no write of the
@@ -1047,13 +1229,17 @@ impl<'a> Checker<'a> {
     /// What a nested function declared here may find written when it is
     /// called: what its own body writes, and the rest of its block.
     pub(super) fn capturing(&mut self, body: &'a Body) -> Capturing {
-        Capturing { own: self.body_writes(body), later: self.later(), values: HashMap::new() }
+        Capturing { own: self.body_writes(body), later: self.later(), kept: Kept::new(), values: HashMap::new() }
     }
 
     /// A nested function takes a variable of the function around it: each
     /// of its registers that nothing can have written between the
     /// declaration and a call is below what it is there.
     pub(super) fn captured(&mut self, theirs: LocalId, local: LocalId) {
+        // (of a variable that nothing asked of nothing is known)
+        if self.outer.last().is_none_or(|outer| outer.registers.of(theirs, 0).is_none()) || self.register(local, 0).is_none() {
+            return;
+        }
         let Some(outer) = self.outer.last() else { return };
         let name = &outer.locals[theirs.0 as usize].name;
         let Some(Capturing { own, later: Some(later), .. }) = &self.capturing else { return };
@@ -1062,27 +1248,33 @@ impl<'a> Checker<'a> {
         let mut most = Vec::new();
         let mut numbers = Vec::new();
         let mut based = Vec::new();
+        let mut kept = Vec::new();
         for index in 0..count {
-            let Some(&register) = outer.registers.get(&(theirs.0, index)) else { continue };
-            if own.touches(name, index) || later.touches(name, index) {
+            let Some(register) = outer.registers.of(theirs, index) else { continue };
+            if own.says(name, index, 1) || later.touches(name, index) {
                 continue;
             }
             let held = state.facts.value(register);
+            kept.push(((theirs, index), held));
             numbers.extend(outer.sums.given(held).map(|n| (index, n)));
             let known = state.facts.most(held).into_iter().chain(outer.sums.entry(held)).min();
             most.extend(known.map(|most| (index, most)));
             // (the value it was given, or one more by a constant: `x + 1`)
             based.extend(outer.sums.sum_of(held).one_value().map(|(value, more)| (index, value, more)));
         }
+        // (what is taken is held to at each call: `calls_nested`)
+        if let Some(capturing) = &mut self.capturing {
+            capturing.kept.extend(kept);
+        }
         // (the value it has where the nested function starts is one that
         // the variable had at a call, on every path; and so is a sum of
         // that one value, which is what it was while the value is)
         for (index, n) in numbers {
-            let register = self.register(local, index);
+            let Some(register) = self.register(local, index) else { continue };
             self.sums.is_number(register, n);
         }
         for (index, most) in most {
-            let register = self.register(local, index);
+            let Some(register) = self.register(local, index) else { continue };
             self.sums.entry_most(register, most);
         }
         // (and so is a sum of such values: each value of the function
@@ -1090,7 +1282,7 @@ impl<'a> Checker<'a> {
         // constant, so the sum is one of what the registers start as)
         let mut new = Vec::new();
         for (index, value, more) in based {
-            let register = self.register(local, index);
+            let Some(register) = self.register(local, index) else { continue };
             let Some(capturing) = &mut self.capturing else { return };
             if let std::collections::hash_map::Entry::Vacant(entry) = capturing.values.entry(value) {
                 entry.insert((register, more));
@@ -1123,18 +1315,48 @@ impl<'a> Checker<'a> {
     }
 
     /// A deferred call starts: it reads each variable as it is where the
-    /// block is left.
+    /// block is left. Gives what was around the call.
     pub(super) fn freeze(&mut self) -> Option<Frozen> {
         let later = self.later();
-        // (what it reads from memory is what is there where it runs)
-        if later.as_ref().is_none_or(|later| later.writes.memory_after(later.at)) {
-            // (no statement writes it here: no error puts what it finds
-            // down to one)
-            let cause = std::mem::replace(&mut self.cause, (u32::MAX, false));
+        // (what it reads from memory and from a global is what is there
+        // where it runs. No statement writes it here: no error puts what
+        // it finds down to one)
+        let cause = std::mem::replace(&mut self.cause, (u32::MAX, false));
+        self.globals_written();
+        if later.as_ref().is_none_or(|later| later.memory()) {
             self.memory_written();
-            self.cause = cause;
         }
-        self.frozen.replace(Frozen { later, read: HashSet::new() })
+        self.cause = cause;
+        self.frozen.replace(Frozen { later, locals: self.locals.len() as u32, read: HashSet::new(), wrote: Vec::new(), stored: false })
+    }
+
+    /// The deferred call has been checked, with `before` it what is here:
+    /// it writes `written` where it runs. A variable is written where the
+    /// code names what writes it, too (reference, How long it lasts).
+    pub(super) fn defers(&mut self, written: &Written, around: Option<Frozen>, before: super::check::Assigned) {
+        let locals = self.locals.len() as u32;
+        let Some(frozen) = std::mem::replace(&mut self.frozen, around) else { return };
+        // (what it writes, a deferred call that it is in writes too)
+        if let Some(around) = &mut self.frozen {
+            around.wrote.extend(&frozen.wrote);
+            around.stored |= frozen.stored;
+        }
+        self.state = before;
+        let writes = self.renew_all(written);
+        let said = (!frozen.stored || written.memory)
+            && frozen.wrote.iter().all(|&(local, first, count)| {
+                // (a variable of a block in the call is no one's outside it)
+                let inside = local.0 >= frozen.locals && !self.cx.captures.iter().any(|c| c.local == local);
+                inside || writes.has(local, first, count)
+            });
+        let reached = self.state.as_ref().filter(|state| !state.unreached());
+        let held = reached.map(|state| state.facts.held());
+        if held.is_some() && !said {
+            self.unexpected();
+        }
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.runs.push(Run { held, locals, later: frozen.later, writes, memory: written.memory });
+        }
     }
 
     /// A variable is read: in a deferred call, one that the rest of the
@@ -1154,11 +1376,9 @@ impl<'a> Checker<'a> {
         // (no statement of the function writes it here: no error puts
         // what it finds down to one)
         let cause = std::mem::replace(&mut self.cause, (u32::MAX, false));
-        let around = std::mem::replace(&mut self.letting_go, true);
         for (first, count) in written {
-            self.write(local, first, count);
+            self.renew(local, first, count);
         }
-        self.letting_go = around;
         self.cause = cause;
     }
 }

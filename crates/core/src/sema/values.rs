@@ -22,6 +22,7 @@ use super::consts::{Const, LitSet};
 use super::expr::{edit_distance, Taken};
 use super::hir::{Expr, ExprKind, Place, Stmt, Taker, Target, Ty};
 use super::types::{Field, TyId, TyKind, MAX_PARTS};
+use super::writes::Again;
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId, PatternElem, PatternKind, TypeKind};
 
@@ -57,6 +58,14 @@ pub enum GivenValue<'a> {
 
 fn is(ty: TyId) -> Ty {
     Ty::Is(ty)
+}
+
+/// The type a value has, where it is no literal that has none yet.
+fn own_type(value: &Expr) -> Option<TyId> {
+    match value.ty {
+        Ty::Is(ty) => Some(ty),
+        Ty::Lit(_) => None,
+    }
 }
 
 /// Names as a list is said: `x`, `x and y`, `x, y and z`.
@@ -686,7 +695,7 @@ impl<'a> Checker<'a> {
         let mut met = Vec::with_capacity(args.len());
         let wanted_named = wanted.as_deref().map(first_of_name);
         let positional = args.iter().all(|arg| arg.name.is_none());
-        self.literal_begins(span);
+        let mut types = Vec::with_capacity(args.len());
         for (i, arg) in args.iter().enumerate() {
             // The field of the layout it is for, by name or by its place
             let layout = wanted.as_ref().and_then(|fields| match &arg.name {
@@ -724,7 +733,8 @@ impl<'a> Checker<'a> {
                 }
             }
             refused |= value.is_error();
-            self.part_held(span, &value, None);
+            self.part_computed();
+            types.push(own_type(&value));
             let ty = self.id_of(&value.ty);
             // (a literal by position has the names of the fields it is for)
             let name = match (&arg.name, &wanted) {
@@ -735,6 +745,7 @@ impl<'a> Checker<'a> {
             fields.push(Field { name, ty });
             parts.push(value);
         }
+        self.parts_of(span, types);
         if refused {
             // A part that is refused is one mistake: each other part is
             // still held to the field it is for
@@ -819,6 +830,48 @@ impl<'a> Checker<'a> {
         value
     }
 
+    /// The elements of an array literal, each read by `each`: in the order
+    /// they are written, which is the one they are computed in.
+    pub(super) fn each_element<T>(&mut self, elements: &[ExprId], mut each: impl FnMut(&mut Self, ExprId) -> T) -> Vec<T> {
+        let mut parts = Vec::with_capacity(elements.len());
+        for &element in elements {
+            parts.push(each(self, element));
+            self.part_computed();
+        }
+        parts
+    }
+
+    /// The element of a repeat, read by `each`: it is computed for each of
+    /// them, so it is a loop of its own. Gives the element and how many
+    /// there are, as `count` does.
+    pub(super) fn repeated<T>(
+        &mut self,
+        value: ExprId,
+        count: impl FnOnce(&mut Self) -> Option<u32>,
+        each: impl FnOnce(&mut Self) -> T,
+    ) -> (T, Option<u32>) {
+        let start = self.starts(Again::Element(value));
+        let (unrun, trapped) = (self.state.clone(), self.trapped);
+        let before = self.uses_so_far();
+        let element = each(self);
+        self.part_computed();
+        self.confirms_start(&start);
+        let after = self.uses_so_far();
+        let n = count(self);
+        // An array of no elements computes none: its element is checked
+        // as code that is written, and what it would compare, assign or
+        // leave by is not so after it
+        if n == Some(0) {
+            (self.state, self.trapped) = (unrun, trapped);
+        }
+        // (the element is written out for each of them, with the inline
+        // bodies it takes in)
+        if let Some(n) = n {
+            self.written_times(before..after, n);
+        }
+        (element, n)
+    }
+
     fn array_written(&mut self, elements: &[ExprId], span: Span, layout: Option<TyId>) -> Expr {
         let layout = layout.and_then(|ty| match self.types().kind(ty) {
             TyKind::Array { elem, .. } => Some(*elem),
@@ -827,13 +880,8 @@ impl<'a> Checker<'a> {
         // (the members of a set: what one lays out waits for what the set
         // is given to, also where the place decides what they agree on)
         self.agreeing += 1;
-        self.literal_begins(span);
-        let mut parts: Vec<Expr> = Vec::with_capacity(elements.len());
-        for &element in elements {
-            let part = self.infer_with(element, layout);
-            self.part_held(span, &part, None);
-            parts.push(part);
-        }
+        let mut parts = self.each_element(elements, |checker, element| checker.infer_with(element, layout));
+        self.parts_of(span, parts.iter().map(own_type).collect());
         if parts.iter().any(Expr::is_error) {
             let met = vec![layout; parts.len()];
             self.parts_alone(parts, met);
@@ -876,26 +924,18 @@ impl<'a> Checker<'a> {
             TyKind::Array { elem, .. } => Some(*elem),
             _ => None,
         });
-        // (it is computed for each element: a loop of its own)
-        self.repeat_starts(value);
-        let unrun = self.state.clone();
-        self.agreeing += 1;
-        let before = self.uses_so_far();
-        let mut element = self.infer_with(value, layout);
-        self.region_ends();
-        self.agreeing -= 1;
-        let after = self.uses_so_far();
+        let (mut element, n) = self.repeated(
+            value,
+            |checker| checker.repeat_count(count),
+            |checker| {
+                checker.agreeing += 1;
+                let element = checker.infer_with(value, layout);
+                checker.agreeing -= 1;
+                element
+            },
+        );
         let at = self.ast.expr(count).span.start;
-        let Some(n) = self.repeat_count(count) else { return Expr::error(span) };
-        // An array of no elements computes none: its element is checked
-        // as code that is written, and what it would compare, assign or
-        // leave by is not so after it
-        if n == 0 {
-            self.state = unrun;
-        }
-        // (the element is written out for each of them, with the inline
-        // bodies it takes in)
-        self.written_times(before..after, n);
+        let Some(n) = n else { return Expr::error(span) };
         if element.is_error() {
             return Expr::error(span);
         }
@@ -983,10 +1023,10 @@ impl<'a> Checker<'a> {
             TyKind::Slice { of, .. } if index == 1 => Some(of),
             _ => None,
         };
-        if let ExprKind::At { address, offset, .. } = of.kind {
+        if let ExprKind::At { address, offset, when, .. } = of.kind {
             let more = self.types().offset_of(whole, index) as u32;
             let element = if matches!(self.types().kind(whole), TyKind::Array { .. }) { more } else { 0 };
-            let part = Expr { kind: ExprKind::At { address, offset: offset + more, element }, ty: is(ty), span };
+            let part = self.narrowed(Expr { kind: ExprKind::At { address, offset: offset + more, element, when }, ty: is(ty), span });
             if let Some(of) = slice {
                 self.length_read(&part, of);
             }
@@ -1397,7 +1437,6 @@ impl<'a> Checker<'a> {
                 value: GivenValue::Written(arg.value, arg.name.as_ref()),
             })
             .collect();
-        self.literal_begins(span);
         let mut value = self.give_fields(given, span.start, ty, &name.text, "", span);
         // (refused, it is still a value of its type)
         if value.is_error() {
@@ -1439,6 +1478,7 @@ impl<'a> Checker<'a> {
         let mut of_field: Vec<Vec<usize>> = vec![Vec::new(); fields.len()];
         let mut parts = Vec::with_capacity(count);
         let mut starts = Vec::with_capacity(count);
+        let mut types = Vec::with_capacity(count);
         for (i, arg) in given.into_iter().enumerate() {
             let field = field_of(&arg, i);
             starts.push(arg.at);
@@ -1451,23 +1491,20 @@ impl<'a> Checker<'a> {
                     of_field[field].push(i);
                     let to = fields[field].ty;
                     let place = format!("field {}: ", fields[field].name.clone().unwrap_or_else(|| field.to_string()));
-                    self.given = None;
-                    let value = match (value, name) {
-                        (Some(value), _) => self.check_to(value, to, &place),
+                    let (value, had) = match (value, name) {
+                        (Some(value), _) => self.check_given(value, to, &place),
                         (None, Some(name)) => {
                             let value = self.name(name);
-                            if let Ty::Is(ty) = value.ty {
+                            let had = own_type(&value);
+                            if let Some(ty) = had {
                                 self.shorthand.insert(arg.at, ty);
-                                self.given = Some(ty);
                             }
-                            self.coerce(value, to, &place)
+                            (self.coerce(value, to, &place), had)
                         }
-                        (None, None) => Expr::error(span),
+                        (None, None) => (Expr::error(span), None),
                     };
-                    // (what it holds, where it has just been computed,
-                    // with the range it had before it was the field's)
-                    let given = self.given.take().filter(|_| !value.is_error());
-                    self.part_held(span, &value, given);
+                    self.part_computed();
+                    types.push(had);
                     value
                 }
                 (None, value) => {
@@ -1490,6 +1527,9 @@ impl<'a> Checker<'a> {
                 }
             };
             parts.push(value);
+        }
+        if !types.is_empty() {
+            self.parts_of(span, types);
         }
         // As many arguments as fields, each for a field there is: then one
         // field has two of them, and another none
@@ -3167,7 +3207,7 @@ impl<'a> Checker<'a> {
 /// Whether a value is a variable or a part of one.
 fn in_variable(value: &Expr) -> bool {
     match &value.kind {
-        ExprKind::Local(_) => true,
+        ExprKind::Local(..) => true,
         ExprKind::Part { of, .. } => in_variable(of),
         _ => false,
     }
@@ -3186,7 +3226,7 @@ fn stands(address: &Expr) -> bool {
         }
     }
     match &address.kind {
-        ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Data(_) => true,
+        ExprKind::Local(..) | ExprKind::Global(..) | ExprKind::Data(_) => true,
         ExprKind::Part { of, .. } | ExprKind::Offset { base: of, .. } => stands(of),
         ExprKind::Move { .. } => fixed(address),
         _ => false,
@@ -3197,7 +3237,7 @@ fn stands(address: &Expr) -> bool {
 /// what an address it holds points to.
 fn from_global(value: &Expr) -> bool {
     match &value.kind {
-        ExprKind::Global(_) => true,
+        ExprKind::Global(..) => true,
         ExprKind::Part { of, .. }
         | ExprKind::Offset { base: of, .. }
         | ExprKind::Move { base: of, .. }
@@ -3210,7 +3250,7 @@ fn from_global(value: &Expr) -> bool {
 /// computed to reach it.
 fn is_place(value: &Expr) -> bool {
     match &value.kind {
-        ExprKind::Local(_) | ExprKind::Global(_) => true,
+        ExprKind::Local(..) | ExprKind::Global(..) => true,
         ExprKind::Part { of, .. } => is_place(of),
         _ => false,
     }

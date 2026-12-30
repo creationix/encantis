@@ -14,8 +14,6 @@
 //! A fill or a copy is a store of memory (`Checker::stored`), whatever it
 //! writes, as is any other assignment through an address.
 
-use std::collections::HashMap;
-
 use num_bigint::BigInt;
 use num_traits::Zero;
 
@@ -69,9 +67,9 @@ impl<'a> Checker<'a> {
         }
         // (a global is one value within the statement, up to what may
         // write it: `Checker::sum`)
-        self.global_sums = Some(HashMap::new());
+        self.global_sums = true;
         self.range_filled(target, span, value, out);
-        self.global_sums = None;
+        self.global_sums = false;
     }
 
     fn range_filled(&mut self, target: ExprId, span: Span, value: ExprId, out: &mut Vec<Stmt>) {

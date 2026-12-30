@@ -395,7 +395,7 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
         // with nothing to run; what is left runs, or is no one number
         ExprKind::Part { .. } | ExprKind::After(..) => e.number(),
         ExprKind::Tuple { .. } | ExprKind::Repeat(..) => None,
-        ExprKind::Error | ExprKind::AtFloat | ExprKind::Local(_) | ExprKind::Global(_) => None,
+        ExprKind::Error | ExprKind::AtFloat | ExprKind::Local(..) | ExprKind::Global(..) => None,
         ExprKind::Call(..) | ExprKind::Builtin(..) | ExprKind::If { .. } => None,
         // (what gives a bool is computed where the tree is made, or runs)
         ExprKind::Complement(_)

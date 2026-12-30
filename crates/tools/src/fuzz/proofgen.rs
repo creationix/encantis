@@ -8,7 +8,16 @@
 //! type on one path, a `let` of a tuple or an array whose later part
 //! writes what an earlier part read, a literal after `&` with a part
 //! that is computed, a repeat that runs no times, the length of a slice
-//! that is assigned, a fill of a range or a copy into one.
+//! that is assigned, a fill of a range or a copy into one. A way out of
+//! what is around stands in every place one can (`leave`): with a label
+//! and without, to each loop and `do` around, out of a branch that a
+//! `do` or a loop is in, out of a condition and out of a count, and a
+//! trap that no run reaches. A literal in memory has a type or none, and
+//! elements that compare, leave, write and read (`element`); a pattern
+//! takes a part that a later part writes; a difference, a comparison and
+//! the start of a range have a right side that writes the left one
+//! (`counted`); and a block that is left early has a deferred call that
+//! writes what was read in it.
 //!
 //! The property is checked directly. Every index is into `buf`, twelve
 //! zero bytes that nothing writes, with bytes of 7 before and after it,
@@ -30,11 +39,13 @@ data big = mut [7:u8; 4096]
 type Cursor = (at: u32)
 type Holder = (p: *mut Cursor, k: u32)
 type P = (a: u32, b: u32)
+type L = (p: *[2]u32, k: u32)
 type R = (n: u32#12, m: u32)
 data cur: *mut Cursor = mut (at: 3)
 data cells = mut [3:u32, 3, 3, 3]
 global seen: u32 = 0
 func keep(v: u8) { seen += v as u32 }
+func both(a: u32, b: u32) -> P => (a, b)
 func ten(i: u32#12) -> u8 => buf[i]
 func settle(c: *mut Cursor, v: u32) -> u32 {
   c.at = v
@@ -54,6 +65,15 @@ struct Scope {
     funcs: Vec<String>,
 }
 
+/// A loop or a `do` that the statement being written is in.
+struct Frame {
+    label: Option<String>,
+    /// A loop, which `continue` goes to
+    loops: bool,
+    /// Whether it counts at its head, so that going there ends
+    counts: bool,
+}
+
 struct Gen<'r> {
     rng: &'r mut Rng,
     out: String,
@@ -68,9 +88,8 @@ struct Gen<'r> {
     total: String,
     /// In a nested function: its name and its parameter
     nested: Option<(String, String)>,
-    /// Whether the innermost loop is one that `continue` ends a pass of
-    /// with its counter moved on
-    counted: Vec<bool>,
+    /// The loops and `do`s around, the innermost last
+    frames: Vec<Frame>,
     /// The index that was compared and is still to be read: what is
     /// written between the two is aimed at it, more often than not
     hot: Option<String>,
@@ -86,7 +105,7 @@ pub fn program(rng: &mut Rng) -> String {
         left: 0,
         total: String::new(),
         nested: None,
-        counted: Vec::new(),
+        frames: Vec::new(),
         hot: None,
     };
     gen.module();
@@ -148,6 +167,196 @@ impl Gen<'_> {
         }
     }
 
+    /// A way out of what is around the statement being written.
+    fn leave(&mut self) -> String {
+        let loops = self.frames.iter().rev().find(|frame| frame.loops).is_some_and(|frame| frame.counts);
+        let labels: Vec<(String, bool)> = self.frames.iter().filter_map(|frame| Some((frame.label.clone()?, frame.loops))).collect();
+        let weights = [2, if self.frames.is_empty() { 0 } else { 5 }, if loops { 3 } else { 0 }, if labels.is_empty() { 0 } else { 5 }];
+        match self.rng.weighted(&weights) {
+            0 => format!("return {}", self.total),
+            1 => "break".to_string(),
+            2 => "continue".to_string(),
+            _ => {
+                let (label, loops) = self.rng.pick(&labels).clone();
+                let word = if loops && self.rng.chance(50) { "continue" } else { "break" };
+                format!("{word} {label}")
+            }
+        }
+    }
+
+    /// A number that is 8 at most, by what its variable was given.
+    fn tame(&mut self, place: &str) -> String {
+        format!("{place} = {}", self.rng.pick(&["k", "k", "8"]))
+    }
+
+    /// The value `last` after what is aimed at the index being proven has
+    /// run, or something else: in a branch, in both, or in a branch that
+    /// the others leave by.
+    fn after_effect(&mut self, last: &str, may_leave: bool) -> String {
+        let attack = match self.aimed() {
+            Some(text) => text,
+            None => {
+                let memory = self.rng.chance(50);
+                let (place, to) = (self.target(memory), self.large());
+                format!("{place} = {to}")
+            }
+        };
+        // (a digit first on its line goes with an index that ends the line
+        // before it, for the TypeScript compiler)
+        let last = match last.strip_suffix(":u32") {
+            Some(n) => format!("d - d + {n}"),
+            None => last.to_string(),
+        };
+        match self.rng.below(if may_leave { 6 } else { 2 }) {
+            0 => format!("(if c {{ {attack}\n  {last} }} else {{ {last} }})"),
+            1 => format!("(if c {{ {attack}\n  {last} }} else {{ {attack}\n  {last} }})"),
+            2 => format!("(if d < 9 {{ {attack}\n  {last} }} else {{ {} }})", self.leave()),
+            // (the write is on the way out)
+            3 => format!("(if c {{ {attack}\n  {} }} else {{ {last} }})", self.leave()),
+            4 => {
+                let way = if self.rng.chance(50) { "break".to_string() } else { self.leave_from_do() };
+                format!("(if c {{ do {{ {attack}\n  {way} }}\n  {} }} else {{ {last} }})", self.leave())
+            }
+            _ => format!("(if d > 9 {{ {attack}\n  {} }} else {{ {last} }})", self.rng.pick(&["unreachable", "assert false"])),
+        }
+    }
+
+    /// A way out from inside a `do` that is written in one line.
+    fn leave_from_do(&mut self) -> String {
+        self.frames.push(Frame { label: None, loops: false, counts: false });
+        let way = self.leave();
+        self.frames.pop();
+        way
+    }
+
+    /// A small number whose computing may write what the number beside it
+    /// was read from: the length of a range of `buf`, which is a sum.
+    fn counted(&mut self) -> String {
+        let of = if self.rng.chance(75) { self.after_effect("buf", true) } else { "buf".to_string() };
+        format!("{of}[..{}].len", self.rng.pick(&["1", "3", "k", "12"]))
+    }
+
+    /// An element of a literal: a number of 32 bits that compares, leaves,
+    /// writes or reads.
+    fn element(&mut self) -> String {
+        let hot = self.hot.clone();
+        match (self.rng.below(7), hot) {
+            (0 | 1, Some(hot)) => {
+                let way = self.leave();
+                format!("(if {hot} < 12 {{ 1:u32 }} else {{ {way} }})")
+            }
+            (2 | 3, Some(hot)) => format!("(if buf[{hot}] > 0 {{ seen += 1\n  1:u32 }} else {{ 0:u32 }})"),
+            (4, _) => self.after_effect("0:u32", true),
+            (5, Some(hot)) => format!("{hot} & 7"),
+            (6, _) => "3:u32".to_string(),
+            _ => self.index(),
+        }
+    }
+
+    /// A literal of numbers, in memory and in registers, with a type
+    /// written and without one: each part is computed after the ones
+    /// before it, and a repeat computes its element again and again.
+    fn literal(&mut self) {
+        let name = self.name("l");
+        let (a, b) = (self.element(), self.element());
+        let n = self.rng.below(4);
+        let text = match self.rng.below(12) {
+            0 => format!("let {name}: *[2]u32 = &[{a}, {b}]"),
+            1 => format!("let {name}: *(u32, u32) = &({a}, {b})"),
+            2 => format!("let {name} = &[{a}, {b}]"),
+            3 => format!("let {name}: *[{n}]u32 = &[{a}; {n}]"),
+            4 => format!("let {name}: []u32 = &[{a}; {n}]"),
+            5 => format!("let {name}: [{n}]u32 = [{a}; {n}]"),
+            6 => format!("let {name}: *[2]P = &[({a}, 1), both({b}, 1)]"),
+            7 => format!("let {name}: *[2]P = &[both({a}, 1), (1, {b})]"),
+            8 => format!("let {name} = L(&[{a}, {b}], 5)"),
+            9 => format!("let {name}: P = (b: {a}, a: {b})"),
+            // (a cell that is read through the address its last pass gave)
+            10 => {
+                let q = self.name("r");
+                format!(
+                    "let {q}: *(u32, u32, u32) = &(3:u32, 3:u32, 3:u32)\nfor _ in 2 {{\n  {q} = &(3:u32, (if {q}.0 < 12 {{ 40:u32 }} else {{ 0:u32 }}), (if {q}.1 < 12 {{ {a} }} else {{ 0:u32 }}))\n}}"
+                )
+            }
+            _ => format!("let {name} = [{a}, {b}]"),
+        };
+        self.line(&text);
+    }
+
+    /// A loop of any kind, or a `do`, around what `inner` writes. Its head
+    /// may write what the index reads, and leave.
+    fn looped(&mut self, only_loops: bool, inner: impl FnOnce(&mut Self)) {
+        let kind = self.rng.below(if only_loops { 3 } else { 4 });
+        let busy = self.rng.chance(30);
+        let name = self.name("w");
+        let mut first = Vec::new();
+        let label = (kind >= 2 && self.rng.chance(50)).then(|| self.name("out"));
+        let labelled = label.clone().map_or(String::new(), |label| format!(" {label}"));
+        if kind != 3 {
+            self.line(&format!("let {name}: u32 = 0"));
+        }
+        // (a `for` whose count is computed again has nothing that counts)
+        self.frames.push(Frame { label, loops: kind != 3, counts: kind != 0 });
+        let mut sources = Vec::new();
+        let open = match kind {
+            0 => {
+                let i = self.name("i");
+                sources.push(i.clone());
+                let count = match self.rng.below(4) {
+                    0 if busy => {
+                        // (the count is computed again, once or twice)
+                        let attack = self.after_effect("0:u32", true);
+                        format!("(if {name} < 2 && c {{ {name} += 1\n  let _ = {attack}\n  continue }} else {{ 2:u32 }})")
+                    }
+                    _ if busy => self.after_effect("2:u32", true),
+                    _ => "2".to_string(),
+                };
+                format!("for {i} in {count}")
+            }
+            1 => {
+                first.push(format!("{name} += 1"));
+                match self.rng.below(3) {
+                    0 if busy => {
+                        let attack = self.after_effect("true", true);
+                        format!("while {name} < 2 && (if c {{ {name} += 1\n  {attack} }} else {{ true }})")
+                    }
+                    _ if busy => {
+                        let attack = self.after_effect("0:u32", false);
+                        format!("while {name} < 3 && (if c {{ {name} += 1\n  let _ = {attack}\n  {} }} else {{ true }})", self.leave())
+                    }
+                    _ => format!("while {name} < 2"),
+                }
+            }
+            2 => {
+                first.push(format!("{name} += 1\nbreak when {name} > 2"));
+                format!("loop{labelled}")
+            }
+            _ => format!("do{labelled}"),
+        };
+        if let Some(frame) = self.frames.last_mut() {
+            frame.counts = frame.loops;
+        }
+        self.line(&format!("{open} {{"));
+        self.depth += 1;
+        self.scopes.push(Scope { sources, ..Scope::default() });
+        for line in first {
+            self.line(&line);
+        }
+        inner(self);
+        self.scopes.pop();
+        self.depth -= 1;
+        self.line("}");
+        self.frames.pop();
+    }
+
+    /// The last statement of a block that is left early, now and then.
+    fn leaves(&mut self, percent: u32) {
+        if self.rng.chance(percent) {
+            let way = self.leave();
+            self.line(&way);
+        }
+    }
+
     /// A statement that changes what an index is: an assignment to the
     /// variable it reads, or a store to the place in memory it reads,
     /// through any of the addresses that reach the place. None for an
@@ -157,6 +366,10 @@ impl Gen<'_> {
         let place = index.split(' ').next().unwrap_or(index).to_string();
         let to = *self.rng.pick(&["40", "2000", "13", "12"]);
         let vars = self.all(|s| &s.vars);
+        // (what a write gives may be known, and what it took is not)
+        if vars.contains(&place) && self.rng.chance(20) {
+            return Some(self.tame(&place));
+        }
         if place.ends_with(".at") {
             // (every address the functions are given is of the one cursor)
             let through = *self.rng.pick(&["q.at", "h.p.at", "tp.0.at", "ps[1].at", "ps[0].at"]);
@@ -210,7 +423,8 @@ impl Gen<'_> {
         if let Some(text) = self.aimed() {
             return format!("(if c {{ {text}\n  d - d }} else {{ 0:u32 }})");
         }
-        match self.rng.below(6) {
+        match self.rng.below(8) {
+            6 | 7 => self.after_effect("0:u32", true),
             0 => {
                 let (var, to) = (self.target(false), self.large());
                 format!("(if c {{ {var} = {to}\n  d - d }} else {{ 0:u32 }})")
@@ -284,6 +498,9 @@ impl Gen<'_> {
             2,                                          // 10: a ranged let on one path
             8,                                          // 11: a variable that was given what was compared
             5,                                          // 12: compared with a variable that was given a number
+            4,                                          // 13: read in a block that a deferred call is left by
+            4,                                          // 14: beside a number that writes it
+            4,                                          // 15: taken by a pattern
         ]);
         let around = self.hot.replace(index.clone());
         match shape {
@@ -314,18 +531,66 @@ impl Gen<'_> {
                 self.scope().sources.push(name);
             }
             4 => {
-                let name = self.name("i");
                 self.line(&format!("return {total} when {index} >= 12"));
-                self.line(&format!("for {name} in 2 {{"));
-                self.depth += 1;
-                self.scopes.push(Scope::default());
-                self.counted.push(true);
-                self.read(&index);
-                self.between();
-                self.counted.pop();
-                self.scopes.pop();
-                self.depth -= 1;
+                self.looped(true, |gen| {
+                    gen.read(&index);
+                    gen.between();
+                });
+            }
+            13 => {
+                // (what it held is given to another variable before the
+                // deferred call writes it, and compared by that name)
+                let held = self.name("m");
+                self.line(&format!("let {held}: u32 = 0"));
+                let attack = self.after_effect("1:u32", false);
+                self.line(&format!("do {{\n  defer min(1:u32, {attack})\n  {held} = {index}"));
+                self.frames.push(Frame { label: None, loops: false, counts: false });
+                self.leaves(70);
+                self.frames.pop();
                 self.line("}");
+                self.line(&format!("return {total} when {held} >= 12"));
+                self.read(&index);
+            }
+            14 => {
+                let count = self.counted();
+                match self.rng.weighted(&[2, 5, 5, 1]) {
+                    0 => {
+                        let name = self.name("v");
+                        self.line(&format!("return {total} when {index} >= 12\nlet {name} = {index} - {count}"));
+                        self.read(&name);
+                    }
+                    1 => {
+                        self.line(&format!("return {total} when {index} >= {count}"));
+                        self.read(&index);
+                    }
+                    2 => {
+                        self.line(&format!("return {total} when {index} >= 12\nif {count} > {index} {{ seen += 0 }}"));
+                        self.read(&index);
+                    }
+                    // (the start of a range of a slice that computing it
+                    // assigns: the length is what the slice had)
+                    _ => {
+                        let (of, name, len) = (self.name("s"), self.name("t"), 1 + self.rng.below(12));
+                        let start = format!("(if c {{ {of} = big[..]\n  buf }} else {{ {of} = big[..]\n  buf }})[..1].len");
+                        self.line(&format!("let {of}: []u8 = buf[0..{len}]"));
+                        self.line(&format!("let {name} = {of}[{start}..]"));
+                        self.line(&format!("return {total} when {of}.len < 1 || 40 >= {of}.len - 1\n{total} += {name}[40]"));
+                    }
+                }
+            }
+            15 => {
+                let (a, b, effect) = (self.name("i"), self.name("j"), self.after_effect("0:u32", true));
+                let vars: Vec<String> = self.all(|s| &s.vars).into_iter().filter(|var| !var.contains('.')).collect();
+                let var = self.rng.pick(&vars).clone();
+                if self.rng.chance(70) {
+                    self.line(&format!("return {total} when {index} >= 12"));
+                }
+                match self.rng.below(4) {
+                    0 | 1 => self.line(&format!("let ({a}, {b}) = ({index}, {effect})")),
+                    2 => self.line(&format!("let ({a}, {b}): (u32, u32) = ({index}, {effect})")),
+                    _ => self.line(&format!("let ({a}, {b}) = (0:u32, 0:u32)\n({a}, {var}) = ({index}, {effect})")),
+                }
+                self.read(&a);
             }
             5 => {
                 self.line(&format!("return {total} when {index} >= 12"));
@@ -503,9 +768,11 @@ impl Gen<'_> {
             3,                                                             // 11: a repeat
             3,                                                             // 12: the length of the slice
             if literals.len() > 1 { 3 } else { 0 },                        // 13: a pointer to a literal is assigned
-            if self.counted.is_empty() { 0 } else { 2 },                   // 14: break or continue
+            if self.frames.is_empty() { 0 } else { 3 },                    // 14: a way out where something holds
             if self.nested.is_some() { 5 } else { 0 },                     // 15: a call of itself
             6,                                                             // 16: a fill or a copy
+            8,                                                             // 17: a literal whose elements compare and write
+            1,                                                             // 18: the address of a literal, as a number
         ];
         match self.rng.weighted(&weights) {
             0 => self.compared(),
@@ -550,35 +817,28 @@ impl Gen<'_> {
             }
             5 => {
                 let statements = self.rng.range(1, 3) as usize;
-                match self.rng.below(3) {
-                    0 => {
-                        let name = self.name("i");
-                        self.counted.push(true);
-                        self.scopes.push(Scope { sources: vec![name.clone()], ..Scope::default() });
-                        self.block(&format!("for {name} in 2"), statements, None);
-                        self.scopes.pop();
+                self.looped(false, |gen| {
+                    for _ in 0..statements {
+                        gen.statement();
                     }
-                    1 => {
-                        let name = self.name("w");
-                        self.line(&format!("let {name}: u32 = 0"));
-                        self.counted.push(false);
-                        self.block(&format!("while {name} < 2"), statements, Some(&format!("{name} += 1")));
-                    }
-                    _ => {
-                        self.counted.push(false);
-                        self.block("loop", statements, Some("break"));
-                    }
-                }
-                self.counted.pop();
+                    gen.leaves(25);
+                });
             }
             6 => {
-                let cond = match self.rng.below(3) {
-                    0 => format!("{} < 12", self.index()),
-                    1 => "y > 3".to_string(),
-                    _ => "c".to_string(),
+                let (cond, dead) = match self.rng.below(7) {
+                    0 | 1 => (format!("{} < 12", self.index()), false),
+                    2 | 3 => ("y > 3".to_string(), false),
+                    // (what no run reaches may trap)
+                    4 => ("d > 9".to_string(), true),
+                    _ => ("c".to_string(), false),
                 };
                 let statements = self.rng.range(1, 3) as usize;
-                self.block(&format!("if {cond}"), statements, None);
+                let last = match dead {
+                    true => Some(self.rng.pick(&["unreachable", "assert false"]).to_string()),
+                    false if self.rng.chance(35) => Some(self.leave()),
+                    false => None,
+                };
+                self.block(&format!("if {cond}"), statements, last.as_deref());
                 if self.rng.chance(40) {
                     // (`} else {` is written on the line of the brace)
                     let closed = self.out.trim_end().len();
@@ -598,7 +858,7 @@ impl Gen<'_> {
                 let (name, param, sum) = (self.name("g"), self.name("d"), self.name("t"));
                 let outer = std::mem::replace(&mut self.total, sum.clone());
                 self.nested = Some((name.clone(), param.clone()));
-                let counted = std::mem::take(&mut self.counted);
+                let frames = std::mem::take(&mut self.frames);
                 self.line(&format!("func {name}({param}: u32) -> u8 {{"));
                 self.depth += 1;
                 self.scopes.push(Scope::default());
@@ -610,7 +870,7 @@ impl Gen<'_> {
                 self.scopes.pop();
                 self.depth -= 1;
                 self.line("}");
-                self.counted = counted;
+                self.frames = frames;
                 self.nested = None;
                 self.total = outer;
                 // (called, more often than not: with a number that lets it
@@ -695,8 +955,22 @@ impl Gen<'_> {
                 self.line(&format!("{a} = {b}"));
             }
             14 => {
-                let word = if self.counted.last() == Some(&true) && self.rng.chance(50) { "continue" } else { "break" };
-                self.line(&format!("{word} when c"));
+                let way = self.leave();
+                let cond = match self.rng.below(3) {
+                    0 => format!("{} == 0", self.after_effect("0:u32", false)),
+                    1 => "y > 3".to_string(),
+                    _ => "c".to_string(),
+                };
+                // (what is after one that always leaves is not reached)
+                let always = self.rng.chance(12);
+                self.line(&if always { way } else { format!("{way} when {cond}") });
+            }
+            17 => self.literal(),
+            18 => {
+                let (name, a, b) = (self.name("a"), self.index(), self.index());
+                self.line(&format!(
+                    "let {name}: *[2]u32 = &[{a}, {b} & 7]\nlet {name}n = {name} as u32\nlet {name}m: u32#12 = {name}n\nif {name}n > 11 {{ seen += 1 }}"
+                ));
             }
             16 => {
                 // (its bounds keep it in `cs` whatever runs, and its value
@@ -743,7 +1017,7 @@ impl Gen<'_> {
             self.depth = 0;
             self.left = self.rng.range(2, 9) as usize;
             let total = self.total.clone();
-            self.line(&format!("let {total}: u8 = 0\nlet tp = (q, y)"));
+            self.line(&format!("let {total}: u8 = 0\nlet tp = (q, y)\nlet k = y & 7"));
             while self.left > 0 {
                 self.statement();
             }

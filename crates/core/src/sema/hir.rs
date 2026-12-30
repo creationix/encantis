@@ -7,6 +7,7 @@
 use num_bigint::BigInt;
 
 use super::consts::{Const, LitSet};
+use super::flow::When;
 use super::types::{TyId, Types};
 use crate::span::Span;
 use crate::syntax::ast::BinOp;
@@ -374,8 +375,8 @@ impl Expr {
             ExprKind::Error
             | ExprKind::AtFloat
             | ExprKind::Const(_)
-            | ExprKind::Local(_)
-            | ExprKind::Global(_)
+            | ExprKind::Local(..)
+            | ExprKind::Global(..)
             | ExprKind::Size(_)
             | ExprKind::Data(_)
             | ExprKind::Stored => {}
@@ -442,8 +443,8 @@ impl Expr {
             },
             ExprKind::Error
             | ExprKind::AtFloat
-            | ExprKind::Local(_)
-            | ExprKind::Global(_)
+            | ExprKind::Local(..)
+            | ExprKind::Global(..)
             | ExprKind::Neg(_)
             | ExprKind::Complement(_)
             | ExprKind::Not(_)
@@ -499,8 +500,9 @@ pub enum ExprKind {
     /// the operand next to it meets, and no place takes it
     AtFloat,
     Const(Const),
-    Local(LocalId),
-    Global(GlobalId),
+    /// A variable, as it was when it was read (`flow::When`)
+    Local(LocalId, When),
+    Global(GlobalId, When),
     Neg(Box<Expr>),
     Complement(Box<Expr>),
     Not(Box<Expr>),
@@ -585,6 +587,8 @@ pub enum ExprKind {
         /// constant index of an array that lies there: the address of
         /// such an element is the array's, moved (`&p.xs[2]`)
         element: u32,
+        /// When it is read, where it is
+        when: When,
     },
     /// An address moved: `base` and `index` times `size` bytes more, or
     /// less where it moves `back`. `p + n`, `p - n`, the address of `p[i]`.
@@ -821,6 +825,7 @@ pub fn each_expr<'e>(stmts: &'e [Stmt], visit: &mut dyn FnMut(&'e Expr)) {
                     of(e, visit);
                 }
             }
+            Stmt::Unreachable => {}
         }
     }
 }
@@ -935,6 +940,9 @@ pub enum Stmt {
         cond: Expr,
         offset: u32,
     },
+    /// A trap: the statement `unreachable`. The deferred calls of its block
+    /// are still written after it.
+    Unreachable,
 }
 
 /// The most parts of a value that loads and stores move from one place in

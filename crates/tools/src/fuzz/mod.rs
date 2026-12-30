@@ -742,7 +742,23 @@ impl Pair {
     /// How a program comes out, and for bytes that differ, where.
     pub fn verdict(&mut self, source: &str) -> Verdict {
         let (ours, theirs) = self.answers(source, false);
-        compare(source, &ours, &theirs)
+        let verdict = compare(source, &ours, &theirs);
+        let Verdict::Differ(kind, detail) = &verdict else { return verdict };
+        if !kind.contains("UNSOUND") {
+            return verdict;
+        }
+        // Whether a read past the array is what fails the test: with zeros
+        // around it none can. (So a program that is made small keeps the
+        // read, and a test that fails by itself is told apart.)
+        let (ours, theirs) = self.answers(&source.replace("mut [7:u8;", "mut [0:u8;"), false);
+        let fails = |answer: &Answer| answer.tests.as_ref().is_some_and(|(_, failed)| failed.iter().any(|name| !name.contains(LAID_OUT)));
+        if fails(&ours) || fails(&theirs) {
+            return Verdict::Differ(
+                kind.replace("a read is past its array", "a test fails whatever lies around its array"),
+                detail.clone(),
+            );
+        }
+        verdict
     }
 }
 
