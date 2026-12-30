@@ -4,6 +4,8 @@
 //! thing it names, and a constant is its number. Nothing here is looked up
 //! by a source offset.
 
+use num_bigint::BigInt;
+
 use super::consts::{Const, LitSet};
 use super::types::{TyId, Types};
 use crate::span::Span;
@@ -16,12 +18,23 @@ pub struct Program {
     pub globals: Vec<Global>,
     /// In source order, the tests among them where they were asked for.
     pub funcs: Vec<Func>,
+    /// What is laid out in memory when the program is compiled, in the
+    /// order written: `data`, strings, and the literals `&` lays out
+    pub data: Vec<Datum>,
+    /// Whether the program declares data: it has a memory then, even
+    /// where the data is no bytes
+    pub uses_memory: bool,
 }
 
 #[derive(Debug)]
 pub struct Memory {
     pub pages: u32,
+    /// Whether the declaration writes how many pages: with none written,
+    /// it is what the data needs
+    pub given: bool,
     pub export: Option<String>,
+    /// Where it is declared
+    pub at: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -30,16 +43,156 @@ pub struct FuncId(pub u32);
 pub struct GlobalId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LocalId(pub u32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DataId(pub u32);
+
+/// A literal laid out in memory (reference 9.0): its bytes as they are
+/// known when the program is compiled, and what is asked of where it lies.
+#[derive(Clone, Debug)]
+pub struct Datum {
+    pub bytes: Lay,
+    /// A multiple of this is where it starts
+    pub align: u8,
+    /// Its bytes are its own: it is written when the program runs
+    /// (`mut`, a part known only then), so it shares them with no other
+    pub own: bool,
+    /// A terminated array, which is laid out before the rest
+    pub first: bool,
+    /// Of a test: after all of the program's
+    pub late: bool,
+    /// Where `@` places it
+    pub at: Option<u32>,
+    /// What a message names it by: the name of the `data`
+    pub name: Option<String>,
+    /// Where it is written
+    pub span: Span,
+    /// Its turn among the data: counted where it is made, and for a
+    /// string where it meets the type of its place. Data is laid out in
+    /// this order.
+    pub order: u32,
+}
+
+/// Bytes of data, as they are written: a repeat is not written out, and
+/// zeros are a count.
+#[derive(Clone, Debug)]
+pub enum Lay {
+    Bytes(Vec<u8>),
+    Zeros(u64),
+    Seq(Vec<Lay>),
+    Repeat(Box<Lay>, u64),
+    /// The address of other data, and bytes on from it: 4 bytes
+    Address(DataId, u32),
+    /// The address of a copy of other data, laid out anew each time this
+    /// is written, and bytes on from it: a cell that is written through
+    /// its address, in a repeat, is one of its own for each copy
+    Copy(DataId, u32),
+}
+
+impl Lay {
+    /// Whether the bytes hold the address of the data `id`.
+    pub fn names(&self, id: DataId) -> bool {
+        match self {
+            Lay::Bytes(_) | Lay::Zeros(_) => false,
+            Lay::Seq(parts) => parts.iter().any(|part| part.names(id)),
+            Lay::Repeat(of, _) => of.names(id),
+            Lay::Address(named, _) | Lay::Copy(named, _) => *named == id,
+        }
+    }
+
+    pub fn size(&self) -> u64 {
+        match self {
+            Lay::Bytes(bytes) => bytes.len() as u64,
+            Lay::Zeros(n) => *n,
+            Lay::Seq(parts) => parts.iter().fold(0u64, |sum, part| sum.saturating_add(part.size())),
+            Lay::Repeat(of, n) => of.size().saturating_mul(*n),
+            Lay::Address(..) | Lay::Copy(..) => 4,
+        }
+    }
+
+    /// The bytes up to the last that is not zero: how many there are.
+    pub fn used(&self) -> u64 {
+        match self {
+            Lay::Bytes(bytes) => bytes.iter().rposition(|b| *b != 0).map_or(0, |at| at as u64 + 1),
+            Lay::Zeros(_) => 0,
+            Lay::Seq(parts) => {
+                let (mut at, mut used) = (0u64, 0u64);
+                for part in parts {
+                    let own = part.used();
+                    if own > 0 {
+                        used = at.saturating_add(own);
+                    }
+                    at = at.saturating_add(part.size());
+                }
+                used
+            }
+            Lay::Repeat(of, n) => match of.used() {
+                0 => 0,
+                used => of.size().saturating_mul(n.saturating_sub(1)).saturating_add(used),
+            },
+            // (an address is never 0)
+            Lay::Address(..) | Lay::Copy(..) => 4,
+        }
+    }
+
+    /// The data it holds the address of, in the order written. (Not what
+    /// it holds the address of a copy of: that data is laid out nowhere
+    /// itself.)
+    pub fn named(&self, out: &mut Vec<DataId>) {
+        match self {
+            Lay::Address(id, _) => out.push(*id),
+            Lay::Seq(parts) => parts.iter().for_each(|part| part.named(out)),
+            Lay::Repeat(of, n) if *n > 0 => of.named(out),
+            _ => {}
+        }
+    }
+
+    /// The data it holds the address of a copy of, in the order written.
+    pub fn copied(&self, out: &mut Vec<DataId>) {
+        match self {
+            Lay::Copy(id, _) => out.push(*id),
+            Lay::Seq(parts) => parts.iter().for_each(|part| part.copied(out)),
+            Lay::Repeat(of, n) if *n > 0 => of.copied(out),
+            _ => {}
+        }
+    }
+
+    /// The same bytes, with a copy of its own where it holds the address
+    /// of data that `apart` says is written through that address.
+    pub fn with_copies(self, apart: &dyn Fn(DataId) -> bool) -> Lay {
+        match self {
+            Lay::Address(id, more) if apart(id) => Lay::Copy(id, more),
+            Lay::Seq(parts) => Lay::Seq(parts.into_iter().map(|part| part.with_copies(apart)).collect()),
+            Lay::Repeat(of, n) => Lay::Repeat(Box::new(of.with_copies(apart)), n),
+            other => other,
+        }
+    }
+}
+
+/// A global's value in one register.
+#[derive(Clone, Debug)]
+pub enum Init {
+    Const(Const),
+    /// The address of data, and bytes on from it
+    Address(DataId, u32),
+    /// The same as a number of 64 bits: extended with its sign where the
+    /// 32 bits are a signed number
+    Wide(DataId, u32, bool),
+}
 
 #[derive(Debug)]
 pub struct Global {
     pub name: String,
     pub ty: TyId,
     /// A constant for each register of its type, in their order
-    pub value: Vec<Const>,
+    pub value: Vec<Init>,
     pub export: Option<String>,
     /// Where it is declared: the exports are in the order they are written
     pub at: u32,
+    /// Declared with no value: for each register that is a plain pointer,
+    /// how a report names it (`gen`, `heap.items`, `ends[1]`). It is 0
+    /// until the program sets it, and a test build checks each read of it
+    /// (reference 3.3). Empty for a global that has a value.
+    pub unset: Vec<Option<String>>,
 }
 
 /// A variable of the function around a nested function that it uses: its
@@ -76,6 +229,9 @@ pub struct Func {
     pub stmts: Vec<(u32, u32, u32)>,
     /// A `test` block: the name it is exported under in a test build.
     pub test: Option<String>,
+    /// And its name as a report shows it, after those of its groups:
+    /// `group > name`
+    pub title: Option<String>,
     /// A test, or a function declared in one
     pub of_test: bool,
     /// Of a nested function: what it captures, in the order the function
@@ -108,6 +264,19 @@ pub struct Local {
     /// A name an `if let` or a `while let` gives: it shares its registers
     /// with those of its name that are given so too, and with no `let`'s
     pub bound: bool,
+    /// Of a slice that a `let` gives a range: what the statements after
+    /// the `let` read of it. Of any other variable, all.
+    pub reads: Reads,
+}
+
+/// What is read of a slice variable: nothing, its elements one after
+/// another in loops, an element or its length, or the slice itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reads {
+    None,
+    Loops,
+    Elements,
+    All,
 }
 
 /// The type an expression has while it is inferred: a concrete type, or the
@@ -126,6 +295,107 @@ pub struct Expr {
 }
 
 impl Expr {
+    /// Whether this is a literal laid out in a cell of its own, with
+    /// parts stored when it is evaluated: its address, or the slice of
+    /// it. Among the stores of a cell it is in, it is evaluated for
+    /// those stores alone: its address is in the cell already.
+    /// Whether it is a slice made of its two parts, an address and a
+    /// length.
+    pub fn is_slice_pair(&self, types: &Types) -> bool {
+        matches!(self.kind, ExprKind::Tuple { .. })
+            && matches!(self.ty, Ty::Is(ty) if matches!(types.kind(ty), super::types::TyKind::Slice { .. }))
+    }
+
+    pub fn is_inner_cell(&self) -> bool {
+        match &self.kind {
+            ExprKind::Cell { stores, .. } => !stores.is_empty(),
+            ExprKind::Tuple { parts, literal: None, .. } => {
+                parts.len() == 2
+                    && matches!(&parts[0].kind, ExprKind::Cell { stores, .. } if !stores.is_empty())
+                    && parts[1].constant().is_some()
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether computing the expression writes nothing: no call, no
+    /// literal stored into a cell, no block of statements.
+    pub fn writes_nothing(&self) -> bool {
+        let mut nothing = true;
+        self.each(&mut |e| nothing &= !matches!(e.kind, ExprKind::Call(..) | ExprKind::Cell { .. } | ExprKind::If { .. }));
+        nothing
+    }
+
+    /// The expression and every expression it is computed from, the
+    /// values of the blocks of an `if` among them.
+    pub fn each<'e>(&'e self, visit: &mut dyn FnMut(&'e Expr)) {
+        visit(self);
+        match &self.kind {
+            ExprKind::Neg(a)
+            | ExprKind::Complement(a)
+            | ExprKind::Not(a)
+            | ExprKind::Convert(_, a)
+            | ExprKind::Repeat(a, ..)
+            | ExprKind::Tag(a) => a.each(visit),
+            ExprKind::Part { of, .. }
+            | ExprKind::Payload { of, .. }
+            | ExprKind::Known { of, .. }
+            | ExprKind::Promised { value: of, .. } => of.each(visit),
+            ExprKind::Held { value, then, .. } => {
+                value.each(visit);
+                then.each(visit);
+            }
+            ExprKind::At { address, .. } => address.each(visit),
+            ExprKind::Offset { base, .. } => base.each(visit),
+            ExprKind::Move { base, index, .. } => {
+                base.each(visit);
+                index.each(visit);
+            }
+            ExprKind::Checked { of, index, fallback, .. } => {
+                of.each(visit);
+                index.each(visit);
+                fallback.each(visit);
+            }
+            ExprKind::Range { of, start, end, .. } => {
+                of.each(visit);
+                for bound in start.iter().chain(end.iter()) {
+                    bound.each(visit);
+                }
+            }
+            ExprKind::Cell { stores, .. } => stores.iter().for_each(|(_, value)| value.each(visit)),
+            ExprKind::Tuple { parts, .. } | ExprKind::Variant { parts, .. } => parts.iter().for_each(|part| part.each(visit)),
+            ExprKind::Binary(_, a, b)
+            | ExprKind::ShrExact(a, b)
+            | ExprKind::Compare(_, a, b)
+            | ExprKind::And(a, b)
+            | ExprKind::Or(a, b)
+            | ExprKind::After(a, b) => {
+                a.each(visit);
+                b.each(visit);
+            }
+            ExprKind::Call(_, args) | ExprKind::Builtin(_, args) => args.iter().for_each(|arg| arg.each(visit)),
+            ExprKind::If { branches, otherwise } => {
+                for (cond, block) in branches {
+                    cond.each(visit);
+                    if let Some(value) = &block.value {
+                        value.each(visit);
+                    }
+                }
+                if let Some(value) = otherwise.as_ref().and_then(|block| block.value.as_ref()) {
+                    value.each(visit);
+                }
+            }
+            ExprKind::Error
+            | ExprKind::AtFloat
+            | ExprKind::Const(_)
+            | ExprKind::Local(_)
+            | ExprKind::Global(_)
+            | ExprKind::Size(_)
+            | ExprKind::Data(_)
+            | ExprKind::Stored => {}
+        }
+    }
+
     /// The concrete type: every expression has one once its statement is
     /// checked.
     pub fn ty(&self) -> TyId {
@@ -158,8 +428,32 @@ impl Expr {
             ExprKind::Const(c) => Some((c.clone(), true)),
             ExprKind::Size(n) => Some((Const::Int((*n).into()), true)),
             ExprKind::Known { number, idle, .. } => Some((number.clone(), *idle)),
-            // (the length of what is computed first)
-            ExprKind::After(_, second) => second.known().map(|(number, _)| (number, false)),
+            // (the length of what is computed first; an address of data is
+            // known as it stands, so nothing runs for its length)
+            ExprKind::After(first, second) => {
+                second.known().map(|(number, idle)| (number, idle && matches!(first.kind, ExprKind::Data(_))))
+            }
+            // The length of a range of constant bounds: its end minus its
+            // start, with nothing to run where it is a range of data
+            ExprKind::Part { of, index: 1 } => match &of.kind {
+                ExprKind::Range { of: ranged, start, end, len, .. } => {
+                    let bound = |bound: &Option<Box<Expr>>, unwritten: Option<u32>| match bound {
+                        Some(bound) => match bound.number()? {
+                            Const::Int(n) => Some(n),
+                            _ => None,
+                        },
+                        None => unwritten.map(BigInt::from),
+                    };
+                    let (start, end) = (bound(start, Some(0))?, bound(end, *len)?);
+                    (end >= start).then(|| (Const::Int(end - start), matches!(ranged.kind, ExprKind::Data(_))))
+                }
+                // The length of data that is a slice: the address of the
+                // data with its number of elements
+                ExprKind::Tuple { parts, literal: None, .. } if parts.len() == 2 && matches!(parts[0].kind, ExprKind::Data(_)) => {
+                    parts[1].known()
+                }
+                _ => None,
+            },
             ExprKind::Error
             | ExprKind::AtFloat
             | ExprKind::Local(_)
@@ -182,7 +476,17 @@ impl Expr {
             | ExprKind::Variant { .. }
             | ExprKind::Tag(_)
             | ExprKind::Payload { .. }
-            | ExprKind::Held { .. } => None,
+            | ExprKind::Held { .. }
+            | ExprKind::At { .. }
+            | ExprKind::Move { .. }
+            | ExprKind::Checked { .. }
+            | ExprKind::Range { .. }
+            | ExprKind::Offset { .. }
+            | ExprKind::Data(_)
+            | ExprKind::Cell { .. }
+            | ExprKind::Stored => None,
+            // (a constant of which a cast says something is the constant)
+            ExprKind::Promised { value, .. } => value.known(),
         }
     }
 
@@ -320,6 +624,83 @@ pub enum ExprKind {
         placed: bool,
         of: Box<Expr>,
     },
+    /// The value in memory at `address` plus `offset` bytes, of the node's
+    /// type: `p.*`, `p.x`, `p[i]`. It is a place: a part of it is the node
+    /// with the part's offset and type, its address is `address` moved by
+    /// `offset`, and a store names it (`Stmt::Store`). Read, it is a load
+    /// for each register of its type. The type of `address` is a pointer,
+    /// and says whether the place is written through it.
+    At {
+        address: Box<Expr>,
+        offset: u32,
+        /// How many of those bytes the last step added, where it is a
+        /// constant index of an array that lies there: the address of
+        /// such an element is the array's, moved (`&p.xs[2]`)
+        element: u32,
+    },
+    /// An address moved: `base` and `index` times `size` bytes more, or
+    /// less where it moves `back`. `p + n`, `p - n`, the address of `p[i]`.
+    Move {
+        base: Box<Expr>,
+        index: Box<Expr>,
+        size: u32,
+        back: bool,
+        /// An index picks the element: the first one is where the base
+        /// is. A move that is written is one also where it is by 0.
+        picked: bool,
+    },
+    /// `xs[i] ?? v`: the element of `of` at `index` where that is below
+    /// its length, and else `fallback`. `of` is a slice, or the address of
+    /// an array of `len` elements of `size` bytes each. Of a `place` it is
+    /// the address of the one or the other, and `fallback` is an address.
+    Checked {
+        of: Box<Expr>,
+        index: Box<Expr>,
+        len: Option<u32>,
+        size: u32,
+        fallback: Box<Expr>,
+        place: bool,
+    },
+    /// `xs[a..b]`, proven to fit: the slice of the elements of `of` from
+    /// `start` (0 where none is written) up to `end` (the length where
+    /// none is). `of` is a slice, the address of an array of `len`
+    /// elements, or a many-pointer; an element is `size` bytes.
+    Range {
+        of: Box<Expr>,
+        start: Option<Box<Expr>>,
+        end: Option<Box<Expr>>,
+        len: Option<u32>,
+        size: u32,
+    },
+    /// The address `offset` bytes on from `base`: `&p.x`
+    Offset {
+        base: Box<Expr>,
+        offset: u32,
+    },
+    /// The address of data: a `data`'s name, a string, a literal `&` lays out
+    Data(DataId),
+    /// The address of a literal laid out in memory, after the parts of it
+    /// known only when the program runs are stored there, in the order
+    /// written: each with where it starts in the cell. One with no place
+    /// is a literal laid out in a cell of its own, whose address the bytes
+    /// have already: it is computed for what it stores itself.
+    Cell {
+        data: DataId,
+        stores: Vec<(Option<u32>, Expr)>,
+    },
+    /// In the value of a `Stmt::Store` that reads its place (`p.x += 1`):
+    /// what the place holds, read at the address the store computed.
+    Stored,
+    /// `x as *u8`: the value, of which the cast says what no code of the
+    /// program checks: that a number made a plain pointer is not 0
+    /// (`below` is none), or that it is below a bound. The program is
+    /// taken at its word, and a test build alone checks it, and fails at
+    /// `at`, where the cast's `as` or `to` is written (reference 12.5).
+    Promised {
+        value: Box<Expr>,
+        below: Option<u64>,
+        at: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -435,9 +816,73 @@ pub struct Taker {
     pub widen: Option<(TyId, TyId)>,
 }
 
+/// Every expression of statements, those of the statements in them and of
+/// the blocks of an `if` that is a value too.
+pub fn each_expr<'e>(stmts: &'e [Stmt], visit: &mut dyn FnMut(&'e Expr)) {
+    fn of<'e>(e: &'e Expr, visit: &mut dyn FnMut(&'e Expr)) {
+        let mut blocks: Vec<&'e Block> = Vec::new();
+        e.each(&mut |inner| {
+            visit(inner);
+            if let ExprKind::If { branches, otherwise } = &inner.kind {
+                blocks.extend(branches.iter().map(|(_, block)| block).chain(otherwise.iter()));
+            }
+        });
+        for block in blocks {
+            each_expr(&block.stmts, visit);
+        }
+    }
+    for stmt in stmts {
+        match stmt {
+            Stmt::Set(_, value)
+            | Stmt::Let(_, value)
+            | Stmt::Unpack(_, value)
+            | Stmt::Expr(value)
+            | Stmt::Defer(value)
+            | Stmt::Assert { cond: value, .. } => of(value, visit),
+            Stmt::Store(place, value) => {
+                of(place, visit);
+                of(value, visit);
+            }
+            Stmt::If { branches, otherwise } => {
+                for (cond, body) in branches {
+                    of(cond, visit);
+                    each_expr(body, visit);
+                }
+                each_expr(otherwise, visit);
+            }
+            Stmt::While { cond, body } => {
+                of(cond, visit);
+                each_expr(body, visit);
+            }
+            Stmt::Loop { body, .. } | Stmt::Do { body, .. } => each_expr(body, visit),
+            Stmt::For { count: head, body, .. } | Stmt::Each { of: head, body, .. } => {
+                of(head, visit);
+                each_expr(body, visit);
+            }
+            Stmt::Return { value, when } => {
+                for e in value.iter().chain(when.iter()) {
+                    of(e, visit);
+                }
+            }
+            Stmt::Break { when, .. } | Stmt::Continue { when, .. } => {
+                for e in when.iter() {
+                    of(e, visit);
+                }
+            }
+            Stmt::Unreachable | Stmt::NoVariant => {}
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Stmt {
     Set(Target, Expr),
+    /// `let x = v`: the first value of a variable, set as an assignment
+    /// sets it
+    Let(Target, Expr),
+    /// A value written to a place in memory, an `ExprKind::At`: its address
+    /// is computed once, before the value.
+    Store(Expr, Expr),
     /// A pattern takes a value apart: `let (a, _, c) = v`, `(q, r) = v`.
     /// The takers are in the order of the value's registers.
     Unpack(Vec<Taker>, Expr),
@@ -469,6 +914,23 @@ pub enum Stmt {
         body: Vec<Stmt>,
         breaks: bool,
     },
+    /// `for x in xs`, `for i, x in xs`, `for &x in xs`: a pass for each
+    /// element of a sequence in memory, first to last. `of` is a slice,
+    /// the address of an array, or a terminated array; `var` takes the
+    /// element, or its `address`, and is none for `_`.
+    Each {
+        var: Option<LocalId>,
+        index: Option<LocalId>,
+        of: Expr,
+        elem: TyId,
+        address: bool,
+        body: Vec<Stmt>,
+        breaks: bool,
+        /// Where the statement starts: its locals are named after it
+        at: u32,
+        /// Where its body starts: they stand there among the function's
+        body_at: u32,
+    },
     Return {
         value: Option<Expr>,
         when: Option<Expr>,
@@ -495,6 +957,56 @@ pub enum Stmt {
     /// The `else` of an `if let` chain that names every variant, where no
     /// variant has the tag: a trap, and all there is of that branch.
     NoVariant,
+}
+
+/// The most parts of a value that loads and stores move from one place in
+/// memory to another, or store as zeros: from six on it is one
+/// `memory.copy` or `memory.fill` (reference 11.4).
+pub const MOST_MOVED: u64 = 5;
+
+/// The byte a literal is made of, where it is constants whose bytes are
+/// all the same one (zeros, `[true; 8]`, `0xffff`). The checker asks where
+/// it counts a function's registers and lowering where it writes the
+/// store, so that a literal the one counts nothing for is one the other
+/// never holds.
+pub fn literal_byte(types: &Types, value: &Expr) -> Option<u8> {
+    use super::types::TyKind;
+    let ty = value.ty();
+    let compound = matches!(types.kind(ty), TyKind::Tuple(_) | TyKind::Array { .. } | TyKind::Slice { .. });
+    match &value.kind {
+        ExprKind::Tuple { parts, .. } if !matches!(types.kind(ty), TyKind::Slice { .. }) => {
+            let mut byte = None;
+            for part in parts {
+                let b = literal_byte(types, part)?;
+                if byte.is_some_and(|byte| byte != b) {
+                    return None;
+                }
+                byte = Some(b);
+            }
+            byte
+        }
+        ExprKind::Repeat(element, n, _) if *n > 0 => literal_byte(types, element),
+        ExprKind::Convert(_, inner) if compound => literal_byte(types, inner),
+        ExprKind::Const(c) => {
+            let size = types.size(ty);
+            if size == 0 {
+                return None;
+            }
+            match (c, types.kind(ty)) {
+                (Const::Bool(b), TyKind::Bool) => Some(*b as u8),
+                (Const::Float(f), TyKind::F32 | TyKind::F64) => (f.value == 0.0 && f.value.is_sign_positive()).then_some(0),
+                (Const::Int(v), TyKind::Int { .. }) => {
+                    let bits = super::consts::low_bits(v);
+                    let bits = if size >= 8 { bits } else { bits & ((1u64 << (size * 8)) - 1) };
+                    let byte = bits & 0xff;
+                    let all = if size >= 8 { u64::MAX / 255 * byte } else { ((1u64 << (size * 8)) - 1) / 255 * byte };
+                    (bits == all).then_some(byte as u8)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Whether statements end by leaving their block: with a `return`, a `break`

@@ -12,8 +12,12 @@ use std::collections::HashMap;
 
 use super::check::{Assigned, Binding, Checker, Frame, FuncInfo, Named, NestedName, Scope, Takes};
 use super::consts::LitSet;
+use super::flow::Flow;
+use super::hints::Hints;
 use super::hir::{self, FuncId, LocalId, Stmt};
+use super::sums::Sums;
 use super::types::TyId;
+use super::writes::{BlockAt, Capturing, Frozen};
 use crate::diag::Diagnostic;
 use crate::span::Span;
 use crate::syntax::ast::{
@@ -66,13 +70,24 @@ pub struct FuncCx {
 }
 
 /// The function around a nested function, as it is where that one is declared.
-pub struct Outer {
-    locals: Vec<hir::Local>,
+pub struct Outer<'a> {
+    pub locals: Vec<hir::Local>,
     let_values: HashMap<LocalId, (Span, LitSet)>,
     pub scopes: Vec<Scope>,
     frames: Vec<Frame>,
     deferring: Option<usize>,
-    state: Assigned,
+    pub(super) state: Assigned,
+    pub(super) registers: HashMap<(u32, u32), u32>,
+    pub(super) sums: Sums,
+    hints: Hints,
+    cause: (u32, bool),
+    blocks: Vec<BlockAt<'a>>,
+    regions: Vec<super::writes::Region>,
+    letting_go: bool,
+    unreached: bool,
+    naming: Option<super::proof::Naming>,
+    capturing: Option<Capturing>,
+    frozen: Option<Frozen>,
     branches: Option<(Assigned, Assigned)>,
     pending: Option<Vec<(LocalId, u32)>>,
     /// Whether the statement being checked always traps: one that
@@ -269,7 +284,18 @@ impl<'a> Checker<'a> {
             scopes: take(&mut self.scopes),
             frames: take(&mut self.frames),
             deferring: self.deferring.take(),
-            state: self.state.replace(Vec::new()),
+            state: self.state.replace(Flow::default()),
+            registers: take(&mut self.registers),
+            sums: take(&mut self.sums),
+            hints: take(&mut self.hints),
+            cause: self.cause,
+            blocks: take(&mut self.blocks),
+            regions: take(&mut self.regions),
+            letting_go: take(&mut self.letting_go),
+            unreached: take(&mut self.unreached),
+            naming: self.naming.take(),
+            capturing: self.capturing.take(),
+            frozen: self.frozen.take(),
             branches: self.branches.take(),
             pending: self.pending.take(),
             trapped: take(&mut self.trapped),
@@ -291,6 +317,18 @@ impl<'a> Checker<'a> {
         self.frames = outer.frames;
         self.deferring = outer.deferring;
         self.state = outer.state;
+        self.registers = outer.registers;
+        self.sums = outer.sums;
+        self.finish_range_hints();
+        self.hints = outer.hints;
+        self.cause = outer.cause;
+        self.blocks = outer.blocks;
+        self.regions = outer.regions;
+        self.letting_go = outer.letting_go;
+        self.unreached = outer.unreached;
+        self.naming = outer.naming;
+        self.capturing = outer.capturing;
+        self.frozen = outer.frozen;
         self.branches = outer.branches;
         self.pending = outer.pending;
         self.trapped = outer.trapped;
@@ -357,7 +395,7 @@ impl<'a> Checker<'a> {
         let (name, ty) = (variable.name.clone(), variable.ty);
         let assigned = match &outer.state {
             None => true,
-            Some(state) => state.get(theirs.0 as usize).copied().unwrap_or(false),
+            Some(state) => state.assigned(theirs),
         };
         // (one that was refused a def's name is still read as the def here)
         let hidden = outer.scopes.iter().flat_map(|scope| &scope.behind).find(|b| b.local == theirs);
@@ -366,6 +404,7 @@ impl<'a> Checker<'a> {
         let (declared, loop_var, param) = binding.map_or((0, false, false), |b| (b.at, b.loop_var, b.param));
         let local = self.new_local(&name, ty, declared);
         self.assign(local);
+        self.captured(theirs, local);
         self.cx.captures.push(hir::Capture { outer: theirs, local, written: false });
         let bound = Binding { name: name.clone(), local, at: declared, loop_var, param, def: None, first: None };
         if hidden {
@@ -381,18 +420,14 @@ impl<'a> Checker<'a> {
             );
             // (said once: the function around it goes on as if it had a value)
             if let Some(state) = self.outer.last_mut().and_then(|outer| outer.state.as_mut()) {
-                let i = theirs.0 as usize;
-                if state.len() <= i {
-                    state.resize(i + 1, false);
-                }
-                state[i] = true;
+                state.assign(theirs);
             }
         }
         local
     }
 
     /// A variable is assigned: a captured one is given back.
-    pub fn wrote(&mut self, local: LocalId) {
+    pub fn gives_back(&mut self, local: LocalId) {
         if let Some(capture) = self.cx.captures.iter_mut().find(|c| c.local == local) {
             capture.written = true;
         }
@@ -415,23 +450,52 @@ impl<'a> Checker<'a> {
 
     /// A call of a nested function passes what it captures and takes back
     /// what it writes: called from another nested function, those are that
-    /// one's captures too (a call of itself adds nothing).
+    /// one's captures too. A call of itself captures nothing more, and
+    /// writes what its body writes: the body is not checked yet, so that
+    /// is what its syntax says (`Capturing::own`).
     pub fn nested_call(&mut self, id: FuncId, at: u32) {
         if id == self.cx.id {
+            // (of what it takes: its own variables are the call's own)
+            let Some(own) = self.capturing.as_ref().map(|capturing| capturing.own().clone()) else { return };
+            self.wrote(&own, true);
             return;
         }
         let callee = &self.funcs[id.0 as usize];
         let Some(captures) = callee.captures.clone() else { return };
+        // (the registers of a variable that its body was seen to write:
+        // the others it gives back as it took them)
+        let writes = callee.writes.clone();
+        let registers = |name: &str, count: u32| match &writes {
+            Some(writes) => writes.registers(name, count),
+            None => vec![(0, count)],
+        };
         // Called in the function that declares it, the variables are that
         // one's own; in a function declared beside it, that one's captures
         let depth = self.outer.len();
+        if callee.home == depth {
+            // (what it writes holds what it gives back)
+            for (theirs, written) in captures {
+                if written {
+                    let count = self.types().count(self.locals[theirs.0 as usize].ty) as u32;
+                    for (first, count) in registers(&self.locals[theirs.0 as usize].name, count) {
+                        self.write(theirs, first, count);
+                    }
+                }
+            }
+            return;
+        }
         if callee.home + 1 != depth {
             return;
         }
         for (theirs, written) in captures {
             let local = self.capture(theirs, at);
             if written {
-                self.wrote(local);
+                self.gives_back(local);
+                // (what it held, it holds no more)
+                let count = self.types().count(self.locals[local.0 as usize].ty) as u32;
+                for (first, count) in registers(&self.locals[local.0 as usize].name, count) {
+                    self.write(local, first, count);
+                }
             }
         }
     }
@@ -517,6 +581,7 @@ impl<'a> Checker<'a> {
             super::check::Symbol::Global(_) => Some(("a global", at)),
             super::check::Symbol::Def(_) => Some(("a def", at)),
             super::check::Symbol::Func(_) => Some(("a function of the module", at)),
+            super::check::Symbol::Data(_) => Some(("a data block", at)),
             super::check::Symbol::Type(_) | super::check::Symbol::Variant(..) | super::check::Symbol::Other => None,
         }
     }
@@ -613,6 +678,7 @@ impl<'a> Checker<'a> {
             result,
             several,
             captures: (!deeper).then(Vec::new),
+            writes: None,
             home,
             inline: false,
             takes: Takes::default(),
@@ -689,7 +755,10 @@ impl<'a> Checker<'a> {
             stmts: Vec::new(),
             takes: Takes::default(),
         };
+        let capturing = self.capturing(&f.body);
+        let writes = std::rc::Rc::new(capturing.own().clone());
         self.enter(cx, result);
+        self.capturing = Some(capturing);
         let (count, body) = self.signature_and_body(f, &params, result, decl.span);
         let ends = self.state.is_some();
         let owner = format!("function '{}'", name.text);
@@ -751,6 +820,7 @@ impl<'a> Checker<'a> {
             }
         }
         self.funcs[id.0 as usize].captures = Some(captures.iter().map(|c| (c.outer, c.written)).collect());
+        self.funcs[id.0 as usize].writes = Some(writes);
         self.nested_done.push(hir::Func {
             id,
             inline: false,
@@ -763,6 +833,7 @@ impl<'a> Checker<'a> {
             ends,
             export: None,
             test: None,
+            title: None,
             of_test: self.cx.test.is_some(),
             captures,
             nested_in: Some(self.cx.id),

@@ -100,7 +100,7 @@ pub fn answer(source: &str, run_it: bool, with_wat: bool) -> Value {
         return Value::Object(out);
     }
     out.insert("parse".into(), Value::Null);
-    let compiled = compile(source, Options { tests: true });
+    let compiled = compile(source, Options { tests: true, check_host: false });
     let index = LineIndex::new(source);
     let place = |d: &encantis_core::diag::Diagnostic| {
         let (line, col) = index.line_col(source, d.span.start);
@@ -115,7 +115,7 @@ pub fn answer(source: &str, run_it: bool, with_wat: bool) -> Value {
         return Value::Object(out);
     }
     // The module as `ents wasm` builds it, without its tests
-    let plain = compile(source, Options { tests: false });
+    let plain = compile(source, Options { tests: false, check_host: false });
     let Some(module) = &plain.module else {
         let why =
             plain.diagnostics.iter().find(|d| d.severity != Severity::Warning).map_or("no module and no error", |d| d.message.as_str());

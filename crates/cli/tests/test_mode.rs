@@ -1,0 +1,320 @@
+//! What a test build checks that no other build does (reference 12.5), and
+//! what the runner says of a test that fails: the reference's own lines.
+
+use encantis_core::wasm::emit::emit;
+use encantis_core::{compile, Options};
+
+/// The lines `ents test` prints for a file.
+fn run(source: &str) -> Vec<String> {
+    let compiled = compile(source, Options { tests: true, check_host: false });
+    let said: Vec<&str> = compiled.diagnostics.iter().map(|d| d.message.as_str()).collect();
+    let module = compiled.module.as_ref().unwrap_or_else(|| panic!("no module: {said:?}"));
+    let bytes = emit(module);
+    encantis_cli::validate(&bytes).expect("a valid module");
+    let (ran, failed) = encantis_cli::run_tests(&bytes).expect("the tests run");
+    encantis_cli::report("t.ents", source, &module.report, &ran, &failed)
+}
+
+/// The text of a plain build.
+fn plain(source: &str) -> String {
+    let compiled = compile(source, Options::default());
+    encantis_core::wasm::wat::print(compiled.module.as_ref().expect("a module"))
+}
+
+#[test]
+fn a_false_assert_of_a_test_says_its_line() {
+    let lines = run(concat!(
+        "func strip(n: u32) -> u32 => n * 2\n",
+        "test \"a square\" { assert strip(2) == 4 }\n",
+        "test \"rectangles\" {\n",
+        "  test \"no rows\" {\n",
+        "    assert strip(0) == 1\n",
+        "  }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        lines,
+        ["  pass: a square", "  FAIL: rectangles > no rows", "         t.ents:5: assert strip(0) == 1", "", "1 passed, 1 failed"]
+    );
+}
+
+#[test]
+fn an_assert_of_a_function_is_a_trap() {
+    let lines = run(concat!(
+        "func must(x: u32) -> u32 {\n",
+        "  assert x > 1\n",
+        "  return x\n",
+        "}\n",
+        "inline func first(x: u32) -> u32 {\n",
+        "  assert x > 1\n",
+        "  return x\n",
+        "}\n",
+        "test \"in a function\" { assert must(0) == 0 }\n",
+        "test \"in a body put in\" { assert first(0) == 0 }\n",
+    ));
+    assert_eq!(lines[0], "  FAIL: in a function");
+    assert!(lines[1].contains("unreachable"), "{}", lines[1]);
+    assert_eq!(lines[2..], ["  FAIL: in a body put in", "         t.ents:6: assert x > 1", "", "0 passed, 2 failed"]);
+}
+
+#[test]
+fn a_number_0_cast_to_a_plain_pointer_fails_at_the_cast() {
+    let source = concat!(
+        "func mk(x: u32) -> *u8 => x as *u8\n",
+        "func wide(x: u64) -> [*]u32 => x to [*]u32\n",
+        "test \"a cast of 0\" { let p = mk(0)  assert (p as u32) == 0 }\n",
+        "test \"a cast of 8\" { let p = mk(8)  assert (p as u32) == 8 }\n",
+        "test \"the low bits are 0\" { assert (wide(0x100000000) as u32) == 0 }\n",
+        "test \"a constant\" { assert ((16 as *u8) as u32) == 16 }\n",
+    );
+    assert_eq!(
+        run(source),
+        [
+            "  FAIL: a cast of 0",
+            "         t.ents:1: the cast to *u8 is not true: the value is 0: func mk(x: u32) -> *u8 => x as *u8",
+            "  pass: a cast of 8",
+            "  FAIL: the low bits are 0",
+            "         t.ents:2: the cast to [*]u32 is not true: the value is 0: func wide(x: u64) -> [*]u32 => x to [*]u32",
+            "  pass: a constant",
+            "",
+            "2 passed, 2 failed",
+        ]
+    );
+    // (a build that is no test build takes the program at its word)
+    let text = plain(source);
+    assert!(!text.contains("__cast_not_0") && !text.contains("__assert_fail"), "{text}");
+}
+
+#[test]
+fn a_read_of_a_global_that_is_not_set_fails_at_the_read() {
+    let source = concat!(
+        "type Rng = (state: u32)\n",
+        "global gen: *mut Rng\n",
+        "global heap: (len: u32, items: [*]mut u32)\n",
+        "global ends: [2]*Rng\n",
+        "data own: *mut Rng = mut (state: 1)\n",
+        "data cells: *mut [2]u32 = mut [5, 6]\n",
+        "func draw() -> u32 {\n",
+        "  gen.state = gen.state * 1103515245 + 12345\n",
+        "  return gen.state >> 16\n",
+        "}\n",
+        "func whole() -> u32 {\n",
+        "  let h = heap\n",
+        "  return h.len\n",
+        "}\n",
+        "test \"a draw before any generator\" { assert draw() == 0 }\n",
+        "test \"a part that is no pointer\" { assert heap.len == 0 }\n",
+        "test \"a part that is one\" { assert heap.items[0] == 5 }\n",
+        "test \"the whole\" { assert whole() == 0 }\n",
+        "test \"an element\" { assert ends[1].state == 1 }\n",
+        "test \"an assignment reads nothing\" {\n",
+        "  gen = own\n",
+        "  heap.items = cells as [*]mut u32\n",
+        "  ends = [own, own]\n",
+        "  assert draw() == 16838\n",
+        "  assert heap.items[1] == 6 && whole() == 0 && ends[1].state == gen.state\n",
+        "}\n",
+        "test \"what a test sets stays set\" { assert draw() > 0 }\n",
+    );
+    assert_eq!(
+        run(source),
+        [
+            "  FAIL: a draw before any generator",
+            "         t.ents:8: 'gen' is read before it is set: gen.state = gen.state * 1103515245 + 12345",
+            "  pass: a part that is no pointer",
+            "  FAIL: a part that is one",
+            "         t.ents:17: 'heap.items' is read before it is set: test \"a part that is one\" { assert heap.items[0] == 5 }",
+            "  FAIL: the whole",
+            "         t.ents:12: 'heap.items' is read before it is set: let h = heap",
+            "  FAIL: an element",
+            "         t.ents:19: 'ends[1]' is read before it is set: test \"an element\" { assert ends[1].state == 1 }",
+            "  pass: an assignment reads nothing",
+            "  pass: what a test sets stays set",
+            "",
+            "3 passed, 4 failed",
+        ]
+    );
+    let text = plain(source);
+    assert!(!text.contains("__assert_fail"), "{text}");
+}
+
+/// A cast to a range inside a literal that is laid out is checked as any
+/// cast is (issue 829 of the TypeScript compiler, which lays such a literal
+/// out unchecked): a constant is refused when the program is compiled, and
+/// a value that is known only once the data is placed, or where the program
+/// runs, fails at the cast in a test build. The report names the type the
+/// cast is written to, whatever type the literal's element is given to.
+#[test]
+fn a_cast_to_a_range_inside_a_literal_is_checked() {
+    let source = concat!(
+        "data buf = mut [0:u8; 12]\n",
+        "data cell = mut [0:u32]\n",
+        "func one() -> *[1]u32 => &[(8 as *u8) as u32#4]\n",
+        "func two(x: u32) -> *[2]u32 => &[x, (buf as u32) as u32#4]\n",
+        "func fits() -> *[1]u32 => &[(8 as *u8) as u32#9]\n",
+        "func stored(p: *mut [1]u32, x: u32) { p.* = [x as u32#4] }\n",
+        "test \"an address that was a number\" { assert one()[0] == 8 }\n",
+        "test \"the address of data\" { assert two(1)[1] > 4 }\n",
+        "test \"a cast that is true\" { assert fits()[0] == 8 }\n",
+        "test \"a literal that is stored\" {\n",
+        "  stored(cell, 3)\n",
+        "  assert cell[0] == 3\n",
+        "  stored(cell, 8)\n",
+        "}\n",
+    );
+    assert_eq!(
+        run(source),
+        [
+            "  FAIL: an address that was a number",
+            "         t.ents:3: the cast to u32#4 is not true: the value is 4 or more: func one() -> *[1]u32 => &[(8 as *u8) as u32#4]",
+            "  FAIL: the address of data",
+            "         t.ents:4: the cast to u32#4 is not true: the value is 4 or more: func two(x: u32) -> *[2]u32 => &[x, (buf as u32) as u32#4]",
+            "  pass: a cast that is true",
+            "  FAIL: a literal that is stored",
+            "         t.ents:6: the cast to u32#4 is not true: the value is 4 or more: func stored(p: *mut [1]u32, x: u32) { p.* = [x as u32#4] }",
+            "",
+            "1 passed, 3 failed",
+        ]
+    );
+    let compiled = compile("func f() -> *[1]u32 => &[9 as u32#4]\n", Options { tests: true, check_host: false });
+    let said: Vec<&str> = compiled.diagnostics.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(said, ["cannot cast 9 to u32#4: it is 9, not below 4"]);
+    // A plain build checks nothing
+    let text = plain(source);
+    assert!(!text.contains("unreachable") && !text.contains("(import"), "{text}");
+}
+
+/// What this compiler proves and the TypeScript compiler does not
+/// (docs/design/rust-compiler.md, the range proofs' differences on
+/// purpose): each of these is accepted here, and runs right.
+#[test]
+fn what_is_proven_here_alone_runs_right() {
+    let source = concat!(
+        "data buf = mut [1:u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]\n",
+        "data one = mut [9:u8]\n",
+        "data cell = mut (at: 3:u32)\n",
+        "func cast(x: u32) -> u8 {\n",
+        "  let j = x as u32#12\n",
+        "  return buf[x] + buf[j]\n",
+        "}\n",
+        "func difference(x: u32, y: u32) -> u8 {\n",
+        "  assert y <= 11 && x - 1 <= y\n",
+        "  return buf[x - 1]\n",
+        "}\n",
+        "func count(n: u32) -> u32 {\n",
+        "  return 0 when n > 12\n",
+        "  let total: u32 = 0\n",
+        "  for i in n {\n",
+        "    total += buf[i]\n",
+        "    n += 100\n",
+        "  }\n",
+        "  return total\n",
+        "}\n",
+        "func index(s: []u8, t: []u8) -> u8 {\n",
+        "  func h() -> u32#4 {\n",
+        "    s = t\n",
+        "    return 3\n",
+        "  }\n",
+        "  assert s.len >= 4\n",
+        "  return s[h()]\n",
+        "}\n",
+        "func bound(s: []u8, t: []u8) -> u32 {\n",
+        "  func h() -> u32#4 {\n",
+        "    s = t\n",
+        "    return 3\n",
+        "  }\n",
+        "  assert s.len >= 4\n",
+        "  let r = s[..h()]\n",
+        "  return r.len\n",
+        "}\n",
+        "func value(x: u32) -> u8 {\n",
+        "  let n = (if x < 12 { [1:u8, 2] } else { return 0 }).len\n",
+        "  return buf[x] + n as u8\n",
+        "}\n",
+        "func chain(s: []u8, q: *[1]u32) -> u8 {\n",
+        "  return 0 when s.len > 12\n",
+        "  return 0 when q[0] >= s.len\n",
+        "  return buf[q[0]]\n",
+        "}\n",
+        "global seen: u32 = 0\n",
+        "func keep(v: u8) { seen += v as u32 }\n",
+        "func deferred(q: *[1]u32) {\n",
+        "  return when q[0] >= 12\n",
+        "  defer keep(buf[q[0]])\n",
+        "}\n",
+        "func names(q: *[1]u32, y: u32) -> u8 {\n",
+        "  let held = (q, y)\n",
+        "  return 0 when held.0[0] >= 12\n",
+        "  return buf[q[0]]\n",
+        "}\n",
+        "func twice(y: u32) -> u8 {\n",
+        "  let pair = (y, 0:u32)\n",
+        "  return 0 when pair.0 >= 12\n",
+        "  return buf[y]\n",
+        "}\n",
+        "func read(q: *mut (at: u32), y: u32) -> u8 {\n",
+        "  return 0 when q.at >= 12\n",
+        "  y = q.at\n",
+        "  q.at = 40\n",
+        "  return buf[y]\n",
+        "}\n",
+        "type P = (a: u32, b: u32)\n",
+        "func taken(x: u32) -> u8 {\n",
+        "  let p = P(x & 3, x)\n",
+        "  let (a: i, b: t) = p\n",
+        "  return buf[i]\n",
+        "}\n",
+        "func given(x: u32, y: u32) -> u8 {\n",
+        "  let k: u32 = y & 7\n",
+        "  x = k\n",
+        "  return buf[x]\n",
+        "}\n",
+        "func counted() -> u32 {\n",
+        "  let n = 8:u32\n",
+        "  let total: u32 = 0\n",
+        "  for i in n { total += buf[i] }\n",
+        "  return total\n",
+        "}\n",
+        "test \"a cast to a range is of the value\" { assert cast(3) == 8 }\n",
+        "test \"a difference that was compared\" { assert difference(4, 11) == 4 }\n",
+        "test \"a count that the body changes\" { assert count(12) == 78 }\n",
+        "test \"an index that assigns the slice\" { assert index(buf, one) == 4 }\n",
+        "test \"a bound that assigns the slice\" { assert bound(buf, one) == 3 }\n",
+        "test \"an if that leaves, in a value\" { assert value(3) == 6 && value(40) == 0 }\n",
+        "test \"below a length that is at most the array's\" { assert chain(buf[0..8], &[3]) == 4 && chain(buf[0..2], &[3]) == 0 }\n",
+        "test \"one place under two names\" { assert names(&[3], 0) == 4 && names(&[40], 0) == 0 }\n",
+        "test \"one value under two names\" { assert twice(3) == 4 && twice(40) == 0 }\n",
+        "test \"a deferred read of memory that nothing stores to after it\" {\n",
+        "  deferred(&[3])\n",
+        "  deferred(&[40])\n",
+        "  assert seen == 4\n",
+        "}\n",
+        "test \"an assignment gives what memory held\" {\n",
+        "  assert read(cell, 0) == 4 && cell.at == 40 && read(cell, 0) == 0\n",
+        "}\n",
+        "test \"a pattern takes what a variable holds\" { assert taken(15) == 4 }\n",
+        "test \"an assignment gives the value, with its range\" { assert given(40, 13) == 6 }\n",
+        "test \"a count that is a variable given a number\" { assert counted() == 36 }\n",
+    );
+    assert_eq!(
+        run(source),
+        [
+            "  pass: a cast to a range is of the value",
+            "  pass: a difference that was compared",
+            "  pass: a count that the body changes",
+            "  pass: an index that assigns the slice",
+            "  pass: a bound that assigns the slice",
+            "  pass: an if that leaves, in a value",
+            "  pass: below a length that is at most the array's",
+            "  pass: one place under two names",
+            "  pass: one value under two names",
+            "  pass: a deferred read of memory that nothing stores to after it",
+            "  pass: an assignment gives what memory held",
+            "  pass: a pattern takes what a variable holds",
+            "  pass: an assignment gives the value, with its range",
+            "  pass: a count that is a variable given a number",
+            "",
+            "14 passed, 0 failed",
+        ]
+    );
+}

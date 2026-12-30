@@ -20,8 +20,8 @@ use std::collections::{HashMap, HashSet};
 use super::check::{Assigned, Binding, Checker, Named, Scope, Symbol, TypeState};
 use super::consts::Const;
 use super::expr::Taken;
-use super::hir::{Expr, ExprKind, LocalId, Place, Stmt, Ty};
-use super::types::{Field, TyId, TyKind, Variant};
+use super::hir::{Expr, ExprKind, Init, LocalId, Place, Stmt, Ty};
+use super::types::{Field, TyId, TyKind, ValType, Variant};
 use super::values::{is_place, spoken, spoken_with, Given, GivenValue};
 use crate::span::Span;
 use crate::syntax::ast::{self, BinOp, Cond, ExprId, LetPatternElem, LetPatternKind};
@@ -97,22 +97,18 @@ impl<'a> Checker<'a> {
             for field in &variant.fields {
                 // (what lies in memory waits for it, and says so of the payload)
                 let written = self.ast.ty(field.ty);
-                let waits = match &written.kind {
-                    ast::TypeKind::Pointer { .. } | ast::TypeKind::ManyPointer { .. } => Some("a pointer in an enum's payload"),
-                    ast::TypeKind::Slice { .. } => Some("a slice in an enum's payload"),
+                let mut ty = match &written.kind {
                     // (an optional of a name says what the name is)
                     ast::TypeKind::Optional(of) if !matches!(self.ast.ty(*of).kind, ast::TypeKind::Named(_)) => {
-                        Some("an optional in an enum's payload")
-                    }
-                    _ => None,
-                };
-                let ty = match waits {
-                    Some(what) => {
-                        self.unsupported(written.span, what);
+                        self.unsupported(written.span, "an optional in an enum's payload");
                         TyId::ERROR
                     }
-                    None => self.resolve_type(field.ty),
+                    _ => self.resolve_type(field.ty),
                 };
+                if self.types().holds_address(ty) {
+                    self.unsupported(written.span, "an address in an enum's payload");
+                    ty = TyId::ERROR;
+                }
                 refused |= ty == TyId::ERROR;
                 fields.push(Field { name: field.name.as_ref().map(|n| n.text.clone()), ty });
             }
@@ -238,19 +234,24 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The constants of a value of an enum, one for each register: the
-    /// tag, each register of the payload as the bits its slot holds, and
-    /// zeros for the slots the payload does not reach.
-    pub fn variant_constants(&self, ty: TyId, index: u32, payload: Vec<Const>, out: &mut Vec<Const>) {
+    /// The values a global of an enum starts with, one for each register:
+    /// the tag, each register of the payload as the bits its slot holds,
+    /// and zeros for the slots the payload does not reach.
+    pub fn variant_values(&self, ty: TyId, index: u32, payload: Vec<Init>, out: &mut Vec<Init>) {
         let types = self.types();
-        out.push(Const::Int(index.into()));
+        out.push(Init::Const(Const::Int(index.into())));
         let registers = types.variant_registers(ty, index as usize);
         let slots = types.slots(ty);
-        for (value, (own, slot)) in payload.iter().zip(&registers) {
-            out.push(super::consts::in_slot(value, *own, *slot));
+        for (value, (own, slot)) in payload.into_iter().zip(&registers) {
+            out.push(match value {
+                Init::Const(value) => Init::Const(super::consts::in_slot(&value, *own, *slot)),
+                // (an address is an unsigned number of 32 bits)
+                Init::Address(id, more) if *slot == ValType::I64 => Init::Wide(id, more, false),
+                value => value,
+            });
         }
         for slot in &slots[registers.len().min(slots.len())..] {
-            out.push(super::consts::zero_of(*slot));
+            out.push(Init::Const(super::consts::zero_of(*slot)));
         }
     }
 
@@ -316,17 +317,22 @@ impl<'a> Checker<'a> {
     /// which only a pointer or a slice may be (reference 2.5). No value
     /// held in registers has anything to check.
     fn let_name(&mut self, name: Option<&ast::Name>, written: ExprId, at: u32, word: &'static str) -> Arm {
-        let value = self.infer(written);
+        let value = match super::check::ungrouped(self.ast, written) {
+            // (an element that may not be there is one of a slice or of an
+            // array behind a pointer, and so is a range)
+            ast::ExprKind::Index { .. } | ast::ExprKind::Range { .. } | ast::ExprKind::Unary { op: ast::UnOp::Ref, .. } => {
+                let span = self.ast.expr(written).span;
+                self.unsupported(span, "if let with an index");
+                Expr::error(span)
+            }
+            _ => self.infer(written),
+        };
         let value = self.defaulted(value, Taken::Nothing);
         let _ = self.take_branches();
         let after = self.state.clone();
         let span = value.span;
         let ty = value.ty();
-        if ty != TyId::ERROR && matches!(super::check::ungrouped(self.ast, written), ast::ExprKind::Index { .. }) {
-            // (an element that may not be there is one of a slice or of an
-            // array behind a pointer)
-            self.unsupported(span, "if let with an index");
-        } else if ty != TyId::ERROR {
+        if ty != TyId::ERROR {
             let hint = match self.types().variants(ty) {
                 // An enum is taken apart by its variants: a name alone binds no one
                 Some(variants) => {

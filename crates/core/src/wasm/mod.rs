@@ -15,6 +15,46 @@ pub struct Module {
     pub funcs: Vec<Func>,
     pub globals: Vec<Global>,
     pub exports: Vec<Export>,
+    /// The data segments, in the order of their addresses
+    pub data: Vec<Data>,
+    /// Of a test build: what its runner says of it, which is no part of
+    /// its bytes
+    pub report: Report,
+}
+
+/// What the runner of a test build needs to say what failed (reference
+/// 12.5): the tests by the names they are exported under, with their names
+/// as they are written, and what each negative number given to
+/// `test.__assert_fail` stands for, the first for -1.
+#[derive(Debug, Default)]
+pub struct Report {
+    pub tests: Vec<(String, String)>,
+    pub sites: Vec<Site>,
+}
+
+/// A place where a test build checks what the program is trusted with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Site {
+    /// Where it is in the source
+    pub offset: u32,
+    pub fault: Fault,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fault {
+    /// A plain pointer of a global declared with no value is read before
+    /// it is set: the global, or the part of it
+    Unset(String),
+    /// A cast is not true: its type, and the bound its value is not
+    /// below, or none where the value is 0
+    Cast { ty: String, below: Option<u64> },
+}
+
+/// Bytes that are in memory when the module starts, from `offset` on.
+#[derive(Debug)]
+pub struct Data {
+    pub offset: u32,
+    pub bytes: Vec<u8>,
 }
 
 #[derive(Debug)]
@@ -87,6 +127,12 @@ pub enum Instr {
     /// operands are what the instructions before it left.
     Op(Op, Vec<Instr>),
     Call(u32, Vec<Instr>),
+    /// A load or a store, `offset` bytes on from its address, with its
+    /// operands: the address, and for a store the value. With none
+    /// written, they are what the instructions before it left.
+    Mem(MemOp, u32, Vec<Instr>),
+    /// `memory.copy` of (to, from, bytes), `memory.fill` of (to, byte, bytes)
+    Bulk(BulkOp, Vec<Instr>),
     /// Drops what the instruction before it left
     Drop,
     Block {
@@ -190,7 +236,108 @@ ops! {
     F32ReinterpretI32 "f32.reinterpret_i32", F64ReinterpretI64 "f64.reinterpret_i64",
 }
 
+/// The loads and stores, under wasm's names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemOp {
+    I32Load,
+    I64Load,
+    F32Load,
+    F64Load,
+    I32Load8S,
+    I32Load8U,
+    I32Load16S,
+    I32Load16U,
+    I64Load8S,
+    I64Load8U,
+    I64Load16S,
+    I64Load16U,
+    I64Load32S,
+    I64Load32U,
+    I32Store,
+    I64Store,
+    F32Store,
+    F64Store,
+    I32Store8,
+    I32Store16,
+    I64Store8,
+    I64Store16,
+    I64Store32,
+}
+
+impl MemOp {
+    pub fn text(self) -> &'static str {
+        match self {
+            MemOp::I32Load => "i32.load",
+            MemOp::I64Load => "i64.load",
+            MemOp::F32Load => "f32.load",
+            MemOp::F64Load => "f64.load",
+            MemOp::I32Load8S => "i32.load8_s",
+            MemOp::I32Load8U => "i32.load8_u",
+            MemOp::I32Load16S => "i32.load16_s",
+            MemOp::I32Load16U => "i32.load16_u",
+            MemOp::I64Load8S => "i64.load8_s",
+            MemOp::I64Load8U => "i64.load8_u",
+            MemOp::I64Load16S => "i64.load16_s",
+            MemOp::I64Load16U => "i64.load16_u",
+            MemOp::I64Load32S => "i64.load32_s",
+            MemOp::I64Load32U => "i64.load32_u",
+            MemOp::I32Store => "i32.store",
+            MemOp::I64Store => "i64.store",
+            MemOp::F32Store => "f32.store",
+            MemOp::F64Store => "f64.store",
+            MemOp::I32Store8 => "i32.store8",
+            MemOp::I32Store16 => "i32.store16",
+            MemOp::I64Store8 => "i64.store8",
+            MemOp::I64Store16 => "i64.store16",
+            MemOp::I64Store32 => "i64.store32",
+        }
+    }
+
+    /// The bytes it reads or writes, as a power of two: its alignment.
+    pub fn log2_bytes(self) -> u32 {
+        match self {
+            MemOp::I32Load8S | MemOp::I32Load8U | MemOp::I64Load8S | MemOp::I64Load8U | MemOp::I32Store8 | MemOp::I64Store8 => 0,
+            MemOp::I32Load16S | MemOp::I32Load16U | MemOp::I64Load16S | MemOp::I64Load16U | MemOp::I32Store16 | MemOp::I64Store16 => 1,
+            MemOp::I32Load
+            | MemOp::F32Load
+            | MemOp::I64Load32S
+            | MemOp::I64Load32U
+            | MemOp::I32Store
+            | MemOp::F32Store
+            | MemOp::I64Store32 => 2,
+            MemOp::I64Load | MemOp::F64Load | MemOp::I64Store | MemOp::F64Store => 3,
+        }
+    }
+
+    pub fn is_store(self) -> bool {
+        matches!(
+            self,
+            MemOp::I32Store
+                | MemOp::I64Store
+                | MemOp::F32Store
+                | MemOp::F64Store
+                | MemOp::I32Store8
+                | MemOp::I32Store16
+                | MemOp::I64Store8
+                | MemOp::I64Store16
+                | MemOp::I64Store32
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BulkOp {
+    Copy,
+    Fill,
+}
+
 impl Instr {
+    pub fn load(op: MemOp, offset: u32, address: Instr) -> Instr {
+        Instr::Mem(op, offset, vec![address])
+    }
+    pub fn store(op: MemOp, offset: u32, address: Instr, value: Instr) -> Instr {
+        Instr::Mem(op, offset, vec![address, value])
+    }
     pub fn op1(op: Op, a: Instr) -> Instr {
         Instr::Op(op, vec![a])
     }
@@ -218,7 +365,7 @@ impl Instr {
         };
         match self {
             Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => a.walk(visit),
-            Instr::Op(_, args) | Instr::Call(_, args) => all(args, visit),
+            Instr::Op(_, args) | Instr::Call(_, args) | Instr::Mem(_, _, args) | Instr::Bulk(_, args) => all(args, visit),
             Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(_, body) | Instr::Beside(body) => all(body, visit),
             Instr::If { cond, then, otherwise, .. } => {
                 cond.walk(visit);
@@ -261,7 +408,7 @@ impl Instr {
                 a.renumber(to);
             }
             Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => a.renumber(to),
-            Instr::Op(_, args) | Instr::Call(_, args) => all(args),
+            Instr::Op(_, args) | Instr::Call(_, args) | Instr::Mem(_, _, args) | Instr::Bulk(_, args) => all(args),
             Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(_, body) | Instr::Beside(body) => all(body),
             Instr::If { cond, then, otherwise, .. } => {
                 cond.renumber(to);

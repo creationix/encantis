@@ -4,7 +4,7 @@
 
 use wasm_encoder as we;
 
-use super::{ExportKind, Func, Instr, Module, ValType};
+use super::{BulkOp, ExportKind, Func, Instr, MemOp, Module, ValType};
 
 fn val(ty: ValType) -> we::ValType {
     match ty {
@@ -113,6 +113,14 @@ pub fn emit(module: &Module) -> Vec<u8> {
         }
         out.section(&code);
     }
+
+    if !module.data.is_empty() {
+        let mut data = we::DataSection::new();
+        for segment in &module.data {
+            data.active(0, &we::ConstExpr::i32_const(segment.offset as i32), segment.bytes.iter().copied());
+        }
+        out.section(&data);
+    }
     out.finish()
 }
 
@@ -193,6 +201,46 @@ fn write<'a>(w: &mut Writer<'_, 'a>, instr: &'a Instr) {
                 write(w, arg);
             }
             w.out.instruction(&I::Call(*func));
+        }
+        Instr::Mem(op, offset, operands) => {
+            for operand in operands {
+                write(w, operand);
+            }
+            let arg = we::MemArg { offset: *offset as u64, align: op.log2_bytes(), target: we::MemArgTarget::Memory(0), ordering: None };
+            w.out.instruction(&match op {
+                MemOp::I32Load => I::I32Load(arg),
+                MemOp::I64Load => I::I64Load(arg),
+                MemOp::F32Load => I::F32Load(arg),
+                MemOp::F64Load => I::F64Load(arg),
+                MemOp::I32Load8S => I::I32Load8S(arg),
+                MemOp::I32Load8U => I::I32Load8U(arg),
+                MemOp::I32Load16S => I::I32Load16S(arg),
+                MemOp::I32Load16U => I::I32Load16U(arg),
+                MemOp::I64Load8S => I::I64Load8S(arg),
+                MemOp::I64Load8U => I::I64Load8U(arg),
+                MemOp::I64Load16S => I::I64Load16S(arg),
+                MemOp::I64Load16U => I::I64Load16U(arg),
+                MemOp::I64Load32S => I::I64Load32S(arg),
+                MemOp::I64Load32U => I::I64Load32U(arg),
+                MemOp::I32Store => I::I32Store(arg),
+                MemOp::I64Store => I::I64Store(arg),
+                MemOp::F32Store => I::F32Store(arg),
+                MemOp::F64Store => I::F64Store(arg),
+                MemOp::I32Store8 => I::I32Store8(arg),
+                MemOp::I32Store16 => I::I32Store16(arg),
+                MemOp::I64Store8 => I::I64Store8(arg),
+                MemOp::I64Store16 => I::I64Store16(arg),
+                MemOp::I64Store32 => I::I64Store32(arg),
+            });
+        }
+        Instr::Bulk(op, operands) => {
+            for operand in operands {
+                write(w, operand);
+            }
+            w.out.instruction(&match op {
+                BulkOp::Copy => I::MemoryCopy { src_mem: 0, dst_mem: 0 },
+                BulkOp::Fill => I::MemoryFill(0),
+            });
         }
         Instr::Drop => drop(w.out.instruction(&I::Drop)),
         Instr::Block { label, result, body } => {

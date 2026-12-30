@@ -6,11 +6,18 @@ pub mod check;
 pub mod consts;
 mod enums;
 mod expr;
+mod flow;
+mod hints;
 pub mod hir;
+mod memory;
 mod nested;
 mod optionals;
+mod proof;
+mod reads;
 mod size;
+mod sums;
 pub mod types;
 mod values;
+mod writes;
 
 pub use check::{check, Checked, Options, MAX_PUT_IN, MAX_TAKEN_IN, PUT_IN};

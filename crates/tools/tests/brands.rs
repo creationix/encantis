@@ -3,7 +3,7 @@
 use encantis_tools::run::{bytes_of, run_tests};
 
 fn built(source: &str) -> Vec<u8> {
-    bytes_of(source, true).expect("it is built")
+    bytes_of(source, true, false).expect("it is built")
 }
 
 /// A brand is checked and then gone: a program with brands is the bytes
@@ -49,7 +49,7 @@ fn a_program_with_brands_is_the_bytes_of_the_program_without() {
     let plain = program("", "", "", "", "", "");
     // (a test build writes where each assert is, so the module without
     // its tests is compared, and the tests are run)
-    let module = |source: &str| bytes_of(source, false).expect("it is built");
+    let module = |source: &str| bytes_of(source, false, false).expect("it is built");
     assert_eq!(module(&branded), module(&plain));
     assert_eq!(run_tests(&built(&branded)), Ok(1));
     // (and each brand alone)

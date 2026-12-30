@@ -56,7 +56,7 @@ impl<'a> Checker<'a> {
     /// An operand as a hint writes it before ` as T`: a name or a field of
     /// one as it is, without the parentheses around it, and anything else
     /// in one pair of them.
-    fn operand(&self, span: Span) -> String {
+    fn read_before_as(&self, span: Span) -> String {
         as_operand(super::expr::ungrouped_span(self.source, span).text(self.source))
     }
 
@@ -101,7 +101,7 @@ impl<'a> Checker<'a> {
         let of = types.bare(brand);
         let scalar = |ty: TyId| types.is_number(ty) || types.is_bool(ty);
         if scalar(from) && scalar(of) {
-            return match cast_rule(types, types.bare(from), of, ast::Conversion::As, "") {
+            return match cast_rule(types, types.bare(from), of, of, ast::Conversion::As, "") {
                 Ok(_) => Some("as"),
                 Err(_) if types.is_number(from) && types.is_number(of) => Some("to"),
                 Err(_) => None,
@@ -195,7 +195,7 @@ impl<'a> Checker<'a> {
         let (brand_a, brand_b) = (self.brand_ty(&a.ty), self.brand_ty(&b.ty));
         if !op.is_comparison() {
             let branded = if brand_a.is_some() { &a } else { &b };
-            let (written, of, brand) = (self.operand(branded.span), self.shown_of(branded.ty()), self.show(branded.ty()));
+            let (written, of, brand) = (self.read_before_as(branded.span), self.shown_of(branded.ty()), self.show(branded.ty()));
             self.error(
                 span.start,
                 format!(
@@ -249,7 +249,7 @@ impl<'a> Checker<'a> {
             return refused;
         }
         // A typed value of another type: how one of the brand is made of it
-        let written = self.operand(other.span);
+        let written = self.read_before_as(other.span);
         let hint = match self.made_by(other.ty(), brand) {
             Some("as") => format!("; {written} as {} makes one", self.show(brand)),
             Some(_) => {
@@ -283,7 +283,7 @@ impl<'a> Checker<'a> {
     /// `n <<= r` of a brand `r`: a count is computed with.
     pub fn brand_count_of_shift(&mut self, op: BinOp, target: &Expr, value: &Expr, span: Span) {
         let (left, right) = (self.show_ty(&target.ty), self.show_ty(&value.ty));
-        let (written, of) = (self.operand(value.span), self.shown_of(value.ty()));
+        let (written, of) = (self.read_before_as(value.span), self.shown_of(value.ty()));
         self.error(
             span.start,
             format!("'{}=' cannot be applied to {left} and {right}: {COMPUTED}; {written} as {of} reads it as a number", op.text()),
@@ -294,7 +294,7 @@ impl<'a> Checker<'a> {
     /// condition, a brand of `bool` neither, and a comparison tests it.
     pub fn brand_tested(&self, value: &Expr) -> String {
         match self.brand_ty(&value.ty) {
-            Some(_) => format!(": a brand is compared, never tested; {} == true tests it", self.operand(value.span)),
+            Some(_) => format!(": a brand is compared, never tested; {} == true tests it", self.read_before_as(value.span)),
             None => String::new(),
         }
     }
@@ -307,7 +307,7 @@ impl<'a> Checker<'a> {
         let first = values.iter().position(|v| self.brand_ty(&v.ty).is_some()).unwrap_or(0);
         let brand = values[first].ty();
         if !matches!(builtin, Builtin::Min | Builtin::Max) {
-            let (written, of, shown) = (self.operand(values[first].span), self.shown_of(brand), self.show(brand));
+            let (written, of, shown) = (self.read_before_as(values[first].span), self.shown_of(brand), self.show(brand));
             self.error(
                 values[first].span.start,
                 format!("{name} cannot be applied to {shown}: {COMPUTED}; {written} as {of} reads it as a number"),
@@ -367,7 +367,7 @@ impl<'a> Checker<'a> {
     /// whatever its value. Whether it was one, and is said.
     pub fn brand_number(&mut self, what: &str, value: &Expr, at: u32) -> bool {
         let Some(_) = self.brand_ty(&value.ty) else { return false };
-        let (shown, written, of) = (self.show_ty(&value.ty), self.operand(value.span), self.shown_of(value.ty()));
+        let (shown, written, of) = (self.show_ty(&value.ty), self.read_before_as(value.span), self.shown_of(value.ty()));
         self.error(at, format!("{what} must be a number, not {shown}: {written} as {of} reads it as one"));
         true
     }
@@ -380,7 +380,7 @@ impl<'a> Checker<'a> {
         if !matches!(self.types().int(brand), Some((bits, _)) if bits <= 32) {
             return false;
         }
-        let (shown, written, of) = (self.show_ty(&index.ty), self.operand(index.span), self.shown_of(index.ty()));
+        let (shown, written, of) = (self.show_ty(&index.ty), self.read_before_as(index.span), self.shown_of(index.ty()));
         self.error(at, format!("{shown} indexes only a table that claims it, [{shown}]T: {written} as {of} reads it as a number"));
         true
     }
@@ -439,7 +439,7 @@ impl<'a> Checker<'a> {
         // cast of a module would else walk the module)
         let operand = value.span;
         let long = super::expr::shown(operand.text(self.source)).is_empty();
-        Ok(match cast_rule(types, held_from, held_to, how, "") {
+        Ok(match cast_rule(types, held_from, held_to, held_to, how, "") {
             Ok(Some(_)) if held_from == held_to => {
                 value.ty = is(to);
                 value.span = span;
@@ -514,7 +514,8 @@ impl<'a> Checker<'a> {
                 if let Ty::Is(from) = value.ty {
                     let types = self.types();
                     let number = types.is_number(from) || types.is_bool(from);
-                    if number && cast_rule(types, types.bare(from), types.bare(ty), ast::Conversion::As, "").is_err() {
+                    let bare = types.bare(ty);
+                    if number && cast_rule(types, types.bare(from), bare, bare, ast::Conversion::As, "").is_err() {
                         how = "to";
                     }
                 }

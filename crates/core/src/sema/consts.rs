@@ -372,6 +372,7 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
             _ => None,
         },
         ExprKind::Convert(how, a) => convert(*how, &value(a)?, a.ty(), e.ty()),
+        ExprKind::Promised { value: of, .. } => value(of),
         // (these pick one of their operands, or its sign: nothing is rounded)
         ExprKind::Builtin(builtin @ (Builtin::Min | Builtin::Max), operands) => match (value(&operands[0])?, value(&operands[1])?) {
             (Const::Int(x), Const::Int(y)) => Some(Const::Int(if (*builtin == Builtin::Min) == (x < y) { x } else { y })),
@@ -390,8 +391,10 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
             _ => None,
         },
         // A part of a literal of numbers alone is its number where the
-        // tree is made; what is left runs, or is no one number
-        ExprKind::Part { .. } | ExprKind::After(..) | ExprKind::Tuple { .. } | ExprKind::Repeat(..) => None,
+        // tree is made; the length of data, or of a range of it, is known
+        // with nothing to run; what is left runs, or is no one number
+        ExprKind::Part { .. } | ExprKind::After(..) => e.number(),
+        ExprKind::Tuple { .. } | ExprKind::Repeat(..) => None,
         ExprKind::Error | ExprKind::AtFloat | ExprKind::Local(_) | ExprKind::Global(_) => None,
         ExprKind::Call(..) | ExprKind::Builtin(..) | ExprKind::If { .. } => None,
         // (a value of an enum is no number, and its tag is read where it runs)
@@ -403,6 +406,15 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
         | ExprKind::Compare(..)
         | ExprKind::And(..)
         | ExprKind::Or(..) => None,
+        // (an address, and what lies at one, is known where the program runs)
+        ExprKind::At { .. }
+        | ExprKind::Move { .. }
+        | ExprKind::Checked { .. }
+        | ExprKind::Range { .. }
+        | ExprKind::Offset { .. }
+        | ExprKind::Data(_)
+        | ExprKind::Cell { .. }
+        | ExprKind::Stored => None,
     }
 }
 

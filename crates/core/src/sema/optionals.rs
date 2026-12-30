@@ -19,7 +19,6 @@
 //! expression is inferred: it has no type of its own to infer.
 
 use super::check::{Checker, Symbol, TypeState};
-use super::expr::Taken;
 use super::hir::{Expr, ExprKind, Ty};
 use super::types::TyId;
 use crate::span::Span;
@@ -105,31 +104,5 @@ impl<'a> Checker<'a> {
         let (a, b) = if left.is_some() { ("none", shown.as_str()) } else { (shown.as_str(), "none") };
         self.error(span.start, format!("'{}' cannot be applied to {a} and {b}: {shown} is no optional, and is never none", op.text()));
         refused
-    }
-
-    /// `x ?? y`: the value of an optional, or `y` where it is none. `y` is
-    /// held to the type of `x`. Of an `x` that is no optional it is `x`,
-    /// once that is said.
-    pub fn coalesce(&mut self, lhs: ExprId, rhs: ExprId, span: Span) -> Expr {
-        // (an index that is checked where it runs is one into memory)
-        if matches!(super::check::ungrouped(self.ast, lhs), ast::ExprKind::Index { .. }) {
-            self.unsupported(span, "?? on an index");
-            return Expr::error(span);
-        }
-        let value = self.infer(lhs);
-        if value.is_error() {
-            self.infer(rhs);
-            return Expr::error(span);
-        }
-        self.error(span.start, "?? requires an optional expression or bounds-checked index");
-        let mut value = self.defaulted(value, Taken::Nothing);
-        if !value.is_error() {
-            let fallback = self.check_to(rhs, value.ty(), "");
-            if fallback.is_error() {
-                return Expr::error(span);
-            }
-        }
-        value.span = span;
-        value
     }
 }

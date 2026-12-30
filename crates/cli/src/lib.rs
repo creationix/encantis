@@ -2,16 +2,59 @@
 //! and run its tests.
 
 use encantis_core::lower::ASSERT_FAIL;
+use encantis_core::span::LineIndex;
+use encantis_core::wasm::{Fault, Report};
 
 /// A test of a test build that failed.
 #[derive(Debug)]
 pub struct Failure {
     /// The export, `test:` and the name
     pub test: String,
-    /// The offset of the `assert` that was false, if one was
-    pub assert: Option<u32>,
-    /// What the engine said, where no assert was false: a trap
+    /// What the build said of it before it trapped, if it did: the offset
+    /// of the `assert` of the test that was false, or a negative number,
+    /// which is a place of the build's list (`Report::sites`)
+    pub at: Option<i32>,
+    /// What the engine said, where the build said nothing: a trap
     pub trap: String,
+}
+
+/// What a run of a file's tests says (reference 12.5): a line for each
+/// test, under a failed one where it failed and why, and how many passed.
+pub fn report(file: &str, source: &str, build: &Report, ran: &[String], failed: &[Failure]) -> Vec<String> {
+    let index = LineIndex::new(source);
+    let line_of = |offset: u32| {
+        let (line, _) = index.line_col(source, offset);
+        (line, index.line_text(source, line).unwrap_or("").trim())
+    };
+    let mut lines = Vec::new();
+    for export in ran {
+        let title = build.tests.iter().find(|(name, _)| name == export).map_or(export.trim_start_matches("test:"), |(_, title)| title);
+        let Some(failure) = failed.iter().find(|failure| &failure.test == export) else {
+            lines.push(format!("  pass: {title}"));
+            continue;
+        };
+        lines.push(format!("  FAIL: {title}"));
+        let site = failure.at.filter(|at| *at < 0).and_then(|at| build.sites.get((-(at as i64) - 1) as usize));
+        lines.push(match (failure.at, site) {
+            (_, Some(site)) => {
+                let (line, text) = line_of(site.offset);
+                let said = match &site.fault {
+                    Fault::Unset(name) => format!("'{name}' is read before it is set"),
+                    Fault::Cast { ty, below: None } => format!("the cast to {ty} is not true: the value is 0"),
+                    Fault::Cast { ty, below: Some(bound) } => format!("the cast to {ty} is not true: the value is {bound} or more"),
+                };
+                format!("         {file}:{line}: {said}: {text}")
+            }
+            (Some(offset), None) if offset >= 0 => {
+                let (line, text) = line_of(offset as u32);
+                format!("         {file}:{line}: {text}")
+            }
+            _ => format!("         {}", failure.trap),
+        });
+    }
+    lines.push(String::new());
+    lines.push(format!("{} passed, {} failed", ran.len() - failed.len(), failed.len()));
+    lines
 }
 
 /// Whether the bytes are a wasm module an engine of WebAssembly 2.0 takes.
@@ -44,12 +87,12 @@ pub fn run_tests(bytes: &[u8]) -> Result<(Vec<String>, Vec<Failure>), String> {
     let module = Module::new(&engine, bytes).map_err(|e| format!("the engine refuses the module: {e}"))?;
     let tests: Vec<String> = module.exports().filter(|e| e.name().starts_with("test:")).map(|e| e.name().to_string()).collect();
     let mut failures = Vec::new();
-    let mut store: Store<Option<u32>> = Store::new(&engine, None);
+    let mut store: Store<Option<i32>> = Store::new(&engine, None);
     store.set_fuel(2_000_000_000).map_err(|e| e.to_string())?;
-    let mut linker: Linker<Option<u32>> = Linker::new(&engine);
+    let mut linker: Linker<Option<i32>> = Linker::new(&engine);
     linker
-        .func_wrap("test", ASSERT_FAIL, |mut caller: Caller<'_, Option<u32>>, offset: i32| {
-            *caller.data_mut() = Some(offset as u32);
+        .func_wrap("test", ASSERT_FAIL, |mut caller: Caller<'_, Option<i32>>, at: i32| {
+            *caller.data_mut() = Some(at);
         })
         .map_err(|e| e.to_string())?;
     let instance = linker.instantiate(&mut store, &module).map_err(|e| format!("cannot instantiate: {e}"))?;
@@ -59,7 +102,7 @@ pub fn run_tests(bytes: &[u8]) -> Result<(Vec<String>, Vec<Failure>), String> {
         store.set_fuel(2_000_000_000).map_err(|e| e.to_string())?;
         if let Err(trap) = func.call(&mut store, &[], &mut []) {
             let trap = format!("{trap:#}").lines().last().unwrap_or("").trim().to_string();
-            failures.push(Failure { test: name.clone(), assert: *store.data(), trap });
+            failures.push(Failure { test: name.clone(), at: *store.data(), trap });
         }
     }
     Ok((tests, failures))

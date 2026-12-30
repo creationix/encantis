@@ -10,7 +10,9 @@
 //! dies or does not end is a finding and not the end of the run.
 
 pub mod gen;
+pub mod memgen;
 pub mod mutate;
+pub mod proofgen;
 pub mod reduce;
 pub mod rng;
 pub mod serve;
@@ -181,6 +183,93 @@ pub enum Verdict {
     /// They differ: what kind of difference it is, in a line that is the
     /// same for every program that shows it, and what each said
     Differ(String, String),
+    /// A program of proofs (`proofgen`) that one compiler accepts and the
+    /// other refuses, and whose tests pass where it is accepted: one
+    /// proves what the other does not. Its kind, and what was said
+    Alone(String, String),
+}
+
+/// The test of a program of proofs that says where its data lies, as it
+/// is exported.
+const LAID_OUT: &str = "what_lies_around_buf";
+
+/// Whether an error is of a proof that was not made: an index or a range
+/// that is not known to fit.
+fn of_a_proof(message: &str) -> bool {
+    message.contains("requires 'if let' or '??'") || message.contains("may exceed") || message.contains("u32#")
+}
+
+/// A line of a program without the numbers in its names.
+fn line_shape(source: &str, line: u32) -> String {
+    let text = source.lines().nth(line.saturating_sub(1) as usize).unwrap_or("").trim();
+    let mut out = String::new();
+    let mut named = false;
+    for c in text.chars() {
+        if c.is_ascii_digit() && named {
+            continue;
+        }
+        named = c.is_ascii_alphabetic() || c == '_';
+        out.push(c);
+    }
+    out
+}
+
+/// How a program of proofs comes out, where that is not as any program
+/// does. Every index of it is into zeros that nothing writes, and its
+/// tests fail where a function read anything else (`proofgen`): so one
+/// that is accepted and whose test fails was proven what is not so.
+fn proven(source: &str, ours: &Answer, theirs: &Answer) -> Option<Verdict> {
+    let others = |answer: &Answer| answer.errors.iter().filter(|(message, _, _)| !of_a_proof(message)).cloned().collect::<Vec<_>>();
+    if others(ours) != others(theirs) {
+        return None;
+    }
+    if !others(ours).is_empty() {
+        return Some(Verdict::Same("proofs: refused by both for another reason"));
+    }
+    // What the tests of a compiler that accepts it say
+    let run = |answer: &Answer, who: &str| -> Option<Verdict> {
+        let (ran, failed) = answer.tests.as_ref()?;
+        let detail = format!("{who}: ran {} tests, failed {failed:?}\n", ran.len());
+        if failed.iter().any(|name| name.contains(LAID_OUT)) {
+            return Some(Verdict::Differ(format!("proofs: {who} does not lay buf out where the generator has it"), detail));
+        }
+        if !failed.is_empty() {
+            return Some(Verdict::Differ(format!("proofs: UNSOUND, {who} accepts it and a read is past its array"), detail));
+        }
+        None
+    };
+    let (here, there) = (ours.errors.is_empty(), theirs.errors.is_empty());
+    if here {
+        if ours.tests.is_none() && ours.build.is_none() && !ours.endless {
+            let why = ours.test_build.clone().unwrap_or_else(|| "nothing said".into());
+            return Some(Verdict::Differ("proofs: accepted here, and its tests did not run".into(), format!("rust: {why}\n")));
+        }
+        if let Some(verdict) = run(ours, "rust") {
+            return Some(verdict);
+        }
+    }
+    if there {
+        if let Some(verdict) = run(theirs, "ts") {
+            return Some(verdict);
+        }
+    }
+    let first =
+        |answer: &Answer| answer.errors.first().map(|(message, line, _)| format!("{} at `{}`", plain(message), line_shape(source, *line)));
+    let detail = format!("rust:\n{}ts:\n{}", listed(&ours.errors), listed(&theirs.errors));
+    match (here, there) {
+        // (compared as any program is: the bytes, what the exports give)
+        (true, true) => None,
+        (true, false) => Some(Verdict::Alone(format!("accepted here alone: {}", first(theirs).unwrap_or_default()), detail)),
+        (false, true) => Some(Verdict::Alone(format!("refused here alone: {}", first(ours).unwrap_or_default()), detail)),
+        (false, false) => {
+            let places = |answer: &Answer| answer.errors.iter().map(|(_, line, col)| (*line, *col)).collect::<Vec<_>>();
+            Some(if places(ours) == places(theirs) {
+                Verdict::Same("proofs: refused by both, at the same indexes")
+            } else {
+                Verdict::Skip("proofs: refused by both, at other indexes")
+            })
+        }
+    }
 }
 
 /// A message without what is the program's own: its names and its numbers.
@@ -271,54 +360,6 @@ fn counts_bool(source: &str) -> bool {
     })
 }
 
-/// Whether a def's value calls something as a method: `(1.0:f32).abs()`.
-fn def_calls_method(source: &str) -> bool {
-    source.lines().filter(|line| line.trim_start().starts_with("def ")).any(|line| {
-        let bytes = line.as_bytes();
-        (1..bytes.len()).any(|i| {
-            bytes[i] == b'.'
-                && bytes.get(i + 1).is_some_and(|c| c.is_ascii_lowercase())
-                && line[i + 1..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').count()
-                    == line[i + 1..].find('(').unwrap_or(usize::MAX)
-        })
-    })
-}
-
-/// How many operations on floats a module has, constants aside.
-fn float_operations(text: &str) -> usize {
-    text.lines().map(str::trim).filter(|line| (line.starts_with("f32.") || line.starts_with("f64.")) && !line.contains(".const ")).count()
-}
-
-/// How many `f32` constants a module widens to an `f64` where it runs: a
-/// literal that a set gave its type, met by a wider float.
-fn promoted(text: &str) -> usize {
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    lines.windows(2).filter(|w| w[0].starts_with("f32.const ") && w[1].starts_with("f64.promote_f32")).count()
-}
-
-/// A module's text without the instructions that cut an integer to 8 or 16
-/// bits, and how many it has.
-fn without_masks(text: &str) -> (String, usize) {
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    let mut out = String::new();
-    let mut masks = 0;
-    let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i];
-        if line == "i32.extend8_s" || line == "i32.extend16_s" {
-            masks += 1;
-        } else if (line == "i32.const 255" || line == "i32.const 65535") && lines.get(i + 1) == Some(&"i32.and") {
-            masks += 1;
-            i += 1;
-        } else {
-            out.push_str(line);
-            out.push('\n');
-        }
-        i += 1;
-    }
-    (out, masks)
-}
-
 /// A module's text without the sign extensions of 8 bits, and how many it has.
 fn without_extensions(text: &str) -> (String, usize) {
     let lines = text.lines().map(str::trim);
@@ -357,6 +398,46 @@ fn without_ranges(message: &str) -> String {
         }
     }
     out
+}
+
+/// Whether a message is about what lies in memory: an address, a slice,
+/// an index or a range of one.
+fn of_memory(message: &str) -> bool {
+    message.contains('*')
+        || message.contains("[]")
+        || ["index", "bounds", "slice", "pointer", "range"].iter().any(|word| message.contains(word))
+}
+
+/// Whether a def's value calls something as a method: `(1.0:f32).abs()`.
+fn def_calls_method(source: &str) -> bool {
+    source.lines().filter(|line| line.trim_start().starts_with("def ")).any(|line| {
+        let bytes = line.as_bytes();
+        (1..bytes.len()).any(|i| {
+            bytes[i] == b'.'
+                && bytes.get(i + 1).is_some_and(|c| c.is_ascii_lowercase())
+                && line[i + 1..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').count()
+                    == line[i + 1..].find('(').unwrap_or(usize::MAX)
+        })
+    })
+}
+
+/// How many operations on floats a module has, constants aside.
+fn float_operations(text: &str) -> usize {
+    text.lines().map(str::trim).filter(|line| (line.starts_with("f32.") || line.starts_with("f64.")) && !line.contains(".const ")).count()
+}
+
+/// How many 64-bit constants a module cuts to 32 bits where it runs: a
+/// literal that took its type from a ranged value of 64 bits.
+fn narrowed(text: &str) -> usize {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    lines.windows(2).filter(|w| w[0].starts_with("i64.const ") && w[1].starts_with("i32.wrap_i64")).count()
+}
+
+/// How many `f32` constants a module widens to an `f64` where it runs: a
+/// literal that a set gave its type, met by a wider float.
+fn promoted(text: &str) -> usize {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    lines.windows(2).filter(|w| w[0].starts_with("f32.const ") && w[1].starts_with("f64.promote_f32")).count()
 }
 
 /// The first lines two texts differ at, without their numbers, and the
@@ -566,6 +647,11 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
     if !ours.unsupported.is_empty() {
         return Verdict::Skip("not supported yet");
     }
+    if source.starts_with(proofgen::MARK) {
+        if let Some(verdict) = proven(source, ours, theirs) {
+            return verdict;
+        }
+    }
     if ours.errors != theirs.errors {
         // The length of a place is a constant (a decision): the TypeScript
         // compiler takes it for none of a global (issue 884)
@@ -595,17 +681,14 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if type_refused_whole(&ours.errors, &theirs.errors, source) {
             return Verdict::Skip("on purpose: a type with a part that is refused is refused whole");
         }
-        // The TypeScript compiler knows the range of `x % 8`, and its messages show it
-        let ranged = |errors: &[(String, u32, u32)]| errors.iter().map(|(m, l, c)| (without_ranges(m), *l, *c)).collect::<Vec<_>>();
-        if ours.errors.len() == theirs.errors.len() && ranged(&ours.errors) == ranged(&theirs.errors) && ours.errors == ranged(&ours.errors)
-        {
-            return Verdict::Skip("until range proofs: a message shows a range the TypeScript compiler computed");
-        }
-        // What the TypeScript compiler proves of a ranged integer decides
-        // what both say of one
-        let shows_range = |errors: &[(String, u32, u32)]| errors.iter().any(|(m, _, _)| without_ranges(m) != *m);
-        if shows_range(&ours.errors) || shows_range(&theirs.errors) {
-            return Verdict::Skip("until range proofs: what is said of a ranged integer");
+        // The TypeScript compiler shows the range of a value held in
+        // registers (a typed constant in a tuple, what the branches of an
+        // `if` agree on), and checks against it: not all of those are
+        // computed here. What is said of memory is compared, ranges and all
+        let ranged: Vec<&String> =
+            ours.errors.iter().chain(&theirs.errors).map(|(m, _, _)| m).filter(|m| without_ranges(m) != **m).collect();
+        if !ranged.is_empty() && !ranged.iter().any(|m| of_memory(m)) {
+            return Verdict::Skip("until the ranges of values in registers: what is said of a ranged integer");
         }
         let detail = format!("rust:\n{}ts:\n{}", listed(&ours.errors), listed(&theirs.errors));
         // The first error that is another one, or at another place
@@ -651,17 +734,18 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if least_of_a_brand(source) && selects(&b) > selects(&a) && !other_results {
             return Verdict::Skip("on purpose: min and max of constants of a brand are a constant (#904)");
         }
+        // (and a literal beside a ranged value of 64 bits, given a type of
+        // 32 bits that the range fits, which the TypeScript compiler cuts
+        // where the program runs)
+        let ranged = source.contains("u64#") || source.contains("i64#");
+        if ranged && narrowed(&b) > narrowed(&a) && !other_results {
+            return Verdict::Skip("on purpose: a constant converted to another type is one constant (a literal beside a ranged value)");
+        }
         // A def is the number its value comes to (a decision): the
         // TypeScript compiler writes a float operation out where a builtin
         // in the def's value is called as a method
         if def_calls_method(source) && float_operations(&b) > float_operations(&a) && !other_results {
             return Verdict::Skip("on purpose: a def is the number it comes to");
-        }
-        // The TypeScript compiler leaves out the cut of a value to 8 or 16
-        // bits where it proves the value in range (crates/tools/differs.txt)
-        let ((plain_a, masks_a), (plain_b, masks_b)) = (without_masks(&a), without_masks(&b));
-        if plain_a == plain_b && masks_a > masks_b && !other_results {
-            return Verdict::Skip("until range proofs: a value proven in range is not cut to its width");
         }
         // The locals of calls put in are numbered in the order the calls
         // are written out (a decision): the TypeScript compiler places a
@@ -712,6 +796,9 @@ pub struct Pair {
     pub rust: Arc<Mutex<Server>>,
     pub typescript: Server,
     asked: u64,
+    /// Whether the programs asked of are made smaller ones, which may not
+    /// end: none is run by the TypeScript compiler that did not end here
+    pub reducing: bool,
 }
 
 impl Pair {
@@ -721,7 +808,7 @@ impl Pair {
 
     /// A worker of its own TypeScript process, and a Rust process it shares.
     pub fn beside(rust: Arc<Mutex<Server>>) -> Pair {
-        Pair { rust, typescript: Server::typescript(Duration::from_secs(40)), asked: 0 }
+        Pair { rust, typescript: Server::typescript(Duration::from_secs(40)), asked: 0, reducing: false }
     }
 
     pub fn answers(&mut self, source: &str, wat: bool) -> (Answer, Answer) {
@@ -731,7 +818,11 @@ impl Pair {
         // (a program that does not end here is not run there, where nothing stops it)
         // (nor one that built no module here, which says nothing of where it ends)
         let built = ours.parse.is_none() && ours.unsupported.is_empty() && ours.errors.is_empty() && ours.build.is_none();
-        let run = built && !ours.endless && ours.crash.is_none();
+        // (a program of proofs ends, as it is written: it is run there
+        // also where it is refused here, which is where a proof of the
+        // TypeScript compiler's that is not sound shows)
+        let proofs = source.starts_with(proofgen::MARK) && !self.reducing && ours.parse.is_none();
+        let run = (built || proofs) && !ours.endless && ours.crash.is_none();
         let theirs = Answer::read(self.typescript.ask(&json!({ "id": self.asked, "content": source, "run": run, "wat": wat })), true);
         (ours, theirs)
     }
@@ -757,6 +848,10 @@ pub struct Config {
     pub workers: usize,
     /// How many programs in a hundred are made of a case of the spec
     pub mutants: u32,
+    /// How many of a hundred written programs are of memory (`memgen`)
+    pub memory: u32,
+    /// How many of a hundred programs are of proofs (`proofgen`)
+    pub proofs: u32,
     pub out: Option<PathBuf>,
     pub minimize: bool,
 }
@@ -770,13 +865,23 @@ pub struct Report {
     pub tally: BTreeMap<String, usize>,
     /// The kind, how many programs showed it, the smallest, what was said, where it came from
     pub findings: Vec<Finding>,
+    /// The programs of proofs that one compiler accepts alone, by kind
+    pub alone: Vec<Finding>,
 }
 
+/// How many of a hundred written programs are of memory (`memgen`), where
+/// a run does not say.
+pub const MEMORY: u32 = 30;
+
 /// Program `index` of a run: written from the seed, or made of a case.
-pub fn program(seed: u64, index: u64, mutants: u32, cases: &[String]) -> (String, String) {
+pub fn program(seed: u64, index: u64, mutants: u32, memory: u32, proofs: u32, cases: &[String]) -> (String, String) {
     let mut rng = rng::Rng::of(seed, index);
     if !cases.is_empty() && rng.chance(mutants) {
         (mutate::mutant(&mut rng, cases), format!("seed {seed} program {index}, of a case"))
+    } else if proofs > 0 && rng.chance(proofs) {
+        (proofgen::program(&mut rng), format!("seed {seed} program {index}, of proofs"))
+    } else if rng.chance(memory) {
+        (memgen::program(&mut rng), format!("seed {seed} program {index}, of memory"))
     } else {
         (gen::program(&mut rng), format!("seed {seed} program {index}"))
     }
@@ -797,15 +902,16 @@ pub fn run(config: &Config) -> Report {
                 let mut mine: BTreeMap<String, usize> = BTreeMap::new();
                 let mut index = worker as u64;
                 while index < config.count {
-                    let (source, from) = program(config.seed, index, config.mutants, &cases);
+                    let (source, from) = program(config.seed, index, config.mutants, config.memory, config.proofs, &cases);
                     let verdict = pair.verdict(&source);
                     let key = match &verdict {
                         Verdict::Same(how) => how.to_string(),
                         Verdict::Skip(why) => format!("not compared: {why}"),
                         Verdict::Differ(..) => "differ".to_string(),
+                        Verdict::Alone(kind, _) => format!("proofs: {}, and its tests pass", kind.split(':').next().unwrap_or("alone")),
                     };
                     *mine.entry(key).or_default() += 1;
-                    if let Verdict::Differ(kind, detail) = verdict {
+                    if let Verdict::Differ(kind, detail) | Verdict::Alone(kind, detail) = verdict {
                         let mut found = found.lock().unwrap();
                         let entry = found.entry(kind).or_default();
                         entry.count += 1;
@@ -838,12 +944,16 @@ pub fn run(config: &Config) -> Report {
                 let (work, small, rust) = (work.clone(), small.clone(), rust.clone());
                 scope.spawn(move || {
                     let mut pair = Pair::beside(rust);
+                    pair.reducing = true;
                     loop {
                         let Some((kind, count, source, detail, from)) = work.lock().unwrap().pop() else { break };
-                        let reduced =
-                            reduce::reduce(&source, 600, |candidate| matches!(pair.verdict(candidate), Verdict::Differ(k, _) if k == kind));
+                        let reduced = reduce::reduce(
+                            &source,
+                            600,
+                            |candidate| matches!(pair.verdict(candidate), Verdict::Differ(k, _) | Verdict::Alone(k, _) if k == kind),
+                        );
                         let detail = match pair.verdict(&reduced) {
-                            Verdict::Differ(k, d) if k == kind => d,
+                            Verdict::Differ(k, d) | Verdict::Alone(k, d) if k == kind => d,
                             _ => detail,
                         };
                         small.lock().unwrap().push((kind, count, reduced, detail, from));
@@ -855,7 +965,9 @@ pub fn run(config: &Config) -> Report {
     }
     list.sort_by(|a, b| a.0.cmp(&b.0));
     let tally = Arc::try_unwrap(tally).expect("the workers are done").into_inner().unwrap();
-    Report { tally, findings: list }
+    let (alone, findings): (Vec<Finding>, Vec<Finding>) =
+        list.into_iter().partition(|(kind, ..)| kind.starts_with("accepted here alone") || kind.starts_with("refused here alone"));
+    Report { tally, findings, alone }
 }
 
 impl Report {
@@ -867,11 +979,56 @@ impl Report {
             writeln!(out, "{}", detail.trim_end())?;
             writeln!(out)?;
         }
+        for (n, (kind, count, source, detail, from)) in self.alone.iter().enumerate() {
+            writeln!(out, "== alone {} ({count} program{}; {from}): {kind}", n + 1, if *count == 1 { "" } else { "s" })?;
+            writeln!(out, "{}", source.trim_end())?;
+            writeln!(out, "--")?;
+            writeln!(out, "{}", detail.trim_end())?;
+            writeln!(out)?;
+        }
         let total: usize = self.tally.values().sum();
         writeln!(out, "{total} programs:")?;
         for (how, n) in &self.tally {
             writeln!(out, "  {n:>8}  {:>5.1}%  {how}", *n as f64 * 100.0 / total.max(1) as f64)?;
         }
-        writeln!(out, "{} differences", self.findings.len())
+        writeln!(out, "{} differences, {} kinds of proof made by one compiler alone", self.findings.len(), self.alone.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a compiler makes of a program of proofs: its errors, and the
+    /// tests that fail where it has none.
+    fn answer(errors: &[&str], failed: &[&str]) -> Answer {
+        let errors: Vec<(String, u32, u32)> = errors.iter().map(|message| (message.to_string(), 3, 1)).collect();
+        let tests = errors.is_empty().then(|| (vec!["test:f0_run_0".to_string()], failed.iter().map(|name| name.to_string()).collect()));
+        Answer { errors, tests, ..Answer::default() }
+    }
+
+    const UNPROVEN: &str = "runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })";
+
+    /// A program of proofs that a compiler accepts and whose test fails
+    /// is listed as unsound, whatever the other compiler says of it; one
+    /// that a compiler accepts alone and whose tests pass is counted
+    /// apart, and is no difference.
+    #[test]
+    fn a_program_of_proofs_is_held_to_its_tests() {
+        let source = format!("{}func f0() {{}}\n\nbuf[x]\n", proofgen::MARK);
+        let verdict = |ours: &Answer, theirs: &Answer| compare(&source, ours, theirs);
+        let (passes, fails, refuses) = (answer(&[], &[]), answer(&[], &["test:f0_run_0"]), answer(&[UNPROVEN], &[]));
+        for theirs in [&passes, &fails, &refuses] {
+            assert!(matches!(verdict(&fails, theirs), Verdict::Differ(kind, _) if kind.contains("UNSOUND, rust")), "{theirs:?}");
+        }
+        assert!(matches!(verdict(&refuses, &fails), Verdict::Differ(kind, _) if kind.contains("UNSOUND, ts")));
+        assert!(matches!(verdict(&passes, &refuses), Verdict::Alone(kind, _) if kind.starts_with("accepted here alone")));
+        assert!(matches!(verdict(&refuses, &passes), Verdict::Alone(kind, _) if kind.starts_with("refused here alone")));
+        assert!(matches!(verdict(&refuses, &refuses), Verdict::Same(_)));
+        // (the data does not lie where the tests take it to: no proof is blamed)
+        let moved = answer(&[], &["test:what_lies_around_buf"]);
+        assert!(matches!(verdict(&moved, &moved), Verdict::Differ(kind, _) if kind.contains("does not lay buf out")));
+        // Any other program is compared as it always was
+        assert!(matches!(compare("func f() {}\n", &passes, &refuses), Verdict::Differ(kind, _) if kind.starts_with("errors: only ts")));
     }
 }
