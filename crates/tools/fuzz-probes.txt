@@ -7041,3 +7041,77 @@ func f27() -> u16 {
   let v37: i16 = 1
   return g9
 }
+--- pattern-typed-w1
+type P1 = (u16, f32, [2]u32)
+func e29(c: bool, r: f32, n: u32) {
+  let v35 = if c { (2, r, [1, 8]) } elif c { P1() } else { (n, r, [n; 2]) }
+}
+--- pattern-typed-w3
+enum E4 { V5, V6(u32) }
+func f(c: bool, e: E4, t: (bool, u32)) -> u32 {
+  let (a, (b, k), _): (hi: u32, x: (h: u32, lo: E4), y: f64) = if c { (1, (2, V5), 1.0, 4) } else { (hi: 8, x: (1:u32, V6(1)), y: 1.5:f64) }
+  let z: i64 = if let V5 = k { 7:i64 } elif let V6(q) = k { 4 }
+  let y = t.0[a]
+  return b
+}
+--- pattern-typed-w4
+enum E4 { V5, V6(u32) }
+global g: E4 = V5
+global h: (w: E4, n: u32) = (V5, 1)
+export func f() -> u32 {
+  let a = if let V5 = g { 1:u32 } elif let V6(q) = g { q }
+  return a
+}
+export func k() -> u32 {
+  let a = if let V5 = h.w { 1:u32 } elif let V6(q) = h.w { q }
+  return a
+}
+--- pattern-typed-w5
+type P1 = (u16, f32)
+func e29(c: bool, r: f32, n: u32) {
+  let a = if c { (2, r) } else { P1() }
+  let b = [(2, r), P1()]
+  let d = if c { P1(1, r) } else { P1() }
+  let e: P1 = if c { (2, r) } else { P1() }
+}
+--- pattern-typed-x1
+func f(c: bool) -> u32 {
+  let (a, b, d): (u32, u32) = (1, 2, 3)
+  return a
+}
+--- pattern-typed-x2
+func f(c: bool) -> u32 {
+  let (a, b): (u32, u32) = (1, 2, 3)
+  let z: bool = a
+  return a
+}
+--- pattern-typed-x3
+func f(c: bool) -> u32 {
+  let (a, b): (u32, u32) = (1, 2.5)
+  let z: bool = b
+  return a
+}
+--- pattern-typed-x4
+func f(c: bool) -> u32 {
+  let (x: a, y: b): (x: u32, y: u32) = (x: 1, z: 2)
+  let z: bool = b
+  return a
+}
+--- pattern-typed-x5
+func f(c: bool) -> u32 {
+  let (a, b): (u32, u32) = nosuch
+  let z: bool = b
+  return a
+}
+--- pattern-typed-x7
+enum E4 { V5, V6(u32) }
+func f(c: bool, e: E4) -> i64 {
+  let (a, k) = if c { (1, V5, 2) } else { (1, e) }
+  let z: i64 = if let V5 = k { 7:i64 } elif let V6(q) = k { 4 }
+  return z
+}
+--- pattern-typed-x8
+func f(c: bool) -> u32 {
+  let (a, (b, d)): (u32, u32) = (1, 2.5)
+  return a
+}

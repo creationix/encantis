@@ -6163,6 +6163,25 @@ Big expects 1 field, got 2
 global initializer must be a compile-time constant
 ```
 
+The names of a pattern with a type have the type's parts where the value is refused, so a chain on one of them still names every variant, and what else is wrong with them is said.
+
+```ents
+enum Size { Small, Big(u32) }
+func f(c: bool, t: (bool, u32)) -> i64 {
+  let (a, (b, k), _): (hi: u32, x: (h: u32, lo: Size), y: f64) = if c { (1, (2, Small), 1.0, 4) } else { (hi: 8, x: (1:u32, Big(1)), y: 1.5:f64) }
+  let z: i64 = if let Small = k { 7:i64 } elif let Big(q) = k { 4 }
+  let y = t.0[a]
+  let w: bool = b
+  return z
+}
+```
+
+```errors
+branches have different types
+cannot index type bool
+cannot assign u32 to bool
+```
+
 Another name of an enum is the enum: a variant cast to it with `as` is the variant, computed where the program runs, so it is no value of a global.
 
 ```ents

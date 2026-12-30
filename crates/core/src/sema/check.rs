@@ -2369,9 +2369,12 @@ impl<'a> Checker<'a> {
                                 self.defaulted(value, Taken::Any)
                             }
                         };
-                        // (a `let` holds its value, whoever wrote the type)
+                        // (a `let` holds its value, whoever wrote the type,
+                        // and a type that is written is the pattern's
+                        // where the value is refused)
                         let ty = match declared {
-                            _ if value.is_error() => self.refused_shape(written, pattern),
+                            Some(ty) if value.is_error() => ty,
+                            None if value.is_error() => self.refused_shape(written, pattern),
                             Some(_) => value.ty(),
                             None => self.held(value.ty(), pattern.span.start),
                         };

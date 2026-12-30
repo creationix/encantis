@@ -359,8 +359,9 @@ impl Gen<'_> {
             let op = if self.rng.chance(50) { "==" } else { "!=" };
             return Ex::of(format!("{subject} {op} {}", operand(&other)), P_CMP);
         }
-        // (a chain names every variant of a variable, or ends in an else)
-        let whole = plain(subject) && self.rng.chance(45);
+        // (a chain names every variant of a variable, which a field of
+        // one is not, or ends in an else)
+        let whole = plain(subject) && !subject.contains('.') && self.rng.chance(45);
         let mut order: Vec<usize> = (0..variants.len()).collect();
         for i in (1..order.len()).rev() {
             let j = self.rng.below(i + 1);
