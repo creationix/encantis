@@ -5986,6 +5986,138 @@ func f(b: Bit) -> u32 {
 function 'f' needs more than 50000 registers, the most a wasm function has (here a: [30000]u8 is 30000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
 ```
 
+## An if let that holds its value, among other values
+
+An `if let` of a value that is no variable holds the value first, and then tests it. Where it is a part of a tuple, the tuple's parts are computed in the order written, the value held among them.
+
+```ents
+enum Shape { Box(w: (u32, u32), h: i32), Dot }
+func make(a: i32) -> Shape => if a > 0 { Box((2, 5), a) } else { Dot }
+
+export func part(a: i32) -> u32 {
+  let v: (u32, u32, (u16, i16)) = (0, 4, (0, 0))
+  v = (0, 1 * 4, (if let Box(x, y) = make(a) { 9 } else { 31 }, 32767))
+  return v.0 + v.1 + v.2.0
+}
+
+test "an if let of a call is a part of a tuple" {
+  assert part(1) == 13
+  assert part(0) == 35
+}
+```
+
+It is a part of a variant's payload the same way, and of the payload of the value another `if let` holds.
+
+```ents
+enum Cell { Empty(y: bool), Full(u32) }
+enum Item { One(y: u32), Two(((f64, u32), [2]i32), u32) }
+func cell(k: u32) -> Cell => if k == 0 { Empty(true) } else { Full(k) }
+
+export func inside(k: u32) -> u32 {
+  let v = Full(if let Full(n) = cell(k) { n + 1 } else { 2:u32 })
+  return if let Full(n) = v { n } else { 0 }
+}
+export func nested(k: u32, a: f64) -> u32 {
+  return if let Two(p, n) = (Two(((if let Full(m) = cell(k) { 0.5 } else { a }, 1), [1, 2]), if let Empty(_) = cell(k) { 7 } else { 9 })) { n + p.0.1 } else { 0 }
+}
+
+test "an if let of a call is a part of a payload" {
+  assert inside(0) == 2
+  assert inside(4) == 5
+  assert nested(0, 1.0) == 8
+  assert nested(3, 1.0) == 10
+}
+```
+
+It is an operand as any value is. As a statement the operator is computed and its value dropped.
+
+```ents
+enum Way { Left, Up(w: i64), Right }
+global count: u32 = 0
+func way(k: i32) -> Way {
+  count += 1
+  return if k == 0 { Left } elif k == 1 { Up(3) } else { Right }
+}
+
+export func dropped(k: i32, a: f64) -> i32 {
+  1 ^ if let Up(w) = way(k) { 0 } else { 1 }
+  if let Left = way(k) { 9:i64 } else { 3 } << 1
+  min(if let Right = way(k) { 1.0 } else { 2.0 }, a)
+  defer sqrt(if let Right = way(k) { a } else { a })
+  return 6
+}
+
+test "an if let of a call is an operand of a statement" {
+  assert dropped(1, 2.0) == 6
+  assert count == 4
+}
+```
+
+It is the test of another `if`, of an `elif` too, whatever that `if` gives.
+
+```ents
+type Pair = (lo: bool, hi: (lo: u32))
+enum Span { Run(lo: i32, hi: i32), Gap }
+enum Count { None, Some(w: u32) }
+global base = 2:u32
+func span(k: i32) -> Span => if k > 0 { Run(1, k) } else { Gap }
+
+export func two(k: i32) -> u32 {
+  let v: Pair = if if let Run(_, h) = span(k) { h > 1 } else { true } { (false, (lo: 1)) } else { (hi: (lo: base), lo: true) }
+  return v.hi.lo
+}
+export func chain(k: i32) -> u32 {
+  let v: Count
+  v = if if let Gap = span(k) { true } else { false } { Some(7) } elif if let Run(_, h) = span(k) { h > 2 } else { false } { Some(1) } else { None }
+  return if let Some(w) = v { w } else { 0 }
+}
+
+test "an if let of a call is the test of an if" {
+  assert two(5) == 1
+  assert two(1) == 2
+  assert two(0) == 1
+  assert chain(0) == 7
+  assert chain(5) == 1
+  assert chain(1) == 0
+}
+```
+
+The names a pattern binds are declared where the statement they are in is, the value of a block among them: a call put in at a test between two patterns has its locals between theirs.
+
+```ents
+enum Shape { Box(w: [3]u32, h: f64) }
+inline func tall(n: u32, s: Shape) -> bool {
+  return if let Box(w, _) = s { if let Box(v, h) = s { h > 1.0 && w[0] + v[1] > n } }
+}
+
+export func pick(s: Shape) -> u32 {
+  let first: u8 = if let Box(w, h) = s { 0:u8 } else { 255:u8 }
+  if if first > 0 { if let Box(w, _) = s { true } != true } elif tall(1, s) { if let Box(w, h) = s { h > 2.0 } } else { true } {
+    let last: i16 = if let Box(w, h) = s { -32768:i16 } else { 6 }
+    return 1
+  }
+  return 0
+}
+
+test "a call put in at a test between two patterns" {
+  assert pick(Box([1, 2, 3], 3.0)) == 1
+  assert pick(Box([1, 2, 3], 1.5)) == 0
+  assert pick(Box([0, 0, 0], 3.0)) == 1
+}
+```
+
+Another name of an enum is the enum: a variant cast to it with `as` is the variant, computed where the program runs, so it is no value of a global.
+
+```ents
+enum Color { Red, Green }
+type Name = Color
+global c = Red as Name
+```
+
+```errors
+global initializer must be a compile-time constant
+```
+
 ## What waits
 
 Enums that lie in memory, and what a host sees of an enum, wait for the milestones that bring memory and modules.

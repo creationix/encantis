@@ -376,6 +376,10 @@ pub(super) struct Checker<'a> {
     /// each with its variants as they are spoken: it is an enum still to
     /// what writes its name where a value is
     pub payload_refused: HashMap<&'a str, String>,
+    /// A struct, an array or an enum was cast since this was cleared: such
+    /// a cast is computed where the program runs, and a global's value
+    /// has none
+    pub cast_runs: bool,
     /// The names of the variants of the enums that are left out, their
     /// name being another declaration's: a use of one says nothing more
     pub left_out: HashSet<&'a str>,
@@ -492,6 +496,7 @@ impl<'a> Checker<'a> {
             type_decls: Vec::new(),
             type_names: Vec::new(),
             payload_refused: HashMap::new(),
+            cast_runs: false,
             left_out: HashSet::new(),
             left_out_enums: HashSet::new(),
             constant: false,
@@ -1788,6 +1793,7 @@ impl<'a> Checker<'a> {
         // (a value of a type of its own that is computed where the program
         // runs is no constant, whether or not the global's type takes it)
         let mut runs = false;
+        self.cast_runs = false;
         let around = std::mem::take(&mut self.cx.takes);
         let expr = match (declared, self.written_none(value)) {
             // (a `none` takes the global's type)
@@ -1827,22 +1833,26 @@ impl<'a> Checker<'a> {
         if ty == TyId::ERROR {
             // A value of another type than the global's is still asked to
             // be a constant, and so is one that is refused and calls a function
-            if runs || !matches!(expr.kind, hir::ExprKind::Error) || self.calls_function(value) {
+            if runs || self.cast_runs || !matches!(expr.kind, hir::ExprKind::Error) || self.calls_function(value) {
                 self.error(expr.span.start, "global initializer must be a compile-time constant");
             }
             return;
         }
         let mut values = Vec::new();
-        if self.constant_values(&expr, &mut values) {
+        // (a cast of a struct, an array or an enum is no constant)
+        if !self.cast_runs && self.constant_values(&expr, &mut values) {
             let ty = self.globals[id.0 as usize].ty;
             if values.is_empty() {
                 self.unsupported(span, "a global with no value");
                 return;
             }
             self.program.globals.push(hir::Global { name: name.to_string(), ty, value: values, export, at });
-        } else if !(expr.refused() && (self.is_compound(ty) || self.types().variants(ty).is_some())) || self.calls_function(value) {
+        } else if self.cast_runs
+            || !(expr.refused() && (self.is_compound(ty) || self.types().variants(ty).is_some()))
+            || self.calls_function(value)
+        {
             // (a struct, an array or a variant that is refused says nothing
-            // more, unless it calls a function)
+            // more, unless it calls a function or holds a cast)
             self.error(expr.span.start, "global initializer must be a compile-time constant");
         }
     }

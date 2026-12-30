@@ -210,7 +210,7 @@ fn instr(out: &mut String, i: &Instr, func: &Func, module: &Module, names: &[&st
             sequence(out, body, 4, func, module, names);
             out.push_str("    )");
         }
-        Instr::Seq(_, body) => {
+        Instr::Seq(_, body) | Instr::Beside(body) => {
             out.push('\n');
             sequence(out, body, 4, func, module, names);
             out.push_str("    ");

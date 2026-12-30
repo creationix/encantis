@@ -458,6 +458,19 @@ fn brand_inside_a_literal(ours: &[(String, u32, u32)], theirs: &[(String, u32, u
     ours.iter().any(|e| alone(&e)) && ours.iter().filter(|e| !alone(e)).eq(theirs.iter())
 }
 
+/// Whether the errors differ only by a `true` or a `false` written as a
+/// part of a tuple or an array where a brand of `bool` is wanted, which
+/// the TypeScript compiler takes for a `bool`.
+fn bool_written_in_a_literal(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)], source: &str) -> bool {
+    let lines: Vec<&str> = source.lines().collect();
+    let written = |e: &&(String, u32, u32)| {
+        let rest = lines.get(e.1 as usize - 1).and_then(|line| line.get(e.2 as usize - 1..)).unwrap_or("");
+        let brand = e.0.strip_prefix("cannot assign bool to ").is_some_and(|name| source.contains(&format!("type {name} = brand bool")));
+        brand && (rest.starts_with("true") || rest.starts_with("false")) && !ours.contains(e)
+    };
+    theirs.iter().any(|e| e.1 > 0 && written(&e)) && theirs.iter().filter(|e| !(e.1 > 0 && written(e))).eq(ours.iter())
+}
+
 /// Whether this compiler refuses a `min` or a `max` of what is no number
 /// that the TypeScript compiler says nothing of: a brand of a `bool`, a
 /// struct or an enum.
@@ -531,6 +544,9 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         }
         if source.contains("brand") && brand_inside_a_literal(&ours.errors, &theirs.errors) {
             return Verdict::Skip("on purpose: a tuple with a typed part is no brand inside another literal either");
+        }
+        if source.contains("brand") && bool_written_in_a_literal(&ours.errors, &theirs.errors, source) {
+            return Verdict::Skip("on purpose: true and false written in a literal are values of a brand of bool");
         }
         if source.contains("brand") && least_of_no_number(&ours.errors, &theirs.errors) {
             return Verdict::Skip("on purpose: min and max are of numbers, with a brand too");

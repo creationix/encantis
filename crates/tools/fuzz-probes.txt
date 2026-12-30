@@ -6682,3 +6682,278 @@ export func f(w: Way, d: Dir, n: Name) -> bool {
   let g = w + w
   return a
 }
+--- held-p1179
+enum E2 { V3, V4(w: u32) }
+func f13() -> u32 {
+  let v21: E2
+  v21 = if if let V3 = V3 { true } else { true } { V4(7) } elif true { V4(1) } else { V4(4) }
+  return 1
+}
+--- held-p1207
+enum E5 { V6, V7(w: f32, h: bool, lo: i32), V9(u32, u64), V10(x: u16, y: u8) }
+func f17() -> i32 {
+  if let V6 = V6 { 9:i64 } else { 3 } << 1
+  return 1
+}
+--- held-p1224
+type P1 = (u64, (y: i32, w: i32), u64)
+enum E2 { V3(y: u32, w: i32), V4(lo: i32), V5(w: P1, h: i32) }
+func f20() -> u32 {
+  let v25 = if if let V3(v24, _) = V3(if let V5(v22, v23) = V3(1, 1) { 1 } else { 8 }, 1) { true } else { true } { 1 } else { 1 }
+  return 1
+}
+--- held-p1682
+enum E2 { V3(lo: u32), V4(hi: u32, x: u8), V5(u32, u16, i64), V6(x: P1) }
+type P1 = (h: u16, lo: (i16, bool))
+func f11() {
+  1 ^ if let V5(v29, v30, v31) = V4(2, 8) { 0 } else { 1 }
+}
+--- held-p1839
+type P7 = (lo: bool, hi: (lo: u32))
+enum E3 { V4(lo: i32, hi: i32) }
+export inline func f11() {
+  let v15: P7 = if if let V4(_, v14) = V4(1, 5) { true } else { true } { (true, (lo: 1)) } else { (hi: (lo: g9), lo: true) }
+}
+global g9 = 2:u32
+func e26() -> i32 => 1
+--- held-p2286
+enum E4 { V5, V6(w: i64), V7 }
+func f20(a22: f64) -> [1]f64 {
+  defer sqrt(if let V7 = V5 { a22 } else { a22 })
+  return [1.0]
+}
+--- held-p2513
+enum E4 { V5(u16, u64), V6(x: bool, y: u64) }
+func f13() {
+  func n27() -> i16 {
+    min(if let V6(_, v29) = V6(true, 0) { 1.0 } else { 1.0 }, 0.1)
+    return 6
+  }
+}
+--- held-p2873
+enum E6 { V7(y: bool), V9(u32) }
+func f14() -> (r26: i64) {
+  r26 = 1
+  let v31 = V9(if let V9(v30) = V7(true) { 0 } else { 2:u16 })
+}
+--- held-p574
+enum E3 { V4(y: u32), V5(P2, u32) }
+type P2 = ((f64, u32), [2]i32)
+func f20(a21: i32, a22: (bool, f64)) -> P2 {
+  if 1:i8 != -12 {
+    let v23: i8 = 1
+    let ((v24, v25), v26) = P2((a22.1, sizeof(i16)), [a21, a21])
+  } else {
+    let v27 = (x: (31:u64, 1:u16, 7:u32))
+    assert if let V5(v31, v33) = (V5(P2((if let V5(v28, v29) = (V5(P2((a22.1, 0), [2147483647:i32, 2:u16]), 0x1:u8)) { 0.125:f64 } else { 1024.0:f64 }, 4294967295), [-2147483648:i32, a21]), if let V4(v30) = (V5(((10.0, 5), [3, 0x7FFFFFFF:i32]), 7:u32)) { 0x3:u8 } else { 0b1010:u8 })) { true } else { false }
+    let v34 = 0.1
+  }
+  return ((0.1:f64, 0), [-5:i32, a21])
+}
+--- held-p6
+def k1 = -5
+def k2 = 0.125
+type P3 = [1]u32
+export inline func f21(a22: u16) -> i8 {
+  (if let V7(v30) = (if g17 { V6(x: 6:u32, y: a22) } else { V6(2, 2:u32) }) { 7:u64 } else { 7:u64 })
+  a22 -= ~(if let V12 = (if g18[0] { V13(g15) } else { V12 }) { 6:u8 } else { 0 })
+  let v31 = V11(100.0, 5)
+  assert 31:i32 & if let V12 = v31 { 9:i32 } elif let V11(v33, v34) = v31 { 1:i16 } elif let V13(v35) = v31 { -32768:i16 } elif let V10(v36, v37) = v31 { 0b11 } % 9:i32 == a22 + a22 + if g18[0] { 0b100000 } else { 0x1 }
+  return 4
+}
+enum E5 { V6(x: u32, y: u32), V7(lo: f64) }
+enum E9 { V10(i64, u32), V11(y: f32, w: u32), V12, V13(h: i8) }
+export global g15: i8 = -128:i8 ^ -1
+global g17 = false
+export global g18 = [false, false]
+export global g19: P14 = [-0.25:f64]
+type P4 = [2]bool
+func f23(a24: i32) -> u32 {
+  for i38 in g19.len {
+    let w39: u32 = 0
+    loop {
+      w39 += 1
+      break when w39 > 1
+      let v40 = 0.125:f64
+    }
+  }
+  a24 = min(if let V11(v41, v42) = (V10(32767:i64, 2:u32)) { a24 } else { a24 }, a24) << 0x0
+  defer f21(0xc)
+  return if let V13(_) = (if g17 { V11(if let V7(v43) = (V7(-2.0)) { 0.125:f32 } else { 16777216.0:f32 }, 0:u32) } elif false { V12 } else { V10(1, 0b1011:u32) }) { 0:u32 } else { 9 } <<< 0xA:u32
+}
+type P14 = [1]f64
+--- held-p982
+enum E3 { V4(w: P2, h: f64) }
+global g7: u32 = 1
+type P2 = [3]u32
+type B5 = brand E3
+inline func f39(a40: u32, a41: B5) -> bool {
+  return if let V4(v48, _) = a41 { if let V4(v49, v50) = a41 { true } }
+}
+export "xf44" inline func f44(a47: B5) -> P2 {
+  let v60: u8 = if let V4(v58, v59) = a47 { 0:u8 } else { 255:u8 }
+    if if false && true { if let V4(v61, _) = a47 { true } != true } elif f39(1, a47) { if let V4(v62, v63) = a47 { true } } else { true } {
+      let v67: i16 = if let V4(v65, v66) = a47 { -32768:i16 } else { 6 }
+    }
+    let v68: f64 = 100.0 + 0.25
+  return [if let V4(v69, v70) = a47 { 0x4:u8 } else { 255:u8 }, g7, g7]
+  while 8 <= if let V4(v71, v72) = a47 { 1 } else { 0:i64 } { }
+}
+--- held-p3
+enum E { V3(w: (u32, u32), h: i32), W }
+export func f(a: i32) -> u32 {
+  let v: (u32, u32, (u16, i16)) = (0, 4, (0, 0))
+  v = (0, 1 * 4, (if let V3(x, y) = (V3(w: (2, 5), h: a)) { 9 } else { 31 }, 32767))
+  return v.0 + v.1 + v.2.0
+}
+--- held-p4
+enum E { V3(w: (u32, u32), h: i32), W }
+func make(a: i32) -> E => V3((1, 2), a)
+export func f(a: i32) -> u32 {
+  let t = (a, if let V3(x, y) = make(a) { x.0 } else { 31 })
+  let u = [if let W = make(a) { 9 } else { 31 }, 7]
+  let p = if let V3(x, y) = make(a) { x } else { (5, 6) }
+  return t.1 + u[0] + p.0
+}
+--- branches-r1
+type Plain = (a: u32, b: u32)
+func f(c: bool, x: [3]u8, q: Plain, t: (u8, u8)) {
+  let v: [3]u32 = if c { x } else { x }
+  let w: (u64, u32) = if c { q } elif c { q } else { q }
+  let y: Plain = if c { t } else { t }
+}
+--- branches-r2
+type B6 = brand [3]u32
+type Pair = brand (a: u32, b: u32)
+enum Color { Red, Green }
+type Shade = brand Color
+func f(a: [3]u32, c: bool, p: (a: u32, b: u32), k: Color, s: Shade) {
+  let v: B6 = if c { a } else { a }
+  let x: Pair = if c { p } elif c { p } else { p }
+  let y: Shade = if c { k } else { Red }
+  let z: Color = if c { s } else { s }
+  let u: (Pair, u32) = (if c { p } else { p }, 1)
+}
+--- global-cast-g1
+type Pair = brand (a: u32, b: u32)
+global a: Pair = (1, true) as Pair
+--- global-cast-g2
+type Pair = brand (a: u32, b: u32)
+global a: (Pair, u32) = ((1, 2) as Pair, true)
+--- global-cast-g3
+type Pair = brand (a: u32, b: u32)
+global a: [2]Pair = [(1, 2) as Pair, (3, 4)]
+--- global-cast-g4
+type Pair = brand (a: u32, b: u32)
+global a: [2]Pair = [(1, 2) as Pair, (3, 4) as Pair]
+--- global-cast-g5
+type Pair = brand (a: u32, b: u32)
+type Plain = (a: u32, b: u32)
+global a: Plain = (1, 2) as Pair
+--- global-cast-g6
+type Pair = brand (a: u32, b: u32)
+global a = ((1, 2) as Pair, 1 / 0)
+--- global-cast-g7
+enum Color { Red, Green }
+type Shade = brand Color
+global a: Shade = Red as Shade
+global b = Green as Shade
+global c: Color = Red
+--- global-cast-g8
+type RopeId = brand u32
+type B = brand [2]RopeId
+global a: B = [1 as RopeId, 2 as RopeId] as B
+global b: [2]RopeId = [1 as RopeId, 2 as RopeId]
+--- global-cast-h1
+type Pair = brand (a: u32, b: u32)
+global a: Pair = 1 as Pair
+--- global-cast-h2
+type Pair = brand (a: u32, b: u32)
+global a: Pair = (nosuch) as Pair
+--- global-cast-h3
+global b: [2]u32 = 5 as [2]u32
+--- global-cast-h4
+type Pair = brand (a: u32, b: u32)
+global a: [2]Pair = [(1, true) as Pair, (3, 4) as Pair]
+--- global-cast-h5
+type Pair = brand (a: u32, b: u32)
+global a: [2]Pair = [(1, 2) as Pair, nosuch]
+--- global-cast-h6
+type Pair = brand (a: u32, b: u32)
+global a: ([2]Pair, u32) = ([(1, 2) as Pair, (3, 4) as Pair], true)
+--- global-cast-h8
+type Pair = brand (a: u32, b: u32)
+global a = [(1, 2) as Pair; 2]
+global b: [2]Pair = [(1, 2) as Pair; 3]
+--- global-cast-h9
+type RopeId = brand u32
+global a: RopeId = 4 as RopeId
+global b = (4 as RopeId, 5 as RopeId)
+global c: RopeId = true as RopeId
+--- global-cast-h10
+type Pair = brand (a: u32, b: u32)
+type Plain = (a: u32, b: u32)
+global p: Plain = Plain(1, 2)
+global a = p as Pair
+global b: (u32, u32) = Plain(1, 2) as (u32, u32)
+--- brand-result-a
+type B12 = brand i64
+type B11 = brand (lo: u32)
+func f() {
+  let t: (B11, B12) = (if 1 { (lo: 1) as B11 } else { (lo: 1) as B11 }, 1)
+}
+--- brand-result-b
+type B11 = brand (lo: u32)
+func f() {
+  let t: B11 = if 1 { (lo: 1) as B11 } else { (lo: 1) as B11 }
+}
+--- brand-result-c
+type B12 = brand i64
+type B11 = brand (lo: u32)
+func f(c: bool) -> (B11, B12) {
+  return (if c { (lo: 1) as B11 } else { (lo: 1) as B11 }, 1)
+}
+--- brand-result-d
+type B12 = brand i64
+type B11 = brand (lo: u32)
+func f(x: B11) -> (B11, B12) {
+  return (if 1 { x } else { x }, 1)
+}
+--- brand-result-e
+type B11 = brand (lo: u32)
+func f(x: B11) -> (B11, u32) {
+  return (if 1 { x } else { x }, 1)
+}
+--- brand-result-f
+type B11 = brand (lo: u32)
+func f(x: B11) {
+  let t = (if 1 { x } else { x }, 1)
+}
+--- brand-result-g
+type P = (lo: u32)
+func f(x: P) -> ((lo: u64), u32) {
+  return (if 1 { x } else { x }, 1)
+}
+--- brand-result-h
+type B11 = brand (lo: u32)
+func f(c: bool, x: B11) -> B11 {
+  return if c { x } else { (lo: 1) }
+}
+func g(c: bool, x: B11) -> (B11, u32) {
+  return (if c { x } else { (lo: 1) as B11 }, 2)
+}
+func h(c: bool, n: u32) -> B11 {
+  return if c { (lo: n) } else { (lo: 1) }
+}
+func k(c: bool, n: u32) -> (B11, u32) {
+  return (if c { (n) } else { (lo: 1) }, 1)
+}
+--- brand-result-i
+type B11 = brand (lo: u32, hi: u32)
+func f(c: bool, x: B11) -> B11 => if c { x } else { (1, 2) }
+func g(c: bool, x: B11) -> (B11, u32) => (if c { (hi: 1, lo: 2) } else { (3, 4) }, 2)
+test "t" {
+  assert (f(false, (5, 6)) as (lo: u32, hi: u32)).hi == 2
+  assert (g(true, (5, 6)).0 as (lo: u32, hi: u32)).hi == 1
+  assert (g(false, (5, 6)).0 as (lo: u32, hi: u32)).hi == 4
+}

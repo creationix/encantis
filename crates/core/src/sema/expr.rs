@@ -1945,7 +1945,12 @@ impl<'a> Checker<'a> {
         if to == TyId::ERROR {
             return Expr::error(span);
         }
+        // A cast to what is no number and no bool is computed where the
+        // program runs, so it is no constant of a global. One that is
+        // refused itself has its error, and nothing more is asked of it.
+        let runs = !self.types().is_number(to) && !self.types().is_bool(to);
         if value.is_error() {
+            self.cast_runs |= runs;
             // (a cast of what is refused is of its type all the same,
             // unless a constant in it is refused: that is no number)
             if self.holds_refused(self.ast.expr(operand).span) {
@@ -1953,6 +1958,13 @@ impl<'a> Checker<'a> {
             }
             return Expr { kind: ExprKind::Error, ty: is(to), span };
         }
+        let cast = self.cast_value(value, to, how, span);
+        self.cast_runs |= runs && !cast.is_error();
+        cast
+    }
+
+    /// A value cast to a type.
+    fn cast_value(&mut self, value: Expr, to: TyId, how: ast::Conversion, span: Span) -> Expr {
         let from = value.ty();
         if self.types().bound(to).is_some() {
             self.unsupported(span, "a cast to a ranged integer");
@@ -2793,6 +2805,12 @@ impl<'a> Checker<'a> {
             None => &stmts[..],
         };
         let stmts = self.statements(body);
+        // (the value is the expression of a statement, where a `let`
+        // written in it would be declared)
+        if let (Some(_), Some(&last)) = (tail, ast.block(block).stmts.last()) {
+            let span = ast.stmt(last).span;
+            self.cx.stmts.push((span.start, span.end, span.start));
+        }
         // (a trap in the value of a block is one of its branch alone)
         let trapped = self.trapped;
         // (the value is the expression of a statement)

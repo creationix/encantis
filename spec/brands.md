@@ -1613,6 +1613,114 @@ test "methods of a brand" {
 }
 ```
 
+## A brand among branches, and in a global
+
+What a function gives back is a brand where each branch is one: a brand is a type of its own, and no fields fill it in order.
+
+```ents
+type Pair = brand (a: u32, b: u32)
+type RopeId = brand u32
+
+func both(c: bool, p: Pair) -> (Pair, RopeId) {
+  return (if c { p } else { (1, 2) as Pair }, 1)
+}
+func one(c: bool) -> (Pair, RopeId) => (if c { (3, 4) as Pair } else { (5, 6) as Pair }, 2)
+
+test "branches that are a brand, in a result" {
+  let (p, r) = both(false, (7, 8))
+  assert p.b == 2 && r == 1
+  let (q, s) = one(true)
+  assert q.a == 3 && s == 2
+}
+```
+
+An `if` that gives a struct or an array is refused where each of its branches gives its value: each branch says what it is, as it does where the value is a number.
+
+```ents
+type Row = brand [3]u32
+type Pair = brand (a: u32, b: u32)
+type Plain = (a: u32, b: u32)
+func f(c: bool, a: [3]u32, p: Plain, x: [3]u8) {
+  let v: Row = if c { a } else { a }
+  let w: Pair = if c { p } elif c { p } else { p }
+  let y: [3]u32 = if c { x } else { x }
+  let z: (u64, u32) = if c { p } elif c { p } else { p }
+}
+```
+
+```errors
+cannot assign [3]u32 to Row
+cannot assign [3]u32 to Row
+cannot assign Plain to Pair
+cannot assign Plain to Pair
+cannot assign Plain to Pair
+cannot convert [3]u8 to [3]u32 implicitly: convert its fields
+cannot convert [3]u8 to [3]u32 implicitly: convert its fields
+cannot assign Plain to (u64, u32)
+cannot assign Plain to (u64, u32)
+cannot assign Plain to (u64, u32)
+```
+
+A global's value is a constant. A number made a brand with `as` is one, and so is a tuple or an array written out of constants.
+
+```ents
+type RopeId = brand u32
+type Pair = brand (a: u32, b: u32)
+type Row = brand [2]u32
+global id: RopeId = 4 as RopeId
+global made = (4 as RopeId, 5 as RopeId)
+global pair: Pair = (1, 2)
+global row: Row = [3, 4]
+
+test "a global of a brand" {
+  assert id == 4
+  assert made.1 == 5
+  assert pair.a == 1 && pair.b == 2
+  assert row[1] == 4
+}
+```
+
+A struct, an array or an enum cast with `as` is computed where the program runs, to a brand or to any other type: it is no value of a global.
+
+```ents
+type Pair = brand (a: u32, b: u32)
+type Plain = (a: u32, b: u32)
+type Row = brand [2]u32
+enum Color { Red, Green }
+type Shade = brand Color
+global a: Pair = (1, 2) as Pair
+global b = [(1, 2) as Pair, (3, 4) as Pair]
+global c: (u32, u32) = Plain(1, 2) as (u32, u32)
+global d: Row = [1:u32, 2:u32] as Row
+global e: Shade = Red as Shade
+global f = (Green as Shade, 1)
+```
+
+```errors
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+```
+
+A cast that is refused has its error, and the global says nothing more of it. One whose operand is refused is still a cast.
+
+```ents
+type Pair = brand (a: u32, b: u32)
+global a: Pair = 1 as Pair
+global b: [2]u32 = 5 as [2]u32
+global c: Pair = (1, true) as Pair
+```
+
+```errors
+cannot cast i32 to Pair
+cannot cast i32 to [2]u32
+cannot assign bool to u32
+global initializer must be a compile-time constant
+```
+
 ## Where a brand is written
 
 A brand is declared only as the body of a type: it is no type anywhere else.

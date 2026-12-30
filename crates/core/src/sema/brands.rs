@@ -404,6 +404,8 @@ impl<'a> Checker<'a> {
     /// to the type the brand is of, and is a `Pair` from there on.
     pub fn brand_literal_cast(&mut self, operand: ExprId, to: TyId, span: Span) -> Expr {
         let Some(of) = self.types().brand_of(to) else { return Expr::error(span) };
+        // (computed where the program runs: no constant of a global)
+        self.cast_runs = true;
         let made = self.check_to(operand, of, "");
         if made.is_error() {
             return Expr::error(span);

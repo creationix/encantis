@@ -38,7 +38,7 @@ fn nesting_of(i: &Instr) -> u32 {
         Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => nesting_of(a),
         Instr::Op(_, args) | Instr::Call(_, args) => nesting(args),
         Instr::Block { body, .. } | Instr::Loop { body, .. } => 1 + nesting(body),
-        Instr::Seq(_, body) => nesting(body),
+        Instr::Seq(_, body) | Instr::Beside(body) => nesting(body),
         // (a condition is written before its `if`, not in it)
         Instr::If { cond, then, otherwise, .. } => nesting_of(cond).max(1 + nesting(then).max(nesting(otherwise))),
         // The kth test is in the else of the one before: k ifs deep
@@ -174,6 +174,37 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
     } else {
         Err(errors)
     }
+}
+
+/// An `if` that is a value, whose first test holds a value before it
+/// tests it (`ExprKind::Held`): what holds the value, and beside it the
+/// `if` with the test alone.
+fn held_first(instr: Instr) -> Instr {
+    let apart = |cond: Instr| match cond {
+        Instr::Seq(1, mut body) => {
+            let test = body.pop().unwrap_or(Instr::Unreachable);
+            (body, test)
+        }
+        cond => (Vec::new(), cond),
+    };
+    let (mut before, value) = match instr {
+        Instr::If { label, result, cond, then, otherwise } => {
+            let (before, test) = apart(*cond);
+            (before, Instr::If { label, result, cond: Box::new(test), then, otherwise })
+        }
+        Instr::Chain { result, mut arms, otherwise } if !arms.is_empty() => {
+            let (cond, then) = arms.remove(0);
+            let (before, test) = apart(cond);
+            arms.insert(0, (test, then));
+            (before, Instr::Chain { result, arms, otherwise })
+        }
+        instr => (Vec::new(), instr),
+    };
+    if before.is_empty() {
+        return value;
+    }
+    before.push(value);
+    Instr::Beside(before)
 }
 
 /// The expression that runs: of a number that is known, the operation as
@@ -861,19 +892,20 @@ impl<'a> FuncLower<'a> {
     fn variant(&mut self, ty: TyId, index: u32, parts: &[Expr], order: &Option<Vec<u32>>) -> Vec<Instr> {
         let registers = self.program.types.variant_registers(ty, index as usize);
         let mut out = vec![Instr::I32Const(index as i32)];
-        let values: Vec<Vec<Instr>> = parts.iter().map(|part| self.values(part)).collect();
         match order {
             // Each part by itself, where they are written in field order
             None => {
                 let mut first = 0;
-                for (part, value) in parts.iter().zip(values) {
+                for part in parts {
                     let count = self.program.types.count(part.ty()) as usize;
+                    let value = self.values(part);
                     self.in_slots(value, &registers[first..first + count], &mut out);
                     first += count;
                 }
             }
             // Put in field order they are one value, computed whole
             Some(order) => {
+                let values: Vec<Vec<Instr>> = parts.iter().map(|part| self.values(part)).collect();
                 let types: Vec<Vec<ValType>> = parts.iter().map(|part| self.types_of(part.ty())).collect();
                 let payload = self.in_field_order(values, order, &types);
                 self.in_slots(payload, &registers, &mut out);
@@ -965,6 +997,8 @@ impl<'a> FuncLower<'a> {
             }
             // (a body put in at a call is the block of its results)
             Instr::Seq(results, _) => *results == 1,
+            // (several expressions are no one instruction for their value)
+            Instr::Beside(_) => false,
             Instr::Call(number, _) => {
                 if *number >= self.imports + self.known.written {
                     // (a function the compiler adds gives one value)
@@ -1031,6 +1065,7 @@ impl<'a> FuncLower<'a> {
                         Instr::GlobalGet(_) | Instr::GlobalSet(..) | Instr::GlobalTake(_) => false,
                         Instr::I32Const(_) | Instr::I64Const(_) | Instr::F32Const(_) | Instr::F64Const(_) => false,
                         Instr::Op(..) | Instr::Drop | Instr::Block { .. } | Instr::Seq(..) | Instr::Loop { .. } => false,
+                        Instr::Beside(_) => false,
                         Instr::If { .. } | Instr::Chain { .. } | Instr::Br(_) | Instr::BrIf(..) | Instr::Return | Instr::Unreachable => {
                             false
                         }
@@ -1046,9 +1081,19 @@ impl<'a> FuncLower<'a> {
         // An if that gives two sets them in its arms, not over the stack,
         // where an arm computes one
         if n == 2 {
+            // (what an `if let` holds first is written before its `if`)
+            if let Some(Instr::Beside(_)) = value.last() {
+                if let Some(Instr::Beside(body)) = value.pop() {
+                    value.extend(body);
+                }
+            }
+            // (a test of several expressions is not told from the arms)
+            let several = |cond: &Instr| matches!(cond, Instr::Beside(_));
             let simple = |arm: &[Instr]| self.split(arm, 2) && arm.iter().all(|i| matches!(i, Instr::LocalGet(_) | Instr::I32Const(_)));
             match value.pop() {
-                Some(Instr::If { label, result, cond, then, otherwise }) if result.len() == 2 && !(simple(&then) && simple(&otherwise)) => {
+                Some(Instr::If { label, result, cond, then, otherwise })
+                    if result.len() == 2 && !several(&cond) && !(simple(&then) && simple(&otherwise)) =>
+                {
                     out.extend(value);
                     let (mut yes, mut no) = (Vec::new(), Vec::new());
                     self.set_registers(regs, then, &mut yes);
@@ -1056,12 +1101,17 @@ impl<'a> FuncLower<'a> {
                     out.push(Instr::If { label, result: Vec::new(), cond, then: yes, otherwise: no });
                     return;
                 }
-                Some(Instr::Chain { result, mut arms, otherwise }) if result.len() == 2 => {
+                Some(Instr::Chain { result, mut arms, otherwise })
+                    if result.len() == 2 && !arms.first().is_some_and(|(cond, _)| several(cond)) =>
+                {
                     out.extend(value);
+                    // From a test of several expressions on, the chain is
+                    // one value, taken whole
+                    let whole = arms.iter().position(|(cond, _)| several(cond)).map(|at| arms.split_off(at));
                     // The last test and what follows it are an if of their
                     // own, in the else of the one before
                     let last = match arms.last() {
-                        Some((_, then)) if simple(then) && simple(&otherwise) => arms.pop(),
+                        Some((_, then)) if whole.is_none() && simple(then) && simple(&otherwise) => arms.pop(),
                         _ => None,
                     };
                     let mut tests = Vec::new();
@@ -1071,13 +1121,17 @@ impl<'a> FuncLower<'a> {
                         tests.push((cond, sets));
                     }
                     let mut rest = Vec::new();
-                    match last {
-                        Some((cond, then)) => self.set_registers(
+                    match (whole, last) {
+                        (Some(whole), _) => {
+                            let chain = self.test_chain(whole, otherwise, result);
+                            self.set_registers(regs, chain, &mut rest)
+                        }
+                        (None, Some((cond, then))) => self.set_registers(
                             regs,
                             vec![Instr::If { label: None, result, cond: Box::new(cond), then, otherwise }],
                             &mut rest,
                         ),
-                        None => self.set_registers(regs, otherwise, &mut rest),
+                        (None, None) => self.set_registers(regs, otherwise, &mut rest),
                     }
                     out.push(Instr::Chain { result: Vec::new(), arms: tests, otherwise: rest });
                     return;
@@ -1960,7 +2014,12 @@ impl<'a> FuncLower<'a> {
                 let counts = matches!(builtin, Builtin::Clz | Builtin::Ctz | Builtin::Popcnt);
                 (if counts && wide { Instr::op1(Op::I32WrapI64, counted) } else { counted }, true)
             }
-            ExprKind::If { branches, otherwise } => (self.if_value(branches, otherwise.as_ref(), self.types_of(ty)), true),
+            ExprKind::If { branches, otherwise } => {
+                let value = self.if_value(branches, otherwise.as_ref(), self.types_of(ty));
+                // (what its first test holds is written before it)
+                let held = matches!(branches.first(), Some((cond, _)) if matches!(written(cond).kind, ExprKind::Held { .. }));
+                (if held { held_first(value) } else { value }, true)
+            }
         }
     }
 
@@ -2388,13 +2447,15 @@ fn effects_of(value: Instr, out: &mut Vec<Instr>) {
             Instr::LocalSet(..) | Instr::LocalTake(_) | Instr::LocalTee(..) | Instr::GlobalSet(..) | Instr::GlobalTake(_) => true,
             Instr::Call(..) | Instr::Drop | Instr::Br(_) | Instr::BrIf(..) | Instr::Return | Instr::Unreachable => true,
             Instr::Block { .. } | Instr::Seq(..) | Instr::Loop { .. } | Instr::If { .. } | Instr::Chain { .. } => true,
+            Instr::Beside(_) => true,
         }
     });
     if !needed {
         return;
     }
     match value {
-        Instr::Op(op, operands) if !traps(op) => {
+        // (an operand of several expressions is not told from the others)
+        Instr::Op(op, operands) if !traps(op) && !operands.iter().any(|operand| matches!(operand, Instr::Beside(_))) => {
             for operand in operands {
                 effects_of(operand, out);
             }
@@ -2581,6 +2642,7 @@ fn changes(code: &Instr, read: &Instr) -> bool {
             Instr::I32Const(_) | Instr::I64Const(_) | Instr::F32Const(_) | Instr::F64Const(_) => false,
             Instr::LocalGet(_) | Instr::GlobalGet(_) | Instr::Op(..) | Instr::Drop => false,
             Instr::Block { .. } | Instr::Seq(..) | Instr::Loop { .. } | Instr::If { .. } | Instr::Chain { .. } => false,
+            Instr::Beside(_) => false,
             Instr::Br(_) | Instr::BrIf(..) | Instr::Return | Instr::Unreachable => false,
         }
     });

@@ -109,3 +109,22 @@ fn a_brand_of_what_is_no_number_has_no_least() {
         ["min requires a numeric type, got Flag", "max requires a numeric type, got Pair", "min requires a numeric type, got Way"]
     );
 }
+
+/// `true` and `false` written where a brand of `bool` is wanted are
+/// values of it (reference 2.13), also where that is a part of a tuple
+/// or an element of an array. The TypeScript compiler takes one there
+/// for a `bool`.
+#[test]
+fn a_bool_written_in_a_literal_is_a_value_of_a_brand_of_bool() {
+    let source = "type Flag = brand bool\n\
+        func on(g: Flag) -> u32 => if g == true { 1 } else { 0 }\n\
+        test \"flags in literals\" {\n  \
+          let q: (Flag, u32) = (true, 1)\n  \
+          let r: [2]Flag = [true, false]\n  \
+          assert on(q.0) + on(r[0]) + on(r[1]) == 2\n\
+        }\n";
+    assert_eq!(run_tests(&built(source)), Ok(1));
+    // (beside a value of the brand the elements agree first, as in both compilers)
+    let beside = "type Flag = brand bool\nfunc f(g: Flag) {\n  let s: [2]Flag = [g, false]\n}\n";
+    assert_eq!(said(beside), ["elements have different types: Flag and bool (cast one explicitly)"]);
+}

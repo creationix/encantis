@@ -695,6 +695,7 @@ impl<'a> Checker<'a> {
             TyKind::Array { elem, .. } => Some(*elem),
             _ => None,
         });
+        let cast_runs = self.cast_runs;
         let mut parts: Vec<Expr> = elements.iter().map(|&e| self.part_with(e, layout)).collect();
         if parts.iter().any(Expr::is_error) {
             let met = vec![layout; parts.len()];
@@ -708,7 +709,12 @@ impl<'a> Checker<'a> {
             let mut members: Vec<&mut Expr> = parts.iter_mut().collect();
             match self.agree(&mut members, Set::Elements, layout) {
                 Some(ty) => self.id_of(&ty),
-                None => return Expr::error(span),
+                None => {
+                    // (an array that is refused has its error: a global
+                    // asks nothing more of what it holds)
+                    self.cast_runs = cast_runs;
+                    return Expr::error(span);
+                }
             }
         };
         let ty = self.program.types.array(len, elem);
@@ -1404,6 +1410,20 @@ impl<'a> Checker<'a> {
         if !branded && (self.types().same(have, want) || (!self.types().literal(have) && self.passes(have, want))) {
             value.ty = is(want);
             return value;
+        }
+        // An `if` is refused where each of its branches gives its value
+        if !self.types().literal(have) {
+            if let ExprKind::If { branches, otherwise } = &mut value.kind {
+                let said = self.diagnostics.len();
+                for block in branches.iter_mut().map(|(_, block)| block).chain(otherwise.iter_mut()) {
+                    if let Some(part) = block.value.take() {
+                        block.value = Some(Box::new(self.coerce(*part, want, prefix)));
+                    }
+                }
+                if self.diagnostics.len() > said {
+                    return Expr::error(span);
+                }
+            }
         }
         // (a literal is shown as it is by itself, whatever it was held to)
         let (from, to) = (self.shown_alone(&value, have), self.show(want));
@@ -2145,8 +2165,10 @@ impl<'a> Checker<'a> {
                 };
                 let prefix = prefix.as_str();
                 // In what a function gives back, the results are filled in
-                // order, whatever a branch's own fields are called
-                let filled = match (&value.ty, set == Set::Branches && layout.is_some() && self.results_in_order) {
+                // order, whatever a branch's own fields are called. (A
+                // brand is a type of its own, which no fields fill.)
+                let in_order = set == Set::Branches && layout.is_some() && self.results_in_order && self.types().brand(agreed).is_none();
+                let filled = match (&value.ty, in_order) {
                     (Ty::Is(own), true) if !self.named_literal(&value) => match (self.types().fields(*own), self.types().fields(agreed)) {
                         (Some(own), Some(fields)) if own.len() == fields.len() => {
                             Some(fields.iter().zip(own).map(|(f, own)| Field { name: own.name.clone(), ty: f.ty }).collect::<Vec<_>>())

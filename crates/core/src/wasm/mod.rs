@@ -99,6 +99,12 @@ pub enum Instr {
     /// call put in, which no branch leaves. No instruction of its own. It
     /// leaves as many values as the function has results.
     Seq(u32, Vec<Instr>),
+    /// Instructions side by side that are several expressions: what an
+    /// `if let` holds before its `if`, and then the `if`. No instruction
+    /// of its own. It leaves one value, and is no one instruction for it:
+    /// what it is a part of takes its parts from the stack, and an
+    /// operator on it is kept whole.
+    Beside(Vec<Instr>),
     Loop {
         label: Label,
         /// What it gives where it is a value: a count computed again
@@ -213,7 +219,7 @@ impl Instr {
         match self {
             Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => a.walk(visit),
             Instr::Op(_, args) | Instr::Call(_, args) => all(args, visit),
-            Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(_, body) => all(body, visit),
+            Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(_, body) | Instr::Beside(body) => all(body, visit),
             Instr::If { cond, then, otherwise, .. } => {
                 cond.walk(visit);
                 all(then, visit);
@@ -256,7 +262,7 @@ impl Instr {
             }
             Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => a.renumber(to),
             Instr::Op(_, args) | Instr::Call(_, args) => all(args),
-            Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(_, body) => all(body),
+            Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(_, body) | Instr::Beside(body) => all(body),
             Instr::If { cond, then, otherwise, .. } => {
                 cond.renumber(to);
                 all(then);
