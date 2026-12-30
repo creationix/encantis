@@ -1306,8 +1306,9 @@ impl<'a> Checker<'a> {
 
     /// An operator on two operands of one concrete type.
     fn operator(&mut self, op: BinOp, a: Expr, b: Expr, ty: TyId, span: Span) -> Expr {
-        // (an integer divided by a zero of its type traps where it runs)
-        if matches!(op, BinOp::Div | BinOp::Rem) && matches!(&b.kind, ExprKind::Const(Const::Int(zero)) if zero.is_zero()) {
+        // (an integer divided by a zero of its type traps where it runs,
+        // also by one computed from floats, which is left to run)
+        if matches!(op, BinOp::Div | BinOp::Rem) && matches!(self.constant_value(&b), Some(Const::Int(zero)) if zero.is_zero()) {
             self.traps();
         }
         if op.is_comparison() {
@@ -1427,9 +1428,10 @@ impl<'a> Checker<'a> {
         let ty = self.program.types.base(a.ty());
         let (bits, _) = self.types().int(ty).unwrap();
         // A constant count, typed or not, is at least 0 and below the width
-        let counts: Vec<BigInt> = match (&b.ty, b.constant()) {
+        // (also one computed from floats, which is left to run)
+        let counts: Vec<BigInt> = match (&b.ty, self.constant_value(&b)) {
             (Ty::Lit(LitSet::Ints(counts)), _) => counts.clone(),
-            (_, Some(Const::Int(count))) => vec![count.clone()],
+            (_, Some(Const::Int(count))) => vec![count],
             _ => Vec::new(),
         };
         if let Some(count) = counts.iter().find(|c| c.is_negative() || **c >= BigInt::from(bits)) {
