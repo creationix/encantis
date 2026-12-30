@@ -9,6 +9,11 @@
 //!                           written with --release, or programs.ts's rows)
 //!   spec --cases            the cases as JSON lines, for oracle.ts
 //!   spec --parse            which sources the parser reads
+//!   spec --format-cases     every program as JSON lines, for
+//!                           format-oracle.ts; with --seed S --count N,
+//!                           N programs made from them
+//!   spec --format ORACLE    compare the formatter with the released one;
+//!                           with --known, what is known to differ too
 
 use std::collections::BTreeMap;
 
@@ -131,6 +136,8 @@ fn run() {
                 std::process::exit(1);
             }
         }
+        Some("--format-cases") => encantis_tools::format_diff::cases(&args[1..]),
+        Some("--format") => encantis_tools::format_diff::main(&args[1..]),
         Some("--syntax") => encantis_tools::syntax_diff::main(&cases, &args[1..]),
         None | Some("--list") | Some("--update") => {
             let list = args.first().is_some_and(|a| a == "--list");
@@ -176,7 +183,7 @@ fn run() {
             }
         }
         _ => {
-            eprintln!("usage: spec [--list | --update | --diff oracle.jsonl | --release oracle.jsonl | --syntax oracle.jsonl | --cases | --parse]");
+            eprintln!("usage: spec [--list | --update | --diff oracle.jsonl | --release oracle.jsonl | --syntax oracle.jsonl | --cases | --parse | --format-cases | --format oracle.jsonl]");
             std::process::exit(2);
         }
     }

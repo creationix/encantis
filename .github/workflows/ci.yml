@@ -63,7 +63,8 @@ jobs:
   # job's summary), and every case compared with the TypeScript compiler:
   # errors, their places and the module's bytes, and what each parser says
   # of a syntax error. A difference that crates/tools/differs.txt does not
-  # list fails the job. Last the command itself beside the released one:
+  # list fails the job. So does a program the two formatters lay out in two
+  # ways for no known reason. Last the command itself beside the released one:
   # what each prints and writes for the same command lines.
   rust-checks:
     name: Rust compiler (lints, wasm32, comparison)
@@ -93,6 +94,14 @@ jobs:
         shell: bash   # with pipefail
         run: |
           ./target/release/spec --syntax "$RUNNER_TEMP/oracle.jsonl" | tail -n 40 | tee -a "$GITHUB_STEP_SUMMARY"
+      # Every program of the repository, and programs made from them by
+      # changing their layout
+      - name: Compare the formatter with the released one
+        shell: bash   # with pipefail
+        run: |
+          ./target/release/spec --format-cases | bun crates/tools/format-oracle.ts > "$RUNNER_TEMP/format.jsonl"
+          ./target/release/spec --format-cases --seed 1 --count 5000 | bun crates/tools/format-oracle.ts >> "$RUNNER_TEMP/format.jsonl"
+          ./target/release/spec --format "$RUNNER_TEMP/format.jsonl" | tail -n 40 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Install wabt (its wasm2c writes the C library)
         run: sudo apt-get update -q && sudo apt-get install -y -q wabt
       - name: Compare the command with the released one

@@ -3,6 +3,8 @@
 //! fuzzer that compares the two on programs of its own (`fuzz`).
 
 pub mod diff;
+pub mod disturb;
+pub mod format_diff;
 pub mod fuzz;
 pub mod run;
 pub mod spec;
