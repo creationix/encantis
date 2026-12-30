@@ -8775,4 +8775,31 @@ func f(c: bool, p: Pair, i: Id) -> Pair {
   let a = [(1, 2), p]
   let b = [(i, 2), p]
   return if c { p } else { (3, 4) }
+--- y-operand-read-abs
+export func f(a: u16) -> u64 => (2:u64).max(abs(a))
+--- y-operand-read-abs-min
+export func f(a: u8, b: i64) -> i64 => min(b, abs(a))
+--- y-operand-read-paren
+export func f(a: u16, b: u64) -> u64 => max(((a)), b)
+--- y-operand-read-cast
+export func f(a: u16, b: u64) -> u64 => max(a to u32, b)
+--- y-operand-read-signed
+export func f(a: i16, b: i64) -> i64 => min(abs(a), b) + max(a, b)
+--- zo-operand-read-picked
+func f(a: u32, g: u32) -> i64 {
+  let v: i64 = min(32768:i64, [a, g, a][1])
+  let w: i64 = max((a, g).0, v) + min(v, (a + 1, g).1)
+  return v + w
+}
+--- zo-count-picked
+func f(a: i32) -> i32 {
+  let x: i32 = 1 << [-12, 0:i64][0]
+  return x + a << (7:i64, 1).0
+}
+--- zo-count-len
+global g12: [1]bool = [true]
+global g9 = 1
+func f(v: i64) -> i64 {
+  g9 >>>= g12.len as i64
+  return v << [3:u8, 4][1] + v >> (7:i32, 1).0
 }
