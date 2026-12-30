@@ -6413,4 +6413,746 @@ export func tuples() -> u32 => [(0:u8, 1:u8); 100000].len
 function 'tuples' needs more than 50000 registers
 ```
 
+## A part that is not there, behind a pointer that does not write
+
+An assignment to a part of what a pointer points to is written through the pointer, whether the part is there or not: a field the struct has not, the length of a many-pointer, an index past the end. Where the pointer does not write, that is said too, after what is wrong with the part. The pointer is the nearest one on the way from the part: the one a field is read through, the one or the slice that is indexed, the one that is followed.
+
+```ents
+type S = (a: u32, b: u32)
+func f(p: *S, s: []i64, m: []mut i64) {
+  p.nope = 1
+}
+```
+
+```errors
+no field 'nope' on type *S
+cannot write through const pointer — use *mut for mutable access
+```
+
+```ents
+func f(p: [*]i64) {
+  p.len = 3
+}
+```
+
+```errors
+cannot get .len on unbounded array [*]i64 - length is unknown
+cannot write through const pointer — use *mut for mutable access
+```
+
+```ents
+func f(p: [*]i64) {
+  p.nope = 3
+}
+```
+
+```errors
+no field 'nope' on type [*]i64
+cannot write through const pointer — use *mut for mutable access
+```
+
+```ents
+func f(p: *[4]i64) {
+  p.nope = 3
+}
+```
+
+```errors
+no field 'nope' on type *[4]i64
+cannot write through const pointer — use *mut for mutable access
+```
+
+```ents
+type S = (a: u32, b: [*]u8)
+func f(p: *mut S) {
+  p.b.len = 1
+}
+```
+
+```errors
+cannot get .len on unbounded array [*]u8 - length is unknown
+cannot write through const pointer — use *mut for mutable access
+```
+
+```ents
+type S = (a: u32, b: u32)
+func f(p: *S, q: *mut S) {
+  p.0 = 1
+  p.7 = 1
+  q.7 = 1
+}
+```
+
+```errors
+cannot write through const pointer — use *mut for mutable access
+invalid tuple index
+cannot write through const pointer — use *mut for mutable access
+invalid tuple index
+```
+
+```ents
+type S = (a: u32, b: u32)
+func f(p: **S, q: *mut *S) {
+  p.*.nope = 1
+  q.*.nope = 1
+  nope.x = 1
+}
+```
+
+```errors
+no field 'nope' on type *S
+cannot write through const pointer — use *mut for mutable access
+no field 'nope' on type *S
+cannot write through const pointer — use *mut for mutable access
+unknown identifier 'nope'
+```
+
+```ents
+type S = (a: u32, b: [2]u32)
+func f(p: *S, q: *mut S) {
+  p.b.nope = 1
+  p.nope.b = 1
+  p.nope[1] = 1
+  p.b[7] = 1
+}
+```
+
+```errors
+no field 'nope' on type [2]u32
+cannot write through const pointer — use *mut for mutable access
+no field 'nope' on type *S
+cannot write through const pointer — use *mut for mutable access
+no field 'nope' on type *S
+index 7 out of bounds for [2]u32
+cannot write through const pointer — use *mut for mutable access
+```
+
+```ents
+type S = (a: u32, b: [2]u32)
+func f(p: *S, q: *mut S) {
+  p.nope.b = 1
+}
+```
+
+```errors
+no field 'nope' on type *S
+cannot write through const pointer — use *mut for mutable access
+```
+
+```ents
+type S = (a: u32, b: [2]u32)
+func f(s: []S, m: []mut S) {
+  s[0].nope = 1
+  m[0].nope = 1
+  s.ptr.nope = 1
+}
+```
+
+```errors
+writing to an element of a slice needs its index checked: use if let on its address (&s[i]), or compare it with the length first (assert i < s.len)
+no field 'nope' on type S
+cannot write through const slice — use []mut for mutable access
+writing to an element of a slice needs its index checked: use if let on its address (&s[i]), or compare it with the length first (assert i < s.len)
+no field 'nope' on type S
+no field 'nope' on type [*]S
+cannot write through const pointer — use *mut for mutable access
+```
+
+```ents
+type S = (a: u32, b: *S)
+func f(p: *mut S, t: (u32, *S)) {
+  p.b.nope = 1
+  t.1.nope = 1
+  t.nope = 1
+}
+```
+
+```errors
+no field 'nope' on type *S
+cannot write through const pointer — use *mut for mutable access
+no field 'nope' on type *S
+cannot write through const pointer — use *mut for mutable access
+no field 'nope' on type (u32, *S)
+```
+
+```ents
+func f(p: *[4]i64) {
+  p[9] = 1
+}
+```
+
+```errors
+index 9 out of bounds for *[4]i64
+cannot write through const pointer — use *mut for mutable access
+```
+
+```ents
+func f(s: []i64) {
+  s[0].nope = 1
+}
+```
+
+```errors
+writing to an element of a slice needs its index checked: use if let on its address (&s[i]), or compare it with the length first (assert i < s.len)
+no field 'nope' on type i64
+cannot write through const slice — use []mut for mutable access
+```
+
+```ents
+type S = (a: u32, b: [2]u32)
+func f(p: *S) {
+  p.*.nope = 1
+}
+```
+
+```errors
+no field 'nope' on type S
+cannot write through const pointer — use *mut for mutable access
+```
+
+```ents
+type S = (a: u32, b: [2]u32)
+func f(p: *S) {
+  p.b[1].nope = 1
+}
+```
+
+```errors
+no field 'nope' on type u32
+cannot write through const pointer — use *mut for mutable access
+```
+
+```ents
+type S = (a: u32, b: [2]u32)
+func f(p: *S) {
+  p.b[7] = 1
+}
+```
+
+```errors
+index 7 out of bounds for [2]u32
+cannot write through const pointer — use *mut for mutable access
+```
+
+```ents
+type S = (a: u32, b: [2]u32)
+func f(s: []S, i: u32) {
+  if i < s.len { s[i].nope = 1 }
+}
+```
+
+```errors
+no field 'nope' on type S
+cannot write through const slice — use []mut for mutable access
+```
+
+```ents
+type S = (a: u32, b: [2]u32)
+func f(s: *[4]S, i: u32) {
+  s[1].nope = 1
+  s[i & 3].b.nope = 1
+  s[9].a = 1
+}
+```
+
+```errors
+no field 'nope' on type S
+cannot write through const pointer — use *mut for mutable access
+no field 'nope' on type [2]u32
+cannot write through const pointer — use *mut for mutable access
+index 9 out of bounds for *[4]S
+cannot write through const pointer — use *mut for mutable access
+```
+
+## A value given to a place that does not write
+
+The value is still checked against what the place holds.
+
+```ents
+type S = (a: u32, b: [2]u32)
+func f(s: *S) {
+  s.* = 1
+  s.*.a.b = 1
+}
+```
+
+```errors
+cannot write through const pointer — use *mut for mutable access
+cannot assign int(1) to S
+no field 'b' on type u32
+cannot write through const pointer — use *mut for mutable access
+```
+
+## A cast that is refused has its type
+
+A cast that is refused is of the type it casts to all the same, so what it is given to says what is wrong there too. After `&` it says nothing more: the cast binds tighter than the `&`.
+
+```ents
+func a(x: (u32, u32)) -> *u8 => x as *i64
+```
+
+```errors
+cannot cast (u32, u32) to *i64
+cannot assign *i64 to *u8
+```
+
+```ents
+func a(x: bool) -> u8 => x as f64
+```
+
+```errors
+x as f64 on a bool changes the kind of number: write x to f64
+cannot assign f64 to u8
+```
+
+```ents
+func f(p: *u8) -> u32 => p as f64
+```
+
+```errors
+cannot cast *u8 to f64: an address is no float — cast through u32, (p as u32) to f64
+cannot assign f64 to u32
+```
+
+```ents
+func f(p: f32) -> *u8 => p as *u32
+```
+
+```errors
+cannot cast f32 to *u32: an address is no float — cast through u32, (p to u32) as *u32
+cannot assign *u32 to *u8
+```
+
+```ents
+func f(x: bool) -> bool => x as f64
+```
+
+```errors
+x as f64 on a bool changes the kind of number: write x to f64
+cannot assign f64 to bool
+```
+
+```ents
+func f(x: bool) -> u8 { let y: u8 = (x as f64) + 1
+  return y }
+```
+
+```errors
+x as f64 on a bool changes the kind of number: write x to f64
+integer literal at f64: write 1.0
+cannot assign f64 to u8
+```
+
+```ents
+func f(x: f64) -> bool => x as bool
+```
+
+```errors
+cannot cast f64 to bool: compare it instead (x != 0.0)
+```
+
+```ents
+func f(x: f64) -> bool => (x as i32) as *u8
+```
+
+```errors
+x as i32 on an f64 changes the kind of number: write x to i32
+cannot assign *u8 to bool
+```
+
+```ents
+func f(x: u64) -> bool => x as *u8
+```
+
+```errors
+x as *u8 on a u64 drops its high 32 bits: write x to *u8
+cannot assign *u8 to bool
+```
+
+```ents
+func f(x: (u8, u8)) -> bool => x as u16
+```
+
+```errors
+cannot cast (u8, u8) to u16
+cannot assign u16 to bool
+```
+
+```ents
+func f(x: *u8) -> bool => x as (u8, u8)
+```
+
+```errors
+cannot cast *u8 to (u8, u8)
+cannot assign (u8, u8) to bool
+```
+
+```ents
+func f(x: i64) -> bool => x asbits f32
+```
+
+```errors
+cannot cast i64 to f32 with asbits: asbits needs a float and an integer of the same width
+cannot assign f32 to bool
+```
+
+## Data with a part that is computed
+
+The value of data is constants: the first part that is computed says so, and a part that is refused has said what is wrong with it.
+
+```ents
+func g() -> u8 => 1
+data d = [g(), 1.5:u8]
+```
+
+```errors
+cannot assign float(1.5) to u8
+data 'd' is laid out at compile time: its values must be constants
+```
+
+```ents
+func g() -> u8 => 1
+data d = [1.5:u8, g()]
+```
+
+```errors
+cannot assign float(1.5) to u8
+data 'd' is laid out at compile time: its values must be constants
+```
+
+```ents
+func g() -> u8 => 1
+data d = [g(), 2]
+```
+
+```errors
+data 'd' is laid out at compile time: its values must be constants
+```
+
+```ents
+func g() -> u8 => 1
+data d: *(u8, bool) = (g(), 2)
+```
+
+```errors
+cannot assign int(2) to bool
+```
+
+```ents
+data a = [1.5:u32, 2]
+data n: *mut (*u32, u8) = mut (a, 1)
+```
+
+```errors
+cannot assign float(1.5) to u32
+cannot assign *[2]u32 to *u32
+```
+
+```ents
+type P = (x: *u8, y: *u8)
+data d: *(a: *u8, b: P, c: *u8) = (a: &1, b: P(&3, &1.5), c: &2)
+```
+
+```errors
+field y: cannot assign float(1.5) to u8
+```
+
+```ents
+memory 1
+data d = [4294967296:u8]
+```
+
+```errors
+cannot assign int(4294967296) to u8
+```
+
+## A string of another size that is no elements
+
+A string given to a pointer to an array of floats or of bools is refused for what its bytes would be, and for how many there are where that is not the array's size. Given to a many-pointer of floats it is also refused where it is no whole number of them.
+
+```ents
+data a: *[128]bool = "abcd"
+```
+
+```errors
+cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])
+cannot assign a string of 4 bytes to *[128]bool
+```
+
+```ents
+data a: *[2]f64 = "abcdefgh"
+```
+
+```errors
+cannot use a string literal as f64 — a string's bytes fill integers, and numbers in structs, not addresses or the padding of an extern struct; write it as a literal
+cannot assign a string of 8 bytes to *[2]f64
+```
+
+```ents
+func f() -> *[2]f64 => "abcdefgh"
+```
+
+```errors
+cannot use a string literal as f64 — a string's bytes fill integers, and numbers in structs, not addresses or the padding of an extern struct; write it as a literal
+cannot assign a string of 8 bytes to *[2]f64
+```
+
+```ents
+func f() { let a: *[4]bool = "abcd" }
+```
+
+```errors
+cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])
+```
+
+```ents
+data a: *[2]f64 = "abcdefghabcdefgh"
+```
+
+```errors
+cannot use a string literal as f64 — a string's bytes fill integers, and numbers in structs, not addresses or the padding of an extern struct; write it as a literal
+```
+
+```ents
+func f(p: *[3]f32) {}
+func g() { f("abc") }
+```
+
+```errors
+argument 1: cannot use a string literal as f32 — a string's bytes fill integers, and numbers in structs, not addresses or the padding of an extern struct; write it as a literal
+argument 1: cannot assign a string of 3 bytes to *[3]f32
+```
+
+```ents
+func f(p: *[3]bool) {}
+func g() { f("ab") }
+```
+
+```errors
+argument 1: cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])
+argument 1: cannot assign a string of 2 bytes to *[3]bool
+```
+
+```ents
+data a: *[2][2]bool = "abc"
+```
+
+```errors
+cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])
+cannot assign a string of 3 bytes to *[2][2]bool
+```
+
+```ents
+data a: [*]f64 = "abc"
+```
+
+```errors
+cannot use a string literal as f64 — a string's bytes fill integers, and numbers in structs, not addresses or the padding of an extern struct; write it as a literal
+cannot assign a string of 3 bytes to [*]f64: it is no whole number of f64 elements
+```
+
+```ents
+data a: []f64 = "abc"
+```
+
+```errors
+cannot assign a string literal to []f64 — a string is bytes ([]u8); write the f64 elements as an array literal ([1, 2, 3])
+```
+
+```ents
+data a: *[2](bool, u8) = "abc"
+```
+
+```errors
+cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])
+cannot assign a string of 3 bytes to *[2](bool, u8)
+```
+
+## A narrow sum is cut where it is read
+
+A sum, a difference, a product or a shift of narrow integers is computed in the register, whatever range its type has, and is cut to its width where its value is read whole: widened, stored in a variable, returned. A cast of a ranged value to a type that holds its range is in range as it is, and so are a bool cast to a wider type or to `u8`, and an unsigned `&` with one operand in range. A cast between two types of one width takes its operand as it is.
+
+```ents
+export func a(c: bool, x: u8) -> i32 {
+  let v: i32 = 9:u8 + (x & 3)
+  return v
+}
+```
+
+```ents
+export func a(c: bool, x: u8) -> i32 {
+  let v: i32 = 9:u8 + if c { 7:u8 } else { 10:u8 }
+  return v
+}
+```
+
+```ents
+export func a(c: bool, x: u8) -> i32 {
+  let v: i32 = 1:u8 + if c { x & 3 } else { x & 7 }
+  return v
+}
+```
+
+```ents
+export func a(c: bool, x: u8) -> i32 {
+  let v: i32 = if c { 7:u8 } else { 10:u8 } + 1:u8
+  return v
+}
+```
+
+```ents
+export func a(c: bool, x: u8) -> i32 {
+  let v: i32 = if c { 7:u8 } else { 10:u8 } * 2:u8
+  return v
+}
+```
+
+```ents
+export func a(c: bool, x: u8) -> i32 {
+  let v: i32 = max(7:u8, x & 3) + 1:u8
+  return v
+}
+```
+
+```ents
+export func a(c: bool, x: u8) -> i32 {
+  let s = 9:u8 + (x & 3)
+  let v: i32 = s
+  return v
+}
+```
+
+```ents
+export func a(c: bool, x: u8) -> u32 {
+  return 9:u8 + (x & 3)
+}
+```
+
+```ents
+export func a(c: bool, x: u8) -> u32 {
+  return (x & 3) * 2
+}
+```
+
+```ents
+export func a(c: bool, x: u16) -> u32 {
+  return 9:u16 + (x % 100)
+}
+```
+
+```ents
+export func a(x: u32, y: i8) -> i8 {
+  return (x to u8) as i8 | 127:i8
+}
+```
+
+```ents
+export func a(x: i8, y: i8) -> i16 {
+  return (x == y) as i16
+}
+```
+
+```ents
+export func a(x: i8, y: i8) -> i8 {
+  return (x == y) as i8
+}
+```
+
+```ents
+export func a(x: u8, y: i8) -> i32 {
+  return (x + 1) as i8
+}
+```
+
+```ents
+export func a(x: u8, y: i8) -> u32 {
+  return (y + 1) as u8
+}
+```
+
+```ents
+export func a(x: u16, y: i8) -> u32 {
+  return (x & 15) as u8
+}
+```
+
+```ents
+export func a(x: u32, y: i8) -> u32 {
+  return (x & 15) as u8
+}
+```
+
+```ents
+export func a(x: u64, y: i8) -> u32 {
+  return (x % 100) as u8
+}
+```
+
+```ents
+export func a(x: u8, y: i8) -> i32 {
+  return ((x & 15) as i8) + y
+}
+```
+
+```ents
+export func a(x: u8, y: i16) -> i32 {
+  return (y as i8) as i16
+}
+```
+
+```ents
+export func a(x: u32#200, y: i16) -> u32 {
+  return (x as u8) + 1
+}
+```
+
+```ents
+export func a(x: u32#200, y: i16) -> i32 {
+  return x as i8
+}
+```
+
+```ents
+export func a(x: u32#100, y: i16) -> i32 {
+  return x as i8
+}
+```
+
+```ents
+export func a(x: u8, y: u8) -> u32 {
+  return (x + 1) & y
+}
+```
+
+```ents
+export func a(x: i8, y: i8) -> i32 {
+  return (x + 1) & y
+}
+```
+
+```ents
+export func a(x: u8, y: u8) -> u32 {
+  return y & (x + 1)
+}
+```
+
+```ents
+export func a(x: u8, y: u8) -> u32 {
+  return (x + 1) | y
+}
+```
+
+```ents
+export func a(x: u16, y: u16) -> u32 {
+  return ((x * 3) & y) + 1
+}
+```
+
+```ents
+export func a(x: u8, y: u8) -> u32 {
+  let v = max(x, x) - 10 & y
+  return v
+}
+```
+
 <!-- spec:end -->

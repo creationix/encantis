@@ -2651,6 +2651,26 @@ impl<'a> Checker<'a> {
         self.shallower(1);
     }
 
+    /// The value given to a target that is refused: the target is one
+    /// mistake, and the value another, so it is checked for what it is by
+    /// itself, against the target's type where it has one all the same
+    /// (`refused_target`).
+    fn value_of_refused(&mut self, op: AssignOp, value: ExprId, target: Span, stmt: Span) {
+        let known = self.refused_target.take();
+        match (op, known) {
+            (AssignOp::Op(op), _) => {
+                let read = hir::Expr { kind: hir::ExprKind::Error, ty: Ty::Is(known.unwrap_or(TyId::ERROR)), span: target };
+                self.compound(op, read, known.unwrap_or(TyId::ERROR), value, stmt);
+            }
+            (AssignOp::Set, Some(ty)) => {
+                self.check_to(value, ty, "");
+            }
+            (AssignOp::Set, None) => {
+                self.infer(value);
+            }
+        }
+    }
+
     fn statement_at(&mut self, id: StmtId, out: &mut Vec<Stmt>) {
         let ast = self.ast;
         let stmt = ast.stmt(id);
@@ -2844,9 +2864,10 @@ impl<'a> Checker<'a> {
                 }
             }
             StmtKind::Assign { target, op, value } => {
+                self.refused_target = None;
                 if let Some(place) = self.memory_target(*target) {
                     if place.is_error() {
-                        self.infer(*value);
+                        self.value_of_refused(*op, *value, place.span, stmt.span);
                         return;
                     }
                     let ty = place.ty();
@@ -2885,20 +2906,7 @@ impl<'a> Checker<'a> {
                     // The target is one mistake, and the value another: it
                     // is checked for what it is by itself, against the
                     // target's type where it has one all the same
-                    let known = self.refused_target.take();
-                    match (op, known) {
-                        (AssignOp::Op(op), _) => {
-                            let read =
-                                hir::Expr { kind: hir::ExprKind::Error, ty: Ty::Is(known.unwrap_or(TyId::ERROR)), span: target_expr.span };
-                            self.compound(*op, read, known.unwrap_or(TyId::ERROR), *value, stmt.span);
-                        }
-                        (AssignOp::Set, Some(ty)) => {
-                            self.check_to(*value, ty, "");
-                        }
-                        (AssignOp::Set, None) => {
-                            self.infer(*value);
-                        }
-                    }
+                    self.value_of_refused(*op, *value, target_expr.span, stmt.span);
                     return;
                 };
                 // (a variable assigned whole is no copy any more)

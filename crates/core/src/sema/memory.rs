@@ -369,6 +369,11 @@ impl<'a> Checker<'a> {
             }
             return cell;
         }
+        // (a cast that is refused has said what is wrong with it, and
+        // that it binds tighter than the &)
+        if value.refused() && matches!(ast.expr(self.ungrouped(operand)).kind, ast::ExprKind::Cast { .. }) {
+            return Expr::error(span);
+        }
         // A variable is held in registers, and so is a field of one
         let held = self.ungrouped(operand);
         let mut root = held;
@@ -1688,6 +1693,21 @@ impl<'a> Checker<'a> {
         Expr { kind: ExprKind::Data(data), ty: is(pointer), span }
     }
 
+    /// Whether a string of so many bytes is all the bytes of the array a
+    /// pointer it is given to points to, said where it is not: also of
+    /// a string whose bytes are no elements of the array at all.
+    pub(super) fn string_size(&mut self, bytes: usize, want: TyId, span: Span, prefix: &str) -> bool {
+        let size = match *self.types().kind(want) {
+            TyKind::Pointer { to, .. } if self.types().is_array(to) => self.types().size(to),
+            _ => return true,
+        };
+        if size != bytes as u64 {
+            let (plural, to) = (if bytes == 1 { "" } else { "s" }, self.show(want));
+            self.error(span.start, format!("{prefix}cannot assign a string of {bytes} byte{plural} to {to}"));
+        }
+        size == bytes as u64
+    }
+
     /// A string given to a place of another type than its own `*[N]u8`:
     /// its bytes fill integers (reference 2.5). Behind a pointer to an
     /// array they are the bytes of the elements, all of them, rows and
@@ -1737,6 +1757,16 @@ impl<'a> Checker<'a> {
                     span.start,
                     format!("{prefix}cannot use a string literal as {shown} — a string's bytes fill integers, and numbers in structs, not addresses or the padding of an extern struct; write it as a literal"),
                 );
+                // (and what is wrong with how many there are)
+                let each = self.types().size(filled).max(1);
+                if whole.is_none() && !(bytes.len() as u64).is_multiple_of(each) {
+                    let (n, plural, to) = (bytes.len(), if bytes.len() == 1 { "" } else { "s" }, self.show(want));
+                    self.error(
+                        span.start,
+                        format!("{prefix}cannot assign a string of {n} byte{plural} to {to}: it is no whole number of {shown} elements"),
+                    );
+                }
+                self.string_size(bytes.len(), want, span, prefix);
                 return Ok(Expr::error(span));
             }
             _ => return Err(value),
@@ -1749,12 +1779,8 @@ impl<'a> Checker<'a> {
             );
             return Ok(Expr::error(span));
         }
-        if let Some(size) = whole {
-            if size != bytes.len() as u64 {
-                let (n, plural, to) = (bytes.len(), if bytes.len() == 1 { "" } else { "s" }, self.show(want));
-                self.error(span.start, format!("{prefix}cannot assign a string of {n} byte{plural} to {to}"));
-                return Ok(Expr::error(span));
-            }
+        if !self.string_size(bytes.len(), want, span, prefix) {
+            return Ok(Expr::error(span));
         }
         // (an element that is no number of a ranged type, at its first byte)
         if let Some(bound) = self.types().bound(filled) {
@@ -2059,9 +2085,13 @@ impl<'a> Checker<'a> {
             }
             _ => false,
         };
-        if let Some((_, part)) = stores.first() {
-            let name = &d.name.text;
-            self.error(part.span.start, format!("data '{name}' is laid out at compile time: its values must be constants"));
+        if !stores.is_empty() {
+            // (a part that is refused has said what is wrong with it)
+            let computed = stores.iter().map(|(_, part)| part).find(|part| !part.refused() && !self.holds_refused(part.span));
+            if let Some(at) = computed.map(|part| part.span.start) {
+                let name = &d.name.text;
+                self.error(at, format!("data '{name}' is laid out at compile time: its values must be constants"));
+            }
             self.datas[id] = self.data_refused(d, declared, mutable, Some(ty));
             return;
         }
@@ -3184,6 +3214,15 @@ impl<'a> Checker<'a> {
         let place = self.infer(target);
         self.writing.clear();
         if place.is_error() {
+            // (a part that a read-only pointer's target has not would be
+            // written through the pointer all the same)
+            if let Some(through) = self.written_through(target).filter(|&ty| self.types().is_pointer(ty) && !self.types().writable(ty)) {
+                let through = match self.types().kind(through) {
+                    TyKind::Slice { .. } => "slice — use []mut",
+                    _ => "pointer — use *mut",
+                };
+                self.error(place.span.start, format!("cannot write through const {through} for mutable access"));
+            }
             return Some(place);
         }
         // The length of a fixed array is a constant of its type, and its
@@ -3221,9 +3260,44 @@ impl<'a> Checker<'a> {
         }
         if !self.place_writable(&place) {
             self.error(place.span.start, format!("cannot write through const {through} for mutable access"));
+            // (the value is still checked against what the place holds)
+            self.refused_target = Some(place.ty());
             return Some(Expr::error(place.span));
         }
         Some(place)
+    }
+
+    /// The address a target is written through, by the types its parts
+    /// were seen to have: the pointer a part named is a part of what lies
+    /// at, the pointer or the slice that is indexed, the pointer followed.
+    /// A target that is refused is written through it all the same.
+    fn written_through(&mut self, target: ExprId) -> Option<TyId> {
+        let ast = self.ast;
+        let mut at = target;
+        loop {
+            match &ast.expr(at).kind {
+                ast::ExprKind::Paren(inner) => at = *inner,
+                ast::ExprKind::Deref(of) => return self.seen_type(*of),
+                // (an element of a fixed array is a part of what holds the array)
+                ast::ExprKind::Index { expr, .. } => match self.seen_type(*expr) {
+                    Some(ty) if matches!(self.types().kind(ty), TyKind::Array { .. }) => at = *expr,
+                    through => return through,
+                },
+                ast::ExprKind::Field { expr, .. } | ast::ExprKind::TupleIndex { expr, .. } => match self.seen_type(*expr) {
+                    Some(ty) if self.types().is_address(ty) => return Some(ty),
+                    _ => at = *expr,
+                },
+                _ => return None,
+            }
+        }
+    }
+
+    /// The type an expression was seen to have, or the one its form says.
+    fn seen_type(&mut self, e: ExprId) -> Option<TyId> {
+        match self.seen.get(e.0 as usize).copied().flatten() {
+            Some(seen) => Some(seen.ty),
+            None => self.part_type(e),
+        }
     }
 
     /// Whether what an assignment's left side names lies in memory, as far

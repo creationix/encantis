@@ -425,12 +425,24 @@ struct FuncLower<'a> {
     len_at: Option<u32>,
 }
 
-/// Bits and signedness of an integer type narrower than its register.
+/// Bits and signedness of an integer type narrower than its register,
+/// whatever range it has: a sum of two values in range is computed in the
+/// register, and is cut where its value is used as any other is.
 fn narrow(program: &Program, ty: TyId) -> Option<(u16, bool)> {
     match *program.types.kind(ty) {
-        TyKind::Int { bits, signed, bound: None } if bits < 32 => Some((bits, signed)),
+        TyKind::Int { bits, signed, .. } if bits < 32 => Some((bits, signed)),
         _ => None,
     }
+}
+
+/// Whether every value of a ranged type is a value of an integer type of
+/// another width or signedness (reference 2.10): a `u32#256` is a `u8`,
+/// and a `u32#128` an `i8`. Such a value converted is in range as it is.
+fn holds_range(program: &Program, to: TyId, from: TyId) -> bool {
+    let types = &program.types;
+    let (Some(bound), Some((bits, signed))) = (types.bound(from), types.int(to)) else { return false };
+    let most = types.bound(to).map_or(1u128 << (bits - u16::from(signed)), u128::from);
+    u128::from(bound) <= most
 }
 
 impl<'a> FuncLower<'a> {
@@ -2266,9 +2278,12 @@ impl<'a> FuncLower<'a> {
                     BinOp::BitOr => pick(Op::I32Or, Op::I64Or),
                     _ => pick(Op::I32Xor, Op::I64Xor),
                 };
+                let bits = matches!(op, Op::I32And | Op::I64And);
                 let ((a, clean_a), (b, clean_b)) = (self.expr(a), self.expr(b));
-                // Of normalized values they are in range already
-                (Instr::op2(op, a, b), !is_narrow || (clean_a && clean_b))
+                // Of normalized values they are in range already, and so
+                // is what one unsigned value in range is cut to
+                let clean = if bits && !signed { clean_a || clean_b } else { clean_a && clean_b };
+                (Instr::op2(op, a, b), !is_narrow || clean)
             }
             BinOp::Div => {
                 let op = if signed { pick(Op::I32DivS, Op::I64DivS) } else { pick(Op::I32DivU, Op::I64DivU) };
@@ -2379,6 +2394,7 @@ impl<'a> FuncLower<'a> {
         let from_signed = matches!(types.int(from), Some((_, true)));
         let to_signed = matches!(types.int(to), Some((_, true)));
         let to_narrow = narrow(self.program, to);
+        let held = holds_range(self.program, to, from);
         // (a bool is 0 or 1: an unsigned integer of one bit)
         let from_bits = types.int(from).map_or(if from == TyId::BOOL { 1 } else { 32 }, |(bits, _)| bits);
         let to_bits = types.int(to).map_or(32, |(bits, _)| bits);
@@ -2411,19 +2427,27 @@ impl<'a> FuncLower<'a> {
                     if how == Conversion::Widen {
                         // Every value of the one type is a value of the other
                         (self.kept(a), true)
-                    } else if to_bits < from_bits {
-                        // The low bits, of a value taken as it is
-                        (self.expr(a).0, to_narrow.is_none())
+                    } else if to_bits < from_bits || (to_bits == from_bits && to_narrow.is_some()) {
+                        // The low bits, of a value taken as it is: in
+                        // range where it was and the type holds its range
+                        let (value, clean) = self.expr(a);
+                        (value, to_narrow.is_none() || (clean && held))
                     } else {
-                        // A wider type reads the number: it is in range unless
-                        // a negative one is given an unsigned narrow type
-                        let clean = to_narrow.is_none() || how == Conversion::Widen || (from_signed == to_signed && to_bits >= from_bits);
+                        // A wider type reads the number: it is in range
+                        // where every value of the one type is a value of
+                        // the other (a bool is taken for any byte)
+                        let fits = match (from == TyId::BOOL, from_signed, to_signed) {
+                            (true, ..) => to_bits > 8 || !to_signed,
+                            (false, false, true) => to_bits > from_bits,
+                            (false, from_signed, to_signed) => from_signed == to_signed,
+                        };
+                        let clean = to_narrow.is_none() || how == Conversion::Widen || held || fits;
                         (self.kept(a), clean)
                     }
                 }
                 // (an address written as a number is that number, wider)
                 (I32, I64) => (extended(self.kept(a), from_signed), true),
-                (I64, I32) => (Instr::op1(Op::I32WrapI64, self.kept(a)), how == Conversion::Widen || to_narrow.is_none()),
+                (I64, I32) => (Instr::op1(Op::I32WrapI64, self.kept(a)), how == Conversion::Widen || to_narrow.is_none() || held),
                 (I64, I64) | (F32, F32) | (F64, F64) => (self.kept(a), true),
                 (F32, F64) => (Instr::op1(Op::F64PromoteF32, self.kept(a)), true),
                 (F64, F32) => (Instr::op1(Op::F32DemoteF64, self.kept(a)), true),

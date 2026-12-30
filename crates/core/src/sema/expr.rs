@@ -150,9 +150,7 @@ impl<'a> Checker<'a> {
         while let ast::ExprKind::Annotation { expr, .. } = &ast.expr(inner).kind {
             inner = self.ungrouped(*expr);
         }
-        if !matches!(ast.expr(inner).kind, ast::ExprKind::Str(_)) {
-            return None;
-        }
+        let ast::ExprKind::Str(written) = &ast.expr(inner).kind else { return None };
         let bytes = match *self.types().kind(want) {
             TyKind::Slice { of, .. } => of,
             TyKind::Pointer { to, .. } if matches!(self.types().kind(to), TyKind::Array { .. }) => to,
@@ -167,6 +165,7 @@ impl<'a> Checker<'a> {
             span.start,
             format!("{prefix}cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])"),
         );
+        self.string_size(written.len(), want, span, prefix);
         Some(Expr::error(span))
     }
 
@@ -593,7 +592,8 @@ impl<'a> Checker<'a> {
             Taken::Cast { how, to, direct } => {
                 // (a cast to a struct or an array converts no number: the
                 // literal is a part of what is cast, and no type is proposed)
-                if !(types.is_number(to) || types.is_bool(to)) {
+                // (an address is cast from a number)
+                if !(types.is_number(to) || types.is_bool(to) || types.is_address(to)) {
                     return String::new();
                 }
                 if how != ast::Conversion::Asbits && types.is_int(to) && types.bound(to).is_none() && fits(to) {
@@ -2324,6 +2324,12 @@ impl<'a> Checker<'a> {
         let cast = self.cast_value(value, how, to, span);
         if null && !cast.is_error() {
             return nulled(self);
+        }
+        // (a cast that is refused is of the type it casts to all the
+        // same, and a part refused where it is)
+        if cast.is_error() {
+            self.refused_parts.push(span);
+            return Expr { kind: ExprKind::Error, ty: is(to), span };
         }
         cast
     }

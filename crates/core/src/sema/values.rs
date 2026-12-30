@@ -790,6 +790,11 @@ impl<'a> Checker<'a> {
     /// others says what is wrong in it for the type it is to meet.
     fn parts_alone(&mut self, parts: Vec<Expr>, met: Vec<Option<TyId>>) {
         for (part, ty) in parts.into_iter().zip(met) {
+            // (a part that is an address or a slice was given its place's
+            // type where it was written, and said there what is wrong)
+            if ty.is_some_and(|ty| self.types().is_pointer(ty)) {
+                continue;
+            }
             if let (false, Some(ty)) = (part.is_error(), ty) {
                 let prefix = self.given_as.clone();
                 self.coerce_part(part, ty, &prefix);
