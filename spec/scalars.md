@@ -7728,6 +7728,139 @@ func f(x: u32) -> u32 {
 cannot assign () to u32
 ```
 
+## A number computed from floats is a constant too
+
+Float arithmetic on constants is left to run, but what it gives is known. An integer cast from it is a constant where one is checked: a shift count, and a divisor of zero, which traps and ends the path it is on.
+
+```ents
+func f(x: u32) -> u32 => x << (1.0:f64 - 3.0:f64) to i32
+```
+
+```errors
+shift count -2 is negative
+```
+
+```ents
+func f(x: i32) -> i32 => x << ((100.0:f64 + 1.0:f64) within i32)
+```
+
+```errors
+shift count 101 is not below the width of i32, 32 bits
+```
+
+```ents
+func f(x: u32) -> u32 => x << ((100.0:f64 + 1.0:f64) within u32)
+```
+
+```errors
+shift count 101 is not below the width of u32, 32 bits
+```
+
+```ents
+func f(x: u32) -> u32 => x >> ((30.0:f64 + 1.0:f64) to u32)
+```
+
+```ents
+func f(x: u32) -> u32 => x <<< ((30.0:f64 + 2.0:f64) to u32)
+```
+
+```errors
+shift count 32 is not below the width of u32, 32 bits
+```
+
+```ents
+func f(x: i64) -> i64 => x >> ((60.0:f64 + 4.0:f64) to i64)
+```
+
+```errors
+shift count 64 is not below the width of i64, 64 bits
+```
+
+```ents
+func f(x: i64) -> i64 => x >> (floor(64.5:f64) to i64)
+```
+
+```ents
+func f(x: u32) -> u32 => x << (((1.0:f64 - 3.0:f64) to i32) as u32)
+```
+
+```errors
+shift count 4294967294 is not below the width of u32, 32 bits
+```
+
+```ents
+func f(x: u32) -> u32 => x << (sqrt(1024.0:f64) to u32)
+```
+
+```ents
+func f(x: u32) -> u32 => x >> (((1.0:f64 - 1.0:f64) to u32) + 40)
+```
+
+```errors
+shift count 40 is not below the width of u32, 32 bits
+```
+
+```ents
+func f(x: i32) -> i32 => x << (-1:i32 - (((1.0:f64 - 1.0:f64) to u32) to i32))
+```
+
+```errors
+shift count -1 is negative
+```
+
+```ents
+func f(x: i32) -> i32 {
+  let y = x
+  y >>= ((30.0:f32 + 9.0:f32) to i32)
+  return y
+}
+```
+
+```errors
+shift count 39 is not below the width of i32, 32 bits
+```
+
+```ents
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  if c { k = 1 } elif x / ((1.0:f64 - 1.0:f64) to u32) > 1 { k = 2 }
+  return k
+}
+```
+
+```ents
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  if c { k = 1 } elif x % ((1.0:f64 - 1.0:f64) to u32) > 1 { k = 2 }
+  return k
+}
+```
+
+```ents
+func f(c: bool, x: i32) -> u32 {
+  let k: u32
+  if c { k = 1 } elif (1:i32 / ((0.0:f32 * 3.0:f32) to i32)) > x { k = 2 }
+  return k
+}
+```
+
+```ents
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  let y = x
+  if c { k = 1 } else { y /= ((1.0:f64 - 1.0:f64) to u32) }
+  return k + y
+}
+```
+
+```ents
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  if c { k = 1 } else { return x + ((1.0:f64 - 1.0:f64) to u32) }
+  return k
+}
+```
+
 ## A cast that always traps, and what a function that ends in a trap gives back
 
 A float known where the program is compiled that, truncated, is no value of the 32 or 64 bits the integer type is computed in traps where a cast with `to` runs, and nothing is reached past it; one in the right side of `&&` or `||`, or in the value of a branch, ends that side alone. A nested function with no result of its own gives back the variables it writes where it ends, though nothing reaches there. A `break` or `continue` with a condition is an `if` around the branch where deferred calls run first; one call that comes to nothing leaves the plain branch, two do not. An inline function that calls itself as a method is said where the receiver starts. An `if` with a type written on it is one value among the branches of another, and one in parentheses is its branches. A part of a def's value refused where the def is read is not also said to be no constant.
