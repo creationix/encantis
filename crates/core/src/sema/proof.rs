@@ -667,7 +667,15 @@ impl<'a> Checker<'a> {
             return value;
         }
         let Some(width) = self.width(ty) else { return value };
-        if !matches!(value.kind, ExprKind::Binary(..)) || value.known().is_some() {
+        // (a number that something runs for, as what is computed with the
+        // length of a receiver that is computed, is no number in a proof:
+        // it has the range its operands give it, as any value has)
+        let computed = match &value.kind {
+            ExprKind::Binary(..) => true,
+            ExprKind::Known { idle: false, of, .. } => matches!(of.kind, ExprKind::Binary(..)),
+            _ => false,
+        };
+        if !computed {
             return value;
         }
         let range = match op {
@@ -689,6 +697,10 @@ impl<'a> Checker<'a> {
     /// Whether the right operand of a difference is known to be at most
     /// the left one, so that it does not wrap.
     fn in_order(&mut self, difference: &Expr) -> bool {
+        let difference = match &difference.kind {
+            ExprKind::Known { of, .. } => of,
+            _ => difference,
+        };
         let ExprKind::Binary(BinOp::Sub, a, b) = &difference.kind else { return false };
         match (self.side(a), self.side(b)) {
             (Some(a), Some(b)) => self.at_most(&b, &a, false),

@@ -1102,15 +1102,28 @@ impl<'a> Checker<'a> {
         if in_variable(&value) {
             return len;
         }
-        let placed =
-            |len: Expr| Expr { kind: ExprKind::Known { number, idle: true, placed: true, of: Box::new(len) }, ty: is(TyId::U32), span };
+        // (no constant of the module names a global, its length either: in
+        // a global's value, a def or a type of the module it is known and
+        // no constant)
+        // (the address of data is one, and so is the length of what lies
+        // there)
+        let module = self.constant || self.declaring;
+        let placed = |len: Expr, of_global: bool| Expr {
+            kind: ExprKind::Known { number, idle: !(module && of_global), placed: true, of: Box::new(len) },
+            ty: is(TyId::U32),
+            span,
+        };
         if is_place(&value) {
-            return placed(len);
+            return placed(len, true);
         }
+        let global = from_global(&value);
+        let placed = |len: Expr| placed(len, global);
         let value = match value.kind {
             // (a place in memory whose address nothing runs for)
             ExprKind::At { address, .. } if stands(&address) => return placed(len),
             ExprKind::At { address, .. } => *address,
+            // (and an address that stands, of the array it points to)
+            ExprKind::Offset { .. } | ExprKind::Move { .. } if stands(&value) => return placed(len),
             _ => self.defaulted(value, Taken::Nothing),
         };
         if value.is_error() {
@@ -2212,7 +2225,11 @@ impl<'a> Checker<'a> {
                 } else if !by_name[j] && (written.is_some() || literals[j].is_some()) {
                     Some(i)
                 } else if by_name[j] || !concrete[j] {
-                    f.name.as_deref().and_then(|name| named[j].get(name).copied())
+                    // (a literal gives its first fields by position and the
+                    // rest by name: a part without a name is the field at
+                    // its place)
+                    let place = (literals[j].is_some() && shape[i].name.is_none()).then_some(i);
+                    f.name.as_deref().and_then(|name| named[j].get(name).copied()).or(place)
                 } else {
                     at_place
                 };
@@ -3108,12 +3125,35 @@ fn in_variable(value: &Expr) -> bool {
     }
 }
 
-/// Whether an address is one that nothing runs for: a variable, data, or
-/// a field's or a constant element's offset from one.
+/// Whether an address is one that nothing runs for: a variable, data, a
+/// field's offset from one, or a constant element's from data.
 fn stands(address: &Expr) -> bool {
+    /// An address in data that is a constant of the module
+    fn fixed(address: &Expr) -> bool {
+        match &address.kind {
+            ExprKind::Data(_) => true,
+            ExprKind::Offset { base, .. } => fixed(base),
+            ExprKind::Move { base, index, .. } => index.number().is_some() && fixed(base),
+            _ => false,
+        }
+    }
     match &address.kind {
         ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Data(_) => true,
         ExprKind::Part { of, .. } | ExprKind::Offset { base: of, .. } => stands(of),
+        ExprKind::Move { .. } => fixed(address),
+        _ => false,
+    }
+}
+
+/// Whether what is reached starts at a global: its value, a part of it, or
+/// what an address it holds points to.
+fn from_global(value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::Global(_) => true,
+        ExprKind::Part { of, .. }
+        | ExprKind::Offset { base: of, .. }
+        | ExprKind::Move { base: of, .. }
+        | ExprKind::At { address: of, .. } => from_global(of),
         _ => false,
     }
 }

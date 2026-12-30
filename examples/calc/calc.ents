@@ -1,4 +1,4 @@
-#!/usr/bin/env encantis run
+#!/usr/bin/env -S encantis run
 // A compiler from start to end, for a language of one expression. It reads
 // the expression on standard input and writes a wasm module on standard
 // output, with no text format and no other tool between:

@@ -284,9 +284,14 @@ impl<'a> Checker<'a> {
     /// those the registers and memory hold there.
     pub(super) fn sum(&mut self, e: &Expr) -> Option<Sum> {
         let Ty::Is(ty) = e.ty else { return None };
-        // (a number that is known is that number, of whatever type)
-        if let Some((Const::Int(n), _)) = e.known() {
-            return n.to_u32().map(Sum::number);
+        // (a number that is known is that number, of whatever type: one
+        // that something runs for, the length of a receiver that is
+        // computed, is a value of which nothing is known)
+        match (e.known(), &e.kind) {
+            (Some((Const::Int(n), true)), _) => return n.to_u32().map(Sum::number),
+            (Some(_), ExprKind::After(..)) => return None,
+            (Some(_), ExprKind::Known { of, .. }) => return self.sum(of),
+            _ => {}
         }
         if !self.word(ty) {
             return None;
@@ -400,7 +405,7 @@ impl<'a> Checker<'a> {
             Ty::Is(ty) => *ty,
         };
         // (a number that is known is that number, of whatever type)
-        if let Some((Const::Int(n), _)) = e.known() {
+        if let Some(Const::Int(n)) = e.number() {
             return n.to_u64().map(Side::of_number);
         }
         let width = self.width(ty)?;

@@ -1915,7 +1915,7 @@ func f() -> u32 => g().len + 1
 func f(p: *[4]u8) -> u32 => p.*.len + 1
 ```
 
-```ents known-bug=#884
+```ents
 type P = (xs: [4]u8, n: u8)
 func f(p: *P) -> u32 {
   let a: [p.xs.len]u8 = [1, 2, 3, 4]
@@ -6314,7 +6314,7 @@ test "they are set" {
 
 Only the type is asked for the length of an array, so the length of a field reached through a pointer, and of a global, is a constant as that of a variable is (reference 2.4). An index computed from it is a constant index, and it sizes a type.
 
-```ents known-bug=#884
+```ents
 memory 1
 type P = (items: [4]u8, n: u8)
 func last(p: *P) -> u8 => p.items[p.items.len - 1]
@@ -8632,6 +8632,191 @@ func f(p: *[256]u8, b: u8, c: u16) -> u8 { let i: u32 = b
 
 ```errors
 runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+## A length that is computed is no number in a proof
+
+The length of a field of what a pointer points to is a constant where nothing runs for the pointer: a variable, a global, a part of one in its registers, and an address of data that is a constant. A receiver that is loaded, indexed where the program runs or called is computed for what it does: its length is a `u32` of which a proof knows nothing, so it is no constant index, no bound and no side of a comparison, though it still fits a narrower type and counts a loop. What is computed with it has the range its operands give. The last three cases are forms the TypeScript compiler still takes for computed (#884). Then a cast between values held by value (#868), and a literal with its first fields by position that is laid out in memory (#872).
+
+```ents
+memory 1
+type T = (a: [4]u8, n: u32)
+type U = (q: *T)
+type W = (t: T, q: *T)
+data table = [(a: [1:u8, 2, 3, 4], n: 0:u32), (a: [5:u8, 6, 7, 8], n: 0:u32)]
+global calls: u32 = 0
+func pick() -> *T { calls += 1
+  return &table[1] }
+func a5(p: *T) -> u8 => p.a[p.a.len - 1]
+func a6(p: *W) -> u8 => p.t.a[p.t.a.len - 1]
+export func a7() -> u8 => table[1].a[table[1].a.len - 1]
+func b1(p: *[4]u8) -> u8 => p[p.len - 1]
+func b6(p: *T) -> u8 { let q = p
+  return q.a[q.a.len - 1] }
+func b7(p: *T) -> u32 => sizeof([p.a.len]u8)
+func b9(p: *T) -> u8 { let xs: [p.a.len]u8 = [1, 2, 3, 4]
+  return xs[0] }
+func c1(u: *U) -> u32 => u.q.a.len + 1
+export func c2() -> u32 => pick().a.len + 1
+export func c3(i: u32#2) -> u32 => table[i].a.len + (&table[1].a).len + (&table[i].a).len
+func c4(p: *[8]u8, u: *U) -> u8 => p[min(u.q.a.len, 3)] + p[u.q.a.len & 3] + p[u.q.a.len % 4] + p[u.q.a.len / 2] + p[(&table[1].a).len] + p[p[1..3].len]
+func c5(p: *[8]u8, u: *U) -> u32 { let t: u32 = 0
+  for i in u.q.a.len { t += p[i] }
+  let b: u8 = u.q.a.len
+  let c: u8#5 = pick().a.len
+  return t + b + c }
+test "lengths" {
+  assert a5(&table[0]) == 4 && a7() == 8 && b1(&table[1].a) == 8 && b6(&table[1]) == 8 && b7(&table[0]) == 4 && b9(&table[0]) == 1
+  assert c2() == 5 && calls == 1 && c3(1) == 12
+}
+```
+
+```ents
+memory 1
+type T = (a: [4]u8, n: u32)
+type U = (q: *T)
+data table = [(a: [1:u8, 2, 3, 4], n: 0:u32), (a: [5:u8, 6, 7, 8], n: 0:u32)]
+func pick() -> *T => &table[0]
+func h() -> [4]u8 => [1, 2, 3, 4]
+func a1(u: *U) -> u8 { let a: bool = u.q.a.len & 3
+  let b: bool = u.q.a.len % 4
+  let c: bool = u.q.a.len + 1
+  let d: bool = u.q.a.len - 1
+  let e: bool = min(u.q.a.len, 3)
+  let f: bool = u.q.a.len
+  let g: bool = u.q.a.len * 2
+  let i: bool = u.q.a.len >> 1
+  let j: bool = h().len & 3
+  let k: bool = 7 - u.q.a.len
+  let l: bool = max(u.q.a.len, 9)
+  let m: bool = u.q.a.len / 2
+  return 0 }
+```
+
+```errors
+cannot assign u32#4 to bool
+cannot assign u32#4 to bool
+cannot assign u32 to bool
+cannot assign u32 to bool
+cannot assign u32#4 to bool
+cannot assign u32 to bool
+cannot assign u32 to bool
+cannot assign u32#2147483648 to bool
+cannot assign u32#4 to bool
+cannot assign u32 to bool
+cannot assign u32#10 to bool
+cannot assign u32#5 to bool
+```
+
+```ents
+memory 1
+type T = (a: [4]u8, n: u32)
+type U = (q: *T)
+data table = [(a: [1:u8, 2, 3, 4], n: 0:u32), (a: [5:u8, 6, 7, 8], n: 0:u32)]
+func pick() -> *T => &table[0]
+func h() -> [4]u8 => [1, 2, 3, 4]
+func a1(p: *[4]u8) -> u8 => p[h().len - 1]
+func a2(p: *[4]u8) -> u8 => p[pick().a.len - 1]
+func a7(p: *[4]u8, u: *U) -> u8 { let i = u.q.a.len - 1
+  return p[i] }
+func a8(p: *[4]u8, u: *U, i: u32) -> u8 { if i < u.q.a.len { return p[i] }
+  return 0 }
+func b3(p: *[5]u8, u: *U) -> u8 => p[u.q.a.len]
+func a2b(p: *[8]u8, u: *U) -> u8 => p[u.q.a.len + 1] + p[u.q.a.len * 2 - 1] + p[u.q.a.len >> 1] + p[7 - u.q.a.len] + p[u.q.a.len / 2]
+func a4(p: *[8]u8, u: *U) -> u8 { let n = u.q.a.len
+  let m: u32 = u.q.a.len + 1
+  let x: bool = n
+  let y: bool = m
+  return p[n] + p[m] }
+func b3b(p: *[2]T) -> u8 => p[1].a[p[1].a.len - 1]
+func b4(p: *[2]T, i: u32#2) -> u8 => p[i].a[p[i].a.len - 1]
+```
+
+```errors
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[5]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[8]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[8]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+index type u32#2147483648 may exceed *[8]u8 bounds (max index 2147483647 >= 8) — narrow the index range to fit, or use '??'
+runtime index on *[8]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+cannot assign u32 to bool
+cannot assign u32 to bool
+runtime index on *[8]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[8]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents
+memory 1
+type T = (a: [4]u8, n: u32)
+data table = [(a: [1:u8, 2, 3, 4], n: 0:u32), (a: [5:u8, 6, 7, 8], n: 0:u32)]
+global n: u32 = table[0].a.len
+def width = table[0].a.len
+global k: u32 = table.len + (&table[1].a).len
+export func f() -> u32 => n + width + k + sizeof([table[1].a.len]u8)
+test "t" { assert f() == 18 }
+```
+
+```ents
+type A = (x: u8, y: u8)
+type B = (x: u16, y: u16)
+func f(s: []mut u8, a: A, v: [2]u8, m: (*mut u8, u32)) -> u32 { let t = s as []u8
+  let u = m as (*u8, u32)
+  let w = a as (u16, u16)
+  let z = v as [2]u16
+  let k = a as (u8, u8)
+  return t.len }
+```
+
+```errors
+cannot cast (*mut u8, u32) to (*u8, u32)
+cannot cast A to (u16, u16)
+cannot cast [2]u8 to [2]u16
+```
+
+```ents
+memory 1
+type P = (x: i32, y: i32, w: f32)
+data ps: [2]P = [(1, 2, w: 1.5), (3, 4, w: 2.5)]
+export func f(c: bool, a: i32) -> i32 { let p: *P = &(a, 2, w: 0.5)
+  let q = &[(1:i32, 2:i32, w: 1.5:f32), (a, 4, w: 2.5)]
+  let r: *[2]P = &[(a, 2, w: 1.5), (3, 4, w: 2.5)]
+  return p.x + r[1].y + ps[1].x }
+test "t" { assert f(true, 5) == 12 }
+```
+
+```errors
+the type written on data is the name's, a pointer to what is laid out: write `*[2]P`
+```
+
+```ents known-bug=#884
+memory 1
+type T = (a: [4]u8, n: u32)
+data table = [(a: [1:u8, 2, 3, 4], n: 0:u32), (a: [5:u8, 6, 7, 8], n: 0:u32)]
+global gp: *T = &table[1]
+func last() -> u8 => gp.a[gp.a.len - 1]
+test "the last element" { assert last() == 8 }
+```
+
+```ents known-bug=#884
+memory 1
+type T = (a: [4]u8, n: u32)
+data table = [(a: [1:u8, 2, 3, 4], n: 0:u32), (a: [5:u8, 6, 7, 8], n: 0:u32)]
+func last(p: *T) -> u8 => p.a[p.*.a.len - 1]
+test "the last element" { assert last(&table[1]) == 8 }
+```
+
+```ents known-bug=#884
+memory 1
+type T = (a: [4]u8, n: u32)
+type W = (k: u32, q: *T)
+data table = [(a: [1:u8, 2, 3, 4], n: 0:u32), (a: [5:u8, 6, 7, 8], n: 0:u32)]
+func last(w: W) -> u8 => w.q.a[w.q.a.len - 1]
+test "the last element" { assert last((1, &table[1])) == 8 }
 ```
 
 <!-- spec:end -->
