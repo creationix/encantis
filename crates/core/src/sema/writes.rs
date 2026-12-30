@@ -653,7 +653,7 @@ impl<'c, 'a> Scan<'c, 'a> {
                 let never = matches!(ast.expr(self.checker.ungrouped(*e)).kind, ExprKind::Bool(false));
                 self.expr(*e, if never { NOWHERE } else { after })
             }
-            StmtKind::Expr(e) if self.checker.is_unreachable(*e) => NOWHERE,
+            StmtKind::Expr(e) if self.traps(*e) => NOWHERE,
             StmtKind::Defer(e) | StmtKind::Expr(e) => self.expr(*e, after),
             StmtKind::PatternAssign { pattern, value } => {
                 self.pattern(pattern, after);
@@ -666,6 +666,13 @@ impl<'c, 'a> Scan<'c, 'a> {
                 self.exprs(computed.into_iter(), value)
             }
         }
+    }
+
+    /// Whether a statement is the trap `unreachable`. In a function that
+    /// declares the name anywhere it may be that one, which the walk has
+    /// not seen declared: a mistake here is a write that is left out.
+    fn traps(&self, e: ExprId) -> bool {
+        self.checker.is_unreachable(e) && !self.checker.cx.own.contains_key("unreachable")
     }
 
     fn cond(&mut self, cond: &'a Cond, after: Reach) -> Reach {

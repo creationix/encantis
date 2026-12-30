@@ -93,16 +93,24 @@ pub struct Outer<'a> {
 
 /// The names a function declares, from its syntax alone. Those of its
 /// nested functions' bodies are theirs.
-pub fn own_names(ast: &Ast, sig: Option<&ast::FuncSig>, body: &[StmtId], span: Span) -> OwnNames {
+pub fn own_names(ast: &Ast, f: &ast::FuncDecl, span: Span) -> OwnNames {
     let mut names = OwnNames::new();
-    if let Some(sig) = sig {
-        for param in &sig.params {
-            if let ParamKind::Value { name: Some(name), .. } = &param.kind {
-                add(&mut names, name, span, false);
-            }
+    for param in &f.sig.params {
+        if let ParamKind::Value { name: Some(name), .. } = &param.kind {
+            add(&mut names, name, span, false);
         }
     }
-    stmts_names(ast, body, span, &mut names);
+    match &f.body {
+        Body::Block(block) => stmts_names(ast, &ast.block(*block).stmts, span, &mut names),
+        Body::Arrow(value) => expr_names(ast, *value, span, &mut names),
+    }
+    names
+}
+
+/// The same of a test, or of a group of them.
+pub fn test_names(ast: &Ast, items: &[StmtId], span: Span) -> OwnNames {
+    let mut names = OwnNames::new();
+    stmts_names(ast, items, span, &mut names);
     names
 }
 
@@ -697,14 +705,10 @@ impl<'a> Checker<'a> {
             }
         }
         // Its body, with the function around it set aside
-        let body_stmts: &[StmtId] = match &f.body {
-            Body::Block(block) => &ast.block(*block).stmts,
-            Body::Arrow(_) => &[],
-        };
         let cx = FuncCx {
             id,
             path: path.clone(),
-            own: own_names(ast, Some(&f.sig), body_stmts, decl.span),
+            own: own_names(ast, f, decl.span),
             captures: Vec::new(),
             nested: Some(at),
             test: None,

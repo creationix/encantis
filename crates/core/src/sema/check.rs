@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use super::expr::Taken;
 use super::flow::{Facts, Flow, Moments, Registers, Value, When, FIRST_MADE};
 use super::hints::{Cause, Hints, Made, Shown};
-use super::nested::{own_names, FuncCx, Outer};
+use super::nested::{own_names, test_names, FuncCx, Outer};
 use super::sums::{Side, Sums};
 use super::values::MAX_REGISTERS;
 use super::writes::{Again, BlockAt, Capturing, Frozen, Run, Start};
@@ -1919,7 +1919,7 @@ impl<'a> Checker<'a> {
             taken: None,
         });
         let cx =
-            FuncCx { id, path, own: own_names(ast, None, &test.items, decl.span), test: Some(written), group: true, ..FuncCx::default() };
+            FuncCx { id, path, own: test_names(ast, &test.items, decl.span), test: Some(written), group: true, ..FuncCx::default() };
         self.enter(cx, TyId::UNIT);
         let mut said = false;
         let mut out = Vec::new();
@@ -2470,14 +2470,10 @@ impl<'a> Checker<'a> {
         let (name, result) = (info.name.clone(), info.result);
         let types = info.params.clone();
         self.begin_function(result);
-        let stmts: &[StmtId] = match &f.body {
-            Body::Block(block) => &self.ast.block(*block).stmts,
-            Body::Arrow(_) => &[],
-        };
         self.cx = FuncCx {
             id,
             path: name.clone(),
-            own: own_names(self.ast, Some(&f.sig), stmts, decl.span),
+            own: own_names(self.ast, f, decl.span),
             inline: f.inline,
             ..FuncCx::default()
         };
@@ -2526,7 +2522,7 @@ impl<'a> Checker<'a> {
         let cx = FuncCx {
             id,
             path: name.to_string(),
-            own: own_names(self.ast, None, &test.items, span),
+            own: test_names(self.ast, &test.items, span),
             test: Some(written),
             ..FuncCx::default()
         };

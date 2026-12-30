@@ -4765,4 +4765,118 @@ runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if 
 runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
+## A variable named `unreachable`
+
+`unreachable` is a name, and a variable of that name hides the trap from where it is declared to the end of its block.
+
+```ents
+data buf = mut [0:u8; 12]
+func in_the_loop(x: u32) -> u32 {
+  let t: u32 = 0
+  assert x < 12
+  for i in 3 {
+    let unreachable: u32 = 5
+    if i == 0 { x += 2  unreachable }
+    t += x
+  }
+  return t
+}
+func in_the_block(x: u32) -> u32 {
+  let t: u32 = 0
+  for i in 3 {
+    if i == 0 { let unreachable: u32 = 5  x += 2  unreachable }
+    t += x
+  }
+  return t
+}
+func as_a_value(c: bool) -> u32 {
+  let r = if c { let unreachable: u32 = 5  unreachable } else { 3 }
+  return r
+}
+func a_parameter(unreachable: u32, c: bool) -> u32 {
+  if c { unreachable }
+  return unreachable + 1
+}
+test "is a variable" {
+  assert in_the_loop(3) == 15 && in_the_block(3) == 15
+  assert as_a_value(true) == 5 && as_a_value(false) == 3 && a_parameter(4, true) == 5
+}
+```
+
+What a pass writes past one is written.
+
+```ents
+data buf = mut [0:u8; 12]
+func f(x: u32) -> u8 {
+  let t: u8 = 0
+  assert x < 12
+  for i in 3 {
+    let unreachable: u32 = 5
+    t += buf[x]
+    if i == 0 { x = 2000  unreachable }
+  }
+  return t
+}
+func g(x: u32) -> u8 => if x < 12 {
+  let t: u8 = 0
+  for i in 3 {
+    let unreachable: u32 = 5
+    t += buf[x]
+    if i == 0 { x = 2000  unreachable }
+  }
+  t
+} else {
+  0
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'x' and '12' were compared, but the loop on line 5 assigns 'x': compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'x' and '12' were compared, but the loop on line 14 assigns 'x': compare them again before this index
+```
+
+After the block, and beside it, the name is the trap again.
+
+```ents
+func f(c: bool, x: u32) -> u32 {
+  if c { let unreachable: u32 = 5  x += unreachable }
+  let y: u32 = if x > 100 { unreachable } else { x }
+  return y
+}
+test "past the block" { assert f(true, 3) == 8 && f(false, 3) == 3 }
+```
+
+## The names of an arrow function
+
+What an arrow function declares is its own, as what a block does: a nested function in it cannot take a name of it, and what one writes is written.
+
+```ents
+func f(x: u32) -> u32 => if x > 1 {
+  let d: u32 = x
+  func g(d: u32) -> u32 { return d + 1 }
+  g(d)
+} else {
+  0
+}
+```
+
+```errors
+'d' is already declared: a parameter of a nested function cannot reuse the name of a variable in scope (first declared at 2:7)
+```
+
+```ents
+data buf = mut [0:u8; 12]
+func f(x: u32) -> u32 => if x < 12 {
+  func far() { x = 2000 }
+  far()
+  buf[x] as u32
+} else {
+  0
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'x' and '12' were compared, but 'x' is assigned on line 3: compare them again before this index
+```
+
 <!-- spec:end -->

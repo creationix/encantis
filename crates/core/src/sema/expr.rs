@@ -3332,13 +3332,18 @@ impl<'a> Checker<'a> {
         self.deeper(1);
         self.scopes.push(Default::default());
         self.block_begins();
-        let tail = match stmts.last().map(|&s| &ast.stmt(s).kind) {
-            // (the trap `unreachable` is a statement, and no value)
-            Some(ast::StmtKind::Expr(e)) if wanted && !self.is_unreachable(*e) => Some(*e),
+        let mut tail = match stmts.last().map(|&s| &ast.stmt(s).kind) {
+            Some(ast::StmtKind::Expr(e)) if wanted => Some(*e),
             _ => None,
         };
         let count = stmts.len() - usize::from(tail.is_some());
-        let stmts = self.statements_before(stmts, count);
+        let mut stmts = self.statements_before(stmts, count);
+        // (the trap `unreachable` is a statement, and no value: asked past
+        // the statements that may declare the name)
+        if tail.take_if(|e| self.is_unreachable(*e)).is_some() {
+            stmts.push(Stmt::Unreachable);
+            self.leaves();
+        }
         // (the value is the expression of a statement)
         self.deeper(1);
         // (a value that is an `if`, in parentheses or not, is its branches)
