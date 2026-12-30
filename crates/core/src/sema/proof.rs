@@ -243,7 +243,7 @@ impl<'a> Checker<'a> {
         }
         let Some(held) = self.value_read(&value) else { return value };
         let declared = self.declared(&value).and_then(|ty| self.most_written(ty));
-        if let Some(most) = declared.into_iter().chain(self.sums.entry(held)).min() {
+        if let Some(most) = declared.into_iter().chain(self.most_at_start(held)).min() {
             self.holds_at_most(held, most);
         }
         if let Some(most) = self.state.as_ref().and_then(|state| state.facts.most(held)) {
@@ -261,7 +261,7 @@ impl<'a> Checker<'a> {
         let said = id.and_then(|id| self.state.as_ref().and_then(|state| state.facts.most(id)));
         // (and what a sum of a captured variable was at most at every
         // call of the nested function)
-        let entered = id.and_then(|id| self.sums.entry(id));
+        let entered = id.and_then(|id| self.most_at_start(id));
         said.into_iter().chain(typed).chain(entered).min()
     }
 

@@ -157,8 +157,6 @@ pub struct Sums {
     /// The number of each sum of more than one value
     ids: HashMap<Sum, Value>,
     of: HashMap<Value, Sum>,
-    /// The sums that each value is in
-    reading: HashMap<Value, Vec<Value>>,
     reads: HashMap<Read, Value>,
     read_of: HashMap<Value, Read>,
     /// The value of a register of a global while nothing assigns one and
@@ -179,13 +177,6 @@ pub struct Sums {
     /// that value: a register that holds another holds one that a write of
     /// it made. It says which, and nothing of the number
     gave: HashSet<(u32, Value)>,
-    /// What a value is at most from the start of the function, on every
-    /// path of it: only of a value that a register holds where the
-    /// function starts, or of a sum of that one value, and only what was
-    /// so at every call (the range that a nested function's captured
-    /// variable has, `captured`). Nothing else is known of a value
-    /// outside the facts of a path
-    entry: HashMap<Value, u64>,
 }
 
 impl Sums {
@@ -228,19 +219,6 @@ impl Sums {
         self.reads.get(&Read { address, ty: read.ty, memory }).copied()
     }
 
-    /// What a value that a register holds where the function starts is at
-    /// most, where that was so at every call.
-    pub fn entry(&self, value: Value) -> Option<u64> {
-        self.entry.get(&value).copied()
-    }
-
-    /// The value a register holds where the function starts, or a sum
-    /// of that one value, is at most `most`, whatever called the function.
-    pub fn entry_most(&mut self, value: Value, most: u64) {
-        let known = self.entry.entry(value).or_insert(most);
-        *known = (*known).min(most);
-    }
-
     /// A value is a number: one that was made for it, which a variable
     /// given a constant holds, or the value that the register of a
     /// captured variable holds where a nested function starts, where the
@@ -263,14 +241,6 @@ impl Sums {
     /// And as the higher one.
     pub fn below(&self, high: Value) -> &[(Value, u32)] {
         self.below.get(&high).map_or(&[], |below| below.as_slice())
-    }
-
-    /// The sums that read one of `values`, in the order they were made.
-    pub fn sums_reading(&self, values: &[Value]) -> Vec<(Value, Sum)> {
-        let mut ids: Vec<Value> = values.iter().filter_map(|value| self.reading.get(value)).flatten().copied().collect();
-        ids.sort_unstable();
-        ids.dedup();
-        ids.into_iter().filter_map(|id| Some((id, self.of.get(&id)?.clone()))).collect()
     }
 
     /// The sum that a value is: itself, where it is the number of none.
@@ -324,9 +294,6 @@ impl<'a> Checker<'a> {
             return id;
         }
         let id = self.make();
-        for value in sum.values() {
-            self.sums.reading.entry(value).or_default().push(id);
-        }
         self.sums.ids.insert(sum.clone(), id);
         self.sums.of.insert(id, sum.clone());
         id

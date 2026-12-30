@@ -326,6 +326,10 @@ fn what_is_proven_here_alone_runs_right() {
         "  if c { i = a } else { i = b }\n",
         "  return buf[i]\n",
         "}\n",
+        "func side(x: u32, c: bool) -> u8 {\n",
+        "  if (if c { x += 1  12:u32 } else { 3:u32 }) > x { return buf[x] }\n",
+        "  return 0\n",
+        "}\n",
         "test \"a cast to a range is of the value\" { assert cast(3) == 8 }\n",
         "test \"a difference that was compared\" { assert difference(4, 11) == 4 }\n",
         "test \"a count that the body changes\" { assert count(12) == 78 }\n",
@@ -354,6 +358,7 @@ fn what_is_proven_here_alone_runs_right() {
         "test \"an element that is repeated\" { assert repeated(3) == 5 && repeated(40) == 0 }\n",
         "test \"a number given on the one path that goes on\" { assert only(9, true) == 4 && only(9, false) == 0 }\n",
         "test \"a value given on each path\" { assert chosen(3, 11, true) == 4 && chosen(3, 11, false) == 12 }\n",
+        "test \"a side that writes the other\" { assert side(9, true) == 11 && side(9, false) == 0 }\n",
     );
     let said = run(source);
     // (and so with each proof tested where it runs)
@@ -383,8 +388,9 @@ fn what_is_proven_here_alone_runs_right() {
             "  pass: an element that is repeated",
             "  pass: a number given on the one path that goes on",
             "  pass: a value given on each path",
+            "  pass: a side that writes the other",
             "",
-            "22 passed, 0 failed",
+            "23 passed, 0 failed",
         ]
     );
 }

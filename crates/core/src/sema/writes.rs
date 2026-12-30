@@ -236,11 +236,10 @@ pub struct Capturing {
     /// taken, each with the value it held at the declaration: what each
     /// call is held to
     kept: Kept,
-    /// The values of the function around it that a register of this one
-    /// starts as, each with that register and with how much less the value
-    /// is than the register: of a captured variable that nothing writes
-    /// between the declaration and a call
-    values: HashMap<Value, (Value, u32)>,
+    /// What a register of this function starts as, as a sum of the values
+    /// of the function around it: a register of a captured variable that
+    /// nothing writes between the declaration and a call
+    starts: HashMap<Value, Sum>,
 }
 
 /// The registers of variables that hold a value, each with that value.
@@ -1233,7 +1232,7 @@ impl<'a> Checker<'a> {
     /// What a nested function declared here may find written when it is
     /// called: what its own body writes, and the rest of its block.
     pub(super) fn capturing(&mut self, body: &'a Body) -> Capturing {
-        Capturing { own: self.body_writes(body), later: self.later(), kept: Kept::new(), values: HashMap::new() }
+        Capturing { own: self.body_writes(body), later: self.later(), kept: Kept::new(), starts: HashMap::new() }
     }
 
     /// A nested function takes a variable of the function around it: each
@@ -1249,9 +1248,7 @@ impl<'a> Checker<'a> {
         let Some(Capturing { own, later: Some(later), .. }) = &self.capturing else { return };
         let Some(state) = outer.state.as_ref() else { return };
         let count = self.types().count(outer.locals[theirs.0 as usize].ty) as u32;
-        let mut most = Vec::new();
-        let mut numbers = Vec::new();
-        let mut based = Vec::new();
+        let mut starts = Vec::new();
         let mut kept = Vec::new();
         for index in 0..count {
             let Some(register) = outer.registers.of(theirs, index) else { continue };
@@ -1260,62 +1257,37 @@ impl<'a> Checker<'a> {
             }
             let held = state.facts.value(register);
             kept.push(((theirs, index), held));
-            numbers.extend(outer.sums.given(held).map(|n| (index, n)));
-            let known = state.facts.most(held).into_iter().chain(outer.sums.entry(held)).min();
-            most.extend(known.map(|most| (index, most)));
-            // (the value it was given, or one more by a constant: `x + 1`)
-            based.extend(outer.sums.sum_of(held).one_value().map(|(value, more)| (index, value, more)));
+            starts.push((index, outer.sums.sum_of(held), outer.sums.given(held)));
         }
         // (what is taken is held to at each call: `calls_nested`)
         if let Some(capturing) = &mut self.capturing {
             capturing.kept.extend(kept);
         }
         // (the value it has where the nested function starts is one that
-        // the variable had at a call, on every path; and so is a sum of
-        // that one value, which is what it was while the value is)
-        for (index, n) in numbers {
+        // the variable had at a call, on every path)
+        for (index, sum, number) in starts {
             let Some(register) = self.register(local, index) else { continue };
-            self.sums.is_number(register, n);
-        }
-        for (index, most) in most {
-            let Some(register) = self.register(local, index) else { continue };
-            self.sums.entry_most(register, most);
-        }
-        // (and so is a sum of such values: each value of the function
-        // around is what a register of this one starts as, less a
-        // constant, so the sum is one of what the registers start as)
-        let mut new = Vec::new();
-        for (index, value, more) in based {
-            let Some(register) = self.register(local, index) else { continue };
-            let Some(capturing) = &mut self.capturing else { return };
-            if let std::collections::hash_map::Entry::Vacant(entry) = capturing.values.entry(value) {
-                entry.insert((register, more));
-                new.push(value);
+            if let Some(n) = number {
+                self.sums.is_number(register, n);
+            }
+            if let Some(capturing) = &mut self.capturing {
+                capturing.starts.insert(register, sum);
             }
         }
-        let (Some(outer), Some(capturing)) = (self.outer.last(), &self.capturing) else { return };
-        let Some(state) = outer.state.as_ref() else { return };
-        let mut sums = Vec::new();
-        // (each of the values by itself, and the sums that read one)
-        let alone = new.iter().map(|&value| (value, Sum::value(value)));
-        for (id, sum) in alone.chain(outer.sums.sums_reading(&new)) {
-            let Some(most) = state.facts.most(id).into_iter().chain(outer.sums.entry(id)).min() else { continue };
-            let (values, constant) = sum.parts();
-            let mut here = Some(Sum::number(constant));
-            for (value, times) in values {
-                here = match (here, capturing.values.get(value)) {
-                    (Some(here), Some(&(register, more))) => {
-                        here.add(&Sum::value(register), *times).and_then(|here| here.add(&Sum::number(more), times.wrapping_neg()))
-                    }
-                    _ => None,
-                };
-            }
-            sums.extend(here.filter(|here| here.as_number().is_none()).map(|here| (here, most)));
+    }
+
+    /// The most that a sum is known to be since the nested function
+    /// started: what was known of it where the function was declared, a
+    /// sum there of what its values started as.
+    pub(super) fn most_at_start(&self, id: Value) -> Option<u64> {
+        let (capturing, outer) = (self.capturing.as_ref()?, self.outer.last()?);
+        let sum = self.sums.sum_of(id);
+        let (values, constant) = sum.parts();
+        let mut there = Sum::number(constant);
+        for (value, times) in values {
+            there = there.add(capturing.starts.get(value)?, *times)?;
         }
-        for (sum, most) in sums {
-            let id = self.sum_id(&sum);
-            self.sums.entry_most(id, most);
-        }
+        outer.state.as_ref()?.facts.most(outer.sums.id(&there)?)
     }
 
     /// A deferred call starts: it reads each variable as it is where the
