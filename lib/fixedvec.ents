@@ -40,8 +40,7 @@ export func push(comptime n: u32, comptime T: type, v: *mut FixedVec(n, T), x: T
 // Takes the last element off. Traps when there is none.
 export func pop(comptime n: u32, comptime T: type, v: *mut FixedVec(n, T)) -> T {
   assert v.len > 0
-  // len is at most n, and above 0 here: one less is below n.
-  let i = (v.len - 1) as u32#n
+  let i = v.len - 1        // len is above 0 and at most n: one less is below n
   v.len = i
   return v.buf[i]
 }
@@ -49,14 +48,14 @@ export func pop(comptime n: u32, comptime T: type, v: *mut FixedVec(n, T)) -> T 
 // The last element. Traps when there is none.
 export func last(comptime n: u32, comptime T: type, v: *FixedVec(n, T)) -> T {
   assert v.len > 0
-  return v.buf[v.len - 1]  // len is above 0 and at most n: one less is below n
+  return v.buf[v.len - 1]
 }
 
 // The elements, in the order they were pushed: a slice of proven bounds.
-export func items(comptime n: u32, comptime T: type, v: *FixedVec(n, T)) -> []T => v.buf[0..v.len]
+export func items(comptime n: u32, comptime T: type, v: *FixedVec(n, T)) -> []T => v.buf[..v.len]
 
 // The elements, to change in place.
-export func items_mut(comptime n: u32, comptime T: type, v: *mut FixedVec(n, T)) -> []mut T => v.buf[0..v.len]
+export func items_mut(comptime n: u32, comptime T: type, v: *mut FixedVec(n, T)) -> []mut T => v.buf[..v.len]
 
 // Empties it.
 export func clear(comptime n: u32, comptime T: type, v: *mut FixedVec(n, T)) {
