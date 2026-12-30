@@ -429,6 +429,19 @@ struct FuncLower<'a> {
     len_at: Option<u32>,
 }
 
+/// Whether an expression written twice makes nothing twice: a variable, a
+/// global or a constant, also converted, and a part of one. Anything else may make a local
+/// where it is written, or count a call.
+fn repeats(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Const(_) => true,
+        // (a part of a variable is a register of it, and a number that is
+        // known is the operation written or the number)
+        ExprKind::Convert(_, a) | ExprKind::Part { of: a, .. } | ExprKind::Known { of: a, .. } => repeats(a),
+        _ => false,
+    }
+}
+
 /// Bits and signedness of an integer type narrower than its register,
 /// whatever range it has: a sum of two values in range is computed in the
 /// register, and is cut where its value is used as any other is.
@@ -948,9 +961,14 @@ impl<'a> FuncLower<'a> {
             Instr::Block { result, .. } | Instr::Loop { result, .. } | Instr::If { result, .. } | Instr::Chain { result, .. } => {
                 result.len() == 1
             }
-            // (a body put in at a call that is one expression; what sets
-            // locals of its own first is taken from the stack)
-            Instr::Seq(results, body) => *results == 1 && matches!(body.as_slice(), [one] if self.one_value(one)),
+            // (a body put in at a call: what sets its parameters and then
+            // is one expression. What takes its values from the stack on
+            // the way, as a `??` on a slice that a call gives, is taken
+            // from the stack itself.)
+            Instr::Seq(results, body) => {
+                let sets = |i: &Instr| matches!(i, Instr::LocalSet(..) | Instr::GlobalSet(..));
+                *results == 1 && matches!(body.as_slice(), [first @ .., one] if first.iter().all(sets) && self.one_value(one))
+            }
             Instr::Call(number, _) => {
                 if *number >= self.imports + self.known.written {
                     // (a function the compiler adds gives one value)
@@ -2154,18 +2172,20 @@ impl<'a> FuncLower<'a> {
     /// that value as the builtin takes it, widened where it is narrower.
     fn operand(&mut self, e: &Expr, ty: TyId) -> (Instr, Instr) {
         let e = written(e);
-        let wat = self.kept(e);
         if let ExprKind::Convert(Conversion::Widen, inner) = &e.kind {
             // (a cast that is written is an operation, kept as any is: it
-            // is longer than what it converts)
-            if inner.span == e.span && self.val_type(inner.ty()) != self.val_type(ty) {
+            // is longer than what it converts. And only what makes nothing
+            // where it is written is written here by itself: anything
+            // else is written once, in `e`)
+            if inner.span == e.span && self.val_type(inner.ty()) != self.val_type(ty) && repeats(inner) {
                 let raw = self.kept(inner);
                 // (a plain read is cheaper widened twice than kept)
                 if raw.is_plain_read() {
-                    return (raw, wat);
+                    return (raw, self.kept(e));
                 }
             }
         }
+        let wat = self.kept(e);
         (wat.clone(), wat)
     }
 
@@ -2564,11 +2584,11 @@ impl<'a> FuncLower<'a> {
                     } else {
                         // A wider type reads the number: it is in range
                         // where every value of the one type is a value of
-                        // the other (a bool is taken for any byte)
-                        let fits = match (from == TyId::BOOL, from_signed, to_signed) {
-                            (true, ..) => to_bits > 8 || !to_signed,
-                            (false, false, true) => to_bits > from_bits,
-                            (false, from_signed, to_signed) => from_signed == to_signed,
+                        // the other (a bool is one bit, which every
+                        // integer type holds)
+                        let fits = match (from_signed, to_signed) {
+                            (false, true) => to_bits > from_bits,
+                            (from_signed, to_signed) => from_signed == to_signed,
                         };
                         let clean = to_narrow.is_none() || how == Conversion::Widen || held || fits;
                         (value, clean)
@@ -2580,6 +2600,15 @@ impl<'a> FuncLower<'a> {
                 (I64, I64) | (F32, F32) | (F64, F64) => (value, true),
                 (F32, F64) => (Instr::op1(Op::F64PromoteF32, value), true),
                 (F64, F32) => (Instr::op1(Op::F32DemoteF64, value), true),
+                // A bool that is written as its constant is the constant
+                // of the float, also where the checker has no constant for
+                // it: an element picked from an array of them
+                (I32, F32 | F64) if from == TyId::BOOL => match (value, to_vt) {
+                    (Instr::I32Const(known @ (0 | 1)), F32) => (Instr::F32Const(known as f32), true),
+                    (Instr::I32Const(known @ (0 | 1)), _) => (Instr::F64Const(known as f64), true),
+                    (value, F32) => (Instr::op1(Op::F32ConvertI32U, value), true),
+                    (value, _) => (Instr::op1(Op::F64ConvertI32U, value), true),
+                },
                 (I32, F32) => (Instr::op1(if from_signed { Op::F32ConvertI32S } else { Op::F32ConvertI32U }, value), true),
                 (I32, F64) => (Instr::op1(if from_signed { Op::F64ConvertI32S } else { Op::F64ConvertI32U }, value), true),
                 (I64, F32) => (Instr::op1(if from_signed { Op::F32ConvertI64S } else { Op::F32ConvertI64U }, value), true),

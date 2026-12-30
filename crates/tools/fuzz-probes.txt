@@ -5826,3 +5826,230 @@ export func f() -> f64 => (if true { true } else { false }) to f64
 export func f() -> f64 => (1:u32 < 2:u32) to f64
 --- vn-r7-c12
 export func f() -> f64 => (!false) to f64
+--- y-bool-u8-i16
+export func f(v: u8) -> i16 => v to i16
+--- y-bool-u8-i16-as
+export func f(v: u8) -> i16 => v as i16
+--- y-bool-u8-i8
+export func f(v: u8) -> i8 => v to i8
+--- y-bool-u16-i16
+export func f(v: u16) -> i16 => v as i16
+--- y-bool-u8-i16-lt
+export func f(v: u8, w: i16) -> bool => (v to i16) < w
+--- y-bool-b-i8-lt
+export func f(v: bool, w: i8) -> bool => (v to i8) < w
+--- y-bool-b-i8-as
+export func f(v: bool) -> i8 => v as i8
+--- y-bool-b-i8-max
+export func f(v: bool) -> i8 => max(7:i8, v as i8)
+--- y-bool-b-i8-abs
+export func f(v: bool) -> i8 => abs(v to i8)
+--- y-bool-b-i8-i64
+export func f(v: bool) -> i64 => (v to i8) to i64
+--- y-bool-b-i16-i64
+export func f(v: bool) -> i64 => (v to i16) to i64
+--- y-bool-b-f32
+export func f(v: bool) -> f32 => v to f32
+--- y-bool-t-f32-add
+export func f() -> f32 => (true to f32) + 1.0
+--- y-bool-t-f64-abs
+export func f() -> f64 => abs(true to f64)
+--- y-bool-t-f64-def
+def k = true to f64
+export func f() -> f64 => k + k
+--- y-bool-t-f64-global
+global g: f64 = (true to f64) + 1.0
+export func f() -> f64 => g
+--- y-bool-t-f64-min
+export func f() -> f64 => min(true to f64, 2.0)
+--- y-bool-t-and-f64
+export func f() -> f64 => (true & false) to f64
+--- y-bool-t-cmp-f64
+export func f() -> f64 => (1 < 2) to f64
+--- y-bool-t-def-bool
+def t = true
+export func f() -> f32 => t to f32
+--- y-bool-t-as-f64
+export func f() -> f64 => true as f64
+--- z-memory-empty-name
+export "" memory 1
+export func f() {}
+--- z-shift-count-wide
+export func rotated(a: u32) -> u32 => a >>> 7:u64
+export func shifted(a: u32) -> u32 => a << 3:u64
+export func right(a: i32) -> i32 => a >> 2:i64
+export func left(a: u32) -> u32 => a <<< 9:i64
+--- z-bool-of-array-float
+export func f() -> f64 => [true, false][1] to f64
+--- z-bool-of-fill-float
+export func f() -> f32 => [true; 3][2] to f32
+--- z-bool-of-tuple-neg
+export func f() -> f64 => -((true, 1:i16).0 to f64)
+--- z-bool-of-array-neg
+export func f() -> f64 => -([true][0] to f64)
+--- z-bool-of-array-abs
+export func f() -> f64 => abs([(true, 2:u8)][0].0 to f64)
+--- z-bool-of-array-global
+global g: f64 = [true][0] to f64
+export func f() -> f64 => g
+--- z-bool-of-array-def
+def k = [true][0] to f64
+export func f() -> f64 => k
+--- z-none-method
+func twice(n: u32) -> u32 => n * 2
+export func h() -> u32 => none.twice()
+export func k() -> u32 => twice(none)
+--- y-bool-i8-or
+export func f(b: bool, c: i8) -> i8 => 1 % (b to i8 | c)
+--- y-bool-i8-or-one
+export func f(b: bool) -> i8 => 1 % (b to i8 | 1)
+--- y-bool-i8-and
+export func f(b: bool) -> i8 => 1 % (b to i8 & 1)
+--- y-bool-i8-xor-shift
+export func f(b: bool) -> i8 => (b to i8 ^ 1) >> 1
+--- y-bool-i8-or-wide
+export func f(b: bool) -> i32 => (b to i8 | 1) to i32
+--- y-bool-i8-or-less
+export func f(b: bool) -> bool => (b to i8 | 1) < 0
+--- y-bool-i8-cmp-or
+export func f() -> i8 => 1 % ((9 != 1) to i8 | 1)
+--- y-bool-i8-both
+export func f(b: bool) -> i8 => 1 % (b to i8 | b to i8)
+--- y-bool-i8-rem
+export func f(b: bool) -> i8 => 1 % (b to i8)
+--- y-bool-i16-or
+export func f(b: bool) -> i16 => 100 / (b to i16 | 2)
+--- y-bool-i8-add
+export func f(b: bool) -> i8 => 1 % (b to i8 + 1)
+--- y-i8-or
+export func f(c: i8) -> i8 => 1 % (c | 1)
+--- zd-def-below-1
+type Row = [k]u8
+def k = 3
+export func f() -> u32 => sizeof(Row)
+--- zd-def-below-2
+global g: [k]u32 = [1; 4]
+def k = 4
+export func f() -> u32 => g[3]
+--- zd-def-below-3
+type Row = [k]u32
+global g: Row = [1; 4]
+def k = 4
+export func f() -> u32 => g[3]
+--- zd-def-below-4
+global g: u32 = sizeof([k]u8)
+def k = 4
+export func f() -> u32 => g
+--- zd-def-below-5
+global g: u32 = k
+def k = 4
+export func f() -> u32 => g
+--- zd-def-below-6
+def j = sizeof([k]u8)
+def k = 4
+export func f() -> u32 => j
+--- zd-def-below-7
+global g: ([k]u32, (y: bool)) = ([1; 3 + 1], (y: true))
+def k = 0b100
+export func f() -> u32 => g.0[3]
+--- zd-def-below-8
+global g = [1:u32; k]
+def k = 4
+export func f() -> u32 => g[3]
+--- zd-def-below-9
+global g: [2][k]u8 = [[1; 4]; 2]
+global h: [k]u8 = g[1]
+def k = 4
+export func f() -> u8 => h[3]
+--- zd-def-below-11
+def k = sizeof([k]u8)
+export func f() -> u32 => k
+--- zd-def-below-12
+global g: [k]u32 = [1; 4]
+def k = j
+def j = 4
+export func f() -> u32 => g[3]
+--- zd-def-below-13
+global g: [k]u32 = [1; 4]
+def j = 4
+def k = j
+export func f() -> u32 => g[3]
+--- zd-def-below-14
+func f(a: [k]u32) -> u32 => a[0]
+def k = j
+def j = 4
+--- zd-def-below-15
+func f(a: [k]u32) -> u32 => a[0]
+def j = 4
+def k = j + m
+def m = 1
+--- zd-def-below-16
+global g: [k + j]u32 = [1; 5]
+global h: u32 = j
+def k = 4
+def j = 1
+--- zd-def-below-17
+def a = sizeof([b]u8)
+def b = sizeof([a]u8)
+--- zd-def-below-18
+func f17(a18: [3][k1]u32) -> [4]u8 => [1; 4]
+global g5: i32 = k1
+def k1 = 1
+--- zd-def-below-19
+global g: [g.len]u32 = [1; 4]
+--- zd-def-below-20
+global h: u32 = sizeof([n]u8)
+global n: u32 = 4
+--- zd-def-below-21
+type P = (a: [k]u8, b: u32)
+global g: P = ([1; 2], 3)
+def k = 2
+export func f() -> u32 => g.b + sizeof(P)
+--- zd-def-below-22
+test "t" {
+  let v: [k]u32 = [1; 3]
+  def k = 3
+  assert v[2] == 1
+}
+--- zd-def-below-23
+global h: u32 = sizeof([f()]u8)
+func f() -> u32 => 1
+--- zd-def-below-24
+global g: [n]u32 = [1; 4]
+global n: u32 = 4
+--- zd-def-below-26
+def k = sizeof(T)
+type T = [k]u8
+--- zd-def-below-27
+global n: u32 = 4
+global g: [n]u32 = [1; 4]
+--- zd-def-below-28
+func f() -> u32 {
+  let v: [n]u32 = [1; 4]
+  return v[0]
+}
+global n: u32 = 4
+--- y-operand-once-min
+export func f(a: u32, b: u32, c: i64) -> i64 {
+  let x = max(min(a * 2, b * 3), c)
+  let y = min(a * 5, b * 7)
+  return x + (y to i64)
+}
+--- y-operand-once-inline
+inline func h(a: u32) -> u32 {
+  let t = a * a
+  return t + 1
+}
+export func f(a: u32, c: i64) -> i64 => max(h(a), c) + min(h(a + 1), c)
+--- y-operand-once-read
+export func f(a: u8, c: i64) -> i64 => max(a, c) + min(a + 1, c)
+--- y-operand-once-global
+global g: u16 = 7
+def k = 3
+export func f(c: i64) -> i64 => max(g, c) + min(k, c) + max(g to u32, c)
+--- zo-operand-once-part
+export func f(p: (a: u8, b: u16), c: i64) -> i64 => max(p.a, c) + min(p.b, c)
+--- zo-operand-once-picked
+export func f(v: [3]u8, c: i64, i: u32) -> i64 => max(v[1], c) + min([v[0], 2:u8][1], c)
+--- zo-operand-once-len
+export func f(v: [3]u8, c: i64) -> i64 => max(v.len, c) + min((v, 1:u8).1, c)

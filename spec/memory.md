@@ -5600,6 +5600,41 @@ func f(x: u32, s: []u32) -> u32 {
 }
 ```
 
+A body put in at a call sets its parameters and then is one expression: a part like any other, which a register or a place takes as it stands.
+
+```ents
+export memory 1
+inline func wide(a: i32, b: u8) -> i64 => 1:i64 << 8
+inline func two(a: u32, b: u32) -> u32 {
+  let c = a + b
+  return c * c
+}
+global g: i32 = 9
+type H = (a: i32, b: i64, c: u8)
+data h: *mut H = mut (1, 2, 3)
+export func stored() {
+  h.* = (max(2, 64), wide(g, 1:u8), 1:u8)
+}
+export func made() -> u32 {
+  let p: *H = &(g, wide(g, 1:u8), 1:u8)
+  return p.c
+}
+export func held(x: u32) -> u32 {
+  let v: (u32, u32, u8) = (x, two(x, 3), 1:u8)
+  let w: (i32, i64, [1]u8) = (max(2, 64), wide(g, 1:u8), [1:u8])
+  h.* = (g, wide(g, 2), 2:u8)
+  v = (two(x, 1), x, w.2[0])
+  return v.1 + v.0
+}
+test "a body put in is a part" {
+  stored()
+  assert h.a == 64 && h.b == 256 && h.c == 1
+  assert made() == 1
+  assert held(2) == 11
+  assert h.a == 9 && h.c == 2
+}
+```
+
 ## What the errors say
 
 The sentences for what memory refuses: a literal where an address is wanted, a count that does not fit its array, an operator on a pointer, a typed 0 for a pointer, `mut` and `&` where they do nothing, and a loop over what has no elements.

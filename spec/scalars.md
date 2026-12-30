@@ -7658,4 +7658,49 @@ func e12(v15: bool) -> u64 {
 }
 ```
 
+## A bool as a number
+
+A bool is 0 or 1 in its register, an unsigned integer of one bit: given an integer type, signed or not, it is that number as it stands, and no type cuts it. So is an unsigned integer given a signed type that is wider, while one given a signed type of its own width is cut. A constant bool converted to a float is one constant, as a constant number is, in a function, in a global's value and in a def (#896).
+
+```ents
+export func b8(b: bool) -> i8 => b as i8
+export func b16(b: bool) -> i16 => b to i16
+export func below(b: bool, w: i8) -> bool => (b to i8) < w
+export func most(b: bool) -> i8 => max(7:i8, b as i8)
+export func wide(b: bool) -> i64 => (b to i8) to i64
+export func wider(v: u8) -> i16 => v to i16
+export func same(v: u8) -> i8 => v as i8
+```
+
+An operator reads it as that number too: what `&`, `|` and `^` give of an `i8` that a bool was given and another `i8` is an `i8` as it stands. The released compiler extends it there, as it takes a bool for any byte where it looks at an operator (#896); the results are the same.
+
+```ents
+export func low(b: bool, c: i8) -> i8 => 100 % (b to i8 | c)
+export func less(b: bool) -> bool => (b to i8 ^ 1) < 1
+export func wide(b: bool) -> i32 => (b to i8 & 1) to i32
+test "a bool as an i8 among operators" {
+  assert low(true, -2) == 0 && low(false, 7) == 2
+  assert less(true) && !less(false)
+  assert wide(true) == 1 && wide(false) == 0
+}
+```
+
+```ents
+def on = true
+global lit: f32 = true to f32
+global sum: f64 = (false to f64) + 1.0
+export func both() -> f32 => (true & true) to f32
+export func named() -> f64 => on to f64
+export func held() -> f64 => lit to f64 + sum
+export func least() -> f64 => min(true to f64, 2.0)
+test "a constant bool as a float" {
+  assert both() == 1.0 && named() == 1.0 && held() == 2.0 && least() == 1.0
+}
+```
+
+```ents
+export func sum() -> f32 => (true to f32) + 1.0
+export func size() -> f64 => abs(false to f64)
+```
+
 <!-- spec:end -->

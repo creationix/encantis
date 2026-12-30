@@ -250,6 +250,20 @@ func neither(x: u32) -> [2]u8 => [x & 15, x]
 cannot assign u32 to u8
 ```
 
+A literal beside a ranged value of 64 bits, given a type of 32 bits that the range fits, is one constant of that type (a decision: the TypeScript compiler writes a constant of 64 bits and cuts it where the program runs).
+
+```ents
+global g: u32 = 7
+export func picked(x: u64#248, c: bool) -> u32 {
+  let v: (n: i32, at: [2]u32) = if c { (n: 1, at: [8, 11]) } else { (n: 3, at: [g, x]) }
+  return v.at[0] + v.at[1]
+}
+test "a literal beside a ranged value" {
+  assert picked(5, true) == 19
+  assert picked(5, false) == 12
+}
+```
+
 ```ents
 func three(a: u16, b: u32#300, c: u8) -> [3]u8 => [c, b, a]
 ```
@@ -3328,7 +3342,7 @@ runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if 
 
 What stands after `&` and is not literals alone is stored into its cell each time it runs: a write of memory, for all of the literal ([checks.md](checks.md), A literal after & is a write).
 
-```ents known-bug=#900
+```ents
 data buf = mut [0:u8; 12]
 type Pair = (a: u32, b: u32)
 func a(x: u32) -> u8 {

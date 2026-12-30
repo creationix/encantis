@@ -360,6 +360,30 @@ fn counts_bool(source: &str) -> bool {
     })
 }
 
+/// A module's text without the sign extensions of 8 bits, and how many it has.
+fn without_extensions(text: &str) -> (String, usize) {
+    let lines = text.lines().map(str::trim);
+    let kept: Vec<&str> = lines.clone().filter(|line| *line != "i32.extend8_s").collect();
+    (kept.join("\n"), lines.count() - kept.len())
+}
+
+/// Whether the errors differ only by a def that a constant's value names
+/// above the def's declaration: the TypeScript compiler takes it where a
+/// type has named the def before, and refuses it otherwise.
+fn def_named_above(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)], source: &str) -> bool {
+    let lines: Vec<&str> = source.lines().collect();
+    let below = |e: &&(String, u32, u32)| {
+        let name = e.0.strip_prefix("unknown identifier '").and_then(|rest| rest.split('\'').next());
+        let declares = |line: &&str, name: &str| {
+            let line = line.trim_start();
+            line.strip_prefix("export ").unwrap_or(line).strip_prefix("def ").is_some_and(|rest| rest.starts_with(&format!("{name} =")))
+        };
+        name.is_some_and(|name| lines.iter().skip(e.1 as usize).any(|line| declares(line, name)))
+    };
+    let mut only_ours = ours.iter().filter(|e| !theirs.contains(e)).peekable();
+    theirs.iter().all(|e| ours.contains(e)) && only_ours.peek().is_some() && only_ours.all(|e| below(&e))
+}
+
 /// A message without the ranges of its types: `u32` for `u32#8`.
 fn without_ranges(message: &str) -> String {
     let mut out = String::new();
@@ -402,8 +426,8 @@ fn float_operations(text: &str) -> usize {
     text.lines().map(str::trim).filter(|line| (line.starts_with("f32.") || line.starts_with("f64.")) && !line.contains(".const ")).count()
 }
 
-/// How many 64-bit constants a module cuts to 32 bits where it runs: the
-/// count of a shift written with a wider type.
+/// How many 64-bit constants a module cuts to 32 bits where it runs: a
+/// literal that took its type from a ranged value of 64 bits.
 fn narrowed(text: &str) -> usize {
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     lines.windows(2).filter(|w| w[0].starts_with("i64.const ") && w[1].starts_with("i32.wrap_i64")).count()
@@ -414,15 +438,6 @@ fn narrowed(text: &str) -> usize {
 fn promoted(text: &str) -> usize {
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     lines.windows(2).filter(|w| w[0].starts_with("f32.const ") && w[1].starts_with("f64.promote_f32")).count()
-}
-
-/// How many bools that are known a module converts to a float where it runs.
-fn floated_bools(text: &str) -> usize {
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    lines
-        .windows(2)
-        .filter(|w| matches!(w[0], "i32.const 0" | "i32.const 1") && matches!(w[1], "f32.convert_i32_u" | "f64.convert_i32_u"))
-        .count()
 }
 
 /// The first lines two texts differ at, without their numbers, and the
@@ -552,6 +567,9 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if source.contains(".len") && length_of_a_place(&ours.errors, &theirs.errors) {
             return Verdict::Skip("on purpose: the length of a global is a constant (#884)");
         }
+        if def_named_above(&ours.errors, &theirs.errors, source) {
+            return Verdict::Skip("a bug of the TypeScript compiler: a constant sees a def below it once a type has named the def");
+        }
         if said_again(&ours.errors, &theirs.errors, source) {
             return Verdict::Skip("on purpose: an error in a def's value is said once");
         }
@@ -597,21 +615,17 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if counts_bool(source) && !other_results {
             return Verdict::Skip("on purpose: a constant converted to another type is one constant (a bool written as a number)");
         }
-        // (and so is a shift's count of 64 bits, which the TypeScript
-        // compiler cuts to the shift's width where the program runs)
-        if narrowed(&b) > narrowed(&a) && !other_results {
-            return Verdict::Skip("on purpose: a constant converted to another type is one constant (a count of 64 bits)");
-        }
         // (and a literal that a set gave an `f32`, which the TypeScript
         // compiler widens where the program runs)
         if promoted(&b) > promoted(&a) && !other_results {
             return Verdict::Skip("on purpose: a constant converted to another type is one constant (a literal typed by a set)");
         }
-        // A bool written as a float is converted where the program runs,
-        // also where it is a part of a literal (a decision): there the
-        // TypeScript compiler writes the float
-        if floated_bools(&a) > floated_bools(&b) && !other_results {
-            return Verdict::Skip("on purpose: a bool written as a float is converted where the program runs");
+        // (and a literal beside a ranged value of 64 bits, given a type of
+        // 32 bits that the range fits, which the TypeScript compiler cuts
+        // where the program runs)
+        let ranged = source.contains("u64#") || source.contains("i64#");
+        if ranged && narrowed(&b) > narrowed(&a) && !other_results {
+            return Verdict::Skip("on purpose: a constant converted to another type is one constant (a literal beside a ranged value)");
         }
         // A def is the number its value comes to (a decision): the
         // TypeScript compiler writes a float operation out where a builtin
@@ -619,16 +633,19 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if def_calls_method(source) && float_operations(&b) > float_operations(&a) && !other_results {
             return Verdict::Skip("on purpose: a def is the number it comes to");
         }
-        // A memory exported under the empty name is exported, as a function
-        // or a global is (a decision): the TypeScript compiler leaves it out
-        if source.contains("export \"\" memory") && !other_results {
-            return Verdict::Skip("on purpose: a memory exported under the empty name is exported");
-        }
         // The locals of calls put in are numbered in the order the calls
         // are written out (a decision): the TypeScript compiler places a
         // deferred call's by a local it then leaves out
         if source.contains("defer") && source.contains("inline") && renumbered(&a, &b) && !other_results {
             return Verdict::Skip("on purpose: the locals of a deferred call put in are numbered where it is written out");
+        }
+        // A bool is 0 or 1 (a decision): given an `i8` it is one as it
+        // stands, where the TypeScript compiler extends what `&`, `|` and
+        // `^` give of it (issue 896)
+        let ((plain_a, extended_a), (plain_b, extended_b)) = (without_extensions(&a), without_extensions(&b));
+        let given = source.contains(" to i8") || source.contains(" as i8");
+        if given && plain_a == plain_b && extended_b > extended_a && !other_results {
+            return Verdict::Skip("on purpose: a bool is 0 or 1 wherever it is a number");
         }
         let (kind, shown) = first_difference(&a, &b);
         let what = if other_results { "wasm, and other results" } else { "wasm" };
