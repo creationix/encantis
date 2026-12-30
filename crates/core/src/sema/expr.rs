@@ -1292,7 +1292,7 @@ impl<'a> Checker<'a> {
         let module = self
             .symbols
             .iter()
-            .filter(|(n, symbol, declared)| self.visible_symbol(n).is_some() && seen(symbol, *declared))
+            .filter(|(n, symbol, declared)| self.offered_symbol(n).is_some() && seen(symbol, *declared))
             .map(|(n, _, _)| n.as_str());
         for candidate in locals.chain(module) {
             if capital(candidate) != capital(name) {
