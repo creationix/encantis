@@ -6,89 +6,20 @@
 
 use std::io::{BufRead, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use encantis_core::diag::Severity;
-use encantis_core::lower::ASSERT_FAIL;
 use encantis_core::span::LineIndex;
 use encantis_core::syntax::{parse_rule, Rule};
 use encantis_core::wasm::emit::emit;
 use encantis_core::{compile, Options};
 use serde_json::{json, Value};
 
-/// What a call of an export may use before it is taken not to end.
-const FUEL: u64 = 3_000_000;
+use crate::execute::{run, Which};
+use crate::proofs;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn engine() -> &'static wasmtime::Engine {
-    static ENGINE: OnceLock<wasmtime::Engine> = OnceLock::new();
-    ENGINE.get_or_init(|| {
-        let mut config = wasmtime::Config::new();
-        config.consume_fuel(true);
-        wasmtime::Engine::new(&config).expect("an engine")
-    })
-}
-
-/// A result as `fuzz-oracle.ts` writes it: an i64 in decimal, any other
-/// number by the bits of the f64 it is.
-fn shown(value: Option<&wasmtime::Val>) -> String {
-    let bits = |f: f64| if f.is_nan() { "nan".to_string() } else { format!("{:x}", f.to_bits()) };
-    match value {
-        None => "none".into(),
-        Some(wasmtime::Val::I32(n)) => bits(*n as f64),
-        Some(wasmtime::Val::I64(n)) => format!("i{n}"),
-        Some(wasmtime::Val::F32(f)) => bits(f32::from_bits(*f) as f64),
-        Some(wasmtime::Val::F64(f)) => bits(f64::from_bits(*f)),
-        Some(_) => "other".into(),
-    }
-}
-
-/// Calls the exports of a module that take nothing, in the order written, on
-/// one instance: each with what it gave, or `trap`. With `tests`, the
-/// `test:` exports alone. The flag says that one did not end in its fuel, or
-/// ran out of stack, which another engine may do at another depth.
-fn run(bytes: &[u8], tests: bool) -> Result<(Vec<(String, String)>, bool), String> {
-    use wasmtime::{Extern, Linker, Module, Store, Val};
-    let module = Module::new(engine(), bytes).map_err(|e| format!("the engine refuses the module: {e}"))?;
-    let mut store: Store<()> = Store::new(engine(), ());
-    store.set_fuel(FUEL).map_err(|e| e.to_string())?;
-    let mut linker: Linker<()> = Linker::new(engine());
-    linker.func_wrap("test", ASSERT_FAIL, |_offset: i32| {}).map_err(|e| e.to_string())?;
-    let instance = linker.instantiate(&mut store, &module).map_err(|e| format!("cannot instantiate: {e}"))?;
-    let names: Vec<String> = module.exports().map(|e| e.name().to_string()).collect();
-    let mut out = Vec::new();
-    let mut endless = false;
-    for name in names {
-        if tests != name.starts_with("test:") {
-            continue;
-        }
-        let Some(Extern::Func(func)) = instance.get_export(&mut store, &name) else { continue };
-        let ty = func.ty(&store);
-        if ty.params().len() != 0 {
-            continue;
-        }
-        let mut results = vec![Val::I32(0); ty.results().len()];
-        store.set_fuel(FUEL).map_err(|e| e.to_string())?;
-        match func.call(&mut store, &[], &mut results) {
-            // (a value of several registers is each of them, in order)
-            Ok(()) if results.len() > 1 => {
-                let each: Vec<String> = results.iter().map(|value| shown(Some(value))).collect();
-                out.push((name, each.join(",")));
-            }
-            Ok(()) => out.push((name, shown(results.first()))),
-            Err(trap) => {
-                let said = format!("{trap:#}");
-                if said.contains("fuel") || said.contains("call stack exhausted") {
-                    endless = true;
-                }
-                out.push((name, "trap".into()));
-            }
-        }
-    }
-    Ok((out, endless))
 }
 
 /// The Rust compiler's answer for a source.
@@ -100,7 +31,7 @@ pub fn answer(source: &str, run_it: bool, with_wat: bool) -> Value {
         return Value::Object(out);
     }
     out.insert("parse".into(), Value::Null);
-    let compiled = compile(source, Options { tests: true, check_host: false });
+    let compiled = compile(source, Options { tests: true, ..Options::default() });
     let index = LineIndex::new(source);
     let place = |d: &encantis_core::diag::Diagnostic| {
         let (line, col) = index.line_col(source, d.span.start);
@@ -115,7 +46,7 @@ pub fn answer(source: &str, run_it: bool, with_wat: bool) -> Value {
         return Value::Object(out);
     }
     // The module as `ents wasm` builds it, without its tests
-    let plain = compile(source, Options { tests: false, check_host: false });
+    let plain = compile(source, Options { tests: false, ..Options::default() });
     let Some(module) = &plain.module else {
         let why =
             plain.diagnostics.iter().find(|d| d.severity != Severity::Warning).map_or("no module and no error", |d| d.message.as_str());
@@ -135,10 +66,10 @@ pub fn answer(source: &str, run_it: bool, with_wat: bool) -> Value {
         return Value::Object(out);
     }
     let mut endless = false;
-    match run(&bytes, false) {
-        Ok((calls, more)) => {
-            endless |= more;
-            out.insert("calls".into(), json!(calls));
+    match run(&bytes, Which::Exports) {
+        Ok(ran) => {
+            endless |= ran.endless;
+            out.insert("calls".into(), json!(ran.calls));
         }
         Err(e) => {
             out.insert("callsFailed".into(), json!(e));
@@ -149,11 +80,11 @@ pub fn answer(source: &str, run_it: bool, with_wat: bool) -> Value {
         None => {
             out.insert("testBuild".into(), json!("no module"));
         }
-        Some(bytes) => match encantis_cli::validate(&bytes).and_then(|_| run(&bytes, true)) {
-            Ok((ran, more)) => {
-                endless |= more;
-                let failed: Vec<&str> = ran.iter().filter(|(_, r)| r == "trap").map(|(n, _)| n.as_str()).collect();
-                let names: Vec<&str> = ran.iter().map(|(n, _)| n.as_str()).collect();
+        Some(bytes) => match encantis_cli::validate(&bytes).and_then(|_| run(&bytes, Which::Tests)) {
+            Ok(ran) => {
+                endless |= ran.endless;
+                let failed: Vec<&str> = ran.calls.iter().filter(|(_, r)| r == "trap").map(|(n, _)| n.as_str()).collect();
+                let names: Vec<&str> = ran.calls.iter().map(|(n, _)| n.as_str()).collect();
                 out.insert("tests".into(), json!({ "ran": names, "failed": failed }));
             }
             Err(e) => {
@@ -161,6 +92,8 @@ pub fn answer(source: &str, run_it: bool, with_wat: bool) -> Value {
             }
         },
     }
+    // And once more with every proof tested where the program runs
+    out.insert("proofs".into(), json!(proofs::report(source)));
     out.insert("endless".into(), json!(endless));
     Value::Object(out)
 }

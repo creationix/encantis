@@ -19,10 +19,16 @@ use crate::syntax::ast::BinOp;
 use crate::wasm::{Export, ExportKind, Fault, Func, Global, Import, Instr, Memory, Module, Op, Site};
 
 mod memory;
+mod tested;
 
 /// The function a false `assert` calls in a test build, with the offset of
 /// the assert in its source, before it traps.
 pub const ASSERT_FAIL: &str = "__assert_fail";
+
+/// The function a build that tests its proofs calls where a claim is false,
+/// before it traps: which one (a place of `Report::sites`, as a negative
+/// number), the value, and what the value was held to.
+pub const CLAIM_FALSE: &str = "__claim_false";
 
 /// A function's `if`s, `block`s and `loop`s are at most this many one
 /// inside another (reference 2.12): the one guard on what is written, which
@@ -65,8 +71,9 @@ fn nesting_of(i: &Instr) -> u32 {
 }
 
 /// The module of a checked program, or why it cannot be written: a function
-/// whose code nests deeper than `MAX_NESTING`.
-pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> {
+/// whose code nests deeper than `MAX_NESTING`. (`proofs`: the program has
+/// claims in it, `claims`, which is so of a test build alone.)
+pub fn lower(program: &Program, tests: bool, proofs: bool) -> Result<Module, Vec<Diagnostic>> {
     let mut errors = Vec::new();
     let mut helpers: Vec<Helper> = Vec::new();
     let mut module = Module::default();
@@ -92,6 +99,15 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
             name: ASSERT_FAIL.into(),
             func: ASSERT_FAIL.into(),
             params: vec![ValType::I32],
+            results: vec![],
+        });
+    }
+    if proofs {
+        module.imports.push(Import {
+            module: "test".into(),
+            name: CLAIM_FALSE.into(),
+            func: CLAIM_FALSE.into(),
+            params: vec![ValType::I32, ValType::I64, ValType::I64],
             results: vec![],
         });
     }
@@ -231,6 +247,7 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
             Helper::MulHi => mul_hi(),
             Helper::CastNot0 => cast_check(None),
             Helper::CastBelow(ty) => cast_check(Some(ty)),
+            Helper::Fits(_) | Helper::Below | Helper::AtMost => tested::test(helper),
         });
     }
     module.report.sites = sites;
@@ -373,6 +390,13 @@ enum Helper {
     /// Of a test build: gives a number cast to a ranged type back, or
     /// fails where it is not below the bound
     CastBelow(ValType),
+    /// Of a build that tests its proofs: gives a value back, or fails where
+    /// it is not one of so many numbers from a least one on
+    Fits(ValType),
+    /// Or where it is not below another
+    Below,
+    /// Or where it is more than another
+    AtMost,
 }
 
 struct FuncLower<'a> {
@@ -1211,12 +1235,10 @@ impl<'a> FuncLower<'a> {
             ExprKind::Local(local) => self.locals[local.0 as usize].iter().map(|&slot| Instr::LocalGet(slot)).collect(),
             ExprKind::Global(global) => self.global_values(*global, ty, e.span.start),
             // One instruction leaves all of the value: a call, an `if`
-            ExprKind::Call(..)
-            | ExprKind::If { .. }
-            | ExprKind::Checked { .. }
-            | ExprKind::Promised { .. }
-            | ExprKind::Error
-            | ExprKind::AtFloat => self.single(e, false),
+            ExprKind::Call(..) | ExprKind::If { .. } | ExprKind::Checked { .. } | ExprKind::Error | ExprKind::AtFloat => {
+                self.single(e, false)
+            }
+            ExprKind::Promised { value, claim, at } => self.promised_values(value, claim, *at),
             // (an address is one register, and so is what a compound
             // assignment reads of its place)
             ExprKind::At { .. }
@@ -1904,7 +1926,7 @@ impl<'a> FuncLower<'a> {
             ExprKind::Error | ExprKind::AtFloat => unreachable!("a program with errors is not lowered"),
             ExprKind::Known { .. } => unreachable!("what a known number is written as is no known number"),
             ExprKind::Const(_) | ExprKind::Size(_) | ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Data(_) => (self.leaf(e), true),
-            ExprKind::Promised { value, below, at } => self.promised(value, *below, *at, ty),
+            ExprKind::Promised { value, claim, at } => self.promised(value, claim, *at, ty),
             ExprKind::Tuple { .. } | ExprKind::Repeat(..) | ExprKind::Part { .. } | ExprKind::After(..) => (self.whole(e), true),
             ExprKind::Neg(a) => self.negated(a, ty),
             ExprKind::Complement(a) => self.complement(a, ty),
@@ -1920,7 +1942,7 @@ impl<'a> FuncLower<'a> {
             ExprKind::If { branches, otherwise } => (self.if_value(branches, otherwise.as_ref(), self.types_of(ty)), true),
             ExprKind::At { address, offset, .. } => (self.read(address, *offset, ty), true),
             ExprKind::Stored => (self.read_stored(ty), true),
-            ExprKind::Move { base, index, size, back, picked } => (self.moved(base, index, *size, *back, *picked), true),
+            ExprKind::Move { base, index, size, back, picked, within: _ } => (self.moved(base, index, *size, *back, *picked), true),
             ExprKind::Checked { of, index, len, size, fallback, place } => {
                 (self.checked(e, of, index, *len, *size, fallback, *place), true)
             }
@@ -1956,7 +1978,7 @@ impl<'a> FuncLower<'a> {
     /// (Of the typed tree of a test build alone) A value that goes through
     /// a function that fails where the cast is not true, and gives it back.
     #[inline(never)]
-    fn promised(&mut self, value: &Expr, below: Option<u64>, at: u32, ty: TyId) -> (Instr, bool) {
+    fn cast(&mut self, value: &Expr, below: Option<u64>, at: u32, ty: TyId) -> (Instr, bool) {
         let vt = self.val_type(ty);
         // (the type the cast is written to: what its value is given to
         // may be a type without the range, as an element of a literal is)

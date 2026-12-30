@@ -156,7 +156,7 @@ fn nests_too_deep(what: &str, deep: u32, advice: &str) -> String {
 /// The one thing compiling refuses, and where: none where it gives a valid
 /// module whose tests pass.
 fn refused(source: &str) -> Option<(String, usize)> {
-    let compiled = compile(source, Options { tests: true, check_host: false });
+    let compiled = compile(source, Options { tests: true, ..Options::default() });
     let errors: Vec<_> = compiled.diagnostics.iter().filter(|d| d.severity != encantis_core::diag::Severity::Warning).collect();
     match errors.as_slice() {
         [] => {
@@ -791,7 +791,7 @@ fn no_data_holds_its_own_address() {
             }
             // (and what counts and lays the data out ends, on the stack a
             // test has)
-            compile(source, Options { tests, check_host: false });
+            compile(source, Options { tests, ..Options::default() });
         }
     }
 }

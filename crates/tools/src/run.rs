@@ -42,7 +42,7 @@ pub fn errors_of(source: &str, rule: Rule, check_host: bool) -> Result<Vec<Strin
     if let Err(e) = parse_rule(source, rule) {
         return Ok(vec![e.render(source)]);
     }
-    messages(&compile(source, Options { tests: true, check_host }))
+    messages(&compile(source, Options { tests: true, check_host, ..Options::default() }))
 }
 
 pub fn run_case(case: &Case) -> Outcome {
@@ -130,7 +130,7 @@ pub fn without_custom_sections(bytes: &[u8]) -> Vec<u8> {
 
 /// A source's wasm, validated.
 pub fn bytes_of(source: &str, tests: bool, check_host: bool) -> Result<Vec<u8>, String> {
-    let compiled = compile(source, Options { tests, check_host });
+    let compiled = compile(source, Options { tests, check_host, ..Options::default() });
     let Some(module) = &compiled.module else {
         let first = compiled.diagnostics.iter().find(|d| d.severity != Severity::Warning);
         return Err(format!("no module: {}", first.map_or("", |d| d.message.as_str())));

@@ -6,7 +6,7 @@ use encantis_core::{compile, Options};
 
 /// The lines `ents test` prints for a file.
 fn run(source: &str) -> Vec<String> {
-    let compiled = compile(source, Options { tests: true, check_host: false });
+    let compiled = compile(source, Options { tests: true, ..Options::default() });
     let said: Vec<&str> = compiled.diagnostics.iter().map(|d| d.message.as_str()).collect();
     let module = compiled.module.as_ref().unwrap_or_else(|| panic!("no module: {said:?}"));
     let bytes = emit(module);
@@ -176,7 +176,7 @@ fn a_cast_to_a_range_inside_a_literal_is_checked() {
             "1 passed, 3 failed",
         ]
     );
-    let compiled = compile("func f() -> *[1]u32 => &[9 as u32#4]\n", Options { tests: true, check_host: false });
+    let compiled = compile("func f() -> *[1]u32 => &[9 as u32#4]\n", Options { tests: true, ..Options::default() });
     let said: Vec<&str> = compiled.diagnostics.iter().map(|d| d.message.as_str()).collect();
     assert_eq!(said, ["cannot cast 9 to u32#4: it is 9, not below 4"]);
     // A plain build checks nothing

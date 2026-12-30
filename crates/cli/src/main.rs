@@ -4,7 +4,7 @@
 //!   ents check FILE          say what is wrong with a program
 //!   ents compile FILE [-o OUT.wat]   its WebAssembly text
 //!   ents wasm FILE -o OUT.wasm       its WebAssembly binary
-//!   ents test FILE           build its tests and run them
+//!   ents test FILE [--test-proofs]   build its tests and run them
 
 use std::process::ExitCode;
 
@@ -13,14 +13,22 @@ use encantis_core::span::LineIndex;
 use encantis_core::wasm::{emit::emit, wat};
 use encantis_core::{compile, Options};
 
-const USAGE: &str = "usage: ents check FILE | compile FILE [-o OUT.wat] | wasm FILE -o OUT.wasm | test FILE";
+const USAGE: &str = "usage: ents check FILE | compile FILE [-o OUT.wat] | wasm FILE -o OUT.wasm | test FILE [--test-proofs]
+
+--test-proofs: also test, where the program runs, what the compiler proved
+and wrote no check for: that an index is in range, that a value is of its
+type. A test that fails with 'wrong proof' found a bug of the compiler.";
 
 fn main() -> ExitCode {
     encantis_cli::with_stack(run)
 }
 
 fn run() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let test_proofs = args.first().is_some_and(|command| command == "test") && args.iter().any(|arg| arg == "--test-proofs");
+    if test_proofs {
+        args.retain(|arg| arg != "--test-proofs");
+    }
     let (Some(command), Some(file)) = (args.first(), args.get(1)) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
@@ -46,9 +54,12 @@ fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // (ENTS_TESTS: the test build as text, to read what a test compiles to)
-    let tests = matches!(command.as_str(), "check" | "test") || std::env::var_os("ENTS_TESTS").is_some();
-    let compiled = compile(&source, Options { tests, check_host: false });
+    // (ENTS_TESTS: the test build as text, to read what a test compiles to,
+    // and with `proofs` the one that tests its proofs)
+    let shown = std::env::var_os("ENTS_TESTS");
+    let tests = matches!(command.as_str(), "check" | "test") || shown.is_some();
+    let test_proofs = test_proofs || shown.is_some_and(|which| which == "proofs");
+    let compiled = compile(&source, Options { tests, test_proofs, ..Options::default() });
     let index = LineIndex::new(&source);
     for d in &compiled.diagnostics {
         eprintln!("{}", d.render(file, &source, &index));

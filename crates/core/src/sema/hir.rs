@@ -596,6 +596,10 @@ pub enum ExprKind {
         /// An index picks the element: the first one is where the base
         /// is. A move that is written is one also where it is by 0.
         picked: bool,
+        /// Of an index that is proven to be in range: what it is below.
+        /// Nothing is written for it: a build that tests its proofs
+        /// (`claims`) reads it.
+        within: Option<Within>,
     },
     /// `xs[i] ?? v`: the element of `of` at `index` where that is below
     /// its length, and else `fallback`. `of` is a slice, or the address of
@@ -639,16 +643,60 @@ pub enum ExprKind {
     /// In the value of a `Stmt::Store` that reads its place (`p.x += 1`):
     /// what the place holds, read at the address the store computed.
     Stored,
-    /// `x as *u8`: the value, of which the cast says what no code of the
-    /// program checks: that a number made a plain pointer is not 0
-    /// (`below` is none), or that it is below a bound. The program is
-    /// taken at its word, and a test build alone checks it, and fails at
-    /// `at`, where the cast's `as` or `to` is written (reference 12.5).
+    /// `x as *u8`: the value, of which something is said that no code of
+    /// the program checks (`Claim`). The program is taken at its word, and
+    /// a test build alone checks it, and fails at `at`, where the cast's
+    /// `as` or `to` is written (reference 12.5). In a build that tests its
+    /// proofs, what the compiler took to be so is said in the same way.
     Promised {
         value: Box<Expr>,
-        below: Option<u64>,
+        claim: Claim,
         at: u32,
     },
+}
+
+/// What a proven index is below (`ExprKind::Move`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Within {
+    /// The length of an array, or of data that is a slice
+    Length(u32),
+    /// The length of the slice whose address the base of the move is
+    Slice,
+}
+
+/// What is said of a value that runs (`ExprKind::Promised`). A cast says
+/// one of the first two. The others are what the compiler proved, and only
+/// a build that tests its proofs has them (`claims`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Claim {
+    /// A number made a plain pointer is not 0
+    NotZero,
+    /// A number cast to a ranged type is below its bound
+    Below(u64),
+    /// Each register of the value holds what the type has there
+    Holds(TyId, Blame),
+    /// The value is the number the compiler has for it: this one, as the
+    /// low 64 bits of it
+    Is(u64),
+    /// The value is a `Move` whose index is below what `within` says. Its
+    /// base is the whole slice where that is the length of one.
+    Index,
+    /// The value is a `Range` whose start is at most its end, and its end
+    /// at most the length
+    Range,
+}
+
+/// Whose word a claim is that turns out to be false.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Blame {
+    /// The compiler's: it proved what is not so
+    Proof,
+    /// The program's, or the host's: what lies in memory is not of the
+    /// type it is read as. Every value the program stores is tested where
+    /// it is stored, so a pointer cast or the host put it there.
+    Memory,
+    /// The host's: an argument of an exported function
+    Host,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
