@@ -3104,7 +3104,6 @@ impl<'a> Checker<'a> {
         // (as it is written: `+=` where it assigns)
         let text = if self.compounding { format!("{}=", op.text()) } else { op.text().to_string() };
         let (left, right) = (self.show_ty(&a.ty), self.show_ty(&b.ty));
-        let pointer = |ty: &Ty| matches!(ty, Ty::Is(ty) if self.types().is_pointer(*ty));
         let comparison = op.is_comparison();
         if comparison {
             // A pointer compares with a pointer of its own type alone, by
@@ -3181,51 +3180,35 @@ impl<'a> Checker<'a> {
                 return Expr::error(span);
             }
         }
-        if let (true, ast::BinOp::Add, Ty::Lit(_) | Ty::Is(_)) = (pointer(&b.ty) && !pointer(&a.ty), op, &a.ty) {
-            if matches!(b.ty, Ty::Is(ty) if matches!(self.types().kind(ty), TyKind::Many { .. })) {
-                let (pa, pb) = (b.span.text(self.source), a.span.text(self.source));
-                let _ = pb;
-                self.error(span.start, format!("'{text}' cannot be applied to {left} and {right}: write the pointer first, {pa} + n"));
-                return Expr::error(span);
+        // What else is written with a pointer says why it is refused, in
+        // the TypeScript compiler's order (`pointerArithmetic`). The
+        // messages name `p`, `q` and `n`, whatever the operands are called.
+        let plain = |ty: &Ty| matches!(ty, Ty::Is(ty) if self.types().is_address(*ty));
+        let moves = matches!(op, ast::BinOp::Add | ast::BinOp::Sub);
+        let why = match (plain(&a.ty), plain(&b.ty)) {
+            // (a slice takes no arithmetic)
+            (false, false) => Some(String::new()),
+            (true, true) if op == ast::BinOp::Sub => {
+                Some(": there is no pointer difference: subtract their addresses, (q as u32) - (p as u32)".to_string())
             }
-        }
-        if matches!(self.types().kind(a_ty), TyKind::Pointer { .. }) && matches!(op, ast::BinOp::Add | ast::BinOp::Sub) && !pointer(&b.ty) {
-            let many = match *self.types().kind(a_ty) {
-                TyKind::Pointer { mutable, to } => {
-                    let to = match *self.types().kind(to) {
+            (true, true) => Some(": a pointer moves by a number of elements".to_string()),
+            (false, true) if op == ast::BinOp::Add => Some(": write the pointer first, p + n".to_string()),
+            (false, true) => Some(": a pointer moves by + and - alone".to_string()),
+            (true, false) if !moves => Some(": a pointer moves by + and - alone".to_string()),
+            (true, false) => match *self.types().kind(a_ty) {
+                TyKind::Pointer { to, .. } => {
+                    let elem = match *self.types().kind(to) {
                         TyKind::Array { elem, .. } => elem,
                         _ => to,
                     };
-                    self.program.types.many(mutable, to)
+                    Some(format!(": only a many-pointer moves (cast it, as [*]{})", self.show(elem)))
                 }
-                _ => a_ty,
-            };
-            let shown = self.show(many);
-            self.error(
-                span.start,
-                format!("'{text}' cannot be applied to {left} and {right}: only a many-pointer moves (cast it, as {shown})"),
-            );
-            return Expr::error(span);
-        }
-        // What else is written with a plain pointer says why it is refused
-        let address = |ty: &Ty| matches!(ty, Ty::Is(ty) if self.types().is_address(*ty));
-        let why = match (address(&a.ty), address(&b.ty)) {
-            (true, true) if op == ast::BinOp::Sub => {
-                Some("there is no pointer difference: subtract their addresses, (q as u32) - (p as u32)")
-            }
-            (true, true) => Some("a pointer moves by a number of elements"),
-            (false, true) if op != ast::BinOp::Add => Some("a pointer moves by + and - alone"),
-            (true, false) if !matches!(op, ast::BinOp::Add | ast::BinOp::Sub) => Some("a pointer moves by + and - alone"),
-            _ => None,
+                TyKind::Terminated { elem } => Some(format!(": only a many-pointer moves (cast it, as [*]{})", self.show(elem))),
+                _ => None,
+            },
         };
         if let Some(why) = why {
-            self.error(span.start, format!("'{text}' cannot be applied to {left} and {right}: {why}"));
-            return Expr::error(span);
-        }
-        // (a slice takes no arithmetic)
-        let slice = |ty: &Ty| matches!(ty, Ty::Is(ty) if matches!(self.types().kind(*ty), TyKind::Slice { .. }));
-        if slice(&a.ty) || slice(&b.ty) {
-            self.error(span.start, format!("'{text}' cannot be applied to {left} and {right}"));
+            self.error(span.start, format!("'{text}' cannot be applied to {left} and {right}{why}"));
             return Expr::error(span);
         }
         self.unsupported(span, "this operator on a pointer");

@@ -535,7 +535,7 @@ impl<'a> Checker<'a> {
             super::check::Symbol::Global(_) => Some(("a global", at)),
             super::check::Symbol::Def(_) => Some(("a def", at)),
             super::check::Symbol::Func(_) => Some(("a function of the module", at)),
-            super::check::Symbol::Data(_) => Some(("data", at)),
+            super::check::Symbol::Data(_) => Some(("a data block", at)),
             super::check::Symbol::Type(_) | super::check::Symbol::Other => None,
         }
     }

@@ -8247,4 +8247,126 @@ test "addresses as wide numbers" {
 }
 ```
 
+## What moves a pointer
+
+Only a many-pointer moves, by `+` and `-` of a number of at most 32 bits written after it. Every other operator with a pointer is refused, and says why, in one order: two pointers have no difference and no sum; a number before the pointer is written after it; a pointer takes `+` and `-` alone; and a plain pointer, a pointer to an array or a terminated array is cast to a many-pointer first. The messages name `p`, `q` and `n`, whatever the operands are called. A slice takes no arithmetic.
+
+```ents
+func f(s: []u8, p: *u8) -> u32 => p + s
+```
+
+```errors
+'+' cannot be applied to *u8 and []u8: only a many-pointer moves (cast it, as [*]u8)
+```
+
+```ents
+func f(a: *u8, b: *u8, m: [*]u8, n: [*]u8) -> u32 => (a - b) + (m - n) + (a + b) + (m * n)
+```
+
+```errors
+'-' cannot be applied to *u8 and *u8: there is no pointer difference: subtract their addresses, (q as u32) - (p as u32)
+'-' cannot be applied to [*]u8 and [*]u8: there is no pointer difference: subtract their addresses, (q as u32) - (p as u32)
+'+' cannot be applied to *u8 and *u8: a pointer moves by a number of elements
+'*' cannot be applied to [*]u8 and [*]u8: a pointer moves by a number of elements
+```
+
+```ents
+func f(a: *u8, m: [*]u8, x: u32) -> u32 => (x + a) + (x + m) + (x - m) + (x * a) + (1 + m)
+```
+
+```errors
+'+' cannot be applied to u32 and *u8: write the pointer first, p + n
+'+' cannot be applied to u32 and [*]u8: write the pointer first, p + n
+'-' cannot be applied to u32 and [*]u8: a pointer moves by + and - alone
+'*' cannot be applied to u32 and *u8: a pointer moves by + and - alone
+'+' cannot be applied to int(1) and [*]u8: write the pointer first, p + n
+```
+
+```ents
+func f(a: *u8, m: [*]u8, x: u32) -> u32 => (a * x) + (m / 2) + (a & 1) + (m << 1) + (a >> x)
+```
+
+```errors
+'*' cannot be applied to *u8 and u32: a pointer moves by + and - alone
+'/' cannot be applied to [*]u8 and int(2): a pointer moves by + and - alone
+'&' cannot be applied to *u8 and int(1): a pointer moves by + and - alone
+'<<' cannot be applied to [*]u8 and int(1): a pointer moves by + and - alone
+'>>' cannot be applied to *u8 and u32: a pointer moves by + and - alone
+```
+
+```ents
+func f(a: *mut u8, b: *[4]u16, c: *mut [2][3]i32, x: u32) -> u32 => (a + x) + (b - 1) + (c + 1) + (a + 1.5)
+```
+
+```errors
+'+' cannot be applied to *mut u8 and u32: only a many-pointer moves (cast it, as [*]u8)
+'-' cannot be applied to *[4]u16 and int(1): only a many-pointer moves (cast it, as [*]u16)
+'+' cannot be applied to *mut [2][3]i32 and int(1): only a many-pointer moves (cast it, as [*][3]i32)
+'+' cannot be applied to *mut u8 and float(1.5): only a many-pointer moves (cast it, as [*]u8)
+```
+
+```ents
+func f(s: []u8, t: []u8, x: u32) -> u32 => (s + 1) + (s - t) + (x + s) + (s * 2) + (s << 1)
+```
+
+```errors
+'+' cannot be applied to []u8 and int(1)
+'-' cannot be applied to []u8 and []u8
+'+' cannot be applied to u32 and []u8
+'*' cannot be applied to []u8 and int(2)
+'<<' cannot be applied to []u8 and int(1)
+```
+
+```ents
+func f(m: [*]u8, x: u64, y: f32, b: bool) -> u32 => ((m + x) as u32) + ((m - y) as u32) + ((m + b) as u32) + ((m + 1.5) as u32)
+```
+
+```errors
+'+' cannot be applied to [*]u8 and u64
+'-' cannot be applied to [*]u8 and f32
+'+' cannot be applied to [*]u8 and bool
+'+' cannot be applied to [*]u8 and float(1.5)
+```
+
+```ents
+func f(m: [*]mut u8, a: *mut u8, x: u32) { m += x
+  m -= 1
+  a += 1
+  m *= 2
+  m += m
+  a -= a }
+```
+
+```errors
+'+=' cannot be applied to *mut u8 and int(1): only a many-pointer moves (cast it, as [*]u8)
+'*=' cannot be applied to [*]mut u8 and int(2): a pointer moves by + and - alone
+'+=' cannot be applied to [*]mut u8 and [*]mut u8: a pointer moves by a number of elements
+'-=' cannot be applied to *mut u8 and *mut u8: there is no pointer difference: subtract their addresses, (q as u32) - (p as u32)
+```
+
+```ents
+data grid = [1:u8, 2]
+func f(s: []u8) -> u32 { let t: u32 = 0
+  for grid in s { t += 1 }
+  for i, &grid in s { t += i }
+  let grid = 2
+  return t }
+```
+
+```errors
+'grid' is already declared: a loop variable cannot reuse the name of a data block (first declared at 1:6)
+'grid' is already declared: a loop variable cannot reuse the name of a data block (first declared at 1:6)
+'grid' is already declared in this scope (first declared at 1:6)
+```
+
+```ents
+func f(r: *[!]u8, x: u32) -> u32 => ((r + x) as u32) + ((r - r) as u32) + ((x + r) as u32)
+```
+
+```errors
+'+' cannot be applied to *[!]u8 and u32: only a many-pointer moves (cast it, as [*]u8)
+'-' cannot be applied to *[!]u8 and *[!]u8: there is no pointer difference: subtract their addresses, (q as u32) - (p as u32)
+'+' cannot be applied to u32 and *[!]u8: write the pointer first, p + n
+```
+
 <!-- spec:end -->
