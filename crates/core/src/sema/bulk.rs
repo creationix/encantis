@@ -303,7 +303,8 @@ impl<'a> Checker<'a> {
         let (Some(Side { number: None, id: Some(id), .. }), true) = (count, width > 1) else { return };
         let Some(state) = &mut self.state else { return };
         state.facts.filled(id, MOST_BYTES / width);
-        self.hints.said(Fact::Filled(id), Shown::of(target), Shown::of(target));
+        self.hints.since = self.made.get();
+        self.hints.said(Fact::Filled(id), 0, Shown::of(target), Shown::of(target));
     }
 
     /// What a value is to a range of elements of a type, by its own type.

@@ -315,14 +315,6 @@ impl Expr {
         }
     }
 
-    /// Whether computing the expression writes nothing: no call, no
-    /// literal stored into a cell, no block of statements.
-    pub fn writes_nothing(&self) -> bool {
-        let mut nothing = true;
-        self.each(&mut |e| nothing &= !matches!(e.kind, ExprKind::Call(..) | ExprKind::Cell { .. } | ExprKind::If { .. }));
-        nothing
-    }
-
     /// The expression and every expression it is computed from, the
     /// values of the blocks of an `if` among them.
     pub fn each<'e>(&'e self, visit: &mut dyn FnMut(&'e Expr)) {

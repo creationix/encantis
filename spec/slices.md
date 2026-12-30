@@ -419,6 +419,31 @@ func a() -> u32 {
 }
 ```
 
+The slice may be computed, and is computed once.
+
+```ents
+data buf = mut [0:u8; 12]
+data big = mut [7:u8; 12]
+global calls: u32 = 0
+func g() -> *mut [12]u8 { calls += 1  return buf }
+func picked(k: u32, c: bool) -> u32 {
+  let v = k & 7
+  return (if c { big } else { buf })[..v].len
+}
+func rest(k: u32, c: bool) -> u32 {
+  let v = k & 7
+  return (if c { return 3 } else { buf })[v..12].len
+}
+func called(k: u32) -> u32 {
+  let v = k & 7
+  return g()[..v].len + g()[v..].len
+}
+test "the length of a range of what is computed" {
+  assert picked(13, true) == 5 && rest(9, false) == 11 && rest(9, true) == 3
+  assert called(3) == 12 && calls == 2
+}
+```
+
 ```ents
 data four = [1, 2, 3, 4]
 func before() -> u32 => four[-1..2].len

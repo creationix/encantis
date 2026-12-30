@@ -417,28 +417,27 @@ impl<'a> Checker<'a> {
         match (low.id, high.id) {
             (None, None) => {}
             (Some(low_id), None) => {
-                flow.facts.at_most(low_id, high.number.unwrap_or(0).saturating_sub(less));
-                self.hints.said(Fact::Most(low_id), shown.0, shown.1);
+                let most = high.number.unwrap_or(0).saturating_sub(less);
+                flow.facts.at_most(low_id, most);
+                self.hints.said(Fact::Most(low_id), most, shown.0, shown.1);
                 // (nothing is below 0)
                 if high.number.unwrap_or(0) >= less {
                     self.place_bounded(low, shown.0);
                 }
             }
             (None, Some(high)) => {
-                flow.facts.at_least(high, low.number.unwrap_or(0) + less);
-                self.hints.said(Fact::Least(high), shown.0, shown.1);
+                let least = low.number.unwrap_or(0) + less;
+                flow.facts.at_least(high, least);
+                self.hints.said(Fact::Least(high), least, shown.0, shown.1);
             }
             (Some(low_id), Some(high_id)) => {
                 let pair = self.sums.pair_made(low_id, high_id);
                 flow.facts.ordered(pair, strict);
-                self.hints.said(Fact::Order(pair), shown.0, shown.1);
+                self.hints.said(Fact::Order(pair), less, shown.0, shown.1);
                 // (what is above another value is above 0)
                 flow.facts.at_least(high_id, less);
-                // (what the low one is at most now is a number that the
-                // type of the other gave: no comparison wrote it)
                 if let Some(most) = self.most(high) {
                     flow.facts.at_most(low_id, most.saturating_sub(less));
-                    self.hints.unsaid(Fact::Most(low_id));
                     self.place_bounded(low, shown.0);
                 }
             }

@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::expr::Taken;
 use super::flow::{Facts, Flow, Moments, Registers, Value, When, FIRST_MADE};
-use super::hints::{Hints, Made, Shown};
+use super::hints::{Cause, Hints, Made, Shown};
 use super::nested::{own_names, FuncCx, Outer};
 use super::sums::{Side, Sums};
 use super::values::MAX_REGISTERS;
@@ -535,7 +535,7 @@ pub(super) struct Checker<'a> {
     pub history: RefCell<HashMap<Value, Made>>,
     /// The statement being checked, and whether what is written now is
     /// what a loop writes in a later pass: what a write is put down to
-    pub cause: (u32, bool),
+    pub cause: Cause,
     pub hints: Hints,
     /// The whole of the function being checked that is no nested one
     pub whole: Span,
@@ -768,7 +768,7 @@ impl<'a> Checker<'a> {
             frozen: None,
             made: Cell::new(FIRST_MADE),
             history: RefCell::new(HashMap::new()),
-            cause: (u32::MAX, false),
+            cause: Cause::Nothing,
             hints: Hints::default(),
             whole: Span::new(0, 0),
             laid_ranged: None,
@@ -2443,7 +2443,7 @@ impl<'a> Checker<'a> {
         self.sums = Sums::default();
         self.history.borrow_mut().clear();
         self.hints = Hints::default();
-        self.cause = (u32::MAX, false);
+        self.cause = Cause::Nothing;
         self.blocks.clear();
         self.capturing = None;
         self.frozen = None;
@@ -2824,7 +2824,7 @@ impl<'a> Checker<'a> {
         self.cx.stmts.push((at, stmt.span.end, declares));
         // (what the statement writes is put down to it, and its
         // comparisons are the ones a `let` before it can hold a side of)
-        self.cause = (at, false);
+        self.cause = Cause::Stmt(at);
         self.statement_states(&stmt.kind);
         match &stmt.kind {
             StmtKind::Item(decl) => match &decl.kind {
@@ -3121,7 +3121,7 @@ impl<'a> Checker<'a> {
                 }
                 // (what the assignment computes is read before it: from its
                 // end on, what was known of the registers it writes is not)
-                self.cause = (at, false);
+                self.cause = Cause::Stmt(at);
                 match root {
                     Place::Local(local) => {
                         self.hints.assigned(local, first, count, target_expr.span, given);
@@ -3398,7 +3398,7 @@ impl<'a> Checker<'a> {
                 let value = self.defaulted(value, Taken::Nothing);
                 self.deferring = was;
                 let reads = std::mem::replace(&mut self.pending, outer).unwrap_or_default();
-                self.cause = (at, false);
+                self.cause = Cause::Stmt(at);
                 self.defers(&written, around, before);
                 if !is_call {
                     return;
@@ -3750,7 +3750,9 @@ impl<'a> Checker<'a> {
             self.assign(local);
             self.bind(name, local, true);
         }
+        let since = self.made.get();
         self.loop_starts(Again::Body(None, body));
+        self.hints.since = since;
         let entry = self.state.clone();
         // (the loop compares as it counts: in its body the variable is
         // below the count, as that was where the loop started)
@@ -3825,7 +3827,9 @@ impl<'a> Checker<'a> {
                 );
             }
         }
+        let since = self.made.get();
         self.loop_starts(Again::Body(None, body));
+        self.hints.since = since;
         let entry = self.state.clone();
         // (the loop compares as it counts: in its body the index is below
         // the length the sequence had where the loop started)

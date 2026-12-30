@@ -72,6 +72,8 @@ struct Frame {
     loops: bool,
     /// Whether it counts at its head, so that going there ends
     counts: bool,
+    /// What it counts in
+    counter: Option<String>,
 }
 
 struct Gen<'r> {
@@ -88,6 +90,8 @@ struct Gen<'r> {
     total: String,
     /// In a nested function: its name and its parameter
     nested: Option<(String, String)>,
+    /// Whether the function has a variable named `unreachable`
+    unreachable: bool,
     /// The loops and `do`s around, the innermost last
     frames: Vec<Frame>,
     /// The index that was compared and is still to be read: what is
@@ -106,6 +110,7 @@ pub fn program(rng: &mut Rng) -> String {
         total: String::new(),
         nested: None,
         frames: Vec::new(),
+        unreachable: false,
         hot: None,
     };
     gen.module();
@@ -167,11 +172,68 @@ impl Gen<'_> {
         }
     }
 
+    /// Something that holds in some runs, or in some passes of a loop.
+    fn sometimes(&mut self) -> String {
+        let counters: Vec<String> = self.frames.iter().filter_map(|frame| frame.counter.clone()).collect();
+        match self.rng.below(5) {
+            0 | 1 if !counters.is_empty() => {
+                let how = self.rng.below(2) + 1;
+                format!("{} == {how}", self.rng.pick(&counters))
+            }
+            2 => "d < 2".to_string(),
+            _ => "c".to_string(),
+        }
+    }
+
+    /// A write of the index that is being proven, or of another place.
+    fn hit(&mut self) {
+        let memory = self.rng.chance(50);
+        let text = self.aimed().unwrap_or_else(|| format!("{} = {}", self.target(memory), self.large()));
+        self.line(&text);
+    }
+
+    /// Ways through branches, loops and `do`s, with ways out of each of
+    /// them, and somewhere on the way a write of the index that is being
+    /// proven. What is proven where they end depends on where each goes.
+    fn ways(&mut self, deep: u32) {
+        // (first a branch: what is written in the open is written for sure)
+        let (steps, open) = if deep == 0 { (1, 1) } else { (self.rng.range(1, 2), 1) };
+        for _ in 0..steps {
+            match self.rng.weighted(&[open, if deep < 2 { 5 } else { 0 }, if deep < 3 { 5 } else { 0 }, if deep > 0 { 5 } else { 0 }]) {
+                0 => self.hit(),
+                1 => self.looped(false, |gen| gen.ways(deep + 1)),
+                2 => {
+                    let cond = self.sometimes();
+                    self.line(&format!("if {cond} {{"));
+                    self.depth += 1;
+                    self.scopes.push(Scope::default());
+                    if self.rng.chance(60) {
+                        self.hit();
+                    }
+                    self.ways(deep + 1);
+                    self.scopes.pop();
+                    self.depth -= 1;
+                    self.line("}");
+                }
+                _ => {
+                    let (way, cond) = (self.leave(), self.sometimes());
+                    self.line(&format!("{way} when {cond}"));
+                }
+            }
+        }
+        // (a variable of that name is a value, and leaves nothing)
+        if self.unreachable && self.rng.chance(30) {
+            self.line("unreachable");
+        } else {
+            self.leaves(if deep == 0 { 0 } else { 70 });
+        }
+    }
+
     /// A way out of what is around the statement being written.
     fn leave(&mut self) -> String {
         let loops = self.frames.iter().rev().find(|frame| frame.loops).is_some_and(|frame| frame.counts);
         let labels: Vec<(String, bool)> = self.frames.iter().filter_map(|frame| Some((frame.label.clone()?, frame.loops))).collect();
-        let weights = [2, if self.frames.is_empty() { 0 } else { 5 }, if loops { 3 } else { 0 }, if labels.is_empty() { 0 } else { 5 }];
+        let weights = [2, if self.frames.is_empty() { 0 } else { 5 }, if loops { 3 } else { 0 }, if labels.is_empty() { 0 } else { 8 }];
         match self.rng.weighted(&weights) {
             0 => format!("return {}", self.total),
             1 => "break".to_string(),
@@ -223,7 +285,7 @@ impl Gen<'_> {
 
     /// A way out from inside a `do` that is written in one line.
     fn leave_from_do(&mut self) -> String {
-        self.frames.push(Frame { label: None, loops: false, counts: false });
+        self.frames.push(Frame { label: None, loops: false, counts: false, counter: None });
         let way = self.leave();
         self.frames.pop();
         way
@@ -240,7 +302,11 @@ impl Gen<'_> {
     /// writes or reads.
     fn element(&mut self) -> String {
         let hot = self.hot.clone();
-        match (self.rng.below(7), hot) {
+        match (self.rng.below(8), hot) {
+            (7, Some(hot)) => {
+                let last = self.after_effect("0:u32", true);
+                format!("(if buf[{hot}] > 0 {{ seen += 1\n  1:u32 }} else {{ {last} }})")
+            }
             (0 | 1, Some(hot)) => {
                 let way = self.leave();
                 format!("(if {hot} < 12 {{ 1:u32 }} else {{ {way} }})")
@@ -260,7 +326,7 @@ impl Gen<'_> {
         let name = self.name("l");
         let (a, b) = (self.element(), self.element());
         let n = self.rng.below(4);
-        let text = match self.rng.below(12) {
+        let text = match self.rng.weighted(&[2, 2, 2, 3, 3, 3, 2, 2, 2, 2, 1, 2]) {
             0 => format!("let {name}: *[2]u32 = &[{a}, {b}]"),
             1 => format!("let {name}: *(u32, u32) = &({a}, {b})"),
             2 => format!("let {name} = &[{a}, {b}]"),
@@ -275,7 +341,7 @@ impl Gen<'_> {
             10 => {
                 let q = self.name("r");
                 format!(
-                    "let {q}: *(u32, u32, u32) = &(3:u32, 3:u32, 3:u32)\nfor _ in 2 {{\n  {q} = &(3:u32, (if {q}.0 < 12 {{ 40:u32 }} else {{ 0:u32 }}), (if {q}.1 < 12 {{ {a} }} else {{ 0:u32 }}))\n}}"
+                    "let {q}: *(u32, u32, u32) = &(3:u32, 3:u32, 3:u32)\nfor {q}i in 3 {{\n  {q} = &((if {q}.1 < 12 {{ 1:u32 }} else {{ break }}), (if {q}i > 0 {{ 40:u32 }} else {{ 3:u32 }}), (if buf[{q}.1] > 0 {{ seen += 1\n  1:u32 }} else {{ 0:u32 }}))\n}}"
                 )
             }
             _ => format!("let {name} = [{a}, {b}]"),
@@ -286,17 +352,18 @@ impl Gen<'_> {
     /// A loop of any kind, or a `do`, around what `inner` writes. Its head
     /// may write what the index reads, and leave.
     fn looped(&mut self, only_loops: bool, inner: impl FnOnce(&mut Self)) {
-        let kind = self.rng.below(if only_loops { 3 } else { 4 });
+        let kind = self.rng.weighted(&[2, 1, 4, if only_loops { 0 } else { 2 }]);
         let busy = self.rng.chance(30);
         let name = self.name("w");
         let mut first = Vec::new();
-        let label = (kind >= 2 && self.rng.chance(50)).then(|| self.name("out"));
+        let label = (kind >= 2 && self.rng.chance(75)).then(|| self.name("out"));
         let labelled = label.clone().map_or(String::new(), |label| format!(" {label}"));
         if kind != 3 {
             self.line(&format!("let {name}: u32 = 0"));
         }
         // (a `for` whose count is computed again has nothing that counts)
-        self.frames.push(Frame { label, loops: kind != 3, counts: kind != 0 });
+        let counter = matches!(kind, 1 | 2).then(|| name.clone());
+        self.frames.push(Frame { label, loops: kind != 3, counts: kind != 0, counter });
         let mut sources = Vec::new();
         let open = match kind {
             0 => {
@@ -457,6 +524,9 @@ impl Gen<'_> {
 
     /// Statements between a comparison and the read it is for.
     fn between(&mut self) {
+        if self.rng.chance(35) {
+            return self.ways(0);
+        }
         for _ in 0..self.rng.weighted(&[5, 4, 2]) {
             self.statement();
         }
@@ -476,6 +546,22 @@ impl Gen<'_> {
         self.scopes.pop();
         self.depth -= 1;
         self.line("}");
+    }
+
+    /// A literal whose elements compare, write or read an index that may
+    /// be compared before it and read after it.
+    fn compared_in_literal(&mut self) {
+        let index = self.hot.clone().unwrap_or_else(|| self.index());
+        let around = self.hot.replace(index.clone());
+        if self.rng.chance(50) {
+            let guard = format!("return {} when {index} >= 12", self.total);
+            self.line(&guard);
+        }
+        self.literal();
+        if self.rng.chance(50) {
+            self.read(&index);
+        }
+        self.hot = around;
     }
 
     /// An index that is compared, what may come between, and its read:
@@ -501,6 +587,7 @@ impl Gen<'_> {
             4,                                          // 13: read in a block that a deferred call is left by
             4,                                          // 14: beside a number that writes it
             4,                                          // 15: taken by a pattern
+            24,                                         // 16: read in a loop, with ways through the rest of its body
         ]);
         let around = self.hot.replace(index.clone());
         match shape {
@@ -537,6 +624,16 @@ impl Gen<'_> {
                     gen.between();
                 });
             }
+            16 => {
+                self.line(&format!("return {total} when {index} >= 12"));
+                self.looped(true, |gen| {
+                    gen.read(&index);
+                    gen.ways(0);
+                });
+                if self.rng.chance(30) {
+                    self.read(&index);
+                }
+            }
             13 => {
                 // (what it held is given to another variable before the
                 // deferred call writes it, and compared by that name)
@@ -544,7 +641,7 @@ impl Gen<'_> {
                 self.line(&format!("let {held}: u32 = 0"));
                 let attack = self.after_effect("1:u32", false);
                 self.line(&format!("do {{\n  defer min(1:u32, {attack})\n  {held} = {index}"));
-                self.frames.push(Frame { label: None, loops: false, counts: false });
+                self.frames.push(Frame { label: None, loops: false, counts: false, counter: None });
                 self.leaves(70);
                 self.frames.pop();
                 self.line("}");
@@ -556,7 +653,10 @@ impl Gen<'_> {
                 match self.rng.weighted(&[2, 5, 5, 1]) {
                     0 => {
                         let name = self.name("v");
-                        self.line(&format!("return {total} when {index} >= 12\nlet {name} = {index} - {count}"));
+                        let guard = format!("return {total} when {index} >= 12");
+                        let taken = format!("let {name} = {index} - {count}");
+                        let (first, second) = if self.rng.chance(50) { (guard, taken) } else { (taken, guard) };
+                        self.line(&format!("{first}\n{second}"));
                         self.read(&name);
                     }
                     1 => {
@@ -582,13 +682,17 @@ impl Gen<'_> {
                 let (a, b, effect) = (self.name("i"), self.name("j"), self.after_effect("0:u32", true));
                 let vars: Vec<String> = self.all(|s| &s.vars).into_iter().filter(|var| !var.contains('.')).collect();
                 let var = self.rng.pick(&vars).clone();
-                if self.rng.chance(70) {
+                let before = self.rng.chance(50);
+                if before {
                     self.line(&format!("return {total} when {index} >= 12"));
                 }
                 match self.rng.below(4) {
                     0 | 1 => self.line(&format!("let ({a}, {b}) = ({index}, {effect})")),
                     2 => self.line(&format!("let ({a}, {b}): (u32, u32) = ({index}, {effect})")),
                     _ => self.line(&format!("let ({a}, {b}) = (0:u32, 0:u32)\n({a}, {var}) = ({index}, {effect})")),
+                }
+                if !before {
+                    self.line(&format!("return {total} when {index} >= 12"));
                 }
                 self.read(&a);
             }
@@ -965,7 +1069,7 @@ impl Gen<'_> {
                 let always = self.rng.chance(12);
                 self.line(&if always { way } else { format!("{way} when {cond}") });
             }
-            17 => self.literal(),
+            17 => self.compared_in_literal(),
             18 => {
                 let (name, a, b) = (self.name("a"), self.index(), self.index());
                 self.line(&format!(
@@ -1000,7 +1104,7 @@ impl Gen<'_> {
     fn module(&mut self) {
         self.out.push_str(MARK);
         self.out.push_str(PRELUDE);
-        let funcs = self.rng.range(1, 2) as usize;
+        let funcs = 1 + usize::from(self.rng.chance(30));
         for f in 0..funcs {
             self.out.push_str(&format!(
                 "\nfunc f{f}(x: u32, y: u32, c: bool, d: u32, q: *mut Cursor, cs: *mut [4]u32, s: []u8, h: Holder, ps: [2]*mut Cursor) -> u8 {{\n"
@@ -1018,8 +1122,23 @@ impl Gen<'_> {
             self.left = self.rng.range(2, 9) as usize;
             let total = self.total.clone();
             self.line(&format!("let {total}: u8 = 0\nlet tp = (q, y)\nlet k = y & 7"));
-            while self.left > 0 {
-                self.statement();
+            self.unreachable = self.rng.chance(4);
+            if self.unreachable {
+                self.line("let unreachable = d");
+            }
+            // (one shape by itself, with little that others refuse, and
+            // several of them)
+            if self.rng.chance(50) {
+                self.left = 3;
+                if self.rng.chance(75) {
+                    self.compared();
+                } else {
+                    self.compared_in_literal();
+                }
+            } else {
+                while self.left > 0 {
+                    self.statement();
+                }
             }
             self.line(&format!("return {total}"));
             self.out.push_str("}\n");

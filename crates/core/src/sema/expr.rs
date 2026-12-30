@@ -1395,10 +1395,12 @@ impl<'a> Checker<'a> {
         self.operand = true;
         let a = self.infer(lhs);
         let of_a = self.compared_side(&a);
+        let since = self.made.get();
         self.operand = true;
         let b = self.infer(rhs);
         let of_b = self.compared_side(&b);
         self.comparing = of_a.zip(of_b);
+        self.hints.since = since;
         self.hints.comparing(id);
         self.binary(op, a, b, span)
     }

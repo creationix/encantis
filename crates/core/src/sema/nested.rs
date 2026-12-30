@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use super::check::{Assigned, Binding, Checker, Frame, FuncInfo, Named, NestedName, Scope, Takes};
 use super::consts::LitSet;
 use super::flow::{Flow, Registers};
-use super::hints::Hints;
+use super::hints::{Cause, Hints};
 use super::hir::{self, FuncId, LocalId, Stmt};
 use super::sums::Sums;
 use super::types::TyId;
@@ -81,7 +81,7 @@ pub struct Outer<'a> {
     pub(super) registers: Registers,
     pub(super) sums: Sums,
     hints: Hints,
-    cause: (u32, bool),
+    cause: Cause,
     blocks: Vec<BlockAt<'a>>,
     capturing: Option<Capturing>,
     frozen: Option<Frozen>,

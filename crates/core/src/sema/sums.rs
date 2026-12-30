@@ -25,7 +25,6 @@ use num_traits::ToPrimitive;
 use super::check::Checker;
 use super::consts::Const;
 use super::flow::{Value, When};
-use super::hints::Fact;
 use super::hir::{Conversion, DataId, Expr, ExprKind, GlobalId, Ty};
 use super::types::{TyId, TyKind};
 use crate::syntax::ast::BinOp;
@@ -375,7 +374,6 @@ impl<'a> Checker<'a> {
         let Some(state) = &mut self.state else { return };
         if state.facts.most(value).is_none_or(|known| known > most) {
             state.facts.at_most(value, most);
-            self.hints.unsaid(Fact::Most(value));
         }
     }
 

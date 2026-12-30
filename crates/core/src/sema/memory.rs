@@ -15,6 +15,7 @@ use super::consts::Const;
 use super::expr::Taken;
 use std::collections::HashSet;
 
+use super::hints::Cause;
 use super::hir::{DataId, Datum, Expr, ExprKind, Lay, Ty};
 use super::sums::Side;
 use super::types::{TyId, TyKind, Types};
@@ -294,10 +295,13 @@ impl<'a> Checker<'a> {
     }
 
     /// A part of a literal has been computed. In one that is stored where
-    /// the program runs it is stored here.
+    /// the program runs it is stored here: by no statement of its own, so
+    /// no error says so.
     pub(super) fn part_computed(&mut self) {
         if self.storing {
+            let cause = std::mem::replace(&mut self.cause, Cause::Part);
             self.stored();
+            self.cause = cause;
         }
     }
 

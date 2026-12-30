@@ -41,6 +41,7 @@ use std::rc::Rc;
 
 use super::check::{Checker, Named, Symbol};
 use super::flow::{Held, Value};
+use super::hints::Cause;
 use super::hir::{Builtin, LocalId};
 use super::sums::Sum;
 use super::types::{TyId, TyKind};
@@ -969,7 +970,7 @@ impl<'a> Checker<'a> {
             block.nested = true;
         }
         let (written, _) = self.scan(true, Vec::new()).declares(rest);
-        self.cause = (self.ast.stmt(stmt).span.start, false);
+        self.cause = Cause::Stmt(self.ast.stmt(stmt).span.start);
         self.renew_all(&written);
     }
 
@@ -1035,9 +1036,12 @@ impl<'a> Checker<'a> {
         written.memory |= self.storing && matches!(again, Again::Element(_));
         // (it is the loop that writes, where a pass follows another; the
         // element of a repeat has no line of its own to name)
-        let looped = std::mem::replace(&mut self.cause.1, !matches!(again, Again::Element(_)));
+        let cause = self.cause;
+        if let (Cause::Stmt(at), false) = (cause, matches!(again, Again::Element(_))) {
+            self.cause = Cause::Loop(at);
+        }
         let renewed = self.renew_all(&written);
-        self.cause.1 = looped;
+        self.cause = cause;
         // (nothing is said of the globals: each pass finds others)
         self.globals_written();
         let held = self.state.as_ref().filter(|state| !state.unreached()).map(|state| state.facts.held())?;
@@ -1321,7 +1325,7 @@ impl<'a> Checker<'a> {
         // (what it reads from memory and from a global is what is there
         // where it runs. No statement writes it here: no error puts what
         // it finds down to one)
-        let cause = std::mem::replace(&mut self.cause, (u32::MAX, false));
+        let cause = std::mem::replace(&mut self.cause, Cause::Nothing);
         self.globals_written();
         if later.as_ref().is_none_or(|later| later.memory()) {
             self.memory_written();
@@ -1375,7 +1379,7 @@ impl<'a> Checker<'a> {
         };
         // (no statement of the function writes it here: no error puts
         // what it finds down to one)
-        let cause = std::mem::replace(&mut self.cause, (u32::MAX, false));
+        let cause = std::mem::replace(&mut self.cause, Cause::Nothing);
         for (first, count) in written {
             self.renew(local, first, count);
         }

@@ -30,11 +30,24 @@ use crate::syntax::ast::{self, ExprId, StmtKind};
 #[derive(Clone, Copy, Debug)]
 pub enum Made {
     /// A write: what was held before, the register written (none: memory),
-    /// the statement that writes, and whether a loop writes it in a later
-    /// pass
-    Written { before: Value, place: Option<(LocalId, u32)>, at: u32, looped: bool },
+    /// and what writes it
+    Written { before: Value, place: Option<(LocalId, u32)>, by: Cause },
     /// Two paths met, each with its own value
     Joined(Value, Value),
+}
+
+/// What makes the writes that are being said, for an error to say.
+#[derive(Clone, Copy, Debug)]
+pub enum Cause {
+    /// No statement of the function: what was before is forgotten
+    Nothing,
+    /// A part of a literal, stored into its cell: no error puts what it
+    /// finds down to that
+    Part,
+    /// The statement that starts there
+    Stmt(u32),
+    /// The loop that starts there, in a later pass
+    Loop(u32),
 }
 
 /// What a comparison said, by what it is kept under in the facts.
@@ -59,6 +72,16 @@ impl Shown {
     pub fn of(span: Span) -> Shown {
         Shown { span, len: false }
     }
+}
+
+/// A comparison of what is narrowed.
+struct Compared {
+    /// What it said that the value is at most, or at least
+    number: u64,
+    low: Shown,
+    high: Shown,
+    /// The last value made before its first side was read
+    since: Value,
 }
 
 /// A comparison of a place that it does not narrow.
@@ -100,7 +123,8 @@ struct Pending {
 /// What the hints of one function keep.
 #[derive(Default)]
 pub struct Hints {
-    compared: HashMap<Fact, (Shown, Shown)>,
+    /// The comparisons that said a fact, in the order checked
+    compared: HashMap<Fact, Vec<Compared>>,
     /// The value that stands for a place no comparison narrows, by the
     /// value its register holds
     signed: HashMap<Value, Value>,
@@ -113,6 +137,8 @@ pub struct Hints {
     stated: HashMap<ExprId, bool>,
     /// The comparison being checked
     comparison: Option<ExprId>,
+    /// The last value made before its first side was read
+    pub since: Value,
     calls: u32,
     initial: HashMap<LocalId, Initial>,
     pending: Vec<Pending>,
@@ -131,19 +157,28 @@ impl Hints {
         value.is_some_and(|value| self.stands.contains(&value))
     }
 
-    pub fn said(&mut self, fact: Fact, low: Shown, high: Shown) {
-        self.compared.insert(fact, (low, high));
+    /// A comparison said a fact, with the number it said of a value.
+    pub fn said(&mut self, fact: Fact, number: u64, low: Shown, high: Shown) {
+        self.compared.entry(fact).or_default().push(Compared { number, low, high, since: self.since });
+    }
+
+    /// The comparison for an error to name that a fact ended with a write:
+    /// one before the write (a later one is of another variable, which
+    /// holds the same value still) that said enough and is known where the
+    /// error is, and of several the one that said most.
+    fn ended_by(&self, fact: Fact, write: Value, enough: impl Fn(u64) -> bool) -> Option<&Compared> {
+        let said = self.compared.get(&fact)?.iter().filter(|said| said.since < write && enough(said.number));
+        match fact {
+            Fact::Most(_) => said.rev().min_by_key(|said| said.number),
+            Fact::Least(_) => said.rev().min_by_key(|said| std::cmp::Reverse(said.number)),
+            Fact::Order(_) | Fact::Filled(_) => said.last(),
+        }
     }
 
     /// An assignment gave a register the value `holds`, in the place of
     /// the value that its write had made.
     pub fn gave(&mut self, holds: Value, made: Value) {
         self.gave.entry(holds).or_default().push(made);
-    }
-
-    /// A fact is what no comparison wrote.
-    pub fn unsaid(&mut self, fact: Fact) {
-        self.compared.remove(&fact);
     }
 
     /// The comparison being checked.
@@ -213,9 +248,8 @@ impl<'a> Checker<'a> {
 
     /// A register or memory holds a new value in the place of another.
     pub(super) fn made_by_write(&self, made: Value, before: Value, place: Option<(LocalId, u32)>) {
-        let (at, looped) = self.cause;
-        if at != u32::MAX {
-            self.history.borrow_mut().insert(made, Made::Written { before, place, at, looped });
+        if !matches!(self.cause, Cause::Nothing) {
+            self.history.borrow_mut().insert(made, Made::Written { before, place, by: self.cause });
         }
     }
 
@@ -238,8 +272,8 @@ impl<'a> Checker<'a> {
                 break;
             }
             match history.get(&value) {
-                Some(Made::Written { before, .. }) => {
-                    out.push((*before, Some(value)));
+                Some(Made::Written { before, by, .. }) => {
+                    out.push((*before, (!matches!(by, Cause::Part)).then_some(value)));
                     queue.push_back(*before);
                 }
                 Some(Made::Joined(a, b)) => {
@@ -410,8 +444,22 @@ impl<'a> Checker<'a> {
             }
             let (low, high) = (self.side_of(low), self.side_of(high));
             let Some(fact) = self.said_of(&state.facts, &low, &high, strict) else { continue };
-            let (Some((a, b)), Some(write)) = (self.hints.compared.get(&fact), writes.iter().min()) else { continue };
-            let Some(Made::Written { place, at, looped, .. }) = self.history.borrow().get(write).copied() else { continue };
+            let Some(&write) = writes.iter().min() else { continue };
+            // (what is said by a comparison in a branch is not known after it)
+            let enough = |number: u64| match fact {
+                Fact::Most(a) => {
+                    state.facts.most(a).is_some_and(|most| most <= number) && high.number.is_some_and(|n| number + u64::from(strict) <= n)
+                }
+                Fact::Least(b) => state.facts.least(b) >= number && low.number.is_some_and(|n| n + u64::from(strict) <= number),
+                Fact::Order(_) | Fact::Filled(_) => true,
+            };
+            let Some(&Compared { low: a, high: b, .. }) = self.hints.ended_by(fact, write, enough) else { continue };
+            let Some(Made::Written { place, by, .. }) = self.history.borrow().get(&write).copied() else { continue };
+            let (at, looped) = match by {
+                Cause::Stmt(at) => (at, false),
+                Cause::Loop(at) => (at, true),
+                Cause::Nothing | Cause::Part => continue,
+            };
             let (line, _) = self.lines.line_col(self.source, at);
             let how = match (place, looped) {
                 (None, true) => format!("the loop on line {line} may write what is in memory"),
@@ -422,9 +470,9 @@ impl<'a> Checker<'a> {
             let shown = |shown: &Shown| format!("{}{}", shown.span.text(self.source), if shown.len { ".len" } else { "" });
             if matches!(fact, Fact::Filled(_)) {
                 let what = if used == "index" { "the index" } else { "the bounds" };
-                return format!(". The fill or copy of '{}' limited its count, but {how}: compare {what} before this {used}", shown(a));
+                return format!(". The fill or copy of '{}' limited its count, but {how}: compare {what} before this {used}", shown(&a));
             }
-            return format!(". '{}' and '{}' were compared, but {how}: compare them again before this {used}", shown(a), shown(b));
+            return format!(". '{}' and '{}' were compared, but {how}: compare them again before this {used}", shown(&a), shown(&b));
         }
     }
 
