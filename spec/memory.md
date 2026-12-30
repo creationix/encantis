@@ -7155,4 +7155,229 @@ export func a(x: u8, y: u8) -> u32 {
 }
 ```
 
+## A loop over a range that has a start
+
+A range that has a start is walked by the index of its elements in what it is a range of: from the start, one element a pass, until the index is the end, and not at all where the two are the same. Each element is at the address of the whole plus the index times its size, so no pointer is stepped. An index the loop names counts from 0: it is the walk's index less the start, which is kept where the body changes the variable it is written with. An address or a start that is more than a variable or a constant is computed once, before the loop.
+
+```ents
+func a(p: *[8]u8) -> u32 {
+  let acc: u32 = 0
+  for v in p[2..5] { acc += v as u32 }
+  return acc
+}
+```
+
+```ents
+func a(p: *[8]u8) -> u32 {
+  let acc: u32 = 0
+  for i, v in p[2..5] { acc += v as u32 + i }
+  return acc
+}
+```
+
+```ents
+func a(p: *[8]u32, n: u32) -> u32 {
+  let acc: u32 = 0
+  for v in p[2..5] { acc += v }
+  return acc
+}
+```
+
+```ents
+func a(p: *[8]u32, n: u32#4) -> u32 {
+  let acc: u32 = 0
+  for v in p[n..5] { acc += v }
+  return acc
+}
+```
+
+```ents
+func a(p: *[8]u32) -> u32 {
+  let acc: u32 = 0
+  for &v in p[2..5] { acc += v.* }
+  return acc
+}
+```
+
+```ents
+data d = [1:u16, 2, 3, 4]
+func a() -> u32 {
+  let acc: u32 = 0
+  for v in d[1..3] { acc += v as u32 }
+  return acc
+}
+```
+
+```ents
+func a(p: *[8]u32) -> u32 {
+  let acc: u32 = 0
+  for v in p[2..] { acc += v }
+  return acc
+}
+```
+
+```ents
+func a(p: *[8]u32) -> u32 {
+  let acc: u32 = 0
+  for v in p[3..3] { acc += v }
+  return acc
+}
+```
+
+```ents
+type S = (a: u32, b: [4]u16)
+func a(p: *S) -> u32 {
+  let acc: u32 = 0
+  for v in p.b[1..3] { acc += v as u32 }
+  return acc
+}
+```
+
+```ents
+func a(p: *[8]u32) -> u32 {
+  let acc: u32 = 0
+  for v in p[2..5] { if v == 3 { break }
+    acc += v }
+  return acc
+}
+```
+
+```ents
+func a(p: *[8]u32, n: u32#4) -> u32 {
+  let acc: u32 = 0
+  for v in p[n..5] { acc += v
+    n = 1 }
+  return acc
+}
+```
+
+```ents
+func g() -> *[8]u32 => g()
+func a() -> u32 {
+  let acc: u32 = 0
+  for v in g()[1..3] { acc += v }
+  return acc
+}
+```
+
+```ents
+func a(s: []u32, n: u32) -> u32 {
+  let acc: u32 = 0
+  if n < s.len { for v in s[n..] { acc += v } }
+  return acc
+}
+```
+
+```ents
+func a(p: *[8]u32, n: u32#4) -> u32 {
+  let acc: u32 = 0
+  for _ in p[n..5] { acc += 1 }
+  return acc
+}
+```
+
+```ents
+global gp: *[8]u32
+func a(n: u32#4) -> u32 {
+  let acc: u32 = 0
+  for v in gp[n..6] { acc += v }
+  return acc
+}
+```
+
+```ents
+func g() -> u32#4 => 2
+func a(p: *[8]u32) -> u32 {
+  let acc: u32 = 0
+  for v in p[g()..6] { acc += v }
+  return acc
+}
+```
+
+```ents
+func a(p: *[8]u32, q: *[8]u32) -> u32 {
+  let acc: u32 = 0
+  for v in p[1..3] { for w in q[2..4] { acc += v * w } }
+  return acc
+}
+```
+
+```ents
+data d = [1:u32, 2, 3, 4, 5, 6, 7, 8]
+func a(p: *[8]u32, n: u32#4) -> u32 {
+  let acc: u32 = 0
+  for i, v in p[n..5] { acc += v + i
+    n = 1 }
+  return acc
+}
+func b(p: *[8]u32) -> u32 {
+  let acc: u32 = 0
+  for &v in p[2..5] { acc += v.* }
+  for v in p[3..3] { acc += 100 }
+  for v in p[7..] { acc += v * 10 }
+  return acc
+}
+func c(s: []u32, n: u32) -> u32 {
+  let acc: u32 = 0
+  if n < s.len { for i, v in s[n..] { acc += v * (i + 1) } }
+  return acc
+}
+func e(p: *mut [8]u32) {
+  for &v in p[1..4] { v.* += 1 }
+}
+data w = mut [1:u32, 2, 3, 4, 5, 6, 7, 8]
+test "ranges are walked" {
+  assert a(d, 3) == 4 + 5 + 0 + 1
+  assert a(d, 0) == 15 + 10
+  assert b(d) == 3 + 4 + 5 + 80
+  assert c(d, 6) == 7 + 16
+  assert c(d, 8) == 0
+  e(w)
+  assert w[0] == 1 && w[1] == 3 && w[3] == 5 && w[4] == 5
+}
+```
+
+```ents
+type S = (a: u8, b: [6]u16)
+data d: *S = (a: 1, b: [10, 20, 30, 40, 50, 60])
+func a(p: *S, n: u32#3) -> u32 {
+  let acc: u32 = 0
+  for v in p.b[n..4] { acc += v as u32
+    if v == 30 { continue }
+    acc += 1 }
+  for i, v in p.b[2..] { if i == 3 { break }
+    acc += v as u32 }
+  return acc
+}
+test "a range of an array in a struct" {
+  assert a(d, 1) == 20 + 1 + 30 + 40 + 1 + 30 + 40 + 50
+}
+```
+
+A range from the start of the whole, and one whose end is written as its start plus a count, is its first address and that count, walked as a slice is.
+
+```ents
+func a(p: *[8]u8) -> u32 {
+  let acc: u32 = 0
+  for v in p[..5] { acc += v as u32 }
+  return acc
+}
+```
+
+```ents
+func a(s: []u8) -> u32 {
+  let acc: u32 = 0
+  for v in s[0..] { acc += v as u32 }
+  return acc
+}
+```
+
+```ents
+func a(p: *[8]u32, n: u32#4) -> u32 {
+  let acc: u32 = 0
+  for v in p[n..n + 2] { acc += v }
+  return acc
+}
+```
+
 <!-- spec:end -->
