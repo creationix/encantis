@@ -5923,3 +5923,109 @@ export func f(b: bool) -> i16 => 100 / (b to i16 | 2)
 export func f(b: bool) -> i8 => 1 % (b to i8 + 1)
 --- y-i8-or
 export func f(c: i8) -> i8 => 1 % (c | 1)
+--- zd-def-below-1
+type Row = [k]u8
+def k = 3
+export func f() -> u32 => sizeof(Row)
+--- zd-def-below-2
+global g: [k]u32 = [1; 4]
+def k = 4
+export func f() -> u32 => g[3]
+--- zd-def-below-3
+type Row = [k]u32
+global g: Row = [1; 4]
+def k = 4
+export func f() -> u32 => g[3]
+--- zd-def-below-4
+global g: u32 = sizeof([k]u8)
+def k = 4
+export func f() -> u32 => g
+--- zd-def-below-5
+global g: u32 = k
+def k = 4
+export func f() -> u32 => g
+--- zd-def-below-6
+def j = sizeof([k]u8)
+def k = 4
+export func f() -> u32 => j
+--- zd-def-below-7
+global g: ([k]u32, (y: bool)) = ([1; 3 + 1], (y: true))
+def k = 0b100
+export func f() -> u32 => g.0[3]
+--- zd-def-below-8
+global g = [1:u32; k]
+def k = 4
+export func f() -> u32 => g[3]
+--- zd-def-below-9
+global g: [2][k]u8 = [[1; 4]; 2]
+global h: [k]u8 = g[1]
+def k = 4
+export func f() -> u8 => h[3]
+--- zd-def-below-11
+def k = sizeof([k]u8)
+export func f() -> u32 => k
+--- zd-def-below-12
+global g: [k]u32 = [1; 4]
+def k = j
+def j = 4
+export func f() -> u32 => g[3]
+--- zd-def-below-13
+global g: [k]u32 = [1; 4]
+def j = 4
+def k = j
+export func f() -> u32 => g[3]
+--- zd-def-below-14
+func f(a: [k]u32) -> u32 => a[0]
+def k = j
+def j = 4
+--- zd-def-below-15
+func f(a: [k]u32) -> u32 => a[0]
+def j = 4
+def k = j + m
+def m = 1
+--- zd-def-below-16
+global g: [k + j]u32 = [1; 5]
+global h: u32 = j
+def k = 4
+def j = 1
+--- zd-def-below-17
+def a = sizeof([b]u8)
+def b = sizeof([a]u8)
+--- zd-def-below-18
+func f17(a18: [3][k1]u32) -> [4]u8 => [1; 4]
+global g5: i32 = k1
+def k1 = 1
+--- zd-def-below-19
+global g: [g.len]u32 = [1; 4]
+--- zd-def-below-20
+global h: u32 = sizeof([n]u8)
+global n: u32 = 4
+--- zd-def-below-21
+type P = (a: [k]u8, b: u32)
+global g: P = ([1; 2], 3)
+def k = 2
+export func f() -> u32 => g.b + sizeof(P)
+--- zd-def-below-22
+test "t" {
+  let v: [k]u32 = [1; 3]
+  def k = 3
+  assert v[2] == 1
+}
+--- zd-def-below-23
+global h: u32 = sizeof([f()]u8)
+func f() -> u32 => 1
+--- zd-def-below-24
+global g: [n]u32 = [1; 4]
+global n: u32 = 4
+--- zd-def-below-26
+def k = sizeof(T)
+type T = [k]u8
+--- zd-def-below-27
+global n: u32 = 4
+global g: [n]u32 = [1; 4]
+--- zd-def-below-28
+func f() -> u32 {
+  let v: [n]u32 = [1; 4]
+  return v[0]
+}
+global n: u32 = 4

@@ -349,6 +349,9 @@ pub(super) struct Checker<'a> {
     pub constant: bool,
     /// There too: how many of the defs are declared above it.
     pub defs_above: usize,
+    /// In the length of a type: what is declared below is seen as what is
+    /// above, also in a constant.
+    pub below_seen: bool,
     /// And how many of the globals.
     pub globals_above: u32,
     /// How many functions of the module are declared above the constant
@@ -456,6 +459,7 @@ impl<'a> Checker<'a> {
             type_decls: Vec::new(),
             constant: false,
             defs_above: 0,
+            below_seen: false,
             globals_above: 0,
             funcs_above: u32::MAX,
             refused_parts: Vec::new(),
@@ -1090,13 +1094,25 @@ impl<'a> Checker<'a> {
     }
 
     /// The module's symbol of a name, as the code being checked sees it: a
-    /// constant sees no def declared below it.
+    /// constant sees no def declared below it, and a def's value does not
+    /// see the def, which a type in it could name.
     pub fn visible_symbol(&self, name: &str) -> Option<Symbol> {
+        self.symbol_seen(name, self.below_seen)
+    }
+
+    /// The symbol to propose for a name that nothing declares: a type's
+    /// length is offered what the constant around it sees.
+    pub fn offered_symbol(&self, name: &str) -> Option<Symbol> {
+        self.symbol_seen(name, false)
+    }
+
+    fn symbol_seen(&self, name: &str, below: bool) -> Option<Symbol> {
+        let all = !self.constant || below;
         self.lookup_symbol(name).filter(|symbol| match symbol {
-            Symbol::Def(id) => !self.constant || *id < self.defs_above,
+            Symbol::Def(id) => (all || *id < self.defs_above) && !matches!(self.defs[*id].state, DefState::Busy),
             // (nor a global declared below it; one above is no constant)
-            Symbol::Global(id) => !self.constant || id.0 < self.globals_above,
-            Symbol::Func(id) => !self.constant || id.0 < self.funcs_above,
+            Symbol::Global(id) => all || id.0 < self.globals_above,
+            Symbol::Func(id) => all || id.0 < self.funcs_above,
             _ => true,
         })
     }
@@ -1622,11 +1638,18 @@ impl<'a> Checker<'a> {
             return None;
         }
         let was = std::mem::replace(&mut self.constant, true);
+        // (it sees the defs above it, wherever its value is first asked
+        // for: a signature that names it is read before any def is)
+        let above = std::mem::replace(&mut self.defs_above, id);
+        // (also where a type's length names it, which sees what is below)
+        let below = std::mem::replace(&mut self.below_seen, false);
         // (what the value takes in is its own, not the body's that names the def)
         let around = std::mem::take(&mut self.cx.takes);
         let mut expr = self.infer(value);
         let takes = std::mem::replace(&mut self.cx.takes, around);
         self.constant = was;
+        self.defs_above = above;
+        self.below_seen = below;
         // The defs it names are above it, so what they take in is known
         let said = self.diagnostics.len();
         let taken = self.taken_in(&takes, &|checker| format!("def '{}'", checker.defs[id].name));

@@ -14217,4 +14217,71 @@ func f(a: u32, b: u32) -> u32 {
 function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
 ```
 
+## A type sees the defs below it
+
+A type sees the defs declared below it as well as those above, also where a constant writes the type: the type of a global, a `sizeof` in a global's value or in a def's. The value of a global or of a def sees the defs above it alone.
+
+```ents
+global rows: [count]u32 = [1; 4]
+global pair: ([count]u8, (on: bool)) = ([2; 3 + 1], (on: true))
+global bytes: u32 = sizeof([count]u8)
+def wide = sizeof([half * 2]u16)
+def count = 4
+def half = 3
+export func f() -> u32 => rows[3] + pair.0[3] + bytes + wide
+test "a type in a constant sees the defs below it" {
+  assert f() == 1 + 2 + 4 + 12
+}
+```
+
+```ents
+global g: u32 = k
+global h = [1:u32; k]
+def j = k
+def k = 4
+```
+
+```errors
+unknown identifier 'k'
+unknown identifier 'k'
+unknown identifier 'k'
+```
+
+The def a type names sees the defs above it in turn, and no def sees itself through a type in its value.
+
+```ents
+global g: [k]u32 = [1; 4]
+def k = j
+def j = 4
+```
+
+```errors
+unknown identifier 'j'
+```
+
+```ents
+def k = sizeof([k]u8)
+def a = sizeof([b]u8)
+def b = sizeof([a]u8)
+```
+
+```errors
+unknown identifier 'k'
+unknown identifier 'a'
+```
+
+A global or a function declared below is seen there too, and is no constant.
+
+```ents
+global g: [n]u32 = [1; 4]
+global n: u32 = 4
+global h: u32 = sizeof([f()]u8)
+func f() -> u32 => 1
+```
+
+```errors
+array length must be a compile-time constant
+array length must be a compile-time constant
+```
+
 <!-- spec:end -->

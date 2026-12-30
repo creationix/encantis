@@ -342,7 +342,12 @@ impl<'a> Checker<'a> {
             }
         }
         let around = self.length_at.replace(at);
+        // (a type sees what is declared below it as well as above, also
+        // where a constant writes it: a global's type, a `sizeof`. A def
+        // there is its number; a global or a function is no constant)
+        let below = std::mem::replace(&mut self.below_seen, true);
         let value = self.infer(written);
+        self.below_seen = below;
         self.length_at = around;
         // A type whose own length asks for its size has none: said once,
         // of the length that was looked at first

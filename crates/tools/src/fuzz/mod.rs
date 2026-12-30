@@ -326,6 +326,23 @@ fn without_extensions(text: &str) -> (String, usize) {
     (kept.join("\n"), lines.count() - kept.len())
 }
 
+/// Whether the errors differ only by a def that a constant's value names
+/// above the def's declaration: the TypeScript compiler takes it where a
+/// type has named the def before, and refuses it otherwise.
+fn def_named_above(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)], source: &str) -> bool {
+    let lines: Vec<&str> = source.lines().collect();
+    let below = |e: &&(String, u32, u32)| {
+        let name = e.0.strip_prefix("unknown identifier '").and_then(|rest| rest.split('\'').next());
+        let declares = |line: &&str, name: &str| {
+            let line = line.trim_start();
+            line.strip_prefix("export ").unwrap_or(line).strip_prefix("def ").is_some_and(|rest| rest.starts_with(&format!("{name} =")))
+        };
+        name.is_some_and(|name| lines.iter().skip(e.1 as usize).any(|line| declares(line, name)))
+    };
+    let mut only_ours = ours.iter().filter(|e| !theirs.contains(e)).peekable();
+    theirs.iter().all(|e| ours.contains(e)) && only_ours.peek().is_some() && only_ours.all(|e| below(&e))
+}
+
 /// A message without the ranges of its types: `u32` for `u32#8`.
 fn without_ranges(message: &str) -> String {
     let mut out = String::new();
@@ -463,6 +480,9 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         // compiler takes it for none of a global (issue 884)
         if source.contains(".len") && length_of_a_place(&ours.errors, &theirs.errors) {
             return Verdict::Skip("on purpose: the length of a global is a constant (#884)");
+        }
+        if def_named_above(&ours.errors, &theirs.errors, source) {
+            return Verdict::Skip("a bug of the TypeScript compiler: a constant sees a def below it once a type has named the def");
         }
         if said_again(&ours.errors, &theirs.errors, source) {
             return Verdict::Skip("on purpose: an error in a def's value is said once");
