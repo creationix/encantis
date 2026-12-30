@@ -616,9 +616,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether an expression that may be a sum names a variable. What is
-    /// no part of a sum (a call, an `if`) counts as naming it: such a
-    /// value is no sum.
     /// The variables of a pattern in a `let` take the parts of a value:
     /// each register holds a new value, which is at most what its part of
     /// the value is at most, as it was read (`part_most`). A pattern
@@ -710,6 +707,9 @@ impl<'a> Checker<'a> {
             .all(|index| self.registers.of(local, index).is_some_and(|register| self.sums.was_given(register, state.facts.value(register))))
     }
 
+    /// Whether an expression that may be a sum names a variable. What is
+    /// no part of a sum (a call, an `if`) counts as naming it: such a
+    /// value is no sum.
     fn names_variable(&self, e: ExprId, name: &str) -> bool {
         use crate::syntax::ast::ExprKind as E;
         let each = |e: &ExprId| self.names_variable(*e, name);
@@ -806,7 +806,29 @@ impl<'a> Checker<'a> {
                 let mut bounds = Vec::new();
                 self.register_bounds(given.unwrap_or(ty), &mut bounds);
                 bounds.resize(count, None);
-                out.extend(bounds.into_iter().map(|bound| (self.make(), bound.map(|bound| bound - 1))));
+                // (what is read whole is read in each of its parts)
+                let read = match &value.kind {
+                    ExprKind::At { address, offset, when, .. } => {
+                        let memory = self.moments.held(*when).map(|held| held.memory());
+                        let place = self.sum(address).and_then(|sum| sum.add(&Sum::number(*offset), 1));
+                        memory.zip(place)
+                    }
+                    _ => None,
+                };
+                let Some((memory, place)) = read else {
+                    return out.extend(bounds.into_iter().map(|bound| (self.make(), bound.map(|bound| bound - 1))));
+                };
+                let mut bounds = bounds.into_iter();
+                for (at, part) in self.types().layout(ty) {
+                    let known = self.word(part).then(|| u32::try_from(at).ok()).flatten();
+                    let held = known.and_then(|at| place.add(&Sum::number(at), 1)).map(|at| {
+                        let base = self.types().base(part);
+                        self.read_at(&at, base, memory)
+                    });
+                    for bound in bounds.by_ref().take(self.types().count(part) as usize) {
+                        out.push((held.unwrap_or_else(|| self.make()), bound.map(|bound| bound - 1)));
+                    }
+                }
             }
         }
     }
