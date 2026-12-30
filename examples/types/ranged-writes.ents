@@ -1,7 +1,7 @@
 // Writes through runtime indices. A ranged index needs no check: the
-// variable of a for loop over a constant count, x & K, x % K or x >> K with a
-// constant K, a u8 into 256 elements, and a variable that a comparison with a
-// constant narrows. &items[i] gives an optional pointer for an index the
+// variable of a for loop over a constant count, x & K, x % K, x / K or x >> K
+// with a constant K, x % n with a ranged n, a u8 into 256 elements, and a
+// variable that a comparison narrows, or a difference it says can't wrap. &items[i] gives an optional pointer for an index the
 // compiler can't prove is in range.
 
 data buf = mut [0:u8; 12]
@@ -12,6 +12,13 @@ export func mask(x: u32) { pairs[x & 15] = 1 }         // a u32#16
 export func modulo(x: u32) { buf[x % buf.len] = 2 }    // a u32#12
 export func shift(x: u32) { pairs[x >> 28] = 3 }       // the top 4 bits: a u32#16
 export func byte(b: u8) { grid[b] = 4 }                // a u8 is below 256
+
+export func quotient(b: u8) { pairs[b / 16] = 5 }      // at most 255 / 16: a u32#16
+export func around(x: u32, n: u32#(buf.len + 1)) { buf[x % n] = 6 }  // below n; traps where n is 0
+
+export func before(n: u32#(buf.len + 1)) {
+  if n > 0 { buf[n - 1] = 7 }     // n is 1 or more, so n - 1 is below buf.len
+}
 
 export func branch(x: u32) {
   if x < buf.len { buf[x] = 5 }
@@ -92,6 +99,16 @@ test "a mask, a shift, a byte and each comparison prove the index" {
   assert elif_else(16) == 0
   assert in_loop(4) == 2 + 1 + 5                // buf[0] (still 0) + buf[1] + buf[2] + buf[3]
   assert in_loop(0xFFFFFFFF) == 2 + 1 + 5 + 5   // and buf[11]: the loop stops at buf.len
+}
+
+test "a quotient, a remainder of a ranged number and a difference prove the index" {
+  quotient(255)
+  assert pairs[15] == 5
+  around(23, 12)
+  assert buf[11] == 6
+  before(0)
+  before(5)
+  assert buf[4] == 7
 }
 
 export func const_idx() -> u32 {
