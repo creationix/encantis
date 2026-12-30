@@ -7,7 +7,7 @@
 //! lets through, and each of those places asks here:
 //!
 //! - A value given to a place (`coerce`): a brand takes its own brand and
-//!   an untyped constant, and nothing else (`same_brand`, `brand_made`).
+//!   an untyped constant, and nothing else (`same_brand`, `brand_takes`).
 //! - The members of a set (`agree_types`): beside untyped constants a
 //!   brand is the type they agree on (`brand_among`), and two brands
 //!   agree on none (`brands_apart`).
@@ -111,39 +111,16 @@ impl<'a> Checker<'a> {
 
     // ------------------------------------------------------------- given
 
-    /// A value given to a place where one of the two types is a brand and
-    /// the other is not that brand. An untyped constant is a value of a
-    /// brand as of the type it is of: `true` and `false` for a brand of
-    /// `bool`, and a tuple or an array written out of untyped constants.
-    /// Anything else is refused: `Err` with the value, for the caller to
-    /// say so.
-    pub fn brand_made(&mut self, mut value: Expr, have: TyId, want: TyId, prefix: &str) -> Result<Expr, Expr> {
-        let Some(of) = self.types().brand_of(want) else { return Err(value) };
-        if self.types().brand(have).is_some() {
-            return Err(value);
+    /// Whether a tuple or an array is a value of a brand it is given to, as
+    /// of the type the brand is of: one written out of untyped constants
+    /// alone. A table written out is its elements, of any value.
+    pub fn brand_takes(&self, value: &Expr, have: TyId, want: TyId) -> bool {
+        let types = self.types();
+        if types.brand(want).is_none() || types.brand(have).is_some() || !self.is_compound(want) {
+            return false;
         }
-        // (a table written out is its elements, of any value)
-        if self.types().is_array(want) && self.types().table_of(want).is_some() && Self::written(&value) {
-            let mut made = self.coerce(value, of, prefix);
-            if !made.is_error() {
-                made.ty = is(want);
-            }
-            return Ok(made);
-        }
-        if self.types().is_bool(want) && self.written_bool(&value) {
-            value.ty = is(want);
-            return Ok(value);
-        }
-        if (self.types().untyped(have) || Self::constants_written(&value)) && self.is_compound(want) {
-            let span = value.span;
-            let mut made = self.coerce(value, of, prefix);
-            if made.is_error() {
-                return Ok(Expr::error(span));
-            }
-            made.ty = is(want);
-            return Ok(made);
-        }
-        Err(value)
+        let table = types.is_array(want) && types.table_of(want).is_some();
+        types.untyped(have) || Self::constants_written(value) || (table && Self::written(value))
     }
 
     /// A literal laid out for a place that is an address: its address is a

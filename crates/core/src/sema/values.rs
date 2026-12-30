@@ -1954,13 +1954,8 @@ impl<'a> Checker<'a> {
     pub fn coerce_compound(&mut self, mut value: Expr, have: TyId, want: TyId, prefix: &str) -> Expr {
         let span = value.span;
         // A brand takes its own brand, and a literal of untyped constants
-        let branded = !self.same_brand(have, want);
-        if branded {
-            value = match self.brand_made(value, have, want, prefix) {
-                Ok(made) => return made,
-                Err(value) => value,
-            };
-        }
+        let other = !self.same_brand(have, want);
+        let branded = other && !self.brand_takes(&value, have, want);
         let rows = match (self.types().kind(have), self.types().kind(want)) {
             (TyKind::Array { len: a, .. }, TyKind::Array { len: b, .. }) => !branded && a == b,
             _ => false,
@@ -1975,7 +1970,7 @@ impl<'a> Checker<'a> {
                 Err(value) => value,
             };
         }
-        if !branded && (self.types().same(have, want) || (!self.types().literal(have) && self.passes(have, want))) {
+        if !other && (self.types().same(have, want) || (!self.types().literal(have) && self.passes(have, want))) {
             value.ty = is(want);
             return value;
         }

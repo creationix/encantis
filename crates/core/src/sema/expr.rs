@@ -339,11 +339,9 @@ impl<'a> Checker<'a> {
                 }
                 // A brand takes its own brand, and `true` or `false` written
                 let branded = !self.same_brand(have, want);
-                if branded {
-                    value = match self.brand_made(value, have, want, prefix) {
-                        Ok(made) => return made,
-                        Err(value) => value,
-                    };
+                if branded && self.types().brand(have).is_none() && self.types().is_bool(want) && self.written_bool(&value) {
+                    value.ty = is(want);
+                    return value;
                 }
                 if self.types().takes_pointer(have) || self.types().is_pointer(there) {
                     // An address is the same number as a pointer that
@@ -2846,7 +2844,6 @@ impl<'a> Checker<'a> {
                 _ => return self.call_of_value(name, span),
             }
         }
-        let positional = args.iter().all(|a| a.name.is_none() && a.value.is_some());
         match self.visible_symbol(&name.text) {
             // (no function has its signature yet: the call is no constant,
             // which the length says)
@@ -2861,7 +2858,13 @@ impl<'a> Checker<'a> {
             }
             Some(Symbol::Variant(of, index)) => self.variant_call(name, of, index, args, span),
             Some(Symbol::Other) => Expr::error(span),
-            Some(Symbol::Global(_) | Symbol::Def(_) | Symbol::Data(_)) => self.call_of_value(name, span),
+            // (nor does a global or data: only a function takes the place
+            // of a builtin. A def's value is written out where its name is)
+            Some(Symbol::Global(_) | Symbol::Data(_)) => match Builtin::named(&name.text) {
+                Some(builtin) if positional => self.builtin(builtin, None, args, span),
+                _ => self.call_of_value(name, span),
+            },
+            Some(Symbol::Def(_)) => self.call_of_value(name, span),
             None if is_primitive(&name.text) => {
                 self.error(
                     span.start,

@@ -331,6 +331,23 @@ func f() -> u32 => (b as u32)
 data value must be a literal (array, string, tuple, or scalar)
 ```
 
+A tuple is no array: it is refused for the address the data is, and one written `mut` for the array in the cell.
+
+```ents
+type A = [2]u8
+data a: *[2]u8 = (1, 2)
+data b: *A = (1:u8, 2:u8)
+data c: *mut A = mut (1, 2)
+data d: *[2]A = [(1, 2), [3, 4]]
+```
+
+```errors
+cannot assign (int(1), int(2)) to *[2]u8
+cannot assign (u8, u8) to *A
+cannot assign (int(1), int(2)) to A
+cannot assign (int(1), int(2)) to A
+```
+
 ## The order of data
 
 A literal is laid out when it meets the type of its place. One given no type is laid out where its function ends, after those that were, and the strings that met no type after it.

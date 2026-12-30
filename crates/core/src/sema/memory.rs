@@ -770,6 +770,18 @@ impl<'a> Checker<'a> {
                 }
                 self.bytes_value(&bytes, want, span).unwrap_or_else(|| Expr::error(span))
             }
+            // (a tuple is no array: that is said of the address, as of a
+            // literal with another number of elements)
+            TyKind::Array { .. }
+                if shown != want && !self.types().writable(shown) && matches!(ast.expr(inner).kind, ast::ExprKind::Tuple(_)) =>
+            {
+                let value = self.infer(e);
+                if !value.is_error() {
+                    let (from, to) = (self.show_ty(&value.ty), self.show(shown));
+                    self.error(ast.expr(inner).span.start, format!("{prefix}cannot assign {from} to {to}"));
+                }
+                Expr::error(span)
+            }
             _ if listed && self.types().element(want).is_some() => self.laid_apart(e, want, prefix),
             // (a string that a zero ends, as an element or the one value:
             // it is laid out in its turn)

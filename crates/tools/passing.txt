@@ -592,6 +592,7 @@ spec/brands.md 295cc76fbc0d62bc
 spec/brands.md 2bc7c3fa65371c42
 spec/brands.md 2ccb52d0eff72015
 spec/brands.md 2d8af8ba88177d4e
+spec/brands.md 2ed0a8485199ffa0
 spec/brands.md 2f1f33f943dc0543
 spec/brands.md 3059aad2c959be0b
 spec/brands.md 31a77604e37883b4
@@ -840,6 +841,7 @@ spec/checks.md bd30ddad52f0b449
 spec/checks.md c241837b60fa1881
 spec/checks.md c32d0676ff09ff9f
 spec/checks.md c3c67ef84ad4d1b9
+spec/checks.md c4571551704ad92d
 spec/checks.md c4d1e0e820971a29
 spec/checks.md c59f6cd96e277c22
 spec/checks.md c6b9aa697922e07b
@@ -2423,6 +2425,7 @@ spec/memory.md f3ca8acc20e5c187
 spec/memory.md f3e508321dfa4702
 spec/memory.md f3ea8e4e2ac91df0
 spec/memory.md f41a5ff5ea36035e
+spec/memory.md f45dca342cd6f90f
 spec/memory.md f49337a519a1c3ce
 spec/memory.md f4aac57c81c42770
 spec/memory.md f4bab259e9a40b66

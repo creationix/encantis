@@ -2149,6 +2149,37 @@ cannot cast u64 to bool: compare it instead (x != 0)
 'within u8' on an f64 has no wasm instruction: saturate to 32 bits, then to u8's range, min(x within u32, 255) as u8
 ```
 
+A literal that is no value of a brand is refused for the brand, not for the type it is of, and so is one that is no table.
+
+```ents
+type Point = (x: i32, y: i32)
+type Spot = brand Point
+type Pair = brand [2]u8
+type Few = brand u32#2
+type Row = [Few]u8
+func f(x: u8) {
+  let a: Spot = [1, 2]
+  let b: Spot = (1, 2, 3)
+  let c: Spot = (x: 1)
+  let d: Pair = (1, 2)
+  let e: Pair = [1, 2, 3]
+  let g: Row = (1, 2)
+  let h: Row = [x, 2, 3]
+  let i: [Few]u8 = [1]
+}
+```
+
+```errors
+cannot assign [2]int(1|2) to Spot
+cannot assign (int(1), int(2), int(3)) to Spot
+Spot expects 2 fields, got 1: no value for y
+cannot assign (int(1), int(2)) to Pair
+cannot assign [3]int(1|2|3) to Pair
+cannot assign (int(1), int(2)) to Row
+cannot assign [3]u8 to Row
+cannot assign [1]int(1) to [Few]u8
+```
+
 ## Where a brand is written
 
 A brand is declared only as the body of a type: it is no type anywhere else.
