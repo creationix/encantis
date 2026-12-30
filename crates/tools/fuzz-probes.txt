@@ -6957,3 +6957,87 @@ test "t" {
   assert (g(true, (5, 6)).0 as (lo: u32, hi: u32)).hi == 1
   assert (g(false, (5, 6)).0 as (lo: u32, hi: u32)).hi == 4
 }
+--- brand-said-d1
+type Flag = brand bool
+type RopeId = brand u32
+func f(a: bool, g: Flag, n: u32, r: RopeId, t: (x: u32)) {
+  let a1 = (a) == g
+  let a2 = ((a)) == g
+  let a3 = (n + 1) == r
+  let a4 = ((n + 1)) == r
+  let a5 = (t.x) == r
+  let a6 = r == ((n))
+  let a7 = r == (t).x
+  let a8 = ((n)) + r
+}
+--- brand-said-e1
+enum Color { Red, Green }
+type Shade = brand Color
+func f(c: bool, n: u32, s: Shade, k: Color) {
+  let a1 = (if c { Red }) as Shade
+  let a2 = 1 as Shade
+  let a3 = n as Shade
+  let a4 = s as u32
+  let a5 = s as bool
+  let a6 = (n, n) as Shade
+  let a7 = k as u32
+  let a8 = n as Color
+}
+--- brand-said-c1
+type B12 = brand i32
+type B8 = brand u8
+func f() {
+  let a1: B12 = (-2147483649) as B12
+  let a2: B12 = -2147483649 as B12
+  let a3 = (300) as B8
+  let a4 = ((300)) as B8
+  let a5 = (-2147483649) as i32
+  let a6 = (4294967296) as B12
+  let a7 = (-1) as B8
+}
+--- brand-said-c2
+type B12 = brand i32
+func f(c: bool) {
+  let v: B12 = if c { (-8:i32) as B12 } else { (-2147483649) as B12 }
+  let w: i32 = if c { (-8:i32) as i32 } else { (-2147483649) as i32 }
+}
+--- enum-global-v1
+enum E2 { V3(u32), V4(u64) }
+type B10 = brand u8
+global g15: (lo: B10, hi: E2) = ((6:u8) as B10, hi: V4(12, 1))
+--- enum-global-v2
+enum E4 { V5, V6(h: i64, x: bool) }
+global g11: ((lo: u32), i32, (w: E4, h: i32)) = ((lo: 8:u32), 2147483647:i32, (w: V6(10000000000.0, true), h: 4:i32))
+--- enum-global-v3
+enum E3 { V4(i32, [4]i64) }
+global g10 = [V4(255:i32, [3:i32, -2:i64, -10, 9223372036854775807:i64, 1]), V4(-10:i32, [8:i64, 100, 12, -9223372036854775808])]
+--- enum-global-v4
+enum E2 { V3(u32), V4(u64) }
+global a: u32 = 1
+global g: (u32, E2) = (a, V4(12, 1))
+global h: (u32, E2) = (2, V4(12, 1))
+global k = (V4(12, 1), a)
+global m = V4(a)
+global n: [2]E2 = [V3(1, 2), V3(3)]
+--- enum-global-v5
+enum E4 { V5, V6(hi: i64, x: i32), V7, V9 }
+func e29(k: E4, n: u8) -> u16 {
+  if let V9 = V5 { 0 } else { 3 } to u8
+  if let V9 = (V5) { 0:u8 } else { n } + n
+  if let V9 = k { 0 } else { 3 } to u8
+  (if let V9 = (V7) { 300 } else { 3 }) as u8
+  return 1
+}
+--- enum-global-v6
+enum E5 { V6(lo: i8) }
+global g9 = 5:u8
+global g10: [2]E5 = [V6(9:i8), V6(12:i8)]
+inline func f24(a25: u32) -> E5 {
+  let v29: f32 = 1.0
+  return g10[0]
+}
+func f27() -> u16 {
+  return (if let V6(v35) = g10[1] { 1 } else { if let V6(v36) = g10[0] { g9 } else { g9 } } + 3 | 1) when 1 < if let V6(v34) = (f24(0)) { 1 } else { 1 }
+  let v37: i16 = 1
+  return g9
+}

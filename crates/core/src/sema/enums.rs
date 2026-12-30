@@ -67,6 +67,21 @@ struct Found {
 }
 
 impl<'a> Checker<'a> {
+    /// Whether each number of a value is a constant, but for the variants
+    /// in it that are refused: each of those has its error, and a global
+    /// asks nothing more of it.
+    pub fn constants_but_refused(&self, e: &Expr) -> bool {
+        if e.refused() && matches!(e.ty, Ty::Is(ty) if self.types().variants(ty).is_some()) {
+            return true;
+        }
+        match &e.kind {
+            ExprKind::Tuple { parts, .. } => parts.iter().all(|part| self.constants_but_refused(part)),
+            ExprKind::Repeat(element, _) => self.constants_but_refused(element),
+            ExprKind::Convert(_, inner) if matches!(e.ty, Ty::Is(ty) if self.is_compound(ty)) => self.constants_but_refused(inner),
+            _ => self.constants_alone(e),
+        }
+    }
+
     // ----------------------------------------------------------- declarations
 
     /// The type of an `enum` declaration: its variants in order, each

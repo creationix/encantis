@@ -71,7 +71,8 @@ pub struct Func {
     pub inline: bool,
     /// Its statements, each from where it starts to where it ends, with
     /// where a `let` written there would be declared: after a `let`'s
-    /// value, at the start of any other
+    /// value, at the start of any other. In the order of the source
+    /// (`in_source_order`), a statement before the ones in it.
     pub stmts: Vec<(u32, u32, u32)>,
     /// A `test` block: the name it is exported under in a test build.
     pub test: Option<String>,
@@ -499,4 +500,12 @@ pub enum Stmt {
 /// written out where it is left, and not again at its end.
 pub fn exits(stmts: &[Stmt]) -> bool {
     matches!(stmts.last(), Some(Stmt::Return { when: None, .. } | Stmt::Break { when: None, .. } | Stmt::Continue { when: None, .. }))
+}
+
+/// The statements of a function in the order of the source, each before
+/// the ones in it: the checker meets them in the order it checks them,
+/// which is another where a `when` is checked before its value.
+pub fn in_source_order(mut stmts: Vec<(u32, u32, u32)>) -> Vec<(u32, u32, u32)> {
+    stmts.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
+    stmts
 }

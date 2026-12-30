@@ -273,6 +273,12 @@ impl<'a> Checker<'a> {
                 let fits_i64 = values.iter().all(|v| consts::int_fits(types, v, TyId::I64));
                 match large_leaf(types, value, true) {
                     Some((n, leaf_at, part)) if fits_i64 => {
+                        // (a number that is cast is named inside the
+                        // parentheses around it)
+                        let leaf_at = match taken {
+                            Taken::Cast { .. } if leaf_at == at => ungrouped(self.source, value.span),
+                            _ => leaf_at,
+                        };
                         Some((leaf_at, format!("{n} doesn't fit i32{}", self.type_for_large(&n, values, part, taken))))
                     }
                     _ => Some((at, format!("cannot assign {} to {to}: write a type", set.show()))),
@@ -3023,11 +3029,16 @@ fn settle_branches(value: &mut Expr, ty: &Ty) {
 /// Where an expression starts inside the parentheses around the whole of
 /// it: `((a + b))` starts at `a`, and `(a) + b` where it is written.
 pub(super) fn ungrouped(source: &str, span: Span) -> u32 {
+    ungrouped_span(source, span).start
+}
+
+/// An expression inside the parentheses around the whole of it.
+pub(super) fn ungrouped_span(source: &str, span: Span) -> Span {
     let bytes = source.as_bytes();
     let (mut start, mut end) = (span.start as usize, (span.end as usize).min(bytes.len()));
     loop {
         if end <= start || bytes[start] != b'(' || bytes[end - 1] != b')' {
-            return start as u32;
+            return Span::new(start as u32, end as u32);
         }
         // The first parenthesis closes at the last one, and not before
         let mut depth = 0usize;
@@ -3040,7 +3051,7 @@ pub(super) fn ungrouped(source: &str, span: Span) -> u32 {
             depth == 0
         });
         if closes_at != Some(end - start - 1) {
-            return start as u32;
+            return Span::new(start as u32, end as u32);
         }
         start += 1;
         end -= 1;

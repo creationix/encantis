@@ -1805,9 +1805,9 @@ impl<'a> Checker<'a> {
                 let float_to = std::mem::replace(&mut self.float_to, float);
                 let value = self.infer_with(value, layout);
                 self.float_to = float_to;
-                // (a variant that is refused is a value of its enum all the same)
-                let refused = value.refused() && self.types().variants(value.ty()).is_some();
-                runs = !value.is_error() && !refused && matches!(value.ty, Ty::Is(_)) && !self.constants_alone(&value);
+                // (a variant that is refused is a value of its enum all
+                // the same, and has its error)
+                runs = !value.is_error() && matches!(value.ty, Ty::Is(_)) && !self.constants_but_refused(&value);
                 self.coerce(value, ty, "")
             }
             (None, _) => {
@@ -1847,6 +1847,8 @@ impl<'a> Checker<'a> {
                 return;
             }
             self.program.globals.push(hir::Global { name: name.to_string(), ty, value: values, export, at });
+        } else if !self.cast_runs && self.constants_but_refused(&expr) {
+            // (what is no constant here is a variant that is refused)
         } else if self.cast_runs
             || !(expr.refused() && (self.is_compound(ty) || self.types().variants(ty).is_some()))
             || self.calls_function(value)
@@ -2069,7 +2071,7 @@ impl<'a> Checker<'a> {
         hir::Func {
             id,
             inline: f.inline,
-            stmts: std::mem::take(&mut self.cx.stmts),
+            stmts: hir::in_source_order(std::mem::take(&mut self.cx.stmts)),
             of_test: false,
             captures: Vec::new(),
             nested_in: None,
@@ -2120,7 +2122,7 @@ impl<'a> Checker<'a> {
         let (locals, cx) = self.leave_nested();
         hir::Func {
             inline: false,
-            stmts: cx.stmts,
+            stmts: hir::in_source_order(cx.stmts),
             id,
             of_test: true,
             captures: Vec::new(),

@@ -465,7 +465,9 @@ fn bool_written_in_a_literal(ours: &[(String, u32, u32)], theirs: &[(String, u32
     let lines: Vec<&str> = source.lines().collect();
     let written = |e: &&(String, u32, u32)| {
         let rest = lines.get(e.1 as usize - 1).and_then(|line| line.get(e.2 as usize - 1..)).unwrap_or("");
-        let brand = e.0.strip_prefix("cannot assign bool to ").is_some_and(|name| source.contains(&format!("type {name} = brand bool")));
+        // (after `argument 1: ` or `field x: ` too)
+        let brand =
+            e.0.rsplit_once("cannot assign bool to ").is_some_and(|(_, name)| source.contains(&format!("type {name} = brand bool")));
         brand && (rest.starts_with("true") || rest.starts_with("false")) && !ours.contains(e)
     };
     theirs.iter().any(|e| e.1 > 0 && written(&e)) && theirs.iter().filter(|e| !(e.1 > 0 && written(e))).eq(ours.iter())

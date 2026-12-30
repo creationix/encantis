@@ -1463,10 +1463,13 @@ impl<'a> FuncLower<'a> {
                 self.dropped(value, self.program.types.count(e.ty()) as usize, out);
             }
             Stmt::Expr(e) => {
-                let (instr, _) = self.expr(e);
                 if self.val_type(e.ty()).is_some() {
+                    // (as the number it is: what cuts it to its width is
+                    // an operator, dropped with it unless it is kept whole)
+                    let instr = self.kept(e);
                     effects_of(instr, out);
                 } else {
+                    let (instr, _) = self.expr(e);
                     out.push(instr);
                 }
             }

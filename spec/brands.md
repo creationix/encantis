@@ -1721,6 +1721,71 @@ cannot assign bool to u32
 global initializer must be a compile-time constant
 ```
 
+## What a message names
+
+The value a hint writes before `as` is the one written, without the parentheses around the whole of it: a name or a field as it is, and anything else in one pair.
+
+```ents
+type Flag = brand bool
+type RopeId = brand u32
+func f(a: bool, g: Flag, n: u32, r: RopeId, t: (x: u32)) {
+  let a1 = (a) == g
+  let a2 = ((n + 1)) == r
+  let a3 = (t.x) == r
+  let a4 = r == ((n))
+  let a5 = r == (t).x
+}
+```
+
+```errors
+'==' cannot be applied to bool and Flag: a brand compares with its own brand or a constant; a as Flag makes one
+'==' cannot be applied to u32 and RopeId: a brand compares with its own brand or a constant; (n + 1) as RopeId makes one
+'==' cannot be applied to u32 and RopeId: a brand compares with its own brand or a constant; t.x as RopeId makes one
+'==' cannot be applied to RopeId and u32: a brand compares with its own brand or a constant; n as RopeId makes one
+'==' cannot be applied to RopeId and u32: a brand compares with its own brand or a constant; ((t).x) as RopeId makes one
+```
+
+A brand of an enum is cast to and from the enum alone, and says what an enum says of any other cast.
+
+```ents
+enum Color { Red, Green }
+type Shade = brand Color
+func f(n: u32, s: Shade) {
+  let a1 = 1 as Shade
+  let a2 = n as Shade
+  let a3 = s as u32
+  let a4 = s as bool
+  let a5 = (n, n) as Shade
+}
+```
+
+```errors
+cannot cast i32 to Shade: an enum value is made by naming its variant
+cannot cast u32 to Shade: an enum value is made by naming its variant
+cannot cast Shade to u32: an enum is no number; take it apart with if let
+cannot cast Shade to bool: an enum is no number; take it apart with if let
+cannot cast (u32, u32) to Shade: an enum value is made by naming its variant
+```
+
+A number that is cast and is too large for the `i32` it is by default is named where it is written, inside the parentheses around it.
+
+```ents
+type Wide = brand i32
+func f(c: bool) {
+  let a: Wide = (-2147483649) as Wide
+  let b = (4294967296) as Wide
+  let v: Wide = if c { (-8:i32) as Wide } else { (-2147483649) as Wide }
+  let w = (-2147483649) as i32
+}
+```
+
+```errors
+-2147483649 doesn't fit i32
+4294967296 doesn't fit i32
+-2147483649 doesn't fit i32
+-2147483649 doesn't fit i32
+```
+
 ## Where a brand is written
 
 A brand is declared only as the body of a type: it is no type anywhere else.

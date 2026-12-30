@@ -6106,6 +6106,63 @@ test "a call put in at a test between two patterns" {
 }
 ```
 
+A cast of it that cuts it to a width is an operator on it, and as a statement it is kept with it.
+
+```ents
+enum Way { Left, Up(w: i64), Right }
+func way(k: i32) -> Way => if k == 0 { Left } elif k == 1 { Up(3) } else { Right }
+
+export func cut(k: i32, n: u8) -> u16 {
+  if let Right = way(k) { 0 } else { 3 } to u8
+  if let Right = (Left) { 0:u8 } else { n } + n
+  (if let Right = (Right) { 300 } else { 3 }) as u8
+  return 1
+}
+
+test "an if let of a call is cast and dropped" {
+  assert cut(1, 2) == 1
+}
+```
+
+A call put in after the patterns of its statement has its locals after theirs, whichever part of the statement is checked first.
+
+```ents
+enum Box { Full(lo: i8) }
+global scale = 5:u8
+global boxes: [2]Box = [Full(9:i8), Full(12:i8)]
+inline func first(n: u32) -> Box {
+  let unit: f32 = 1.0
+  return boxes[0]
+}
+
+func pick() -> u16 {
+  return (if let Full(a) = boxes[1] { 1 } else { if let Full(b) = boxes[0] { scale } else { scale } } + 3 | 1) when 1 < if let Full(c) = (first(0)) { 2 } else { 1 }
+  let last: i16 = 1
+  return scale
+}
+
+test "a call put in at the when of a return" {
+  assert pick() == 5
+}
+```
+
+A variant that is refused in a global's value has its error, and the global says nothing more of it. What else is in the value is still asked to be a constant.
+
+```ents
+enum Size { Small(u32), Big(u64) }
+global a: u32 = 1
+global g: (u32, Size) = (2, Big(12, 1))
+global h: [2]Size = [Small(1, 2), Small(3)]
+global k: (u32, Size) = (a, Big(12, 1))
+```
+
+```errors
+Big expects 1 field, got 2
+Small expects 1 field, got 2
+Big expects 1 field, got 2
+global initializer must be a compile-time constant
+```
+
 Another name of an enum is the enum: a variant cast to it with `as` is the variant, computed where the program runs, so it is no value of a global.
 
 ```ents

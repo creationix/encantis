@@ -295,6 +295,7 @@ spec/brands.md 06a149e1845819d4
 spec/brands.md 105647d4b92992b6
 spec/brands.md 11be86bcba5cb5e2
 spec/brands.md 133362a9d95f3708
+spec/brands.md 13529ba0f5c0d5c9
 spec/brands.md 1560b0f0b4a01be4
 spec/brands.md 15b92c4165f0a576
 spec/brands.md 173ceaa03dc4d6ca
@@ -344,8 +345,10 @@ spec/brands.md 9674410e17bb4b41
 spec/brands.md 9794d263675fa87d
 spec/brands.md 9ed19f150be250ac
 spec/brands.md a03ab224e61a94a5
+spec/brands.md a32917911d43d53a
 spec/brands.md a764081218f28571
 spec/brands.md a9b25560189f005b
+spec/brands.md abb81ea323a396d4
 spec/brands.md b0d6eaabca104170
 spec/brands.md b105915b8abdd805
 spec/brands.md b71393c796edf20b
@@ -633,6 +636,7 @@ spec/enums.md 5341097397412b18
 spec/enums.md 53484f1e93875842
 spec/enums.md 5363bef07734dec4
 spec/enums.md 5387d3c4ba084859
+spec/enums.md 545dcafd812553e1
 spec/enums.md 547aeb29a7fe035e
 spec/enums.md 549b2e8536b552ee
 spec/enums.md 54dabbf169d90af7
@@ -900,10 +904,12 @@ spec/enums.md e252f5e2d1111d28
 spec/enums.md e26e452f1d961b2e
 spec/enums.md e4af2fca91e0073c
 spec/enums.md e4e2e2fd6d6f519a
+spec/enums.md e5275b1d20c0ef30
 spec/enums.md e5836b03d7d42b86
 spec/enums.md e67f78af893a080b
 spec/enums.md e6a562d8647563a8
 spec/enums.md e707780bf9f647f8
+spec/enums.md e9b629f7cb7f62b7
 spec/enums.md ea00181a7fd31f75
 spec/enums.md eaf41d8c12404720
 spec/enums.md eafe08596505fd5d

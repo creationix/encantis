@@ -750,7 +750,7 @@ impl<'a> Checker<'a> {
         self.nested_done.push(hir::Func {
             id,
             inline: false,
-            stmts: cx.stmts,
+            stmts: hir::in_source_order(cx.stmts),
             name: path,
             params: count,
             locals,

@@ -51,10 +51,10 @@ impl<'a> Checker<'a> {
     }
 
     /// An operand as a hint writes it before ` as T`: a name or a field of
-    /// one as it is, and anything else in parentheses, its own if it has
-    /// them.
+    /// one as it is, without the parentheses around it, and anything else
+    /// in one pair of them.
     fn operand(&self, span: Span) -> String {
-        as_operand(span.text(self.source))
+        as_operand(super::expr::ungrouped_span(self.source, span).text(self.source))
     }
 
     /// The type a brand is of, as a message shows it.
@@ -365,7 +365,15 @@ impl<'a> Checker<'a> {
                 value.span = span;
                 return Ok(value);
             }
-            self.error(span.start, format!("cannot cast {shown_from} to {shown_to}"));
+            // (an enum is cast to its own type alone, with a brand too)
+            let hint = if types.variants(from).is_some() {
+                ": an enum is no number; take it apart with if let"
+            } else if types.variants(to).is_some() {
+                ": an enum value is made by naming its variant"
+            } else {
+                ""
+            };
+            self.error(span.start, format!("cannot cast {shown_from} to {shown_to}{hint}"));
             return Ok(Expr::error(span));
         }
         let (held_from, held_to) = (types.bare(from), types.bare(to));
