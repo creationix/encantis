@@ -1625,6 +1625,10 @@ impl<'a> FuncLower<'a> {
     #[inline(never)]
     fn single(&mut self, e: &Expr, kept: bool) -> Vec<Instr> {
         let (one, clean) = self.expr(e);
+        // (a read of a variable of type `()` is no instruction)
+        if matches!(&one, Instr::Seq(0, body) if body.is_empty()) {
+            return Vec::new();
+        }
         vec![if kept && !clean { self.normalize(one, e.ty()) } else { one }]
     }
 
@@ -1841,8 +1845,7 @@ impl<'a> FuncLower<'a> {
                     let instr = self.kept(e);
                     effects_of(instr, out);
                 } else {
-                    let (instr, _) = self.expr(e);
-                    out.push(instr);
+                    self.value_or_effect(e, out);
                 }
             }
             Stmt::If { branches, otherwise } => {
@@ -2498,12 +2501,12 @@ impl<'a> FuncLower<'a> {
     #[inline(never)]
     fn compare(&mut self, op: BinOp, a: &Expr, b: &Expr) -> Instr {
         let operand = a.ty();
-        let op = compare_op(op, self.val_type(operand).unwrap_or(ValType::I32), matches!(self.program.types.int(operand), Some((_, true))));
-        let a = self.kept(a);
-        Instr::op2(op, a, self.kept(b))
         if self.is_slice(operand) {
             return self.compare_slices(op, a, b);
         }
+        let op = compare_op(op, self.val_type(operand).unwrap_or(ValType::I32), matches!(self.program.types.int(operand), Some((_, true))));
+        let a = self.kept(a);
+        Instr::op2(op, a, self.kept(b))
     }
 
     /// `a && b` (`and`) or `a || b`: the second runs only where the first

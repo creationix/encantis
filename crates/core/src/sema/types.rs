@@ -392,7 +392,9 @@ impl Types {
             open: false,
         };
         match kind {
-            TyKind::Error | TyKind::Unit => scalar(0, 0),
+            TyKind::Error => scalar(0, 0),
+            // (its one value is a tuple of no parts, none of them typed)
+            TyKind::Unit => Facts { untyped: true, ..scalar(0, 0) },
             TyKind::Bool => scalar(1, 1),
             TyKind::Int { bits, signed, bound: Some(_) } => {
                 let unranged = self.intern(TyKind::Int { bits: *bits, signed: *signed, bound: None });

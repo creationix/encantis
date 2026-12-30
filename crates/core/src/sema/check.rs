@@ -2101,7 +2101,7 @@ impl<'a> Checker<'a> {
         while let ast::ExprKind::Paren(inner) | ast::ExprKind::Annotation { expr: inner, .. } = &self.ast.expr(written).kind {
             written = *inner;
         }
-        if matches!(self.ast.expr(written).kind, ast::ExprKind::Tuple(_)) {
+        if matches!(self.ast.expr(written).kind, ast::ExprKind::Tuple(_) | ast::ExprKind::Unit) {
             self.error(at, "def cannot hold a tuple: a def is one number or bool — write a def for each part");
             self.defs[id].state = DefState::Done(None);
             return None;

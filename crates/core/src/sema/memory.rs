@@ -3844,6 +3844,7 @@ impl<'a> Checker<'a> {
             | ast::ExprKind::Bool(_)
             | ast::ExprKind::Str(_)
             | ast::ExprKind::Tuple(_)
+            | ast::ExprKind::Unit
             | ast::ExprKind::Array(_)
             | ast::ExprKind::Repeat { .. } => true,
             ast::ExprKind::Call { callee, .. } => self.makes_a_struct(*callee),

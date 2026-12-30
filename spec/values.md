@@ -9746,6 +9746,75 @@ a loop count must be an integer of at most 32 bits, not bool
 cannot iterate over (): use a count, a slice, or a pointer to a fixed-size array
 ```
 
+## `()` is a value
+
+`()` is the one value of its type, the empty tuple, and takes no register: a variable, a parameter, a field, an element or a result can be one.
+
+```ents
+func nothing() { }
+func same(u: ()) -> () { return u }
+func count(u: (), n: u32) -> u32 => n + 1
+func pair() -> ((), u32) => ((), 3)
+func f(c: bool) -> u32 {
+  let u = ()
+  let v: () = nothing()
+  let w = if c { u } else { () }
+  let (x, n) = (same(w), count(v, 4))
+  x = ()
+  return n + count(x, 1) + pair().1
+}
+func early(c: bool) {
+  return () when c
+  return nothing()
+}
+test "it goes where a value goes" { assert f(true) == 10 && f(false) == 10 }
+```
+
+```ents
+type Cell = (u: (), n: u32)
+enum Step { Stay, Go(u: (), n: u32) }
+global cell: Cell = ((), 4)
+data cells: *mut [2]Cell = mut [((), 1), ((), 2)]
+func go(s: Step) -> u32 => if let Go(_, n) = s { n } else { 0 }
+test "it takes no room" {
+  cells[1] = ((), 9)
+  assert cells[1].n + cell.n == 13 && go(Go((), 5)) == 5
+  assert sizeof(()) == 0 && sizeof(Cell) == 4
+}
+```
+
+It has no operators, no fields and no elements. A branch that gives it is one of a set, which a branch that gives a number doesn't agree with, where a call of a function with no result gives nothing at all.
+
+```ents
+func nothing() { }
+func f(c: bool, u: ()) -> u32 {
+  let a = () == ()
+  let b = u + 1
+  let d = ().len
+  let g = if c { () } else { 5:u32 }
+  let h = if c { nothing() } else { 5:u32 }
+  return ()
+}
+def k = ()
+```
+
+```errors
+def cannot hold a tuple: a def is one number or bool — write a def for each part
+'==' cannot be applied to () and ()
+'+' cannot be applied to () and int(1)
+no field 'len' on type ()
+branches have different types: () and u32: give the value its type
+cannot assign () to u32
+```
+
+```ents
+func f() { let p = &() }
+```
+
+```errors
+[1]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own
+```
+
 ## Where a value in parentheses says it does not fit
 
 What does not fit a type that is no number (a bool, `()`, a struct, a tuple, an array) says so inside the parentheses around it; a tuple written out starts at its own. For a number type it is said where the parentheses start.

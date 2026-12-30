@@ -216,7 +216,7 @@ What a brand changes is what the checker lets through, and each place that could
 
 **Tables.** `[RopeId]T` for a brand of `u32` is a slice, and `[Slot]T` for a brand of `u32#8` an array of 8 (reference 2.13): `TyKind::Named` over that slice or array, marked `Brand::Table(RopeId)`, so it is interned apart from the slice and from a table of another brand, and is held and lowered as the slice or the array. `Types::table_of` says which brand a value is indexed by (a table, or a pointer to one), and one function asks it (`Checker::brand_index`): an index and the bound of a range are of that brand or a constant with no type, and a brand indexes nothing else. A loop over a table gives its brand to the index, and a part of one is a plain slice, but for the whole, `t[..]`. Unlike any other brand, a table takes a literal of typed values, as the slice it is would.
 
-**What waits for brands.** With views: `view` of one. With generics: a generic brand (`brand` as the body of a generic type) and a brand as a type argument. A brand of `()` waits with `()` as a value.
+**What waits for brands.** With views: `view` of one. With generics: a generic brand (`brand` as the body of a generic type) and a brand as a type argument.
 
 ### Memory
 

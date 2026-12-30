@@ -242,6 +242,10 @@ impl<'a> Checker<'a> {
         if value.ty == is(TyId::NONE) {
             return self.nones_to(value, want, prefix);
         }
+        // (there is one `()`, whatever brand its place is of)
+        if value.ty == is(TyId::UNIT) && self.types().is_unit(want) {
+            return Expr { ty: is(want), ..value };
+        }
         // What an optional takes is what it is of, or another optional
         let there = self.types().there(want);
         // (a string in an element of an array laid out waits for the array)
@@ -1386,7 +1390,11 @@ impl<'a> Checker<'a> {
         let what = match &e.kind {
             ast::ExprKind::TypeName(name) => return self.capitalised(name, span),
             ast::ExprKind::None => return self.none_alone(span.start, span),
-            ast::ExprKind::Unit => "() as a value",
+            // (a tuple literal of no parts, each of them a constant)
+            ast::ExprKind::Unit => {
+                let kind = ExprKind::Tuple { parts: Vec::new(), order: None, literal: Some(Vec::new()), constants: true };
+                return Expr { kind, ty: is(TyId::UNIT), span };
+            }
             ast::ExprKind::Type(_) => "a type as an argument",
             _ => "this expression",
         };
@@ -2227,6 +2235,11 @@ impl<'a> Checker<'a> {
         // What an operand may be
         for side in [&a, &b] {
             if let Ty::Is(ty) = &side.ty {
+                if *ty == TyId::UNIT {
+                    let (left, right) = (self.show_ty(&a.ty), self.show_ty(&b.ty));
+                    self.error(span.start, format!("'{text}' cannot be applied to {left} and {right}"));
+                    return refused(span);
+                }
                 if !self.types().is_number(*ty) && !self.types().is_bool(*ty) {
                     self.unsupported(side.span, "an operator on this type");
                     return Expr::error(span);
@@ -3481,7 +3494,7 @@ impl<'a> Checker<'a> {
         }
         self.taken_again(&chain);
         let nothing = || hir::Block { stmts: vec![Stmt::NoVariant], value: None };
-        let gives = out.iter().any(|(_, block, completes)| *completes && block.value.as_ref().is_some_and(|v| v.ty != is(TyId::UNIT)));
+        let gives = out.iter().any(|(_, block, completes)| *completes && block.value.as_ref().is_some_and(|v| !v.is_nothing()));
         let (otherwise, else_completes) = match (else_block, &chain) {
             (Some(else_block), _) => {
                 let otherwise = self.value_block(else_block, true, layout);
@@ -3550,7 +3563,7 @@ impl<'a> Checker<'a> {
             false if self.state.is_some() => Arrives::Trap,
             false => Arrives::Nothing,
         };
-        let unit = out.iter().any(|(_, block, completes)| *completes && block.value.as_ref().is_none_or(|v| v.ty == is(TyId::UNIT)));
+        let unit = out.iter().any(|(_, block, completes)| *completes && block.value.as_ref().is_none_or(|v| v.is_nothing()));
         let ty = if unit {
             for (_, block, _) in out.iter_mut() {
                 if let Some(value) = block.value.take() {

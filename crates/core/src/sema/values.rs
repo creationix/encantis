@@ -2659,6 +2659,10 @@ impl<'a> Checker<'a> {
             self.error(at, format!("integer and float literals do not mix: {fix}"));
             return Ok(TyId::ERROR);
         }
+        // (there is one `()`, whatever brand it is of)
+        if members.iter().all(|&(ty, _)| types.is_unit(ty)) {
+            return Ok(TyId::UNIT);
+        }
         // One type has nothing to agree on. Not so where a literal is among
         // its members and the type has no name: its fields are still held
         // to the names a layout gives them, part by part
@@ -2952,7 +2956,7 @@ impl<'a> Checker<'a> {
                 return Some(is(want));
             }
         }
-        let compound = members.iter().any(|m| matches!(m.ty, Ty::Is(ty) if self.is_compound(ty)));
+        let compound = members.iter().any(|m| matches!(m.ty, Ty::Is(ty) if self.is_compound(ty) || self.types().is_unit(ty)));
         if set == Set::Branches && !compound {
             return self.agree_set(members);
         }

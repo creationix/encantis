@@ -331,6 +331,21 @@ impl Expr {
             && matches!(self.ty, Ty::Is(ty) if matches!(types.held(ty), super::types::TyKind::Slice { .. }))
     }
 
+    /// Whether it gives no value at all: a call of a function with no
+    /// result, or an `if` a branch of which gives none. (`()` written out,
+    /// or a variable of its type, is a value.)
+    pub fn is_nothing(&self) -> bool {
+        let gives = |block: &Block| block.value.as_ref().is_some_and(|value| !value.is_nothing());
+        self.ty == Ty::Is(TyId::UNIT)
+            && match &self.kind {
+                ExprKind::Call(..) | ExprKind::Builtin(..) => true,
+                ExprKind::If { branches, otherwise, .. } => {
+                    !otherwise.as_ref().is_some_and(gives) || !branches.iter().all(|(_, block)| gives(block))
+                }
+                _ => false,
+            }
+    }
+
     pub fn is_inner_cell(&self) -> bool {
         match &self.kind {
             ExprKind::Cell { stores, .. } => !stores.is_empty(),

@@ -2087,6 +2087,27 @@ cannot assign () to Pair
 cannot assign () to Pair
 ```
 
+An `if` whose branches all leave gives no value, so it stands where a brand goes.
+
+```ents
+type Id = brand u32
+type Pair = brand (a: u32, b: u32)
+func id(c: bool) -> Id {
+  let i: Id = if c { return 3 } else { return 4 }
+  return i
+}
+func pair(c: bool) -> Pair => if c { return (1, 2) } else { return (3, 4) }
+func none_is_set(n: u32) -> Id {
+  let i: Id = 7
+  for k in n { i = if k == 1 { break } else { continue } }
+  return i
+}
+test "each leaves" {
+  assert id(true) == 3 && id(false) == 4 && none_is_set(5) == 7
+  assert pair(true).a == 1 && pair(false).b == 4
+}
+```
+
 ## What a message names
 
 The value a hint writes before `as` is the one written, without the parentheses around the whole of it: a name or a field as it is, and anything else in one pair.
@@ -2253,6 +2274,32 @@ type brand = u32
 
 ```errors
 Line 1, col 6
+```
+
+## A brand of `()`
+
+It is a type of its own that holds nothing. There is one `()`, so every value of that type is one of the brand.
+
+```ents
+type Key = brand ()
+type Door = (key: Key, n: u32)
+func open(k: Key) -> u32 => 3
+func either(c: bool, k: Key) -> Key => if c { () } else { k }
+func door() -> Door => ((), 4)
+test "it goes where a value goes" {
+  let k: Key = ()
+  assert open(k) == 3 && open(()) == 3 && open(either(true, k)) == 3
+  assert door().n == 4 && sizeof(Key) == 0
+}
+```
+
+```ents
+type Key = brand ()
+func f(k: Key) -> bool => k == k
+```
+
+```errors
+'==' cannot be applied to () and ()
 ```
 
 ## A brand of a pointer or a slice
