@@ -2103,3 +2103,90 @@ export func h() -> u32 => g
 def k2 = k1
 def k1 = 63
 global g: u32 = k2 as u32 << 1
+--- y-bool-u8-i16
+export func f(v: u8) -> i16 => v to i16
+--- y-bool-u8-i16-as
+export func f(v: u8) -> i16 => v as i16
+--- y-bool-u8-i8
+export func f(v: u8) -> i8 => v to i8
+--- y-bool-u16-i16
+export func f(v: u16) -> i16 => v as i16
+--- y-bool-u8-i16-lt
+export func f(v: u8, w: i16) -> bool => (v to i16) < w
+--- y-bool-b-i8-lt
+export func f(v: bool, w: i8) -> bool => (v to i8) < w
+--- y-bool-b-i8-as
+export func f(v: bool) -> i8 => v as i8
+--- y-bool-b-i8-max
+export func f(v: bool) -> i8 => max(7:i8, v as i8)
+--- y-bool-b-i8-abs
+export func f(v: bool) -> i8 => abs(v to i8)
+--- y-bool-b-i8-i64
+export func f(v: bool) -> i64 => (v to i8) to i64
+--- y-bool-b-i16-i64
+export func f(v: bool) -> i64 => (v to i16) to i64
+--- y-bool-b-f32
+export func f(v: bool) -> f32 => v to f32
+--- y-bool-t-f32-add
+export func f() -> f32 => (true to f32) + 1.0
+--- y-bool-t-f64-abs
+export func f() -> f64 => abs(true to f64)
+--- y-bool-t-f64-def
+def k = true to f64
+export func f() -> f64 => k + k
+--- y-bool-t-f64-global
+global g: f64 = (true to f64) + 1.0
+export func f() -> f64 => g
+--- y-bool-t-f64-min
+export func f() -> f64 => min(true to f64, 2.0)
+--- y-bool-t-and-f64
+export func f() -> f64 => (true & false) to f64
+--- y-bool-t-cmp-f64
+export func f() -> f64 => (1 < 2) to f64
+--- y-bool-t-def-bool
+def t = true
+export func f() -> f32 => t to f32
+--- y-bool-t-as-f64
+export func f() -> f64 => true as f64
+--- y-bool-i8-or
+export func f(b: bool, c: i8) -> i8 => 1 % (b to i8 | c)
+--- y-bool-i8-or-one
+export func f(b: bool) -> i8 => 1 % (b to i8 | 1)
+--- y-bool-i8-and
+export func f(b: bool) -> i8 => 1 % (b to i8 & 1)
+--- y-bool-i8-xor-shift
+export func f(b: bool) -> i8 => (b to i8 ^ 1) >> 1
+--- y-bool-i8-or-wide
+export func f(b: bool) -> i32 => (b to i8 | 1) to i32
+--- y-bool-i8-or-less
+export func f(b: bool) -> bool => (b to i8 | 1) < 0
+--- y-bool-i8-cmp-or
+export func f() -> i8 => 1 % ((9 != 1) to i8 | 1)
+--- y-bool-i8-both
+export func f(b: bool) -> i8 => 1 % (b to i8 | b to i8)
+--- y-bool-i8-rem
+export func f(b: bool) -> i8 => 1 % (b to i8)
+--- y-bool-i16-or
+export func f(b: bool) -> i16 => 100 / (b to i16 | 2)
+--- y-bool-i8-add
+export func f(b: bool) -> i8 => 1 % (b to i8 + 1)
+--- y-i8-or
+export func f(c: i8) -> i8 => 1 % (c | 1)
+--- y-operand-once-min
+export func f(a: u32, b: u32, c: i64) -> i64 {
+  let x = max(min(a * 2, b * 3), c)
+  let y = min(a * 5, b * 7)
+  return x + (y to i64)
+}
+--- y-operand-once-inline
+inline func h(a: u32) -> u32 {
+  let t = a * a
+  return t + 1
+}
+export func f(a: u32, c: i64) -> i64 => max(h(a), c) + min(h(a + 1), c)
+--- y-operand-once-read
+export func f(a: u8, c: i64) -> i64 => max(a, c) + min(a + 1, c)
+--- y-operand-once-global
+global g: u16 = 7
+def k = 3
+export func f(c: i64) -> i64 => max(g, c) + min(k, c) + max(g to u32, c)

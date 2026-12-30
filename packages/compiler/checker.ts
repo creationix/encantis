@@ -1496,6 +1496,8 @@ class CheckContext {
   private namedResults: string[] = []
   // Several results are filled in order, except by a literal with names.
   resultsInOrder: ResolvedType | null = null
+  // The function being checked has several results, not one
+  private severalResults = false
   // The loops and dos open around the statement being checked, innermost
   // last, and how many were open at the innermost enclosing defer (null
   // outside one). A deferred expression can't return, or break or continue
@@ -1769,9 +1771,10 @@ class CheckContext {
   foldTypedConstants(): void {
     const none = new WeakSet<AST.Expr>()
     for (const [expr, type] of this.exprTypes) {
-      // A typed literal is a constant too, so that one widened is the wider
-      // constant: 8:u32 where a u64 is wanted is (i64.const 8)
-      const literal = expr.kind === 'AnnotationExpr' && ungrouped(expr.expr).kind === 'LiteralExpr'
+      // A typed constant is a constant too, so that one widened is the wider
+      // constant: 8:u32 where a u64 is wanted is (i64.const 8), and
+      // (1.0 + 1.0):f32 where an f64 is wanted is (f64.const 2)
+      const literal = expr.kind === 'AnnotationExpr'
       const operation = expr.kind === 'BinaryExpr' || expr.kind === 'UnaryExpr' || expr.kind === 'CastExpr' || !!groupedExpr(expr)
       if ((!operation && !literal) || this.constants.has(expr) || none.has(expr)) continue
       const t = unwrap(type)
@@ -1806,8 +1809,10 @@ class CheckContext {
       case 'AnnotationExpr': {
         if (!this.foldOperation(expr.expr, none)) return false
         const t = unwrap(this.exprTypes.get(expr) ?? VOID)
-        const value = t.kind === 'primitive' && isInteger(t) ? this.evalComptimeExpr(expr) : null
-        if (value?.kind === 'int') this.constants.set(expr, value)
+        // (a float constant widened is that number in the wider type,
+        // exactly: one constant, as `to` makes it)
+        const value = t.kind === 'primitive' && isNumeric(t) ? this.evalComptimeExpr(expr) : null
+        if (value?.kind === (isFloat(t) ? 'float' : 'int')) this.constants.set(expr, value as ComptimeValue)
         return true
       }
       case 'UnaryExpr':
@@ -5307,7 +5312,17 @@ class CheckContext {
         const literal = ungrouped(expr.object)
         // A known size is a constant expression only when evaluating
         // the receiver is itself constant (see knownValue).
-        const runs = literal.kind === 'IdentExpr' ? (this.readAs.get(literal) ?? this.lookup(literal.name))?.kind === 'global' : !this.isConstantInitializer(literal)
+        // A variable is read with nothing run, and so is a part of one that
+        // lies in its registers (t.a, v[1]), and a field of what a local
+        // pointer points to, which lies there and is not loaded (p.a): a
+        // global is not.
+        const reached = stepsFromName(literal)
+        const variable = reached && (this.readAs.get(reached.root) ?? this.lookup(reached.root.name))
+        const held = variable && (variable.kind === 'local' || variable.kind === 'param') ? variable.type : null
+        const pointer = held && !isOptional(held) ? unwrap(held) : null
+        const pointee = pointer?.kind === 'pointer' && reached?.steps.every((step) => step[0] === '.') ? pointer.pointee : null
+        const part = !!reached && reached.steps.length > 0 && !!held && partAt(reached.root.name, pointee ?? held, reached.steps) !== null
+        const runs = literal.kind === 'IdentExpr' ? variable?.kind === 'global' : !part && !this.isConstantInitializer(literal)
         if (runs) this.lengthRuns = true
         if (runs && !this.lengthsKnown) return null
         if (literal.kind === 'ArrayExpr') return { kind: 'int', value: BigInt(literal.elements.length) }
@@ -5870,6 +5885,8 @@ class CheckContext {
     const prevNames = this.namedResults
     this.namedResults = decl.body.kind === 'Block' ? results.flatMap(r => r.name ? [r.name] : []) : []
     this.currentReturnType = results.length === 1 ? results[0].type : tuple(results)
+    const prevSeveral = this.severalResults
+    this.severalResults = results.length > 1
     if (decl.body.kind === 'Block') {
       this.checkBody(decl.body)
       if (!this.frame?.sampledRepeat) {
@@ -5889,6 +5906,7 @@ class CheckContext {
     this.namedResults = prevNames
     this.currentScope = prevScope
     this.currentReturnType = prevReturnType
+    this.severalResults = prevSeveral
     // The literals of a nested function are the outermost function's to
     // settle, at its end (they are in its body).
     if (!nested) this.settleLiterals()
@@ -5902,7 +5920,8 @@ class CheckContext {
   private checkReturnValue(expr: AST.Expr): void {
     const type = this.currentReturnType ?? tuple([])
     const prev = this.resultsInOrder
-    this.resultsInOrder = type.kind === 'tuple' && type.fields.length > 1 ? tuple(type.fields) : null
+    // (one result that is a struct is that struct, its names its own: #871)
+    this.resultsInOrder = this.severalResults && type.kind === 'tuple' ? tuple(type.fields) : null
     try {
       this.grantedUpTo(this.reach(expr) > 0 || this.resultReached() ? 2 : 0, () => this.checkExpr(expr, this.resultsInOrder ?? type))
     } finally {
@@ -6141,6 +6160,24 @@ class CheckContext {
             || (inner.kind === 'CallExpr' && inner.callee.kind === 'IdentExpr' && inner.callee.name === 'view' && !this.lookup('view'))
           if (viewed) {
             this.error(stmt.span.start, `cannot assign to a part of a type view: it is worked out from its source, not stored — write to its elements, or to the source`)
+            this.writingTo = null
+            this.inferExpr(stmt.value)
+            break
+          }
+        }
+        // The length of a fixed array is a constant of its type, and its
+        // address is where it lies: neither is stored, so neither is a place
+        // (a slice's are its two parts, which are)
+        if (stmt.target.kind === 'MemberExpr' && stmt.target.member.kind === 'field' && targetType !== RECOVERY) {
+          const name = stmt.target.member.name
+          const object = this.exprTypes.get(stmt.target.object)
+          const of = object && unwrap(object)
+          const held = of?.kind === 'pointer' ? unwrap(of.pointee) : of
+          // (one with no length has its error where the length is read)
+          if (object && held?.kind === 'array' && (name === 'ptr' || (name === 'len' && isValueArray(held)))) {
+            this.error(stmt.target.span.start, name === 'len'
+              ? `cannot assign to .len: the length of ${typeToString(object)} is a constant of its type`
+              : `cannot assign to .ptr: the address of ${typeToString(object)} is where it lies, and is not stored`)
             this.writingTo = null
             this.inferExpr(stmt.value)
             break
@@ -7176,6 +7213,13 @@ class CheckContext {
         const inner = ungroupedType(type)
         if (inner !== type) return this.resolveType(inner)
         const fields = type.fields.map((f) => this.declaredField(f, this.resolveType(f.type)))
+        // Each name once, as in a literal: nothing would name the second field
+        const seen = new Set<string>()
+        for (const f of type.fields) {
+          if (f.ident === null) continue
+          if (seen.has(f.ident)) this.error(f.identSpan?.start ?? f.span.start, `field '${f.ident}' is declared twice`)
+          seen.add(f.ident)
+        }
         const made = tuple(fields, type.extern)
         if (type.extern) for (const [i, f] of fields.entries()) this.externField(f.type, f.name ?? String(i), type.fields[i].span.start)
         // A struct has at most 4294967295 bytes, as an array has: its size
@@ -9475,7 +9519,12 @@ class CheckContext {
         // The function is named all the same, as it is in f(x) with x wrong:
         // it is used, and the editor finds it there.
         if (single) this.recordReference(name, at)
-        return fail()
+        const said = this.errorsReported
+        const refused = fail()
+        // A receiver that is wrong by itself has said so. One that only has
+        // no type of its own (none) is refused as the argument it is (#899).
+        if (this.errorsReported === said && first) this.checkExpr(receiver, first, 'argument 1')
+        return refused
       }
       if (!callable && type) {
         // A variable of the name hides a function of it, as in name(x)
@@ -9758,6 +9807,14 @@ class CheckContext {
       this.error(args[at].value.span.start, `${name} cannot be applied to ${typeToString(brand)}: a brand is compared, never computed with; ${read} reads it as a number`)
       return RECOVERY
     }
+    // (the lesser and the greater are of numbers: a brand of a bool, a
+    // pointer, a struct or an enum has none)
+    const base = stripMax(brandBase(brand))
+    const number = unwrap(base)
+    if (!(number.kind === 'param' ? classNumbers(number.class) !== null : isNumeric(base))) {
+      this.error(args[at].value.span.start, `${name} cannot be applied to ${typeToString(brand)}: it is a brand of ${typeToString(shownBase(brand))}, which is no number`)
+      return RECOVERY
+    }
     for (const [i, type] of types.entries()) {
       if (opaqueBrand(type)?.key === key) continue
       if (isLiteralType(unwrap(type)) && !brandOf(type)) {
@@ -9767,6 +9824,8 @@ class CheckContext {
       this.error(expr.span.start, `${name} cannot be applied to ${typeToString(brand)} and ${typeToString(type)}: a brand compares with its own brand or a constant`)
       return RECOVERY
     }
+    // It computes in the number the brand is of, as any min or max does (#897)
+    this.types.set(typeKey(expr.span.start, 'BuiltinCall'), base)
     return stripMax(brand)
   }
 
@@ -11771,6 +11830,9 @@ class CheckContext {
             }
             this.defaultOperand(expr.object, objType)
             const receiver = ungrouped(expr.object)
+            // A fill of a constant number has nothing to run: it is not
+            // written, and its length is one constant. Any other literal is
+            // computed for what it does (a call, a check) and dropped.
             if (receiver.kind === 'RepeatExpr' && this.evalComptimeExpr(receiver.value)) {
               const length = this.evalComptimeExpr(expr)
               if (length) this.constants.set(expr, length)
@@ -12686,7 +12748,13 @@ class CheckContext {
     if (type === RECOVERY || onlyConstants(type) || (own === RECOVERY && !isNoneLiteral(expr))) return
     const to = unwrap(type)
     if ((to.kind === 'pointer' || to.kind === 'slice') && !isConcreteType(to)) return
-    if ((wantsAddress(to) && !typeEquals(own, type)) || (to.kind === 'array' && !isValueArray(to))) {
+    // A literal meets a brand inside a larger literal as it does alone
+    // (2.13): true and false are values of a brand of bool, and a tuple or
+    // an array written out is one of a brand only of untyped constants.
+    const written = ungrouped(expr)
+    const branded = !!opaqueBrand(type) && (written.kind === 'TupleExpr' || written.kind === 'ArrayExpr' || written.kind === 'RepeatExpr'
+      || (written.kind === 'LiteralExpr' && written.value.kind === 'bool'))
+    if (branded || (wantsAddress(to) && !typeEquals(own, type)) || (to.kind === 'array' && !isValueArray(to))) {
       this.receive(expr, type, prefix ? prefix.slice(0, -2) : undefined)
     } else this.coerce(expr, own, type, prefix, exact)
   }
@@ -12905,7 +12973,9 @@ class CheckContext {
           const field = t.fields[i]
           if (!fixed || !f.name) return field.name === f.name ? field : undefined
           if (!byName[j] && (written?.kind === 'tuple' || literals[j])) return field
-          if (byName[j] || !isConcreteType(t)) return fieldNamed(t.fields, f.name)
+          // (a literal with names gives a field by its name, or by an
+          // element without one at the field's place: (a, w: b))
+          if (byName[j] || !isConcreteType(t)) return fieldNamed(t.fields, f.name) ?? (byName[j] && t.fields[i]?.name === null ? t.fields[i] : undefined)
           return field.name === f.name ? field : undefined
         })
         if (!column.every(f => f !== undefined)) return null
@@ -13156,6 +13226,8 @@ class CheckContext {
       const p = arm.pattern
       const value = ungrouped(arm.condition)
       if (!p || p.kind === 'binding' || value.kind !== 'IdentExpr' || value.name !== subject.name) return null
+      // (a variable: a unit variant's name is a value written out, #894)
+      if (this.variants.has(value)) return null
       const index = this.patternVariants.get(p)
       const t = this.patternEnums.get(p.span.start)
       if (index === undefined || !t || unwrap(t).kind !== 'enum') return null
@@ -16093,6 +16165,7 @@ class CheckContext {
     if (known !== undefined) return known
     const { kind } = node as { kind?: string }
     let writes = kind === 'CallExpr' || kind === 'PatternAssign' || !!kind?.endsWith('Stmt')
+      || (kind === 'UnaryExpr' && (node as AST.UnaryExpr).op === '&' && storedWhenRun((node as AST.UnaryExpr).operand))
     for (const key in node) {
       if (writes) break
       const part = (node as Record<string, unknown>)[key]
@@ -17224,6 +17297,14 @@ class CheckContext {
         if (n.target.kind !== 'IdentPattern' && n.target.kind !== 'TuplePattern' && targetRoot(n.target) !== n.target && !(known && assignsItsRoot(n.target, known))) write([IN_MEMORY], endAt(n.span.end))
       }
       if (n.kind === 'PatternAssign') for (const p of setPatternNames(n.pattern)) write([this.variableNamed(p.name)], endAt(n.span.end))
+      // A literal after & with a part that is computed is stored into its one
+      // cell each time it runs: that is a write to memory too (#900)
+      // (its parts are stored as they are computed, in whatever form it is
+      // written, so all of it is after a write: from its start to its end)
+      if (n.kind === 'UnaryExpr' && n.op === '&' && storedWhenRun(n.operand)) {
+        write([IN_MEMORY], endAt(n.span.start))
+        write([IN_MEMORY], endAt(n.span.end))
+      }
       if (n.kind !== 'CallExpr') return
       const callee = n.callee.kind === 'IdentExpr' ? n.callee.name : n.callee.kind === 'MemberExpr' && n.callee.member.kind === 'field' ? n.callee.member.name : ''
       if (!/^[A-Z]/.test(callee) && (!BUILTIN_NAMES.has(callee) || this.lookup(callee))) write([CALLED], endAt(n.span.end))
@@ -19554,6 +19635,11 @@ function zeroLiteral(type: ResolvedType): string | null {
 function namesDropped(type: ResolvedType, to: ResolvedType): ResolvedType {
   const t = unwrap(type)
   const u = unwrap(to)
+  // (in the elements of an array held by value as in the fields of a struct)
+  if (t.kind === 'array' && u.kind === 'array' && isValueArray(t) && isValueArray(u)) {
+    const element = namesDropped(t.element, u.element)
+    return element === t.element ? type : { ...t, element }
+  }
   if (t.kind !== 'tuple' || u.kind !== 'tuple' || t.fields.length !== u.fields.length) return type
   const unnamed = u.fields.every((f) => f.name === null)
   return { ...t, fields: t.fields.map((f, i) => ({ ...f, name: unnamed ? null : f.name, type: namesDropped(f.type, u.fields[i].type) })) }
@@ -19836,7 +19922,9 @@ function castRefused(from: ResolvedType, to: ResolvedType, op: AST.Conversion, w
   if (f.kind === 'pointer' && isOptional(f) && isBool(t)) return refused(cannot, `compare it with none instead (${x} != none)`)
   if (f.kind === 'pointer' && isOptional(f) && t.kind !== 'pointer') return refused(cannot, `it may be none — resolve it with 'if let' or '??' first`)
   if (!single(f) || !single(t)) {
-    const same = !single(f) && !single(t) && typeAssignable(to, from) && sameRepresentation(f, t)
+    // (a struct, a tuple or an array held by value keeps its parts as they
+    // are, as where it is assigned: converting them is for the program)
+    const same = !single(f) && !single(t) && typeAssignable(to, from) && fieldsKept(from, to) && sameRepresentation(f, t)
     return same ? null : refused(cannot)
   }
   const wide = (x: ResolvedType) => x.kind === 'primitive' && (byteSize(x) ?? 0) >= 16
@@ -20520,7 +20608,38 @@ function mayWrite(node: unknown): boolean {
   if (Array.isArray(node)) return node.some(mayWrite)
   const { kind } = node as AST.TestItem | AST.Expr
   if (kind === 'CallExpr' || kind === 'AssignmentStmt' || kind === 'PatternAssign' || kind === 'FuncDecl') return true
+  if (kind === 'UnaryExpr' && (node as AST.UnaryExpr).op === '&' && storedWhenRun((node as AST.UnaryExpr).operand)) return true
   return codeEntries(node).some(mayWrite)
+}
+
+// Whether what stands after & may be stored when the program runs: it is no
+// place, whose address is all that is taken, and not literals alone, which
+// are laid out when the program is compiled. Told from how it is written,
+// as the writes of a region are found before it is checked, and so told of
+// more than is stored: a name, an operator or a call in it counts, whatever
+// its value turns out to be.
+function storedWhenRun(operand: AST.Expr): boolean {
+  const written = (expr: AST.Expr): boolean => {
+    const e = ungrouped(expr)
+    switch (e.kind) {
+      case 'LiteralExpr':
+        return true
+      case 'AnnotationExpr':
+        return written(e.expr)
+      case 'UnaryExpr':
+        return e.op === '-' && written(e.operand)
+      case 'TupleExpr':
+        return e.elements.every((arg) => !!arg.value && written(arg.value))
+      case 'ArrayExpr':
+        return e.elements.every(written)
+      case 'RepeatExpr':
+        return written(e.value)
+      default:
+        return false
+    }
+  }
+  const place = ungrouped(operand).kind
+  return place !== 'IdentExpr' && place !== 'MemberExpr' && place !== 'IndexExpr' && !written(operand)
 }
 
 function codeEntries(node: object): unknown[] {
@@ -20596,6 +20715,20 @@ function partNamed(type: ResolvedType, step: string): { type: ResolvedType; name
   if (u.kind === 'slice' && (step === '.ptr' || step === '.len')) return { type: primitive('u32'), names: [step] }
   if (u.kind === 'array' && isValueArray(u) && step[0] === '[') return { type: u.element, names: [step] }
   return null
+}
+
+// The name an expression starts with and the steps from it, each a field or
+// an element, parentheses aside: null for anything else
+function stepsFromName(expr: AST.Expr): { root: AST.IdentExpr; steps: string[] } | null {
+  const steps: string[] = []
+  let e = ungrouped(expr)
+  while (e.kind === 'MemberExpr' || e.kind === 'IndexExpr') {
+    const step = e.kind === 'MemberExpr' ? stepName(e) : '[0]'
+    if (step === null) return null
+    steps.unshift(step)
+    e = ungrouped(e.object)
+  }
+  return e.kind === 'IdentExpr' ? { root: e, steps } : null
 }
 
 // The part of a variable that steps lead to, with every way to write each

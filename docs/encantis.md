@@ -156,7 +156,7 @@ The compiler's command-line tool is `encantis`:
 |---|---|
 | `encantis check <file>` | Parses and checks a program, its `test` blocks included; prints each error as `file:line:col: message`; `--unchecked` lists the places where the program is taken at its word |
 | `encantis compile <file> [-o out.wat]` | Writes the program as WebAssembly text (WAT) |
-| `encantis wasm <file> [-o out.wasm]` | Writes the binary module, without `-o` next to the source (`a.wasm` for `a.ents`); `-O` also optimizes it with binaryen, `--release` optimizes harder for size; `--size`, `--functions`, `--compare old.wasm` and `--expect old.wasm` say what its bytes are |
+| `encantis wasm <file> [-o out.wasm]` | Writes the binary module, without `-o` next to the source (`a.wasm` for `a.ents`, and `prog.wasm` for a source named `prog`: the source is never written over); `-O` also optimizes it with binaryen, `--release` optimizes harder for size; `--size`, `--functions`, `--compare old.wasm` and `--expect old.wasm` say what its bytes are |
 | `encantis lib <file> [-o dir] [--checks auto\|guard\|bounds\|none] [--debug]` | Writes the program as a C library for a native program to link (an Android or iOS app, a desktop program): wabt's `wasm2c`, installed separately, translates the release build of the binary module (as `encantis wasm --release` writes it), and the directory gets its C, its header, wasm2c's runtime, an FFI layer (`<name>-ffi.h` and `<name>-ffi.c`: each export as a plain C function that catches its own trap, for dart:ffi, JNI, Swift or C, written for a program that takes no imports) and a README that shows how to call it and build it for each platform |
 | `encantis run <file> [args...]` | Compiles a WASI program, or takes a `.wasm` file as it is, and runs its `_start` export with standard input and output, the arguments after the file as the program's arguments and the environment as its own |
 | `encantis test <file or directory>` | Runs the `test` blocks of each file ([Tests](#12-tests)); `--only "<name>"` runs one of them, or a group |
@@ -331,12 +331,12 @@ Line 2, col 44
 
 <!-- spec:end -->
 
-A file whose first two characters are `#!` starts with a shebang line, which is skipped as a comment, so a program can run as a script: with `#!/usr/bin/env encantis run` as its first line and its execute bit set, `./tee.ents` runs it. `#!` anywhere else, even after a space at the start of the file, is a syntax error.
+A file whose first two characters are `#!` starts with a shebang line, which is skipped as a comment, so a program can run as a script: with `#!/usr/bin/env -S encantis run` as its first line and its execute bit set, `./tee.ents` runs it. The `-S` has `env` split the words: Linux gives it all that follows its name as one argument, and without `-S` it looks for a program named `encantis run`. `#!` anywhere else, even after a space at the start of the file, is a syntax error.
 
 <!-- spec:begin compile -->
 
 ```ents
-#!/usr/bin/env encantis run
+#!/usr/bin/env -S encantis run
 export func answer() -> u32 => 42
 
 test "the first line is skipped" {
@@ -2193,7 +2193,7 @@ What `x` is at most is known as it is of any value: `x` is the same sum, or a co
 
 Nothing else is worked out. The sum that is moved is the index or the bound itself, set against its own values: after `assert i <= 1000 && i + 1 < s.len`, `s[i]` is not proven, as `i + 1`, which was compared, is another sum than `i`. What is taken away must be a constant: `a <= b && b <= s.len` says nothing of `b - a`. And a sum of narrower numbers, which wraps at their width, is no sum here: with `n: u8`, write `n as u32 - 1`.
 
-A fact holds where a narrowing does and lasts as long, up to the first write of anything it reads: what lies in memory is written by any write to memory and any call. A global may be written under another name, and makes no fact: copy it to a local first. The copy is a value of its own: after `let n = t.n` and `let cells = t.cells[0..n]`, `cells` has `n` elements, whatever is then written to memory, so `for i in n` proves `cells[i]` in a loop that stores. Facts are used for four things: whether an index is below the length of what it is into ([4.7](#47-bounds-checked-indexing)), which takes a `<`, as `i <= s.len` is not enough; the bounds of a range ([4.8](#48-slicerange-syntax)); whether the bytes of a fill or copy fit in 32 bits; and whether a difference of a ranged value keeps a range ([Ranged Integers](#ranged-integers)). A fact gives no variable a type: only a range does, and a ranged parameter or field takes only that.
+A fact holds where a narrowing does and lasts as long, up to the first write of anything it reads: what lies in memory is written by any write to memory, any call, and any literal after `&` that has a computed part, which is stored into its one cell each time it runs (`&[x, 3]`; `&[1, 3]`, of numbers written out, is laid out when the program is compiled and writes nothing; a name, an operator or a call in the literal counts as computed, whatever its value). A global may be written under another name, and makes no fact: copy it to a local first. The copy is a value of its own: after `let n = t.n` and `let cells = t.cells[0..n]`, `cells` has `n` elements, whatever is then written to memory, so `for i in n` proves `cells[i]` in a loop that stores. Facts are used for four things: whether an index is below the length of what it is into ([4.7](#47-bounds-checked-indexing)), which takes a `<`, as `i <= s.len` is not enough; the bounds of a range ([4.8](#48-slicerange-syntax)); whether the bytes of a fill or copy fit in 32 bits; and whether a difference of a ranged value keeps a range ([Ranged Integers](#ranged-integers)). A fact gives no variable a type: only a range does, and a ranged parameter or field takes only that.
 
 ```ents
 data row = mut [0:u8; 16]
@@ -2697,7 +2697,7 @@ test "a value is copied, a reference shares" {
 
 **Indexing.** The elements are registers, which wasm cannot index by a run-time value, so an array held in registers is indexed only by a compile-time constant, checked against N when the program is compiled. A run-time index, a ranged one too, is an error: an array that is indexed at run time belongs in memory, behind a pointer or a slice. An element of an array variable can be assigned, `v[1] = 9`. An array that lies in memory as a field of a struct a pointer points to (`p.items`) has an address, and there it is indexed by any index as the `*[N]T` it is: see [Fixed Arrays in Place](#fixed-arrays-in-place). An array literal indexed where it is written is such an array: `[10:u32, 20, 30][i]` is `dynamic index on an array literal — its elements are held in registers and picked by a constant index: lay it out in memory with & to index it at run time`. Lay it out with `&`, `(&[10:u32, 20, 30])[i] ?? 0`, or name it with `data`.
 
-**Members.** `v.len` is N, a `u32` constant, as `sizeof(T)` is ([2.5](#25-pointer-types)): `let n = v.len` makes a `u32`, `i < n` with `i: u32` compares two `u32`s, and `let b: u8 = v.len` is `cannot assign u32 to u8` (cast it, `v.len as u8`). `v.ptr` is an error: an array held by value is its elements and has no address, also where it was read out of memory (`p.*`). One that lies in memory has the address of its place, `(&p.items).ptr`. The length of a fixed array is known even when evaluating its receiver takes work. The receiver still runs. For example, `[next(), 2].len` calls `next` once and gives `2:u32`. A place is not read, as only its type is asked for: `b.items.len` and `p.*.len` are one constant, whatever the length, and `table[next()].items.len` calls `next` and loads nothing. Such a call cannot appear in a constant initializer.
+**Members.** `v.len` is N, a `u32` constant, as `sizeof(T)` is ([2.5](#25-pointer-types)): `let n = v.len` makes a `u32`, `i < n` with `i: u32` compares two `u32`s, and `let b: u8 = v.len` is `cannot assign u32 to u8` (cast it, `v.len as u8`). It is no place: `v.len = 7` is `cannot assign to .len: the length of [3]u8 is a constant of its type`, also for an array that lies in memory (`p.items.len = 7`). `v.ptr` is an error: an array held by value is its elements and has no address, also where it was read out of memory (`p.*`). One that lies in memory has the address of its place, `(&p.items).ptr`. The length of a fixed array is known even when evaluating its receiver takes work. The receiver still runs. For example, `[next(), 2].len` calls `next` once and gives `2:u32`. A fill of a constant number has nothing to run and is not written: `[0:u8; 100000].len` is the one constant 100000. A place is not read, as only its type is asked for: `b.items.len` and `p.*.len` are one constant, whatever the length, and `table[next()].items.len` calls `next` and loads nothing. So a length is a constant index wherever its receiver is a variable or a part of one that is not read for it. That is a part that lies in the variable's registers: with `t: (items: [4]u8, n: u32)`, `t.items[t.items.len - 1]` is the last element of the field. It is also a field of what a local pointer points to, which lies there and is not loaded: `p.items[p.items.len - 1]` for a `p: *T`. Any other receiver is computed for what it does, and its length is no constant index: a global, one that holds a call, an element of an array in memory, or a step through a pointer that lies in memory, which is loaded (`p.q.items.len` for a `q: *T` in what `p` points to; with `let q = p.q`, `q.items.len` is a constant again).
 
 **No address.** Since it has none, an array held in registers is not passed where a pointer or a slice is wanted: `sum(v)` with `v: [3]i32` and `sum(r: *[3]i32)` is `cannot assign [3]i32 to *[3]i32`, and `v.sum()` is `the receiver is a [3]i32, which is held in registers and has no address`; for a slice parameter both are the plain message, `receiver: cannot assign [3]u32 to []u32` for `v.total()` with `total(xs: []u32)`. An element loop needs a slice or a pointer (`cannot iterate over [3]u32`), and `==` does not compare arrays. An array literal written with `&` is laid out in memory, so `sum(&[1, 2, 3])` is fine; its elements are the pointer's elements, so `[[1, 2, 3], [4, 5, 6]]` is no `*[3]i32` (`cannot assign [3]i32 to i32`), and a string is one among them only where an element is a byte.
 
@@ -2714,6 +2714,9 @@ func opaque(c: Rgba) -> Rgba {
   return c
 }
 
+type Pixel = (at: u32, c: Rgba)
+func alpha(p: Pixel) -> u8 => p.c[p.c.len - 1]     // the length of a part is a constant too
+
 test "a fixed array is values in registers" {
   let c: Rgba = [30, 60, 90, 0]
   assert gray(c) == 60
@@ -2721,6 +2724,8 @@ test "a fixed array is values in registers" {
   assert c[3] == 0
   assert c.len == 4 && sizeof(Rgba) == 4
   assert [1, 2].len == 2 && [0:u8; 8].len == 8
+  assert alpha((at: 7, c: [1, 2, 3, 4])) == 4
+  assert [0:u8; 100000].len == 100000              // a constant number: nothing is written
 }
 
 type Page = (used: u32, bytes: [4096]u8)
@@ -3534,7 +3539,7 @@ type Color = (r: u8, g: u8, b: u8, a: u8)
 
 <!-- spec:end -->
 
-A struct is held as its fields, in registers, in the order they are declared ([9.3](#93-wasm-type-mapping)); in memory they lie one after another, with no padding ([9.6](#96-structs-and-slices-in-memory)), unless it is declared `extern`, which lays it out as C does ([C Layout](#c-layout-extern)). Its fields keep their positions, so `p.0` is `p.x`. Struct types are structural: two struct types with the same field names and types in the same order are one type, whatever they are called ([2.11](#211-type-names)), and a value of one is never converted to another (`(x: i8, y: i8)` is no `(x: i32, y: i32)`, [9.2](#structural-coercion)): build the other from the fields. A struct is the unnamed tuple of its fields wherever one is wanted: names drop, and are never added ([Structural Coercion](#structural-coercion)). A struct is not compared with `==` ([2.1](#21-unified-value-model)).
+A struct is held as its fields, in registers, in the order they are declared ([9.3](#93-wasm-type-mapping)); in memory they lie one after another, with no padding ([9.6](#96-structs-and-slices-in-memory)), unless it is declared `extern`, which lays it out as C does ([C Layout](#c-layout-extern)). Its fields keep their positions, so `p.0` is `p.x`. A field name is written once: `(x: i32, x: i64)` is `field 'x' is declared twice`, at the second, as nothing would name that field. Struct types are structural: two struct types with the same field names and types in the same order are one type, whatever they are called ([2.11](#211-type-names)), and a value of one is never converted to another (`(x: i8, y: i8)` is no `(x: i32, y: i32)`, [9.2](#structural-coercion)): build the other from the fields. A struct is the unnamed tuple of its fields wherever one is wanted: names drop, and are never added ([Structural Coercion](#structural-coercion)). A struct is not compared with `==` ([2.1](#21-unified-value-model)).
 
 #### Struct Constructors
 
@@ -4399,7 +4404,7 @@ test "a narrower value widens where it meets a wider type" {
 
 <!-- spec:end -->
 
-The conversion is an instruction only when the WebAssembly type changes ([11.1](#111-widening-instructions-implicit)): `u8` → `i64` is `i64.extend_i32_u`, `f32` → `f64` is `f64.promote_f32`, and `u8` → `u32` is nothing, since every integer of 32 bits or fewer is a wasm `i32`. An operator works in the type its own operands meet at, whatever type its result is then given: a value is widened before an operation only by the other operand. With `a: u8`, `a + 1` is a `u8` sum that wraps at 256, and `a + n` with `n: u32` adds in 32 bits. `let z: u16 = a * 3`, or a `-> u16` body `a * 3`, is a `u8` product widened afterwards: 44 for an `a` of 100. For a `u16` product, widen an operand first, `a:u16 * 3`. Directly after `(` a name and `:` name a field instead ([1.5](#15-literals)), so a sum in parentheses is widened as `((a):u16 + b) / 2` or `(a as u16 + b) / 2`:
+The conversion is an instruction only when the WebAssembly type changes ([11.1](#111-widening-instructions-implicit)): `u8` → `i64` is `i64.extend_i32_u`, `f32` → `f64` is `f64.promote_f32`, and `u8` → `u32` is nothing, since every integer of 32 bits or fewer is a wasm `i32`. A constant with its type that is widened, where it meets a wider type, by a type written after it or by `to`, is one constant of the wider type: `(0.1:f32):f64` and `(0.1:f32) to f64` are both `(f64.const 0.10000000149011612)`, `(5:i32):i64` is `(i64.const 5)`, and `(1.0 + 1.0):f32` returned as an `f64` is `(f64.const 2)`. Arithmetic on floats that have their type is left to run, so `((0.1:f32) + (0.2:f32)):f32` met by an `f64` adds in `f32` and is then widened. An operator works in the type its own operands meet at, whatever type its result is then given: a value is widened before an operation only by the other operand. With `a: u8`, `a + 1` is a `u8` sum that wraps at 256, and `a + n` with `n: u32` adds in 32 bits. `let z: u16 = a * 3`, or a `-> u16` body `a * 3`, is a `u8` product widened afterwards: 44 for an `a` of 100. For a `u16` product, widen an operand first, `a:u16 * 3`. Directly after `(` a name and `:` name a field instead ([1.5](#15-literals)), so a sum in parentheses is widened as `((a):u16 + b) / 2` or `(a as u16 + b) / 2`:
 
 <!-- spec:begin compile -->
 
@@ -4555,7 +4560,7 @@ This is the whole list. Each conversion applies wherever a value meets a declare
 | `*[N]T` | `[]T` | the slice of its N elements; `*mut [N]T` gives a `[]mut T` or a `[]T` ([9.5](#95-array-type-conversions)) |
 | `*[N]T` | `[*]T` | the same address; a `*mut [N]T` gives a `[*]mut T` or a `[*]T` |
 | `*[!]T` | `[*]T` | the same address; a `*[!]T` becomes a `[]T` only explicitly, `cstr(z)` |
-| `[*]T` | `*T` | a pointer to the element it points at |
+| `[*]T` | `*T` | a pointer to the element it points at; a `[*]mut T` gives a `*mut T` or a `*T`, and a `[*]T` only a `*T`, as `mut` never comes back |
 | `([*]T, u32)`, `(*[N]T, u32)` | `[]T` | a pointer and a length make a slice ([9.4](#94-slice-construction)); with a `[*]mut T` or a `*mut [N]T` first, a `[]mut T` too |
 | `*T`, `[]T` | `?*T`, `?[]T` | the same bits: a plain pointer is never 0, so never none (a `[]T` at address 0, an empty `(0, 0)`, is none, [Optional Types](#optional-types)); any of the conversions above can end in an optional, and drop `mut` on the way: `*[4]u8` → `?[]u8`, `*mut T` → `?*T`, `[]mut T` → `?[]T` |
 | the literal `none` | any optional | none ([Optional Types](#optional-types)) |
@@ -4593,6 +4598,16 @@ func h(p: *mut u32#4) { write(p) }                 // refused: a write could bre
 
 ```errors
 argument 1: cannot assign *mut u32#4 to *mut u32
+```
+
+```ents
+func cell(p: [*]mut u8) -> *mut u8 => p            // as writable as it was
+func seen(p: [*]mut u8) -> *u8 => p                // mut dropped
+func back(p: [*]u8) -> *mut u8 => p                // refused: mut never comes back
+```
+
+```errors
+cannot assign [*]u8 to *mut u8
 ```
 
 <!-- spec:end -->
@@ -5266,7 +5281,7 @@ test "a cast of a constant is a constant wherever one is wanted" {
 What a cast refuses:
 
 - **To `bool`.** A bool is 0 or 1, and cutting a number down to a bit doesn't make one: write the comparison (`x != 0`). A pointer compares as its address, `(p as u32) != 0`, and an optional one with none, `p != none`. A bool casts to a number, and to itself.
-- **Several values to or from one.** A pointer to a fixed array can supply the length of a slice with `as`, just as it can implicitly. A slice, a struct, a tuple and a fixed array held by value are several values. They are cast only to a type they convert to implicitly and are held the same way as (`s as []u8` for a `[]mut u8`); otherwise use `.ptr`, `.len` or the fields (`cannot cast []u8 to [*]u8`, `cannot cast P to Q`).
+- **Several values to or from one.** A pointer to a fixed array can supply the length of a slice with `as`, just as it can implicitly. A slice, a struct, a tuple and a fixed array held by value are several values. They are cast only to a type they convert to implicitly and are held the same way as (`s as []u8` for a `[]mut u8`); otherwise use `.ptr`, `.len` or the fields (`cannot cast []u8 to [*]u8`, `cannot cast P to Q`). The parts of a struct, a tuple or an array stay as they are, as where the value is assigned: `a as (u16, u16)` for a `(u8, u8)` is `cannot cast (u8, u8) to (u16, u16)`, and `v as [2]u16` for a `[2]u8` is refused the same way.
 - **An optional slice or pointer to its plain form.** It may be none: `cannot cast ?[]u8 to []u8: it may be none — resolve it with 'if let' or '??' first`. An optional pointer may be none too, so it casts to no plain pointer: `p as *u32` with `p: ?*u32` is `cannot cast ?*u32 to *u32: it may be none — resolve it with 'if let' or '??' first`. It casts to another optional pointer of its kind, and to no number and from none: whether it is none is part of it ([Optional Types](#optional-types)), so `p as u32` is `cannot cast ?*u32 to u32: it may be none`, and a number casts to a plain pointer only, `x as *u32`, which then widens. An optional slice casts to no number (`cannot cast ?[]u8 to u32`).
 - **Between a pointer and a float.** An address is no float: `p as f32` is `cannot cast *u8 to f32: an address is no float — cast through u32, (p as u32) to f32`, and the same for a float to a pointer.
 - **A function's name** to a number or an address: a function has no run-time value ([Function Types and Pointers](#function-types-and-pointers)).
@@ -5511,7 +5526,7 @@ A function is one wasm function, and every engine takes a wasm function of at mo
 - The parameters of a function are at most 1000 registers, and so are its results; so are those of an imported function and of a function type wherever it is written. It is said at the parameter or the result that goes over.
 - A nested function's parameters count, after its own, the registers of each variable it captures, and its results, after its own, the registers of each variable it writes ([Nested Functions](#nested-functions)). Going over is said at its name: `the parameters are 1001 registers with the variables 'g' captures, more than the 1000 a wasm function takes — pass a large value by pointer`, and `the results are 1001 registers with the variables 'h' writes, more than the 1000 a wasm function gives back — give a large value back through a pointer`. An instance of a generic given functions that capture counts the same way the variables it takes for them, after its own parameters and results ([8.6](#86-comptime-function-parameters)), and going over is said at the call that asks for the instance: `the parameters are 1001 registers with the variables the functions given capture, more than the 1000 a wasm function takes — pass a large value by pointer, in apply(k = ask.plus)`, and `the results are N registers with the variables the functions given write, more than the 1000 a wasm function gives back — give a large value back through a pointer, in <the instance>`.
 - The value an `if`, an `if let` or a `??` gives is at most 1000 registers: it is the results of a wasm block.
-- A function needs at most 50000 registers in all: those of its parameters and of its variables (what a `let`, a `for` or an `if let` binds), and those of each value its code computes. Each expression counts its registers, one at least, as often as its code is written out: a fill `[x; N]` writes `x` out N times and a deferred call is written at the end of its block and at each `return`, `break` and `continue` after it. What a `let` is given is computed into its variables, which are counted once: `let x: [49998]u8 = [0; 49998]` fits. A literal is its elements, of which the constant ones are data where the literal is laid out in memory; and a place read only in part, written, or copied as bytes to another place in memory ([11.4](#114-memory-access)), is not computed: `p.*` in `p.*[3]`, `p.*.len` and `p.* = v`, both sides of `p.* = q.*`, `rect` and `rect.origin` in `rect.origin.x`. Nor is a literal of one byte that is written to memory as one `memory.fill`: `p.* = [0; 60000]` fits, and `p.* = [1:u32; 60000]` does not. Nor are the name of a function that is called, a type argument and the count of a fill. A value computes about as much code as it has registers, so this keeps the body within its limit as well. Going over is one error, at the value or variable that goes over, and none is said of a function with an error of its own. A test is a function of its own here, and so is each instance of a generic.
+- A function needs at most 50000 registers in all: those of its parameters and of its variables (what a `let`, a `for` or an `if let` binds), and those of each value its code computes. Each expression counts its registers, one at least, as often as its code is written out: a fill `[x; N]` writes `x` out N times and a deferred call is written at the end of its block and at each `return`, `break` and `continue` after it. What a `let` is given is computed into its variables, which are counted once: `let x: [49998]u8 = [0; 49998]` fits. A literal is its elements, of which the constant ones are data where the literal is laid out in memory; and a place read only in part, written, or copied as bytes to another place in memory ([11.4](#114-memory-access)), is not computed: `p.*` in `p.*[3]`, `p.*.len` and `p.* = v`, both sides of `p.* = q.*`, `rect` and `rect.origin` in `rect.origin.x`. Nor is a literal of one byte that is written to memory as one `memory.fill`: `p.* = [0; 60000]` fits, and `p.* = [1:u32; 60000]` does not. Nor are the name of a function that is called, a type argument and the count of a fill. Nor is a fill of a constant number of which only the length is taken: `[0:u8; 100000].len` is one constant, and the fill is not written ([2.4](#24-fixed-arrays-value-type)); any other literal that is measured is computed, and counts. A value computes about as much code as it has registers, so this keeps the body within its limit as well. Going over is one error, at the value or variable that goes over, and none is said of a function with an error of its own. A test is a function of its own here, and so is each instance of a generic.
 
 A literal laid out in memory is as many bytes as its type says, whatever it takes to write: `[1:u8; 4000000000]` is 4 GB. A module holds the bytes of each of its literals up to the last that is not zero, as one data segment, and a mutable cell in a literal (`mut 7`) is a segment of its own in each copy of a repeat, where zeros are none ([9.0](#90-data-layout)). A literal that is over a limit by itself is an error where it is written. All of a program's data together is counted where the program is built (`encantis compile`, `test`, `wasm`), not by `encantis check`: more than a limit is an error at the literal that goes over. What the error says is the least there can be, as equal bytes in two constant literals are there once. An array of pointers to cells is the cells and one segment more, the pointers. Below these limits the compiler can still run out: it writes the module as text, with a byte that is no printable character as three, in one string of at most 2147483647 characters, and wabt, which assembles it, has 2 GiB for the text and what it makes of it, which takes about 200 MB of such bytes. Both are errors that say so. Load larger data at run time.
 
@@ -5678,7 +5693,7 @@ cannot assign RopeId to u32
 
 <!-- spec:end -->
 
-**A brand is compared, never computed with.** It compares with a value of its own brand or an untyped constant, with the comparisons of the type it is of (all six for a number, `==` and `!=` for a pointer, [4.3](#43-comparison-operators)), and the result is a `bool`. Nothing else applies to it: no arithmetic, no bitwise operator, no shift, no `-`, `~` or `!`, no `+=`, and no count for a loop (`for i in r`). What is computed is computed with the number and made a brand again: `(r as u32 + 1) as RopeId`. `r + 1` for a `Slot = brand u32#8` could be 8, which is no `Slot`, and that `as` is where the program says it is one. Compared with a typed value of another type, or of another brand, it is an error that says how to make one of the other. A constant it is compared with is one of the type it is of: `r == -1` and `r == 1.5` are errors for a `RopeId`.
+**A brand is compared, never computed with.** It compares with a value of its own brand or an untyped constant, with the comparisons of the type it is of (all six for a number, `==` and `!=` for a pointer, [4.3](#43-comparison-operators)), and the result is a `bool`. `min` and `max` compare, so they take two values of one brand of a number, or one and an untyped constant, and give the brand: `max(r, s)` of two `RopeId`s is a `RopeId` (of a brand of anything else they are refused, `max cannot be applied to Flag: it is a brand of bool, which is no number`). Nothing else applies to it: no arithmetic, no bitwise operator, no shift, no `-`, `~` or `!`, no `+=`, and no count for a loop (`for i in r`). What is computed is computed with the number and made a brand again: `(r as u32 + 1) as RopeId`. `r + 1` for a `Slot = brand u32#8` could be 8, which is no `Slot`, and that `as` is where the program says it is one. Compared with a typed value of another type, or of another brand, it is an error that says how to make one of the other. A constant it is compared with is one of the type it is of: `r == -1` and `r == 1.5` are errors for a `RopeId`.
 
 Nor is a brand an operand of a builtin, but `min` and `max`, which compare: of values of one brand, or of one and constants, they are that brand. `clz(r)`, `popcnt(r)`, `abs(x)` and `sqrt(x)` of a brand are errors. On the right of a compound assignment it computes with nothing either: `n <<= r` and `p += r` are errors, as `n = n << r` is.
 
@@ -8117,7 +8132,7 @@ func trailing() -> (x: u32) { 42 }
 
 <!-- spec:end -->
 
-**Returning tuples.** Both `return (a, b)` and `return (q: a, r: b)` give the two fields. A literal with names supplies fields by name ([2.8](#struct-constructors)), including in a branch of an `if`. Otherwise several results are filled by position, whatever the value's own fields are called. The same rules apply to an expression body. In `swapped` below, `split`'s first field goes to `lo` and its second to `hi`.
+**Returning tuples.** Both `return (a, b)` and `return (q: a, r: b)` give the two fields. A literal with names supplies fields by name ([2.8](#struct-constructors)), including in a branch of an `if`. Otherwise several results are filled by position, whatever the value's own fields are called. One result that is a struct is that struct, as a variable of its type is: a function `-> ((p: u8, q: u8))` returns no `(x: u8, y: u8)` (`cannot assign (x: u8, y: u8) to (p: u8, q: u8)`). The same rules apply to an expression body. In `swapped` below, `split`'s first field goes to `lo` and its second to `hi`.
 
 <!-- spec:begin compile -->
 
@@ -16256,7 +16271,7 @@ A struct, tuple or fixed array value that already exists is never converted (typ
 
 A literal is different: its elements convert one by one, as any value meets a declared type, by name where it names them. So `(x: n, y: n)` with `n: i32` is a `Wide`, and `(y: 2, x: 1)` is a `BigPoint` with an `x` of 1.
 
-Names drop: a struct is the unnamed tuple of the same parts wherever one is wanted, as a pattern by position takes it apart. A `(dx: i32, dy: i32)` is a `(i32, i32)` as a variable's value, an argument, a returned value, a part of a pattern being assigned and an operand of `as`, and where it meets a `(i32, i32)` as the other branch of an `if`, the two meet as the unnamed tuple. Its parts stay as they are: `p as (i32, i32)` with `p: (x: i8, y: i8)` is refused, as converting the parts is no dropping of names (write `(p.x, p.y)`). Names drop for values only, never in memory: through a pointer, a slice or a many-pointer nothing converts (above), so a `[]Pt` is no `[](i32, i32)`, a `*Pt` no `*(i32, i32)`, and a range of `(i32, i32)`s copies no `[]Pt`. A tuple literal is no value of an unnamed tuple type either: it takes a struct's fields by position, so `if c { mk(a) } else { (a, a) }` is a `Pt`, also with typed parts, `(5:i32, 6:i32)`. Names are never added: a `(i32, i32)` is no `(dx: i32, dy: i32)`, and two structs of other names stay apart (`(a: i32, b: i32)` is no `(dx: i32, dy: i32)`). The registers are the same, so nothing is emitted.
+Names drop: a struct is the unnamed tuple of the same parts wherever one is wanted, as a pattern by position takes it apart. A `(dx: i32, dy: i32)` is a `(i32, i32)` as a variable's value, an argument, a returned value, a part of a pattern being assigned and an operand of `as`, and where it meets a `(i32, i32)` as the other branch of an `if`, the two meet as the unnamed tuple. They drop in the elements of an array held by value as in the fields of a struct: a `[2](dx: i32, dy: i32)` is a `[2](i32, i32)`. Its parts stay as they are: `p as (i32, i32)` with `p: (x: i8, y: i8)` is refused, as converting the parts is no dropping of names (write `(p.x, p.y)`). Names drop for values only, never in memory: through a pointer, a slice or a many-pointer nothing converts (above), so a `[]Pt` is no `[](i32, i32)`, a `*Pt` no `*(i32, i32)`, and a range of `(i32, i32)`s copies no `[]Pt`. A tuple literal is no value of an unnamed tuple type either: it takes a struct's fields by position, so `if c { mk(a) } else { (a, a) }` is a `Pt`, also with typed parts, `(5:i32, 6:i32)`. Names are never added: a `(i32, i32)` is no `(dx: i32, dy: i32)`, and two structs of other names stay apart (`(a: i32, b: i32)` is no `(dx: i32, dy: i32)`). The registers are the same, so nothing is emitted.
 
 <!-- spec:begin compile -->
 
@@ -16267,8 +16282,13 @@ func step(k: u32) -> Step => if k == 0 { Step(1, 0) } else { Step(0, 1) }
 func pair(c: bool) -> (i32, i32) => if c { step(0) } else { (5, 6) }
 func joined(c: bool) -> i32 => (if c { step(1) } else { (5:i32, 6:i32) }).dy   // a literal takes Step's names
 func sum(t: (i32, i32)) -> i32 => t.0 + t.1
+func rows(v: [2]Step) -> i32 {
+  let w: [2](i32, i32) = v
+  return w[1].1 + (v as [2](i32, i32))[0].0
+}
 
 test "a struct passes for the unnamed tuple of its parts" {
+  assert rows([step(0), step(1)]) == 2
   let t: (i32, i32) = step(1)
   assert t.1 == 1
   assert sum(step(0)) == 1

@@ -918,6 +918,47 @@ elements have different types: []u8 and int(0)
 elements have different types: *u8 and i32
 ```
 
+A constant with its type, widened, is one constant of the wider type, whether it is widened by a type written after it, by a `to`, or where it meets a wider type (#881, #890). Widening an `f32` constant is exact, so nothing is left to run. Arithmetic on floats that have their type is not folded: it runs, and its result is widened.
+
+```ents
+export func a() -> f64 => (0.1:f32):f64
+export func b() -> f64 => (0.1:f32) to f64
+export func c() -> i64 => (5:i32):i64
+export func d(x: f32) -> f64 => (x):f64
+export func met() -> f64 => (1.0 + 1.0):f32
+export func stored() -> f64 {
+  let x: f64 = (-(0.5 + 0.25)):f32
+  return x
+}
+export func runs() -> f64 => ((0.1:f32) + (0.2:f32)):f32
+```
+
+```wat
+(func $a (result f64)
+  (f64.const 0.10000000149011612)
+)
+(func $met (result f64)
+  (f64.const 2)
+)
+(func $stored (result f64)
+  (local $x f64)
+  (local.set $x (f64.const -0.75))
+  (local.get $x)
+)
+(func $runs (result f64)
+  (f64.promote_f32 (f32.add (f32.const 0.10000000149011612) (f32.const 0.20000000298023224)))
+)
+(func $b (result f64)
+  (f64.const 0.10000000149011612)
+)
+(func $c (result i64)
+  (i64.const 5)
+)
+(func $d (param $x f32) (result f64)
+  (f64.promote_f32 (local.get $x))
+)
+```
+
 ## Destructuring
 
 A named part of a pattern names a field of the value, in an assignment through a pattern as in a `let`. A part that names no field would leave its variable as it was.
@@ -1437,6 +1478,47 @@ data table: *[2]Mixed = [(1.5, 2, "x"), (1.0, 300, "y")]
 cannot assign float(1.5) to u64
 cannot assign float(1) to u64
 cannot assign int(300) to u8
+```
+
+A literal may give its first fields by position and the rest by name. It meets its struct as an element of an array and as the value of a branch, as it does in a `let` (#872): an element without a name is the field at its place.
+
+<!-- spec:begin compile -->
+
+```ents
+type T = (x: u32, w: u32)
+
+func element(a: u32) -> u32 {
+  let v: [2]T = [(a, w: a + 1), (w: 4, x: 3)]
+  return v[0].x * 1000 + v[0].w * 100 + v[1].x * 10 + v[1].w
+}
+func branch(c: bool, a: u32) -> u32 {
+  let v: T = if c { (a, w: a + 1) } else { (a + 2, w: a) }
+  return v.x * 10 + v.w
+}
+func result(c: bool, a: u32) -> T => if c { (a, w: a + 1) } else { (w: 1, x: 2) }
+func beside(c: bool, t: T) -> T => if c { (9, w: 8) } else { t }
+
+test "a literal of positions and names, as an element and a branch" {
+  assert element(1) == 1234
+  assert branch(true, 1) == 12 && branch(false, 1) == 31
+  assert result(true, 5).w == 6 && result(false, 5).x == 2
+  assert beside(true, (x: 1, w: 2)).x == 9 && beside(false, (x: 1, w: 2)).w == 2
+}
+```
+
+<!-- spec:end -->
+
+```ents
+type T = (x: u32, w: u32)
+
+func twice(a: u32) -> T {
+  let v: T = (a, x: a)
+  return v
+}
+```
+
+```errors
+T: field 'x' is given twice
 ```
 
 So is an element that is an array, in an array held in registers (`[2][3]u16`): a literal row is checked element by element against the row's element type, wherever the array meets its type, a `let`, an argument or a field.
@@ -2074,6 +2156,47 @@ rows of different lengths: this one has 2 elements and the first 1; give the row
 rows of different lengths: this one has 3 elements and the first 2; give the rows one length, or lay them out as slices, data rows: *[2][]i32 = ...
 ```
 
+## A many-pointer as a pointer
+
+A `[*]T` is a `*T`, the pointer to the element it points at, as writable as it was or less. `mut` never comes back by a conversion: a read-only many-pointer is no `*mut T`, which would be a write through read-only data (#878).
+
+```ents
+memory 1
+data ro = [1:u8, 2]
+func c(p: [*]u8) -> *mut u8 => p
+func o(p: [*]u8) -> ?*mut u8 => p
+test "a write through read-only data" {
+  let w = c(ro)
+  w.* = 9
+  assert ro[0] == 9
+}
+```
+
+```errors
+cannot assign [*]u8 to *mut u8
+cannot assign [*]u8 to ?*mut u8
+```
+
+<!-- spec:begin compile -->
+
+```ents
+memory 1
+data cells = mut [1:u8, 2]
+data ro = [3:u8, 4]
+func first(p: [*]u8) -> *u8 => p
+func cell(p: [*]mut u8) -> *mut u8 => p
+func seen(p: [*]mut u8) -> *u8 => p
+test "as writable as it was, or less" {
+  let w = cell(cells)
+  w.* = 9
+  assert cells[0] == 9
+  assert seen(cells).* == 9
+  assert first(ro).* == 3
+}
+```
+
+<!-- spec:end -->
+
 ## Bounds
 
 An index into a `*[N]T` needs no check when its type proves it's below `N`. Ranges come from `for i in N`, from `&` and `%` with a constant, from `>>` on a fixed-width value, and from the width of `u8` and `u16`.
@@ -2221,6 +2344,223 @@ func put(s: []mut u8, i: u32, v: u8) -> bool {
 func put_buf(i: u32, v: u8) {
   if let p = &buf[i] { p.* = v }
 }
+```
+
+## The length of a fixed array
+
+The `.len` of a fixed array is a constant of its type, and no place: nothing stores it, so nothing is assigned to it (#865). That holds for an array held by value, a part of one, and one that lies in memory.
+
+```ents
+memory 1
+type S = (a: [3]u8, n: u32)
+func by_value(a: [3]u8) -> u32 {
+  a.len = 7
+  return a.len
+}
+func in_memory(p: *mut [3]u8) { p.len = 7 }
+func a_field(s: S, p: *mut S) {
+  s.a.len = 7
+  p.a.len += 1
+}
+func an_address(p: *mut [3]u8, q: [*]mut u8) { p.ptr = q }
+```
+
+```errors
+cannot assign to .len: the length of [3]u8 is a constant of its type
+cannot assign to .len: the length of *mut [3]u8 is a constant of its type
+cannot assign to .len: the length of [3]u8 is a constant of its type
+cannot assign to .len: the length of [3]u8 is a constant of its type
+cannot assign to .ptr: the address of *mut [3]u8 is where it lies, and is not stored
+```
+
+The two parts of a slice are places, and so is a field a struct calls `len`.
+
+```ents
+memory 1
+type V = (ptr: [*]mut u8, len: u32)
+func parts(s: []mut u8, q: [*]mut u8, v: V, p: *mut V) -> u32 {
+  s.ptr = q
+  s.len = 1
+  v.len = 2
+  p.len = 3
+  return s.len + v.len
+}
+```
+
+An index computed from the length is a constant index, for a variable and for a part of one that lies in its registers (#875).
+
+<!-- spec:begin compile -->
+
+```ents
+type T = (a: [4]u8, n: u32)
+type U = (t: T, rows: [2][3]u8)
+
+export func f(a: [4]u8) -> u8 => a[a.len - 1]
+export func g(t: T) -> u8 => t.a[t.a.len - 1]
+func h(u: U) -> u8 => u.t.a[u.t.a.len - 1] + u.rows[u.rows.len - 1][u.rows[1].len - 1]
+func k(t: (T, u8)) -> u8 => t.0.a[t.0.a.len - 1]
+func grouped(t: T) -> u8 => t.a[((t).a).len - 1]
+
+test "the last element of a field" {
+  let t: T = (a: [5, 6, 7, 8], n: 0)
+  assert f(t.a) == 8 && g(t) == 8 && grouped(t) == 8
+  assert h((t: t, rows: [[1, 2, 3], [4, 5, 6]])) == 8 + 6
+  assert k((t, 1)) == 8
+}
+```
+
+```wat
+(func $g (param $t_a_0 i32) (param $t_a_1 i32) (param $t_a_2 i32) (param $t_a_3 i32) (param $t_n i32) (result i32)
+  (local.get $t_a_3)
+)
+```
+
+<!-- spec:end -->
+
+A place is not read for its length, as only its type is asked for. So the length is a constant index for more than a variable and its parts in registers (#884): for a field of what a local pointer points to, which lies there and is not loaded. A global's length is still none (the rest of #884).
+
+<!-- spec:begin compile -->
+
+```ents
+memory 1
+type T = (a: [4]u8, n: u32)
+type U = (t: T, rows: [2][3]u8)
+
+data t = (a: [9:u8, 8, 7, 6], n: 0:u32)
+data u = (t: (a: [9:u8, 8, 7, 6], n: 0:u32), rows: [[1:u8, 2, 3], [4, 5, 6]])
+
+func array(p: *[4]u8) -> u8 => p[p.len - 1]
+func field(p: *T) -> u8 => p.a[p.a.len - 1]
+func nested(p: *U) -> u8 => p.t.a[(p).t.a.len - 1]
+func in_registers(v: [2][3]u8) -> u8 => v[1][v[0:u32].len - 1]
+func a_local(p: *U) -> u8 {
+  let q = &p.t
+  return q.a[q.a.len - 1]
+}
+
+test "the last element, through a pointer" {
+  assert array(&t.a) == 6 && field(t) == 6 && nested(u) == 6 && a_local(u) == 6
+  assert in_registers([[1, 2, 3], [4, 5, 6]]) == 6
+}
+```
+
+<!-- spec:end -->
+
+Any other receiver is computed for what it does, and its length is no constant index. One that holds a call is computed for the call, once. A step through a pointer that lies in memory loads that pointer, which traps where it is not in memory, so the load stays, also where the length is an operand.
+
+```ents
+memory 1
+type T = (a: [4]u8, n: u32)
+type U = (q: *T)
+export func loaded(p: *U) -> u32 => p.q.a.len + 1
+export func fields(p: *T) -> u32 => p.a.len + 1
+```
+
+```wat
+(func $loaded (param $p i32) (result i32)
+  (i32.add (block (result i32) (i32.load (local.get $p))
+  (drop) (i32.const 4)) (i32.const 1))
+)
+(func $fields (param $p i32) (result i32)
+  (i32.add (i32.const 4) (i32.const 1))
+)
+```
+
+<!-- spec:begin compile -->
+
+```ents
+memory 1
+type T = (a: [4]u8, n: u32)
+data table = [(a: [1:u8, 2, 3, 4], n: 0:u32), (a: [5:u8, 6, 7, 8], n: 0:u32)]
+global calls: u32 = 0
+func pick() -> *T {
+  calls += 1
+  return &table[0]
+}
+func measured() -> u32 => pick().a.len
+
+test "the call of a receiver runs once" {
+  assert measured() == 4 && calls == 1
+}
+```
+
+<!-- spec:end -->
+
+```ents
+memory 1
+type T = (a: [4]u8, n: u32)
+type U = (q: *T)
+data table = [(a: [1:u8, 2, 3, 4], n: 0:u32), (a: [5:u8, 6, 7, 8], n: 0:u32)]
+func pick() -> *T => &table[0]
+func last() -> u8 => pick().a[pick().a.len - 1]
+func through(p: *U) -> u8 => p.q.a[p.q.a.len - 1]
+func picked(i: u32#2) -> u8 => table[i].a[table[i].a.len - 1]
+func sized(s: [][2]u8) -> u32 => sizeof([s[0].len]u8)
+```
+
+```errors
+runtime index on *[4]u8 requires 'if let' or '??'
+runtime index on *[4]u8 requires 'if let' or '??'
+runtime index on *[4]u8 requires 'if let' or '??'
+array length must be a compile-time constant
+```
+
+No constant of the module names a global, its length either.
+
+```ents
+memory 1
+type T = (a: [4]u8, n: u32)
+global x: [3]u8 = [1, 2, 3]
+global n: u32 = x.len
+def width = x.len
+```
+
+```errors
+global initializer must be a compile-time constant
+def value must be a compile-time constant
+```
+
+The receiver of `.len` runs, and what it computes counts toward the 50000 registers of its function. A fill of a constant number has nothing to run: it is not written, its length is one constant, and it counts for nothing (#869). Any other literal is computed, and counts as often as it is written out.
+
+```ents
+import "env" "next" func next() -> u8
+export func constants() -> u32 => [0:u8; 100000].len
+export func calls() -> u32 => [next(), 2].len
+```
+
+```wat
+(func $constants (result i32)
+  (i32.const 100000)
+)
+(func $calls (result i32)
+  (block (result i32) (call $next)
+  (drop) (i32.const 2))
+)
+```
+
+```ents
+import "env" "next" func next() -> u8
+export func calls() -> u32 => [next(); 100000].len
+```
+
+```errors
+function 'calls' needs more than 50000 registers
+```
+
+```ents
+export func reads(x: u8) -> u32 => [x; 100000].len
+```
+
+```errors
+function 'reads' needs more than 50000 registers
+```
+
+```ents
+export func nested() -> u32 => [[0:u8, 1]; 100000].len
+```
+
+```errors
+function 'nested' needs more than 50000 registers
 ```
 
 ## Nested arrays
@@ -3180,6 +3520,391 @@ func h(a: f64) -> f64 {
 ```errors
 cannot assign f64 to (v: f64)
 cannot assign (v: f64) to f64
+```
+
+## Struct types by their names
+
+A field name is written once in a struct type, as in a literal: nothing would name the second field (#866).
+
+```ents
+type P = (x: i32, x: i64)
+export func f(p: P) -> i64 => p.x
+```
+
+```errors
+field 'x' is declared twice
+```
+
+```ents
+func f(p: *(x: i32, y: i32, x: i32)) -> i32 => p.y
+func g() -> i32 => (x: 1, x: 2).x
+```
+
+```errors
+field 'x' is declared twice
+field 'x' is given twice
+```
+
+Two struct types are one type when they have the same field names and types in the same order, and a value of one is never taken for another. Names drop only toward the unnamed tuple. One result that is a struct is held to that, as a variable or a parameter of the type is (#871); several results are filled by position, whatever the value's fields are called.
+
+```ents
+type A = (x: u8, y: u8)
+
+func take(b: (p: u8, q: u8)) -> u8 => b.p
+func a(v: (x: u8, y: u8)) -> ((p: u8, q: u8)) => v
+func b(v: A) -> ((p: u8, q: u8)) { return v }
+func c(v: A) -> u8 {
+  let w: (p: u8, q: u8) = v
+  return take(v)
+}
+```
+
+```errors
+cannot assign (x: u8, y: u8) to (p: u8, q: u8)
+cannot assign A to (p: u8, q: u8)
+cannot assign A to (p: u8, q: u8)
+argument 1: cannot assign A to (p: u8, q: u8)
+```
+
+<!-- spec:begin compile -->
+
+```ents
+type A = (x: u8, y: u8)
+
+func results(v: A) -> (p: u8, q: u8) => v           // several results, by position
+func literal() -> ((p: u8, q: u8)) => (1, 2)        // a literal, by position
+func named() -> ((p: u8, q: u8)) => (q: 2, p: 1)    // a literal, by name
+func same(v: (p: u8, q: u8)) -> ((p: u8, q: u8)) => v
+func unnamed(v: A) -> ((u8, u8)) => v               // names drop
+
+test "one struct result and several results" {
+  let v: A = (x: 1, y: 2)
+  assert results(v).q == 2
+  assert literal().p == 1 && named().q == 2
+  assert same((p: 3, q: 4)).q == 4
+  assert unnamed(v).1 == 2
+}
+```
+
+<!-- spec:end -->
+
+## Casts of values held by value
+
+A struct, a tuple and a fixed array held by value are cast only to a type they convert to implicitly and are held the same way as. Their parts stay as they are, as where the value is assigned: a part is not widened by `as` (#868).
+
+```ents
+memory 1
+func a(p: (u8, u8)) -> u16 => (p as (u16, u16)).0
+func b(v: [2]u8) -> u16 => (v as [2]u16)[0]
+func c(p: ([2]u8, u8)) -> u16 => (p as ([2]u16, u8)).0[0]
+func d(p: (x: i8, y: i8)) -> i32 => (p as (i32, i32)).0
+func e(p: (*mut u8, u32)) -> u32 => (p as (*u8, u32)).1
+```
+
+```errors
+cannot cast (u8, u8) to (u16, u16)
+cannot cast [2]u8 to [2]u16
+cannot cast ([2]u8, u8) to ([2]u16, u8)
+cannot cast (x: i8, y: i8) to (i32, i32)
+cannot cast (*mut u8, u32) to (*u8, u32)
+```
+
+Names drop, in the elements of an array too, a range is nothing in a register, and a struct is a struct of the same fields under another name.
+
+<!-- spec:begin compile -->
+
+```ents
+type P = (x: i32, y: i32)
+type Q = (x: i32, y: i32)
+
+func names(p: (dx: i32, dy: i32)) -> i32 => (p as (i32, i32)).0
+func same(p: P) -> i32 => (p as Q).y
+func ranged(p: (u32#4, u8)) -> u32 => (p as (u32, u8)).0
+func elements(v: [2]u8#4) -> u8 => (v as [2]u8)[1]
+func points(v: [2]P) -> i32 => (v as [2](i32, i32))[1].0
+func assigned(v: [2][2]P) -> i32 {
+  let w: [2][2](i32, i32) = v
+  return w[1][0].1
+}
+
+test "casts that keep every part" {
+  assert names((dx: 3, dy: 4)) == 3
+  assert same((x: 1, y: 2)) == 2
+  assert ranged((3, 9)) == 3
+  assert elements([1, 2]) == 2
+  assert points([(1, 2), (3, 4)]) == 3
+  assert assigned([[(1, 2), (3, 4)], [(5, 6), (7, 8)]]) == 6
+}
+```
+
+<!-- spec:end -->
+
+## A literal after & is a write
+
+A literal after `&` that has a computed part is stored into its one cell each time it runs. That is a write to memory, and a fact about what lies in memory ends at it, for all of the literal: no part of it reads through a fact made before it (#900, #903). Here the second turn of the loop would read past `buf`: `q` is then the literal's cell, and the literal stores 2003 into it after the assert.
+
+```ents
+export memory
+data buf = mut [0:u8; 12]
+
+func c(x: u32) -> u8 {
+  let q: *[2]u32 = &[0:u32, 3]
+  let total: u8 = 0
+  for i in 2 {
+    assert q[0] < 12
+    let p: *[2]u32 = &[x, 3]
+    total += buf[q[0]]
+    q = p
+    x += 2000
+  }
+  return total
+}
+func tuple(x: u32) -> u8 {
+  let q = &(0:u32, 3:u32)
+  assert q.0 < 12
+  let p = &(x, 3:u32)
+  return buf[q.0]
+}
+func inside(q: *[2]u32, x: u32) -> u8 {
+  assert q[0] < 12
+  let p: *[2]u32 = &[x, buf[q[0]] as u32]   // x is stored before the second part is read
+  return 0
+}
+func repeated(q: *[2]u32, x: u32) -> u32 {
+  assert q[0] < 12
+  let p = &[buf[q[0]] as u32 + x; 2]
+  return p[0]
+}
+func cancelled(q: *[2]u32, x: u32) -> u32 => buf[q[0] + (&[x, 3])[0..1].len - q[0]] as u32
+func condition(q: *[2]u32, x: u32) -> u8 {
+  assert q[0] < 12
+  if (&[x, 3])[0] > 0 { return buf[q[0]] }
+  return 0
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??'
+runtime index on *mut [12]u8 requires 'if let' or '??'
+runtime index on *mut [12]u8 requires 'if let' or '??'
+runtime index on *mut [12]u8 requires 'if let' or '??'
+runtime index on *mut [12]u8 requires 'if let' or '??'
+runtime index on *mut [12]u8 requires 'if let' or '??'
+```
+
+A literal of numbers written out is laid out when the program is compiled, and writes nothing when it runs.
+
+<!-- spec:begin compile -->
+
+```ents
+export memory
+data buf = mut [5:u8; 12]
+func kept() -> u8 {
+  let q: *[2]u32 = &[0:u32, 3]
+  assert q[0] < 12
+  let p: *[2]u32 = &[1:u32, 3]
+  let s = &(2:u32, -3:i32)
+  return buf[q[0]] + (p[0] + s.0) as u8
+}
+
+test "a literal of constants ends no fact" {
+  assert kept() == 8
+}
+```
+
+<!-- spec:end -->
+
+## A receiver with no type of its own
+
+A method call's receiver is the first argument of the call it stands for, and is refused as that argument is (#899).
+
+```ents
+func twice(n: u32) -> u32 => n * 2
+export func h() -> u32 => none.twice()
+export func k() -> u32 => twice(none)
+```
+
+```errors
+argument 1: cannot assign none to u32: only an optional (?*T, ?[]T) has a none
+argument 1: cannot assign none to u32: only an optional (?*T, ?[]T) has a none
+```
+
+## Brands: min and max, and literals inside literals
+
+`min` and `max` compare, so they take two values of one brand of a number, or one and an untyped constant, and give the brand (#897).
+
+<!-- spec:begin compile -->
+
+```ents
+type RopeId = brand u32
+type Small = brand u8#8
+type Level = brand i16
+type Wide = brand u64
+type Temp = brand f32
+
+func a(r: RopeId, s: RopeId) -> RopeId => max(r, s)
+func b(r: Small, s: Small) -> Small => min(r, s)
+func c(r: Level) -> Level => max(r, -3)
+func d(r: Wide, s: Wide) -> Wide => r.min(s)
+func e(r: Temp, s: Temp) -> Temp => max(r, s)
+
+test "min and max of brands" {
+  assert a(3 as RopeId, 9 as RopeId) == 9
+  assert b(3 as Small, 5 as Small) == 3
+  assert c(-7 as Level) == -3 && c(4 as Level) == 4
+  assert d((5000000000:u64) as Wide, 7 as Wide) == 7
+  assert e((1.5:f32) as Temp, (-2.0:f32) as Temp) == 1.5
+}
+```
+
+<!-- spec:end -->
+
+```ents
+memory 1
+type Flag = brand bool
+type Pair = brand (a: u32, b: u32)
+type Ptr = brand *u8
+enum E { A, B }
+type Kind = brand E
+type RopeId = brand u32
+type Other = brand u32
+func a(r: Flag, s: Flag) -> Flag => max(r, s)
+func b(r: Pair, s: Pair) -> Pair => max(r, s)
+func c(r: Ptr, s: Ptr) -> Ptr => min(r, s)
+func d(r: Kind, s: Kind) -> Kind => min(r, s)
+func e(r: RopeId, s: Other) -> RopeId => min(r, s)
+func f(r: RopeId, s: u32) -> RopeId => min(r, s)
+```
+
+```errors
+max cannot be applied to Flag: it is a brand of bool, which is no number
+max cannot be applied to Pair: it is a brand of (a: u32, b: u32), which is no number
+min cannot be applied to Ptr: it is a brand of *u8, which is no number
+min cannot be applied to Kind: it is a brand of E, which is no number
+min cannot be applied to RopeId and Other: a brand compares with its own brand or a constant
+min cannot be applied to RopeId and u32: a brand compares with its own brand or a constant
+```
+
+A literal meets a brand inside a larger literal as it does alone (#898): `true` and `false` are values of a brand of `bool`, and a tuple or an array written out is a value of a brand only where each part is an untyped constant.
+
+<!-- spec:begin compile -->
+
+```ents
+type Flag = brand bool
+type Id = brand u32
+type Pair = brand (a: u32, b: u32)
+type Holds = (p: Pair, n: u32)
+type Row = (on: Flag, id: Id)
+
+func f() -> u32 {
+  let q: (Flag, u32) = (true, 1)
+  let r: Row = (on: false, id: 7)
+  let v: [2]Flag = [true, false]
+  let h: Holds = ((1, 2), 3)
+  let t: [2]Row = [(true, 1), (on: false, id: 2)]
+  return (if q.0 == true { 1 } else { 0 }) + (if r.on == false { 10 } else { 0 }) + (if v[1] == false { 100 } else { 0 }) + (h.p as (a: u32, b: u32)).b * 1000 + (if t[0].on == true { 10000 } else { 0 })
+}
+
+test "brands in larger literals" {
+  assert f() == 12111
+}
+```
+
+<!-- spec:end -->
+
+```ents
+type Pair = brand (a: u32, b: u32)
+type Holds = (p: Pair, n: u32)
+func f(a: u32) -> u32 {
+  let j: Holds = ((a, 2), 3)
+  return j.n
+}
+func g(a: u32) -> u32 {
+  let k: [1]Pair = [(a, 2)]
+  return 1
+}
+```
+
+```errors
+cannot assign (u32, int(2)) to Pair: a brand is made from typed values with as, (…) as Pair
+cannot assign (u32, int(2)) to Pair: a brand is made from typed values with as, (…) as Pair
+```
+
+## An if let chain is on a variable
+
+A chain of `if let`s that names every variant is on one variable. A unit variant's name is a value written out, so a chain on it is an `if` with no `else`, which has no value (#894).
+
+```ents
+enum One { Only }
+export func g() -> u32 => if let Only = Only { 1 }
+
+enum Two { A, B }
+export func h() -> u32 => if let A = A { 1 } elif let B = A { 2 }
+```
+
+```errors
+cannot assign () to u32
+cannot assign () to u32
+```
+
+<!-- spec:begin compile -->
+
+```ents
+enum Two { A, B }
+global g: Two = A
+func of(t: Two) -> u32 => if let A = t { 1 } elif let B = t { 2 }
+func of_global() -> u32 => if let A = g { 1 } elif let B = g { 2 }
+
+test "a chain on a variable names every variant" {
+  assert of(B) == 2 && of_global() == 1
+}
+```
+
+<!-- spec:end -->
+
+## No more wasm than the value needs
+
+A memory is exported under the empty name as under any other (#892).
+
+```ents
+export "" memory 1
+export func f() {}
+```
+
+```wat
+(memory (export "") 1)
+```
+
+A constant shift count of 64 bits is one constant of the operand's width (#893). A bool is 0 or 1, so it is that number in an `i8` as it stands, and a constant bool converted to a float is a constant (#896).
+
+```ents
+export func rotated(a: u32) -> u32 => a >>> 7:u64
+export func shifted(a: u32) -> u32 => a << 3:u64
+export func b8(b: bool) -> i8 => b to i8
+export func b16(b: bool) -> i16 => b to i16
+export func yes() -> f64 => true to f64
+export func no() -> f32 => false to f32
+```
+
+```wat
+(func $rotated (param $a i32) (result i32)
+  (i32.rotr (local.get $a) (i32.const 7))
+)
+(func $shifted (param $a i32) (result i32)
+  (i32.shl (local.get $a) (i32.const 3))
+)
+(func $b8 (param $b i32) (result i32)
+  (local.get $b)
+)
+(func $b16 (param $b i32) (result i32)
+  (local.get $b)
+)
+(func $yes (result f64)
+  (f64.const 1)
+)
+(func $no (result f32)
+  (f32.const 0)
+)
 ```
 
 ## One error per mistake

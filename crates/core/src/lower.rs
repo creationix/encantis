@@ -249,6 +249,17 @@ struct FuncLower<'a> {
     asserts: bool,
 }
 
+/// Whether an expression written twice makes nothing twice: a variable, a
+/// global or a constant, also converted. Anything else may make a local
+/// where it is written, or count a call.
+fn repeats(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Const(_) => true,
+        ExprKind::Convert(_, a) => repeats(a),
+        _ => false,
+    }
+}
+
 /// Bits and signedness of an integer type narrower than its register.
 fn narrow(program: &Program, ty: TyId) -> Option<(u16, bool)> {
     match *program.types.kind(ty) {
@@ -1141,16 +1152,18 @@ impl<'a> FuncLower<'a> {
     /// An operand of a builtin that computes in `ty`: its own value, and
     /// that value as the builtin takes it, widened where it is narrower.
     fn operand(&mut self, e: &Expr, ty: TyId) -> (Instr, Instr) {
-        let wat = self.kept(e);
         if let ExprKind::Convert(Conversion::Widen, inner) = &e.kind {
-            if self.val_type(inner.ty()) != self.val_type(ty) {
+            // (only what makes nothing where it is written is written
+            // here by itself: anything else is written once, in `e`)
+            if self.val_type(inner.ty()) != self.val_type(ty) && repeats(inner) {
                 let raw = self.kept(inner);
                 // (a plain read is cheaper widened twice than kept)
                 if raw.is_plain_read() {
-                    return (raw, wat);
+                    return (raw, self.kept(e));
                 }
             }
         }
+        let wat = self.kept(e);
         (wat.clone(), wat)
     }
 
@@ -1483,8 +1496,12 @@ impl<'a> FuncLower<'a> {
                         (self.expr(a).0, to_narrow.is_none())
                     } else {
                         // A wider type reads the number: it is in range unless
-                        // a negative one is given an unsigned narrow type
-                        let clean = to_narrow.is_none() || how == Conversion::Widen || (from_signed == to_signed && to_bits >= from_bits);
+                        // a negative one is given an unsigned narrow type, or
+                        // an unsigned one a signed type of its own width
+                        let clean = to_narrow.is_none()
+                            || how == Conversion::Widen
+                            || (from_signed == to_signed && to_bits >= from_bits)
+                            || (!from_signed && to_bits > from_bits);
                         (self.kept(a), clean)
                     }
                 }
@@ -1493,6 +1510,15 @@ impl<'a> FuncLower<'a> {
                 (I64, I64) | (F32, F32) | (F64, F64) => (self.kept(a), true),
                 (F32, F64) => (Instr::op1(Op::F64PromoteF32, self.kept(a)), true),
                 (F64, F32) => (Instr::op1(Op::F32DemoteF64, self.kept(a)), true),
+                // A bool that is written as its constant is the constant
+                // of the float, also where the checker has no constant for
+                // it: an element picked from an array of them
+                (I32, F32 | F64) if from == TyId::BOOL => match (self.kept(a), to_vt) {
+                    (Instr::I32Const(known @ (0 | 1)), F32) => (Instr::F32Const(known as f32), true),
+                    (Instr::I32Const(known @ (0 | 1)), _) => (Instr::F64Const(known as f64), true),
+                    (value, F32) => (Instr::op1(Op::F32ConvertI32U, value), true),
+                    (value, _) => (Instr::op1(Op::F64ConvertI32U, value), true),
+                },
                 (I32, F32) => (Instr::op1(if from_signed { Op::F32ConvertI32S } else { Op::F32ConvertI32U }, self.kept(a)), true),
                 (I32, F64) => (Instr::op1(if from_signed { Op::F64ConvertI32S } else { Op::F64ConvertI32U }, self.kept(a)), true),
                 (I64, F32) => (Instr::op1(if from_signed { Op::F32ConvertI64S } else { Op::F32ConvertI64U }, self.kept(a)), true),

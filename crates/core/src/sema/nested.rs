@@ -67,6 +67,9 @@ pub struct Outer {
     state: Assigned,
     branches: Option<(Assigned, Assigned)>,
     pending: Option<Vec<(LocalId, u32)>>,
+    /// Whether the statement being checked always traps: one that
+    /// declares a function does not trap where the function's body does
+    trapped: bool,
     result: TyId,
     pub cx: FuncCx,
 }
@@ -253,6 +256,7 @@ impl<'a> Checker<'a> {
             state: self.state.replace(Vec::new()),
             branches: self.branches.take(),
             pending: self.pending.take(),
+            trapped: take(&mut self.trapped),
             result: replace(&mut self.result, result),
             cx: replace(&mut self.cx, cx),
         };
@@ -273,6 +277,7 @@ impl<'a> Checker<'a> {
         self.state = outer.state;
         self.branches = outer.branches;
         self.pending = outer.pending;
+        self.trapped = outer.trapped;
         self.result = outer.result;
         let mut cx = replace(&mut self.cx, outer.cx);
         self.funcs[cx.id.0 as usize].takes = std::mem::take(&mut cx.takes);
