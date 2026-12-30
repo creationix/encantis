@@ -2775,6 +2775,69 @@ func a(x: u8) -> u8 {
 }
 ```
 
+## What is written out again
+
+An element that is repeated is written out for each place it goes to, and a deferred call for each way out of its block. It is one expression, so the locals that it keeps its operands in are the same each time.
+
+```ents
+type P = (n: u32, m: u64)
+data cells = mut [3:u32, 3, 3, 3]
+func own(p: *[4]u32) -> *[4]u32 => p
+func smaller(x: u32, y: u32) -> u32 {
+  let l = &[(x + 1).min(y * 2); 3]
+  return l[2]
+}
+func both(x: u32#3, y: u64) -> u64 {
+  let l: *[3]P = &[(n: own(cells)[x..].len, m: (y + 1).min(y * 2)); 3]
+  return l[2].m * 10 + l[1].n as u64
+}
+func rows(x: u32, y: u32) -> u32 {
+  let l = &[[(x + 1).min(y * 2); 2]; 3]
+  return l[2][1]
+}
+inline func placed(x: u32, y: u32) -> u32 {
+  let l = &[(x + 1).min(y * 2); 3]
+  return l[1]
+}
+func twice(x: u32, y: u32) -> u32 => placed(x + 1, y) * 10 + placed(x, y)
+func filled(x: u32#4) -> u32 {
+  let l = &[(if x > 0 { cells[..x] = x + 1
+    x } else { 7 }); 3]
+  return l[2]
+}
+test "a repeated element" {
+  assert smaller(1, 2) == 2 && smaller(5, 1) == 2
+  assert both(1, 5) == 63 && both(2, 0) == 2
+  assert rows(1, 2) == 2 && twice(1, 2) == 32
+  assert filled(2) == 2 && cells[1] == 3 && cells[2] == 3
+}
+```
+
+```ents
+data cells = mut [3:u32, 3, 3, 3]
+global seen: u64 = 0
+func own(p: *[4]u32) -> *[4]u32 => p
+func add(n: u32, m: u64) { seen += n as u64 * 100 + m }
+func f(x: u32#3, y: u64, c: bool) -> u32 {
+  defer add(own(cells)[x..].len, (y + 1).min(y * 2))
+  return 1 when c
+  return 2
+}
+inline func placed(x: u32, y: u64, c: bool) -> u32 {
+  defer add((x + 1).max(x * 3), (y + 1).min(y * 2))
+  if c { return 1 }
+  return 2
+}
+func twice(x: u32, y: u64, c: bool) -> u32 => placed(x, y, c) + placed(x + 1, y, c)
+test "a deferred call at each way out" {
+  assert f(1, 5, true) == 1 && seen == 306
+  assert f(1, 0, false) == 2 && seen == 606
+  seen = 0
+  assert twice(1, 5, true) == 2 && seen == 912
+  assert twice(1, 0, false) == 4 && seen == 1812
+}
+```
+
 ## A literal that is not laid out
 
 An array literal given where a slice or a pointer is wanted is laid out only where the source says so. The error writes the literal out again with the `&` or the `mut`, in full where it is short.

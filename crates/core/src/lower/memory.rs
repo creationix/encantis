@@ -974,7 +974,9 @@ impl FuncLower<'_> {
                 }
                 continue;
             };
-            self.store_value(value.ty(), |_| Instr::I32Const(address.wrapping_add(*offset as i32)), 0, value, &mut body);
+            // (an element that is repeated is written out for each)
+            let at = address.wrapping_add(*offset as i32);
+            self.written_again(value.span, |lower| lower.store_value(value.ty(), |_| Instr::I32Const(at), 0, value, &mut body));
         }
         body.push(Instr::I32Const(address));
         Instr::Seq(1, body)

@@ -366,7 +366,16 @@ impl Gen<'_> {
                 self.of_u32("k", q.0)
             ),
             // A deferred call, which runs where the function is left
-            35 => format!("func df{n}() {{ q[{qi}] {} 1 }}\n  defer df{n}()", self.rng.pick(&["+=", "^="])),
+            35 if self.rng.chance(50) => format!("func df{n}() {{ q[{qi}] {} 1 }}\n  defer df{n}()", self.rng.pick(&["+=", "^="])),
+            // One that keeps its operands, at each of two ways out
+            35 => {
+                let a = self.of_u32("k", q.0);
+                format!(
+                    "func df{n}(k: u32, m: u64) {{ q[{qi}] = {a}\n    acc ^= m }}\n  defer df{n}({}, (acc + 1).min(acc * 2))\n  return acc when x == {}",
+                    self.rng.pick(&["(x + 1).min(x * 2)", "s[..].len", "(x + 1).min(x * 2) + s[..].len"]),
+                    self.rng.range(0, 40),
+                )
+            }
             36 => format!("let r{n}: u32#{} = x & {pm}\n  acc {op} {}", pm + 1, self.wide(&format!("p[r{n}]"), p.0)),
             // An address held in a tuple
             37 => format!(
@@ -375,7 +384,23 @@ impl Gen<'_> {
                 self.wide(&format!("tp{n}.0[tp{n}.1]"), q.0)
             ),
             // A literal after `&` with a part that is computed
-            38 => format!("let lp{n} = &[x, {}:u32]\n  acc {op} (lp{n}[0] + lp{n}[1]) as u64", self.rng.range(0, 9)),
+            38 if self.rng.chance(50) => format!("let lp{n} = &[x, {}:u32]\n  acc {op} (lp{n}[0] + lp{n}[1]) as u64", self.rng.range(0, 9)),
+            // One that is repeated, and keeps its operands
+            38 => {
+                let (a, b) = (self.filled(q.0, q), self.wide(&format!("q[{qi}]"), q.0));
+                let element = match self.rng.below(5) {
+                    0 => format!("(acc + 1).min({b})"),
+                    1 => format!("s[..].len as u64 + (acc * 3).max({b} + 1)"),
+                    2 => format!("(if x > {pm} {{ q[..x & {qm}] = {a}\n    acc }} else {{ ({b} * 2).min(acc + 9) }})"),
+                    3 => format!("(if x > {pm} {{ q[..x & {qm}] = q[..x & {qm}]\n    {b} }} else {{ acc }})"),
+                    _ => format!("({b} + 1).max(acc * 2) + (x + 7).min(x * 5) as u64"),
+                };
+                let (times, at) = (self.rng.range(1, 3), if self.rng.chance(50) { "" } else { ", acc + 3" });
+                match at {
+                    "" => format!("let lp{n} = &[{element}; {times}]\n  acc {op} lp{n}[{}]", times - 1),
+                    _ => format!("let lp{n} = &[({element}{at}); {times}]\n  acc {op} lp{n}[{}].0 ^ lp{n}[0].1", times - 1),
+                }
+            }
             39 => format!("let (ta{n}, tb{n}) = (x & {pm}, acc)\n  acc {op} ({}) ^ tb{n}", self.wide(&format!("p[ta{n}]"), p.0)),
             // An array of no elements, whose element is not computed
             40 => format!("let z{n} = [{}; 0]\n  acc {op} z{n}.len as u64 + {}", self.wide(&format!("p[{pi}]"), p.0), self.rng.range(1, 9)),

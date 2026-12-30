@@ -15,6 +15,7 @@ use std::collections::HashMap;
 
 use crate::sema::hir::{self, Builtin, Conversion, Expr, ExprKind, Place, Program, Stmt, Target, Ty};
 use crate::sema::types::{TyId, TyKind, ValType};
+use crate::span::Span;
 use crate::syntax::ast::BinOp;
 use crate::wasm::{Export, ExportKind, Fault, Func, Global, Import, Instr, Memory, Module, Op, Site};
 
@@ -469,12 +470,12 @@ struct FuncLower<'a> {
     frames: Vec<Frame>,
     /// The deferred calls of each open block, in the order written
     deferred: Vec<Vec<Expr>>,
-    /// What each deferred call of the function's own body kept its
-    /// builtins' operands in, by where the call is: it is one call, and
-    /// each way out that writes it out keeps them in the same locals
+    /// What each expression of the body being written that is written out
+    /// more than once kept its operands in, by where it is
+    /// (`written_again`)
     kept_again: std::collections::HashMap<(u32, u32), Vec<u32>>,
-    /// While such a call is written out: what it kept the first time, how
-    /// far along this time is, and whether this is the first time
+    /// While one is written out: what it kept the first time, how far
+    /// along this time is, and whether this is the first time
     replay: Option<(Vec<u32>, usize, bool)>,
     imports: u32,
     /// A test build: a read of a global that may not be set is checked
@@ -616,8 +617,13 @@ impl<'a> FuncLower<'a> {
         if let Some(before) = self.kept_before() {
             return before;
         }
+        let n = self.placed_local(name, ty, at, nth);
+        self.keeps(n)
+    }
+
+    /// A new local that stands where the source needs it.
+    fn placed_local(&mut self, name: String, ty: ValType, at: u32, nth: u32) -> u32 {
         let n = self.slots.len() as u32;
-        self.keeps(n);
         if self.depth > 0 {
             // (in a body put in: among that body's own)
             self.slots.push(Slot { name, ty, order: (3, 0, 0), declared: false });
@@ -629,11 +635,12 @@ impl<'a> FuncLower<'a> {
     }
 
     /// A local named after the place in the source that needs it: the one
-    /// of that name where the place has it already.
+    /// of that name where the place has it already. (So it is found again
+    /// by its name, and is not among what is kept, `written_again`.)
     fn named_local(&mut self, name: String, ty: ValType, at: u32) -> u32 {
         match self.slots.iter().position(|slot| !slot.declared && slot.name == name) {
             Some(n) => n as u32,
-            None => self.kept_local(name, ty, at),
+            None => self.placed_local(name, ty, at, self.slots.len() as u32 + FIRST_PLACES),
         }
     }
 
@@ -921,6 +928,7 @@ impl<'a> FuncLower<'a> {
         let deferred = take(&mut self.deferred);
         let was_exit = self.exit.replace(exit);
         let was_own = replace(&mut self.own, own);
+        let (kept_again, replay) = (take(&mut self.kept_again), self.replay.take());
         let scratch = take(&mut self.scratch);
         self.depth += 1;
         let mut code = Vec::new();
@@ -943,6 +951,7 @@ impl<'a> FuncLower<'a> {
         self.locals = was_locals;
         self.frames = frames;
         self.deferred = deferred;
+        (self.kept_again, self.replay) = (kept_again, replay);
         let exit = replace(&mut self.exit, was_exit).expect("the block of the body put in");
         // Its locals: the parameters, the body's own in the order of its
         // source, then what was added while it was written
@@ -1364,27 +1373,30 @@ impl<'a> FuncLower<'a> {
         let open = self.deferred.len();
         let calls: Vec<Expr> = self.deferred[open - blocks..].iter().rev().flat_map(|block| block.iter().rev().cloned()).collect();
         for call in calls {
-            let key = (call.span.start, call.span.end);
-            let around = self.replay.take();
-            if self.depth == 0 {
-                self.replay = Some(match self.kept_again.get(&key) {
-                    Some(kept) => (kept.clone(), 0, false),
-                    None => (Vec::new(), 0, true),
-                });
-            }
-            self.stmt(&Stmt::Expr(call), out);
-            if let Some((kept, _, true)) = self.replay.take() {
-                self.kept_again.insert(key, kept);
-            }
-            self.replay = around;
+            self.written_again(call.span, |lower| lower.stmt(&Stmt::Expr(call), out));
         }
     }
 
-    /// What a deferred call that is written out again kept the time before.
-    fn kept_before(&mut self) -> Option<u32> {
-        if self.depth > 0 {
-            return None;
+    /// Writes out what stands once in the source and is written out more
+    /// than once: a deferred call at each way out, an element at each
+    /// place it is repeated to. It is one expression, so each time it
+    /// keeps its operands in the same locals.
+    fn written_again(&mut self, span: Span, write: impl FnOnce(&mut Self)) {
+        let key = (span.start, span.end);
+        let around = self.replay.take();
+        self.replay = Some(match self.kept_again.get(&key) {
+            Some(kept) => (kept.clone(), 0, false),
+            None => (Vec::new(), 0, true),
+        });
+        write(self);
+        if let Some((kept, _, true)) = self.replay.take() {
+            self.kept_again.insert(key, kept);
         }
+        self.replay = around;
+    }
+
+    /// What an expression that is written out again kept the time before.
+    fn kept_before(&mut self) -> Option<u32> {
         match &mut self.replay {
             Some((kept, at, false)) => {
                 let before = kept.get(*at).copied();
@@ -1396,7 +1408,7 @@ impl<'a> FuncLower<'a> {
     }
 
     fn keeps(&mut self, n: u32) -> u32 {
-        if let (0, Some((kept, _, true))) = (self.depth, &mut self.replay) {
+        if let Some((kept, _, true)) = &mut self.replay {
             kept.push(n);
         }
         n
