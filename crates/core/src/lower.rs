@@ -1953,13 +1953,16 @@ impl<'a> FuncLower<'a> {
     #[inline(never)]
     fn promised(&mut self, value: &Expr, below: Option<u64>, at: u32, ty: TyId) -> (Instr, bool) {
         let vt = self.val_type(ty);
+        // (the type the cast is written to: what its value is given to
+        // may be a type without the range, as an element of a literal is)
+        let written = value.ty();
         let (value, normalized) = self.expr(value);
         // (what is compared with a bound is the value the cast gives)
         let (value, normalized) = match below {
             Some(_) if !normalized => (self.normalize(value, ty), true),
             _ => (value, normalized),
         };
-        let site = self.site(at, Fault::Cast { ty: self.program.types.show(ty), below });
+        let site = self.site(at, Fault::Cast { ty: self.program.types.show(written), below });
         let args = match (below, vt) {
             (None, _) => vec![value, Instr::I32Const(site)],
             (Some(bound), Some(ValType::I64)) => vec![value, Instr::I64Const(bound as i64), Instr::I32Const(site)],

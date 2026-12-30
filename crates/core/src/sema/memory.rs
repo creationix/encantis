@@ -243,7 +243,19 @@ impl<'a> Checker<'a> {
     /// `&x`: the address of a place in memory, or of a literal laid out.
     #[inline(never)]
     pub fn reference(&mut self, operand: ExprId, span: Span, want: Option<TyId>) -> Expr {
-        self.reference_shown(operand, span, want, None, "")
+        // What may be stored into a cell where the program runs is a write
+        // of memory, and all of the literal is after it, from its start
+        // to its end: no part of it reads through what was known of
+        // memory before it (reference, Ranged Integers: Facts)
+        let stored = self.stored_when_run(operand);
+        if stored {
+            self.stored();
+        }
+        let value = self.reference_shown(operand, span, want, None, "");
+        if stored {
+            self.stored();
+        }
+        value
     }
 
     /// `shown`: the pointer type a message says the literal is given to,
@@ -280,6 +292,9 @@ impl<'a> Checker<'a> {
             self.under_address = Some(ast.expr(operand).span.start);
         }
         let mut literal_shown = None;
+        // (whether the literal is of no type yet: a number written out
+        // with no type is among its parts)
+        let mut untyped = false;
         // (the part of a tuple literal that it is, and what it takes from
         // its place)
         let part = self.part_at.take() == Some(span.start);
@@ -311,6 +326,10 @@ impl<'a> Checker<'a> {
                 // and a message shows the one it is written with)
                 if laid {
                     literal_shown = Some(self.show_ty(&value.ty));
+                    untyped = match value.ty {
+                        Ty::Is(ty) => self.types().literal(ty),
+                        Ty::Lit(_) => true,
+                    };
                     let value = self.defaulted(value, Taken::Nothing);
                     self.unranged(value)
                 } else {
@@ -379,8 +398,15 @@ impl<'a> Checker<'a> {
                     if let Some(shown) = literal_shown {
                         self.open_shown.insert(*id, shown);
                     }
-                    // (with no type given it is laid out where its function ends)
-                    if self.waiting.insert(*id) {
+                    // (with no type given it is laid out where its
+                    // function ends. One of no type yet, by itself or
+                    // through an address it holds, takes the type it has
+                    // by default here, and has its turn here)
+                    let mut named = Vec::new();
+                    self.program.data[id.0 as usize].bytes.named(&mut named);
+                    if untyped || named.iter().any(|inner| self.untyped_cells.contains(inner)) {
+                        self.untyped_cells.insert(*id);
+                    } else if self.waiting.insert(*id) {
                         self.fresh.push(*id);
                     }
                 } else if self.placing > 0 || (self.agreeing > 0 && !self.in_data) || ((part || self.agreeing > 0) && self.took == took) {
@@ -463,6 +489,23 @@ impl<'a> Checker<'a> {
     pub fn ungrouped(&self, mut e: ExprId) -> ExprId {
         while let ast::ExprKind::Paren(inner) = &self.ast.expr(e).kind {
             e = *inner;
+        }
+        e
+    }
+
+    /// What is written, through parentheses and the name of a def: a def
+    /// stands for its value as it is written (reference 3.1), so where
+    /// the question is how a literal is written, the name of a def is
+    /// the def's value. No variable can have the name of a def.
+    pub fn standing(&self, e: ExprId) -> ExprId {
+        let mut e = self.ungrouped(e);
+        // (a def names no def after it, so the walk ends: the count is
+        // for a program that is refused for one that does)
+        for _ in 0..64 {
+            let ast::ExprKind::Ident(name) = &self.ast.expr(e).kind else { break };
+            let Some(Symbol::Def(def)) = self.lookup_symbol(&name.text) else { break };
+            let Some(&value) = self.def_exprs.get(def) else { break };
+            e = self.ungrouped(value);
         }
         e
     }
@@ -550,9 +593,14 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Repeat { value, count } => format!("[{}; {}]", self.literal_text(*value), self.literal_text(*count)),
             ast::ExprKind::Tuple(parts) => format!("({})", args(parts)),
             ast::ExprKind::Unary { op: UnOp::Mut, operand } => format!("mut {}", self.literal_text(*operand)),
+            // (the value of a def, which may be written of another)
+            ast::ExprKind::Unary { op: UnOp::Neg, operand } => format!("-{}", self.literal_text(*operand)),
             ast::ExprKind::Annotation { expr, ty } => {
                 format!("{}:{}", self.literal_text(*expr), ast.ty(*ty).span.text(self.source))
             }
+            // (the name of a def is its value, and so is the name in
+            // parentheses)
+            _ if self.standing(e) != self.ungrouped(e) => self.literal_text(self.standing(e)),
             ast::ExprKind::Paren(inner) => format!("({})", self.literal_text(*inner)),
             ast::ExprKind::Ident(name) | ast::ExprKind::TypeName(name) => name.text.clone(),
             ast::ExprKind::Call { callee, args: given } => format!("{}({})", self.literal_text(*callee), args(given)),
@@ -1000,7 +1048,9 @@ impl<'a> Checker<'a> {
     /// outside one the cell is to be declared, with the literal as its
     /// value where that is written of constants alone.
     fn needs_mut(&mut self, literal: ExprId, want: TyId, prefix: &str) {
-        let at = self.ast.expr(literal).span.start;
+        // (a def in parentheses is the def's value, where its name is)
+        let written = if self.standing(literal) != self.ungrouped(literal) { self.ungrouped(literal) } else { literal };
+        let at = self.ast.expr(written).span.start;
         let text = self.written_literal(literal);
         let constant = self.constant_literal(literal);
         // (the type a data of the literal alone has: what it is by itself,
@@ -1052,7 +1102,7 @@ impl<'a> Checker<'a> {
     fn constant_literal(&self, e: ExprId) -> bool {
         let ast = self.ast;
         let each = |e: &ExprId| self.constant_literal(*e);
-        match &ast.expr(self.ungrouped(e)).kind {
+        match &ast.expr(self.standing(e)).kind {
             ast::ExprKind::Int { .. }
             | ast::ExprKind::Float(_)
             | ast::ExprKind::Codepoint(_)
@@ -1299,6 +1349,11 @@ impl<'a> Checker<'a> {
             order: 0,
         });
         let pointer = self.program.types.pointer(mutable, ty);
+        // (what is known only where the program runs is stored into the
+        // cell here, each time: a write of memory as any store is)
+        if !stores.is_empty() {
+            self.stored();
+        }
         let kind = if stores.is_empty() { ExprKind::Data(data) } else { ExprKind::Cell { data, stores } };
         Expr { kind, ty: is(pointer), span }
     }
@@ -3077,6 +3132,20 @@ impl<'a> Checker<'a> {
     /// `&literal` given to a place of a pointer type: the literal is of
     /// the type the pointer points to. None for any other expression.
     pub fn reference_to(&mut self, e: ExprId, want: TyId, prefix: &str) -> Option<Expr> {
+        let ast::ExprKind::Unary { op: UnOp::Ref, operand } = &self.ast.expr(self.ungrouped(e)).kind else { return None };
+        // (a write of memory, from its start to its end, as in `reference`)
+        let stored = self.stored_when_run(*operand);
+        if stored {
+            self.stored();
+        }
+        let value = self.reference_given(e, want, prefix);
+        if stored && value.is_some() {
+            self.stored();
+        }
+        value
+    }
+
+    fn reference_given(&mut self, e: ExprId, want: TyId, prefix: &str) -> Option<Expr> {
         let ast = self.ast;
         let mut inner = e;
         while let ast::ExprKind::Paren(next) = &ast.expr(inner).kind {
@@ -3147,6 +3216,7 @@ impl<'a> Checker<'a> {
             | ast::ExprKind::Array(_)
             | ast::ExprKind::Repeat { .. } => true,
             ast::ExprKind::Call { callee, .. } => matches!(self.ast.expr(*callee).kind, ast::ExprKind::TypeName(_)),
+            ast::ExprKind::Ident(_) if self.standing(e) != e => self.literal_form(self.standing(e)),
             _ => self.literal_number(e),
         }
     }
@@ -3155,7 +3225,7 @@ impl<'a> Checker<'a> {
     /// out: `5`, `-(2 * 3)`, `1 << 40`.
     fn literal_number(&self, e: ExprId) -> bool {
         use ast::BinOp::*;
-        match &self.ast.expr(self.ungrouped(e)).kind {
+        match &self.ast.expr(self.standing(e)).kind {
             ast::ExprKind::Int { .. } | ast::ExprKind::Float(_) | ast::ExprKind::Codepoint(_) => true,
             ast::ExprKind::Unary { op: UnOp::Neg | UnOp::Complement, operand } => self.literal_number(*operand),
             ast::ExprKind::Binary { op: Add | Sub | Mul | Div | Rem | Shl | Shr | Rotl | Rotr | BitAnd | BitOr | BitXor, lhs, rhs } => {

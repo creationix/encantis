@@ -16,7 +16,7 @@ use super::hints::{Hints, Made, Shown};
 use super::nested::{own_names, FuncCx, Outer};
 use super::sums::{Side, Sums};
 use super::values::MAX_REGISTERS;
-use super::writes::{BlockAt, Capturing, Frozen, Written};
+use super::writes::{BlockAt, Capturing, Frozen, Region, Written};
 
 use super::consts::{Const, LitSet};
 use super::hir::{self, FuncId, GlobalId, LocalId, Place, Program, Stmt, Ty};
@@ -133,6 +133,9 @@ pub(super) struct FuncInfo {
     /// Of a nested function: the variables of the function around it that
     /// it uses, and whether it assigns each. Known once its body is checked.
     pub captures: Option<Vec<(LocalId, bool)>>,
+    /// Of a nested function: what its body was seen to write, by its
+    /// syntax (`Capturing::own`). Known with `captures`.
+    pub writes: Option<std::rc::Rc<super::writes::Written>>,
     /// Of a nested function: how many functions and groups are around the
     /// one that declares it
     pub home: usize,
@@ -484,6 +487,16 @@ pub(super) struct Checker<'a> {
     pub given: Option<TyId>,
     /// The blocks whose statements are being checked, the innermost last
     pub blocks: Vec<BlockAt<'a>>,
+    /// In the value of a `let`: what each part of a literal in it held
+    /// where the part was computed, by the literal's place
+    pub naming: Option<super::proof::Naming>,
+    /// The loops, repeats and deferred calls being checked, with what
+    /// each was said to write
+    pub regions: Vec<Region>,
+    /// Whether what is known of a variable is let go of with nothing
+    /// assigned where the checker is: at the start of a loop, for what
+    /// its later passes write
+    pub letting_go: bool,
     /// In a nested function: what can have written what it takes
     pub capturing: Option<Capturing>,
     /// In a deferred call: what it reads where its block is left
@@ -556,6 +569,8 @@ pub(super) struct Checker<'a> {
     pub open_cells: std::collections::HashSet<hir::DataId>,
     /// Of each: the type its literal is written with, for a message
     pub open_shown: HashMap<hir::DataId, String>,
+    /// Those of them whose literal was of no type yet
+    pub untyped_cells: std::collections::HashSet<hir::DataId>,
     /// While the elements of a literal laid out are checked: the type a
     /// message says the literal is given to
     pub laid_in: Option<TyId>,
@@ -708,6 +723,7 @@ impl<'a> Checker<'a> {
             strings: HashMap::new(),
             open_cells: Default::default(),
             open_shown: HashMap::new(),
+            untyped_cells: Default::default(),
             writing: Vec::new(),
             data_order: 0,
             fresh: Vec::new(),
@@ -722,6 +738,9 @@ impl<'a> Checker<'a> {
             comparing: None,
             sums: Sums::default(),
             blocks: Vec::new(),
+            naming: None,
+            regions: Vec::new(),
+            letting_go: false,
             capturing: None,
             frozen: None,
             made: Cell::new(FIRST_MADE),
@@ -913,6 +932,7 @@ impl<'a> Checker<'a> {
                         result: TyId::ERROR,
                         several: false,
                         captures: None,
+                        writes: None,
                         home: 0,
                         inline: f.inline,
                         takes: Takes::default(),
@@ -1841,6 +1861,7 @@ impl<'a> Checker<'a> {
             result: TyId::UNIT,
             several: false,
             captures: None,
+            writes: None,
             home: 0,
             inline: false,
             takes: Takes::default(),
@@ -2434,6 +2455,7 @@ impl<'a> Checker<'a> {
             result: TyId::UNIT,
             several: false,
             captures: None,
+            writes: None,
             home: 0,
             inline: false,
             takes: Takes::default(),
@@ -2792,6 +2814,9 @@ impl<'a> Checker<'a> {
                         let mut takers = Vec::new();
                         self.let_pattern(pattern, ty, &mut takers);
                         if !value.is_error() {
+                            // (each variable is at most what its part
+                            // of the value is)
+                            self.pattern_holds(&takers, &value, declared.is_some());
                             out.push(Stmt::Unpack(takers, value));
                         }
                         return;
@@ -2799,6 +2824,9 @@ impl<'a> Checker<'a> {
                 };
                 let mut constant = None;
                 let mut given = None;
+                // (what each part of a literal holds is said where the
+                // part is computed, and the variable is given it after)
+                let around = self.naming.replace(super::proof::Naming::default());
                 let value = match (declared, value) {
                     (Some(ty), Some(value)) => {
                         self.given = None;
@@ -2819,10 +2847,12 @@ impl<'a> Checker<'a> {
                     }
                     (Some(_), None) => None,
                     (None, None) => {
+                        self.naming = around;
                         self.error(pattern.span.start, "a declaration needs a type or a value");
                         return;
                     }
                 };
+                let named = std::mem::replace(&mut self.naming, around).unwrap_or_default();
                 // A variable has the plain type of its value: a range is a
                 // fact about a value, not a type to hold others in
                 let ty = match declared {
@@ -2874,7 +2904,7 @@ impl<'a> Checker<'a> {
                     // (the variable has the plain type, and holds what it
                     // is given up to its first assignment)
                     if !value.is_error() {
-                        let most = self.let_holds(local, &value, given);
+                        let most = self.let_holds(local, &value, given, &named);
                         // (a `let` that wrote no type: what ends a range
                         // it gave is said where the range is missed, and
                         // so is the type that a literal it holds had)
@@ -2933,7 +2963,7 @@ impl<'a> Checker<'a> {
                     }
                     out.push(Stmt::Store(place, value));
                     // (what is read from memory after it is another value)
-                    self.memory_written();
+                    self.stored();
                     return;
                 }
                 let target_expr = ast.expr(*target);
@@ -2970,11 +3000,18 @@ impl<'a> Checker<'a> {
                     }
                 }
                 let (root, first, count) = (place.root, place.first, place.count);
+                // (what a whole variable is given: its value, as a `let`
+                // gives one)
+                let mut gives = None;
                 match op {
                     AssignOp::Set => {
                         self.given = None;
-                        let value = self.check_to(*value, ty, "");
+                        let written = *value;
+                        let value = self.check_to(written, ty, "");
                         if let (Place::Local(local), false) = (place.root, part) {
+                            // (asked before the variable is written:
+                            // what it held says whether it was given it)
+                            gives = self.assignment_holds(local, written, &value);
                             self.assign(local);
                         }
                         out.push(Stmt::Set(place, value));
@@ -3011,6 +3048,9 @@ impl<'a> Checker<'a> {
                     Place::Local(local) => {
                         self.hints.assigned(local, first, count, target_expr.span, given);
                         self.write(local, first, count);
+                        if let Some(held) = gives {
+                            self.assignment_gives(local, held);
+                        }
                     }
                     Place::Global(global) => self.hints.global_written(global),
                 }
@@ -3053,6 +3093,7 @@ impl<'a> Checker<'a> {
                 let (cond, when_true, when_false) = self.condition(cond);
                 self.state = when_true;
                 let body = self.block(*body);
+                self.region_ends();
                 let frame = self.frames.pop().unwrap();
                 // The loop is left where the condition is false, or by a break
                 self.state = frame.breaks.into_iter().fold(when_false, |state, at_break| self.join(state, Some(at_break)));
@@ -3071,6 +3112,7 @@ impl<'a> Checker<'a> {
                 });
                 self.loop_starts(None, *body);
                 let body = self.block(*body);
+                self.region_ends();
                 let frame = self.frames.pop().unwrap();
                 self.state = frame.breaks.into_iter().fold(None, |state, at_break| self.join(state, Some(at_break)));
                 out.push(Stmt::Loop { label, body });
@@ -3274,12 +3316,14 @@ impl<'a> Checker<'a> {
                 // (and what it takes in, it takes in where it is written out)
                 let takes = &mut self.cx.takes;
                 let (from, least, deepest) = (takes.uses.len(), takes.least, std::mem::replace(&mut takes.deepest, takes.depth));
+                // (what it writes is written where the block is left)
+                let written = self.expr_writes(*e);
+                self.region_begins(written.clone());
                 let value = self.infer(*e);
+                self.region_ends();
                 self.deferred_takes(from, least, deepest);
                 let value = self.defaulted(value, Taken::Nothing);
                 self.frozen = around;
-                // (what it writes is written where the block is left)
-                let written = self.expr_writes(*e);
                 if let Some(scope) = self.scopes.last_mut() {
                     scope.deferred_writes.add(&written);
                 }
@@ -3423,7 +3467,7 @@ impl<'a> Checker<'a> {
                 self.error(name.span.start, format!("cannot assign to '{}': {why}", name.text));
                 return None;
             }
-            self.wrote(local);
+            self.gives_back(local);
             // A named result is declared where it is first assigned
             if self.cx.results.contains(&local) && !self.cx.results_claimed.contains(&local) {
                 self.cx.results_claimed.push(local);
@@ -3622,6 +3666,7 @@ impl<'a> Checker<'a> {
             self.counts_below(Some(var), count, (Shown::of(value.span), Shown::of(shown_count)));
         }
         let body = self.block(body);
+        self.region_ends();
         let frame = self.frames.pop().unwrap();
         self.end_scope();
         self.state = frame.breaks.into_iter().fold(entry, |state, at_break| self.join(state, Some(at_break)));
@@ -3704,6 +3749,7 @@ impl<'a> Checker<'a> {
             self.counts_below(counter, len, (shown, Shown { span: shown_of, len: true }));
         }
         let body = self.block(body);
+        self.region_ends();
         let frame = self.frames.pop().unwrap();
         self.end_scope();
         self.state = frame.breaks.into_iter().fold(entry, |state, at_break| self.join(state, Some(at_break)));

@@ -5361,6 +5361,86 @@ func m(x: u32) -> u32 {
 }
 ```
 
+A literal after `&` that is given no type where it stands is laid out where its function ends, after the ones that were given theirs. One that is of no type yet, a number written with no type being among its parts or in a literal it holds the address of, takes the type it has by default where it stands, and has its turn there.
+
+```ents
+export memory
+func typed() -> u32 {
+  let s: []u8 = &[3; 3]
+  let t = &7:u32
+  let v: *u8 = &98
+  return s.len + t.* + v.* as u32
+}
+func untyped(x: u32) -> u32 {
+  let s: []u8 = &[4; 3]
+  let a = &5
+  let b = &(3, -3)
+  let c = &[&1, &2]
+  let d = &(6:u32, 4)
+  let e = &[x, 9]
+  let v: *u8 = &99
+  return s.len + (a.* + b.0 + c[0].* + e[1] as i32) as u32 + d.0 + v.* as u32
+}
+
+test "the turns of literals given no type" {
+  assert typed() == 3 + 7 + 98
+  assert untyped(1) == 3 + 5 + 3 + 1 + 9 + 6 + 99
+}
+```
+
+A `def` stands for its value as it is written, after `&` too: `&three` is `&3`, and a literal of defs is a literal of their values.
+
+```ents
+export memory
+def three = 3
+def less = -three
+def letter = 'a'
+data cell: *mut [2]u32 = mut [three, three]
+func a() -> u32 {
+  let r: *u32 = &three
+  let s: []u8 = &[three; three]
+  let t = &(three, less)
+  let u: *i32 = &(less)
+  let v: *u8 = &letter
+  return r.* + s.len + (t.0 - t.1) as u32 + (u.* + 3) as u32 + v.* as u32
+}
+
+test "a def after &" {
+  assert a() == 3 + 3 + 6 + 0 + 97
+  assert cell[1] == 3
+}
+```
+
+```ents
+def three = 3
+def big = 5000000000
+def less = -three
+func a() -> u32 {
+  let r: *u8 = &big
+  return 0
+}
+func b() -> u32 {
+  let r = & &three
+  return 0
+}
+func c() -> u32 {
+  let r: *mut u32 = &three
+  let s: *mut [2]u32 = &[1, three]
+  let t: *mut i32 = &(less)
+  let u: *mut [2]u32 = &[1, three + 1]
+  return 0
+}
+```
+
+```errors
+cannot assign int(5000000000) to u8
+'&three' is already a pointer (*int(3)): drop the &
+a literal is constant, and a *mut u32 is writable: declare a cell, `data name: *mut u32 = mut 3`, and use its name, or allocate the memory (lib/stack.ents)
+a literal is constant, and a *mut [2]u32 is writable: declare a cell, `data name: *mut [2]u32 = mut [1, 3]`, and use its name, or allocate the memory (lib/stack.ents)
+a literal is constant, and a *mut i32 is writable: declare a cell, `data name = mut -3`, and use its name, or allocate the memory (lib/stack.ents)
+a literal is constant, and a *mut [2]u32 is writable: declare a `data` cell, store the values into it and use its name, or allocate the memory (lib/stack.ents)
+```
+
 ## What is written is what is emitted
 
 The code follows the source. A move of a many-pointer is the add that is written, by 0 and by a negative count too. A load has the width of its type and is then converted. Of a statement that is an expression alone, a read by itself is dropped and what is computed stays.

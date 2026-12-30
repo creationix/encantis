@@ -681,6 +681,7 @@ impl<'a> Checker<'a> {
         let mut met = Vec::with_capacity(args.len());
         let wanted_named = wanted.as_deref().map(first_of_name);
         let positional = args.iter().all(|arg| arg.name.is_none());
+        self.literal_begins(span);
         for (i, arg) in args.iter().enumerate() {
             // The field of the layout it is for, by name or by its place
             let layout = wanted.as_ref().and_then(|fields| match &arg.name {
@@ -718,6 +719,7 @@ impl<'a> Checker<'a> {
                 }
             }
             refused |= value.is_error();
+            self.part_held(span, &value, None);
             let ty = self.id_of(&value.ty);
             // (a literal by position has the names of the fields it is for)
             let name = match (&arg.name, &wanted) {
@@ -820,7 +822,13 @@ impl<'a> Checker<'a> {
         // (the members of a set: what one lays out waits for what the set
         // is given to, also where the place decides what they agree on)
         self.agreeing += 1;
-        let mut parts: Vec<Expr> = elements.iter().map(|&e| self.infer_with(e, layout)).collect();
+        self.literal_begins(span);
+        let mut parts: Vec<Expr> = Vec::with_capacity(elements.len());
+        for &element in elements {
+            let part = self.infer_with(element, layout);
+            self.part_held(span, &part, None);
+            parts.push(part);
+        }
         if parts.iter().any(Expr::is_error) {
             let met = vec![layout; parts.len()];
             self.parts_alone(parts, met);
@@ -865,13 +873,21 @@ impl<'a> Checker<'a> {
         });
         // (it is computed for each element: a loop of its own)
         self.repeat_starts(value);
+        let unrun = self.state.clone();
         self.agreeing += 1;
         let before = self.uses_so_far();
         let mut element = self.infer_with(value, layout);
+        self.region_ends();
         self.agreeing -= 1;
         let after = self.uses_so_far();
         let at = self.ast.expr(count).span.start;
         let Some(n) = self.repeat_count(count) else { return Expr::error(span) };
+        // An array of no elements computes none: its element is checked
+        // as code that is written, and what it would compare, assign or
+        // leave by is not so after it
+        if n == 0 {
+            self.state = unrun;
+        }
         // (the element is written out for each of them, with the inline
         // bodies it takes in)
         self.written_times(before..after, n);
@@ -1364,6 +1380,7 @@ impl<'a> Checker<'a> {
                 value: GivenValue::Written(arg.value, arg.name.as_ref()),
             })
             .collect();
+        self.literal_begins(span);
         let mut value = self.give_fields(given, span.start, ty, &name.text, "", span);
         // (refused, it is still a value of its type)
         if value.is_error() {
@@ -1417,17 +1434,24 @@ impl<'a> Checker<'a> {
                     of_field[field].push(i);
                     let to = fields[field].ty;
                     let place = format!("field {}: ", fields[field].name.clone().unwrap_or_else(|| field.to_string()));
-                    match (value, name) {
+                    self.given = None;
+                    let value = match (value, name) {
                         (Some(value), _) => self.check_to(value, to, &place),
                         (None, Some(name)) => {
                             let value = self.name(name);
                             if let Ty::Is(ty) = value.ty {
                                 self.shorthand.insert(arg.at, ty);
+                                self.given = Some(ty);
                             }
                             self.coerce(value, to, &place)
                         }
                         (None, None) => Expr::error(span),
-                    }
+                    };
+                    // (what it holds, where it has just been computed,
+                    // with the range it had before it was the field's)
+                    let given = self.given.take().filter(|_| !value.is_error());
+                    self.part_held(span, &value, given);
+                    value
                 }
                 (None, value) => {
                     if let Some(name) = &arg.name {

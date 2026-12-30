@@ -33,7 +33,13 @@ use super::hints::{Fact, Shown};
 use super::hir::{Expr, ExprKind, LocalId, Ty};
 use super::sums::{Side, Sum};
 use super::types::{Field, TyId, TyKind};
-use crate::syntax::ast::BinOp;
+use crate::span::Span;
+use crate::syntax::ast::{BinOp, ExprId};
+
+/// What each part of the literals in a `let`'s value held where the part
+/// was computed, by the literal's place: for each part as it is written,
+/// the value each of its registers holds and the most its type says of it.
+pub type Naming = std::collections::HashMap<(u32, u32), Vec<Vec<(Value, Option<u64>)>>>;
 
 /// What an operator knows of one of its operands, as a value of the type
 /// the operator computes in.
@@ -158,6 +164,7 @@ impl<'a> Checker<'a> {
         if self.state.is_none() {
             return;
         }
+        self.expects_write(local, first, count);
         // (a variable of more registers than a function has is refused
         // where they are counted: only those that something asked of are
         // looked at, however many it is said to have)
@@ -210,7 +217,7 @@ impl<'a> Checker<'a> {
         let Some(read) = self.register_read(&value) else { return value };
         let (Some(&register), Some(state)) = (self.registers.get(&(read.0 .0, read.1)), &self.state) else { return value };
         let held = state.facts.value(register);
-        if let Some(most) = state.facts.most(held).into_iter().chain(self.sums.typed(held)).min() {
+        if let Some(most) = state.facts.most(held).into_iter().chain(self.sums.entry(held)).min() {
             let own = self.types().bound(ty).map_or(u128::MAX, u128::from);
             value.ty = Ty::Is(self.below(ty, Some(own.min(u128::from(most) + 1))));
         }
@@ -222,9 +229,11 @@ impl<'a> Checker<'a> {
     /// The most a sum is known to be, by what was said of it and what the
     /// types of its values say.
     fn most_said(&self, id: Option<Value>, typed: Option<u64>) -> Option<u64> {
-        let said =
-            id.and_then(|id| self.state.as_ref().and_then(|state| state.facts.most(id)).into_iter().chain(self.sums.typed(id)).min());
-        said.into_iter().chain(typed).min()
+        let said = id.and_then(|id| self.state.as_ref().and_then(|state| state.facts.most(id)));
+        // (and what a sum of a captured variable was at most at every
+        // call of the nested function)
+        let entered = id.and_then(|id| self.sums.entry(id));
+        said.into_iter().chain(typed).chain(entered).min()
     }
 
     fn least_said(&self, id: Option<Value>) -> u64 {
@@ -277,7 +286,68 @@ impl<'a> Checker<'a> {
     /// at most; `x + K` is above `x` where it cannot wrap, and so above
     /// all that is at most `x`. Nothing else is: a fact is used as it was
     /// compared, and two facts meet only in a number.
+    ///
+    /// And a variable that was given a number holds that number
+    /// (`Sums::given`): a side is asked again with the number in the
+    /// place of the value, and what was compared with such a value was
+    /// compared with the number. That is a matter of this proof alone:
+    /// the variable has no range by it, and neither has what was
+    /// compared with it.
     pub(super) fn at_most(&self, a: &Side, b: &Side, strict: bool) -> bool {
+        if self.at_most_said(a, b, strict) {
+            return true;
+        }
+        let (given_a, given_b) = (self.as_given(a), self.as_given(b));
+        let asked_again = given_a.is_some() || given_b.is_some();
+        // (each side as it was compared, and as it is with its numbers)
+        let (as_a, as_b) = (a.id, b.id);
+        let (a, b) = (given_a.as_ref().unwrap_or(a), given_b.as_ref().unwrap_or(b));
+        if asked_again && self.at_most_said(a, b, strict) {
+            return true;
+        }
+        let order = |pair: u32| self.state.as_ref().and_then(|state| state.facts.order(pair));
+        // (what is below a value that is a number is below the number,
+        // and what is above one is above it; below 0 is nothing)
+        let most = as_a
+            .into_iter()
+            .chain(a.id.filter(|id| Some(*id) != as_a))
+            .flat_map(|id| self.sums.above(id))
+            .filter_map(|&(high, pair)| u64::from(self.number_given(high)?).checked_sub(u64::from(order(pair)?)));
+        let least = as_b
+            .into_iter()
+            .chain(b.id.filter(|id| Some(*id) != as_b))
+            .flat_map(|id| self.sums.below(id))
+            .filter_map(|&(low, pair)| Some(u64::from(self.number_given(low)?) + u64::from(order(pair)?)));
+        let most = self.most(a).into_iter().chain(most).min();
+        let least = least.chain([self.least_of(b)]).max().unwrap_or(0);
+        most.is_some_and(|most| most < least || (!strict && most == least))
+    }
+
+    /// The number that a sum is by the numbers its values were made for.
+    fn number_given(&self, id: Value) -> Option<u32> {
+        let mut sum = self.value_sum(id);
+        for value in self.value_sum(id).values() {
+            sum = sum.with_number(value, self.sums.given(value)?)?;
+        }
+        sum.as_number()
+    }
+
+    /// A side with the number in the place of each value that was made
+    /// for one: none where it has no such value.
+    fn as_given(&self, side: &Side) -> Option<Side> {
+        side.number.is_none().then_some(())?;
+        let mut sum = side.sum.clone();
+        let mut any = false;
+        for value in side.sum.values() {
+            if let Some(n) = self.sums.given(value) {
+                sum = sum.with_number(value, n)?;
+                any = true;
+            }
+        }
+        any.then(|| self.side_of(sum))
+    }
+
+    fn at_most_said(&self, a: &Side, b: &Side, strict: bool) -> bool {
         if self.at_most_as_is(a, b, strict) {
             return true;
         }
@@ -406,7 +476,7 @@ impl<'a> Checker<'a> {
     /// the sum that the value is there, or a value of its own, which is
     /// at most what the value's type says (reference, Ranged Integers:
     /// Assigning, Two values).
-    pub(super) fn let_holds(&mut self, local: LocalId, value: &Expr, given: Option<TyId>) -> Vec<Option<u64>> {
+    pub(super) fn let_holds(&mut self, local: LocalId, value: &Expr, given: Option<TyId>, named: &Naming) -> Vec<Option<u64>> {
         // (nothing is said of a value of more registers than a function
         // has: it is refused where they are counted, and is not written
         // out here to be measured)
@@ -414,7 +484,8 @@ impl<'a> Checker<'a> {
             return Vec::new();
         }
         let mut held = Vec::new();
-        self.registers_held(value, given, &mut held);
+        self.registers_held(value, given, named, &mut held);
+        self.number_held(value, &held);
         for (index, (holds, most)) in held.iter().enumerate() {
             let register = self.register(local, index as u32);
             if let Some(state) = &mut self.state {
@@ -422,15 +493,246 @@ impl<'a> Checker<'a> {
                 if let Some(most) = most {
                     state.facts.at_most(*holds, *most);
                 }
+                self.sums.gave(register, *holds);
             }
         }
         held.into_iter().map(|(_, most)| most).collect()
     }
 
+    /// What an assignment of a whole variable gives it, asked where its
+    /// value has just been computed and before the variable is written:
+    /// the value each register is to hold, as a `let` gives one. Only of
+    /// a number of 32 bits or fewer and of a slice, and none where the
+    /// value names the variable: `x = x + 1` gives a value of which
+    /// nothing is known, as `x += 1` does. The type of the value says
+    /// nothing here: from the assignment on the variable is of its
+    /// declared type (reference, Ranged Integers: How long it lasts).
+    pub(super) fn assignment_holds(&mut self, local: LocalId, written: ExprId, value: &Expr) -> Option<Vec<Value>> {
+        if value.is_error() || self.state.is_none() {
+            return None;
+        }
+        let variable = &self.locals[local.0 as usize];
+        let ty = variable.ty;
+        let number = self.word(ty) || self.types().int(ty).is_some_and(|(bits, _)| bits <= 32);
+        if !number && !matches!(self.types().kind(ty), TyKind::Slice { .. }) {
+            return None;
+        }
+        // (what the variable was before is gone: `x = x + 1` is no sum of
+        // `x`, unless `x` was given what it holds, which nothing writes)
+        if self.names_variable(written, &variable.name) && !self.holds_given(local) {
+            return None;
+        }
+        let mut held = Vec::new();
+        self.registers_held(value, None, &Naming::default(), &mut held);
+        self.number_held(value, &held);
+        // (the registers are asked of from here on, so that the write
+        // gives each a value that remembers what it took the place of)
+        for index in 0..held.len() as u32 {
+            self.register(local, index);
+        }
+        Some(held.into_iter().map(|(holds, _)| holds).collect())
+    }
+
+    /// A whole variable of one register is given a number: the value it
+    /// holds is that number (`Sums::is_number`), which a proof reads
+    /// (`at_most`). It is no range of the variable's type: `x = 50` then
+    /// `buf[x]` is an index that nothing proves, and `let n: u32#6 = x`
+    /// after `x = 5` takes a `u32`.
+    fn number_held(&mut self, value: &Expr, held: &[(Value, Option<u64>)]) {
+        let Ty::Is(ty) = value.ty else { return };
+        let [(made, _)] = held else { return };
+        // (a signed variable too: a number that is not below 0)
+        if !self.word(ty) && !self.types().int(ty).is_some_and(|(bits, _)| bits <= 32) {
+            return;
+        }
+        if let Some(n) = self.sum(value).and_then(|sum| sum.as_number()) {
+            self.sums.is_number(*made, n);
+        }
+    }
+
+    /// The assignment has been said (`write`): its registers hold what
+    /// the value was. The value the write made stays in the history, as
+    /// what the register held next, for the hints.
+    pub(super) fn assignment_gives(&mut self, local: LocalId, held: Vec<Value>) {
+        for (index, holds) in held.into_iter().enumerate() {
+            let register = self.register(local, index as u32);
+            let Some(state) = &mut self.state else { return };
+            let made = state.facts.value(register);
+            state.facts.write(register, holds);
+            self.sums.gave(register, holds);
+            self.hints.gave(holds, made);
+        }
+    }
+
+    /// Whether an expression that may be a sum names a variable. What is
+    /// no part of a sum (a call, an `if`) counts as naming it: such a
+    /// value is no sum.
+    /// The variables of a pattern in a `let` take the parts of a value:
+    /// each register holds a new value, which is at most what its part of
+    /// the value is at most where the `let` runs (`part_most`). A pattern
+    /// gives its variables no sum: what is said later of the value is not
+    /// said of them.
+    pub(super) fn pattern_holds(&mut self, takers: &[super::hir::Taker], value: &Expr, declared: bool) {
+        let count = self.types().count(value.ty());
+        if self.state.is_none() || count > super::size::MAX_FUNCTION_REGISTERS {
+            return;
+        }
+        let mut most = Vec::new();
+        self.part_most(value, declared, &mut most);
+        if most.len() as u64 != count {
+            return;
+        }
+        let mut at = 0;
+        for taker in takers {
+            let part = most.get(at..at + taker.count as usize).unwrap_or(&[]);
+            at += taker.count as usize;
+            let Some(super::hir::Target { root: super::hir::Place::Local(local), first, .. }) = taker.to else { continue };
+            for (index, most) in part.iter().enumerate() {
+                let Some(most) = *most else { continue };
+                let register = self.register(local, first + index as u32);
+                let made = self.make();
+                if let Some(state) = &mut self.state {
+                    state.facts.write(register, made);
+                    state.facts.at_most(made, most);
+                }
+            }
+        }
+    }
+
+    /// What each register of a value that a pattern takes apart is at
+    /// most: by the type the pattern declares, where it declares one; of a
+    /// variable or a part of one, what its registers hold; and else by the
+    /// type the value has with the ranges of its parts (`with_ranges`),
+    /// where a number that is written has the type it is written with.
+    fn part_most(&mut self, value: &Expr, declared: bool, out: &mut Vec<Option<u64>>) {
+        let ty = value.ty();
+        let typed = |checker: &Self, ty: TyId, out: &mut Vec<Option<u64>>| {
+            let mut bounds = Vec::new();
+            checker.register_bounds(ty, &mut bounds);
+            out.extend(bounds.into_iter().map(|bound| bound.map(|bound| bound.saturating_sub(1))));
+        };
+        if declared {
+            return typed(self, ty, out);
+        }
+        if let Some((local, first)) = self.register_read(value) {
+            for index in 0..self.types().count(ty) as u32 {
+                let register = self.register(local, first + index);
+                out.push(self.state.as_ref().and_then(|state| state.facts.most(state.facts.value(register))));
+            }
+            return;
+        }
+        match &value.kind {
+            ExprKind::Tuple { parts, order: None, literal: Some(_) } if matches!(self.types().kind(ty), TyKind::Tuple(fields) if fields.len() == parts.len()) => {
+                for part in parts {
+                    self.part_most(part, false, out);
+                }
+            }
+            _ if value.known().is_some() => typed(self, ty, out),
+            _ => {
+                let ranged = self.with_ranges(value);
+                typed(self, ranged, out)
+            }
+        }
+    }
+
+    /// Whether the length of a slice value is given as the number it is:
+    /// not that of a string, nor of a literal with a part computed where
+    /// it runs, of which the TypeScript compiler has no number either (it
+    /// has one of data whose address it knows).
+    fn length_given(&self, value: &Expr) -> bool {
+        let ExprKind::Tuple { parts, literal: None, .. } = &value.kind else { return true };
+        match parts.first().map(|address| &address.kind) {
+            Some(ExprKind::Cell { stores, .. }) => stores.is_empty(),
+            Some(ExprKind::Data(data)) => {
+                let datum = &self.program.data[data.0 as usize];
+                datum.name.is_some() || !datum.span.text(self.source).starts_with('"')
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether each register of a variable holds a value that a `let` or
+    /// an assignment gave it.
+    fn holds_given(&self, local: LocalId) -> bool {
+        let Some(state) = &self.state else { return false };
+        let count = self.types().count(self.locals[local.0 as usize].ty) as u32;
+        (0..count).all(|index| {
+            self.registers.get(&(local.0, index)).is_some_and(|&register| self.sums.was_given(register, state.facts.value(register)))
+        })
+    }
+
+    fn names_variable(&self, e: ExprId, name: &str) -> bool {
+        use crate::syntax::ast::ExprKind as E;
+        let each = |e: &ExprId| self.names_variable(*e, name);
+        match &self.ast.expr(e).kind {
+            E::Ident(written) => written.text == name,
+            E::Int { .. } | E::Float(_) | E::Str(_) | E::Codepoint(_) | E::Bool(_) | E::None | E::Unit | E::TypeName(_) | E::Sizeof(_) => {
+                false
+            }
+            E::Paren(a)
+            | E::Unary { operand: a, .. }
+            | E::Cast { expr: a, .. }
+            | E::Annotation { expr: a, .. }
+            | E::Field { expr: a, .. }
+            | E::TupleIndex { expr: a, .. }
+            | E::Deref(a)
+            | E::Pun { expr: a, .. } => each(a),
+            E::Binary { lhs, rhs, .. } => each(lhs) || each(rhs),
+            E::Index { expr, index } => each(expr) || each(index),
+            E::Range { expr, from, to } => each(expr) || from.as_ref().is_some_and(each) || to.as_ref().is_some_and(each),
+            E::Tuple(args) => args.iter().any(|arg| match (&arg.name, &arg.value) {
+                (_, Some(value)) => each(value),
+                (Some(field), None) => field.text == name,
+                (None, None) => true,
+            }),
+            _ => true,
+        }
+    }
+
+    /// The literal at a place is computed from here on: nothing is said
+    /// of its parts yet.
+    pub(super) fn literal_begins(&mut self, literal: Span) {
+        if let Some(naming) = &mut self.naming {
+            naming.insert((literal.start, literal.end), Vec::new());
+        }
+    }
+
+    /// A part of a literal has just been computed: what its registers
+    /// hold is said here, where it is so. A part computed after it may
+    /// write the variable or the memory it read, and what the registers
+    /// and memory hold once the whole literal has run is another matter
+    /// (reference, Ranged Integers: How long it lasts). `given`: the type
+    /// it had before it was given to a field of a type written.
+    pub(super) fn part_held(&mut self, literal: Span, part: &Expr, given: Option<TyId>) {
+        let Some(named) = self.naming.take() else { return };
+        let mut held = Vec::new();
+        match part.ty {
+            // (a number with no type yet is one register, and a constant)
+            Ty::Lit(_) => held.push((self.make(), None)),
+            Ty::Is(ty) if self.types().count(ty) <= super::size::MAX_FUNCTION_REGISTERS => {
+                self.registers_held(part, given, &named, &mut held);
+            }
+            // (one of too many registers is not written out: with a part
+            // missing, the literal says nothing of any)
+            Ty::Is(_) => {
+                self.naming = Some(named);
+                return;
+            }
+        }
+        let mut named = named;
+        if let Some(parts) = named.get_mut(&(literal.start, literal.end)) {
+            parts.push(held);
+        }
+        self.naming = Some(named);
+    }
+
     /// What each register of a value holds, and the most its type says it
     /// is. `given`: the type the value had before it was given to a place
-    /// of a type written.
-    fn registers_held(&mut self, value: &Expr, given: Option<TyId>, out: &mut Vec<(Value, Option<u64>)>) {
+    /// of a type written. Asked where the value has just been computed:
+    /// a register or memory that it read holds what it held. The parts of
+    /// a literal were computed one after another, so each was asked in its
+    /// turn (`part_held`), and is found in `named` by the literal's place.
+    fn registers_held(&mut self, value: &Expr, given: Option<TyId>, named: &Naming, out: &mut Vec<(Value, Option<u64>)>) {
         let ty = value.ty();
         let count = self.types().count(ty) as usize;
         if count == 1 {
@@ -454,35 +756,54 @@ impl<'a> Checker<'a> {
             }
             return;
         }
+        let before = out.len();
         match &value.kind {
             ExprKind::Tuple { parts, order, .. } if matches!(self.types().kind(ty), TyKind::Tuple(_) | TyKind::Array { .. }) => {
-                let before = out.len();
-                for field in 0..parts.len() {
-                    let part = order.as_ref().map_or(field, |order| order[field] as usize);
-                    self.registers_held(&parts[part], None, out);
-                }
-                // (a literal that is not laid out as its parts are)
-                if out.len() - before != count {
-                    out.truncate(before);
-                    out.extend((0..count).map(|_| (self.make(), None)));
+                // (each part as it was where it was computed: a literal
+                // of which a part was not said, or that is not laid out
+                // as its parts are, holds what its type says and no more)
+                if let Some(said) = named.get(&(value.span.start, value.span.end)).filter(|said| said.len() == parts.len()) {
+                    for field in 0..parts.len() {
+                        let part = order.as_ref().map_or(field, |order| order[field] as usize);
+                        match said[part][..] {
+                            // (a number is also what the type it has in
+                            // the literal says: a constant that had no
+                            // type where it was written has one here)
+                            [(holds, most)] => {
+                                let typed = self.most_written(parts[part].ty());
+                                out.push((holds, most.into_iter().chain(typed).min()));
+                            }
+                            _ => out.extend(said[part].iter().copied()),
+                        }
+                    }
                 }
             }
             // A slice: its address, and its length
             _ if matches!(self.types().kind(ty), TyKind::Slice { .. }) => {
                 out.push((self.make(), None));
-                let len = self.length_sum(value).filter(|sum| sum.as_number().is_none());
-                let holds = match len {
-                    Some(sum) => self.sum_id(&sum),
+                let holds = match self.length_sum(value) {
+                    // (a length that is a number: a value that is it)
+                    Some(sum) => match sum.as_number() {
+                        Some(n) if self.length_given(value) => {
+                            let made = self.make();
+                            self.sums.is_number(made, n);
+                            made
+                        }
+                        Some(_) => self.make(),
+                        None => self.sum_id(&sum),
+                    },
                     None => self.make(),
                 };
                 out.push((holds, None));
             }
-            _ => {
-                let mut bounds = Vec::new();
-                self.register_bounds(given.unwrap_or(ty), &mut bounds);
-                bounds.resize(count, None);
-                out.extend(bounds.into_iter().map(|bound| (self.make(), bound.map(|bound| bound - 1))));
-            }
+            _ => {}
+        }
+        if out.len() - before != count {
+            out.truncate(before);
+            let mut bounds = Vec::new();
+            self.register_bounds(given.unwrap_or(ty), &mut bounds);
+            bounds.resize(count, None);
+            out.extend(bounds.into_iter().map(|bound| (self.make(), bound.map(|bound| bound - 1))));
         }
     }
 
@@ -629,6 +950,13 @@ impl<'a> Checker<'a> {
             _ => true,
         };
         ends && end.or(len).is_none_or(|end| self.at_most(start, end, false))
+    }
+
+    /// The code being checked writes memory: a store, a call, a literal
+    /// that is stored into its cell.
+    pub(super) fn stored(&mut self) {
+        self.expects_store();
+        self.memory_written();
     }
 
     /// Memory may have been written: what is read from it is another value.

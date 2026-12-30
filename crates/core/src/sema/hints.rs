@@ -117,6 +117,10 @@ pub struct Hints {
     /// The type with its ranges of the literal that a `let` with no type
     /// holds the address of
     ranged: HashMap<LocalId, TyId>,
+    /// The values that an assignment gave a register, each with the
+    /// values that its writes made: what the register held before is in
+    /// the history of those
+    gave: HashMap<Value, Vec<Value>>,
 }
 
 impl Hints {
@@ -127,6 +131,12 @@ impl Hints {
 
     pub fn said(&mut self, fact: Fact, low: Shown, high: Shown) {
         self.compared.insert(fact, (low, high));
+    }
+
+    /// An assignment gave a register the value `holds`, in the place of
+    /// the value that its write had made.
+    pub fn gave(&mut self, holds: Value, made: Value) {
+        self.gave.entry(holds).or_default().push(made);
     }
 
     /// A fact is what no comparison wrote.
@@ -238,13 +248,21 @@ impl<'a> Checker<'a> {
                 }
                 None => {}
             }
+            // (a value that an assignment gave a register: what the
+            // register held before the assignment)
+            for made in self.hints.gave.get(&value).into_iter().flatten() {
+                if let Some(Made::Written { before, .. }) = history.get(made) {
+                    out.push((*before, Some(*made)));
+                    queue.push_back(*before);
+                }
+            }
         }
         // (a value that came through a join unwritten was written on the
         // other path: the first write after it is the one known of it)
+        // (and one that was given back to its register by an assignment
+        // was written first by that one)
         for i in 0..out.len() {
-            if out[i].1.is_none() {
-                out[i].1 = out.iter().filter(|(held, _)| *held == out[i].0).filter_map(|(_, write)| *write).min();
-            }
+            out[i].1 = out.iter().filter(|(held, _)| *held == out[i].0).filter_map(|(_, write)| *write).min();
         }
         out
     }
@@ -307,6 +325,34 @@ impl<'a> Checker<'a> {
     /// were before a write: what was compared, and what was written since.
     /// `used`: what the proof is for, an index or a range.
     pub(super) fn ended_hint(&self, low: &Side, high: &Side, strict: bool, used: &str) -> String {
+        let hint = self.ended_hint_as(low, high, strict, used);
+        if !hint.is_empty() {
+            return hint;
+        }
+        // (a sum that an assignment gave a register: what the register
+        // held before the assignment, in the place of the whole sum)
+        let before = |side: &Side| {
+            let history = self.history.borrow();
+            let gave = self.hints.gave.get(&side.id?)?;
+            let held = gave.iter().find_map(|made| match history.get(made) {
+                Some(Made::Written { before, .. }) => Some(*before),
+                _ => None,
+            })?;
+            Some(Side { number: None, sum: Sum::value(held), id: Some(held), typed: None })
+        };
+        if let Some(low) = before(low) {
+            let hint = self.ended_hint_as(&low, high, strict, used);
+            if !hint.is_empty() {
+                return hint;
+            }
+        }
+        match before(high) {
+            Some(high) => self.ended_hint_as(low, &high, strict, used),
+            None => String::new(),
+        }
+    }
+
+    fn ended_hint_as(&self, low: &Side, high: &Side, strict: bool, used: &str) -> String {
         let Some(state) = &self.state else { return String::new() };
         let mut values: Vec<Value> = low.sum.values().chain(high.sum.values()).collect();
         values.sort_unstable();
@@ -379,8 +425,11 @@ impl<'a> Checker<'a> {
         let (mut ty, mut register) = (local.ty, register);
         loop {
             match self.types().kind(ty) {
+                // (the address of a slice is the slice, as it is said)
                 TyKind::Slice { .. } => {
-                    path.push_str(if register == 0 { ".ptr" } else { ".len" });
+                    if register != 0 {
+                        path.push_str(".len");
+                    }
                     return path;
                 }
                 TyKind::Tuple(fields) => {

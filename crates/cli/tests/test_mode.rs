@@ -137,3 +137,184 @@ fn a_read_of_a_global_that_is_not_set_fails_at_the_read() {
     let text = plain(source);
     assert!(!text.contains("__assert_fail"), "{text}");
 }
+
+/// A cast to a range inside a literal that is laid out is checked as any
+/// cast is (issue 829 of the TypeScript compiler, which lays such a literal
+/// out unchecked): a constant is refused when the program is compiled, and
+/// a value that is known only once the data is placed, or where the program
+/// runs, fails at the cast in a test build. The report names the type the
+/// cast is written to, whatever type the literal's element is given to.
+#[test]
+fn a_cast_to_a_range_inside_a_literal_is_checked() {
+    let source = concat!(
+        "data buf = mut [0:u8; 12]\n",
+        "data cell = mut [0:u32]\n",
+        "func one() -> *[1]u32 => &[(8 as *u8) as u32#4]\n",
+        "func two(x: u32) -> *[2]u32 => &[x, (buf as u32) as u32#4]\n",
+        "func fits() -> *[1]u32 => &[(8 as *u8) as u32#9]\n",
+        "func stored(p: *mut [1]u32, x: u32) { p.* = [x as u32#4] }\n",
+        "test \"an address that was a number\" { assert one()[0] == 8 }\n",
+        "test \"the address of data\" { assert two(1)[1] > 4 }\n",
+        "test \"a cast that is true\" { assert fits()[0] == 8 }\n",
+        "test \"a literal that is stored\" {\n",
+        "  stored(cell, 3)\n",
+        "  assert cell[0] == 3\n",
+        "  stored(cell, 8)\n",
+        "}\n",
+    );
+    assert_eq!(
+        run(source),
+        [
+            "  FAIL: an address that was a number",
+            "         t.ents:3: the cast to u32#4 is not true: the value is 4 or more: func one() -> *[1]u32 => &[(8 as *u8) as u32#4]",
+            "  FAIL: the address of data",
+            "         t.ents:4: the cast to u32#4 is not true: the value is 4 or more: func two(x: u32) -> *[2]u32 => &[x, (buf as u32) as u32#4]",
+            "  pass: a cast that is true",
+            "  FAIL: a literal that is stored",
+            "         t.ents:6: the cast to u32#4 is not true: the value is 4 or more: func stored(p: *mut [1]u32, x: u32) { p.* = [x as u32#4] }",
+            "",
+            "1 passed, 3 failed",
+        ]
+    );
+    let compiled = compile("func f() -> *[1]u32 => &[9 as u32#4]\n", Options { tests: true, check_host: false });
+    let said: Vec<&str> = compiled.diagnostics.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(said, ["cannot cast 9 to u32#4: it is 9, not below 4"]);
+    // A plain build checks nothing
+    let text = plain(source);
+    assert!(!text.contains("unreachable") && !text.contains("(import"), "{text}");
+}
+
+/// What this compiler proves and the TypeScript compiler does not
+/// (docs/design/rust-compiler.md, the range proofs' differences on
+/// purpose): each of these is accepted here, and runs right.
+#[test]
+fn what_is_proven_here_alone_runs_right() {
+    let source = concat!(
+        "data buf = mut [1:u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]\n",
+        "data one = mut [9:u8]\n",
+        "data cell = mut (at: 3:u32)\n",
+        "func cast(x: u32) -> u8 {\n",
+        "  let j = x as u32#12\n",
+        "  return buf[x] + buf[j]\n",
+        "}\n",
+        "func difference(x: u32, y: u32) -> u8 {\n",
+        "  assert y <= 11 && x - 1 <= y\n",
+        "  return buf[x - 1]\n",
+        "}\n",
+        "func count(n: u32) -> u32 {\n",
+        "  return 0 when n > 12\n",
+        "  let total: u32 = 0\n",
+        "  for i in n {\n",
+        "    total += buf[i]\n",
+        "    n += 100\n",
+        "  }\n",
+        "  return total\n",
+        "}\n",
+        "func index(s: []u8, t: []u8) -> u8 {\n",
+        "  func h() -> u32#4 {\n",
+        "    s = t\n",
+        "    return 3\n",
+        "  }\n",
+        "  assert s.len >= 4\n",
+        "  return s[h()]\n",
+        "}\n",
+        "func bound(s: []u8, t: []u8) -> u32 {\n",
+        "  func h() -> u32#4 {\n",
+        "    s = t\n",
+        "    return 3\n",
+        "  }\n",
+        "  assert s.len >= 4\n",
+        "  let r = s[..h()]\n",
+        "  return r.len\n",
+        "}\n",
+        "func value(x: u32) -> u8 {\n",
+        "  let n = (if x < 12 { [1:u8, 2] } else { return 0 }).len\n",
+        "  return buf[x] + n as u8\n",
+        "}\n",
+        "func chain(s: []u8, q: *[1]u32) -> u8 {\n",
+        "  return 0 when s.len > 12\n",
+        "  return 0 when q[0] >= s.len\n",
+        "  return buf[q[0]]\n",
+        "}\n",
+        "global seen: u32 = 0\n",
+        "func keep(v: u8) { seen += v as u32 }\n",
+        "func deferred(q: *[1]u32) {\n",
+        "  return when q[0] >= 12\n",
+        "  defer keep(buf[q[0]])\n",
+        "}\n",
+        "func names(q: *[1]u32, y: u32) -> u8 {\n",
+        "  let held = (q, y)\n",
+        "  return 0 when held.0[0] >= 12\n",
+        "  return buf[q[0]]\n",
+        "}\n",
+        "func twice(y: u32) -> u8 {\n",
+        "  let pair = (y, 0:u32)\n",
+        "  return 0 when pair.0 >= 12\n",
+        "  return buf[y]\n",
+        "}\n",
+        "func read(q: *mut (at: u32), y: u32) -> u8 {\n",
+        "  return 0 when q.at >= 12\n",
+        "  y = q.at\n",
+        "  q.at = 40\n",
+        "  return buf[y]\n",
+        "}\n",
+        "type P = (a: u32, b: u32)\n",
+        "func taken(x: u32) -> u8 {\n",
+        "  let p = P(x & 3, x)\n",
+        "  let (a: i, b: t) = p\n",
+        "  return buf[i]\n",
+        "}\n",
+        "func given(x: u32, y: u32) -> u8 {\n",
+        "  let k: u32 = y & 7\n",
+        "  x = k\n",
+        "  return buf[x]\n",
+        "}\n",
+        "func counted() -> u32 {\n",
+        "  let n = 8:u32\n",
+        "  let total: u32 = 0\n",
+        "  for i in n { total += buf[i] }\n",
+        "  return total\n",
+        "}\n",
+        "test \"a cast to a range is of the value\" { assert cast(3) == 8 }\n",
+        "test \"a difference that was compared\" { assert difference(4, 11) == 4 }\n",
+        "test \"a count that the body changes\" { assert count(12) == 78 }\n",
+        "test \"an index that assigns the slice\" { assert index(buf, one) == 4 }\n",
+        "test \"a bound that assigns the slice\" { assert bound(buf, one) == 3 }\n",
+        "test \"an if that leaves, in a value\" { assert value(3) == 6 && value(40) == 0 }\n",
+        "test \"below a length that is at most the array's\" { assert chain(buf[0..8], &[3]) == 4 && chain(buf[0..2], &[3]) == 0 }\n",
+        "test \"one place under two names\" { assert names(&[3], 0) == 4 && names(&[40], 0) == 0 }\n",
+        "test \"one value under two names\" { assert twice(3) == 4 && twice(40) == 0 }\n",
+        "test \"a deferred read of memory that nothing stores to after it\" {\n",
+        "  deferred(&[3])\n",
+        "  deferred(&[40])\n",
+        "  assert seen == 4\n",
+        "}\n",
+        "test \"an assignment gives what memory held\" {\n",
+        "  assert read(cell, 0) == 4 && cell.at == 40 && read(cell, 0) == 0\n",
+        "}\n",
+        "test \"a pattern takes what a variable holds\" { assert taken(15) == 4 }\n",
+        "test \"an assignment gives the value, with its range\" { assert given(40, 13) == 6 }\n",
+        "test \"a count that is a variable given a number\" { assert counted() == 36 }\n",
+    );
+    assert_eq!(
+        run(source),
+        [
+            "  pass: a cast to a range is of the value",
+            "  pass: a difference that was compared",
+            "  pass: a count that the body changes",
+            "  pass: an index that assigns the slice",
+            "  pass: a bound that assigns the slice",
+            "  pass: an if that leaves, in a value",
+            "  pass: below a length that is at most the array's",
+            "  pass: one place under two names",
+            "  pass: one value under two names",
+            "  pass: a deferred read of memory that nothing stores to after it",
+            "  pass: an assignment gives what memory held",
+            "  pass: a pattern takes what a variable holds",
+            "  pass: an assignment gives the value, with its range",
+            "  pass: a count that is a variable given a number",
+            "",
+            "14 passed, 0 failed",
+        ]
+    );
+}

@@ -13,13 +13,14 @@
 //! are, wrapped or not. That one is less than another is never told from
 //! the sums alone: `sema/proof.rs` has those rules.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use num_traits::ToPrimitive;
 
 use super::check::Checker;
 use super::consts::Const;
 use super::flow::Value;
+use super::hints::Fact;
 use super::hir::{Conversion, DataId, Expr, ExprKind, Ty};
 use super::types::{TyId, TyKind};
 use crate::syntax::ast::BinOp;
@@ -58,8 +59,29 @@ impl Sum {
     }
 
     /// Its values.
+    /// The one value it is, more by a constant: `v + 3` is `v` and 3.
+    pub fn one_value(&self) -> Option<(Value, u32)> {
+        match self.terms[..] {
+            [(value, 1)] => Some((value, self.constant)),
+            _ => None,
+        }
+    }
+
+    /// Each value with how many times it is counted, and the constant.
+    pub fn parts(&self) -> (&[(Value, u32)], u32) {
+        (&self.terms, self.constant)
+    }
+
     pub fn values(&self) -> impl Iterator<Item = Value> + '_ {
         self.terms.iter().map(|&(value, _)| value)
+    }
+
+    /// The sum with a number in the place of a value.
+    pub fn with_number(&self, value: Value, n: u32) -> Option<Sum> {
+        match self.terms.iter().find(|(held, _)| *held == value) {
+            Some(&(_, factor)) => self.add(&Sum::number(n), factor)?.add(&Sum::value(value), factor.wrapping_neg()),
+            None => Some(self.clone()),
+        }
     }
 
     /// The sum with one value in the place of another.
@@ -136,12 +158,25 @@ pub struct Sums {
     data: HashMap<DataId, Value>,
     /// The number of each pair of sums that a comparison was of
     pairs: HashMap<(Value, Value), u32>,
-    /// What a value is at most whatever path was taken: by the range that
-    /// the type of the place it is read from writes (`u32#8`). The width
-    /// of a narrow type is none: it bounds a read of the place where the
-    /// read is asked of (`Side::typed`), and not a variable that is given
-    /// the value
-    typed: HashMap<Value, u64>,
+    /// The same by the lower one, and by the higher one
+    above: HashMap<Value, Vec<(Value, u32)>>,
+    below: HashMap<Value, Vec<(Value, u32)>>,
+    /// The number that a value is which was made for one: the value a
+    /// variable holds that a `let` or an assignment gave a constant, and
+    /// the length of a slice so given that is a number. A proof reads it
+    /// (`at_most`), and no type does
+    given: HashMap<Value, u32>,
+    /// The registers that a `let` or an assignment gave a value, each with
+    /// that value: a register that holds another holds one that a write of
+    /// it made. It says which, and nothing of the number
+    gave: HashSet<(u32, Value)>,
+    /// What a value is at most from the start of the function, on every
+    /// path of it: only of a value that a register holds where the
+    /// function starts, or of a sum of that one value, and only what was
+    /// so at every call (the range that a nested function's captured
+    /// variable has, `captured`). Nothing else is known of a value
+    /// outside the facts of a path
+    entry: HashMap<Value, u64>,
 }
 
 impl Sums {
@@ -153,7 +188,12 @@ impl Sums {
 
     pub fn pair_made(&mut self, low: Value, high: Value) -> u32 {
         let next = self.pairs.len() as u32;
-        *self.pairs.entry((low, high)).or_insert(next)
+        let pair = *self.pairs.entry((low, high)).or_insert(next);
+        if pair == next {
+            self.above.entry(low).or_default().push((high, pair));
+            self.below.entry(high).or_default().push((low, pair));
+        }
+        pair
     }
 
     /// The number of a sum that has values, where it has one: a sum of
@@ -179,14 +219,69 @@ impl Sums {
         self.reads.get(&Read { address, ty: read.ty, memory }).copied()
     }
 
-    pub fn typed(&self, value: Value) -> Option<u64> {
-        self.typed.get(&value).copied()
+    /// What a value that a register holds where the function starts is at
+    /// most, where that was so at every call.
+    pub fn entry(&self, value: Value) -> Option<u64> {
+        self.entry.get(&value).copied()
     }
 
-    /// A value is at most `most` on every path that has it.
-    pub fn typed_most(&mut self, value: Value, most: u64) {
-        let known = self.typed.entry(value).or_insert(most);
+    /// The value a register holds where the function starts, or a sum
+    /// of that one value, is at most `most`, whatever called the function.
+    pub fn entry_most(&mut self, value: Value, most: u64) {
+        let known = self.entry.entry(value).or_insert(most);
         *known = (*known).min(most);
+    }
+
+    /// A value is a number: one that was made for it, which a variable
+    /// given a constant holds, or the value that the register of a
+    /// captured variable holds where a nested function starts, where the
+    /// variable held the number at every call (`captured`).
+    pub fn is_number(&mut self, value: Value, n: u32) {
+        self.given.insert(value, n);
+    }
+
+    /// The number a value is, where it was made for one.
+    pub fn given(&self, value: Value) -> Option<u32> {
+        self.given.get(&value).copied()
+    }
+
+    /// The values that a value was compared with as the lower one, each
+    /// with the number of the pair.
+    pub fn above(&self, low: Value) -> &[(Value, u32)] {
+        self.above.get(&low).map_or(&[], |above| above.as_slice())
+    }
+
+    /// And as the higher one.
+    pub fn below(&self, high: Value) -> &[(Value, u32)] {
+        self.below.get(&high).map_or(&[], |below| below.as_slice())
+    }
+
+    /// The sums that read one of `values`, in the order they were made.
+    pub fn sums_reading(&self, values: &[Value]) -> Vec<(Value, Sum)> {
+        let mut found: Vec<(Value, Sum)> = self
+            .of
+            .iter()
+            .filter(|(_, sum)| sum.values().any(|value| values.contains(&value)))
+            .map(|(id, sum)| (*id, sum.clone()))
+            .collect();
+        found.sort_by_key(|(id, _)| *id);
+        found
+    }
+
+    /// The sum that a value is: itself, where it is the number of none.
+    pub fn sum_of(&self, value: Value) -> Sum {
+        self.of.get(&value).cloned().unwrap_or_else(|| Sum::value(value))
+    }
+
+    /// A `let` or an assignment gave a register this value.
+    pub fn gave(&mut self, register: u32, value: Value) {
+        self.gave.insert((register, value));
+    }
+
+    /// Whether the value a register holds is one it was given, and not
+    /// one made where it was written.
+    pub fn was_given(&self, register: u32, value: Value) -> bool {
+        self.gave.contains(&(register, value))
     }
 }
 
@@ -211,7 +306,7 @@ impl Side {
 impl<'a> Checker<'a> {
     /// Whether a value of the type is one register of at most 32 bits
     /// that a sum can be of: an unsigned number, or an address.
-    fn word(&self, ty: TyId) -> bool {
+    pub(super) fn word(&self, ty: TyId) -> bool {
         match self.types().int(ty) {
             Some((bits, signed)) => bits <= 32 && !signed,
             None => self.types().is_address(ty),
@@ -271,17 +366,37 @@ impl<'a> Checker<'a> {
         let (local, index) = self.register_read(read)?;
         let register = self.register(local, index);
         let value = self.state.as_ref()?.facts.value(register);
-        // (every value the register holds is one of its declared type)
-        if let Some(most) = self.declared(read).and_then(|ty| self.most_written(ty)) {
-            self.sums.typed_most(value, most);
+        // Every value the register holds is one of its declared type, so
+        // the value it holds here is: that is said on this path, where
+        // the register is read, and of no other path that has the value
+        let declared = self.declared(read).and_then(|ty| self.most_written(ty));
+        if let Some(most) = declared.into_iter().chain(self.sums.entry(value)).min() {
+            self.holds_at_most(value, most);
         }
         Some(value)
+    }
+
+    /// A value is at most `most` on the path being checked, by the type
+    /// of the place it was just read from: no comparison said so.
+    fn holds_at_most(&mut self, value: Value, most: u64) {
+        let Some(state) = &mut self.state else { return };
+        if state.facts.most(value).is_none_or(|known| known > most) {
+            state.facts.at_most(value, most);
+            self.hints.unsaid(Fact::Most(value));
+        }
     }
 
     /// The sum an expression is, where it is one: what `+`, `-` and a
     /// product with a constant make of values and numbers, computed in 32
     /// bits. Computed where the expression has just been: its values are
     /// those the registers and memory hold there.
+    ///
+    /// That is what each operand read only where nothing wrote between
+    /// its read and the end of the expression. So an expression of two
+    /// operands is a sum only where the second writes nothing, in any
+    /// part of it, also one that the sum does not look at: in
+    /// `q[0] + (&[x, 3])[0..1].len - q[0]` the length is a number, and
+    /// the two reads are of memory before and after a store.
     pub(super) fn sum(&mut self, e: &Expr) -> Option<Sum> {
         let Ty::Is(ty) = e.ty else { return None };
         // (a number that is known is that number, of whatever type: one
@@ -304,6 +419,7 @@ impl<'a> Checker<'a> {
             // (a narrower unsigned number is the same number in 32 bits)
             ExprKind::Convert(Conversion::Widen, inner) => self.sum(inner),
             ExprKind::Promised { value, .. } => self.sum(value),
+            ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, _, b) | ExprKind::Move { index: b, .. } if !b.writes_nothing() => None,
             ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub), a, b) if base == TyId::U32 => {
                 let (a, b) = (self.sum(a)?, self.sum(b)?);
                 a.add(&b, if *op == BinOp::Add { 1 } else { u32::MAX })
@@ -333,9 +449,10 @@ impl<'a> Checker<'a> {
                         value
                     }
                 };
-                // (memory is typed, so a range in it holds)
+                // (memory is typed, so a range in it holds: of what is
+                // read here, on this path)
                 if let Some(most) = self.most_written(ty) {
-                    self.sums.typed_most(value, most);
+                    self.holds_at_most(value, most);
                 }
                 Some(Sum::value(value))
             }
@@ -357,6 +474,42 @@ impl<'a> Checker<'a> {
             }
             // (the length of a range)
             ExprKind::Part { of, index: 1 } if matches!(of.kind, ExprKind::Range { .. }) => self.length_sum(of),
+            // (a signed number that is known, as the unsigned one it is)
+            ExprKind::Convert(_, inner) if base == TyId::U32 && self.width(inner.ty()).is_none() => {
+                self.signed_number(inner).map(Sum::number)
+            }
+            _ => None,
+        }
+    }
+
+    /// The bits of a signed number of 32 bits or fewer that is known
+    /// where it is computed: a constant, a variable that was given a
+    /// number (`Sums::given`), and what `+`, `-` and `*` make of them in
+    /// 32 bits. Nothing else is known of a signed number: none makes a
+    /// fact.
+    fn signed_number(&mut self, e: &Expr) -> Option<u32> {
+        let Ty::Is(ty) = e.ty else { return None };
+        let (bits, _) = self.types().int(ty)?;
+        if bits > 32 {
+            return None;
+        }
+        if let Some((Const::Int(n), true)) = e.known() {
+            return n.to_i64().filter(|n| i64::from(i32::MIN) <= *n && *n <= i64::from(u32::MAX)).map(|n| n as u32);
+        }
+        if let Some(value) = self.value_read(e) {
+            return self.sums.given(value);
+        }
+        match &e.kind {
+            // (the same number in another type that holds it)
+            ExprKind::Convert(_, inner) => self.signed_number(inner).filter(|n| u64::from(*n) < 1 << (bits - 1)),
+            ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul), a, b) if bits == 32 && b.writes_nothing() => {
+                let (a, b) = (self.signed_number(a)?, self.signed_number(b)?);
+                Some(match op {
+                    BinOp::Add => a.wrapping_add(b),
+                    BinOp::Sub => a.wrapping_sub(b),
+                    _ => a.wrapping_mul(b),
+                })
+            }
             _ => None,
         }
     }
@@ -364,6 +517,7 @@ impl<'a> Checker<'a> {
     /// The sum that the length of a slice is. The slice is looked at where
     /// it stands: no copy of it is made to ask, so a range of a range of a
     /// range costs its depth, and not its size at every level.
+    ///
     pub(super) fn length_sum(&mut self, slice: &Expr) -> Option<Sum> {
         let span = slice.span;
         match &slice.kind {
@@ -373,7 +527,9 @@ impl<'a> Checker<'a> {
             // is proven to be at most
             ExprKind::Range { of, start, end, len, .. } => {
                 let end = match (end, len) {
-                    (Some(end), _) => self.sum(end)?,
+                    // (the start was read before the end ran)
+                    (Some(end), _) if start.is_none() || end.writes_nothing() => self.sum(end)?,
+                    (Some(_), _) => return None,
                     (None, Some(len)) => Sum::number(*len),
                     (None, None) => self.length_sum(of)?,
                 };
@@ -417,7 +573,14 @@ impl<'a> Checker<'a> {
         if let Some(Const::Int(n)) = e.number() {
             return n.to_u64().map(Side::of_number);
         }
-        let width = self.width(ty)?;
+        let Some(width) = self.width(ty) else {
+            // (a signed variable that was given a number holds it, and
+            // nothing else is known of a signed one)
+            return match self.value_read(e).filter(|value| self.sums.given(*value).is_some()) {
+                Some(value) => Some(Side { number: None, sum: Sum::value(value), id: Some(value), typed: None }),
+                None => self.signed_number(e).map(|n| Side::of_number(u64::from(n))),
+            };
+        };
         let sum = match self.sum(e) {
             Some(sum) => sum,
             // (a number of 64 bits is a value, and no sum is made of it)

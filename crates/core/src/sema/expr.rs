@@ -1418,7 +1418,7 @@ impl<'a> Checker<'a> {
         let value = self.call(callee, args, span);
         // (a call may store: only what computes a value alone does not)
         if !matches!(value.kind, ExprKind::Builtin(..) | ExprKind::Tuple { .. } | ExprKind::Const(_) | ExprKind::Known { .. }) {
-            self.memory_written();
+            self.stored();
             self.hints.called();
         }
         value

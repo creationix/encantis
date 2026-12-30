@@ -1448,6 +1448,23 @@ func p(t: *T) -> u8 { return 0 when t.n >= t.m  buf[0] = 1  return t.cells[..t.m
 runtime index on []mut u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 't.n' and 't.m' were compared, but what is on line 4 may write what is in memory: compare them again before this index
 ```
 
+A variable read before it has a value is said once, and is taken to have one from there on: that is no write of the program's, also where the read is in a loop that does not assign it.
+
+```ents
+func unassigned() -> u32 {
+  let v: i32
+  while 11 < v * 32 {
+    let w = v
+  }
+  v = 5
+  return 0
+}
+```
+
+```errors
+'v' may be unassigned here: assign it on every path before reading it
+```
+
 ## Nested functions
 
 A nested function that assigns a variable of the function around it assigns it wherever it is called, so the variable is not known after a call of it, nor after a call inside the index or the bounds themselves.
@@ -2256,6 +2273,1308 @@ func i(n: u32) -> u32 {
   let ys = xs
   return ys.len
 }
+```
+
+## What is known is known on its path
+
+A range that a type writes is a fact about the value that a place of the type holds, said where the place is read, on the path that reads it. A variable that is given that value on one path says nothing of it on another: `let m: u32#12 = n` gives `m` the value of `n` where `n` was compared, and the code after the branch has `n` as it was. So for a ranged field, a typed tuple, a sum, and a pointer cast to a struct with a ranged field, which is a promise only where the cast runs.
+
+```ents
+data buf = mut [0:u8; 12]
+type R = (n: u32#12, m: u32)
+type Plain = (n: u32)
+type Ranged = (n: u32#12)
+func a(n: u32, c: bool) -> u8 {
+  if c {
+    assert n < 12
+    let m: u32#12 = n
+    return buf[m]
+  }
+  return buf[n]
+}
+func b(n: u32) -> u8 {
+  let total: u8 = 0
+  if n < 12 {
+    let m: u32#12 = n
+    total += buf[m]
+  }
+  return total + buf[n]
+}
+func c(n: u32, k: bool) -> u8 {
+  if k {
+    assert n < 12
+    let r = R(n, 0)
+    return buf[r.n]
+  }
+  return buf[n]
+}
+func d(x: u32, y: u32, k: bool) -> u8 {
+  if k {
+    assert x < 4 && y < 4
+    let m: u32#12 = x + y
+    return buf[m]
+  }
+  return buf[x + y]
+}
+func e(n: u32, k: bool) -> u8 {
+  if k {
+    assert n < 12
+    let t: (u32#12, u32) = (n, 0)
+    return buf[t.0]
+  }
+  return buf[n]
+}
+func f(n: u32, k: bool) -> u8 {
+  if k {
+    assert n < 12
+    let m: u32#12 = n
+    return buf[m]
+  }
+  let v: u8 = n
+  return v
+}
+func g(p: *mut Plain, k: bool) -> u8 {
+  if k {
+    let q = p as *mut Ranged
+    return buf[q.n]
+  }
+  return buf[p.n]
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+cannot assign u32 to u8
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+A cast to a range is a promise about the value it is a cast of, under each of its names, on the path where the cast runs: `x as u32#12` gives `x` the range there. On a path that does not run the cast, nothing is promised.
+
+```ents known-bug=#901
+data buf = mut [0:u8; 12]
+type Cursor = (at: u32)
+func a(x: u32) -> u8 {
+  let j = x as u32#12
+  return buf[x]
+}
+func b(x: u32) -> u8 {
+  let j: u32#12 = x as u32#12
+  return buf[j] + buf[x]
+}
+func c(p: *Cursor) -> u8 {
+  let j = p.at as u32#12
+  return buf[p.at]
+}
+```
+
+```ents
+data buf = mut [0:u8; 12]
+func a(x: u32, c: bool) -> u8 {
+  if c {
+    let j = x as u32#12
+    return buf[j]
+  }
+  return buf[x]
+}
+func b(x: u32, c: bool) -> u8 {
+  let j: u32 = 0
+  if c { j = x as u32#12 }
+  return buf[x]
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+## A nested function that calls itself
+
+A nested function's call of itself writes what its body writes, as a call of it from outside does: by a call, a method call, in a condition, and in a loop of its own.
+
+```ents
+data buf = mut [0:u8; 12]
+func a(x: u32, depth: u32) -> u8 {
+  func g(d: u32) -> u8 {
+    if d == 0 {
+      x = 2000
+      return 0
+    }
+    assert x < 12
+    let r = g(d - 1)
+    return buf[x] + r
+  }
+  return g(depth)
+}
+func b(x: u32, depth: u32) -> u8 {
+  func g(d: u32) -> u8 {
+    if d == 0 {
+      x = 2000
+      return 0
+    }
+    assert x < 12
+    let r = (d - 1).g()
+    return buf[x] + r
+  }
+  return g(depth)
+}
+func c(x: u32, depth: u32) -> u8 {
+  func g(d: u32) -> u8 {
+    return 0 when x >= 12
+    if d > 0 {
+      let r = g(d - 1)
+      return buf[x] + r
+    }
+    x = 2000
+    return 0
+  }
+  return g(depth)
+}
+func d(x: u32, depth: u32) -> u8 {
+  func g(dd: u32) -> bool {
+    if dd == 0 {
+      x = 2000
+      return true
+    }
+    assert x < 12
+    return g(dd - 1) && buf[x] == 0
+  }
+  return if g(depth) { 0 } else { 1 }
+}
+func e(x: u32, depth: u32) -> u8 {
+  func g(d: u32) -> u8 {
+    let total: u8 = 0
+    return 0 when x >= 12
+    for i in 2 {
+      total += buf[x]
+      if d > 0 { total += g(d - 1) }
+    }
+    x = 20
+    return total
+  }
+  return g(depth)
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'x' and '12' were compared, but 'x' is assigned on line 9: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'x' and '12' were compared, but 'x' is assigned on line 21: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'x' and '12' were compared, but 'x' is assigned on line 30: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'x' and '12' were compared, but 'x' is assigned on line 45: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'x' and '12' were compared, but the loop on line 53 assigns 'x': compare them again before this index
+```
+
+It writes memory as any call does.
+
+```ents
+data buf = mut [0:u8; 12]
+type Cursor = (at: u32)
+func a(q: *mut Cursor, depth: u32) -> u8 {
+  func g(d: u32) -> u8 {
+    if d == 0 {
+      q.at = 2000
+      return 0
+    }
+    assert q.at < 12
+    let r = g(d - 1)
+    return buf[q.at] + r
+  }
+  return g(depth)
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'q.at' and '12' were compared, but what is on line 10 may write what is in memory: compare them again before this index
+```
+
+## A store through an address that a variable holds
+
+An assignment writes memory where its target is reached through an address, wherever the address is held: in a variable, or in a field of a struct, a part of a tuple or an element of an array that is in registers. What a loop, the code after it and a deferred call know of memory ends at such a store as at any other.
+
+```ents
+data buf = mut [0:u8; 12]
+type Cursor = (at: u32)
+type Holder = (p: *mut Cursor, k: u32)
+func keep(v: u8) {}
+func a(q: *mut Cursor, h: Holder) -> u8 {
+  assert q.at < 12
+  let total: u8 = 0
+  for i in 3 {
+    total += buf[q.at]
+    h.p.at = 2000
+  }
+  return total
+}
+func b(q: *mut Cursor, t: (*mut Cursor, u32)) -> u8 {
+  assert q.at < 12
+  let total: u8 = 0
+  for i in 3 {
+    total += buf[q.at]
+    t.0.at = 2000
+  }
+  return total
+}
+func c(q: *mut Cursor, ps: [2]*mut Cursor) -> u8 {
+  assert q.at < 12
+  let total: u8 = 0
+  for i in 3 {
+    total += buf[q.at]
+    ps[1].at = 2000
+  }
+  return total
+}
+func d(q: *mut [4]u32, h: (s: []mut u32, k: u32)) -> u8 {
+  assert q[1] < 12
+  return 0 when h.s.len < 2
+  let total: u8 = 0
+  let i: u32 = 0
+  while i < 3 {
+    total += buf[q[1]]
+    if 1 < h.s.len { h.s[1] = 2000 }
+    i += 1
+  }
+  return total
+}
+func e(q: *mut Cursor, h: Holder) {
+  assert q.at < 12
+  defer keep(buf[q.at])
+  h.p.at = 2000
+}
+func f(q: *mut Cursor, h: Holder) -> u8 {
+  assert q.at < 12
+  let total: u8 = 0
+  loop {
+    total += buf[q.at]
+    h.p.at += 1000
+    break when total > 0
+  }
+  return total
+}
+func g(q: *mut Cursor, h: Holder) -> u8 {
+  assert q.at < 12
+  for i in 3 {
+    h.p.at = 2000
+  }
+  return buf[q.at]
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'q.at' and '12' were compared, but the loop on line 8 may write what is in memory: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'q.at' and '12' were compared, but the loop on line 17 may write what is in memory: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'q.at' and '12' were compared, but the loop on line 26 may write what is in memory: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'q[1]' and '12' were compared, but the loop on line 37 may write what is in memory: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'q.at' and '12' were compared, but the loop on line 52 may write what is in memory: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'q.at' and '12' were compared, but the loop on line 61 may write what is in memory: compare them again before this index
+```
+
+A field of a struct in registers that is no address is a register of the variable: a store through `h.p` writes memory and leaves `h` as it was, and an assignment to `h.k` writes `h` and leaves memory.
+
+```ents
+export memory
+data buf = mut [0:u8; 12]
+type Cursor = (at: u32)
+type Holder = (p: *mut Cursor, k: u32)
+data cur = mut Cursor(3)
+func a(q: *mut Cursor, h: Holder) -> u8 {
+  assert q.at < 12
+  let total: u8 = 0
+  for i in 3 {
+    total += buf[q.at]
+    h.k = 2000 + i
+  }
+  return total + (h.k - 2002) as u8
+}
+func b(h: Holder) -> u8 {
+  assert h.k < 12
+  let total: u8 = 0
+  for i in 3 {
+    total += buf[h.k]
+    h.p.at = 2000
+  }
+  return total
+}
+test "a store through a field, and an assignment to one" {
+  buf[3] = 5
+  assert a(cur, (p: cur, k: 0)) == 15
+  assert b((p: cur, k: 3)) == 15 && cur.at == 2000
+}
+```
+
+## What a let and an assignment give a variable
+
+A variable that a `let` or an assignment gives a sum is that sum, up to the next write of it: a number, another variable and what `+`, `-` and a product with a constant make of them, a place in memory, the length of a slice. What is known of the sum is known of the variable, also what a comparison says after. A variable given a number holds that number, which proves an index and a bound, in a nested function and a deferred call too, and what is compared with the variable is compared with the number. A sum of a variable that a nested function takes is what it was where the function was declared, as the variable is.
+
+```ents
+export memory
+data buf = mut [0:u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+type Holder = (p: *u32, k: u32)
+data seven: *u32 = 7
+func constant() -> u8 {
+  let k: u32 = 3
+  let j = 4:u32
+  let b: u8 = 5
+  return buf[k] + buf[j] + buf[b]
+}
+func assigned(x: u32) -> u8 {
+  x = 5
+  return buf[x] + buf[x + 6] + buf[x - 1]
+}
+func later() -> u8 {
+  let k: u32
+  k = 3
+  return buf[k]
+}
+func sum(x: u32, y: u32) -> u8 {
+  assert y + 1 < 12
+  x = y + 1
+  return buf[x]
+}
+func before(x: u32, y: u32) -> u8 {
+  assert y < 12
+  x = y
+  return buf[x]
+}
+func after(x: u32, y: u32) -> u8 {
+  x = y
+  assert y < 12
+  return buf[x]
+}
+func other(x: u32, y: u32) -> u8 {
+  x = y
+  assert x < 12
+  return buf[y]
+}
+func length(x: u32, s: []u8, i: u32) -> u8 {
+  x = s.len
+  assert i < x
+  return s[i]
+}
+func slice(s: []u8, t: []u8, i: u32) -> u8 {
+  s = t
+  assert i < t.len
+  return s[i]
+}
+func compared(i: u32, x: u32) -> u8 {
+  x = 5
+  assert i < x
+  return buf[i]
+}
+func counted() -> u8 {
+  let n: u32 = 8
+  let i: u32 = 0
+  let total: u8 = 0
+  while i < n {
+    total += buf[i]
+    i += 1
+  }
+  return total
+}
+func above(x: u32, s: []u8) -> u8 {
+  x = 5
+  return 0 when s.len <= x
+  return s[x] + s[x - 1]
+}
+func ranged(x: u32) -> u8 {
+  x = 5
+  let t = buf[x..x + 2]
+  return t[1]
+}
+func nested(x: u32) -> u8 {
+  x = 5
+  func read() -> u8 => buf[x]
+  return read()
+}
+func deferred(x: u32) -> u8 {
+  x = 5
+  defer keep(buf[x])
+  return 0
+}
+global seen: u32 = 0
+func keep(v: u8) { seen += v as u32 }
+func captured(h: Holder, x: u32) -> u8 {
+  h.k = x
+  return 0 when h.k + 1 >= 12
+  func read() -> u8 => buf[h.k + 1]
+  return read()
+}
+
+test "what a let and an assignment give" {
+  assert constant() == 12 && assigned(40) == 5 + 11 + 4 && later() == 3
+  assert sum(0, 6) == 7 && before(0, 6) == 6 && after(0, 6) == 6 && other(0, 6) == 6
+  assert length(0, buf[0..4], 3) == 3 && slice(buf[0..1], buf[0..4], 3) == 3
+  assert compared(4, 0) == 4 && counted() == 28 && above(0, buf[0..8]) == 9 && ranged(0) == 6
+  assert nested(0) == 5 && captured((p: seven, k: 0), 6) == 7
+  assert deferred(0) == 0 && seen == 5
+}
+```
+
+The number a variable was given is no range of its type, and neither is what is compared with it: the variable is of its declared type from the assignment on. An assignment whose value reads its own variable, where the variable holds what a write made, gives it a value of which nothing is known, as a compound assignment does, and so does what is no sum (`y & 7`, whatever its range). Only a whole variable of a number or of a slice is given a sum: no part of one, and no name of a pattern. And two facts meet only in a number that a proof finds, not through a second value.
+
+```ents
+data buf = mut [0:u8; 12]
+func itself(x: u32) -> u8 {
+  assert x < 11
+  x = x + 1
+  return buf[x]
+}
+func compound(x: u32) -> u8 {
+  x = 5
+  x += 1
+  return buf[x]
+}
+func large(x: u32) -> u8 {
+  x = 50
+  return buf[x]
+}
+func operator(x: u32, y: u32) -> u8 {
+  x = y & 7
+  return buf[x]
+}
+func either(x: u32, c: bool) -> u8 {
+  if c { x = 5 } else { x = 6 }
+  return buf[x]
+}
+func looped(x: u32) -> u8 {
+  x = 5
+  for i in 3 { x = 4 }
+  return buf[x]
+}
+func typed(x: u32) -> u32 {
+  x = 5
+  let t: u32#6 = x
+  return t
+}
+func bound(i: u32, x: u32) -> u32 {
+  x = 5
+  assert i < x
+  let t: u32#5 = i
+  return t
+}
+func part(t: (u32, u32)) -> u8 {
+  t.0 = 3
+  return buf[t.0]
+}
+func whole(t: (u32, u32)) -> u8 {
+  t = (3, 4)
+  return buf[t.0]
+}
+func pattern(x: u32, y: u32) -> u8 {
+  (x, y) = (3, 4)
+  return buf[x]
+}
+func parts() -> u8 {
+  let t = (3:u32, 4:u32)
+  return buf[t.1]
+}
+func chained(x: u32, s: []u8, i: u32) -> u8 {
+  x = 5
+  assert s.len < x && i < s.len
+  return buf[i]
+}
+func ended(i: u32) -> u8 {
+  assert i < 12
+  i = 50
+  return buf[i]
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'x' and '11' were compared, but 'x' is assigned on line 4: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+cannot assign u32 to u32#6
+cannot assign u32 to u32#5
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'i' and '12' were compared, but 'i' is assigned on line 63: compare them again before this index
+```
+
+A value that reads its own variable is a sum where the variable was given what it holds: `x = 5` then `x = x + 1` gives 6. A signed variable of 32 bits or fewer that was given a number holds it too, and so does what `+`, `-`, `*` and a conversion make of such: nothing else is known of a signed number. A nested function knows of a sum of the variables it takes what was known where it was declared, where nothing writes one of them between the declaration and a call; and an assignment in it to a variable it takes writes that variable, and nothing in memory.
+
+```ents
+export memory
+data buf = mut [0:u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+type Cursor = (at: u32)
+data cell = mut (at: 3:u32)
+func again(x: u32) -> u8 {
+  x = 5
+  x = x + 1
+  x = x
+  return buf[x]
+}
+func chain(x: u32, a: u32) -> u8 {
+  return 0 when a + 2 >= 12
+  x = a + 1
+  x = x + 1
+  return buf[x]
+}
+func back(x: u32, y: u32) -> u8 {
+  x = 3
+  y = x
+  x = 40
+  return buf[y]
+}
+func signed() -> u8 {
+  let k = 3
+  let j: i16 = 4
+  let i = j
+  return buf[k] + buf[k + 1] + buf[i]
+}
+func given(k: i32, s: []u8) -> u8 {
+  k = 2
+  return 0 when s.len <= 4
+  return s[k]
+}
+func bound(k: i32, i: u32) -> u8 {
+  k = 5
+  return 0 when i >= k as u32
+  return buf[i]
+}
+func two(x: u32, y: u32) -> u8 {
+  return 0 when x + y >= 12
+  func read() -> u8 => buf[x + y]
+  return read()
+}
+func more(x: u32) -> u8 {
+  return 0 when x >= 12
+  let v = x + 1
+  return 0 when v + 1 >= 12
+  func read() -> u8 => buf[v + 1]
+  return read()
+}
+func part(x: u32) -> u8 {
+  let v = x + 1
+  return 0 when v - 1 >= 12
+  func read() -> u8 => buf[v - 1]
+  return read()
+}
+func looped(s: []u8, q: *mut Cursor, x: u32) -> u8 {
+  func read() -> u8 {
+    let t: u8 = 0
+    return t when q.at >= 12
+    for i in 2 {
+      t += buf[q.at]
+      s.len = x
+    }
+    return t
+  }
+  return read()
+}
+func past(q: *mut Cursor, x: u32) -> u8 {
+  x = 12
+  return 0 when q.at + x >= x
+  return buf[q.at + x]
+}
+func below(q: *mut Cursor, x: u32, y: u32) -> u8 {
+  x = 3
+  y = 12
+  return 0 when q.at + x >= y
+  return buf[q.at + x]
+}
+func less(i: u32, x: u32) -> u8 {
+  x = 4
+  return 0 when i - x >= x
+  return buf[i - x]
+}
+
+test "a value that reads what its variable was given" {
+  assert again(0) == 6 && chain(0, 4) == 6 && chain(0, 10) == 0 && back(0, 0) == 3
+  assert signed() == 11 && given(0, buf[0..8]) == 2 && bound(0, 4) == 4 && bound(0, 5) == 0
+  assert two(2, 3) == 5 && two(6, 6) == 0 && more(4) == 6 && more(10) == 0
+  assert looped(buf[0..4], cell, 2) == 6
+  assert past(cell, 0) == 0 && below(cell, 0, 0) == 6 && less(6, 0) == 2 && less(3, 0) == 0
+  assert part(5) == 5 && part(12) == 0
+}
+```
+
+A sum is at most what was said of it, and not what its parts are at most: a range of `a` says nothing of `a + 1` that was given. A number that wraps is the number it wraps to. A variable that was given another's value is told from it by the hint, which names the comparison as it was written and the first assignment after it. A signed number below 0 is no index, and a signed variable given what is no number has none.
+
+```ents
+data buf = mut [0:u8; 12]
+func typed(x: u32, a: u32) -> u8 {
+  assert a < 10
+  x = a + 1
+  return buf[x]
+}
+func wrapped(x: u32) -> u8 {
+  x = 5
+  x = x - 6
+  return buf[x]
+}
+func alias(x: u32) -> u8 {
+  let y = x
+  assert y < 11
+  x = y + 1
+  return buf[x]
+}
+func other(x: u32, z: u32) -> u8 {
+  assert x < 11
+  x = z + 1
+  return buf[x]
+}
+func first(x: u32, z: u32) -> u8 {
+  let y = x
+  assert y < 11
+  x = y
+  x = z
+  return buf[x]
+}
+func below() -> u8 {
+  let k = -1
+  return buf[k]
+}
+func less(k: i32) -> u8 {
+  k = 4
+  return buf[k - 5]
+}
+func signed(k: i32, y: i32) -> u8 {
+  k = y
+  assert y < 12
+  return buf[k]
+}
+func two(x: u32, y: u32) -> u8 {
+  return 0 when x + y >= 12
+  func read() -> u8 => buf[x + y]
+  x = 40
+  return read()
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'y' and '11' were compared, but 'x' is assigned on line 15: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'x' and '11' were compared, but 'x' is assigned on line 20: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'y' and '11' were compared, but 'x' is assigned on line 26: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+The length of a slice that a variable is given is a number where the value is a `*[N]T`, data whose address is known, or a range of known bounds.
+
+```ents
+export memory
+data buf = mut [0:u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+data msg: []u8 = "abc"
+func whole() -> u8 {
+  let s: []u8 = buf
+  return s[11]
+}
+func named() -> u8 {
+  let s = msg
+  return s[2]
+}
+func constants() -> u8 {
+  let s: []u8 = &[1, 2]
+  return s[1]
+}
+func pointer(x: u8) -> u8 {
+  let p = &[x, 1]
+  let s: []u8 = p
+  return s[0]
+}
+
+test "the length of a slice that is given" {
+  assert whole() == 11 && named() == 'c' && constants() == 2 && pointer(7) == 7
+}
+```
+
+A string, and a literal with a part computed where it runs, given where a slice is wanted, give the variable no number: its length is known where the program runs.
+
+```ents
+func text() -> u8 {
+  let s: []u8 = "abc"
+  return s[0]
+}
+func computed(x: u8) -> u8 {
+  let s: []u8 = &[x, 1]
+  return s[0]
+}
+```
+
+```errors
+index 0 on []u8 requires 'if let' or '??': a slice's length is only known at run time (as in xs[i] ?? v, or if let x = xs[i] { ... })
+index 0 on []u8 requires 'if let' or '??': a slice's length is only known at run time (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+## What a pattern gives its variables
+
+A variable of a pattern in a `let` is in the range that its part of the value has where the `let` runs: the range of a part of a literal, what a register of a variable is known to be at most, and the range a declared type writes.
+
+```ents
+export memory
+data buf = mut [0:u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+func literal(x: u32, acc: u64) -> u8 {
+  let (i, t) = (x & 3, acc)
+  return buf[i]
+}
+func held(x: u32, acc: u64) -> u8 {
+  let pair = (x & 3, acc)
+  let (i, t) = pair
+  return buf[i]
+}
+func compared(x: u32) -> u8 {
+  return 0 when x >= 12
+  let (i, t) = (x, x)
+  return buf[i]
+}
+func declared(x: u32) -> u8 {
+  let (i, t): (u32#12, u32) = (x & 3, x)
+  return buf[i]
+}
+func nested(x: u32) -> u8 {
+  let (i, (j, k)) = (x & 3, (x & 7, x))
+  return buf[i] + buf[j]
+}
+
+test "a pattern's variables are in the ranges of their parts" {
+  assert literal(7, 0) == 3 && held(6, 0) == 2 && compared(11) == 11 && compared(12) == 0
+  assert declared(5) == 1 && nested(15) == 10
+}
+```
+
+It is given no sum, so what is said of the value after the `let` is not said of it, and an assignment ends what the `let` said. The fields of a constructor's type and of a declared type have the ranges those types write and no others, a number that is written has the type it is written with, and a pattern without `let` gives nothing.
+
+```ents
+data buf = mut [0:u8; 12]
+type P = (a: u32, b: u32)
+func assigned(x: u32) -> u8 {
+  let (i, t) = (x & 3, x)
+  i = 40
+  return buf[i]
+}
+func made(x: u32) -> u8 {
+  let (a: i, b: t) = P(x & 3, x & 7)
+  return buf[i] + buf[t]
+}
+func plain(x: u32) -> u8 {
+  let (i, t): (u32, u32) = (x & 3, x)
+  return buf[i]
+}
+func other(x: u32) -> u8 {
+  let (i, (j, k)) = (x & 3, (x & 7, x))
+  return buf[k]
+}
+func written(x: u32) -> u8 {
+  let (i, t) = (5:u32, x)
+  return buf[i]
+}
+func after(x: u32) -> u8 {
+  let (i, t) = (x, x)
+  return 0 when x >= 12
+  return buf[i]
+}
+func swapped(x: u32, i: u32, t: u32) -> u8 {
+  (i, t) = (x & 3, x)
+  return buf[i]
+}
+func more(x: u32) -> u8 {
+  let (i, t) = (x & 3, x)
+  loop {
+    return buf[i] when x > 3
+    i += 1
+  }
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+## What a block's nested functions store
+
+What the nested functions of a block store counts as stored at the first of them, as what they assign counts as assigned there, called or not: what was known of memory before it ends there, and a deferred call written before it reads memory as it is after it.
+
+```ents
+data buf = mut [0:u8; 12]
+type Cursor = (at: u32)
+func keep(v: u8) {}
+func a(q: *mut Cursor, cs: *mut [4]u32) -> u8 {
+  return 0 when q.at >= 12
+  func g() { cs[1] = 12 }
+  return buf[q.at]
+}
+func b(q: *mut Cursor, cs: *mut [4]u32) {
+  return when q.at >= 12
+  defer keep(buf[q.at])
+  func g() { cs[1] = 12 }
+}
+func c(q: *mut Cursor, x: u32) {
+  return when x >= 12
+  defer keep(buf[x])
+  func g() { x = 40 }
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'q.at' and '12' were compared, but what is on line 6 may write what is in memory: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+A call that only computes stores nothing: the constructor of a type, and a builtin. What a loop knows of memory is kept across one.
+
+```ents
+export memory
+data buf = mut [0:u8; 12]
+type Cursor = (at: u32)
+data cur = mut Cursor(3)
+type R = (n: u32#12, m: u32)
+func a(q: *mut Cursor, x: u32) -> u8 {
+  return 0 when q.at >= 12 || x >= 12
+  let total: u8 = 0
+  for i in 2 {
+    let r = R(x, i)
+    let least = min(q.at, 11)
+    total += buf[q.at] + buf[r.n] + buf[least]
+  }
+  return total
+}
+test "t" { cur.at = 3  assert a(cur, 4) == 0 }
+```
+
+## A part of a variable is its registers
+
+An assignment to a part of a variable that is held in registers (a field of a struct, a part of a tuple, an element of an array written as a number, the length of a slice) writes the registers of that part. What a loop, a nested function or a deferred call knows of the variable's other parts is kept.
+
+```ents
+data buf = mut [0:u8; 12]
+func keep(v: u8) {}
+func a(t: (u32, u32), x: u32) -> u8 {
+  assert t.1 < 12
+  let total: u8 = 0
+  for i in 2 {
+    total += buf[t.1]
+    t.0 = x
+  }
+  return total
+}
+func b(h: (s: []u8, k: u32), t: []u8) -> u8 {
+  assert h.k < 12
+  let total: u8 = 0
+  for i in 2 {
+    total += buf[h.k]
+    h.s = t
+  }
+  return total
+}
+func c(xs: [2]u32, x: u32) -> u8 {
+  assert xs[1] < 12
+  let total: u8 = 0
+  for i in 2 {
+    total += buf[xs[1]]
+    xs[0] = x
+  }
+  return total
+}
+func d(t: (u32, u32), x: u32) -> u8 {
+  assert t.1 < 12
+  func read() -> u8 => buf[t.1]
+  t.0 = x
+  return read()
+}
+func e(t: (u32, u32), x: u32) -> u8 {
+  assert t.1 < 12
+  func write() { t.0 = x }
+  write()
+  return buf[t.1] + t.0 as u8
+}
+func f(t: (u32, u32), x: u32) {
+  assert t.1 < 12
+  defer keep(buf[t.1])
+  t.0 = x
+}
+test "a part that is written leaves the others as they were" {
+  buf[3] = 5
+  assert a((0, 3), 2000) == 10
+  assert b((s: buf[0..2], k: 3), buf[0..1]) == 10
+  assert c([0, 3], 2000) == 10
+  assert d((0, 3), 2000) == 5
+  assert e((0, 3), 7) == 12
+  f((0, 3), 2000)
+}
+```
+
+What is known of the part that is written ends, as of a variable that is assigned whole. A nested function that assigns a part gives the others back as it took them.
+
+```ents
+data buf = mut [0:u8; 12]
+func keep(v: u8) {}
+func a(t: (u32, u32), x: u32) -> u8 {
+  assert t.0 < 12
+  let total: u8 = 0
+  for i in 2 {
+    total += buf[t.0]
+    t.0 = x
+  }
+  return total
+}
+func c(xs: [2]u32, x: u32) -> u8 {
+  assert xs[0] < 12
+  let total: u8 = 0
+  for i in 2 {
+    total += buf[xs[0]]
+    xs[0] = x
+  }
+  return total
+}
+func d(t: (u32, u32), x: u32) -> u8 {
+  assert t.0 < 12
+  func read() -> u8 => buf[t.0]
+  t.0 = x
+  return read()
+}
+func e(t: (u32, u32), x: u32) -> u8 {
+  assert t.0 < 12
+  func write() { t.0 = x }
+  write()
+  return buf[t.0]
+}
+func f(t: (u32, u32), x: u32) {
+  assert t.0 < 12
+  defer keep(buf[t.0])
+  t.0 = x
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 't.0' and '12' were compared, but the loop on line 6 assigns 't.0': compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'xs[0]' and '12' were compared, but the loop on line 15 assigns 'xs[0]': compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 't.0' and '12' were compared, but 't.0' is assigned on line 29: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+## The length of a slice is a register of its variable
+
+An assignment to `s.len` or `s.ptr` writes that register of the variable `s`, and no memory. What a nested function, a deferred call or a loop knows of the slice's length ends at an assignment to `s.len`, and what it has read through the slice at one to `s.ptr`, which leaves the length as it is.
+
+```ents
+data buf = mut [0:u8; 12]
+func keep(v: u8) {}
+func a(s: []u8, i: u32) -> u8 {
+  assert s.len <= 12
+  func gj(j: u32) -> u8 {
+    return 0 when j >= s.len
+    return buf[j]
+  }
+  s.len = 40
+  return gj(i)
+}
+func b(s: []u8, i: u32) {
+  assert i < s.len
+  defer keep(s[i])
+  s.len = 1
+}
+func c(s: []u8) -> u32 {
+  let total: u32 = 0
+  for i in s.len {
+    total += s[i]
+    s.len = 1
+  }
+  return total
+}
+func d(s: []u8) -> u32 {
+  let total: u32 = 0
+  for i, x in s {
+    total += s[i]
+    s.len = 1
+  }
+  return total
+}
+func e(s: []u8, t: []u8) -> u8 {
+  assert s.len > 0
+  assert s[0] < 12
+  let total: u8 = 0
+  for i in 2 {
+    total += buf[s[0]]
+    s.ptr = t.ptr
+  }
+  return total
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'i' and 's.len' were compared, but the loop on line 19 assigns 's.len': compare them again before this index
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'i' and 's.len' were compared, but the loop on line 27 assigns 's.len': compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 's[0]' and '12' were compared, but the loop on line 37 assigns 's': compare them again before this index
+```
+
+## A literal after & with a part that is computed
+
+What stands after `&` and is not literals alone is stored into its cell each time it runs: a write of memory, for all of the literal ([checks.md](checks.md), A literal after & is a write).
+
+```ents known-bug=#900
+data buf = mut [0:u8; 12]
+type Pair = (a: u32, b: u32)
+func a(x: u32) -> u8 {
+  let q: *(u32, u32) = &(0:u32, 3:u32)
+  let total: u8 = 0
+  for i in 2 {
+    assert q.0 < 12
+    let p: *(u32, u32) = &(x, 3:u32)
+    total += buf[q.0]
+    q = p
+    x += 2000
+  }
+  return total
+}
+func b(x: u32) -> u8 {
+  let q: *[2]u32 = &[0:u32, 3]
+  let total: u8 = 0
+  for i in 2 {
+    assert q[0] < 12
+    let p: *[2]u32 = &[x, 3]
+    total += buf[q[0]]
+    q = p
+    x += 2000
+  }
+  return total
+}
+func c(q: *[2]u32, x: u32) -> u8 {
+  assert q[0] < 12
+  let p: *[2]u32 = &[x, buf[q[0]] as u32]
+  return 0
+}
+func d(q: *[2]u32, x: u32) -> u32 {
+  assert q[0] < 12
+  let p = &[buf[q[0]] as u32 + x; 2]
+  return p[0]
+}
+func e(q: *[2]u32, x: u32) -> u32 => buf[q[0] + (&[x, 3])[0..1].len - q[0]] as u32
+func f(q: *[2]u32, x: u32) -> u8 {
+  assert q[0] < 12
+  if (&[x, 3])[0] > 0 { return buf[q[0]] }
+  return 0
+}
+func g(q: *[2]u32, three: u32) -> u8 {
+  assert q[0] < 12
+  let p: *[2]u32 = &[1, three]
+  return buf[q[0]]
+}
+func h(q: *[2]u32) -> u8 {
+  assert q[0] < 12
+  let p = &Pair(1, 2)
+  return buf[q[0]]
+}
+func i(q: *[2]u32, x: u32) -> u8 {
+  assert q[0] < 12
+  defer keep(buf[q[0]])
+  let p = &[x, 3]
+  return 0
+}
+func keep(v: u8) {}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'q.0' and '12' were compared, but what is on line 8 may write what is in memory: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'q[0]' and '12' were compared, but what is on line 20 may write what is in memory: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'q[0]' and '12' were compared, but what is on line 29 may write what is in memory: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'q[0]' and '12' were compared, but what is on line 34 may write what is in memory: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'q[0]' and '12' were compared, but what is on line 40 may write what is in memory: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'q[0]' and '12' were compared, but what is on line 45 may write what is in memory: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'q[0]' and '12' were compared, but what is on line 50 may write what is in memory: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+A `def` stands for its value as it is written ([encantis.md](../docs/encantis.md), 3.1), so a literal of numbers and of defs is laid out when the program is compiled, and writes nothing.
+
+```ents
+export memory
+data buf = mut [5:u8; 12]
+def three = 3
+def less = -2
+func kept(q: *[2]u32) -> u8 {
+  assert q[0] < 12
+  let p: *[2]u32 = &[1, three]
+  let s: *(u32, i32) = &(three, less)
+  return buf[q[0]] + (p[1] + s.0) as u8
+}
+
+test "a literal of defs ends no fact" {
+  assert kept(&[2, 0]) == 11
+}
+```
+
+Two reads of memory are two values where something between them writes: a sum does not cancel them.
+
+```ents
+data buf = mut [0:u8; 12]
+func g(q: *mut [2]u32) -> u32 {
+  q[0] = 100
+  return 5
+}
+func a(q: *mut [2]u32) -> u8 => buf[q[0] + g(q) - q[0]]
+func b(q: *mut [2]u32, s: *[8]u8, x: u32) -> u8 {
+  return buf[q[0] + (if x > 0 { q[0] = 100
+    s } else { s })[0..5].len - q[0]]
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+## A literal's parts are computed one after another
+
+A `let` gives its variable what each part of a literal held where that part was computed. A part computed after it may assign the variable that an earlier part read, or store to the memory it read: the earlier part is the value from before, and what was known of the variable is known of that value, not of the new one.
+
+```ents
+data buf = mut [0:u8; 12]
+type Cursor = (at: u32)
+func settle(c: *mut Cursor) -> u32 {
+  c.at = 3
+  return 0
+}
+func ten(i: u32#12) -> u8 => buf[i]
+func a(x: u32, c: bool) -> u8 {
+  assert x < 12
+  let t = (x, (if c { x = 40
+    1:u32 } else { 0:u32 }))
+  return buf[x]
+}
+func b(x: u32) -> u8 {
+  func h() -> u32 {
+    x = 3
+    return 0
+  }
+  let t = (x, h())
+  assert x < 12
+  return buf[t.0]
+}
+func c(p: *mut Cursor) -> u8 {
+  let t = (p.at, settle(p))
+  assert p.at < 12
+  return buf[t.0]
+}
+func d(s: []u8, u: []u8, i: u32) -> u8 {
+  func h() -> u32 {
+    s = u
+    return 0
+  }
+  let t = (s, h())
+  assert i < s.len
+  return t.0[i]
+}
+func e(x: u32) -> u32#12 {
+  func k() -> u32 {
+    x = 40
+    return 12
+  }
+  assert x < 12
+  let t = (x, k())
+  return x
+}
+func f(x: u32, c: bool) -> u8 {
+  assert x < 12
+  let t = [x, (if c { x = 40
+    1:u32 } else { 0:u32 })]
+  return buf[x]
+}
+func g(s: []u8, u: []u8) -> u8 {
+  let t = (s[0..], (if u.len == 12 { s = u
+    1:u32 } else { return 0 }))
+  assert s.len > 5
+  return t.0[5]
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'x' and '12' were compared, but 'x' is assigned on line 10: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+cannot assign u32 to u32#12
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'x' and '12' were compared, but 'x' is assigned on line 48: compare them again before this index
+index 5 on []u8 requires 'if let' or '??': a slice's length is only known at run time (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+The earlier part keeps what was known of it, and a part keeps the range it had before it was given to a field of a plain type, in a literal or in a call of the struct's name.
+
+```ents
+export memory
+data buf = mut [0:u8; 12]
+type P3 = (a: u32, b: u32, c: u32)
+func a(x: u32, c: bool) -> u8 {
+  assert x < 12
+  let t = (x, (if c { x = 40
+    1:u32 } else { 0:u32 }))
+  return buf[t.0] + (x + t.1) as u8
+}
+func b(n: u32, x: u32) -> u8 {
+  let t: P3 = (n, x & 7, x & 3)
+  return buf[t.b] + buf[t.c]
+}
+func c(n: u32, x: u32) -> u8 {
+  let t = P3(n, x & 7, x & 3)
+  return buf[t.b] + buf[t.c]
+}
+func d(n: u32, x: u32) -> u8 {
+  let t = P3(c: x & 7, a: n, b: x & 3)
+  return buf[t.b] + buf[t.c]
+}
+func e(n: u32, x: u32) -> u8 {
+  let t = (c: x & 7, a: n, b: x & 3)
+  return buf[t.b] + buf[t.c]
+}
+test "each part as it was where it was computed" {
+  buf[3] = 5
+  buf[7] = 2
+  assert a(3, true) == 46 && a(3, false) == 8
+  assert b(0, 0xff) == 7 && c(0, 0xff) == 7 && d(0, 0xff) == 7 && e(0, 0xff) == 7
+}
+```
+
+## An array of no elements computes none
+
+`[v; 0]` computes `v` no times, so nothing that `v` would compare, assign or leave by is so after it. With one element or more it is: `v` has run.
+
+```ents
+data buf = mut [0:u8; 12]
+func a(x: u32) -> u8 {
+  let r: [0]u8 = [(if x < 12 { 1:u8 } else { return 0 }); 0]
+  return buf[x]
+}
+func b(x: u32) -> u8 {
+  let r = [[(if x < 12 { 1:u8 } else { return 0 }); 2]; 0]
+  return buf[x]
+}
+func c(x: u32) -> u8 {
+  let r = [(if x < 12 { 1:u8 } else { return 0 }); 0]
+  return buf[x]
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
 ## Proven indexes, run
