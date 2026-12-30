@@ -3641,7 +3641,7 @@ test "casts that keep every part" {
 
 ## A literal after & is a write
 
-A literal after `&` that has a computed part is stored into its one cell each time it runs. That is a write to memory, and a fact about what lies in memory ends at it (#900). Here the second turn of the loop would read past `buf`: `q` is then the literal's cell, and the literal stores 2003 into it after the assert.
+A literal after `&` that has a computed part is stored into its one cell each time it runs. That is a write to memory, and a fact about what lies in memory ends at it, for all of the literal: no part of it reads through a fact made before it (#900, #903). Here the second turn of the loop would read past `buf`: `q` is then the literal's cell, and the literal stores 2003 into it after the assert.
 
 ```ents
 export memory
@@ -3670,6 +3670,12 @@ func inside(q: *[2]u32, x: u32) -> u8 {
   let p: *[2]u32 = &[x, buf[q[0]] as u32]   // x is stored before the second part is read
   return 0
 }
+func repeated(q: *[2]u32, x: u32) -> u32 {
+  assert q[0] < 12
+  let p = &[buf[q[0]] as u32 + x; 2]
+  return p[0]
+}
+func cancelled(q: *[2]u32, x: u32) -> u32 => buf[q[0] + (&[x, 3])[0..1].len - q[0]] as u32
 func condition(q: *[2]u32, x: u32) -> u8 {
   assert q[0] < 12
   if (&[x, 3])[0] > 0 { return buf[q[0]] }
@@ -3682,9 +3688,11 @@ runtime index on *mut [12]u8 requires 'if let' or '??'
 runtime index on *mut [12]u8 requires 'if let' or '??'
 runtime index on *mut [12]u8 requires 'if let' or '??'
 runtime index on *mut [12]u8 requires 'if let' or '??'
+runtime index on *mut [12]u8 requires 'if let' or '??'
+runtime index on *mut [12]u8 requires 'if let' or '??'
 ```
 
-A literal of numbers written out is laid out when the program is compiled, and writes nothing when it runs. The first part of a literal is computed before anything is stored, so it still reads through the fact.
+A literal of numbers written out is laid out when the program is compiled, and writes nothing when it runs.
 
 <!-- spec:begin compile -->
 
@@ -3699,14 +3707,8 @@ func kept() -> u8 {
   return buf[q[0]] + (p[0] + s.0) as u8
 }
 
-func first(q: *[2]u32, x: u32) -> u32 {
-  assert q[0] < 12
-  let p: *[2]u32 = &[buf[q[0]] as u32, x]
-  return p[0]
-}
-
 test "a literal of constants ends no fact" {
-  assert kept() == 8 && first(&[1:u32, 2], 9) == 5
+  assert kept() == 8
 }
 ```
 

@@ -16165,6 +16165,7 @@ class CheckContext {
     if (known !== undefined) return known
     const { kind } = node as { kind?: string }
     let writes = kind === 'CallExpr' || kind === 'PatternAssign' || !!kind?.endsWith('Stmt')
+      || (kind === 'UnaryExpr' && (node as AST.UnaryExpr).op === '&' && storedWhenRun((node as AST.UnaryExpr).operand))
     for (const key in node) {
       if (writes) break
       const part = (node as Record<string, unknown>)[key]
@@ -17298,10 +17299,11 @@ class CheckContext {
       if (n.kind === 'PatternAssign') for (const p of setPatternNames(n.pattern)) write([this.variableNamed(p.name)], endAt(n.span.end))
       // A literal after & with a part that is computed is stored into its one
       // cell each time it runs: that is a write to memory too (#900)
-      // (each part is stored before the next is computed, so the write is
-      // after each part and at its end)
+      // (its parts are stored as they are computed, in whatever form it is
+      // written, so all of it is after a write: from its start to its end)
       if (n.kind === 'UnaryExpr' && n.op === '&' && storedWhenRun(n.operand)) {
-        for (const at of [...storedParts(n.operand), n.span.end]) write([IN_MEMORY], endAt(at))
+        write([IN_MEMORY], endAt(n.span.start))
+        write([IN_MEMORY], endAt(n.span.end))
       }
       if (n.kind !== 'CallExpr') return
       const callee = n.callee.kind === 'IdentExpr' ? n.callee.name : n.callee.kind === 'MemberExpr' && n.callee.member.kind === 'field' ? n.callee.member.name : ''
@@ -20638,13 +20640,6 @@ function storedWhenRun(operand: AST.Expr): boolean {
   }
   const place = ungrouped(operand).kind
   return place !== 'IdentExpr' && place !== 'MemberExpr' && place !== 'IndexExpr' && !written(operand)
-}
-
-// Where each part of a literal ends, the parts of its parts too
-function storedParts(expr: AST.Expr): number[] {
-  const e = ungrouped(expr)
-  const parts = e.kind === 'TupleExpr' ? e.elements.flatMap((arg) => arg.value ?? []) : e.kind === 'ArrayExpr' ? e.elements : e.kind === 'RepeatExpr' ? [e.value] : []
-  return parts.flatMap((part) => [...storedParts(part), part.span.end])
 }
 
 function codeEntries(node: object): unknown[] {
