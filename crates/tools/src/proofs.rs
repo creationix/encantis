@@ -15,7 +15,7 @@ use encantis_core::{claims, compile, lower, sema, syntax, Options};
 use serde_json::{json, Value};
 
 use crate::execute::{run, try_out, Claimed, Made, Ran, Which};
-use crate::fuzz::{edgegen, plain, rng::Rng};
+use crate::fuzz::{plain, rng::Rng};
 use crate::spec::{passing_path, Case};
 
 /// How many programs are run at a time.
@@ -265,11 +265,11 @@ pub struct Edges {
     pub wrong: BTreeMap<String, (usize, String)>,
 }
 
-/// Writes `count` functions from a seed, and calls each that the compiler
-/// takes with its proofs tested.
-pub fn edges(seed: u64, count: u64) -> Edges {
+/// Writes `count` programs from a seed, and calls each function of those
+/// that the compiler takes with its proofs tested.
+pub fn edges(write: fn(&mut Rng) -> String, seed: u64, count: u64) -> Edges {
     let mut all = Edges::default();
-    for tally in in_threads(count as usize, |edges: &mut Edges, index| edges.add(&edgegen::program(&mut Rng::of(seed, index as u64)))) {
+    for tally in in_threads(count as usize, |edges: &mut Edges, index| edges.add(&write(&mut Rng::of(seed, index as u64)))) {
         all.taken += tally.taken;
         all.refused += tally.refused;
         for (error, count) in tally.errors {

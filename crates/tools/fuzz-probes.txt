@@ -7578,3 +7578,27 @@ func a7(i: u32) -> u8 { let s2: []u8 = buf[..5]  let v = s2.u32  return 0 when i
 func a8(i: u32) -> u8 { let s2: []u8 = buf[..5]  let v = s2.u32  return 0 when i >= s2.u32.len  return s2[i] + v[i] as u8 }
 func a9(i: u32) -> u8 { let s2: []u8 = buf[..0]  let v = buf[..3]  return 0 when i >= s2.len  return v[i] }
 func b1(i: u32) -> u8 { let s2: []u8 = buf[..5]  let v = buf[..3]  return 0 when i >= s2.u32.len  return v[i] }
+--- read-whole on purpose: a value read whole is read in each of its parts
+type Q = (at: u32, n: u32)
+data buf = [0:u8; 12]
+export func f(x: u32) -> u8 {
+  let p = &Q(x, 1)
+  return 0 when p.at >= 12
+  let w = p.*
+  return buf[w.at]
+}
+--- string-measured on purpose: a string of which only the length is asked is not laid out
+export func f(x: u32) -> u32 {
+  let v = &[x, "abc".len]
+  return v[1]
+}
+--- computed-in-an-element on purpose: float arithmetic on constants that have a type runs, wherever it stands
+export func f(s: f32) -> f32 {
+  let v = &[(2.0:f32 + 0.1, s)]
+  return v[0].0
+}
+--- branches-of-an-element: the branches of an `if` agree with the other elements, and are widened once
+export func f(c: bool, k: u32) -> f64 {
+  let v: *[2](f64, u64) = &[(0.1:f32, k), (if c { 0.1 } else { 0.3 }, if c { 3 } else { 5 })]
+  return v[1].0
+}

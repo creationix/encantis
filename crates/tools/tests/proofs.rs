@@ -3,6 +3,7 @@
 //! no result of a program shows it. And the programs that wrong proofs were
 //! found with, `proof-probes.txt`, none of which may come back.
 
+use encantis_tools::fuzz::{edgegen, pathgen, proofgen};
 use encantis_tools::proofs::{edges, spec, test};
 use encantis_tools::spec::{all_cases, repo_root};
 
@@ -22,10 +23,22 @@ fn what_the_spec_proves_is_so() {
 /// wrong by one (`fuzz --edges` writes more of them).
 #[test]
 fn what_is_proven_at_the_edges_is_so() {
-    let edges = edges(1, 5000);
+    of_generator(edgegen::program, 500);
+}
+
+/// The same for the programs of a proof and the ways to it, and for those of
+/// what is read and written in one pass (`fuzz --edges --of paths|proofs`).
+#[test]
+fn what_is_proven_past_a_way_out_is_so() {
+    of_generator(pathgen::program, 500);
+    of_generator(proofgen::program, 500);
+}
+
+fn of_generator(program: fn(&mut encantis_tools::fuzz::rng::Rng) -> String, least: usize) {
+    let edges = edges(program, 1, 5000);
     let found: Vec<String> = edges.wrong.iter().map(|(kind, (count, source))| format!("{kind} ({count} programs)\n{source}")).collect();
     assert!(found.is_empty(), "{}", found.join("\n"));
-    assert!(edges.taken > 500, "{} functions taken, {} refused", edges.taken, edges.refused);
+    assert!(edges.taken > least, "{} functions taken, {} refused", edges.taken, edges.refused);
 }
 
 #[test]
