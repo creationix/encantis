@@ -16,7 +16,7 @@
 use num_bigint::BigInt;
 use num_traits::{FromPrimitive, One, Signed, ToPrimitive, Zero};
 
-use super::check::{Checker, Symbol, Take};
+use super::check::{Assigned, Checker, Flow, Symbol, Take};
 use super::consts::{self, Const, Float, LitSet, Refused, MAX_VALUES};
 use super::hir::{self, Builtin, Conversion, Expr, ExprKind, Place, Stmt, Ty};
 use super::types::{TyId, TyKind, Types};
@@ -682,10 +682,7 @@ impl<'a> Checker<'a> {
                 let a = self.infer(*lhs);
                 let (a_true, a_false) = self.take_branches();
                 self.state = if *op == BinOp::And { a_true.clone() } else { a_false.clone() };
-                // (and a trap in it is not one the whole always runs into)
-                let trapped = self.trapped;
                 let b = self.infer(*rhs);
-                self.trapped = trapped;
                 let (b_true, b_false) = self.take_branches();
                 let (when_true, when_false) =
                     if *op == BinOp::And { (b_true, Self::join(a_false, b_false)) } else { (Self::join(a_true, b_true), b_false) };
@@ -1306,7 +1303,7 @@ impl<'a> Checker<'a> {
     fn operator(&mut self, op: BinOp, a: Expr, b: Expr, ty: TyId, span: Span) -> Expr {
         // (an integer divided by a zero of its type traps where it runs)
         if matches!(op, BinOp::Div | BinOp::Rem) && matches!(&b.kind, ExprKind::Const(Const::Int(zero)) if zero.is_zero()) {
-            self.trapped = true;
+            self.traps();
         }
         if op.is_comparison() {
             return Expr { kind: ExprKind::Compare(op, Box::new(a), Box::new(b)), ty: is(TyId::BOOL), span };
@@ -1514,7 +1511,7 @@ impl<'a> Checker<'a> {
                 let half: BigInt = BigInt::one() << (width - 1);
                 let (least, most): (BigInt, BigInt) = if signed { (-half.clone(), half - 1) } else { (BigInt::zero(), half * 2 - 1) };
                 if !BigInt::from_f64(f.value.trunc()).is_some_and(|n| least <= n && n <= most) {
-                    self.trapped = true;
+                    self.traps();
                 }
             }
         }
@@ -1944,18 +1941,18 @@ impl<'a> Checker<'a> {
         // something is: one that ends gives its value, with no variable
         // asked for one
         if self.state.is_none() {
-            self.state = Some(vec![true; self.locals.len()]);
+            self.state = Some(Flow::assigned_all(self.locals.len()));
             let value = self.if_value(branches, else_block, span);
             self.state = None;
             return value;
         }
         let mut out: Vec<(Expr, hir::Block, bool)> = Vec::new();
-        let mut after: Option<Vec<bool>> = None;
+        let mut after: Assigned = None;
         for branch in branches {
             let (cond, when_true, when_false) = self.condition(&branch.cond);
             self.state = when_true;
             let block = self.value_block(branch.block, else_block.is_some());
-            let completes = self.state.is_some();
+            let completes = self.completes(&block);
             after = Self::join(after, self.state.take());
             self.state = when_false;
             out.push((cond, block, completes));
@@ -1967,7 +1964,7 @@ impl<'a> Checker<'a> {
             return Expr { kind: ExprKind::If { branches, otherwise: None }, ty: is(TyId::UNIT), span };
         };
         let otherwise = self.value_block(else_block, true);
-        let else_completes = self.state.is_some();
+        let else_completes = self.completes(&otherwise);
         self.state = Self::join(after, self.state.take());
         out.push((Expr::error(span), otherwise, else_completes));
 
@@ -2014,6 +2011,13 @@ impl<'a> Checker<'a> {
         Expr { kind: ExprKind::If { branches, otherwise: Some(otherwise) }, ty, span }
     }
 
+    /// Whether control reaches the end of a branch that was just checked,
+    /// as its value is asked for there. One that traps gives its value all
+    /// the same, and where it has none the trap stands in for it.
+    fn completes(&self, block: &hir::Block) -> bool {
+        self.state.as_ref().is_some_and(|state| block.value.is_some() || !state.trapped)
+    }
+
     /// A block whose last statement, where it is an expression, is its value.
     /// `wanted`: the value is used; else it is dropped as any statement's.
     fn value_block(&mut self, block: ast::BlockId, wanted: bool) -> hir::Block {
@@ -2030,8 +2034,6 @@ impl<'a> Checker<'a> {
             None => &stmts[..],
         };
         let stmts = self.statements(body);
-        // (a trap in the value of a block is one of its branch alone)
-        let trapped = self.trapped;
         // (the value is the expression of a statement)
         self.deeper(1);
         let value = tail.map(|e| Box::new(self.infer(e)));
@@ -2043,7 +2045,6 @@ impl<'a> Checker<'a> {
             self.falls_off(&stmts);
         }
         self.shallower(1);
-        self.trapped = trapped;
         self.end_scope();
         hir::Block { stmts, value }
     }

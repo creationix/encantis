@@ -39,6 +39,8 @@ An integer narrower than 32 bits lives in an `i32`. A variable holds it as the n
 
 The checker carries, through each body, which locals are assigned (`state`; `None` where control does not reach). A condition gives two states, one where it is true and one where it is false (`branches`), so that `&&`, `||`, `!`, `when` and `assert` each say what holds after them.
 
+A trap that is known (an integer divided by a constant zero, `assert false`) is a fact of the path too (`Flow::trapped`), set where the trap stands: past it no variable is asked for a value, and a join takes the other path. So it says nothing of code that may not run (an `elif`'s condition, a branch's value, a deferred call), and no place has to remember that. It is no way out of a block as a `return` is: the code there has its types, and a branch that traps gives its value (`completes`).
+
 ### Functions in functions
 
 A nested function is a function of the module, named `parent.name` and written right after its parent (`sema::nested`). What it reads of its parent's variables it is passed, after its own parameters, and what it writes it gives back, after its own result, in the order the parent declares them; the caller sets them from the results. So a capture is two wasm values and no memory. Each function being checked has its own context (`FuncCx`), and the functions around it wait in a stack (`outer`), which is where a name that is not the function's own is looked up and marked captured.
