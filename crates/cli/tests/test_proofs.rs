@@ -293,3 +293,22 @@ fn a_tag_that_is_read_is_one_of_a_variant() {
         ["t.ents:3: memory holds what its type does not: the value 9 is no variant of Way: func f(p: *Way) -> u32 { if p.* == Up { return 1 }"]
     );
 }
+
+/// And what a variant holds there may be what its field's type does not:
+/// that is tested where the enum is read, by its tag, however deep it is.
+#[test]
+fn what_an_enum_holds_in_memory_is_of_its_variant() {
+    let source = concat!(
+        "enum Way { Far(n: u8), Near(i: u8#4) }\n",
+        "enum Step { Stay, Go(way: Way, count: u8) }\n",
+        "data bytes = mut [1:u8, 0, 9, 7, 1, 1, 9, 7]\n",
+        "func f(p: *Step) -> u32 { let step = p.*\n",
+        "  return if let Go(_, count) = step { count } else { 0 } }\n",
+        "test \"far\" { assert f((&bytes[0]) as *Step) == 7 }\n",
+        "test \"near\" { assert f((&bytes[4]) as *Step) == 7 }\n",
+    );
+    assert_eq!(
+        run(source, |_| {}),
+        ["t.ents:4: memory holds what its type does not: the value 9 is no u8#4: func f(p: *Step) -> u32 { let step = p.*"]
+    );
+}

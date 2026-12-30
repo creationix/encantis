@@ -12,6 +12,7 @@ use num_traits::ToPrimitive;
 use crate::diag::Diagnostic;
 use crate::sema::consts::{low_bits, Const};
 use std::collections::HashMap;
+use std::ops::Range;
 
 use crate::sema::hir::{self, Builtin, Conversion, Expr, ExprKind, Place, Program, Stmt, Target, Ty};
 use crate::sema::types::{TyId, TyKind, ValType};
@@ -497,6 +498,32 @@ struct Claims {
 struct Registers {
     global: bool,
     ids: Vec<u32>,
+    /// Which of them are set all or not at all, where a part of their value
+    /// leaves (a `break` in it): those of each enum, whose slots are of the
+    /// variant that its tag says
+    at_once: Vec<Range<usize>>,
+}
+
+impl Registers {
+    /// Locals, each set by itself.
+    fn of(ids: Vec<u32>) -> Self {
+        Registers { global: false, ids, at_once: Vec::new() }
+    }
+
+    fn set(&self, i: usize, value: Instr) -> Instr {
+        if self.global {
+            Instr::GlobalSet(self.ids[i], Box::new(value))
+        } else {
+            Instr::LocalSet(self.ids[i], Box::new(value))
+        }
+    }
+
+    /// Sets some of them once the whole of their value is computed, on the
+    /// stack: the last first.
+    fn set_at_once(&self, these: Range<usize>, value: impl IntoIterator<Item = Instr>, out: &mut Vec<Instr>) {
+        out.extend(value);
+        out.extend(self.ids[these].iter().rev().map(|&id| if self.global { Instr::GlobalTake(id) } else { Instr::LocalTake(id) }));
+    }
 }
 
 /// The block a body put in at a call is where a `return` before its end
@@ -1237,10 +1264,10 @@ impl<'a> FuncLower<'a> {
     fn registers(&self, target: &Target) -> Registers {
         let (first, count) = (target.first as usize, target.count as usize);
         match target.root {
-            Place::Local(local) => Registers { global: false, ids: self.locals[local.0 as usize][first..first + count].to_vec() },
+            Place::Local(local) => Registers::of(self.locals[local.0 as usize][first..first + count].to_vec()),
             Place::Global(global) => {
                 let start = self.known.globals[global.0 as usize] + target.first;
-                Registers { global: true, ids: (start..start + target.count).collect() }
+                Registers { global: true, ..Registers::of((start..start + target.count).collect()) }
             }
         }
     }
@@ -1294,18 +1321,12 @@ impl<'a> FuncLower<'a> {
     /// by part where it is written out that way. Where a later part reads
     /// a register an earlier part sets (`p = Point(p.y, p.x)`) it would
     /// see the new value, so then, as for a value that arrives in one
-    /// piece, the whole value goes on the stack first.
+    /// piece, the whole value goes on the stack first. An enum in it does
+    /// where one of its own parts leaves.
     fn set_registers(&mut self, regs: &Registers, mut value: Vec<Instr>, out: &mut Vec<Instr>) {
         let n = regs.ids.len();
-        let set = |id: u32, value: Instr| {
-            if regs.global {
-                Instr::GlobalSet(id, Box::new(value))
-            } else {
-                Instr::LocalSet(id, Box::new(value))
-            }
-        };
         if n == 1 && value.len() == 1 {
-            out.push(set(regs.ids[0], value.pop().unwrap()));
+            out.push(regs.set(0, value.pop().unwrap()));
             return;
         }
         if n != 1 && self.split(&value, n) {
@@ -1339,7 +1360,15 @@ impl<'a> FuncLower<'a> {
                 found
             };
             if !value.iter().enumerate().any(|(i, part)| reads_earlier(part, i)) {
-                out.extend(regs.ids.iter().zip(value).map(|(&id, part)| set(id, part)));
+                let leaves = |these: &&Range<usize>| value[these.start + 1..these.end].iter().any(Instr::leaves);
+                let at_once: Vec<_> = regs.at_once.iter().filter(leaves).cloned().collect();
+                let mut value = value.into_iter();
+                let mut at = 0;
+                for these in at_once.into_iter().chain(std::iter::once(n..n)) {
+                    out.extend((at..these.start).zip(value.by_ref()).map(|(i, part)| regs.set(i, part)));
+                    at = these.end;
+                    regs.set_at_once(these.clone(), value.by_ref().take(these.len()), out);
+                }
                 return;
             }
         }
@@ -1405,8 +1434,22 @@ impl<'a> FuncLower<'a> {
                 None => {}
             }
         }
-        out.extend(value);
-        out.extend(regs.ids.iter().rev().map(|&id| if regs.global { Instr::GlobalTake(id) } else { Instr::LocalTake(id) }));
+        regs.set_at_once(0..n, value, out);
+    }
+
+    /// Which registers of a value of a type are an enum's.
+    fn enums_of(&self, ty: TyId) -> Vec<Range<usize>> {
+        let types = &self.program.types;
+        if !types.holds_enum(ty) {
+            return Vec::new();
+        }
+        let mut at = 0;
+        let registers = types.leaves(ty).into_iter().map(|(_, ty)| {
+            let first = at;
+            at += types.count(ty) as usize;
+            (ty, first..at)
+        });
+        registers.filter(|(ty, these)| types.variants(*ty).is_some() && these.len() > 1).map(|(_, these)| these).collect()
     }
 
     /// Sets locals, one for each wasm value of `value`, to its values.
@@ -1636,7 +1679,7 @@ impl<'a> FuncLower<'a> {
         match elements.range.take() {
             Some(range) => self.set_to_range(local, &range, elements.pair, (reads, true, elements.tested), out),
             None => {
-                let regs = Registers { global: false, ids: self.locals[local.0 as usize].clone() };
+                let regs = Registers::of(self.locals[local.0 as usize].clone());
                 self.set_registers(&regs, elements.pair, out);
             }
         }
@@ -1718,7 +1761,11 @@ impl<'a> FuncLower<'a> {
                         return;
                     }
                 }
-                let regs = self.registers(target);
+                let mut regs = self.registers(target);
+                // (nothing reads a variable whose `let` is left)
+                if !declares {
+                    regs.at_once = self.enums_of(value.ty());
+                }
                 // (what a range keeps is kept first, and its two values set
                 // apart, where a variable is declared with another value than
                 // the range itself)

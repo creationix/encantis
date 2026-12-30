@@ -390,7 +390,7 @@ impl FuncLower<'_> {
         (reads, held, tested): (Reads, bool, bool),
         out: &mut Vec<Instr>,
     ) {
-        let regs = Registers { global: false, ids: self.locals[to.0 as usize].clone() };
+        let regs = Registers::of(self.locals[to.0 as usize].clone());
         self.set_registers(&regs, pair, out);
         if reads != Reads::Loops || !range.walks() {
             return;

@@ -26,6 +26,8 @@ impl Once {
 /// A part of a value as it lies in memory: where, and what is stored there.
 #[derive(Clone)]
 pub(super) struct StoredPart {
+    /// Which of the parts of the value is the first of the enum it is in
+    of_enum: Option<usize>,
     offset: u32,
     store: MemOp,
     pub ty: ValType,
@@ -40,6 +42,18 @@ fn tag_is(tag: Instr, index: usize, variants: usize) -> Instr {
         (2, _) => tag,
         _ => Instr::op2(Op::I32Eq, tag, Instr::I32Const(index as i32)),
     }
+}
+
+/// Stores parts once all of them are computed: they go on the stack, each
+/// above its address, and are stored the last first.
+fn store_at_once(parts: Vec<StoredPart>, address: &mut Once, out: &mut Vec<Instr>) {
+    let mut stores = Vec::with_capacity(parts.len());
+    for part in parts {
+        out.push(address.next());
+        out.push(part.value);
+        stores.push(Instr::Mem(part.store, part.offset, Vec::new()));
+    }
+    out.extend(stores.into_iter().rev());
 }
 
 impl FuncLower<'_> {
@@ -321,16 +335,19 @@ impl FuncLower<'_> {
                 return false;
             }
             let parts = accesses.iter().zip(values);
-            out.extend(parts.map(|(a, value)| StoredPart { offset: offset + a.offset, store: a.store, ty: a.ty, value }));
+            out.extend(parts.map(|(a, value)| StoredPart { of_enum: None, offset: offset + a.offset, store: a.store, ty: a.ty, value }));
             return true;
         }
         match &value.kind {
             ExprKind::Variant { index, parts, .. } => {
+                let first = out.len();
                 let tag = self.accesses(self.program.types.tag(ty))[0].store;
-                out.push(StoredPart { offset, store: tag, ty: ValType::I32, value: Instr::I32Const(*index as i32) });
+                out.push(StoredPart { of_enum: None, offset, store: tag, ty: ValType::I32, value: Instr::I32Const(*index as i32) });
                 let payloads = self.payloads(ty);
                 let fields = payloads.iter().find(|(of, _)| of == &(*index as usize)).map_or(&[][..], |(_, fields)| fields);
-                parts.iter().zip(fields).all(|(part, (at, of))| self.fixed_parts(*of, part, offset + at, out))
+                let fixed = parts.iter().zip(fields).all(|(part, (at, of))| self.fixed_parts(*of, part, offset + at, out));
+                out[first..].iter_mut().for_each(|part| part.of_enum = Some(first));
+                fixed
             }
             ExprKind::Tuple { parts, .. } => {
                 let members = self.members(ty).unwrap_or_default();
@@ -341,8 +358,9 @@ impl FuncLower<'_> {
     }
 
     /// Stores parts one after another, or, where a part after the first
-    /// reads or writes memory, all of them on the stack, each above its
-    /// address, before the stores run.
+    /// reads or writes memory, all of them at once. So are those of an enum
+    /// where a part of it after its tag leaves (a `break` in it): it is not
+    /// left with the tag of one variant and the fields of another.
     pub(super) fn store_parts(&mut self, parts: Vec<StoredPart>, ptr: Instr, out: &mut Vec<Instr>) {
         let repeat = is_repeated(&ptr, parts.len()) && !parts.iter().any(|part| sets_local_of(std::slice::from_ref(&part.value), &ptr));
         let mut address = if repeat {
@@ -351,16 +369,23 @@ impl FuncLower<'_> {
             let tmp = self.scratch_local(ValType::I32);
             Once { first: Some(Instr::LocalTee(tmp, Box::new(ptr))), rest: Instr::LocalGet(tmp) }
         };
-        if !parts.iter().skip(1).any(|part| reads_memory(&part.value) || writes_memory(&part.value)) {
-            out.extend(parts.into_iter().map(|part| Instr::store(part.store, part.offset, address.next(), part.value)));
-            return;
+        if parts.iter().skip(1).any(|part| reads_memory(&part.value) || writes_memory(&part.value)) {
+            return store_at_once(parts, &mut address, out);
         }
-        let mut stores = Vec::with_capacity(parts.len());
-        for part in parts {
-            out.push(address.next());
-            out.push(part.value);
-            stores.push(Instr::Mem(part.store, part.offset, Vec::new()));
+        let leaves = |part: &StoredPart| part.of_enum.filter(|_| part.value.leaves());
+        let left: Vec<usize> = parts.iter().filter_map(leaves).collect();
+        let mut parts = parts.into_iter().peekable();
+        while let Some(part) = parts.next() {
+            match part.of_enum {
+                Some(first) if left.contains(&first) => {
+                    let mut these = vec![part];
+                    while let Some(part) = parts.next_if(|part| part.of_enum == Some(first)) {
+                        these.push(part);
+                    }
+                    store_at_once(these, &mut address, out);
+                }
+                _ => out.push(Instr::store(part.store, part.offset, address.next(), part.value)),
+            }
         }
-        out.extend(stores.into_iter().rev());
     }
 }

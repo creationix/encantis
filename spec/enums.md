@@ -6802,6 +6802,405 @@ func f(p: *Bit) -> u32 {
 a block body returns with 'return x'; for a single expression write '=> x'
 ```
 
+## Assigned whole, or not at all
+
+An enum is one of its variants, wherever it is held. So where a field of the variant leaves the statement, by a `break`, a `continue` or a `return` in it, the enum is what it was, with its own tag and its own fields: the tag of one variant beside the fields of another would be no value of the type. What a type says of a field (a `u32#4` that indexes an array of 4, a pointer that is not null) holds in every branch that a pattern takes.
+
+```ents known-bug=#925
+enum Shape { Dot, Rect(w: u32, h: u32), Pick(i: u32#4, n: u32) }
+data primes = [2:u32, 3, 5, 7]
+func picked(c: bool) -> u32 {
+  let e = Rect(500, 600)
+  loop {
+    e = Pick(if c { break } else { 1 }, 2)
+    break
+  }
+  return if let Pick(i, n) = e { primes[i] + n } else { 0 }
+}
+test "a field that indexes with no test" { assert picked(true) == 0 && picked(false) == 5 }
+```
+
+```ents known-bug=#925
+enum Shape { Dot, At(p: *u32), Rect(w: u32, h: u32) }
+data primes = [2:u32, 3, 5, 7]
+func pointed(c: bool) -> u32 {
+  let e = Rect(0, 600)
+  loop {
+    e = At(if c { break } else { &primes[1] })
+    break
+  }
+  return if let At(p) = e { p.* } else { 7 }
+}
+test "a field that is a pointer" { assert pointed(true) == 7 && pointed(false) == 3 }
+```
+
+```ents known-bug=#925
+enum Shape { Dot, Rect(w: u32, h: u32), Text(s: []u8) }
+func long(c: bool) -> u32 {
+  let e = Rect(500, 600)
+  loop {
+    e = Text(("abc", if c { break } else { 2 }))
+    break
+  }
+  return if let Text(s) = e { s.len } else { 0 }
+}
+test "a field that is a slice" { assert long(true) == 0 && long(false) == 2 }
+```
+
+```ents known-bug=#925
+enum Shape { Dot, Rect(w: u32, h: u32) }
+func last(n: u32) -> u32 {
+  let e: Shape = Dot
+  for i in n {
+    e = Rect(i + 1, if i == 2 { break } else { i * 2 })
+  }
+  return if let Rect(w, h) = e { w * 10 + h } else { 0 }
+}
+test "the fields before the one that leaves" { assert last(5) == 22 && last(1) == 10 && last(0) == 0 }
+```
+
+```ents
+enum Shape { Dot, Rect(w: u32, h: u32), Pick(i: u32#4, n: u32) }
+func even(n: u32) -> u32 {
+  let e = Rect(500, 600)
+  let sum: u32 = 0
+  for i in n {
+    e = if i % 2 == 0 { Pick(2, i) } else { Pick(if i > 2 { continue } else { 3 }, 0) }
+    sum += if let Pick(j, k) = e { j * 10 + k } else { 1000 }
+  }
+  return sum + if let Pick(j, k) = e { j * 100 + k } else { 1000 }
+}
+test "a continue in a branch" { assert even(1) == 220 && even(2) == 350 && even(4) == 274 }
+```
+
+```ents
+enum Shape { Dot, Rect(w: u32, h: u32), Pick(i: u32#4, n: u32) }
+func kept(c: bool) -> u32 {
+  let e = Rect(5, 6)
+  loop {
+    e = if c { break } else { Pick(1, 2) }
+    break
+  }
+  return if let Pick(i, n) = e { i + n } elif let Rect(w, h) = e { w * h } else { 0 }
+}
+test "a branch that leaves in place of the value" { assert kept(true) == 30 && kept(false) == 3 }
+```
+
+It is so in a global and in memory.
+
+```ents known-bug=#925
+enum Shape { Dot, Rect(w: u32, h: u32), Pick(i: u32#4, n: u32) }
+global shape: Shape = Rect(500, 600)
+func pick(c: bool) {
+  loop {
+    shape = Pick(if c { break } else { 1 }, 2)
+    break
+  }
+}
+test "a global" {
+  pick(true)
+  assert if let Rect(w, h) = shape { w + h == 1100 } else { false }
+  pick(false)
+  assert if let Pick(i, n) = shape { i + n == 3 } else { false }
+}
+```
+
+```ents known-bug=#925
+enum Shape { Dot, Rect(w: u32, h: u32), Pick(i: u32#4, n: u32) }
+data shapes = mut [Dot, Rect(500, 600)]
+func pick(p: *mut Shape, c: bool) {
+  p.* = Pick(if c { return } else { 1 }, 2)
+}
+test "in memory" {
+  pick(&shapes[1], true)
+  assert if let Rect(w, h) = shapes[1] { w + h == 1100 } else { false }
+  pick(&shapes[1], false)
+  assert if let Pick(i, n) = shapes[1] { i + n == 3 } else { false }
+}
+```
+
+An enum in a struct or a tuple is assigned whole where one of its own fields leaves. Of the parts beside it no more is said than of any struct's: those before the one that leaves may be assigned or not.
+
+```ents known-bug=#925
+enum Shape { Dot, Rect(w: u32, h: u32), Pick(i: u32#4, n: u32) }
+type Cell = (shape: Shape, at: u32)
+data cells: *mut [2]Cell = mut [(Rect(500, 600), 1), (Dot, 2)]
+func local(c: bool) -> u32 {
+  let cell = Cell(Rect(500, 600), 1)
+  loop {
+    cell = (Pick(if c { break } else { 1 }, 2), 3)
+    break
+  }
+  return cell.at + if let Pick(i, n) = cell.shape { i * 10 + n * 100 } else { 0 }
+}
+func field(c: bool) -> u32 {
+  let cell = Cell(Rect(500, 600), 1)
+  loop {
+    cell.shape = Pick(if c { break } else { 1 }, 2)
+    break
+  }
+  return cell.at + if let Pick(i, n) = cell.shape { i * 10 + n * 100 } else { 0 }
+}
+func stored(c: bool) -> u32 {
+  loop {
+    cells[0] = (Pick(if c { break } else { 1 }, 2), 3)
+    break
+  }
+  return cells[0].at + if let Pick(i, n) = cells[0].shape { i * 10 + n * 100 } else { 0 }
+}
+test "in a struct" {
+  assert local(true) == 1 && local(false) == 213
+  assert field(true) == 1 && field(false) == 211
+  assert stored(true) == 1 && stored(false) == 213
+}
+```
+
+So is one in an array, one that is a field of another enum, and a function's result.
+
+```ents known-bug=#925
+enum Shape { Dot, Rect(w: u32, h: u32), Pick(i: u32#4, n: u32) }
+enum Layer { Empty, Filled(shape: Shape, at: u32), Range(low: u32, high: u32, step: u32) }
+func area(e: Shape) -> u32 => if let Rect(w, h) = e { w * h } elif let Pick(i, n) = e { i * 10 + n } else { 0 }
+func second(c: bool) -> u32 {
+  let pair: [2]Shape = [Rect(5, 6), Rect(7, 8)]
+  loop {
+    pair = [Pick(1, 1), Pick(if c { break } else { 1 }, 2)]
+    break
+  }
+  return area(pair[1])
+}
+func first(a: bool, b: bool) -> u32 {
+  let pair = (Rect(5, 6), Rect(7, 8))
+  loop {
+    pair = (Pick(if a { break } else { 1 }, 2), Pick(if b { break } else { 1 }, 3))
+    break
+  }
+  return area(pair.0) * 100 + area(pair.1)
+}
+func layer(c: bool) -> u32 {
+  let l = Range(5, 600, 7)
+  loop {
+    l = Filled(Pick(if c { break } else { 1 }, 2), 3)
+    break
+  }
+  return if let Filled(shape, at) = l { area(shape) + at } elif let Range(low, high, step) = l { low + high + step } else { 0 }
+}
+func given(c: bool) -> (shape: Shape) {
+  shape = Rect(5, 6)
+  loop {
+    shape = Pick(if c { break } else { 1 }, 2)
+    break
+  }
+}
+test "one among others" {
+  assert second(true) == 56 && second(false) == 12
+  assert first(true, true) == 3056 && first(false, true) % 100 == 56 && first(false, false) == 1213
+  assert layer(true) == 612 && layer(false) == 15
+  assert area(given(true)) == 30 && area(given(false)) == 12
+}
+```
+
+```ents known-bug=#925
+enum Found { Nothing, At(i: u32) }
+func f(c: bool, d: bool) -> u32 {
+  let found: Found = Nothing
+  loop {
+    found = if c { At(if d { break } else { 5 }) } else { Nothing }
+    break
+  }
+  return if let At(i) = found { 10 + i } else { 1 }
+}
+test "in a branch that is set by itself" { assert f(true, true) == 1 && f(true, false) == 15 && f(false, true) == 1 }
+```
+
+The fields are all computed, on the stack, before the first is set.
+
+```ents known-bug=#925
+enum Shape { Dot, Rect(w: u32, h: u32) }
+func f(n: u32) -> u32 {
+  let e: Shape = Dot
+  loop { e = Rect(n, if n > 3 { break } else { 4 }) }
+  return if let Rect(w, _) = e { w } else { 0 }
+}
+```
+
+```wat same-wasm
+(module (func $f (param $n i32) (result i32)
+  (local $e_tag i32) (local $e_0 i32) (local $e_1 i32) (local $w i32)
+  (local.set $e_tag (i32.const 0))
+  (local.set $e_0 (i32.const 0))
+  (local.set $e_1 (i32.const 0))
+  (block $break
+    (loop $continue
+      (i32.const 1)
+      (local.get $n)
+      (if (result i32) (i32.gt_u (local.get $n) (i32.const 3))
+        (then (br $break) (unreachable))
+        (else (i32.const 4)))
+      (local.set $e_1)
+      (local.set $e_0)
+      (local.set $e_tag)
+      (br $continue)))
+  (if (result i32) (local.get $e_tag)
+    (then (local.set $w (local.get $e_0)) (local.get $w))
+    (else (i32.const 0)))))
+```
+
+## What a pattern bound is the branch's own
+
+The names are given their values where the pattern is tested. What the branch does to the enum after that, itself, in a function it calls or in one it defers, does not reach them, and neither does it take from what their types say.
+
+```ents
+enum Shape { Dot, Rect(w: u32, h: u32), Pick(i: u32#4, n: u32) }
+data primes = [2:u32, 3, 5, 7]
+func assigned(e: Shape) -> u32 {
+  if let Pick(i, n) = e {
+    e = Rect(500, 600)
+    return primes[i] + n
+  }
+  return 0
+}
+func nested(e: Shape) -> u32 {
+  func widen() { e = Rect(500, 600) }
+  if let Pick(i, n) = e {
+    widen()
+    let sum = primes[i] + n
+    return sum + if let Rect(w, _) = e { w } else { 1 }
+  }
+  return 0
+}
+test "the enum is written in the branch" { assert assigned(Pick(1, 2)) == 5 && nested(Pick(1, 2)) == 505 }
+```
+
+```ents
+enum Shape { Dot, Rect(w: u32, h: u32), Pick(i: u32#4, n: u32) }
+data primes = [2:u32, 3, 5, 7]
+data out = mut [0:u32; 4]
+global shape: Shape = Pick(2, 5)
+func deferred(e: Shape) -> u32 {
+  func widen() { e = Rect(700, 1) }
+  if let Pick(i, n) = e {
+    defer widen()
+    out[i] = primes[i] + n
+  }
+  return if let Rect(w, _) = e { w + out[1] } else { 0 }
+}
+func held() -> u32 {
+  func widen() { shape = Rect(500, 600) }
+  if let Pick(i, n) = shape {
+    widen()
+    return primes[i] + n
+  }
+  return 0
+}
+test "in a deferred call, and a global" { assert deferred(Pick(1, 2)) == 705 && held() == 10 && held() == 0 }
+```
+
+```ents
+enum Shape { Dot, Rect(w: u32, h: u32), Pick(i: u32#4, n: u32) }
+data primes = [2:u32, 3, 5, 7]
+func down(e: Shape) -> u32 {
+  let sum: u32 = 0
+  while let Pick(i, n) = e {
+    sum += primes[i]
+    e = if n > 0 { Pick(3, n - 1) } else { Dot }
+    sum += i * 100
+  }
+  return sum
+}
+func turned(e: Shape) -> u32 {
+  if let Rect(w, h) = e {
+    e = Rect(h, w)
+    if let Rect(a, b) = e {
+      e = Dot
+      return w * 1000 + h * 100 + a * 10 + b
+    }
+  }
+  return 0
+}
+test "in a loop, and one in another" { assert down(Pick(1, 1)) == 410 && turned(Rect(1, 2)) == 1221 }
+```
+
+A comparison of a name is of the name: the enum it came from says nothing of it any more. And a name can be written as any variable.
+
+```ents
+enum Shape { Dot, Rect(w: u32, h: u32), Pick(i: u32#4, n: u32) }
+data primes = [2:u32, 3, 5, 7]
+func compared(e: Shape) -> u32 {
+  if let Rect(w, h) = e {
+    return 1 when w >= 4
+    e = Rect(100, h)
+    return primes[w]
+  }
+  return 0
+}
+func written(e: Shape) -> u32 {
+  if let Pick(i, n) = e {
+    n = 7
+    i = 3
+    return primes[i] + n + if let Pick(j, m) = e { j + m } else { 0 }
+  }
+  return 0
+}
+test "the names" { assert compared(Rect(2, 7)) == 5 && compared(Rect(4, 0)) == 1 && written(Pick(1, 1)) == 16 }
+```
+
+```ents
+enum Shape { Dot, Rect(w: u32, h: u32), Text(s: []u8) }
+func f(e: Shape) -> u32 {
+  func swap() -> bool {
+    e = Text("abc")
+    return false
+  }
+  return if let Dot = e { 1 } elif swap() { 2 } elif let Text(s) = e { s.len } elif let Rect(w, _) = e { w } else { 4 }
+}
+test "a chain reads the enum at each of its tests" { assert f(Rect(9, 2)) == 3 && f(Dot) == 1 }
+```
+
+## Where every branch leaves
+
+An `if` whose branches all leave gives no value, so it stands where an enum goes, or a field of one, as it does for a value of any type.
+
+```ents
+enum Color { Red, Blue, Rgb(r: u8, g: u8) }
+func made(c: bool) -> Color {
+  let e: Color = if c { return Red } else { return Rgb(1, 2) }
+  return e
+}
+func inside(c: bool) -> Color => Rgb(1, if c { return Red } else { return Blue })
+func given(c: bool) -> u32 {
+  let e: Color = Rgb(if c { return 1 } else { return 2 }, 3)
+  return if let Rgb(r, _) = e { r } else { 9 }
+}
+func none_is_set(n: u32) -> u32 {
+  let e: Color = Red
+  let passes: u32 = 0
+  for i in n {
+    e = if i == 1 { break } else {
+      passes += 1
+      continue
+    }
+  }
+  return if let Red = e { passes } else { 9 }
+}
+func trapped(c: bool) -> Color => if c { unreachable } else { unreachable }
+test "each leaves" {
+  assert if let Red = made(true) { true } else { false }
+  assert if let Rgb(r, g) = made(false) { r == 1 && g == 2 } else { false }
+  assert if let Blue = inside(false) { true } else { false }
+  assert given(true) == 1 && given(false) == 2 && none_is_set(5) == 1
+}
+```
+
+```ents
+enum Color { Red, Blue, Rgb(r: u8, g: u8) }
+func f(e: Color) -> u32 {
+  let n: u32 = if let Red = e { return 1 } elif let Blue = e { return 2 } elif let Rgb(r, _) = e { return r }
+  return n
+}
+test "a chain that names every variant" { assert f(Red) == 1 && f(Blue) == 2 && f(Rgb(9, 1)) == 9 }
+```
+
 ## What is refused of one in memory
 
 ```ents

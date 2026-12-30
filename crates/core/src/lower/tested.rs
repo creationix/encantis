@@ -7,7 +7,7 @@
 //! which is run once, in its order, and is never left out.
 
 use super::*;
-use crate::claims::{range_of, registers, Register};
+use crate::claims::{asked, range_of, registers, Register};
 use crate::sema::hir::{Claim, Within};
 use crate::wasm::Said;
 
@@ -109,15 +109,55 @@ impl FuncLower<'_> {
             _ => code,
         };
         let mut out = self.values(value);
-        if self.split(&out, result.len()) {
+        // (what an enum holds is tested by its tag, both read from locals)
+        let holds_enum = matches!(claim, Claim::Holds(..)) && claimed.iter().any(|register| matches!(register, Register::Tag(_)));
+        if !holds_enum && self.split(&out, result.len()) {
             return out.into_iter().enumerate().map(|(i, code)| test(self, i, code)).collect();
         }
         let locals: Vec<u32> = result.iter().map(|&ty| self.scratch_local(ty)).collect();
         out.extend(locals.iter().rev().map(|&local| Instr::LocalTake(local)));
+        if let (true, Claim::Holds(_, blame)) = (holds_enum, claim) {
+            self.payloads_held(&claimed, &locals, *blame, at, &mut out);
+        }
         for (i, local) in locals.into_iter().enumerate() {
             out.push(test(self, i, Instr::LocalGet(local)));
         }
         vec![Instr::Block { label: String::new(), result, body: out }]
+    }
+
+    /// Tests what each enum among the registers of a value holds to be what
+    /// the fields of the variant are that its tag says.
+    fn payloads_held(&mut self, claimed: &[Register], locals: &[u32], blame: hir::Blame, at: u32, out: &mut Vec<Instr>) {
+        for (tag, register) in claimed.iter().enumerate() {
+            let Register::Tag(ty) = *register else { continue };
+            let slots = self.program.types.slots(ty).to_vec();
+            let payloads: Vec<_> = self.program.types.variants(ty).unwrap_or_default().iter().map(|variant| variant.payload).collect();
+            for (index, payload) in payloads.iter().enumerate() {
+                let Some(payload) = *payload else { continue };
+                let types = &self.program.types;
+                let (fields, own) = (registers(types, payload), types.val_types(payload));
+                let mut tests = Vec::new();
+                let mut held = Vec::new();
+                for (i, &ty) in own.iter().enumerate() {
+                    held.push(self.scratch_local(ty));
+                    let value = out_of_slot(Instr::LocalGet(locals[tag + 1 + i]), ty, slots[i]);
+                    tests.push(Instr::LocalSet(held[i], Box::new(value)));
+                }
+                let read = tests.len();
+                for (i, &field) in fields.iter().enumerate() {
+                    if asked(&self.program.types, field, blame) {
+                        let signed = matches!(field, Register::Scalar(ty) if self.signed(ty));
+                        tests.push(self.held(Instr::LocalGet(held[i]), (own[i], signed), field, blame, at));
+                        tests.push(Instr::Drop);
+                    }
+                }
+                self.payloads_held(&fields, &held, blame, at, &mut tests);
+                if tests.len() > read {
+                    let cond = Instr::op2(Op::I32Eq, Instr::LocalGet(locals[tag]), Instr::I32Const(index as i32));
+                    out.push(Instr::If { label: None, result: Vec::new(), cond: Box::new(cond), then: tests, otherwise: Vec::new() });
+                }
+            }
+        }
     }
 
     /// The address of an optional that is known to be there, tested not to

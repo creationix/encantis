@@ -470,6 +470,42 @@ impl Instr {
             | Instr::Unreachable => {}
         }
     }
+    /// Whether running it may go on elsewhere than after it: with a
+    /// `return`, or a branch to a label around it. (A trap goes on nowhere.)
+    pub fn leaves(&self) -> bool {
+        fn any<'a>(code: &'a [Instr], own: &mut Vec<&'a str>) -> bool {
+            code.iter().any(|i| leaves(i, own))
+        }
+        fn labelled<'a>(label: &'a str, code: &'a [Instr], own: &mut Vec<&'a str>) -> bool {
+            own.push(label);
+            let found = any(code, own);
+            own.pop();
+            found
+        }
+        fn leaves<'a>(i: &'a Instr, own: &mut Vec<&'a str>) -> bool {
+            match i {
+                Instr::Return => true,
+                Instr::Br(label) => !own.contains(&&**label),
+                Instr::BrIf(label, cond) => !own.contains(&&**label) || leaves(cond, own),
+                Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) => leaves(a, own),
+                Instr::Op(_, args) | Instr::Call(_, args) | Instr::Mem(_, _, args) | Instr::Bulk(_, args) => any(args, own),
+                Instr::Seq(_, body) | Instr::Beside(body) => any(body, own),
+                Instr::Block { label, body, .. } | Instr::Loop { label, body, .. } => labelled(label, body, own),
+                Instr::If { label, cond, then, otherwise, .. } => {
+                    let label = label.as_deref().unwrap_or_default();
+                    leaves(cond, own) || labelled(label, then, own) || labelled(label, otherwise, own)
+                }
+                Instr::Chain { arms, otherwise, .. } => {
+                    arms.iter().any(|(cond, then)| leaves(cond, own) || any(then, own)) || any(otherwise, own)
+                }
+                Instr::I32Const(_) | Instr::I64Const(_) | Instr::F32Const(_) | Instr::F64Const(_) => false,
+                Instr::LocalGet(_) | Instr::LocalTake(_) | Instr::GlobalGet(_) | Instr::GlobalTake(_) => false,
+                Instr::Drop | Instr::Unreachable => false,
+            }
+        }
+        leaves(self, &mut Vec::new())
+    }
+
     /// Calls `visit` on this instruction and every one inside it, each
     /// after what is in it, for it to be another.
     pub fn change(&mut self, visit: &mut dyn FnMut(&mut Instr)) {

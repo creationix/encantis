@@ -969,6 +969,7 @@ spec/enums.md 0d75be63f32a3c9a
 spec/enums.md 0e86310bcae688e6
 spec/enums.md 0e942482dc75b618
 spec/enums.md 0f4892f9c10d68ff
+spec/enums.md 0d5397962a17d1b7
 spec/enums.md 0f593b354e14feb9
 spec/enums.md 0fd527d3b7e404c0
 spec/enums.md 1054c1433819f310
@@ -1066,6 +1067,7 @@ spec/enums.md 3b4848ddd2f6babc
 spec/enums.md 3bacb6061aa0c4b4
 spec/enums.md 3c38c13a6e725b39
 spec/enums.md 3c750e9dba43d27e
+spec/enums.md 3afb3ce9a197a5a8
 spec/enums.md 3d21ed47605bc756
 spec/enums.md 3d68b46bdbf50fd5
 spec/enums.md 3db30a723db6af3b
@@ -1091,8 +1093,10 @@ spec/enums.md 490e1ea4508675c7
 spec/enums.md 495786db7b96fa69
 spec/enums.md 4a8d907af034eea2
 spec/enums.md 4ab798977c5a033b
+spec/enums.md 47460c737db8fd1b
 spec/enums.md 4abc438ccd6ef3c9
 spec/enums.md 4b0534cd92e83638
+spec/enums.md 49c36bc376ea87ff
 spec/enums.md 4b0bf65222d2237b
 spec/enums.md 4b302b984e88331c
 spec/enums.md 4b3c4d21b2fd6b78
@@ -1196,6 +1200,7 @@ spec/enums.md 77c2ce9c5d420d96
 spec/enums.md 77d26e667c680557
 spec/enums.md 789bb66d778cd5c2
 spec/enums.md 78ee9bd27d706391
+spec/enums.md 756581361de1d103
 spec/enums.md 79f4d4a3fe8b955c
 spec/enums.md 7adc8e35b555fe65
 spec/enums.md 7baeb33644eb9527
@@ -1227,6 +1232,7 @@ spec/enums.md 897b55228e162309
 spec/enums.md 89c1e7beb8395b84
 spec/enums.md 8b05670facd12d1b
 spec/enums.md 8b0dd6e4a9ad6a44
+spec/enums.md 89062fc64453bb6f
 spec/enums.md 8b28279ebc9ba195
 spec/enums.md 8b681871385c94f7
 spec/enums.md 8b736aba27d6fe35
@@ -1245,6 +1251,7 @@ spec/enums.md 92ec19f7695266f7
 spec/enums.md 93284a1752b8dba3
 spec/enums.md 9364ce272491bc3c
 spec/enums.md 93a8dc4f3f6fb91c
+spec/enums.md 91913cbd34a51507
 spec/enums.md 941825723251bc0c
 spec/enums.md 9594533bb857a7b1
 spec/enums.md 96c1173b83761244
@@ -1269,6 +1276,7 @@ spec/enums.md 9edf47c4320e49f2
 spec/enums.md 9efd49c4a70e1760
 spec/enums.md 9f23fe10e9cd911d
 spec/enums.md 9fdc85976ffcfd7d
+spec/enums.md 9ece92ca83794f9e
 spec/enums.md a008be8b344cae24
 spec/enums.md a00e3db01f7452ef
 spec/enums.md a0404228f4e344ff
@@ -1297,8 +1305,10 @@ spec/enums.md ac2499870a834cdb
 spec/enums.md ac24fff1953f637b
 spec/enums.md ad82eca7fc85965c
 spec/enums.md adbb22bb47d90e1c
+spec/enums.md abc51238c230b50b
 spec/enums.md af99b2204d9988d1
 spec/enums.md afb3d4df9b3d1a5b
+spec/enums.md ad76c58c178130dd
 spec/enums.md b0ac1500cbf2e31f
 spec/enums.md b10c905855761d24
 spec/enums.md b206240188f7a60c
@@ -1320,6 +1330,7 @@ spec/enums.md b575a83a549bfd1a
 spec/enums.md b60c37f2bee5fb70
 spec/enums.md b63e3f61289772a3
 spec/enums.md b6eff3198bb34f3d
+spec/enums.md b52a13a1692507fc
 spec/enums.md b722157340b3bfbf
 spec/enums.md b742bff6d64954cc
 spec/enums.md b7441086e6671538
@@ -1348,6 +1359,7 @@ spec/enums.md bf45c6cedb341acd
 spec/enums.md bfdebb149397fb1d
 spec/enums.md c0465bddc0a5daba
 spec/enums.md c182a31e68bfc813
+spec/enums.md be9e522954a22206
 spec/enums.md c1bf7193c030df4f
 spec/enums.md c2795811ebbe0b10
 spec/enums.md c2bdc593fd6cdfe0
@@ -1360,6 +1372,8 @@ spec/enums.md c6fb0684f6125a69
 spec/enums.md c744f82c94a9409d
 spec/enums.md c7cc7dcfa2e2289c
 spec/enums.md c7eff3c6904fa61f
+spec/enums.md c6458732bfe1a66a
+spec/enums.md c6570e8c29c53056
 spec/enums.md c80c8b4649287e31
 spec/enums.md c82277e27e3c0a6a
 spec/enums.md c8a3af724afdbb31
@@ -1371,6 +1385,7 @@ spec/enums.md cc5b8a72b41be8ff
 spec/enums.md cd2754d9b9b85b74
 spec/enums.md cdfec3f636c0f565
 spec/enums.md ce2d662603b370ac
+spec/enums.md cbf8bab5ed70bc1c
 spec/enums.md ce7f1bc69f9bbd37
 spec/enums.md cedd6dfffea0fd8f
 spec/enums.md cedf1fa79ecb97a2
@@ -1406,6 +1421,7 @@ spec/enums.md e0a19f8e0c68be62
 spec/enums.md e112a12d8cfb0cb3
 spec/enums.md e1d6662548475bb2
 spec/enums.md e252f5e2d1111d28
+spec/enums.md e066ddc820a99853
 spec/enums.md e26e452f1d961b2e
 spec/enums.md e4af2fca91e0073c
 spec/enums.md e4e2e2fd6d6f519a
@@ -1418,6 +1434,7 @@ spec/enums.md e9b629f7cb7f62b7
 spec/enums.md ea00181a7fd31f75
 spec/enums.md eaf41d8c12404720
 spec/enums.md eafe08596505fd5d
+spec/enums.md e7c8c8aec11f9679
 spec/enums.md ec1f7ff64bd4d546
 spec/enums.md ec7b1d8215169eb8
 spec/enums.md ed0300dd6001226f
@@ -1430,6 +1447,7 @@ spec/enums.md f058cad2084fa102
 spec/enums.md f0fbed4fb311f496
 spec/enums.md f13617c10339e7f4
 spec/enums.md f1a607175246bf96
+spec/enums.md f01bb698476e6313
 spec/enums.md f1d0b13bb9b9ecd3
 spec/enums.md f34d7835e44635ac
 spec/enums.md f41fa72f913894bc
@@ -1441,6 +1459,7 @@ spec/enums.md f625b38ede47653d
 spec/enums.md f6d6b0a2cb8b4a10
 spec/enums.md f7238de5a450fed2
 spec/enums.md f815669261fed06a
+spec/enums.md f59144a4cc721e34
 spec/enums.md f81bffe2d2857efe
 spec/enums.md f83febc3a73bbabe
 spec/enums.md f87ffde9ea6e632d
@@ -1458,6 +1477,7 @@ spec/enums.md fd08591c13751d0c
 spec/enums.md fd1c43d52f2f3df3
 spec/enums.md fd462cad67786b27
 spec/enums.md fdaa8271c7ad49f7
+spec/enums.md fc9c67a0da31bdd1
 spec/enums.md fe093fe5b8010615
 spec/generics.md 11a2dc964096aa30
 spec/generics.md 139d342c7d855255

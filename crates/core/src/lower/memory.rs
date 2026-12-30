@@ -895,7 +895,7 @@ impl FuncLower<'_> {
                 self.load(elem, place, 0)
             };
             if !value.is_empty() {
-                self.set_registers(&Registers { global: false, ids: value.clone() }, element, &mut inner);
+                self.set_registers(&Registers::of(value.clone()), element, &mut inner);
             }
             inner.push(block("continue", pass));
             let step = Instr::LocalTee(walker, Box::new(Instr::op2(Op::I32Add, Instr::LocalGet(walker), Instr::I32Const(1))));

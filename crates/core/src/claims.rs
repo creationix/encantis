@@ -58,9 +58,9 @@ pub enum Register {
     Scalar(TyId),
     /// The tag of an enum: the number of one of its variants
     Tag(TyId),
-    /// A slot of an enum's payload, which is of a type where a field is
-    /// read out of it (`ExprKind::Payload`), or a part of an address or of
-    /// a slice, of which nothing is claimed as a number
+    /// A slot of an enum's payload, whose type the tag says
+    /// (`payload_asked`), or a part of an address or of a slice, of which
+    /// nothing is claimed as a number
     Any,
 }
 
@@ -116,6 +116,19 @@ fn inside(inner: Option<(i128, i128)>, outer: Option<(i128, i128)>) -> bool {
         // (an address, a float: nothing is claimed of it)
         _ => true,
     }
+}
+
+/// Whether a register is to be tested to be what is claimed of it.
+pub fn asked(types: &Types, register: Register, blame: Blame) -> bool {
+    !inside(kept(types, register, blame), range_of(types, register))
+}
+
+/// Whether what one of the variants of an enum holds is to be tested.
+fn payload_asked(types: &Types, register: Register, blame: Blame) -> bool {
+    let Register::Tag(ty) = register else { return false };
+    let payloads = types.variants(ty).unwrap_or_default().iter().filter_map(|variant| variant.payload);
+    let mut registers = payloads.flat_map(|payload| registers(types, payload));
+    registers.any(|register| asked(types, register, blame) || payload_asked(types, register, blame))
 }
 
 /// Writes out what a checked program claims.
@@ -185,9 +198,8 @@ impl Claims<'_> {
         if let Some(&known) = self.asked.get(&(ty, blame)) {
             return known;
         }
-        let needs = registers(self.types, ty)
-            .into_iter()
-            .any(|register| !inside(kept(self.types, register, blame), range_of(self.types, register)));
+        let types = &*self.types;
+        let needs = registers(types, ty).into_iter().any(|register| asked(types, register, blame) || payload_asked(types, register, blame));
         self.asked.insert((ty, blame), needs);
         needs
     }
@@ -284,8 +296,11 @@ impl Claims<'_> {
         parts
     }
 
-    /// A type of so many values, each of its own type.
+    /// A type of so many values, each of its own type: of one, that type.
     fn together(&mut self, parts: Vec<TyId>) -> TyId {
+        if let [part] = parts[..] {
+            return part;
+        }
         self.types.tuple(parts.into_iter().map(|ty| Field { name: None, ty }).collect())
     }
 
@@ -454,8 +469,9 @@ impl Claims<'_> {
             // where it is read
             ExprKind::Payload { of, variant, .. } => {
                 let (span, of) = (e.span, of.clone());
-                // (what the program puts into an enum was tested there)
-                let blame = if self.blame(&of) == Blame::Host { Blame::Host } else { Blame::Memory };
+                // (what the program puts into an enum is tested there, and
+                // what it reads from memory where it is read)
+                let blame = self.blame(&of);
                 let tag = says(Expr { kind: ExprKind::Tag(of), ty: Ty::Is(TyId::U32), span }, Claim::Tag(Some(*variant), Blame::Proof));
                 if self.needs(ty, blame) {
                     wrap(e, Claim::Holds(ty, blame));
