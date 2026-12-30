@@ -429,19 +429,6 @@ struct FuncLower<'a> {
     len_at: Option<u32>,
 }
 
-/// Whether an expression written twice makes nothing twice: a variable, a
-/// global or a constant, also converted, and a part of one. Anything else may make a local
-/// where it is written, or count a call.
-fn repeats(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Const(_) => true,
-        // (a part of a variable is a register of it, and a number that is
-        // known is the operation written or the number)
-        ExprKind::Convert(_, a) | ExprKind::Part { of: a, .. } | ExprKind::Known { of: a, .. } => repeats(a),
-        _ => false,
-    }
-}
-
 /// Bits and signedness of an integer type narrower than its register,
 /// whatever range it has: a sum of two values in range is computed in the
 /// register, and is cut where its value is used as any other is.
@@ -2168,25 +2155,23 @@ impl<'a> FuncLower<'a> {
         }
     }
 
-    /// An operand of a builtin that computes in `ty`: its own value, and
-    /// that value as the builtin takes it, widened where it is narrower.
+    /// An operand of a builtin that computes in `ty`: what it reads, and
+    /// its value as the builtin takes it, widened where it is narrower.
+    /// It is written once. What it reads is what tells whether it may be
+    /// written twice: a plain read is cheaper widened twice than kept, so
+    /// of a plain read that is widened it is the read.
     fn operand(&mut self, e: &Expr, ty: TyId) -> (Instr, Instr) {
         let e = written(e);
-        if let ExprKind::Convert(Conversion::Widen, inner) = &e.kind {
-            // (a cast that is written is an operation, kept as any is: it
-            // is longer than what it converts. And only what makes nothing
-            // where it is written is written here by itself: anything
-            // else is written once, in `e`)
-            if inner.span == e.span && self.val_type(inner.ty()) != self.val_type(ty) && repeats(inner) {
-                let raw = self.kept(inner);
-                // (a plain read is cheaper widened twice than kept)
-                if raw.is_plain_read() {
-                    return (raw, self.kept(e));
-                }
-            }
-        }
         let wat = self.kept(e);
-        (wat.clone(), wat)
+        // (a cast that is written is an operation, kept as any is: it is
+        // longer than what it converts)
+        let widened = matches!(&e.kind, ExprKind::Convert(Conversion::Widen, inner)
+            if inner.span == e.span && self.val_type(inner.ty()) != self.val_type(ty));
+        let raw = match &wat {
+            Instr::Op(Op::I64ExtendI32S | Op::I64ExtendI32U, read) if widened && read[0].is_plain_read() => read[0].clone(),
+            _ => wat.clone(),
+        };
+        (raw, wat)
     }
 
     /// The name of the local that the `nth` operand of a builtin is kept in.
@@ -2446,7 +2431,12 @@ impl<'a> FuncLower<'a> {
         let (instr, _) = self.expr(count);
         match (count_wide, wide) {
             (false, true) => extended(instr, signed),
-            (true, false) => Instr::op1(Op::I32WrapI64, instr),
+            // (a count written as its constant is the constant in the
+            // register of the value shifted, as a count that is one is)
+            (true, false) => match instr {
+                Instr::I64Const(n) => Instr::I32Const(n as i32),
+                instr => Instr::op1(Op::I32WrapI64, instr),
+            },
             _ => instr,
         }
     }
