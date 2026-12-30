@@ -1881,4 +1881,132 @@ a range of 1073741824 u32 is 4294967296 bytes, more than memory holds
 cannot assign [2]u32 to [2]u8
 ```
 
+## A range is computed once, and its loop may write what it was computed from
+
+The range a loop walks is computed before the first pass. What a pass writes to a variable that the range was read from changes no later pass: neither where the range ends, nor where it starts, nor the slice it is a range of.
+
+```ents
+data buf = [1:u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+data far = [100:u8; 64]
+func the_end(p: [*]u8, i: u32, j: u32) -> u32 {
+  let r: u32 = 0
+  for v in p[i..j] { r += v as u32  j = 40 }
+  return r
+}
+func the_address(p: [*]u8, i: u32, j: u32) -> u32 {
+  let r: u32 = 0
+  for v in p[i..j] { r += v as u32  p = far.ptr }
+  return r
+}
+func the_start(p: [*]u8, i: u32, j: u32) -> u32 {
+  let r: u32 = 0
+  for v, k in p[i..j] { r += v as u32 * k  i = 40 }
+  return r
+}
+func a_count(p: [*]u8, i: u32, j: u32) -> u32 {
+  let r: u32 = 0
+  for v in p[i..i + j] { r += v as u32  i = 9  j = 40 }
+  return r
+}
+func from_0(p: [*]u8, j: u32) -> u32 {
+  let r: u32 = 0
+  for v, k in p[0..j] { r += v as u32 * k  j = 40  p = far.ptr }
+  return r
+}
+func by_address(p: [*]u8, i: u32, j: u32) -> u32 {
+  let r: u32 = 0
+  for &v in p[i..j] { r += v.* as u32  j = 40  p = far.ptr }
+  return r
+}
+func a_slice(s: []u8) -> u32 {
+  let r: u32 = 0
+  for v in s { r += v as u32  s = far[..1] }
+  return r
+}
+test "as it was before the first pass" {
+  assert the_end(buf.ptr, 2, 5) == 12 && the_address(buf.ptr, 2, 5) == 12 && the_start(buf.ptr, 2, 5) == 14
+  assert a_count(buf.ptr, 2, 3) == 12 && from_0(buf.ptr, 3) == 8 && by_address(buf.ptr, 2, 5) == 12
+  assert a_slice(buf[..3]) == 6
+}
+```
+
+Whoever writes it: a loop inside, a nested function, a deferred call, or a write of a part of a tuple or of a global.
+
+```ents
+data buf = [1:u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+global first: u32 = 2
+global past: u32 = 5
+func loops(p: [*]u8, i: u32, j: u32) -> u32 {
+  let r: u32 = 0
+  for v in p[i..j] {
+    r += v as u32
+    for w in p[i..j] { r += w as u32  j = 2  i = 1 }
+  }
+  return r
+}
+func nested(p: [*]u8, i: u32, j: u32) -> u32 {
+  let r: u32 = 0
+  func write() { j = 40  i = 7 }
+  for v in p[i..j] { r += v as u32  write() }
+  return r
+}
+func deferred(p: [*]u8, i: u32, j: u32) -> u32 {
+  let r: u32 = 0
+  func write(x: u32) { j = x }
+  for v in p[i..j] { defer write(50)  r += v as u32 }
+  return r
+}
+func a_part(p: [*]u8, t: (a: u32, b: u32)) -> u32 {
+  let r: u32 = 0
+  for v in p[t.a..t.b] { r += v as u32  t.b = 40 }
+  return r
+}
+func a_tuple(p: [*]u8, t: (a: u32, b: u32)) -> u32 {
+  let r: u32 = 0
+  for v in p[t.a..t.b] { r += v as u32  t = (3, 9) }
+  return r
+}
+func of_globals(p: [*]u8) -> u32 {
+  let r: u32 = 0
+  for v in p[first..past] { r += v as u32  past = 40 }
+  return r
+}
+func a_number(n: u32) -> u32 {
+  let r: u32 = 0
+  for i in n { r += i  n = 40 }
+  return r
+}
+test "as it was before the first pass" {
+  assert loops(buf.ptr, 2, 5) == 28 && nested(buf.ptr, 2, 5) == 12 && deferred(buf.ptr, 2, 5) == 12
+  assert a_part(buf.ptr, (2, 5)) == 12 && a_tuple(buf.ptr, (2, 5)) == 12 && of_globals(buf.ptr) == 12
+  assert a_number(5) == 10
+}
+```
+
+A range that is filled is where it was before its value is computed, and as long.
+
+```ents
+data buf = mut [0:u8; 12]
+data far = mut [7:u8; 64]
+data wide = mut [0:u32; 12]
+func the_end(i: u32, j: u32) -> u32 {
+  buf[i..j] = if i > 0 { j = 100  5 } else { 6 }
+  return j
+}
+func the_slice(s: []mut u8, i: u32, j: u32) -> u32 {
+  s[i..j] = if i > 0 { s = far[..]  j = 1  5 } else { 6 }
+  return j
+}
+func of_words(i: u32, j: u32) -> u32 {
+  wide[i..j] = if i > 0 { i = 0  j = 2  5 } else { 6 }
+  return j
+}
+test "filled where it was" {
+  assert the_end(1, 4) == 100 && buf[0] == 0 && buf[1] == 5 && buf[3] == 5 && buf[4] == 0
+  buf[..] = 0
+  assert the_slice(buf, 1, 4) == 1 && buf[1] == 5 && buf[3] == 5 && buf[4] == 0 && far[1] == 7
+  assert of_words(1, 4) == 2 && wide[0] == 0 && wide[1] == 5 && wide[3] == 5 && wide[4] == 0
+}
+```
+
 <!-- spec:end -->
