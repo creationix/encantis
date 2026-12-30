@@ -795,7 +795,7 @@ fn find_in_expr(e: &Expr, finals: &mut Finals) {
                 find_in_expr(arg, finals);
             }
         }
-        ExprKind::If { branches, otherwise } => {
+        ExprKind::If { branches, otherwise, .. } => {
             for (cond, block) in branches {
                 find_in_expr(cond, finals);
                 find_in_block(block, finals);

@@ -231,6 +231,10 @@ pub enum ExprKind {
     If {
         branches: Vec<(Expr, Block)>,
         otherwise: Option<Block>,
+        /// Whether a branch is not left by a `return`, a `break` or a
+        /// `continue`. Where each is, the `if` never gives a value, and
+        /// takes the type of where it stands
+        arrives: bool,
     },
     /// A tuple, a struct or an array made of its parts: `(a, b)`,
     /// `(x: 1, y: 2)`, `Point(1, 2)`, `[a, b]`. The parts are in the order

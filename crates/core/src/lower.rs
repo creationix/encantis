@@ -200,7 +200,7 @@ fn has_assert(body: &[Stmt]) -> bool {
 
 fn expr_has_assert(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::If { branches, otherwise } => {
+        ExprKind::If { branches, otherwise, .. } => {
             let block = |b: &hir::Block| has_assert(&b.stmts) || b.value.as_ref().is_some_and(|v| expr_has_assert(v));
             branches.iter().any(|(c, b)| expr_has_assert(c) || block(b)) || otherwise.as_ref().is_some_and(block)
         }
@@ -234,7 +234,7 @@ fn has_return(body: &[Stmt]) -> bool {
 
 fn expr_has_return(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::If { branches, otherwise } => {
+        ExprKind::If { branches, otherwise, .. } => {
             let block = |b: &hir::Block| has_return(&b.stmts) || b.value.as_ref().is_some_and(|v| expr_has_return(v));
             branches.iter().any(|(c, b)| expr_has_return(c) || block(b)) || otherwise.as_ref().is_some_and(block)
         }
@@ -1594,7 +1594,7 @@ impl<'a> FuncLower<'a> {
                 writes || args.iter().any(expr)
             }
             Builtin(_, args) => args.iter().any(expr),
-            If { branches, otherwise } => {
+            If { branches, otherwise, .. } => {
                 let block = |b: &hir::Block| self.changes(&b.stmts, read) || b.value.as_ref().is_some_and(|v| expr(v));
                 branches.iter().any(|(c, b)| expr(c) || block(b)) || otherwise.as_ref().is_some_and(block)
             }
@@ -1787,7 +1787,7 @@ impl<'a> FuncLower<'a> {
                 let counts = matches!(builtin, Builtin::Clz | Builtin::Ctz | Builtin::Popcnt);
                 (if counts && wide { Instr::op1(Op::I32WrapI64, counted) } else { counted }, true)
             }
-            ExprKind::If { branches, otherwise } => (self.if_value(branches, otherwise.as_ref(), self.types_of(ty)), true),
+            ExprKind::If { branches, otherwise, .. } => (self.if_value(branches, otherwise.as_ref(), self.types_of(ty)), true),
         }
     }
 

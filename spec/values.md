@@ -14285,3 +14285,122 @@ array length must be a compile-time constant
 ```
 
 <!-- spec:end -->
+
+## A value of several registers that never arrives, and one after a trap
+
+An `if` whose branches all leave stands where a struct, a tuple or an array of values goes too, whole or as a part. A member of an array literal is one of a set, so there it is refused, as it has no type. A trap ends the path it is on for each register of a variable.
+
+```ents
+type P = (a: u32, b: u32)
+func f(x: u32) -> P {
+  let p: P = if x > 1 { return P(1, 2) } else { return P(3, 4) }
+  return p
+}
+```
+
+```ents
+type P = (a: u32, b: u32)
+func f(x: u32) -> P {
+  return if x > 1 { return P(1, 2) } else { return P(3, 4) }
+}
+```
+
+```ents
+func f(x: u32) -> (u32, u64) {
+  return if x > 1 { return (1, 2) } else { return (3, 4) }
+}
+```
+
+```ents
+func f(x: u32) -> (q: u32, r: u64) {
+  return if x > 1 { return (1, 2) } else { return (3, 4) }
+}
+```
+
+```ents
+type P = (a: u32, b: u32)
+func f(x: u32) -> P {
+  return P(1, if x > 1 { return P(1, 2) } else { return P(3, 4) })
+}
+```
+
+```ents
+func f(x: u32) -> [3]u32 {
+  return [1, if x > 1 { return [1, 2, 3] } else { return [3, 4, 5] }, 2]
+}
+```
+
+```errors
+elements have different types: (), int(1) and int(2) (cast one explicitly)
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let (a, b): (u32, u64) = if x > 1 { return 1 } else { return 2 }
+  return a
+}
+```
+
+```ents
+type P = (a: u32, b: u32)
+func f(x: u32) -> u32 {
+  let p = P(1, 2)
+  p.a = if x > 1 { return 1 } else { return 2 }
+  p = if x > 1 { return 1 } else { return 2 }
+  return p.a
+}
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let a: [2]u32 = [(if x > 1 { return 1 } else { return 2 }); 2]
+  return a[0]
+}
+```
+
+```ents
+type P = (a: u32, b: u32)
+func f(c: bool, x: u32) -> u32 {
+  let p: P
+  if c { p = P(1, 2) } elif x / (0:u32) > 1 { p.a = 1 }
+  return p.a
+}
+```
+
+```ents
+type P = (a: u32, b: u32)
+func f(c: bool, x: u32) -> u32 {
+  let p = if c { P(1, x / (0:u32)) } else { P(2, 3) }
+  return p.a
+}
+```
+
+```ents
+func f(c: bool, x: u32) -> (q: u32, r: u32) {
+  q = 1
+  if c { r = 2 } elif x % (0:u32) > 1 { q = 1 } else { return (1, 2) }
+}
+```
+
+```ents
+type P = (a: u32, b: u32)
+func g(p: P) -> u32 => p.a
+func f(x: u32) -> u32 {
+  return g(if x > 1 { return 1 } else { return 2 })
+}
+```
+
+```ents
+inline func h(a: u32, b: u32) -> u32 { return a + b }
+func f(x: u32) -> u32 {
+  return h(x, if x > 1 { return 1 } else { return 2 })
+}
+```
+
+```ents
+type P = (a: u32, b: u32)
+func f(x: u32) -> P {
+  let p: P = if x > 1 { if x > 3 { return P(1, 2) } else { return P(5, 2) } } else { return P(3, 4) }
+  return p
+}
+```

@@ -16,7 +16,7 @@
 use num_bigint::BigInt;
 use num_traits::{FromPrimitive, One, Signed, ToPrimitive, Zero};
 
-use super::check::{Checker, Symbol, Take};
+use super::check::{Assigned, Checker, Flow, Symbol, Take};
 use super::consts::{self, Const, Float, LitSet, Refused, MAX_VALUES};
 use super::hir::{self, Builtin, Conversion, Expr, ExprKind, Place, Stmt, Ty};
 use super::types::{TyId, TyKind, Types};
@@ -92,6 +92,11 @@ impl<'a> Checker<'a> {
             }
             Ty::Is(have) => {
                 if have == want {
+                    return value;
+                }
+                // (no value of it arrives anywhere: each branch leaves)
+                if let ExprKind::If { arrives: false, .. } = value.kind {
+                    value.ty = is(want);
                     return value;
                 }
                 if self.is_compound(have) || self.is_compound(want) {
@@ -413,7 +418,7 @@ impl<'a> Checker<'a> {
                 }
                 ok
             }
-            ExprKind::If { branches, otherwise } => {
+            ExprKind::If { branches, otherwise, .. } => {
                 let mut ok = true;
                 for (_, block) in branches.iter_mut() {
                     if let Some(v) = &mut block.value {
@@ -859,10 +864,7 @@ impl<'a> Checker<'a> {
                 let a = self.infer(*lhs);
                 let (a_true, a_false) = self.take_branches();
                 self.state = if *op == BinOp::And { a_true.clone() } else { a_false.clone() };
-                // (and a trap in it is not one the whole always runs into)
-                let trapped = self.trapped;
                 let b = self.infer(*rhs);
-                self.trapped = trapped;
                 let (b_true, b_false) = self.take_branches();
                 let (when_true, when_false) =
                     if *op == BinOp::And { (b_true, Self::join(a_false, b_false)) } else { (Self::join(a_true, b_true), b_false) };
@@ -1636,7 +1638,7 @@ impl<'a> Checker<'a> {
     fn operator(&mut self, op: BinOp, a: Expr, b: Expr, ty: TyId, span: Span) -> Expr {
         // (an integer divided by a zero of its type traps where it runs)
         if matches!(op, BinOp::Div | BinOp::Rem) && matches!(&b.kind, ExprKind::Const(Const::Int(zero)) if zero.is_zero()) {
-            self.trapped = true;
+            self.traps();
         }
         if op.is_comparison() {
             return Expr { kind: ExprKind::Compare(op, Box::new(a), Box::new(b)), ty: is(TyId::BOOL), span };
@@ -1877,7 +1879,7 @@ impl<'a> Checker<'a> {
                 let half: BigInt = BigInt::one() << (width - 1);
                 let (least, most): (BigInt, BigInt) = if signed { (-half.clone(), half - 1) } else { (BigInt::zero(), half * 2 - 1) };
                 if !BigInt::from_f64(f.value.trunc()).is_some_and(|n| least <= n && n <= most) {
-                    self.trapped = true;
+                    self.traps();
                 }
             }
         }
@@ -2197,7 +2199,7 @@ impl<'a> Checker<'a> {
             ExprKind::Tuple { literal: Some(names), .. } => {
                 names.iter().any(|written| matches!(written, Some((written, _)) if written == name))
             }
-            ExprKind::If { branches, otherwise } => branches
+            ExprKind::If { branches, otherwise, .. } => branches
                 .iter()
                 .map(|(_, block)| block)
                 .chain(otherwise.iter())
@@ -2470,18 +2472,18 @@ impl<'a> Checker<'a> {
         // something is: one that ends gives its value, with no variable
         // asked for one
         if self.state.is_none() {
-            self.state = Some(vec![true; self.locals.len()]);
+            self.state = Some(Flow::assigned_all(self.locals.len()));
             let value = self.if_branches(branches, else_block, span, layout, inner);
             self.state = None;
             return value;
         }
         let mut out: Vec<(Expr, hir::Block, bool)> = Vec::new();
-        let mut after: Option<Vec<bool>> = None;
+        let mut after: Assigned = None;
         for branch in branches {
             let (cond, when_true, when_false) = self.condition(&branch.cond);
             self.state = when_true;
             let block = self.value_block(branch.block, else_block.is_some(), layout);
-            let completes = self.state.is_some();
+            let completes = self.completes(&block);
             after = Self::join(after, self.state.take());
             self.state = when_false;
             out.push((cond, block, completes));
@@ -2490,16 +2492,17 @@ impl<'a> Checker<'a> {
             // With no else there is no value: the type is ()
             self.state = Self::join(after, self.state.take());
             let branches = out.into_iter().map(|(cond, block, _)| (cond, block)).collect();
-            return Expr { kind: ExprKind::If { branches, otherwise: None }, ty: is(TyId::UNIT), span };
+            return Expr { kind: ExprKind::If { branches, otherwise: None, arrives: true }, ty: is(TyId::UNIT), span };
         };
         let otherwise = self.value_block(else_block, true, layout);
-        let else_completes = self.state.is_some();
+        let else_completes = self.completes(&otherwise);
         self.state = Self::join(after, self.state.take());
         out.push((Expr::error(span), otherwise, else_completes));
 
         // A branch that reaches its end with no value: the `if` has none,
         // and what the others give is dropped
         // (a value of no type is none: an `if` with no else)
+        let arrives = self.state.is_some();
         let unit = out.iter().any(|(_, block, completes)| *completes && block.value.as_ref().is_none_or(|v| v.ty == is(TyId::UNIT)));
         let ty = if unit {
             for (_, block, _) in out.iter_mut() {
@@ -2552,7 +2555,14 @@ impl<'a> Checker<'a> {
         };
         let (_, otherwise, _) = out.pop().unwrap();
         let branches = out.into_iter().map(|(cond, block, _)| (cond, block)).collect();
-        Expr { kind: ExprKind::If { branches, otherwise: Some(otherwise) }, ty, span }
+        Expr { kind: ExprKind::If { branches, otherwise: Some(otherwise), arrives }, ty, span }
+    }
+
+    /// Whether control reaches the end of a branch that was just checked,
+    /// as its value is asked for there. One that traps gives its value all
+    /// the same, and where it has none the trap stands in for it.
+    fn completes(&self, block: &hir::Block) -> bool {
+        self.state.as_ref().is_some_and(|state| block.value.is_some() || !state.trapped)
     }
 
     /// A branch's value that is no value after all, as a statement. Of an
@@ -2561,7 +2571,7 @@ impl<'a> Checker<'a> {
         if !unsettled(&value) {
             return self.defaulted(value, Taken::Nothing);
         }
-        if let ExprKind::If { branches, otherwise } = &mut value.kind {
+        if let ExprKind::If { branches, otherwise, .. } = &mut value.kind {
             for block in branches.iter_mut().map(|(_, block)| block).chain(otherwise.iter_mut()) {
                 if let Some(member) = block.value.take() {
                     let member = self.dropped(*member);
@@ -2589,8 +2599,6 @@ impl<'a> Checker<'a> {
             None => &stmts[..],
         };
         let stmts = self.statements(body);
-        // (a trap in the value of a block is one of its branch alone)
-        let trapped = self.trapped;
         // (the value is the expression of a statement)
         self.deeper(1);
         // (a value that is an `if`, in parentheses or not, is its branches)
@@ -2618,7 +2626,6 @@ impl<'a> Checker<'a> {
             self.falls_off(&stmts);
         }
         self.shallower(1);
-        self.trapped = trapped;
         self.end_scope();
         hir::Block { stmts, value }
     }
@@ -2629,7 +2636,7 @@ impl<'a> Checker<'a> {
         let other = matches!(value.ty, Ty::Is(have) if have != ty && have != TyId::ERROR);
         // (an `if` with a type written on it is one value)
         let plain = value.span.text(self.source).trim_end_matches([')', ' ', '\n']).ends_with('}');
-        let ExprKind::If { branches, otherwise: Some(otherwise) } = &mut value.kind else { return self.coerce(value, ty, "") };
+        let ExprKind::If { branches, otherwise: Some(otherwise), .. } = &mut value.kind else { return self.coerce(value, ty, "") };
         if !other || !plain {
             return self.coerce(value, ty, "");
         }
@@ -2749,7 +2756,7 @@ fn branch_members<'e>(value: &'e mut Expr, out: &mut Vec<&'e mut Expr>) {
         out.push(value);
         return;
     }
-    if let ExprKind::If { branches, otherwise } = &mut value.kind {
+    if let ExprKind::If { branches, otherwise, .. } = &mut value.kind {
         for block in branches.iter_mut().map(|(_, block)| block).chain(otherwise.iter_mut()) {
             if let Some(member) = block.value.as_deref_mut() {
                 branch_members(member, out);
@@ -2764,7 +2771,7 @@ fn settle_branches(value: &mut Expr, ty: &Ty) {
         return;
     }
     value.ty = ty.clone();
-    if let ExprKind::If { branches, otherwise } = &mut value.kind {
+    if let ExprKind::If { branches, otherwise, .. } = &mut value.kind {
         for block in branches.iter_mut().map(|(_, block)| block).chain(otherwise.iter_mut()) {
             if let Some(member) = block.value.as_deref_mut() {
                 settle_branches(member, ty);
@@ -2863,7 +2870,7 @@ fn operators_of(e: &Expr, out: &mut Vec<&'static str>) {
             });
             operators_of(a, out);
         }
-        ExprKind::If { branches, otherwise } => {
+        ExprKind::If { branches, otherwise, .. } => {
             for block in branches.iter().map(|(_, block)| block).chain(otherwise.iter()) {
                 if let Some(value) = &block.value {
                     operators_of(value, out);
@@ -2891,7 +2898,7 @@ pub(super) fn large_leaf(types: &Types, value: &Expr, part: bool) -> Option<(Big
         }
         ExprKind::Neg(a) | ExprKind::Complement(a) => large_leaf(types, a, false),
         ExprKind::Binary(_, a, b) | ExprKind::ShrExact(a, b) => large_leaf(types, a, false).or_else(|| large_leaf(types, b, false)),
-        ExprKind::If { branches, otherwise } => branches
+        ExprKind::If { branches, otherwise, .. } => branches
             .iter()
             .map(|(_, block)| block)
             .chain(otherwise.iter())
