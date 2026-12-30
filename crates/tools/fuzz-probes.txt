@@ -2172,3 +2172,21 @@ export func f(b: bool) -> i16 => 100 / (b to i16 | 2)
 export func f(b: bool) -> i8 => 1 % (b to i8 + 1)
 --- y-i8-or
 export func f(c: i8) -> i8 => 1 % (c | 1)
+--- y-operand-once-min
+export func f(a: u32, b: u32, c: i64) -> i64 {
+  let x = max(min(a * 2, b * 3), c)
+  let y = min(a * 5, b * 7)
+  return x + (y to i64)
+}
+--- y-operand-once-inline
+inline func h(a: u32) -> u32 {
+  let t = a * a
+  return t + 1
+}
+export func f(a: u32, c: i64) -> i64 => max(h(a), c) + min(h(a + 1), c)
+--- y-operand-once-read
+export func f(a: u8, c: i64) -> i64 => max(a, c) + min(a + 1, c)
+--- y-operand-once-global
+global g: u16 = 7
+def k = 3
+export func f(c: i64) -> i64 => max(g, c) + min(k, c) + max(g to u32, c)
