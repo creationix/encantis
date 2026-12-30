@@ -2028,4 +2028,72 @@ test "as many as there were" {
 }
 ```
 
+## A range that a variable holds for a loop
+
+Where only loops read the variable that a `let` gives a range, each loop walks the range itself, from its start to its end, as they were at the `let`. The index and the start, summed, are the place of the walk.
+
+```ents
+data row = [3:u8, 5, 7, 11, 13, 17, 19, 23]
+func sum(m: []u8, a: u32, b: u32) -> u32 {
+  return 0 when a > b || b > m.len
+  let r: u32 = 0
+  let s = m[a..b]
+  a = 0
+  b = 1
+  m = ""
+  for v in s { r += v as u32 }
+  for i, v in s { r += v as u32 * i }
+  return r
+}
+func constant() -> u32 {
+  let r: u32 = 0
+  let s = row[2..6]
+  for v in s { for &w in s { r += v as u32 * w.* as u32 } }
+  return r
+}
+func placed(m: []u8, a: u32, b: u32) -> u32 {
+  return 0 when a > b || b > m.len
+  let r: u32 = 0
+  for i, v in m[a..b] { r += (a + i) * v as u32 + (i + a) }
+  return r
+}
+func changed(m: []u8, a: u32) -> u32 {
+  return 0 when a > m.len
+  let r: u32 = 0
+  let s = m[a..]
+  for i, v in s { r += v as u32 + i  a += 1  m = "x" }
+  return r + a
+}
+func inside(m: []u8, a: u32, b: u32) -> u32 {
+  return 0 when a > b || b > m.len
+  let r: u32 = 0
+  let s = m[a..b]
+  func add() { for v in s { r += v as u32 } }
+  add()
+  for v in s { r += v as u32 }
+  return r
+}
+inline func total(m: []u8, a: u32) -> u32 {
+  return 0 when a > m.len
+  let r: u32 = 0
+  let s = m[a..]
+  for v in s { r += v as u32 }
+  return r
+}
+func twice(a: u32) -> u32 => total(row, a) * 1000 + total(row, a + 1)
+// what does more than loop over it reads the slice
+func more(m: []u8, a: u32) -> u32 {
+  return 0 when a > m.len
+  let r: u32 = 0
+  let s = m[a..]
+  for v in s { r += v as u32 }
+  return r + s.len
+}
+test "each walks the range as it was" {
+  assert sum(row, 2, 5) == 7 + 11 + 13 + 11 + 26 && constant() == 48 * 48
+  assert placed(row, 2, 4) == 2 * 7 + 3 * 11 + 5 && changed(row, 6) == 19 + 23 + 1 + 8
+  assert inside(row, 0, 3) == 30 && twice(6) == 42023 && more(row, 6) == 44
+}
+```
+
 <!-- spec:end -->

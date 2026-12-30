@@ -237,6 +237,7 @@ pub(super) enum Until<'c> {
 /// The parts of a range (`range_parts`): what is set up for them, the
 /// address of what it is a range of, its start, and its end, or the
 /// count where the end is written as the start plus one.
+#[derive(Clone)]
 pub(super) struct RangeParts {
     pub setup: Vec<Instr>,
     ptr: Instr,
@@ -250,6 +251,13 @@ pub(super) struct RangeParts {
 }
 
 impl RangeParts {
+    /// Whether a loop over the range goes from its start to its end: one
+    /// from 0, or whose end is a count from its start, is walked as any
+    /// slice is.
+    fn walked(&self) -> bool {
+        !self.added && self.known_first != Some(0)
+    }
+
     /// The address of the first element, and how many there are.
     pub fn value(&self, size: u32) -> (Instr, Instr) {
         let (ptr, first, last) = (self.ptr.clone(), self.first.clone(), self.last.clone());
@@ -763,6 +771,33 @@ impl FuncLower<'_> {
         }
     }
 
+    /// A `let` of a range that only loops read: each walks the range
+    /// itself, from its start to its end, so what those are here is kept
+    /// for them (reference, Elements).
+    pub(super) fn let_walked(&mut self, target: &Target, value: &Expr, out: &mut Vec<Instr>) -> bool {
+        let Place::Local(local) = target.root else { return false };
+        let ExprKind::Range { of, start: Some(start), end, len, size } = &value.kind else { return false };
+        if self.func.locals[local.0 as usize].reads != hir::Reads::Loops {
+            return false;
+        }
+        let mut parts = self.range_parts(value, of, (Some(start), end.as_deref()), *len, Until::Read);
+        out.append(&mut parts.setup);
+        let (address, count) = parts.value(*size);
+        let slots = self.locals[local.0 as usize].clone();
+        self.set_locals(&slots, vec![address, count], out);
+        if parts.walked() {
+            for part in [&mut parts.ptr, &mut parts.first, &mut parts.last] {
+                if !matches!(part, Instr::I32Const(_)) {
+                    let held = self.scratch_local(ValType::I32);
+                    let code = std::mem::replace(part, Instr::LocalGet(held));
+                    out.push(Instr::LocalSet(held, Box::new(code)));
+                }
+            }
+            self.walked.insert(local, parts);
+        }
+        true
+    }
+
     /// `for x in xs` over a sequence in memory (`Stmt::Each`, reference
     /// 11.3). A pointer walks from the first element by the element's
     /// size, and each pass loads the element it is at, so none needs a
@@ -794,7 +829,7 @@ impl FuncLower<'_> {
             ExprKind::Range { of: ranged, start: Some(start), end, len, size } => {
                 // (what the body changes of it is held below)
                 let parts = self.range_parts(written(of), ranged, (Some(start), end.as_deref()), *len, Until::Held);
-                if !parts.added && parts.known_first != Some(0) && stride > 0 {
+                if parts.walked() && stride > 0 {
                     walked = Some(parts);
                     Vec::new()
                 } else {
@@ -803,6 +838,11 @@ impl FuncLower<'_> {
                         whole => vec![whole],
                     }
                 }
+            }
+            // (or a variable that a `let` gave such a range)
+            ExprKind::Local(local, _) if stride > 0 && self.walked.contains_key(local) => {
+                walked = self.walked.get(local).cloned();
+                Vec::new()
             }
             _ => self.values(of),
         };
@@ -857,7 +897,21 @@ impl FuncLower<'_> {
             let from = if counter.is_some() { hold(&first, &mut then) } else { first.clone() };
             then.push(Instr::LocalSet(walker, Box::new(first.clone())));
             let mut inner = Vec::new();
+            let mut pass = pass;
             if let Some(i) = counter {
+                // (the index and the start, summed, are where the walk is)
+                let is = |code: &Instr| matches!(code, Instr::LocalGet(n) if *n == i);
+                for instr in &mut pass {
+                    instr.walk_mut(&mut |code| {
+                        if let Instr::Op(Op::I32Add, sum) = code {
+                            if let [a, b] = sum.as_slice() {
+                                if is(a) && same_code(b, &from) || is(b) && same_code(a, &from) {
+                                    *code = Instr::LocalGet(walker);
+                                }
+                            }
+                        }
+                    });
+                }
                 inner.push(Instr::LocalSet(i, Box::new(Instr::op2(Op::I32Sub, Instr::LocalGet(walker), from))));
             }
             let offset = if stride == 1 {

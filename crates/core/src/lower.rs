@@ -470,6 +470,8 @@ struct FuncLower<'a> {
     frames: Vec<Frame>,
     /// The deferred calls of each open block, in the order written
     deferred: Vec<Vec<Expr>>,
+    /// The ranges that a `let` gave a variable which only loops read
+    walked: std::collections::HashMap<hir::LocalId, memory::RangeParts>,
     /// What each expression of the body being written that is written out
     /// more than once kept its operands in, by where it is
     /// (`written_again`)
@@ -582,6 +584,7 @@ impl<'a> FuncLower<'a> {
             inlined: Vec::new(),
             frames: Vec::new(),
             deferred: Vec::new(),
+            walked: Default::default(),
             kept_again: Default::default(),
             replay: None,
             imports,
@@ -926,6 +929,7 @@ impl<'a> FuncLower<'a> {
         let was_locals = replace(&mut self.locals, locals);
         let frames = take(&mut self.frames);
         let deferred = take(&mut self.deferred);
+        let walked = take(&mut self.walked);
         let was_exit = self.exit.replace(exit);
         let was_own = replace(&mut self.own, own);
         let (kept_again, replay) = (take(&mut self.kept_again), self.replay.take());
@@ -951,6 +955,7 @@ impl<'a> FuncLower<'a> {
         self.locals = was_locals;
         self.frames = frames;
         self.deferred = deferred;
+        self.walked = walked;
         (self.kept_again, self.replay) = (kept_again, replay);
         let exit = replace(&mut self.exit, was_exit).expect("the block of the body put in");
         // Its locals: the parameters, the body's own in the order of its
@@ -1417,6 +1422,7 @@ impl<'a> FuncLower<'a> {
 
     fn stmt(&mut self, stmt: &Stmt, out: &mut Vec<Instr>) {
         match stmt {
+            Stmt::Let(target, value) if self.let_walked(target, value, out) => {}
             Stmt::Set(target, value) | Stmt::Let(target, value) => {
                 let declares = matches!(stmt, Stmt::Let(..));
                 let regs = self.registers(target);

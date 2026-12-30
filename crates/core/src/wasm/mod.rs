@@ -458,38 +458,51 @@ impl Instr {
             | Instr::Unreachable => {}
         }
     }
-    /// Gives each local the number `to` has for it.
-    pub fn renumber(&mut self, to: &[u32]) {
-        let all = |list: &mut [Instr]| {
+    /// The same, where `visit` may put another in its place.
+    pub fn walk_mut(&mut self, visit: &mut dyn FnMut(&mut Instr)) {
+        visit(self);
+        let all = |list: &mut [Instr], visit: &mut dyn FnMut(&mut Instr)| {
             for i in list {
-                i.renumber(to);
+                i.walk_mut(visit);
             }
         };
         match self {
-            Instr::LocalGet(n) | Instr::LocalTake(n) => *n = to[*n as usize],
-            Instr::LocalSet(n, a) | Instr::LocalTee(n, a) => {
-                *n = to[*n as usize];
-                a.renumber(to);
-            }
-            Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => a.renumber(to),
-            Instr::Op(_, args) | Instr::Call(_, args) | Instr::Mem(_, _, args) | Instr::Bulk(_, args) => all(args),
-            Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(_, body) => all(body),
+            Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => a.walk_mut(visit),
+            Instr::Op(_, args) | Instr::Call(_, args) | Instr::Mem(_, _, args) | Instr::Bulk(_, args) => all(args, visit),
+            Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(_, body) => all(body, visit),
             Instr::If { cond, then, otherwise, .. } => {
-                cond.renumber(to);
-                all(then);
-                all(otherwise);
+                cond.walk_mut(visit);
+                all(then, visit);
+                all(otherwise, visit);
             }
             Instr::Chain { arms, otherwise, .. } => {
                 for (cond, then) in arms {
-                    cond.renumber(to);
-                    all(then);
+                    cond.walk_mut(visit);
+                    all(then, visit);
                 }
-                all(otherwise);
+                all(otherwise, visit);
             }
-            // (a global's number stays, and these name no local)
-            Instr::GlobalGet(_) | Instr::GlobalTake(_) => {}
-            Instr::I32Const(_) | Instr::I64Const(_) | Instr::F32Const(_) | Instr::F64Const(_) => {}
-            Instr::Drop | Instr::Br(_) | Instr::Return | Instr::Unreachable => {}
+            // (these hold no instruction)
+            Instr::I32Const(_)
+            | Instr::I64Const(_)
+            | Instr::F32Const(_)
+            | Instr::F64Const(_)
+            | Instr::LocalGet(_)
+            | Instr::LocalTake(_)
+            | Instr::GlobalGet(_)
+            | Instr::GlobalTake(_)
+            | Instr::Drop
+            | Instr::Br(_)
+            | Instr::Return
+            | Instr::Unreachable => {}
         }
+    }
+    /// Gives each local the number `to` has for it.
+    pub fn renumber(&mut self, to: &[u32]) {
+        self.walk_mut(&mut |code| {
+            if let Instr::LocalGet(n) | Instr::LocalTake(n) | Instr::LocalSet(n, _) | Instr::LocalTee(n, _) = code {
+                *n = to[*n as usize];
+            }
+        });
     }
 }
