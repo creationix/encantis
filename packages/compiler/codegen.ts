@@ -4492,6 +4492,13 @@ function emitConversion(inner: string, fromType: ResolvedType, toType: ResolvedT
     const len = RT.arrayLength(fromType)
     return len === null ? inner : `${inner} (i32.const ${len})`
   }
+  // A bool is 0 or 1: it is that number in every integer of 32 bits or
+  // fewer as it stands, and a constant one is the constant of a float (#896)
+  if (RT.isBool(fromType)) {
+    const constant = /^\(i32\.const ([01])\)$/.exec(inner)
+    if (constant && isFloat(toType)) return `(${typeToWasmSingle(toType)}.const ${constant[1]})`
+    if (RT.isInteger(toType) && typeToWasm(toType).length === 1 && typeToWasmSingle(toType) === 'i32') return inner
+  }
   // An 8- or 16-bit result is normalized, as every value exprToWat gives is.
   const narrow = narrowConversion({ wat: inner, clean: true }, fromType, toType)
   if (narrow) return settle(narrow, toType)
@@ -4602,9 +4609,11 @@ function castCheckFuncs(): string[] {
 
 function conversionToWat(expr: AST.CastExpr, ctx: CodegenContext): string {
   const type = lookupExprType(expr, ctx)
-  const narrow = type && narrowCast(expr, type, ctx)
-  if (narrow) return settle(narrow, type)
   const fromType = lookupExprType(expr.expr, ctx)
+  // A bool is 0 or 1, in an i8 too: nothing is left to extend (#896)
+  const flag = !!type && !!fromType && RT.isBool(fromType) && RT.isInteger(type) && !ctx.coercions.has(expr.expr)
+  const narrow = type && !flag && narrowCast(expr, type, ctx)
+  if (narrow) return settle(narrow, type)
   if (type && fromType && RT.intBitWidth(type) === 64 && !ctx.coercions.has(expr.expr)) {
     const fused = narrowToI64(expr.expr, fromType, ctx)
     if (fused) return fused
@@ -5221,7 +5230,11 @@ function patternAssignToWat(stmt: AST.PatternAssign, ctx: CodegenContext): strin
 function coerceWasmType(wat: string, fromWt: string, toWt: string, signed: boolean): string {
   if (fromWt === toWt) return wat
   if (fromWt === 'i32' && toWt === 'i64') return extendToI64(wat, signed)
-  if (fromWt === 'i64' && toWt === 'i32') return `(i32.wrap_i64 ${wat})`
+  if (fromWt === 'i64' && toWt === 'i32') {
+    // (a constant is the constant of its low 32 bits: a count written 7:u64)
+    const constant = /^\(i64\.const (-?\d+)\)$/.exec(wat)
+    return constant ? `(i32.const ${BigInt.asIntN(32, BigInt(constant[1]))})` : `(i32.wrap_i64 ${wat})`
+  }
   return wat
 }
 
@@ -6802,7 +6815,8 @@ function memoryDeclWat(memDecl: { exportName: string | null; min: number | null;
     error.path = path
     throw error
   }
-  return memDecl?.exportName
+  // (the empty name is a name: export "" memory 1)
+  return memDecl && memDecl.exportName !== null
     ? `  (memory (export ${watString(memDecl.exportName)}) ${min})`
     : `  (memory ${min})`
 }
