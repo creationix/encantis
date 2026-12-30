@@ -6,7 +6,11 @@ use encantis_core::{compile, Options};
 
 /// The lines `ents test` prints for a file.
 fn run(source: &str) -> Vec<String> {
-    let compiled = compile(source, Options { tests: true, check_host: false });
+    run_with(source, Options { tests: true, ..Options::default() })
+}
+
+fn run_with(source: &str, options: Options) -> Vec<String> {
+    let compiled = compile(source, options);
     let said: Vec<&str> = compiled.diagnostics.iter().map(|d| d.message.as_str()).collect();
     let module = compiled.module.as_ref().unwrap_or_else(|| panic!("no module: {said:?}"));
     let bytes = emit(module);
@@ -176,7 +180,7 @@ fn a_cast_to_a_range_inside_a_literal_is_checked() {
             "1 passed, 3 failed",
         ]
     );
-    let compiled = compile("func f() -> *[1]u32 => &[9 as u32#4]\n", Options { tests: true, check_host: false });
+    let compiled = compile("func f() -> *[1]u32 => &[9 as u32#4]\n", Options { tests: true, ..Options::default() });
     let said: Vec<&str> = compiled.diagnostics.iter().map(|d| d.message.as_str()).collect();
     assert_eq!(said, ["cannot cast 9 to u32#4: it is 9, not below 4"]);
     // A plain build checks nothing
@@ -316,6 +320,12 @@ fn what_is_proven_here_alone_runs_right() {
         "  if c { x = 3 } else { return 0 }\n",
         "  return buf[x]\n",
         "}\n",
+        "func chosen(a: u32, b: u32, c: bool) -> u8 {\n",
+        "  return 0 when a >= 4 || b >= 12\n",
+        "  let i: u32 = 0\n",
+        "  if c { i = a } else { i = b }\n",
+        "  return buf[i]\n",
+        "}\n",
         "test \"a cast to a range is of the value\" { assert cast(3) == 8 }\n",
         "test \"a difference that was compared\" { assert difference(4, 11) == 4 }\n",
         "test \"a count that the body changes\" { assert count(12) == 78 }\n",
@@ -343,9 +353,13 @@ fn what_is_proven_here_alone_runs_right() {
         "test \"an element after a call\" { assert element(3) == 4 && element(40) == 0 }\n",
         "test \"an element that is repeated\" { assert repeated(3) == 5 && repeated(40) == 0 }\n",
         "test \"a number given on the one path that goes on\" { assert only(9, true) == 4 && only(9, false) == 0 }\n",
+        "test \"a value given on each path\" { assert chosen(3, 11, true) == 4 && chosen(3, 11, false) == 12 }\n",
     );
+    let said = run(source);
+    // (and so with each proof tested where it runs)
+    assert_eq!(run_with(source, Options { test_proofs: true, ..Options::default() }), said);
     assert_eq!(
-        run(source),
+        said,
         [
             "  pass: a cast to a range is of the value",
             "  pass: a difference that was compared",
@@ -368,8 +382,9 @@ fn what_is_proven_here_alone_runs_right() {
             "  pass: an element after a call",
             "  pass: an element that is repeated",
             "  pass: a number given on the one path that goes on",
+            "  pass: a value given on each path",
             "",
-            "21 passed, 0 failed",
+            "22 passed, 0 failed",
         ]
     );
 }

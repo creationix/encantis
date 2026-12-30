@@ -4152,6 +4152,130 @@ runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if 
 runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
+## What two paths know, and what may wrap
+
+After an `if`, a variable is at most what the looser of the paths says, and at least what the looser says.
+
+```ents
+data digits = [0:u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
+global seen: u32 = 0
+func most(x: u32) -> u8 {
+  if x < 12 { seen += 1 } elif x < 32 { seen += 2 } else { return 100 }
+  return digits[x]
+}
+func least(x: u32) -> u8 {
+  return 100 when x > 31
+  if x >= 20 { seen += 1 } elif x >= 3 { seen += 2 } else { return 100 }
+  return digits[x - 3]
+}
+func left(x: u32, c: bool) -> u8 {
+  return 100 when x >= 32
+  loop {
+    if c && x < 12 { break }
+    break when x < 20
+    return 101 when x > 30
+    break
+  }
+  return digits[x]
+}
+func or(x: u32, y: u32) -> u8 {
+  return 100 when x >= 12 && (y > 3 || x >= 32)
+  return digits[x & 31]
+}
+test "each path is as likely" {
+  assert most(30) == 30 && most(3) == 3 && most(40) == 100
+  assert least(5) == 2 && least(25) == 22 && least(2) == 100
+  assert left(30, true) == 30 && left(3, true) == 3 && left(31, true) == 101
+  assert or(30, 0) == 30 && or(30, 4) == 100
+}
+```
+
+```ents
+data buf = mut [0:u8; 12]
+data big = mut [0:u8; 40]
+func most(x: u32, c: bool) -> u8 {
+  if x < 12 { buf[x] = 1 } elif x < 40 { big[x] = 1 } else { return 0 }
+  return big[x] + buf[x]
+}
+func least(x: u32, c: bool) -> u8 {
+  return 0 when x > 31
+  if x >= 20 { buf[x - 20] = 1 } elif x >= 3 { big[x - 3] = 1 } else { return 0 }
+  return big[x - 3] + buf[x - 20]
+}
+func one(x: u32, c: bool) -> u8 {
+  if c && x >= 12 { return 0 }
+  return buf[x]
+}
+```
+
+```errors
+index type u32#40 may exceed *mut [12]u8 bounds (max index 39 >= 12) — narrow the index range to fit, or use '??'
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+An operator whose result may wrap says nothing of its result.
+
+```ents
+data table = mut [0:u8; 256]
+func sum(x: u8) -> u8 => table[(x & 240) + 100]
+func twice(x: u8#200) -> u8 => table[x + x]
+func both(x: u8, y: u8) -> u8 => table[(x & 240) + (y & 48)]
+func product(x: u8, y: u8) -> u8 => table[(x & 15) * (y & 31)]
+func scaled(x: u8) -> u8 => table[(x & 64) * 5]
+func taken(x: u8#4) -> u8 => table[1 - x]
+func less(x: u8#200, y: u8#100) -> u8 => table[x - y]
+func shifted(x: u8) -> u8 {
+  assert x + 4 < 12
+  return table[x]
+}
+test "what wraps" {
+  for i in 256 { table[i] = i }
+  assert sum(0) == 100 && sum(240) == 84
+  assert twice(199) == 142 && twice(3) == 6
+  assert both(208, 0) == 208 && both(240, 48) == 32
+  assert product(15, 17) == 255 && product(15, 31) == 209
+  assert scaled(64) == 64 && scaled(0) == 0
+  assert taken(3) == 254 && taken(1) == 0
+  assert less(3, 99) == 160 && less(199, 0) == 199
+  assert shifted(255) == 255 && shifted(3) == 3
+}
+```
+
+```ents
+data buf = mut [0:u8; 12]
+func a(p: [*]u8, i: u32, n: u32) -> u8 {
+  return 0 when i > n
+  let s = p[0..n + 4]
+  return s[i]
+}
+func b(p: [*]u8, i: u32, n: u32) -> u8 {
+  return 0 when i > n || n > 100
+  let s = p[0..n + 4]
+  return s[i]
+}
+func c(x: u32) -> u8 {
+  return 0 when x + 4 >= 12
+  return buf[x + 4] + buf[x]
+}
+func d(p: [*]u8, i: u32, n: u32#4294967294) -> u8 {
+  return 0 when i > n
+  let s = p[0..n + 4]
+  return s[i]
+}
+func e(p: [*]u8, i: u32, n: u32#4294967293) -> u8 {
+  return 0 when i > n
+  let s = p[0..n + 3]
+  return s[i]
+}
+```
+
+```errors
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
 ## Which comparison an error names
 
 The one that was made of the value before the write, and is known where the error is; of several, the one that said most.

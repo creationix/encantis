@@ -20,7 +20,7 @@ use num_traits::Zero;
 use super::check::{Checker, Named, Stored};
 use super::consts::{Const, LitSet};
 use super::hints::{Fact, Shown};
-use super::hir::{Bulk, Expr, ExprKind, Stmt, Tests, Ty};
+use super::hir::{Bulk, Expr, ExprKind, Stmt, Test, Tests, Ty};
 use super::sums::Side;
 use super::types::{TyId, TyKind};
 use crate::span::Span;
@@ -122,7 +122,7 @@ impl<'a> Checker<'a> {
             }
             (role, value, None)
         };
-        let mut tests = Tests { to: !ranged.proven, ..Tests::default() };
+        let mut tests = Tests { to: Test::unless(ranged.proven), ..Tests::default() };
         // (the count of a range of a slice or an array is one of what lies
         // in memory, and so is that of what is copied, but for a range of a
         // many-pointer, which is as long as it says)
@@ -133,7 +133,7 @@ impl<'a> Checker<'a> {
                     return;
                 }
                 let Some(value_of) = self.filled_with(value, value_of, cell) else { return };
-                tests.bytes = !held(None);
+                tests.bytes = Test::unless(held(None));
                 (value_of, false)
             }
             Role::Array(n) => {
@@ -143,7 +143,7 @@ impl<'a> Checker<'a> {
                 if value_of.is_error() {
                     return;
                 }
-                tests.lengths = lengths;
+                tests.lengths = Test::unless(!lengths);
                 // (a part of a value in memory is copied from where it
                 // lies, and never held in registers)
                 if matches!(value_of.kind, ExprKind::At { .. }) {
@@ -195,9 +195,9 @@ impl<'a> Checker<'a> {
                     None => self.length_side(&value_of),
                 };
                 let Some(lengths) = self.lengths_tested(&ranged, count.as_ref(), known, of_source, span) else { return };
-                tests.lengths = lengths;
-                tests.from = from.as_ref().is_some_and(|from| !from.proven);
-                tests.bytes = !held(Some(from.as_ref().is_some_and(|from| from.many)));
+                tests.lengths = Test::unless(!lengths);
+                tests.from = Test::unless(from.as_ref().is_none_or(|from| from.proven));
+                tests.bytes = Test::unless(held(Some(from.as_ref().is_some_and(|from| from.many))));
                 (value_of, true)
             }
         };

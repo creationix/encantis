@@ -1,0 +1,212 @@
+//! A build that tests its proofs (`encantis_core::claims`) says of each kind
+//! of claim that it is false where it is. No program is known for that to
+//! stay one, so a proof is made wrong here: the program is checked, and what
+//! its tree claims is changed before the claims are written out.
+
+use encantis_core::lower::lower;
+use encantis_core::sema::consts::Const;
+use encantis_core::sema::hir::{Expr, ExprKind, Program, Stmt, Test, Within};
+use encantis_core::sema::{self, types::TyId};
+use encantis_core::wasm::emit::emit;
+use encantis_core::{claims, compile, syntax, Options};
+
+/// What `ents test --test-proofs` prints for a source whose tree `change`
+/// changed, but for the names of the tests that pass.
+fn run(source: &str, change: impl Fn(&mut Program)) -> Vec<String> {
+    let ast = syntax::parse(source).expect("it parses");
+    let mut checked = sema::check(&ast, source, &sema::Options { tests: true });
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    change(&mut checked.program);
+    claims::claim(&mut checked.program);
+    let module = lower(&checked.program, true, true).expect("a module");
+    let bytes = emit(&module);
+    encantis_cli::validate(&bytes).expect("a valid module");
+    let (ran, failed) = encantis_cli::run_tests(&bytes).expect("the tests run");
+    let lines = encantis_cli::report("t.ents", source, &module.report, &ran, &failed);
+    lines.into_iter().filter(|line| line.starts_with("     ")).map(|line| line.trim().to_string()).collect()
+}
+
+/// The value that the first function returns.
+fn returned(program: &mut Program) -> &mut Expr {
+    match program.funcs[0].body.last_mut() {
+        Some(Stmt::Return { value: Some(value), .. }) => value,
+        other => panic!("no return: {other:?}"),
+    }
+}
+
+/// The address that it returns the element of.
+fn address(program: &mut Program) -> &mut ExprKind {
+    match &mut returned(program).kind {
+        ExprKind::At { address, .. } => &mut address.kind,
+        other => panic!("no place: {other:?}"),
+    }
+}
+
+#[test]
+fn an_index_is_held_to_the_length() {
+    let source = concat!(
+        "data xs = [1:u8, 2, 3, 4, 5, 6]\n",
+        "func f(p: *[6]u8, i: u32#6) -> u8 => p[i]\n",
+        "test \"below\" { assert f(xs, 2) == 3 }\n",
+        "test \"not below\" { assert f(xs, 5) == 6 }\n",
+    );
+    assert!(run(source, |_| {}).is_empty());
+    let shorter = |program: &mut Program| match address(program) {
+        ExprKind::Move { within, .. } => *within = Some(Within::Length(4)),
+        other => panic!("no index: {other:?}"),
+    };
+    assert_eq!(run(source, shorter), ["t.ents:2: wrong proof: the index 5 is not below 4: func f(p: *[6]u8, i: u32#6) -> u8 => p[i]"]);
+}
+
+#[test]
+fn an_index_of_a_slice_is_held_to_the_length_it_has() {
+    let source = concat!(
+        "data xs = [1:u8, 2, 3, 4, 5, 6]\n",
+        "func f(s: []u8, i: u32) -> u8 => s.ptr[i]\n",
+        "test \"below\" { assert f(xs[..3], 2) == 3 }\n",
+        "test \"not below\" { assert f(xs[..3], 3) == 4 }\n",
+    );
+    // (an address alone has no length: nothing is claimed)
+    assert!(run(source, |_| {}).is_empty());
+    let proven = |program: &mut Program| match address(program) {
+        ExprKind::Move { within, .. } => *within = Some(Within::Slice),
+        other => panic!("no index: {other:?}"),
+    };
+    assert_eq!(run(source, proven), ["t.ents:2: wrong proof: the index 3 is not below 3: func f(s: []u8, i: u32) -> u8 => s.ptr[i]"]);
+}
+
+#[test]
+fn a_range_is_held_to_its_order_and_the_length() {
+    let source = concat!(
+        "data xs = [1:u8, 2, 3, 4, 5, 6]\n",
+        "func f(p: *[6]u8, a: u32#3, b: u32#7) -> []u8 { assert a <= b\n",
+        "  return p[a..b] }\n",
+        "test \"in it\" { assert f(xs, 2, 5).len == 3 }\n",
+        "test \"past it\" { assert f(xs, 2, 6).len == 4 }\n",
+        "test \"backward\" { assert f(xs, 2, 1).len == 0 }\n",
+    );
+    let wrong = |program: &mut Program| {
+        // (and with no comparison before it)
+        program.funcs[0].body.remove(0);
+        match &mut returned(program).kind {
+            ExprKind::Range { len, .. } => *len = Some(5),
+            other => panic!("no range: {other:?}"),
+        }
+    };
+    assert_eq!(
+        run(source, wrong),
+        [
+            "t.ents:3: wrong proof: the end 6 of the range is past the length 5: return p[a..b] }",
+            "t.ents:3: wrong proof: the start 2 of the range is past its end 1: return p[a..b] }",
+        ]
+    );
+}
+
+#[test]
+fn what_a_fill_and_a_copy_do_not_test_is_claimed() {
+    let source = concat!(
+        "data xs = mut [1:u32, 2, 3, 4, 5, 6]\n",
+        "data w = mut [0:u32, 0]\n",
+        "func f(d: []mut u32, s: []u32, n: u32) { d[..n] = s[1..n + 1] }\n",
+        "func g(d: []mut u32, s: []u32) { d[..] = s }\n",
+        "func h(d: [*]mut u32, n: u32) { d[..n] = 0 }\n",
+        "test \"as many\" { f(xs, xs, 3)  g(w, xs[..2])  h(xs, 2) }\n",
+        "test \"past what is written\" { f(w, xs, 3) }\n",
+        "test \"past what is copied\" { f(xs, w, 2) }\n",
+        "test \"fewer\" { g(w, xs[..1]) }\n",
+        "test \"more bytes than there are\" { h(xs, 1073741824) }\n",
+    );
+    // (what the program tests itself is a trap, which says no place)
+    assert!(run(source, |_| {}).iter().all(|line| !line.contains("wrong proof")));
+    let known = |program: &mut Program| {
+        for func in &mut program.funcs[..3] {
+            let Some(Stmt::Bulk(bulk)) = func.body.first_mut() else { panic!("no assignment to a range") };
+            (bulk.tests.to, bulk.tests.from) = (Test::Known, Test::Known);
+            (bulk.tests.lengths, bulk.tests.bytes) = (Test::Known, Test::Known);
+        }
+    };
+    assert_eq!(
+        run(source, known),
+        [
+            "t.ents:3: wrong proof: the end 3 of the range is past the length 2: func f(d: []mut u32, s: []u32, n: u32) { d[..n] = s[1..n + 1] }",
+            "t.ents:3: wrong proof: the end 3 of the range is past the length 2: func f(d: []mut u32, s: []u32, n: u32) { d[..n] = s[1..n + 1] }",
+            "t.ents:4: wrong proof: the range has 2 elements, and 1 are copied into it: func g(d: []mut u32, s: []u32) { d[..] = s }",
+            "t.ents:5: wrong proof: 1073741824 elements are more bytes than 32 bits count, which 1073741823 are at most: func h(d: [*]mut u32, n: u32) { d[..n] = 0 }",
+        ]
+    );
+}
+
+#[test]
+fn a_value_is_held_to_its_type_and_to_its_place() {
+    // An expression that is said to be below less than it may be
+    let source = "func f(x: u32) -> u32 => x & 7\ntest \"in it\" { assert f(4) == 4 }\ntest \"past it\" { assert f(6) == 6 }\n";
+    let narrower = |program: &mut Program| {
+        let less = program.types.ranged(TyId::U32, 5);
+        returned(program).ty = sema::hir::Ty::Is(less);
+    };
+    assert_eq!(run(source, narrower), ["t.ents:1: wrong proof: the value 6 is no u32#5: func f(x: u32) -> u32 => x & 7"]);
+    // A result of several registers, each held to its field's type
+    let source =
+        "func f(x: u32) -> (u32, u32) => (x, x)\ntest \"in it\" { assert f(4).0 == 4 }\ntest \"past it\" { assert f(300).1 == 300 }\n";
+    let bytes = |program: &mut Program| {
+        let byte = sema::types::Field { name: None, ty: TyId::U8 };
+        let pair = program.types.tuple(vec![sema::types::Field { name: None, ty: TyId::U32 }, byte]);
+        program.funcs[0].result = pair;
+        returned(program).ty = sema::hir::Ty::Is(pair);
+        let called = |e: &mut Expr| {
+            if let ExprKind::Compare(_, left, _) = &mut e.kind {
+                if let ExprKind::Part { of, .. } = &mut left.kind {
+                    of.ty = sema::hir::Ty::Is(pair);
+                }
+            }
+        };
+        for func in &mut program.funcs[1..] {
+            if let Some(Stmt::Assert { cond, .. }) = func.body.first_mut() {
+                called(cond);
+            }
+        }
+    };
+    assert_eq!(run(source, bytes), ["t.ents:1: wrong proof: the value 300 is no u8: func f(x: u32) -> (u32, u32) => (x, x)"]);
+}
+
+#[test]
+fn a_number_that_is_known_is_what_runs() {
+    let source = "func f(p: *[4]u8) -> u32 => p.len + 1\ntest \"known\" { assert f(&[1, 2, 3, 4]) == 5 }\n";
+    let other = |program: &mut Program| match &mut returned(program).kind {
+        ExprKind::Known { number, .. } => *number = Const::Int(6.into()),
+        other => panic!("no known number: {other:?}"),
+    };
+    assert!(run(source, |_| {}).is_empty());
+    assert_eq!(run(source, other), ["t.ents:1: wrong proof: the value 5 is not 6: func f(p: *[4]u8) -> u32 => p.len + 1"]);
+}
+
+/// What a program itself promised is no wrong proof, and no other build
+/// tests any of it.
+#[test]
+fn what_the_program_promised_is_told_apart() {
+    let source = concat!(
+        "data xs = [3:u32, 300]\n",
+        "func f(p: *u32) -> u32 { let q = p as *u32#10\n",
+        "  let x = q.*\n",
+        "  return x }\n",
+        "test \"in it\" { assert f(&xs[0]) == 3 }\n",
+        "test \"past it\" { assert f(&xs[1]) == 300 }\n",
+        "test \"a cast\" { assert (f(&xs[0]) as u32#2) == 3 }\n",
+    );
+    assert_eq!(
+        run(source, |_| {}),
+        [
+            "t.ents:3: memory holds what its type does not: the value 300 is no u32#10: let x = q.*",
+            "t.ents:7: the cast to u32#2 is not true: the value is 2 or more: test \"a cast\" { assert (f(&xs[0]) as u32#2) == 3 }",
+        ]
+    );
+    for (options, imports) in [
+        (Options::default(), 0),
+        (Options { tests: true, ..Options::default() }, 1),
+        (Options { test_proofs: true, ..Options::default() }, 2),
+    ] {
+        let module = compile(source, options).module.expect("a module");
+        assert_eq!(module.imports.len(), imports, "{options:?}");
+        assert_eq!(module.funcs.iter().any(|func| func.name == "__fits_i32"), options.test_proofs, "{options:?}");
+    }
+}

@@ -9,6 +9,7 @@
 //! TypeScript one. So no start is waited for, and a compiler that panics,
 //! dies or does not end is a finding and not the end of the run.
 
+pub mod edgegen;
 pub mod gen;
 pub mod memgen;
 pub mod mutate;
@@ -124,6 +125,27 @@ pub struct Answer {
     pub test_build: Option<String>,
     pub endless: bool,
     pub wat: Option<String>,
+    /// What a run with each proof tested found (`crate::proofs`), of the
+    /// Rust compiler
+    pub proofs: Option<Tested>,
+}
+
+/// A run of a program with each of its proofs tested.
+#[derive(Clone, Debug, Default)]
+pub struct Tested {
+    /// Why there was none
+    pub failed: Option<String>,
+    pub calls: Vec<(String, String)>,
+    /// The claims that are false
+    pub wrong: Vec<String>,
+    /// What the program promised that is not so
+    pub broken: Vec<String>,
+    pub endless: bool,
+}
+
+fn calls(value: Option<&Value>) -> Option<Vec<(String, String)>> {
+    let calls = value.and_then(Value::as_array)?;
+    Some(calls.iter().filter_map(|c| Some((c.get(0)?.as_str()?.to_string(), c.get(1)?.as_str()?.to_string()))).collect())
 }
 
 fn strings(value: Option<&Value>) -> Vec<String> {
@@ -164,10 +186,14 @@ impl Answer {
         out.test_build = text("testBuild");
         out.wat = text("wat");
         out.endless = value.get("endless").and_then(Value::as_bool).unwrap_or(false);
-        out.calls = value
-            .get("calls")
-            .and_then(Value::as_array)
-            .map(|calls| calls.iter().filter_map(|c| Some((c.get(0)?.as_str()?.to_string(), c.get(1)?.as_str()?.to_string()))).collect());
+        out.calls = calls(value.get("calls"));
+        out.proofs = value.get("proofs").map(|tested| Tested {
+            failed: tested.get("failed").and_then(Value::as_str).map(str::to_string),
+            calls: calls(tested.get("calls")).unwrap_or_default(),
+            wrong: strings(tested.get("wrong")),
+            broken: strings(tested.get("broken")),
+            endless: tested.get("endless").and_then(Value::as_bool).unwrap_or(false),
+        });
         out.tests = value.get("tests").map(|t| (strings(t.get("ran")), strings(t.get("failed"))));
         out
     }
@@ -270,6 +296,46 @@ fn proven(source: &str, ours: &Answer, theirs: &Answer) -> Option<Verdict> {
             })
         }
     }
+}
+
+/// Whether a program casts something to an address.
+fn casts_address(source: &str) -> bool {
+    ["as *", "as [", "to *", "to ["].iter().any(|cast| source.contains(cast))
+}
+
+/// What a run with each proof tested found (`crate::proofs`): a claim that
+/// is false where the program runs is a wrong proof, whether or not a
+/// result shows it. And a program does the same with its proofs tested as
+/// without, or the test of them is wrong.
+fn claimed(source: &str, ours: &Answer) -> Option<Verdict> {
+    let tested = ours.proofs.as_ref()?;
+    if let Some(why) = &tested.failed {
+        return Some(Verdict::Differ(format!("proofs tested: the program does not run: {}", plain(why)), format!("rust: {why}\n")));
+    }
+    // (memory holds what its type does not where a cast of an address said
+    // so. A program with no such cast has only what was stored there.)
+    let stored = tested.broken.iter().find(|said| said.starts_with("memory holds") && !casts_address(source));
+    if let Some(claim) = tested.wrong.first().or(stored) {
+        let (what, line) = claim.split_once(" in ").unwrap_or((claim, ""));
+        let line = line.split_once(": ").map_or("", |(_, line)| line);
+        let kind = format!("UNSOUND, a claim is false where the program runs: {} at `{}`", plain(what), line_shape(line, 1));
+        return Some(Verdict::Differ(kind, tested.wrong.iter().chain(&tested.broken).map(|claim| format!("rust: {claim}\n")).collect()));
+    }
+    // (what the program breaks itself it does no more after)
+    if ours.endless || tested.endless || !tested.broken.is_empty() {
+        return None;
+    }
+    let failed = ours.tests.iter().flat_map(|(_, failed)| failed);
+    let traps = |name: &String| failed.clone().any(|test| test == name);
+    let other =
+        tested.calls.iter().find(|(name, gave)| match ours.calls.as_ref().and_then(|calls| calls.iter().find(|(of, _)| of == name)) {
+            Some((_, plain)) => gave != plain,
+            None => (gave == "trap") != traps(name),
+        });
+    other.map(|(name, gave)| {
+        let kind = "proofs tested: the program does something else".to_string();
+        Verdict::Differ(kind, format!("rust: {name} gives {gave} where its proofs are tested\nplain: {:?} {:?}\n", ours.calls, ours.tests))
+    })
 }
 
 /// A message without what is the program's own: its names and its numbers.
@@ -573,6 +639,9 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
     }
     if !ours.unsupported.is_empty() {
         return Verdict::Skip("not supported yet");
+    }
+    if let Some(verdict) = claimed(source, ours) {
+        return verdict;
     }
     if source.starts_with(proofgen::MARK) {
         if let Some(verdict) = proven(source, ours, theirs) {

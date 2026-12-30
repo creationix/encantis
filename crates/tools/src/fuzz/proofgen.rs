@@ -207,7 +207,7 @@ impl Gen<'_> {
                     self.line(&format!("if {cond} {{"));
                     self.depth += 1;
                     self.scopes.push(Scope::default());
-                    if self.rng.chance(60) {
+                    if self.rng.chance(75) {
                         self.hit();
                     }
                     self.ways(deep + 1);
@@ -233,7 +233,7 @@ impl Gen<'_> {
     fn leave(&mut self) -> String {
         let loops = self.frames.iter().rev().find(|frame| frame.loops).is_some_and(|frame| frame.counts);
         let labels: Vec<(String, bool)> = self.frames.iter().filter_map(|frame| Some((frame.label.clone()?, frame.loops))).collect();
-        let weights = [2, if self.frames.is_empty() { 0 } else { 5 }, if loops { 3 } else { 0 }, if labels.is_empty() { 0 } else { 8 }];
+        let weights = [6, if self.frames.is_empty() { 0 } else { 5 }, if loops { 3 } else { 0 }, if labels.is_empty() { 0 } else { 8 }];
         match self.rng.weighted(&weights) {
             0 => format!("return {}", self.total),
             1 => "break".to_string(),

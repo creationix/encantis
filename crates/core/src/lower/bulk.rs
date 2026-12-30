@@ -11,8 +11,8 @@
 
 use super::memory::{alters, is_simple, reads_memory, same_code, sets_local_of, RangeParts};
 use super::*;
-use crate::sema::hir::{Bulk, Tests};
-use crate::wasm::BulkOp;
+use crate::sema::hir::{Bulk, Test, Tests};
+use crate::wasm::{BulkOp, Said};
 
 /// What is copied, evaluated: where it lies, or its registers.
 enum Source {
@@ -73,14 +73,45 @@ impl Written {
     }
 }
 
-/// Traps where a test fails: all of them are one.
-fn trap(tests: &[Instr], out: &mut Vec<Instr>) {
-    let Some(all) = all_of(tests) else { return };
-    trap_unless(all, out);
+/// What is asked before anything is written.
+#[derive(Default)]
+struct Asked {
+    /// Each is 1 where it holds
+    tests: Vec<Instr>,
+    /// What the checker knows to hold, in a build that tests its proofs:
+    /// calls that say which claim is false (`tested`). Of a range that it
+    /// fits
+    ranges: Vec<Instr>,
+    /// And of a count, that it is another or is few: it may be known of a
+    /// range that fits, so these come after the tests
+    counts: Vec<Instr>,
 }
 
-fn all_of(tests: &[Instr]) -> Option<Instr> {
-    tests.iter().cloned().reduce(|a, b| Instr::op2(Op::I32And, a, b))
+impl Asked {
+    fn is_empty(&self) -> bool {
+        self.tests.is_empty()
+    }
+
+    fn all(&self) -> Option<Instr> {
+        self.tests.iter().cloned().reduce(|a, b| Instr::op2(Op::I32And, a, b))
+    }
+
+    /// Traps where a test fails: all of them are one.
+    fn trap(&self, out: &mut Vec<Instr>) {
+        claimed(&self.ranges, out);
+        if let Some(all) = self.all() {
+            trap_unless(all, out);
+        }
+        claimed(&self.counts, out);
+    }
+}
+
+/// Claims, each of which gives back the value it is of.
+fn claimed(claims: &[Instr], out: &mut Vec<Instr>) {
+    for claim in claims {
+        out.push(claim.clone());
+        out.push(Instr::Drop);
+    }
 }
 
 fn trap_unless(test: Instr, out: &mut Vec<Instr>) {
@@ -126,16 +157,14 @@ impl FuncLower<'_> {
             None => Vec::new(),
         };
         let parts = self.range_parts(target, of, (start.as_deref(), end.as_deref()), *len, &later);
-        let mut tests = Vec::new();
-        if bulk.tests.to {
-            tests.extend(parts.fits());
-        }
+        let mut tests = Asked::default();
+        self.range_fits(bulk.tests.to, &parts, uid, &mut tests);
         let (at, count) = parts.value(size);
         let to = Written { setup: parts.setup, at, count, held_at: None, held_count: None, size };
         match source {
             Some(source) => {
                 let to = self.read_after(to, &later, uid);
-                self.copy(source, to, tests, (bulk.tests, bulk.value.ty()), out);
+                self.copy(source, to, tests, (bulk.tests, bulk.value.ty(), uid), out);
             }
             None => self.fill(&bulk.value, to, tests, (bulk.tests, uid), out),
         }
@@ -176,8 +205,47 @@ impl FuncLower<'_> {
         }
     }
 
-    /// The test that the bytes of a count of elements are a number of 32
-    /// bits.
+    /// That a range fits what it is taken of.
+    fn range_fits(&mut self, test: Test, parts: &RangeParts, at: u32, asked: &mut Asked) {
+        match test {
+            Test::Known => {}
+            Test::Runs => asked.tests.extend(parts.fits()),
+            Test::Claimed => {
+                for (said, low, high) in parts.ordered() {
+                    let claim = self.against(Helper::AtMost, low, high, said, at);
+                    asked.ranges.push(claim);
+                }
+            }
+        }
+    }
+
+    /// That as many elements are copied as the range has.
+    fn as_many(&mut self, test: Test, (range, copied): (Instr, Instr), at: u32, asked: &mut Asked) {
+        match test {
+            Test::Known => {}
+            Test::Runs => asked.tests.push(Instr::op2(Op::I32Eq, range, copied)),
+            Test::Claimed => {
+                let claim = self.claimed_equal(range, copied, Said::Count, at);
+                asked.counts.push(claim);
+            }
+        }
+    }
+
+    /// That the bytes of a count of elements are a number of 32 bits.
+    fn counted_bytes(&mut self, test: Test, count: Instr, size: u32, at: u32, asked: &mut Asked) {
+        match test {
+            Test::Known => {}
+            Test::Runs => asked.tests.push(Self::bytes_fit(count, size)),
+            // (of no bytes, and of single ones, every count is one)
+            Test::Claimed if size <= 1 => {}
+            Test::Claimed => {
+                let most = Instr::I32Const((u32::MAX / size) as i32);
+                let claim = self.against(Helper::AtMost, count, most, Said::Bytes, at);
+                asked.counts.push(claim);
+            }
+        }
+    }
+
     fn bytes_fit(count: Instr, size: u32) -> Instr {
         let over = if size.is_power_of_two() {
             // (below 2^(32 - k), so no bit from there up is set)
@@ -188,28 +256,22 @@ impl FuncLower<'_> {
         Instr::op1(Op::I32Eqz, over)
     }
 
-    fn copy(&mut self, source: Source, to: Written, mut tests: Vec<Instr>, (tested, ty): (Tests, TyId), out: &mut Vec<Instr>) {
-        let equal = |n: Instr| Instr::op2(Op::I32Eq, to.count(), n);
-        let bytes_fit = tested.bytes.then(|| Self::bytes_fit(to.count(), to.size));
+    fn copy(&mut self, source: Source, to: Written, mut tests: Asked, (tested, ty, uid): (Tests, TyId, u32), out: &mut Vec<Instr>) {
         let copy = |from: Instr| Instr::Bulk(BulkOp::Copy, vec![to.at(), from, to.bytes()]);
         // What is copied, read where it is used or held, and then the tests
         match source {
             // An array is as many elements as its type says
             Source::Lies(address, offset) => {
                 let TyKind::Array { len, .. } = *self.program.types.kind(ty) else { return };
-                if tested.lengths {
-                    tests.push(equal(Instr::I32Const(len as i32)));
-                }
+                self.as_many(tested.lengths, (to.count(), Instr::I32Const(len as i32)), uid, &mut tests);
                 to.set(out);
-                let address = if tests.is_empty() { address } else { self.held(address, out) };
-                trap(&tests, out);
+                let address = if tests.is_empty() { address } else { self.waits(address, out) };
+                tests.trap(out);
                 self.copy_bytes(ty, (to.at(), 0), (address, offset), out);
             }
             Source::Registers(values) => {
                 let TyKind::Array { len, .. } = *self.program.types.kind(ty) else { return };
-                if tested.lengths {
-                    tests.push(equal(Instr::I32Const(len as i32)));
-                }
+                self.as_many(tested.lengths, (to.count(), Instr::I32Const(len as i32)), uid, &mut tests);
                 to.set(out);
                 let values = if tests.is_empty() {
                     values
@@ -218,43 +280,39 @@ impl FuncLower<'_> {
                     self.set_locals(&temps, values, out);
                     temps.into_iter().map(Instr::LocalGet).collect()
                 };
-                trap(&tests, out);
+                tests.trap(out);
                 self.store_registers(ty, to.at(), values, out);
             }
             Source::Range(parts, size) => {
-                if tested.from {
-                    tests.extend(parts.fits());
-                }
+                self.range_fits(tested.from, &parts, uid, &mut tests);
                 let (at, count) = parts.value(size);
                 to.set(out);
                 out.extend(parts.setup);
-                let at = self.address_and_length((at, count), &to, tested.lengths, &mut tests, out);
-                tests.extend(bytes_fit);
-                trap(&tests, out);
+                let at = self.address_and_length((at, count), &to, (tested.lengths, uid), &mut tests, out);
+                self.counted_bytes(tested.bytes, to.count(), to.size, uid, &mut tests);
+                tests.trap(out);
                 out.push(copy(at));
             }
-            Source::Slice(values) if tested.lengths => {
+            Source::Slice(values) if tested.lengths != Test::Known => {
                 to.set(out);
                 let at = if self.split(&values, 2) {
                     let mut values = values.into_iter();
                     let (at, count) = (values.next().unwrap(), values.next().unwrap());
-                    self.address_and_length((at, count), &to, true, &mut tests, out)
+                    self.address_and_length((at, count), &to, (tested.lengths, uid), &mut tests, out)
                 } else {
                     let (at, count) = (self.scratch_local(ValType::I32), self.scratch_local(ValType::I32));
                     self.set_locals(&[at, count], values, out);
-                    tests.push(equal(Instr::LocalGet(count)));
+                    self.as_many(tested.lengths, (to.count(), Instr::LocalGet(count)), uid, &mut tests);
                     Instr::LocalGet(at)
                 };
-                tests.extend(bytes_fit);
-                trap(&tests, out);
+                self.counted_bytes(tested.bytes, to.count(), to.size, uid, &mut tests);
+                tests.trap(out);
                 out.push(copy(at));
             }
             Source::Slice(_) | Source::Array(..) => {
                 let address = match source {
                     Source::Array(address, len) => {
-                        if tested.lengths {
-                            tests.push(equal(Instr::I32Const(len as i32)));
-                        }
+                        self.as_many(tested.lengths, (to.count(), Instr::I32Const(len as i32)), uid, &mut tests);
                         address
                     }
                     Source::Slice(mut values) => {
@@ -269,17 +327,17 @@ impl FuncLower<'_> {
                     }
                     _ => return,
                 };
-                tests.extend(bytes_fit);
+                self.counted_bytes(tested.bytes, to.count(), to.size, uid, &mut tests);
                 to.set(out);
-                let address = if tests.is_empty() { address } else { self.held(address, out) };
-                trap(&tests, out);
+                let address = if tests.is_empty() { address } else { self.waits(address, out) };
+                tests.trap(out);
                 out.push(copy(address));
             }
         }
     }
 
     /// A value in a local of the compiler's own.
-    fn held(&mut self, value: Instr, out: &mut Vec<Instr>) -> Instr {
+    fn waits(&mut self, value: Instr, out: &mut Vec<Instr>) -> Instr {
         let local = self.scratch_local(ValType::I32);
         out.push(Instr::LocalSet(local, Box::new(value)));
         Instr::LocalGet(local)
@@ -292,10 +350,11 @@ impl FuncLower<'_> {
         &mut self,
         (at, count): (Instr, Instr),
         to: &Written,
-        compared: bool,
-        tests: &mut Vec<Instr>,
+        (test, uid): (Test, u32),
+        tests: &mut Asked,
         out: &mut Vec<Instr>,
     ) -> Instr {
+        let compared = test != Test::Known;
         let after = std::slice::from_ref(&count);
         let kept = is_simple(&at) && !sets_local_of(after, &at) || is_droppable(&at) && !alters(after, &at);
         let hold = |lower: &mut Self, held: bool| held.then(|| lower.scratch_local(ValType::I32));
@@ -309,7 +368,7 @@ impl FuncLower<'_> {
         };
         let (at, count) = (read(held_at, at), read(held_count, count));
         if compared && !same_code(&count, &to.count()) {
-            tests.push(Instr::op2(Op::I32Eq, to.count(), count));
+            self.as_many(test, (to.count(), count), uid, tests);
         }
         at
     }
@@ -317,7 +376,7 @@ impl FuncLower<'_> {
     /// A fill computes its value once, after the range and before the
     /// tests. Bytes, and zeros or ones of any width, are one `memory.fill`;
     /// any other value is stored into each element.
-    fn fill(&mut self, value: &Expr, to: Written, mut tests: Vec<Instr>, (tested, uid): (Tests, u32), out: &mut Vec<Instr>) {
+    fn fill(&mut self, value: &Expr, to: Written, mut tests: Asked, (tested, uid): (Tests, u32), out: &mut Vec<Instr>) {
         let ty = value.ty();
         let values = if self.is_slice(ty) || self.compound(ty) { self.values(value) } else { vec![self.expr(value).0] };
         let types = self.types_of(ty);
@@ -326,9 +385,7 @@ impl FuncLower<'_> {
         let ones = split && self.fills_place(ty) && values.iter().all(|value| matches!(value, Instr::I32Const(-1) | Instr::I64Const(-1)));
         if zeros || ones || (types.len() == 1 && to.size == 1) {
             let to = self.read_after(to, &values, uid);
-            if tested.bytes {
-                tests.push(Self::bytes_fit(to.count(), to.size));
-            }
+            self.counted_bytes(tested.bytes, to.count(), to.size, uid, &mut tests);
             let byte = match values.into_iter().next() {
                 _ if zeros => Instr::I32Const(0),
                 _ if ones => Instr::I32Const(255),
@@ -342,7 +399,7 @@ impl FuncLower<'_> {
                 None => return,
             };
             to.set(out);
-            trap(&tests, out);
+            tests.trap(out);
             out.push(Instr::Bulk(BulkOp::Fill, vec![to.at(), byte, to.bytes()]));
             return;
         }
@@ -373,7 +430,7 @@ impl FuncLower<'_> {
         held: Vec<Instr>,
         set: Vec<Instr>,
         mut to: Written,
-        mut tests: Vec<Instr>,
+        mut tests: Asked,
         (tested, uid): (Tests, u32),
         out: &mut Vec<Instr>,
     ) {
@@ -407,9 +464,7 @@ impl FuncLower<'_> {
                 to.held_count = Some(self.bulk_local("n", 1, ValType::I32, uid));
             }
         }
-        if tested.bytes {
-            tests.push(Self::bytes_fit(to.count(), size));
-        }
+        self.counted_bytes(tested.bytes, to.count(), size, uid, &mut tests);
         self.tested(&to, &tests, set, out);
         if nothing {
             return;
@@ -448,19 +503,23 @@ impl FuncLower<'_> {
     /// The range, the value of a fill (`set`), and the tests, in the order
     /// they are evaluated. Where the value may change what the tests read,
     /// whether they hold is computed with the range, and trapped on after.
-    fn tested(&mut self, to: &Written, tests: &[Instr], set: Vec<Instr>, out: &mut Vec<Instr>) {
+    fn tested(&mut self, to: &Written, tests: &Asked, set: Vec<Instr>, out: &mut Vec<Instr>) {
         to.set(out);
-        match all_of(tests) {
+        claimed(&tests.ranges, out);
+        match tests.all() {
             Some(all) if !set.is_empty() && (alters(&set, &all) || reads_memory(&all)) => {
                 let hold = self.scratch_local(ValType::I32);
                 out.push(Instr::LocalSet(hold, Box::new(all)));
                 out.extend(set);
                 trap_unless(Instr::LocalGet(hold), out);
             }
-            _ => {
+            all => {
                 out.extend(set);
-                trap(tests, out);
+                if let Some(all) = all {
+                    trap_unless(all, out);
+                }
             }
         }
+        claimed(&tests.counts, out);
     }
 }

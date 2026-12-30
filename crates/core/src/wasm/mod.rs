@@ -6,6 +6,7 @@
 pub mod emit;
 pub mod wat;
 
+use crate::sema::hir::Blame;
 pub use crate::sema::types::ValType;
 
 #[derive(Debug, Default)]
@@ -48,6 +49,75 @@ pub enum Fault {
     /// A cast is not true: its type, and the bound its value is not
     /// below, or none where the value is 0
     Cast { ty: String, below: Option<u64> },
+    /// What the compiler took to be so is not (`claims`): what it was, and
+    /// whose word it was
+    Claim { said: Said, blame: Blame },
+}
+
+impl Fault {
+    /// What is wrong, as the runner says it. `with`: the value a claim is
+    /// false of, and what it was held to, which `__claim_false` is given.
+    pub fn said(&self, with: (i64, i64)) -> String {
+        match self {
+            Fault::Unset(name) => format!("'{name}' is read before it is set"),
+            Fault::Cast { ty, below: None } => format!("the cast to {ty} is not true: the value is 0"),
+            Fault::Cast { ty, below: Some(bound) } => format!("the cast to {ty} is not true: the value is {bound} or more"),
+            Fault::Claim { said, blame } => {
+                let whose = match blame {
+                    Blame::Proof => "wrong proof",
+                    Blame::Memory => "memory holds what its type does not",
+                    Blame::Host => "the host gave what the type does not hold",
+                };
+                format!("{whose}: {}", said.of(with.0, with.1))
+            }
+        }
+    }
+}
+
+/// What was said of a value that turned out not to be so.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Said {
+    /// It is of the type: `held` in such a register, as a number with a
+    /// sign or none
+    Holds { ty: String, held: ValType, signed: bool },
+    /// It is the number
+    Is { number: i128, held: ValType, signed: bool },
+    /// The index is below the length
+    Index,
+    /// The start of a range is at most its end
+    Start,
+    /// The end of a range is at most the length
+    End,
+    /// As many elements are copied as the range has
+    Count,
+    /// So many elements are a number of bytes that 32 bits count
+    Bytes,
+}
+
+/// The number that the bits of a register are.
+pub fn number(bits: i64, held: ValType, signed: bool) -> i128 {
+    match (held, signed) {
+        (ValType::I64, true) => bits.into(),
+        (ValType::I64, false) => i128::from(bits as u64),
+        (_, true) => i128::from(bits as i32),
+        (_, false) => i128::from(bits as u32),
+    }
+}
+
+impl Said {
+    /// What is wrong with a value, which was held to `bound`: both are the
+    /// registers' bits, in 64.
+    pub fn of(&self, value: i64, bound: i64) -> String {
+        match self {
+            Said::Holds { ty, held, signed } => format!("the value {} is no {ty}", number(value, *held, *signed)),
+            Said::Is { number: known, held, signed } => format!("the value {} is not {known}", number(value, *held, *signed)),
+            Said::Index => format!("the index {value} is not below {bound}"),
+            Said::Start => format!("the start {value} of the range is past its end {bound}"),
+            Said::End => format!("the end {value} of the range is past the length {bound}"),
+            Said::Count => format!("the range has {value} elements, and {bound} are copied into it"),
+            Said::Bytes => format!("{value} elements are more bytes than 32 bits count, which {bound} are at most"),
+        }
+    }
 }
 
 /// Bytes that are in memory when the module starts, from `offset` on.

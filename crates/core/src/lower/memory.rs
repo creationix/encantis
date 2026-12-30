@@ -3,7 +3,7 @@
 //! (`Types::layout`); nothing here decides a type.
 
 use super::*;
-use crate::wasm::{BulkOp, MemOp};
+use crate::wasm::{BulkOp, MemOp, Said};
 
 /// The most parts of a value that loads and stores move from one place in
 /// memory to another, or store as one byte over and over: from six on, one
@@ -254,14 +254,17 @@ impl RangeParts {
     /// what holds of any value: a start of 0, and an end that is the
     /// length. None where nothing is left of it.
     pub fn fits(&self) -> Option<Instr> {
-        let len = self.len.clone()?;
+        let holds = self.ordered().map(|(_, low, high)| Instr::op2(Op::I32LeU, low, high));
+        holds.reduce(|a, b| Instr::op2(Op::I32And, a, b))
+    }
+
+    /// What that is made of: each a number that is at most another.
+    pub fn ordered(&self) -> impl Iterator<Item = (Said, Instr, Instr)> {
         let end = if self.added { Instr::op2(Op::I32Add, self.first.clone(), self.last.clone()) } else { self.last.clone() };
-        let starts = (self.known_first != Some(0)).then(|| Instr::op2(Op::I32LeU, self.first.clone(), end.clone()));
-        let ends = (!same_code(&end, &len)).then(|| Instr::op2(Op::I32LeU, end, len));
-        match (starts, ends) {
-            (Some(starts), Some(ends)) => Some(Instr::op2(Op::I32And, starts, ends)),
-            (starts, ends) => starts.or(ends),
-        }
+        let starts = (self.known_first != Some(0)).then(|| (Said::Start, self.first.clone(), end.clone()));
+        let len = self.len.clone();
+        let ends = len.clone().filter(|len| !same_code(&end, len)).map(|len| (Said::End, end, len));
+        starts.filter(|_| len.is_some()).into_iter().chain(ends)
     }
 }
 

@@ -4,6 +4,8 @@
 //!   spec --list             each case's outcome, one a line
 //!   spec --update           rewrite passing.txt with the cases that pass
 //!   spec --diff ORACLE      compare with the TypeScript compiler's answers
+//!   spec --proofs           run every case that passes with each of its
+//!                           proofs tested, and list the claims that are false
 //!   spec --cases            the cases as JSON lines, for oracle.ts
 //!   spec --parse            which sources the parser reads
 
@@ -84,6 +86,26 @@ fn run() {
                 std::process::exit(1);
             }
         }
+        Some("--proofs") => {
+            let started = std::time::Instant::now();
+            let tally = encantis_tools::proofs::spec(&cases);
+            for line in tally.wrong.iter().chain(&tally.changed).chain(&tally.broken) {
+                println!("{line}");
+            }
+            println!(
+                "proofs tested in {} cases, {} of them with tests, and {} functions called: wrong {}, another outcome {}, promises broken {}; {:.1} s",
+                tally.cases,
+                tally.tests,
+                tally.called,
+                tally.wrong.len(),
+                tally.changed.len(),
+                tally.broken.len(),
+                started.elapsed().as_secs_f64()
+            );
+            if tally.wrong.len() + tally.changed.len() > 0 {
+                std::process::exit(1);
+            }
+        }
         Some("--syntax") => encantis_tools::syntax_diff::main(&cases, &args[1..]),
         None | Some("--list") | Some("--update") => {
             let list = args.first().is_some_and(|a| a == "--list");
@@ -129,7 +151,7 @@ fn run() {
             }
         }
         _ => {
-            eprintln!("usage: spec [--list | --update | --diff oracle.jsonl | --cases | --parse]");
+            eprintln!("usage: spec [--list | --update | --proofs | --diff oracle.jsonl | --cases | --parse]");
             std::process::exit(2);
         }
     }

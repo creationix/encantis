@@ -16,7 +16,7 @@ use super::expr::Taken;
 use std::collections::HashSet;
 
 use super::hints::Cause;
-use super::hir::{DataId, Datum, Expr, ExprKind, Lay, Ty};
+use super::hir::{Claim, DataId, Datum, Expr, ExprKind, Lay, Ty, Within};
 use super::sums::Side;
 use super::types::{TyId, TyKind, Types};
 use crate::span::Span;
@@ -29,6 +29,14 @@ const SLICES: bool = true;
 /// that holds them.
 const PART_OF_RANGE: &str =
     "cannot assign to a part of a range: it is worked out from its source, not stored — write to its elements, or to the source";
+
+/// The address of an element whose index is proven, with what it is below.
+fn within_length(mut address: Expr, length: Within) -> Expr {
+    if let ExprKind::Move { within, .. } = &mut address.kind {
+        *within = Some(length);
+    }
+    address
+}
 
 fn is(ty: TyId) -> Ty {
     Ty::Is(ty)
@@ -2878,11 +2886,11 @@ impl<'a> Checker<'a> {
                 // with its length says so
                 if len.as_ref().is_some_and(|len| self.index_proven(&index, len)) {
                     let size = self.types().size(of) as u32;
-                    let address = match (Self::data_len(&value), value.kind) {
-                        (Some(_), ExprKind::Tuple { mut parts, .. }) => parts.swap_remove(0),
-                        (_, kind) => self.part(Expr { kind, ty: value.ty, span: value.span }, 0, span),
+                    let (address, within) = match (Self::data_len(&value), value.kind) {
+                        (Some(len), ExprKind::Tuple { mut parts, .. }) => (parts.swap_remove(0), Within::Length(len)),
+                        (_, kind) => (self.part(Expr { kind, ty: value.ty, span: value.span }, 0, span), Within::Slice),
                     };
-                    let address = self.moved(address, index, size, None, of, span);
+                    let address = within_length(self.moved(address, index, size, None, of, span), within);
                     return Ok(Indexed::Element(self.place_at(address, of, span)));
                 }
                 return Ok(Indexed::Unproven { of: value, index, len: None, of_len: len, elem: of });
@@ -2918,7 +2926,10 @@ impl<'a> Checker<'a> {
                 return Ok(Indexed::Unproven { of, index, len: Some(len), of_len: None, elem });
             }
         }
-        let address = self.moved(of, index, size, None, elem, span);
+        let mut address = self.moved(of, index, size, None, elem, span);
+        if let Some(len) = len {
+            address = within_length(address, Within::Length(len));
+        }
         Ok(Indexed::Element(self.place_at(address, elem, span)))
     }
 
@@ -3206,7 +3217,8 @@ impl<'a> Checker<'a> {
     fn moved(&mut self, base: Expr, index: Expr, size: u32, back: Option<bool>, elem: TyId, span: Span) -> Expr {
         let mutable = self.types().writable(base.ty());
         let pointer = self.program.types.pointer(mutable, elem);
-        let kind = ExprKind::Move { base: Box::new(base), index: Box::new(index), size, back: back == Some(true), picked: back.is_none() };
+        let (back, picked) = (back == Some(true), back.is_none());
+        let kind = ExprKind::Move { base: Box::new(base), index: Box::new(index), size, back, picked, within: None };
         Expr { kind, ty: is(pointer), span }
     }
 
@@ -3574,7 +3586,8 @@ impl<'a> Checker<'a> {
             return value;
         }
         let (ty, span) = (value.ty.clone(), value.span);
-        Expr { kind: ExprKind::Promised { value: Box::new(value), below, at }, ty, span }
+        let claim = below.map_or(Claim::NotZero, Claim::Below);
+        Expr { kind: ExprKind::Promised { value: Box::new(value), claim, at }, ty, span }
     }
 
     /// What to write in place of the address 0, where a plain pointer is
