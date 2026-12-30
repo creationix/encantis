@@ -362,6 +362,7 @@ spec/brands.md c11244b0c78ee5ba
 spec/brands.md c51b619e55beb29f
 spec/brands.md c6785e1f493b4824
 spec/brands.md c67a670203b23928
+spec/brands.md c76cb5fb0ec0b406
 spec/brands.md c8678be738274f45
 spec/brands.md cc7121a9fdf57435
 spec/brands.md cdd7128bb4fb2a79
@@ -575,6 +576,7 @@ spec/enums.md 3406183c92a1d03c
 spec/enums.md 3446db348206acfb
 spec/enums.md 34980f416b1d9baf
 spec/enums.md 34aced4fa1b37879
+spec/enums.md 34f29ede371cedd7
 spec/enums.md 353045818a860097
 spec/enums.md 35fc1cdad5f21329
 spec/enums.md 380d3ce092c066f1
@@ -1199,6 +1201,7 @@ spec/scalars.md 327cd2fbb9bf59ea
 spec/scalars.md 3418601288cf0a9b
 spec/scalars.md 344a6c3ae15cd8d1
 spec/scalars.md 3452b6c850dd9f8d
+spec/scalars.md 34a07702ab98954e
 spec/scalars.md 362c922783e50dba
 spec/scalars.md 3692ade3403c174c
 spec/scalars.md 369b82915f8cdda5
@@ -2587,6 +2590,7 @@ spec/values.md a565b54d34d7aad0
 spec/values.md a5763222a4662289
 spec/values.md a5e143e21f3f7f93
 spec/values.md a6180d7a2464e041
+spec/values.md a65217d05f29603c
 spec/values.md a69665bd41cd7006
 spec/values.md a696bc7c5e2e6f4d
 spec/values.md a6e2ca629070a7c9

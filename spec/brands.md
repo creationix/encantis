@@ -1786,6 +1786,37 @@ func f(c: bool) {
 -2147483649 doesn't fit i32
 ```
 
+A value of more than 40 characters, or of more than a line, is not written in what a conversion says: the fix is said in words, and `x` stands for the value.
+
+```ents
+type RopeId = brand u32
+type Flag = brand bool
+enum Way { Left, Up(u32) }
+func f(a: u64, b: u32, w: Way, x: f64) {
+  let a1 = (a + a + a + a + a + a + a + a + a + a + a + a) as RopeId
+  let a2 = (b + b + b + b + b + b + b + b + b + b + b + b) as Flag
+  let a3 = (if let Left = w { 1.5:f64 } elif let Up(n) = w { 2.5 }) within i16
+  let a4 = (if let Left = w { x } else { 2.5 }) within i16
+  let a5 = (x + x + x + x + x + x + x + x + x + x + x + x) as u8
+  let a6 = (x + x + x + x + x + x + x + x + x + x + x + x) as f32
+  let a7 = (a + a + a + a + a + a + a + a + a + a + a + a) as u8
+  let a8 = (a + a + a + a + a + a + a + a + a + a + a + a) as bool
+  let a9 = (x + x + x + x + x + x + x + x + x + x + x + x) within u8
+}
+```
+
+```errors
+cannot cast u64 to RopeId: write 'to' instead of 'as'
+cannot cast u32 to Flag: compare it instead (x != 0)
+'within i16' on an f64 has no wasm instruction: saturate to 32 bits, then to i16's range, max(min(x within i32, 32767), -32768) as i16
+(if let Left = w { x } else { 2.5 }) within i16 on an f64 has no wasm instruction: saturate to 32 bits, then to i16's range, max(min((if let Left = w { x } else { 2.5 }) within i32, 32767), -32768) as i16
+'as u8' on an f64 changes the kind of number: write 'to' instead of 'as'
+'as f32' on an f64 rounds to f32: write 'to' instead of 'as'
+'as u8' on a u64 drops its high 32 bits: write 'to' instead of 'as'
+cannot cast u64 to bool: compare it instead (x != 0)
+'within u8' on an f64 has no wasm instruction: saturate to 32 bits, then to u8's range, min(x within u32, 255) as u8
+```
+
 ## Where a brand is written
 
 A brand is declared only as the body of a type: it is no type anywhere else.

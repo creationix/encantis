@@ -1992,12 +1992,9 @@ impl<'a> Checker<'a> {
                     format!("cannot cast {shown_from} to {shown_to} with asbits: asbits needs a float and an integer of the same width"),
                 );
             } else if how == ast::Conversion::Within {
-                let written = value.span.text(self.source);
+                let what = cast_named(shown(value.span.text(self.source)), "within", &shown_to);
                 let a_from = self.types().show_a(from);
-                self.error(
-                    span.start,
-                    format!("{written} within {shown_to} on {a_from} is invalid: within takes a float to i32, u32, i64 or u64"),
-                );
+                self.error(span.start, format!("{what} on {a_from} is invalid: within takes a float to i32, u32, i64 or u64"));
             } else if !scalar(from) && !scalar(to) && self.passes(from, to) {
                 // A value passes for the type it is already, by another name
                 let mut value = self.closed(value);
@@ -2030,7 +2027,7 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        let written = value.span.text(self.source).to_string();
+        let written = shown(value.span.text(self.source)).to_string();
         match cast_rule(self.types(), from, to, how, &written) {
             // (a cast to the type a value has is the value as it is)
             Ok(Some(_)) if from == to && self.types().int(to).is_some() => {
@@ -3195,8 +3192,34 @@ pub(super) fn as_operand(text: &str) -> String {
 }
 
 /// What a cast does, or why it is refused. `Ok(None)`: not done yet.
+/// An operand as a message of a conversion shows it: one of more than 40
+/// characters, or of more than a line, is not shown, and is the empty
+/// text.
+pub(super) fn shown(written: &str) -> &str {
+    if written.chars().count() <= 40 && !written.contains('\n') {
+        written
+    } else {
+        ""
+    }
+}
+
+/// The conversion a message is about: the operand with it, or the
+/// keyword and the type alone where the operand is not shown.
+fn cast_named(written: &str, how: &str, to: &str) -> String {
+    if written.is_empty() {
+        format!("'{how} {to}'")
+    } else {
+        format!("{written} {how} {to}")
+    }
+}
+
+/// `written`: the operand's text, or the empty text where it is not shown.
+/// A fix is then said in words, and an example stands for it with `x`.
 pub fn cast_rule(types: &Types, from: TyId, to: TyId, how: ast::Conversion, written: &str) -> Result<Option<Conversion>, String> {
     let (shown_from, shown_to, a_from) = (types.show(from), types.show(to), types.show_a(from));
+    let x = if written.is_empty() { "x" } else { written };
+    let what = |how: &str| cast_named(written, how, &shown_to);
+    let fix = if written.is_empty() { "write 'to' instead of 'as'".to_string() } else { format!("write {written} to {shown_to}") };
     let (from_int, to_int) = (types.int(from), types.int(to));
     let (from_float, to_float) = (types.is_float(from), types.is_float(to));
     let from_bool = types.is_bool(from);
@@ -3206,16 +3229,16 @@ pub fn cast_rule(types: &Types, from: TyId, to: TyId, how: ast::Conversion, writ
                 Ok(Some(Conversion::Widen))
             } else if types.is_bool(to) {
                 let zero = if from_float { "0.0" } else { "0" };
-                Err(format!("cannot cast {shown_from} to bool: compare it instead ({} != {zero})", as_operand(written)))
+                Err(format!("cannot cast {shown_from} to bool: compare it instead ({} != {zero})", as_operand(x)))
             } else if (from_int.is_some() || from_bool) && to_float || from_float && to_int.is_some() {
-                Err(format!("{written} as {shown_to} on {a_from} changes the kind of number: write {written} to {shown_to}"))
+                Err(format!("{} on {a_from} changes the kind of number: {fix}", what("as")))
             } else if from_float && to_float {
-                Err(format!("{written} as {shown_to} on {a_from} rounds to {shown_to}: write {written} to {shown_to}"))
+                Err(format!("{} on {a_from} rounds to {shown_to}: {fix}", what("as")))
             } else {
                 let from_bits = from_int.map_or(32, |(bits, _)| bits);
                 let (to_bits, _) = to_int.unwrap();
                 if from_bits > 32 && to_bits <= 32 {
-                    Err(format!("{written} as {shown_to} on {a_from} drops its high 32 bits: write {written} to {shown_to}"))
+                    Err(format!("{} on {a_from} drops its high 32 bits: {fix}", what("as")))
                 } else {
                     Ok(Some(Conversion::Convert))
                 }
@@ -3244,21 +3267,19 @@ pub fn cast_rule(types: &Types, from: TyId, to: TyId, how: ast::Conversion, writ
                 )),
             }
         }
-        ast::Conversion::Within => {
-            match (from_float, to_int) {
-                (true, Some((bits, _))) if bits >= 32 => Ok(Some(Conversion::Within)),
-                (true, Some((_, signed))) => {
-                    let (least, most) = types.int_range(to).unwrap();
-                    let clamp = if signed {
-                        format!("saturate to 32 bits, then to {shown_to}'s range, max(min({written} within i32, {most}), {least}) as {shown_to}")
-                    } else {
-                        format!("saturate to 32 bits, then to {shown_to}'s range, min({written} within u32, {most}) as {shown_to}")
-                    };
-                    Err(format!("{written} within {shown_to} on {a_from} has no wasm instruction: {clamp}"))
-                }
-                _ => Ok(None),
+        ast::Conversion::Within => match (from_float, to_int) {
+            (true, Some((bits, _))) if bits >= 32 => Ok(Some(Conversion::Within)),
+            (true, Some((_, signed))) => {
+                let (least, most) = types.int_range(to).unwrap();
+                let clamp = if signed {
+                    format!("saturate to 32 bits, then to {shown_to}'s range, max(min({x} within i32, {most}), {least}) as {shown_to}")
+                } else {
+                    format!("saturate to 32 bits, then to {shown_to}'s range, min({x} within u32, {most}) as {shown_to}")
+                };
+                Err(format!("{} on {a_from} has no wasm instruction: {clamp}", what("within")))
             }
-        }
+            _ => Ok(None),
+        },
     }
 }
 

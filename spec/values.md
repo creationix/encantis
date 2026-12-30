@@ -8421,6 +8421,20 @@ func f(r: u8, c: bool) -> u8 {
 }
 ```
 
+A repeat count that names a def whose value is refused says nothing more: the def has its error.
+
+```ents
+def count = missing / 8
+func f() -> [1]f64 {
+  let a: [1]f64 = [2.5; count]
+  return a
+}
+```
+
+```errors
+unknown identifier 'missing'
+```
+
 ## Parts not picked, members shown, initializers refused
 
 A part picked of a tuple literal is its number only where the other parts have nothing to say with their default types: a literal too large for an `i32` beside it is still refused. A literal that a type does not take is shown as it is by itself: an array of literals with its own numbers, a tuple by position with no field names. A global whose value is a struct or an array that is refused says nothing more, unless the value calls a function. The hint for an element names an element with a range as any other. A struct type that takes a literal says that a field is given twice after what it says of each field.

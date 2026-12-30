@@ -739,7 +739,9 @@ impl<'a> Checker<'a> {
         let n = match Self::number_of(&counted) {
             Some(Const::Int(n)) if !counted.is_error() => n,
             _ => {
-                if self.diagnostics.len() == said {
+                // (a count that is refused has its error, where it is
+                // written or where the def it names is)
+                if self.diagnostics.len() == said && !counted.is_error() {
                     self.error(at, "repeat count must be a compile-time integer");
                 }
                 return Expr::error(span);

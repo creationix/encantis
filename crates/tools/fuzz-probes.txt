@@ -7115,3 +7115,158 @@ func f(c: bool) -> u32 {
   let (a, (b, d)): (u32, u32) = (1, 2.5)
   return a
 }
+--- count-refused-r1
+def k3 = k1 / 8
+func f() -> [1]f64 {
+  let a = [2.5; k3]
+  return a
+}
+--- count-refused-r2
+def k3 = k1 / 8
+func f() -> [1]f64 {
+  let a: [1]f64 = [2.5; k3]
+  return a
+}
+--- count-refused-r3
+def k3 = 1.5
+func f() -> [1]f64 {
+  let a = [2.5; k3]
+  return a
+}
+--- nested-result-n1
+export func f(a: u32) -> (x: u32, y: f32) {
+  x = a
+  y = 1.0
+  func n(p: u32) -> (x: i8, y: f32) => (1, y: y)
+  let r = n(1)
+  return
+}
+--- nested-result-n2
+export func f(a: u32) -> (x: u32, y: f32) {
+  x = a
+  y = 1.0
+  func n(p: u32) -> (x: i8, y: f32) { return (1, y: 2.0) }
+  let r = n(1)
+  return
+}
+--- nested-result-n3
+export func f(a: u32) -> u32 {
+  let x = a
+  func n(p: u32) -> (x: u32) => (x: p)
+  return n(1).x + x
+}
+--- nested-result-n7
+export func f(a: u32) -> u32 {
+  let x = a
+  func n(p: u32) -> (x: u32) { x = p }
+  return n(1).x + x
+}
+--- nested-result-n9
+func f(k: u32) -> (k: u32) => (k: k)
+--- nested-result-n10
+export func f(a: u32) -> u32 {
+  let y: u32 = a
+  func n(p: u32) -> (x: u32, y: u32) => (p, y)
+  func m(p: u32) -> (p: u32) => (p: p)
+  let t = n(1)
+  return t.x + t.y + m(2).p
+}
+test "the outer y" { assert f(5) == 8 }
+--- nested-result-n11
+export func f(a: u32) -> u32 {
+  let y: u32 = a
+  func n(p: u32) -> (x: u32, y: u32) => (p, y)
+  func n2(q: u32) -> (x: u32, y: u32) => (x: q, y: y)
+  let t = n2(n(1).x)
+  return t.x + t.y
+}
+test "the outer y" { assert f(5) == 6 }
+--- global-part-g1
+global g = (1.5:f64, k1)
+--- global-part-g2
+enum E { V4(u32), V7(E2) }
+enum E2 { V4b(u32) }
+global g = ((1.5:f64, V7(V4b(k1))), 9:i32)
+--- global-part-g4
+global g: (f64, u32) = (1.5:f64, k1)
+--- global-part-g5
+type P2 = (y: u32, w: u32)
+enum E { V4(u32), V7(bool, P2) }
+global g13 = (V7(false, P2(y: 8, w: k1)), 9:i32)
+--- global-part-g6
+global g = (k1) to i32
+--- global-part-g11
+global g = ((100.0:f64) within i8) + 1
+--- global-part-g12
+enum E { V4(u32), V7(bool) }
+global g = (V4(k1), 9:i32)
+--- global-part-g13
+type P2 = (y: u32, w: u32)
+global g = (P2(y: 8, w: k1), 9:i32)
+--- global-part-g15
+global g = [1:u32, k1]
+--- long-operand-l1
+type RopeId = brand u32
+func f(a: u64, b: u64) -> RopeId => (a + b + a + b + a + b + a + b + a + b + a + b) as RopeId
+--- long-operand-l2
+type Flag = brand bool
+func f(a: u32, b: u32) -> Flag => (a + b + a + b + a + b + a + b + a + b + a + b) as Flag
+--- long-operand-l3
+func f(a: f64, b: f64) -> u8 => (a + b + a + b + a + b + a + b + a + b + a + b) as u8
+--- long-operand-l4
+func f(a: f64, b: f64) -> f32 => (a + b + a + b + a + b + a + b + a + b + a + b) as f32
+--- long-operand-l5
+func f(a: u64, b: u64) -> u8 => (a + b + a + b + a + b + a + b + a + b + a + b) as u8
+--- long-operand-l6
+func f(a: u64, b: u64) -> bool => (a + b + a + b + a + b + a + b + a + b + a + b) as bool
+--- long-operand-l7
+func f(a: f64, b: f64) -> u8 => (a + b + a + b + a + b + a + b + a + b + a + b) within u8
+--- long-operand-l8
+func f(a: f64, b: f64) -> i8 => (a + b + a + b + a + b + a + b + a + b + a + b) within i8
+--- long-operand-l10
+func f(a: f64) -> u8 => (a +
+  a) as u8
+--- long-operand-l11
+func f(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: f64) -> u8 => aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa as u8
+--- long-operand-l12
+func f(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: f64) -> u8 => aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa as u8
+--- long-operand-l13
+func f(a: u32, b: u32) -> f32 => (a + b + a + b + a + b + a + b + a + b + a + b) as f32
+--- long-operand-u1
+enum E { A, B(u32) }
+func f(e: E) -> i16 => (if let B(n) = e { 1.5:f64 } else { 2.5 }) within i16
+--- long-operand-u2
+func f(c: bool, d: bool) -> i16 => (if c { 1.5:f64 } elif d { 2.5 } else { 3.5 }) within i16
+--- long-operand-u3
+enum E { A, B(u32) }
+func f(e: E, c: bool) -> i16 => (if let A = e { 1.5:f64 } elif c { 2.5 } else { 3.5 }) within i16
+--- long-operand-u4
+enum E { A, B(u32) }
+func f(e: E, c: bool) -> i16 => (if c { 1.5:f64 } elif let A = e { 2.5 } else { 3.5 }) within i16
+--- long-operand-u5
+enum E { A, B(u32) }
+func f(e: E, c: bool) -> i16 => (if let A = e { 1.5:f64 } elif let B(_) = e { 2.5 } else { 3.5 }) within i16
+--- long-operand-u6
+enum E { A, B(u32) }
+func f(e: E, c: bool) -> i16 => (if let A = e { 1.5:f64 } elif let B(_) = e { 2.5 }) within i16
+--- long-operand-u7
+enum E { A, B }
+func f(e: E, c: bool) -> i16 => (if let A = e { 1.5:f64 } elif let B = e { 2.5 }) within i16
+--- long-operand-u8
+enum E { A, B }
+func f(e: E, c: bool) -> u8 => (if let A = e { 1.5:f64 } elif let B = e { 2.5 }) as u8
+--- long-operand-t1
+func f(c: bool) -> i16 => (if c { 1.5:f64 } else { 2.5 }) within i16
+--- long-operand-t2
+enum E { A, B(u32) }
+func f(e: E) -> i16 => (if let A = e { 1.5:f64 } else { 2.5 }) within i16
+--- long-operand-t3
+enum E { A, B(u32) }
+func f(e: E) -> i16 => (if let A = e { 1.5:f64 } elif let B(n) = e { 2.5 }) within i16
+--- long-operand-t4
+enum E { A, B(u32) }
+func f(e: E, t: (E, u32)) -> u64 => (if let A = t.0 { 1.5:f64 } elif let B(n) = t.0 { 2.5 }) within u64
+--- long-operand-t5
+func f(c: bool) -> u64 => (if c { 1.5:f64 }) within u64
+--- long-operand-t6
+func f(c: bool, x: f64) -> i16 => (x + 1.0) within i16

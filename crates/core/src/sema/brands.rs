@@ -377,8 +377,12 @@ impl<'a> Checker<'a> {
             return Ok(Expr::error(span));
         }
         let (held_from, held_to) = (types.bare(from), types.bare(to));
-        let written = self.cast_operand(value.span);
-        Ok(match cast_rule(types, held_from, held_to, how, &written) {
+        // (an operand too long to show is `x`, and its fix is said in words;
+        // the operand is looked up where a cast is refused alone: every
+        // cast of a module would else walk the module)
+        let operand = value.span;
+        let long = super::expr::shown(operand.text(self.source)).is_empty();
+        Ok(match cast_rule(types, held_from, held_to, how, "") {
             Ok(Some(_)) if held_from == held_to => {
                 value.ty = is(to);
                 value.span = span;
@@ -397,12 +401,17 @@ impl<'a> Checker<'a> {
             // (a `bool` is no number to convert to: what is said of one)
             Err(_) if self.types().is_bool(to) => {
                 let zero = if self.types().is_float(from) { "0.0" } else { "0" };
-                let compared = as_operand(&written);
+                let compared = if long { "x".to_string() } else { as_operand(&self.cast_operand(operand)) };
                 self.error(span.start, format!("cannot cast {shown_from} to {shown_to}: compare it instead ({compared} != {zero})"));
                 Expr::error(span)
             }
             Err(_) => {
-                self.error(span.start, format!("cannot cast {shown_from} to {shown_to}: write {written} to {shown_to}"));
+                let fix = if long {
+                    "write 'to' instead of 'as'".to_string()
+                } else {
+                    format!("write {} to {shown_to}", self.cast_operand(operand))
+                };
+                self.error(span.start, format!("cannot cast {shown_from} to {shown_to}: {fix}"));
                 Expr::error(span)
             }
         })

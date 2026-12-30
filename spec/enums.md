@@ -6163,6 +6163,23 @@ Big expects 1 field, got 2
 global initializer must be a compile-time constant
 ```
 
+So has a part that is refused inside a variant, or inside a struct a variant holds.
+
+```ents
+type Pair = (y: u32, w: u32)
+enum Inner { Leaf(u32) }
+enum Outer { One(u32), Deep(Inner), Held(bool, Pair) }
+global a = ((1.5:f64, Deep(Leaf(missing))), 9:i32)
+global b = (Held(false, Pair(y: 8, w: absent)), 9:i32)
+global c = (Pair(y: 8, w: gone), 9:i32)
+```
+
+```errors
+unknown identifier 'missing'
+unknown identifier 'absent'
+unknown identifier 'gone'
+```
+
 The names of a pattern with a type have the type's parts where the value is refused, so a chain on one of them still names every variant, and what else is wrong with them is said.
 
 ```ents

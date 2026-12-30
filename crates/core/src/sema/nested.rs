@@ -646,8 +646,12 @@ impl<'a> Checker<'a> {
                 );
             }
         }
-        // Nor does its named result
-        for field in self.result_names(&f.sig) {
+        // Nor does its named result, which is a local in a block alone
+        let results = match &f.body {
+            Body::Block(_) => self.result_names(&f.sig),
+            Body::Arrow(_) => Vec::new(),
+        };
+        for field in results {
             let Some(result_name) = &field.name else { continue };
             match self.taken(&result_name.text) {
                 Some((kind, first)) if !matches!(kind, "a def" | "a global" | "a function of the module") => {

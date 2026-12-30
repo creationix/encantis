@@ -2048,6 +2048,22 @@ result 'k' is already a parameter
 'g' is already declared: a result of a nested function cannot reuse the name of a nested function in scope (first declared at 3:8)
 ```
 
+A named result is a local in a block alone. With a single expression for a body it declares nothing, so it may have a name in scope, and the name in the body is the one in scope.
+
+```ents
+export func f(a: u32) -> u32 {
+  let y: u32 = a
+  func first(p: u32) -> (x: u32, y: u32) => (p, y)
+  func second(q: u32) -> (x: u32, y: u32) => (x: q, y: y)
+  let t = second(first(1).x)
+  return t.x + t.y
+}
+
+test "the y in the bodies is the one of f" {
+  assert f(5) == 6
+}
+```
+
 ```ents
 func f(n: u32) -> (total: u32) {
   total = 1
