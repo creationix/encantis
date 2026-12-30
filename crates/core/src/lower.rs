@@ -1498,7 +1498,8 @@ impl<'a> FuncLower<'a> {
                 (F32, F64) => (Instr::op1(Op::F64PromoteF32, self.kept(a)), true),
                 (F64, F32) => (Instr::op1(Op::F32DemoteF64, self.kept(a)), true),
                 // A bool that is written as its constant is the constant
-                // of the float: `true to f64`, `[true][0] to f32`
+                // of the float, also where the checker has no constant for
+                // it: an element picked from an array of them
                 (I32, F32 | F64) if from == TyId::BOOL => match (self.kept(a), to_vt) {
                     (Instr::I32Const(known @ (0 | 1)), F32) => (Instr::F32Const(known as f32), true),
                     (Instr::I32Const(known @ (0 | 1)), _) => (Instr::F64Const(known as f64), true),
