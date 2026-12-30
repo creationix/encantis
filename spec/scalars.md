@@ -7568,6 +7568,152 @@ func f(c: bool, x: u32) -> u32 {
 a block body returns with 'return x'; for a single expression write '=> x'
 ```
 
+## An if whose every branch leaves, where a value goes
+
+An `if` whose branches all leave, by a `return`, a `break` or a `continue`, never gives a value, so it can stand where a value of any type goes: a `let` with a type, an argument, a result, an assignment. It has no type of its own, so an operator refuses it. A branch that ends in a trap does not leave: with no value, it is an `if` with none.
+
+```ents
+func f(x: u32) -> u32 {
+  let z: u32 = if x > 1 { return 1 } else { return 2 }
+  return z
+}
+```
+
+```ents
+func g(x: u32) -> u32 => x
+func f(x: u32) -> u32 {
+  return g(if x > 1 { return 1 } else { return 2 })
+}
+```
+
+```ents
+func f(x: u32) -> u32 => if x > 1 { return 1 } else { return 2 }
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let z: u32
+  z = if x > 1 { return 1 } else { return 2 }
+  return z
+}
+```
+
+```ents
+func f(x: u32) -> u32 {
+  return if x > 1 { return 1 } else { return 2 }
+}
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let z = 0:u32
+  z += if x > 1 { return 1 } else { return 2 }
+  return z
+}
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let y = (if x > 1 { return 1 } else { return 2 }):u32
+  return y
+}
+```
+
+```ents
+func f(x: u32) -> u32 {
+  loop { let y: u64 = if x > 1 { break } else { continue }  x += 1 }
+  return 3
+}
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let y: u64 = if x > 1 { return 3 } elif x > 5 { return 4 } else { return 5 }
+  return 3
+}
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let y: u64 = if x > 1 { if x > 7 { return 3 } else { return 5 } } else { return 5 }
+  return 3
+}
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let y: u32 = if x > 1 { return 1 } else { loop { x += 1 } }
+  return 3
+}
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let y = if x > 1 { if x > 7 { return 3 } else { return 5 } } else { 5:u32 }
+  return y
+}
+```
+
+```ents
+func g() {}
+func f(x: u32) -> u32 {
+  let y: u32 = if x > 1 { defer g()  return 3 } else { defer g()  return 5 }
+  return y
+}
+```
+
+```ents
+func f(x: u32) -> u32 {
+  return x.min(if x > 1 { return 1 } else { return 2 })
+}
+```
+
+```errors
+min requires a numeric type, got ()
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let y = if x > 1 { return 1 } else { return 2 }
+  let z: u32 = y
+  return z
+}
+```
+
+```errors
+cannot assign () to u32
+```
+
+```ents
+global g: u32 = 1
+func f(x: u32) -> u32 {
+  g = if x > 1 { return 1 } else { return 2 }
+  return g
+}
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let y: f32 = if x > 1 { assert false } else { return 5 }
+  return 3
+}
+```
+
+```errors
+cannot assign () to f32
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let y: u32 = if x > 1 { let q = x / (0:u32) } else { return 5 }
+  return y
+}
+```
+
+```errors
+cannot assign () to u32
+```
+
 ## A cast that always traps, and what a function that ends in a trap gives back
 
 A float known where the program is compiled that, truncated, is no value of the 32 or 64 bits the integer type is computed in traps where a cast with `to` runs, and nothing is reached past it; one in the right side of `&&` or `||`, or in the value of a branch, ends that side alone. A nested function with no result of its own gives back the variables it writes where it ends, though nothing reaches there. A `break` or `continue` with a condition is an `if` around the branch where deferred calls run first; one call that comes to nothing leaves the plain branch, two do not. An inline function that calls itself as a method is said where the receiver starts. An `if` with a type written on it is one value among the branches of another, and one in parentheses is its branches. A part of a def's value refused where the def is read is not also said to be no constant.
