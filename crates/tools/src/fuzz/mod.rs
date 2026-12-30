@@ -10,6 +10,7 @@
 //! dies or does not end is a finding and not the end of the run.
 
 pub mod gen;
+pub mod memgen;
 pub mod mutate;
 pub mod reduce;
 pub mod rng;
@@ -277,6 +278,30 @@ fn converted(text: &str) -> usize {
     lines.windows(2).filter(|w| w[0].starts_with("f32.const ") && w[1].starts_with("f64.promote_f32")).count()
 }
 
+/// A message without the ranges of its types: `u32` for `u32#8`.
+fn without_ranges(message: &str) -> String {
+    let mut out = String::new();
+    let mut chars = message.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '#' && chars.peek().is_some_and(char::is_ascii_digit) && out.chars().last().is_some_and(|p| p.is_ascii_digit()) {
+            while chars.peek().is_some_and(char::is_ascii_digit) {
+                chars.next();
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Whether a message is about what lies in memory: an address, a slice,
+/// an index or a range of one.
+fn of_memory(message: &str) -> bool {
+    message.contains('*')
+        || message.contains("[]")
+        || ["index", "bounds", "slice", "pointer", "range"].iter().any(|word| message.contains(word))
+}
+
 /// Whether a def's value calls something as a method: `(1.0:f32).abs()`.
 fn def_calls_method(source: &str) -> bool {
     source.lines().filter(|line| line.trim_start().starts_with("def ")).any(|line| {
@@ -300,45 +325,6 @@ fn float_operations(text: &str) -> usize {
 fn narrowed(text: &str) -> usize {
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     lines.windows(2).filter(|w| w[0].starts_with("i64.const ") && w[1].starts_with("i32.wrap_i64")).count()
-}
-
-/// A module's text without the instructions that cut an integer to 8 or 16
-/// bits, and how many it has.
-fn without_masks(text: &str) -> (String, usize) {
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    let mut out = String::new();
-    let mut masks = 0;
-    let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i];
-        if line == "i32.extend8_s" || line == "i32.extend16_s" {
-            masks += 1;
-        } else if (line == "i32.const 255" || line == "i32.const 65535") && lines.get(i + 1) == Some(&"i32.and") {
-            masks += 1;
-            i += 1;
-        } else {
-            out.push_str(line);
-            out.push('\n');
-        }
-        i += 1;
-    }
-    (out, masks)
-}
-
-/// A message without the ranges of its types: `u32` for `u32#8`.
-fn without_ranges(message: &str) -> String {
-    let mut out = String::new();
-    let mut chars = message.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '#' && chars.peek().is_some_and(char::is_ascii_digit) && out.chars().last().is_some_and(|p| p.is_ascii_digit()) {
-            while chars.peek().is_some_and(char::is_ascii_digit) {
-                chars.next();
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 /// The first lines two texts differ at, without their numbers, and the
@@ -466,17 +452,14 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if said_again(&ours.errors, &theirs.errors, source) {
             return Verdict::Skip("on purpose: an error in a def's value is said once");
         }
-        // The TypeScript compiler knows the range of `x % 8`, and its messages show it
-        let ranged = |errors: &[(String, u32, u32)]| errors.iter().map(|(m, l, c)| (without_ranges(m), *l, *c)).collect::<Vec<_>>();
-        if ours.errors.len() == theirs.errors.len() && ranged(&ours.errors) == ranged(&theirs.errors) && ours.errors == ranged(&ours.errors)
-        {
-            return Verdict::Skip("until range proofs: a message shows a range the TypeScript compiler computed");
-        }
-        // What the TypeScript compiler proves of a ranged integer decides
-        // what both say of one
-        let shows_range = |errors: &[(String, u32, u32)]| errors.iter().any(|(m, _, _)| without_ranges(m) != *m);
-        if shows_range(&ours.errors) || shows_range(&theirs.errors) {
-            return Verdict::Skip("until range proofs: what is said of a ranged integer");
+        // The TypeScript compiler shows the range of a value held in
+        // registers (a typed constant in a tuple, what the branches of an
+        // `if` agree on), and checks against it: not all of those are
+        // computed here. What is said of memory is compared, ranges and all
+        let ranged: Vec<&String> =
+            ours.errors.iter().chain(&theirs.errors).map(|(m, _, _)| m).filter(|m| without_ranges(m) != **m).collect();
+        if !ranged.is_empty() && !ranged.iter().any(|m| of_memory(m)) {
+            return Verdict::Skip("until the ranges of values in registers: what is said of a ranged integer");
         }
         let detail = format!("rust:\n{}ts:\n{}", listed(&ours.errors), listed(&theirs.errors));
         // The first error that is another one, or at another place
@@ -526,12 +509,6 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         // or a global is (a decision): the TypeScript compiler leaves it out
         if source.contains("export \"\" memory") && !other_results {
             return Verdict::Skip("on purpose: a memory exported under the empty name is exported");
-        }
-        // The TypeScript compiler leaves out the cut of a value to 8 or 16
-        // bits where it proves the value in range (crates/tools/differs.txt)
-        let ((plain_a, masks_a), (plain_b, masks_b)) = (without_masks(&a), without_masks(&b));
-        if plain_a == plain_b && masks_a > masks_b && !other_results {
-            return Verdict::Skip("until range proofs: a value proven in range is not cut to its width");
         }
         // The locals of calls put in are numbered in the order the calls
         // are written out (a decision): the TypeScript compiler places a
@@ -634,11 +611,16 @@ pub struct Report {
     pub findings: Vec<Finding>,
 }
 
+/// How many of a hundred written programs are of memory (`memgen`).
+const MEMORY: u32 = 30;
+
 /// Program `index` of a run: written from the seed, or made of a case.
 pub fn program(seed: u64, index: u64, mutants: u32, cases: &[String]) -> (String, String) {
     let mut rng = rng::Rng::of(seed, index);
     if !cases.is_empty() && rng.chance(mutants) {
         (mutate::mutant(&mut rng, cases), format!("seed {seed} program {index}, of a case"))
+    } else if rng.chance(MEMORY) {
+        (memgen::program(&mut rng), format!("seed {seed} program {index}, of memory"))
     } else {
         (gen::program(&mut rng), format!("seed {seed} program {index}"))
     }
