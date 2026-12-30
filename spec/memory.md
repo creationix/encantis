@@ -8369,4 +8369,269 @@ func f(r: *[!]u8, x: u32) -> u32 => ((r + x) as u32) + ((r - r) as u32) + ((x + 
 '+' cannot be applied to u32 and *[!]u8: write the pointer first, p + n
 ```
 
+## The width of a narrow value is a range where it is read
+
+A `u8` or a `u16` is bounded by its width where it is read as an index or a bound, also through a cast to 32 bits. A wider variable that is given it is plain, as is the variable of a loop that counts to it, and a comparison with a cast of it says nothing of the other side alone.
+
+```ents
+func f(p: *[256]u8, b: u8) -> u8 { let i: u32 = b
+  return p[i] }
+```
+
+```errors
+runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents
+func f(p: *[256]u8, b: u8) -> u8 { let i = b
+  return p[i] }
+```
+
+```ents
+func f(p: *[256]u8, b: u8) -> u8 { let i: u32 = b as u32
+  return p[i] }
+```
+
+```errors
+runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents
+func f(p: *[256]u8, q: *[65536]u8, b: u8, w: u16) -> u8 => p[b] + p[b as u32] + q[w] + q[w as u32] + q[b as u32]
+```
+
+```ents
+func f(p: *[256]u8, w: u16, s: i8, x: u32) -> u8 => p[w as u32] + p[s as u32] + p[(x as u8) as u32] + p[x as u8]
+```
+
+```errors
+runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents
+func n(q: u8#4, b: u8, c: u32) -> u16 {
+  let v: u32 = q
+  let w: u32 = q + 1
+  let z: bool = v
+  let y: bool = w
+  let m: u32 = c & 15
+  let x: bool = m
+  let k = c & 15
+  let u: bool = k
+  let h: u32 = b as u32
+  let g: bool = h
+  let e = b as u32
+  let d: bool = e
+  let r: u32 = b
+  let s: bool = r
+  if c < 10 { let o: u32 = c
+    let t: bool = o }
+  return 1
+}
+```
+
+```errors
+cannot assign u32#4 to bool
+cannot assign u32#5 to bool
+cannot assign u32#16 to bool
+cannot assign u32#16 to bool
+cannot assign u32 to bool
+cannot assign u32 to bool
+cannot assign u32 to bool
+cannot assign u32#10 to bool
+```
+
+```ents
+export func n(b: u8) -> u16 {
+  let v: u32 = b * b + b * b
+  return 12:u8 ^ v as u8
+}
+```
+
+```ents
+export func n(b: u8, c: u8#4) -> u16 {
+  let v: u32 = b
+  let w: u32 = c
+  return (12:u8 ^ v as u8) + (12:u8 ^ w as u8)
+}
+```
+
+```ents
+func f(p: *[256]u8, n: u8) -> u32 { let t: u32 = 0
+  for i in n { t += p[i] as u32 }
+  return t }
+```
+
+```errors
+runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents
+func f(p: *[256]u8, n: u8) -> u32 { let t: u32 = 0
+  for i in n { let z: bool = i
+    t += 1 }
+  return t }
+```
+
+```errors
+cannot assign u32 to bool
+```
+
+```ents
+func f(p: *[256]u8, n: u32#200, m: u16) -> u32 { let t: u32 = 0
+  for i in n { t += p[i] as u32 }
+  for i in m & 255 { t += p[i] as u32 }
+  for i in m as u32 { t += p[i] as u32 }
+  return t }
+```
+
+```errors
+runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents
+func f(p: *[256]u8, n: u8, i: u32) -> u32 { if i < n { return p[i] }
+  return 0 }
+```
+
+```ents
+func f(p: *[256]u8, n: u8, i: u32) -> u32 { if i < n as u32 { return p[i] }
+  return 0 }
+```
+
+```errors
+runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents
+func f(p: *[256]u8, n: u8, i: u32) -> u32 { if i <= n { return p[i] }
+  return 0 }
+```
+
+```ents
+type S = (a: u8, n: u32#8)
+func f(p: *[256]u8, q: *[8]u8, s: *S) -> u8 { let i: u32 = s.a
+  let j: u32 = s.n
+  let k = s.a
+  return q[j] + p[k] + p[s.a] + p[i] }
+```
+
+```errors
+runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents
+type S = (a: u8, w: u16, n: u32#8)
+func f(p: *[256]u8, q: *[65536]u8, s: *S, t: S, xs: *[4]u8) -> u8 => p[s.a as u32] + q[s.w as u32] + p[t.a as u32] + p[xs[1] as u32] + p[s.w as u32]
+```
+
+```errors
+runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents
+type S = (a: u8, n: u32#8)
+func f(p: *[256]u8, s: *S, i: u32) -> u32 { if i < s.a { return p[i] }
+  for j in s.a { return p[j] }
+  return 0 }
+```
+
+```errors
+runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents
+func f(p: *[256]u8, b: u8, c: u32) -> u8 {
+  func g() -> u8 { let i: u32 = b
+    return p[i] }
+  func h() -> u8 => p[b] + p[b as u32]
+  return g() + h() }
+```
+
+```errors
+runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents
+func f(p: *[256]u8, b: u8, w: u16) -> u8 { let i: u32 = b
+  let j: u32 = w & 255
+  let k: u16 = b
+  i = b
+  return p[j] + p[k] + p[b] }
+```
+
+```errors
+runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents
+func f(p: *[256]u8, b: u8, c: u8) -> u8 { let i: u32 = b
+  if i < 256 { return p[i] }
+  let j: u32 = c
+  assert j <= 255
+  return p[j] }
+```
+
+```ents
+func f(p: *[256]u8, b: u8) -> u8 { let r = p[..b as u32]
+  let t = p[b as u32..]
+  return r.len as u8 + t.len as u8 }
+```
+
+```ents
+func f(p: *[256]u8, b: (u8, u16), xs: [2]u8) -> u8 { let k: u32 = xs[1]
+  return p[b.0] + p[xs[1]] + p[b.0 as u32] + p[xs[0] as u32] + p[k] }
+```
+
+```errors
+runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents
+global g: u8 = 3
+func f(p: *[256]u8) -> u8 { let i: u32 = g
+  return p[g] + p[g as u32] + p[i] }
+```
+
+```errors
+runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents
+func f(p: *[256]u8, b: u8) -> u8 { let i: u32 = 0
+  i = b
+  let j: u32 = 0
+  j += b
+  return p[i] + p[j] }
+```
+
+```errors
+runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents
+global g: (u8, u16) = (3, 4)
+func f(p: *[256]u8, q: *[65536]u8) -> u8 { let i: u32 = g.0
+  return p[g.0] + p[g.0 as u32] + q[g.1 as u32] + p[g.1 as u32] + p[i] }
+```
+
+```errors
+runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents
+func f(p: *[256]u8, b: u8, c: u16) -> u8 { let i: u32 = b
+  let j: u32 = c & 7
+  let k = i + j
+  return p[i & 255] + p[j] + p[k] }
+```
+
+```errors
+runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
 <!-- spec:end -->

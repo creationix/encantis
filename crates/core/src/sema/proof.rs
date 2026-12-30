@@ -413,7 +413,8 @@ impl<'a> Checker<'a> {
         let ty = value.ty();
         let count = self.types().count(ty) as usize;
         if count == 1 {
-            let most = self.most_of_type(given.unwrap_or(ty));
+            // (the width of a narrow type is no range of the variable)
+            let most = self.most_written(given.unwrap_or(ty));
             let holds = match self.side(value) {
                 Some(Side { id: Some(id), .. }) => id,
                 _ => match self.sum(value).filter(|sum| sum.as_number().is_none()) {
@@ -523,11 +524,49 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The most an index or a bound of a range is by the width of the
+    /// place it reads: a variable, a global or a place in memory of a narrow
+    /// unsigned type that is cast to 32 bits is still at most what its
+    /// width holds, so `p[b as u32]` with a `b: u8` is proven as `p[b]`
+    /// is. A comparison with such a cast teaches nothing of the kind.
+    fn most_before_cast(&self, e: &Expr) -> Option<u64> {
+        fn unknown(mut e: &Expr) -> &Expr {
+            while let ExprKind::Known { of, .. } = &e.kind {
+                e = of;
+            }
+            e
+        }
+        let Ty::Is(ty) = e.ty else { return None };
+        let ExprKind::Convert(_, of) = &unknown(e).kind else { return None };
+        if self.width(ty) != Some(1 << 32) {
+            return None;
+        }
+        let of = unknown(of);
+        let Ty::Is(narrow) = of.ty else { return None };
+        fn place(e: &Expr) -> bool {
+            match &e.kind {
+                ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::At { .. } => true,
+                ExprKind::Part { of, .. } => place(of),
+                _ => false,
+            }
+        }
+        if !place(of) {
+            return None;
+        }
+        let unsigned = self.types().int(narrow).is_some_and(|(_, signed)| !signed);
+        self.width(narrow).filter(|&narrow| unsigned && narrow < 1 << 32).map(|narrow| narrow as u64 - 1)
+    }
+
     /// An expression as a side that is asked of: one that is no unsigned
     /// number is a value of which nothing is known.
     pub(super) fn side_asked(&mut self, e: &Expr) -> Side {
         match self.side(e) {
-            Some(side) => side,
+            Some(mut side) => {
+                if side.number.is_none() {
+                    side.typed = side.typed.into_iter().chain(self.most_before_cast(e)).min();
+                }
+                side
+            }
             None => {
                 let value = self.make();
                 Side { number: None, sum: Sum::value(value), id: Some(value), typed: None }

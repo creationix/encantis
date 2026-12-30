@@ -3531,7 +3531,14 @@ impl<'a> Checker<'a> {
             }
             return self.each_loop((index, value), count, (elem, mutable, len), body, at, out);
         }
-        let of_count = self.side(&count);
+        // (a count of a narrow type is below no number by its width alone:
+        // the loop's variable has the range that the count's type writes)
+        let of_count = self.side(&count).map(|mut side| {
+            if side.number.is_none() {
+                side.typed = self.most_written(ty);
+            }
+            side
+        });
         let shown_count = count.span;
         let name = value.name.as_ref().map_or("_", |n| n.text.as_str());
         // A count is a number, or a bool, which is none

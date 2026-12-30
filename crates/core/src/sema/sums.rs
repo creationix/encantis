@@ -136,8 +136,11 @@ pub struct Sums {
     data: HashMap<DataId, Value>,
     /// The number of each pair of sums that a comparison was of
     pairs: HashMap<(Value, Value), u32>,
-    /// What a value is at most whatever path was taken: by the type of the
-    /// place it is read from
+    /// What a value is at most whatever path was taken: by the range that
+    /// the type of the place it is read from writes (`u32#8`). The width
+    /// of a narrow type is none: it bounds a read of the place where the
+    /// read is asked of (`Side::typed`), and not a variable that is given
+    /// the value
     typed: HashMap<Value, u64>,
 }
 
@@ -255,6 +258,13 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The most a value of an unsigned type is by the range the type
+    /// writes: none for a plain type, however narrow.
+    pub(super) fn most_written(&self, ty: TyId) -> Option<u64> {
+        self.width(ty)?;
+        self.types().bound(ty).map(|bound| bound - 1)
+    }
+
     /// The value a register holds that an expression reads, where it reads
     /// one: a variable, or a part of one held in registers.
     pub(super) fn value_read(&mut self, read: &Expr) -> Option<Value> {
@@ -262,7 +272,7 @@ impl<'a> Checker<'a> {
         let register = self.register(local, index);
         let value = self.state.as_ref()?.facts.value(register);
         // (every value the register holds is one of its declared type)
-        if let Some(most) = self.declared(read).and_then(|ty| self.most_of_type(ty)) {
+        if let Some(most) = self.declared(read).and_then(|ty| self.most_written(ty)) {
             self.sums.typed_most(value, most);
         }
         Some(value)
@@ -319,7 +329,7 @@ impl<'a> Checker<'a> {
                     }
                 };
                 // (memory is typed, so a range in it holds)
-                if let Some(most) = self.most_of_type(ty) {
+                if let Some(most) = self.most_written(ty) {
                     self.sums.typed_most(value, most);
                 }
                 Some(Sum::value(value))
