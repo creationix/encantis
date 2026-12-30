@@ -2190,4 +2190,34 @@ test "returned from inside the value" {
 }
 ```
 
+So are those of the range that a copy goes to, whose value may assign the slice it is of or a bound of it.
+
+```ents
+data mem = mut [0:u8; 16]
+func ini() { for i in 16 { mem[i] = (i % 10) as u8 } }
+func shown() -> u32 {
+  let r: u32 = 0
+  for v in mem[0..6] { r = r * 10 + v }
+  return r
+}
+func a_slice(b: u32, c: bool) -> u32 {
+  let xs: []mut u8 = mem[0..6]
+  let n = xs.len - b
+  xs[b..] = (if c { xs = mem[12..13]  mem } else { mem })[10..10 + n]
+  return shown()
+}
+func a_bound(b: u32, c: bool) -> u32 {
+  let e: u32 = 6
+  let xs: []mut u8 = mem
+  xs[b..e] = (if c { e = 1  mem } else { mem })[10..14]
+  return shown()
+}
+test "a copy goes to the range that was computed" {
+  ini()
+  assert a_slice(2, true) == 10123
+  ini()
+  assert a_bound(2, true) == 10123
+}
+```
+
 <!-- spec:end -->

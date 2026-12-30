@@ -3863,6 +3863,41 @@ func b(x: u32, y: u32) -> u8 {
 runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'x' and '(if c { x += 1  buf } else { buf })[..12].len' were compared, but 'x' is assigned on line 3: compare them again before this index
 ```
 
+## A value read whole is what it was
+
+A struct or an array that is read whole is read in each of its parts, as memory was then. What writes the place after it, in the same expression, writes another value.
+
+```ents
+data buf = mut [0:u8; 12]
+data at = mut (a: 3:u32, b: 3:u32)
+func put(v: u32) -> u32 { at.a = v  return 1 }
+func a_tuple(y: u32) -> u8 {
+  let t = (at.*, put(y))
+  return if t.0.a < 12 { buf[at.a] } else { 0 }
+}
+func an_array(y: u32, c: bool) -> u8 {
+  let t = [at.*, if c {
+    at.a = y
+    (1, 2)
+  } else { (3, 4) }]
+  return if t[0].a < 12 { buf[at.a] } else { 0 }
+}
+func the_other_way(y: u32, c: bool) -> u8 {
+  at.a = y
+  let t = [at.*, if c {
+    at.a = 3
+    (1, 2)
+  } else { (3, 4) }]
+  return if at.a < 12 { buf[t[0].a] } else { 0 }
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
 ## A deferred call at each way out
 
 A deferred call has run wherever its block is left, by its end, a `break`, a `continue` or a `return`, and what it writes is written there, a part of a variable as well as all of it.
@@ -4936,6 +4971,26 @@ func f(x: u32) -> u8 {
 test "below what its type holds" { assert f(11) == 0 }
 ```
 
+A path in the call that ends in a trap is none that goes on, and what the call writes on it is written there all the same: as far as the block around it goes, the call may write whatever is in it.
+
+```ents
+func id(v: u32) -> u32 => v
+func a(t: u32, s: u32) -> u32 {
+  loop {
+    defer id(if s == 12 { 3 } else { t = 12  unreachable })
+    return 5 when s == 12
+  }
+}
+func b(t: u32, s: u32) -> u32 {
+  for i in 3 {
+    defer id(if s == 12 { 3 } else { t = 12  assert false  4 })
+    return 5 when s == 12
+  }
+  return t
+}
+test "a write before a trap, in a deferred call of a loop" { assert a(1, 12) == 5 && b(1, 12) == 5 }
+```
+
 ## A way out from inside a value
 
 A value of several registers may be assigned part by part. Where a later part leaves the statement, by a `break`, a `continue` or a `return`, the parts before it may have been assigned or not, so what was known of any of them ends there.
@@ -5092,6 +5147,48 @@ test "what it was before" {
   assert registers(5) == 5 && stored(6, place) == 6 && read(7, place) == 7
   assert deferred(true, 8) == 2000 && seen == 8
 }
+```
+
+A `continue` in the value goes back with the pattern set in part, so a loop knows nothing of its variables, and a loop that comes to no index is as good as any.
+
+```ents
+data buf = mut [0:u8; 12]
+func f(x: u32, c: bool) -> u32 {
+  let (z, r) = (0:u32, 0:u32)
+  assert x < 12
+  for i in 3 {
+    r += buf[x]
+    (x, z) = (2000, if c { continue } else { 5 })
+    return z + r
+  }
+  return r
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'x' and '12' were compared, but the loop on line 5 assigns 'x': compare them again before this index
+```
+
+```ents
+func f(x: u32, c: bool) -> u32 {
+  let z: u32 = 0
+  for i in 3 {
+    (x, z) = (2000, if c { continue } else { 5 })
+    return z
+  }
+  return 7
+}
+func g(x: u32, c: bool) -> u32 {
+  let z: u32 = 0
+  for i in 3 {
+    loop {
+      (x, z) = (2000, if c { break } else { 5 })
+      return z
+    }
+  }
+  return 7
+}
+test "a pattern set in part" { assert f(1, false) == 5 && f(1, true) == 7 && g(1, false) == 5 && g(1, true) == 7 }
 ```
 
 ## A number that comes of floats

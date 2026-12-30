@@ -1992,7 +1992,7 @@ impl<'a> Checker<'a> {
         let (place, own) = (*place, *own);
         match (&mut value.kind, &agreed.kind) {
             (ExprKind::Const(Const::Float(number)), ExprKind::Const(Const::Float(_))) if own == TyId::F32 => {
-                *number = super::consts::Float::computed(super::consts::widen_f32(number.to_f32()));
+                *number = super::consts::Float::exact(super::consts::widen_f32(number.to_f32()));
             }
             // (one with no type of its own agreed on one: it is chosen in
             // that, and widened)

@@ -591,7 +591,7 @@ impl<'a> Checker<'a> {
                     if *types.kind(want) != TyKind::F32 || !f.value.is_finite() {
                         true
                     } else if self.exact || (!branches && (operation || f.text.is_none())) {
-                        consts::float_fits(types, &Float::computed(f.value), want)
+                        consts::float_fits(types, &Float::exact(f.value), want)
                     } else if f.text.is_some() {
                         f.to_f32().is_finite()
                     } else {
@@ -693,7 +693,7 @@ impl<'a> Checker<'a> {
         let ok = match &mut value.kind {
             ExprKind::Const(c) => {
                 if let (Const::Float(f), TyKind::F32) = (&*c, self.types().kind(ty)) {
-                    *c = Const::Float(Float::computed(consts::widen_f32(f.to_f32())));
+                    *c = Const::Float(Float::exact(consts::widen_f32(f.to_f32())));
                 }
                 true
             }
@@ -859,15 +859,22 @@ impl<'a> Checker<'a> {
             let of_floats = self.types().is_int(ty) && self.types().is_float(value.ty());
             Some((self.constant_value(&value).filter(|_| of_floats)?, true))
         });
+        // (but for the bits of a NaN, which WebAssembly leaves open of one
+        // that is computed: they are written as the number they are, so
+        // that it is the one that runs. Where something has to run for
+        // them, no number is known)
+        let any = how == Conversion::Bits && matches!(&number, Some((Const::Float(f), _)) if f.value.is_nan());
         let converted = number.and_then(|(number, idle)| Some((self.convert_const(how, &number, value.ty(), ty)?, idle)));
         match converted {
-            Some((number, _)) if matches!(value.kind, ExprKind::Const(_)) => Expr { kind: ExprKind::Const(number), ty: is(ty), span },
-            Some((number, idle)) => {
+            Some((number, idle)) if matches!(value.kind, ExprKind::Const(_)) || any && idle => {
+                Expr { kind: ExprKind::Const(number), ty: is(ty), span }
+            }
+            Some((number, idle)) if !any => {
                 let placed = value.placed();
                 let of = Expr { kind: ExprKind::Convert(how, Box::new(value)), ty: is(ty), span };
                 Expr { kind: ExprKind::Known { number, idle, placed, of: Box::new(of) }, ty: is(ty), span }
             }
-            None => Expr { kind: ExprKind::Convert(how, Box::new(value)), ty: is(ty), span },
+            _ => Expr { kind: ExprKind::Convert(how, Box::new(value)), ty: is(ty), span },
         }
     }
 
@@ -934,12 +941,12 @@ impl<'a> Checker<'a> {
             (Conversion::Widen | Conversion::Convert, Const::Float(f)) if types.is_float(to) => {
                 // (what is an f64 already is rounded from that, not from
                 // the decimal it was written with)
-                let value = match (single(to), single(from)) {
-                    (true, true) => consts::widen_f32(f.to_f32()),
-                    (true, false) => consts::widen_f32(consts::narrow_f64(f.value)),
-                    (false, _) => f.value,
-                };
-                Some(Const::Float(Float::computed(value)))
+                Some(Const::Float(match (single(to), single(from)) {
+                    (true, true) => Float::exact(consts::widen_f32(f.to_f32())),
+                    (true, false) => Float::computed(consts::widen_f32(consts::narrow_f64(f.value))),
+                    (false, true) => Float::computed(f.value),
+                    (false, false) => Float::exact(f.value),
+                }))
             }
             (Conversion::Bits, Const::Float(f)) => Some(Const::Int(if types.int(to).is_some_and(|(bits, _)| bits == 32) {
                 let bits = f.to_f32().to_bits();
@@ -959,7 +966,7 @@ impl<'a> Checker<'a> {
             (Conversion::Bits, Const::Int(v)) => {
                 let bits = consts::low_bits(v);
                 let value = if single(to) { consts::widen_f32(f32::from_bits(bits as u32)) } else { f64::from_bits(bits) };
-                Some(Const::Float(Float::computed(value)))
+                Some(Const::Float(Float::exact(value)))
             }
             // A float to an integer: truncated, in the register of the
             // type, and a narrow one keeps its low bits. What that register
@@ -1108,23 +1115,28 @@ impl<'a> Checker<'a> {
                 picks = true;
                 match first {
                     Const::Int(x) => Some(self.int_result(x.abs(), ty, "abs")),
-                    Const::Float(x) => Some(Ok(Const::Float(Float::computed(x.value.abs())))),
+                    Const::Float(x) => Some(Ok(Const::Float(Float::exact(x.value.abs())))),
                     Const::Bool(_) => None,
                 }
             }
             ExprKind::Builtin(Builtin::Copysign, _) => {
                 picks = true;
                 match (first, second) {
-                    (Const::Float(x), Some(Const::Float(y))) => Some(Ok(Const::Float(Float::computed(x.value.copysign(y.value))))),
+                    (Const::Float(x), Some(Const::Float(y))) => Some(Ok(Const::Float(Float::exact(x.value.copysign(y.value))))),
                     _ => None,
                 }
             }
             _ => None,
         };
+        // (the sign of a NaN is no engine's to give, as its other bits are
+        // not: see `convert`)
+        let any =
+            matches!(value.kind, ExprKind::Builtin(Builtin::Copysign, _)) && matches!(second, Some(Const::Float(f)) if f.value.is_nan());
         match folded {
             None => true,
+            Some(Ok(_)) if any && !idle => true,
             Some(Ok(c)) => {
-                if plain || (picks && idle && !placed) {
+                if plain || (picks && idle && (any || !placed)) {
                     value.kind = ExprKind::Const(c);
                 } else {
                     let span = value.span;
@@ -1825,7 +1837,7 @@ impl<'a> Checker<'a> {
                     if matches!(ty, Ty::Lit(_)) {
                         // (of one in parentheses, it is computed)
                         let written = self.source.as_bytes().get(a.span.start as usize) != Some(&b'(');
-                        let float = if written { negated(f) } else { Float::computed(-f.value) };
+                        let float = if written { negated(f) } else { Float::exact(-f.value) };
                         return Expr { kind: ExprKind::Const(Const::Float(float.clone())), ty: Ty::Lit(LitSet::Floats(vec![float])), span };
                     }
                 }
@@ -3145,7 +3157,7 @@ impl<'a> Checker<'a> {
         }
         let set = match sets {
             [LitSet::Ints(xs)] => LitSet::Ints(dedup(xs.iter().map(|x| x.abs()))),
-            [LitSet::Floats(xs)] => LitSet::Floats(dedup(xs.iter().map(|x| Float::computed(x.value.abs())))),
+            [LitSet::Floats(xs)] => LitSet::Floats(dedup(xs.iter().map(|x| Float::exact(x.value.abs())))),
             [LitSet::Ints(xs), LitSet::Ints(ys)] => {
                 let pick = |x: &BigInt, y: &BigInt| if (builtin == Builtin::Min) == (x < y) { x.clone() } else { y.clone() };
                 LitSet::Ints(dedup(xs.iter().flat_map(|x| ys.iter().map(move |y| pick(x, y)))))
@@ -3202,19 +3214,19 @@ impl<'a> Checker<'a> {
     ) -> Expr {
         // (a branch that ends gives its value, reached or not)
         self.goes_on();
-        let mut out: Vec<(Expr, hir::Block, bool)> = Vec::new();
+        let mut out: Vec<(Expr, hir::Block, Arrives)> = Vec::new();
         let mut after: Assigned = None;
         for branch in branches {
             let (cond, when_true, when_false) = self.condition(&branch.cond);
             self.state = when_true;
             let block = self.value_block(branch.block, else_block.is_some(), layout);
-            let completes = self.completes(&block);
+            let ends = self.ends(&block);
             after = {
                 let here = self.state.take();
                 self.join(after, here)
             };
             self.state = when_false;
-            out.push((cond, block, completes));
+            out.push((cond, block, ends));
         }
         let Some(else_block) = else_block else {
             // With no else there is no value: the type is ()
@@ -3226,22 +3238,20 @@ impl<'a> Checker<'a> {
             return Expr { kind: ExprKind::If { branches, otherwise: None, arrives: Arrives::Value }, ty: is(TyId::UNIT), span };
         };
         let otherwise = self.value_block(else_block, true, layout);
-        let else_completes = self.completes(&otherwise);
+        let else_ends = self.ends(&otherwise);
         self.state = {
             let here = self.state.take();
             self.join(after, here)
         };
-        out.push((Expr::error(span), otherwise, else_completes));
+        out.push((Expr::error(span), otherwise, else_ends));
 
         // A branch that reaches its end with no value: the `if` has none,
         // and what the others give is dropped
         // (a value of no type is none: an `if` with no else)
-        let arrives = match out.iter().any(|(.., completes)| *completes) {
-            true => Arrives::Value,
-            false if self.state.is_some() => Arrives::Trap,
-            false => Arrives::Nothing,
-        };
-        let unit = out.iter().any(|(_, block, completes)| *completes && block.value.as_ref().is_none_or(|v| v.ty == is(TyId::UNIT)));
+        let any = |what: Arrives| out.iter().any(|(.., ends)| *ends == what);
+        let arrives = [Arrives::Value, Arrives::Trap].into_iter().find(|&what| any(what)).unwrap_or(Arrives::Nothing);
+        let unit =
+            out.iter().any(|(_, block, ends)| *ends == Arrives::Value && block.value.as_ref().is_none_or(|v| v.ty == is(TyId::UNIT)));
         let ty = if unit {
             for (_, block, _) in out.iter_mut() {
                 if let Some(value) = block.value.take() {
@@ -3252,11 +3262,17 @@ impl<'a> Checker<'a> {
             is(TyId::UNIT)
         } else {
             // What follows a way out of a branch is never its value: it is
-            // a statement there, which control does not reach. An `if` that
-            // traps is the value of its branch, with none to give
-            for (_, block, completes) in out.iter_mut() {
-                if !*completes {
-                    if let Some(value) = block.value.take_if(|value| !unsettled(value) || arrives == Arrives::Trap && !inner) {
+            // a statement there, which control does not reach, and it takes
+            // no type from what the others give. An `if` that traps is the
+            // value of its branch, with none to give
+            for (_, block, ends) in out.iter_mut() {
+                let none = match ends {
+                    Arrives::Value => false,
+                    Arrives::Nothing => true,
+                    Arrives::Trap => arrives == Arrives::Trap && !inner,
+                };
+                if *ends != Arrives::Value {
+                    if let Some(value) = block.value.take_if(|value| none || !unsettled(value)) {
                         let value = self.dropped(*value);
                         block.stmts.push(Stmt::Expr(value));
                     }
@@ -3265,8 +3281,8 @@ impl<'a> Checker<'a> {
             // The set: the values of the branches control reaches the end
             // of, and for one that is an `if` the values of its branches
             let mut members: Vec<&mut Expr> = Vec::new();
-            for (_, block, completes) in out.iter_mut() {
-                if let (true, Some(value)) = (*completes, block.value.as_deref_mut()) {
+            for (_, block, ends) in out.iter_mut() {
+                if let (Arrives::Value, Some(value)) = (*ends, block.value.as_deref_mut()) {
                     branch_members(value, &mut members);
                 }
             }
@@ -3297,13 +3313,17 @@ impl<'a> Checker<'a> {
         Expr { kind: ExprKind::If { branches, otherwise: Some(otherwise), arrives }, ty, span }
     }
 
-    /// Whether control reaches the end of a branch that was just checked,
-    /// as its value is asked for there. One that traps gives its value all
-    /// the same, and where it has none, or one that is an `if` none of
-    /// whose branches gives one, the trap stands in for it.
-    fn completes(&self, block: &hir::Block) -> bool {
+    /// What comes to the end of a branch that was just checked, as its
+    /// value is asked for there. One that traps gives its value all the
+    /// same, and where it has none, or one that is an `if` none of whose
+    /// branches gives one, the trap stands in for it.
+    fn ends(&self, block: &hir::Block) -> Arrives {
         let gives = |value: &Expr| !matches!(value.kind, ExprKind::If { arrives: Arrives::Trap | Arrives::Nothing, .. });
-        self.state.as_ref().is_some_and(|state| !state.trapped || block.value.as_deref().is_some_and(gives))
+        match &self.state {
+            None => Arrives::Nothing,
+            Some(state) if state.trapped && !block.value.as_deref().is_some_and(gives) => Arrives::Trap,
+            Some(_) => Arrives::Value,
+        }
     }
 
     /// A branch's value that is no value after all, as a statement. Of an

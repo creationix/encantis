@@ -1237,7 +1237,7 @@ func e7() -> u64 {
 func f5() {
   0b100 * (-2147483649 * 1:i32)
 }
---- p-nan-payload
+--- p-nan-payload on purpose: a NaN that the compiler computes is the canonical one (#938)
 func f10() -> i16 {
   if 1.0 > max((-11:i64) asbits f64, 1.0) { }
   return 1
@@ -1290,11 +1290,11 @@ func f(a: i8, b: i8) -> i32 => ((a * b) as i8) as i32
 func f(a: u8, b: u8) -> u8 => ((a + b) to u8) / 2
 --- p-same-cast-ranged
 func f(a: u8, b: u8) -> u8 => ((a + b) as u8#200) / 2
---- p-nan-min
+--- p-nan-min on purpose: a NaN that the compiler computes is the canonical one (#938)
 func f() -> f64 => min(1.0, (-11:i64) asbits f64)
---- p-nan-both
+--- p-nan-both on purpose: a NaN that the compiler computes is the canonical one (#938)
 func f() -> f64 => max((-11:i64) asbits f64, (-12:i64) asbits f64)
---- p-nan-f32
+--- p-nan-f32 on purpose: a NaN that the compiler computes is the canonical one (#938)
 func f() -> f32 => max((-11:i32) asbits f32, 1.0)
 --- p-within-const-1
 func f() -> u8 => (300.5:f64) within u8

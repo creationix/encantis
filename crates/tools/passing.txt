@@ -1752,6 +1752,7 @@ spec/memory.md ff18497dca39d31a
 spec/memory.md ff6d599cad36f656
 spec/memory.md ff90c93ec1939d1f
 spec/memory.md fffb6216da1e39b6
+spec/ranges.md 019ef89883b57b1a
 spec/ranges.md 024c30d12060995f
 spec/ranges.md 03469dc7a8e8a38c
 spec/ranges.md 03b95bcb3dde0666
@@ -1824,6 +1825,7 @@ spec/ranges.md 4270c9d3b8c14513
 spec/ranges.md 42b6cd8aa7192b0f
 spec/ranges.md 44384e853043ccc7
 spec/ranges.md 445f42b609934721
+spec/ranges.md 469cc3bcb347061b
 spec/ranges.md 46b2fd8a10237297
 spec/ranges.md 46ee0957c8c81563
 spec/ranges.md 4758dc51cb464e18
@@ -1833,6 +1835,7 @@ spec/ranges.md 4cbe78766063663b
 spec/ranges.md 4cd84de6c96bcd09
 spec/ranges.md 4daa0d51bc11ada8
 spec/ranges.md 4dc6e7a62bb29fa4
+spec/ranges.md 4ea450397827b434
 spec/ranges.md 4ff83a699e7fcf37
 spec/ranges.md 501a793c95387f39
 spec/ranges.md 50b72898e18b8717
@@ -1919,6 +1922,7 @@ spec/ranges.md a5b3807ff78ef4a9
 spec/ranges.md a660c766ac0e6ada
 spec/ranges.md a9010d67be27cf26
 spec/ranges.md ab8ab29cd7d38a9f
+spec/ranges.md ac022d0fa386c974
 spec/ranges.md ac3c0075fb902ea9
 spec/ranges.md aceabc844ddb125d
 spec/ranges.md ad148f44043aecab
@@ -2218,6 +2222,7 @@ spec/scalars.md 3ce7dea96d89c491
 spec/scalars.md 3d22edac585387bd
 spec/scalars.md 3d53cc3d7f6feb44
 spec/scalars.md 3db172a5d13d2d77
+spec/scalars.md 3dbc1921a8ad5168
 spec/scalars.md 3dd3d709e187e759
 spec/scalars.md 3dd523061671e25d
 spec/scalars.md 3e04280ba3cf11fb
@@ -2239,6 +2244,7 @@ spec/scalars.md 41310834f9711794
 spec/scalars.md 4139bd56a6c93d51
 spec/scalars.md 4168fa58592ffa65
 spec/scalars.md 417009bebf13696b
+spec/scalars.md 41c867d97d378d48
 spec/scalars.md 41e5712ae0b80875
 spec/scalars.md 420a31f7a67629c7
 spec/scalars.md 426c9265d468c2a4
@@ -2330,6 +2336,7 @@ spec/scalars.md 59124f5bbaf3e493
 spec/scalars.md 59197e2f0362ee4b
 spec/scalars.md 592c393b47e3cd64
 spec/scalars.md 593345190a86491a
+spec/scalars.md 596938328b654044
 spec/scalars.md 596a06c7ce3d8b2e
 spec/scalars.md 59d4d9d0be033104
 spec/scalars.md 59e29ce7fd9539f8
@@ -2588,6 +2595,7 @@ spec/scalars.md ac7d27b99525736e
 spec/scalars.md aca667e34d303e1e
 spec/scalars.md ad53e3908c488c7f
 spec/scalars.md ad80e70d6d91000c
+spec/scalars.md adb4a3e574c55a0c
 spec/scalars.md aded7335e75c46ac
 spec/scalars.md ae5524d6eeb3547f
 spec/scalars.md ae5d7d29356bd433
@@ -2655,6 +2663,7 @@ spec/scalars.md c4adb30399c82bc5
 spec/scalars.md c4c1b320ff58860c
 spec/scalars.md c55ed69b59314b0b
 spec/scalars.md c5c534cab9cf4ce7
+spec/scalars.md c5de9a2f2945dbb1
 spec/scalars.md c5ec7755e0d5bb12
 spec/scalars.md c6069240509195fc
 spec/scalars.md c60a661364348ca6
@@ -2975,6 +2984,7 @@ spec/slices.md cd623097eaee3c7f
 spec/slices.md cff40d7494759f95
 spec/slices.md d02fbf3d3b921700
 spec/slices.md d24ccf28f86a3a98
+spec/slices.md d2df6eedb9da2343
 spec/slices.md da3110d7cdcbbddb
 spec/slices.md dd69c15d934beaf8
 spec/slices.md de979e527cbb35b8

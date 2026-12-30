@@ -539,18 +539,26 @@ impl<'c, 'a> Scan<'c, 'a> {
         from
     }
 
-    /// All that the body of a function writes. A `return` in it goes back
-    /// to what called it, and a loop of it is no loop around it.
-    fn body(&mut self, body: &'a Body) -> Written {
+    /// All that a part of the code writes that runs somewhere else than it
+    /// stands. A `return` in it goes back to what called it, and a loop of
+    /// it is no loop around it.
+    fn whole(&mut self, part: impl FnOnce(&mut Self)) -> Written {
         use std::mem::{replace, take};
         let around = (replace(&mut self.all, true), take(&mut self.around), take(&mut self.settings), take(&mut self.out));
-        match body {
-            Body::Block(block) => self.block(*block, BACK),
-            Body::Arrow(value) => self.expr(*value, BACK),
-        };
+        part(self);
         let own = self.said();
         (self.all, self.around, self.settings, self.out) = around;
         own
+    }
+
+    /// All that the body of a function writes.
+    fn body(&mut self, body: &'a Body) -> Written {
+        self.whole(|scan| {
+            match body {
+                Body::Block(block) => scan.block(*block, BACK),
+                Body::Arrow(value) => scan.expr(*value, BACK),
+            };
+        })
     }
 
     /// The nested functions that statements declare are seen from here on,
@@ -698,7 +706,17 @@ impl<'c, 'a> Scan<'c, 'a> {
                 self.expr(*e, if never { NOWHERE } else { after })
             }
             StmtKind::Expr(e) if self.traps(*e) => NOWHERE,
-            StmtKind::Defer(e) | StmtKind::Expr(e) => self.expr(*e, after),
+            // (a deferred call runs where its block is left, and nothing
+            // that ends a path in it is on the way to there: what it writes
+            // is all that it writes, as of a nested function)
+            StmtKind::Defer(e) => {
+                let own = self.whole(|scan| {
+                    scan.expr(*e, BACK);
+                });
+                self.adds(&own, after);
+                after
+            }
+            StmtKind::Expr(e) => self.expr(*e, after),
             StmtKind::PatternAssign { pattern, value } => {
                 self.pattern(pattern, after);
                 let (start, left) = self.setting(*value, after);
@@ -1412,6 +1430,9 @@ impl<'a> Checker<'a> {
             });
         let reached = self.state.as_ref().filter(|state| state.reached());
         let held = reached.map(|state| state.facts.held());
+        // (each way out writes what was said, `runs`, so a write that was
+        // not said is one that nothing would know of: this guards the scan
+        // as the other confirmations do, and of a right one finds nothing)
         if held.is_some() && !said {
             self.unexpected();
         }
@@ -1582,6 +1603,20 @@ export {f}
             "func f(x: u32, c: bool) { assert x < 12  defer min(buf[x], 1)  if c { x = 2000  return }  seen = 1 }",
             "func f(x: u32) { assert x < 12  do { defer min(buf[x], 1)  if x > 1 { x = 2000  break }  seen = 2 } }",
             "func f() { assert cur.at < 12  defer min(buf[cur.at], 1)  cur.at = 2000 }",
+            // (a way out of a value, whose target may be written there)
+            "func f(x: u32, c: bool) { let p = P(x, 1)  assert p.a < 12
+               do { defer min(buf[p.a], 1)  p = P(2000, if c { break } else { return }) } }",
+        ]);
+    }
+
+    /// What a deferred call writes is written at each way out by what the
+    /// scan said of it, so it is held to that where the call has been
+    /// checked.
+    #[test]
+    fn what_a_deferred_call_writes_is_found_out_where_it_is_deferred() {
+        found_out(&[
+            "func f(x: u32) { assert x < 12  do { defer min((if x > 0 { x = 2000  1:u32 } else { 2 }), 1) }  keep(buf[x]) }",
+            "func f() { assert cur.at < 12  do { defer min((if seen > 0 { cur.at = 2000  1:u32 } else { 2 }), 1) }  keep(buf[cur.at]) }",
         ]);
     }
 

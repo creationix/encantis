@@ -186,7 +186,7 @@ impl Live {
     fn left(&self) -> u64 {
         const MOST: usize = 1 << 20;
         let bytes = self.memory.map_or(&[][..], |memory| memory.data(&self.store));
-        let words = bytes[..bytes.len().min(MOST)].chunks_exact(8).map(|word| u64::from_le_bytes(word.try_into().expect("8 bytes")));
+        let words = bytes[..bytes.len().min(MOST)].as_chunks::<8>().0.iter().map(|&word| u64::from_le_bytes(word));
         words.fold(0, |sum, word| (sum ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(23))
     }
 }
