@@ -3592,6 +3592,40 @@ runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if 
 runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
+An element that always leaves is computed no times either, so what comes after the array runs, and a loop around it goes on.
+
+```ents
+global writes: u32 = 0
+func f(x: u32) -> u32 {
+  let total: u32 = 0
+  for i in 3 {
+    total += 1
+    let v = [(if x == 0 { return total } else { return total }); 0]
+  }
+  return 100 + total
+}
+func g(x: u32) -> u32 {
+  let total: u32 = 0
+  while total < 5 {
+    total += 1
+    let v: *[0]u32 = &[(if x == 0 { break } else { writes += 1  return 0 }); 0]
+  }
+  return 100 + total
+}
+func h(x: u32) -> u32 {
+  let total: u32 = 0
+  while total < 5 {
+    total += 1
+    let v = [(if x == 0 { break } else { writes += 1  return total }); 2]
+  }
+  return 100 + total
+}
+test "what follows the array is reached" {
+  assert f(1) == 103 && g(1) == 105 && writes == 0
+  assert h(0) == 101 && h(1) == 1 && writes == 1
+}
+```
+
 ## What a pass of a loop writes
 
 A write in a branch ends what was known for the next pass unless the branch leaves the loop for good, whichever way it goes: a `break` of a `do` or of a loop inside the branch, or around it, goes on in the loop, and so does a `continue` with a label.

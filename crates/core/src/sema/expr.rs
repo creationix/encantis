@@ -269,6 +269,12 @@ impl<'a> Checker<'a> {
                     return value;
                 }
                 self.took += 1;
+                // (of an `if` whose branches all leave no value arrives: it
+                // stands where one of any type is wanted)
+                if have == TyId::UNIT && self.leaves_always(&value) {
+                    value.ty = is(want);
+                    return value;
+                }
                 let have = self.type_read(have, Some(&value));
                 value.ty = is(have);
                 self.cells_met(&value);
@@ -3250,6 +3256,9 @@ impl<'a> Checker<'a> {
                 return Expr::error(span);
             }
             if members.is_empty() {
+                if let Some((first, ..)) = out.first() {
+                    self.left_always.insert((first.span.start, first.span.end));
+                }
                 is(TyId::UNIT)
             } else if inner {
                 // (the `if` this one is a branch of holds them to a type)
@@ -3271,6 +3280,12 @@ impl<'a> Checker<'a> {
         let (_, otherwise, _) = out.pop().unwrap();
         let branches = out.into_iter().map(|(cond, block, _)| (cond, block)).collect();
         Expr { kind: ExprKind::If { branches, otherwise: Some(otherwise) }, ty, span }
+    }
+
+    /// Whether a value is an `if` whose branches all leave.
+    fn leaves_always(&self, value: &Expr) -> bool {
+        let ExprKind::If { branches, otherwise: Some(_) } = &value.kind else { return false };
+        branches.first().is_some_and(|(cond, _)| self.left_always.contains(&(cond.span.start, cond.span.end)))
     }
 
     /// A branch's value that is no value after all, as a statement. Of an

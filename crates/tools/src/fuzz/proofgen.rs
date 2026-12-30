@@ -361,13 +361,21 @@ impl Gen<'_> {
         let name = self.name("l");
         let (a, b) = (self.element(), self.element());
         let n = self.rng.below(4);
+        // (one that is computed no times may leave whichever way it goes:
+        // what comes after the repeat is reached all the same)
+        let each = if n == 0 && self.rng.chance(50) {
+            let (test, one, other) = (self.element(), self.leave(), self.leave());
+            format!("(if {test} > 0 {{ {one} }} else {{ {other} }})")
+        } else {
+            a.clone()
+        };
         let text = match self.rng.weighted(&[2, 2, 2, 3, 3, 3, 2, 2, 2, 2, 1, 2]) {
             0 => format!("let {name}: *[2]u32 = &[{a}, {b}]"),
             1 => format!("let {name}: *(u32, u32) = &({a}, {b})"),
             2 => format!("let {name} = &[{a}, {b}]"),
-            3 => format!("let {name}: *[{n}]u32 = &[{a}; {n}]"),
-            4 => format!("let {name}: []u32 = &[{a}; {n}]"),
-            5 => format!("let {name}: [{n}]u32 = [{a}; {n}]"),
+            3 => format!("let {name}: *[{n}]u32 = &[{each}; {n}]"),
+            4 => format!("let {name}: []u32 = &[{each}; {n}]"),
+            5 => format!("let {name}: [{n}]u32 = [{each}; {n}]"),
             6 => format!("let {name}: *[2]P = &[({a}, 1), both({b}, 1)]"),
             7 => format!("let {name}: *[2]P = &[both({a}, 1), (1, {b})]"),
             8 => format!("let {name} = L(&[{a}, {b}], 5)"),

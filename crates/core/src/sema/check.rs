@@ -488,6 +488,9 @@ pub(super) struct Checker<'a> {
     /// The type of its own that a member of a set had, or a part of one,
     /// before it was given the one that the set agreed on, by where it is
     pub own_types: HashMap<Span, TyId>,
+    /// The `if`s with a value whose branches all leave, each by where its
+    /// first condition is
+    pub left_always: HashSet<(u32, u32)>,
     /// Whether what is given a type is given it by a set
     pub noting_own: bool,
     /// Whether one of those was given another type than its own
@@ -782,6 +785,7 @@ impl<'a> Checker<'a> {
             cast_as: None,
             met_first: HashMap::new(),
             own_types: HashMap::new(),
+            left_always: HashSet::new(),
             noting_own: false,
             noted_other: false,
             measured: HashSet::new(),

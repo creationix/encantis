@@ -2276,7 +2276,8 @@ impl<'a> Checker<'a> {
     /// any other value its own.
     pub(super) fn branches_shown(&self, value: &Expr, shown: &mut Vec<String>) {
         match &value.kind {
-            ExprKind::If { branches, otherwise } => {
+            // (one with no value is a `()`)
+            ExprKind::If { branches, otherwise } if value.ty != is(TyId::UNIT) => {
                 let blocks = branches.iter().map(|(_, block)| block).chain(otherwise.iter());
                 for value in blocks.filter_map(|block| block.value.as_deref()) {
                     self.branches_shown(value, shown);

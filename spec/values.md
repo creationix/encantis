@@ -14306,4 +14306,56 @@ func f() -> u8 => (g.len, 8:u8).1 * 255
 2040 does not fit u8: a constant does not wrap. To wrap, write 248:u8
 ```
 
+## A choice whose branches all leave
+
+An `if` whose branches all leave gives no value and never ends, so it stands wherever a value of any type is wanted. One that can end with no value is a `()`, which no place takes.
+
+```ents
+type P = (a: u32, b: u64)
+global writes: u32 = 0
+func one(x: u32) -> u32 {
+  let v: u32 = (if x == 0 { return 1 } else { return 2 })
+  return v
+}
+func two(x: u32) -> u32 {
+  let v: P = (a: (if x == 0 { return 1 } else { if x == 1 { return 2 } else { unreachable } }), b: 2)
+  return v.a
+}
+func three(x: u32) -> u32 {
+  let total: u32 = 0
+  while total < 3 {
+    total += 1
+    let v: f64 = (if x == total { break } else { continue })
+    writes += 1
+  }
+  return total
+}
+test "nothing follows it" {
+  assert one(0) == 1 && one(5) == 2
+  assert two(0) == 1 && two(1) == 2
+  assert three(2) == 2 && three(9) == 3 && writes == 0
+}
+```
+
+```ents
+func nothing() {}
+func a(x: u32) -> u32 {
+  let v: f64 = (if x == 0 { return 1 })
+  return 1
+}
+func b(x: u32) -> u32 {
+  let v: f64 = (if x == 0 { return 1 } else { nothing() })
+  return 1
+}
+func c(x: u32) -> u32 => -(if x == 0 { return 1 } else { return 2 })
+func d(x: u32) { for i in (if x == 0 { return } else { return }) {} }
+```
+
+```errors
+cannot assign () to f64
+cannot assign () to f64
+'-' needs a number, not ()
+cannot iterate over (): use a count, a slice, or a pointer to a fixed-size array
+```
+
 <!-- spec:end -->

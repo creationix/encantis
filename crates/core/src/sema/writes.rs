@@ -732,11 +732,7 @@ impl<'c, 'a> Scan<'c, 'a> {
                 ExprKind::Index { expr, index } => {
                     computed.push(*index);
                     // (an element that is written as a number is that one)
-                    let written = match &ast.expr(self.checker.ungrouped(*index)).kind {
-                        ExprKind::Int { negative: false, radix, digits } => u64::from_str_radix(digits, *radix).ok(),
-                        _ => None,
-                    };
-                    steps.push(Step::Element(written));
+                    steps.push(Step::Element(self.written_number(*index)));
                     at = *expr;
                 }
                 ExprKind::Range { expr, from, to } => {
@@ -778,6 +774,14 @@ impl<'c, 'a> Scan<'c, 'a> {
         computed
     }
 
+    /// The number an index or a count is written as.
+    fn written_number(&self, e: ExprId) -> Option<u64> {
+        match &self.checker.ast.expr(self.checker.ungrouped(e)).kind {
+            ExprKind::Int { negative: false, radix, digits } => u64::from_str_radix(digits, *radix).ok(),
+            _ => None,
+        }
+    }
+
     fn expr(&mut self, id: ExprId, after: Reach) -> Reach {
         let ast = self.checker.ast;
         match &ast.expr(id).kind {
@@ -817,12 +821,15 @@ impl<'c, 'a> Scan<'c, 'a> {
             }
             ExprKind::Tuple(args) => self.exprs(args.iter().filter_map(|arg| arg.value), after),
             ExprKind::Array(elements) => self.exprs(elements.iter().copied(), after),
-            // (a loop of its own, which no exit in it is of)
+            // (a loop of its own, which no exit in it is of. Of a count of 0
+            // the element does not run, so what comes after is reached also
+            // where the element always leaves)
             ExprKind::Repeat { value, count } => {
                 let head = self.opens();
                 let start = self.expr(*value, head | after);
                 let start = self.closes(head, start);
-                self.expr(*count, start)
+                let runs = self.written_number(*count).is_some_and(|count| count > 0);
+                self.expr(*count, if runs { start } else { start | after })
             }
             ExprKind::Binary { .. } => {
                 // (a long chain nests in its left side: a loop, as deep as

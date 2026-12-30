@@ -9359,4 +9359,33 @@ cannot assign i32 to u8
 cannot assign i32 to u8
 ```
 
+## A literal in memory of what has no size
+
+The elements of a sequence in memory each have an address, so what has no size is refused where a literal lays it out, as in a type. One value under `&` is a sequence of one.
+
+```ents
+type Z = (a: [0]u8, b: [0]u8)
+data d = [[1:u8; 0]; 2]
+data e: *Z = ([], [])
+func nothing() {}
+func a(z: [0]u8) -> u32 {
+  let v = &[z, z]
+  return v.len
+}
+func b(z: [0]u8) { let v = &(z, z) }
+func c() { let v = &[nothing(); 2] }
+func f() -> u32 {
+  let v = &[1:u8; 0]
+  return v.len
+}
+```
+
+```errors
+[2][0]u8 is a sequence in memory of [0]u8, which has no size: its elements would have no addresses of their own
+[1]Z is a sequence in memory of Z, which has no size: its elements would have no addresses of their own
+[2][0]u8 is a sequence in memory of [0]u8, which has no size: its elements would have no addresses of their own
+[1]([0]u8, [0]u8) is a sequence in memory of ([0]u8, [0]u8), which has no size: its elements would have no addresses of their own
+[2]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own
+```
+
 <!-- spec:end -->

@@ -1523,17 +1523,31 @@ impl<'a> Checker<'a> {
 
     // ------------------------------------------------------------------ cells
 
+    /// Whether what a literal lays out has a size: it is a sequence in
+    /// memory, of one element where it is no array.
+    fn laid_sized(&mut self, ty: TyId, at: u32) -> bool {
+        let (len, elem) = match *self.types().kind(ty) {
+            TyKind::Array { len, elem } => (len, elem),
+            _ => (1, ty),
+        };
+        if elem == TyId::ERROR || self.types().size(elem) > 0 {
+            return true;
+        }
+        let shown = format!("[{len}]{}", self.show(elem));
+        self.sequence_check(at, &shown, elem, false);
+        false
+    }
+
     /// A value laid out in memory, and its address. Its constant parts are
     /// its bytes; what is known only where the program runs is stored
     /// there each time the address is asked for.
     pub fn cell(&mut self, value: Expr, mutable: bool, span: Span) -> Expr {
         let ty = value.ty();
-        if self.types().size(ty) == 0 && self.types().count(ty) > 0 {
-            self.unsupported(span, "this literal in memory");
-            return Expr::error(span);
-        }
         // (where the literal is written: what is too large is said there)
         let written = value.span;
+        if !self.laid_sized(ty, written.start) {
+            return Expr::error(span);
+        }
         let mut stores = Vec::new();
         let Some(bytes) = self.lay_of(value, 0, true, &mut stores) else {
             self.unsupported(span, "this literal in memory");
@@ -2457,8 +2471,11 @@ impl<'a> Checker<'a> {
             self.datas[id] = self.data_refused(d, declared, mutable, Some(ty));
             return;
         }
+        if !self.laid_sized(ty, literal_at) {
+            self.datas[id] = self.data_refused(d, declared, mutable, Some(ty));
+            return;
+        }
         let mut stores = Vec::new();
-        let size = self.types().size(ty);
         let Some(mut bytes) = self.lay_of(value, 0, true, &mut stores) else {
             self.unsupported(span, "this data");
             self.datas[id] = DataState::Refused;
@@ -2480,11 +2497,6 @@ impl<'a> Checker<'a> {
                 self.error(at, format!("data '{name}' is laid out at compile time: its values must be constants"));
             }
             self.datas[id] = self.data_refused(d, declared, mutable, Some(ty));
-            return;
-        }
-        if size == 0 && self.types().count(ty) > 0 {
-            self.unsupported(span, "data of no size");
-            self.datas[id] = DataState::Refused;
             return;
         }
         let align = self.types().align(ty) as u8;
