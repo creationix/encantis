@@ -915,7 +915,7 @@ pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>
     }
     for global in &program.globals {
         for init in &global.value {
-            if let hir::Init::Address(id, _) = init {
+            if let hir::Init::Address(id, _) | hir::Init::Wide(id, ..) = init {
                 live[id.0 as usize] = true;
             }
         }

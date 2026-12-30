@@ -134,6 +134,10 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
             let init = match value {
                 hir::Init::Const(value) => constant_of(value, *ty),
                 hir::Init::Address(data, more) => Instr::I32Const(layout.addresses[data.0 as usize].wrapping_add(*more) as i32),
+                hir::Init::Wide(data, more, signed) => {
+                    let address = layout.addresses[data.0 as usize].wrapping_add(*more);
+                    Instr::I64Const(if *signed { i64::from(address as i32) } else { i64::from(address) })
+                }
             };
             module.globals.push(Global { name, ty: *ty, mutable: true, init });
         }

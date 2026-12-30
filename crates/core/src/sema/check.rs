@@ -2115,11 +2115,29 @@ impl<'a> Checker<'a> {
             }
             self.addressed |= self.program.types.holds_address(ty);
             self.program.globals.push(hir::Global { name: name.to_string(), ty, value: values, export, at, unset: Vec::new() });
+        } else if self.of_addresses(&expr) {
+            // (it is known once the data is laid out, which is after the
+            // values of globals are worked out here)
+            self.unsupported(expr.span, "a global's value that is computed from the address of data");
         } else if !(expr.refused() && self.is_compound(ty)) || self.calls_function(value) {
             // (a struct or an array that is refused says nothing more,
             // unless it calls a function)
             self.error(expr.span.start, "global initializer must be a compile-time constant");
         }
+    }
+
+    /// Whether a value is computed from addresses of data and constants
+    /// alone, with operators that run nothing: a number that is known
+    /// once the data is laid out.
+    fn of_addresses(&self, value: &hir::Expr) -> bool {
+        use hir::ExprKind::*;
+        let (mut data, mut other) = (false, false);
+        value.each(&mut |node| match &node.kind {
+            Data(_) => data = true,
+            Const(_) | Neg(_) | Complement(_) | Binary(..) | ShrExact(..) | Convert(..) | Offset { .. } | Move { .. } | Known { .. } => {}
+            _ => other = true,
+        });
+        data && !other
     }
 
     /// The plain pointers of a global declared with no value, for each
@@ -3477,7 +3495,10 @@ impl<'a> Checker<'a> {
             continued: false,
             scopes: self.scopes.len(),
         });
+        let said = self.diagnostics.len();
         let count = self.infer(iter);
+        // (what was refused here, and not where it was declared)
+        let told = self.diagnostics.len() != said;
         // (a literal is shown as written)
         let written = {
             let mut shown = Vec::new();
@@ -3521,6 +3542,8 @@ impl<'a> Checker<'a> {
         let of_refused = if ty == TyId::ERROR { self.refused_elements(iter) } else { None };
         if let Some((elem, mutable)) = of_refused {
             var_ty = Some(if value.by_ref { self.program.types.pointer(mutable, elem) } else { elem });
+        } else if ty == TyId::ERROR && !told {
+            // (refused where it was declared: nothing is said of it here)
         } else if counts || ty == TyId::ERROR {
             if let Some(index) = index {
                 self.error(

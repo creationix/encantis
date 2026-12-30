@@ -164,6 +164,9 @@ pub enum Init {
     Const(Const),
     /// The address of data, and bytes on from it
     Address(DataId, u32),
+    /// The same as a number of 64 bits: extended with its sign where the
+    /// 32 bits are a signed number
+    Wide(DataId, u32, bool),
 }
 
 #[derive(Debug)]

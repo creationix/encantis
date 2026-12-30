@@ -8204,4 +8204,47 @@ memory -0
 pointers and slices need at least 1 page of memory, where address 0, null, is: write `memory 1`
 ```
 
+## A global that holds an address as a number
+
+The address of data is known when the program is compiled, so a global holds it as a constant: as the pointer, as its 32 bits, and as a number of 64 bits that the 32 are widened to, with their sign where they are an `i32`.
+
+```ents
+data table = [1:u8, 2]
+global start: i64 = table as u32
+export func f() -> i64 => start
+```
+
+```ents
+data table = [1:u8, 2]
+global start: u32 = table as u32
+export func f() -> u32 => start
+```
+
+```ents
+data table = [1:u8, 2]
+global start: u64 = (table as u32) to u64
+global next: u32 = (table as u32) + 1
+export func f() -> u64 => start + next as u64
+```
+
+```ents
+data table = [1:u8, 2]
+global p: *u8 = &table[1]
+global q: [*]u8 = table
+global s: []u8 = table[..1]
+export func f() -> u32 => (p as u32) + (q as u32) + s.len
+```
+
+```ents
+data table = [1:u8, 2]
+global a: i64 = (table as u32) as i32
+global b: i64 = ((table as u32) + 3) to i64
+global c: u64 = (&table[1]) as u32
+global d: (u64, u32) = (table as u32, table as u32)
+export func f() -> u64 => (a as u64) + (b as u64) + c + d.0
+test "addresses as wide numbers" {
+  assert a == 8 && b == 11 && c == 9 && d.0 == 8 && d.1 == 8
+}
+```
+
 <!-- spec:end -->

@@ -1474,6 +1474,16 @@ impl<'a> Checker<'a> {
                 out.push(super::hir::Init::Address(id, more));
                 true
             }
+            // (and so is one made a number of 64 bits)
+            ExprKind::Convert(_, inner)
+                if matches!(e.ty, Ty::Is(ty) if self.types().int(ty).is_some_and(|(bits, _)| bits == 64))
+                    && self.static_address(inner).is_some() =>
+            {
+                let Some((id, more)) = self.static_address(inner) else { return false };
+                let signed = matches!(inner.ty, Ty::Is(ty) if self.types().int(ty).is_some_and(|(_, signed)| signed));
+                out.push(super::hir::Init::Wide(id, more, signed));
+                true
+            }
             // (and so is a range of data)
             ExprKind::Range { .. } => match self.static_slice(e) {
                 Some(((id, more), len)) => {
