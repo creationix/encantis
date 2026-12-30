@@ -9446,6 +9446,17 @@ data rows: *[2](f64, f64) = [(0.1:f64, 0.1), (0.1:f32, 0.1)]
 test "typed" { assert d[1] == 0.1 && d[2] == 0.1 && rows[0].0 == 0.1 && rows[1].0 == 0.1:f32 }
 ```
 
+A literal whose parts have the type of its place already is one of the elements all the same: a number written with its type, `0.7:f64`, is the one that is written, whatever is beside it.
+
+```ents
+data pairs: *[2](x: f64, y: u8) = [(x: 0.7:f32, y: 1), (x: 0.7:f64, y: 1:u8)]
+data rows: *[2][2](f64, f32) = [[(0.7:f32, -2.5), (0.7, 2.0)], [(0.3, 0.3), (0.1:f64, 0.7:f32)]]
+test "a typed number is itself" {
+  assert pairs[0].x == 0.7:f32 && pairs[1].x == 0.7
+  assert rows[0][1].0 == 0.7:f32 && rows[1][0].0 == 0.3 && rows[1][1].0 == 0.1
+}
+```
+
 ## What stands inside a literal and is no part of it
 
 An argument of a call, an index, a condition and a statement inside a literal are values of their own: what they lay out lies in the data where it is written, before the literal around it.
@@ -9462,6 +9473,20 @@ test "each has its own" {
   let (a, b, c) = (argument(), index(), condition())
   assert a[0] == 7 && a[1] == 1 && b[1] == 2 && c[1] == 5 && row()[1][0] == 1
   assert statement(true)[1] == 9 && statement(false)[1] == 6
+}
+```
+
+## The parts of a literal that names its fields
+
+Its parts agree with those of the elements beside it by the names of the fields, in whatever order they are written.
+
+```ents
+func f(n: u32) -> *[3][2](x: i32, y: u32, z: u64) =>
+  &[[(0, 1, n), (0, 1, 3)], [(x: 3, y: 1, z: 1), (z: 1, x: 7, y: n)], [(z: 0, x: 1, y: 0), (z: 1, y: 300, x: 200)]]
+test "each is in its field" {
+  let v = f(9)
+  assert v[1][1].x == 7 && v[1][1].y == 9 && v[1][1].z == 1
+  assert v[2][1].x == 200 && v[2][1].y == 300 && v[2][1].z == 1
 }
 ```
 

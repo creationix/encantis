@@ -1883,6 +1883,21 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The same for the parts of a literal that has the type of its place
+    /// already, so that none of them is given to a place of its own.
+    pub(super) fn note_parts(&mut self, value: &Expr) {
+        match (&value.kind, &value.ty) {
+            (ExprKind::Tuple { parts, literal: Some(_), .. }, _) => parts.iter().for_each(|part| self.note_parts(part)),
+            (ExprKind::Repeat(element, _), _) => self.note_parts(element),
+            (ExprKind::If { branches, otherwise, .. }, _) if Self::open(value) => {
+                let blocks = branches.iter().map(|(_, block)| block).chain(otherwise);
+                blocks.filter_map(|block| block.value.as_ref()).for_each(|value| self.note_parts(value));
+            }
+            (_, &Ty::Is(own)) => self.note_own(value, own, own),
+            _ => {}
+        }
+    }
+
     /// An element of a literal laid out in memory, which was given to its
     /// place, as it was written: each part of it that had a type of its own
     /// has that again, and a number written with none has none.
@@ -2208,8 +2223,9 @@ impl<'a> Checker<'a> {
                     let field = f.name.as_ref().and_then(|name| named.get(name.as_str())).map_or(&to[i], |&at| &to[at]);
                     let mut parts = Vec::new();
                     for site in sites {
-                        Self::part_sites(site, i, f.name.as_deref(), &mut parts);
+                        Self::field_sites(Some(site), i, f.name.as_deref(), &mut parts);
                     }
+                    let parts: Vec<&Expr> = parts.into_iter().flatten().collect();
                     if !self.literal_sets_fit(f.ty, field.ty, at, prefix, &parts, large) {
                         return false;
                     }
@@ -2228,41 +2244,23 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// What is written for field `index` of a choice of literals, in each
-    /// branch: the part of that name, or the part in that place.
-    fn part_sites<'e>(site: &'e Expr, index: usize, name: Option<&str>, out: &mut Vec<&'e Expr>) {
-        match &site.kind {
-            ExprKind::Tuple { parts, order, literal: Some(names) } => {
-                let named = names.iter().position(|written| matches!((written, name), (Some((written, _)), Some(name)) if written == name));
-                let part = named.or_else(|| order.as_ref().map_or(Some(index), |order| order.get(index).map(|&part| part as usize)));
-                out.extend(part.and_then(|part| parts.get(part)));
-            }
-            ExprKind::If { branches, otherwise, .. } => {
-                for block in branches.iter().map(|(_, block)| block).chain(otherwise.iter()) {
-                    if let Some(value) = &block.value {
-                        Self::part_sites(value, index, name, out);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
     // -------------------------------------------------------------- agreement
 
-    /// The expressions that make field `index` of a member, where it is a
-    /// literal, or the literals its branches end in.
-    fn field_sites<'e>(site: Option<&'e Expr>, index: usize, out: &mut Vec<Option<&'e Expr>>) {
+    /// The expressions that make a field of a member, where it is a literal,
+    /// or the literals its branches end in: the part written with the
+    /// field's name, or the part in its place, `index`.
+    fn field_sites<'e>(site: Option<&'e Expr>, index: usize, name: Option<&str>, out: &mut Vec<Option<&'e Expr>>) {
         match site.map(|e| &e.kind) {
-            Some(ExprKind::Tuple { parts, order, literal: Some(_) }) => {
-                // (the part of a field, where names gave the parts another order)
-                let part = order.as_ref().map_or(Some(index), |order| order.get(index).map(|&part| part as usize));
+            Some(ExprKind::Tuple { parts, order, literal: Some(names) }) => {
+                let named = names.iter().position(|written| matches!((written, name), (Some((written, _)), Some(name)) if written == name));
+                // (in its place, where names gave the parts another order)
+                let part = named.or_else(|| order.as_ref().map_or(Some(index), |order| order.get(index).map(|&part| part as usize)));
                 out.push(part.and_then(|part| parts.get(part)));
             }
             Some(ExprKind::If { branches, otherwise, .. }) => {
                 for block in branches.iter().map(|(_, block)| block).chain(otherwise.iter()) {
                     if let Some(value) = &block.value {
-                        Self::field_sites(Some(value), index, out);
+                        Self::field_sites(Some(value), index, name, out);
                     }
                 }
             }
@@ -2507,7 +2505,7 @@ impl<'a> Checker<'a> {
                 };
                 let Some(index) = index else { return Err(()) };
                 let mut sites = Vec::new();
-                Self::field_sites(members[j].1, index, &mut sites);
+                Self::field_sites(members[j].1, index, shape[index].name.as_deref(), &mut sites);
                 column.extend(sites.into_iter().map(|site| (shape[index].ty, site)));
             }
             let inner = written.as_ref().and_then(|fields| match &f.name {
@@ -3185,7 +3183,7 @@ impl<'a> Checker<'a> {
                         Some(PatternElem::Positional(inner)) => {
                             let mut parts = Vec::new();
                             for site in sites {
-                                Self::field_sites(*site, i, &mut parts);
+                                Self::field_sites(*site, i, f.name.as_deref(), &mut parts);
                             }
                             self.set_type(inner, f.ty, &parts)
                         }

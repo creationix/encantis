@@ -266,6 +266,9 @@ impl<'a> Checker<'a> {
                     self.note_own(&value, have, want);
                 }
                 if have == want {
+                    if self.noting_own {
+                        self.note_parts(&value);
+                    }
                     return value;
                 }
                 self.took += 1;
