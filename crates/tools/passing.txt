@@ -30,6 +30,9 @@ devlog/0.9.3.md 69139ae8eef11e1d
 devlog/0.9.3.md c1f356f38f49617a
 devlog/0.9.3.md c79fa31c9b97cb8a
 devlog/0.9.3.md f79dd62676f0ca35
+devlog/0.9.6.md 1a020e520edf66d6
+devlog/0.9.6.md fbfcbfdadb91f174
+devlog/0.9.6.md ff6ce1b6f5cdfd22
 devlog/0.9.md 349b27f73b63fbcf
 devlog/0.9.md 5a0c2bd20fba9ac5
 devlog/0.9.md 6e62b25bd10fa934
@@ -685,7 +688,6 @@ spec/checks.md 7b072d744a0fcfbc
 spec/checks.md 7d1864154c8b9c5a
 spec/checks.md 7d2468d2393e5fcc
 spec/checks.md 7d5ec49fac133843
-spec/checks.md 7f7291bf0a532dba
 spec/checks.md 806666a0a3d1bb34
 spec/checks.md 807c72535261ce33
 spec/checks.md 8084f65c1a0a5e7f
@@ -729,6 +731,7 @@ spec/checks.md af97bf0682b00544
 spec/checks.md b3b170d0aac797b4
 spec/checks.md b40bace90193fec5
 spec/checks.md b918b22d3d9991aa
+spec/checks.md ba8555ac6e35b238
 spec/checks.md bbcd10ea45b6187f
 spec/checks.md bcc0842e756fbaa2
 spec/checks.md bd30ddad52f0b449
@@ -3041,6 +3044,7 @@ spec/scalars.md 8f9c4e6d52dc899c
 spec/scalars.md 8fc6edb20278ebcc
 spec/scalars.md 8fd7bd7bd58b7653
 spec/scalars.md 908ab1d8247995c8
+spec/scalars.md 9116d2680568d8ec
 spec/scalars.md 915e5548bd7b083b
 spec/scalars.md 91727b5a881c9291
 spec/scalars.md 9176a33b730026e6

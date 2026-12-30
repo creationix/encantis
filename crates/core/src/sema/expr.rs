@@ -808,11 +808,15 @@ impl<'a> Checker<'a> {
         // A value widened where it stands, as a member of a set is to the
         // type the set agrees on, and widened again by what the set is
         // given to, is widened once, from its own type: a u8 beside an
-        // i16 is extended to an i64 as a u8 is. (A cast that is written
-        // is longer than its operand, and stays.)
+        // i16 is extended to an i64 as a u8 is, and one given to the type
+        // it had is given as it was: no bits are added to be taken off
+        // again. (A cast that is written is longer than its operand, and
+        // stays.)
         if how == Conversion::Widen {
             if let ExprKind::Convert(Conversion::Widen, inner) = &value.kind {
-                if inner.span == span && matches!(inner.ty, Ty::Is(own) if self.types().is_number(own) && self.types().widens(own, ty)) {
+                let types = self.types();
+                let had = |own: TyId| types.same(types.base(own), types.base(ty)) || types.widens(own, ty);
+                if inner.span == span && matches!(inner.ty, Ty::Is(own) if own != TyId::ERROR && had(own)) {
                     let ExprKind::Convert(_, inner) = value.kind else { unreachable!() };
                     value = *inner;
                 }
@@ -825,20 +829,6 @@ impl<'a> Checker<'a> {
         if how == Conversion::Widen && value.ty() != ty && alike(self.types()) {
             value.ty = is(ty);
             return value;
-        }
-        // (a value that was widened to agree with others, and is given to
-        // a type that it had or widens to, is given as it was: no bits
-        // are added to be taken off again)
-        if how == Conversion::Widen && value.known().is_none() {
-            if let ExprKind::Convert(Conversion::Widen, inner) = &value.kind {
-                let from = inner.ty();
-                if from != TyId::ERROR
-                    && (self.types().same(self.types().base(from), self.types().base(ty)) || self.types().widens(from, ty))
-                {
-                    let ExprKind::Convert(_, inner) = value.kind else { unreachable!() };
-                    return self.convert(Conversion::Widen, *inner, ty);
-                }
-            }
         }
         // A known number converted is known: a constant is the constant
         // of the other type, and a size or what is computed with one is
