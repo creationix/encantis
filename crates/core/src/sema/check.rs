@@ -37,7 +37,9 @@ pub const MAX_TAKEN_IN: u32 = 10000;
 /// compilers knows a program over one by this.
 pub const PUT_IN: &str = "inline bodies and def values";
 
-/// A variable that holds a copy of a value in memory.
+/// A value that is an error, in a program with no error.
+const REFUSED: &str = "the compiler refuses this value and does not know why: a mistake of the compiler's, not of the program";
+
 /// How a value is written to a place in memory, where it is written as
 /// bytes and never held in registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +50,7 @@ pub enum Stored {
     Bytes,
 }
 
+/// A variable that holds a copy of a value in memory.
 pub struct Copied {
     /// What it is a copy of, as written
     pub of: String,
@@ -86,10 +89,13 @@ pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
     if let Some(&at) = checker.unstored.first() {
         checker.unsupported(at, "this literal in memory");
     }
-    // (the same net for a value that was refused: no program should come to
-    // this)
-    if let (Some(at), true) = (checker.refused_data, checker.diagnostics.iter().all(|d| d.severity == crate::diag::Severity::Warning)) {
-        checker.error(at, "the compiler refuses this value and does not know why: a mistake of the compiler's, not of the program");
+    // (The same net for a value that was refused with nothing said: no
+    // program should come to this. A value that is an error is no value to
+    // lower or to lay out.)
+    if checker.diagnostics.iter().all(|d| d.severity == crate::diag::Severity::Warning) {
+        if let Some(at) = checker.refused_data.or_else(|| checker.program.refused()) {
+            checker.error(at, REFUSED);
+        }
     }
     // One error for one mistake: what is said at a place is said there once,
     // also where a name like the unknown one is declared by then
