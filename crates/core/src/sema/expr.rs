@@ -2593,11 +2593,30 @@ impl<'a> Checker<'a> {
 
     #[inline(never)]
     fn call(&mut self, callee: ExprId, args: &'a [ast::Arg], span: Span) -> Expr {
-        // (a call is a value by itself: what its arguments lay out has
-        // its turn where it is written, in a literal that meets a type too)
-        let meeting = self.meeting.take();
-        let value = self.called(callee, args, span);
-        self.meeting = meeting;
+        // (a constructor is a literal: its arguments are parts of the one
+        // around it, but for the turns of what they lay out)
+        if matches!(self.ast.expr(callee).kind, ast::ExprKind::TypeName(_)) {
+            let meeting = self.meeting.take();
+            let value = self.called(callee, args, span);
+            self.meeting = meeting;
+            return value;
+        }
+        self.by_itself(|checker| checker.called(callee, args, span))
+    }
+
+    /// Checks what stands inside a value and is no part of it: the
+    /// arguments of a call, an index, a condition, a statement. What a
+    /// literal is a member of, and is given to, says nothing of those: what
+    /// they lay out is a value of its own, and has its turn where it is
+    /// written. (It is laid out with the literal all the same: an array
+    /// literal needs no `&` there, `laying`.)
+    pub(super) fn by_itself<T>(&mut self, check: impl FnOnce(&mut Self) -> T) -> T {
+        use std::mem::take;
+        let place = (take(&mut self.laid_in), take(&mut self.meeting), take(&mut self.alone_first));
+        let set = (take(&mut self.agreeing), take(&mut self.placing), take(&mut self.noting_own), take(&mut self.noted_other));
+        let value = check(self);
+        (self.laid_in, self.meeting, self.alone_first) = place;
+        (self.agreeing, self.placing, self.noting_own, self.noted_other) = set;
         value
     }
 

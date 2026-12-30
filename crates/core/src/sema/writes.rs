@@ -997,10 +997,7 @@ impl<'a> Checker<'a> {
             }
             self.goes_on();
             self.first_nested(stmt, &stmts[at..]);
-            // (a statement in a receiver is no part of the receiver)
-            let alone_first = std::mem::take(&mut self.alone_first);
-            self.statement(stmt, &mut out);
-            self.alone_first = alone_first;
+            self.by_itself(|checker| checker.statement(stmt, &mut out));
         }
         self.blocks.pop();
         out

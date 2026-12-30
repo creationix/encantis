@@ -9446,4 +9446,23 @@ data rows: *[2](f64, f64) = [(0.1:f64, 0.1), (0.1:f32, 0.1)]
 test "typed" { assert d[1] == 0.1 && d[2] == 0.1 && rows[0].0 == 0.1 && rows[1].0 == 0.1:f32 }
 ```
 
+## What stands inside a literal and is no part of it
+
+An argument of a call, an index, a condition and a statement inside a literal are values of their own: what they lay out lies in the data where it is written, before the literal around it.
+
+```ents
+func first(p: *[2]u32) -> u32 => p[0]
+data words = [1:u32, 2, 3, 4]
+func argument() -> *[2]u32 => &[7, first(&[1, 2])]
+func index() -> *[2]u32 => &[7, words[first(&[1, 2]) & 3]]
+func condition() -> *[2]u32 => &[7, if first(&[1, 2]) > 0 { 5 } else { 6 }]
+func statement(c: bool) -> *[2]u32 => &[7, if c { return &[8, 9] } else { 6 }]
+func row() -> *[2][1]u32 => &[[7], [first(&[1, 2])]]
+test "each has its own" {
+  let (a, b, c) = (argument(), index(), condition())
+  assert a[0] == 7 && a[1] == 1 && b[1] == 2 && c[1] == 5 && row()[1][0] == 1
+  assert statement(true)[1] == 9 && statement(false)[1] == 6
+}
+```
+
 <!-- spec:end -->

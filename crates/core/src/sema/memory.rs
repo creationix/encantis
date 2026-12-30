@@ -2843,6 +2843,10 @@ impl<'a> Checker<'a> {
     }
 
     fn index_or_bound(&mut self, index: ExprId, what: &str) -> Option<Expr> {
+        self.by_itself(|checker| checker.index_or_bound_alone(index, what))
+    }
+
+    fn index_or_bound_alone(&mut self, index: ExprId, what: &str) -> Option<Expr> {
         let at = self.ast.expr(index).span.start;
         let value = self.infer(index);
         // (one refused where it is has its type all the same, and is no

@@ -2780,7 +2780,7 @@ impl<'a> Checker<'a> {
             Cond::Expr(e) => {
                 // (a condition is given to no place of a float type)
                 let around = self.float_to.take();
-                let condition = self.bool_condition(*e);
+                let condition = self.by_itself(|checker| checker.bool_condition(*e));
                 self.float_to = around;
                 condition
             }
