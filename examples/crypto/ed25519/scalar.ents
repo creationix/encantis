@@ -16,23 +16,18 @@ data x_work = mut [0:i64; 64]
 // x_work mod L, into its first 32 limbs
 func mod_l() {
   // Limbs 63 down to 32 are folded into the 20 limbs 32 to 13 places below
-  // them: 2^256 is 16 * 2^252, which is -16 (L - 2^252) mod L. The indexes
-  // stay below 64, but they are made by subtracting a constant, which gives
-  // no range (reference 2.2): they index limbs, x_work as a many-pointer,
-  // which checks no index (reference 4.7).
-  let limbs = x_work as [*]mut i64
+  // them: 2^256 is 16 * 2^252, which is -16 (L - 2^252) mod L.
   let carry: i64 = 0
   for n in 32 {
-    let i = 63 - n
+    let low = 31 - n               // 32 places below limb 63 - n
     carry = 0
     for k in 20 {
-      let at = i - 32 + k
-      limbs[at] += carry - 16 * limbs[i] * l_bytes[k]
-      carry = (limbs[at] + 128) >> 8
-      limbs[at] -= carry << 8
+      x_work[low + k] += carry - 16 * x_work[low + 32] * l_bytes[k]
+      carry = (x_work[low + k] + 128) >> 8
+      x_work[low + k] -= carry << 8
     }
-    limbs[i - 12] += carry
-    limbs[i] = 0
+    x_work[low + 20] += carry
+    x_work[low + 32] = 0
   }
 
   // Less L times the top 4 bits of limb 31, carrying into bytes
@@ -53,8 +48,8 @@ func mod_l() {
 
 // s mod L for a 64-byte little-endian s, into its first 32 bytes
 export func sc_reduce(s: *mut [64]u8) {
-  for i in s.len {
-    x_work[i] = s[i]
+  for i, byte in s {
+    x_work[i] = byte
   }
   mod_l()
   for i in 32 {
@@ -64,15 +59,14 @@ export func sc_reduce(s: *mut [64]u8) {
 
 // out = a * b + c mod L
 export func sc_muladd(out: *mut [32]u8, a: *[32]u8, b: *[32]u8, c: *[32]u8) {
-  let limbs = x_work as [*]mut i64           // i + j is below 63, unproven
   x_work[..] = 0
-  for i in a.len {
-    for j in b.len {
-      limbs[i + j] += a[i]:i64 * b[j]
+  for i, x in a {
+    for j, y in b {
+      x_work[i + j] += x:i64 * y
     }
   }
-  for i in c.len {
-    x_work[i] += c[i]
+  for i, z in c {
+    x_work[i] += z
   }
   mod_l()
   for i in out.len {

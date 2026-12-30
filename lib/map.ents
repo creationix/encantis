@@ -19,8 +19,7 @@
 // that would make it more than half full, so make the map with bits enough
 // that 2^bits is twice the keys it will hold.
 
-import "./stack" ("checks_on" "mark" "reset" "alloc_one" "zeroed")
-
+import "./stack" ("checks_on" "mark" "reset" "alloc_one" "zeroed_n")
 import "./set" ("hash_u32" "eq_u32" "hash_bytes" "eq_bytes" "hash_words" "eq_words")
 
 func Entry(comptime K: type, comptime V: type) -> type => (used: bool, hash: u32, key: K, value: V)
@@ -29,8 +28,8 @@ export func Map(comptime K: type, comptime V: type, comptime hash: (K) -> u32, c
 // Gives m an empty table of size slots (a power of two). Traps when the
 // table's bytes are more than a u32 counts.
 func retable(comptime K: type, comptime V: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, m: *mut Map(K, V, hash, eq), size: u32) {
-  assert size != 0 && size <= 0xFFFFFFFF / sizeof(Entry(K, V))
-  m.slots = zeroed(size * sizeof(Entry(K, V))) as [*]mut Entry(K, V)
+  assert size != 0
+  m.slots = zeroed_n(Entry(K, V), size).ptr
   m.mask = size - 1
   m.count = 0
 }
@@ -101,7 +100,7 @@ test "a map from slices to numbers" {
   defer reset(scope)
   let m = map([]u32, i32, 1, hash_words, eq_words)
   for i in 9 {
-    assert m.insert(keys[i..i + 2] ?? keys[..], (i as i32) - 4)
+    assert m.insert(keys[i..i + 2], (i as i32) - 4)
   }
   assert m.count == 9
   assert m.get_or(keys[..2], 99) == -4

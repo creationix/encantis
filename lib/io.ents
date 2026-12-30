@@ -37,16 +37,15 @@ export func println(s: []u8) {
 // Writes n in decimal, then a newline.
 export func print_u64(n: u64) {
   // Filled from the end; a u64 has 20 digits at most, so i stays in digits.
-  let i = digits.len
+  let i: u32#(digits.len + 1) = digits.len
   let v = n
-  let out = digits as [*]mut u8
-  loop {
+  while i > 0 {
+    digits[i - 1] = '0' + v % 10
     i -= 1
-    out[i] = '0' + v % 10
     v /= 10
     break when v == 0
   }
-  println(digits[i..] ?? "")
+  println(digits[i..])
 }
 
 // Writes n in decimal, with a - when negative, then a newline.

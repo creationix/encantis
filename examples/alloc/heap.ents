@@ -15,13 +15,13 @@ type Header = (size: u32, free: u32)
 data heap = mut [0:u8; 65536]
 
 // What malloc gives when no free block is large enough.
-def no_room = 0xFFFFFFFF:u32
+export def no_room = 0xFFFFFFFF:u32
 
 global ready = false
 
 // The header at an offset into heap. A call of an inline function is its body,
 // put in at the call: a sum here, which the code around it folds into its own.
-inline func header(at: u32) -> *mut Header => ((heap as [*]mut u8) + at) as *mut Header
+inline func header(at: u32) -> *mut Header => (heap.ptr + at) as *mut Header
 
 // Makes the whole heap one free block, the first time it is used.
 func init() {
