@@ -350,11 +350,15 @@ fn claimed(source: &str, ours: &Answer) -> Option<Verdict> {
     }
     let failed = ours.tests.iter().flat_map(|(_, failed)| failed);
     let traps = |name: &String| failed.clone().any(|test| test == name);
-    let other =
-        tested.calls.iter().find(|(name, gave)| match ours.calls.as_ref().and_then(|calls| calls.iter().find(|(of, _)| of == name)) {
+    // (after a trap, which may leave an assignment half made, the next has
+    // other things in memory)
+    let last = tested.calls.iter().position(|(_, gave)| gave == "trap").map_or(tested.calls.len(), |at| at + 1);
+    let other = tested.calls[..last].iter().find(|(name, gave)| {
+        match ours.calls.as_ref().and_then(|calls| calls.iter().find(|(of, _)| of == name)) {
             Some((_, plain)) => gave != plain,
             None => (gave == "trap") != traps(name),
-        });
+        }
+    });
     other.map(|(name, gave)| {
         let kind = "proofs tested: the program does something else".to_string();
         Verdict::Differ(kind, format!("rust: {name} gives {gave} where its proofs are tested\nplain: {:?} {:?}\n", ours.calls, ours.tests))

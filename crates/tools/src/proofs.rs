@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use encantis_core::diag::Severity;
-use encantis_core::sema::hir::{Blame, Program};
+use encantis_core::sema::hir::{each_expr, Blame, ExprKind, Program, Stmt, Ty};
 use encantis_core::sema::types::{TyId, TyKind, Types};
 use encantis_core::span::LineIndex;
 use encantis_core::wasm::{emit::emit, ExportKind, Fault, Module};
@@ -78,12 +78,14 @@ fn shown(source: &str, index: &LineIndex, module: &Module, name: &str, (at, with
 /// zeros. A proof holds for every argument of the types, so none of this
 /// makes one false. What a program is trusted with may be, as it asks for
 /// more of an address than its type says: that is not listed. The same calls
-/// do the same with no proof tested, and leave the same in memory.
+/// do the same with no proof tested, and leave the same in memory, but
+/// where an assignment is left halfway.
 fn try_functions(source: &str, index: &LineIndex, proofs: &mut Proofs) -> Result<(), String> {
     const MEMORY: &str = "proof:memory";
     let Ok(ast) = syntax::parse(source) else { return Ok(()) };
     let checked = || sema::check(&ast, source, &sema::Options { tests: true }).program;
     let mut program = checked();
+    let half = half_assigned(&program);
     let mut funcs = Vec::new();
     for (i, func) in program.funcs.iter_mut().enumerate() {
         let of_module = func.test.is_none() && !func.of_test && func.nested_in.is_none();
@@ -128,13 +130,12 @@ fn try_functions(source: &str, index: &LineIndex, proofs: &mut Proofs) -> Result
     let funcs: Vec<(String, Vec<Made>)> = funcs.into_iter().map(|(_, name, made)| (name, made)).collect();
     let near = numbers_near(source);
     let (tested, plain) = (try_out(&bytes, MEMORY, &near, &funcs)?, try_out(&plain, MEMORY, &near, &funcs)?);
-    let mut calls = tested.calls.iter().zip(&plain.calls);
-    if let Some(((call, gave), (_, without))) = calls.find(|(tested, plain)| tested != plain) {
-        proofs.changed = Some(format!("{call} gives {gave} where its proofs are tested, and {without} where they are not"));
-    } else if let (Some(tested), Some(plain)) = (&tested.memory, &plain.memory) {
-        if let Some(at) = (0..tested.len().max(plain.len())).find(|&at| tested.get(at) != plain.get(at)) {
-            proofs.changed = Some(format!("the byte at {at} is another where its proofs are tested"));
-        }
+    if let Some((tested, plain)) = tested.calls.iter().zip(&plain.calls).find(|(tested, plain)| tested != plain).filter(|_| !half) {
+        proofs.changed = Some(if tested.gave == plain.gave {
+            format!("{} leaves something else in memory where its proofs are tested", tested.call)
+        } else {
+            format!("{} gives {} where its proofs are tested, and {} where they are not", tested.call, tested.gave, plain.gave)
+        });
     }
     for (name, claimed) in tested.said {
         let (whose, said) = shown(source, index, &module, &name, claimed);
@@ -143,6 +144,54 @@ fn try_functions(source: &str, index: &LineIndex, proofs: &mut Proofs) -> Result
         }
     }
     Ok(())
+}
+
+/// Whether an assignment of several registers may be left halfway: a part of
+/// its value leaves the statement. The parts before it are assigned then or
+/// not, as the compiler finds cheaper, and a program counts on neither
+/// (reference 4.5), so two builds of it may differ.
+fn half_assigned(program: &Program) -> bool {
+    // Whether statements leave, by themselves or in a statement of theirs
+    fn leave(stmts: &[Stmt]) -> bool {
+        stmts.iter().any(|stmt| match stmt {
+            Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => true,
+            _ => inner(stmt).into_iter().any(leave),
+        })
+    }
+    fn inner(stmt: &Stmt) -> Vec<&[Stmt]> {
+        match stmt {
+            Stmt::If { branches, otherwise } => branches.iter().map(|(_, body)| &body[..]).chain([&otherwise[..]]).collect(),
+            Stmt::While { body, .. } | Stmt::Loop { body, .. } | Stmt::Do { body, .. } => vec![body],
+            Stmt::For { body, .. } | Stmt::Each { body, .. } => vec![body],
+            _ => Vec::new(),
+        }
+    }
+    // The statements of the blocks of each `if` that is a value
+    fn blocks(stmts: &[Stmt]) -> Vec<&[Stmt]> {
+        let mut found = Vec::new();
+        each_expr(stmts, &mut |e| {
+            if let ExprKind::If { branches, otherwise, .. } = &e.kind {
+                found.extend(branches.iter().map(|(_, block)| &block.stmts[..]).chain(otherwise.iter().map(|block| &block.stmts[..])));
+            }
+        });
+        found
+    }
+    program.funcs.iter().any(|func| {
+        let mut todo = blocks(&func.body);
+        todo.push(&func.body);
+        while let Some(stmts) = todo.pop() {
+            for stmt in stmts {
+                todo.extend(inner(stmt));
+                if let Stmt::Set(_, value) | Stmt::Store(_, value) | Stmt::Unpack(_, value) = stmt {
+                    let several = matches!(value.ty, Ty::Is(ty) if program.types.registers(ty).len() > 1);
+                    if several && blocks(std::slice::from_ref(stmt)).into_iter().any(leave) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    })
 }
 
 /// The numbers a program is written with, and those beside them.
