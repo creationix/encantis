@@ -417,7 +417,7 @@ impl Claims<'_> {
                 }
             }
             ExprKind::Builtin(_, args) => args.iter_mut().for_each(|arg| self.expr(arg)),
-            ExprKind::If { branches, otherwise } => {
+            ExprKind::If { branches, otherwise, .. } => {
                 for (cond, block) in branches {
                     self.expr(cond);
                     self.block(block, ty);

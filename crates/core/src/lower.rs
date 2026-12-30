@@ -275,7 +275,7 @@ fn has_return(body: &[Stmt]) -> bool {
     fn within(e: &Expr) -> bool {
         let mut found = false;
         e.each(&mut |inner| {
-            if let ExprKind::If { branches, otherwise } = &inner.kind {
+            if let ExprKind::If { branches, otherwise, .. } = &inner.kind {
                 found |= branches.iter().map(|(_, block)| block).chain(otherwise).any(|block| has_return(&block.stmts));
             }
         });
@@ -1855,7 +1855,7 @@ impl<'a> FuncLower<'a> {
                 writes || args.iter().any(expr)
             }
             Builtin(_, args) => args.iter().any(expr),
-            If { branches, otherwise } => {
+            If { branches, otherwise, .. } => {
                 let block = |b: &hir::Block| self.changes(&b.stmts, read) || b.value.as_ref().is_some_and(|v| expr(v));
                 branches.iter().any(|(c, b)| expr(c) || block(b)) || otherwise.as_ref().is_some_and(block)
             }
@@ -2010,7 +2010,7 @@ impl<'a> FuncLower<'a> {
             ExprKind::Convert(how, a) => self.convert(*how, a, ty),
             ExprKind::Call(func, args) => (self.call_value(*func, args, ty, e.span.start), true),
             ExprKind::Builtin(builtin, args) => (self.builtin(*builtin, args, ty, e.span.start), true),
-            ExprKind::If { branches, otherwise } => (self.if_value(branches, otherwise.as_ref(), self.types_of(ty)), true),
+            ExprKind::If { branches, otherwise, .. } => (self.if_value(branches, otherwise.as_ref(), self.types_of(ty)), true),
             ExprKind::At { address, offset, .. } => (self.read(address, *offset, ty), true),
             ExprKind::Stored => (self.read_stored(ty), true),
             ExprKind::Move { base, index, size, back, picked, within: _ } => (self.moved(base, index, *size, *back, *picked), true),

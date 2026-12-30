@@ -20,7 +20,7 @@ use num_traits::{One, Signed, ToPrimitive};
 use super::check::{Checker, Symbol, TypeState};
 use super::consts::{Const, LitSet};
 use super::expr::{edit_distance, Taken};
-use super::hir::{Conversion, Expr, ExprKind, Place, Stmt, Taker, Target, Ty};
+use super::hir::{Block, Conversion, Expr, ExprKind, Place, Stmt, Taker, Target, Ty};
 use super::types::{Field, TyId, TyKind, MAX_PARTS};
 use super::writes::Again;
 use crate::span::Span;
@@ -82,7 +82,7 @@ pub(super) fn spoken(names: &[String]) -> String {
 /// them taken apart in turn.
 fn branch_values<'e>(value: &'e Expr, out: &mut Vec<&'e Expr>) {
     match &value.kind {
-        ExprKind::If { branches, otherwise } => {
+        ExprKind::If { branches, otherwise, .. } => {
             for block in branches.iter().map(|(_, block)| block).chain(otherwise) {
                 if let Some(value) = &block.value {
                     branch_values(value, out);
@@ -766,7 +766,7 @@ impl<'a> Checker<'a> {
             return values.iter().all(|n| !n.is_negative()).then(|| values.iter().max().cloned()).flatten();
         }
         match &value.kind {
-            ExprKind::If { branches, otherwise } => {
+            ExprKind::If { branches, otherwise, .. } => {
                 let blocks = branches.iter().map(|(_, block)| block).chain(otherwise.iter());
                 let mut most: Option<BigInt> = None;
                 for block in blocks {
@@ -828,7 +828,7 @@ impl<'a> Checker<'a> {
         each: impl FnOnce(&mut Self) -> T,
     ) -> (T, Option<u32>) {
         let start = self.starts(Again::Element(value));
-        let (unrun, trapped) = (self.state.clone(), self.trapped);
+        let unrun = self.state.clone();
         let before = self.uses_so_far();
         let element = each(self);
         self.part_computed();
@@ -839,7 +839,7 @@ impl<'a> Checker<'a> {
         // as code that is written, and what it would compare, assign or
         // leave by is not so after it
         if n == Some(0) {
-            (self.state, self.trapped) = (unrun, trapped);
+            self.state = unrun;
         }
         // (the element is written out for each of them, with the inline
         // bodies it takes in)
@@ -1799,7 +1799,7 @@ impl<'a> Checker<'a> {
         match &value.kind {
             ExprKind::Tuple { literal, .. } => literal.is_some(),
             ExprKind::Repeat(..) => true,
-            ExprKind::If { branches, otherwise } => branches
+            ExprKind::If { branches, otherwise, .. } => branches
                 .iter()
                 .map(|(_, block)| block)
                 .chain(otherwise.iter())
@@ -1919,7 +1919,7 @@ impl<'a> Checker<'a> {
             }
             (ExprKind::If { .. }, _) if Self::open(value) => {
                 let mut value = value.clone();
-                let ExprKind::If { branches, otherwise } = &mut value.kind else { unreachable!() };
+                let ExprKind::If { branches, otherwise, .. } = &mut value.kind else { unreachable!() };
                 let (mut values, mut types) = (Vec::new(), Vec::new());
                 for block in branches.iter_mut().map(|(_, block)| block).chain(otherwise.iter_mut()) {
                     if let Some(given) = &mut block.value {
@@ -2037,26 +2037,9 @@ impl<'a> Checker<'a> {
                 }
                 _ => Err(Expr { kind: ExprKind::Repeat(element, n), ty, span }),
             },
-            ExprKind::If { mut branches, mut otherwise } => {
-                // A choice of literals has one set of values for each part:
-                // those are checked before each branch is
-                if self.types().literal(have) {
-                    let sites: Vec<&Expr> = branches
-                        .iter()
-                        .map(|(_, block)| block)
-                        .chain(otherwise.iter())
-                        .filter_map(|block| block.value.as_deref())
-                        .collect();
-                    let mut large = None;
-                    let fit = self.literal_sets_fit(have, want, span.start, prefix, &sites, &mut large);
-                    // (of the literals too large for an i32, the first written)
-                    if let (true, Some((at, message))) = (fit, large) {
-                        self.error(at, message);
-                        return Ok(Expr::error(span));
-                    }
-                    if !fit {
-                        return Ok(Expr::error(span));
-                    }
+            ExprKind::If { mut branches, mut otherwise, arrives } => {
+                if !self.choice_fits(&branches, &otherwise, have, want, span.start, prefix) {
+                    return Ok(Expr::error(span));
                 }
                 let mut refused = false;
                 for block in branches.iter_mut().map(|(_, block)| block).chain(otherwise.iter_mut()) {
@@ -2066,7 +2049,7 @@ impl<'a> Checker<'a> {
                         block.value = Some(Box::new(value));
                     }
                 }
-                done(ExprKind::If { branches, otherwise }, refused)
+                done(ExprKind::If { branches, otherwise, arrives }, refused)
             }
             ExprKind::Part { of, index } => {
                 // The part takes the type, and the other parts their defaults
@@ -2100,6 +2083,33 @@ impl<'a> Checker<'a> {
             },
             kind => Err(Expr { kind, ty, span }),
         }
+    }
+
+    /// Whether a choice of literals fits a type, which is said where it does
+    /// not. It has one set of values for each part, and those are looked at
+    /// before each branch is.
+    fn choice_fits(
+        &mut self,
+        branches: &[(Expr, Block)],
+        otherwise: &Option<Block>,
+        have: TyId,
+        want: TyId,
+        at: u32,
+        prefix: &str,
+    ) -> bool {
+        if !self.types().literal(have) {
+            return true;
+        }
+        let blocks = branches.iter().map(|(_, block)| block).chain(otherwise);
+        let sites: Vec<&Expr> = blocks.filter_map(|block| block.value.as_deref()).collect();
+        let mut large = None;
+        let fits = self.literal_sets_fit(have, want, at, prefix, &sites, &mut large);
+        // (of the literals too large for an i32, the first written)
+        if let (true, Some((at, message))) = (fits, large) {
+            self.error(at, message);
+            return false;
+        }
+        fits
     }
 
     /// Whether the values each part of a choice of literals may be fit the
@@ -2179,7 +2189,7 @@ impl<'a> Checker<'a> {
                 let part = named.or_else(|| order.as_ref().map_or(Some(index), |order| order.get(index).map(|&part| part as usize)));
                 out.extend(part.and_then(|part| parts.get(part)));
             }
-            ExprKind::If { branches, otherwise } => {
+            ExprKind::If { branches, otherwise, .. } => {
                 for block in branches.iter().map(|(_, block)| block).chain(otherwise.iter()) {
                     if let Some(value) = &block.value {
                         Self::part_sites(value, index, name, out);
@@ -2201,7 +2211,7 @@ impl<'a> Checker<'a> {
                 let part = order.as_ref().map_or(Some(index), |order| order.get(index).map(|&part| part as usize));
                 out.push(part.and_then(|part| parts.get(part)));
             }
-            Some(ExprKind::If { branches, otherwise }) => {
+            Some(ExprKind::If { branches, otherwise, .. }) => {
                 for block in branches.iter().map(|(_, block)| block).chain(otherwise.iter()) {
                     if let Some(value) = &block.value {
                         Self::field_sites(Some(value), index, out);
@@ -2217,7 +2227,7 @@ impl<'a> Checker<'a> {
         match site.map(|e| &e.kind) {
             Some(ExprKind::Tuple { parts, literal: Some(_), .. }) => out.extend(parts.iter().map(Some)),
             Some(ExprKind::Repeat(element, _)) => out.push(Some(element)),
-            Some(ExprKind::If { branches, otherwise }) => {
+            Some(ExprKind::If { branches, otherwise, .. }) => {
                 for block in branches.iter().map(|(_, block)| block).chain(otherwise.iter()) {
                     if let Some(value) = &block.value {
                         Self::element_sites(Some(value), out);
@@ -2234,7 +2244,7 @@ impl<'a> Checker<'a> {
         let site = site?;
         match &site.kind {
             ExprKind::Tuple { literal: Some(_), .. } => Some(self.named_literal(site)),
-            ExprKind::If { branches, otherwise } => {
+            ExprKind::If { branches, otherwise, .. } => {
                 let mut named = true;
                 let mut any = false;
                 for block in branches.iter().map(|(_, block)| block).chain(otherwise.iter()) {
@@ -2254,7 +2264,7 @@ impl<'a> Checker<'a> {
     pub(super) fn branches_shown(&self, value: &Expr, shown: &mut Vec<String>) {
         match &value.kind {
             // (one with no value is a `()`)
-            ExprKind::If { branches, otherwise } if value.ty != is(TyId::UNIT) => {
+            ExprKind::If { branches, otherwise, .. } if value.ty != is(TyId::UNIT) => {
                 let blocks = branches.iter().map(|(_, block)| block).chain(otherwise.iter());
                 for value in blocks.filter_map(|block| block.value.as_deref()) {
                     self.branches_shown(value, shown);
@@ -3304,9 +3314,12 @@ impl<'a> Checker<'a> {
         }
         let span = value.span;
         // A choice gives each of its branches back
-        if let (ExprKind::If { .. }, Ty::Is(have)) = (&value.kind, &value.ty) {
-            if self.types().fields(*have).is_some_and(|f| Some(f.len()) == self.types().fields(result).map(<[Field]>::len)) {
-                let ExprKind::If { mut branches, mut otherwise } = value.kind else { unreachable!() };
+        if let (ExprKind::If { .. }, &Ty::Is(have)) = (&value.kind, &value.ty) {
+            if self.types().fields(have).is_some_and(|f| Some(f.len()) == self.types().fields(result).map(<[Field]>::len)) {
+                let ExprKind::If { mut branches, mut otherwise, arrives } = value.kind else { unreachable!() };
+                if !self.choice_fits(&branches, &otherwise, have, result, span.start, "") {
+                    return Expr::error(span);
+                }
                 let mut refused = false;
                 for block in branches.iter_mut().map(|(_, block)| block).chain(otherwise.iter_mut()) {
                     if let Some(value) = block.value.take() {
@@ -3318,7 +3331,7 @@ impl<'a> Checker<'a> {
                 if refused {
                     return Expr::error(span);
                 }
-                return Expr { kind: ExprKind::If { branches, otherwise }, ty: is(result), span };
+                return Expr { kind: ExprKind::If { branches, otherwise, arrives }, ty: is(result), span };
             }
         }
         if self.named_literal(&value) {

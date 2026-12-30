@@ -520,7 +520,16 @@ impl Facts {
 pub struct Flow {
     assigned: Vec<bool>,
     pub facts: Facts,
-    /// Whether control does not reach here: code that is read as if it did
+    /// Something before it traps wherever it runs: an integer divided by a
+    /// constant zero, `assert false`, `unreachable`. Nothing runs from
+    /// there on, so no variable is asked for a value, a join takes the
+    /// other path, and nothing that is assumed of another place is held to
+    /// what is here. It is no way out of a block all the same, as a
+    /// `return` is: what stands there has its type, and is a branch's
+    /// value (reference 4.2).
+    pub trapped: bool,
+    /// Whether it is past a way out of the block: code that is read as if
+    /// what is before it had gone on
     unreached: bool,
 }
 
@@ -531,13 +540,21 @@ impl Flow {
         Flow { unreached: true, ..self }
     }
 
-    /// Whether it is that: nothing that is said there runs.
+    /// Whether it is that.
     pub fn unreached(&self) -> bool {
         self.unreached
     }
 
-    pub fn assigned(&self, local: LocalId) -> bool {
-        self.unreached || self.assigned.get(local.0 as usize).copied().unwrap_or(false)
+    /// Whether anything runs here: nothing past a way out of the block or
+    /// past a trap does, and what is said there is so of no place that is
+    /// reached.
+    pub fn reached(&self) -> bool {
+        !self.unreached && !self.trapped
+    }
+
+    /// Whether a variable has a value wherever this runs.
+    pub fn has(&self, local: LocalId) -> bool {
+        !self.reached() || self.assigned.get(local.0 as usize).copied().unwrap_or(false)
     }
 
     pub fn assign(&mut self, local: LocalId) {
@@ -548,16 +565,18 @@ impl Flow {
         self.assigned[i] = true;
     }
 
-    /// What holds where either path may have been taken: one that is not
-    /// reached is none.
+    /// What holds where either path may have been taken: one on which
+    /// nothing runs is none.
     pub fn meet(self, other: Flow, made: &impl Fn(Value, Value) -> Value) -> Flow {
-        if self.unreached != other.unreached {
-            return if self.unreached { other } else { self };
+        if self.reached() != other.reached() {
+            return if self.reached() { self } else { other };
         }
         let n = self.assigned.len().max(other.assigned.len());
         let assigned =
             (0..n).map(|i| self.assigned.get(i).copied().unwrap_or(false) && other.assigned.get(i).copied().unwrap_or(false)).collect();
-        Flow { assigned, facts: self.facts.meet(&other.facts, made), unreached: self.unreached }
+        // (of two on which nothing runs, nothing does either)
+        let (trapped, unreached) = (self.trapped || other.trapped, self.unreached || other.unreached);
+        Flow { assigned, facts: self.facts.meet(&other.facts, made), trapped, unreached }
     }
 }
 

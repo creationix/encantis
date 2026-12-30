@@ -20,7 +20,7 @@
 //! - at each call of a nested function (`calls_nested`): each register of
 //!   which the function took what was known holds the value it held at the
 //!   declaration;
-//! - at each way out of a block with deferred calls (`runs_deferred`): each
+//! - at each way out of a block with deferred calls (`Checker::runs`): each
 //!   register holds the value it held at the `defer`, or the call read it
 //!   as one of which nothing is known.
 //!
@@ -700,7 +700,7 @@ impl<'c, 'a> Scan<'c, 'a> {
     /// What an assignment writes: the registers of the variable at the
     /// root of its target that the target is, or memory, where the target
     /// is reached through an address. The target is followed from its root through the root's
-    /// type (`reached`), so a pointer held in a struct, a tuple or an
+    /// type (`target_reaches`), so a pointer held in a struct, a tuple or an
     /// array in registers is an address as one in a variable is, and the
     /// length of a slice is a register of the variable that holds it.
     ///
@@ -745,7 +745,7 @@ impl<'c, 'a> Scan<'c, 'a> {
                     let held = checker.captured_type(&name.text);
                     let (reached, part) = match held {
                         _ if steps.is_empty() => (Reached::Variable, None),
-                        Some(ty) => checker.reached(ty, steps.iter().rev().copied()),
+                        Some(ty) => checker.target_reaches(ty, steps.iter().rev().copied()),
                         None => (Reached::Either, None),
                     };
                     if let Some(out) = self.out_at(after) {
@@ -943,16 +943,10 @@ impl<'a> Checker<'a> {
             }
             self.goes_on();
             self.first_nested(stmt, &stmts[at..]);
-            // (one that traps in the condition of an if traps past the if)
-            let around = std::mem::take(&mut self.trapped);
             // (a statement in a receiver is no part of the receiver)
             let alone_first = std::mem::take(&mut self.alone_first);
             self.statement(stmt, &mut out);
             self.alone_first = alone_first;
-            if self.trapped {
-                self.leaves();
-            }
-            self.trapped = around;
         }
         self.blocks.pop();
         out
@@ -1050,7 +1044,7 @@ impl<'a> Checker<'a> {
         self.cause = cause;
         // (nothing is said of the globals: each pass finds others)
         self.globals_written();
-        let held = self.state.as_ref().filter(|state| !state.unreached()).map(|state| state.facts.held())?;
+        let held = self.state.as_ref().filter(|state| state.reached()).map(|state| state.facts.held())?;
         Some(Start { locals: self.locals.len() as u32, held, renewed, memory: written.memory })
     }
 
@@ -1066,7 +1060,7 @@ impl<'a> Checker<'a> {
     /// nothing was known. Of the first `locals` variables: the others were
     /// not there.
     fn confirms(&mut self, held: &Held, locals: u32, other: impl Fn(&Self, LocalId, u32) -> bool, other_memory: impl Fn(&Self) -> bool) {
-        let Some(state) = self.state.as_ref().filter(|state| !state.unreached()) else { return };
+        let Some(state) = self.state.as_ref().filter(|state| state.reached()) else { return };
         let here = state.facts.held();
         let mut same = here.memory() == held.memory() || other_memory(self);
         here.differing(held, &mut |register| {
@@ -1077,39 +1071,32 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The deferred calls of an open block run here, the last declared
-    /// first: each finds what it was assumed to find, and what it writes
-    /// is written.
-    pub(super) fn runs_deferred(&mut self, scope: usize) {
-        if self.state.is_none() {
-            return;
+    /// A deferred call of a block that is left runs here: it finds what it
+    /// was assumed to find, and what it writes is written.
+    pub(super) fn runs(&mut self, run: &Option<Run>) {
+        let Some(run) = run else { return };
+        if let Some(held) = &run.held {
+            self.confirms(
+                held,
+                run.locals,
+                |checker, local, index| {
+                    let name = &checker.locals[local.0 as usize].name;
+                    run.later.as_ref().is_none_or(|later| later.touches(name, index))
+                },
+                |_| run.later.as_ref().is_none_or(|later| later.memory()),
+            );
         }
-        let runs = std::mem::take(&mut self.scopes[scope].runs);
-        for run in runs.iter().rev() {
-            if let Some(held) = &run.held {
-                self.confirms(
-                    held,
-                    run.locals,
-                    |checker, local, index| {
-                        let name = &checker.locals[local.0 as usize].name;
-                        run.later.as_ref().is_none_or(|later| later.touches(name, index))
-                    },
-                    |_| run.later.as_ref().is_none_or(|later| later.memory()),
-                );
-            }
-            self.renew_runs(&run.writes);
-            if run.memory {
-                self.memory_written();
-            }
+        self.renew_runs(&run.writes);
+        if run.memory {
+            self.memory_written();
         }
-        self.scopes[scope].runs = runs;
     }
 
     /// A nested function is called in the function that declares it, or in
     /// one declared beside it: the registers of which it took what was
     /// known hold what they held where it was declared.
     pub(super) fn calls_nested(&mut self, kept: &Kept, beside: bool) {
-        if self.state.as_ref().is_none_or(|state| state.unreached()) {
+        if !self.reached() {
             return;
         }
         let mut same = true;
@@ -1314,11 +1301,11 @@ impl<'a> Checker<'a> {
     }
 
     /// The deferred call has been checked, with `before` it what is here:
-    /// it writes `written` where it runs. A variable is written where the
+    /// it writes `written` where it runs, which is what this gives. A variable is written where the
     /// code names what writes it, too (reference, How long it lasts).
-    pub(super) fn defers(&mut self, written: &Written, around: Option<Frozen>, before: super::check::Assigned) {
+    pub(super) fn defers(&mut self, written: &Written, around: Option<Frozen>, before: super::check::Assigned) -> Option<Run> {
         let locals = self.locals.len() as u32;
-        let Some(frozen) = std::mem::replace(&mut self.frozen, around) else { return };
+        let frozen = std::mem::replace(&mut self.frozen, around)?;
         // (what it writes, a deferred call that it is in writes too)
         if let Some(around) = &mut self.frozen {
             around.wrote.extend(&frozen.wrote);
@@ -1332,14 +1319,12 @@ impl<'a> Checker<'a> {
                 let inside = local.0 >= frozen.locals && !self.cx.captures.iter().any(|c| c.local == local);
                 inside || writes.has(local, first, count)
             });
-        let reached = self.state.as_ref().filter(|state| !state.unreached());
+        let reached = self.state.as_ref().filter(|state| state.reached());
         let held = reached.map(|state| state.facts.held());
         if held.is_some() && !said {
             self.unexpected();
         }
-        if let Some(scope) = self.scopes.last_mut() {
-            scope.runs.push(Run { held, locals, later: frozen.later, writes, memory: written.memory });
-        }
+        Some(Run { held, locals, later: frozen.later, writes, memory: written.memory })
     }
 
     /// A variable is read: in a deferred call, one that the rest of the
@@ -1372,7 +1357,7 @@ impl<'a> Checker<'a> {
     /// registers of the variable, which: the first and how many. An
     /// element whose index is not written as a number is any element, so
     /// all of the array's registers.
-    fn reached<'s>(&self, mut ty: TyId, steps: impl Iterator<Item = Step<'s>>) -> (Reached, Option<(u32, u32)>) {
+    fn target_reaches<'s>(&self, mut ty: TyId, steps: impl Iterator<Item = Step<'s>>) -> (Reached, Option<(u32, u32)>) {
         let types = self.types();
         // (a variable of more registers than a function has is refused,
         // and nothing of it is counted: all of it)

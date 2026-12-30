@@ -87,9 +87,6 @@ pub struct Outer<'a> {
     frozen: Option<Frozen>,
     branches: Option<(Assigned, Assigned)>,
     pending: Option<Vec<(LocalId, u32)>>,
-    /// Whether the statement being checked always traps: one that
-    /// declares a function does not trap where the function's body does
-    trapped: bool,
     result: TyId,
     pub cx: FuncCx,
 }
@@ -292,7 +289,6 @@ impl<'a> Checker<'a> {
             frozen: self.frozen.take(),
             branches: self.branches.take(),
             pending: self.pending.take(),
-            trapped: take(&mut self.trapped),
             result: replace(&mut self.result, result),
             cx: replace(&mut self.cx, cx),
         };
@@ -322,7 +318,6 @@ impl<'a> Checker<'a> {
         self.frozen = outer.frozen;
         self.branches = outer.branches;
         self.pending = outer.pending;
-        self.trapped = outer.trapped;
         self.result = outer.result;
         let mut cx = replace(&mut self.cx, outer.cx);
         self.funcs[cx.id.0 as usize].takes = std::mem::take(&mut cx.takes);
@@ -372,7 +367,7 @@ impl<'a> Checker<'a> {
         let (name, ty) = (variable.name.clone(), variable.ty);
         let assigned = match &outer.state {
             None => true,
-            Some(state) => state.assigned(theirs),
+            Some(state) => state.has(theirs),
         };
         // (one that was refused a def's name is still read as the def here)
         let hidden = outer.scopes.iter().flat_map(|scope| &scope.behind).find(|b| b.local == theirs);
@@ -728,7 +723,7 @@ impl<'a> Checker<'a> {
         self.enter(cx, result);
         self.capturing = Some(capturing);
         let (count, body) = self.signature_and_body(f, &params, result, decl.span);
-        let ends = self.state.is_some();
+        let ends = self.reached();
         let owner = format!("function '{}'", name.text);
         self.check_size(&owner, decl.span, self.counted(&f.body), &body, matches!(f.body, Body::Block(_)));
         let kept = self.capturing.take().map(|capturing| capturing.kept()).unwrap_or_default();
@@ -899,7 +894,7 @@ impl<'a> Checker<'a> {
         let body = match &f.body {
             Body::Block(block) => {
                 let mut body = self.block(*block);
-                let ends = self.state.is_some();
+                let ends = self.reached();
                 let named = !self.cx.results.is_empty();
                 // The end of the body gives the named results back
                 if named && ends {

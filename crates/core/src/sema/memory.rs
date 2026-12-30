@@ -1735,7 +1735,7 @@ impl<'a> Checker<'a> {
                     self.takes_turn(*id);
                 }
             }
-            ExprKind::If { branches, otherwise } => {
+            ExprKind::If { branches, otherwise, .. } => {
                 for block in branches.iter().map(|(_, block)| block).chain(otherwise) {
                     if let Some(value) = &block.value {
                         self.cells_met(value);

@@ -41,6 +41,8 @@ An integer narrower than 32 bits lives in an `i32`. A variable holds it as the n
 
 The checker carries, through each body, which locals are assigned (`state`; `None` where control does not reach). A condition gives two states, one where it is true and one where it is false (`branches`), so that `&&`, `||`, `!`, `when` and `assert` each say what holds after them.
 
+A trap that is known (an integer divided by a constant zero, `assert false`) is a fact of the path too (`Flow::trapped`), set where the trap stands: past it no variable is asked for a value, and a join takes the other path. So it says nothing of code that may not run (an `elif`'s condition, a branch's value, a deferred call), and no place has to remember that. It is no way out of a block as a `return` or the statement `unreachable` is: the code there has its types, and a branch that traps gives its value (`completes`). What comes to the end of an `if` with an `else` is one of three (`hir::Arrives`): a value, which may be a `()`; nothing, where each branch is left, and then the `if` takes the type of where it stands; or a trap in a branch that has no value, and then it is a `()`, unless it ends the branch of another `if`, whose trap it is.
+
 ### Functions in functions
 
 A nested function is a function of the module, named `parent.name` and written right after its parent (`sema::nested`). What it reads of its parent's variables it is passed, after its own parameters, and what it writes it gives back, after its own result, in the order the parent declares them; the caller sets them from the results. So a capture is two wasm values and no memory. Each function being checked has its own context (`FuncCx`), and the functions around it wait in a stack (`outer`), which is where a name that is not the function's own is looked up and marked captured.
@@ -223,11 +225,11 @@ What to let go of is told from the syntax, before the code is checked (`Scan`, i
 
 - at each edge back to the start of a loop, a repeat or a count: its end, and each `continue` that goes there (`confirms_start`);
 - at each call of a nested function (`calls_nested`), of the registers whose value it took from the function around it;
-- at each way out of a block with a deferred call: its end, a `break`, a `continue`, a `return` (`runs_deferred`).
+- at each way out of a block with a deferred call: its end, a `break`, a `continue`, a `return` (`left`).
 
 A register that holds neither the value that was assumed nor one that was let go of there is an error of the compiler's own, `this statement writes what the compiler did not see it write`, and no module is made. So what the scan says decides how much is proven, and never whether it is right: a mistake in it is a program refused. The fuzzer counts this error as a finding.
 
-**Code that control does not reach** (after a `return`, a `break`, an `unreachable`) is checked for its errors all the same, on what was known where control left, as if it had gone on (`Checker::gone`, `goes_on`). The state says that it is not reached (`Flow::unreached`): it joins no path that is, it says nothing after its block, and nothing is confirmed by it.
+**Code that control does not reach** (after a `return`, a `break`, an `unreachable`) is checked for its errors all the same, on what was known where control left, as if it had gone on (`Checker::gone`, `goes_on`). The state says that it is not reached (`Flow::unreached`), as it says of the code after a trap that is known (`Flow::trapped`; an integer divided by a constant zero, `assert false`): of both `Flow::reached` is false, and such code joins no path that is reached, it says nothing after its block, and nothing is confirmed by it.
 
 What is known is also scoped as the reference scopes it: what a block said ends with the block (`block_begins`, `block_ends`, through `Facts::known_as`, which keeps the values and puts back what was known), and after an `if` what every branch that ends knows is kept.
 

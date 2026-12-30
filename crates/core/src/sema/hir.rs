@@ -353,7 +353,7 @@ impl Expr {
                 b.each(visit);
             }
             ExprKind::Call(_, args) | ExprKind::Builtin(_, args) => args.iter().for_each(|arg| arg.each(visit)),
-            ExprKind::If { branches, otherwise } => {
+            ExprKind::If { branches, otherwise, .. } => {
                 for (cond, block) in branches {
                     cond.each(visit);
                     if let Some(value) = &block.value {
@@ -497,6 +497,20 @@ impl Expr {
     }
 }
 
+/// What comes to the end of an `if`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Arrives {
+    /// What a branch gives, also one that gives no value
+    Value,
+    /// Nothing: a branch traps, with no value, and the others do that or
+    /// leave. As a value it is a `()`; as what another branch ends with it
+    /// is that branch's trap
+    Trap,
+    /// Nothing: each branch is left by a `return`, a `break`, a `continue`
+    /// or `unreachable`. It takes the type of where it stands
+    Nothing,
+}
+
 #[derive(Clone, Debug)]
 pub enum ExprKind {
     /// Refused: an error was reported for it.
@@ -532,6 +546,8 @@ pub enum ExprKind {
     If {
         branches: Vec<(Expr, Block)>,
         otherwise: Option<Block>,
+        /// What comes to its end
+        arrives: Arrives,
     },
     /// A tuple, a struct or an array made of its parts: `(a, b)`,
     /// `(x: 1, y: 2)`, `Point(1, 2)`, `[a, b]`. The parts are in the order
@@ -849,7 +865,7 @@ pub fn each_expr<'e>(stmts: &'e [Stmt], visit: &mut dyn FnMut(&'e Expr)) {
         let mut blocks: Vec<&'e Block> = Vec::new();
         e.each(&mut |inner| {
             visit(inner);
-            if let ExprKind::If { branches, otherwise } = &inner.kind {
+            if let ExprKind::If { branches, otherwise, .. } = &inner.kind {
                 blocks.extend(branches.iter().map(|(_, block)| block).chain(otherwise.iter()));
             }
         });
