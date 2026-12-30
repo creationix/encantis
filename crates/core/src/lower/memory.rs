@@ -716,17 +716,21 @@ impl FuncLower<'_> {
         }
         let len = self.scratch_local(ValType::I32);
         body.push(Instr::LocalTake(len));
-        let len = Instr::LocalGet(len);
+        body.push(Self::viewed(Instr::LocalGet(len), from, to));
+        vec![Instr::Block { label: String::new(), result: vec![ValType::I32, ValType::I32], body }]
+    }
+
+    /// How many elements of `to` bytes there are in `len` of `from` bytes.
+    pub(super) fn viewed(len: Instr, from: u32, to: u32) -> Instr {
         let word = |n: u32| Instr::I32Const(n as i32);
-        body.push(if from.is_multiple_of(to) {
+        if from.is_multiple_of(to) {
             Instr::op2(Op::I32Mul, len, word(from / to))
         } else if to.is_multiple_of(from) {
             Instr::op2(Op::I32DivU, len, word(to / from))
         } else {
             let bytes = Instr::op2(Op::I64Mul, Instr::op1(Op::I64ExtendI32U, len), Instr::I64Const(from.into()));
             Instr::op1(Op::I32WrapI64, Instr::op2(Op::I64DivU, bytes, Instr::I64Const(to.into())))
-        });
-        vec![Instr::Block { label: String::new(), result: vec![ValType::I32, ValType::I32], body }]
+        }
     }
 
     /// `cstr_len(z)`: the elements of an array that a zero ends, counted
@@ -734,11 +738,20 @@ impl FuncLower<'_> {
     /// computed once, and that count.
     #[inline(never)]
     pub(super) fn scan(&mut self, slice: bool, z: &Expr) -> Instr {
-        let stride = match self.program.types.kind(z.ty()) {
+        let first = self.address(z);
+        self.scan_from(slice, first, self.ends_at(z.ty()))
+    }
+
+    /// The size of the elements of an array that a zero ends.
+    pub(super) fn ends_at(&self, ty: TyId) -> u32 {
+        match self.program.types.kind(ty) {
             TyKind::Terminated { elem } => self.program.types.size(*elem) as u32,
             _ => unreachable!("a scan is of an array that a zero ends"),
-        };
-        let mut first = self.address(z);
+        }
+    }
+
+    /// The same from an address on.
+    pub(super) fn scan_from(&mut self, slice: bool, mut first: Instr, stride: u32) -> Instr {
         let start = slice.then(|| self.scratch_local(ValType::I32));
         let start = start.map(|start| {
             let address = std::mem::replace(&mut first, Instr::LocalGet(start));

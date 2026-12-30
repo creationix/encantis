@@ -7,18 +7,24 @@ use encantis_core::lower::lower;
 use encantis_core::sema::consts::Const;
 use encantis_core::sema::hir::{Expr, ExprKind, Program, Stmt, Test, Within};
 use encantis_core::sema::{self, types::TyId};
-use encantis_core::wasm::emit::emit;
+use encantis_core::wasm::{emit::emit, Instr, MemOp, Module};
 use encantis_core::{claims, compile, syntax, Options};
 
 /// What `ents test --test-proofs` prints for a source whose tree `change`
 /// changed, but for the names of the tests that pass.
 fn run(source: &str, change: impl Fn(&mut Program)) -> Vec<String> {
+    run_lowered(source, change, |_| {})
+}
+
+/// The same where `written` changes what the tree compiled to.
+fn run_lowered(source: &str, change: impl Fn(&mut Program), written: impl Fn(&mut Module)) -> Vec<String> {
     let ast = syntax::parse(source).expect("it parses");
     let mut checked = sema::check(&ast, source, &sema::Options { tests: true });
     assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
     change(&mut checked.program);
     claims::claim(&mut checked.program);
-    let module = lower(&checked.program, true, true).expect("a module");
+    let mut module = lower(&checked.program, true, true).expect("a module");
+    written(&mut module);
     let bytes = emit(&module);
     encantis_cli::validate(&bytes).expect("a valid module");
     let (ran, failed) = encantis_cli::run_tests(&bytes).expect("the tests run");
@@ -178,6 +184,53 @@ fn a_number_that_is_known_is_what_runs() {
     };
     assert!(run(source, |_| {}).is_empty());
     assert_eq!(run(source, other), ["t.ents:1: wrong proof: the value 5 is not 6: func f(p: *[4]u8) -> u32 => p.len + 1"]);
+}
+
+#[test]
+fn a_view_is_held_to_the_bytes_it_is_of() {
+    let source = concat!(
+        "data xs = [1:u8, 2, 3, 4, 5, 6]\n",
+        "func f(s: []u8) -> []u32 => s.u32\n",
+        "test \"whole\" { assert f(xs[..4]).len == 1 }\n",
+        "test \"two left over\" { assert f(xs).len == 1 }\n",
+    );
+    assert!(run(source, |_| {}).is_empty());
+    let sized = |size: u32| {
+        move |program: &mut Program| match &mut returned(program).kind {
+            ExprKind::View { to, .. } => *to = size,
+            other => panic!("no view: {other:?}"),
+        }
+    };
+    let more = "t.ents:2: wrong proof: the view has 2 elements of 4 bytes, and is of 4 elements of 1: func f(s: []u8) -> []u32 => s.u32";
+    assert_eq!(run(source, sized(2)), [more, &more.replace("has 2", "has 3").replace("of 4 elements", "of 6 elements")]);
+    let fewer = more.replace("has 2", "has 0");
+    assert_eq!(run(source, sized(8)), [fewer.clone(), fewer.replace("of 4 elements", "of 6 elements")]);
+}
+
+#[test]
+fn what_a_zero_ends_is_counted_again() {
+    let source = concat!(
+        "data xs = [300:u16, 256, 7, 0]\n",
+        "func f(z: *[!]u16) -> u32 => cstr_len(z)\n",
+        "test \"counted\" { assert f(xs.ptr as *[!]u16) == 3 }\n",
+    );
+    assert!(run(source, |_| {}).is_empty());
+    // (a scan that reads one byte of each element ends at the 256)
+    let bytes = |module: &mut Module| {
+        for func in &mut module.funcs {
+            func.body.iter_mut().for_each(|instr| {
+                instr.walk_mut(&mut |instr| {
+                    if let Instr::Mem(op @ MemOp::I32Load16U, ..) = instr {
+                        *op = MemOp::I32Load8U;
+                    }
+                })
+            });
+        }
+    };
+    let said = run_lowered(source, |_| {}, bytes);
+    assert_eq!(said.len(), 1);
+    assert!(said[0].starts_with("t.ents:2: wrong proof: the first zero from address "), "{said:?}");
+    assert!(said[0].ends_with(" on is not after 1 elements: func f(z: *[!]u16) -> u32 => cstr_len(z)"), "{said:?}");
 }
 
 /// What a program itself promised is no wrong proof, and no other build

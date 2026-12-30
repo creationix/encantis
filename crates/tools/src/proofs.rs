@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use encantis_core::diag::Severity;
-use encantis_core::sema::hir::Blame;
+use encantis_core::sema::hir::{Blame, Program};
 use encantis_core::sema::types::{TyId, TyKind, Types};
 use encantis_core::span::LineIndex;
 use encantis_core::wasm::{emit::emit, ExportKind, Fault, Module};
@@ -32,6 +32,9 @@ pub struct Proofs {
     /// What the program promised, or memory or the host held, that is not
     /// so: its own fault
     pub broken: Vec<String>,
+    /// A function that does something else with its proofs tested than
+    /// without: one of the two builds is wrong
+    pub changed: Option<String>,
 }
 
 /// Builds and runs a program that has a module. The error is why it cannot
@@ -74,11 +77,13 @@ fn shown(source: &str, index: &LineIndex, module: &Module, name: &str, (at, with
 /// arguments made up for it: numbers its types hold, and addresses of
 /// zeros. A proof holds for every argument of the types, so none of this
 /// makes one false. What a program is trusted with may be, as it asks for
-/// more of an address than its type says: that is not listed.
+/// more of an address than its type says: that is not listed. The same calls
+/// do the same with no proof tested, and leave the same in memory.
 fn try_functions(source: &str, index: &LineIndex, proofs: &mut Proofs) -> Result<(), String> {
     const MEMORY: &str = "proof:memory";
     let Ok(ast) = syntax::parse(source) else { return Ok(()) };
-    let mut program = sema::check(&ast, source, &sema::Options { tests: true }).program;
+    let checked = || sema::check(&ast, source, &sema::Options { tests: true }).program;
+    let mut program = checked();
     let mut funcs = Vec::new();
     for (i, func) in program.funcs.iter_mut().enumerate() {
         let of_module = func.test.is_none() && !func.of_test && func.nested_in.is_none();
@@ -88,23 +93,30 @@ fn try_functions(source: &str, index: &LineIndex, proofs: &mut Proofs) -> Result
             .collect::<Option<Vec<_>>>()
             .map(|made| made.concat());
         if let (true, Some(made)) = (of_module, made) {
-            let name = format!("proof:{i}:{}", func.name);
-            func.export = Some(name.clone());
-            funcs.push((name, made));
+            funcs.push((i, format!("proof:{i}:{}", func.name), made));
         }
     }
     if funcs.is_empty() {
         return Ok(());
     }
-    if let Some(memory) = &mut program.memory {
-        memory.export = Some(MEMORY.into());
-    }
-    claims::claim(&mut program);
-    let mut module = lower::lower(&program, true, true).map_err(|_| "no module where its functions are exported".to_string())?;
-    // (a memory that no declaration wrote is exported by its place)
-    if let (Some(memory), None) = (&mut module.memory, &program.memory) {
-        memory.export = Some(MEMORY.into());
-    }
+    let exported = |mut program: Program, tested: bool| {
+        for (i, name, _) in &funcs {
+            program.funcs[*i].export = Some(name.clone());
+        }
+        if let Some(memory) = &mut program.memory {
+            memory.export = Some(MEMORY.into());
+        }
+        if tested {
+            claims::claim(&mut program);
+        }
+        let mut module = lower::lower(&program, true, tested).map_err(|_| "no module where its functions are exported".to_string())?;
+        // (a memory that no declaration wrote is exported by its place)
+        if let (Some(memory), None) = (&mut module.memory, &program.memory) {
+            memory.export = Some(MEMORY.into());
+        }
+        Ok::<Module, String>(module)
+    };
+    let module = exported(program, true)?;
     // (a function of 25000 stores takes the engine a minute to compile)
     const MOST_BYTES: usize = 32_000;
     let bytes = emit(&module);
@@ -112,7 +124,19 @@ fn try_functions(source: &str, index: &LineIndex, proofs: &mut Proofs) -> Result
         return Ok(());
     }
     proofs.tried = funcs.len();
-    for (name, claimed) in try_out(&bytes, MEMORY, &numbers_near(source), &funcs)? {
+    let plain = emit(&exported(checked(), false)?);
+    let funcs: Vec<(String, Vec<Made>)> = funcs.into_iter().map(|(_, name, made)| (name, made)).collect();
+    let near = numbers_near(source);
+    let (tested, plain) = (try_out(&bytes, MEMORY, &near, &funcs)?, try_out(&plain, MEMORY, &near, &funcs)?);
+    let mut calls = tested.calls.iter().zip(&plain.calls);
+    if let Some(((call, gave), (_, without))) = calls.find(|(tested, plain)| tested != plain) {
+        proofs.changed = Some(format!("{call} gives {gave} where its proofs are tested, and {without} where they are not"));
+    } else if let (Some(tested), Some(plain)) = (&tested.memory, &plain.memory) {
+        if let Some(at) = (0..tested.len().max(plain.len())).find(|&at| tested.get(at) != plain.get(at)) {
+            proofs.changed = Some(format!("the byte at {at} is another where its proofs are tested"));
+        }
+    }
+    for (name, claimed) in tested.said {
         let (whose, said) = shown(source, index, &module, &name, claimed);
         if whose == Some(Blame::Proof) {
             proofs.wrong.push(said);
@@ -162,7 +186,9 @@ fn made_for(types: &Types, ty: TyId) -> Option<Vec<Made>> {
 /// What the fuzzer is told: the wrong proofs, or that there is no run.
 pub fn report(source: &str) -> Value {
     match test(source, false) {
-        Ok(proofs) => json!({ "calls": proofs.ran.calls, "wrong": proofs.wrong, "broken": proofs.broken, "endless": proofs.ran.endless }),
+        Ok(proofs) => {
+            json!({ "calls": proofs.ran.calls, "wrong": proofs.wrong, "broken": proofs.broken, "changed": proofs.changed, "endless": proofs.ran.endless })
+        }
         Err(why) => json!({ "failed": why }),
     }
 }
@@ -248,6 +274,7 @@ impl Tally {
                 self.changed.push(of_case(format!("{name} fails where its proofs are tested")));
             }
         }
+        self.changed.extend(proofs.changed.into_iter().map(of_case));
         self.wrong.extend(proofs.wrong.into_iter().map(of_case));
         self.broken.extend(proofs.broken.into_iter().map(of_case));
     }
@@ -300,6 +327,8 @@ impl Edges {
                 self.taken += 1;
                 if let Some(wrong) = proofs.wrong.first() {
                     self.found(plain(wrong.split(" in proof:").next().unwrap_or(wrong)), 1, format!("{source}// {wrong}\n"));
+                } else if let Some(changed) = &proofs.changed {
+                    self.found("another result".into(), 1, format!("{source}// {changed}\n"));
                 }
             }
             Ok(Ok(Err(why))) => self.found(plain(&why), 1, source.to_string()),

@@ -743,6 +743,12 @@ pub enum Claim {
     /// The value is a `Range` whose start is at most its end, and its end
     /// at most the length
     Range,
+    /// The value is a `View` of as many elements of `to` bytes as are whole
+    /// in the bytes there: as many as the slice has, of `from` bytes each
+    Viewed { from: u64, to: u64 },
+    /// The value is a `cstr` or a `cstr_len`, which counts up to the first
+    /// element that is zero
+    Ended,
 }
 
 /// Whose word a claim is that turns out to be false.

@@ -9,7 +9,7 @@
 use super::*;
 use crate::claims::range;
 use crate::sema::hir::{Claim, Within};
-use crate::wasm::Said;
+use crate::wasm::{MemOp, Said};
 
 /// What a value has to be, to be what is claimed of it: one of `count`
 /// numbers from `least` on, as the bits of its register.
@@ -34,7 +34,7 @@ impl FuncLower<'_> {
         match claim {
             Claim::NotZero => self.cast(value, None, at, ty),
             Claim::Below(bound) => self.cast(value, Some(*bound), at, ty),
-            Claim::Holds(..) | Claim::Range if self.compound(ty) => {
+            Claim::Holds(..) | Claim::Range | Claim::Viewed { .. } | Claim::Ended if self.compound(ty) => {
                 let mut values = self.promised_values(value, claim, at);
                 let one = values.len() == 1;
                 (if one { values.pop().unwrap() } else { Instr::Seq(self.program.types.count(ty) as u32, values) }, true)
@@ -60,7 +60,8 @@ impl FuncLower<'_> {
                 (self.fits(code, fits, Fault::Claim { said, blame: hir::Blame::Proof }, at), true)
             }
             Claim::Index => (self.index_below(value, at), true),
-            Claim::Range => unreachable!("a range is a slice"),
+            Claim::Ended => (self.ended(value, at).pop().expect("a count"), true),
+            Claim::Range | Claim::Viewed { .. } => unreachable!("a range is a slice, and so is a view"),
         }
     }
 
@@ -68,7 +69,12 @@ impl FuncLower<'_> {
     /// where that can be.
     #[inline(never)]
     pub(super) fn promised_values(&mut self, value: &Expr, claim: &Claim, at: u32) -> Vec<Instr> {
-        let Claim::Holds(to, blame) = claim else { return self.range_within(value, at) };
+        let (to, blame) = match claim {
+            Claim::Holds(to, blame) => (to, blame),
+            Claim::Viewed { from, to } => return self.view_of(value, *from, *to, at),
+            Claim::Ended => return self.ended(value, at),
+            _ => return self.range_within(value, at),
+        };
         let types = &self.program.types;
         let registers: Vec<(TyId, TyId)> =
             types.layout(value.ty()).into_iter().zip(types.layout(*to)).map(|((_, from), (_, to))| (from, to)).collect();
@@ -179,6 +185,116 @@ impl FuncLower<'_> {
         body.push(Instr::op2(Op::I32Add, ptr, Instr::op2(Op::I32Mul, start, Instr::I32Const(*size as i32))));
         body.push(Instr::op2(Op::I32Sub, end, Instr::LocalGet(first)));
         vec![Instr::Block { label: String::new(), result: vec![ValType::I32, ValType::I32], body }]
+    }
+}
+
+impl FuncLower<'_> {
+    /// A view, its length tested against the bytes it is of. Both have
+    /// their sizes from the types here, and the view its own.
+    fn view_of(&mut self, value: &Expr, from: u64, to: u64, at: u32) -> Vec<Instr> {
+        let ExprKind::View { of, from: counted, to: into } = &value.kind else { unreachable!("a view is claimed of a view") };
+        let mut body = Vec::new();
+        let (ptr, len) = self.sequence(of, None, &mut body);
+        let site = self.site(at, Fault::Claim { said: Said::Viewed { from, to }, blame: hir::Blame::Proof });
+        let args = vec![
+            Self::viewed(len.clone(), *counted, *into),
+            len,
+            Instr::I64Const(from as i64),
+            Instr::I64Const(to as i64),
+            Instr::I32Const(site),
+        ];
+        body.push(ptr);
+        body.push(Instr::Call(self.helper(Helper::Viewed), args));
+        vec![Instr::Block { label: String::new(), result: vec![ValType::I32, ValType::I32], body }]
+    }
+
+    /// What `cstr` and `cstr_len` count, tested against the elements that
+    /// lie there.
+    fn ended(&mut self, value: &Expr, at: u32) -> Vec<Instr> {
+        let ExprKind::Builtin(builtin, args) = &value.kind else { unreachable!("a count is claimed of a count") };
+        let slice = *builtin == Builtin::Cstr;
+        let size = self.ends_at(args[0].ty());
+        let first = self.address(&args[0]);
+        let (start, count) = (self.scratch_local(ValType::I32), self.scratch_local(ValType::I32));
+        let mut body = vec![Instr::LocalSet(start, Box::new(first)), self.scan_from(slice, Instr::LocalGet(start), size)];
+        let site = self.site(at, Fault::Claim { said: Said::Ended, blame: hir::Blame::Proof });
+        body.push(Instr::LocalTake(count));
+        body.push(Instr::Call(
+            self.helper(Helper::Ended(size)),
+            vec![Instr::LocalGet(count), Instr::LocalGet(start), Instr::I32Const(site)],
+        ));
+        vec![Instr::Block { label: String::new(), result: vec![ValType::I32; 1 + usize::from(slice)], body }]
+    }
+}
+
+/// Says which claim is false of a value, with what it was held to, and
+/// stops: what each function that tests one does where it is false.
+fn fails(site: Instr, value: Instr, bound: Instr) -> Vec<Instr> {
+    let wide = |value: Instr| Instr::op1(Op::I64ExtendI32U, value);
+    vec![Instr::Call(1, vec![site, wide(value), wide(bound)]), Instr::Unreachable]
+}
+
+/// The function that the length of a view goes through: with `count`
+/// elements of `from` bytes, less than one of `to` bytes is left over.
+pub(super) fn viewed() -> Func {
+    use Instr::LocalGet;
+    let bytes = |n: u32, size: u32| Instr::op2(Op::I64Mul, Instr::op1(Op::I64ExtendI32U, LocalGet(n)), LocalGet(size));
+    let left = Instr::op2(Op::I64Sub, bytes(1, 2), bytes(0, 3));
+    let wrong = Instr::If {
+        label: None,
+        result: Vec::new(),
+        cond: Box::new(Instr::op2(Op::I64GeU, left, LocalGet(3))),
+        then: fails(LocalGet(4), LocalGet(0), LocalGet(1)),
+        otherwise: Vec::new(),
+    };
+    let params = [("value", ValType::I32), ("count", ValType::I32), ("from", ValType::I64), ("to", ValType::I64), ("site", ValType::I32)];
+    Func {
+        name: "__viewed".into(),
+        params: params.map(|(name, ty)| (name.to_string(), ty)).into(),
+        results: vec![ValType::I32],
+        locals: Vec::new(),
+        body: vec![wrong, LocalGet(0)],
+    }
+}
+
+/// The function that a count of elements before a zero goes through: it
+/// goes over them by itself, a byte at a time. An element is zero where
+/// each of its bytes is.
+pub(super) fn ended(size: u32) -> Func {
+    use Instr::LocalGet;
+    let (value, start, site, at) = (0, 1, 2, 3);
+    let element = || Instr::op2(Op::I32Add, LocalGet(start), Instr::op2(Op::I32Mul, LocalGet(at), Instr::I32Const(size as i32)));
+    let byte = |n: u32| Instr::Mem(MemOp::I32Load8U, n, vec![element()]);
+    let zero = Instr::op1(Op::I32Eqz, (1..size).fold(byte(0), |all, n| Instr::op2(Op::I32Or, all, byte(n))));
+    // (the first zero is where the count is, or the count is wrong)
+    let first = Instr::If {
+        label: None,
+        result: Vec::new(),
+        cond: Box::new(zero),
+        then: vec![
+            Instr::If {
+                label: None,
+                result: Vec::new(),
+                cond: Box::new(Instr::op2(Op::I32Ne, LocalGet(at), LocalGet(value))),
+                then: fails(LocalGet(site), LocalGet(value), LocalGet(start)),
+                otherwise: Vec::new(),
+            },
+            LocalGet(value),
+            Instr::Return,
+        ],
+        otherwise: Vec::new(),
+    };
+    let next = Instr::LocalSet(at, Box::new(Instr::op2(Op::I32Add, LocalGet(at), Instr::I32Const(1))));
+    let params = [("value", ValType::I32), ("start", ValType::I32), ("site", ValType::I32)];
+    Func {
+        name: format!("__ended_{size}"),
+        params: params.map(|(name, ty)| (name.to_string(), ty)).into(),
+        results: vec![ValType::I32],
+        locals: vec![("at".into(), ValType::I32)],
+        body: vec![
+            Instr::Loop { label: "next".into(), result: Vec::new(), body: vec![first, next, Instr::Br("next".into())] },
+            Instr::Unreachable,
+        ],
     }
 }
 

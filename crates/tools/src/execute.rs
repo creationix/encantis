@@ -140,6 +140,19 @@ const LITTLE_FUEL: u64 = 100_000;
 /// that the program is written with: those near a length, a width, a wrap.
 const NUMBERS: [i128; 26] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 16, 20, 31, 63, 100, 127, 200, 255, 300, 2000, 65535, -1, -128];
 
+/// What the calls of functions with arguments that are made up did.
+#[derive(Default)]
+pub struct Tried {
+    /// What a claim says is false, and in which function
+    pub said: Vec<(String, Claimed)>,
+    /// What each call gave, or `trap`, in their order, up to one after which
+    /// another build of the program may do something else and be right: one
+    /// that a claim stopped, or that ran out of fuel or of stack
+    pub calls: Vec<(String, String)>,
+    /// The memory after them, where every call is among them
+    pub memory: Option<Vec<u8>>,
+}
+
 /// Calls functions with arguments that are made up, on one instance: each
 /// function by the name of its export, with what its registers take. The
 /// module exports its memory, as `memory`, where it has one: what an address
@@ -147,19 +160,20 @@ const NUMBERS: [i128; 26] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 16, 20, 3
 /// A proof that is wrong by one is wrong where two numbers are the same, or
 /// next to each other: so half of what is given is `near`, the numbers of
 /// the program and those beside them, and some calls give one number alone.
-/// What a claim says is false comes back; how the calls ended says nothing.
-pub fn try_out(bytes: &[u8], memory: &str, near: &[i128], funcs: &[(String, Vec<Made>)]) -> Result<Vec<(String, Claimed)>, String> {
+/// The arguments are the same for another build of the program.
+pub fn try_out(bytes: &[u8], memory: &str, near: &[i128], funcs: &[(String, Vec<Made>)]) -> Result<Tried, String> {
     use wasmtime::{Extern, Module, Store, Val, ValType};
     let module = Module::new(engine(), bytes).map_err(|e| format!("the engine refuses the module: {e}"))?;
     let mut store: Store<Said> = Store::new(engine(), None);
     store.set_fuel(FUEL).map_err(|e| e.to_string())?;
     let instance = linker()?.instantiate(&mut store, &module).map_err(|e| format!("cannot instantiate: {e}"))?;
     let addresses = funcs.iter().map(|(_, made)| made.iter().filter(|made| matches!(made, Made::Address)).count()).max().unwrap_or(0);
-    let zeros = match instance.get_memory(&mut store, memory) {
+    let held = instance.get_memory(&mut store, memory);
+    let zeros = match held {
         Some(memory) if addresses > 0 => memory.grow(&mut store, addresses as u64).map_err(|e| e.to_string())? << 16,
         _ => 0,
     };
-    let mut said = Vec::new();
+    let (mut tried, mut the_same) = (Tried::default(), true);
     for (index, (name, made)) in funcs.iter().enumerate() {
         let Some(Extern::Func(func)) = instance.get_export(&mut store, name) else { continue };
         let ty = func.ty(&store);
@@ -204,13 +218,26 @@ pub fn try_out(bytes: &[u8], memory: &str, near: &[i128], funcs: &[(String, Vec<
                 .collect();
             store.set_fuel(LITTLE_FUEL).map_err(|e| e.to_string())?;
             *store.data_mut() = None;
-            if func.call(&mut store, &args, &mut results).is_err() {
-                if let Some(claimed) = store.data().filter(|(at, _)| *at < 0) {
-                    said.push((name.clone(), claimed));
-                    break;
+            let ended = func.call(&mut store, &args, &mut results);
+            let claimed = store.data().filter(|(at, _)| *at < 0);
+            let gave = match &ended {
+                Ok(()) => results.iter().map(|value| shown(Some(value))).collect::<Vec<_>>().join(","),
+                Err(trap) => {
+                    let why = format!("{trap:#}");
+                    the_same &= claimed.is_none() && !why.contains("fuel") && !why.contains("call stack exhausted");
+                    "trap".into()
                 }
+            };
+            if the_same {
+                let args: Vec<String> = args.iter().map(|value| shown(Some(value))).collect();
+                tried.calls.push((format!("{name}({})", args.join(", ")), gave));
+            }
+            if let (Err(_), Some(claimed)) = (&ended, claimed) {
+                tried.said.push((name.clone(), claimed));
+                break;
             }
         }
     }
-    Ok(said)
+    tried.memory = held.filter(|_| the_same).map(|memory| memory.data(&store).to_vec());
+    Ok(tried)
 }

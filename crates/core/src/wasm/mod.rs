@@ -92,6 +92,11 @@ pub enum Said {
     Count,
     /// So many elements are a number of bytes that 32 bits count
     Bytes,
+    /// The view has as many elements of `to` bytes as so many of `from`
+    /// bytes hold whole
+    Viewed { from: u64, to: u64 },
+    /// So many elements are not zero from an address on, and the next is
+    Ended,
 }
 
 /// The number that the bits of a register are.
@@ -115,6 +120,10 @@ impl Said {
             Said::Start => format!("the start {value} of the range is past its end {bound}"),
             Said::End => format!("the end {value} of the range is past the length {bound}"),
             Said::Count => format!("the range has {value} elements, and {bound} are copied into it"),
+            Said::Viewed { from, to } => {
+                format!("the view has {value} elements of {to} bytes, and is of {bound} elements of {from}")
+            }
+            Said::Ended => format!("the first zero from address {bound} on is not after {value} elements"),
             Said::Bytes => format!("{value} elements are more bytes than 32 bits count, which {bound} are at most"),
         }
     }

@@ -143,6 +143,8 @@ pub struct Tested {
     pub wrong: Vec<String>,
     /// What the program promised that is not so
     pub broken: Vec<String>,
+    /// A function that does something else than without
+    pub changed: Option<String>,
     pub endless: bool,
 }
 
@@ -195,6 +197,7 @@ impl Answer {
             calls: calls(tested.get("calls")).unwrap_or_default(),
             wrong: strings(tested.get("wrong")),
             broken: strings(tested.get("broken")),
+            changed: tested.get("changed").and_then(Value::as_str).map(str::to_string),
             endless: tested.get("endless").and_then(Value::as_bool).unwrap_or(false),
         });
         out.tests = value.get("tests").map(|t| (strings(t.get("ran")), strings(t.get("failed"))));
@@ -336,6 +339,10 @@ fn claimed(source: &str, ours: &Answer) -> Option<Verdict> {
         let line = line.split_once(": ").map_or("", |(_, line)| line);
         let kind = format!("UNSOUND, a claim is false where the program runs: {} at `{}`", plain(what), line_shape(line, 1));
         return Some(Verdict::Differ(kind, tested.wrong.iter().chain(&tested.broken).map(|claim| format!("rust: {claim}\n")).collect()));
+    }
+    if let Some(changed) = &tested.changed {
+        let kind = "proofs tested: a function does something else".to_string();
+        return Some(Verdict::Differ(kind, format!("rust: {changed}\n")));
     }
     // (what the program breaks itself it does no more after)
     if ours.endless || tested.endless || !tested.broken.is_empty() {
