@@ -7660,7 +7660,7 @@ func e12(v15: bool) -> u64 {
 
 ## A bool as a number
 
-A bool is 0 or 1 in its register, an unsigned integer of one bit: given an integer type, signed or not, it is that number as it stands, and no type cuts it. So is an unsigned integer given a signed type that is wider, while one given a signed type of its own width is cut. A constant bool converted to a float is one constant, in a function, in a global's value and in a def (#896).
+A bool is 0 or 1 in its register, an unsigned integer of one bit: given an integer type, signed or not, it is that number as it stands, and no type cuts it. So is an unsigned integer given a signed type that is wider, while one given a signed type of its own width is cut. A bool written as a constant and converted to a float is the float's constant, in a function, in a global's value and in a def (#896); what is computed with that float is computed where the program runs, as with any float.
 
 ```ents
 export func b8(b: bool) -> i8 => b as i8
@@ -7683,6 +7683,14 @@ export func least() -> f64 => min(true to f64, 2.0)
 test "a constant bool as a float" {
   assert both() == 1.0 && named() == 1.0 && held() == 2.0 && least() == 1.0
 }
+```
+
+```ents
+export func neg() -> f64 => -(true to f64)
+export func sum() -> f32 => (true to f32) + 1.0
+export func cut() -> i32 => (true to f64) to i32
+export func bits() -> u64 => (false to f64) asbits u64
+export func near() -> i32 => (true to f64) within i32
 ```
 
 <!-- spec:end -->

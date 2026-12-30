@@ -439,7 +439,12 @@ impl<'a> Checker<'a> {
 
     /// The number of an expression of constants (`consts::constant_value`).
     pub fn constant_value(&self, value: &Expr) -> Option<Const> {
-        consts::constant_value(value, &|how, c, from, to| self.convert_const(how, c, from, to))
+        consts::constant_value(value, &|how, c, from, to| match c {
+            // (a bool as a float is the float's constant only where it is
+            // written: `lower::convert`. It is a number here all the same)
+            Const::Bool(b) if self.types().is_float(to) => Some(Const::Float(Float::computed(*b as u8 as f64))),
+            _ => self.convert_const(how, c, from, to),
+        })
     }
 
     /// What a constant is as another type. None where the conversion is
@@ -452,8 +457,6 @@ impl<'a> Checker<'a> {
                 types.bound(to).is_none().then(|| Const::Int(wrap(v, bits, signed)))
             }
             (Conversion::Widen | Conversion::Convert, Const::Bool(b)) if types.is_int(to) => Some(Const::Int(BigInt::from(*b as u8))),
-            // (a bool is 0 or 1 as a float too)
-            (Conversion::Convert, Const::Bool(b)) if types.is_float(to) => Some(Const::Float(Float::computed(*b as u8 as f64))),
             (Conversion::Widen | Conversion::Convert, Const::Float(f)) if types.is_float(to) => {
                 let value = if to == TyId::F32 { consts::widen_f32(f.to_f32()) } else { f.value };
                 Some(Const::Float(Float::computed(value)))
