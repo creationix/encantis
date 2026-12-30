@@ -73,7 +73,8 @@ pub fn trap_text(error: &wasmtime::Error) -> String {
     }
 }
 
-/// How long a test may run, in wasmtime's fuel.
+/// How long a test may run where the compiler's own checks run it, in
+/// wasmtime's fuel: a program it made wrong may never end.
 const FUEL: u64 = 2_000_000_000;
 
 /// What the tests' host knows while a test runs.
@@ -85,12 +86,13 @@ struct TestState {
 
 /// Runs each `test:` export of a test build, in the order they are written,
 /// on one instance of the module (reference 12.3): what one test leaves in a
-/// global or in memory is there for the next. Each has a bound on how long
-/// it runs. The names of the tests that ran and the ones that failed.
+/// global or in memory is there for the next. For the compiler's own checks:
+/// each has a bound on how long it runs, which `ents test` has not. The names
+/// of the tests that ran and the ones that failed.
 pub fn run_tests(bytes: &[u8]) -> Result<(Vec<String>, Vec<Failure>), String> {
     let mut ran = Vec::new();
     let mut failures = Vec::new();
-    run_tests_each(bytes, &mut |_, _| true, &mut |_, name, failure| {
+    run_tests_each(bytes, Some(FUEL), &mut |_, _| true, &mut |_, name, failure| {
         ran.push(name.to_string());
         failures.extend(failure);
     })?;
@@ -106,20 +108,26 @@ pub fn run_tests(bytes: &[u8]) -> Result<(Vec<String>, Vec<Failure>), String> {
 /// reads nothing, `proc_exit` fails the test, and every other function of
 /// WASI answers that there is none (52). Any other imported function fails
 /// the test that calls it, and an imported global is the zero of its type.
+///
+/// `fuel` bounds how long the start and each test may run. With none a test
+/// takes as long as it takes: the reference sets no bound.
 pub fn run_tests_each(
     bytes: &[u8],
+    fuel: Option<u64>,
     wanted: &mut dyn FnMut(usize, &str) -> bool,
     each: &mut dyn FnMut(usize, &str, Option<Failure>),
 ) -> Result<(), String> {
     use wasmtime::{Config, Engine, Extern, ExternType, Global, Linker, Module, Store, Val};
     let mut config = Config::new();
-    config.consume_fuel(true);
+    config.consume_fuel(fuel.is_some());
     let engine = Engine::new(&config).map_err(|e| e.to_string())?;
     let module = Module::new(&engine, bytes).map_err(|e| format!("the engine refuses the module: {e}"))?;
     let tests: Vec<String> = module.exports().filter(|e| e.name().starts_with("test:")).map(|e| e.name().to_string()).collect();
     let memory: Option<String> = module.exports().find(|e| matches!(e.ty(), ExternType::Memory(_))).map(|e| e.name().to_string());
     let mut store: Store<TestState> = Store::new(&engine, TestState::default());
-    store.set_fuel(FUEL).map_err(|e| e.to_string())?;
+    if let Some(fuel) = fuel {
+        store.set_fuel(fuel).map_err(|e| e.to_string())?;
+    }
     let mut linker: Linker<TestState> = Linker::new(&engine);
     for import in module.imports() {
         let (from, name) = (import.module(), import.name());
@@ -161,7 +169,9 @@ pub fn run_tests_each(
         }
         let Some(Extern::Func(func)) = instance.get_export(&mut store, name) else { continue };
         store.data_mut().failed = None;
-        store.set_fuel(FUEL).map_err(|e| e.to_string())?;
+        if let Some(fuel) = fuel {
+            store.set_fuel(fuel).map_err(|e| e.to_string())?;
+        }
         let failure = func.call(&mut store, &[], &mut []).err().map(|e| Failure {
             test: name.clone(),
             assert: store.data().failed,

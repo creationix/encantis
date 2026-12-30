@@ -423,7 +423,7 @@ fn the_tests_host_stands_in_for_the_programs() {
       (func (export "test:after"))
     )"#;
     let mut said = Vec::new();
-    encantis_cli::run_tests_each(&wat::parse_str(module).unwrap(), &mut |_, _| true, &mut |_, name, failure| {
+    encantis_cli::run_tests_each(&wat::parse_str(module).unwrap(), None, &mut |_, _| true, &mut |_, name, failure| {
         said.push(format!("{name}: {}", failure.map_or("passes".to_string(), |f| f.trap)));
     })
     .unwrap();
@@ -438,6 +438,23 @@ fn the_tests_host_stands_in_for_the_programs() {
     );
     // A module that does not start runs none of its tests
     let stops = "(module (func $start (unreachable)) (start $start) (func (export \"test:never\")))";
-    let ran = encantis_cli::run_tests_each(&wat::parse_str(stops).unwrap(), &mut |_, _| true, &mut |_, _, _| panic!("a test ran"));
+    let ran = encantis_cli::run_tests_each(&wat::parse_str(stops).unwrap(), None, &mut |_, _| true, &mut |_, _, _| panic!("a test ran"));
     assert!(ran.is_err());
+}
+
+#[test]
+fn a_test_takes_as_long_as_it_takes() {
+    // 600 million passes, which end: more than the bound that the compiler's
+    // own checks give a test, and no reason for `ents test` to fail it
+    let long = wat::parse_str(
+        "(module (func (export \"test:long\") (local $i i32)
+          (loop $next (br_if $next (i32.ne (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 600000000))))))",
+    )
+    .unwrap();
+    let mut said = Vec::new();
+    encantis_cli::run_tests_each(&long, None, &mut |_, _| true, &mut |_, _, failure| said.push(failure.map(|f| f.trap))).unwrap();
+    assert_eq!(said, [None]);
+    let (_, failed) = encantis_cli::run_tests(&long).unwrap();
+    assert_eq!(failed.len(), 1);
+    assert!(failed[0].trap.contains("it ran longer than a test may"), "{}", failed[0].trap);
 }

@@ -575,7 +575,7 @@ fn test(args: &Args) -> ExitCode {
         let title = |i: usize, export: &str| names.get(i).cloned().unwrap_or_else(|| export.trim_start_matches("test:").to_string());
         let index = LineIndex::new(&source.text);
         let ran = crate::validate(&bytes).and_then(|_| {
-            crate::run_tests_each(&bytes, &mut |i, export| asked(&title(i, export)), &mut |i, export, failure| {
+            crate::run_tests_each(&bytes, None, &mut |i, export| asked(&title(i, export)), &mut |i, export, failure| {
                 let name = title(i, export);
                 let Some(failure) = failure else {
                     passed += 1;
