@@ -2009,4 +2009,23 @@ test "filled where it was" {
 }
 ```
 
+## A pattern that writes a global
+
+An assignment by a pattern writes the globals it names, as any assignment does. So the two counts below are not one number, and whether they are is tested before a byte is copied.
+
+```ents
+data dst = mut [0:u8; 12]
+data src = mut [7:u8; 3]
+global g: u32 = 9
+global h: u32 = 0
+func f(c: bool, s: []u8) {
+  dst[..g] = (if c { (g, h) = (3, 1)  s } else { s })[..g]
+}
+test "as many as there were" {
+  g = 3
+  f(false, src)
+  assert dst[2] == 7 && dst[3] == 0
+}
+```
+
 <!-- spec:end -->

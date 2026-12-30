@@ -17,7 +17,7 @@ use super::hints::{Cause, Hints};
 use super::hir::{self, FuncId, LocalId, Stmt};
 use super::sums::Sums;
 use super::types::TyId;
-use super::writes::{BlockAt, Capturing, Frozen};
+use super::writes::{BlockAt, Capturing, Frozen, Setting};
 use crate::diag::Diagnostic;
 use crate::span::Span;
 use crate::syntax::ast::{
@@ -83,6 +83,7 @@ pub struct Outer<'a> {
     hints: Hints,
     cause: Cause,
     blocks: Vec<BlockAt<'a>>,
+    settings: Vec<Setting>,
     capturing: Option<Capturing>,
     frozen: Option<Frozen>,
     branches: Option<(Assigned, Assigned)>,
@@ -293,6 +294,7 @@ impl<'a> Checker<'a> {
             hints: take(&mut self.hints),
             cause: self.cause,
             blocks: take(&mut self.blocks),
+            settings: take(&mut self.settings),
             capturing: self.capturing.take(),
             frozen: self.frozen.take(),
             branches: self.branches.take(),
@@ -322,6 +324,7 @@ impl<'a> Checker<'a> {
         self.hints = outer.hints;
         self.cause = outer.cause;
         self.blocks = outer.blocks;
+        self.settings = outer.settings;
         self.capturing = outer.capturing;
         self.frozen = outer.frozen;
         self.branches = outer.branches;

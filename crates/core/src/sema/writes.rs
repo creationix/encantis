@@ -42,7 +42,7 @@ use std::rc::Rc;
 use super::check::{Checker, Named, Symbol};
 use super::flow::{Held, Value};
 use super::hints::Cause;
-use super::hir::{Builtin, LocalId};
+use super::hir::{Builtin, LocalId, Place, Target};
 use super::sums::Sum;
 use super::types::{TyId, TyKind};
 use crate::syntax::ast::{self, BinOp, Body, Cond, DeclKind, ExprId, ExprKind, PatternElem, PatternKind, StmtId, StmtKind, UnOp};
@@ -172,6 +172,28 @@ pub(super) enum Again<'a> {
     Element(ExprId),
 }
 
+/// An assignment whose value is being checked, of a target of several
+/// registers. The value may be set part by part, so where a later part of
+/// it leaves the statement, by a `return`, a `break` or a `continue`, the
+/// parts before it may be set or not (reference 4.5). So each way out from
+/// inside the value finds its target written.
+pub struct Setting {
+    /// How many blocks were open where it starts
+    scopes: usize,
+    /// Where the statement is
+    at: u32,
+    targets: Vec<Target>,
+    memory: bool,
+}
+
+impl Setting {
+    /// Whether it is in the block of a scope: what leaves the block leaves
+    /// it.
+    pub fn inside(&self, scope: usize) -> bool {
+        self.scopes > scope
+    }
+}
+
 /// A deferred call, as it was assumed to run where it was declared.
 pub struct Run {
     /// What was there after it was. (None in code that nothing reaches.)
@@ -298,6 +320,9 @@ struct Scan<'c, 'a> {
     declared: HashMap<&'a str, Rc<Written>>,
     all: bool,
     around: Vec<Around<'a>>,
+    /// The assignments whose values the walk is in: how many of `around`
+    /// each is in, and where control goes from the ways out of its value
+    settings: Vec<(usize, Reach)>,
     /// How many loops have a bit in `Reach`
     heads: u32,
     /// What is written, by where control can go from it
@@ -306,7 +331,7 @@ struct Scan<'c, 'a> {
 
 impl<'a> Checker<'a> {
     fn scan(&self, all: bool, around: Vec<Around<'a>>) -> Scan<'_, 'a> {
-        Scan { checker: self, declared: HashMap::new(), all, around, heads: 0, out: BTreeMap::new() }
+        Scan { checker: self, declared: HashMap::new(), all, around, settings: Vec::new(), heads: 0, out: BTreeMap::new() }
     }
 
     /// What code that runs again writes that a later pass of it can follow.
@@ -513,13 +538,14 @@ impl<'c, 'a> Scan<'c, 'a> {
     /// All that the body of a function writes. A `return` in it goes back
     /// to what called it, and a loop of it is no loop around it.
     fn body(&mut self, body: &'a Body) -> Written {
-        let around = (std::mem::replace(&mut self.all, true), std::mem::take(&mut self.around), std::mem::take(&mut self.out));
+        use std::mem::{replace, take};
+        let around = (replace(&mut self.all, true), take(&mut self.around), take(&mut self.settings), take(&mut self.out));
         match body {
             Body::Block(block) => self.block(*block, BACK),
             Body::Arrow(value) => self.expr(*value, BACK),
         };
         let own = self.said();
-        (self.all, self.around, self.out) = around;
+        (self.all, self.around, self.settings, self.out) = around;
         own
     }
 
@@ -564,14 +590,28 @@ impl<'c, 'a> Scan<'c, 'a> {
     }
 
     /// Where a `break` or a `continue` goes: the loop or the `do` it
-    /// names, or else the innermost, which for a `continue` is a loop.
-    fn exit(&self, label: &Option<ast::Name>, goes_on: bool) -> Reach {
-        let mut around = self.around.iter().rev();
-        let to = match label {
-            Some(label) => around.find(|around| around.label == Some(label.text.as_str())),
-            None => around.find(|around| !goes_on || around.head.is_some()),
-        };
-        to.map_or(NOWHERE, |to| if goes_on { to.head.unwrap_or(NOWHERE) } else { to.after })
+    /// names, or else the innermost, which for a `continue` is a loop. It
+    /// leaves the assignments that are in that one.
+    fn exit(&mut self, label: &Option<ast::Name>, goes_on: bool) -> Reach {
+        let to = self.around.iter().rposition(|around| match label {
+            Some(label) => around.label == Some(label.text.as_str()),
+            None => !goes_on || around.head.is_some(),
+        });
+        let Some(to) = to else { return NOWHERE };
+        let goes = if goes_on { self.around[to].head.unwrap_or(NOWHERE) } else { self.around[to].after };
+        for (_, leaves) in self.settings.iter_mut().filter(|(inside, _)| *inside > to) {
+            *leaves |= goes;
+        }
+        goes
+    }
+
+    /// The value of an assignment. Gives where it starts, and where control
+    /// goes from the ways out of it: its target may be written by then.
+    fn setting(&mut self, value: ExprId, after: Reach) -> (Reach, Reach) {
+        self.settings.push((self.around.len(), NOWHERE));
+        let start = self.expr(value, after);
+        let left = self.settings.pop().map_or(NOWHERE, |(_, leaves)| leaves);
+        (start, left)
     }
 
     /// The expressions, computed one after another.
@@ -657,13 +697,16 @@ impl<'c, 'a> Scan<'c, 'a> {
             StmtKind::Defer(e) | StmtKind::Expr(e) => self.expr(*e, after),
             StmtKind::PatternAssign { pattern, value } => {
                 self.pattern(pattern, after);
-                self.expr(*value, after)
+                let (start, left) = self.setting(*value, after);
+                self.pattern(pattern, left);
+                start
             }
             // (the target's address, then the value, then the write)
             StmtKind::Assign { target, value, .. } => {
                 let computed = self.target(*target, after);
-                let value = self.expr(*value, after);
-                self.exprs(computed.into_iter(), value)
+                let (start, left) = self.setting(*value, after);
+                self.target(*target, left);
+                self.exprs(computed.into_iter(), start)
             }
         }
     }
@@ -957,6 +1000,46 @@ impl<'a> Checker<'a> {
         }
         self.blocks.pop();
         out
+    }
+
+    /// The value of an assignment starts to be checked: it sets registers,
+    /// or memory where it is more than one.
+    pub(super) fn setting_starts(&mut self, at: u32, targets: Vec<Target>, memory: bool) {
+        self.settings.push(Setting { scopes: self.scopes.len(), at, targets, memory });
+    }
+
+    pub(super) fn setting_ends(&mut self) {
+        self.settings.pop();
+    }
+
+    /// Control leaves an assignment from inside its value: what it sets may
+    /// be set by then, where that is several registers.
+    pub(super) fn set_in_part(&mut self, setting: usize) {
+        let Setting { at, targets, memory, .. } = &self.settings[setting];
+        let (at, targets, memory) = (*at, targets.clone(), *memory);
+        let cause = std::mem::replace(&mut self.cause, Cause::Stmt(at));
+        if targets.iter().map(|target| target.count).sum::<u32>() > 1 {
+            for target in &targets {
+                self.sets(target);
+            }
+        }
+        if memory {
+            self.memory_written();
+        }
+        self.cause = cause;
+    }
+
+    /// An assignment writes its target: what was known of the registers is
+    /// known no more, and what is read of a global is another value. Every
+    /// write of a variable or a global by a statement is one of these.
+    pub(super) fn sets(&mut self, target: &Target) {
+        match target.root {
+            Place::Local(local) => self.write(local, target.first, target.count),
+            Place::Global(global) => {
+                self.globals_written();
+                self.hints.global_written(global);
+            }
+        }
     }
 
     /// The statements after the one being checked, in its block.

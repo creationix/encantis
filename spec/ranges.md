@@ -4936,4 +4936,162 @@ func f(x: u32) -> u8 {
 test "below what its type holds" { assert f(11) == 0 }
 ```
 
+## A way out from inside a value
+
+A value of several registers may be assigned part by part. Where a later part leaves the statement, by a `break`, a `continue` or a `return`, the parts before it may have been assigned or not, so what was known of any of them ends there.
+
+```ents
+type P = (a: u32, b: u32)
+data buf = mut [0:u8; 12]
+func a_struct(c: bool, x: u32) -> u8 {
+  let p = P(x, 1)
+  assert p.a < 12
+  do {
+    p = P(2000, if c { break } else { 3 })
+    return 9
+  }
+  return buf[p.a]
+}
+func a_loop(c: bool, x: u32) -> u8 {
+  let p = P(x, 1)
+  assert p.a < 12
+  for i in 1 {
+    p = P(2000, if c { continue } else { 3 })
+    return 9
+  }
+  return buf[p.a]
+}
+func an_array(c: bool, x: u32) -> u8 {
+  let a: [2]u32 = [x, 1]
+  assert a[0] < 12
+  do {
+    a = [2000, if c { break } else { 3 }]
+    return 9
+  }
+  return buf[a[0]]
+}
+func a_pattern(c: bool, x: u32, y: u32) -> u8 {
+  assert x < 12
+  do {
+    (x, y) = (2000, if c { break } else { 3 })
+    return 9
+  }
+  return buf[x]
+}
+func a_slice(c: bool, s: []u8, i: u32) -> u8 {
+  assert i < s.len
+  do {
+    s = (buf.ptr, if c { break } else { 3 })
+    return 9
+  }
+  return s[i]
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'p.a' and '12' were compared, but 'p.a' is assigned on line 7: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'p.a' and '12' were compared, but the loop on line 15 assigns 'p.a': compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'a[0]' and '12' were compared, but 'a[0]' is assigned on line 25: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'x' and '12' were compared, but 'x' is assigned on line 33: compare them again before this index
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'i' and 's.len' were compared, but 's.len' is assigned on line 41: compare them again before this index
+```
+
+The same holds of what lies in memory, and of the deferred calls that a `return` runs on its way.
+
+```ents
+type P = (a: u32, b: u32)
+data buf = mut [0:u8; 12]
+data cells = mut [3:u32, 3, 3, 3]
+global seen: u32 = 0
+func keep(v: u8) { seen += v as u32 }
+func a_store(c: bool, q: *mut P) -> u8 {
+  if q.a >= 12 { return 9 }
+  do {
+    q.* = P(2000, if c { break } else { 3 })
+    return 9
+  }
+  return buf[q.a]
+}
+func a_copy(c: bool) -> u8 {
+  if cells[1] >= 12 { return 9 }
+  do {
+    cells[1..3] = [2000, if c { break } else { 3 }]
+    return 9
+  }
+  return buf[cells[1]]
+}
+func deferred(c: bool, x: u32) -> u32 {
+  let p = P(x, 1)
+  assert p.a < 12
+  func look() { keep(buf[p.a]) }
+  defer look()
+  p = P(2000, if c { return 1 } else { 3 })
+  return 9
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'q.a' and '12' were compared, but what is on line 9 may write what is in memory: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'cells[1]' and '12' were compared, but what is on line 17 may write what is in memory: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+A way out that stays inside the value leaves nothing assigned.
+
+```ents
+type P = (a: u32, b: u32)
+data buf = mut [0:u8; 12]
+func f(c: bool, x: u32) -> u32 {
+  let p = P(x, 1)
+  assert p.a < 12
+  let r: u32 = 0
+  p = P(2000, if c {
+    do {
+      break when x > 1
+      r = 5
+    }
+    r += buf[p.a] as u32 + 7
+    7
+  } else {
+    3
+  })
+  return r
+}
+test "read before it is assigned" { assert f(true, 3) == 7 && f(true, 1) == 12 && f(false, 3) == 0 }
+```
+
+What runs inside the value finds the target as it was before the statement: a call of a nested function, a deferred call of a block in it, and a read through the same address.
+
+```ents
+type P = (a: u32, b: u32)
+data place = mut P(3, 1)
+global seen: u32 = 0
+func keep(v: u32) { seen += v }
+func registers(x: u32) -> u32 {
+  let p = P(x, 1)
+  func get() -> u32 { return p.a }
+  p = P(2000, get())
+  return p.b
+}
+func stored(x: u32, q: *mut P) -> u32 {
+  func get() -> u32 { return q.a }
+  q.a = x
+  q.* = P(2000, get())
+  return q.b
+}
+func read(x: u32, q: *mut P) -> u32 {
+  q.a = x
+  q.* = (a: 2000, b: q.a)
+  return q.b
+}
+func deferred(c: bool, x: u32) -> u32 {
+  x = if c { defer keep(x)  2000 } else { 3 }
+  return x
+}
+test "what it was before" {
+  assert registers(5) == 5 && stored(6, place) == 6 && read(7, place) == 7
+  assert deferred(true, 8) == 2000 && seen == 8
+}
+```
+
 <!-- spec:end -->

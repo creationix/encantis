@@ -3042,6 +3042,18 @@ impl<'a> Checker<'a> {
         Some(Taker { count, to: Some(Target { root: Place::Local(local), first: 0, count }), widen: None })
     }
 
+    /// What a name that a pattern without `let` assigns is, looked up with
+    /// nothing said of it.
+    fn set_target(&self, name: &str) -> Option<Target> {
+        if let Some(local) = self.variable_named(name) {
+            return Some(self.whole(Place::Local(local), self.locals[local.0 as usize].ty));
+        }
+        match self.lookup_symbol(name)? {
+            super::check::Symbol::Global(global) => Some(self.whole(Place::Global(global), self.globals[global.0 as usize].ty)),
+            _ => None,
+        }
+    }
+
     /// The names a pattern without `let` assigns, with where each is written.
     fn set_names<'p>(pattern: &'p ast::Pattern, out: &mut Vec<&'p ast::Name>) {
         match &pattern.kind {
@@ -3134,7 +3146,7 @@ impl<'a> Checker<'a> {
     }
 
     /// `(q, r) = v`: each variable is assigned the part it takes.
-    pub fn pattern_assign(&mut self, pattern: &'a ast::Pattern, value: ExprId, out: &mut Vec<Stmt>) {
+    pub fn pattern_assign(&mut self, pattern: &'a ast::Pattern, value: ExprId, at: u32, out: &mut Vec<Stmt>) {
         // Each variable is assigned by one part: of two, one would be lost
         let mut names = Vec::new();
         Self::set_names(pattern, &mut names);
@@ -3145,7 +3157,10 @@ impl<'a> Checker<'a> {
             }
         }
         let before = self.diagnostics.len();
+        let targets = names.iter().filter_map(|name| self.set_target(&name.text)).collect();
+        self.setting_starts(at, targets, false);
         let mut value = self.infer(value);
+        self.setting_ends();
         if let Ty::Is(own) = value.ty {
             if self.types().fields(own).is_some() {
                 let want = self.set_type(pattern, own, &[Some(&value)]);
@@ -3195,15 +3210,16 @@ impl<'a> Checker<'a> {
             return None;
         }
         let (place, ty) = self.place(name)?;
-        if let Place::Local(local) = place {
-            self.assign(local);
+        let to = self.whole(place, ty);
+        match place {
+            Place::Local(local) => self.assign(local),
+            Place::Global(_) => self.sets(&to),
         }
         let field = field?;
         if field == TyId::ERROR || ty == TyId::ERROR {
             return None;
         }
-        let count = self.types().count(ty) as u32;
-        let to = Some(Target { root: place, first: 0, count });
+        let (count, to) = (to.count, Some(to));
         if self.types().same(field, ty) || (!self.is_compound(field) && self.passes(field, ty)) {
             return Some(Taker { count, to, widen: None });
         }

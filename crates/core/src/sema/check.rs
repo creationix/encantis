@@ -16,7 +16,7 @@ use super::hints::{Cause, Hints, Made, Shown};
 use super::nested::{own_names, test_names, FuncCx, Outer};
 use super::sums::{Compares, Side, Sums};
 use super::values::MAX_REGISTERS;
-use super::writes::{Again, BlockAt, Capturing, Frozen, Run, Start};
+use super::writes::{Again, BlockAt, Capturing, Frozen, Run, Setting, Start};
 
 use super::consts::{Const, LitSet};
 use super::hir::{self, FuncId, GlobalId, LocalId, Place, Program, Stmt, Ty};
@@ -522,6 +522,8 @@ pub(super) struct Checker<'a> {
     pub gone: Flow,
     /// The blocks whose statements are being checked, the innermost last
     pub blocks: Vec<BlockAt<'a>>,
+    /// The assignments whose values are being checked, the innermost last
+    pub settings: Vec<Setting>,
     /// The type that each part of a literal had before it was given to its
     /// place in the literal, by where the literal is
     pub part_types: HashMap<(u32, u32), Vec<Option<TyId>>>,
@@ -773,6 +775,7 @@ impl<'a> Checker<'a> {
             comparing: None,
             sums: Sums::default(),
             blocks: Vec::new(),
+            settings: Vec::new(),
             part_types: HashMap::new(),
             moments: Moments::default(),
             capturing: None,
@@ -2589,8 +2592,7 @@ impl<'a> Checker<'a> {
             }
         }
         // (what it held, it holds no more)
-        let count = self.types().count(self.locals[local.0 as usize].ty) as u32;
-        self.write(local, 0, count);
+        self.sets(&self.whole(Place::Local(local), self.locals[local.0 as usize].ty));
     }
 
     /// Whether control goes on from here.
@@ -2688,8 +2690,8 @@ impl<'a> Checker<'a> {
 
     /// What is known where the blocks from the `from`th open one are left
     /// for, from `state` where the way out is: what was said in them is
-    /// said no more, and their deferred calls have run, the last declared
-    /// first. Each finds what it was assumed to find, reads its variables
+    /// said no more, what an assignment that is left was setting is
+    /// written, and their deferred calls have run, the last declared first. Each finds what it was assumed to find, reads its variables
     /// as they are there, and writes what it writes; one that traps is the
     /// last thing that runs.
     fn left(&mut self, from: usize, state: Assigned) -> Assigned {
@@ -2699,7 +2701,12 @@ impl<'a> Checker<'a> {
         }
         let here = self.state.replace(state);
         let mut unassigned = Vec::new();
+        let mut settings = self.settings.len();
         for scope in (from..self.scopes.len()).rev() {
+            while settings > 0 && self.settings[settings - 1].inside(scope) {
+                settings -= 1;
+                self.set_in_part(settings);
+            }
             let mut calls = std::mem::take(&mut self.scopes[scope].deferred);
             for call in calls.iter_mut().rev() {
                 self.runs(&call.run);
@@ -3026,7 +3033,7 @@ impl<'a> Checker<'a> {
                 }
             }
             StmtKind::Assign { target, op, value } if matches!(ungrouped(ast, *target), ast::ExprKind::Range { .. }) => {
-                self.range_assigned(*target, *op, *value, out);
+                self.range_assigned(*target, *op, *value, at, out);
             }
             StmtKind::Assign { target, op, value } => {
                 self.refused_target = None;
@@ -3037,6 +3044,7 @@ impl<'a> Checker<'a> {
                     }
                     let ty = place.ty();
                     let written = *value;
+                    self.setting_starts(at, Vec::new(), self.types().count(ty) > 1);
                     let value = match op {
                         AssignOp::Set => self.check_to(*value, ty, ""),
                         AssignOp::Op(op) => {
@@ -3044,6 +3052,7 @@ impl<'a> Checker<'a> {
                             self.compound(*op, read, ty, *value, stmt.span)
                         }
                     };
+                    self.setting_ends();
                     // What is stored as bytes: a literal that is one byte
                     // over and over, of more parts than are stored one by
                     // one, and a value that lies in memory as the place
@@ -3094,7 +3103,8 @@ impl<'a> Checker<'a> {
                         self.assign(local);
                     }
                 }
-                let (root, first, count) = (place.root, place.first, place.count);
+                let set = place;
+                self.setting_starts(at, vec![set], false);
                 // (what a whole variable is given: its value, as a `let`
                 // gives one)
                 let (mut gives, mut given) = (None, None);
@@ -3136,18 +3146,13 @@ impl<'a> Checker<'a> {
                 }
                 // (what the assignment computes is read before it: from its
                 // end on, what was known of the registers it writes is not)
+                self.setting_ends();
                 self.cause = Cause::Stmt(at);
-                match root {
-                    Place::Local(local) => {
-                        self.hints.assigned(local, first, count, target_expr.span, given);
-                        self.write(local, first, count);
-                        if let Some(held) = gives {
-                            self.assignment_gives(local, held);
-                        }
-                    }
-                    Place::Global(global) => {
-                        self.globals_written();
-                        self.hints.global_written(global);
+                self.sets(&set);
+                if let Place::Local(local) = set.root {
+                    self.hints.assigned(local, set.first, set.count, target_expr.span, given);
+                    if let Some(held) = gives {
+                        self.assignment_gives(local, held);
                     }
                 }
             }
@@ -3430,7 +3435,7 @@ impl<'a> Checker<'a> {
                 }
                 out.push(Stmt::Defer(value));
             }
-            StmtKind::PatternAssign { pattern, value } => self.pattern_assign(pattern, *value, out),
+            StmtKind::PatternAssign { pattern, value } => self.pattern_assign(pattern, *value, at, out),
         }
     }
 

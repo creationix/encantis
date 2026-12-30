@@ -59,7 +59,7 @@ enum Role {
 
 impl<'a> Checker<'a> {
     /// `target = value`, where the target is a range.
-    pub(super) fn range_assigned(&mut self, target: ExprId, op: AssignOp, value: ExprId, out: &mut Vec<Stmt>) {
+    pub(super) fn range_assigned(&mut self, target: ExprId, op: AssignOp, value: ExprId, at: u32, out: &mut Vec<Stmt>) {
         let span = self.ast.expr(self.ungrouped(target)).span;
         if op != AssignOp::Set {
             self.error(span.start, "a range can only be assigned with =");
@@ -68,11 +68,13 @@ impl<'a> Checker<'a> {
         // (a global is one value within the statement, up to what may
         // write it: `Checker::sum`)
         self.global_sums = true;
-        self.range_filled(target, span, value, out);
+        let settings = self.settings.len();
+        self.range_filled(target, span, value, at, out);
+        self.settings.truncate(settings);
         self.global_sums = false;
     }
 
-    fn range_filled(&mut self, target: ExprId, span: Span, value: ExprId, out: &mut Vec<Stmt>) {
+    fn range_filled(&mut self, target: ExprId, span: Span, value: ExprId, at: u32, out: &mut Vec<Stmt>) {
         let (to, Some(ranged)) = self.tested_range(target) else {
             if self.of_unresolved(target) {
                 self.unsupported(span, "a range of elements whose type did not resolve");
@@ -91,6 +93,8 @@ impl<'a> Checker<'a> {
         // bounds were read from)
         let width = self.types().size(cell);
         let few = self.is_few(&ranged, count.as_ref(), width);
+        // (elements may be stored before the last of the value is computed)
+        self.setting_starts(at, Vec::new(), true);
 
         let written = self.ungrouped(value);
         let source = matches!(self.ast.expr(written).kind, ast::ExprKind::Range { .. });
