@@ -5734,3 +5734,95 @@ export func f() -> f64 => min(0.5:f32, 0.25)
 export func f() -> f64 => (0.5:f32).sqrt()
 --- vn-r5-n18
 export func f() -> f64 => if true { 0.1:f32 } else { 0.2:f32 }
+--- vn-r6-p1
+export func f(a: f32) -> [2]f64 => [a, 100.0]
+--- vn-r6-p2
+export func f(a: f32) -> [2]f64 => [a, 0.1]
+--- vn-r6-p3
+export func f(c: bool, a: f32) -> (f64, u32) => if c { (a, 1) } else { (0.25, 2) }
+--- vn-r6-p4
+export func f(c: bool, a: f32) -> f64 => if c { a } else { 0.25 }
+--- vn-r6-p5
+export func f() -> (f64, u32) => (0.25:f32, 1)
+--- vn-r6-p6
+export func f() -> [2]f64 => [2.5:f32, 0.1]
+--- vn-r6-p7
+export func f(c: bool) -> [2]f64 { let v: [2]f64
+ if c { v = [0.25:f32, 4.0] } else { v = [0.1:f32, -2.0] }
+ return v }
+--- vn-r6-p8
+export func f(v: bool) -> i16 => min(-127:i16, v to i16)
+--- vn-r6-p9
+export func f(v: i8) -> i16 => min(-127:i16, v as i16)
+--- vn-r6-p10
+export func f(v: i16) -> i16 => min(-127:i16, v as i16)
+--- vn-r6-p11
+export func f(v: bool) -> i16 => min(-129:i16 + 2:i16, v to i16) | 1
+--- vn-r6-p12
+export func f(v: bool) -> i32 => max(3, v to i32)
+--- vn-r6-p13
+export func f(a: f64) -> f64 => max(a, (true, -32768:i16).0 to f64)
+--- vn-r6-p14
+export func f(a: f64) -> f64 => max(a, true to f64)
+--- vn-r6-p15
+export func f(a: f32) -> (f64, f64) => (a, 0.1)
+--- vn-r6-p16
+export func f(c: bool, a: f32) -> (f64, u32) => if c { (a, 1) } else { (0.1, 2) }
+--- vn-r6-p17
+export func f() -> [2]f64 => [0.1:f32, 0.1]
+--- vn-r6-p18
+export func f(a: f32) -> [2]f64 { let v = [a, 0.1]
+ return v }
+--- vn-r6-p19
+export func f(v: u8) -> i16 => min(-127:i16, v to i16)
+--- vn-r6-p20
+export func f(v: bool) -> u32 => min(7:u32, v as u32)
+--- vn-r7-b1
+export func f(v: bool) -> u8 => min(7:u8, v to u8)
+--- vn-r7-b2
+export func f(v: bool) -> i8 => min(7:i8, v to i8)
+--- vn-r7-b3
+export func f(v: bool) -> u16 => max(7:u16, v to u16)
+--- vn-r7-b4
+export func f(v: bool) -> i16 => max(7:i16, v as i16)
+--- vn-r7-b5
+export func f(v: bool, w: i16) -> bool => (v to i16) < w
+--- vn-r7-b6
+export func f(v: bool, w: i16) -> i16 => w / (v to i16)
+--- vn-r7-b7
+export func f(v: bool, w: i8) -> i8 => (v to i8) >> w
+--- vn-r7-b8
+export func f(v: bool) -> i64 => (v to i16) to i64
+--- vn-r7-b9
+export func f(v: bool) -> i16 => abs(v to i16)
+--- vn-r7-b10
+export func f(v: bool) -> f64 => (v to i16) to f64
+--- vn-r7-b11
+export func f(v: bool, w: i16) -> i16 => min(w, v to i16)
+--- vn-r7-b12
+export func f(v: bool) -> i64 => min(7:i64, v to i64)
+--- vn-r7-c1
+export func f() -> f64 => (true, -32768:i16).0 to f64
+--- vn-r7-c2
+export func f() -> i32 => (true, 1:i16).0 to i32
+--- vn-r7-c3
+export func f() -> f64 => (3:u32, 1:i16).0 to f64
+--- vn-r7-c4
+export func f() -> f64 => [true][0] to f64
+--- vn-r7-c5
+def k1 = true
+export func f() -> f64 => k1 to f64
+--- vn-r7-c6
+export func f() -> f32 => (true, 1:i16).0 to f32
+--- vn-r7-c7
+export func f() -> u8 => (true, 1:i16).0 as u8
+--- vn-r7-c8
+export func f() -> i64 => (true, 1:i16).0 to i64
+--- vn-r7-c9
+export func f() -> f64 => (false, (true, 2:u8)).1.0 to f64
+--- vn-r7-c10
+export func f() -> f64 => (if true { true } else { false }) to f64
+--- vn-r7-c11
+export func f() -> f64 => (1:u32 < 2:u32) to f64
+--- vn-r7-c12
+export func f() -> f64 => (!false) to f64

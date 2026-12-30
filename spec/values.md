@@ -11562,7 +11562,7 @@ func f() -> i32 {
 
 ## Positions and names in a set, casts held by value, a global's length at the two levels
 
-A literal that gives its first fields by position and the rest by name meets its struct as an element and as a branch, under a written type or beside a struct value; one the struct does not take (a name given twice, a name it has not, too many parts) is refused in the set. A struct, a tuple or a fixed array held by value is cast only to the type it is already: names drop, in the elements of an array too, a struct is a struct of the same fields under another name, and no part is widened (#868). The length of a global is a constant in a function's body, also in a literal that is settled after the body, and none in a constant of the module. A constant computed from literals that a wider float then meets is one constant of the wider type; arithmetic on floats that have their type runs, and is widened after (#890).
+A literal that gives its first fields by position and the rest by name meets its struct as an element and as a branch, under a written type or beside a struct value; one the struct does not take (a name given twice, a name it has not, too many parts) is refused in the set. A struct, a tuple or a fixed array held by value is cast only to the type it is already: names drop, in the elements of an array too, a struct is a struct of the same fields under another name, and no part is widened (#868). The length of a global is a constant in a function's body, also in a literal that is settled after the body, and none in a constant of the module. A constant computed from literals that a wider float then meets is one constant of the wider type; arithmetic on floats that have their type runs, and is widened after (#890). A bool is 0 or 1 in its register: given a signed type of 16 bits it is the number as it stands, and given an `i8` it is cut as a `u8` is.
 
 ```ents
 type T = (x: u32, w: u32)
@@ -11941,6 +11941,26 @@ export func f() -> f64 { let x: f64 = (1.5 * 2.0):f32
 
 ```ents
 export func f(a: f64) -> f64 => a + (1.0 + 1.0):f32
+```
+
+```ents
+export func f(v: bool) -> i16 => max(7:i16, v as i16)
+```
+
+```ents
+export func f(v: bool, w: i16) -> bool => (v to i16) < w
+```
+
+```ents
+export func f(v: bool, w: i8) -> bool => (v to i8) < w
+```
+
+```ents
+export func f(v: bool) -> i16 => abs(v to i16)
+```
+
+```ents
+export func f(v: bool) -> i64 => (v to i16) to i64
 ```
 
 ## The registers of a signature
