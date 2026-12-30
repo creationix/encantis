@@ -2070,6 +2070,8 @@ func f(x: u32, p: Pair, s: Shade) {
   q = if x > 3 { p }
   s = if x > 4 { Plain }
 }
+func g(x: u32, p: Pair) -> Pair => if x > 1 { p } else { if x > 2 { p } }
+func h(x: u32, p: Pair) -> Pair => if x > 1 { if x > 2 { (1, true) } } else { p }
 ```
 
 ```errors
@@ -2081,6 +2083,8 @@ cannot assign () to Shade
 cannot assign () to Pair
 cannot assign () to Pair
 cannot assign () to Shade
+cannot assign () to Pair
+cannot assign () to Pair
 ```
 
 ## What a message names

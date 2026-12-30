@@ -8580,6 +8580,37 @@ cannot assign float(2.5) to i32
 
 ## Names in a receiver, parts in parentheses, the hint among constants
 
+A part of a literal that is itself written there as a tuple or an array is still that literal: the type it is given to names its fields and widens them.
+
+```ents
+type Head = (at: u32, kind: u8)
+func first(p: u32) -> Head => ((p, 1:u8), 1).0
+func second(p: u32) -> Head => (1, (p, 1:u8)).1
+func listed(p: u32) -> [2]Head => [((p, 1:u8), 1).0, (1, 2)]
+func wide(p: u32) -> (u32, (u64, u64)) => (1, ((p, 1:u8), 1).0)
+func row(p: u8) -> [2]u32 => ([p, 1:u8], 1).0
+func deep(p: u32) -> Head => (((p, 1:u8), 1), 2).0.0
+func chosen(p: u32, c: bool) -> Head => ((if c { (p, 1:u8) } else { (2:u32, 3:u8) }), 1).0
+test "a part that is written as a literal is one" {
+  assert first(5).at == 5 && second(5).kind == 1 && listed(5)[0].at == 5 && deep(6).at == 6
+  assert wide(7).1.0 == 7 && row(9)[0] == 9 && chosen(4, false).kind == 3
+}
+```
+
+```ents
+type Head = (at: u32, kind: u8)
+func count(p: u32) -> Head => ((p, 1:u8, 2), 1).0
+func kind(p: u32) -> Head => ((p, 1:u16), 1).0
+func held(p: u32) -> Head { let t = ((p, 1:u8), 1)  return t.0 }
+func given(h: (u32, u8)) -> Head => (h, 1).0
+```
+
+```errors
+cannot assign (u32, u8, int(2)) to Head
+cannot assign (u32, u8) to Head
+cannot assign (u32, u8) to Head
+```
+
 A literal by position in a receiver has the field names of the first parameter as it has those of any type that lays it out, and a literal that gives its first fields by position and the rest by name is taken there too; whether a member wins is asked of the names written. A part of a literal that is in parentheses says what is wrong where the parentheses start. A variable that was refused where it was declared takes any part of a pattern. The hint on a constant element that does not fit is left out where the elements' type is unsigned and every element is a constant at least 0, the largest below the type's most.
 
 ```ents

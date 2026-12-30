@@ -1198,7 +1198,13 @@ impl<'a> Checker<'a> {
             if of.is_error() {
                 return Expr::error(span);
             }
-            self.closed(of)
+            // (a part that is written there as a tuple or an array is still
+            // that literal, for the type it is given to)
+            if self.is_compound(ty) {
+                of
+            } else {
+                self.closed(of)
+            }
         } else {
             of
         };
@@ -1992,8 +1998,9 @@ impl<'a> Checker<'a> {
                 if self.diagnostics.len() > said || refused {
                     return Expr::error(span);
                 }
-                // (with no `else` it gives nothing, whatever its branch is)
-                if branded && otherwise.is_some() {
+                // (one with no `else`, or with a branch that is such an
+                // `if`, gives nothing, whatever its other branches are)
+                if branded && !self.types().is_unit(have) {
                     value.ty = is(want);
                     return value;
                 }
