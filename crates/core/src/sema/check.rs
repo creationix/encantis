@@ -3616,7 +3616,9 @@ impl<'a> Checker<'a> {
         let entry = self.state.clone();
         // (the loop compares as it counts: in its body the variable is
         // below the count, as that was where the loop started)
-        if let Some(count) = &of_count {
+        // (a count that is 0 runs no body, and says nothing: no number is
+        // below 0)
+        if let Some(count) = of_count.as_ref().filter(|count| self.most(count) != Some(0)) {
             self.counts_below(Some(var), count, (Shown::of(value.span), Shown::of(shown_count)));
         }
         let body = self.block(body);
@@ -3696,7 +3698,8 @@ impl<'a> Checker<'a> {
         let entry = self.state.clone();
         // (the loop compares as it counts: in its body the index is below
         // the length the sequence had where the loop started)
-        if let Some(len) = &of_len {
+        // (of a sequence of no elements nothing is said, as of a count of 0)
+        if let Some(len) = of_len.as_ref().filter(|len| self.most(len) != Some(0)) {
             let shown = Shown::of(index.map_or(value.span, |index| index.span));
             self.counts_below(counter, len, (shown, Shown { span: shown_of, len: true }));
         }

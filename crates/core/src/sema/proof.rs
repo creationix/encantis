@@ -667,12 +667,12 @@ impl<'a> Checker<'a> {
             return value;
         }
         let Some(width) = self.width(ty) else { return value };
-        // (a number that something runs for, as what is computed with the
-        // length of a receiver that is computed, is no number in a proof:
-        // it has the range its operands give it, as any value has)
+        // (a number that is known and written out as it stands, what is
+        // computed with a size or with the length of a receiver that is
+        // computed, has the range its operands give it, as any value has)
         let computed = match &value.kind {
             ExprKind::Binary(..) => true,
-            ExprKind::Known { idle: false, of, .. } => matches!(of.kind, ExprKind::Binary(..)),
+            ExprKind::Known { of, .. } => matches!(of.kind, ExprKind::Binary(..)),
             _ => false,
         };
         if !computed {

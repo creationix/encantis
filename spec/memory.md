@@ -8819,4 +8819,140 @@ func last(w: W) -> u8 => w.q.a[w.q.a.len - 1]
 test "the last element" { assert last((1, &table[1])) == 8 }
 ```
 
+## A loop that counts to 0 says nothing of its variable
+
+No number is below 0, so the variable of a loop whose count is 0, or of a type that holds 0 alone, is a plain `u32`, and so is the index of a loop over no elements.
+
+```ents
+func f(n: u32) -> u32 { for i in 0 { let z: bool = i }
+  for i in 5 % 5 { let z: bool = i }
+  for i in min(0:u8, 4) { let z: bool = i }
+  for i in 1 { let z: bool = i }
+  for i in n & 0 { let z: bool = i }
+  return 0 }
+```
+
+```errors
+cannot assign u32 to bool
+cannot assign u32 to bool
+cannot assign u32 to bool
+cannot assign u32#1 to bool
+cannot assign u32 to bool
+```
+
+```ents
+func f(n: u32#1, m: u8#1, p: *[4]u8) -> u32 { for i in n { let z: bool = i
+    let y = p[i] }
+  for i in m { let z: bool = i }
+  let k: u32#1 = 0
+  for i in k { let z: bool = i }
+  return 0 }
+```
+
+```errors
+cannot assign u32 to bool
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+cannot assign u32 to bool
+cannot assign u32 to bool
+```
+
+```ents
+func g(a: u16) -> u32 => a
+func f(n: u32, p: *[4]u8) -> u32 { let t: u32 = 0
+  for i in 5 % 5 { t += g(i * i) + p[i] }
+  for i in 0:u32 { let v: i32 = i
+    let w: u8 = i }
+  return t }
+```
+
+```errors
+argument 1: cannot assign u32 to u16
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+cannot assign u32 to i32
+cannot assign u32 to u8
+```
+
+```ents
+func f(n: u32, p: *[4]u8) -> u32 { let t: u32 = 0
+  if n < 1 { for i in n { let z: bool = i
+      t += p[i] } }
+  if n == 0 { for i in n { let z: bool = i } }
+  for i in n { if i < 0 { t += p[i] } }
+  return t }
+```
+
+```errors
+cannot assign u32 to bool
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+cannot assign u32 to bool
+```
+
+```ents
+func f(s: []u8, p: *[4]u8) -> u32 { let t: u32 = 0
+  for i, x in s[..0] { let z: bool = i
+    t += p[i] }
+  for i, x in p[1..1] { let z: bool = i }
+  return t }
+```
+
+```errors
+cannot assign u32 to bool
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+cannot assign u32 to bool
+```
+
+## A number that is written out has the range of its operands
+
+What is computed with a size or with a length is written out as it stands, and its type has the range that the operator gives its operands, of which the size is a constant with no range of its own: `sizeof(u32) % 300` is a `u32#5`, which a cast to `u16` does not cut, and `sizeof(u64) + 1` is a plain `u32`, which a cast to `u8` cuts.
+
+```ents
+global g: [4]u8 = [1, 2, 3, 4]
+export func a() -> u16 => (sizeof(u32) % 300) as u16
+export func b() -> u8 => (sizeof(u32) * 100) as u8
+export func c() -> u8 => (sizeof(u64) + 1) as u8
+export func d() -> i8 => (sizeof(u64) + 1) as i8
+export func e() -> i8 => (sizeof(u64) * 16) as i8
+export func h() -> u16 => (sizeof(u64) * 16) as u8
+export func i() -> u32 => ((sizeof(u64) * 16) as u8) + 1
+export func j() -> u64 => (sizeof(u64) * 40) as u8
+export func k() -> u64 => (sizeof(u64) * 4) as u8
+test "t" { assert a() == 4 && b() == 144 && c() == 9 && d() == 9 && e() == -128 && h() == 128 && i() == 129 && j() == 64 && k() == 32 }
+```
+
+```ents
+memory 1
+type T = (a: [4]u8, n: u32)
+type U = (q: *T)
+data table = [(a: [1:u8, 2, 3, 4], n: 0:u32), (a: [5:u8, 6, 7, 8], n: 0:u32)]
+data u: *U = (q: &table[1])
+global g: [300]u8 = [1; 300]
+func pick() -> *T => &table[0]
+export func a() -> u8 => (pick().a.len + 1) as u8
+export func b() -> u8 => (u.q.a.len * 2) as u8
+export func c() -> u8 => (g.len - 1) as u8
+export func d() -> u16 => (g.len - 1) as u16
+export func e() -> u8 => (u.q.a.len * 100) as u8
+export func h() -> u16 => (pick().a.len) as u8
+test "t" { assert a() == 5 && b() == 8 && c() == 43 && d() == 299 && e() == 144 && h() == 4 }
+```
+
+```ents
+func a(p: *[16]u8) -> u8 => p[sizeof(u64) & 12] + p[sizeof(u64) / 3] + p[sizeof(u32) % 300]
+export func b() -> u8 => (sizeof(u64) & 12) as u8
+export func c() -> i8 => (sizeof(u64) / 3) as i8
+export func e() -> u64 => (sizeof(u64) >> 1) as u8
+export func h(x: u32) -> u8 => (x % sizeof(u64)) as u8
+export func i() -> u8 => (sizeof(u32) % 300) as u16
+export func j() -> u8 => (sizeof(u64) + 1) as u8
+test "t" { assert b() == 8 && c() == 2 && e() == 4 && h(13) == 5 && i() == 4 && j() == 9 }
+```
+
+```ents
+func a(p: *[16]u8) -> u8 => p[max(sizeof(u64) + 1, 3)]
+```
+
+```ents
+export func d() -> u16 => max(sizeof(u64) + 1, 3) as u8
+```
+
 <!-- spec:end -->

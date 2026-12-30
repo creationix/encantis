@@ -2970,9 +2970,10 @@ impl<'a> Checker<'a> {
                 value.ty = is(self.program.types.ranged(common, bound));
             }
         }
-        // (a number that something runs for is no constant of the module,
-        // and has the range its operands give it)
-        if let (Some(widest), None) = (widest, value.number()) {
+        // (a number that is written out as it stands, what is computed
+        // with a size or with a length that something runs for, has the
+        // range its operands give it)
+        if let (Some(widest), false) = (widest, matches!(value.kind, ExprKind::Const(_))) {
             value.ty = is(widest);
         }
         value
