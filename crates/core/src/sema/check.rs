@@ -979,21 +979,23 @@ impl<'a> Checker<'a> {
                             ast::ExprKind::Int { negative, radix, digits } => {
                                 let size = num_bigint::BigInt::parse_bytes(digits.as_bytes(), *radix).unwrap_or_default();
                                 if *negative && size.sign() != num_bigint::Sign::NoSign {
+                                    // (a size that is refused is no size of 0:
+                                    // nothing more is said of it)
                                     self.error(at, format!("memory size -{size} is negative: a size is a number of pages"));
-                                    0
+                                    1
                                 } else if size > num_bigint::BigInt::from(65536) {
                                     self.error(
                                         at,
                                         format!("memory size {size} is more than 65536 pages, the 4 GiB a 32-bit memory addresses"),
                                     );
-                                    0
+                                    1
                                 } else {
                                     num_traits::ToPrimitive::to_u32(&size).unwrap_or(0)
                                 }
                             }
                             _ => {
                                 self.unsupported(decl.span, "a memory size that is not a number");
-                                0
+                                1
                             }
                         },
                     };

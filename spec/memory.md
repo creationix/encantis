@@ -8144,4 +8144,64 @@ func f(p: *[1]u8, c: u8) -> bool => c == 'a' || p.* == ['a']
 '==' cannot be applied to [1]u8 and [1]int(97)
 ```
 
+## A memory size that is refused
+
+A memory of no pages holds no pointer and no slice, and a program that has either is told to write `memory 1`. A size that is refused, negative or more than 65536 pages, is no size of 0: nothing more is said of it.
+
+```ents
+func f(p: *u8) -> u8 => p.*
+export memory 70000
+```
+
+```errors
+memory size 70000 is more than 65536 pages, the 4 GiB a 32-bit memory addresses
+```
+
+```ents
+func f(p: *u8) -> u8 => p.*
+memory -1
+```
+
+```errors
+memory size -1 is negative: a size is a number of pages
+```
+
+```ents
+func f(p: *u8) -> u8 => p.*
+memory 0
+```
+
+```errors
+pointers and slices need at least 1 page of memory, where address 0, null, is: write `memory 1`
+```
+
+```ents
+func f(p: *u8) -> u8 => p.*
+memory 0
+memory 2
+```
+
+```errors
+memory is already declared: a program has one memory declaration at most (first declared at 2:1)
+pointers and slices need at least 1 page of memory, where address 0, null, is: write `memory 1`
+```
+
+```ents
+data d = [1:u8, 2]
+memory 65537
+```
+
+```errors
+memory size 65537 is more than 65536 pages, the 4 GiB a 32-bit memory addresses
+```
+
+```ents
+func f(s: []u8) -> u32 => s.len
+memory -0
+```
+
+```errors
+pointers and slices need at least 1 page of memory, where address 0, null, is: write `memory 1`
+```
+
 <!-- spec:end -->
