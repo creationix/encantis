@@ -4,6 +4,8 @@
 //! thing it names, and a constant is its number. Nothing here is looked up
 //! by a source offset.
 
+use std::collections::HashMap;
+
 use num_bigint::BigInt;
 
 use super::consts::{Const, LitSet};
@@ -24,6 +26,17 @@ pub struct Program {
     /// Whether the program declares data: it has a memory then, even
     /// where the data is no bytes
     pub uses_memory: bool,
+    /// Where an expression starts inside the parentheses that its span
+    /// begins and ends with
+    pub grouped: HashMap<Span, u32>,
+}
+
+impl Program {
+    /// Where an expression is written, the parentheses around it left out:
+    /// what lowering names the locals it adds for one after.
+    pub fn starts(&self, e: &Expr) -> u32 {
+        self.grouped.get(&e.span).copied().unwrap_or(e.span.start)
+    }
 }
 
 #[derive(Debug)]
@@ -303,7 +316,7 @@ impl Expr {
     /// length.
     pub fn is_slice_pair(&self, types: &Types) -> bool {
         matches!(self.kind, ExprKind::Tuple { .. })
-            && matches!(self.ty, Ty::Is(ty) if matches!(types.kind(ty), super::types::TyKind::Slice { .. }))
+            && matches!(self.ty, Ty::Is(ty) if matches!(types.held(ty), super::types::TyKind::Slice { .. }))
     }
 
     pub fn is_inner_cell(&self) -> bool {
@@ -351,11 +364,15 @@ impl Expr {
                 base.each(visit);
                 index.each(visit);
             }
-            ExprKind::Checked { of, index, fallback, .. } => {
+            ExprKind::Element { of, index, .. } => {
                 of.each(visit);
                 index.each(visit);
+            }
+            ExprKind::Coalesce { of, fallback, .. } => {
+                of.each(visit);
                 fallback.each(visit);
             }
+            ExprKind::IsNone { of, .. } | ExprKind::Bind { value: of, .. } => of.each(visit),
             ExprKind::Range { of, start, end, .. } => {
                 of.each(visit);
                 for bound in start.iter().chain(end.iter()) {
@@ -392,6 +409,7 @@ impl Expr {
             | ExprKind::Global(_)
             | ExprKind::Size(_)
             | ExprKind::Data(_)
+            | ExprKind::None
             | ExprKind::Stored => {}
         }
     }
@@ -479,11 +497,15 @@ impl Expr {
             | ExprKind::Held { .. }
             | ExprKind::At { .. }
             | ExprKind::Move { .. }
-            | ExprKind::Checked { .. }
+            | ExprKind::Element { .. }
+            | ExprKind::Coalesce { .. }
             | ExprKind::Range { .. }
             | ExprKind::Offset { .. }
             | ExprKind::Data(_)
             | ExprKind::Cell { .. }
+            | ExprKind::None
+            | ExprKind::IsNone { .. }
+            | ExprKind::Bind { .. }
             | ExprKind::Stored => None,
             // (a constant of which a cast says something is the constant)
             ExprKind::Promised { value, .. } => value.known(),
@@ -649,28 +671,60 @@ pub enum ExprKind {
         /// is. A move that is written is one also where it is by 0.
         picked: bool,
     },
-    /// `xs[i] ?? v`: the element of `of` at `index` where that is below
-    /// its length, and else `fallback`. `of` is a slice, or the address of
-    /// an array of `len` elements of `size` bytes each. Of a `place` it is
-    /// the address of the one or the other, and `fallback` is an address.
-    Checked {
+    /// The element of `of` at an index that nothing proves, or its address:
+    /// one that is there only where the index is below the length. `of` is
+    /// a slice, or the address of an array of `len` elements, and an
+    /// element is `size` bytes. An address, or an element that is an
+    /// optional itself, is of an optional type and is none where the index
+    /// is out of range. Any other element stands only where what it is in
+    /// tests the index: a `Coalesce` or a `Bind`.
+    Element {
         of: Box<Expr>,
         index: Box<Expr>,
         len: Option<u32>,
         size: u32,
-        fallback: Box<Expr>,
-        place: bool,
+        /// Whether the element is read, or its address taken
+        loads: bool,
     },
-    /// `xs[a..b]`, proven to fit: the slice of the elements of `of` from
-    /// `start` (0 where none is written) up to `end` (the length where
-    /// none is). `of` is a slice, the address of an array of `len`
-    /// elements, or a many-pointer; an element is `size` bytes.
+    /// `xs[a..b]`: the slice of the elements of `of` from `start` (0 where
+    /// none is written) up to `end` (the length where none is). `of` is a
+    /// slice, the address of an array of `len` elements, or a many-pointer;
+    /// an element is `size` bytes.
     Range {
         of: Box<Expr>,
         start: Option<Box<Expr>>,
         end: Option<Box<Expr>>,
         len: Option<u32>,
         size: u32,
+        /// Whether its bounds are tested where it runs: it is an optional
+        /// then, and none where they do not fit. Else they are proven to
+        tested: bool,
+    },
+    /// The none of the node's type, an optional: the address 0
+    None,
+    /// `x == none`, or `x != none` where `there`: a `bool`. `of` is an
+    /// optional, or a plain pointer or slice, which is never none
+    IsNone {
+        of: Box<Expr>,
+        there: bool,
+    },
+    /// `x ?? y`: `of` where it is there, and else `fallback`, which is
+    /// computed only then. `of` is an optional, or an element whose index
+    /// is tested here. Of a `place`, `of` is the address of an element and
+    /// `fallback` another one, and the value is the one or the other: what
+    /// lies there is read once.
+    Coalesce {
+        of: Box<Expr>,
+        fallback: Box<Expr>,
+        place: bool,
+    },
+    /// `if let to = value`, as the condition of its branch: whether the
+    /// value is there. The branch begins with the variable set to it (none
+    /// for `_`). A plain pointer or slice, and an element whose index is
+    /// proven, is always there, and the branch is always taken.
+    Bind {
+        value: Box<Expr>,
+        to: Option<LocalId>,
     },
     /// The address `offset` bytes on from `base`: `&p.x`
     Offset {
@@ -972,9 +1026,10 @@ pub const MOST_MOVED: u64 = 5;
 pub fn literal_byte(types: &Types, value: &Expr) -> Option<u8> {
     use super::types::TyKind;
     let ty = value.ty();
-    let compound = matches!(types.kind(ty), TyKind::Tuple(_) | TyKind::Array { .. } | TyKind::Slice { .. });
+    let slice = matches!(types.held(ty), TyKind::Slice { .. });
+    let compound = matches!(types.kind(ty), TyKind::Tuple(_) | TyKind::Array { .. }) || slice;
     match &value.kind {
-        ExprKind::Tuple { parts, .. } if !matches!(types.kind(ty), TyKind::Slice { .. }) => {
+        ExprKind::Tuple { parts, .. } if !slice => {
             let mut byte = None;
             for part in parts {
                 let b = literal_byte(types, part)?;

@@ -981,11 +981,11 @@ fn find_in_expr(e: &Expr, finals: &mut Finals) {
             find_in_expr(base, finals);
             find_in_expr(index, finals);
         }
-        ExprKind::Checked { of, index, fallback, .. } => {
-            find_in_expr(of, finals);
-            find_in_expr(index, finals);
-            find_in_expr(fallback, finals);
+        ExprKind::Element { of: a, index: b, .. } | ExprKind::Coalesce { of: a, fallback: b, .. } => {
+            find_in_expr(a, finals);
+            find_in_expr(b, finals);
         }
+        ExprKind::IsNone { of, .. } | ExprKind::Bind { value: of, .. } => find_in_expr(of, finals),
         ExprKind::Range { of, start, end, .. } => {
             find_in_expr(of, finals);
             for bound in start.iter().chain(end.iter()) {
@@ -1004,11 +1004,12 @@ fn find_in_expr(e: &Expr, finals: &mut Finals) {
         | ExprKind::Local(_)
         | ExprKind::Global(_)
         | ExprKind::Data(_)
+        | ExprKind::None
         | ExprKind::Stored => {}
     }
     // What is read of memory is what is written there: the address it is
     // read at is computed where the same expression stands, and is not it
-    if matches!(e.kind, ExprKind::At { .. } | ExprKind::Checked { .. } | ExprKind::Range { .. }) {
+    if matches!(e.kind, ExprKind::At { .. } | ExprKind::Element { .. } | ExprKind::Coalesce { .. } | ExprKind::Range { .. }) {
         own(finals);
     }
 }

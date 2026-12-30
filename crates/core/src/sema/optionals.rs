@@ -1,28 +1,71 @@
 //! Optionals (reference 2.5, Optional Types): `?*T`, `?[]T`, `none`, `??`
 //! and `if let name = value`.
 //!
-//! An optional is of a pointer or a slice, and those lie in memory, which
-//! this compiler has not yet. So no type here has a `none`, and what is
-//! built is what the reference says of a program that writes one all the
-//! same: each function below is the place where the rule with pointers
-//! goes (docs/design/rust-compiler.md, Optionals).
+//! An optional is of a pointer or a slice, and is held as that is: none is
+//! the address 0. `Types::present` is what one is where it is there, and
+//! everything that reads through one asks for that first.
 //!
 //! - `optional_type`: `?Name` is the optional of the pointer or slice the
 //!   name names, and of anything else an error.
 //! - `none_to`: a `none` takes its type from the place it is given to,
-//!   which has to be an optional.
-//! - `none_alone`: a `none` that is given to nothing has no type.
-//! - `none_compared`: `x == none` asks whether an optional is none.
-//! - `coalesce`: `x ?? y` is `x`, or `y` where `x` is none.
-//!
-//! A `none` is looked for where it is written (`written_none`), before the
-//! expression is inferred: it has no type of its own to infer.
+//!   which has to be an optional. One beside other values (`part_with`) is
+//!   of the type `TyId::NONE` until those agree on theirs.
+//! - `none_compared`: `x == none` asks whether an optional is none, and
+//!   says so of the variable on the two paths after it (`Presence`).
+//! - `resolved_first`: what reads through a value takes no optional.
+//! - `tested`: what `x ?? y` and `if let n = x` ask of `x`: an optional,
+//!   or an element whose index nothing proves.
 
-use super::check::{Checker, Symbol, TypeState};
-use super::hir::{Expr, ExprKind, Ty};
-use super::types::TyId;
+use std::collections::{HashMap, HashSet};
+
+use num_traits::Zero;
+
+use super::check::{Checker, Named, Symbol, TypeState};
+use super::consts::Const;
+use super::expr::{ungrouped, Taken};
+use super::flow::Value;
+use super::hir::{Expr, ExprKind, GlobalId, LocalId, Place, Target, Ty};
+use super::types::{TyId, TyKind};
 use crate::span::Span;
-use crate::syntax::ast::{self, BinOp, ExprId};
+use crate::syntax::ast::{self, BinOp, ExprId, UnOp};
+
+/// What comparisons with `none` said of the variables of a function.
+///
+/// A comparison is of the variable that is written in it, and not of what
+/// it holds: a copy of it made before is still an optional (reference 2.5).
+/// So what is known is of a register together with the value it holds. The
+/// two have a value of their own that stands for whether they are there,
+/// which is at least 1 in the facts of a path (`sema/flow.rs`) where they
+/// are. It is no more once the register is written, as it holds another
+/// value then, and paths and loops join it as they do any fact.
+#[derive(Clone, Debug, Default)]
+pub struct Presence {
+    of: HashMap<(u32, Value), Value>,
+    /// Those that are there from the start of the function: of a variable
+    /// a nested function takes from the one around it
+    entry: HashSet<Value>,
+    /// What was compared with `none`, for an error to say so
+    asked: Vec<Asked>,
+}
+
+/// An optional that was compared with `none`.
+#[derive(Clone, Debug)]
+struct Asked {
+    text: String,
+    place: AskedOf,
+    /// What stands for its being there
+    there: Value,
+}
+
+#[derive(Clone, Debug)]
+enum AskedOf {
+    /// A register of a variable, and the value it held
+    Variable(LocalId, u32, Value),
+    /// A place in memory, when so many assignments to one were checked,
+    /// and what the variables that lead there held
+    Memory(u32, Vec<(LocalId, u32, Value)>),
+    Global(GlobalId),
+}
 
 impl<'a> Checker<'a> {
     /// Where an expression is the literal `none`, in parentheses or not.
@@ -40,26 +83,40 @@ impl<'a> Checker<'a> {
     /// before one or before a name. A name of anything else says so.
     pub fn optional_type(&mut self, of: ast::TypeId, span: Span) -> TyId {
         let written = self.ast.ty(of);
-        match &written.kind {
+        let resolved = match &written.kind {
             ast::TypeKind::Named(name) => {
                 // (the type that is being declared is no pointer, whatever it is)
                 let symbol = self.by_name.get(&name.text).map(|&i| self.symbols[i].1);
                 let own = matches!(symbol, Some(Symbol::Type(id)) if matches!(self.type_decls[id], TypeState::Busy(..)));
+                let named = if own { TyId::ERROR } else { self.named_type(name) };
                 // (a name that names no type says that, and no more)
-                if own || self.named_type(name) != TyId::ERROR {
+                if own || (named != TyId::ERROR && !self.types().is_pointer(named)) {
                     self.error(span.start, format!("cannot make {} optional: only a pointer or a slice has a none", name.text));
+                    return TyId::ERROR;
                 }
+                named
             }
-            ast::TypeKind::Slice { .. } => self.unsupported(span, "an optional slice"),
-            ast::TypeKind::Apply { .. } => self.unsupported(span, "an optional generic type"),
-            _ => self.unsupported(span, "an optional pointer"),
+            ast::TypeKind::Apply { .. } => {
+                self.unsupported(span, "an optional generic type");
+                TyId::ERROR
+            }
+            _ => self.resolve_type(of),
+        };
+        if resolved == TyId::ERROR {
+            return TyId::ERROR;
         }
-        TyId::ERROR
+        self.program.types.optional(resolved)
     }
 
     /// `none` given to a place of a type: only an optional has a none.
     /// `at`: where the `none` is written.
     pub fn none_to(&mut self, at: u32, span: Span, want: TyId, prefix: &str) -> Expr {
+        if want == TyId::NONE {
+            return self.none_alone(at, span);
+        }
+        if self.types().present(want).is_some() {
+            return Expr { kind: ExprKind::None, ty: Ty::Is(want), span };
+        }
         // (a place of a refused type has said what is wrong with it)
         if want != TyId::ERROR {
             let to = self.show(want);
@@ -68,24 +125,77 @@ impl<'a> Checker<'a> {
         Expr::error(span)
     }
 
+    /// A `none`, or an `if` whose values are nones alone, given for a type.
+    pub(super) fn nones_to(&mut self, mut value: Expr, want: TyId, prefix: &str) -> Expr {
+        let span = value.span;
+        let ExprKind::If { branches, otherwise } = &mut value.kind else {
+            return self.none_to(ungrouped(self.source, span), span, want, prefix);
+        };
+        if self.program.types.present(want).is_none() {
+            return self.nones_alone(&value);
+        }
+        for block in branches.iter_mut().map(|(_, block)| block).chain(otherwise.iter_mut()) {
+            if let Some(none) = block.value.as_mut().filter(|none| none.ty == Ty::Is(TyId::NONE)) {
+                let written = std::mem::replace(&mut **none, Expr::error(span));
+                **none = self.nones_to(written, want, prefix);
+            }
+        }
+        value.ty = Ty::Is(want);
+        value
+    }
+
+    /// An operand: an `if` whose values are nones alone is none.
+    pub(super) fn no_none(&mut self, value: Expr) -> Expr {
+        if value.ty == Ty::Is(TyId::NONE) {
+            return self.nones_alone(&value);
+        }
+        value
+    }
+
+    /// Whether a literal of the type has a none that nothing gave a type.
+    pub(super) fn nones_in(&self, ty: TyId) -> bool {
+        match self.types().written(ty) {
+            TyKind::None => true,
+            TyKind::Array { elem, .. } => self.nones_in(*elem),
+            TyKind::Tuple(fields) => fields.iter().any(|field| self.nones_in(field.ty)),
+            _ => false,
+        }
+    }
+
+    /// The value of a set of nones where nothing gives them a type: each is
+    /// told where it is written.
+    pub fn nones_alone(&mut self, value: &Expr) -> Expr {
+        let mut nones = Vec::new();
+        value.each(&mut |e| {
+            if matches!(e.kind, ExprKind::None) && e.ty == Ty::Is(TyId::NONE) {
+                nones.push(e.span);
+            }
+        });
+        for span in nones {
+            self.none_alone(ungrouped(self.source, span), span);
+        }
+        Expr::error(value.span)
+    }
+
     /// `none` where nothing gives it a type: an operand, a condition, the
     /// value of a `let` that writes no type.
-    pub fn none_alone(&mut self, span: Span) -> Expr {
-        self.error(span.start, "none takes its type from where it is used: give it one, as in let p: ?*u8 = none");
+    pub fn none_alone(&mut self, at: u32, span: Span) -> Expr {
+        self.error(at, "none takes its type from where it is used: give it one, as in let p: ?*u8 = none");
         Expr::error(span)
     }
 
-    /// A part of a literal, or the value of a branch. A `none` there takes
-    /// the type the other values settle on, and has no say in it: that
-    /// type is an optional where the program is right, so it waits for one.
+    /// A part of a literal, or the value of a branch. A `none` there is of
+    /// the optional that the place asks for. Where it asks for none, it
+    /// takes the type the other values settle on, and has no say in it.
     pub fn part_with(&mut self, e: ExprId, layout: Option<TyId>) -> Expr {
         if self.written_none(e).is_some() {
-            let span = self.ast.expr(e).span;
-            self.unsupported(span, "none beside other values");
-            return Expr::error(span);
+            let ty = layout.filter(|&want| self.types().present(want).is_some()).unwrap_or(TyId::NONE);
+            return Expr { kind: ExprKind::None, ty: Ty::Is(ty), span: self.ast.expr(e).span };
         }
         self.infer_with(e, layout)
     }
+
+    // ------------------------------------------------------- what is there
 
     /// `x == none`, `none != x`: whether an optional is none. What is no
     /// optional is never none, and two nones compare nothing.
@@ -93,16 +203,383 @@ impl<'a> Checker<'a> {
         let refused = Expr { kind: ExprKind::Error, ty: Ty::Is(TyId::BOOL), span };
         let (left, right) = (self.written_none(lhs), self.written_none(rhs));
         if left.is_some() && right.is_some() {
-            self.error(span.start, "none == none compares nothing: compare an optional with none");
+            self.error(span.start, format!("none {} none compares nothing: compare an optional with none", op.text()));
             return refused;
         }
         let other = self.infer(if left.is_some() { rhs } else { lhs });
+        let other = self.no_none(other);
         if other.is_error() {
             return refused;
         }
-        let shown = self.show_ty(&other.ty);
-        let (a, b) = if left.is_some() { ("none", shown.as_str()) } else { (shown.as_str(), "none") };
-        self.error(span.start, format!("'{}' cannot be applied to {a} and {b}: {shown} is no optional, and is never none", op.text()));
-        refused
+        if !matches!(other.ty, Ty::Is(ty) if self.types().takes_pointer(ty)) {
+            let shown = self.show_ty(&other.ty);
+            let (a, b) = if left.is_some() { ("none", shown.as_str()) } else { (shown.as_str(), "none") };
+            self.error(span.start, format!("'{}' cannot be applied to {a} and {b}: {shown} is no optional, and is never none", op.text()));
+            return refused;
+        }
+        let other = self.defaulted(other, Taken::Nothing);
+        if other.is_error() {
+            return refused;
+        }
+        let there = op == BinOp::Ne;
+        if self.types().present(other.ty()).is_some() {
+            self.asked_of(&other, there);
+        }
+        Expr { kind: ExprKind::IsNone { of: Box::new(other), there }, ty: Ty::Is(TyId::BOOL), span }
+    }
+
+    /// An optional is compared with `none`: it is there on the path where
+    /// `x != none` holds (`there`), or where `x == none` does not. That is
+    /// said of a variable or a part of one. Of a place in memory and of a
+    /// global it is kept for an error to say that it resolves nothing.
+    fn asked_of(&mut self, optional: &Expr, there: bool) {
+        self.said = None;
+        if self.state.is_none() {
+            return;
+        }
+        let (place, stands) = if let Some((local, index)) = self.register_read(optional) {
+            let register = self.register(local, index);
+            let Some(state) = &self.state else { return };
+            let value = state.facts.value(register);
+            (AskedOf::Variable(local, index, value), self.stands_for(register, value))
+        } else if let ExprKind::At { .. } = optional.kind {
+            let mut held = Vec::new();
+            optional.each(&mut |e| held.extend(self.register_read(e).and_then(|(local, index)| self.holds_now(local, index))));
+            (AskedOf::Memory(self.hints.stores, held), self.make())
+        } else if let Some(global) = Self::global_read(optional) {
+            (AskedOf::Global(global), self.make())
+        } else {
+            return;
+        };
+        let text = super::expr::ungrouped_span(self.source, optional.span).text(self.source).to_string();
+        self.sums.present.asked.push(Asked { text, place, there: stands });
+        let (Some(mut present), Some(none)) = (self.state.clone(), self.state.clone()) else { return };
+        present.facts.at_least(stands, 1);
+        self.said = Some(if there { (Some(present), Some(none)) } else { (Some(none), Some(present)) });
+    }
+
+    /// A register of a variable, with the value it holds here.
+    fn holds_now(&self, local: LocalId, index: u32) -> Option<(LocalId, u32, Value)> {
+        let register = *self.registers.get(&(local.0, index))?;
+        Some((local, index, self.state.as_ref()?.facts.value(register)))
+    }
+
+    /// The value that stands for a register's being there with a value.
+    fn stands_for(&mut self, register: u32, value: Value) -> Value {
+        if let Some(&stands) = self.sums.present.of.get(&(register, value)) {
+            return stands;
+        }
+        let stands = self.make();
+        self.sums.present.of.insert((register, value), stands);
+        stands
+    }
+
+    /// Whether an optional read from a variable was compared with `none`
+    /// on every path to here, and is there.
+    pub(super) fn is_there(&self, optional: &Expr) -> bool {
+        let Some((local, index)) = self.register_read(optional) else { return false };
+        self.register_there(&self.registers, &self.sums, self.state.as_ref(), (local, index))
+    }
+
+    fn register_there(
+        &self,
+        registers: &HashMap<(u32, u32), u32>,
+        sums: &super::sums::Sums,
+        state: Option<&super::flow::Flow>,
+        (local, index): (LocalId, u32),
+    ) -> bool {
+        let (Some(&register), Some(state)) = (registers.get(&(local.0, index)), state) else { return false };
+        let stands = sums.present.of.get(&(register, state.facts.value(register)));
+        stands.is_some_and(|stands| state.facts.least(*stands) > 0 || sums.present.entry.contains(stands))
+    }
+
+    /// A nested function takes a variable of the function around it: a
+    /// register that nothing can have written between the declaration and
+    /// a call, and that is there at the declaration, is there from the
+    /// start (`captured`, sema/writes.rs, which asks of each).
+    pub(super) fn captured_there(&mut self, theirs: (LocalId, u32), here: (LocalId, u32)) {
+        let Some(outer) = self.outer.last() else { return };
+        if self.register_there(&outer.registers, &outer.sums, outer.state.as_ref(), theirs) {
+            let register = self.register(here.0, here.1);
+            let stands = self.stands_for(register, register);
+            self.sums.present.entry.insert(stands);
+        }
+    }
+
+    // --------------------------------------------------- what reads through
+
+    /// An optional that is read through, indexed, walked or computed with
+    /// is resolved first: said here, and the value is taken as if it were.
+    /// `what` is done with it, and the expression that does it is at `at`.
+    pub(super) fn resolved_first(&mut self, mut value: Expr, at: u32, what: &str) -> Expr {
+        let Ty::Is(ty) = value.ty else { return value };
+        let Some(there) = self.types().present(ty) else { return value };
+        let (shown, hint) = (self.show(ty), self.none_hint(at));
+        self.error(at, format!("cannot {what} {shown}: it may be none — resolve it with 'if let' or '??' first{hint}"));
+        value.ty = Ty::Is(there);
+        value
+    }
+
+    /// Why a value of one type is not one of another, where that is only
+    /// that it may be none. `at`: where the value is written.
+    pub(super) fn unresolved(&self, have: TyId, want: TyId, at: u32) -> Option<String> {
+        let there = self.types().present(have)?;
+        let types = self.types();
+        (types.present(want).is_none() && types.converts(there, want))
+            .then(|| format!(": it may be none — resolve it with 'if let' or '??' first{}", self.none_hint(at)))
+    }
+
+    /// Why what is written at a place may be none though it was compared
+    /// with `none` before: it was written since, or it is no variable of
+    /// the function's own.
+    pub(super) fn asked_hint(&self, at: u32) -> String {
+        let Some(state) = &self.state else { return String::new() };
+        let written = &self.source[at as usize..];
+        let begins =
+            |text: &str| written.strip_prefix(text).is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'));
+        let known = self.sums.present.asked.iter().filter(|asked| state.facts.least(asked.there) > 0 && begins(&asked.text));
+        let Some(Asked { text, place, .. }) = known.max_by_key(|asked| asked.text.len()) else { return String::new() };
+        let copied = "could change it: copy it to a local before the comparison, and compare that";
+        match place {
+            &AskedOf::Variable(local, index, value) => {
+                let now = self.holds_now(local, index).map(|(.., now)| now);
+                match now.filter(|&now| now != value).and_then(|now| self.written_since(now, value)) {
+                    Some(how) => format!(". '{text}' was compared with none, but {how}: compare it again before this"),
+                    None => String::new(),
+                }
+            }
+            AskedOf::Memory(stores, held)
+                if *stores == self.hints.stores && held.iter().all(|&was| self.holds_now(was.0, was.1) == Some(was)) =>
+            {
+                format!(". A comparison with none doesn't resolve {text}, a place in memory, since a call or a write through a pointer {copied}")
+            }
+            AskedOf::Global(_) => {
+                format!(". A comparison with none doesn't resolve {text}, a global, since a call {copied}")
+            }
+            AskedOf::Memory(..) => String::new(),
+        }
+    }
+
+    /// A global is assigned: what was compared of it is no more.
+    pub(super) fn asked_global_written(&mut self, global: GlobalId) {
+        self.sums.present.asked.retain(|asked| !matches!(asked.place, AskedOf::Global(of) if of == global));
+    }
+
+    /// The type that a part of an assignment's target is picked of: an
+    /// optional variable, or a part of one, that is not known to be there
+    /// is resolved first (`what` is done with it, by what starts at `at`).
+    pub(super) fn target_there(&mut self, target: Option<Target>, ty: TyId, at: u32, what: &str) -> TyId {
+        let Some(there) = self.types().present(ty) else { return ty };
+        let known = target.is_some_and(|target| match target.root {
+            Place::Local(local) => self.register_there(&self.registers, &self.sums, self.state.as_ref(), (local, target.first)),
+            Place::Global(_) => false,
+        });
+        if !known {
+            let value = Expr { kind: ExprKind::Error, ty: Ty::Is(ty), span: Span::new(at, at) };
+            self.resolved_first(value, at, what);
+        }
+        there
+    }
+
+    /// Why an assignment to a variable whose type is that of what its `let`
+    /// gives it, or to a part of one, takes no value that may be none, and
+    /// how to write a `let` of one that does.
+    pub(super) fn always_there(&mut self, target: ExprId, value: ExprId, given: Option<TyId>, ty: TyId) -> String {
+        let types = self.types();
+        let optional = given.and_then(|given| types.present(given));
+        if self.written_none(value).is_none() && !optional.is_some_and(|there| types.present(ty).is_none() && types.converts(there, ty)) {
+            return String::new();
+        }
+        if !self.types().is_pointer(ty) {
+            return String::new();
+        }
+        let wanted = self.program.types.optional(ty);
+        let Some((name, whole)) = self.with_part(target, wanted) else { return String::new() };
+        let Some((Named::Local { local, .. }, 0, _)) = self.scoped(&name) else { return String::new() };
+        if !self.hints.placed.contains(&local) {
+            return String::new();
+        }
+        let (text, shown, whole) = (self.ast.expr(target).span.text(self.source), self.types().show_a(ty), self.show(whole));
+        format!(". '{text}' is {shown}, the type of what its let gives it, which is always there: for one that may be none, write let {name}: {whole} = ...")
+    }
+
+    /// The variable that a target is, or is a part of, and its type with
+    /// `ty` in the place of the part's.
+    fn with_part(&mut self, target: ExprId, ty: TyId) -> Option<(String, TyId)> {
+        let ast = self.ast;
+        let (of, step) = match &ast.expr(target).kind {
+            ast::ExprKind::Paren(inner) => return self.with_part(*inner, ty),
+            ast::ExprKind::Ident(name) => return Some((name.text.clone(), ty)),
+            ast::ExprKind::Field { expr, name } => (*expr, &name.text),
+            ast::ExprKind::TupleIndex { expr, index } => (*expr, &index.text),
+            _ => return None,
+        };
+        let whole = self.seen_type(of)?;
+        let mut fields = self.types().fields(whole)?.to_vec();
+        let index = fields.iter().enumerate().position(|(i, f)| f.name.as_ref() == Some(step) || *step == i.to_string())?;
+        fields[index].ty = ty;
+        let whole = self.program.types.tuple(fields);
+        self.with_part(of, whole)
+    }
+
+    // ----------------------------------------------------- operators, casts
+
+    /// An optional compares for equality only, with a value of its own
+    /// type: by whether it is none, and where it points (a slice, also by
+    /// its length). The one converts to the other's type where it can, as
+    /// a `*T` to a `?*T`. Its none is written `none`: 0 is a number.
+    #[inline(never)]
+    pub(super) fn optionals_compared(&mut self, op: BinOp, a: Expr, b: Expr, span: Span) -> Expr {
+        let types = self.types();
+        let no = format!("'{}' cannot be applied to {} and {}", op.text(), self.show_ty(&a.ty), self.show_ty(&b.ty));
+        let optional = |side: &Expr| matches!(side.ty, Ty::Is(ty) if types.present(ty).is_some());
+        let zero =
+            |side: &Expr| matches!((&side.ty, side.number()), (Ty::Lit(_), Some(Const::Int(n))) if n.is_zero()) && self.zero_written(side);
+        let bare = |side: &Expr| matches!(&side.kind, ExprKind::Tuple { literal: Some(_), .. } | ExprKind::Repeat(..));
+        let held = |side: &Expr| match side.ty {
+            Ty::Is(ty) if types.takes_pointer(ty) => Some(types.there(ty)),
+            _ => None,
+        };
+        let why = if (optional(&a) && zero(&b)) || (optional(&b) && zero(&a)) {
+            Some(format!(": none is written none, as in x {} none", if op == BinOp::Ne { "!=" } else { "==" }))
+        } else if !matches!(op, BinOp::Eq | BinOp::Ne) {
+            Some(": an optional compares with == and != only".to_string())
+        } else if bare(&a) || bare(&b) {
+            Some(String::new())
+        } else {
+            match (held(&a), held(&b)) {
+                (Some(x), Some(y)) if types.is_slice(x) != types.is_slice(y) => {
+                    Some(format!(": a pointer is no slice: compare p[..] {} s", op.text()))
+                }
+                // (a literal laid out here would take its type from the other)
+                (Some(x), Some(_)) if types.is_address(x) && (self.open_literal(&a, &b.ty) || self.open_literal(&b, &a.ty)) => {
+                    self.unsupported(span, "a comparison with a literal in memory, which takes its type from the other side");
+                    return Expr::error(span);
+                }
+                (Some(x), Some(y)) if types.is_address(x) && !types.same(types.unwritable(x), types.unwritable(y)) => {
+                    Some(format!(": pointers of two types compare as numbers, (p as u32) {} (q as u32)", op.text()))
+                }
+                (Some(_), Some(_)) if types.widens(a.ty(), b.ty()) || types.widens(b.ty(), a.ty()) => None,
+                _ => Some(String::new()),
+            }
+        };
+        if let Some(why) = why {
+            self.error(span.start, format!("{no}{why}"));
+            return Expr { kind: ExprKind::Error, ty: Ty::Is(TyId::BOOL), span };
+        }
+        if held(&a).is_some_and(|ty| types.is_slice(ty)) {
+            self.unsupported(span, "a comparison of slices");
+            return Expr::error(span);
+        }
+        Expr { kind: ExprKind::Compare(op, Box::new(a), Box::new(b)), ty: Ty::Is(TyId::BOOL), span }
+    }
+
+    /// Whether a value is the literal 0 as it is written, also in
+    /// parentheses or as each value of an `if`: what is computed is none.
+    fn zero_written(&self, value: &Expr) -> bool {
+        match &value.kind {
+            ExprKind::If { branches, otherwise } => {
+                let mut blocks = branches.iter().map(|(_, block)| block).chain(otherwise.iter());
+                blocks.all(|block| block.value.as_ref().is_none_or(|value| self.zero_written(value)))
+            }
+            _ => self.written_literal_at(value.span),
+        }
+    }
+
+    /// `p as ?*T`: an address made one that may be none, or one that may be
+    /// none made another. The value back for any other cast.
+    pub(super) fn optional_cast(&mut self, mut value: Expr, to: TyId, how: ast::Conversion, span: Span) -> Result<Expr, Expr> {
+        let types = self.types();
+        let address = |ty: TyId| types.is_address(types.there(ty));
+        let plain = matches!(how, ast::Conversion::As | ast::Conversion::To);
+        if !plain || types.present(to).is_none() || !address(to) || !address(value.ty()) {
+            return Err(value);
+        }
+        value.ty = Ty::Is(to);
+        value.span = span;
+        Ok(value)
+    }
+
+    /// Why a cast that is refused is, where one of its types is an
+    /// optional: no number is one, and one that may be none is no address.
+    pub(super) fn optional_cast_hint(&self, value: &Expr, to: TyId) -> Option<String> {
+        let types = self.types();
+        let from = value.ty();
+        let text = value.span.text(self.source);
+        let x = if text.len() <= 40 && !text.contains('\n') { text } else { "x" };
+        if let Some(there) = types.present(to).filter(|_| !types.takes_pointer(from)) {
+            let address = match types.int(from) {
+                Some((bits, _)) if types.is_address(there) && !matches!(value.known(), Some((Const::Int(n), _)) if n.is_zero()) => {
+                    let cast = if bits > 32 { "to" } else { "as" };
+                    format!(", and an address is made a plain pointer, {x} {cast} {}", self.show(there))
+                }
+                _ => String::new(),
+            };
+            return Some(format!(": none is written none{address}"));
+        }
+        let there = types.present(from)?;
+        if types.is_address(there) && types.is_bool(to) {
+            return Some(format!(": compare it with none instead ({x} != none)"));
+        }
+        let resolve = types.is_address(there) || (types.is_slice(to) && types.converts(there, to));
+        resolve.then(|| ": it may be none — resolve it with 'if let' or '??' first".to_string())
+    }
+
+    // ----------------------------------------------------- what is tested
+
+    /// The value that `??` and `if let` test for being there (`what`): an
+    /// optional, or an element whose index is tested where nothing proves
+    /// it (`ExprKind::Element`). Any other value is always there, or is
+    /// none that can be tested (`can_be_tested`).
+    pub(super) fn tested(&mut self, e: ExprId, what: &str) -> Expr {
+        let inner = self.ungrouped(e);
+        let index = match &self.ast.expr(inner).kind {
+            ast::ExprKind::Index { index, .. } => Some(*index),
+            _ => None,
+        };
+        self.testing.extend(index.map(|index| (index, true)));
+        let value = self.infer(e);
+        if index.is_some() {
+            self.testing.pop();
+        }
+        let value = self.defaulted(value, Taken::Nothing);
+        self.nothing_to_test(inner, what);
+        value
+    }
+
+    /// Whether a value is one that `??` and `if let` take: one that may be
+    /// none, a plain pointer or slice, which never is, or an element.
+    pub(super) fn can_be_tested(&self, e: ExprId, value: &Expr) -> bool {
+        matches!(self.ast.expr(self.ungrouped(e)).kind, ast::ExprKind::Index { .. }) || self.types().takes_pointer(value.ty())
+    }
+
+    /// An index into what has no length is never tested: `p[i]` and `&p[i]`
+    /// of a many-pointer or of a pointer to one value. (An element that is
+    /// an optional itself is tested for that.)
+    fn nothing_to_test(&mut self, e: ExprId, what: &str) {
+        let ast = self.ast;
+        let (index, address) = match &ast.expr(e).kind {
+            ast::ExprKind::Unary { op: UnOp::Ref, operand } => (self.ungrouped(*operand), true),
+            _ => (e, false),
+        };
+        let ast::ExprKind::Index { expr, .. } = &ast.expr(index).kind else { return };
+        let Some(of) = self.seen_type(*expr).filter(|&of| of != TyId::ERROR) else { return };
+        let types = self.types();
+        if !types.is_address(of) || types.pointed_len(of).is_some() {
+            return;
+        }
+        let elem = match types.kind(of) {
+            TyKind::Pointer { to, .. } => Some(*to),
+            _ => types.element(of),
+        };
+        if !address && elem.is_some_and(|elem| types.present(elem).is_some()) {
+            return;
+        }
+        let shown = self.show(of);
+        let at = ast.expr(index).span.start;
+        self.error(
+            at,
+            format!("{what} has nothing to check here: {shown} has no length, so its index is never checked — index it directly"),
+        );
     }
 }

@@ -10,12 +10,16 @@
 //! that is computed, a repeat that runs no times, the length of a slice
 //! that is assigned, an enum taken apart by an `if let`, a chain or a
 //! `while let` whose branch writes the name it bound or the enum, a brand
-//! of a number read as one.
+//! of a number read as one, an index or a range that an `if let` or a `??`
+//! tests, an optional pointer that is compared with `none` or bound and
+//! then given `none`.
 //!
 //! The property is checked directly. Every index is into `buf`, twelve
 //! zero bytes that nothing writes, with bytes of 7 before and after it,
 //! and nothing in a function traps: no `assert`, no cast to a range, no
-//! division. So every function gives 0 unless it read past `buf`, and
+//! division. An optional pointer is to `far`, 48 zero bytes, and is read
+//! at 40: through `none` that is address 40, where a 7 lies. So every
+//! function gives 0 unless it read past `buf` or through `none`, and
 //! each test asserts that it gives 0. A program that a compiler accepts
 //! and whose test fails read memory that the compiler said it would not:
 //! a proof that is not sound.
@@ -36,6 +40,9 @@ type R = (n: u32#12, m: u32)
 enum E { No, One(n: u32), Two(a: u32, b: u32#12) }
 type Slot = (e: E, k: u32)
 type Id = brand u32
+type Link = (way: ?*mut [48]u8, k: u32)
+data far = mut [0:u8; 48]
+data link: *mut Link = mut (far, 3)
 data cur: *mut Cursor = mut (at: 3)
 data cells = mut [3:u32, 3, 3, 3]
 global seen: u32 = 0
@@ -43,6 +50,10 @@ func keep(v: u8) { seen += v as u32 }
 func ten(i: u32#12) -> u8 => buf[i]
 func settle(c: *mut Cursor, v: u32) -> u32 {
   c.at = v
+  return 0
+}
+func cut(l: *mut Link) -> u32 {
+  l.way = none
   return 0
 }
 ";
@@ -59,6 +70,8 @@ struct Scope {
     funcs: Vec<String>,
     /// The enums that can be taken apart and assigned
     enums: Vec<String>,
+    /// The optional pointers in variables
+    optionals: Vec<String>,
 }
 
 struct Gen<'r> {
@@ -181,6 +194,16 @@ impl Gen<'_> {
             return Some(match self.rng.below(3) {
                 0 => format!("{id} = ({id} as u32 + 1) as Id"),
                 _ => format!("{id} = {to}"),
+            });
+        }
+        if place == "l.way" {
+            return Some(self.rng.pick(&["l.way = none", "keep(cut(l) as u8)", "l.way = if c { none } else { far }"]).to_string());
+        }
+        if self.all(|s| &s.optionals).contains(&place) {
+            return Some(match self.rng.below(4) {
+                0 => format!("{place} = l.way"),
+                1 => format!("{place} = if c {{ none }} else {{ far }}"),
+                _ => format!("{place} = none"),
             });
         }
         if place.ends_with(".at") {
@@ -541,6 +564,235 @@ impl Gen<'_> {
         self.hot = around;
     }
 
+    /// Statements in a block, and what is last there.
+    fn holding(&mut self, open: &str, last: &str) {
+        self.line(&format!("{open} {{"));
+        self.depth += 1;
+        self.scopes.push(Scope::default());
+        self.between();
+        self.line(last);
+        self.scopes.pop();
+        self.depth -= 1;
+        self.line("}");
+    }
+
+    /// An optional pointer: a variable, a part of one, or a place in memory,
+    /// which a comparison says nothing of.
+    fn optional(&mut self, memory: bool) -> String {
+        let mut all = self.all(|s| &s.optionals);
+        if memory {
+            all.push("l.way".to_string());
+        }
+        self.rng.pick(&all).clone()
+    }
+
+    /// An optional pointer that is resolved, what may come between, and its
+    /// read, in the shapes an index is proven in.
+    fn resolved(&mut self) {
+        let bound = self.rng.chance(35);
+        let of = self.optional(bound);
+        let total = self.total.clone();
+        let read = format!("{total} += {of}[40]");
+        let leave = format!("return {total} when {of} == none");
+        let top = self.depth == 0 && self.nested.is_none();
+        let around = self.hot.replace(of.clone());
+        if bound {
+            let name = self.name("n");
+            let read = format!("{total} += {name}[40]");
+            match self.rng.below(6) {
+                0 => self.line(&format!("{total} += ({of} ?? far)[40]")),
+                1 => {
+                    self.line(&format!("let {name} = {of} ?? (l.way ?? far)"));
+                    self.between();
+                    self.line(&read);
+                }
+                2 => {
+                    self.counted.push(false);
+                    self.holding(&format!("while let {name} = {of}"), &format!("{read}\nbreak"));
+                    self.counted.pop();
+                }
+                _ => {
+                    self.holding(&format!("if let {name} = {of}"), &read);
+                    if self.rng.chance(30) {
+                        self.otherwise();
+                    }
+                }
+            }
+            self.hot = around;
+            return;
+        }
+        let shape = self.rng.weighted(&[
+            6,                                          // 0: in an if
+            8,                                          // 1: after a return
+            5,                                          // 2: read in a loop, written after the read
+            4,                                          // 3: while it is there
+            4,                                          // 4: read by a deferred call
+            if top { 5 } else { 0 },                    // 5: read by a nested function
+            if top { 5 } else { 0 },                    // 6: written by a nested function
+            if self.nested.is_some() { 14 } else { 0 }, // 7: across a call of itself
+            6,                                          // 8: a copy of it
+            4,                                          // 9: given one where it is none
+            4,                                          // 10: in the comparison that asks
+        ]);
+        match shape {
+            0 => self.holding(&format!("if {of} != none"), &read),
+            2 => {
+                let name = self.name("i");
+                self.line(&leave);
+                self.line(&format!("for {name} in 2 {{"));
+                self.depth += 1;
+                self.scopes.push(Scope::default());
+                self.counted.push(true);
+                self.line(&read);
+                self.between();
+                self.counted.pop();
+                self.scopes.pop();
+                self.depth -= 1;
+                self.line("}");
+            }
+            3 => {
+                let last = if self.rng.chance(50) { "break".to_string() } else { format!("{of} = none") };
+                self.counted.push(false);
+                self.holding(&format!("while {of} != none"), &format!("{read}\n{last}"));
+                self.counted.pop();
+            }
+            4 => {
+                self.line(&leave);
+                self.line(&format!("defer keep({of}[40])"));
+                self.between();
+            }
+            5 => {
+                let (name, param, sum) = (self.name("g"), self.name("d"), self.name("t"));
+                self.line(&leave);
+                self.line(&format!("func {name}({param}: u32) -> u8 {{\n  let {sum}: u8 = 0\n  {sum} += {of}[40]\n  return {sum}\n}}"));
+                self.between();
+                self.line(&format!("{total} += {name}(d)"));
+                self.scope().funcs.push(name);
+            }
+            6 => {
+                let (name, param) = (self.name("g"), self.name("d"));
+                let attack = self.attack(&of).unwrap_or_default();
+                self.line(&format!("func {name}({param}: u32) -> u8 {{\n  {attack}\n  return 0\n}}"));
+                self.line(&leave);
+                self.line(&format!("{total} += {name}(d)"));
+                self.line(&read);
+                self.scope().funcs.push(name);
+            }
+            7 => {
+                let (name, param) = self.nested.clone().unwrap_or_default();
+                self.line(&leave);
+                self.line(&format!("if {param} > 0 {{ {total} += {name}({param} - 1) }}"));
+                self.line(&read);
+                if let Some(attack) = self.attack(&of) {
+                    self.line(&attack);
+                }
+            }
+            8 => {
+                // (what is asked of one of the two says nothing of the other)
+                let effect = self.effect();
+                let (copy, text) = match self.rng.below(3) {
+                    0 => {
+                        let name = self.name("o");
+                        (name.clone(), format!("let {name} = {of}"))
+                    }
+                    1 => {
+                        let name = self.name("t");
+                        (format!("{name}.0"), format!("let {name} = ({of}, {effect})"))
+                    }
+                    _ => {
+                        let name = self.name("k");
+                        (format!("{name}.way"), format!("let {name} = Link({of}, {effect})"))
+                    }
+                };
+                let before = self.rng.chance(40);
+                if before {
+                    self.line(&leave);
+                }
+                self.line(&text);
+                if !before {
+                    self.line(&format!("return {total} when {copy} == none"));
+                }
+                self.hot = Some(copy.clone());
+                if !before {
+                    self.scope().optionals.push(copy.clone());
+                }
+                self.between();
+                self.line(&format!("{total} += {copy}[40]"));
+            }
+            9 => {
+                self.line(&format!("if {of} == none {{ {of} = far }}"));
+                self.between();
+                self.line(&read);
+            }
+            10 => {
+                self.holding(&format!("if {of} != none && {of}[40] == 0"), &read);
+                self.line(&format!("return {total} when {of} == none || {of}[40] > 0"));
+                self.between();
+                self.line(&read);
+            }
+            _ => {
+                self.line(&leave);
+                self.between();
+                self.line(&read);
+            }
+        }
+        self.hot = around;
+    }
+
+    /// An index or a range of `buf` that is tested where it is used.
+    fn tested(&mut self) {
+        let index = match self.rng.below(10) {
+            0 => format!("{} + {}", self.index(), self.effect()),
+            1 | 2 => self.large(),
+            _ => self.index(),
+        };
+        let total = self.total.clone();
+        let around = self.hot.replace(index.clone());
+        let name = self.name("v");
+        match self.rng.below(9) {
+            0 => self.line(&format!("{total} += buf[{index}] ?? 0")),
+            1 => {
+                let other = self.index();
+                self.line(&format!("{total} += buf[{index}] ?? (buf[{other}] ?? 0)"));
+            }
+            2 => self.holding(&format!("if let {name} = &buf[{index}]"), &format!("{total} += {name}.*")),
+            3 | 4 => {
+                let end = self.large();
+                let range = match self.rng.below(4) {
+                    0 => format!("..{index}"),
+                    1 => format!("{index}.."),
+                    2 => format!("{index}..{index} + 3"),
+                    _ => format!("{index}..{end}"),
+                };
+                let each = self.name("b");
+                if self.rng.chance(50) {
+                    self.holding(&format!("if let {name} = buf[{range}]"), &format!("for {each} in {name} {{ {total} += {each} }}"));
+                } else {
+                    self.line(&format!("let {name} = buf[{range}]"));
+                    self.line(&format!("return {total} when {name} == none"));
+                    self.between();
+                    self.line(&format!("for {each} in {name} {{ {total} += {each} }}"));
+                }
+            }
+            5 => {
+                self.counted.push(false);
+                self.holding(&format!("while let {name} = buf[{index}]"), &format!("{total} += {name}\nbreak"));
+                self.counted.pop();
+            }
+            _ => {
+                self.holding(&format!("if let {name} = buf[{index}]"), &format!("{total} += {name}"));
+                if self.rng.chance(30) {
+                    self.otherwise();
+                }
+            }
+        }
+        // (that it was in range there says nothing of the index)
+        if self.rng.chance(8) {
+            self.read(&index);
+        }
+        self.hot = around;
+    }
+
     /// `else { ... }` after a branch.
     fn otherwise(&mut self) {
         self.after_brace();
@@ -586,6 +838,10 @@ impl Gen<'_> {
             6,                                                             // 18: an enum is assigned
             3,                                                             // 19: a let of an enum
             4,                                                             // 20: a let of a brand
+            if deep { 0 } else { 16 },                                     // 21: an optional pointer resolved and read
+            if deep { 0 } else { 10 },                                     // 22: an index or a range tested
+            4,                                                             // 23: an optional pointer is assigned
+            3,                                                             // 24: a let of one
         ];
         match self.rng.weighted(&weights) {
             0 => self.compared(),
@@ -818,6 +1074,28 @@ impl Gen<'_> {
                 self.scope().sources.extend([format!("({name} as u32)"), format!("({name} as u32)")]);
                 self.ids.push(name);
             }
+            21 => self.resolved(),
+            22 => self.tested(),
+            23 => {
+                let of = self.optional(true);
+                let to = match self.rng.below(5) {
+                    0 | 1 => "none".to_string(),
+                    2 => "far".to_string(),
+                    _ => self.optional(true),
+                };
+                self.line(&format!("{of} = {to}"));
+            }
+            24 => {
+                let (name, of) = (self.name("o"), self.optional(true));
+                let text = match self.rng.below(4) {
+                    0 => format!("let {name}: ?*mut [48]u8 = far"),
+                    1 => format!("let {name} = if c {{ none }} else {{ {of} }}"),
+                    2 => format!("let {name}: ?*mut [48]u8 = none"),
+                    _ => format!("let {name} = {of}"),
+                };
+                self.line(&text);
+                self.scope().optionals.push(name);
+            }
             _ => {
                 let Some((name, param)) = self.nested.clone() else { return };
                 let text = match self.rng.below(4) {
@@ -836,7 +1114,7 @@ impl Gen<'_> {
         let funcs = self.rng.range(1, 2) as usize;
         for f in 0..funcs {
             self.out.push_str(&format!(
-                "\nfunc f{f}(x: u32, y: u32, c: bool, d: u32, q: *mut Cursor, cs: *mut [4]u32, s: []u8, h: Holder, ps: [2]*mut Cursor, e: E, st: Slot) -> u8 {{\n"
+                "\nfunc f{f}(x: u32, y: u32, c: bool, d: u32, q: *mut Cursor, cs: *mut [4]u32, s: []u8, h: Holder, ps: [2]*mut Cursor, e: E, st: Slot, o: ?*mut [48]u8, lk: Link, l: *mut Link) -> u8 {{\n"
             ));
             self.total = self.name("total");
             let strings = |of: &[&str]| of.iter().map(|s| s.to_string()).collect::<Vec<String>>();
@@ -847,6 +1125,7 @@ impl Gen<'_> {
                 literals: Vec::new(),
                 funcs: Vec::new(),
                 enums: strings(&["e", "e", "st.e"]),
+                optionals: strings(&["o", "o", "lk.way"]),
             }];
             self.depth = 0;
             self.left = self.rng.range(2, 9) as usize;
@@ -858,7 +1137,7 @@ impl Gen<'_> {
             self.line(&format!("return {total}"));
             self.out.push_str("}\n");
         }
-        self.out.push_str("\ntest \"what lies around buf\" {\n  assert pre[63] == 7 && buf.ptr[12] == 7 && buf.ptr[40] == 7 && buf.ptr[2000] == 7 && buf.ptr[4000] == 7\n}\n");
+        self.out.push_str("\ntest \"what lies around buf\" {\n  assert (40 as *u8).* == 7 && pre[63] == 7 && buf.ptr[12] == 7 && buf.ptr[40] == 7 && buf.ptr[2000] == 7 && buf.ptr[4000] == 7\n}\n");
         for f in 0..funcs {
             for run in 0..4 {
                 let x = *self.rng.pick(&["3", "3", "11", "0", "2000", "40", "12"]);
@@ -868,9 +1147,10 @@ impl Gen<'_> {
                 let k = *self.rng.pick(&["3", "3", "40"]);
                 let to = *self.rng.pick(&["8", "12", "1"]);
                 let e = *self.rng.pick(&["No", "One(3)", "One(3)", "One(40)", "Two(3, 11)", "Two(2000, 5)"]);
+                let (o, way) = (*self.rng.pick(&["far", "none"]), *self.rng.pick(&["far", "none"]));
                 let held = *self.rng.pick(&["No", "One(5)", "One(2000)", "Two(3, 11)"]);
                 self.out.push_str(&format!(
-                    "test \"f{f} run {run}\" {{\n  cur.at = 3\n  cells[1] = 3\n  seen = 0\n  assert f{f}({x}, {y}, {c}, {d}, cur, cells, buf[0..{to}], (p: cur, k: {k}), [cur, cur], {e}, (e: {held}, k: {k})) == 0\n  assert seen == 0\n}}\n"
+                    "test \"f{f} run {run}\" {{\n  cur.at = 3\n  cells[1] = 3\n  link.way = far\n  seen = 0\n  assert f{f}({x}, {y}, {c}, {d}, cur, cells, buf[0..{to}], (p: cur, k: {k}), [cur, cur], {e}, (e: {held}, k: {k}), {o}, (way: {way}, k: 3), link) == 0\n  assert seen == 0\n}}\n"
                 ));
             }
         }

@@ -6,3 +6,4 @@ spec/checks.md 8155a93bca2563cc	ts-isms 1: a chain of 200 elifs is ifs in elses,
 spec/enums.md f625b38ede47653d	ts-isms 1: a chain of 70 if lets is ifs in elses, with no flat form
 spec/scalars.md 3f720d3fb29443d0	a decision (docs/design/rust-compiler.md): a bool is 0 or 1 wherever it is a number, so what an operator gives of one given an i8 is not extended (#896)
 spec/ranges.md 9646c875c14c5b57	a decision (docs/design/rust-compiler.md): a constant converted to another type is one constant, also a literal beside a ranged value of 64 bits that is given a type of 32 bits
+spec/checks.md 3c2826b8dd8683c2	ts-isms 1: a chain of 201 if lets is ifs in elses, with no flat form

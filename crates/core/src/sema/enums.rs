@@ -19,7 +19,6 @@ use std::collections::{HashMap, HashSet};
 
 use super::check::{Assigned, Binding, Checker, Named, Scope, Symbol, TypeState};
 use super::consts::Const;
-use super::expr::Taken;
 use super::hir::{Expr, ExprKind, Init, LocalId, Place, Stmt, Ty};
 use super::types::{Field, TyId, TyKind, ValType, Variant};
 use super::values::{is_place, spoken, spoken_with, Given, GivenValue};
@@ -289,15 +288,16 @@ impl<'a> Checker<'a> {
 
     /// A condition of an `if`, an `elif` or a `while`. `at`: where its
     /// branch starts, which is where an `if let` says what is wrong with
-    /// its pattern. `word`: `if let`, or `while let`.
-    pub fn arm(&mut self, cond: &Cond, at: u32, word: &'static str) -> Arm {
+    /// its pattern. `word`: `if let`, or `while let`. `branch`: the block
+    /// that runs where it holds.
+    pub fn arm(&mut self, cond: &Cond, at: u32, word: &'static str, branch: ast::BlockId) -> Arm {
         match cond {
             Cond::Expr(e) => {
                 let (cond, when_true, when_false) = self.condition(*e);
                 Arm { cond, when_true, when_false, binds: None, unknown: false }
             }
             Cond::Let { pattern, value, .. } => match &pattern.kind {
-                LetPatternKind::Binding(name) => self.let_name(name.as_ref(), *value, at, word),
+                LetPatternKind::Binding(name) => self.let_name(name.as_ref(), *value, at, word, branch),
                 LetPatternKind::Variant(name) => self.let_variant(name, &[], false, *value, at, word),
                 LetPatternKind::Constructor { name, elems } => self.let_variant(name, elems, true, *value, at, word),
             },
@@ -313,26 +313,17 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `if let name = value`: the name takes a value that may be none,
-    /// which only a pointer or a slice may be (reference 2.5). No value
-    /// held in registers has anything to check.
-    fn let_name(&mut self, name: Option<&ast::Name>, written: ExprId, at: u32, word: &'static str) -> Arm {
-        let value = match super::check::ungrouped(self.ast, written) {
-            // (an element that may not be there is one of a slice or of an
-            // array behind a pointer, and so is a range)
-            ast::ExprKind::Index { .. } | ast::ExprKind::Range { .. } | ast::ExprKind::Unary { op: ast::UnOp::Ref, .. } => {
-                let span = self.ast.expr(written).span;
-                self.unsupported(span, "if let with an index");
-                Expr::error(span)
-            }
-            _ => self.infer(written),
-        };
-        let value = self.defaulted(value, Taken::Nothing);
+    /// `if let name = value`: the branch runs where the value is there, with
+    /// the name bound to what it is (reference 2.5, 6.3). The binding is a
+    /// variable of its own, and says nothing of what the value was read
+    /// from: an `if let` narrows nothing.
+    fn let_name(&mut self, name: Option<&ast::Name>, written: ExprId, at: u32, word: &'static str, branch: ast::BlockId) -> Arm {
+        let value = self.tested(written, word);
         let _ = self.take_branches();
         let after = self.state.clone();
-        let span = value.span;
-        let ty = value.ty();
-        if ty != TyId::ERROR {
+        let testable = value.is_error() || self.can_be_tested(written, &value);
+        let ty = self.types().there(value.ty());
+        if !testable {
             let hint = match self.types().variants(ty) {
                 // An enum is taken apart by its variants: a name alone binds no one
                 Some(variants) => {
@@ -350,12 +341,25 @@ impl<'a> Checker<'a> {
             self.binding_clash(name, at, word);
         }
         self.let_scope(word);
-        if let Some(name) = name {
-            let local = self.new_local(&name.text, ty, name.span.start);
+        // (it is declared where the branch starts, before what the test
+        // keeps in locals)
+        let to = name.map(|name| {
+            let local = self.new_local(&name.text, ty, at);
             self.assign(local);
             self.bind_let(name, local);
-        }
-        Arm { cond: Expr::error(span), when_true: self.state.clone(), when_false: after, binds: Some(Vec::new()), unknown: false }
+            if let Some(copy) = self.copy_of(&value, ty, &name.text, word) {
+                self.copies.insert(local, copy);
+            }
+            self.locals[local.0 as usize].reads = self.reads_in(branch, &name.text);
+            local
+        });
+        let cond = if value.is_error() || !testable {
+            Expr::error(value.span)
+        } else {
+            let span = Span::new(at, value.span.end);
+            Expr { kind: ExprKind::Bind { value: Box::new(value), to }, ty: is(TyId::BOOL), span }
+        };
+        Arm { cond, when_true: self.state.clone(), when_false: after, binds: Some(Vec::new()), unknown: false }
     }
 
     /// `if let Grey(b) = c`, `elif let Red = c`: the branch runs where the

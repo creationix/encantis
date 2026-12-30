@@ -9230,4 +9230,110 @@ export func f() -> u32 => a.len + b.*[1] + c.*[0]
 a literal is constant: write `mut [1, 2]` for a *mut *[2]u8
 ```
 
+## `&` of a value that is read
+
+A cast, a type written on a place, a `??` and an `if` give a value, read out of memory. A value has no address, whatever it was read from.
+
+```ents
+type P = (x: u32, y: u32)
+func f(p: *P, xs: []u32, i: u32) -> u32 {
+  let a = &(p.x as u32)
+  let b = &(p.x: u32)
+  let c = &(xs[i] ?? p.x)
+  let d = &(p.* as P).x
+  let e = &(p.x)
+  return e.*
+}
+```
+
+```errors
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+```
+
+## A type written on the value of data
+
+A type written on the value is the one the name has, as if it were written on the name, and `mut` before the literal makes it writable. Where both are written the value's has to be one the name's takes.
+
+```ents
+data a = [1, 2]: [2]u16
+data b = [1, 2]: []u8
+data c = mut [1, 2]: [2]u8
+data d = "ab": []u8
+data e: []u8 = [1, 2]: *[2]u8
+test "each is laid out as it is typed" {
+  c[0] = 5
+  assert a[1] == 2 && b.len == 2 && c[0] == 5 && d.len == 2 && e.len == 2
+}
+```
+
+```ents
+data a: []u16 = [1, 2]: *[2]u8
+data b = [1, 2]: ?*[2]u8
+```
+
+```errors
+cannot assign *[2]u8 to []u16
+data is never none: write `*[2]u8`
+```
+
+## Data of a slice is given its elements
+
+Data whose type is a slice lays out the elements that are written: an address of others is no literal, and neither is a pair of an address and a length.
+
+```ents
+data cells = [1:u8, 2]
+data a: []u8 = cells
+data b: []u8 = &[1, 2]
+data c: []u8 = (cells.ptr, 2)
+data d: []u8 = 5
+```
+
+```errors
+data value must be a literal (array, string, tuple, or scalar)
+data value must be a literal (array, string, tuple, or scalar)
+data value must be a literal to lay out: a (ptr, len) pair is a slice already
+cannot assign int(5) to []u8
+```
+
+## A def that a signature names
+
+A signature may name a def that is written after it. The data below the def names it as well.
+
+```ents
+func bump(i: u32#slots) -> u32 {
+  cells[i] += 1
+  return cells[i]
+}
+def slots = 4
+data cells = mut [0:u32; slots]
+test "each cell is one" {
+  assert bump(3) == 1 && bump(3) == 2 && cells.len == slots
+}
+```
+
+## 0 is no address
+
+A plain pointer is never 0, wherever the 0 is written, and the error says how to write that there is none.
+
+```ents
+func a(c: bool, q: *u8) -> *u8 => if c { 0 } else { q }
+func b() -> [*]mut i32 {
+  let p: [*]mut i32 = 0
+  return p
+}
+func d(p: *u8) -> u32 => 1
+func e() -> u32 => d(0)
+global w: *u8 = 0
+```
+
+```errors
+cannot assign int(0) to *u8: a plain pointer is never 0: declare the global with no value, global w: *u8, and set it before it is read
+branches have different types: *u8 and int(0) (cast one explicitly)
+cannot assign int(0) to [*]mut i32: a plain pointer is never 0: use ?[*]mut i32 with none, or a real address such as a data cell (an empty slice is &[])
+argument 1: cannot assign int(0) to *u8: a plain pointer is never 0: use ?*u8 with none, or a real address such as a data cell
+```
+
 <!-- spec:end -->

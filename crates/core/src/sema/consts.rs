@@ -409,8 +409,12 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
         // (an address, and what lies at one, is known where the program runs)
         ExprKind::At { .. }
         | ExprKind::Move { .. }
-        | ExprKind::Checked { .. }
+        | ExprKind::Element { .. }
+        | ExprKind::Coalesce { .. }
         | ExprKind::Range { .. }
+        | ExprKind::None
+        | ExprKind::IsNone { .. }
+        | ExprKind::Bind { .. }
         | ExprKind::Offset { .. }
         | ExprKind::Data(_)
         | ExprKind::Cell { .. }

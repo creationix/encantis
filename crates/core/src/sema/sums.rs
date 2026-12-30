@@ -177,6 +177,8 @@ pub struct Sums {
     /// variable has, `captured`). Nothing else is known of a value
     /// outside the facts of a path
     entry: HashMap<Value, u64>,
+    /// What is known of the optionals that registers hold
+    pub(super) present: super::optionals::Presence,
 }
 
 impl Sums {
@@ -333,7 +335,7 @@ impl<'a> Checker<'a> {
     fn declared(&self, read: &Expr) -> Option<TyId> {
         match &read.kind {
             ExprKind::Local(local) => Some(self.locals[local.0 as usize].ty),
-            ExprKind::Part { of, index } => match self.types().kind(self.declared(of)?) {
+            ExprKind::Part { of, index } => match self.types().held(self.declared(of)?) {
                 TyKind::Tuple(fields) => fields.get(*index as usize).map(|field| field.ty),
                 TyKind::Array { elem, .. } => Some(*elem),
                 TyKind::Slice { .. } if *index == 1 => Some(TyId::U32),
@@ -525,7 +527,7 @@ impl<'a> Checker<'a> {
             ExprKind::Tuple { parts, literal: None, .. } => parts.get(1).and_then(|len| self.sum(len)),
             // The length of a range is its end less its start, which it
             // is proven to be at most
-            ExprKind::Range { of, start, end, len, .. } => {
+            ExprKind::Range { of, start, end, len, tested: false, .. } => {
                 let end = match (end, len) {
                     // (the start was read before the end ran)
                     (Some(end), _) if start.is_none() || end.writes_nothing() => self.sum(end)?,

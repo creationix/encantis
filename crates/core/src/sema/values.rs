@@ -144,6 +144,7 @@ impl<'a> Checker<'a> {
     /// `(0, 0.0)`, `[false; 3]`.
     pub fn empty_text(&self, ty: TyId) -> String {
         match self.types().kind(ty) {
+            TyKind::Optional(_) => "none".to_string(),
             TyKind::Tuple(fields) => {
                 let parts: Vec<String> = fields.iter().map(|f| self.empty_text(f.ty)).collect();
                 format!("({})", parts.join(", "))
@@ -643,7 +644,7 @@ impl<'a> Checker<'a> {
         // address or a slice is laid out with it, and takes its turn
         // there; in a `data`, a part written `mut` is a cell. It may
         // compute parts of its own, as the literal around it does.)
-        if self.types().is_pointer(layout) {
+        if self.types().takes_pointer(layout) {
             let around = self.laid_in.take();
             let laid = self.literal_to(id, layout, "");
             self.laid_in = around;
@@ -656,9 +657,9 @@ impl<'a> Checker<'a> {
         // that is laid out the literal that `&` lays out for a part that
         // is an address, are given the layout too)
         let given = match &e.kind {
-            ast::ExprKind::Binary { op: ast::BinOp::Coalesce, .. } => self.types().is_pointer(layout),
+            ast::ExprKind::Binary { op: ast::BinOp::Coalesce, .. } => self.types().takes_pointer(layout),
             ast::ExprKind::Unary { op: ast::UnOp::Ref, .. } => {
-                self.laying > 0 && matches!(self.types().kind(layout), TyKind::Pointer { .. } | TyKind::Slice { .. })
+                self.laying > 0 && matches!(self.types().held(layout), TyKind::Pointer { .. } | TyKind::Slice { .. })
             }
             _ => false,
         };
@@ -858,7 +859,7 @@ impl<'a> Checker<'a> {
         for (part, ty) in parts.into_iter().zip(met) {
             // (a part that is an address or a slice was given its place's
             // type where it was written, and said there what is wrong)
-            if ty.is_some_and(|ty| self.types().is_pointer(ty)) {
+            if ty.is_some_and(|ty| self.types().takes_pointer(ty)) {
                 continue;
             }
             if let (false, Some(ty)) = (part.is_error(), ty) {
@@ -1048,6 +1049,10 @@ impl<'a> Checker<'a> {
             TyKind::Slice { .. } => TyId::U32,
             _ => TyId::ERROR,
         };
+        // (a part of what was refused is refused, and of its type)
+        if of.refused() {
+            return Expr { kind: ExprKind::Error, ty: is(ty), span };
+        }
         // A part of a place in memory is the place of the part
         let whole = of.ty();
         if let ExprKind::At { address, offset, .. } = of.kind {
@@ -1110,12 +1115,21 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// What a member of is read is no optional.
+    fn read_through(&mut self, value: Expr, member: &str, span: Span) -> Expr {
+        match value.ty {
+            Ty::Is(ty) if self.types().present(ty).is_some() => self.resolved_first(value, span.start, &format!("use .{member} on")),
+            _ => value,
+        }
+    }
+
     /// `value.name`: a field of a struct, or what an array has.
     #[inline(never)]
     pub fn field(&mut self, value: Expr, name: &ast::Name, span: Span) -> Expr {
         if value.is_error() {
             return Expr::error(span);
         }
+        let value = self.read_through(value, &name.text, span);
         if let Ty::Is(ty) = value.ty {
             // (the field is found in the type's table, and the type is not
             // copied to look at: a struct of many fields is read often)
@@ -1255,7 +1269,7 @@ impl<'a> Checker<'a> {
         if value.is_error() {
             return Expr::error(span);
         }
-        let mut value = value;
+        let mut value = self.read_through(value, &index.text, span);
         // (a part of what a pointer points to is read through it)
         if let Ty::Is(ty) = value.ty {
             if let TyKind::Pointer { to, .. } = *self.types().kind(ty) {
@@ -1278,13 +1292,14 @@ impl<'a> Checker<'a> {
     }
 
     /// The constant an index of an array held by value is, or what is
-    /// wrong with it, said here.
-    fn constant_index(&mut self, of: TyId, index: ExprId) -> Option<usize> {
-        let TyKind::Array { len, .. } = *self.types().kind(of) else { return None };
+    /// wrong with it, said here: an index that is no element's (`true`),
+    /// or what is no index of numbers at all.
+    fn constant_index(&mut self, of: TyId, index: ExprId) -> Result<usize, bool> {
+        let TyKind::Array { len, .. } = *self.types().kind(of) else { return Err(false) };
         let at = self.ast.expr(index).span.start;
         let value = self.infer(index);
         if value.is_error() || self.brand_index(&value, at) {
-            return None;
+            return Err(false);
         }
         let integer = match &value.ty {
             Ty::Lit(set) => set.is_int(),
@@ -1293,20 +1308,20 @@ impl<'a> Checker<'a> {
         if !integer {
             let shown = self.show_ty(&value.ty);
             self.error(at, format!("an index must be an integer of at most 32 bits, not {shown}"));
-            return None;
+            return Err(false);
         }
         let shown = self.show(self.types().bare(of));
         match Self::number_of(&value) {
             Some(Const::Int(n)) => match n.to_u32() {
-                Some(i) if i < len => Some(i as usize),
+                Some(i) if i < len => Ok(i as usize),
                 _ => {
                     self.error(at, format!("index {n} out of bounds for {shown}"));
-                    None
+                    Err(true)
                 }
             },
             _ => {
                 self.error(at, format!("dynamic index on value type {shown} — use a pointer or slice for dynamic access"));
-                None
+                Err(true)
             }
         }
     }
@@ -1425,8 +1440,12 @@ impl<'a> Checker<'a> {
             }
         };
         match self.constant_index(ty, index) {
-            Some(index) => self.part(value, index, span),
-            None => Expr::error(span),
+            Ok(index) => self.part(value, index, span),
+            // (the element has its type, whichever it is)
+            Err(typed) => match *self.types().kind(ty) {
+                TyKind::Array { elem, .. } if typed && !self.types().literal(elem) => Expr { kind: ExprKind::Error, ty: is(elem), span },
+                _ => Expr::error(span),
+            },
         }
     }
 
@@ -1646,6 +1665,12 @@ impl<'a> Checker<'a> {
                 let Some((id, more)) = self.static_address(inner) else { return false };
                 let signed = matches!(inner.ty, Ty::Is(ty) if self.types().int(ty).is_some_and(|(_, signed)| signed));
                 out.push(super::hir::Init::Wide(id, more, signed));
+                true
+            }
+            // (and so is a none, written or of data)
+            _ if self.static_none(e) => {
+                let zero = super::hir::Init::Const(Const::Int(num_bigint::BigInt::from(0)));
+                out.extend((0..self.types().count(e.ty())).map(|_| zero.clone()));
                 true
             }
             // (and so is a range of data)
@@ -2278,6 +2303,11 @@ impl<'a> Checker<'a> {
         if members.is_empty() {
             return Ok(TyId::ERROR);
         }
+        // (a none has no say: it takes the type the others agree on)
+        if members.iter().all(|&(ty, _)| ty == TyId::NONE) {
+            return Ok(TyId::NONE);
+        }
+        let members: Vec<Member> = members.into_iter().filter(|&(ty, _)| ty != TyId::NONE).collect();
         if members.iter().all(|&(ty, _)| empty(self, ty)) {
             return Ok(members[0].0);
         }
@@ -2323,27 +2353,25 @@ impl<'a> Checker<'a> {
                 return Ok(first);
             }
         }
-        // Pointers to arrays of one element type are slices of their own
-        // lengths among the elements of a literal, and beside a slice
-        let slices: Option<Vec<(bool, TyId)>> = members
+        // Pointers to arrays of different lengths are slices of their own
+        // lengths among the elements of a literal
+        let rows: Option<Vec<(bool, u32, TyId)>> = members
             .iter()
-            .map(|&(ty, _)| match *types.kind(ty) {
+            .map(|&(ty, _)| match *types.held(ty) {
                 TyKind::Pointer { mutable, to } => match *types.kind(to) {
-                    TyKind::Array { elem, .. } => Some((mutable, elem)),
+                    TyKind::Array { len, elem } => Some((mutable, len, elem)),
                     _ => None,
                 },
-                TyKind::Slice { mutable, of } => Some((mutable, of)),
                 _ => None,
             })
             .collect();
-        let beside = members.iter().any(|&(ty, _)| matches!(types.kind(ty), TyKind::Slice { .. }));
-        if let Some(slices) = slices.filter(|_| elements || beside) {
-            let elem = slices[0].1;
-            if slices.iter().all(|&(_, other)| types.same(other, elem)) {
-                let mutable = slices.iter().all(|&(mutable, _)| mutable);
-                return Ok(self.program.types.slice(mutable, elem));
+        if let Some(rows) = rows.filter(|rows| elements && rows.iter().any(|row| row.1 != rows[0].1)) {
+            let elem = rows[0].2;
+            if rows.iter().any(|row| !types.same(row.2, elem)) {
+                return Err(());
             }
-            return Err(());
+            let mutable = rows.iter().all(|row| row.0);
+            return Ok(self.program.types.slice(mutable, elem));
         }
         // Arrays of one length agree element by element
         let rows: Option<Vec<(u32, TyId)>> = members
@@ -2551,22 +2579,48 @@ impl<'a> Checker<'a> {
     }
 
     fn agree_under(&mut self, members: &mut [&mut Expr], set: Set, layout: Option<TyId>) -> Option<Ty> {
-        // Branches given the type of an address are each checked against it
+        // A none among them takes the type that the others agree on
+        let none = |member: &Expr| member.ty == is(TyId::NONE);
+        let nones = members.iter().filter(|member| none(member)).count();
+        if nones == members.len() {
+            return Some(is(TyId::NONE));
+        }
+        if nones > 0 {
+            let mut others: Vec<&mut Expr> = members.iter_mut().map(|member| &mut **member).filter(|member| !none(member)).collect();
+            let agreed = self.agree_under(&mut others, set, layout);
+            // (where the others do not, it meets what the place asks for)
+            let ty = match (&agreed, layout) {
+                (Some(agreed), _) => self.id_of(agreed),
+                (None, Some(want)) if self.types().takes_pointer(want) => want,
+                (None, _) => return None,
+            };
+            let mut refused = false;
+            for member in members.iter_mut().filter(|member| none(member)) {
+                let span = member.span;
+                let value = self.coerce(std::mem::replace(&mut **member, Expr::error(span)), ty, "");
+                refused |= value.is_error();
+                **member = value;
+            }
+            return agreed.filter(|_| !refused || set == Set::Elements);
+        }
+        // Branches given the type of an address are each checked against
+        // it, where all of them are addresses, or none is
         if let (Set::Branches, Some(want)) = (set, layout) {
-            if self.types().is_pointer(want) {
-                // (branches of one type agree by themselves, and meet the
-                // place after; where the place decides, what a branch lays
-                // out waits, as a member of a set does)
-                let alone = members.windows(2).all(|pair| pair[0].ty == pair[1].ty);
+            // (branches of one type agree by themselves, and meet the
+            // place after; where the place decides, what a branch lays
+            // out waits, as a member of a set does)
+            let alone = members.windows(2).all(|pair| pair[0].ty == pair[1].ty);
+            let addresses = members.iter().filter(|member| matches!(member.ty, Ty::Is(ty) if self.types().takes_pointer(ty))).count();
+            if self.types().takes_pointer(want) && (addresses == 0 || addresses == members.len()) {
                 self.agreeing += !alone as u32;
                 let mut refused = false;
                 for member in members.iter_mut() {
                     let span = member.span;
                     let value = std::mem::replace(&mut **member, Expr::error(span));
                     let value = self.coerce(value, want, "");
-                    refused |= value.is_error();
-                    if refused {
-                        break;
+                    if value.is_error() {
+                        refused = true;
+                        continue;
                     }
                     **member = value;
                 }
@@ -2781,6 +2835,7 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 let (target, ty) = self.target_or_type(*of)?;
+                let ty = self.target_there(target, ty, at, &format!("use .{} on", name.text));
                 // (the length of a fixed array is a constant of its type:
                 // nothing stores it, so it is no place. Its address is
                 // refused as where it is read.)
@@ -2846,7 +2901,7 @@ impl<'a> Checker<'a> {
                     }
                     return None;
                 };
-                let Some(index) = self.constant_index(ty, *index) else {
+                let Ok(index) = self.constant_index(ty, *index) else {
                     // (the element has its type, whichever it is)
                     self.refused_target = Some(elem);
                     return None;

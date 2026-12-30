@@ -6,7 +6,11 @@
 //! take the function's variables, write them and call themselves, deferred
 //! calls, a `let` with a ranged type, a `let` of a tuple's parts, an
 //! address held in a tuple, a literal after `&` with a part that is
-//! computed, and an array of no elements.
+//! computed, and an array of no elements. Of what may be none: an index
+//! and a range that nothing proves, tested by an `if let`, a `while let`,
+//! a `??` or a chain of them, the address of such an element, optional
+//! pointers and slices that are compared with `none`, given by an `if`
+//! and held in a struct in memory, a list of them.
 //!
 //! What a function computes goes into one `u64`, so that every program is
 //! of types that agree, and an exported function with a number for its
@@ -48,6 +52,9 @@ struct Gen<'r> {
     /// Data whose name is a slice: its element type and its length
     slice: Option<(usize, u32)>,
     floats: bool,
+    /// Whether there is a list of structs, each with an optional pointer to
+    /// the next one and an optional string
+    list: bool,
     /// The mistake still to be made
     fault: Option<usize>,
 }
@@ -59,11 +66,11 @@ struct Params {
     slice: usize,
 }
 
-const FAULTS: usize = 9;
+const FAULTS: usize = 14;
 
 pub fn program(rng: &mut Rng) -> String {
     let fault = if rng.chance(33) { Some(rng.below(FAULTS)) } else { None };
-    let mut gen = Gen { rng, out: String::new(), arrays: Vec::new(), cell: None, slice: None, floats: false, fault };
+    let mut gen = Gen { rng, out: String::new(), arrays: Vec::new(), cell: None, slice: None, floats: false, list: false, fault };
     gen.module();
     gen.out
 }
@@ -167,6 +174,17 @@ impl Gen<'_> {
             self.out.push_str(&format!("data fl = [1.5:{ty}, -2.25, 0.5]\n"));
             self.floats = true;
         }
+        if self.rng.chance(40) {
+            self.out.push_str("type N = (v: u32, next: ?*N, text: ?[]u8, at: ?*mut u8)\ndata bytes = mut \"list\"\n");
+            for i in 0..3 {
+                let next = if i == 0 || self.rng.chance(20) { "none".to_string() } else { format!("e{}", i - 1) };
+                let text = *self.rng.pick(&["none", "\"ab\"", "\"\"", "bytes"]);
+                let at = *self.rng.pick(&["none", "&bytes[1]"]);
+                let v = self.rng.range(0, 99);
+                self.out.push_str(&format!("data e{i}: *mut N = mut ({v}, {next}, {text}, {at})\n"));
+            }
+            self.list = true;
+        }
         self.out.push('\n');
         let funcs = self.rng.range(1, 3) as usize;
         let fault_in = self.rng.below(funcs);
@@ -258,7 +276,7 @@ impl Gen<'_> {
         let (pi, qi) = (self.index(p.1), self.index(q.1));
         let (pm, qm) = (Self::mask(p.1), Self::mask(q.1));
         let op = *self.rng.pick(&["+=", "^=", "|=", "-="]);
-        let text = match self.rng.below(43) {
+        let text = match self.rng.below(68) {
             0 => format!("acc {op} {}", self.wide(&format!("p[{pi}]"), p.0)),
             1 => format!("acc {op} {}", self.wide(&format!("p[x & {pm}]"), p.0)),
             2 => format!("for i in p.len {{ acc {op} {} }}", self.wide("p[i]", p.0)),
@@ -374,6 +392,63 @@ impl Gen<'_> {
                 "func rc{n}(k: u32) -> u64 {{\n    return acc when k == 0\n    acc += {}\n    return rc{n}(k - 1)\n  }}\n  acc {op} rc{n}(x & 3)",
                 self.wide(&format!("p[{pi}]"), p.0)
             ),
+            // An element at an index that nothing proves
+            42 => format!("if let v = p[x] {{ acc {op} {} }} else {{ acc ^= {} }}", self.wide("v", p.0), self.rng.range(1, 99)),
+            43 => format!("if let v = s[x + {}] {{ acc {op} {} }}", self.rng.below(3), self.wide("v", s)),
+            44 => {
+                let fallback = self.number(p.0);
+                format!("acc {op} {}", self.wide(&format!("(p[x] ?? {fallback})"), p.0))
+            }
+            45 => format!("acc {op} {}", self.wide(&format!("(p[x] ?? (p[x - 1] ?? p[{pi}]))"), p.0)),
+            46 => {
+                format!("let wn{n}: u32 = x & 3\n  while let v = p[wn{n}] {{ acc {op} {}\n    wn{n} += 1 }}", self.wide("v", p.0))
+            }
+            47 => format!("if let w = &q[x] {{ w.* = {}\n    acc {op} {} }}", self.narrow(q.0), self.wide("w.*", q.0)),
+            48 => format!("let oe{n} = &p[x]\n  if oe{n} != none {{ acc {op} {} }}", self.wide(&format!("oe{n}.*"), p.0)),
+            // A range whose bounds nothing proves
+            49 => {
+                let range = *self.rng.pick(&["p[x..]", "p[..x]", "p[x..x + 2]", "p[x & 1..x]", "p[1..x]"]);
+                format!("if let r = {range} {{ for v in r {{ acc {op} {} }} }} else {{ acc += 5 }}", self.wide("v", p.0))
+            }
+            50 => {
+                let range = *self.rng.pick(&["s[x..]", "s[..x]", "s[1..]", "s[x..x + 2]"]);
+                format!("let or{n} = {range}\n  acc {op} (or{n} ?? s).len as u64")
+            }
+            51 => format!("for v in q[x..] ?? q {{ acc {op} {} }}", self.wide("v", q.0)),
+            // Optional addresses, given by an `if`, compared and resolved
+            52 => format!(
+                "let op{n}: ?*{pt} = if x & {} == 0 {{ &p[{pi}] }} else {{ none }}\n  acc {op} if let v = op{n} {{ {} }} else {{ 7 }}",
+                self.rng.range(1, 3),
+                self.wide("v.*", p.0)
+            ),
+            53 => format!(
+                "let os{n}: ?[]{pt} = if x & {} == 0 {{ p }} else {{ none }}\n  if os{n} == none {{ acc += 3 }} else {{ for v in os{n} {{ acc {op} {} }} }}",
+                self.rng.range(1, 3),
+                self.wide("v", p.0)
+            ),
+            54 => format!("let oq{n} = &q[x]\n  return acc when oq{n} == none\n  oq{n}.* = {}", self.narrow(q.0)),
+            55 => format!("let of{n} = (&p[x]) ?? &p[{pi}]\n  acc {op} {}", self.wide(&format!("of{n}.*"), p.0)),
+            // (written after it is resolved, by a nested function)
+            56 => format!(
+                "let on{n}: ?*{pt} = &p[{pi}]\n  func ng{n}() -> u64 {{\n    let was = on{n}\n    on{n} = none\n    return if was != none {{ {} }} else {{ 9 }}\n  }}\n  acc {op} ng{n}() + ng{n}()",
+                self.wide("was.*", p.0)
+            ),
+            57 => format!(
+                "let oa{n}: [2]?*{pt} = [none, &p[x]]\n  acc {op} if oa{n}[1] != none {{ {} }} else {{ oa{n}.len as u64 }}",
+                self.wide(&format!("oa{n}[1].*"), p.0)
+            ),
+            // A list
+            58..=62 if self.list => match self.rng.below(7) {
+                0 => format!("let at{n}: ?*N = e2\n  while let node = at{n} {{ acc {op} node.v as u64\n    at{n} = node.next }}"),
+                1 => format!("let at{n}: ?*mut N = e2\n  while at{n} != none {{ at{n}.v += 1\n    acc {op} at{n}.v as u64\n    break when at{n}.text == none\n    at{n} = none }}"),
+                2 => format!("acc {op} (e1.text ?? \"none\").len as u64"),
+                3 => format!("e{}.next = if x > 40 {{ none }} else {{ e0 }}", self.rng.range(1, 2)),
+                4 => format!("e{}.text = if x > 40 {{ none }} else {{ bytes[1..x] }}", self.rng.below(3)),
+                5 => "if let at = e2.at { at.* += 1\n    e1.at = at }".to_string(),
+                _ => format!("let node{n} = e{}.*\n  if let text = node{n}.text {{ acc {op} text.len as u64 }}\n  if node{n}.next != none {{ acc {op} node{n}.next.v as u64 }}", self.rng.below(3)),
+            },
+            63 => format!("if let _ = p[x] {{ acc {op} 11 }} elif let v = s[x] {{ acc {op} {} }}", self.wide("v", s)),
+            64 => format!("if let v = p[x] {{ q[{qi}] = {}\n    acc {op} {} }}", self.of_u32("x", q.0), self.wide("v", p.0)),
             _ => format!("acc {op} (p.len + q.len) as u64 + sizeof({pt}) as u64"),
         };
         self.line(&text);
@@ -394,6 +469,12 @@ impl Gen<'_> {
             5 => format!("{}.len = 3", self.rng.pick(&["p", "q", "s.ptr"])),
             6 => "acc += p.ptr.len as u64".to_string(),
             7 if INTS[q.0].1 < 64 => format!("q[{}] = acc", self.index(q.1)),
+            // What may be none, used as if it were there
+            8 => format!("let bad = &p[x]\n  acc += {}", self.wide("bad.*", p.0)),
+            9 => format!("let bad: *{} = &p[x]\n  acc += 1", self.ty(p.0)),
+            10 => "for v in p[x..] { acc += 1 }".to_string(),
+            11 => "if p == none { acc += 1 }".to_string(),
+            12 => format!("let bad = &p[x]\n  let copy = bad\n  if bad != none {{ acc += {} }}", self.wide("copy.*", p.0)),
             _ => {
                 let past = p.1 + 1 + self.rng.below(3) as u32;
                 format!("for v in p[{}..{past}] {{ acc += {} }}", p.1, self.wide("v", p.0))

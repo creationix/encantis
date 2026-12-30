@@ -252,7 +252,7 @@ impl<'a> Checker<'a> {
         if let Some(cond) = cond {
             scan.cond(cond, &mut out);
         }
-        scan.block(body, &mut out);
+        scan.pass(cond, body, &mut out);
         let mut all = scan.left;
         all.add(&out);
         (out, all)
@@ -430,6 +430,15 @@ impl<'c, 'a> Scan<'c, 'a> {
         }
     }
 
+    /// The body of a loop. That of a `while let` is a branch: the loop is
+    /// `loop { if let p = e { ... } else { break } }` (reference 6.3).
+    fn pass(&mut self, cond: Option<&'a Cond>, body: ast::BlockId, out: &mut Written) {
+        match cond {
+            Some(Cond::Let { .. }) => self.branch(body, out),
+            _ => self.block(body, out),
+        }
+    }
+
     /// Whether statements end by leaving the loop of the region: a
     /// `return`, a trap, a `break` of the loop itself, or an `if` whose
     /// branches all do.
@@ -497,7 +506,7 @@ impl<'c, 'a> Scan<'c, 'a> {
                 self.inner += 1;
                 self.loops += 1;
                 self.cond(cond, out);
-                self.block(*body, out);
+                self.pass(Some(cond), *body, out);
                 self.inner -= 1;
                 self.loops -= 1;
             }
@@ -1061,17 +1070,22 @@ impl<'a> Checker<'a> {
         let mut most = Vec::new();
         let mut numbers = Vec::new();
         let mut based = Vec::new();
+        let mut there = Vec::new();
         for index in 0..count {
             let Some(&register) = outer.registers.get(&(theirs.0, index)) else { continue };
             if own.touches(name, index) || later.touches(name, index) {
                 continue;
             }
             let held = state.facts.value(register);
+            there.push(index);
             numbers.extend(outer.sums.given(held).map(|n| (index, n)));
             let known = state.facts.most(held).into_iter().chain(outer.sums.entry(held)).min();
             most.extend(known.map(|most| (index, most)));
             // (the value it was given, or one more by a constant: `x + 1`)
             based.extend(outer.sums.sum_of(held).one_value().map(|(value, more)| (index, value, more)));
+        }
+        for index in there {
+            self.captured_there((theirs, index), (local, index));
         }
         // (the value it has where the nested function starts is one that
         // the variable had at a call, on every path; and so is a sum of
@@ -1177,7 +1191,7 @@ impl<'a> Checker<'a> {
         let mut first: u32 = 0;
         let mut any: Option<(u32, u32)> = None;
         while let Some(step) = steps.next() {
-            match types.kind(ty) {
+            match types.held(ty) {
                 // (a part of what an address points to)
                 TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } => return (Reached::Memory, None),
                 // A slice is an address and a length in registers: its

@@ -2,6 +2,7 @@
 //! the addresses they take. What lies where is the type's layout
 //! (`Types::layout`); nothing here decides a type.
 
+use super::optionals::Elements;
 use super::*;
 use crate::wasm::{BulkOp, MemOp};
 
@@ -118,7 +119,7 @@ fn reads_global(code: &Instr) -> bool {
 }
 
 /// Whether `code` sets a local that `address` reads.
-fn sets_local_of(code: &[Instr], address: &Instr) -> bool {
+pub(super) fn sets_local_of(code: &[Instr], address: &Instr) -> bool {
     let mut read = Vec::new();
     address.walk(&mut |i| {
         if let Instr::LocalGet(n) = i {
@@ -142,7 +143,7 @@ fn sets_local_of(code: &[Instr], address: &Instr) -> bool {
 /// Whether `second` can be evaluated before `first` for the same values:
 /// `first` does nothing else and cannot trap, and `second` changes nothing
 /// that it reads.
-fn commutes(first: &Instr, second: &[Instr]) -> bool {
+pub(super) fn commutes(first: &Instr, second: &[Instr]) -> bool {
     is_droppable(first) && !alters(second, first)
 }
 
@@ -220,17 +221,109 @@ fn address_of(base: Instr, offset: u32) -> Instr {
     }
 }
 
-/// The parts of a range (`range_parts`): what is set up for them, the
-/// address of what it is a range of, its start, and its end, or the
-/// count where the end is written as the start plus one.
-struct RangeParts {
-    setup: Vec<Instr>,
-    ptr: Instr,
-    first: Instr,
-    last: Instr,
-    added: bool,
+/// The parts of a range (`range_parts`), each read where it stands: a
+/// local or a constant, or the sum `a + n` that an end is written as.
+#[derive(Clone)]
+pub(super) struct RangeParts {
+    /// What is computed first, in order
+    pub setup: Vec<Instr>,
+    /// The address of what it is a range of, and its length where it has one
+    pub ptr: Instr,
+    pub len: Option<Instr>,
+    pub start: Instr,
+    pub end: Instr,
+    /// How many elements it has
+    pub count: Instr,
     /// The start, where it is a constant
-    known_first: Option<u32>,
+    pub known_start: Option<u32>,
+    /// The bytes from one element to the next
+    pub size: u32,
+}
+
+impl RangeParts {
+    /// The address of its first element.
+    pub(super) fn at(&self) -> Instr {
+        let (ptr, size) = (self.ptr.clone(), self.size);
+        // (a constant offset wraps as the product would)
+        match self.known_start {
+            Some(0) => ptr,
+            Some(a) => Instr::op2(Op::I32Add, ptr, Instr::I32Const(a.wrapping_mul(size) as i32)),
+            None if size == 1 => Instr::op2(Op::I32Add, ptr, self.start.clone()),
+            None => Instr::op2(Op::I32Add, ptr, Instr::op2(Op::I32Mul, self.start.clone(), Instr::I32Const(size as i32))),
+        }
+    }
+
+    /// Whether its start is at most its end, and its end at most the
+    /// length, with no test of what holds for any value: a start of 0, an
+    /// end that is the length.
+    pub(super) fn fits(&self) -> Instr {
+        let mut tests = Vec::new();
+        if self.known_start != Some(0) {
+            tests.push(Instr::op2(Op::I32LeU, self.start.clone(), self.end.clone()));
+        }
+        if let Some(len) = self.len.as_ref().filter(|len| !same_code(len, &self.end)) {
+            tests.push(Instr::op2(Op::I32LeU, self.end.clone(), len.clone()));
+        }
+        tests.into_iter().reduce(|a, b| Instr::op2(Op::I32And, a, b)).unwrap_or(Instr::I32Const(1))
+    }
+
+    /// The address of a range that fits, as a `?[]T` has it (reference
+    /// 4.8): an empty one that would start at address 0 is not none. It
+    /// starts at 0xFFFFFFFF where its start isn't 0, and at 8 where it is.
+    pub(super) fn present(&self) -> Instr {
+        let nowhere = match self.known_start {
+            Some(0) => Instr::I32Const(8),
+            Some(_) => Instr::I32Const(-1),
+            None => Instr::select(Instr::I32Const(-1), Instr::I32Const(8), self.start.clone()),
+        };
+        let empty = Instr::op1(Op::I32Eqz, Instr::op2(Op::I32Or, self.at(), self.count.clone()));
+        Instr::select(nowhere, self.at(), empty)
+    }
+
+    /// Whether a loop over it goes from its start to its end: one from 0,
+    /// or of a count that is at hand (`w[a..a + n]`), is walked as any
+    /// slice is.
+    pub(super) fn walks(&self) -> bool {
+        self.known_start != Some(0) && is_simple(&self.end)
+    }
+
+    /// Whether such a loop has a pass: its start is not its end.
+    pub(super) fn is_walked(&self) -> Instr {
+        Instr::op2(Op::I32Ne, self.start.clone(), self.end.clone())
+    }
+
+    /// And where the range is tested: it fits, and is not empty.
+    pub(super) fn fits_walked(&self) -> Instr {
+        let passes = Instr::op2(Op::I32LtU, self.start.clone(), self.end.clone());
+        match self.len.as_ref().filter(|len| !same_code(len, &self.end)) {
+            Some(len) => Instr::op2(Op::I32And, passes, Instr::op2(Op::I32LeU, self.end.clone(), len.clone())),
+            None => passes,
+        }
+    }
+}
+
+/// A local or a constant: free to repeat.
+pub(super) fn is_simple(code: &Instr) -> bool {
+    matches!(code, Instr::LocalGet(_) | Instr::I32Const(_))
+}
+
+/// Whether two pieces of code are the same as they are written.
+pub(super) fn same_code(a: &Instr, b: &Instr) -> bool {
+    match (a, b) {
+        (Instr::LocalGet(a), Instr::LocalGet(b)) => a == b,
+        (Instr::I32Const(a), Instr::I32Const(b)) => a == b,
+        (Instr::LocalGet(_) | Instr::I32Const(_), _) | (_, Instr::LocalGet(_) | Instr::I32Const(_)) => false,
+        _ => format!("{a:?}") == format!("{b:?}"),
+    }
+}
+
+/// An index tested against a length (`FuncLower::checked_index`): what
+/// runs first, whether it is in range, and the element's address, read
+/// once that is known.
+pub(super) struct CheckedIndex {
+    pub setup: Vec<Instr>,
+    pub fits: Instr,
+    pub address: Instr,
 }
 
 /// The accesses of a value in memory: where each starts, its load, its
@@ -244,7 +337,7 @@ struct Access {
 
 impl FuncLower<'_> {
     pub(super) fn is_slice(&self, ty: TyId) -> bool {
-        matches!(self.program.types.kind(ty), TyKind::Slice { .. })
+        matches!(self.program.types.held(ty), TyKind::Slice { .. })
     }
 
     /// One access for each register of a type, in their order.
@@ -276,7 +369,7 @@ impl FuncLower<'_> {
     /// How many loads a value of a type takes, counted no further than `most`.
     fn parts_up_to(&self, ty: TyId, most: u64) -> u64 {
         let types = &self.program.types;
-        match types.kind(ty) {
+        match types.held(ty) {
             TyKind::Slice { .. } => 2,
             TyKind::Array { len, elem } => most.min(self.parts_up_to(*elem, most).saturating_mul(*len as u64)),
             TyKind::Tuple(fields) => {
@@ -389,26 +482,20 @@ impl FuncLower<'_> {
         Instr::op2(op, base, bytes)
     }
 
-    /// `xs[i] ?? v` (`ExprKind::Checked`): the object and the index are
-    /// each evaluated once, in that order, whatever the test says. A part
-    /// is read where it is used, the address after the test, where that
-    /// changes nothing; any other is held in a local of the place's name.
-    #[allow(clippy::too_many_arguments)]
+    /// `of[index]` with an index that nothing proves: the index and what
+    /// it is of are each evaluated once, in that order, whatever the test
+    /// says. A part is read where it is used, the address after the test,
+    /// where that changes nothing; any other is held in a local, named
+    /// after the place (`names`: a word, and where it is), or else one of
+    /// the compiler's own.
     #[inline(never)]
-    pub(super) fn checked(
+    pub(super) fn checked_index(
         &mut self,
-        e: &Expr,
-        of: &Expr,
-        index: &Expr,
+        names: Option<(&str, u32)>,
+        (of, index): (&Expr, &Expr),
         len: Option<u32>,
         size: u32,
-        fallback: &Expr,
-        place: bool,
-    ) -> Instr {
-        let at = e.span.start;
-        let ty = e.ty();
-        let result = if place { vec![ValType::I32] } else { self.types_of(ty) };
-        let otherwise = if place { vec![self.address(fallback)] } else { self.values(fallback) };
+    ) -> CheckedIndex {
         let unsigned = self.unsigned(index);
         let index = self.kept(index);
         let object = self.values(of);
@@ -431,13 +518,19 @@ impl FuncLower<'_> {
             }
             None => (true, true),
         };
-        let simple = matches!(index, Instr::LocalGet(_) | Instr::I32Const(_));
-        let keep_idx = !(simple && !sets_local_of(&object, &index));
-        let local =
-            |keep: bool, part: &str, lower: &mut Self| keep.then(|| lower.named_local(format!("__coal_{part}_{at}"), ValType::I32, at));
-        let idx_local = local(keep_idx, "idx", self);
-        let ptr_local = local(keep_ptr, "ptr", self);
-        let len_local = local(keep_len, "len", self);
+        let keep_idx = !is_simple(&index) || sets_local_of(&object, &index);
+        let mut local = |keep: bool, part: &str| {
+            keep.then(|| match names {
+                Some((word, at)) => self.named_local(format!("__{word}_{part}_{at}"), ValType::I32, at),
+                None => self.scratch_local(ValType::I32),
+            })
+        };
+        // (the names are declared in this order, and the compiler's own
+        // locals made as each is needed)
+        let named = names.is_some().then(|| local(keep_idx, "idx"));
+        let ptr_local = local(keep_ptr, "ptr");
+        let len_local = local(keep_len, "len");
+        let idx_local = named.unwrap_or_else(|| local(keep_idx, "idx"));
         let mut setup = Vec::new();
         let (ptr, len) = match parts {
             Some((ptr, len)) => {
@@ -464,33 +557,24 @@ impl FuncLower<'_> {
             Some(local) => (Instr::LocalTee(local, Box::new(index)), Instr::LocalGet(local)),
             None => (index.clone(), index),
         };
-        let fits = Instr::op2(Op::I32LtU, tested, len);
-        let address = element_at(ptr, index, size, unsigned);
-        let then = if place { vec![address] } else { self.load(ty, address, 0) };
-        let test = Instr::If { label: None, result: result.clone(), cond: Box::new(fits), then, otherwise };
-        if setup.is_empty() {
-            return test;
-        }
-        setup.push(test);
-        if place {
-            Instr::Block { label: String::new(), result, body: setup }
-        } else {
-            Instr::Seq(result.len() as u32, setup)
-        }
+        CheckedIndex { setup, fits: Instr::op2(Op::I32LtU, tested, len), address: element_at(ptr, index, size, unsigned) }
     }
 
-    /// The parts of `xs[a..b]`: the address of what it is taken of, its
-    /// start, and its end, or the count where the end is the start plus
-    /// one (`added`). Each part is read where it stands where it is a
-    /// local or a constant that nothing after it sets, and else kept in a
-    /// local named after the range, so that it is computed once and in
-    /// order.
-    fn range_parts(&mut self, e: &Expr, of: &Expr, (start, end): (Option<&Expr>, Option<&Expr>), len: Option<u32>) -> RangeParts {
-        let slice = matches!(self.program.types.kind(of.ty()), TyKind::Slice { .. });
-        let unsigned = start.is_some_and(|bound| self.unsigned(bound));
+    /// The parts of `xs[a..b]` (`ExprKind::Range`). Each is read where it
+    /// stands where it is a local or a constant that nothing after it
+    /// sets, and else kept in a local named after the range, so that it is
+    /// computed once and in order.
+    #[inline(never)]
+    pub(super) fn range_parts(&mut self, e: &Expr) -> RangeParts {
+        // (what a range is of may be a range, as deep as ranges go: this
+        // holds the code of the three while they are asked for, and the
+        // work on them is `kept_parts`)
+        let ExprKind::Range { of, start, end, len, size, .. } = &e.kind else { unreachable!("the parts of a range") };
+        let slice = self.is_slice(of.ty());
+        let unsigned = start.as_ref().is_some_and(|bound| self.unsigned(bound));
         let object = self.values(of);
-        let bounds = (start.map(|bound| self.kept(bound)), end.map(|bound| self.kept(bound)));
-        self.kept_parts(e.span.start, slice, object, bounds, unsigned, len)
+        let bounds = (start.as_ref().map(|bound| self.kept(bound)), end.as_ref().map(|bound| self.kept(bound)));
+        self.kept_parts(self.program.starts(e), slice, object, bounds, unsigned, (*len, *size))
     }
 
     /// The parts of a range from the code of each: what it is a range of,
@@ -504,12 +588,11 @@ impl FuncLower<'_> {
         object: Vec<Instr>,
         (start, given): (Option<Instr>, Option<Instr>),
         unsigned: bool,
-        len: Option<u32>,
+        (len, size): (Option<u32>, u32),
     ) -> RangeParts {
         let mut setup: Vec<Instr> = Vec::new();
         let keep = |lower: &mut Self, code: Instr, name: &str, rest: &[&Instr], setup: &mut Vec<Instr>| -> Instr {
-            let simple = matches!(code, Instr::LocalGet(_) | Instr::I32Const(_));
-            if simple && !rest.iter().any(|later| sets_local_of(std::slice::from_ref(*later), &code)) {
+            if is_simple(&code) && !rest.iter().any(|later| sets_local_of(std::slice::from_ref(*later), &code)) {
                 return code;
             }
             let local = lower.named_local(format!("__sl_{name}_{at}"), ValType::I32, at);
@@ -539,19 +622,18 @@ impl FuncLower<'_> {
             let pointer = object.into_iter().next().unwrap_or(Instr::I32Const(0));
             (keep(self, pointer, "p", &bounds, &mut setup), len.map(|n| Instr::I32Const(n as i32)))
         };
-        let same = |a: &Instr, b: &Instr| format!("{a:?}") == format!("{b:?}");
         let written = start.clone();
-        let first = match start {
+        let start = match start {
             Some(code) => keep(self, code, "a", &given.iter().collect::<Vec<_>>(), &mut setup),
             None => Instr::I32Const(0),
         };
         // An end that is the start plus a count, `p[at..at + n]`, has that
         // count, as wrapping arithmetic gives it
         let added = match (&written, &given) {
-            (Some(written), Some(Instr::Op(Op::I32Add, sum))) if same(written, &first) && sum.len() == 2 => {
-                if same(&sum[0], &first) {
+            (Some(written), Some(Instr::Op(Op::I32Add, sum))) if same_code(written, &start) && sum.len() == 2 => {
+                if same_code(&sum[0], &start) {
                     Some(sum[1].clone())
-                } else if same(&sum[1], &first) && !sets_local_of(std::slice::from_ref(&sum[0]), &first) {
+                } else if same_code(&sum[1], &start) && !sets_local_of(std::slice::from_ref(&sum[0]), &start) {
                     Some(sum[0].clone())
                 } else {
                     None
@@ -559,76 +641,54 @@ impl FuncLower<'_> {
             }
             _ => None,
         };
-        let known_first = match &first {
+        let known_start = match &start {
             Instr::I32Const(n) if *n >= 0 || unsigned => Some(*n as u32),
             _ => None,
         };
-        let (last, added) = match added {
-            Some(added) => (keep(self, added, "b", &[], &mut setup), true),
+        let (end, count) = match added {
+            Some(added) => {
+                let count = keep(self, added, "b", &[], &mut setup);
+                (Instr::op2(Op::I32Add, start.clone(), count.clone()), count)
+            }
             None => {
-                let last = given.or(length).unwrap_or(Instr::I32Const(0));
-                (keep(self, last, "b", &[], &mut setup), false)
+                let end = given.or(length.clone()).unwrap_or(Instr::I32Const(0));
+                let end = keep(self, end, "b", &[], &mut setup);
+                let count = if known_start == Some(0) { end.clone() } else { Instr::op2(Op::I32Sub, end.clone(), start.clone()) };
+                (end, count)
             }
         };
-        RangeParts { setup, ptr, first, last, added, known_first }
+        RangeParts { setup, ptr, len: length, start, end, count, known_start, size }
     }
 
-    /// `xs[a..b]`, proven to fit (reference 4.8): the address of what it
-    /// is taken of plus the bytes of its start, and its end minus its
-    /// start. Each part is read where it stands where it is a local or a
-    /// constant that nothing after it sets, and else kept in a local
-    /// named after the range, so that it is computed once and in order.
+    /// `xs[a..b]` as a value (reference 4.8): the address of what it is
+    /// taken of plus the bytes of its start, and its end minus its start.
+    /// One that is `tested` is none, `(0, 0)`, where it does not fit, and
+    /// is the only one whose address is chosen (`RangeParts::present`).
     #[inline(never)]
-    pub(super) fn range(
-        &mut self,
-        e: &Expr,
-        of: &Expr,
-        (start, end): (Option<&Expr>, Option<&Expr>),
-        len: Option<u32>,
-        size: u32,
-    ) -> Instr {
-        // (what a range is of may be a range, as deep as ranges go: this
-        // holds the code of the three while they are asked for, and the
-        // work on them is `ranged`)
-        let slice = matches!(self.program.types.kind(of.ty()), TyKind::Slice { .. });
-        let unsigned = start.is_some_and(|bound| self.unsigned(bound));
-        let object = self.values(of);
-        let bounds = (start.map(|bound| self.kept(bound)), end.map(|bound| self.kept(bound)));
-        self.ranged(e.span.start, slice, object, bounds, unsigned, (len, size))
+    pub(super) fn range(&mut self, e: &Expr, tested: bool) -> Instr {
+        let parts = self.range_parts(e);
+        Self::range_value(parts, tested)
     }
 
-    #[inline(never)]
-    fn ranged(
-        &mut self,
-        at: u32,
-        slice: bool,
-        object: Vec<Instr>,
-        bounds: (Option<Instr>, Option<Instr>),
-        unsigned: bool,
-        (len, size): (Option<u32>, u32),
-    ) -> Instr {
-        let parts = self.kept_parts(at, slice, object, bounds, unsigned, len);
-        Self::range_value(parts, size)
-    }
-
-    /// A range as a value: the address of its start, and how many
-    /// elements it is of.
-    fn range_value(parts: RangeParts, size: u32) -> Instr {
-        let RangeParts { mut setup, ptr, first, last, added, known_first } = parts;
-        let count = if added || known_first == Some(0) { last } else { Instr::op2(Op::I32Sub, last, first.clone()) };
-        // (a constant offset wraps as the product would)
-        let address = match known_first {
-            Some(0) => ptr,
-            Some(a) => Instr::op2(Op::I32Add, ptr, Instr::I32Const(a.wrapping_mul(size) as i32)),
-            None if size == 1 => Instr::op2(Op::I32Add, ptr, first),
-            None => Instr::op2(Op::I32Add, ptr, Instr::op2(Op::I32Mul, first, Instr::I32Const(size as i32))),
+    fn range_value(mut parts: RangeParts, tested: bool) -> Instr {
+        let mut setup = std::mem::take(&mut parts.setup);
+        let result = vec![ValType::I32, ValType::I32];
+        let count = parts.count.clone();
+        let mut value = if tested {
+            let none = vec![Instr::I32Const(0), Instr::I32Const(0)];
+            let (then, cond) = (vec![parts.present(), count], Box::new(parts.fits()));
+            vec![Instr::If { label: None, result: result.clone(), cond, then, otherwise: none }]
+        } else {
+            vec![parts.at(), count]
         };
-        if setup.is_empty() {
-            return Instr::Seq(2, vec![address, count]);
+        if !setup.is_empty() {
+            setup.append(&mut value);
+            return Instr::Block { label: String::new(), result, body: setup };
         }
-        setup.push(address);
-        setup.push(count);
-        Instr::Block { label: String::new(), result: vec![ValType::I32, ValType::I32], body: setup }
+        match value.len() {
+            1 => value.remove(0),
+            _ => Instr::Seq(2, value),
+        }
     }
 
     /// `for x in xs` over a sequence in memory (`Stmt::Each`, reference
@@ -656,23 +716,19 @@ impl FuncLower<'_> {
         self.frames.pop();
         // A range that has a start, and whose end is no count from it, is
         // walked by the index of its elements in what it is a range of,
-        // from the start until the end
-        let mut walked = None;
-        let iter = match &written(of).kind {
-            ExprKind::Range { of: ranged, start: Some(start), end, len, size } => {
-                let parts = self.range_parts(written(of), ranged, (Some(start), end.as_deref()), *len);
-                if !parts.added && parts.known_first != Some(0) && stride > 0 {
-                    walked = Some(parts);
-                    Vec::new()
-                } else {
-                    match Self::range_value(parts, *size) {
-                        Instr::Seq(_, parts) => parts,
-                        whole => vec![whole],
-                    }
-                }
-            }
-            _ => self.values(of),
+        // from the start until the end; and so is a variable that holds
+        // one, by the range's parts as they were (`set_to_range`)
+        let known = match written(of).kind {
+            ExprKind::Local(local) => self.ranges.get(&local.0).cloned(),
+            _ => None,
         };
+        let mut elements = match known {
+            Some((range, tested)) => Elements { setup: Vec::new(), pair: Vec::new(), range: Some(range), tested },
+            None => self.elements_of(of),
+        };
+        let walked = elements.range.take().filter(|range| range.walks() && stride > 0);
+        let tested = elements.tested;
+        let iter = if walked.is_some() { Vec::new() } else { elements.pair() };
         let (ptr_name, end_name) =
             (format!("__for_ptr_{named}"), if slice { format!("__for_left_{named}") } else { format!("__for_end_{named}") });
         let bind = |lower: &mut Self, element: Vec<Instr>, out: &mut Vec<Instr>| {
@@ -697,29 +753,48 @@ impl FuncLower<'_> {
             otherwise: Vec::new(),
         };
 
-        if let Some(RangeParts { setup, ptr: base, first, last, .. }) = walked {
+        if let Some(range) = walked {
             let walker = self.named_local(ptr_name, ValType::I32, at);
+            // What the body changes is held from before it
+            let own: Vec<u32> = value.iter().copied().chain(counter).collect();
             let mut then = Vec::new();
-            // (an index counts from the start, kept where the body changes it)
-            let from = match (&first, counter) {
-                (Instr::LocalGet(_), Some(_)) if pass.iter().any(|instr| changes(instr, &first)) => {
-                    let kept = self.scratch_local(ValType::I32);
-                    then.push(Instr::LocalSet(kept, Box::new(first.clone())));
-                    Instr::LocalGet(kept)
+            let mut hold = |lower: &mut Self, code: &Instr| {
+                let steady = match code {
+                    Instr::I32Const(_) => true,
+                    Instr::LocalGet(n) => !own.contains(n) && !pass.iter().any(|instr| changes(instr, code)),
+                    Instr::GlobalGet(_) => !pass.iter().any(|instr| changes(instr, code)),
+                    _ => false,
+                };
+                if steady {
+                    return code.clone();
                 }
-                _ => first.clone(),
+                let kept = lower.scratch_local(ValType::I32);
+                then.push(Instr::LocalSet(kept, Box::new(code.clone())));
+                Instr::LocalGet(kept)
             };
-            then.push(Instr::LocalSet(walker, Box::new(first.clone())));
+            let (base, last) = (hold(self, &range.ptr), hold(self, &range.end));
+            // (an index counts from the start)
+            let from = if counter.is_some() { hold(self, &range.start) } else { range.start.clone() };
+            then.push(Instr::LocalSet(walker, Box::new(range.start.clone())));
             let mut inner = Vec::new();
+            let mut pass = pass;
             if let Some(i) = counter {
+                // (the index and the start, summed, are where the walk is)
+                for instr in &mut pass {
+                    instr.change(&mut |i_| {
+                        if let Instr::Op(Op::I32Add, sum) = i_ {
+                            let index = |code: &Instr| matches!(code, Instr::LocalGet(n) if *n == i);
+                            if let [a, b] = sum.as_slice() {
+                                if index(a) && same_code(b, &from) || index(b) && same_code(a, &from) {
+                                    *i_ = Instr::LocalGet(walker);
+                                }
+                            }
+                        }
+                    });
+                }
                 inner.push(Instr::LocalSet(i, Box::new(Instr::op2(Op::I32Sub, Instr::LocalGet(walker), from))));
             }
-            let offset = if stride == 1 {
-                Instr::LocalGet(walker)
-            } else {
-                Instr::op2(Op::I32Mul, Instr::LocalGet(walker), Instr::I32Const(stride as i32))
-            };
-            let place = Instr::op2(Op::I32Add, base, offset);
+            let place = element_at(base, Instr::LocalGet(walker), stride, false);
             let element = if address {
                 vec![place]
             } else if value.is_empty() {
@@ -730,16 +805,11 @@ impl FuncLower<'_> {
             bind(self, element, &mut inner);
             inner.push(block("continue", pass));
             let step = Instr::LocalTee(walker, Box::new(Instr::op2(Op::I32Add, Instr::LocalGet(walker), Instr::I32Const(1))));
-            inner.push(Instr::BrIf("__next".into(), Box::new(Instr::op2(Op::I32Ne, step, last.clone()))));
+            inner.push(Instr::BrIf("__next".into(), Box::new(Instr::op2(Op::I32Ne, step, last))));
             then.push(the_loop(inner));
-            out.extend(setup);
-            out.push(Instr::If {
-                label: Some("break".into()),
-                result: Vec::new(),
-                cond: Box::new(Instr::op2(Op::I32Ne, first, last)),
-                then,
-                otherwise: Vec::new(),
-            });
+            out.extend(elements.setup);
+            let cond = Box::new(if tested { range.fits_walked() } else { range.is_walked() });
+            out.push(Instr::If { label: Some("break".into()), result: Vec::new(), cond, then, otherwise: Vec::new() });
             return;
         }
 

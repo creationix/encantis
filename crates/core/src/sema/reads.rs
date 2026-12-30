@@ -19,6 +19,12 @@ impl Checker<'_> {
         let scan = Scan { ast: self.ast, name };
         self.after().iter().map(|&stmt| scan.stmt(stmt)).max().unwrap_or(Reads::None)
     }
+
+    /// What the statements of a block read of a variable: of the name that
+    /// an `if let` binds, its branch.
+    pub(super) fn reads_in(&self, block: ast::BlockId, name: &str) -> Reads {
+        Scan { ast: self.ast, name }.block(block)
+    }
 }
 
 struct Scan<'a> {

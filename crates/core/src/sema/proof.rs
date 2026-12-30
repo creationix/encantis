@@ -208,9 +208,16 @@ impl<'a> Checker<'a> {
 
     /// A value read from a register has the range that a comparison or a
     /// `let` gave what the register holds (reference, Ranged Integers:
-    /// Narrowing).
+    /// Narrowing), and an optional that a comparison said is there is what
+    /// it is of (reference 2.5).
     pub(super) fn narrowed(&mut self, mut value: Expr) -> Expr {
         let Ty::Is(ty) = value.ty else { return value };
+        if let Some(there) = self.types().present(ty) {
+            if self.is_there(&value) {
+                value.ty = Ty::Is(there);
+            }
+            return value;
+        }
         if self.width(ty).is_none() {
             return value;
         }
@@ -747,8 +754,9 @@ impl<'a> Checker<'a> {
             };
             return out.push((holds, most));
         }
-        // A variable or a part of one: what its registers hold
-        if let Some((local, first)) = self.register_read(value) {
+        // A variable or a part of one: what its registers hold (of an
+        // optional nothing is known that a copy of it would have too)
+        if let Some((local, first)) = self.register_read(value).filter(|_| self.types().present(ty).is_none()) {
             for index in 0..count as u32 {
                 let register = self.register(local, first + index);
                 let holds = self.state.as_ref().map_or(register, |state| state.facts.value(register));

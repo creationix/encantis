@@ -1,6 +1,6 @@
 # Optionals
 
-Optional types and `none` (reference 2.5, Optional Types), as far as a program without memory can write them. Only a pointer and a slice have a none, and both lie in memory, so every program here is refused: the page holds what is said of each. The page is one compile region: each module is checked, and its `errors` block is what the compiler says.
+Optional types and `none` (reference 2.5, Optional Types). Only a pointer and a slice have a none. The first half of the page is what is refused where nothing has one, and the second what a none is, what resolves an optional, and the indexes and ranges that `if let` and `??` test. The page is one compile region: each module is checked, its `errors` block is what the compiler says, and its tests run.
 
 <!-- spec:begin compile -->
 
@@ -669,6 +669,415 @@ func f() -> u32 {
 
 ```errors
 none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+```
+
+## None beside other values
+
+A `none` in a literal or in a branch has no say in the type: it takes the one the other values settle on.
+
+```ents
+data one = [7:u8]
+func pick(c: bool, p: ?*u8) -> ?*u8 => if c { none } else { p }
+func second(c: bool, d: bool, p: *u8) -> ?*u8 => if c { none } elif d { p } else { none }
+func parts(p: *u8) -> (?*u8, u32) {
+  let t: (?*u8, u32) = (none, 1)
+  return if t.0 == none { (p, 2) } else { (none, 3) }
+}
+test "a none takes the type beside it" {
+  let row: [3]?*u8 = [none, &one[0], none]
+  assert row[0] == none && row[1] != none && row[2] == none
+  assert pick(true, &one[0]) == none && pick(false, &one[0]) == &one[0]
+  assert second(false, false, &one[0]) == none
+  let (p, n) = parts(&one[0])
+  assert p != none && n == 2
+}
+```
+
+Where every value is a none, nothing gives them a type, and each is told.
+
+```ents
+func a(c: bool) -> bool {
+  let v = if c { none } else { none }
+  return true
+}
+func b() -> u32 {
+  let v = [none, none]
+  return v.len
+}
+func d(c: bool) -> bool => (if c { none } else { none }) == none
+```
+
+```errors
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+```
+
+The other values have to be of a type that has a none.
+
+```ents
+func a(c: bool, x: u32) -> u32 {
+  let v = if c { none } else { x }
+  return 1
+}
+func b(p: *u8) -> ?*u8 {
+  let v = [none, p]
+  return v[0]
+}
+```
+
+```errors
+cannot assign none to u32: only an optional (?*T, ?[]T) has a none
+cannot assign none to *u8: only an optional (?*T, ?[]T) has a none
+```
+
+## What a comparison resolves
+
+`x != none` gives a variable its plain type where it holds. It is the variable that is compared: a copy made before is an optional still, and one made after is not.
+
+```ents
+type Node = (value: u32, next: ?*Node)
+func before(p: ?*Node) -> u32 {
+  let q = p
+  assert p != none
+  return q.value
+}
+func after(p: ?*Node) -> u32 {
+  assert p != none
+  let q = p
+  return q.value
+}
+func given(s: *Node) -> u32 {
+  let q: ?*Node = s
+  return q.value
+}
+```
+
+```errors
+cannot use .value on ?*Node: it may be none — resolve it with 'if let' or '??' first
+cannot use .value on ?*Node: it may be none — resolve it with 'if let' or '??' first
+```
+
+It holds in the branch, after a branch that leaves, and in what follows it in a condition.
+
+```ents
+type Node = (value: u32, next: ?*Node)
+data last: *Node = (3, none)
+data first: *Node = (2, last)
+func branch(p: ?*Node) -> u32 {
+  if p != none { return p.value }
+  return 0
+}
+func leaves(p: ?*Node) -> u32 {
+  if p == none { return 0 }
+  return p.value
+}
+func condition(p: ?*Node) -> bool => p == none || p.value > 2
+func negated(p: ?*Node) -> u32 {
+  assert !(p == none)
+  return p.value
+}
+func total(list: ?*Node) -> u32 {
+  let sum: u32 = 0
+  let at = list
+  while at != none {
+    sum += at.value
+    at = at.next
+  }
+  return sum
+}
+test "each is resolved" {
+  assert branch(first) == 2 && branch(none) == 0
+  assert leaves(first) == 2 && leaves(none) == 0
+  assert condition(none) && condition(last) && !condition(first)
+  assert negated(last) == 3
+  assert total(first) == 5 && total(none) == 0
+}
+```
+
+What each branch of an `if` resolves by itself is not resolved after it.
+
+```ents
+func either(p: ?*u8, c: bool) -> u8 {
+  if c { assert p != none } else { return 0 when p == none }
+  return p.*
+}
+```
+
+```errors
+cannot dereference ?*u8: it may be none — resolve it with 'if let' or '??' first
+```
+
+A write of the variable ends it, and so does a loop that writes it, for all of the loop and after it. Another part of the same variable is another variable.
+
+```ents
+type Node = (value: u32, next: ?*Node)
+func written(p: ?*Node) -> u32 {
+  assert p != none
+  p = p.next
+  return p.value
+}
+func looped(p: ?*Node) -> u32 {
+  assert p != none
+  for i in 3 {
+    let v = p.value
+    p = none
+  }
+  return 1
+}
+func passed(p: ?*Node) -> u32 {
+  let sum: u32 = 0
+  while p != none {
+    sum += p.value
+    p = p.next
+    sum += p.value
+  }
+  return sum
+}
+func parts(p: ?*Node, q: ?*Node) -> u32 {
+  let t = [p, q]
+  assert t[0] != none && t[1] != none
+  t[1] = none
+  return t[0].value + t[1].value
+}
+```
+
+```errors
+cannot use .value on ?*Node: it may be none — resolve it with 'if let' or '??' first. 'p' was compared with none, but 'p' is assigned on line 4: compare it again before this
+cannot use .value on ?*Node: it may be none — resolve it with 'if let' or '??' first. 'p' was compared with none, but the loop on line 9 assigns 'p': compare it again before this
+cannot use .value on ?*Node: it may be none — resolve it with 'if let' or '??' first. 'p' was compared with none, but 'p' is assigned on line 19: compare it again before this
+cannot use .value on ?*Node: it may be none — resolve it with 'if let' or '??' first. 't[1]' was compared with none, but 't[1]' is assigned on line 27: compare it again before this
+```
+
+A nested function takes the variable as it is where the function is declared, if nothing writes the variable before a call.
+
+```ents
+type Node = (value: u32, next: ?*Node)
+func kept(p: ?*Node) -> u32 {
+  assert p != none
+  func inner() -> u32 => p.value
+  return inner()
+}
+func declared_before(p: ?*Node) -> u32 {
+  func inner() -> u32 => p.value
+  assert p != none
+  return inner()
+}
+func written_after(p: ?*Node) -> u32 {
+  assert p != none
+  func inner() -> u32 => p.value
+  p = none
+  return inner()
+}
+func cleared(p: ?*Node) -> u32 {
+  func clear() { p = none }
+  assert p != none
+  clear()
+  return p.value
+}
+```
+
+```errors
+cannot use .value on ?*Node: it may be none — resolve it with 'if let' or '??' first
+cannot use .value on ?*Node: it may be none — resolve it with 'if let' or '??' first
+cannot use .value on ?*Node: it may be none — resolve it with 'if let' or '??' first. 'p' was compared with none, but 'p' is assigned on line 21: compare it again before this
+```
+
+A place in memory and a global are not resolved by a comparison, since a call or a store may change them. A copy of either is.
+
+```ents
+type Node = (value: u32, next: ?*Node)
+global head: ?*Node = none
+func field(p: *Node) -> u32 {
+  assert p.next != none
+  return p.next.value
+}
+func shared() -> u32 {
+  if head != none { return head.value }
+  return 0
+}
+func copied(p: *Node) -> u32 {
+  let next = p.next
+  assert next != none
+  return next.value
+}
+```
+
+```errors
+cannot use .value on ?*Node: it may be none — resolve it with 'if let' or '??' first. A comparison with none doesn't resolve p.next, a place in memory, since a call or a write through a pointer could change it: copy it to a local before the comparison, and compare that
+cannot use .value on ?*Node: it may be none — resolve it with 'if let' or '??' first. A comparison with none doesn't resolve head, a global, since a call could change it: copy it to a local before the comparison, and compare that
+```
+
+The body of a `while let` that always leaves the loop runs once, so what it writes is written after all that comes before it there.
+
+```ents
+data cells = [1:u8, 2, 3]
+func once(o: ?*u8, p: ?*u8) -> u8 {
+  let sum: u8 = 0
+  if o != none {
+    while let v = p {
+      sum += o.* + v.*
+      o = none
+      break
+    }
+  }
+  return sum
+}
+func again(o: ?*u8, p: ?*u8, c: bool) -> u8 {
+  let sum: u8 = 0
+  if o != none {
+    while let v = p {
+      sum += o.* + v.*
+      continue when c
+      o = none
+      p = none
+    }
+  }
+  return sum
+}
+```
+
+```errors
+cannot dereference ?*u8: it may be none — resolve it with 'if let' or '??' first. 'o' was compared with none, but the loop on line 16 assigns 'o': compare it again before this
+```
+
+## An index and a range that are tested
+
+`if let` and `??` test an index that nothing proves, a range, and the address of an element. Nothing is known of the index in the branch: the value of an `if let` is no condition.
+
+```ents
+data cells = mut [1:u8, 2, 3]
+func at(i: u32) -> u8 => if let v = cells[i] { v } else { 9 }
+func or(i: u32) -> u8 => cells[i] ?? (cells[i - 1] ?? 7)
+func put(i: u32) -> bool {
+  if let p = &cells[i] {
+    p.* = 5
+    return true
+  }
+  return false
+}
+func sum(from: u32, end: u32) -> u32 {
+  let total: u32 = 0
+  if let part = cells[from..end] {
+    for v in part { total += v }
+  } else {
+    return 100
+  }
+  return total
+}
+func held(from: u32) -> u32 {
+  let rest = cells[from..]
+  return (rest ?? cells[..1]).len
+}
+func walk() -> u32 {
+  let i: u32 = 0
+  let total: u32 = 0
+  while let v = cells[i] {
+    total += v
+    i += 1
+  }
+  return total
+}
+test "each is tested where it runs" {
+  assert at(2) == 3 && at(3) == 9
+  assert or(1) == 2 && or(3) == 3 && or(4) == 7
+  assert sum(1, 3) == 5 && sum(2, 2) == 0 && sum(2, 1) == 100 && sum(0, 4) == 100
+  assert held(1) == 2 && held(3) == 0 && held(4) == 1
+  assert walk() == 6
+  assert !put(3) && put(0) && cells[0] == 5
+}
+```
+
+```ents
+data cells = [1:u8, 2, 3]
+func f(i: u32) -> u8 {
+  if let v = cells[i] { return cells[i] }
+  return 0
+}
+```
+
+```errors
+runtime index on *[3]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+An element of optionals is there where its index is in range and it is not none.
+
+```ents
+data one = [7:u8]
+data row: *[2]?*u8 = [none, &one[0]]
+func f(i: u32) -> u8 {
+  if let p = row[i] { return p.* }
+  return 1
+}
+func g(i: u32) -> u8 => (row[i] ?? &one[0]).*
+test "both are asked" {
+  assert f(0) == 1 && f(1) == 7 && f(2) == 1
+  assert g(0) == 7 && g(1) == 7 && g(2) == 7
+}
+```
+
+## What an optional is not
+
+An operator, an index, a loop and a field have to have the value resolved first. An assignment with an operator says what it is of as it is written.
+
+```ents
+func f(p: ?*u8, s: ?[]u8, q: ?[*]u8) -> u32 {
+  let a = p.*
+  let b = s[0]
+  let c = s.len
+  for v in s { }
+  let d = q + 1
+  p += 1
+  s += 1
+  return 0
+}
+```
+
+```errors
+cannot dereference ?*u8: it may be none — resolve it with 'if let' or '??' first
+cannot index ?[]u8: it may be none — resolve it with 'if let' or '??' first
+index 0 on []u8 requires 'if let' or '??': a slice's length is only known at run time (as in xs[i] ?? v, or if let x = xs[i] { ... })
+cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+cannot iterate over ?[]u8: it may be none — resolve it with 'if let' or '??' first
+cannot use '+' on ?[*]u8: it may be none — resolve it with 'if let' or '??' first
+cannot use '+=' on ?*u8: it may be none — resolve it with 'if let' or '??' first
+'+=' cannot be applied to ?*u8 and int(1): only a many-pointer moves (cast it, as [*]u8)
+cannot use '+=' on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+'+=' cannot be applied to ?[]u8 and int(1)
+```
+
+## What was refused still has its type
+
+An element at an index that is out of range, and a range that does not fit, are of the types they would be, and so is a part of one. What is wrong with their use is said too.
+
+```ents
+type P = (a: u8, b: [2]u8)
+data m = mut [1:u8, 2, 3]
+data ps = mut [P(1, [2, 3]), P(4, [5, 6])]
+func f() -> u32 {
+  m[9] = 1.5
+  ps[9].b[1] = 1.5
+  let row = m[1..9]
+  for v in row { let x = v.x }
+  row.len = 1.5
+  let p = &m[9]
+  return p
+}
+```
+
+```errors
+index 9 out of bounds for *mut [3]u8
+cannot assign float(1.5) to u8
+index 9 out of bounds for *mut [2]P
+cannot assign float(1.5) to u8
+range 1..9 is out of bounds for *mut [3]u8
+no field 'x' on type u8
+cannot assign float(1.5) to u32
+index 9 out of bounds for *mut [3]u8
+cannot assign *mut u8 to u32
 ```
 
 <!-- spec:end -->

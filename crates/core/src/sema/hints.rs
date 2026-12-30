@@ -121,6 +121,13 @@ pub struct Hints {
     /// values that its writes made: what the register held before is in
     /// the history of those
     gave: HashMap<Value, Vec<Value>>,
+    /// Of a range that may be none, by where it starts: what ended the
+    /// comparison that proved it
+    ranges: HashMap<u32, String>,
+    /// The variables whose type is that of what their `let` gives them
+    pub placed: HashSet<LocalId>,
+    /// How many assignments to a place in memory were checked
+    pub stores: u32,
 }
 
 impl Hints {
@@ -227,13 +234,17 @@ impl<'a> Checker<'a> {
     /// What a value was before the writes since, the nearest first, each
     /// with the write that came first after it where that is known.
     fn earlier(&self, value: Value) -> Vec<(Value, Option<Value>)> {
-        const MOST: usize = 8;
+        const MOST: usize = 24;
         let history = self.history.borrow();
         let mut out: Vec<(Value, Option<Value>)> = Vec::new();
         let mut queue = VecDeque::from([value]);
+        let mut seen = HashSet::new();
         while let Some(value) = queue.pop_front() {
             if out.len() >= MOST {
                 break;
+            }
+            if !seen.insert(value) {
+                continue;
             }
             match history.get(&value) {
                 Some(Made::Written { before, .. }) => {
@@ -352,6 +363,29 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A range starts at `at`: where nothing proves it (`tested`), what
+    /// ended a comparison that did is kept, for an error that a value
+    /// which may be none is no value of a place to say (`none_hint`).
+    pub(super) fn range_noted(&mut self, tested: bool, start: Option<Side>, end: Option<Side>, len: Option<Side>, at: u32) {
+        self.hints.ranges.remove(&at);
+        if !tested {
+            return;
+        }
+        let sides = [start.or_else(|| Some(Side::of_number(0))), end, len];
+        let sides: Vec<Side> = sides.into_iter().flatten().collect();
+        let ended = sides.windows(2).map(|pair| self.ended_hint(&pair[0], &pair[1], false, "range")).find(|hint| !hint.is_empty());
+        if let Some(hint) = ended {
+            self.hints.ranges.insert(at, hint);
+        }
+    }
+
+    /// What an error adds where a value that is read at `at` may be none:
+    /// what ended the comparison that would prove a range, or why one with
+    /// `none` said nothing of it.
+    pub(super) fn none_hint(&self, at: u32) -> String {
+        self.hints.ranges.get(&at).cloned().unwrap_or_else(|| self.asked_hint(at))
+    }
+
     fn ended_hint_as(&self, low: &Side, high: &Side, strict: bool, used: &str) -> String {
         let Some(state) = &self.state else { return String::new() };
         let mut values: Vec<Value> = low.sum.values().chain(high.sum.values()).collect();
@@ -405,17 +439,30 @@ impl<'a> Checker<'a> {
             let (low, high) = (self.side_of(low), self.side_of(high));
             let Some(fact) = self.said_of(&state.facts, &low, &high, strict) else { continue };
             let (Some((a, b)), Some(write)) = (self.hints.compared.get(&fact), writes.iter().min()) else { continue };
-            let Some(Made::Written { place, at, looped, .. }) = self.history.borrow().get(write).copied() else { continue };
-            let (line, _) = self.lines.line_col(self.source, at);
-            let how = match (place, looped) {
-                (None, true) => format!("the loop on line {line} may write what is in memory"),
-                (None, false) => format!("what is on line {line} may write what is in memory"),
-                (Some((local, register)), true) => format!("the loop on line {line} assigns '{}'", self.register_path(local, register)),
-                (Some((local, register)), false) => format!("'{}' is assigned on line {line}", self.register_path(local, register)),
-            };
+            let Some(how) = self.write_shown(*write) else { continue };
             let shown = |shown: &Shown| format!("{}{}", shown.span.text(self.source), if shown.len { ".len" } else { "" });
             return format!(". '{}' and '{}' were compared, but {how}: compare them again before this {used}", shown(a), shown(b));
         }
+    }
+
+    /// The write that made a value, as an error says it.
+    fn write_shown(&self, made: Value) -> Option<String> {
+        let Some(Made::Written { place, at, looped, .. }) = self.history.borrow().get(&made).copied() else { return None };
+        let (line, _) = self.lines.line_col(self.source, at);
+        Some(match (place, looped) {
+            (None, true) => format!("the loop on line {line} may write what is in memory"),
+            (None, false) => format!("what is on line {line} may write what is in memory"),
+            (Some((local, register)), true) => format!("the loop on line {line} assigns '{}'", self.register_path(local, register)),
+            (Some((local, register)), false) => format!("'{}' is assigned on line {line}", self.register_path(local, register)),
+        })
+    }
+
+    /// The first write since a register held `before`, where it holds
+    /// `now`: none where that is not known.
+    pub(super) fn written_since(&self, now: Value, before: Value) -> Option<String> {
+        let earlier = self.earlier(now);
+        let (_, write) = earlier.iter().find(|(held, _)| *held == before)?;
+        self.write_shown((*write)?)
     }
 
     /// A register of a variable as it is written: `t.0`, `s.len`, `c.at`.
@@ -424,7 +471,7 @@ impl<'a> Checker<'a> {
         let mut path = local.name.clone();
         let (mut ty, mut register) = (local.ty, register);
         loop {
-            match self.types().kind(ty) {
+            match self.types().held(ty) {
                 // (the address of a slice is the slice, as it is said)
                 TyKind::Slice { .. } => {
                     if register != 0 {
@@ -460,7 +507,7 @@ impl<'a> Checker<'a> {
     // ------------------------------------- a place that nothing narrows
 
     /// The root of a read of a global or of a part of one.
-    fn global_read(value: &Expr) -> Option<GlobalId> {
+    pub(super) fn global_read(value: &Expr) -> Option<GlobalId> {
         match &value.kind {
             ExprKind::Global(id) => Some(*id),
             ExprKind::Part { of, .. } => Self::global_read(of),

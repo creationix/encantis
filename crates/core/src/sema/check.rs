@@ -469,10 +469,6 @@ pub(super) struct Checker<'a> {
     /// same (an element at an index that is refused): what is assigned to
     /// it is still checked against it.
     pub refused_target: Option<TyId>,
-    /// The last range whose bounds were refused, and the type of what it
-    /// is a range of: a loop over it still has its elements
-    /// (`refused_elements`).
-    pub refused_range: Option<(Span, TyId)>,
     /// What the literal being laid out is given to, as a message begins
     /// with it (`argument 1: `): a string among its elements says it too.
     pub string_prefix: String,
@@ -661,7 +657,8 @@ pub(super) struct Checker<'a> {
     pub part_at: Option<u32>,
     /// While the operator of a compound assignment is checked: a message
     /// shows it as it is written, `+=`
-    pub compounding: bool,
+    /// (the type of what it assigns to)
+    pub compounding: Option<TyId>,
     pub cast_place: Option<u32>,
     /// The cast written right after the `&` being checked, by where it
     /// starts
@@ -669,6 +666,9 @@ pub(super) struct Checker<'a> {
 
     /// The index of the element an assignment writes, while its place is read
     pub writing: Vec<ExprId>,
+    /// The indexes that `??`, `if let` or `&` test where nothing proves
+    /// them, and whether the element is read (`&` takes its address)
+    pub testing: Vec<(ExprId, bool)>,
     /// How many turns among the data are taken
     pub data_order: u32,
     /// The addresses of literals given no type, in the function being
@@ -739,7 +739,6 @@ impl<'a> Checker<'a> {
             alone_first: false,
             met_layout: false,
             refused_target: None,
-            refused_range: None,
             string_prefix: String::new(),
             group_uses: Vec::new(),
             part_of_literal: false,
@@ -777,6 +776,7 @@ impl<'a> Checker<'a> {
             open_shown: HashMap::new(),
             untyped_cells: Default::default(),
             writing: Vec::new(),
+            testing: Vec::new(),
             data_order: 0,
             fresh: Vec::new(),
             waiting: HashSet::new(),
@@ -810,7 +810,7 @@ impl<'a> Checker<'a> {
             tests: false,
             took: 0,
             part_at: None,
-            compounding: false,
+            compounding: None,
             cast_place: None,
             under_address: None,
 
@@ -1264,11 +1264,13 @@ impl<'a> Checker<'a> {
             match &decl.kind {
                 DeclKind::Def { .. } => {
                     if let Some(&id) = def_of.get(&(decl as *const Decl)) {
+                        // (a signature that names it has asked for its
+                        // value already)
                         if matches!(self.defs[id].state, DefState::Pending(..)) {
                             self.defs_above = id;
                             self.def_value(id);
-                            self.defs_above = id + 1;
                         }
+                        self.defs_above = id + 1;
                     }
                 }
                 DeclKind::Global { pattern, ty, value } => {
@@ -2139,7 +2141,8 @@ impl<'a> Checker<'a> {
         let Some(value) = value else {
             match (ty, declared) {
                 // A global that holds an address may have no value: it is
-                // 0 until the program sets it
+                // 0 until the program sets it. (Of one that may be none
+                // that is a none, which is written.)
                 (Some(_), Some(declared)) if declared != TyId::ERROR && self.types().needs_address(declared) => {
                     self.globals[id.0 as usize].ty = declared;
                     let zeros = self
@@ -2184,7 +2187,7 @@ impl<'a> Checker<'a> {
             // (a `none` takes the global's type)
             (Some(ty), Some(none_at)) => self.none_to(none_at, self.ast.expr(value).span, ty, ""),
             // (an address or a slice takes a literal that is laid out for it)
-            (Some(ty), None) if self.types().is_pointer(ty) => self.check_to(value, ty, ""),
+            (Some(ty), None) if self.types().takes_pointer(ty) => self.check_to(value, ty, ""),
             (Some(ty), None) if self.string_bytes(value).is_some() && self.types().int(ty).is_some() => {
                 match self.string_as_number(value, ty, "") {
                     Some(refused) => hir::Expr::error(refused.span),
@@ -2218,16 +2221,15 @@ impl<'a> Checker<'a> {
         };
         let takes = std::mem::replace(&mut self.cx.takes, around);
         self.global_value = None;
-        // A cast of 0 where the whole value is what the global has with no
-        // value written says to declare it with none
-        for (said, cast, to, shown) in std::mem::take(&mut self.nulls) {
-            let whole = self.ast.expr(self.ungrouped(value)).span == cast;
+        // A 0 where the whole value is what the global has with no value
+        // written says to declare it with none
+        for (said, at, to, refused) in std::mem::take(&mut self.nulls) {
+            let whole = self.ast.expr(self.ungrouped(value)).span == at;
             let held = declared.or(whole.then_some(to));
             if held.is_some_and(|held| self.types().needs_address(held) && self.is_unset_value(value, held)) {
                 let written = ty.map_or_else(|| self.show(to), |ty| self.ast.ty(ty).span.text(self.source).to_string());
                 self.diagnostics[said].message = format!(
-                    "cannot cast {shown} to {}: a plain pointer is never 0: declare the global with no value, global {name}: {written}, and set it before it is read",
-                    self.show(to)
+                    "{refused}: a plain pointer is never 0: declare the global with no value, global {name}: {written}, and set it before it is read"
                 );
             }
         }
@@ -2242,6 +2244,7 @@ impl<'a> Checker<'a> {
         self.taken_in(&takes, &|_| format!("global '{name}'"));
         if self.diagnostics.len() > said
             || self.holds_refused(expr.span)
+            || (matches!(expr.kind, hir::ExprKind::Error) && self.reads_memory(value))
             || (ty != TyId::ERROR && expr.refused() && self.literals_alone(value))
         {
             return;
@@ -2277,6 +2280,17 @@ impl<'a> Checker<'a> {
             // (a struct, an array or a variant that is refused says nothing
             // more, unless it calls a function or holds a cast)
             self.error(expr.span.start, "global initializer must be a compile-time constant");
+        }
+    }
+
+    /// Whether a value is, as it is written, an element, a range or the
+    /// address of one.
+    fn reads_memory(&self, value: ExprId) -> bool {
+        match &self.ast.expr(self.ungrouped(value)).kind {
+            ast::ExprKind::Index { .. } | ast::ExprKind::Range { .. } => true,
+            ast::ExprKind::Unary { op: ast::UnOp::Ref, operand } => self.reads_memory(*operand),
+            ast::ExprKind::Binary { op: ast::BinOp::Coalesce, lhs, .. } => self.reads_memory(*lhs),
+            _ => false,
         }
     }
 
@@ -2340,6 +2354,7 @@ impl<'a> Checker<'a> {
                 })
         };
         match (self.types().kind(ty), &ast.expr(e).kind) {
+            (TyKind::Optional(_), _) => self.written_none(e).is_some(),
             (TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. }, kind) => {
                 let cast = match kind {
                     ast::ExprKind::Cast { expr, .. } => self.ungrouped(*expr),
@@ -2359,6 +2374,17 @@ impl<'a> Checker<'a> {
             (TyKind::Array { elem, .. }, ast::ExprKind::Repeat { value, .. }) => self.is_unset_value(*value, *elem),
             (TyKind::Array { elem, .. }, ast::ExprKind::Array(elements)) => elements.iter().all(|&part| self.is_unset_value(part, *elem)),
             (TyKind::Array { .. }, _) => false,
+            // (the first variant, and zeros in it)
+            (TyKind::Enum(_), kind) => {
+                let (name, args) = match kind {
+                    ast::ExprKind::Call { callee, args } => (&ast.expr(*callee).kind, args.as_slice()),
+                    name => (name, &[][..]),
+                };
+                let ast::ExprKind::TypeName(name) = name else { return false };
+                let first = self.types().variants(ty).and_then(<[_]>::first);
+                let fields = first.and_then(|first| first.payload).and_then(|payload| self.types().fields(payload));
+                matches!(self.visible_symbol(&name.text), Some(Symbol::Variant(_, 0))) && parts(args, fields.unwrap_or(&[]))
+            }
             _ => self.zeros.get(&e.0) == Some(&true),
         }
     }
@@ -3035,7 +3061,7 @@ impl<'a> Checker<'a> {
                     }
                     return;
                 };
-                let copy = value.as_ref().and_then(|value| self.copy_of(value, ty, &name.text));
+                let copy = value.as_ref().and_then(|value| self.copy_of(value, ty, &name.text, "let"));
                 let local = self.new_local(&name.text, ty, name.span.start);
                 self.locals[local.0 as usize].plain_if_one = true;
                 self.bind(name, local, false);
@@ -3055,6 +3081,7 @@ impl<'a> Checker<'a> {
                         // it gave is said where the range is missed, and
                         // so is the type that a literal it holds had)
                         if declared.is_none() {
+                            self.hints.placed.insert(local);
                             self.hints.let_ranges(local, most);
                             if let Some(ranged) = self.laid_ranged.take() {
                                 self.hints.holds_ranged(local, ranged);
@@ -3072,8 +3099,9 @@ impl<'a> Checker<'a> {
                             };
                         }
                     }
-                    // (a range: whether anything after reads it whole)
-                    if matches!(value.kind, hir::ExprKind::Range { .. }) {
+                    // (a range, or a fallback where it is none: whether
+                    // anything after reads it whole)
+                    if matches!(value.kind, hir::ExprKind::Range { .. } | hir::ExprKind::Coalesce { .. }) && self.types().is_slice(ty) {
                         self.locals[local.0 as usize].reads = self.reads_after(&name.text);
                     }
                     out.push(Stmt::Let(self.whole(Place::Local(local), ty), value));
@@ -3110,6 +3138,7 @@ impl<'a> Checker<'a> {
                     out.push(Stmt::Store(place, value));
                     // (what is read from memory after it is another value)
                     self.stored();
+                    self.hints.stores += 1;
                     return;
                 }
                 let target_expr = ast.expr(*target);
@@ -3153,7 +3182,13 @@ impl<'a> Checker<'a> {
                     AssignOp::Set => {
                         self.given = None;
                         let written = *value;
+                        let said = self.diagnostics.len();
                         let value = self.check_to(written, ty, "");
+                        if self.diagnostics.len() > said {
+                            let given = self.seen_type(written);
+                            let why = self.always_there(*target, written, given, ty);
+                            self.diagnostics[said].message.push_str(&why);
+                        }
                         if let (Place::Local(local), false) = (place.root, part) {
                             // (asked before the variable is written:
                             // what it held says whether it was given it)
@@ -3198,7 +3233,10 @@ impl<'a> Checker<'a> {
                             self.assignment_gives(local, held);
                         }
                     }
-                    Place::Global(global) => self.hints.global_written(global),
+                    Place::Global(global) => {
+                        self.hints.global_written(global);
+                        self.asked_global_written(global);
+                    }
                 }
             }
             StmtKind::Expr(e) => {
@@ -3246,7 +3284,7 @@ impl<'a> Checker<'a> {
                     Cond::Expr(_) => at,
                 };
                 self.loop_starts(Some(cond), *body);
-                let arm = self.arm(cond, branch_at, "while let");
+                let arm = self.arm(cond, branch_at, "while let", *body);
                 self.state = arm.when_true;
                 let mut body = self.block(*body);
                 let binds = arm.binds.is_some();
@@ -3634,7 +3672,7 @@ impl<'a> Checker<'a> {
         if let Some((local, loop_var)) = found {
             if loop_var {
                 // (a part of a copy of an element that can be written says how)
-                let copy = self.copies.get(&local).filter(|copy| self.writing_part && self.types().writes(copy.address));
+                let copy = self.copies.get(&local).filter(|copy| self.writing_part && self.types().writable(copy.address));
                 let why = match copy {
                     Some(copy) => format!("a loop variable is a copy of the element: to change it in memory, {}", copy.write),
                     None => "a loop variable is read-only: copy it into a let to change it".to_string(),
@@ -3677,7 +3715,7 @@ impl<'a> Checker<'a> {
         let mut out = Vec::new();
         let mut after: super::check::Assigned = None;
         for branch in branches {
-            let arm = self.arm(&branch.cond, branch.at, "if let");
+            let arm = self.arm(&branch.cond, branch.at, "if let", branch.block);
             self.state = arm.when_true;
             let mut body = self.block(branch.block);
             self.end_arm(arm.binds, &mut body);
@@ -3755,6 +3793,7 @@ impl<'a> Checker<'a> {
         } else {
             self.defaulted(count, Taken::Bits32)
         };
+        let count = self.resolved_first(count, self.ast.expr(iter).span.start, "iterate over");
         let frame = self.frames.last_mut().unwrap();
         let (count_breaks, count_continues) = (frame.broke, frame.continued);
         frame.broke = false;
@@ -3782,12 +3821,8 @@ impl<'a> Checker<'a> {
         // A count is a number, or a bool, which is none
         let counts = !float && (self.types().is_number(ty) || ty == TyId::BOOL);
         let mut var_ty = None;
-        // (a range that is refused is still of its elements, and what else
-        // is refused counts, as far as the loop's variables go)
-        let of_refused = if ty == TyId::ERROR { self.refused_elements(iter) } else { None };
-        if let Some((elem, mutable)) = of_refused {
-            var_ty = Some(if value.by_ref { self.program.types.pointer(mutable, elem) } else { elem });
-        } else if ty == TyId::ERROR && !told {
+        // (what is refused counts, as far as the loop's variables go)
+        if ty == TyId::ERROR && !told {
             // (refused where it was declared: nothing is said of it here)
         } else if counts || ty == TyId::ERROR {
             if let Some(index) = index {
@@ -3867,7 +3902,7 @@ impl<'a> Checker<'a> {
         let frame = self.frames.pop().unwrap();
         self.end_scope();
         self.state = frame.breaks.into_iter().fold(entry, |state, at_break| self.join(state, Some(at_break)));
-        if var_ty == TyId::ERROR || of_refused.is_some() {
+        if var_ty == TyId::ERROR {
             return;
         }
         out.push(Stmt::For { var, count, body, breaks: frame.broke, count_breaks, count_continues });

@@ -19,6 +19,7 @@ use crate::syntax::ast::BinOp;
 use crate::wasm::{Export, ExportKind, Fault, Func, Global, Import, Instr, Memory, Module, Op, Site};
 
 mod memory;
+mod optionals;
 
 /// The function a false `assert` calls in a test build, with the offset of
 /// the assert in its source, before it traps.
@@ -205,7 +206,7 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
     if module.memory.is_none() {
         let address = |ty: TyId| {
             matches!(
-                program.types.kind(ty),
+                program.types.held(ty),
                 TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } | TyKind::Slice { .. }
             )
         };
@@ -242,8 +243,8 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
 }
 
 /// An `if` that is a value, whose first test holds a value before it
-/// tests it (`ExprKind::Held`): what holds the value, and beside it the
-/// `if` with the test alone.
+/// tests it (`ExprKind::Held`, `ExprKind::Bind`): what holds the value,
+/// and beside it the `if` with the test alone.
 fn held_first(instr: Instr) -> Instr {
     let apart = |cond: Instr| match cond {
         Instr::Seq(1, mut body) => {
@@ -493,6 +494,12 @@ struct FuncLower<'a> {
     /// Where the length of a slice that comes off the stack is asked,
     /// while its part is taken
     len_at: Option<u32>,
+    /// The range that a slice variable holds, by the variable, where only
+    /// loops read it (`set_to_range`), and whether a loop tests it
+    ranges: std::collections::HashMap<u32, (memory::RangeParts, bool)>,
+    /// In a branch of an `if let` whose range's parts are held in locals:
+    /// so are those of the ranges in it
+    holding: bool,
 }
 
 /// Bits and signedness of an integer type narrower than its register,
@@ -599,6 +606,8 @@ impl<'a> FuncLower<'a> {
             asserts: tests && func.test.is_some(),
             stored: None,
             len_at: None,
+            ranges: std::collections::HashMap::new(),
+            holding: false,
         }
     }
 
@@ -930,6 +939,7 @@ impl<'a> FuncLower<'a> {
         // The function being written is set aside for the body
         let func = replace(&mut self.func, callee);
         let was_locals = replace(&mut self.locals, locals);
+        let ranges = take(&mut self.ranges);
         let frames = take(&mut self.frames);
         let deferred = take(&mut self.deferred);
         let was_exit = self.exit.replace(exit);
@@ -954,6 +964,7 @@ impl<'a> FuncLower<'a> {
         self.depth -= 1;
         self.func = func;
         self.locals = was_locals;
+        self.ranges = ranges;
         self.frames = frames;
         self.deferred = deferred;
         let exit = replace(&mut self.exit, was_exit).expect("the block of the body put in");
@@ -996,7 +1007,7 @@ impl<'a> FuncLower<'a> {
     /// struct, a tuple, an array, a slice, or an enum of more registers
     /// than its tag.
     fn compound(&self, ty: TyId) -> bool {
-        match self.program.types.kind(ty) {
+        match self.program.types.held(ty) {
             TyKind::Tuple(_) | TyKind::Array { .. } | TyKind::Slice { .. } => true,
             TyKind::Enum(_) => self.program.types.count(ty) != 1,
             _ => false,
@@ -1114,14 +1125,9 @@ impl<'a> FuncLower<'a> {
             Instr::Block { result, .. } | Instr::Loop { result, .. } | Instr::If { result, .. } | Instr::Chain { result, .. } => {
                 result.len() == 1
             }
-            // (a body put in at a call: what sets its parameters and then
-            // is one expression. What takes its values from the stack on
-            // the way, as a `??` on a slice that a call gives, is taken
-            // from the stack itself.)
-            Instr::Seq(results, body) => {
-                let sets = |i: &Instr| matches!(i, Instr::LocalSet(..) | Instr::GlobalSet(..));
-                *results == 1 && matches!(body.as_slice(), [first @ .., one] if first.iter().all(sets) && self.one_value(one))
-            }
+            // (a body put in at a call is one expression, as the call is,
+            // whatever its statements are)
+            Instr::Seq(results, _) => *results == 1,
             // (several expressions are no one instruction for their value)
             Instr::Beside(_) => false,
             Instr::Call(number, _) => {
@@ -1391,6 +1397,7 @@ impl<'a> FuncLower<'a> {
             ExprKind::Part { .. } => self.part_values(e),
             // (a range is its address and its count, where nothing is kept for them)
             ExprKind::Range { .. } => self.range_values(e),
+            ExprKind::None => self.types_of(ty).iter().map(|_| Instr::I32Const(0)).collect(),
             ExprKind::Variant { index, parts, order } => self.variant(ty, *index, parts, order.as_deref()),
             ExprKind::Payload { of, variant, field } => self.payload(of, *variant, *field),
             // (a literal given its type is the literal)
@@ -1401,9 +1408,10 @@ impl<'a> FuncLower<'a> {
             ExprKind::Local(local) => self.locals[local.0 as usize].iter().map(|&slot| Instr::LocalGet(slot)).collect(),
             ExprKind::Global(global) => self.global_values(*global, ty, e.span.start),
             // One instruction leaves all of the value: a call, an `if`
+            ExprKind::If { .. } => self.range_values(e),
             ExprKind::Call(..)
-            | ExprKind::If { .. }
-            | ExprKind::Checked { .. }
+            | ExprKind::Coalesce { .. }
+            | ExprKind::Element { .. }
             | ExprKind::Promised { .. }
             | ExprKind::Error
             | ExprKind::AtFloat => self.single(e, false),
@@ -1429,6 +1437,8 @@ impl<'a> FuncLower<'a> {
             | ExprKind::Builtin(..)
             | ExprKind::Tag(_)
             | ExprKind::Held { .. }
+            | ExprKind::IsNone { .. }
+            | ExprKind::Bind { .. }
             | ExprKind::Size(_)
             | ExprKind::Known { .. } => self.single(e, false),
         }
@@ -1482,6 +1492,21 @@ impl<'a> FuncLower<'a> {
     fn global_values(&mut self, global: hir::GlobalId, ty: TyId, at: u32) -> Vec<Instr> {
         let start = self.known.globals[global.0 as usize];
         (start..start + self.program.types.count(ty) as u32).map(|n| self.global_get(n, at)).collect()
+    }
+
+    /// `let r = xs[a..b]`, `let r = xs[a..b] ?? ys`, where the statements
+    /// after it read no more of the slice than its elements.
+    #[inline(never)]
+    fn let_elements(&mut self, local: hir::LocalId, value: &Expr, reads: hir::Reads, out: &mut Vec<Instr>) {
+        let mut elements = self.elements_of(value);
+        out.append(&mut elements.setup);
+        match elements.range.take() {
+            Some(range) => self.set_to_range(local, &range, elements.pair, (reads, true, elements.tested), out),
+            None => {
+                let regs = Registers { global: false, ids: self.locals[local.0 as usize].clone() };
+                self.set_registers(&regs, elements.pair, out);
+            }
+        }
     }
 
     /// A block's statements, and its deferred calls where control falls
@@ -1548,14 +1573,20 @@ impl<'a> FuncLower<'a> {
         match stmt {
             Stmt::Set(target, value) | Stmt::Let(target, value) => {
                 let declares = matches!(stmt, Stmt::Let(..));
+                // (a slice that a `let` gives a range, or a fallback where
+                // it does not fit, and that nothing after reads whole)
+                if let (true, Place::Local(local)) = (declares, target.root) {
+                    let reads = self.func.locals[local.0 as usize].reads;
+                    if reads != hir::Reads::All {
+                        self.let_elements(local, value, reads, out);
+                        return;
+                    }
+                }
                 let regs = self.registers(target);
                 // (what a range keeps is kept first, and its two values set
-                // apart, where they go to globals or a `let` takes them
-                // for a variable that nothing after reads whole; any other
-                // local takes them off the stack)
-                let whole = matches!(value.kind, ExprKind::Range { .. })
-                    && matches!(target.root, Place::Local(local) if self.func.locals[local.0 as usize].reads == hir::Reads::All);
-                let apart = regs.global || declares && !whole;
+                // apart, where they go to globals; a local takes them off
+                // the stack)
+                let apart = regs.global || declares && !matches!(value.kind, ExprKind::Range { .. });
                 let mut value = self.values(value);
                 if let [Instr::Block { label, result, body }] = value.as_mut_slice() {
                     if label.is_empty() && result.len() == 2 && body.len() > 2 && regs.ids.len() == 2 && apart {
@@ -1591,7 +1622,7 @@ impl<'a> FuncLower<'a> {
                             // (a pointer to an array, for a slice: its length beside it)
                             _ => {
                                 if let (Some(len), TyKind::Slice { .. }) =
-                                    (self.program.types.pointed_len(from), self.program.types.kind(to))
+                                    (self.program.types.pointed_len(from), self.program.types.held(to))
                                 {
                                     out.push(Instr::I32Const(len as i32));
                                 }
@@ -1614,10 +1645,7 @@ impl<'a> FuncLower<'a> {
             // An element of data that an index proven in range picks is not
             // loaded where nothing takes it: no load of it can trap. Its
             // address is computed, for what that does.
-            Stmt::Expr(Expr { kind: ExprKind::At { address, .. }, .. }) if self.data_element(address) => {
-                let address = self.address(address);
-                effects_of(address, out);
-            }
+            Stmt::Expr(e) if self.discarded(e, false, out) => {}
             Stmt::Expr(e) if self.compound(e.ty()) => {
                 let value = self.values(e);
                 self.dropped(value, self.program.types.count(e.ty()) as usize, out);
@@ -1767,15 +1795,15 @@ impl<'a> FuncLower<'a> {
 
     /// `if`/`elif`/`else` as statements: an `elif` is an `if` in the `else`.
     fn if_chain(&mut self, branches: &[(Expr, Vec<Stmt>)], otherwise: &[Stmt]) -> Vec<Instr> {
-        let mut tests: Vec<Option<(Instr, Vec<Instr>)>> = branches.iter().map(|_| None).collect();
+        let mut arms: Vec<Option<optionals::Arm>> = branches.iter().map(|_| None).collect();
         let mut rest = Vec::new();
         for at in chain_order(branches.len()) {
             match at {
-                Some(i) => tests[i] = Some((self.kept(&branches[i].0), self.block(&branches[i].1))),
+                Some(i) => arms[i] = Some(self.arm(&branches[i].0, &mut |lower| lower.block(&branches[i].1))),
                 None => rest = self.block(otherwise),
             }
         }
-        self.test_chain(tests.into_iter().flatten().collect(), rest, Vec::new())
+        self.chain(arms.into_iter().flatten().collect(), rest, Vec::new())
     }
 
     /// Tests tried in turn, the first that holds giving its `then`, and
@@ -1894,6 +1922,11 @@ impl<'a> FuncLower<'a> {
             | ExprKind::And(..)
             | ExprKind::Or(..)
             | ExprKind::Convert(..)
+            | ExprKind::None
+            | ExprKind::IsNone { .. }
+            | ExprKind::Coalesce { .. }
+            | ExprKind::Element { .. }
+            | ExprKind::Bind { .. }
             | ExprKind::Promised { .. }
             | ExprKind::Call(..)
             | ExprKind::Builtin(..)
@@ -1909,7 +1942,6 @@ impl<'a> FuncLower<'a> {
             // (what is read of memory may be written by the body)
             ExprKind::At { .. }
             | ExprKind::Move { .. }
-            | ExprKind::Checked { .. }
             | ExprKind::Range { .. }
             | ExprKind::Offset { .. }
             | ExprKind::Data(_)
@@ -1995,10 +2027,14 @@ impl<'a> FuncLower<'a> {
             Binary(_, a, b) | ShrExact(a, b) | Compare(_, a, b) | And(a, b) | Or(a, b) | After(a, b) => expr(a) || expr(b),
             At { address: a, .. } | Offset { base: a, .. } => expr(a),
             Move { base, index, .. } => expr(base) || expr(index),
-            Checked { of, index, fallback, .. } => expr(of) || expr(index) || expr(fallback),
+            Element { of, index, .. } => expr(of) || expr(index),
+            Coalesce { of, fallback, .. } => expr(of) || expr(fallback),
+            IsNone { of, .. } => expr(of),
+            // (it sets the variable that it binds, too)
+            Bind { value, to } => to.is_some_and(|to| Place::Local(to) == place) || expr(value),
             Range { of, start, end, .. } => expr(of) || start.iter().chain(end.iter()).any(|bound| expr(bound)),
             Cell { stores, .. } => stores.iter().any(|(_, value)| expr(value)),
-            Error | AtFloat | Const(_) | Local(_) | Global(_) | Size(_) | Data(_) | Stored => false,
+            Error | AtFloat | Const(_) | None | Local(_) | Global(_) | Size(_) | Data(_) | Stored => false,
         }
     }
 
@@ -2063,12 +2099,12 @@ impl<'a> FuncLower<'a> {
                 (start..start + count as u32).map(|n| self.global_get(n, e.span.start)).collect()
             }
             _ => {
-                let value = self.values(of);
-                let types = self.types_of(of.ty());
                 // (the length of a slice that comes off the stack
                 // waits in a local named after where it is asked)
                 let len = matches!(&e.kind, ExprKind::Part { of: slice, index: 1 } if self.is_slice(slice.ty()));
-                self.len_at = len.then_some(e.span.start);
+                let value = if len && self.is_slice(of.ty()) { self.elements_of(of).pair() } else { self.values(of) };
+                let types = self.types_of(of.ty());
+                self.len_at = len.then_some(self.program.starts(e));
                 let selected = self.select_values(value, &types, first, count);
                 self.len_at = None;
                 selected
@@ -2135,6 +2171,11 @@ impl<'a> FuncLower<'a> {
             | ExprKind::Variant { .. }
             | ExprKind::Payload { .. } => (self.whole(e), true),
             ExprKind::Tag(of) => (self.tag(of), true),
+            ExprKind::None => (self.whole(e), true),
+            ExprKind::Coalesce { .. } => (self.coalesce(e), true),
+            ExprKind::Element { .. } => (self.element(e), true),
+            ExprKind::IsNone { of, there } => (self.is_none(of, *there), true),
+            ExprKind::Bind { .. } => unreachable!("an `if let` is a branch of an `if`"),
             ExprKind::Held { local, value, then } => (self.held(*local, value, then), true),
             ExprKind::Neg(a) => self.negated(a, ty),
             ExprKind::Complement(a) => self.complement(a, ty),
@@ -2151,10 +2192,7 @@ impl<'a> FuncLower<'a> {
             ExprKind::At { address, offset, .. } => (self.read(address, *offset, ty), true),
             ExprKind::Stored => (self.read_stored(ty), true),
             ExprKind::Move { base, index, size, back, picked } => (self.moved(base, index, *size, *back, *picked), true),
-            ExprKind::Checked { of, index, len, size, fallback, place } => {
-                (self.checked(e, of, index, *len, *size, fallback, *place), true)
-            }
-            ExprKind::Range { of, start, end, len, size } => (self.range(e, of, (start.as_deref(), end.as_deref()), *len, *size), true),
+            ExprKind::Range { tested, .. } => (self.range(e, *tested), true),
             ExprKind::Offset { base, offset } => (self.offset(base, *offset), true),
             ExprKind::Cell { data, stores } => (self.cell(*data, stores), true),
         }
@@ -2532,20 +2570,25 @@ impl<'a> FuncLower<'a> {
     #[inline(never)]
     fn if_value(&mut self, branches: &[(Expr, hir::Block)], otherwise: Option<&hir::Block>, result: Vec<ValType>) -> Instr {
         let gives = !result.is_empty();
-        let mut tests: Vec<Option<(Instr, Vec<Instr>)>> = branches.iter().map(|_| None).collect();
+        let count = result.len();
+        let mut arms: Vec<Option<optionals::Arm>> = branches.iter().map(|_| None).collect();
         let mut rest = Vec::new();
         for at in chain_order(branches.len()) {
             match at {
-                Some(i) => tests[i] = Some((self.kept(&branches[i].0), self.value_block(&branches[i].1, gives))),
+                Some(i) => arms[i] = Some(self.arm(&branches[i].0, &mut |lower| lower.value_block(&branches[i].1, gives))),
                 None => rest = otherwise.map_or(Vec::new(), |block| self.value_block(block, gives)),
             }
         }
-        let mut chain = self.test_chain(tests.into_iter().flatten().collect(), rest, result);
-        debug_assert!(chain.len() == 1, "a chain with a test is one instruction");
+        let mut chain = self.chain(arms.into_iter().flatten().collect(), rest, result);
+        // (a first branch that is always taken is its statements and its
+        // value, with no `if`)
+        if chain.len() != 1 {
+            return if self.split(&chain, count) { Instr::Seq(count as u32, chain) } else { Instr::Beside(chain) };
+        }
         let value = chain.pop().unwrap();
         // (what its first test holds is written before it)
         match branches.first() {
-            Some((cond, _)) if matches!(written(cond).kind, ExprKind::Held { .. }) => held_first(value),
+            Some((cond, _)) if matches!(written(cond).kind, ExprKind::Held { .. } | ExprKind::Bind { .. }) => held_first(value),
             _ => value,
         }
     }
