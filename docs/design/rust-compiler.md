@@ -393,6 +393,56 @@ More kinds of program are accepted here and refused by the TypeScript compiler, 
 
 The fuzzer also lists what is refused here and accepted by the TypeScript compiler (`refused here alone`). One kind is known: a nested function that indexes with a sum of a captured variable and itself, `buf[x + x]` after `return when x + x >= 12`.
 
+### Generics
+
+A plan: nothing of this section is built yet.
+
+**What is asked for** (reference 8, `spec/generics.md`). A function with comptime parameters is compiled once for each set of types, numbers and functions it is called with, to the bytes of the same function written by hand. It is checked once, where it is declared, for every type of a parameter's class. What depends on a number is the declaration's error only where no number makes it right, and else each instance's (`..., in third(n = 2)`).
+
+Some of what the TypeScript compiler does comes from how it was built, and is left behind: the copy of the tree at private offsets, with its limits of 2^24 instances and 256 MiB of source (8.4); moving an instance's literals into place afterwards; taking back what a look recorded; remembering looks at a call; and in the declaration's check the two sample numbers, the global `granted`, `reach.ts`, which guesses from the syntax what the samples touch, and the second and third look.
+
+**An instance is a check of the same syntax in a scope that has its arguments.** Nothing is copied. `T` names a type in the function's outermost scope, `n` a typed constant (the node that `8:u32` makes), and a comptime function the `FuncId` it was given, as a nested function's name does today. From there the body is any function's, so the same bytes follow by construction. The typed tree needs nothing for it. The checker has three things to mend first:
+
+- Tables about one body that live as long as the module, keyed by a place in the source (`seen`, `repeat_times`, `stores`, `laid_types`, `met_first`, `own_types`, `branch_types`, `measured`, `shorthand`), become one value that `begin_function` makes new.
+- `cells`, the literals laid out, are keyed by place. The instance joins the key, and each body's turns are kept as a block, so that an instance's literals and code stand in the generic's place, in the order of the instances' names.
+- Types that name themselves are one by `Types::same` and not by id, so an instance is found by `plain` ids, and by `same` where a type is knotted.
+
+A call reads each argument once, against the parameter's type with holes where `T` is. The rule for the members of a set (`agree_types`) fills the holes, and each argument meets the finished type. Instances are checked from a queue, after the module's own bodies, level by level.
+
+**The declaration's check** is one more check of the body, with its parameters unknown. It lays nothing out, and its typed tree is dropped, so no code rests on it. A mistake in it can refuse a right program, or leave an error to the instances. The first is the one to guard against. Types and numbers are asked in opposite ways:
+
+- *A type has to be right for every type of its class.* `T` is a type of its own (`TyKind::Param`), held as one register with no facts. A constant or a conversion is asked of each type of the class by the ordinary rule, and the first refusal is the error. A comptime function is as opaque.
+- *A number has to be right for some number.* A length, a bound, a size or a constant is a `Count`: known, or an amount (after `amounts.ts`): the least, the most, and a sum over the parameters, interned, so that `n + 1` is one amount wherever it is written. `sizeof(T)` is one too. Comparing two gives an `Answer`: `Yes`, `No`, or `Some`, for some numbers.
+
+An `Answer` is no `bool`, so each of the about 200 places in `sema` that read a length, a bound or a size has to say what it does with `Some`: a new check that forgets to does not compile. There are two rules. **An error is said only of a `No`.** And **where `Some` decides between two ways to go on, it takes the one on which more is known**: a division by `n` ends its path, a loop over `n` runs, a sum that wraps only for some `n` keeps its bound. Where neither knows more the type says so: `&s[n]` is a pointer that may be an optional or not, and is taken for either.
+
+**On the range proofs.** `at_most` stays the one answer. It has no negation: it holds where one bound known of `a` is at most one known of `b`. So if each comparison of two numbers is answered for some number, the whole is, and a `No` is a `No` for every number. The relation between types (`Types::holds`) is built the same way. What changes:
+
+- The numbers of `Side`, `Facts::most` and `Facts::least` are `Count`s. In a `Sum`, `n` is a value that nothing writes and that is given its amount, as a variable is given a number today (`Sums::given`).
+- A number may make two names one: with `n` 2, `p[n]` is `p[2]`, `x + n` is `x + 2`, and a write of `v[n]` leaves `v[0]` alone. There an instance knows more than its declaration, and it is the one way left that I know of to refuse a right program. So a fact is looked up under each sum, read or element whose distance from the one asked may be 0 (`Sums::alike`), and an element may still be what it was before a write at an unknown index.
+- Claims need nothing: they are made of instances alone, whose numbers are known.
+
+What the types do not catch is `==` between two type ids, in some twenty places, each gone through by hand. So there is a test that needs no other compiler: every function of the spec, the reference and `examples/` that compiles, with a constant of it made a parameter `n`, has to be accepted where it is declared, and its instance has to be the original's bytes.
+
+**The order**, with the cases each step turns on. Of the 456 that wait on this branch, 323 need generics or function types.
+
+| Step | Compile | Errors | Cases |
+|---|---|---|---|
+| 1. Type parameters: classes, calls written, inferred and as methods, the instances, `Count` and `Answer` for `sizeof(T)` | 37 | 73 | 110 |
+| 2. Comptime function parameters, and function types | 11 | 26 | 37 |
+| 3. Generic types, also set apart by functions and inside themselves | 24 | 33 | 57 |
+| 4. Numbers: the instances, with each unknown answered `Some`; then the amounts and `alike`, for the declaration's errors; the test above | 32 | 47 | 79 |
+
+The other 40 need a later milestone too: 27 an export that takes an address, the rest imports, `u128` or a mix. Step 4 may stop anywhere and be right: what is not worked out yet is `Some`, and an instance says the error.
+
+**The first pull request** is steps 1 to 3, 204 cases, with `comptime n: u32` still unsupported. Generics across modules (8.8) wait for milestone 7, and what the editor shows of a generic for milestone 9.
+
+**To decide:**
+
+1. The limits of 2^24 instances and 256 MiB go from the reference, as an entry of [`ts-isms.md`](ts-isms.md). The 64 levels and the 1000 instances from one call stay.
+2. `&s[n]` as a third state of the type, where the TypeScript compiler looks a second time. It costs a case wherever an optional is read.
+3. What the reference has the declaration leave to the instances (`n / 2` beside `n`, an element that a number picks) stays, also where more could be said here.
+
 ### What is not supported yet
 
 `Diagnostic` has three severities: an error, a warning, and `Unsupported`. A program with an `Unsupported` diagnostic builds no module. A check that a later milestone decides is `Unsupported` where it would otherwise be an error the TypeScript compiler does not give: a comparison of two slices, for one.
