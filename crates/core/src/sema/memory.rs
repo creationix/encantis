@@ -785,7 +785,7 @@ impl<'a> Checker<'a> {
 
     /// The bytes of a string literal, seen through parentheses and a type
     /// written on it.
-    fn string_bytes(&self, e: ExprId) -> Option<&'a [u8]> {
+    pub(super) fn string_bytes(&self, e: ExprId) -> Option<&'a [u8]> {
         let ast = self.ast;
         let mut inner = self.ungrouped(e);
         while let ast::ExprKind::Annotation { expr, .. } = &ast.expr(inner).kind {
@@ -2914,10 +2914,85 @@ impl<'a> Checker<'a> {
         Expr { kind, ty: is(pointer), span }
     }
 
+    /// The bytes of a string literal, where the value is one written here.
+    fn written_string(&self, value: &Expr) -> Option<Vec<u8>> {
+        match &value.kind {
+            ExprKind::Data(id) if self.program.data[id.0 as usize].name.is_none() => self.strings.get(id).cloned(),
+            _ => None,
+        }
+    }
+
+    /// Whether the value is a literal laid out where it is written, which
+    /// would take its elements' type from the other side of a comparison.
+    fn open_literal(&self, value: &Expr, other: &Ty) -> bool {
+        let (ExprKind::Data(id) | ExprKind::Cell { data: id, .. }) = &value.kind else { return false };
+        if self.program.data[id.0 as usize].name.is_some() {
+            return false;
+        }
+        // (a string is bytes already, where the other side is of bytes)
+        let types = self.types();
+        let mut elem = match other {
+            Ty::Is(other) => match *types.kind(*other) {
+                TyKind::Pointer { to, .. } | TyKind::Many { to, .. } => to,
+                TyKind::Slice { of, .. } => of,
+                TyKind::Terminated { elem } => elem,
+                _ => return false,
+            },
+            Ty::Lit(_) => return false,
+        };
+        while let TyKind::Array { elem: inner, .. } = *types.kind(elem) {
+            elem = inner;
+        }
+        !(self.strings.contains_key(id) && types.int(elem).is_some_and(|(bits, _)| bits == 8))
+    }
+
     /// An operator with an address among its operands. The operands
     /// back where neither is one.
     pub fn pointer_operands(&mut self, op: ast::BinOp, a: Expr, b: Expr, span: Span) -> Result<Expr, Box<(Expr, Expr)>> {
         let pointer = |ty: &Ty| matches!(ty, Ty::Is(ty) if self.types().is_pointer(*ty));
+        // A string is bytes in memory, never a character: next to a number
+        // its value would be its address
+        let lone = match (self.written_string(&a), self.written_string(&b)) {
+            (Some(bytes), None) if !pointer(&b.ty) => Some((bytes, true)),
+            (None, Some(bytes)) if !pointer(&a.ty) => Some((bytes, false)),
+            _ => None,
+        };
+        // ...and a single-quoted literal is a codepoint, never a string:
+        // compared with an address it would be taken for one
+        let quoted = |checker: &Self, value: &Expr| -> Option<u32> {
+            let text = value.span.text(checker.source).trim_start_matches(['(', ' ']);
+            match (text.starts_with('\''), value.number()) {
+                (true, Some(Const::Int(n))) => u32::try_from(n).ok(),
+                _ => None,
+            }
+        };
+        let codepoint = match (op.is_comparison(), pointer(&a.ty), pointer(&b.ty)) {
+            (true, _, true) => quoted(self, &a).map(|codepoint| (codepoint, true)),
+            (true, true, _) => quoted(self, &b).map(|codepoint| (codepoint, false)),
+            _ => None,
+        };
+        if let Some((codepoint, left)) = codepoint {
+            let (single, double) = (spell_codepoint(codepoint, '\''), spell_codepoint(codepoint, '"'));
+            let (shown_a, shown_b) = (self.show_ty(&a.ty), self.show_ty(&b.ty));
+            let (shown_a, shown_b) = if left { (single, shown_b) } else { (shown_a, single) };
+            self.error(
+                span.start,
+                format!(
+                    "'{}' cannot be applied to {shown_a} and {shown_b} — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ({double})",
+                    op.text()
+                ),
+            );
+            return Ok(Expr { kind: ExprKind::Error, ty: is(TyId::BOOL), span });
+        }
+        if let Some((bytes, left)) = lone {
+            let text = if self.compounding { format!("{}=", op.text()) } else { op.text().to_string() };
+            let (shown_a, shown_b) = (self.show_ty(&a.ty), self.show_ty(&b.ty));
+            let (shown_a, shown_b) = if left { ("a string".to_string(), shown_b) } else { (shown_a, "a string".to_string()) };
+            let told = not_a_character(&bytes);
+            self.error(span.start, format!("'{text}' cannot be applied to {shown_a} and {shown_b} — {told}"));
+            let ty = if op.is_comparison() { TyId::BOOL } else { TyId::ERROR };
+            return Ok(Expr { kind: ExprKind::Error, ty: is(ty), span });
+        }
         if !pointer(&a.ty) && !pointer(&b.ty) {
             return Err(Box::new((a, b)));
         }
@@ -3032,25 +3107,53 @@ impl<'a> Checker<'a> {
         let pointer = |ty: &Ty| matches!(ty, Ty::Is(ty) if self.types().is_pointer(*ty));
         let comparison = op.is_comparison();
         if comparison {
-            if let (Ty::Is(x), Ty::Is(y)) = (&a.ty, &b.ty) {
-                let (x, y) = (*x, *y);
-                let types = self.types();
-                if types.is_address(x) && types.is_address(y) {
-                    // (pointers that differ in what they write compare)
-                    if types.same(types.unwritable(x), types.unwritable(y)) {
-                        return Expr { kind: ExprKind::Compare(op, Box::new(a), Box::new(b)), ty: is(TyId::BOOL), span };
-                    }
-                    let (pa, pb) = (a.span.text(self.source), b.span.text(self.source));
-                    self.error(
-                        span.start,
-                        format!(
-                            "'{text}' cannot be applied to {left} and {right}: pointers of two types compare as numbers, ({pa} as u32) {text} ({pb} as u32)"
-                        ),
-                    );
-                    return Expr::error(span);
-                }
+            // A pointer compares with a pointer of its own type alone, by
+            // its address: `==` and `!=` for any, and the order of the
+            // addresses for a many-pointer. A slice compares for equality
+            // only, with a slice of its type (reference 4.4).
+            let types = self.types();
+            let side = |ty: &Ty| match ty {
+                Ty::Is(ty) if types.is_address(*ty) => Some((*ty, false)),
+                Ty::Is(ty) if types.is_pointer(*ty) => Some((*ty, true)),
+                _ => None,
+            };
+            let (x, y) = (side(&a.ty), side(&b.ty));
+            let no = format!("'{text}' cannot be applied to {left} and {right}");
+            let equality = matches!(op, ast::BinOp::Eq | ast::BinOp::Ne);
+            let slice = |side: Option<(TyId, bool)>| side.is_some_and(|(_, slice)| slice);
+            let many = |side: Option<(TyId, bool)>| side.is_some_and(|(ty, _)| matches!(types.kind(ty), TyKind::Many { .. }));
+            let same = match (x, y) {
+                (Some((x, _)), Some((y, _))) => types.same(types.unwritable(x), types.unwritable(y)),
+                _ => false,
+            };
+            // (a literal laid out here would take its type from the other side)
+            if !same && (self.open_literal(&a, &b.ty) || self.open_literal(&b, &a.ty)) {
+                self.unsupported(span, "a comparison with a literal in memory, which takes its type from the other side");
+                return Expr::error(span);
             }
-            self.unsupported(span, "this comparison of a pointer");
+            let message = if slice(x) || slice(y) {
+                if !equality {
+                    Some(format!("{no}: a slice compares with == and != only"))
+                } else if x.is_some() && y.is_some() && slice(x) != slice(y) {
+                    Some(format!("{no}: a pointer is no slice: compare p[..] {text} s"))
+                } else if same {
+                    None
+                } else {
+                    Some(no)
+                }
+            } else if x.is_none() || y.is_none() {
+                Some(format!("{no}: a pointer compares with a pointer of its type: compare addresses as numbers, (p as u32) {text} n"))
+            } else if !equality && !(many(x) && many(y)) {
+                Some(format!("{no}: only a many-pointer ([*]T) is ordered: compare addresses as numbers, (p as u32) {text} (q as u32)"))
+            } else if same {
+                return Expr { kind: ExprKind::Compare(op, Box::new(a), Box::new(b)), ty: is(TyId::BOOL), span };
+            } else {
+                Some(format!("{no}: pointers of two types compare as numbers, (p as u32) {text} (q as u32)"))
+            };
+            match message {
+                Some(message) => self.error(span.start, message),
+                None => self.unsupported(span, "a comparison of slices"),
+            }
             return Expr::error(span);
         }
         let a_ty = match a.ty {
@@ -3425,4 +3528,44 @@ impl<'a> Checker<'a> {
             _ => None,
         }
     }
+}
+
+/// What a string that meets a number is told: how the character it looks
+/// like is written, or its byte as a number.
+pub(super) fn not_a_character(bytes: &[u8]) -> String {
+    let one = std::str::from_utf8(bytes).ok().and_then(|text| {
+        let mut chars = text.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) => Some(c),
+            _ => None,
+        }
+    });
+    match one {
+        Some(c) => {
+            let spelled = spell_codepoint(c as u32, '\'');
+            format!("a string is bytes in memory, not a character: a character is written in single quotes ({spelled})")
+        }
+        None if bytes.len() == 1 => format!("a string is bytes in memory, not a character; write its byte as a number ({})", bytes[0]),
+        None => "a string is bytes in memory, not a character".to_string(),
+    }
+}
+
+/// A codepoint as a literal writes it, between the quotes given and
+/// escaped where it has to be.
+pub(super) fn spell_codepoint(codepoint: u32, quote: char) -> String {
+    let mut out = String::from(quote);
+    match char::from_u32(codepoint) {
+        Some(c) if c == quote || c == '\\' => {
+            out.push('\\');
+            out.push(c);
+        }
+        Some('\n') => out.push_str("\\n"),
+        Some('\t') => out.push_str("\\t"),
+        Some('\r') => out.push_str("\\r"),
+        Some(c) if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\x{:02x}", c as u32)),
+        Some(c) => out.push(c),
+        None => {}
+    }
+    out.push(quote);
+    out
 }

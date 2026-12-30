@@ -2036,6 +2036,15 @@ impl<'a> Checker<'a> {
         let expr = match declared {
             // (an address or a slice takes a literal that is laid out for it)
             Some(ty) if self.types().is_pointer(ty) => self.check_to(value, ty, ""),
+            Some(ty) if self.string_bytes(value).is_some() && self.types().int(ty).is_some() => {
+                match self.string_as_number(value, ty, "") {
+                    Some(refused) => hir::Expr::error(refused.span),
+                    None => {
+                        let value = self.infer(value);
+                        self.coerce(value, ty, "")
+                    }
+                }
+            }
             Some(ty) => {
                 // (a struct type written gives the literals of a set their layout)
                 let layout = self.is_compound(ty).then_some(ty);

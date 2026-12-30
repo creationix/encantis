@@ -7884,4 +7884,264 @@ cannot cast u8 to bool: compare it instead (a != 0)
 & requires a literal, a value in memory, or an element of an array, slice or many-pointer
 ```
 
+## What a pointer compares with
+
+A pointer compares with a pointer of its own type alone, by its address: `==` and `!=` for any, and the order of the addresses for two many-pointers. One that writes compares with one that does not. Two of other types, and a pointer with a number, compare as numbers, which the message shows how to write. Only a many-pointer is ordered: `<` on two plain pointers, two pointers to arrays or two terminated arrays is refused, even of one type. A slice compares with `==` and `!=` only, with a slice of its type, and a pointer is no slice.
+
+```ents
+func f(p: *u8, q: *u16) -> bool => p < q
+```
+
+```errors
+'<' cannot be applied to *u8 and *u16: only a many-pointer ([*]T) is ordered: compare addresses as numbers, (p as u32) < (q as u32)
+```
+
+```ents
+func f(p: *u8, q: *u8) -> bool => p < q
+```
+
+```errors
+'<' cannot be applied to *u8 and *u8: only a many-pointer ([*]T) is ordered: compare addresses as numbers, (p as u32) < (q as u32)
+```
+
+```ents
+func f(p: [*]u8, q: [*]u16) -> bool => p < q
+```
+
+```errors
+'<' cannot be applied to [*]u8 and [*]u16: pointers of two types compare as numbers, (p as u32) < (q as u32)
+```
+
+```ents
+func f(p: [*]u8, q: [*]u16) -> bool => p == q
+```
+
+```errors
+'==' cannot be applied to [*]u8 and [*]u16: pointers of two types compare as numbers, (p as u32) == (q as u32)
+```
+
+```ents
+func f(p: *u8, q: *u16) -> bool => p != q
+```
+
+```errors
+'!=' cannot be applied to *u8 and *u16: pointers of two types compare as numbers, (p as u32) != (q as u32)
+```
+
+```ents
+func f(p: *u8, q: [*]u8) -> bool => p >= q
+```
+
+```errors
+'>=' cannot be applied to *u8 and [*]u8: only a many-pointer ([*]T) is ordered: compare addresses as numbers, (p as u32) >= (q as u32)
+```
+
+```ents
+func f(p: *[4]u8, q: *[4]u8) -> bool => p <= q
+```
+
+```errors
+'<=' cannot be applied to *[4]u8 and *[4]u8: only a many-pointer ([*]T) is ordered: compare addresses as numbers, (p as u32) <= (q as u32)
+```
+
+```ents
+func f(p: []u8, q: []u8) -> bool => p < q
+```
+
+```errors
+'<' cannot be applied to []u8 and []u8: a slice compares with == and != only
+```
+
+```ents
+func f(p: *u8, q: u32) -> bool => p == q
+```
+
+```errors
+'==' cannot be applied to *u8 and u32: a pointer compares with a pointer of its type: compare addresses as numbers, (p as u32) == n
+```
+
+```ents
+func f(p: *u8) -> bool => p == 0
+```
+
+```errors
+'==' cannot be applied to *u8 and int(0): a pointer compares with a pointer of its type: compare addresses as numbers, (p as u32) == n
+```
+
+```ents
+func f(p: [*]u8, q: u32) -> bool => p > q
+```
+
+```errors
+'>' cannot be applied to [*]u8 and u32: a pointer compares with a pointer of its type: compare addresses as numbers, (p as u32) > n
+```
+
+```ents
+func f(p: *[!]u8, q: *[!]u8) -> bool => p < q || p == q
+```
+
+```errors
+'<' cannot be applied to *[!]u8 and *[!]u8: only a many-pointer ([*]T) is ordered: compare addresses as numbers, (p as u32) < (q as u32)
+```
+
+```ents
+func f(p: *mut u8, q: *u8) -> bool => p == q
+```
+
+```ents
+func f(p: [*]mut u8, q: [*]u8) -> bool => p > q
+```
+
+```ents
+func f(p: []u8, q: *[2]u8) -> bool => p == q
+```
+
+```errors
+'==' cannot be applied to []u8 and *[2]u8: a pointer is no slice: compare p[..] == s
+```
+
+```ents
+func f(a: *u8, b: *u16, c: [*]u8, n: u32) -> bool => a < b || a == n || c > n || a <= a
+```
+
+```errors
+'<' cannot be applied to *u8 and *u16: only a many-pointer ([*]T) is ordered: compare addresses as numbers, (p as u32) < (q as u32)
+'==' cannot be applied to *u8 and u32: a pointer compares with a pointer of its type: compare addresses as numbers, (p as u32) == n
+'>' cannot be applied to [*]u8 and u32: a pointer compares with a pointer of its type: compare addresses as numbers, (p as u32) > n
+'<=' cannot be applied to *u8 and *u8: only a many-pointer ([*]T) is ordered: compare addresses as numbers, (p as u32) <= (q as u32)
+```
+
+```ents
+func f(s: []u8, t: []u16, n: u32) -> bool => s == t || s == n || s == 0 || s < n
+```
+
+```errors
+'==' cannot be applied to []u8 and []u16
+'==' cannot be applied to []u8 and u32
+'==' cannot be applied to []u8 and int(0)
+'<' cannot be applied to []u8 and u32: a slice compares with == and != only
+```
+
+```ents
+func f(p: *u8, x: f32) -> bool => p == x || p == true || p < 1.5 || 0 == p
+```
+
+```errors
+'==' cannot be applied to *u8 and f32: a pointer compares with a pointer of its type: compare addresses as numbers, (p as u32) == n
+'==' cannot be applied to *u8 and bool: a pointer compares with a pointer of its type: compare addresses as numbers, (p as u32) == n
+'<' cannot be applied to *u8 and float(1.5): a pointer compares with a pointer of its type: compare addresses as numbers, (p as u32) < n
+'==' cannot be applied to int(0) and *u8: a pointer compares with a pointer of its type: compare addresses as numbers, (p as u32) == n
+```
+
+```ents
+func f(p: [*]u8, q: [*]mut u8, r: *[!]u8) -> bool => p < q && q >= p && p != q && r == r
+```
+
+```ents
+func f(p: *(u8, u8), q: *(u8, u8)) -> bool => p == q && p.0 == q.0
+```
+
+## A string next to a number
+
+A string is bytes in memory, never a character: next to a number its value would be its address. An operator with a string literal on one side and what is no address on the other is refused as that, and so is a string of one character, or of one byte, given to a place of an integer type: the message shows the character in single quotes, or the byte as a number. A single-quoted literal is a codepoint, never a string: compared with an address it is refused the same way round. An element of a literal is not told so.
+
+```ents
+func f(c: u8, d: u32) -> bool => c == "a" || "ab" == d || c < "\n" || d != "é"
+```
+
+```errors
+'==' cannot be applied to u8 and a string — a string is bytes in memory, not a character: a character is written in single quotes ('a')
+'==' cannot be applied to a string and u32 — a string is bytes in memory, not a character
+'<' cannot be applied to u8 and a string — a string is bytes in memory, not a character: a character is written in single quotes ('\n')
+'!=' cannot be applied to u32 and a string — a string is bytes in memory, not a character: a character is written in single quotes ('é')
+```
+
+```ents
+func f(c: u8, x: f32) -> u32 => c + "a" + 1
+```
+
+```errors
+'+' cannot be applied to u8 and a string — a string is bytes in memory, not a character: a character is written in single quotes ('a')
+```
+
+```ents
+func f(c: bool) -> bool => c == "a" || "a" == "b"
+```
+
+```errors
+'==' cannot be applied to bool and a string — a string is bytes in memory, not a character: a character is written in single quotes ('a')
+```
+
+```ents
+func f(c: u8) -> u8 { let d: u8 = c
+  d += "a"
+  return d << "a" }
+```
+
+```errors
+cannot assign *[1]u8 to u8 — a string is bytes in memory, not a character: a character is written in single quotes ('a')
+'<<' cannot be applied to u8 and a string — a string is bytes in memory, not a character: a character is written in single quotes ('a')
+```
+
+```ents
+func g(c: u8, d: i64) -> u8 => c
+func f(c: u8) -> u8 { let d: u8 = "a"
+  let e: u32 = "ab"
+  let h: u16 = "é"
+  let i: i8 = x"ff"
+  let j: f32 = "a"
+  let k: bool = "a"
+  global_c = "\n"
+  return g("a", "'") + g(1, "ab") }
+global global_c: u8 = "z"
+```
+
+```errors
+cannot assign *[1]u8 to u8 — a string is bytes in memory, not a character: a character is written in single quotes ('z')
+cannot assign *[1]u8 to u8 — a string is bytes in memory, not a character: a character is written in single quotes ('a')
+cannot assign *[2]u8 to u32
+cannot assign *[2]u8 to u16 — a string is bytes in memory, not a character: a character is written in single quotes ('é')
+cannot assign *[1]u8 to i8 — a string is bytes in memory, not a character; write its byte as a number (255)
+cannot assign *[1]u8 to f32
+cannot assign *[1]u8 to bool
+cannot assign *[1]u8 to u8 — a string is bytes in memory, not a character: a character is written in single quotes ('\n')
+argument 1: cannot assign *[1]u8 to u8 — a string is bytes in memory, not a character: a character is written in single quotes ('a')
+argument 2: cannot assign *[1]u8 to i64 — a string is bytes in memory, not a character: a character is written in single quotes ('\'')
+argument 2: cannot assign *[2]u8 to i64
+```
+
+```ents
+type S = (a: u8, b: u32)
+func f() -> S => S("a", b: "b")
+func g() -> [2]u8 => ["a", "b"]
+func h() -> (u8, u8) => ("a", 2)
+```
+
+```errors
+field a: cannot assign *[1]u8 to u8 — a string is bytes in memory, not a character: a character is written in single quotes ('a')
+field b: cannot assign *[1]u8 to u32 — a string is bytes in memory, not a character: a character is written in single quotes ('b')
+cannot assign *[1]u8 to u8
+cannot assign *[1]u8 to u8
+```
+
+```ents
+func f(p: *[1]u8, s: []u8, q: [*]u8) -> bool => p == 'a' || 'b' != s || q < ('c') || p == '\n' || s == '"'
+```
+
+```errors
+'==' cannot be applied to *[1]u8 and 'a' — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("a")
+'!=' cannot be applied to 'b' and []u8 — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("b")
+'<' cannot be applied to [*]u8 and 'c' — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("c")
+'==' cannot be applied to *[1]u8 and '\n' — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("\n")
+'==' cannot be applied to []u8 and '"' — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("\"")
+```
+
+```ents
+func f(p: *[1]u8, c: u8) -> bool => c == 'a' || p.* == ['a']
+```
+
+```errors
+'==' cannot be applied to [1]u8 and [1]int(97)
+```
+
 <!-- spec:end -->

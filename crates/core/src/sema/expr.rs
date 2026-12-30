@@ -57,6 +57,10 @@ impl<'a> Checker<'a> {
         if let Some(refused) = self.string_as_bools(e, want, prefix) {
             return refused;
         }
+        // A string is bytes in memory: no character, and no number
+        if let Some(refused) = self.string_as_number(e, want, prefix) {
+            return refused;
+        }
         // A single-quoted literal is a codepoint: no string, and no address
         if let Some(refused) = self.codepoint_as_address(e, want, prefix) {
             return refused;
@@ -103,6 +107,23 @@ impl<'a> Checker<'a> {
         self.slice_of(ptr, 0, want, span)
     }
 
+    /// A string of one character, or of one byte, given to an integer: it
+    /// is bytes in memory, and the message says how the character it
+    /// looks like is written.
+    pub(super) fn string_as_number(&mut self, e: ExprId, want: TyId, prefix: &str) -> Option<Expr> {
+        self.types().int(want)?;
+        let bytes = self.string_bytes(e)?;
+        let one = std::str::from_utf8(bytes).is_ok_and(|text| text.chars().count() == 1);
+        if bytes.len() != 1 && !one {
+            return None;
+        }
+        let span = self.ast.expr(e).span;
+        let value = self.infer(e);
+        let (have, to, told) = (self.show_ty(&value.ty), self.show(want), super::memory::not_a_character(bytes));
+        self.error(span.start, format!("{prefix}cannot assign {have} to {to} — {told}"));
+        Some(Expr { kind: ExprKind::Error, ty: is(want), span })
+    }
+
     /// A single-quoted literal given where an address or a slice is
     /// wanted: it is a codepoint, and the error says how a string is
     /// written.
@@ -116,23 +137,7 @@ impl<'a> Checker<'a> {
             inner = self.ungrouped(*expr);
         }
         let ast::ExprKind::Codepoint(codepoint) = &ast.expr(inner).kind else { return None };
-        let spelled = |quote: char| {
-            let mut out = String::from(quote);
-            match char::from_u32(*codepoint) {
-                Some(c) if c == quote || c == '\\' => {
-                    out.push('\\');
-                    out.push(c);
-                }
-                Some('\n') => out.push_str("\\n"),
-                Some('\t') => out.push_str("\\t"),
-                Some('\r') => out.push_str("\\r"),
-                Some(c) if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\x{:02x}", c as u32)),
-                Some(c) => out.push(c),
-                None => {}
-            }
-            out.push(quote);
-            out
-        };
+        let spelled = |quote: char| super::memory::spell_codepoint(*codepoint, quote);
         let span = ast.expr(e).span;
         let (single, double, to) = (spelled('\''), spelled('"'), self.show(want));
         self.error(
@@ -1716,6 +1721,9 @@ impl<'a> Checker<'a> {
             }
         }
         // (the value is given to the variable's type, as in `x = x op e`)
+        if !matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Rotl | BinOp::Rotr) && self.string_as_number(value, ty, "").is_some() {
+            return Expr::error(span);
+        }
         let float = self.types().is_float(ty).then_some(ty);
         let float_to = std::mem::replace(&mut self.float_to, float);
         let value = self.infer(value);
