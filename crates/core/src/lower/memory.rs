@@ -4,7 +4,7 @@
 
 use super::optionals::Elements;
 use super::*;
-use crate::wasm::{BulkOp, MemOp};
+use crate::wasm::{BulkOp, MemOp, Said};
 
 /// The most parts of a value that loads and stores move from one place in
 /// memory to another, or store as one byte over and over: from six on, one
@@ -150,7 +150,7 @@ pub(super) fn commutes(first: &Instr, second: &[Instr]) -> bool {
 /// Whether `code` can change what `read` gives, as far as that is locals
 /// and globals: by setting one it reads, or, where it reads a global, by a
 /// call.
-fn alters(code: &[Instr], read: &Instr) -> bool {
+pub(super) fn alters(code: &[Instr], read: &Instr) -> bool {
     if sets_local_of(code, read) {
         return true;
     }
@@ -227,7 +227,8 @@ fn address_of(base: Instr, offset: u32) -> Instr {
 pub(super) struct RangeParts {
     /// What is computed first, in order
     pub setup: Vec<Instr>,
-    /// The address of what it is a range of, and its length where it has one
+    /// The address of what it is a range of, and its length: none for a
+    /// many-pointer
     pub ptr: Instr,
     pub len: Option<Instr>,
     pub start: Instr,
@@ -253,18 +254,25 @@ impl RangeParts {
         }
     }
 
-    /// Whether its start is at most its end, and its end at most the
-    /// length, with no test of what holds for any value: a start of 0, an
-    /// end that is the length.
+    /// The test that it fits, `start <= end <= length`, without what holds
+    /// of any value: a start of 0, and an end that is the length. None
+    /// where nothing is left of it.
+    pub(super) fn test(&self) -> Option<Instr> {
+        let holds = self.ordered().map(|(_, low, high)| Instr::op2(Op::I32LeU, low, high));
+        holds.reduce(|a, b| Instr::op2(Op::I32And, a, b))
+    }
+
+    /// The same as a value.
     pub(super) fn fits(&self) -> Instr {
-        let mut tests = Vec::new();
-        if self.known_start != Some(0) {
-            tests.push(Instr::op2(Op::I32LeU, self.start.clone(), self.end.clone()));
-        }
-        if let Some(len) = self.len.as_ref().filter(|len| !same_code(len, &self.end)) {
-            tests.push(Instr::op2(Op::I32LeU, self.end.clone(), len.clone()));
-        }
-        tests.into_iter().reduce(|a, b| Instr::op2(Op::I32And, a, b)).unwrap_or(Instr::I32Const(1))
+        self.test().unwrap_or(Instr::I32Const(1))
+    }
+
+    /// What that is made of: each a number that is at most another.
+    pub(super) fn ordered(&self) -> impl Iterator<Item = (Said, Instr, Instr)> {
+        let (start, end) = (self.start.clone(), self.end.clone());
+        let starts = (self.len.is_some() && self.known_start != Some(0)).then(|| (Said::Start, start, end.clone()));
+        let ends = self.len.clone().filter(|len| !same_code(&end, len)).map(|len| (Said::End, end, len));
+        starts.into_iter().chain(ends)
     }
 
     /// The address of a range that fits, as a `?[]T` has it (reference
@@ -302,7 +310,8 @@ impl RangeParts {
     }
 }
 
-/// A local or a constant: free to repeat.
+/// A read of a local or a constant: read where it is used, it is what it
+/// was unless the local is set before.
 pub(super) fn is_simple(code: &Instr) -> bool {
     matches!(code, Instr::LocalGet(_) | Instr::I32Const(_))
 }
@@ -332,7 +341,7 @@ pub(super) struct Access {
     pub offset: u32,
     pub load: MemOp,
     pub store: MemOp,
-    ty: ValType,
+    pub ty: ValType,
 }
 
 impl FuncLower<'_> {
@@ -577,9 +586,10 @@ impl FuncLower<'_> {
     /// The parts of `xs[a..b]` (`ExprKind::Range`). Each is read where it
     /// stands where it is a local or a constant that nothing after it
     /// sets, and else kept in a local named after the range, so that it is
-    /// computed once and in order.
+    /// computed once and in order. `later`: code that runs after the range
+    /// and before its parts are read.
     #[inline(never)]
-    pub(super) fn range_parts(&mut self, e: &Expr) -> RangeParts {
+    pub(super) fn range_parts(&mut self, e: &Expr, later: &[Instr]) -> RangeParts {
         // (what a range is of may be a range, as deep as ranges go: this
         // holds the code of the three while they are asked for, and the
         // work on them is `kept_parts`)
@@ -588,7 +598,7 @@ impl FuncLower<'_> {
         let unsigned = start.as_ref().is_some_and(|bound| self.unsigned(bound));
         let object = self.values(of);
         let bounds = (start.as_ref().map(|bound| self.kept(bound)), end.as_ref().map(|bound| self.kept(bound)));
-        self.kept_parts(self.program.starts(e), slice, object, bounds, unsigned, (*len, *size))
+        self.kept_parts(self.program.starts(e), slice, object, bounds, (unsigned, *len, *size), later)
     }
 
     /// The parts of a range from the code of each: what it is a range of,
@@ -601,12 +611,13 @@ impl FuncLower<'_> {
         slice: bool,
         object: Vec<Instr>,
         (start, given): (Option<Instr>, Option<Instr>),
-        unsigned: bool,
-        (len, size): (Option<u32>, u32),
+        (unsigned, len, size): (bool, Option<u32>, u32),
+        later: &[Instr],
     ) -> RangeParts {
         let mut setup: Vec<Instr> = Vec::new();
         let keep = |lower: &mut Self, code: Instr, name: &str, rest: &[&Instr], setup: &mut Vec<Instr>| -> Instr {
-            if is_simple(&code) && !rest.iter().any(|later| sets_local_of(std::slice::from_ref(*later), &code)) {
+            let set = |later: &[Instr]| sets_local_of(later, &code);
+            if is_simple(&code) && !set(later) && !rest.iter().any(|later| set(std::slice::from_ref(*later))) {
                 return code;
             }
             let local = lower.named_local(format!("__sl_{name}_{at}"), ValType::I32, at);
@@ -680,7 +691,7 @@ impl FuncLower<'_> {
     /// is the only one whose address is chosen (`RangeParts::present`).
     #[inline(never)]
     pub(super) fn range(&mut self, e: &Expr, tested: bool) -> Instr {
-        let parts = self.range_parts(e);
+        let parts = self.range_parts(e, &[]);
         Self::range_value(parts, tested)
     }
 
@@ -702,6 +713,74 @@ impl FuncLower<'_> {
         match value.len() {
             1 => value.remove(0),
             _ => Instr::Seq(2, value),
+        }
+    }
+
+    /// The memory that a slice reaches seen as elements of another type
+    /// (`ExprKind::View`): the slice's address, and its length counted in
+    /// them, rounded down. Of the same size it is the slice. Where neither
+    /// size is a multiple of the other it is computed in 64 bits, where
+    /// the bytes of any slice fit.
+    #[inline(never)]
+    pub(super) fn view_values(&mut self, of: &Expr, from: u32, to: u32) -> Vec<Instr> {
+        let mut body = self.values(of);
+        if from == to {
+            return body;
+        }
+        let len = self.scratch_local(ValType::I32);
+        body.push(Instr::LocalTake(len));
+        let len = Instr::LocalGet(len);
+        let word = |n: u32| Instr::I32Const(n as i32);
+        body.push(if from.is_multiple_of(to) {
+            Instr::op2(Op::I32Mul, len, word(from / to))
+        } else if to.is_multiple_of(from) {
+            Instr::op2(Op::I32DivU, len, word(to / from))
+        } else {
+            let bytes = Instr::op2(Op::I64Mul, Instr::op1(Op::I64ExtendI32U, len), Instr::I64Const(from.into()));
+            Instr::op1(Op::I32WrapI64, Instr::op2(Op::I64DivU, bytes, Instr::I64Const(to.into())))
+        });
+        vec![Instr::Block { label: String::new(), result: vec![ValType::I32, ValType::I32], body }]
+    }
+
+    /// `cstr_len(z)`: the elements of an array that a zero ends, counted
+    /// up to the zero. And `cstr(z)`, the `slice` of them: the address,
+    /// computed once, and that count.
+    #[inline(never)]
+    pub(super) fn scan(&mut self, slice: bool, z: &Expr) -> Instr {
+        let stride = match self.program.types.kind(z.ty()) {
+            TyKind::Terminated { elem } => self.program.types.size(*elem) as u32,
+            _ => unreachable!("a scan is of an array that a zero ends"),
+        };
+        let mut first = self.address(z);
+        let start = slice.then(|| self.scratch_local(ValType::I32));
+        let start = start.map(|start| {
+            let address = std::mem::replace(&mut first, Instr::LocalGet(start));
+            Instr::LocalTee(start, Box::new(address))
+        });
+        let (at, n) = (self.scratch_local(ValType::I32), self.scratch_local(ValType::I32));
+        let (word, zero) = terminator(stride);
+        let count = || Instr::LocalGet(n);
+        let offset = if stride == 1 { count() } else { Instr::op2(Op::I32Mul, count(), Instr::I32Const(stride as i32)) };
+        let element = Instr::Mem(word, 0, vec![Instr::op2(Op::I32Add, Instr::LocalGet(at), offset)]);
+        let pass = vec![
+            Instr::BrIf("__scan".into(), Box::new(Instr::op1(zero, element))),
+            Instr::LocalSet(n, Box::new(Instr::op2(Op::I32Add, count(), Instr::I32Const(1)))),
+            Instr::Br("__next".into()),
+        ];
+        let body = vec![
+            Instr::LocalSet(at, Box::new(first)),
+            Instr::LocalSet(n, Box::new(Instr::I32Const(0))),
+            Instr::Block {
+                label: "__scan".into(),
+                result: Vec::new(),
+                body: vec![Instr::Loop { label: "__next".into(), result: Vec::new(), body: pass }],
+            },
+            count(),
+        ];
+        let counted = Instr::Block { label: String::new(), result: vec![ValType::I32], body };
+        match start {
+            None => counted,
+            Some(start) => Instr::Block { label: String::new(), result: vec![ValType::I32, ValType::I32], body: vec![start, counted] },
         }
     }
 
@@ -733,7 +812,7 @@ impl FuncLower<'_> {
         // from the start until the end; and so is a variable that holds
         // one, by the range's parts as they were (`set_to_range`)
         let known = match written(of).kind {
-            ExprKind::Local(local) => self.ranges.get(&local.0).cloned(),
+            ExprKind::Local(local, _) => self.ranges.get(&local.0).cloned(),
             _ => None,
         };
         let mut elements = match known {
@@ -939,12 +1018,7 @@ impl FuncLower<'_> {
         if terminated {
             // Up to the first zero element, tested before each pass, where
             // the variable is set: each element is loaded once
-            let (word, zero) = match stride {
-                1 => (MemOp::I32Load8U, Op::I32Eqz),
-                2 => (MemOp::I32Load16U, Op::I32Eqz),
-                8 => (MemOp::I64Load, Op::I64Eqz),
-                _ => (MemOp::I32Load, Op::I32Eqz),
-            };
+            let (word, zero) = terminator(stride);
             out.push(Instr::LocalSet(ptr, Box::new(first)));
             let mut inner = Vec::new();
             let mut element = element;
@@ -1012,7 +1086,9 @@ impl FuncLower<'_> {
                 }
                 continue;
             };
-            self.store_value(value.ty(), |_| Instr::I32Const(address.wrapping_add(*offset as i32)), 0, value, &mut body);
+            // (an element that is repeated is written out for each)
+            let at = address.wrapping_add(*offset as i32);
+            self.written_again(value.span, |lower| lower.store_value(value.ty(), |_| Instr::I32Const(at), 0, value, &mut body));
         }
         body.push(Instr::I32Const(address));
         Instr::Seq(1, body)
@@ -1046,16 +1122,7 @@ impl FuncLower<'_> {
                     let (from, from_offset) = (&**from, *from_offset);
                     let to = base(self);
                     let from = self.address(from);
-                    if parts > MOST_MOVED && wide_count(size) > 1 {
-                        out.push(Instr::Bulk(
-                            BulkOp::Copy,
-                            vec![address_of(to, offset), address_of(from, from_offset), Instr::I32Const(size as i32)],
-                        ));
-                        return;
-                    }
-                    let wide = self.wide_accesses(size);
-                    let loaded = self.load_accesses(&wide, false, true, from, from_offset);
-                    self.store_accesses(&wide, false, to, offset, loaded, out);
+                    self.copy_bytes(ty, (to, offset), (from, from_offset), out);
                     return;
                 }
             }
@@ -1105,6 +1172,35 @@ impl FuncLower<'_> {
             return;
         }
         self.store_accesses(&accesses, slice, to, offset, values, out);
+    }
+
+    /// The bytes of a value of a type, from one place in memory to
+    /// another: by loads and stores as wide as they can be, or by one
+    /// `memory.copy`, where it has more parts than are moved so.
+    pub(super) fn copy_bytes(&mut self, ty: TyId, to: (Instr, u32), from: (Instr, u32), out: &mut Vec<Instr>) {
+        let size = self.program.types.size(ty);
+        if self.parts_up_to(ty, MOST_MOVED + 1) > MOST_MOVED && wide_count(size) > 1 {
+            out.push(Instr::Bulk(BulkOp::Copy, vec![address_of(to.0, to.1), address_of(from.0, from.1), Instr::I32Const(size as i32)]));
+            return;
+        }
+        let wide = self.wide_accesses(size);
+        let loaded = self.load_accesses(&wide, false, true, from.0, from.1);
+        self.store_accesses(&wide, false, to.0, to.1, loaded, out);
+    }
+
+    /// The registers of a value of a type written to its place.
+    pub(super) fn store_registers(&mut self, ty: TyId, to: Instr, values: Vec<Instr>, out: &mut Vec<Instr>) {
+        if self.program.types.holds_enum(ty) && self.program.types.size(ty) > 0 {
+            return self.store_computed(ty, (to, 0), values, out);
+        }
+        let accesses = self.accesses(ty);
+        self.store_accesses(&accesses, self.is_slice(ty), to, 0, values, out);
+    }
+
+    /// Whether each of the values of an element of a type is all of its
+    /// place in memory, with a store of the width of its register.
+    pub(super) fn fills_place(&self, ty: TyId) -> bool {
+        self.accesses(ty).iter().all(|access| matches!(access.store, MemOp::I32Store | MemOp::I64Store))
     }
 
     /// The stores of a value of several parts, one for each, as its loads
@@ -1165,10 +1261,20 @@ impl FuncLower<'_> {
         }
     }
 
+    /// An assignment to memory: the locals of its value stand before those
+    /// of its target.
+    pub(super) fn stores_to(&mut self, target: &Expr, value: &Expr) {
+        let (start, mid, end) = (target.span.start, target.span.end, value.span.end);
+        if start < mid && mid < end {
+            self.stored_to.push((start, mid, end));
+        }
+    }
+
     /// `place = value`, `place op= value`: a store to a place in memory.
     pub(super) fn store(&mut self, place: &Expr, value: &Expr, out: &mut Vec<Instr>) {
         let ExprKind::At { address, offset, .. } = &place.kind else { return };
         let ty = place.ty();
+        self.stores_to(place, value);
         if reads_stored(value) {
             // The place is read for its new value: its address is computed
             // once, before the value
@@ -1226,5 +1332,16 @@ fn narrow_store(op: MemOp, value: Instr) -> (MemOp, Instr) {
             (op, operands[0].clone())
         }
         _ => (op, value),
+    }
+}
+
+/// How the element that ends an array of elements of so many bytes is
+/// read, and what is true of it alone: all its bits are zero.
+fn terminator(stride: u32) -> (MemOp, Op) {
+    match stride {
+        1 => (MemOp::I32Load8U, Op::I32Eqz),
+        2 => (MemOp::I32Load16U, Op::I32Eqz),
+        8 => (MemOp::I64Load, Op::I64Eqz),
+        _ => (MemOp::I32Load, Op::I32Eqz),
     }
 }

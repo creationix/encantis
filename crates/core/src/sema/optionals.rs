@@ -23,9 +23,11 @@ use num_traits::Zero;
 use super::check::{Checker, Named, Symbol, TypeSource, TypeState};
 use super::consts::Const;
 use super::expr::{ungrouped, Taken};
-use super::flow::Value;
+use super::flow::{Flow, Value};
 use super::hir::{Expr, ExprKind, GlobalId, LocalId, Place, Target, Ty};
+use super::nested::FuncCx;
 use super::types::{TyId, TyKind};
+use super::writes::Capturing;
 use crate::span::Span;
 use crate::syntax::ast::{self, BinOp, ExprId, UnOp};
 
@@ -41,9 +43,6 @@ use crate::syntax::ast::{self, BinOp, ExprId, UnOp};
 #[derive(Clone, Debug, Default)]
 pub struct Presence {
     of: HashMap<(u32, Value), Value>,
-    /// Those that are there from the start of the function: of a variable
-    /// a nested function takes from the one around it
-    entry: HashSet<Value>,
     /// What was compared with `none`, for an error to say so
     asked: Vec<Asked>,
 }
@@ -55,6 +54,15 @@ struct Asked {
     place: AskedOf,
     /// What stands for its being there
     there: Value,
+}
+
+impl Presence {
+    /// Whether a register with the value was compared on every path to a
+    /// place, and is there.
+    fn known(&self, register: u32, value: Value, state: Option<&Flow>) -> bool {
+        let stands = self.of.get(&(register, value));
+        stands.zip(state).is_some_and(|(stands, state)| state.facts.least(*stands) > 0)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -161,7 +169,7 @@ impl<'a> Checker<'a> {
     /// A `none`, or an `if` whose values are nones alone, given for a type.
     pub(super) fn nones_to(&mut self, mut value: Expr, want: TyId, prefix: &str) -> Expr {
         let span = value.span;
-        let ExprKind::If { branches, otherwise } = &mut value.kind else {
+        let ExprKind::If { branches, otherwise, .. } = &mut value.kind else {
             return self.none_to(ungrouped(self.source, span), span, want, prefix);
         };
         if self.program.types.present(want).is_none() {
@@ -271,13 +279,14 @@ impl<'a> Checker<'a> {
             return;
         }
         let (place, stands) = if let Some((local, index)) = self.register_read(optional) {
-            let register = self.register(local, index);
-            let Some(state) = &self.state else { return };
-            let value = state.facts.value(register);
+            let Some(register) = self.register(local, index) else { return };
+            let Some(value) = self.value_read(optional) else { return };
             (AskedOf::Variable(local, index, value), self.stands_for(register, value))
         } else if let ExprKind::At { .. } = optional.kind {
             let mut held = Vec::new();
-            optional.each(&mut |e| held.extend(self.register_read(e).and_then(|(local, index)| self.holds_now(local, index))));
+            optional.each(&mut |e| {
+                held.extend(self.register_read(e).zip(self.value_read(e)).map(|((local, index), value)| (local, index, value)))
+            });
             (AskedOf::Memory(self.hints.stores, held), self.make())
         } else if let Some(global) = Self::global_read(optional) {
             (AskedOf::Global(global), self.make())
@@ -293,7 +302,7 @@ impl<'a> Checker<'a> {
 
     /// A register of a variable, with the value it holds here.
     fn holds_now(&self, local: LocalId, index: u32) -> Option<(LocalId, u32, Value)> {
-        let register = *self.registers.get(&(local.0, index))?;
+        let register = self.registers.of(local, index)?;
         Some((local, index, self.state.as_ref()?.facts.value(register)))
     }
 
@@ -310,33 +319,29 @@ impl<'a> Checker<'a> {
     /// Whether an optional read from a variable was compared with `none`
     /// on every path to here, and is there.
     pub(super) fn is_there(&self, optional: &Expr) -> bool {
-        let Some((local, index)) = self.register_read(optional) else { return false };
-        self.register_there(&self.registers, &self.sums, self.state.as_ref(), (local, index))
+        let Some((place, value)) = self.register_read(optional).zip(self.value_read(optional)) else { return false };
+        self.register_there(place, value)
     }
 
-    fn register_there(
-        &self,
-        registers: &HashMap<(u32, u32), u32>,
-        sums: &super::sums::Sums,
-        state: Option<&super::flow::Flow>,
-        (local, index): (LocalId, u32),
-    ) -> bool {
-        let (Some(&register), Some(state)) = (registers.get(&(local.0, index)), state) else { return false };
-        let stands = sums.present.of.get(&(register, state.facts.value(register)));
-        stands.is_some_and(|stands| state.facts.least(*stands) > 0 || sums.present.entry.contains(stands))
+    /// The same of a register of a variable that holds a value.
+    fn register_there(&self, (local, index): (LocalId, u32), value: Value) -> bool {
+        let Some(register) = self.registers.of(local, index) else { return false };
+        self.sums.present.known(register, value, self.state.as_ref())
+            // (it holds what it did where the function started)
+            || (value == register && self.there_at_start(self.outer.len(), self.capturing.as_ref(), &self.cx, (local, index)))
     }
 
-    /// A nested function takes a variable of the function around it: a
-    /// register that nothing can have written between the declaration and
-    /// a call, and that is there at the declaration, is there from the
-    /// start (`captured`, sema/writes.rs, which asks of each).
-    pub(super) fn captured_there(&mut self, theirs: (LocalId, u32), here: (LocalId, u32)) {
-        let Some(outer) = self.outer.last() else { return };
-        if self.register_there(&outer.registers, &outer.sums, outer.state.as_ref(), theirs) {
-            let register = self.register(here.0, here.1);
-            let stands = self.stands_for(register, register);
-            self.sums.present.entry.insert(stands);
-        }
+    /// Whether a variable that a nested function takes from the function
+    /// around it, the `level`th, is there in all of the nested function:
+    /// it was there at the declaration, and holds the same at each call
+    /// (`Capturing::held_at_start`).
+    fn there_at_start(&self, level: usize, capturing: Option<&Capturing>, cx: &FuncCx, (local, index): (LocalId, u32)) -> bool {
+        let Some(outer) = level.checked_sub(1).and_then(|at| self.outer.get(at)) else { return false };
+        let Some(theirs) = cx.captures.iter().find(|c| c.local == local).map(|c| c.outer) else { return false };
+        let Some(held) = capturing.and_then(|capturing| capturing.held_at_start(theirs, index)) else { return false };
+        let Some(register) = outer.registers.of(theirs, index) else { return false };
+        outer.sums.present.known(register, held, outer.state.as_ref())
+            || (held == register && self.there_at_start(level - 1, outer.capturing.as_ref(), &outer.cx, (theirs, index)))
     }
 
     // --------------------------------------------------- what reads through
@@ -404,7 +409,9 @@ impl<'a> Checker<'a> {
     pub(super) fn target_there(&mut self, target: Option<Target>, ty: TyId, at: u32, what: &str) -> TyId {
         let Some(there) = self.types().present(ty) else { return ty };
         let known = target.is_some_and(|target| match target.root {
-            Place::Local(local) => self.register_there(&self.registers, &self.sums, self.state.as_ref(), (local, target.first)),
+            Place::Local(local) => {
+                self.holds_now(local, target.first).is_some_and(|(.., value)| self.register_there((local, target.first), value))
+            }
             Place::Global(_) => false,
         });
         if !known {
@@ -511,7 +518,7 @@ impl<'a> Checker<'a> {
     /// parentheses or as each value of an `if`: what is computed is none.
     fn zero_written(&self, value: &Expr) -> bool {
         match &value.kind {
-            ExprKind::If { branches, otherwise } => {
+            ExprKind::If { branches, otherwise, .. } => {
                 let mut blocks = branches.iter().map(|(_, block)| block).chain(otherwise.iter());
                 blocks.all(|block| block.value.as_ref().is_none_or(|value| self.zero_written(value)))
             }

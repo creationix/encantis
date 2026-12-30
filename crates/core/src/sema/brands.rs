@@ -234,10 +234,11 @@ impl<'a> Checker<'a> {
         typed.all(|ty| types.same(ty, first)).then_some(first)
     }
 
-    /// What is said after `cannot assign A to B` where a literal with a
-    /// typed part is given to a brand.
+    /// What is said after `cannot assign A to B` where a tuple or an array
+    /// written out with a typed part is given to a brand.
     pub fn brand_literal_hint(&self, value: &Expr, want: TyId) -> String {
-        if self.types().brand(want).is_some() && Self::open(value) {
+        let written = matches!(value.kind, ExprKind::Tuple { literal: Some(_), .. } | ExprKind::Repeat(..));
+        if self.types().brand(want).is_some() && written {
             format!(": a brand is made from typed values with as, (…) as {}", self.show(want))
         } else {
             String::new()

@@ -601,7 +601,8 @@ impl<'a> Checker<'a> {
         let local = self.new_local("", ty, span.start);
         self.locals[local.0 as usize].temp = true;
         self.assign(local);
-        (Expr { kind: ExprKind::Local(local), ty: is(ty), span }, Some((local, value)))
+        let now = self.now();
+        (Expr { kind: ExprKind::Local(local, now), ty: is(ty), span }, Some((local, value)))
     }
 
     /// Whether the enum at a place is its variant `index`. The tag of an

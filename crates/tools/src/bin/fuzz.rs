@@ -14,6 +14,11 @@
 //!   fuzz --reduce FILE [--workers W]
 //!                           each section of such a file that differs, made
 //!                           small while it shows the same difference
+//!   fuzz --edges --seed S --count N
+//!                           write N small functions at the edges of the
+//!                           range proofs, and call each that this compiler
+//!                           takes with its proofs tested: no other compiler
+//!                           is asked
 //!   fuzz --serve            answer for the Rust compiler, a line a program
 //!
 //! `--mutants P`: P programs in a hundred are a case of the spec, changed
@@ -33,7 +38,7 @@ use std::io::Write;
 use encantis_tools::fuzz::{self, Config, Pair, Verdict};
 
 fn usage() -> ! {
-    eprintln!("usage: fuzz --seed S --count N [--workers W] [--mutants P] [--memory P] [--proofs P] [--out FILE] [--keep] | --show S I | --file FILE... | --probes FILE [--all] | --reduce FILE [--workers W] | --serve");
+    eprintln!("usage: fuzz --seed S --count N [--workers W] [--mutants P] [--memory P] [--proofs P] [--out FILE] [--keep] | --show S I | --file FILE... | --probes FILE [--all] | --reduce FILE [--workers W] | --edges --seed S --count N | --serve");
     std::process::exit(2);
 }
 
@@ -77,6 +82,19 @@ fn run() {
     let number = |flag: &str, or: u64| value(flag).map_or(or, |v| v.parse().unwrap_or_else(|_| usage()));
     match args.first().map(String::as_str) {
         Some("--serve") => fuzz::serve::serve(),
+        Some("--edges") => {
+            let edges = encantis_tools::proofs::edges(number("--seed", 1), number("--count", 10_000));
+            for (kind, (count, source)) in &edges.wrong {
+                println!("== UNSOUND ({count} programs): {kind}\n{source}");
+            }
+            let mut errors: Vec<(&String, &usize)> = edges.errors.iter().collect();
+            errors.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
+            for (error, count) in errors.into_iter().take(12) {
+                println!("{count:>8}  refused: {error}");
+            }
+            println!("edges: {} functions taken, {} refused, {} kinds of false claims", edges.taken, edges.refused, edges.wrong.len());
+            std::process::exit(if edges.wrong.is_empty() { 0 } else { 1 });
+        }
         Some("--show") => {
             let (Some(seed), Some(index)) = (args.get(1).and_then(|a| a.parse().ok()), args.get(2).and_then(|a| a.parse().ok())) else {
                 usage()

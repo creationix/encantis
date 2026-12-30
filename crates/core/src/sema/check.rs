@@ -11,12 +11,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use super::expr::Taken;
-use super::flow::{Facts, Flow, Value, FIRST_MADE};
-use super::hints::{Hints, Made, Shown};
+use super::flow::{Facts, Flow, Moments, Registers, Value, When, FIRST_MADE};
+use super::hints::{Cause, Hints, Made, Shown};
 use super::nested::{own_names, FuncCx, Outer};
 use super::sums::{Side, Sums};
 use super::values::MAX_REGISTERS;
-use super::writes::{BlockAt, Capturing, Frozen, Region, Written};
+use super::writes::{Again, BlockAt, Capturing, Frozen, Run, Start};
 
 use super::consts::{Const, LitSet};
 use super::hir::{self, FuncId, GlobalId, LocalId, Place, Program, Stmt, Ty};
@@ -161,6 +161,9 @@ pub(super) struct FuncInfo {
     /// Of a nested function: what its body was seen to write, by its
     /// syntax (`Capturing::own`). Known with `captures`.
     pub writes: Option<std::rc::Rc<super::writes::Written>>,
+    /// Of a nested function: the registers of which it took what was
+    /// known, as they were where it is declared
+    pub(super) kept: std::rc::Rc<super::writes::Kept>,
     /// Of a nested function: how many functions and groups are around the
     /// one that declares it
     pub home: usize,
@@ -292,14 +295,13 @@ pub(super) struct Scope {
     pub ended: Vec<(String, u32)>,
     /// The nested functions declared in the block so far
     pub funcs: Vec<NestedName>,
-    /// The variables the block's deferred calls read that had no value
-    /// where the `defer` is, and where each is read: they need one at
-    /// every way out of the block
-    pub deferred: Vec<(LocalId, u32)>,
-    /// What its deferred calls write, where the block is left
-    pub deferred_writes: Written,
+    /// The block's deferred calls, which run at every way out of it, in the
+    /// order declared
+    pub deferred: Vec<DeferredCall>,
     /// What comparisons had said where the block began
     pub known: Option<Facts>,
+    /// Whether control does not reach where it began
+    unreached: bool,
     /// The block's deferred calls that take something in
     pub defers: Vec<Deferred>,
     /// Of the scope of the names an `if let` or a `while let` binds, around
@@ -320,6 +322,17 @@ impl Scope {
     }
 }
 
+/// What a deferred call asks of the ways out of its block, and does there.
+pub struct DeferredCall {
+    /// The variables it reads that had no value where the `defer` is, and
+    /// where each is read: they need one where the block is left
+    reads: Vec<(LocalId, u32)>,
+    /// It traps wherever it runs
+    traps: bool,
+    /// What it was assumed to find, and what it writes
+    run: Option<Run>,
+}
+
 /// A nested function's name in the block that declares it. One refused as
 /// a function is known by its name alone.
 pub struct NestedName {
@@ -329,7 +342,8 @@ pub struct NestedName {
 }
 
 /// Which locals are assigned at a place in a body, and what is known of
-/// their values there; `None` where control does not reach it.
+/// their values there; `None` where control does not reach it, past a
+/// `return`, a `break` or a `continue`.
 pub type Assigned = Option<Flow>;
 
 /// A `test` block that holds no other: a function of a test build.
@@ -358,6 +372,10 @@ pub struct Frame {
     /// How many blocks were open where it starts: a `break` or a
     /// `continue` leaves the ones opened since
     scopes: usize,
+    /// Whether control does not reach it
+    unreached: bool,
+    /// Of a loop: what is there wherever a `continue` goes back to
+    start: Option<Start>,
 }
 
 pub(super) struct Checker<'a> {
@@ -459,12 +477,12 @@ pub(super) struct Checker<'a> {
     /// Whether the literal being given a type is one an operation is
     /// computed from
     pub exact: bool,
+    /// In a literal that is stored into its cell where the program runs:
+    /// each part of it is, where it has been computed (`part_computed`)
+    pub storing: bool,
     /// The variable a compound assignment is to, and where its name is
     /// written: the name is read as that variable
     pub assigned_root: Option<(u32, LocalId)>,
-    /// Whether the statement being checked traps wherever it runs: an
-    /// integer divided by a constant zero. Nothing is reached past it.
-    pub trapped: bool,
     /// Whether the layout an expression is given is only for a set that
     /// does not agree by itself: the receiver of a method call is what it
     /// is alone, and where it is nothing alone, what the function's first
@@ -475,6 +493,14 @@ pub(super) struct Checker<'a> {
     /// same (an element at an index that is refused): what is assigned to
     /// it is still checked against it.
     pub refused_target: Option<TyId>,
+    /// The range that an assignment writes or copies, while it is read:
+    /// where it is. Its bounds are tested where it runs, and need no
+    /// proof; what is known of them is in `ranged` once it is read.
+    pub tested: Option<Span>,
+    pub ranged: Option<super::bulk::Ranged>,
+    /// In an assignment to a range: a global is one value in it while
+    /// nothing assigns or calls (`Sums::globals`)
+    pub global_sums: bool,
     /// What the literal being laid out is given to, as a message begins
     /// with it (`argument 1: `): a string among its elements says it too.
     pub string_prefix: String,
@@ -506,6 +532,13 @@ pub(super) struct Checker<'a> {
     /// The ranged type an array literal gave an element that is a number
     /// with no type, by where the number is
     pub met_first: HashMap<Span, TyId>,
+    /// The type of its own that a member of a set had, or a part of one,
+    /// before it was given the one that the set agreed on, by where it is
+    pub own_types: HashMap<Span, TyId>,
+    /// Whether what is given a type is given it by a set
+    pub noting_own: bool,
+    /// Whether one of those was given another type than its own
+    pub noted_other: bool,
     /// The lengths read of a fill of a constant number, which is not
     /// written: the fill counts for nothing
     pub measured: HashSet<u32>,
@@ -530,24 +563,16 @@ pub(super) struct Checker<'a> {
     /// Which locals have a value on every path to here; None where control
     /// does not reach.
     pub state: Assigned,
-    /// The type of the last value that was given to a place of a type
-    /// written, as it was before it was given
-    pub given: Option<TyId>,
+    /// What there was where control last went elsewhere (`leaves`)
+    pub gone: Flow,
     /// The blocks whose statements are being checked, the innermost last
     pub blocks: Vec<BlockAt<'a>>,
-    /// In the value of a `let`: what each part of a literal in it held
-    /// where the part was computed, by the literal's place
-    pub naming: Option<super::proof::Naming>,
-    /// The loops, repeats and deferred calls being checked, with what
-    /// each was said to write
-    pub regions: Vec<Region>,
-    /// Whether what is known of a variable is let go of with nothing
-    /// assigned where the checker is: at the start of a loop, for what
-    /// its later passes write
-    pub letting_go: bool,
-    /// In an `if` that nothing reaches, which is read as one that is
-    /// reached (`if_branches`)
-    pub unreached: bool,
+    /// The type that each part of a literal had before it was given to its
+    /// place in the literal, by where the literal is
+    pub part_types: HashMap<(u32, u32), Vec<Option<TyId>>>,
+    /// What was held at each moment that something was read, in the
+    /// statement being checked
+    pub moments: Moments,
     /// In a nested function: what can have written what it takes
     pub capturing: Option<Capturing>,
     /// In a deferred call: what it reads where its block is left
@@ -567,7 +592,7 @@ pub(super) struct Checker<'a> {
     pub history: RefCell<HashMap<Value, Made>>,
     /// The statement being checked, and whether what is written now is
     /// what a loop writes in a later pass: what a write is put down to
-    pub cause: (u32, bool),
+    pub cause: Cause,
     pub hints: Hints,
     /// The whole of the function being checked that is no nested one
     pub whole: Span,
@@ -577,9 +602,8 @@ pub(super) struct Checker<'a> {
     /// The ranged type a cast is written to, while the cast to its plain
     /// type is checked: what refuses that one names the type as written
     pub cast_as: Option<TyId>,
-    /// The number of each register of a variable that a fact is about:
-    /// by the variable, and which of its registers
-    pub registers: HashMap<(u32, u32), u32>,
+    /// The numbers of the registers that facts are about
+    pub registers: Registers,
     /// What each body being checked has found unassigned (`flow_error`),
     /// the innermost last
     pub flow: Vec<Vec<Diagnostic>>,
@@ -682,8 +706,9 @@ pub(super) struct Checker<'a> {
     /// same (`Options::tested`)
     pub untested: Vec<u32>,
     pub left_tested: Vec<u32>,
-    /// How many turns among the data are taken
-    pub data_order: u32,
+    /// The turns among the data that are taken, each with which took it:
+    /// one that has another turn since is not laid out in this one
+    pub turns: Vec<hir::DataId>,
     /// The addresses of literals given no type, in the function being
     /// checked, and its strings: laid out where it ends (`settle_data`)
     pub fresh: Vec<hir::DataId>,
@@ -747,11 +772,14 @@ impl<'a> Checker<'a> {
             funcs_above: u32::MAX,
             refused_parts: Vec::new(),
             exact: false,
+            storing: false,
             assigned_root: None,
-            trapped: false,
             alone_first: false,
             met_layout: false,
             refused_target: None,
+            tested: None,
+            ranged: None,
+            global_sums: false,
             string_prefix: String::new(),
             group_uses: Vec::new(),
             part_of_literal: false,
@@ -770,6 +798,7 @@ impl<'a> Checker<'a> {
             frames: Vec::new(),
             deferring: None,
             state: Some(Flow::default()),
+            gone: Flow::default(),
             branches: None,
             pending: None,
             result: TyId::UNIT,
@@ -793,7 +822,7 @@ impl<'a> Checker<'a> {
             testing: Vec::new(),
             untested: Vec::new(),
             left_tested: Vec::new(),
-            data_order: 0,
+            turns: Vec::new(),
             fresh: Vec::new(),
             waiting: HashSet::new(),
             unplaced: Vec::new(),
@@ -801,28 +830,28 @@ impl<'a> Checker<'a> {
             agreeing: 0,
             placing: 0,
             meeting: None,
-            given: None,
             said: None,
             comparing: None,
             sums: Sums::default(),
             blocks: Vec::new(),
-            naming: None,
-            regions: Vec::new(),
-            letting_go: false,
-            unreached: false,
+            part_types: HashMap::new(),
+            moments: Moments::default(),
             capturing: None,
             frozen: None,
             made: Cell::new(FIRST_MADE),
             history: RefCell::new(HashMap::new()),
-            cause: (u32::MAX, false),
+            cause: Cause::Nothing,
             hints: Hints::default(),
             whole: Span::new(0, 0),
             laid_ranged: None,
             cast_as: None,
             met_first: HashMap::new(),
+            own_types: HashMap::new(),
+            noting_own: false,
+            noted_other: false,
             measured: HashSet::new(),
             measuring: false,
-            registers: HashMap::new(),
+            registers: Registers::default(),
             tests: false,
             took: 0,
             part_at: None,
@@ -1007,6 +1036,7 @@ impl<'a> Checker<'a> {
                         several: false,
                         captures: None,
                         writes: None,
+                        kept: Default::default(),
                         home: 0,
                         inline: f.inline,
                         takes: Takes::default(),
@@ -1990,6 +2020,7 @@ impl<'a> Checker<'a> {
             several: false,
             captures: None,
             writes: None,
+            kept: Default::default(),
             home: 0,
             inline: false,
             takes: Takes::default(),
@@ -2532,13 +2563,13 @@ impl<'a> Checker<'a> {
         for local in self.cx.results.clone() {
             let assigned = match at_return {
                 None => true,
-                Some(state) => state.assigned(local),
+                Some(state) => state.has(local),
             };
             let ty = self.locals[local.0 as usize].ty;
             if !assigned {
                 self.unassigned(local, at, "returning");
             }
-            parts.push(hir::Expr { kind: hir::ExprKind::Local(local), ty: Ty::Is(ty), span });
+            parts.push(hir::Expr { kind: hir::ExprKind::Local(local, When::default()), ty: Ty::Is(ty), span });
         }
         let result = self.result;
         if self.types().is_unit(result) {
@@ -2606,11 +2637,14 @@ impl<'a> Checker<'a> {
         self.frames.clear();
         self.deferring = None;
         self.state = Some(Flow::default());
-        self.registers.clear();
+        self.gone = Flow::default();
+        self.registers = Registers::default();
+        self.made.set(FIRST_MADE);
+        self.part_types.clear();
         self.sums = Sums::default();
         self.history.borrow_mut().clear();
         self.hints = Hints::default();
-        self.cause = (u32::MAX, false);
+        self.cause = Cause::Nothing;
         self.blocks.clear();
         self.capturing = None;
         self.frozen = None;
@@ -2652,7 +2686,7 @@ impl<'a> Checker<'a> {
             locals: std::mem::take(&mut self.locals),
             result,
             body,
-            ends: self.state.is_some(),
+            ends: self.reached(),
             export,
             test: None,
             title: None,
@@ -2670,6 +2704,7 @@ impl<'a> Checker<'a> {
             several: false,
             captures: None,
             writes: None,
+            kept: Default::default(),
             home: 0,
             inline: false,
             takes: Takes::default(),
@@ -2685,14 +2720,16 @@ impl<'a> Checker<'a> {
         // The groups around it are set aside: it sees what they declare
         self.enter(cx, TyId::UNIT);
         self.scopes.push(Scope::default());
+        self.block_begins();
         self.whole = span;
         self.flow.push(Vec::new());
         let body = self.statements(&test.items);
         self.falls_off(&body);
         self.finish_range_hints();
+        self.block_ends();
         self.end_scope();
         self.flow_said();
-        let ends = self.state.is_some();
+        let ends = self.reached();
         let owner = format!("test \"{}\"", String::from_utf8_lossy(&test.name.bytes));
         self.check_size(&owner, span, super::size::Counted::Stmts(&test.items), &body, true);
         let (locals, cx) = self.leave_nested();
@@ -2748,12 +2785,24 @@ impl<'a> Checker<'a> {
         self.write(local, 0, count);
     }
 
+    /// Whether control goes on from here.
+    pub fn reached(&self) -> bool {
+        self.state.as_ref().is_some_and(Flow::reached)
+    }
+
+    /// What was just checked traps wherever it runs.
+    pub fn traps(&mut self) {
+        if let Some(state) = &mut self.state {
+            state.trapped = true;
+        }
+    }
+
     /// Whether the local has a value on every path to here.
     pub fn assigned(&self, local: LocalId) -> bool {
         match &self.state {
             None => true,
             // (a captured variable has its value from where the function is called)
-            Some(state) => state.assigned(local) || self.cx.captures.iter().any(|c| c.local == local),
+            Some(state) => state.has(local) || self.cx.captures.iter().any(|c| c.local == local),
         }
     }
 
@@ -2787,53 +2836,103 @@ impl<'a> Checker<'a> {
     /// A block begins: what comparisons say in it is known to its end
     /// (reference, Ranged Integers: Where a comparison holds).
     pub(super) fn block_begins(&mut self) {
+        self.goes_on();
+        let unreached = self.unreached();
         let known = self.state.as_ref().map(|state| state.facts.clone());
         if let Some(scope) = self.scopes.last_mut() {
-            scope.known = known;
+            (scope.known, scope.unreached) = (known, unreached);
         }
     }
 
     /// A block ends: what was said in it is said no more, and its
-    /// deferred calls have run.
+    /// deferred calls run.
     pub(super) fn block_ends(&mut self) {
-        let Some(scope) = self.scopes.last_mut() else { return };
-        let (known, written) = (scope.known.take(), std::mem::take(&mut scope.deferred_writes));
-        if let (Some(state), Some(known)) = (&mut self.state, &known) {
-            state.facts.known_as(known);
-        }
-        self.wrote_all(&written);
-        if written.memory {
-            self.memory_written();
+        let innermost = self.scopes.len() - 1;
+        let state = self.state.take();
+        self.state = self.left(innermost, state);
+        // (what is not reached in it is not gone on from)
+        if self.unreached() && !self.scopes[innermost].unreached {
+            self.leaves();
         }
     }
 
-    /// What is known where a `break` goes, from `state` where it is: what
-    /// was said in the blocks it leaves is said no more, and their
-    /// deferred calls have run.
+    /// Control goes elsewhere from here: what is next is not reached.
+    pub(super) fn leaves(&mut self) {
+        if let Some(state) = self.state.take() {
+            self.gone = state;
+        }
+    }
+
+    /// Something is next that control may not reach. That is read as if
+    /// what is before it had gone on, to the end of the block, so that code
+    /// after a `return` that is there for a while is right where it was;
+    /// and nothing that is said or written there counts for code that runs
+    /// (`Flow::meet`, `block_ends`).
+    pub(super) fn goes_on(&mut self) {
+        if self.state.is_none() {
+            self.state = Some(self.gone.clone().gone());
+        }
+    }
+
+    /// Whether control does not reach here.
+    pub(super) fn unreached(&self) -> bool {
+        self.state.as_ref().is_none_or(Flow::unreached)
+    }
+
+    /// A loop or a `do` starts here.
+    fn opens(&mut self, kind: FrameKind, label: Option<String>) {
+        let (scopes, unreached) = (self.scopes.len(), self.unreached());
+        self.frames.push(Frame { kind, label, breaks: Vec::new(), broke: false, continued: false, scopes, unreached, start: None });
+    }
+
+    /// What is known where the blocks from the `from`th open one are left
+    /// for, from `state` where the way out is: what was said in them is
+    /// said no more, and their deferred calls have run, the last declared
+    /// first. Each finds what it was assumed to find, reads its variables
+    /// as they are there, and writes what it writes; one that traps is the
+    /// last thing that runs.
     fn left(&mut self, from: usize, state: Assigned) -> Assigned {
         let mut state = state?;
         if let Some(known) = self.scopes[from..].iter().find_map(|scope| scope.known.as_ref()) {
             state.facts.known_as(known);
         }
-        let mut written = Written::default();
-        for scope in &self.scopes[from..] {
-            written.add(&scope.deferred_writes);
-        }
-        if written.names.is_empty() && !written.memory {
-            return Some(state);
-        }
         let here = self.state.replace(state);
-        self.wrote_all(&written);
-        if written.memory {
-            self.memory_written();
+        let mut unassigned = Vec::new();
+        for scope in (from..self.scopes.len()).rev() {
+            let mut calls = std::mem::take(&mut self.scopes[scope].deferred);
+            for call in calls.iter_mut().rev() {
+                self.runs(&call.run);
+                let Some(state) = &mut self.state else { continue };
+                call.reads.retain(|&(local, at)| {
+                    let assigned = state.has(local);
+                    if !assigned {
+                        unassigned.push((local, at));
+                    }
+                    assigned
+                });
+                state.trapped |= call.traps;
+            }
+            self.scopes[scope].deferred = calls;
         }
-        std::mem::replace(&mut self.state, here)
+        let state = std::mem::replace(&mut self.state, here);
+        unassigned.sort_by_key(|&(_, at)| at);
+        for (local, at) in unassigned {
+            self.unassigned(local, at, "reading it");
+        }
+        state
     }
 
-    /// The number of a new value.
+    /// The number of a new value: no number is given twice.
     pub(super) fn make(&self) -> Value {
-        self.made.set(self.made.get() + 1);
-        self.made.get()
+        self.make_run(1)
+    }
+
+    /// The first of the numbers of `count` new values, one after another.
+    pub(super) fn make_run(&self, count: u32) -> Value {
+        let first = self.made.get().checked_add(1);
+        let last = first.and_then(|first| first.checked_add(count.saturating_sub(1)));
+        self.made.set(last.expect("fewer values than numbers for them"));
+        first.unwrap_or_default()
     }
 
     // ------------------------------------------------------------- statements
@@ -2852,30 +2951,8 @@ impl<'a> Checker<'a> {
         stmts
     }
 
-    /// The blocks from the `from`th open one are left where `state` is
-    /// what is assigned: their deferred calls run there, and read their
-    /// variables as they are there.
-    fn leave(&mut self, from: usize, state: &Assigned) {
-        let Some(state) = state else { return };
-        let mut unassigned = Vec::new();
-        for scope in &mut self.scopes[from..] {
-            scope.deferred.retain(|&(local, at)| {
-                let assigned = state.assigned(local);
-                if !assigned {
-                    unassigned.push((local, at));
-                }
-                assigned
-            });
-        }
-        unassigned.sort_by_key(|&(_, at)| at);
-        for (local, at) in unassigned {
-            self.unassigned(local, at, "reading it");
-        }
-    }
-
+    /// A block's scope ends, whose end was said (`block_ends`).
     pub fn end_scope(&mut self) {
-        let state = self.state.clone();
-        self.leave(self.scopes.len() - 1, &state);
         let scope = self.scopes.pop().expect("a scope to end");
         // What its deferred calls take in, as often and as deep as written out
         for deferred in scope.defers {
@@ -2901,17 +2978,9 @@ impl<'a> Checker<'a> {
     pub(super) fn condition(&mut self, e: ExprId) -> (hir::Expr, Assigned, Assigned) {
         // (a condition is given to no place of a float type)
         let around = self.float_to.take();
-        let (condition, when_true, when_false) = self.bool_condition(e);
+        let condition = self.bool_condition(e);
         self.float_to = around;
-        // (past a condition that always traps nothing runs, neither
-        // what it guards nor what it does not: no variable is
-        // read unassigned there)
-        if self.trapped {
-            let locals = self.locals.len();
-            let all = |state: Assigned| state.map(|_| super::flow::Flow::all(locals));
-            return (condition, all(when_true), all(when_false));
-        }
-        (condition, when_true, when_false)
+        condition
     }
 
     fn bool_condition(&mut self, e: ExprId) -> (hir::Expr, Assigned, Assigned) {
@@ -2927,7 +2996,13 @@ impl<'a> Checker<'a> {
 
     pub(super) fn statement(&mut self, id: StmtId, out: &mut Vec<Stmt>) {
         self.deeper(1);
+        // (it is no part of an expression that it is in)
+        let (in_range, storing) = (std::mem::take(&mut self.global_sums), std::mem::take(&mut self.storing));
+        // (nothing is asked of its expressions after it)
+        let kept = self.moments.kept();
         self.statement_at(id, out);
+        self.moments.keep(kept);
+        (self.global_sums, self.storing) = (in_range, storing);
         self.shallower(1);
     }
 
@@ -2959,7 +3034,7 @@ impl<'a> Checker<'a> {
         self.cx.stmts.push((at, stmt.span.end, declares));
         // (what the statement writes is put down to it, and its
         // comparisons are the ones a `let` before it can hold a side of)
-        self.cause = (at, false);
+        self.cause = Cause::Stmt(at);
         self.statement_states(&stmt.kind);
         match &stmt.kind {
             StmtKind::Item(decl) => match &decl.kind {
@@ -3050,17 +3125,13 @@ impl<'a> Checker<'a> {
                 };
                 let mut constant = None;
                 let mut given = None;
-                // (what each part of a literal holds is said where the
-                // part is computed, and the variable is given it after)
-                let around = self.naming.replace(super::proof::Naming::default());
                 let value = match (declared, value) {
                     (Some(ty), Some(value)) => {
-                        self.given = None;
                         self.laid_ranged = None;
-                        let value = self.check_to(*value, ty, "");
                         // (a plain type written takes the value's range as
                         // one with no type does: a ranged one has its own)
-                        given = self.given.take().filter(|_| !value.is_error());
+                        let (value, had) = self.check_given(*value, ty, "");
+                        given = had;
                         Some(value)
                     }
                     (None, Some(value)) => {
@@ -3073,12 +3144,10 @@ impl<'a> Checker<'a> {
                     }
                     (Some(_), None) => None,
                     (None, None) => {
-                        self.naming = around;
                         self.error(pattern.span.start, "a declaration needs a type or a value");
                         return;
                     }
                 };
-                let named = std::mem::replace(&mut self.naming, around).unwrap_or_default();
                 // A variable has the plain type of its value: a range is a
                 // fact about a value, not a type to hold others in
                 let ty = match declared {
@@ -3130,7 +3199,7 @@ impl<'a> Checker<'a> {
                     // (the variable has the plain type, and holds what it
                     // is given up to its first assignment)
                     if !value.is_error() {
-                        let most = self.let_holds(local, &value, given, &named);
+                        let most = self.let_holds(local, &value, given);
                         // (a `let` that wrote no type: what ends a range
                         // it gave is said where the range is missed, and
                         // so is the type that a literal it holds had)
@@ -3160,6 +3229,9 @@ impl<'a> Checker<'a> {
                     }
                     out.push(Stmt::Let(self.whole(Place::Local(local), ty), value));
                 }
+            }
+            StmtKind::Assign { target, op, value } if matches!(ungrouped(ast, *target), ast::ExprKind::Range { .. }) => {
+                self.range_assigned(*target, *op, *value, out);
             }
             StmtKind::Assign { target, op, value } => {
                 self.refused_target = None;
@@ -3231,16 +3303,16 @@ impl<'a> Checker<'a> {
                 let (root, first, count) = (place.root, place.first, place.count);
                 // (what a whole variable is given: its value, as a `let`
                 // gives one)
-                let mut gives = None;
+                let (mut gives, mut given) = (None, None);
                 match op {
                     AssignOp::Set => {
-                        self.given = None;
                         let written = *value;
                         let said = self.diagnostics.len();
-                        let value = self.check_to(written, ty, "");
+                        let value;
+                        (value, given) = self.check_given(written, ty, "");
                         if self.diagnostics.len() > said {
-                            let given = self.seen_type(written);
-                            let why = self.always_there(*target, written, given, ty);
+                            let seen = self.seen_type(written);
+                            let why = self.always_there(*target, written, seen, ty);
                             self.diagnostics[said].message.push_str(&why);
                         }
                         if let (Place::Local(local), false) = (place.root, part) {
@@ -3271,14 +3343,12 @@ impl<'a> Checker<'a> {
                         let value = self.compound(*op, read, ty, *value, stmt.span);
                         // (what an operator gives is of no type that a
                         // range written for the variable is known to take)
-                        self.given = None;
                         out.push(Stmt::Set(place, value));
                     }
                 }
                 // (what the assignment computes is read before it: from its
                 // end on, what was known of the registers it writes is not)
-                self.cause = (at, false);
-                let given = self.given.take();
+                self.cause = Cause::Stmt(at);
                 match root {
                     Place::Local(local) => {
                         self.hints.assigned(local, first, count, target_expr.span, given);
@@ -3288,6 +3358,7 @@ impl<'a> Checker<'a> {
                         }
                     }
                     Place::Global(global) => {
+                        self.globals_written();
                         self.hints.global_written(global);
                         self.asked_global_written(global);
                     }
@@ -3310,10 +3381,12 @@ impl<'a> Checker<'a> {
                         self.shallower(levels);
                         out.push(stmt);
                     }
-                    // The name alone traps, unless something declares it
+                    // The name alone traps, unless something declares it. It
+                    // is a way out of the block, as a `return` is, where
+                    // another trap is none (reference, How long it lasts)
                     _ if self.is_unreachable(*e) => {
                         out.push(Stmt::Unreachable);
-                        self.trapped = true;
+                        self.leaves();
                     }
                     _ => {
                         let value = self.infer(*e);
@@ -3324,27 +3397,19 @@ impl<'a> Checker<'a> {
             }
             StmtKind::While { cond, body } => {
                 // A loop owns its condition: a break there leaves the loop
-                self.frames.push(Frame {
-                    kind: FrameKind::Loop,
-                    label: None,
-                    breaks: Vec::new(),
-                    broke: false,
-                    continued: false,
-                    scopes: self.scopes.len(),
-                });
+                self.opens(FrameKind::Loop, None);
                 // (what is wrong with a `while let` is said where its `let` is)
                 let branch_at = match cond {
                     Cond::Let { at, .. } => *at,
                     Cond::Expr(_) => at,
                 };
-                self.loop_starts(Some(cond), *body);
+                self.loop_starts(Again::While(cond, *body));
                 let arm = self.arm(cond, branch_at, "while let", *body);
                 self.state = arm.when_true;
                 let mut body = self.block(*body);
                 let binds = arm.binds.is_some();
                 self.end_arm(arm.binds, &mut body);
-                self.region_ends();
-                let frame = self.frames.pop().unwrap();
+                let frame = self.loop_ends();
                 // The loop is left where the condition is false, or by a break
                 self.state = frame.breaks.into_iter().fold(arm.when_false, |state, at_break| self.join(state, Some(at_break)));
                 if binds {
@@ -3357,33 +3422,20 @@ impl<'a> Checker<'a> {
             }
             StmtKind::Loop { label, body } => {
                 self.label_is_new(label);
+                let named = label.as_ref().map(|l| l.text.as_str());
                 let label = label.as_ref().map(|l| l.text.clone());
-                self.frames.push(Frame {
-                    kind: FrameKind::Loop,
-                    label: label.clone(),
-                    breaks: Vec::new(),
-                    broke: false,
-                    continued: false,
-                    scopes: self.scopes.len(),
-                });
-                self.loop_starts(None, *body);
+                self.opens(FrameKind::Loop, label.clone());
+                self.loop_starts(Again::Body(named, *body));
                 let body = self.block(*body);
-                self.region_ends();
-                let frame = self.frames.pop().unwrap();
+                let frame = self.loop_ends();
+                self.leaves();
                 self.state = frame.breaks.into_iter().fold(None, |state, at_break| self.join(state, Some(at_break)));
                 out.push(Stmt::Loop { label, body });
             }
             StmtKind::Do { label, body } => {
                 self.label_is_new(label);
                 let label = label.as_ref().map(|l| l.text.clone());
-                self.frames.push(Frame {
-                    kind: FrameKind::Do,
-                    label: label.clone(),
-                    breaks: Vec::new(),
-                    broke: false,
-                    continued: false,
-                    scopes: self.scopes.len(),
-                });
+                self.opens(FrameKind::Do, label.clone());
                 let body = self.block(*body);
                 let frame = self.frames.pop().unwrap();
                 let end = self.state.take();
@@ -3404,16 +3456,8 @@ impl<'a> Checker<'a> {
                 if let Some((_, when_true, _)) = &guard {
                     self.state = when_true.clone();
                 }
-                // (a trap in the value is none where the condition does not hold)
-                let trapped = self.trapped;
                 let value = match value {
-                    Some(value) => {
-                        let value = self.returned(*value);
-                        if guard.is_some() {
-                            self.trapped = trapped;
-                        }
-                        Some(value)
-                    }
+                    Some(value) => Some(self.returned(*value)),
                     None => {
                         if !self.types().is_unit(result) && result != TyId::ERROR && !named {
                             let shown = self.show(result);
@@ -3428,13 +3472,17 @@ impl<'a> Checker<'a> {
                     (None, true) => self.read_result(&at_return, at),
                     (value, _) => value,
                 };
-                self.leave(0, &at_return);
+                self.left(0, at_return);
                 self.written_deferred(0, self.cx.takes.depth);
                 let (when, after) = match guard {
                     Some((cond, _, when_false)) => (Some(cond), when_false),
                     None => (None, None),
                 };
-                self.state = after;
+                if when.is_some() {
+                    self.state = after;
+                } else {
+                    self.leaves();
+                }
                 out.push(Stmt::Return { value, when });
             }
             StmtKind::Break { label, when } => {
@@ -3461,7 +3509,7 @@ impl<'a> Checker<'a> {
                 let Some(frame) = frame else {
                     // (refused, it is no way on from here all the same)
                     if when.is_none() {
-                        self.state = None;
+                        self.leaves();
                     }
                     return;
                 };
@@ -3470,15 +3518,14 @@ impl<'a> Checker<'a> {
                     Some((_, when_true)) => when_true.clone(),
                     None => self.state.clone(),
                 };
-                self.leave(self.frames[frame].scopes, &at_break);
                 let at_break = self.left(self.frames[frame].scopes, at_break);
                 self.written_deferred(self.frames[frame].scopes, self.cx.takes.depth);
-                if let Some(state) = at_break {
-                    self.frames[frame].breaks.push(state);
-                }
-                self.frames[frame].broke = true;
+                // (what is not reached in the loop does not leave it)
+                let left = &mut self.frames[frame];
+                left.breaks.extend(at_break.filter(|state| left.unreached || !state.unreached()));
+                left.broke = true;
                 if when.is_none() {
-                    self.state = None;
+                    self.leaves();
                 }
                 out.push(Stmt::Break { frame: (self.frames.len() - 1 - frame) as u32, when: when.map(|(cond, _)| cond) });
             }
@@ -3521,7 +3568,7 @@ impl<'a> Checker<'a> {
                 let when = when.map(|c| self.when(c));
                 let Some(frame) = frame else {
                     if when.is_none() {
-                        self.state = None;
+                        self.leaves();
                     }
                     return;
                 };
@@ -3529,11 +3576,12 @@ impl<'a> Checker<'a> {
                     Some((_, when_true)) => when_true.clone(),
                     None => self.state.clone(),
                 };
-                self.leave(self.frames[frame].scopes, &at_continue);
+                let at_continue = self.left(self.frames[frame].scopes, at_continue);
                 self.written_deferred(self.frames[frame].scopes, self.cx.takes.depth);
+                self.goes_back(at_continue, frame);
                 self.frames[frame].continued = true;
                 if when.is_none() {
-                    self.state = None;
+                    self.leaves();
                 }
                 out.push(Stmt::Continue { frame: (self.frames.len() - 1 - frame) as u32, when: when.map(|(cond, _)| cond) });
             }
@@ -3542,7 +3590,10 @@ impl<'a> Checker<'a> {
                 let (cond, when_true, _) = self.bool_condition(*cond);
                 // (one that is never true is a trap: nothing is past it)
                 let never = matches!(cond.known(), Some((Const::Bool(false), _)));
-                self.state = if never { None } else { when_true };
+                self.state = when_true;
+                if never {
+                    self.traps();
+                }
                 out.push(Stmt::Assert { cond, offset: at });
             }
             StmtKind::Defer(e) => {
@@ -3574,25 +3625,14 @@ impl<'a> Checker<'a> {
                 let (from, least, deepest) = (takes.uses.len(), takes.least, std::mem::replace(&mut takes.deepest, takes.depth));
                 // (what it writes is written where the block is left)
                 let written = self.expr_writes(*e);
-                self.region_begins(written.clone());
                 let value = self.infer(*e);
-                self.region_ends();
                 self.deferred_takes(from, least, deepest);
                 let value = self.defaulted(value, Taken::Nothing);
-                self.frozen = around;
-                if let Some(scope) = self.scopes.last_mut() {
-                    scope.deferred_writes.add(&written);
-                }
                 self.deferring = was;
                 let reads = std::mem::replace(&mut self.pending, outer).unwrap_or_default();
-                self.state = before;
-                // (and a variable is written where the code names what
-                // writes it: reference, How long it lasts)
-                self.cause = (at, false);
-                self.wrote_all(&written);
-                if written.memory {
-                    self.memory_written();
-                }
+                let traps = self.state.as_ref().is_some_and(|state| state.trapped);
+                self.cause = Cause::Stmt(at);
+                let run = self.defers(&written, around, before);
                 if !is_call {
                     return;
                 }
@@ -3612,7 +3652,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 if let Some(scope) = self.scopes.last_mut() {
-                    scope.deferred.extend(reads);
+                    scope.deferred.push(DeferredCall { reads, traps, run });
                 }
                 out.push(Stmt::Defer(value));
             }
@@ -3629,6 +3669,32 @@ impl<'a> Checker<'a> {
             }
             _ => false,
         }
+    }
+
+    /// A part of the innermost loop that runs again after itself starts
+    /// here: its body, or the count of a `for`.
+    fn loop_starts(&mut self, again: Again<'a>) {
+        let start = self.starts(again);
+        if let Some(frame) = self.frames.last_mut() {
+            frame.start = start;
+        }
+    }
+
+    /// The body of the innermost loop ends here, and goes back to its start.
+    fn loop_ends(&mut self) -> Frame {
+        let end = self.state.clone();
+        self.goes_back(end, self.frames.len() - 1);
+        self.frames.pop().expect("a loop to end")
+    }
+
+    /// Control goes back from a place in a loop to its start, with what
+    /// `state` says is there.
+    fn goes_back(&mut self, state: Assigned, frame: usize) {
+        let here = std::mem::replace(&mut self.state, state);
+        let start = self.frames[frame].start.take();
+        self.confirms_start(&start);
+        self.frames[frame].start = start;
+        self.state = here;
     }
 
     /// The condition of a `when`: the statement is left where it is true,
@@ -3767,7 +3833,7 @@ impl<'a> Checker<'a> {
         // `if` with an `else`: one of them runs
         let chain = self.variant_chain(branches);
         let mut out = Vec::new();
-        let mut after: super::check::Assigned = None;
+        let mut after: Assigned = None;
         for branch in branches {
             let arm = self.arm(&branch.cond, branch.at, "if let", branch.block);
             self.state = arm.when_true;
@@ -3785,7 +3851,10 @@ impl<'a> Checker<'a> {
                 // variants the last branch is the one left, with no test.
                 self.state = None;
                 match out.pop() {
-                    Some((_, last)) if chain.two => last,
+                    Some((cond, mut last)) if chain.two => {
+                        last.insert(0, Stmt::Known(cond));
+                        last
+                    }
                     Some(last) => {
                         out.push(last);
                         vec![Stmt::NoVariant]
@@ -3813,14 +3882,8 @@ impl<'a> Checker<'a> {
     ) {
         // A loop owns its count: a break there leaves the loop, and a
         // continue computes the count again
-        self.frames.push(Frame {
-            kind: FrameKind::Loop,
-            label: None,
-            breaks: Vec::new(),
-            broke: false,
-            continued: false,
-            scopes: self.scopes.len(),
-        });
+        self.opens(FrameKind::Loop, None);
+        self.loop_starts(Again::Count(iter));
         let said = self.diagnostics.len();
         let mut count = self.infer(iter);
         // (a brand is no count)
@@ -3943,7 +4006,9 @@ impl<'a> Checker<'a> {
             self.assign(local);
             self.bind(name, local, true);
         }
-        self.loop_starts(None, body);
+        let since = self.made.get();
+        self.loop_starts(Again::Body(None, body));
+        self.hints.since = since;
         let entry = self.state.clone();
         // (the loop compares as it counts: in its body the variable is
         // below the count, as that was where the loop started)
@@ -3953,8 +4018,7 @@ impl<'a> Checker<'a> {
             self.counts_below(Some(var), count, (Shown::of(value.span), Shown::of(shown_count)));
         }
         let body = self.block(body);
-        self.region_ends();
-        let frame = self.frames.pop().unwrap();
+        let frame = self.loop_ends();
         self.end_scope();
         self.state = frame.breaks.into_iter().fold(entry, |state, at_break| self.join(state, Some(at_break)));
         if var_ty == TyId::ERROR {
@@ -3987,14 +4051,7 @@ impl<'a> Checker<'a> {
         if matches!(of.kind, hir::ExprKind::Range { start: Some(_), .. }) && self.types().size(elem) == 0 {
             self.unsupported(of.span, "a loop over a range that has a start, of elements of no size");
         }
-        self.frames.push(Frame {
-            kind: FrameKind::Loop,
-            label: None,
-            breaks: Vec::new(),
-            broke: false,
-            continued: false,
-            scopes: self.scopes.len(),
-        });
+        self.opens(FrameKind::Loop, None);
         // The element by value, or its address, as writable as the sequence
         let var_ty = if value.by_ref { self.program.types.pointer(mutable, elem) } else { elem };
         // The index is below the length of a `*[N]T`, and that of a table
@@ -4029,7 +4086,9 @@ impl<'a> Checker<'a> {
                 );
             }
         }
-        self.loop_starts(None, body);
+        let since = self.made.get();
+        self.loop_starts(Again::Body(None, body));
+        self.hints.since = since;
         let entry = self.state.clone();
         // (the loop compares as it counts: in its body the index is below
         // the length the sequence had where the loop started)
@@ -4039,8 +4098,7 @@ impl<'a> Checker<'a> {
             self.counts_below(counter, len, (shown, Shown { span: shown_of, len: true }));
         }
         let body = self.block(body);
-        self.region_ends();
-        let frame = self.frames.pop().unwrap();
+        let frame = self.loop_ends();
         self.end_scope();
         self.state = frame.breaks.into_iter().fold(entry, |state, at_break| self.join(state, Some(at_break)));
         out.push(Stmt::Each { var, index: counter, of, elem, address: value.by_ref, body, breaks: frame.broke, at, body_at });

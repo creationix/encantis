@@ -28,18 +28,13 @@ use num_traits::{Signed, ToPrimitive};
 
 use super::check::Checker;
 use super::consts::{Const, LitSet};
-use super::flow::{Flow, Value};
+use super::flow::{Flow, Value, When};
 use super::hints::{Fact, Shown};
 use super::hir::{Expr, ExprKind, LocalId, Ty};
 use super::sums::{Side, Sum};
 use super::types::{Field, TyId, TyKind};
 use crate::span::Span;
 use crate::syntax::ast::{BinOp, ExprId};
-
-/// What each part of the literals in a `let`'s value held where the part
-/// was computed, by the literal's place: for each part as it is written,
-/// the value each of its registers holds and the most its type says of it.
-pub type Naming = std::collections::HashMap<(u32, u32), Vec<Vec<(Value, Option<u64>)>>>;
 
 /// What an operator knows of one of its operands, as a value of the type
 /// the operator computes in.
@@ -152,64 +147,87 @@ pub fn shift_range(op: BinOp, a: &Operand, count: &Operand, width: u128) -> Opti
 impl<'a> Checker<'a> {
     // ------------------------------------------------- the values of registers
 
-    /// The number of a register of a variable.
-    pub(super) fn register(&mut self, local: LocalId, index: u32) -> u32 {
-        let next = self.registers.len() as u32;
-        *self.registers.entry((local.0, index)).or_insert(next)
+    /// The number of a register of a variable: none where the variable has
+    /// more than a function has, and is refused where they are counted.
+    pub(super) fn register(&mut self, local: LocalId, index: u32) -> Option<u32> {
+        let count = self.types().count(self.locals[local.0 as usize].ty);
+        self.registers.number(local, count)?;
+        self.registers.of(local, index)
     }
 
-    /// `count` registers of a variable from `first` on are written: each
-    /// holds a new value, of which nothing is known.
+    /// `count` registers of a variable from `first` on are written by the
+    /// statement being checked.
     pub(super) fn write(&mut self, local: LocalId, first: u32, count: u32) {
-        if self.state.is_none() {
-            return;
+        if self.state.is_some() {
+            self.writes(local, first, count);
+            self.renew(local, first, count);
         }
-        self.expects_write(local, first, count);
-        // (a variable of more registers than a function has is refused
-        // where they are counted: only those that something asked of are
-        // looked at, however many it is said to have)
-        let written: Vec<u32> = if u64::from(count) > super::size::MAX_FUNCTION_REGISTERS {
-            let mut asked: Vec<u32> = self
-                .registers
-                .keys()
-                .filter(|(of, index)| *of == local.0 && *index >= first && index - first < count)
-                .map(|&(_, index)| index)
-                .collect();
-            asked.sort_unstable();
-            asked
-        } else {
-            (first..first + count).collect()
-        };
-        for index in written {
-            // (a register that no fact was asked of has none to lose)
-            let Some(&register) = self.registers.get(&(local.0, index)) else { continue };
-            let made = self.make();
-            if let Some(state) = &mut self.state {
-                let before = state.facts.value(register);
-                state.facts.write(register, made);
-                self.made_by_write(made, before, Some((local, index)));
-            }
+    }
+
+    /// `count` registers of a variable from `first` on hold new values, of
+    /// which nothing is known.
+    pub(super) fn renew(&mut self, local: LocalId, first: u32, count: u32) {
+        // (of a variable that nothing asked of there is nothing to lose)
+        let Some(register) = self.registers.of(local, first) else { return };
+        let Some(held) = self.state.as_ref().map(|state| state.facts.held()) else { return };
+        let made = self.make_run(count);
+        for index in 0..count {
+            self.made_by_write(made + index, held.value(register + index), Some((local, first + index)));
+        }
+        if let Some(state) = &mut self.state {
+            state.facts.write_run(register, count, made);
+        }
+    }
+
+    /// The moment that this is, for what is read here to say (`When`).
+    pub(super) fn now(&mut self) -> When {
+        match &self.state {
+            Some(state) => self.moments.now(&state.facts),
+            None => When::default(),
         }
     }
 
     /// The register a value is read from, where it is one: a variable,
     /// or a part of one that is held in registers.
     pub(super) fn register_read(&self, value: &Expr) -> Option<(LocalId, u32)> {
+        self.read_when(value).map(|(local, register, _)| (local, register))
+    }
+
+    /// The same, with when it is read.
+    fn read_when(&self, value: &Expr) -> Option<(LocalId, u32, When)> {
         match &value.kind {
-            ExprKind::Local(local) => Some((*local, 0)),
+            ExprKind::Local(local, when) => Some((*local, 0, *when)),
             ExprKind::Part { of, index } => {
-                let (local, first) = self.register_read(of)?;
+                let (local, first, when) = self.read_when(of)?;
                 let (at, _) = self.types().field_registers(of.ty(), *index as usize);
-                Some((local, first + at))
+                Some((local, first + at, when))
             }
             _ => None,
         }
     }
 
-    /// A value read from a register has the range that a comparison or a
-    /// `let` gave what the register holds (reference, Ranged Integers:
-    /// Narrowing), and an optional that a comparison said is there is what
-    /// it is of (reference 2.5).
+    /// The value that an expression read from a register, where it read
+    /// one: what the register held when it did, whatever it holds now.
+    pub(super) fn value_read(&self, read: &Expr) -> Option<Value> {
+        self.values_read(read)?.next()?
+    }
+
+    /// The value of each register that an expression read, where it is a
+    /// variable or a part of one.
+    fn values_read(&self, read: &Expr) -> Option<impl Iterator<Item = Option<Value>> + '_> {
+        let (local, first, when) = self.read_when(read)?;
+        let held = self.moments.held(when);
+        let count = self.types().count(read.ty()) as u32;
+        Some((first..first + count).map(move |index| Some(held?.value(self.registers.of(local, index)?))))
+    }
+
+    /// A value has just been read, from a register or from memory. Every
+    /// value there is one of its declared type, and so is this one: that
+    /// is said here, on the path that reads it, and of no other path that
+    /// has the value. And one read from a register has the range that a
+    /// comparison or a `let` gave what the register holds (reference,
+    /// Ranged Integers: Narrowing), and an optional that a comparison said
+    /// is there is what it is of (reference 2.5).
     pub(super) fn narrowed(&mut self, mut value: Expr) -> Expr {
         let Ty::Is(ty) = value.ty else { return value };
         if let Some(there) = self.types().present(ty) {
@@ -221,12 +239,22 @@ impl<'a> Checker<'a> {
         if self.width(ty).is_none() {
             return value;
         }
-        let Some(read) = self.register_read(&value) else { return value };
-        let (Some(&register), Some(state)) = (self.registers.get(&(read.0 .0, read.1)), &self.state) else { return value };
-        let held = state.facts.value(register);
-        if let Some(most) = state.facts.most(held).into_iter().chain(self.sums.entry(held)).min() {
-            let own = self.types().bound(ty).map_or(u128::MAX, u128::from);
-            value.ty = Ty::Is(self.below(ty, Some(own.min(u128::from(most) + 1))));
+        if let ExprKind::At { .. } = value.kind {
+            // (what is in memory is not narrowed)
+            if let Some(most) = self.most_written(ty) {
+                if let Some((held, 0)) = self.sum(&value).and_then(|sum| sum.one_value()) {
+                    self.holds_at_most(held, most);
+                }
+            }
+            return value;
+        }
+        let Some(held) = self.value_read(&value) else { return value };
+        let declared = self.declared(&value).and_then(|ty| self.most_written(ty));
+        if let Some(most) = declared.into_iter().chain(self.most_at_start(held)).min() {
+            self.holds_at_most(held, most);
+        }
+        if let Some(most) = self.state.as_ref().and_then(|state| state.facts.most(held)) {
+            value.ty = Ty::Is(self.at_most_in(ty, most));
         }
         value
     }
@@ -239,7 +267,7 @@ impl<'a> Checker<'a> {
         let said = id.and_then(|id| self.state.as_ref().and_then(|state| state.facts.most(id)));
         // (and what a sum of a captured variable was at most at every
         // call of the nested function)
-        let entered = id.and_then(|id| self.sums.entry(id));
+        let entered = id.and_then(|id| self.most_at_start(id));
         said.into_iter().chain(typed).chain(entered).min()
     }
 
@@ -254,6 +282,17 @@ impl<'a> Checker<'a> {
             Some(n) => Some(n),
             None => self.most_said(side.id, side.typed),
         }
+    }
+
+    /// The same for a proof, which knows also what a fill or a copy of so
+    /// many elements tested. No variable has a range by that.
+    fn most_known(&self, id: Option<Value>, typed: Option<u64>) -> Option<u64> {
+        let filled = id.and_then(|id| self.state.as_ref().and_then(|state| state.facts.most_proven(id)));
+        self.most_said(id, typed).into_iter().chain(filled).min()
+    }
+
+    fn most_proven(&self, side: &Side) -> Option<u64> {
+        side.number.or_else(|| self.most_known(side.id, side.typed))
     }
 
     /// The least a side can be.
@@ -277,7 +316,7 @@ impl<'a> Checker<'a> {
                 return true;
             }
         }
-        match self.most(a) {
+        match self.most_proven(a) {
             Some(most) => most < self.least_of(b) || (!strict && most == self.least_of(b)),
             None => false,
         }
@@ -314,24 +353,25 @@ impl<'a> Checker<'a> {
         }
         let order = |pair: u32| self.state.as_ref().and_then(|state| state.facts.order(pair));
         // (what is below a value that is a number is below the number,
-        // and what is above one is above it; below 0 is nothing)
+        // and what is above one is above it; nothing is below 0, so what
+        // is said to be is where nothing runs, and 0 does for it)
         let most = as_a
             .into_iter()
             .chain(a.id.filter(|id| Some(*id) != as_a))
             .flat_map(|id| self.sums.above(id))
-            .filter_map(|&(high, pair)| u64::from(self.number_given(high)?).checked_sub(u64::from(order(pair)?)));
+            .filter_map(|&(high, pair)| Some(u64::from(self.number_given(high)?).saturating_sub(u64::from(order(pair)?))));
         let least = as_b
             .into_iter()
             .chain(b.id.filter(|id| Some(*id) != as_b))
             .flat_map(|id| self.sums.below(id))
             .filter_map(|&(low, pair)| Some(u64::from(self.number_given(low)?) + u64::from(order(pair)?)));
-        let most = self.most(a).into_iter().chain(most).min();
+        let most = self.most_proven(a).into_iter().chain(most).min();
         let least = least.chain([self.least_of(b)]).max().unwrap_or(0);
         most.is_some_and(|most| most < least || (!strict && most == least))
     }
 
     /// The number that a sum is by the numbers its values were made for.
-    fn number_given(&self, id: Value) -> Option<u32> {
+    pub(super) fn number_given(&self, id: Value) -> Option<u32> {
         let mut sum = self.value_sum(id);
         for value in self.value_sum(id).values() {
             sum = sum.with_number(value, self.sums.given(value)?)?;
@@ -341,7 +381,7 @@ impl<'a> Checker<'a> {
 
     /// A side with the number in the place of each value that was made
     /// for one: none where it has no such value.
-    fn as_given(&self, side: &Side) -> Option<Side> {
+    pub(super) fn as_given(&self, side: &Side) -> Option<Side> {
         side.number.is_none().then_some(())?;
         let mut sum = side.sum.clone();
         let mut any = false;
@@ -366,7 +406,7 @@ impl<'a> Checker<'a> {
         }
         if let (None, Some((values, Ok(more)))) = (b.number, b.sum.moved()) {
             let values = self.side_of(values);
-            let fits = self.most_said(values.id, None).is_some_and(|most| most + u64::from(more) <= u64::from(u32::MAX));
+            let fits = self.most_known(values.id, None).is_some_and(|most| most + u64::from(more) <= u64::from(u32::MAX));
             if fits && self.at_most_as_is(a, &values, false) {
                 return true;
             }
@@ -384,28 +424,27 @@ impl<'a> Checker<'a> {
         match (low.id, high.id) {
             (None, None) => {}
             (Some(low_id), None) => {
-                flow.facts.at_most(low_id, high.number.unwrap_or(0).saturating_sub(less));
-                self.hints.said(Fact::Most(low_id), shown.0, shown.1);
+                let most = high.number.unwrap_or(0).saturating_sub(less);
+                flow.facts.at_most(low_id, most);
+                self.hints.said(Fact::Most(low_id), most, shown.0, shown.1);
                 // (nothing is below 0)
                 if high.number.unwrap_or(0) >= less {
                     self.place_bounded(low, shown.0);
                 }
             }
             (None, Some(high)) => {
-                flow.facts.at_least(high, low.number.unwrap_or(0) + less);
-                self.hints.said(Fact::Least(high), shown.0, shown.1);
+                let least = low.number.unwrap_or(0) + less;
+                flow.facts.at_least(high, least);
+                self.hints.said(Fact::Least(high), least, shown.0, shown.1);
             }
             (Some(low_id), Some(high_id)) => {
                 let pair = self.sums.pair_made(low_id, high_id);
                 flow.facts.ordered(pair, strict);
-                self.hints.said(Fact::Order(pair), shown.0, shown.1);
+                self.hints.said(Fact::Order(pair), less, shown.0, shown.1);
                 // (what is above another value is above 0)
                 flow.facts.at_least(high_id, less);
-                // (what the low one is at most now is a number that the
-                // type of the other gave: no comparison wrote it)
                 if let Some(most) = self.most(high) {
                     flow.facts.at_most(low_id, most.saturating_sub(less));
-                    self.hints.unsaid(Fact::Most(low_id));
                     self.place_bounded(low, shown.0);
                 }
             }
@@ -466,7 +505,7 @@ impl<'a> Checker<'a> {
     /// A loop's counter is below what it counts to, in the loop's body.
     /// One that no variable holds is 0 at least.
     pub(super) fn counts_below(&mut self, counter: Option<LocalId>, count: &Side, shown: (Shown, Shown)) {
-        let register = counter.map(|counter| self.register(counter, 0));
+        let register = counter.and_then(|counter| self.register(counter, 0));
         let Some(mut flow) = self.state.clone() else { return };
         let counter = match register {
             Some(register) => {
@@ -483,7 +522,7 @@ impl<'a> Checker<'a> {
     /// the sum that the value is there, or a value of its own, which is
     /// at most what the value's type says (reference, Ranged Integers:
     /// Assigning, Two values).
-    pub(super) fn let_holds(&mut self, local: LocalId, value: &Expr, given: Option<TyId>, named: &Naming) -> Vec<Option<u64>> {
+    pub(super) fn let_holds(&mut self, local: LocalId, value: &Expr, given: Option<TyId>) -> Vec<Option<u64>> {
         // (nothing is said of a value of more registers than a function
         // has: it is refused where they are counted, and is not written
         // out here to be measured)
@@ -491,10 +530,10 @@ impl<'a> Checker<'a> {
             return Vec::new();
         }
         let mut held = Vec::new();
-        self.registers_held(value, given, named, &mut held);
+        self.registers_held(value, given, &mut held);
         self.number_held(value, &held);
         for (index, (holds, most)) in held.iter().enumerate() {
-            let register = self.register(local, index as u32);
+            let Some(register) = self.register(local, index as u32) else { continue };
             if let Some(state) = &mut self.state {
                 state.facts.write(register, *holds);
                 if let Some(most) = most {
@@ -530,13 +569,11 @@ impl<'a> Checker<'a> {
             return None;
         }
         let mut held = Vec::new();
-        self.registers_held(value, None, &Naming::default(), &mut held);
+        self.registers_held(value, None, &mut held);
         self.number_held(value, &held);
         // (the registers are asked of from here on, so that the write
         // gives each a value that remembers what it took the place of)
-        for index in 0..held.len() as u32 {
-            self.register(local, index);
-        }
+        self.register(local, 0);
         Some(held.into_iter().map(|(holds, _)| holds).collect())
     }
 
@@ -548,11 +585,16 @@ impl<'a> Checker<'a> {
     fn number_held(&mut self, value: &Expr, held: &[(Value, Option<u64>)]) {
         let Ty::Is(ty) = value.ty else { return };
         let [(made, _)] = held else { return };
-        // (a signed variable too: a number that is not below 0)
+        // (a signed variable too)
         if !self.word(ty) && !self.types().int(ty).is_some_and(|(bits, _)| bits <= 32) {
             return;
         }
-        if let Some(n) = self.sum(value).and_then(|sum| sum.as_number()) {
+        // (a number below 0 is held as the bits it is)
+        let n = match self.width(ty) {
+            None if !self.types().is_address(ty) => self.signed_number(value).map(|n| n as u32),
+            _ => self.sum(value).and_then(|sum| sum.as_number()),
+        };
+        if let Some(n) = n {
             self.sums.is_number(*made, n);
         }
     }
@@ -562,7 +604,7 @@ impl<'a> Checker<'a> {
     /// what the register held next, for the hints.
     pub(super) fn assignment_gives(&mut self, local: LocalId, held: Vec<Value>) {
         for (index, holds) in held.into_iter().enumerate() {
-            let register = self.register(local, index as u32);
+            let Some(register) = self.register(local, index as u32) else { return };
             let Some(state) = &mut self.state else { return };
             let made = state.facts.value(register);
             state.facts.write(register, holds);
@@ -576,7 +618,7 @@ impl<'a> Checker<'a> {
     /// value is no sum.
     /// The variables of a pattern in a `let` take the parts of a value:
     /// each register holds a new value, which is at most what its part of
-    /// the value is at most where the `let` runs (`part_most`). A pattern
+    /// the value is at most, as it was read (`part_most`). A pattern
     /// gives its variables no sum: what is said later of the value is not
     /// said of them.
     pub(super) fn pattern_holds(&mut self, takers: &[super::hir::Taker], value: &Expr, declared: bool) {
@@ -596,7 +638,7 @@ impl<'a> Checker<'a> {
             let Some(super::hir::Target { root: super::hir::Place::Local(local), first, .. }) = taker.to else { continue };
             for (index, most) in part.iter().enumerate() {
                 let Some(most) = *most else { continue };
-                let register = self.register(local, first + index as u32);
+                let Some(register) = self.register(local, first + index as u32) else { continue };
                 let made = self.make();
                 if let Some(state) = &mut self.state {
                     state.facts.write(register, made);
@@ -621,11 +663,9 @@ impl<'a> Checker<'a> {
         if declared {
             return typed(self, ty, out);
         }
-        if let Some((local, first)) = self.register_read(value) {
-            for index in 0..self.types().count(ty) as u32 {
-                let register = self.register(local, first + index);
-                out.push(self.state.as_ref().and_then(|state| state.facts.most(state.facts.value(register))));
-            }
+        if let Some(values) = self.values_read(value) {
+            let state = self.state.as_ref();
+            out.extend(values.map(|held| state?.facts.most(held?)));
             return;
         }
         match &value.kind {
@@ -663,9 +703,8 @@ impl<'a> Checker<'a> {
     fn holds_given(&self, local: LocalId) -> bool {
         let Some(state) = &self.state else { return false };
         let count = self.types().count(self.locals[local.0 as usize].ty) as u32;
-        (0..count).all(|index| {
-            self.registers.get(&(local.0, index)).is_some_and(|&register| self.sums.was_given(register, state.facts.value(register)))
-        })
+        (0..count)
+            .all(|index| self.registers.of(local, index).is_some_and(|register| self.sums.was_given(register, state.facts.value(register))))
     }
 
     fn names_variable(&self, e: ExprId, name: &str) -> bool {
@@ -696,50 +735,18 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The literal at a place is computed from here on: nothing is said
-    /// of its parts yet.
-    pub(super) fn literal_begins(&mut self, literal: Span) {
-        if let Some(naming) = &mut self.naming {
-            naming.insert((literal.start, literal.end), Vec::new());
-        }
-    }
-
-    /// A part of a literal has just been computed: what its registers
-    /// hold is said here, where it is so. A part computed after it may
-    /// write the variable or the memory it read, and what the registers
-    /// and memory hold once the whole literal has run is another matter
-    /// (reference, Ranged Integers: How long it lasts). `given`: the type
-    /// it had before it was given to a field of a type written.
-    pub(super) fn part_held(&mut self, literal: Span, part: &Expr, given: Option<TyId>) {
-        let Some(named) = self.naming.take() else { return };
-        let mut held = Vec::new();
-        match part.ty {
-            // (a number with no type yet is one register, and a constant)
-            Ty::Lit(_) => held.push((self.make(), None)),
-            Ty::Is(ty) if self.types().count(ty) <= super::size::MAX_FUNCTION_REGISTERS => {
-                self.registers_held(part, given, &named, &mut held);
-            }
-            // (one of too many registers is not written out: with a part
-            // missing, the literal says nothing of any)
-            Ty::Is(_) => {
-                self.naming = Some(named);
-                return;
-            }
-        }
-        let mut named = named;
-        if let Some(parts) = named.get_mut(&(literal.start, literal.end)) {
-            parts.push(held);
-        }
-        self.naming = Some(named);
+    /// The parts of a literal have been computed, each of the type given:
+    /// what it had where it was, before it was given to a field or to the
+    /// elements' type. With it goes the range that a `let` is told
+    /// (`registers_held`).
+    pub(super) fn parts_of(&mut self, literal: Span, types: Vec<Option<TyId>>) {
+        self.part_types.insert((literal.start, literal.end), types);
     }
 
     /// What each register of a value holds, and the most its type says it
     /// is. `given`: the type the value had before it was given to a place
-    /// of a type written. Asked where the value has just been computed:
-    /// a register or memory that it read holds what it held. The parts of
-    /// a literal were computed one after another, so each was asked in its
-    /// turn (`part_held`), and is found in `named` by the literal's place.
-    fn registers_held(&mut self, value: &Expr, given: Option<TyId>, named: &Naming, out: &mut Vec<(Value, Option<u64>)>) {
+    /// of a type written.
+    fn registers_held(&mut self, value: &Expr, given: Option<TyId>, out: &mut Vec<(Value, Option<u64>)>) {
         let ty = value.ty();
         let count = self.types().count(ty) as usize;
         if count == 1 {
@@ -754,35 +761,24 @@ impl<'a> Checker<'a> {
             };
             return out.push((holds, most));
         }
-        // A variable or a part of one: what its registers hold (of an
+        // A variable or a part of one: what its registers held (of an
         // optional nothing is known that a copy of it would have too)
-        if let Some((local, first)) = self.register_read(value).filter(|_| self.types().present(ty).is_none()) {
-            for index in 0..count as u32 {
-                let register = self.register(local, first + index);
-                let holds = self.state.as_ref().map_or(register, |state| state.facts.value(register));
-                out.push((holds, None));
-            }
-            return;
+        if let Some(values) = self.values_read(value).filter(|_| self.types().present(ty).is_none()) {
+            let values: Vec<Option<Value>> = values.collect();
+            return out.extend(values.into_iter().map(|held| (held.unwrap_or_else(|| self.make()), None)));
         }
-        let before = out.len();
         match &value.kind {
             ExprKind::Tuple { parts, order, .. } if matches!(self.types().kind(ty), TyKind::Tuple(_) | TyKind::Array { .. }) => {
-                // (each part as it was where it was computed: a literal
-                // of which a part was not said, or that is not laid out
-                // as its parts are, holds what its type says and no more)
-                if let Some(said) = named.get(&(value.span.start, value.span.end)).filter(|said| said.len() == parts.len()) {
-                    for field in 0..parts.len() {
-                        let part = order.as_ref().map_or(field, |order| order[field] as usize);
-                        match said[part][..] {
-                            // (a number is also what the type it has in
-                            // the literal says: a constant that had no
-                            // type where it was written has one here)
-                            [(holds, most)] => {
-                                let typed = self.most_written(parts[part].ty());
-                                out.push((holds, most.into_iter().chain(typed).min()));
-                            }
-                            _ => out.extend(said[part].iter().copied()),
-                        }
+                let types = self.part_types.get(&(value.span.start, value.span.end)).filter(|types| types.len() == parts.len()).cloned();
+                for field in 0..parts.len() {
+                    let part = order.as_ref().map_or(field, |order| order[field] as usize);
+                    let from = out.len();
+                    self.registers_held(&parts[part], types.as_ref().and_then(|types| types[part]), out);
+                    // (a number is also what the type it has in the literal
+                    // says: a constant that had no type where it was
+                    // written has one here)
+                    if let [(_, most)] = &mut out[from..] {
+                        *most = most.iter().copied().chain(self.most_written(parts[part].ty())).min();
                     }
                 }
             }
@@ -804,30 +800,44 @@ impl<'a> Checker<'a> {
                 };
                 out.push((holds, None));
             }
-            _ => {}
+            _ => {
+                let mut bounds = Vec::new();
+                self.register_bounds(given.unwrap_or(ty), &mut bounds);
+                bounds.resize(count, None);
+                out.extend(bounds.into_iter().map(|bound| (self.make(), bound.map(|bound| bound - 1))));
+            }
         }
-        if out.len() - before != count {
-            out.truncate(before);
-            let mut bounds = Vec::new();
-            self.register_bounds(given.unwrap_or(ty), &mut bounds);
-            bounds.resize(count, None);
-            out.extend(bounds.into_iter().map(|bound| (self.make(), bound.map(|bound| bound - 1))));
-        }
+    }
+
+    /// Whether a type is one that has a name of its own.
+    fn is_named(&self, ty: TyId) -> bool {
+        matches!(self.types().written(ty), TyKind::Named { .. })
     }
 
     /// The type agreed on with the bound that one member has in it.
     pub(super) fn own_bound(&mut self, agreed: TyId, ty: TyId, site: &Expr) -> TyId {
         match self.bound_of(ty, Some(site)) {
+            _ if agreed == ty && self.is_named(ty) => ty,
             Some(bound) if self.width(agreed).is_some() => self.below(agreed, Some(bound)),
             _ => agreed,
         }
     }
 
-    /// The type of a value with the range each number of a literal has:
-    /// what a `let` that writes no type is said to hold.
+    /// The type of a value with the range each number of a literal has,
+    /// and each register of a variable: what a `let` that writes no type is
+    /// said to hold, and what is given to a type that is written.
     pub(super) fn with_ranges(&mut self, value: &Expr) -> TyId {
         let ty = value.ty();
         match &value.kind {
+            ExprKind::Local(..) | ExprKind::Part { .. } if self.width(ty).is_none() => {
+                let Some(values) = self.values_read(value) else { return ty };
+                let state = self.state.as_ref();
+                let most: Vec<Option<u64>> = values.map(|held| state?.facts.most(held?)).collect();
+                if most.iter().all(Option::is_none) {
+                    return ty;
+                }
+                self.with_most(ty, &mut most.into_iter())
+            }
             ExprKind::Repeat(element, n, _) => {
                 let elem = self.with_ranges(element);
                 self.program.types.array(*n, elem)
@@ -842,6 +852,63 @@ impl<'a> Checker<'a> {
             },
             _ if self.width(ty).is_some() => self.own_bound(ty, ty, value),
             _ => ty,
+        }
+    }
+
+    /// The type `ty` of a value with the ranges it was read with: a
+    /// variable of several registers, or a part of one, has the range that
+    /// each of them has, as one of one register has where it is read.
+    pub(super) fn type_read(&mut self, ty: TyId, value: Option<&Expr>) -> TyId {
+        match value {
+            Some(value) if matches!(value.kind, ExprKind::Local(..) | ExprKind::Part { .. }) && self.is_compound(ty) => {
+                self.with_ranges(value)
+            }
+            _ => ty,
+        }
+    }
+
+    /// The type of a value that is one of `ty` and at most `most`: the
+    /// type itself, and its name, where that says no more than it does.
+    fn at_most_in(&mut self, ty: TyId, most: u64) -> TyId {
+        match self.types().bound(ty) {
+            Some(own) if own <= most.saturating_add(1) => ty,
+            _ => self.below(ty, Some(u128::from(most) + 1)),
+        }
+    }
+
+    /// A type with the range that each register of a value of it has, given
+    /// what each is at most. A type with a name is what its name says, and
+    /// the elements of an array have one range, the largest of theirs.
+    fn with_most(&mut self, ty: TyId, most: &mut impl Iterator<Item = Option<u64>>) -> TyId {
+        let count = self.types().count(ty) as usize;
+        if self.is_named(ty) {
+            most.take(count).for_each(drop);
+            return ty;
+        }
+        match self.types().kind(ty).clone() {
+            TyKind::Tuple(fields) => {
+                let fields = fields.into_iter().map(|field| Field { ty: self.with_most(field.ty, most), name: field.name }).collect();
+                self.program.types.tuple(fields)
+            }
+            TyKind::Array { len, elem } => {
+                let each = self.types().count(elem) as usize;
+                let mut joined: Vec<Option<u64>> = most.take(each).collect();
+                for _ in 1..len {
+                    for (register, one) in joined.iter_mut().zip(most.take(each)) {
+                        *register = register.zip(one).map(|(a, b)| a.max(b));
+                    }
+                }
+                let elem = if len == 0 { elem } else { self.with_most(elem, &mut joined.into_iter()) };
+                self.program.types.array(len, elem)
+            }
+            _ if self.width(ty).is_some() => match most.next().flatten() {
+                Some(most) => self.at_most_in(ty, most),
+                None => ty,
+            },
+            _ => {
+                most.take(count).for_each(drop);
+                ty
+            }
         }
     }
 
@@ -895,7 +962,7 @@ impl<'a> Checker<'a> {
         let Ty::Is(narrow) = of.ty else { return None };
         fn place(e: &Expr) -> bool {
             match &e.kind {
-                ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::At { .. } => true,
+                ExprKind::Local(..) | ExprKind::Global(..) | ExprKind::At { .. } => true,
                 ExprKind::Part { of, .. } => place(of),
                 _ => false,
             }
@@ -963,8 +1030,10 @@ impl<'a> Checker<'a> {
     /// The code being checked writes memory: a store, a call, a literal
     /// that is stored into its cell.
     pub(super) fn stored(&mut self) {
-        self.expects_store();
-        self.memory_written();
+        if self.state.is_some() {
+            self.stores();
+            self.memory_written();
+        }
     }
 
     /// Memory may have been written: what is read from it is another value.
@@ -976,6 +1045,14 @@ impl<'a> Checker<'a> {
                 state.facts.memory_written(made);
                 self.made_by_write(made, before, None);
             }
+        }
+    }
+
+    /// Globals may have been written: what is read of one is another value.
+    pub(super) fn globals_written(&mut self) {
+        let made = self.make();
+        if let Some(state) = &mut self.state {
+            state.facts.globals_written(made);
         }
     }
 
@@ -1014,8 +1091,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Gives the value of an operator the range its operands give it. A
-    /// number that is known is a constant, which is its own range.
+    /// Gives the value of an operator the range its operands give it, a
+    /// number that is known too: what is made with it has the type.
     pub(super) fn ranged(&mut self, op: BinOp, mut value: Expr, a: &Operand, b: &Operand) -> Expr {
         let Ty::Is(ty) = value.ty else { return value };
         if matches!(value.kind, ExprKind::Compare(..)) {
@@ -1024,11 +1101,8 @@ impl<'a> Checker<'a> {
             return value;
         }
         let Some(width) = self.width(ty) else { return value };
-        // (a number that is known and written out as it stands, what is
-        // computed with a size or with the length of a receiver that is
-        // computed, has the range its operands give it, as any value has)
         let computed = match &value.kind {
-            ExprKind::Binary(..) => true,
+            ExprKind::Binary(..) | ExprKind::Const(_) => true,
             ExprKind::Known { of, .. } => matches!(of.kind, ExprKind::Binary(..)),
             _ => false,
         };
@@ -1042,7 +1116,7 @@ impl<'a> Checker<'a> {
                 let range = operator_range(op, a, b, width, || *in_order.insert(true));
                 // (asked only where the answer decides something)
                 match in_order {
-                    Some(_) if !self.in_order(&value) => operator_range(op, a, b, width, || false),
+                    Some(_) if !self.in_order(&value, a, b) => operator_range(op, a, b, width, || false),
                     _ => range,
                 }
             }
@@ -1052,14 +1126,22 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether the right operand of a difference is known to be at most
-    /// the left one, so that it does not wrap.
-    fn in_order(&mut self, difference: &Expr) -> bool {
+    /// the left one, so that it does not wrap. Each has the range it had
+    /// before the two agreed on a type.
+    fn in_order(&mut self, difference: &Expr, a: &Operand, b: &Operand) -> bool {
         let difference = match &difference.kind {
             ExprKind::Known { of, .. } => of,
             _ => difference,
         };
-        let ExprKind::Binary(BinOp::Sub, a, b) = &difference.kind else { return false };
-        match (self.side(a), self.side(b)) {
+        let ExprKind::Binary(BinOp::Sub, left, right) = &difference.kind else { return false };
+        let mut side = |value: &Expr, operand: &Operand| {
+            let mut side = self.side(value)?;
+            if side.number.is_none() {
+                side.typed = side.typed.into_iter().chain(operand.range.map(|range| (range - 1) as u64)).min();
+            }
+            Some(side)
+        };
+        match (side(left, a), side(right, b)) {
             (Some(a), Some(b)) => self.at_most(&b, &a, false),
             _ => false,
         }
@@ -1085,24 +1167,35 @@ impl<'a> Checker<'a> {
     }
 
     /// The type that numbers agree on, with the largest of their bounds
-    /// (reference, Ranged Integers: joins). Where that is all of the type,
-    /// it is the type.
+    /// (reference, Ranged Integers: joins). It is the type of the first
+    /// member that holds a value of each other's, with its name, where
+    /// they all have that type or the bound is the one it has.
     pub(super) fn with_bounds<'m>(&mut self, agreed: TyId, members: impl Iterator<Item = (TyId, Option<&'m Expr>)>) -> TyId {
         let Some(width) = self.width(agreed) else { return agreed };
+        let members: Vec<_> = members.collect();
+        // (a literal has no type to hold the others)
+        let own = |ty: TyId| match self.types().written(ty) {
+            TyKind::Lit(_) => None,
+            _ => Some(self.types().bound(ty).map(u128::from).or(self.width(ty)).unwrap_or(width)),
+        };
+        let widest = members.iter().filter_map(|&(ty, _)| own(ty)).max();
+        let first = members.iter().map(|&(ty, _)| ty).find(|&ty| self.types().same(self.types().base(ty), agreed) && own(ty) == widest);
+        let first = first.unwrap_or(agreed);
+        if members.iter().all(|&(ty, _)| ty == first) && self.is_named(first) {
+            return first;
+        }
         let mut most = 0;
         for (ty, site) in members {
             match self.bound_of(ty, site) {
                 Some(bound) => most = most.max(bound),
                 None => return agreed,
             }
-            if most >= width {
-                return self.program.types.base(agreed);
-            }
         }
-        if most == 0 {
-            return agreed;
+        match own(first) {
+            Some(own) if own == most => first,
+            _ if most == 0 => agreed,
+            _ => self.below(agreed, Some(most)),
         }
-        self.below(agreed, Some(most))
     }
 }
 

@@ -6,7 +6,11 @@ use encantis_core::{compile, Options};
 
 /// The lines `ents test` prints for a file.
 fn run(source: &str) -> Vec<String> {
-    let compiled = compile(source, Options { tests: true, check_host: false });
+    run_with(source, Options { tests: true, ..Options::default() })
+}
+
+fn run_with(source: &str, options: Options) -> Vec<String> {
+    let compiled = compile(source, options);
     let said: Vec<&str> = compiled.diagnostics.iter().map(|d| d.message.as_str()).collect();
     let module = compiled.module.as_ref().unwrap_or_else(|| panic!("no module: {said:?}"));
     let bytes = emit(module);
@@ -176,7 +180,7 @@ fn a_cast_to_a_range_inside_a_literal_is_checked() {
             "1 passed, 3 failed",
         ]
     );
-    let compiled = compile("func f() -> *[1]u32 => &[9 as u32#4]\n", Options { tests: true, check_host: false });
+    let compiled = compile("func f() -> *[1]u32 => &[9 as u32#4]\n", Options { tests: true, ..Options::default() });
     let said: Vec<&str> = compiled.diagnostics.iter().map(|d| d.message.as_str()).collect();
     assert_eq!(said, ["cannot cast 9 to u32#4: it is 9, not below 4"]);
     // A plain build checks nothing
@@ -275,6 +279,57 @@ fn what_is_proven_here_alone_runs_right() {
         "  for i in n { total += buf[i] }\n",
         "  return total\n",
         "}\n",
+        "func offset(q: [*]u32, i: u32) -> u8 {\n",
+        "  return 0 when q[i + 1] >= 12\n",
+        "  let r = q + 1\n",
+        "  return buf[r[i]]\n",
+        "}\n",
+        "func walked(s: []u8, t: []u8) -> u32 {\n",
+        "  assert s.len <= 12\n",
+        "  let total: u32 = 0\n",
+        "  for i, v in s {\n",
+        "    s = t\n",
+        "    total += buf[i]\n",
+        "  }\n",
+        "  return total\n",
+        "}\n",
+        "func trapped(x: u32) -> u32 {\n",
+        "  assert x < 12\n",
+        "  let total: u32 = 0\n",
+        "  for i in 3 {\n",
+        "    total += buf[x]\n",
+        "    if i > 9 { x = 40  unreachable }\n",
+        "  }\n",
+        "  return total\n",
+        "}\n",
+        "func after(x: u32, c: bool) -> u8 {\n",
+        "  assert x < 12\n",
+        "  loop { if c { break  x = 40 }  return 0 }\n",
+        "  return buf[x]\n",
+        "}\n",
+        "func both(a: u32, b: u32) -> P => (a, b)\n",
+        "func element(x: u32) -> u32 {\n",
+        "  let l: *[2]P = &[both((if x < 12 { 1:u32 } else { return 0 }), 1), (buf[x] as u32, 1)]\n",
+        "  return l[1].a\n",
+        "}\n",
+        "func repeated(x: u32) -> u8 {\n",
+        "  let l: *[2]u32 = &[(if x < 12 { 1:u32 } else { return 0 }); 2]\n",
+        "  return buf[x] + l[1] as u8\n",
+        "}\n",
+        "func only(x: u32, c: bool) -> u8 {\n",
+        "  if c { x = 3 } else { return 0 }\n",
+        "  return buf[x]\n",
+        "}\n",
+        "func chosen(a: u32, b: u32, c: bool) -> u8 {\n",
+        "  return 0 when a >= 4 || b >= 12\n",
+        "  let i: u32 = 0\n",
+        "  if c { i = a } else { i = b }\n",
+        "  return buf[i]\n",
+        "}\n",
+        "func side(x: u32, c: bool) -> u8 {\n",
+        "  if (if c { x += 1  12:u32 } else { 3:u32 }) > x { return buf[x] }\n",
+        "  return 0\n",
+        "}\n",
         "test \"a cast to a range is of the value\" { assert cast(3) == 8 }\n",
         "test \"a difference that was compared\" { assert difference(4, 11) == 4 }\n",
         "test \"a count that the body changes\" { assert count(12) == 78 }\n",
@@ -295,9 +350,21 @@ fn what_is_proven_here_alone_runs_right() {
         "test \"a pattern takes what a variable holds\" { assert taken(15) == 4 }\n",
         "test \"an assignment gives the value, with its range\" { assert given(40, 13) == 6 }\n",
         "test \"a count that is a variable given a number\" { assert counted() == 36 }\n",
+        "test \"one place through another address\" { assert offset(&[0:u32, 3], 0) == 4 && offset(&[0:u32, 40], 0) == 0 }\n",
+        "test \"an index below the length its loop started with\" { assert walked(buf, one) == 78 }\n",
+        "test \"a write before a trap\" { assert trapped(3) == 12 }\n",
+        "test \"a write that is not reached\" { assert after(3, true) == 4 && after(3, false) == 0 }\n",
+        "test \"an element after a call\" { assert element(3) == 4 && element(40) == 0 }\n",
+        "test \"an element that is repeated\" { assert repeated(3) == 5 && repeated(40) == 0 }\n",
+        "test \"a number given on the one path that goes on\" { assert only(9, true) == 4 && only(9, false) == 0 }\n",
+        "test \"a value given on each path\" { assert chosen(3, 11, true) == 4 && chosen(3, 11, false) == 12 }\n",
+        "test \"a side that writes the other\" { assert side(9, true) == 11 && side(9, false) == 0 }\n",
     );
+    let said = run(source);
+    // (and so with each proof tested where it runs)
+    assert_eq!(run_with(source, Options { test_proofs: true, ..Options::default() }), said);
     assert_eq!(
-        run(source),
+        said,
         [
             "  pass: a cast to a range is of the value",
             "  pass: a difference that was compared",
@@ -313,8 +380,17 @@ fn what_is_proven_here_alone_runs_right() {
             "  pass: a pattern takes what a variable holds",
             "  pass: an assignment gives the value, with its range",
             "  pass: a count that is a variable given a number",
+            "  pass: one place through another address",
+            "  pass: an index below the length its loop started with",
+            "  pass: a write before a trap",
+            "  pass: a write that is not reached",
+            "  pass: an element after a call",
+            "  pass: an element that is repeated",
+            "  pass: a number given on the one path that goes on",
+            "  pass: a value given on each path",
+            "  pass: a side that writes the other",
             "",
-            "14 passed, 0 failed",
+            "23 passed, 0 failed",
         ]
     );
 }

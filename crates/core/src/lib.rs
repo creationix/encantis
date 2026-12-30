@@ -3,6 +3,7 @@
 //! builds for wasm32-unknown-unknown and runs in an editor as it does in the
 //! command. docs/design/rust-compiler.md says how it is laid out.
 
+pub mod claims;
 pub mod data;
 pub mod diag;
 pub mod lower;
@@ -50,6 +51,10 @@ pub struct Options {
     /// Every value an exported function is given is checked to be of its
     /// type where it comes in (`--check-host`)
     pub check_host: bool,
+    /// A test build that also tests what the compiler proved, and wrote no
+    /// check for, with the values the program has where it runs (`claims`):
+    /// for finding a wrong proof, never what is shipped
+    pub test_proofs: bool,
 }
 
 /// Compiles one module that imports no other source.
@@ -70,7 +75,8 @@ pub fn compile_testing(source: &str, options: Options, tested: &[u32]) -> Compil
             return Compiled { diagnostics, module: None, untested: Vec::new() };
         }
     };
-    let checked = sema::check(&ast, source, &sema::Options { tests: options.tests, tested });
+    let tests = options.tests || options.test_proofs;
+    let mut checked = sema::check(&ast, source, &sema::Options { tests, tested });
     let mut diagnostics = checked.diagnostics;
     // (the host contract is not written yet: its checks would be missing)
     if options.check_host {
@@ -80,7 +86,10 @@ pub fn compile_testing(source: &str, options: Options, tested: &[u32]) -> Compil
     let module = if stop {
         None
     } else {
-        match lower::lower(&checked.program, options.tests) {
+        if options.test_proofs {
+            claims::claim(&mut checked.program);
+        }
+        match lower::lower(&checked.program, tests, options.test_proofs) {
             Ok(module) => Some(module),
             Err(errors) => {
                 diagnostics.extend(errors);

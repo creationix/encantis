@@ -9,6 +9,7 @@
 //! TypeScript one. So no start is waited for, and a compiler that panics,
 //! dies or does not end is a finding and not the end of the run.
 
+pub mod edgegen;
 pub mod gen;
 pub mod memgen;
 pub mod mutate;
@@ -126,6 +127,27 @@ pub struct Answer {
     pub test_build: Option<String>,
     pub endless: bool,
     pub wat: Option<String>,
+    /// What a run with each proof tested found (`crate::proofs`), of the
+    /// Rust compiler
+    pub proofs: Option<Tested>,
+}
+
+/// A run of a program with each of its proofs tested.
+#[derive(Clone, Debug, Default)]
+pub struct Tested {
+    /// Why there was none
+    pub failed: Option<String>,
+    pub calls: Vec<(String, String)>,
+    /// The claims that are false
+    pub wrong: Vec<String>,
+    /// What the program promised that is not so
+    pub broken: Vec<String>,
+    pub endless: bool,
+}
+
+fn calls(value: Option<&Value>) -> Option<Vec<(String, String)>> {
+    let calls = value.and_then(Value::as_array)?;
+    Some(calls.iter().filter_map(|c| Some((c.get(0)?.as_str()?.to_string(), c.get(1)?.as_str()?.to_string()))).collect())
 }
 
 fn strings(value: Option<&Value>) -> Vec<String> {
@@ -166,10 +188,14 @@ impl Answer {
         out.test_build = text("testBuild");
         out.wat = text("wat");
         out.endless = value.get("endless").and_then(Value::as_bool).unwrap_or(false);
-        out.calls = value
-            .get("calls")
-            .and_then(Value::as_array)
-            .map(|calls| calls.iter().filter_map(|c| Some((c.get(0)?.as_str()?.to_string(), c.get(1)?.as_str()?.to_string()))).collect());
+        out.calls = calls(value.get("calls"));
+        out.proofs = value.get("proofs").map(|tested| Tested {
+            failed: tested.get("failed").and_then(Value::as_str).map(str::to_string),
+            calls: calls(tested.get("calls")).unwrap_or_default(),
+            wrong: strings(tested.get("wrong")),
+            broken: strings(tested.get("broken")),
+            endless: tested.get("endless").and_then(Value::as_bool).unwrap_or(false),
+        });
         out.tests = value.get("tests").map(|t| (strings(t.get("ran")), strings(t.get("failed"))));
         out
     }
@@ -221,7 +247,7 @@ fn line_shape(source: &str, line: u32) -> String {
 /// tests, and that are proven here, are tested all the same. (So nothing
 /// else differs: it is the same module, byte for byte.)
 fn but_for_tests(source: &str, wasm: &str) -> bool {
-    let options = Options { tests: false, check_host: false };
+    let options = Options { tests: false, test_proofs: false, check_host: false };
     encantis_cli::with_stack(|| {
         let proven = compile(source, options).untested;
         // (all of them where there are too many to try each choice)
@@ -291,6 +317,46 @@ fn proven(source: &str, ours: &Answer, theirs: &Answer) -> Option<Verdict> {
             })
         }
     }
+}
+
+/// Whether a program casts something to an address.
+fn casts_address(source: &str) -> bool {
+    ["as *", "as [", "to *", "to ["].iter().any(|cast| source.contains(cast))
+}
+
+/// What a run with each proof tested found (`crate::proofs`): a claim that
+/// is false where the program runs is a wrong proof, whether or not a
+/// result shows it. And a program does the same with its proofs tested as
+/// without, or the test of them is wrong.
+fn claimed(source: &str, ours: &Answer) -> Option<Verdict> {
+    let tested = ours.proofs.as_ref()?;
+    if let Some(why) = &tested.failed {
+        return Some(Verdict::Differ(format!("proofs tested: the program does not run: {}", plain(why)), format!("rust: {why}\n")));
+    }
+    // (memory holds what its type does not where a cast of an address said
+    // so. A program with no such cast has only what was stored there.)
+    let stored = tested.broken.iter().find(|said| said.starts_with("memory holds") && !casts_address(source));
+    if let Some(claim) = tested.wrong.first().or(stored) {
+        let (what, line) = claim.split_once(" in ").unwrap_or((claim, ""));
+        let line = line.split_once(": ").map_or("", |(_, line)| line);
+        let kind = format!("UNSOUND, a claim is false where the program runs: {} at `{}`", plain(what), line_shape(line, 1));
+        return Some(Verdict::Differ(kind, tested.wrong.iter().chain(&tested.broken).map(|claim| format!("rust: {claim}\n")).collect()));
+    }
+    // (what the program breaks itself it does no more after)
+    if ours.endless || tested.endless || !tested.broken.is_empty() {
+        return None;
+    }
+    let failed = ours.tests.iter().flat_map(|(_, failed)| failed);
+    let traps = |name: &String| failed.clone().any(|test| test == name);
+    let other =
+        tested.calls.iter().find(|(name, gave)| match ours.calls.as_ref().and_then(|calls| calls.iter().find(|(of, _)| of == name)) {
+            Some((_, plain)) => gave != plain,
+            None => (gave == "trap") != traps(name),
+        });
+    other.map(|(name, gave)| {
+        let kind = "proofs tested: the program does something else".to_string();
+        Verdict::Differ(kind, format!("rust: {name} gives {gave} where its proofs are tested\nplain: {:?} {:?}\n", ours.calls, ours.tests))
+    })
 }
 
 /// A message without what is the program's own: its names and its numbers.
@@ -388,6 +454,24 @@ fn without_extensions(text: &str) -> (String, usize) {
     (kept.join("\n"), lines.count() - kept.len())
 }
 
+/// A module without the instructions that cut a value to 8 or 16 bits, and
+/// how many it has.
+fn without_cuts(text: &str) -> (String, usize) {
+    let (mut kept, mut cuts): (Vec<&str>, usize) = (Vec::new(), 0);
+    for line in text.lines().map(str::trim) {
+        let masked = line == "i32.and" && matches!(kept.last(), Some(&("i32.const 255" | "i32.const 65535")));
+        if masked {
+            kept.pop();
+        }
+        if masked || matches!(line, "i32.extend8_s" | "i32.extend16_s") {
+            cuts += 1;
+        } else {
+            kept.push(line);
+        }
+    }
+    (kept.join("\n"), cuts)
+}
+
 /// Whether the errors differ only by a def that a constant's value names
 /// above the def's declaration: the TypeScript compiler takes it where a
 /// type has named the def before, and refuses it otherwise.
@@ -403,30 +487,6 @@ fn def_named_above(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)], s
     };
     let mut only_ours = ours.iter().filter(|e| !theirs.contains(e)).peekable();
     theirs.iter().all(|e| ours.contains(e)) && only_ours.peek().is_some() && only_ours.all(|e| below(&e))
-}
-
-/// A message without the ranges of its types: `u32` for `u32#8`.
-fn without_ranges(message: &str) -> String {
-    let mut out = String::new();
-    let mut chars = message.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '#' && chars.peek().is_some_and(char::is_ascii_digit) && out.chars().last().is_some_and(|p| p.is_ascii_digit()) {
-            while chars.peek().is_some_and(char::is_ascii_digit) {
-                chars.next();
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// Whether a message is about what lies in memory: an address, a slice,
-/// an index or a range of one.
-fn of_memory(message: &str) -> bool {
-    message.contains('*')
-        || message.contains("[]")
-        || ["index", "bounds", "slice", "pointer", "range"].iter().any(|word| message.contains(word))
 }
 
 /// Whether a def's value calls something as a method: `(1.0:f32).abs()`.
@@ -668,6 +728,9 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
     if !ours.unsupported.is_empty() {
         return Verdict::Skip("not supported yet");
     }
+    if let Some(verdict) = claimed(source, ours) {
+        return verdict;
+    }
     if source.starts_with(proofgen::MARK) {
         if let Some(verdict) = proven(source, ours, theirs) {
             return verdict;
@@ -701,15 +764,6 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         }
         if type_refused_whole(&ours.errors, &theirs.errors, source) {
             return Verdict::Skip("on purpose: a type with a part that is refused is refused whole");
-        }
-        // The TypeScript compiler shows the range of a value held in
-        // registers (a typed constant in a tuple, what the branches of an
-        // `if` agree on), and checks against it: not all of those are
-        // computed here. What is said of memory is compared, ranges and all
-        let ranged: Vec<&String> =
-            ours.errors.iter().chain(&theirs.errors).map(|(m, _, _)| m).filter(|m| without_ranges(m) != **m).collect();
-        if !ranged.is_empty() && !ranged.iter().any(|m| of_memory(m)) {
-            return Verdict::Skip("until the ranges of values in registers: what is said of a ranged integer");
         }
         let detail = format!("rust:\n{}ts:\n{}", listed(&ours.errors), listed(&theirs.errors));
         // The first error that is another one, or at another place
@@ -789,6 +843,14 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if given && plain_a == plain_b && extended_b > extended_a && !other_results {
             return Verdict::Skip("on purpose: a bool is 0 or 1 wherever it is a number");
         }
+        // A fill stores the low bits of its value (a decision): the
+        // TypeScript compiler cuts the value to its type first, which a
+        // `memory.fill` of bytes and a store as narrow do themselves
+        let fills = source.lines().any(|line| line.contains("] = ") && line.contains(".."));
+        let ((plain_a, cuts_a), (plain_b, cuts_b)) = (without_cuts(&a), without_cuts(&b));
+        if fills && plain_a == plain_b && cuts_b > cuts_a && !other_results {
+            return Verdict::Skip("on purpose: a fill's value is not cut to its type");
+        }
         let (kind, shown) = first_difference(&a, &b);
         let what = if other_results { "wasm, and other results" } else { "wasm" };
         return Verdict::Differ(format!("{what}: {kind}"), format!("{ran}{shown}"));
@@ -858,7 +920,23 @@ impl Pair {
     /// How a program comes out, and for bytes that differ, where.
     pub fn verdict(&mut self, source: &str) -> Verdict {
         let (ours, theirs) = self.answers(source, false);
-        compare(source, &ours, &theirs)
+        let verdict = compare(source, &ours, &theirs);
+        let Verdict::Differ(kind, detail) = &verdict else { return verdict };
+        if !kind.contains("UNSOUND") {
+            return verdict;
+        }
+        // Whether a read past the array is what fails the test: with zeros
+        // around it none can. (So a program that is made small keeps the
+        // read, and a test that fails by itself is told apart.)
+        let (ours, theirs) = self.answers(&source.replace("mut [7:u8;", "mut [0:u8;"), false);
+        let fails = |answer: &Answer| answer.tests.as_ref().is_some_and(|(_, failed)| failed.iter().any(|name| !name.contains(LAID_OUT)));
+        if fails(&ours) || fails(&theirs) {
+            return Verdict::Differ(
+                kind.replace("a read is past its array", "a test fails whatever lies around its array"),
+                detail.clone(),
+            );
+        }
+        verdict
     }
 }
 
@@ -1071,7 +1149,7 @@ mod tests {
             )
         };
         let (source, other) = (read("4"), read("5"));
-        let options = Options { tests: false, check_host: false };
+        let options = Options { tests: false, test_proofs: false, check_host: false };
         let proven = compile(&source, options).untested;
         assert_eq!(proven, [source.find("i] {").unwrap() as u32]);
         let built = |source: &str, tested: &[u32]| {

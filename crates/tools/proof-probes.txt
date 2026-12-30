@@ -1,0 +1,171 @@
+--- a break of a do around the branch leaves only the do
+data buf = mut [0:u8; 12]
+func f(x: u32, c: u32) -> u8 {
+  assert x < 12
+  let total: u8 = 0
+  for i in 3 {
+    total += buf[x]
+    do {
+      if i == 0 {
+        x = 2000
+        break when c < 5
+        return 0
+      }
+    }
+  }
+  return total
+}
+test "f" { assert f(3, 0) == 0 }
+--- a labelled continue in a loop of a branch that leaves
+data buf = mut [0:u8; 12]
+func f(x: u32, n: u32) -> u8 {
+  assert x < 12
+  let total: u8 = 0
+  let pass: u32 = 0
+  loop again {
+    total += buf[x]
+    pass += 1
+    if pass < n {
+      for j in 3 {
+        if j == 1 {
+          x = 2000
+          if n > 1 { continue again }
+          return 0
+        }
+      }
+      return 0
+    }
+    return total
+  }
+}
+test "f" { assert f(3, 2) == 0 }
+--- a break in the count of an inner loop leaves only that loop
+data buf = mut [0:u8; 12]
+func f(x: u32) -> u8 {
+  assert x < 12
+  let total: u8 = 0
+  for k in 3 {
+    total += buf[x]
+    for i in (if k == 0 { x = 2000
+      break } else { 1:u32 }) { total += 0 }
+  }
+  return total
+}
+test "f" { assert f(3) == 0 }
+--- a continue in a count computes the count again
+data buf = mut [0:u8; 12]
+func f(x: u32) -> u8 {
+  let total: u8 = 0
+  assert x < 12
+  let n: u32 = 0
+  for i in (if n < 3 { n += 1
+    x += 6
+    continue } else { x }) { total += buf[i] }
+  return total
+}
+test "f" { assert f(3) == 0 }
+--- a pattern reads a part before a later part writes it
+func f(x: u32, y: u32) -> u32 {
+  let k = y & 7
+  let (i, j) = (x, (if y > 0 { x = k
+    1:u32 } else { return 0 }))
+  let b: u8 = i
+  return b
+}
+test "f" { assert f(2000, 1) < 256 }
+--- the left operand of a difference is read before the right one runs
+data buf = mut [0:u8; 12]
+func f(x: u32, y: u32) -> u8 {
+  return 0 when x >= 12
+  return buf[x - (if y > 0 { x = 9
+    buf } else { return 0 })[..5].len]
+}
+test "f" { assert f(3, 7) == 0 }
+--- the start of a range writes the slice it is of
+data buf = mut [0:u8; 12]
+data big = mut [0:u8; 4096]
+func f(s: []u8, c: bool, u: []u8) -> u8 {
+  assert s.len >= 1
+  let t = s[(if c { s = u
+    buf } else { s = u
+    buf })[..1].len..]
+  assert s.len >= 1
+  return 0 when 5 >= s.len - 1
+  return t[5]
+}
+test "f" { assert f(big[0..2], true, big) == 0 }
+--- a deferred builtin writes a part of a variable
+data buf = mut [0:u8; 12]
+func f(x: u32) -> u8 {
+  let t = (x, 0:u32)
+  let m: u32 = 0
+  do {
+    defer min(1:u32, (if x > 0 { t.0 = 2000
+      1:u32 } else { 0:u32 }))
+    m = t.0
+    break
+  }
+  assert m < 12
+  return buf[t.0]
+}
+test "f" { assert f(3) == 0 }
+--- the address of a literal is not what its last element is
+memory 1
+func f(x: u32) -> u32 {
+  let p: *[2]u32 = &[x & 3, x & 1]
+  let k = p as u32
+  let b: u8 = k
+  return b
+}
+test "f" { assert f(3) < 256 }
+--- nor below what that element was compared with
+data buf = mut [0:u8; 12]
+data big = mut [0:u8; 4096]
+func f(x: u32, y: u32) -> u8 {
+  assert x < 12
+  let p: *[2]u32 = &[y, x]
+  let k = p as u32
+  return buf[k]
+}
+test "f" { big[0] = 0
+  assert f(3, 3) == 0 }
+--- a variable named unreachable ends no path
+data buf = mut [0:u8; 12]
+func f(x: u32, unreachable: u32) -> u8 {
+  let total: u8 = 0
+  assert x < 12
+  for i in 3 {
+    total += buf[x]
+    if i == 0 { x = 2000
+      unreachable }
+  }
+  return total
+}
+test "f" { assert f(3, 1) == 0 }
+--- the elements of a literal in memory run in the order written
+data buf = mut [0:u8; 12]
+func mk(b: u8) -> (u8, u32) => (b, 1)
+func f(x: u32) -> u8 {
+  assert x < 12
+  let a: *[2](u8, u32) = &[((if x < 12 { x = 2000
+    0:u8 } else { 0:u8 }), 1), mk(buf[x])]
+  return a[1].0
+}
+test "f" { assert f(3) == 0 }
+--- the element of a repeat in memory runs once for each
+data buf = mut [0:u8; 12]
+func f(x: u32) -> u8 {
+  assert x < 12
+  let k: u32 = 0
+  let a: *[2]u8 = &[buf[x] + (if k == 0 { x = 2000
+    0:u8 } else { 0:u8 }); 2]
+  return a[1]
+}
+test "f" { assert f(3) == 0 }
+--- the element of a repeat of none does not run
+data buf = mut [0:u8; 12]
+func f(x: u32) -> u8 {
+  let a: []u32 = &[(if x >= 12 { return 1 } else { 0:u32 }); 0]
+  return buf[x]
+}
+test "f" { assert f(2000) == 0 }

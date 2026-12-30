@@ -895,6 +895,10 @@ fn find_in_stmt(stmt: &Stmt, finals: &mut Finals) {
             find_in_expr(place, finals);
             find_in_expr(value, finals);
         }
+        Stmt::Bulk(bulk) => {
+            find_in_expr(&bulk.to, finals);
+            find_in_expr(&bulk.value, finals);
+        }
         Stmt::If { branches, otherwise } => {
             for (cond, body) in branches {
                 find_in_expr(cond, finals);
@@ -921,7 +925,8 @@ fn find_in_stmt(stmt: &Stmt, finals: &mut Finals) {
                 find_in_expr(when, finals);
             }
         }
-        Stmt::Unreachable | Stmt::NoVariant => {}
+        // (the test of a branch that is taken with none is not written)
+        Stmt::Known(_) | Stmt::Unreachable | Stmt::NoVariant => {}
     }
 }
 
@@ -967,7 +972,7 @@ fn find_in_expr(e: &Expr, finals: &mut Finals) {
                 find_in_expr(arg, finals);
             }
         }
-        ExprKind::If { branches, otherwise } => {
+        ExprKind::If { branches, otherwise, .. } => {
             for (cond, block) in branches {
                 find_in_expr(cond, finals);
                 find_in_block(block, finals);
@@ -976,7 +981,7 @@ fn find_in_expr(e: &Expr, finals: &mut Finals) {
                 find_in_block(block, finals);
             }
         }
-        ExprKind::At { address: a, .. } | ExprKind::Offset { base: a, .. } => find_in_expr(a, finals),
+        ExprKind::At { address: a, .. } | ExprKind::Offset { base: a, .. } | ExprKind::View { of: a, .. } => find_in_expr(a, finals),
         ExprKind::Move { base, index, .. } => {
             find_in_expr(base, finals);
             find_in_expr(index, finals);
@@ -1001,8 +1006,8 @@ fn find_in_expr(e: &Expr, finals: &mut Finals) {
         | ExprKind::AtFloat
         | ExprKind::Size(_)
         | ExprKind::Const(_)
-        | ExprKind::Local(_)
-        | ExprKind::Global(_)
+        | ExprKind::Local(..)
+        | ExprKind::Global(..)
         | ExprKind::Data(_)
         | ExprKind::None
         | ExprKind::Stored => {}

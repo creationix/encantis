@@ -99,7 +99,7 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
         }
         tally.compared += 1;
         let source = &case.block.content;
-        let compiled = compile(source, Options { tests: true, check_host: case.block.check_host });
+        let compiled = compile(source, Options { tests: true, check_host: case.block.check_host, ..Options::default() });
         if compiled.unsupported().next().is_some() {
             tally.unsupported += 1;
             continue;
@@ -136,7 +136,7 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
         if !ours.is_empty() {
             continue;
         }
-        let plain = compile(source, Options { tests: false, check_host: case.block.check_host });
+        let plain = compile(source, Options { tests: false, check_host: case.block.check_host, ..Options::default() });
         let Some(module) = &plain.module else { continue };
         let Some(their_wasm) = theirs.get("wasm").and_then(Value::as_str) else {
             // (a difference as any other: listed with why, or a failure)

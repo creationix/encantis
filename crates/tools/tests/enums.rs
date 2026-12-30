@@ -6,14 +6,14 @@ use encantis_core::diag::Severity;
 use encantis_core::{compile, Options};
 
 fn said(source: &str) -> Vec<String> {
-    let compiled = compile(source, Options { tests: true, check_host: false });
+    let compiled = compile(source, Options { tests: true, ..Options::default() });
     assert!(compiled.module.is_none(), "it is refused");
     compiled.diagnostics.into_iter().filter(|d| d.severity != Severity::Warning).map(|d| d.message).collect()
 }
 
 /// The warnings of a program that is built, each with the offset it is at.
 fn warned(source: &str) -> Vec<(usize, String)> {
-    let compiled = compile(source, Options { tests: true, check_host: false });
+    let compiled = compile(source, Options { tests: true, ..Options::default() });
     assert!(compiled.module.is_some(), "it is built");
     compiled.diagnostics.into_iter().filter(|d| d.severity == Severity::Warning).map(|d| (d.span.start as usize, d.message)).collect()
 }

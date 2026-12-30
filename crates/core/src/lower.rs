@@ -16,16 +16,24 @@ use std::collections::HashMap;
 use crate::sema::hir::{self, Builtin, Conversion, Expr, ExprKind, Place, Program, Stmt, Target, Ty};
 use crate::sema::types::{TyId, TyKind, ValType};
 use crate::sema::MAX_REGISTERS;
+use crate::span::Span;
 use crate::syntax::ast::BinOp;
 use crate::wasm::{Export, ExportKind, Fault, Func, Global, Import, Instr, Memory, Module, Op, Site};
 
+mod bulk;
 mod enums;
 mod memory;
 mod optionals;
+mod tested;
 
 /// The function a false `assert` calls in a test build, with the offset of
 /// the assert in its source, before it traps.
 pub const ASSERT_FAIL: &str = "__assert_fail";
+
+/// The function a build that tests its proofs calls where a claim is false,
+/// before it traps: which one (a place of `Report::sites`, as a negative
+/// number), the value, and what the value was held to.
+pub const CLAIM_FALSE: &str = "__claim_false";
 
 /// A function's `if`s, `block`s and `loop`s are at most this many one
 /// inside another (reference 2.12): the one guard on what is written, which
@@ -68,8 +76,9 @@ fn nesting_of(i: &Instr) -> u32 {
 }
 
 /// The module of a checked program, or why it cannot be written: a function
-/// whose code nests deeper than `MAX_NESTING`.
-pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> {
+/// whose code nests deeper than `MAX_NESTING`. (`proofs`: the program has
+/// claims in it, `claims`, which is so of a test build alone.)
+pub fn lower(program: &Program, tests: bool, proofs: bool) -> Result<Module, Vec<Diagnostic>> {
     let mut errors = Vec::new();
     let mut helpers: Vec<Helper> = Vec::new();
     let mut module = Module::default();
@@ -95,6 +104,15 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
             name: ASSERT_FAIL.into(),
             func: ASSERT_FAIL.into(),
             params: vec![ValType::I32],
+            results: vec![],
+        });
+    }
+    if proofs {
+        module.imports.push(Import {
+            module: "test".into(),
+            name: CLAIM_FALSE.into(),
+            func: CLAIM_FALSE.into(),
+            params: vec![ValType::I32, ValType::I64, ValType::I64],
             results: vec![],
         });
     }
@@ -251,6 +269,7 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
             Helper::MulHi => mul_hi(),
             Helper::CastNot0 => cast_check(None),
             Helper::CastBelow(ty) => cast_check(Some(ty)),
+            Helper::Fits(_) | Helper::Below | Helper::AtMost => tested::test(helper),
         });
     }
     module.report.sites = sites;
@@ -307,7 +326,7 @@ fn has_return(body: &[Stmt]) -> bool {
     fn within(e: &Expr) -> bool {
         let mut found = false;
         e.each(&mut |inner| {
-            if let ExprKind::If { branches, otherwise } = &inner.kind {
+            if let ExprKind::If { branches, otherwise, .. } = &inner.kind {
                 found |= branches.iter().map(|(_, block)| block).chain(otherwise).any(|block| has_return(&block.stmts));
             }
         });
@@ -322,8 +341,9 @@ fn has_return(body: &[Stmt]) -> bool {
         }
         Stmt::Set(_, e) | Stmt::Let(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Assert { cond: e, .. } => within(e),
         Stmt::Store(place, value) => within(place) || within(value),
+        Stmt::Bulk(bulk) => within(&bulk.to) || within(&bulk.value),
         Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(within),
-        Stmt::Unreachable | Stmt::NoVariant => false,
+        Stmt::Known(_) | Stmt::Unreachable | Stmt::NoVariant => false,
     })
 }
 
@@ -401,10 +421,41 @@ struct Slot {
     /// keeps an operand in, in source order (1), then the compiler's own
     /// (2). The locals of a body put in at a call (3, where the call is,
     /// and their order among such) go among the declared ones, where a
-    /// `let` written at the call would.
+    /// `let` written at the call would. The declared ones stand by where
+    /// they are in the source (`stands_at`), and of one place in the order
+    /// of the last number.
     order: (u8, u32, u32),
     /// A variable the source declares: a local though nothing reads it
     declared: bool,
+}
+
+/// The places before the first of the locals that stand at one place in
+/// the source: those of a fill or a copy stand before those of the range it
+/// writes, which starts where it does, and so does the one of the length
+/// that is asked of a value.
+const FIRST_PLACES: u32 = LENGTH_PLACE + 1;
+const LENGTH_PLACE: u32 = 3;
+
+/// Assignments to memory, each before the ones it is inside of.
+fn innermost_first(stored: &[(u32, u32, u32)]) -> Vec<(u32, u32, u32)> {
+    let mut stored = stored.to_vec();
+    stored.sort_by_key(|&(start, mid, end)| (end - start, start, mid));
+    stored.dedup();
+    stored
+}
+
+/// Where a local made at a place in the source stands among the others: as
+/// they are written, but for an assignment to memory, where the locals of
+/// the value stand before those of the target.
+fn stands_at(stored: &[(u32, u32, u32)], mut at: u32) -> u32 {
+    for &(start, mid, end) in stored {
+        if start <= at && at < mid {
+            at += end - mid;
+        } else if mid <= at && at < end {
+            at -= mid - start;
+        }
+    }
+    at
 }
 
 /// Where the functions of the program are: each one's place among them by
@@ -466,6 +517,13 @@ enum Helper {
     /// Of a test build: gives a number cast to a ranged type back, or
     /// fails where it is not below the bound
     CastBelow(ValType),
+    /// Of a build that tests its proofs: gives a value back, or fails where
+    /// it is not one of so many numbers from a least one on
+    Fits(ValType),
+    /// Or where it is not below another
+    Below,
+    /// Or where it is more than another
+    AtMost,
 }
 
 struct FuncLower<'a> {
@@ -491,7 +549,10 @@ struct FuncLower<'a> {
     /// There: the body's own variables and kept operands, by where each
     /// is in its source, and after them what the compiler added and the
     /// locals of the calls put in inside it, in the order made
-    own: Vec<(u32, u32)>,
+    own: Vec<(u32, u32, u32)>,
+    /// The assignments written to memory: where each one's target starts
+    /// and ends, and where its value ends
+    stored_to: Vec<(u32, u32, u32)>,
     scratch: Vec<u32>,
     /// How many locals of calls put in have their place
     spliced: u32,
@@ -501,12 +562,12 @@ struct FuncLower<'a> {
     frames: Vec<Frame>,
     /// The deferred calls of each open block, in the order written
     deferred: Vec<Vec<Expr>>,
-    /// What each deferred call of the function's own body kept its
-    /// builtins' operands in, by where the call is: it is one call, and
-    /// each way out that writes it out keeps them in the same locals
+    /// What each expression of the body being written that is written out
+    /// more than once kept its operands in, by where it is
+    /// (`written_again`)
     kept_again: std::collections::HashMap<(u32, u32), Vec<u32>>,
-    /// While such a call is written out: what it kept the first time, how
-    /// far along this time is, and whether this is the first time
+    /// While one is written out: what it kept the first time, how far
+    /// along this time is, and whether this is the first time
     replay: Option<(Vec<u32>, usize, bool)>,
     imports: u32,
     /// A test build: a read of a global that may not be set is checked
@@ -604,7 +665,7 @@ impl<'a> FuncLower<'a> {
                     0 => (0, 0, n),
                     1 => (0, 1, n),
                     _ if temp => (2, 0, n),
-                    _ => (1, at, n),
+                    _ => (1, at, n + FIRST_PLACES),
                 };
                 slots.push(Slot { name, ty, order, declared });
                 n
@@ -623,6 +684,7 @@ impl<'a> FuncLower<'a> {
             exit: None,
             depth: 0,
             own: Vec::new(),
+            stored_to: Vec::new(),
             scratch: Vec::new(),
             spliced: 0,
             inlined: Vec::new(),
@@ -674,27 +736,39 @@ impl<'a> FuncLower<'a> {
     }
 
     fn kept_local(&mut self, name: String, ty: ValType, at: u32) -> u32 {
+        let nth = self.slots.len() as u32 + FIRST_PLACES;
+        self.kept_local_as(name, ty, at, nth)
+    }
+
+    /// The same, as the `nth` of the ones that stand there.
+    fn kept_local_as(&mut self, name: String, ty: ValType, at: u32, nth: u32) -> u32 {
         if let Some(before) = self.kept_before() {
             return before;
         }
+        let n = self.placed_local(name, ty, at, nth);
+        self.keeps(n)
+    }
+
+    /// A new local that stands where the source needs it.
+    fn placed_local(&mut self, name: String, ty: ValType, at: u32, nth: u32) -> u32 {
         let n = self.slots.len() as u32;
-        self.keeps(n);
         if self.depth > 0 {
             // (in a body put in: among that body's own)
             self.slots.push(Slot { name, ty, order: (3, 0, 0), declared: false });
-            self.own.push((at, n));
+            self.own.push((at, nth, n));
         } else {
-            self.slots.push(Slot { name, ty, order: (1, at, n), declared: false });
+            self.slots.push(Slot { name, ty, order: (1, at, nth), declared: false });
         }
         n
     }
 
     /// A local named after the place in the source that needs it: the one
-    /// of that name where the place has it already.
+    /// of that name where the place has it already. (So it is found again
+    /// by its name, and is not among what is kept, `written_again`.)
     fn named_local(&mut self, name: String, ty: ValType, at: u32) -> u32 {
         match self.slots.iter().position(|slot| !slot.declared && slot.name == name) {
             Some(n) => n as u32,
-            None => self.kept_local(name, ty, at),
+            None => self.placed_local(name, ty, at, self.slots.len() as u32 + FIRST_PLACES),
         }
     }
 
@@ -819,7 +893,8 @@ impl<'a> FuncLower<'a> {
         let kept = |i: &usize| used[*i] || self.slots[*i].declared || self.slots[*i].order.0 == 0;
         let class = |class: u8| (0..self.slots.len()).filter(|&i| self.slots[i].order.0 == class).filter(kept).collect::<Vec<usize>>();
         let mut declared = class(1);
-        declared.sort_by_key(|&i| self.slots[i].order);
+        let stored = innermost_first(&self.stored_to);
+        declared.sort_by_key(|&i| (stands_at(&stored, self.slots[i].order.1), self.slots[i].order));
         // A local of a body put in at a call goes before the first declared
         // one that a `let` written at the call would go before
         let put_in = class(3);
@@ -983,7 +1058,7 @@ impl<'a> FuncLower<'a> {
                 if i < callee.params {
                     params.push(slot);
                 } else {
-                    own.push((local.at, slot));
+                    own.push((local.at, slot + FIRST_PLACES, slot));
                 }
                 slot
             });
@@ -997,6 +1072,7 @@ impl<'a> FuncLower<'a> {
         let deferred = take(&mut self.deferred);
         let was_exit = self.exit.replace(exit);
         let was_own = replace(&mut self.own, own);
+        let (kept_again, replay) = (take(&mut self.kept_again), self.replay.take());
         let scratch = take(&mut self.scratch);
         self.depth += 1;
         let mut code = Vec::new();
@@ -1020,13 +1096,15 @@ impl<'a> FuncLower<'a> {
         self.ranges = ranges;
         self.frames = frames;
         self.deferred = deferred;
+        (self.kept_again, self.replay) = (kept_again, replay);
         let exit = replace(&mut self.exit, was_exit).expect("the block of the body put in");
         // Its locals: the parameters, the body's own in the order of its
         // source, then what was added while it was written
         let mut own = replace(&mut self.own, was_own);
-        own.sort();
+        let stored = innermost_first(&self.stored_to);
+        own.sort_by_key(|&(at, nth, slot)| (stands_at(&stored, at), nth, slot));
         let added = replace(&mut self.scratch, scratch);
-        let group: Vec<u32> = params.into_iter().chain(own.into_iter().map(|(_, slot)| slot)).chain(added).collect();
+        let group: Vec<u32> = params.into_iter().chain(own.into_iter().map(|(.., slot)| slot)).chain(added).collect();
         for &slot in &group {
             let name = &mut self.slots[slot as usize].name;
             *name = format!("__{}_{name}{nth}", callee.name);
@@ -1373,7 +1451,10 @@ impl<'a> FuncLower<'a> {
         body.extend((0..types.len() - start - count).map(|_| Instr::Drop));
         if start > 0 {
             let temps: Vec<u32> = match self.len_at.take() {
-                Some(at) => vec![self.named_local(format!("__len_{at}"), ValType::I32, at)],
+                Some(at) => {
+                    let name = format!("__len_{at}");
+                    vec![self.kept_local_as(name, ValType::I32, at, LENGTH_PLACE)]
+                }
                 None => results.iter().map(|&ty| self.scratch_local(ty)).collect(),
             };
             body.extend(temps.iter().rev().map(|&temp| Instr::LocalTake(temp)));
@@ -1453,21 +1534,20 @@ impl<'a> FuncLower<'a> {
             ExprKind::None => self.types_of(ty).iter().map(|_| Instr::I32Const(0)).collect(),
             ExprKind::Variant { index, parts, order } => self.variant(ty, *index, parts, order.as_deref()),
             ExprKind::Payload { of, variant, field } => self.payload(of, *variant, *field),
+            ExprKind::View { of, from, to } => self.view_values(of, *from, *to),
             // (a literal given its type is the literal)
             ExprKind::Convert(_, inner) if self.compound(ty) => self.values(inner),
             ExprKind::At { address, offset, .. } if self.compound(ty) => self.loaded(address, *offset, ty),
             ExprKind::After(first, second) => self.after_values(first, second, ty),
             _ if !self.compound(ty) => self.single(e, self.val_type(ty).is_some()),
-            ExprKind::Local(local) => self.locals[local.0 as usize].iter().map(|&slot| Instr::LocalGet(slot)).collect(),
-            ExprKind::Global(global) => self.global_values(*global, ty, e.span.start),
+            ExprKind::Local(local, _) => self.locals[local.0 as usize].iter().map(|&slot| Instr::LocalGet(slot)).collect(),
+            ExprKind::Global(global, _) => self.global_values(*global, ty, e.span.start),
             // One instruction leaves all of the value: a call, an `if`
             ExprKind::If { .. } => self.range_values(e),
-            ExprKind::Call(..)
-            | ExprKind::Coalesce { .. }
-            | ExprKind::Element { .. }
-            | ExprKind::Promised { .. }
-            | ExprKind::Error
-            | ExprKind::AtFloat => self.single(e, false),
+            ExprKind::Call(..) | ExprKind::Coalesce { .. } | ExprKind::Element { .. } | ExprKind::Error | ExprKind::AtFloat => {
+                self.single(e, false)
+            }
+            ExprKind::Promised { value, claim, at } => self.promised_values(value, claim, *at),
             // (an address is one register, and so is what a compound
             // assignment reads of its place)
             ExprKind::At { .. }
@@ -1528,7 +1608,7 @@ impl<'a> FuncLower<'a> {
     /// A value computed once into a local of the compiler's own, whose
     /// wasm locals are made here, and then what reads it.
     #[inline(never)]
-    fn held(&mut self, local: hir::LocalId, value: &Expr, then: &Expr) -> Instr {
+    fn held_in(&mut self, local: hir::LocalId, value: &Expr, then: &Expr) -> Instr {
         let mut body = self.hold(local, value);
         body.push(self.kept(then));
         Instr::Seq(1, body)
@@ -1584,27 +1664,30 @@ impl<'a> FuncLower<'a> {
         let open = self.deferred.len();
         let calls: Vec<Expr> = self.deferred[open - blocks..].iter().rev().flat_map(|block| block.iter().rev().cloned()).collect();
         for call in calls {
-            let key = (call.span.start, call.span.end);
-            let around = self.replay.take();
-            if self.depth == 0 {
-                self.replay = Some(match self.kept_again.get(&key) {
-                    Some(kept) => (kept.clone(), 0, false),
-                    None => (Vec::new(), 0, true),
-                });
-            }
-            self.stmt(&Stmt::Expr(call), out);
-            if let Some((kept, _, true)) = self.replay.take() {
-                self.kept_again.insert(key, kept);
-            }
-            self.replay = around;
+            self.written_again(call.span, |lower| lower.stmt(&Stmt::Expr(call), out));
         }
     }
 
-    /// What a deferred call that is written out again kept the time before.
-    fn kept_before(&mut self) -> Option<u32> {
-        if self.depth > 0 {
-            return None;
+    /// Writes out what stands once in the source and is written out more
+    /// than once: a deferred call at each way out, an element at each
+    /// place it is repeated to. It is one expression, so each time it
+    /// keeps its operands in the same locals.
+    fn written_again(&mut self, span: Span, write: impl FnOnce(&mut Self)) {
+        let key = (span.start, span.end);
+        let around = self.replay.take();
+        self.replay = Some(match self.kept_again.get(&key) {
+            Some(kept) => (kept.clone(), 0, false),
+            None => (Vec::new(), 0, true),
+        });
+        write(self);
+        if let Some((kept, _, true)) = self.replay.take() {
+            self.kept_again.insert(key, kept);
         }
+        self.replay = around;
+    }
+
+    /// What an expression that is written out again kept the time before.
+    fn kept_before(&mut self) -> Option<u32> {
         match &mut self.replay {
             Some((kept, at, false)) => {
                 let before = kept.get(*at).copied();
@@ -1616,7 +1699,7 @@ impl<'a> FuncLower<'a> {
     }
 
     fn keeps(&mut self, n: u32) -> u32 {
-        if let (0, Some((kept, _, true))) = (self.depth, &mut self.replay) {
+        if let Some((kept, _, true)) = &mut self.replay {
             kept.push(n);
         }
         n
@@ -1655,6 +1738,7 @@ impl<'a> FuncLower<'a> {
                 self.set_registers(&regs, value, out);
             }
             Stmt::Store(place, value) => self.store(place, value, out),
+            Stmt::Bulk(bulk) => self.bulk(bulk, out),
             Stmt::Unpack(takers, value) => {
                 // The whole value, then its fields off the stack, the last first
                 let value = self.values(value);
@@ -1821,6 +1905,7 @@ impl<'a> FuncLower<'a> {
                 out.push(Instr::If { label: None, result: Vec::new(), cond: Box::new(cond), then, otherwise: Vec::new() });
             }
             Stmt::Unreachable | Stmt::NoVariant => out.push(Instr::Unreachable),
+            Stmt::Known(_) => {}
         }
     }
 
@@ -1961,7 +2046,7 @@ impl<'a> FuncLower<'a> {
             ExprKind::Convert(Conversion::Widen, inner) if self.read_of(inner).is_some() => self.count_is_held(inner, body),
             // A variable or a part of one, unless the body may change the
             // registers that are read
-            ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Part { .. } => match self.read_of(count) {
+            ExprKind::Local(..) | ExprKind::Global(..) | ExprKind::Part { .. } => match self.read_of(count) {
                 Some(read) => self.changes(body, read),
                 None => true,
             },
@@ -1996,6 +2081,7 @@ impl<'a> FuncLower<'a> {
             ExprKind::At { .. }
             | ExprKind::Move { .. }
             | ExprKind::Range { .. }
+            | ExprKind::View { .. }
             | ExprKind::Offset { .. }
             | ExprKind::Data(_)
             | ExprKind::Cell { .. }
@@ -2009,14 +2095,18 @@ impl<'a> FuncLower<'a> {
         let count = self.program.types.count(e.ty()) as u32;
         let mut first = 0;
         let mut of = written(e);
-        while let ExprKind::Part { of: inner, index } = &of.kind {
-            first += self.program.types.field_registers(inner.ty(), *index as usize).0;
-            of = inner;
-        }
-        let root = match &of.kind {
-            ExprKind::Local(local) => Place::Local(*local),
-            ExprKind::Global(global) => Place::Global(*global),
-            _ => return None,
+        let root = loop {
+            of = match &of.kind {
+                ExprKind::Part { of: inner, index } => {
+                    first += self.program.types.field_registers(inner.ty(), *index as usize).0;
+                    inner
+                }
+                // (a view of elements of the same size is the slice)
+                ExprKind::View { of: slice, from, to } if from == to => slice,
+                ExprKind::Local(local, _) => break Place::Local(*local),
+                ExprKind::Global(global, _) => break Place::Global(*global),
+                _ => return None,
+            };
         };
         Some(hir::Target { root, first, count })
     }
@@ -2031,6 +2121,7 @@ impl<'a> FuncLower<'a> {
         body.iter().any(|stmt| match stmt {
             Stmt::Set(target, value) | Stmt::Let(target, value) => sets(target) || expr(value),
             Stmt::Store(to, value) => expr(to) || expr(value),
+            Stmt::Bulk(bulk) => expr(&bulk.to) || expr(&bulk.value),
             Stmt::Unpack(takers, value) => takers.iter().any(|t| t.to.as_ref().is_some_and(sets)) || expr(value),
             Stmt::Expr(e) | Stmt::Defer(e) => expr(e),
             Stmt::If { branches, otherwise } => {
@@ -2048,7 +2139,7 @@ impl<'a> FuncLower<'a> {
             Stmt::Return { value, when } => value.as_ref().is_some_and(expr) || when.as_ref().is_some_and(expr),
             Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(expr),
             Stmt::Assert { cond, .. } => expr(cond),
-            Stmt::Unreachable | Stmt::NoVariant => false,
+            Stmt::Known(_) | Stmt::Unreachable | Stmt::NoVariant => false,
         })
     }
 
@@ -2069,12 +2160,12 @@ impl<'a> FuncLower<'a> {
                 writes || args.iter().any(expr)
             }
             Builtin(_, args) => args.iter().any(expr),
-            If { branches, otherwise } => {
+            If { branches, otherwise, .. } => {
                 let block = |b: &hir::Block| self.changes(&b.stmts, read) || b.value.as_ref().is_some_and(|v| expr(v));
                 branches.iter().any(|(c, b)| expr(c) || block(b)) || otherwise.as_ref().is_some_and(block)
             }
             Neg(a) | Complement(a) | Not(a) | Convert(_, a) | Repeat(a, ..) => expr(a),
-            Part { of, .. } | Known { of, .. } | Promised { value: of, .. } | Tag(of) | Payload { of, .. } => expr(of),
+            Part { of, .. } | Known { of, .. } | View { of, .. } | Promised { value: of, .. } | Tag(of) | Payload { of, .. } => expr(of),
             Tuple { parts, .. } | Variant { parts, .. } => parts.iter().any(expr),
             Held { value: a, then: b, .. } => expr(a) || expr(b),
             Binary(_, a, b) | ShrExact(a, b) | Compare(_, a, b) | And(a, b) | Or(a, b) | After(a, b) => expr(a) || expr(b),
@@ -2087,7 +2178,7 @@ impl<'a> FuncLower<'a> {
             Bind { value, to } => to.is_some_and(|to| Place::Local(to) == place) || expr(value),
             Range { of, start, end, .. } => expr(of) || start.iter().chain(end.iter()).any(|bound| expr(bound)),
             Cell { stores, .. } => stores.iter().any(|(_, value)| expr(value)),
-            Error | AtFloat | Const(_) | None | Local(_) | Global(_) | Size(_) | Data(_) | Stored => false,
+            Error | AtFloat | Const(_) | None | Local(..) | Global(..) | Size(_) | Data(_) | Stored => false,
         }
     }
 
@@ -2144,10 +2235,10 @@ impl<'a> FuncLower<'a> {
             of = inner;
         }
         match &of.kind {
-            ExprKind::Local(local) => {
+            ExprKind::Local(local, _) => {
                 self.locals[local.0 as usize][first..first + count].iter().map(|&slot| Instr::LocalGet(slot)).collect()
             }
-            ExprKind::Global(global) => {
+            ExprKind::Global(global, _) => {
                 let start = self.known.globals[global.0 as usize] + first as u32;
                 (start..start + count as u32).map(|n| self.global_get(n, e.span.start)).collect()
             }
@@ -2215,8 +2306,8 @@ impl<'a> FuncLower<'a> {
         match &e.kind {
             ExprKind::Error | ExprKind::AtFloat => unreachable!("a program with errors is not lowered"),
             ExprKind::Known { .. } => unreachable!("what a known number is written as is no known number"),
-            ExprKind::Const(_) | ExprKind::Size(_) | ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Data(_) => (self.leaf(e), true),
-            ExprKind::Promised { value, below, at } => self.promised(value, *below, *at, ty),
+            ExprKind::Const(_) | ExprKind::Size(_) | ExprKind::Local(..) | ExprKind::Global(..) | ExprKind::Data(_) => (self.leaf(e), true),
+            ExprKind::Promised { value, claim, at } => self.promised(value, claim, *at, ty),
             ExprKind::Tuple { .. }
             | ExprKind::Repeat(..)
             | ExprKind::Part { .. }
@@ -2229,7 +2320,7 @@ impl<'a> FuncLower<'a> {
             ExprKind::Element { .. } => (self.element(e), true),
             ExprKind::IsNone { of, there } => (self.is_none(of, *there), true),
             ExprKind::Bind { .. } => unreachable!("an `if let` is a branch of an `if`"),
-            ExprKind::Held { local, value, then } => (self.held(*local, value, then), true),
+            ExprKind::Held { local, value, then } => (self.held_in(*local, value, then), true),
             ExprKind::Neg(a) => self.negated(a, ty),
             ExprKind::Complement(a) => self.complement(a, ty),
             ExprKind::Not(a) => (self.not(a), true),
@@ -2241,11 +2332,12 @@ impl<'a> FuncLower<'a> {
             ExprKind::Convert(how, a) => self.convert(*how, a, ty),
             ExprKind::Call(func, args) => (self.call_value(*func, args, ty, e.span.start), true),
             ExprKind::Builtin(builtin, args) => (self.builtin(*builtin, args, ty, e.span.start), true),
-            ExprKind::If { branches, otherwise } => (self.if_value(branches, otherwise.as_ref(), self.types_of(ty)), true),
+            ExprKind::If { branches, otherwise, .. } => (self.if_value(branches, otherwise.as_ref(), self.types_of(ty)), true),
             ExprKind::At { address, offset, .. } => (self.read(address, *offset, ty), true),
             ExprKind::Stored => (self.read_stored(ty), true),
-            ExprKind::Move { base, index, size, back, picked } => (self.moved(base, index, *size, *back, *picked), true),
+            ExprKind::Move { base, index, size, back, picked, within: _ } => (self.moved(base, index, *size, *back, *picked), true),
             ExprKind::Range { tested, .. } => (self.range(e, *tested), true),
+            ExprKind::View { .. } => (self.whole(e), true),
             ExprKind::Offset { base, offset } => (self.offset(base, *offset), true),
             ExprKind::Cell { data, stores } => (self.cell(*data, stores), true),
         }
@@ -2260,10 +2352,10 @@ impl<'a> FuncLower<'a> {
             ExprKind::Size(bytes) => Instr::I32Const(*bytes as i32),
             // (a variable of a type with no value, `()`, is in no local: a
             // read of it is nothing)
-            ExprKind::Local(local) => {
+            ExprKind::Local(local, _) => {
                 self.locals[local.0 as usize].first().map_or(Instr::Seq(0, Vec::new()), |&slot| Instr::LocalGet(slot))
             }
-            ExprKind::Global(global) => self.global_get(self.known.globals[global.0 as usize], e.span.start),
+            ExprKind::Global(global, _) => self.global_get(self.known.globals[global.0 as usize], e.span.start),
             ExprKind::Data(data) => Instr::I32Const(self.known.data[data.0 as usize] as i32),
             _ => unreachable!("no leaf"),
         }
@@ -2277,7 +2369,7 @@ impl<'a> FuncLower<'a> {
     /// (Of the typed tree of a test build alone) A value that goes through
     /// a function that fails where the cast is not true, and gives it back.
     #[inline(never)]
-    fn promised(&mut self, value: &Expr, below: Option<u64>, at: u32, ty: TyId) -> (Instr, bool) {
+    fn cast(&mut self, value: &Expr, below: Option<u64>, at: u32, ty: TyId) -> (Instr, bool) {
         let vt = self.val_type(ty);
         // (the type the cast is written to: what its value is given to
         // may be a type without the range, as an element of a literal is)
@@ -2429,6 +2521,8 @@ impl<'a> FuncLower<'a> {
             Builtin::Abs if float => pick(Op::F32Abs, Op::F64Abs),
             Builtin::Min | Builtin::Max => return self.min_max(builtin == Builtin::Min, &args[0], &args[1], ty, at),
             Builtin::Abs => return self.abs(&args[0], ty, at),
+            Builtin::Cstr | Builtin::CstrLen => return self.scan(builtin == Builtin::Cstr, &args[0]),
+            Builtin::View => unreachable!("a view is no call in the typed tree"),
             Builtin::MulHi => {
                 let args = args.iter().map(|a| self.kept(a)).collect();
                 return Instr::Call(self.helper(Helper::MulHi), args);

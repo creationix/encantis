@@ -7193,6 +7193,571 @@ test "each is the number it was" {
 }
 ```
 
+## A cast that is written, and widened by its place
+
+A cast to a wider type is written, so its place widens the type it names: the sign is extended for an `i32`, also where the value under the cast has none.
+
+```ents
+func f(a: u8) -> i64 { return a as i32 }
+func g(a: u16) -> i64 => (a as i32) as i64
+func h(a: u8, b: i16, c: bool) -> i64 => if c { a } else { b }
+test "each is the number it was" {
+  assert f(255) == 255 && g(65535) == 65535
+  assert h(255, -1, true) == 255 && h(255, -1, false) == -1
+}
+```
+
+## A trap ends the path it is on, where it is
+
+A trap ends its path where it stands, as a `return` in a value does: what is computed after it in the same statement is not reached. It ends no other path: the condition of an `elif`, the value of a branch and the right side of `&&` may not run, and what follows is reached by the paths where they do not. Where every path traps, nothing follows. A deferred call that traps ends each way out of its block, where it runs, and not the block it stands in. Unlike a way out of a block, a trap leaves a branch its value: `if c { x / (0:u32) } else { 5 }` is a `u32`; where the branch has none, the trap stands in for it.
+
+```ents
+func f(c: bool, d: bool, x: u32) -> u32 {
+  let k: u32
+  if d {
+    if c { x = 2000 } elif x / (0:u32) > 1 { k = 1 }
+  } else { k = 1 }
+  return k
+}
+test "t" { assert f(true, true, 3) == 0 }
+```
+
+```errors
+'k' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func f(c: bool, d: bool, x: u32) -> u32 {
+  let k: u32
+  if d { let q: u32 = if c { 2 } elif x / (0:u32) > 1 { 4 } else { 5 } } else { k = 1 }
+  return k
+}
+test "t" { assert f(true, true, 3) == 0 }
+```
+
+```errors
+'k' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func f(c: bool, d: bool, x: u32) -> u32 {
+  let k: u32
+  if d { if c { let j = 1:u32 } elif x / (0:u32) > 1 { k = 1 } else { k = 2 } } else { k = 1 }
+  return k
+}
+```
+
+```errors
+'k' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func f(c: bool, d: bool, x: u32) -> u32 {
+  let k: u32
+  let q: bool = c || (if x / (0:u32) > 1 { true } else { false })
+  return k
+}
+```
+
+```errors
+'k' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func g(x: u32) {}
+func f(d: bool, x: u32) -> u32 {
+  let k: u32
+  defer g(x / (0:u32))
+  return k
+}
+```
+
+```errors
+'k' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func f(d: bool, x: u32) -> u32 {
+  let k: u32
+  return x / (0:u32) when d
+  return k
+}
+```
+
+```errors
+'k' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func f(d: bool, x: u32) -> u32 {
+  let k: u32
+  while d { x /= 0:u32 }
+  return k
+}
+```
+
+```errors
+'k' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func g(x: u32) {}
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  while c { defer g(x / (0:u32)) }
+  return k
+}
+```
+
+```errors
+'k' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func g(a: u32) {}
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  defer g(x / (0:u32))
+  defer g(k)
+  x = 1
+}
+```
+
+```errors
+'k' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func g(a: u32, b: u32) {}
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  defer g(k, x / (0:u32))
+  x = 1
+}
+```
+
+```errors
+'k' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  while !c || x / (0:u32) > 1 { return k }
+  return k
+}
+```
+
+```errors
+'k' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  k /= 0:u32
+  return k
+}
+```
+
+```errors
+'k' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  k += x / (0:u32)
+  return k
+}
+```
+
+```errors
+'k' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func f(c: bool, x: u32) -> (r: u32) {
+  return when c
+  assert false
+}
+```
+
+```errors
+'r' may be unassigned here: assign it on every path before returning
+```
+
+```ents
+func g(x: u32) {}
+func f(d: bool, x: u32) -> u32 {
+  let k: u32
+  if d { defer g(x / (0:u32)) } else { k = 1 }
+  return k
+}
+```
+
+```ents
+func f(c: bool, d: bool, x: u32) -> u32 {
+  let k: u32
+  if d { let q: u32 = if c { x / (0:u32) } else { x / (0:u32) } } else { k = 1 }
+  return k
+}
+```
+
+```ents
+func f(c: bool, d: bool, x: u32) -> u32 {
+  let k: u32
+  if d { if x / (0:u32) > 1 { let j = 1:u32 } } else { k = 1 }
+  return k
+}
+```
+
+```ents
+func f(c: bool, d: bool, x: u32) -> u32 {
+  let k: u32
+  if c { k = 3 } elif x / (0:u32) > 1 { let j = 1:u32 }
+  return k
+}
+```
+
+```ents
+func f(c: bool, d: bool, x: u32) -> u32 {
+  let k: u32
+  let q: u32 = if c { k = 3  1 } elif x / (0:u32) > 1 { 4 } else { 5 }
+  return k + q
+}
+```
+
+```ents
+func g(x: u32) {}
+func f(d: bool, x: u32) -> u32 {
+  let k: u32
+  do { defer g(x / (0:u32))  break when d  k = 1 }
+  return k
+}
+```
+
+```ents
+func g(x: u32) {}
+func f(d: bool, x: u32) -> u32 {
+  let k: u32
+  loop { if x / (0:u32) > 1 { break } }
+  return k
+}
+```
+
+```ents
+func g(x: u32) {}
+func f(d: bool, x: u32) -> u32 {
+  let k: u32
+  while x / (0:u32) > 1 { k = 1 }
+  return k
+}
+```
+
+```ents
+func g(x: u32) {}
+func f(d: bool, x: u32) -> u32 {
+  let k: u32
+  let m: u32
+  if x / (0:u32) > 1 { return m }
+  return k
+}
+```
+
+```ents
+func g(x: u32) -> u32 => x
+func f(d: bool, x: u32) -> u32 {
+  let k: u32
+  let a = g(x / (0:u32)) + k
+  return k
+}
+```
+
+```ents
+func f(d: bool, x: u32) -> u32 {
+  let k: u32
+  let v = if x / (0:u32) > 1 { let j = k  1:u32 } else { return k }
+  return k
+}
+```
+
+```ents
+func f(d: bool, x: u32) -> u32 {
+  let k: u32
+  for i in x / (0:u32) { k = 1 }
+  return k
+}
+```
+
+```ents
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  return k when x / (0:u32) > 1
+  return k
+}
+```
+
+```ents
+func h(a: u32, b: u32) -> u32 => a
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  return h(x / (0:u32), k)
+}
+```
+
+```ents
+func g(x: u32) {}
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  loop { defer g(x / (0:u32))  if c { break }  k = 1  return 2 }
+  return k
+}
+```
+
+```ents
+func g(x: u32) {}
+func f(c: bool, x: u32) -> u32 {
+  defer g(x / (0:u32))
+}
+```
+
+```ents
+func g(x: u32) {}
+func f(c: bool, x: u32) -> u32 {
+  let q = if c { defer g(x / (0:u32))  3:u32 } else { 5 }
+  return q
+}
+```
+
+```ents
+func f(c: bool, x: u32) -> u32 {
+  let q = if c { let y = x / (0:u32) } else { 5:u32 }
+  return q
+}
+```
+
+```ents
+func f(c: bool, x: u32) -> u32 {
+  let q = if c { let y = x / (0:u32)  y } else { 5 }
+  return q
+}
+```
+
+```ents
+func f(c: bool, x: u32) -> (r: u32) {
+  if c { x = x / (0:u32) } else { r = 1 }
+}
+```
+
+```ents
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  let b = x / (0:u32) > 1 && k > 1
+  return 1
+}
+```
+
+```ents
+func f(c: bool, x: u32) -> u32 {
+  let q = if c { assert false  3:u32 } else { 5 }
+  return q
+}
+```
+
+```ents
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  let q = if c { k = 1  3:u32 } else { assert false  5 }
+  return q + k
+}
+```
+
+```ents
+func g(a: u32) {}
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  defer g(k)
+  defer g(x / (0:u32))
+  x = 1
+}
+```
+
+```ents
+func g(a: u32, b: u32) {}
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  defer g(x / (0:u32), k)
+  x = 1
+}
+```
+
+```ents
+func f(c: bool, x: u32) -> u32 {
+  loop { break when c  assert false }
+}
+```
+
+```errors
+a block body returns with 'return x'; for a single expression write '=> x'
+```
+
+```ents
+func f(c: bool, x: u32) -> u32 {
+  if c { let y = x / (0:u32) } else { 5 }
+}
+```
+
+```errors
+a block body returns with 'return x'; for a single expression write '=> x'
+```
+
+## An if whose every branch leaves, where a value goes
+
+An `if` whose branches all leave, by a `return`, a `break` or a `continue`, never gives a value, so it can stand where a value of any type goes: a `let` with a type, an argument, a result, an assignment. It has no type of its own, so an operator refuses it. A branch that ends in a trap does not leave: with no value, it is an `if` with none.
+
+```ents
+func f(x: u32) -> u32 {
+  let z: u32 = if x > 1 { return 1 } else { return 2 }
+  return z
+}
+```
+
+```ents
+func g(x: u32) -> u32 => x
+func f(x: u32) -> u32 {
+  return g(if x > 1 { return 1 } else { return 2 })
+}
+```
+
+```ents
+func f(x: u32) -> u32 => if x > 1 { return 1 } else { return 2 }
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let z: u32
+  z = if x > 1 { return 1 } else { return 2 }
+  return z
+}
+```
+
+```ents
+func f(x: u32) -> u32 {
+  return if x > 1 { return 1 } else { return 2 }
+}
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let z = 0:u32
+  z += if x > 1 { return 1 } else { return 2 }
+  return z
+}
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let y = (if x > 1 { return 1 } else { return 2 }):u32
+  return y
+}
+```
+
+```ents
+func f(x: u32) -> u32 {
+  loop { let y: u64 = if x > 1 { break } else { continue }  x += 1 }
+  return 3
+}
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let y: u64 = if x > 1 { return 3 } elif x > 5 { return 4 } else { return 5 }
+  return 3
+}
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let y: u64 = if x > 1 { if x > 7 { return 3 } else { return 5 } } else { return 5 }
+  return 3
+}
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let y: u32 = if x > 1 { return 1 } else { loop { x += 1 } }
+  return 3
+}
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let y = if x > 1 { if x > 7 { return 3 } else { return 5 } } else { 5:u32 }
+  return y
+}
+```
+
+```ents
+func g() {}
+func f(x: u32) -> u32 {
+  let y: u32 = if x > 1 { defer g()  return 3 } else { defer g()  return 5 }
+  return y
+}
+```
+
+```ents
+func f(x: u32) -> u32 {
+  return x.min(if x > 1 { return 1 } else { return 2 })
+}
+```
+
+```errors
+min requires a numeric type, got ()
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let y = if x > 1 { return 1 } else { return 2 }
+  let z: u32 = y
+  return z
+}
+```
+
+```errors
+cannot assign () to u32
+```
+
+```ents
+global g: u32 = 1
+func f(x: u32) -> u32 {
+  g = if x > 1 { return 1 } else { return 2 }
+  return g
+}
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let y: f32 = if x > 1 { assert false } else { return 5 }
+  return 3
+}
+```
+
+```errors
+cannot assign () to f32
+```
+
+```ents
+func f(x: u32) -> u32 {
+  let y: u32 = if x > 1 { let q = x / (0:u32) } else { return 5 }
+  return y
+}
+```
+
+```errors
+cannot assign () to u32
+```
+
 ## A cast that always traps, and what a function that ends in a trap gives back
 
 A float known where the program is compiled that, truncated, is no value of the 32 or 64 bits the integer type is computed in traps where a cast with `to` runs, and nothing is reached past it; one in the right side of `&&` or `||`, or in the value of a branch, ends that side alone. A nested function with no result of its own gives back the variables it writes where it ends, though nothing reaches there. A `break` or `continue` with a condition is an `if` around the branch where deferred calls run first; one call that comes to nothing leaves the plain branch, two do not. An inline function that calls itself as a method is said where the receiver starts. An `if` with a type written on it is one value among the branches of another, and one in parentheses is its branches. A part of a def's value refused where the def is read is not also said to be no constant.

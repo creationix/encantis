@@ -2792,6 +2792,69 @@ func a(x: u8) -> u8 {
 }
 ```
 
+## What is written out again
+
+An element that is repeated is written out for each place it goes to, and a deferred call for each way out of its block. It is one expression, so the locals that it keeps its operands in are the same each time.
+
+```ents
+type P = (n: u32, m: u64)
+data cells = mut [3:u32, 3, 3, 3]
+func own(p: *[4]u32) -> *[4]u32 => p
+func smaller(x: u32, y: u32) -> u32 {
+  let l = &[(x + 1).min(y * 2); 3]
+  return l[2]
+}
+func both(x: u32#3, y: u64) -> u64 {
+  let l: *[3]P = &[(n: own(cells)[x..].len, m: (y + 1).min(y * 2)); 3]
+  return l[2].m * 10 + l[1].n as u64
+}
+func rows(x: u32, y: u32) -> u32 {
+  let l = &[[(x + 1).min(y * 2); 2]; 3]
+  return l[2][1]
+}
+inline func placed(x: u32, y: u32) -> u32 {
+  let l = &[(x + 1).min(y * 2); 3]
+  return l[1]
+}
+func twice(x: u32, y: u32) -> u32 => placed(x + 1, y) * 10 + placed(x, y)
+func filled(x: u32#4) -> u32 {
+  let l = &[(if x > 0 { cells[..x] = x + 1
+    x } else { 7 }); 3]
+  return l[2]
+}
+test "a repeated element" {
+  assert smaller(1, 2) == 2 && smaller(5, 1) == 2
+  assert both(1, 5) == 63 && both(2, 0) == 2
+  assert rows(1, 2) == 2 && twice(1, 2) == 32
+  assert filled(2) == 2 && cells[1] == 3 && cells[2] == 3
+}
+```
+
+```ents
+data cells = mut [3:u32, 3, 3, 3]
+global seen: u64 = 0
+func own(p: *[4]u32) -> *[4]u32 => p
+func add(n: u32, m: u64) { seen += n as u64 * 100 + m }
+func f(x: u32#3, y: u64, c: bool) -> u32 {
+  defer add(own(cells)[x..].len, (y + 1).min(y * 2))
+  return 1 when c
+  return 2
+}
+inline func placed(x: u32, y: u64, c: bool) -> u32 {
+  defer add((x + 1).max(x * 3), (y + 1).min(y * 2))
+  if c { return 1 }
+  return 2
+}
+func twice(x: u32, y: u64, c: bool) -> u32 => placed(x, y, c) + placed(x + 1, y, c)
+test "a deferred call at each way out" {
+  assert f(1, 5, true) == 1 && seen == 306
+  assert f(1, 0, false) == 2 && seen == 606
+  seen = 0
+  assert twice(1, 5, true) == 2 && seen == 912
+  assert twice(1, 0, false) == 4 && seen == 1812
+}
+```
+
 ## A literal that is not laid out
 
 An array literal given where a slice or a pointer is wanted is laid out only where the source says so. The error writes the literal out again with the `&` or the `mut`, in full where it is short.
@@ -9503,6 +9566,101 @@ type 'A' contains itself: a type can only refer to itself through a pointer or a
 type 'C' contains itself: a type can only refer to itself through a pointer or a slice
 type 'D' contains itself: a type can only refer to itself through a pointer or a slice
 cannot make E optional: only a pointer or a slice has a none
+```
+
+## The elements of a literal in memory agree first
+
+The elements of an array literal agree on one type before each goes to its place, in memory as in registers: a constant meets the type of the elements that have one, and not that of the place.
+
+```ents
+data a: *[2]u16 = [4:u8, 300]
+data b: *[2](u16, u8) = [(4:u8, 1), (300, 2)]
+data c: *[2][2]u16 = [[4:u8, 1], [300, 2]]
+data d: *[2]i64 = [4:u16, 3:i16]
+data e: *[2](n: []u8, v: u16) = [("a", 4:u8), ("b", 300)]
+func f(a: u8, b: i16, c: u16) {
+  let e1: *[2]u16 = &[300, a]
+  let e2: *[2]i64 = &[c, b]
+  let e3: []u16 = &[a, 300]
+}
+```
+
+```errors
+array elements must agree (widen 4:u8 or give this element a type): cannot assign int(300) to u8
+cannot assign int(300) to u8
+cannot assign int(300) to u8
+elements have different types: i16 and u16 (write a cast, as in x as T)
+cannot assign int(300) to u8
+array elements must agree (widen a or give this element a type): cannot assign int(300) to u8
+elements have different types: i16 and u16 (write a cast, as in x as T)
+array elements must agree (widen a or give this element a type): cannot assign int(300) to u8
+```
+
+```ents
+data a: *[2]u16 = [4:u8, 200]
+data b: *[2](u16, u8) = [(4:u16, 1), (300, 2:u8)]
+data c: *[2][2]u16 = [[4:u8; 2], [200, 2]]
+data d: *[2]i64 = [4:u8, 3:i16]
+data e: *[2](n: []u8, v: u32) = [(n: "a", v: 3:u16), (v: 60000, n: "bc")]
+data f: *[2]u8#4 = [3:u16, 2:u16]
+func g(x: u8, y: i16) -> i64 {
+  let p: *[2]i64 = &[x, y]
+  return p[0] + p[1]
+}
+test "each goes to its place from there" {
+  assert a[1] == 200 && b[1].0 == 300 && c[0][1] == 4 && c[1][0] == 200 && d[1] == 3
+  assert e[0].v == 3 && e[1].v == 60000 && e[1].n.len == 2 && f[0] == 3
+  assert g(255, -1) == 254
+}
+```
+
+A type that they agree on and that does not fit the place is said once, where the literal starts, and in a row of another literal at each element that does not fit. Where every element fits by its own type or by its value, the type they agree on says nothing.
+
+```ents
+data a: *[3]u8 = [4:u8, 1, 1:i32]
+data b: []u8 = [1:i32, 4, 2:i32]
+func f(b: i32) {
+  let p: *[2]u8 = &[1, b]
+  let q: *[2][2]u8 = &[[1:u8, 2:u8], [b, b]]
+  let r: *[2]u8 = &[4:u8, 1:u16]
+}
+```
+
+```errors
+cannot assign i32 to u8
+cannot assign i32 to u8
+cannot assign i32 to u8
+cannot assign i32 to u8
+cannot assign i32 to u8
+```
+
+## A literal in memory of what has no size
+
+The elements of a sequence in memory each have an address, so what has no size is refused where a literal lays it out, as in a type. One value under `&` is a sequence of one.
+
+```ents
+type Z = (a: [0]u8, b: [0]u8)
+data d = [[1:u8; 0]; 2]
+data e: *Z = ([], [])
+func nothing() {}
+func a(z: [0]u8) -> u32 {
+  let v = &[z, z]
+  return v.len
+}
+func b(z: [0]u8) { let v = &(z, z) }
+func c() { let v = &[nothing(); 2] }
+func f() -> u32 {
+  let v = &[1:u8; 0]
+  return v.len
+}
+```
+
+```errors
+[2][0]u8 is a sequence in memory of [0]u8, which has no size: its elements would have no addresses of their own
+[1]Z is a sequence in memory of Z, which has no size: its elements would have no addresses of their own
+[2][0]u8 is a sequence in memory of [0]u8, which has no size: its elements would have no addresses of their own
+[1]([0]u8, [0]u8) is a sequence in memory of ([0]u8, [0]u8), which has no size: its elements would have no addresses of their own
+[2]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own
 ```
 
 <!-- spec:end -->

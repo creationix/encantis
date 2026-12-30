@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use num_bigint::BigInt;
 
 use super::consts::{Const, LitSet};
+pub use super::flow::When;
 use super::types::{TyId, Types};
 use crate::span::Span;
 use crate::syntax::ast::BinOp;
@@ -342,14 +343,6 @@ impl Expr {
         }
     }
 
-    /// Whether computing the expression writes nothing: no call, no
-    /// literal stored into a cell, no block of statements.
-    pub fn writes_nothing(&self) -> bool {
-        let mut nothing = true;
-        self.each(&mut |e| nothing &= !matches!(e.kind, ExprKind::Call(..) | ExprKind::Cell { .. } | ExprKind::If { .. }));
-        nothing
-    }
-
     /// The expression and every expression it is computed from, the
     /// values of the blocks of an `if` among them.
     pub fn each<'e>(&'e self, visit: &mut dyn FnMut(&'e Expr)) {
@@ -370,7 +363,7 @@ impl Expr {
                 then.each(visit);
             }
             ExprKind::At { address, .. } => address.each(visit),
-            ExprKind::Offset { base, .. } => base.each(visit),
+            ExprKind::Offset { base, .. } | ExprKind::View { of: base, .. } => base.each(visit),
             ExprKind::Move { base, index, .. } => {
                 base.each(visit);
                 index.each(visit);
@@ -402,7 +395,7 @@ impl Expr {
                 b.each(visit);
             }
             ExprKind::Call(_, args) | ExprKind::Builtin(_, args) => args.iter().for_each(|arg| arg.each(visit)),
-            ExprKind::If { branches, otherwise } => {
+            ExprKind::If { branches, otherwise, .. } => {
                 for (cond, block) in branches {
                     cond.each(visit);
                     if let Some(value) = &block.value {
@@ -416,8 +409,8 @@ impl Expr {
             ExprKind::Error
             | ExprKind::AtFloat
             | ExprKind::Const(_)
-            | ExprKind::Local(_)
-            | ExprKind::Global(_)
+            | ExprKind::Local(..)
+            | ExprKind::Global(..)
             | ExprKind::Size(_)
             | ExprKind::Data(_)
             | ExprKind::None
@@ -462,31 +455,11 @@ impl Expr {
             ExprKind::After(first, second) => {
                 second.known().map(|(number, idle)| (number, idle && matches!(first.kind, ExprKind::Data(_))))
             }
-            // The length of a range of constant bounds: its end minus its
-            // start, with nothing to run where it is a range of data
-            ExprKind::Part { of, index: 1 } => match &of.kind {
-                ExprKind::Range { of: ranged, start, end, len, .. } => {
-                    let bound = |bound: &Option<Box<Expr>>, unwritten: Option<u32>| match bound {
-                        Some(bound) => match bound.number()? {
-                            Const::Int(n) => Some(n),
-                            _ => None,
-                        },
-                        None => unwritten.map(BigInt::from),
-                    };
-                    let (start, end) = (bound(start, Some(0))?, bound(end, *len)?);
-                    (end >= start).then(|| (Const::Int(end - start), matches!(ranged.kind, ExprKind::Data(_))))
-                }
-                // The length of data that is a slice: the address of the
-                // data with its number of elements
-                ExprKind::Tuple { parts, literal: None, .. } if parts.len() == 2 && matches!(parts[0].kind, ExprKind::Data(_)) => {
-                    parts[1].known()
-                }
-                _ => None,
-            },
+            ExprKind::Part { of, index: 1 } => of.known_length(),
             ExprKind::Error
             | ExprKind::AtFloat
-            | ExprKind::Local(_)
-            | ExprKind::Global(_)
+            | ExprKind::Local(..)
+            | ExprKind::Global(..)
             | ExprKind::Neg(_)
             | ExprKind::Complement(_)
             | ExprKind::Not(_)
@@ -511,6 +484,7 @@ impl Expr {
             | ExprKind::Element { .. }
             | ExprKind::Coalesce { .. }
             | ExprKind::Range { .. }
+            | ExprKind::View { .. }
             | ExprKind::Offset { .. }
             | ExprKind::Data(_)
             | ExprKind::Cell { .. }
@@ -520,6 +494,38 @@ impl Expr {
             | ExprKind::Stored => None,
             // (a constant of which a cast says something is the constant)
             ExprKind::Promised { value, .. } => value.known(),
+        }
+    }
+
+    /// The length of a slice, as `known` gives a number.
+    fn known_length(&self) -> Option<(Const, bool)> {
+        match &self.kind {
+            // A range of constant bounds: its end minus its start, with
+            // nothing to run where it is a range of data
+            ExprKind::Range { of, start, end, len, .. } => {
+                let bound = |bound: &Option<Box<Expr>>, unwritten: Option<u32>| match bound {
+                    Some(bound) => match bound.number()? {
+                        Const::Int(n) => Some(n),
+                        _ => None,
+                    },
+                    None => unwritten.map(BigInt::from),
+                };
+                let (start, end) = (bound(start, Some(0))?, bound(end, *len)?);
+                (end >= start).then(|| (Const::Int(end - start), matches!(of.kind, ExprKind::Data(_))))
+            }
+            // Data that is a slice: the address of the data with its
+            // number of elements
+            ExprKind::Tuple { parts, literal: None, .. } if parts.len() == 2 && matches!(parts[0].kind, ExprKind::Data(_)) => {
+                parts[1].known()
+            }
+            ExprKind::View { of, from, to } => match of.known_length()? {
+                (Const::Int(n), idle) => {
+                    let len = viewed_length(u32::try_from(n).ok()?, *from, *to)?;
+                    Some((Const::Int(len.into()), idle))
+                }
+                _ => None,
+            },
+            _ => None,
         }
     }
 
@@ -542,6 +548,20 @@ impl Expr {
     }
 }
 
+/// What comes to the end of an `if`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Arrives {
+    /// What a branch gives, also one that gives no value
+    Value,
+    /// Nothing: a branch traps, with no value, and the others do that or
+    /// leave. As a value it is a `()`; as what another branch ends with it
+    /// is that branch's trap
+    Trap,
+    /// Nothing: each branch is left by a `return`, a `break`, a `continue`
+    /// or `unreachable`. It takes the type of where it stands
+    Nothing,
+}
+
 #[derive(Clone, Debug)]
 pub enum ExprKind {
     /// Refused: an error was reported for it.
@@ -550,12 +570,12 @@ pub enum ExprKind {
     /// the operand next to it meets, and no place takes it
     AtFloat,
     Const(Const),
-    /// What a variable holds. Claimed where the node's type is a plain
-    /// pointer or slice and the variable's an optional one: that the
-    /// address in it is not 0, as a `!= none` before told (what an
-    /// `if let` binds is a variable of the plain type).
-    Local(LocalId),
-    Global(GlobalId),
+    /// A variable, as it was when it was read (`flow::When`). Claimed where
+    /// the node's type is a plain pointer or slice and the variable's an
+    /// optional one: that the address in it is not 0, as a `!= none` before
+    /// told (what an `if let` binds is a variable of the plain type).
+    Local(LocalId, When),
+    Global(GlobalId, When),
     Neg(Box<Expr>),
     Complement(Box<Expr>),
     Not(Box<Expr>),
@@ -580,6 +600,8 @@ pub enum ExprKind {
     If {
         branches: Vec<(Expr, Block)>,
         otherwise: Option<Block>,
+        /// What comes to its end
+        arrives: Arrives,
     },
     /// A tuple, a struct or an array made of its parts: `(a, b)`,
     /// `(x: 1, y: 2)`, `Point(1, 2)`, `[a, b]`. The parts are in the order
@@ -622,13 +644,14 @@ pub enum ExprKind {
     /// one). Its type is `u32`, or `bool` for an enum of two variants,
     /// whose tag is tested as one. Claimed: that it is below how many
     /// variants there are, which a store of anything else into the enum's
-    /// memory, or a pointer to bytes that hold none, makes wrong.
+    /// memory, or a pointer to bytes that hold none, makes wrong. (It is
+    /// tested where the enum is read out of memory.)
     Tag(Box<Expr>),
     /// Field `field` of variant `variant`, read out of the slots of an enum
     /// that is a place: what a pattern binds a name to. Claimed: that the
     /// tag is that variant's where it is read. The branch it is read in has
     /// tested so, or is the last one of a chain that names both variants of
-    /// an enum of two, which is taken with no test.
+    /// an enum of two, which is taken with no test (`Stmt::Known`).
     Payload {
         of: Box<Expr>,
         variant: u32,
@@ -680,6 +703,8 @@ pub enum ExprKind {
         /// constant index of an array that lies there: the address of
         /// such an element is the array's, moved (`&p.xs[2]`)
         element: u32,
+        /// When it is read, where it is
+        when: When,
     },
     /// An address moved: `base` and `index` times `size` bytes more, or
     /// less where it moves `back`. `p + n`, `p - n`, the address of `p[i]`.
@@ -691,6 +716,10 @@ pub enum ExprKind {
         /// An index picks the element: the first one is where the base
         /// is. A move that is written is one also where it is by 0.
         picked: bool,
+        /// Of an index that is proven to be in range: what it is below.
+        /// Nothing is written for it: a build that tests its proofs
+        /// (`claims`) reads it.
+        within: Option<Within>,
     },
     /// The element of `of` at an index that nothing proves, or its address:
     /// one that is there only where the index is below the length. `of` is
@@ -700,7 +729,8 @@ pub enum ExprKind {
     /// is out of range. Any other element stands only where what it is in
     /// tests the index: a `Coalesce` or a `Bind`. Claims nothing: the index
     /// is tested where it runs, with the length as it is there, and the
-    /// element is read after.
+    /// element is read after. That what is read is of its type is claimed
+    /// of the `Coalesce`, or of the variable of the `Bind`.
     Element {
         of: Box<Expr>,
         index: Box<Expr>,
@@ -728,8 +758,10 @@ pub enum ExprKind {
     /// nothing: no value of a plain type is one
     None,
     /// `x == none`, or `x != none` where `there`: a `bool`. `of` is an
-    /// optional, or a plain pointer or slice, which is never none: that
-    /// its address is not 0 is claimed, and the answer written with no test
+    /// optional, or a plain pointer or slice, which is never none: the
+    /// answer is written with no test. (An optional that is known to be
+    /// there is a plain one: that its address is not 0 is claimed where the
+    /// variable is read.)
     IsNone {
         of: Box<Expr>,
         there: bool,
@@ -748,11 +780,20 @@ pub enum ExprKind {
     /// value is there. The branch begins with the variable set to it (none
     /// for `_`). A plain pointer or slice, and an element whose index is
     /// proven, is always there, and the branch is always taken: the index
-    /// is claimed as that of any element, and the address not to be 0. The
-    /// value of an optional is tested here, and claims nothing.
+    /// is claimed as that of any element, and an optional that is known to
+    /// be there where it is read. The value of an optional is tested here,
+    /// and claims nothing.
     Bind {
         value: Box<Expr>,
         to: Option<LocalId>,
+    },
+    /// `s.u32`: the memory that a slice reaches, seen as elements of `to`
+    /// bytes where the slice's are of `from`. It is the slice's address,
+    /// and as many elements as fit in its bytes.
+    View {
+        of: Box<Expr>,
+        from: u32,
+        to: u32,
     },
     /// The address `offset` bytes on from `base`: `&p.x`
     Offset {
@@ -773,16 +814,65 @@ pub enum ExprKind {
     /// In the value of a `Stmt::Store` that reads its place (`p.x += 1`):
     /// what the place holds, read at the address the store computed.
     Stored,
-    /// `x as *u8`: the value, of which the cast says what no code of the
-    /// program checks: that a number made a plain pointer is not 0
-    /// (`below` is none), or that it is below a bound. The program is
-    /// taken at its word, and a test build alone checks it, and fails at
-    /// `at`, where the cast's `as` or `to` is written (reference 12.5).
+    /// `x as *u8`: the value, of which something is said that no code of
+    /// the program checks (`Claim`). The program is taken at its word, and
+    /// a test build alone checks it, and fails at `at`, where the cast's
+    /// `as` or `to` is written (reference 12.5). In a build that tests its
+    /// proofs, what the compiler took to be so is said in the same way.
     Promised {
         value: Box<Expr>,
-        below: Option<u64>,
+        claim: Claim,
         at: u32,
     },
+}
+
+/// What a proven index is below (`ExprKind::Move`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Within {
+    /// The length of an array, or of data that is a slice
+    Length(u32),
+    /// The length of the slice whose address the base of the move is
+    Slice,
+}
+
+/// What is said of a value that runs (`ExprKind::Promised`). A cast says
+/// one of the first two. The others are what the compiler proved, and only
+/// a build that tests its proofs has them (`claims`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Claim {
+    /// A number made a plain pointer is not 0
+    NotZero,
+    /// A number cast to a ranged type is below its bound
+    Below(u64),
+    /// Each register of the value holds what the type has there
+    Holds(TyId, Blame),
+    /// The value is the number the compiler has for it: this one, as the
+    /// low 64 bits of it
+    Is(u64),
+    /// The value is a `Move` whose index is below what `within` says. Its
+    /// base is the whole slice where that is the length of one.
+    Index,
+    /// The value is a `Range` whose start is at most its end, and its end
+    /// at most the length
+    Range,
+    /// The value is an optional that is not none: its address is not 0
+    There,
+    /// The value is the tag of an enum, and says one of its variants: this
+    /// one, or any
+    Tag(Option<u32>, Blame),
+}
+
+/// Whose word a claim is that turns out to be false.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Blame {
+    /// The compiler's: it proved what is not so
+    Proof,
+    /// The program's, or the host's: what lies in memory is not of the
+    /// type it is read as. Every value the program stores is tested where
+    /// it is stored, so a pointer cast or the host put it there.
+    Memory,
+    /// The host's: an argument of an exported function
+    Host,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -813,6 +903,13 @@ pub enum Builtin {
     Ctz,
     Popcnt,
     MulHi,
+    /// How many elements an array that a zero ends has, scanned for
+    CstrLen,
+    /// The slice of them
+    Cstr,
+    /// (No call of it is in the typed tree: a view is `ExprKind::View`, or
+    /// the address it is made of with another type)
+    View,
 }
 
 impl Builtin {
@@ -831,6 +928,9 @@ impl Builtin {
             "ctz" => Builtin::Ctz,
             "popcnt" => Builtin::Popcnt,
             "mul_hi" => Builtin::MulHi,
+            "cstr_len" => Builtin::CstrLen,
+            "cstr" => Builtin::Cstr,
+            "view" => Builtin::View,
             _ => return None,
         })
     }
@@ -850,12 +950,15 @@ impl Builtin {
             Builtin::Ctz => "ctz",
             Builtin::Popcnt => "popcnt",
             Builtin::MulHi => "mul_hi",
+            Builtin::CstrLen => "cstr_len",
+            Builtin::Cstr => "cstr",
+            Builtin::View => "view",
         }
     }
 
     pub fn arity(self) -> usize {
         match self {
-            Builtin::Copysign | Builtin::Min | Builtin::Max | Builtin::MulHi => 2,
+            Builtin::Copysign | Builtin::Min | Builtin::Max | Builtin::MulHi | Builtin::View => 2,
             _ => 1,
         }
     }
@@ -905,7 +1008,7 @@ pub fn each_expr<'e>(stmts: &'e [Stmt], visit: &mut dyn FnMut(&'e Expr)) {
         let mut blocks: Vec<&'e Block> = Vec::new();
         e.each(&mut |inner| {
             visit(inner);
-            if let ExprKind::If { branches, otherwise } = &inner.kind {
+            if let ExprKind::If { branches, otherwise, .. } = &inner.kind {
                 blocks.extend(branches.iter().map(|(_, block)| block).chain(otherwise.iter()));
             }
         });
@@ -924,6 +1027,10 @@ pub fn each_expr<'e>(stmts: &'e [Stmt], visit: &mut dyn FnMut(&'e Expr)) {
             Stmt::Store(place, value) => {
                 of(place, visit);
                 of(value, visit);
+            }
+            Stmt::Bulk(bulk) => {
+                of(&bulk.to, visit);
+                of(&bulk.value, visit);
             }
             Stmt::If { branches, otherwise } => {
                 for (cond, body) in branches {
@@ -951,7 +1058,60 @@ pub fn each_expr<'e>(stmts: &'e [Stmt], visit: &mut dyn FnMut(&'e Expr)) {
                     of(e, visit);
                 }
             }
+            Stmt::Known(cond) => of(cond, visit),
             Stmt::Unreachable | Stmt::NoVariant => {}
+        }
+    }
+}
+
+/// An assignment to a range (reference 4.8, Filling and Copying). The
+/// range is evaluated, its address and then its bounds, and then the value;
+/// what is not known to hold is tested after both, and traps before
+/// anything is written.
+#[derive(Clone, Debug)]
+pub struct Bulk {
+    /// The range that is written, an `ExprKind::Range`, whether or not it
+    /// is proven to fit
+    pub to: Expr,
+    /// The value of each element, of their type; or where `copies`, what
+    /// holds the elements: a slice, the address of an array, or an array
+    pub value: Expr,
+    pub copies: bool,
+    pub tests: Tests,
+}
+
+/// What has to hold for an assignment to a range, and whether it is tested
+/// where it runs.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tests {
+    /// That the range written fits what it is taken of
+    pub to: Test,
+    /// That the range copied from does
+    pub from: Test,
+    /// That as many elements are copied as the range has
+    pub lengths: Test,
+    /// That the bytes of the elements are a number of 32 bits
+    pub bytes: Test,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Test {
+    /// The checker knows that it holds: nothing is written for it
+    #[default]
+    Known,
+    /// It is tested, and the program traps where it does not hold
+    Runs,
+    /// The checker knows that it holds, and the build tests its proofs
+    /// (`claims`)
+    Claimed,
+}
+
+impl Test {
+    pub fn unless(known: bool) -> Test {
+        if known {
+            Test::Known
+        } else {
+            Test::Runs
         }
     }
 }
@@ -965,6 +1125,9 @@ pub enum Stmt {
     /// A value written to a place in memory, an `ExprKind::At`: its address
     /// is computed once, before the value.
     Store(Expr, Expr),
+    /// `xs[a..b] = v`: a value written to each element of a range, or as
+    /// many elements copied into it
+    Bulk(Box<Bulk>),
     /// A pattern takes a value apart: `let (a, _, c) = v`, `(q, r) = v`.
     /// The takers are in the order of the value's registers.
     Unpack(Vec<Taker>, Expr),
@@ -1039,9 +1202,13 @@ pub enum Stmt {
     /// The `else` of an `if let` chain that names every variant, where no
     /// variant has the tag: a trap, and all there is of that branch. It is
     /// itself the test of what the chain claims. (That of an enum of two
-    /// variants has none: its last branch is taken with no test, which the
-    /// `Tag` of the first and the last one's `Payload`s claim.)
+    /// variants has none: its last branch is taken with no test.)
     NoVariant,
+    /// What is known to hold where the program comes to this: the test of
+    /// a branch that is taken with none, since it is the one left.
+    /// Nothing is written for it: a build that tests its proofs (`claims`)
+    /// reads it.
+    Known(Expr),
 }
 
 /// The most parts of a value that loads and stores move from one place in
@@ -1108,4 +1275,12 @@ pub fn exits(stmts: &[Stmt]) -> bool {
 pub fn in_source_order(mut stmts: Vec<(u32, u32, u32)>) -> Vec<(u32, u32, u32)> {
     stmts.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
     stmts
+}
+
+/// How many elements of `to` bytes lie in `len` of `from` bytes. None for
+/// more than a length holds: a slice of zero-filled memory would have to
+/// reach past the end of all memory for it, and there the length wraps
+/// (`FuncLower::view_values`).
+pub fn viewed_length(len: u32, from: u32, to: u32) -> Option<u32> {
+    u32::try_from(u64::from(len) * u64::from(from) / u64::from(to)).ok()
 }

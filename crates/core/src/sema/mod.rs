@@ -2,6 +2,7 @@
 //! and the flow of control.
 
 mod brands;
+mod bulk;
 pub mod check;
 pub mod consts;
 mod enums;
@@ -18,6 +19,7 @@ mod size;
 mod sums;
 pub mod types;
 mod values;
+mod views;
 mod writes;
 
 pub use check::{check, Checked, Options, MAX_PUT_IN, MAX_TAKEN_IN, PUT_IN};

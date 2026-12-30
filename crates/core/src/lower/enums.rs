@@ -24,10 +24,12 @@ impl Once {
 }
 
 /// A part of a value as it lies in memory: where, and what is stored there.
-struct StoredPart {
+#[derive(Clone)]
+pub(super) struct StoredPart {
     offset: u32,
     store: MemOp,
-    value: Instr,
+    pub ty: ValType,
+    pub value: Instr,
 }
 
 /// The test that a tag is variant `index`'s. That of an enum of two
@@ -172,13 +174,7 @@ impl FuncLower<'_> {
         value: &Expr,
         out: &mut Vec<Instr>,
     ) {
-        let parts = self.written_out(ty, value).then(|| {
-            self.tried(|this| {
-                let mut parts = Vec::new();
-                this.fixed_parts(ty, value, offset, &mut parts).then_some(parts)
-            })
-        });
-        match parts.flatten() {
+        match self.written_parts(ty, value, offset) {
             Some(parts) => {
                 let ptr = base(self);
                 self.store_parts(parts, ptr, out);
@@ -189,9 +185,16 @@ impl FuncLower<'_> {
 
     #[inline(never)]
     fn store_whole(&mut self, ty: TyId, base: impl FnOnce(&mut Self) -> Instr, offset: u32, value: &Expr, out: &mut Vec<Instr>) {
-        let wasm = self.types_of(ty);
         let code = self.values(value);
         let ptr = base(self);
+        self.store_computed(ty, (ptr, offset), code, out);
+    }
+
+    /// Writes a value of a type that holds an enum, whose code this is, to
+    /// memory.
+    #[inline(never)]
+    pub(super) fn store_computed(&mut self, ty: TyId, (ptr, offset): (Instr, u32), code: Vec<Instr>, out: &mut Vec<Instr>) {
+        let wasm = self.types_of(ty);
         let plain = |i: &Instr| {
             is_simple(i) || matches!(i, Instr::GlobalGet(_)) || matches!(i, Instr::I64Const(_) | Instr::F32Const(_) | Instr::F64Const(_))
         };
@@ -214,12 +217,12 @@ impl FuncLower<'_> {
             Instr::LocalGet(tmp)
         };
         out.extend(setup);
-        self.store_registers(ty, &ptr, offset, &registers, out);
+        self.store_part(ty, &ptr, offset, &registers, out);
     }
 
     /// Stores the registers of a value of the type, part by part.
     #[inline(never)]
-    fn store_registers(&mut self, ty: TyId, ptr: &Instr, offset: u32, registers: &[Instr], out: &mut Vec<Instr>) {
+    pub(super) fn store_part(&mut self, ty: TyId, ptr: &Instr, offset: u32, registers: &[Instr], out: &mut Vec<Instr>) {
         if self.program.types.variants(ty).is_some() {
             return self.store_enum(ty, ptr, offset, registers, out);
         }
@@ -233,7 +236,7 @@ impl FuncLower<'_> {
         let mut first = 0;
         for (at, of) in members {
             let count = self.program.types.count(of) as usize;
-            self.store_registers(of, ptr, offset + at, &registers[first..first + count], out);
+            self.store_part(of, ptr, offset + at, &registers[first..first + count], out);
             first += count;
         }
     }
@@ -257,17 +260,29 @@ impl FuncLower<'_> {
                 // an enum in an enum in an enum has most of them so)
                 if own.iter().all(|(own, slot)| own == slot) {
                     drop(own);
-                    self.store_registers(of, ptr, offset + at, held_in, &mut stores);
+                    self.store_part(of, ptr, offset + at, held_in, &mut stores);
                 } else {
                     let values: Vec<Instr> =
                         held_in.iter().zip(own).map(|(value, (own, slot))| out_of_slot(value.clone(), own, slot)).collect();
-                    self.store_registers(of, ptr, offset + at, &values, &mut stores);
+                    self.store_part(of, ptr, offset + at, &values, &mut stores);
                 }
                 held += count;
             }
             tests.push((tag_is(tag.clone(), index, variants), stores));
         }
         out.extend(self.test_chain(tests, Vec::new(), Vec::new()));
+    }
+
+    /// The parts of a value that is written as variants, `offset` bytes
+    /// from where its first part lies; none for any other value.
+    pub(super) fn written_parts(&mut self, ty: TyId, value: &Expr, offset: u32) -> Option<Vec<StoredPart>> {
+        if !self.written_out(ty, value) {
+            return None;
+        }
+        self.tried(|this| {
+            let mut parts = Vec::new();
+            this.fixed_parts(ty, value, offset, &mut parts).then_some(parts)
+        })
     }
 
     /// Whether every enum in a value of the type is a variant written
@@ -305,13 +320,14 @@ impl FuncLower<'_> {
             if values.len() != accesses.len() || (values.len() != 1 && !self.split(&values, accesses.len())) {
                 return false;
             }
-            out.extend(accesses.iter().zip(values).map(|(a, value)| StoredPart { offset: offset + a.offset, store: a.store, value }));
+            let parts = accesses.iter().zip(values);
+            out.extend(parts.map(|(a, value)| StoredPart { offset: offset + a.offset, store: a.store, ty: a.ty, value }));
             return true;
         }
         match &value.kind {
             ExprKind::Variant { index, parts, .. } => {
                 let tag = self.accesses(self.program.types.tag(ty))[0].store;
-                out.push(StoredPart { offset, store: tag, value: Instr::I32Const(*index as i32) });
+                out.push(StoredPart { offset, store: tag, ty: ValType::I32, value: Instr::I32Const(*index as i32) });
                 let payloads = self.payloads(ty);
                 let fields = payloads.iter().find(|(of, _)| of == &(*index as usize)).map_or(&[][..], |(_, fields)| fields);
                 parts.iter().zip(fields).all(|(part, (at, of))| self.fixed_parts(*of, part, offset + at, out))
@@ -327,7 +343,7 @@ impl FuncLower<'_> {
     /// Stores parts one after another, or, where a part after the first
     /// reads or writes memory, all of them on the stack, each above its
     /// address, before the stores run.
-    fn store_parts(&mut self, parts: Vec<StoredPart>, ptr: Instr, out: &mut Vec<Instr>) {
+    pub(super) fn store_parts(&mut self, parts: Vec<StoredPart>, ptr: Instr, out: &mut Vec<Instr>) {
         let repeat = is_repeated(&ptr, parts.len()) && !parts.iter().any(|part| sets_local_of(std::slice::from_ref(&part.value), &ptr));
         let mut address = if repeat {
             Once { first: None, rest: ptr }

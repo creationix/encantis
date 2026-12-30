@@ -419,6 +419,31 @@ func a() -> u32 {
 }
 ```
 
+The slice may be computed, and is computed once.
+
+```ents
+data buf = mut [0:u8; 12]
+data big = mut [7:u8; 12]
+global calls: u32 = 0
+func g() -> *mut [12]u8 { calls += 1  return buf }
+func picked(k: u32, c: bool) -> u32 {
+  let v = k & 7
+  return (if c { big } else { buf })[..v].len
+}
+func rest(k: u32, c: bool) -> u32 {
+  let v = k & 7
+  return (if c { return 3 } else { buf })[v..12].len
+}
+func called(k: u32) -> u32 {
+  let v = k & 7
+  return g()[..v].len + g()[v..].len
+}
+test "the length of a range of what is computed" {
+  assert picked(13, true) == 5 && rest(9, false) == 11 && rest(9, true) == 3
+  assert called(3) == 12 && calls == 2
+}
+```
+
 ```ents
 data four = [1, 2, 3, 4]
 func before() -> u32 => four[-1..2].len
@@ -1286,6 +1311,574 @@ a literal is constant: write `mut ""` for a *mut [0]u8
 a literal is constant: write `[]` for an empty []mut u8
 a literal is constant, and a *mut [0]u8 is writable: declare a cell, `data name = mut ""`, and use its name, or allocate the memory (lib/stack.ents)
 a literal is constant, and a [*]mut u8 is writable: declare a cell, `data name = mut ""`, and use its name, or allocate the memory (lib/stack.ents)
+```
+
+## A range that is filled
+
+`range = value` gives every element the value, which is computed once, after the range. Bytes, and zeros or ones of any element, are one `memory.fill`; any other value is stored into each element in a loop. A length of 0 writes nothing.
+
+```ents
+type Pt = (x: i32, y: i32)
+type Cell = (tag: u8, n: u32, k: u16)
+data bytes = mut [9:u8; 16]
+data words = mut [9:u32; 8]
+data shorts = mut [9:i16; 4]
+data wides = mut [9:u64; 4]
+data halves = mut [9.5:f32, 8.5, 7.5]
+data flags = mut [true, false, true]
+data pts = mut [Pt(1, 2), Pt(3, 4), Pt(5, 6)]
+data cells = mut [Cell(1, 2, 3), Cell(4, 5, 6)]
+data names = mut ["a":[]u8, "bc", "def"]
+data rows = mut [[1:i32, 2, 3], [4, 5, 6]]
+data held = mut (n: 7:u32, items: [1:u8, 2, 3, 4], used: 9:u32)
+global made: u32 = 0
+
+func next() -> u32 {
+  made += 1
+  return made
+}
+
+test "bytes" {
+  bytes[..] = 1
+  assert bytes[0] == 1 && bytes[15] == 1
+  bytes[4..8] = 0
+  assert bytes[3] == 1 && bytes[4] == 0 && bytes[7] == 0 && bytes[8] == 1
+  bytes[14..] = 'z'
+  assert bytes[13] == 1 && bytes[14] == 'z' && bytes[15] == 'z'
+  bytes[3..3] = 5
+  bytes[0..0] = 5
+  assert bytes[3] == 1 && bytes[0] == 1
+}
+
+test "wider elements" {
+  words[..] = 7
+  assert words[0] == 7 && words[7] == 7
+  words[2..5] = 0
+  assert words[1] == 7 && words[2] == 0 && words[4] == 0 && words[5] == 7
+  words[..2] = 0xffffffff
+  assert words[1] == 0xffffffff && words[2] == 0
+  shorts[1..3] = -1
+  assert shorts[0] == 9 && shorts[1] == -1 && shorts[2] == -1 && shorts[3] == 9
+  shorts[..] = 300
+  assert shorts[3] == 300
+  wides[..] = 0x123456789
+  assert wides[0] == 0x123456789 && wides[3] == 0x123456789
+  halves[..] = -0.0
+  assert 1.0:f32 / halves[2] < 0.0
+  halves[1..] = 1.5
+  assert halves[1] == 1.5 && halves[2] == 1.5
+  flags[..] = true
+  assert flags[1]
+}
+
+test "the value is computed once" {
+  words[..] = next()
+  assert words[0] == 1 && words[7] == 1 && made == 1
+  words[..0] = next()
+  assert words[0] == 1 && made == 2
+}
+
+test "elements of several registers" {
+  pts[1..] = (7, 8)
+  assert pts[0].x == 1 && pts[1].y == 8 && pts[2].x == 7
+  pts[..] = pts[0]
+  assert pts[2].x == 1 && pts[2].y == 2
+  pts[..] = (0, 0)
+  assert pts[0].y == 0 && pts[2].x == 0
+  cells[..] = (tag: 1, n: 0x01010101, k: next() as u16)
+  assert cells[1].tag == 1 && cells[1].n == 0x01010101 && cells[1].k == cells[0].k
+  names[..2] = "?"
+  assert names[0].len == 1 && names[1].len == 1 && names[2].len == 3
+  rows[..] = [7, 8, 9]
+  assert rows[0][0] == 7 && rows[1][2] == 9
+  rows[..1] = rows[1]
+  assert rows[0][2] == 9
+}
+
+test "an array in a struct is filled where it lies" {
+  held.items[..] = 5
+  assert held.n == 7 && held.items[0] == 5 && held.items[3] == 5 && held.used == 9
+  held.items[1..3] = 0
+  assert held.items[0] == 5 && held.items[1] == 0 && held.items[2] == 0 && held.items[3] == 5
+}
+```
+
+A literal after `&` that is a value of one element is a fill of its address; one that is not is the elements to copy.
+
+```ents
+data sizes: *mut [3][]u32 = mut [[1], [2, 3], [4]]
+data bytes = mut [0:u8; 4]
+test "one or many" {
+  sizes[1..] = &[7:u32, 8]
+  assert sizes[0].len == 1 && sizes[1].ptr == sizes[2].ptr && sizes[2].len == 2
+  bytes[1..3] = &[5, 6]
+  assert bytes[0] == 0 && bytes[1] == 5 && bytes[2] == 6 && bytes[3] == 0
+}
+```
+
+## A range that is copied into
+
+A slice, a pointer to an array or a range of one is copied by one `memory.copy`, also where the two overlap. An array that is part of a value in memory is copied from where it lies, and one held in registers is stored element by element.
+
+```ents
+type Row = (n: u32, items: [4]u8, more: [6]u32)
+data digits = "0123456789"
+data out = mut [0:u8; 8]
+data nums = [1:u32, 2, 3, 4, 5, 6]
+data into = mut [0:u32; 6]
+data row = mut Row(1, [1, 2, 3, 4], [1, 2, 3, 4, 5, 6])
+data grid = mut [[1:i32, 2], [3, 4], [5, 6]]
+data names = mut ["a":[]u8, "bc", "def"]
+
+func part(from: []u8, at: u32) { out[0..4] = from[at..at + 4] }
+func pair(a: u8, b: u8) -> [2]u8 => [a, b]
+
+test "a slice, a pointer to an array and a range" {
+  out[..] = digits[1..9]
+  assert out[0] == '1' && out[7] == '8'
+  out[2..5] = "xyz"
+  assert out[1] == '2' && out[2] == 'x' && out[4] == 'z' && out[5] == '6'
+  part(digits, 6)
+  assert out[0] == '6' && out[3] == '9' && out[4] == 'z'
+  into[..] = nums
+  assert into[5] == 6
+  into[1..4] = nums.ptr[3..6]
+  assert into[0] == 1 && into[1] == 4 && into[3] == 6 && into[4] == 5
+}
+
+test "the two may overlap" {
+  out[..] = digits[0..8]
+  out[2..8] = out[0..6]
+  assert out[1] == '1' && out[2] == '0' && out[7] == '5'
+  out[0..6] = out[2..8]
+  assert out[0] == '0' && out[5] == '5'
+  names[..2] = names[1..]
+  assert names[0].len == 2 && names[1].len == 3 && names[2].len == 3
+}
+
+test "an array" {
+  out[..] = [0; 8]
+  out[1..4] = [1, 2, 3]
+  assert out[0] == 0 && out[1] == 1 && out[3] == 3 && out[4] == 0
+  out[6..] = pair(8, 9)
+  assert out[6] == 8 && out[7] == 9
+  row.items[..] = [5, 6, 7, 8]
+  out[4..] = row.items
+  assert out[4] == 5 && out[7] == 8
+  into[..] = row.more
+  row.more[2..] = into[..4]
+  assert row.more[1] == 2 && row.more[2] == 1 && row.more[5] == 4
+  grid[..2] = [[7, 8], grid[2]]
+  assert grid[0][1] == 8 && grid[1][0] == 5
+}
+
+test "nothing" {
+  out[..] = digits[0..8]
+  out[3..3] = ""
+  out[..0] = digits[4..4]
+  assert out[3] == '3' && out[0] == '0'
+}
+```
+
+Elements of another type are copied where their bytes are the same.
+
+```ents
+data buf = mut [0:u8; 4]
+data low: []u8#4 = [1, 2, 3, 1]
+data at: *mut [2]*u8 = mut [&1:u8, &2:u8]
+func borrow(ps: []*mut u8) { at[..ps.len] = ps }
+test "a value passes with the bytes it has" {
+  buf[..] = low
+  assert buf[2] == 3
+  borrow(&[&buf[1], &buf[2]])
+  assert at[0].* == 2 && at[1].* == 3
+}
+```
+
+## What is tested where a range is written
+
+Bounds that nothing proves are tested where the assignment runs, `start <= end <= len`, and so are the two lengths of a copy that are no one sum. The tests come after both sides are computed and before anything is written. These pin which tests are made, by the bytes.
+
+```ents
+data buf = mut [0:u8; 32]
+data words = mut [0:u32; 16]
+func proven(d: []mut u8, m: [*]mut u8, a: u32, n: u32, k: u32#33) {
+  d[..] = 0
+  m[..n] = 0
+  m[a..n] = 0
+  buf[..k] = 0
+  buf[k..] = 0
+  buf[k..k] = 0
+  if n <= d.len { d[..n] = 0 }
+  if a <= n && n <= 32 { buf[a..n] = 0 }
+}
+func tested(d: []mut u8, a: u32, n: u32) {
+  d[..n] = 0
+  d[a..] = 0
+  d[a..n] = 0
+  buf[..n] = 0
+  buf[a..a + n] = 0
+  d[a..n + a] = 0
+  words[..n] = 7
+  words[2..n] = 7
+}
+func sources(d: []mut u8, s: []u8, q: [*]u8, a: u32, n: u32) {
+  buf[0..4] = s[a..a + 4]
+  buf[0..4] = q[a..a + 4]
+  d[..n] = s[..n]
+  d[a..n] = s[..n]
+  buf[..n] = "abcd"
+  buf[a..a + 4] = "abcd"
+}
+test "a range that fits" {
+  tested(buf, 1, 2)
+  sources(buf, "0123456789", buf[8..].ptr, 0, 4)
+}
+```
+
+What the source holds is compared with the range where the two lengths are not one sum: of the lengths of slices, variables, their parts and constants, and of what lies in memory up to the first write or call.
+
+```ents
+type T = (at: u32, used: u32, items: [4]u8)
+global count: u32 = 2
+data t = mut T(1, 2, [1, 2, 3, 4])
+data buf = mut [0:u8; 64]
+func call() -> u32 => count
+func same(d: [*]mut u8, q: [*]u8, s: []u8, p: *mut T, a: u32, b: u32, c: u32, i: i32) {
+  d[a..a + s.len] = s
+  d[a..a + b] = q[..b]
+  d[a..b + a] = q[c..c + b]
+  d[a..b - 1] = q[a + 1..b]
+  d[a * 2..a * 3] = q[..a]
+  d[..i as u32] = q[a..(a as i32 + i) as u32]
+  d[p.used..p.used + s.len] = s
+  d[..p.items.len] = p.items
+  d[count..count + s.len] = s
+  d[..count] = q[a..a + count]
+  let end = a + s.len
+  d[a..end] = s
+  let r = q[a..b]
+  d[c..c + b - a] = r
+}
+func other(d: [*]mut u8, q: [*]u8, s: []u8, p: *mut T, a: u32, b: u32, v: u8, w: u8) {
+  d[..a] = q[..b]
+  d[a..b] = q[a + 1..b]
+  d[..a * b] = q[..b * a]
+  d[..a / 2] = q[..a / 2]
+  d[w..w + v] = q[..v]
+  d[..s.len + 1] = s
+  d[..call()] = q[..call()]
+}
+func written(d: [*]mut u8, q: [*]u8, s: []u8, p: *mut T, a: u32, b: u32) {
+  let end = a + s.len
+  a += 1
+  d[a..end] = s
+  let last = p.used + s.len
+  p.at = 3
+  d[p.used..last] = s
+  let past = count + s.len
+  d[count..past] = s
+  d[..count] = (if b == 1 { count = 2
+    q } else { q })[..count]
+  let e = b + s.len
+  s.len = 1
+  d[b..e] = s
+}
+```
+
+Only what a pointer, a slice or a call gives by its value is tested as well: what the source computes, it computes before any test.
+
+```ents
+data buf = mut [0:u8; 8]
+data log = mut [0:u32; 4]
+global at: u32 = 0
+func note(n: u32) -> u32 {
+  let i = at
+  if i < 4 { log[i] = n }
+  at += 1
+  return n
+}
+func bytes(n: u32) -> []u8 {
+  note(n)
+  return "abcd"
+}
+func through(p: *mut [8]u8, n: u32) -> *mut [8]u8 {
+  note(n)
+  return p
+}
+test "the range, its bounds, then the value" {
+  let p = through(buf, 1)
+  p[note(2)..note(6)] = bytes(3)
+  assert at == 4 && log[0] == 1 && log[1] == 2 && log[2] == 6 && log[3] == 3
+  assert buf[1] == 0 && buf[2] == 'a' && buf[5] == 'd' && buf[6] == 0
+}
+```
+
+A value that writes what the range was computed from leaves the range as it was.
+
+```ents
+data buf = mut [0:u8; 8]
+data other = mut [0:u8; 8]
+data ends = mut [2:u8, 6]
+global into: []mut u8 = buf
+func moved(d: []mut u8, a: u32, n: u32) {
+  d[a..n] = if a == 2 { d = other
+    a = 0
+    n = 8
+    5 } else { 6 }
+}
+func turn() -> u8 {
+  into = other
+  ends[..] = 0
+  return 9
+}
+test "computed first" {
+  moved(buf, 2, 4)
+  assert buf[1] == 0 && buf[2] == 5 && buf[3] == 5 && buf[4] == 0
+  assert other[0] == 0 && other[7] == 0
+  into[ends[0] as u32..ends[1] as u32] = turn()
+  assert buf[1] == 0 && buf[2] == 9 && buf[5] == 9 && buf[6] == 0 && other[2] == 0
+}
+```
+
+So its length is the sum it was where it was computed: of `d[a..a + 2]` it is 2, whatever the value then gives `a`, and nothing is compared.
+
+```ents
+data buf = mut [0:u8; 8]
+data other = mut [0:u8; 8]
+func moved(d: [*]mut u8, q: [*]u8, a: u32) {
+  d[a..a + 2] = (if a == 1 { a = 4
+    d = other
+    q } else { q })[..2]
+}
+test "computed first" {
+  moved(buf, "xy".ptr, 1)
+  assert buf[1] == 'x' && buf[2] == 'y' && buf[4] == 0 && other[4] == 0
+}
+```
+
+## A count that is known to be few
+
+The bytes of a fill or a copy are a number of 32 bits, so a count of wider elements is tested where it could be more. It is not where it is the length of what lies in memory, where its range or a comparison bounds it, or where a fill or a copy of so many ran.
+
+```ents
+func untested(w: [*]mut u32, wq: [*]u32, d: []mut u32, r: []u32, n: u32, k: u32#9, h: u16) {
+  d[..] = 0
+  d[..n] = 0
+  w[..r.len] = 0
+  w[n..n + r.len] = r
+  w[..n] = r
+  w[..k] = 0
+  w[..h] = 0
+  let m = r.len
+  w[..m] = 0
+  let x = wq[..n]
+  w[..x.len] = 0
+}
+func tested(w: [*]mut u32, q: [*]mut u64, wq: [*]u32, r: []u32, a: u32, n: u32) {
+  w[..n] = 0
+  w[a..n] = 7
+  w[..a] = wq[..a]
+  q[..r.len] = 0
+  w[..r.len + 1] = 0
+  w[..r.len - n] = 0
+}
+func compared(w: [*]mut u32, a: u32, b: u32, n: u32) {
+  assert n <= 100
+  w[..n] = 7
+  w[a..a + n] = 0
+  w[a..n] = 0
+  if a <= n { w[a..n] = 0 }
+  assert b <= 1073741824
+  w[..b] = 0
+}
+func ran(w: [*]mut u32, d: [*]mut u64, a: u32, n: u32) {
+  w[..n] = 0
+  w[a..a + n] = 1
+  d[..n] = 0
+  w[..n] = 2
+  n += 1
+  w[..n] = 3
+  if a == 1 { w[..a] = 0 }
+  w[..a] = 1
+}
+```
+
+What a fill or a copy says of its count proves an index as a comparison does, until the count is written.
+
+```ents
+func f(d: *[1073741824]u8, w: [*]mut u32, n: u32) -> u8 {
+  w[..n] = 0
+  return d[n]
+}
+```
+
+```ents
+func f(d: *[1073741824]u8, w: [*]mut u32, n: u32) -> u8 {
+  w[..n] = 0
+  n += 1
+  return d[n]
+}
+func g(d: *[1073741823]u8, w: [*]mut u32, n: u32) -> u8 {
+  w[..n] = 0
+  return d[n]
+}
+func h(d: *[1073741824]u8, w: [*]mut u32, n: u32) -> u8 {
+  if n > 3 { w[..n] = 0 }
+  return d[n]
+}
+func i(w: [*]mut u32, n: u32) {
+  w[..n] = 0
+  let few: u32#1073741824 = n
+}
+```
+
+```errors
+The fill or copy of 'w[..n]' limited its count, but 'n' is assigned on line 3: compare the index before this index
+runtime index on *[1073741823]u8 requires 'if let' or '??'
+runtime index on *[1073741824]u8 requires 'if let' or '??'
+cannot assign u32 to u32#1073741824
+```
+
+## What a fill or a copy ends
+
+A fill and a copy write memory, as any store does: what a comparison said of a place in memory is said no more.
+
+```ents
+type Cursor = (at: u32)
+data buf = mut [0:u8; 8]
+func fill(q: *mut Cursor, all: [*]mut u32) -> u8 {
+  return 0 when q.at >= 8
+  all[..1] = 40
+  return buf[q.at]
+}
+func copy(cs: *mut [2]u32, from: *[2]u32) -> u8 {
+  return 0 when cs[1] >= 8
+  cs[..] = from
+  return buf[cs[1]]
+}
+func later(cs: *mut [2]u32) -> u8 {
+  return 0 when cs[1] >= 8
+  let sum: u8 = 0
+  for i in 2 {
+    sum += buf[cs[1]]
+    cs[..] = 40
+  }
+  return sum
+}
+func called(cs: *mut [2]u32) -> u8 {
+  func wipe() { cs[..] = 40 }
+  return 0 when cs[1] >= 8
+  wipe()
+  return buf[cs[1]]
+}
+func kept(cs: *mut [2]u32) -> u8 {
+  let i = cs[1]
+  return 0 when i >= 8
+  cs[..] = 40
+  return buf[i]
+}
+```
+
+```errors
+runtime index on *mut [8]u8 requires 'if let' or '??'
+runtime index on *mut [8]u8 requires 'if let' or '??'
+runtime index on *mut [8]u8 requires 'if let' or '??'
+runtime index on *mut [8]u8 requires 'if let' or '??'
+```
+
+## What an assignment to a range refuses
+
+```ents
+data buf = mut [0:u8; 8]
+data text = "abcd"
+func a() { buf[..] += 1 }
+func b() { text[..] = 0 }
+func c(s: []u8) { s[1..] = "a" }
+func d(n: u32) { n[..] = 1 }
+func e(p: [*]mut u8) { p[..] = 0 }
+func f() { buf[4..2] = 0 }
+func g() { buf[..9] = 0 }
+func h() { nope[..] = nor }
+```
+
+```errors
+a range can only be assigned with =
+cannot write through a const range — use *mut or []mut for mutable access
+cannot write through a const range — use *mut or []mut for mutable access
+cannot take a range of u32: use a slice or a pointer to an array of N elements, *[N]T
+a range on a many-pointer needs an end: it has no length
+range 4..2 is out of bounds for *mut [8]u8
+range 0..9 is out of bounds for *mut [8]u8
+unknown identifier 'nope'
+```
+
+```ents
+type Edge = (a: i32, b: f32)
+type Row = (at: *mut Edge, n: u32)
+data buf = mut [0:u8; 8]
+data edges = mut [Edge(1, 2.0)]
+data rows = mut [[1:i32, 2], [3, 4]]
+data wide = mut [1:u32, 2]
+data ptrs: *mut [2]*[4]u8 = mut ["abcd", "efgh"]
+func a(n: u32) { buf[..] = n }
+func b() { buf[..] = 256 }
+func c() { buf[..] = 1.5 }
+func d(t: *Row) { t.at[..] = 0 }
+func e() { edges[..] = 0 }
+func f(es: [*]mut Row) { es[..1] = 0 }
+func g() { edges[..] = (1, 2.0, 3) }
+func h() { rows[..] = 0 }
+func i() { rows[0..1] = 7 }
+func j() { ptrs[..] = 'a' }
+func k() { ptrs[..] = 0 }
+func l(w: []u32) { buf[..] = w }
+func m() { wide[..] = "abcdefgh" }
+```
+
+```errors
+fill value: cannot assign u32 to u8
+fill value: cannot assign int(256) to u8
+fill value: cannot assign float(1.5) to u8
+cannot take a range of *mut Edge: use a slice or a pointer to an array of N elements, *[N]T
+fill value: cannot assign int(0) to Edge: a fill takes an Edge, such as (0, 0.0)
+fill value: cannot assign int(0) to Row
+fill value: cannot assign (int(1), float(2), int(3)) to Edge
+a fill of rows's rows takes a row, [2]i32, not a number: to fill each row, write for i in rows.len { rows[i][..] = 0 }
+a fill of rows's rows takes a row, [2]i32, not a number: to fill each row, write for i in rows.len { rows[i][..] = 7 }
+a fill of pointers takes a pointer, not a number: for an address, write 97 as *[4]u8
+a fill of pointers takes a pointer, not a number: a plain pointer is never 0
+cannot copy []u32 into a range of u8
+cannot copy *[8]u8 into a range of u32
+```
+
+```ents
+data buf = mut [0:u8; 8]
+data wide = mut [0:u32; 4]
+func a() { buf[0..4] = "abc" }
+func b() { buf[0..2] = [1, 2, 3] }
+func c() { buf[0..2] = [1, 300] }
+func d() { buf[0..2] = &[300, 1] }
+func e(n: u32) { buf[0..2] = &[n, 1] }
+func f(q: [*]u8) { buf[..] = q }
+func g(q: [*]u8) { buf[..] = (q) }
+func h(m: [*]mut u32) { m[..1073741824] = 0 }
+func i(m: [*]mut u32, q: [*]u32, n: u32) { m[..n] = q[..1073741824] }
+func j(m: [*]mut u32) { m[..1073741823] = 0 }
+func k(held: [2]u32) { buf[0..2] = held }
+```
+
+```errors
+cannot copy 3 elements into a range of 4
+cannot copy 3 elements into a range of 2
+cannot assign int(300) to u8
+cannot assign int(300) to u8
+cannot assign u32 to u8
+[*]u8 has no length to copy: copy a range of it, q[..n]
+[*]u8 has no length to copy: copy a range of it, (q)[..n]
+a range of 1073741824 u32 is 4294967296 bytes, more than memory holds
+a range of 1073741824 u32 is 4294967296 bytes, more than memory holds
+cannot assign [2]u32 to [2]u8
 ```
 
 <!-- spec:end -->

@@ -971,9 +971,10 @@ impl Types {
         }
     }
 
-    /// Each register of a value of the type as it lies in memory, in the
-    /// order of the registers: where it starts, and the scalar it is.
-    pub fn layout(&self, ty: TyId) -> Vec<(u64, TyId)> {
+    /// The parts of a value of the type that are no struct, tuple or array,
+    /// in the order of their registers: where each starts in memory, and
+    /// what it is.
+    pub fn leaves(&self, ty: TyId) -> Vec<(u64, TyId)> {
         let mut out = Vec::new();
         let mut todo: Vec<(TyId, u64)> = vec![(ty, 0)];
         while let Some((ty, at)) = todo.pop() {
@@ -991,11 +992,20 @@ impl Types {
                         todo.extend((0..*len as u64).rev().map(|i| (*elem, at + i * each)));
                     }
                 }
-                TyKind::Slice { .. } => {
-                    out.push((at, TyId::U32));
-                    out.push((at + 4, TyId::U32));
-                }
                 TyKind::Error | TyKind::Unit => {}
+                _ => out.push((at, ty)),
+            }
+        }
+        out
+    }
+
+    /// The same with the two numbers that a slice is: each register of a
+    /// value that holds no enum, where it starts, and the scalar it is.
+    pub fn layout(&self, ty: TyId) -> Vec<(u64, TyId)> {
+        let mut out = Vec::new();
+        for (at, ty) in self.leaves(ty) {
+            match self.held(ty) {
+                TyKind::Slice { .. } => out.extend([(at, TyId::U32), (at + 4, TyId::U32)]),
                 _ => out.push((at, ty)),
             }
         }
@@ -1203,6 +1213,23 @@ impl Types {
         match self.wide.get(&self.facts[ty.0 as usize].bare) {
             Some(wide) => wide.by_name.get(name).map(|&index| index as usize),
             None => fields.iter().position(|f| f.name.as_deref() == Some(name)),
+        }
+    }
+
+    /// Whether `x.name` is a part of an `x` of the type: a field, also of
+    /// the struct a pointer points to, and the address and the length of
+    /// what has elements. A many-pointer has no length.
+    pub fn has_member(&self, ty: TyId, name: &str) -> bool {
+        if matches!(self.kind(ty), TyKind::Many { .. }) {
+            return name == "ptr";
+        }
+        let held = match *self.kind(ty) {
+            TyKind::Pointer { to, .. } => to,
+            _ => ty,
+        };
+        match self.kind(held) {
+            TyKind::Slice { .. } | TyKind::Array { .. } | TyKind::Terminated { .. } => matches!(name, "ptr" | "len"),
+            _ => self.field_named(held, name).is_some(),
         }
     }
 
@@ -1520,8 +1547,13 @@ impl Types {
 }
 
 fn article_for(shown: &str) -> &'static str {
-    // an i32, an f64 (an "eff"), a u8, a bool
-    if shown.starts_with('i') || shown.starts_with('f') {
+    // As the name is read: an i32, an f64 (an "eff"), an F, an Entity, a
+    // u8, a bool, a Point
+    let mut rest = shown.chars();
+    let first = rest.next().unwrap_or('_');
+    let letter = "AEFHILMNORSX".contains(first) && rest.clone().all(|c| c.is_ascii_digit());
+    let number = matches!(first, 'i' | 'f') && rest.next().is_some_and(|c| c.is_ascii_digit());
+    if letter || "AEIOaeio".contains(first) || number {
         "an"
     } else {
         "a"
