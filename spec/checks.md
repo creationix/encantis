@@ -3699,10 +3699,11 @@ A literal of numbers written out is laid out when the program is compiled, and w
 ```ents
 export memory
 data buf = mut [5:u8; 12]
+def three = 3
 func kept() -> u8 {
   let q: *[2]u32 = &[0:u32, 3]
   assert q[0] < 12
-  let p: *[2]u32 = &[1:u32, 3]
+  let p: *[2]u32 = &[1:u32, three]
   let s = &(2:u32, -3:i32)
   return buf[q[0]] + (p[0] + s.0) as u8
 }
