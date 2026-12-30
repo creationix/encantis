@@ -17,8 +17,7 @@ func merge_round64(acc: u64, value: u64) -> u64 => (acc ^ round64(0, value)) * p
 
 // The xxHash64 of input, with seed
 export func xxh64(input: []u8, seed: u64) -> (h64: u64) {
-  let ptr = input.ptr
-  let end = ptr + input.len
+  let rest = input  // what is not hashed yet
 
   h64 = if input.len >= 32 {
     let v1 = seed + prime64_1 + prime64_2
@@ -27,12 +26,12 @@ export func xxh64(input: []u8, seed: u64) -> (h64: u64) {
     let v4 = seed - prime64_1
 
     // Each 32-byte stripe gives each of the four accumulators one word
-    while ptr + 32 <= end {
-      v1 = round64(v1, ptr.u64[0])
-      v2 = round64(v2, ptr.u64[1])
-      v3 = round64(v3, ptr.u64[2])
-      v4 = round64(v4, ptr.u64[3])
-      ptr += 32
+    while rest.len >= 32 {
+      v1 = round64(v1, rest.ptr.u64[0])
+      v2 = round64(v2, rest.ptr.u64[1])
+      v3 = round64(v3, rest.ptr.u64[2])
+      v4 = round64(v4, rest.ptr.u64[3])
+      rest = rest[32..]
     }
 
     let mixed = (v1 <<< 1) + (v2 <<< 7) + (v3 <<< 12) + (v4 <<< 18)
@@ -47,24 +46,23 @@ export func xxh64(input: []u8, seed: u64) -> (h64: u64) {
   h64 += input.len
 
   // The 0 to 3 whole words left after the stripes
-  while ptr + 8 <= end {
-    h64 ^= round64(0, ptr.u64[0])
+  while rest.len >= 8 {
+    h64 ^= round64(0, rest.ptr.u64[0])
     h64 = (h64 <<< 27) * prime64_1 + prime64_4
-    ptr += 8
+    rest = rest[8..]
   }
 
   // A half word, when 4 or more bytes are left
-  if ptr + 4 <= end {
-    h64 ^= ptr.u32[0] * prime64_1
+  if rest.len >= 4 {
+    h64 ^= rest.ptr.u32[0] * prime64_1
     h64 = (h64 <<< 23) * prime64_2 + prime64_3
-    ptr += 4
+    rest = rest[4..]
   }
 
   // The 0 to 3 bytes left after them
-  while ptr < end {
-    h64 ^= ptr[0] * prime64_5
+  for c in rest {
+    h64 ^= c * prime64_5
     h64 = (h64 <<< 11) * prime64_1
-    ptr += 1
   }
 
   // Avalanche: every input bit reaches every output bit
