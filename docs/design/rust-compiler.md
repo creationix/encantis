@@ -13,9 +13,9 @@ Programs of numbers and booleans go all the way: functions, nested functions wit
 | crate | what it is |
 |---|---|
 | `crates/core` | The compiler: source text in, diagnostics and a wasm module out. No files, threads or clock, so it builds for `wasm32-unknown-unknown` and the editor can run it. |
-| `crates/cli` | `ents`, the command line ([Commands](#commands)): `check`, `compile`, `wasm`, `lib`, `run` and `test`, with the test runner and a small WASI on `wasmtime`. The binary is named `encantis` at the flip. |
+| `crates/cli` | `ents`, the command line ([Commands](#commands)): `check`, `compile`, `wasm`, `lib`, `run`, `test` and `fmt`, with the test runner and a small WASI on `wasmtime`. The binary is named `encantis` at the flip. |
 | `crates/binaryen` | binaryen 129, built from its source and linked in, behind the cargo feature `binaryen` of `crates/cli`: the optimizer of `wasm -O` and `--release`. No part of a default build. |
-| `crates/tools` | The spec runner, the ratchet, the comparison with the TypeScript compiler, the no-panic test. |
+| `crates/tools` | The spec runner, the ratchet, the comparisons with the TypeScript compiler and its formatter, the no-panic test. |
 
 Still to come: `crates/lsp` (the language server as a value: a message in, messages out) and `crates/web` (the wasm shell for the editor).
 
@@ -69,6 +69,7 @@ Bytes are compared with the TypeScript compiler's, so the order of locals is par
 - **Syntax errors.** `spec --syntax oracle.jsonl` compares what both parsers say of every case: both read it, or both refuse it with the same sentence at the same place. Both comparisons fail on a case the oracle has no answer for, so one that is cut short or that the TypeScript compiler threw on does not pass for the same.
 - **Limits.** `crates/tools/tests/limits.rs` holds each limit the compiler sets at its edge, and the programs of issue 864 to an error given at once.
 - **The fuzzer.** `fuzz --seed S --count N` (`crates/tools/src/fuzz/`) writes N programs from a seed and gives each to both compilers. Three in four are written by a generator that knows the types: functions, globals, defs and tests of the scalar surface, with every operator, cast, builtin and statement the Rust compiler takes, nested as deep as the seed says, and with one mistake on purpose in a third of them (a literal that does not fit, an operand of another type, a name nothing declares, a variable with no value, and sixteen more). The fourth is a case of the spec with a type, an operator, a number, a name or a word swapped for another, two lines swapped, or a line taken out or written twice. Both compilers have to say the same errors at the same places in the same order; where both build, the modules are the same bytes, every test passes or fails alike, and every export called with the same arguments gives the same result or traps alike. A panic, a module that does not validate and a compiler that does not answer (the Rust one in 20 seconds, the TypeScript one in 40) are findings by themselves. A program the Rust compiler does not support yet is not compared, and neither is one of the differences that are decisions (below), that wait for range proofs, or that are a bug of the TypeScript compiler the fuzzer knows (a variable refused its name is assigned all the same); the run says how many of each there were. Each compiler answers in one process that stays up, so a run is sixty to ninety programs a second on six workers, nearly all of it the TypeScript compiler's time. A difference is made small by taking parts of the program away while both still say the same pair of things, and listed once for that pair, with the seed and the number of a program that shows it (`fuzz --show S I`). `fuzz --probes FILE` compares hand-written programs the same way: `crates/tools/fuzz-probes.txt` holds the programs the findings were made small to, and the few of them that still differ are what is left to decide. It is run by hand on the build machine and is no step of CI yet; what it found is in `spec/scalars.md`, from "Operands that are no bool" on.
+- **The formatter.** `spec --format` compares it with the released one, on the repository's programs and on ones made from them ([The formatter](#the-formatter)).
 - **The released command.** `crates/cli/tests/parity.rs` runs `ents` and the released command on the same files, command line by command line: the same output, the same status, and for `lib` the same files ([Commands](#commands)). It runs where `ENTS_PARITY` is set, as CI sets it. `spec --release` compares the optimized modules ([The optimizer](#the-optimizer)).
 
 Heavy runs (a full build, the tests, the comparison) are made on a build machine, not on a laptop: the first build compiles `wasmtime`.
@@ -77,7 +78,7 @@ Heavy runs (a full build, the tests, the comparison) are made on a build machine
 
 `ents` is the released `encantis` command for the commands and flags that do not wait for more of the language. What it prints, where it prints it and how it ends are the released command's, and `crates/cli/tests/parity.rs` runs both on the same files to hold them to that. A difference is a bug or it is in the list under the table.
 
-Every command ends with 0 where it did what was asked and with 1 where it did not: an error in the arguments, a file that is not there, a program with errors, a test that fails. `run` ends with the status the program gives `proc_exit`. Only what waits ends with 2: `fmt` for a file that is not there, and `run --check-host` for a `.wasm`. An error is one line on standard error, `Error: ...`; a program's errors and warnings are lines `file:line:col: message` there, the file by its whole path. Where the usage is printed for an error (no file, a command there is none of), it goes to standard output.
+Every command ends with 0 where it did what was asked and with 1 where it did not: an error in the arguments, a file that is not there, a program with errors, a test that fails. `run` ends with the status the program gives `proc_exit`. Two things end with 2: `fmt` where a file is not there, or `-o` is given and not one file; and, once it is here, `run --check-host` for a `.wasm`. An error is one line on standard error, `Error: ...`; a program's errors and warnings are lines `file:line:col: message` there, the file by its whole path. Where the usage is printed for an error (no file, a command there is none of), it goes to standard output.
 
 | Command or flag | What it does, and what goes where | In `ents` |
 |---|---|---|
@@ -105,10 +106,11 @@ Every command ends with 0 where it did what was asked and with 1 where it did no
 | `ast <file> [-o out]`, `-s <rule>` | The TypeScript parser's tree as JSON. | waits: the tree is another here, and whether the command stays is decided with the language server |
 | `meta <file> [-o out]` | What the editor is told of a file, as JSON. | waits for the language server (milestone 9) |
 | `definition`, `hover`, `references`, `symbols`, `signature`, `rename` | An editor's questions, at `file:line:col`. | wait for the language server (milestone 9) |
-| `fmt <file...>`, `--check`, `-o` | Formats source files. | waits (this milestone, after the language) |
+| `fmt <file...>` | Formats source files in place ([The formatter](#the-formatter)). `formatted: a.ents` on standard output for each that changes, and nothing for one that is formatted already. | here |
+| `fmt --check <file...>`, `fmt <file> -o <out\|->` | `needs formatting: a.ents` for each that would change, and 1 where there is one; and one file's text written to `out` or to standard output. Neither changes a file that is formatted. | here |
 | `lsp` | The language server on standard input and output. | waits (milestone 9) |
 
-A command or a flag that waits is known and refused: `Error: fmt is not supported by the new compiler yet`, and 1. A flag there is none of names the nearest, as in the released command: `Error: there is no flag --chekcs: did you mean --checks?`.
+A command or a flag that waits is known and refused: `Error: ast is not supported by the new compiler yet`, and 1. A flag there is none of names the nearest, as in the released command: `Error: there is no flag --chekcs: did you mean --checks?`.
 
 What differs from the released command, on purpose:
 
@@ -125,6 +127,8 @@ What differs from the released command, on purpose:
 - **`lib` lists no ranges and no brands** in its README and FFI header: there are none until ranged types and brands are in the language. All else it writes is the released command's, byte for byte.
 - **`ENTS_TESTS`**, set, makes `compile` and `wasm` build the tests, to read what a test compiles to. It is this command's own, for the work on the compiler.
 - **What the core does not say yet**: warnings, and the parser generator's list after `Expected` in a syntax error, which `spec --syntax` leaves out too.
+
+- **`fmt` leaves a file that is no UTF-8 as it is**, with an error and 1. The released command writes U+FFFD over each byte it cannot read. And `fmt -o` makes no directory for its file, as `wasm -o` makes none.
 
 ### The optimizer
 
@@ -160,6 +164,28 @@ Two things follow from the system's C++:
 
 How it is held: `spec --cases | bun crates/tools/oracle.ts --release > oracle.jsonl` has the released command optimize every module it builds, and `spec --release oracle.jsonl` (tools built with `--features binaryen`) optimizes the same bytes here. Of the 1001 modules, 1001 are the same bytes at `-O` and 1001 at `--release`; 492 of them are modules this compiler builds to the same bytes (the 489 of `spec --diff` and 3 whose test build it does not support yet). `bun crates/tools/programs.ts` gives the same rows for the 102 programs of `examples/` and `lib/` that build, which are larger, run their rounds, and 4 of which are kept as they came: 102 of 102 the same at both. CI's job `rust-optimizer` builds the command with the feature on the three systems, runs its tests there, and on Linux lints the feature's code and runs this comparison. It runs with every change, as the other jobs do: what it holds can break from either side (the pin and how it is built, the plan here, the released command's plan and its binaryen), and a list of paths would have to name them all. What makes that cheap is `BINARYEN_KEEP`: CI caches the kept library by the system and by `build.rs`, which names the commit, so only a change to how binaryen is built builds it again. A run that builds it takes 10 minutes on Linux, 12 on macOS and 21 on Windows; one that links the kept library takes 2, 1 and 2.
 
+## The formatter
+
+`syntax::format::format` gives a source text laid out one way: the same tokens, comments and line breaks, with the indentation and the spaces decided anew. It works on the lexer's tokens and asks for no tree, so a file being typed is formatted by the rules a finished one is. The lexer tells it of each comment as it passes one (`lex_noting`); a compile gives it nothing to tell. Three questions are asked, each in one place:
+
+- **What a token is where it stands** (`Reader::role`), from the token before it and the bracket it is in: a value, a keyword, an operator before one operand or between two, a bracket that goes on with the value before it (a call, an index) or one that starts something. A line break decides nothing here, as it decides nothing in the grammar.
+- **Whether a space stands between two neighbours** (`spaced`), from what the two are. Two things keep what is written: the spaces before a `//` comment after code, which line it up with others, and what is one word and several tokens, `u32#16`.
+- **How far in a line is** (`Lines::level`): two spaces for each bracket it is inside, where brackets that open on one line and close on one are one; and two more where it goes on with an expression, which is where it starts or the line before it ends with an operator. What a bracket holds that opens on such a line is in as that line is, and an `elif` or `else` is in as its `if` is. A comment of several lines stays at its column, as they are laid out beside each other.
+
+Each asks only what formatting leaves as it is, so what is formatted twice is what is formatted once. No line is more than 100 levels in: a file of open brackets would else give a text that grows with the square of it, as the released one's does.
+
+How it is held to the released one: `spec --format-cases | bun crates/tools/format-oracle.ts > formatted.jsonl` formats every `.ents` file of the repository and every program in its Markdown with the released formatter, and `spec --format formatted.jsonl` compares. `--format-cases --seed S --count N` makes N other programs from those: the lines indented anyhow, spaces added and taken out, lines joined and split, comments put in, wherever that leaves the tokens and the tree as they are. Of each program the run also asks that its tokens, its comments and its tree are kept and that a second time changes nothing. A difference that is none of those below is printed and fails the run, as it fails CI; `--known` prints the others too. `crates/core/tests/format.rs` has the released formatter's own tests.
+
+What differs, on purpose:
+
+- **What follows a block comment on its line is formatted as if it were not there**, and so is what follows a string of several lines. The released one leaves the rest of such a line as it is written, unless there is an `assert` in it. It also makes one of the blank lines inside a comment; here a comment keeps them all.
+- **A line that starts or ends with any operator goes on**, `=`, `+=`, `&`, `-`, `<<<` and `->` included, also where a bracket or a comment stands before the operator. The released one has a list of operators, and takes a line that starts with `-`, `*` or `&` for a new statement and writes `-b`, though it is a subtraction from the line before.
+- **An `elif` or `else` is in as its `if` is**, where the released one puts it in as the line before it, which may be the condition's second.
+- **`assert` is a keyword where a statement starts**, told from the tokens, so also in a block that does not parse yet. The released one asks the grammar, and where the grammar has no answer it leaves the line as it is.
+- **A bracket with no other half shifts nothing after the bracket around it.** A closer closes the nearest bracket of its kind and those left open inside that. The released one counts, so all that follows is a level off.
+- **What is a value or a name is one everywhere**: `p.* * k`, `p.*[0]`, `true & x`, `[1, 2][0] * 3`, a parameter `int: u32`, the pattern in `let (x, y): Pair`, the elements of `[a:u8, b:u8]`; and `defer !f()` and `brand []u8` have a keyword before a prefix. For each the released one has a case it misses. In `let x: Count (a, b) = (b, a)` and `x as *Count (a, b) = (b, a)` it joins the type and the parenthesis, which makes them `Count(a, b)`.
+- **A token stays one**: `1e-10` and `b"ab"`, which are refused, and a name with a letter none may have are written as they stand, where the released one puts spaces in them.
+
 ## Decisions
 
 - **The binary is written directly.** There is no text stage and no assembler, so the limits that were wabt's are gone ([TS-isms 1](ts-isms.md)). One guard is left: a function's `if`s, `block`s and `loop`s nest at most 10000 deep.
@@ -183,6 +209,6 @@ How it is held: `spec --cases | bun crates/tools/oracle.ts --release > oracle.js
 5. Enums, optionals, brands.
 6. Generics and generic types, checked once.
 7. Modules, the host contract, `export def`.
-8. Command parity: `wasm -O`, `--release`, sizes, source maps, `fmt`, `lib`; the corpus games build and pass. What does not wait for the language is done ([Commands](#commands)): the flags, the optimizer, `--size`, `lib`, `run` and `test`.
+8. Command parity: `wasm -O`, `--release`, sizes, source maps, `fmt`, `lib`; the corpus games build and pass. What does not wait for the language is done ([Commands](#commands)): the flags, the optimizer, `--size`, `lib`, `run`, `test` and `fmt`.
 9. The language server and the extension, desktop and web, on the wasm core.
 10. The flip: release from Rust, repin goldens and `wat` blocks, freeze the TypeScript compiler as an oracle.
