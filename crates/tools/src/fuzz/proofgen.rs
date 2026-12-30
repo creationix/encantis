@@ -8,7 +8,7 @@
 //! type on one path, a `let` of a tuple or an array whose later part
 //! writes what an earlier part read, a literal after `&` with a part
 //! that is computed, a repeat that runs no times, the length of a slice
-//! that is assigned.
+//! that is assigned, a fill of a range or a copy into one.
 //!
 //! The property is checked directly. Every index is into `buf`, twelve
 //! zero bytes that nothing writes, with bytes of 7 before and after it,
@@ -160,13 +160,26 @@ impl Gen<'_> {
         if place.ends_with(".at") {
             // (every address the functions are given is of the one cursor)
             let through = *self.rng.pick(&["q.at", "h.p.at", "tp.0.at", "ps[1].at", "ps[0].at"]);
-            Some(match self.rng.below(5) {
+            Some(match self.rng.below(8) {
                 0 => format!("keep(settle(q, {to}) as u8)"),
                 1 => format!("{through} += 1"),
+                // (a range of one element, which is a store too)
+                2 | 3 => {
+                    let (name, bounds) = (self.name("w"), self.rng.pick(&["..1", "0..1", "..d - d + 1"]).to_string());
+                    let from = *self.rng.pick(&["", "&[", "["]);
+                    let to = if from.is_empty() { to.to_string() } else { format!("{from}{to}:u32]") };
+                    format!("let {name} = q as [*]mut u32\n{name}[{bounds}] = {to}")
+                }
                 _ => format!("{through} = {to}"),
             })
         } else if place == "cs[1]" {
-            Some(format!("cs[1] = {to}"))
+            Some(match self.rng.below(6) {
+                0 => format!("cs[..] = {to}"),
+                1 => format!("cs[1..2] = {to}"),
+                2 => format!("cs[..2] = [3, {to}]"),
+                3 => format!("cs[..2] = &[3:u32, {to}]"),
+                _ => format!("cs[1] = {to}"),
+            })
         } else if vars.contains(&place) {
             Some(match self.rng.below(3) {
                 0 => format!("{place} += 1"),
@@ -492,6 +505,7 @@ impl Gen<'_> {
             if literals.len() > 1 { 3 } else { 0 },                        // 13: a pointer to a literal is assigned
             if self.counted.is_empty() { 0 } else { 2 },                   // 14: break or continue
             if self.nested.is_some() { 5 } else { 0 },                     // 15: a call of itself
+            6,                                                             // 16: a fill or a copy
         ];
         match self.rng.weighted(&weights) {
             0 => self.compared(),
@@ -683,6 +697,19 @@ impl Gen<'_> {
             14 => {
                 let word = if self.counted.last() == Some(&true) && self.rng.chance(50) { "continue" } else { "break" };
                 self.line(&format!("{word} when c"));
+            }
+            16 => {
+                // (its bounds keep it in `cs` whatever runs, and its value
+                // is computed after them and before it writes)
+                let bounds = *self.rng.pick(&["..", "1..", "1..2", "..x & 3", "x & 1..", "..min(q.at, 4)"]);
+                let text = match self.rng.below(6) {
+                    0 | 1 => format!("cs[{bounds}] = {}", self.large()),
+                    2 | 3 => format!("cs[{bounds}] = {}", self.effect()),
+                    4 => format!("cs[1..3] = [{}, {}]", self.large(), self.effect()),
+                    _ => format!("cs[..2] = cs[{}..{}]", 1 + self.rng.below(2), 3),
+                };
+                let text = if text.ends_with("cs[2..3]") { "cs[..1] = cs[2..3]".to_string() } else { text };
+                self.line(&text);
             }
             _ => {
                 let Some((name, param)) = self.nested.clone() else { return };

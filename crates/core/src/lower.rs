@@ -18,6 +18,7 @@ use crate::sema::types::{TyId, TyKind, ValType};
 use crate::syntax::ast::BinOp;
 use crate::wasm::{Export, ExportKind, Fault, Func, Global, Import, Instr, Memory, Module, Op, Site};
 
+mod bulk;
 mod memory;
 
 /// The function a false `assert` calls in a test build, with the offset of
@@ -271,6 +272,7 @@ fn has_return(body: &[Stmt]) -> bool {
         }
         Stmt::Set(_, e) | Stmt::Let(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Assert { cond: e, .. } => within(e),
         Stmt::Store(place, value) => within(place) || within(value),
+        Stmt::Bulk(bulk) => within(&bulk.to) || within(&bulk.value),
         Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(within),
     })
 }
@@ -310,10 +312,39 @@ struct Slot {
     /// keeps an operand in, in source order (1), then the compiler's own
     /// (2). The locals of a body put in at a call (3, where the call is,
     /// and their order among such) go among the declared ones, where a
-    /// `let` written at the call would.
+    /// `let` written at the call would. The declared ones stand by where
+    /// they are in the source (`stands_at`), and of one place in the order
+    /// of the last number.
     order: (u8, u32, u32),
     /// A variable the source declares: a local though nothing reads it
     declared: bool,
+}
+
+/// The places before the first of the locals that stand at one place in
+/// the source: those of a fill or a copy stand before those of the range it
+/// writes, which starts where it does.
+const FIRST_PLACES: u32 = 3;
+
+/// Assignments to memory, each before the ones it is inside of.
+fn innermost_first(stored: &[(u32, u32, u32)]) -> Vec<(u32, u32, u32)> {
+    let mut stored = stored.to_vec();
+    stored.sort_by_key(|&(start, mid, end)| (end - start, start, mid));
+    stored.dedup();
+    stored
+}
+
+/// Where a local made at a place in the source stands among the others: as
+/// they are written, but for an assignment to memory, where the locals of
+/// the value stand before those of the target.
+fn stands_at(stored: &[(u32, u32, u32)], mut at: u32) -> u32 {
+    for &(start, mid, end) in stored {
+        if start <= at && at < mid {
+            at += end - mid;
+        } else if mid <= at && at < end {
+            at -= mid - start;
+        }
+    }
+    at
 }
 
 /// Where the functions of the program are: each one's place among them by
@@ -398,7 +429,10 @@ struct FuncLower<'a> {
     /// There: the body's own variables and kept operands, by where each
     /// is in its source, and after them what the compiler added and the
     /// locals of the calls put in inside it, in the order made
-    own: Vec<(u32, u32)>,
+    own: Vec<(u32, u32, u32)>,
+    /// The assignments written to memory: where each one's target starts
+    /// and ends, and where its value ends
+    stored_to: Vec<(u32, u32, u32)>,
     scratch: Vec<u32>,
     /// How many locals of calls put in have their place
     spliced: u32,
@@ -495,7 +529,7 @@ impl<'a> FuncLower<'a> {
                     0 => (0, 0, n),
                     1 => (0, 1, n),
                     _ if temp => (2, 0, n),
-                    _ => (1, at, n),
+                    _ => (1, at, n + FIRST_PLACES),
                 };
                 slots.push(Slot { name, ty, order, declared });
                 n
@@ -514,6 +548,7 @@ impl<'a> FuncLower<'a> {
             exit: None,
             depth: 0,
             own: Vec::new(),
+            stored_to: Vec::new(),
             scratch: Vec::new(),
             spliced: 0,
             inlined: Vec::new(),
@@ -545,6 +580,12 @@ impl<'a> FuncLower<'a> {
     }
 
     fn kept_local(&mut self, name: String, ty: ValType, at: u32) -> u32 {
+        let nth = self.slots.len() as u32 + FIRST_PLACES;
+        self.kept_local_as(name, ty, at, nth)
+    }
+
+    /// The same, as the `nth` of the ones that stand there.
+    fn kept_local_as(&mut self, name: String, ty: ValType, at: u32, nth: u32) -> u32 {
         if let Some(before) = self.kept_before() {
             return before;
         }
@@ -553,9 +594,9 @@ impl<'a> FuncLower<'a> {
         if self.depth > 0 {
             // (in a body put in: among that body's own)
             self.slots.push(Slot { name, ty, order: (3, 0, 0), declared: false });
-            self.own.push((at, n));
+            self.own.push((at, nth, n));
         } else {
-            self.slots.push(Slot { name, ty, order: (1, at, n), declared: false });
+            self.slots.push(Slot { name, ty, order: (1, at, nth), declared: false });
         }
         n
     }
@@ -684,7 +725,8 @@ impl<'a> FuncLower<'a> {
         let kept = |i: &usize| used[*i] || self.slots[*i].declared || !matches!(self.slots[*i].order.0, 1 | 3);
         let class = |class: u8| (0..self.slots.len()).filter(|&i| self.slots[i].order.0 == class).filter(kept).collect::<Vec<usize>>();
         let mut declared = class(1);
-        declared.sort_by_key(|&i| self.slots[i].order);
+        let stored = innermost_first(&self.stored_to);
+        declared.sort_by_key(|&i| (stands_at(&stored, self.slots[i].order.1), self.slots[i].order));
         // A local of a body put in at a call goes before the first declared
         // one that a `let` written at the call would go before
         let put_in = class(3);
@@ -839,7 +881,7 @@ impl<'a> FuncLower<'a> {
                 if i < callee.params {
                     params.push(slot);
                 } else {
-                    own.push((local.at, slot));
+                    own.push((local.at, slot + FIRST_PLACES, slot));
                 }
                 slot
             });
@@ -878,9 +920,10 @@ impl<'a> FuncLower<'a> {
         // Its locals: the parameters, the body's own in the order of its
         // source, then what was added while it was written
         let mut own = replace(&mut self.own, was_own);
-        own.sort();
+        let stored = innermost_first(&self.stored_to);
+        own.sort_by_key(|&(at, nth, slot)| (stands_at(&stored, at), nth, slot));
         let added = replace(&mut self.scratch, scratch);
-        let group: Vec<u32> = params.into_iter().chain(own.into_iter().map(|(_, slot)| slot)).chain(added).collect();
+        let group: Vec<u32> = params.into_iter().chain(own.into_iter().map(|(.., slot)| slot)).chain(added).collect();
         for &slot in &group {
             let name = &mut self.slots[slot as usize].name;
             *name = format!("__{}_{name}{nth}", callee.name);
@@ -1358,6 +1401,7 @@ impl<'a> FuncLower<'a> {
                 self.set_registers(&regs, value, out);
             }
             Stmt::Store(place, value) => self.store(place, value, out),
+            Stmt::Bulk(bulk) => self.bulk(bulk, out),
             Stmt::Unpack(takers, value) => {
                 // The whole value, then its fields off the stack, the last first
                 let value = self.values(value);
@@ -1725,6 +1769,7 @@ impl<'a> FuncLower<'a> {
         body.iter().any(|stmt| match stmt {
             Stmt::Set(target, value) | Stmt::Let(target, value) => sets(target) || expr(value),
             Stmt::Store(to, value) => expr(to) || expr(value),
+            Stmt::Bulk(bulk) => expr(&bulk.to) || expr(&bulk.value),
             Stmt::Unpack(takers, value) => takers.iter().any(|t| t.to.as_ref().is_some_and(sets)) || expr(value),
             Stmt::Expr(e) | Stmt::Defer(e) => expr(e),
             Stmt::If { branches, otherwise } => {

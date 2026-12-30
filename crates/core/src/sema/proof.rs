@@ -249,6 +249,17 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The same for a proof, which knows also what a fill or a copy of so
+    /// many elements tested. No variable has a range by that.
+    fn most_known(&self, id: Option<Value>, typed: Option<u64>) -> Option<u64> {
+        let filled = id.and_then(|id| self.state.as_ref().and_then(|state| state.facts.most_proven(id)));
+        self.most_said(id, typed).into_iter().chain(filled).min()
+    }
+
+    fn most_proven(&self, side: &Side) -> Option<u64> {
+        side.number.or_else(|| self.most_known(side.id, side.typed))
+    }
+
     /// The least a side can be.
     pub(super) fn least_of(&self, side: &Side) -> u64 {
         match side.number {
@@ -270,7 +281,7 @@ impl<'a> Checker<'a> {
                 return true;
             }
         }
-        match self.most(a) {
+        match self.most_proven(a) {
             Some(most) => most < self.least_of(b) || (!strict && most == self.least_of(b)),
             None => false,
         }
@@ -318,7 +329,7 @@ impl<'a> Checker<'a> {
             .chain(b.id.filter(|id| Some(*id) != as_b))
             .flat_map(|id| self.sums.below(id))
             .filter_map(|&(low, pair)| Some(u64::from(self.number_given(low)?) + u64::from(order(pair)?)));
-        let most = self.most(a).into_iter().chain(most).min();
+        let most = self.most_proven(a).into_iter().chain(most).min();
         let least = least.chain([self.least_of(b)]).max().unwrap_or(0);
         most.is_some_and(|most| most < least || (!strict && most == least))
     }
@@ -334,7 +345,7 @@ impl<'a> Checker<'a> {
 
     /// A side with the number in the place of each value that was made
     /// for one: none where it has no such value.
-    fn as_given(&self, side: &Side) -> Option<Side> {
+    pub(super) fn as_given(&self, side: &Side) -> Option<Side> {
         side.number.is_none().then_some(())?;
         let mut sum = side.sum.clone();
         let mut any = false;
@@ -359,7 +370,7 @@ impl<'a> Checker<'a> {
         }
         if let (None, Some((values, Ok(more)))) = (b.number, b.sum.moved()) {
             let values = self.side_of(values);
-            let fits = self.most_said(values.id, None).is_some_and(|most| most + u64::from(more) <= u64::from(u32::MAX));
+            let fits = self.most_known(values.id, None).is_some_and(|most| most + u64::from(more) <= u64::from(u32::MAX));
             if fits && self.at_most_as_is(a, &values, false) {
                 return true;
             }

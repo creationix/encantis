@@ -24,6 +24,11 @@ use crate::syntax::ast::{self, ExprId, TypeKind, UnOp};
 /// Whether slices are checked yet.
 const SLICES: bool = true;
 
+/// The two registers of a range are what its bounds come to, and no place
+/// that holds them.
+const PART_OF_RANGE: &str =
+    "cannot assign to a part of a range: it is worked out from its source, not stored — write to its elements, or to the source";
+
 fn is(ty: TyId) -> Ty {
     Ty::Is(ty)
 }
@@ -34,6 +39,16 @@ pub enum DataState {
     Pending,
     Done(TyId, DataId),
     Refused,
+}
+
+/// What the address of a literal is given to: the pointer type a message
+/// says it is, what place that is, and, where it is assigned to the
+/// elements of a range, their type.
+#[derive(Clone, Copy, Default)]
+struct Shown<'p> {
+    shown: Option<TyId>,
+    prefix: &'p str,
+    cell: Option<TyId>,
 }
 
 /// What `p[i]` is, of a sequence in memory.
@@ -251,16 +266,67 @@ impl<'a> Checker<'a> {
         if stored {
             self.stored();
         }
-        let value = self.reference_shown(operand, span, want, None, "");
+        let value = self.reference_shown(operand, span, want, Shown::default());
         if stored {
             self.stored();
         }
         value
     }
 
-    /// `shown`: the pointer type a message says the literal is given to,
-    /// and `prefix` what place that is.
-    fn reference_shown(&mut self, operand: ExprId, span: Span, want: Option<TyId>, shown: Option<TyId>, prefix: &str) -> Expr {
+    /// `&literal`, assigned to elements of the type `cell`: it is one of
+    /// them, or the elements to copy, and is laid out as they are. None
+    /// for any other expression.
+    pub(super) fn reference_for(&mut self, e: ExprId, cell: TyId) -> Option<Expr> {
+        let inner = self.ungrouped(e);
+        let ast::ExprKind::Unary { op: UnOp::Ref, operand } = &self.ast.expr(inner).kind else { return None };
+        if !self.literal_form(*operand) {
+            return None;
+        }
+        let stored = self.stored_when_run(*operand);
+        if stored {
+            self.stored();
+        }
+        let value = self.reference_shown(*operand, self.ast.expr(e).span, None, Shown { cell: Some(cell), ..Shown::default() });
+        if stored {
+            self.stored();
+        }
+        Some(value)
+    }
+
+    /// The type that a literal is laid out as whose address is assigned to
+    /// elements of the type `cell`.
+    fn laid_for_elements(&mut self, literal: TyId, cell: TyId) -> Option<TyId> {
+        let one = match *self.types().kind(cell) {
+            TyKind::Pointer { to, .. } => Some(to),
+            TyKind::Slice { of, .. } => match *self.types().kind(literal) {
+                TyKind::Array { len, .. } => Some(self.program.types.array(len, of)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let one = one.filter(|&one| self.is_element(literal, one));
+        one.or_else(|| match *self.types().kind(literal) {
+            TyKind::Array { len, .. } => Some(self.program.types.array(len, cell)),
+            _ => None,
+        })
+    }
+
+    /// A literal by itself, laid out as a type: where its elements have a
+    /// type, and one that is no element there, that is said of all of them.
+    fn laid_as_elements(&mut self, value: Expr, to: TyId, prefix: &str) -> Expr {
+        let types = self.types();
+        if let (&TyKind::Array { elem: from, .. }, &TyKind::Array { elem, .. }) = (types.kind(value.ty()), types.kind(to)) {
+            if !types.literal(from) && !self.is_compound(from) && !types.converts(from, elem) {
+                let (from, to) = (self.show(from), self.show(elem));
+                self.error(value.span.start, format!("{prefix}cannot assign {from} to {to}"));
+                return Expr::error(value.span);
+            }
+        }
+        self.coerce(value, to, prefix)
+    }
+
+    fn reference_shown(&mut self, operand: ExprId, span: Span, mut want: Option<TyId>, given: Shown) -> Expr {
+        let Shown { shown, prefix, cell: elements } = given;
         let ast = self.ast;
         let written = self.addressed(operand);
         let laid = self.literal_form(operand);
@@ -330,8 +396,21 @@ impl<'a> Checker<'a> {
                         Ty::Is(ty) => self.types().literal(ty),
                         Ty::Lit(_) => true,
                     };
-                    let value = self.defaulted(value, Taken::Nothing);
-                    self.unranged(value)
+                    // (one that has the type by itself is given none)
+                    let to = match (elements, &value.ty) {
+                        (Some(cell), &Ty::Is(ty)) => self.laid_for_elements(ty, cell).filter(|&to| to != self.types().base(ty)),
+                        _ => None,
+                    };
+                    match to {
+                        Some(to) => {
+                            want = Some(to);
+                            self.laid_as_elements(value, to, prefix)
+                        }
+                        None => {
+                            let value = self.defaulted(value, Taken::Nothing);
+                            self.unranged(value)
+                        }
+                    }
                 } else {
                     value
                 }
@@ -1309,6 +1388,18 @@ impl<'a> Checker<'a> {
         value.each(&mut |e| {
             if let ExprKind::Data(id) | ExprKind::Cell { data: id, .. } = &e.kind {
                 found |= self.open_cells.contains(id) || self.strings.contains_key(id);
+            }
+        });
+        found
+    }
+
+    /// Whether a value is, or may be, the address of a literal that was of
+    /// no type by itself, and has the one it has by default.
+    pub(super) fn gives_untyped_cell(&self, value: &Expr) -> bool {
+        let mut found = false;
+        value.each(&mut |e| {
+            if let ExprKind::Data(id) | ExprKind::Cell { data: id, .. } = &e.kind {
+                found |= self.untyped_cells.contains(id);
             }
         });
         found
@@ -2530,7 +2621,21 @@ impl<'a> Checker<'a> {
             }
         }
         let of_len = if slice { of_len } else { len.map(|len| Side::of_number(u64::from(len))) };
-        if !many && !self.range_proven(of_start.as_ref(), of_end.as_ref(), of_len.as_ref()) {
+        let proven = many || self.range_proven(of_start.as_ref(), of_end.as_ref(), of_len.as_ref());
+        if self.tested == Some(span) {
+            // (an assignment writes it, or copies it: `sema/bulk.rs`)
+            let bounds = (
+                if start.is_some() { number(self, &start) } else { Some(BigInt::from(0)) },
+                if end.is_some() { number(self, &end) } else { len.map(BigInt::from) },
+            );
+            let known = match bounds {
+                (Some(start), Some(end)) => (end - start).to_u64(),
+                _ => None,
+            };
+            let zero = Side::of_number(0);
+            let end = of_end.or(of_len).unwrap_or_else(|| zero.clone());
+            self.ranged = Some(super::bulk::Ranged { proven, many, start: of_start.unwrap_or(zero), end, known });
+        } else if !proven {
             // (else it is an optional, none where it does not fit)
             self.unsupported(span, "an optional type (a range whose bounds are not proven is one)");
             self.refused_range = Some((span, ty));
@@ -3195,7 +3300,7 @@ impl<'a> Checker<'a> {
         if writes {
             self.needs_mut(*operand, want, prefix);
         }
-        let value = self.reference_shown(*operand, span, Some(to), Some(want), prefix);
+        let value = self.reference_shown(*operand, span, Some(to), Shown { shown: Some(want), prefix, cell: None });
         if writes {
             return Some(Expr::error(span));
         }
@@ -3429,12 +3534,6 @@ impl<'a> Checker<'a> {
         if named || !self.reaches_memory(target) {
             return None;
         }
-        // (a range assigned to is filled or copied into: reference 4.8)
-        if let ast::ExprKind::Range { .. } = &self.ast.expr(self.ungrouped(target)).kind {
-            let span = self.ast.expr(target).span;
-            self.unsupported(span, "an assignment to a range, which fills it or copies into it");
-            return Some(Expr::error(span));
-        }
         // (an element written, or a part of one, is refused another way
         // than one read: the last index on the way to what is written)
         let mut on_the_way = target;
@@ -3504,7 +3603,15 @@ impl<'a> Checker<'a> {
             }
         }
         if !matches!(place.kind, ExprKind::At { .. }) {
-            self.unsupported(place.span, "an assignment to this place");
+            let of = match &self.ast.expr(self.ungrouped(target)).kind {
+                ast::ExprKind::Field { expr, .. } | ast::ExprKind::TupleIndex { expr, .. } => Some(self.ungrouped(*expr)),
+                _ => None,
+            };
+            if of.is_some_and(|of| matches!(self.ast.expr(of).kind, ast::ExprKind::Range { .. })) {
+                self.error(place.span.start, PART_OF_RANGE);
+            } else {
+                self.unsupported(place.span, "an assignment to this place");
+            }
             return Some(Expr::error(place.span));
         }
         if !self.place_writable(&place) {

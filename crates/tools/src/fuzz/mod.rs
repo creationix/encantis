@@ -367,6 +367,24 @@ fn without_extensions(text: &str) -> (String, usize) {
     (kept.join("\n"), lines.count() - kept.len())
 }
 
+/// A module without the instructions that cut a value to 8 or 16 bits, and
+/// how many it has.
+fn without_cuts(text: &str) -> (String, usize) {
+    let (mut kept, mut cuts): (Vec<&str>, usize) = (Vec::new(), 0);
+    for line in text.lines().map(str::trim) {
+        let masked = line == "i32.and" && matches!(kept.last(), Some(&("i32.const 255" | "i32.const 65535")));
+        if masked {
+            kept.pop();
+        }
+        if masked || matches!(line, "i32.extend8_s" | "i32.extend16_s") {
+            cuts += 1;
+        } else {
+            kept.push(line);
+        }
+    }
+    (kept.join("\n"), cuts)
+}
+
 /// Whether the errors differ only by a def that a constant's value names
 /// above the def's declaration: the TypeScript compiler takes it where a
 /// type has named the def before, and refuses it otherwise.
@@ -646,6 +664,14 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         let given = source.contains(" to i8") || source.contains(" as i8");
         if given && plain_a == plain_b && extended_b > extended_a && !other_results {
             return Verdict::Skip("on purpose: a bool is 0 or 1 wherever it is a number");
+        }
+        // A fill stores the low bits of its value (a decision): the
+        // TypeScript compiler cuts the value to its type first, which a
+        // `memory.fill` of bytes and a store as narrow do themselves
+        let fills = source.lines().any(|line| line.contains("] = ") && line.contains(".."));
+        let ((plain_a, cuts_a), (plain_b, cuts_b)) = (without_cuts(&a), without_cuts(&b));
+        if fills && plain_a == plain_b && cuts_b > cuts_a && !other_results {
+            return Verdict::Skip("on purpose: a fill's value is not cut to its type");
         }
         let (kind, shown) = first_difference(&a, &b);
         let what = if other_results { "wasm, and other results" } else { "wasm" };

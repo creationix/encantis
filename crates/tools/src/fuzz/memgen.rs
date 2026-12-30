@@ -6,7 +6,8 @@
 //! take the function's variables, write them and call themselves, deferred
 //! calls, a `let` with a ranged type, a `let` of a tuple's parts, an
 //! address held in a tuple, a literal after `&` with a part that is
-//! computed, and an array of no elements.
+//! computed, and an array of no elements; ranges that are filled and copied
+//! into, with bounds that are constant, proven, or tested where they run.
 //!
 //! What a function computes goes into one `u64`, so that every program is
 //! of types that agree, and an exported function with a number for its
@@ -48,6 +49,8 @@ struct Gen<'r> {
     /// Data whose name is a slice: its element type and its length
     slice: Option<(usize, u32)>,
     floats: bool,
+    /// Data of structs of two numbers: their types and how many there are
+    pairs: Option<(usize, usize, u32)>,
     /// The mistake still to be made
     fault: Option<usize>,
 }
@@ -59,11 +62,11 @@ struct Params {
     slice: usize,
 }
 
-const FAULTS: usize = 9;
+const FAULTS: usize = 12;
 
 pub fn program(rng: &mut Rng) -> String {
     let fault = if rng.chance(33) { Some(rng.below(FAULTS)) } else { None };
-    let mut gen = Gen { rng, out: String::new(), arrays: Vec::new(), cell: None, slice: None, floats: false, fault };
+    let mut gen = Gen { rng, out: String::new(), arrays: Vec::new(), cell: None, slice: None, floats: false, pairs: None, fault };
     gen.module();
     gen.out
 }
@@ -167,6 +170,13 @@ impl Gen<'_> {
             self.out.push_str(&format!("data fl = [1.5:{ty}, -2.25, 0.5]\n"));
             self.floats = true;
         }
+        if self.rng.chance(40) {
+            let (a, b, len) = (self.rng.below(INTS.len()), self.rng.below(INTS.len()), self.rng.range(1, 5) as u32);
+            self.out.push_str(&format!("type E = (a: {}, b: {})\n", self.ty(a), self.ty(b)));
+            let parts: Vec<String> = (0..len).map(|_| format!("E({}, {})", self.number(a), self.number(b))).collect();
+            self.out.push_str(&format!("data es = mut [{}]\ndata ns = mut [\"a\":[]u8, \"bc\", \"def\"]\n", parts.join(", ")));
+            self.pairs = Some((a, b, len));
+        }
         self.out.push('\n');
         let funcs = self.rng.range(1, 3) as usize;
         let fault_in = self.rng.below(funcs);
@@ -258,7 +268,7 @@ impl Gen<'_> {
         let (pi, qi) = (self.index(p.1), self.index(q.1));
         let (pm, qm) = (Self::mask(p.1), Self::mask(q.1));
         let op = *self.rng.pick(&["+=", "^=", "|=", "-="]);
-        let text = match self.rng.below(43) {
+        let text = match self.rng.below(58) {
             0 => format!("acc {op} {}", self.wide(&format!("p[{pi}]"), p.0)),
             1 => format!("acc {op} {}", self.wide(&format!("p[x & {pm}]"), p.0)),
             2 => format!("for i in p.len {{ acc {op} {} }}", self.wide("p[i]", p.0)),
@@ -374,9 +384,157 @@ impl Gen<'_> {
                 "func rc{n}(k: u32) -> u64 {{\n    return acc when k == 0\n    acc += {}\n    return rc{n}(k - 1)\n  }}\n  acc {op} rc{n}(x & 3)",
                 self.wide(&format!("p[{pi}]"), p.0)
             ),
+            43..=52 => self.range_assigned(params, n),
+            53..=55 if self.pairs.is_some() => self.elements_assigned(n),
             _ => format!("acc {op} (p.len + q.len) as u64 + sizeof({pt}) as u64"),
         };
         self.line(&text);
+    }
+
+    /// The bounds of a range of so many elements, and how many it is of
+    /// where that is constant. Of a many-pointer (`len` as none) nothing
+    /// tests them.
+    fn bounds(&mut self, len: u32, many: bool) -> (String, Option<u32>) {
+        let mask = Self::mask(len);
+        match self.rng.below(12) {
+            0..=2 if !many => ("..".into(), Some(len)),
+            3 | 4 => {
+                let from = self.rng.range(0, len as i64) as u32;
+                let to = self.rng.range(from as i64, len as i64) as u32;
+                (format!("{from}..{to}"), Some(to - from))
+            }
+            5 => (format!("..x & {mask}"), None),
+            6 => (format!("x & {}..{len}", mask >> 1), None),
+            7 => {
+                let count = self.rng.below(len as usize) as u32;
+                (format!("(x & 1)..(x & 1) + {count}"), Some(count))
+            }
+            8 => ("(x & 1)..(x & 3)".into(), None),
+            9 => ("..x".into(), None),
+            10 => {
+                let count = self.rng.below(4);
+                (format!("(x >> 6)..(x >> 6) + {count}"), Some(count as u32))
+            }
+            _ => ("..x % 5".into(), None),
+        }
+    }
+
+    /// A number of a type that a fill computes: a constant, one of all
+    /// ones or zeros, or one whose computing writes.
+    fn filled(&mut self, elem: usize, q: (usize, u32)) -> String {
+        let qi = self.index(q.1);
+        match self.rng.below(9) {
+            0 | 1 => "0".into(),
+            2 if INTS[elem].2 => "-1".into(),
+            2 => format!("~0:{}", self.ty(elem)),
+            3 => self.number(elem).to_string(),
+            // (a sum: what is cut to a narrow type is computed all the same)
+            4 => self.of_u32("(x + 1)", elem),
+            5 => self.narrow(elem),
+            6 => {
+                let (a, b) = (self.number(elem), self.number(elem));
+                format!("(if x < 20 {{ {a} }} else {{ {b} }})")
+            }
+            7 => {
+                let (a, b) = (self.number(elem), self.number(elem));
+                format!("(if x < 20 {{ x += 1\n  ({a}) }} else {{ q[{qi}] = 1\n  ({b}) }})")
+            }
+            _ => format!("({}) ^ 1", self.of_u32("x", elem)),
+        }
+    }
+
+    /// A range that is filled, or copied into (reference 4.8).
+    fn range_assigned(&mut self, params: &Params, n: usize) -> String {
+        let q = params.write;
+        // What is written: the array, what a many-pointer to it reaches,
+        // or the array of a struct that lies in memory
+        let (before, target, elem, len, many) = match (self.cell, self.rng.below(5)) {
+            (Some((_, _, c, len)), 0) => (String::new(), "st.c".to_string(), c, len, false),
+            (_, 1 | 2) => (format!("let mq{n} = q.ptr\n  "), format!("mq{n}"), q.0, q.1, true),
+            (_, 3) => (format!("let sq{n}: []mut {} = q\n  ", self.ty(q.0)), format!("sq{n}"), q.0, q.1, false),
+            _ => (String::new(), "q".to_string(), q.0, q.1, false),
+        };
+        let (bounds, count) = self.bounds(len, many);
+        let written = format!("{before}{target}[{bounds}] = ");
+        // What can be copied: anything of the same element type
+        let mut from: Vec<(String, Option<u32>)> = vec![("q".into(), Some(q.1)), ("q.ptr".into(), None)];
+        from.retain(|_| q.0 == elem);
+        if params.read.0 == elem {
+            from.push(("p".into(), Some(params.read.1)));
+            from.push(("p.ptr".into(), None));
+        }
+        if params.slice == elem {
+            from.push(("s".into(), Some(0)));
+        }
+        if let Some((_, _, c, len)) = self.cell {
+            if c == elem {
+                from.push(("st.c".into(), Some(len)));
+            }
+        }
+        let small = count.filter(|&count| count <= 6);
+        let value = match (self.rng.below(10), small) {
+            (0..=2, _) => self.filled(elem, q),
+            // (an array literal, of as many elements)
+            (3, Some(count)) if count > 0 => {
+                let parts: Vec<String> = (0..count).map(|_| self.filled(elem, q)).collect();
+                format!("{}[{}]", if self.rng.chance(30) { "&" } else { "" }, parts.join(", "))
+            }
+            (4, Some(count)) if count > 0 => format!("[{}; {count}]", self.filled(elem, q)),
+            _ if from.is_empty() => self.filled(elem, q),
+            _ => {
+                let (name, len) = self.rng.pick(&from).clone();
+                match (len, count) {
+                    // (as many as are written: constant bounds, or the same)
+                    (Some(len), Some(count)) if name != "s" && count <= len => {
+                        let at = self.rng.below((len - count) as usize + 1);
+                        format!("{name}[{at}..{}]", at as u32 + count)
+                    }
+                    (None, Some(count)) => format!("{name}[(x & 1)..(x & 1) + {count}]"),
+                    (Some(_), _) if name == "s" || self.rng.chance(30) => name,
+                    _ => format!("{name}[{}]", if bounds == ".." { "..x & 3".into() } else { bounds.clone() }),
+                }
+            }
+        };
+        let again = match self.rng.below(5) {
+            // (its count was tested, or its bytes are known to be few)
+            0 if many => format!("\n  {target}[{bounds}] = {}", self.filled(elem, q)),
+            1 => {
+                let at = self.index(q.1);
+                format!("\n  acc ^= {}", self.wide(&format!("q[{at}]"), q.0))
+            }
+            _ => String::new(),
+        };
+        // (copied back where the bounds are small numbers, so that most
+        // programs run on)
+        match self.rng.below(4) {
+            0 if bounds == "..x" => format!("if x <= {len} {{ {written}{value}{again} }}"),
+            _ => format!("{written}{value}{again}"),
+        }
+    }
+
+    /// Elements of several registers: structs, and slices.
+    fn elements_assigned(&mut self, n: usize) -> String {
+        let (a, b, len) = self.pairs.unwrap_or((0, 0, 1));
+        let (x, y) = (self.number(a), self.number(b));
+        let at = self.index(len);
+        let (bounds, count) = self.bounds(len, false);
+        match self.rng.below(9) {
+            0 => "es[..] = (0, 0)".to_string(),
+            1 => format!("es[{bounds}] = ({x}, {y})"),
+            2 => format!("es[{bounds}] = ({}, {y})", self.of_u32("x", a)),
+            3 => format!("es[{bounds}] = es[{at}]"),
+            4 => match count.filter(|&count| count > 0 && count < 5) {
+                Some(count) => {
+                    let parts = vec![format!("({x}, {})", self.of_u32("x", b)); count as usize];
+                    format!("es[{bounds}] = [{}]", parts.join(", "))
+                }
+                None => format!("es[{bounds}] = es[{bounds}]"),
+            },
+            5 => format!("es[1..] = es[..{}]", len - 1),
+            6 => format!("ns[{}..] = \"xy\"\n  acc += ns[x & 1].len as u64", self.rng.below(3)),
+            7 => format!("ns[..2] = ns[1..]\n  for v{n} in ns {{ acc += v{n}.len as u64 }}"),
+            _ => format!("let me{n} = es.ptr\n  me{n}[..x % 3] = E({x}, {y})\n  me{n}[..x % 3] = es[0]"),
+        }
     }
 
     /// A statement that is refused, each for a reason of its own.
@@ -394,6 +552,9 @@ impl Gen<'_> {
             5 => format!("{}.len = 3", self.rng.pick(&["p", "q", "s.ptr"])),
             6 => "acc += p.ptr.len as u64".to_string(),
             7 if INTS[q.0].1 < 64 => format!("q[{}] = acc", self.index(q.1)),
+            8 => format!("q[0..{}] = {}", q.1, self.rng.pick(&["1.5", "true", "\"ab\"", "acc", "nope", "p[0..0]", "&[1.5]", "(1, 2)"])),
+            9 => format!("q[..{}] = q[0..{}]", q.1, self.index(q.1)),
+            10 => format!("{} = 0", self.rng.pick(&["p[..]", "q.ptr[..]", "x[..]", "q[1.5..]", "q[..nope]"])),
             _ => {
                 let past = p.1 + 1 + self.rng.below(3) as u32;
                 format!("for v in p[{}..{past}] {{ acc += {} }}", p.1, self.wide("v", p.0))

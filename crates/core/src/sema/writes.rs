@@ -999,8 +999,9 @@ impl<'a> Checker<'a> {
     /// literals alone, which are laid out when the program is compiled
     /// (reference, Ranged Integers: Facts; issue 900). Told from how it
     /// is written, as the writes of a region are found before it is
-    /// checked, and so told of more than is stored: a name, an operator
-    /// or a call in it counts, whatever its value turns out to be. The
+    /// checked, and so told of more than is stored: a variable, an
+    /// operator or a call in it counts as computed, whatever its value
+    /// turns out to be, and a def counts as what it is written as. The
     /// checker says the write of all of it where it checks the `&`
     /// (`reference`), by this same answer.
     pub(super) fn stored_when_run(&self, operand: ExprId) -> bool {

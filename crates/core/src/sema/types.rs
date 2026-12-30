@@ -1096,8 +1096,13 @@ impl Types {
 }
 
 fn article_for(shown: &str) -> &'static str {
-    // an i32, an f64 (an "eff"), a u8, a bool
-    if shown.starts_with('i') || shown.starts_with('f') {
+    // As the name is read: an i32, an f64 (an "eff"), an F, an Entity, a
+    // u8, a bool, a Point
+    let mut rest = shown.chars();
+    let first = rest.next().unwrap_or('_');
+    let letter = "AEFHILMNORSX".contains(first) && rest.clone().all(|c| c.is_ascii_digit());
+    let number = matches!(first, 'i' | 'f') && rest.next().is_some_and(|c| c.is_ascii_digit());
+    if letter || "AEIOaeio".contains(first) || number {
         "an"
     } else {
         "a"

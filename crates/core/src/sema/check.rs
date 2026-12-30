@@ -433,6 +433,15 @@ pub(super) struct Checker<'a> {
     /// is a range of: a loop over it still has its elements
     /// (`refused_elements`).
     pub refused_range: Option<(Span, TyId)>,
+    /// The range that an assignment writes or copies, while it is read:
+    /// where it is. Its bounds are tested where it runs, and need no
+    /// proof; what is known of them is in `ranged` once it is read.
+    pub tested: Option<Span>,
+    pub ranged: Option<super::bulk::Ranged>,
+    /// In an assignment to a range: the value of each register of a global
+    /// that was read in it, by what memory was then. A statement inside
+    /// it may assign any of them, and none is one value after it.
+    pub global_sums: Option<HashMap<(GlobalId, u32, Value), Value>>,
     /// What the literal being laid out is given to, as a message begins
     /// with it (`argument 1: `): a string among its elements says it too.
     pub string_prefix: String,
@@ -692,6 +701,9 @@ impl<'a> Checker<'a> {
             met_layout: false,
             refused_target: None,
             refused_range: None,
+            tested: None,
+            ranged: None,
+            global_sums: None,
             string_prefix: String::new(),
             group_uses: Vec::new(),
             part_of_literal: false,
@@ -2732,7 +2744,9 @@ impl<'a> Checker<'a> {
 
     pub(super) fn statement(&mut self, id: StmtId, out: &mut Vec<Stmt>) {
         self.deeper(1);
+        let around = self.global_sums.take();
         self.statement_at(id, out);
+        self.global_sums = around.map(|_| HashMap::new());
         self.shallower(1);
     }
 
@@ -2955,6 +2969,9 @@ impl<'a> Checker<'a> {
                     }
                     out.push(Stmt::Let(self.whole(Place::Local(local), ty), value));
                 }
+            }
+            StmtKind::Assign { target, op, value } if matches!(ungrouped(ast, *target), ast::ExprKind::Range { .. }) => {
+                self.range_assigned(*target, *op, *value, out);
             }
             StmtKind::Assign { target, op, value } => {
                 self.refused_target = None;

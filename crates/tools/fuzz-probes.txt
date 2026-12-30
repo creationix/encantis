@@ -6081,3 +6081,278 @@ func f(v: i64) -> i64 {
   g9 >>>= g12.len as i64
   return v << [3:u8, 4][1] + v >> (7:i32, 1).0
 }
+--- bulk-big-1
+func f(d: [*]mut u8) { d[..60000] = [1; 60000] }
+--- bulk-big-2
+func f(d: [*]mut u8, p: *[60000]u8) { d[..60000] = p.* }
+--- bulk-big-3
+func f(d: *mut [3][60000]u8) { d[..] = [0; 60000] }
+--- bulk-big-4
+func f(d: *mut [3][60000]u8) { d[..] = [1; 60000] }
+--- bulk-big-5
+func f(d: *mut [3][60000]u8, p: *[60000]u8) { d[..] = p.* }
+--- bulk-big-6
+type S = (a: u32, b: [60000]u8)
+func f(d: *mut [3]S, p: *S) { d[1].b[..] = p.b }
+--- bulk-big-7
+type S = (a: u32, b: [60000]u8)
+func f(d: *mut [3]S, p: *S) { d[1].b[1..] = p.b }
+--- bulk-big-8
+type S = (a: u32, b: [60000]u8)
+func f(d: *mut [3]S, p: *S) { d[1..] = p.* }
+--- bulk-big-9
+func f(d: [*]mut u8) { d[..60000] = &[1; 60000] }
+--- bulk-big-10
+func f(d: [*]mut u8, x: u8) { d[..60000] = &[x; 60000] }
+--- bulk-big-11
+func f(d: [*]mut u8, x: u8) { d[..40000] = [x; 40000]  d[..9990] = [x; 9990] }
+--- bulk-big-12
+func f(d: [*]mut u8, x: u8) { d[..40000] = [x; 40000]  d[..9999] = [x; 9999] }
+--- bulk-big-13
+func f(d: *mut [60000]u8, x: u8) { d[..] = [0; 60000] }
+--- bulk-big-14
+func f(d: *mut [60000]u8, x: u8) { d.*[..] = [0; 60000] }
+--- bulk-big-15
+func g() -> *mut [60000]u8 { loop { } }
+func f(x: u32) { let d = g() d[x..x + 4] = 1  d[..x] = d.ptr[..x] }
+--- bulk-big-16
+func f(d: *mut [3][100]u8, p: *[3][100]u8, n: u32) { d[..n] = p[0]  d[..n] = p[..n] d[..] = p.* }
+--- bulk-big-17
+func f(d: *mut [3][5]u8, p: *[3][5]u8, n: u32) { d[..n] = p[0]  d[..n] = p[..n] d[..] = p.* d[0..2] = [p[0], p[1]] d[..n] = p.* }
+--- bulk-big-18
+func f(d: *mut [3][8]u8, p: *[3][8]u8, n: u32) { d[..n] = p[0]  d[..n] = p[..n] d[..] = p.* d[0..2] = [p[0], p[1]] d[..n] = p.* }
+--- bulk-zst
+func f(d: *mut [3][0]u8, p: *[3][0]u8, n: u32) { d[..] = p[0] }
+--- bulk-zst-2
+func f(d: *mut [3][0]u8, p: *[3][0]u8, n: u32) { d[..] = p }
+--- bulk-zst-3
+func f(d: *mut [3][0]u8, p: *[3][0]u8, n: u32) { d[..n] = [] }
+--- bulk-zst-4
+func f(d: *mut [0]u8, p: *[0]u8, n: u32) { d[..] = p d[..] = 0 d[..n] = 0 d[..] = p.* d[..0] = [] }
+--- bulk-one-struct
+type W = (v: u8)
+func f(d: *mut [3]W, p: *[3]W, n: u32, w: W) { d[..n] = w  d[..n] = (v: 1) d[..n] = (v: n as u8) d[..] = p d[..] = [w, w, w] }
+--- bulk-one-struct-2
+type W = (v: u32)
+func f(d: *mut [3]W, p: *[3]W, n: u32, w: W) { d[..n] = w  d[..n] = (v: 1) d[..n] = (v: n) d[..] = p d[..] = [w, w, w] d[..] = (v: 0) d[..] = (v: 0xffffffff) }
+--- bulk-term
+func f(d: [*]mut u8, z: *[!]u8, n: u32) { d[..n] = z[..n] }
+--- bulk-term-2
+func f(d: [*]mut u8, z: *[!]u8, n: u32) { d[..n] = z }
+--- bulk-bool
+func f(d: *mut [4]bool, s: []bool, n: u32, c: bool) { d[..] = c d[..n] = s d[..n] = n < 3 d[..2] = [true, c] }
+--- bulk-float
+func f(d: *mut [4]f32, s: []f32, n: u32, c: f32) { d[..] = c d[..n] = s d[..n] = 1 d[..2] = [1, 2] d[..2] = [c, 2] d[..] = 0 d[..] = c + 1 }
+--- bulk-wide-float
+func f(d: *mut [4]f64, s: []f32, n: u32, c: f32) { d[..] = c d[..2] = [1, c] d[..n] = s[0] }
+--- bulk-widen
+func f(d: *mut [4]u64, n: u32, c: u8) { d[..] = n d[..2] = [n, c] d[..n] = c }
+--- bulk-widen-2
+func f(d: *mut [4]i16, n: u32, c: u8, e: i8) { d[..] = c d[..2] = [e, c] d[..n] = e }
+--- bulk-method
+func f(d: []mut u8, n: u32) { d[..n.min(4)] = 0 d[..min(n, d.len)] = 0 d[min(n, d.len)..] = 0 }
+--- bulk-nested-range
+func f(d: []mut u8, n: u32) { d[..][..] = 0 d[..][..n] = 0 (d[..])[..n] = 0 }
+--- bulk-in-tuple
+func f(t: (d: []mut u8, n: u32), u: (*mut [4]u8, u32)) { t.d[..t.n] = 0 u.0[..u.1] = 0 t.d[..] = u.0 }
+--- bulk-through
+type H = (d: []mut u8, p: *mut [4]u8, m: [*]mut u16, n: u32)
+func f(h: *H) { h.d[..h.n] = 0 h.p[..h.n] = 1 h.m[..h.n] = 0 h.d[..] = h.p h.m[..h.n] = 7 }
+--- bulk-captured
+func f(d: []mut u8, n: u32) {
+  func g(k: u32) { d[..k] = 0  n = 2  d[n..k] = 1 }
+  g(3)
+  d[..n] = 0
+}
+--- bulk-deferred
+func f(d: []mut u8, n: u32) {
+  defer d[..n] = 0
+}
+--- bulk-deferred-2
+func f(d: []mut u8, n: u32) {
+  func g() { d[..n] = 0 }
+  defer g()
+  return when n == 3
+  n = 4
+}
+--- bulk-inline
+inline func wipe(d: []mut u8, n: u32) { d[..n] = 0 }
+inline func fill(d: [*]mut u32, n: u32, v: u32) { d[..n] = v * 3 }
+func f(d: []mut u8, w: [*]mut u32, n: u32) { wipe(d, n)  wipe(d, n + 1)  fill(w, n, 2) fill(w, n, n) fill(w, 4, n) fill(w, 0, n) }
+--- bulk-after-return
+func f(d: []mut u8, n: u32) { return
+  d[..n] = 0 }
+--- bulk-let-block
+func f(d: []mut u8, n: u32) -> u32 { let x = if n == 2 { d[..n] = 0
+   1 } else { 2 }
+   return x }
+--- bulk-loop
+func f(d: [*]mut u32, n: u32) { loop { d[..n] = 0  break when n == 4  n += 1 } }
+--- bulk-const-fold
+def size = 4
+func f(d: *mut [8]u8, n: u32) { d[size..size * 2] = 0 d[size..] = 1 d[..size] = [1, 2, 3, 4] d[..size] = d[size..] d[size - 4..n] = 0 }
+--- bulk-signed
+func f(d: *mut [8]u8, n: i32, m: u8, l: i8) { d[..n as u32] = 0 d[..m] = 0 d[m..m + 4] = 0 }
+--- bulk-signed-2
+func f(d: *mut [8]u8, n: i32) { d[..n] = 0 }
+--- bulk-wide-bound
+func f(d: *mut [8]u8, n: u64) { d[..n] = 0 }
+--- bulk-float-bound
+func f(d: *mut [8]u8, n: f32) { d[..n] = 0 }
+--- bulk-said-codepoint-index
+func f(s: []u8) -> u8 { return s['a'] }
+--- bulk-said-codepoint-index-2
+data d = "abc"
+func f() -> u8 { return d['a'] }
+--- bulk-said-codepoint-index-3
+func f(x: (u8, u8)) -> *u8 { return &x[0]['a'] }
+--- bulk-said-cells
+data cells: *mut [2]*[4]u8 = mut ["abcd", "efgh"]
+func f() { cells[..] = 'a' }
+--- bulk-said-negative
+data cells: *mut [2]*[4]u8 = mut ["abcd", "efgh"]
+func f() { cells[..] = -5 }
+--- bulk-said-negative-2
+data cells: *mut [2]*[4]u8 = mut ["abcd", "efgh"]
+func f() { cells[..] = 1 + 1 }
+--- bulk-said-negative-3
+data cells: *mut [2]*[4]u8 = mut ["abcd", "efgh"]
+def five = 5
+func f() { cells[..] = five }
+--- bulk-said-rows-text
+type R = (rows: *mut [2][3]i32, n: u32)
+func f(r: *R, i: u32) { r.rows[..] = 0 }
+--- bulk-said-rows-text-2
+data g = mut [[[1:i32, 2], [3, 4]], [[5, 6], [7, 8]]]
+func f() { for i in 2 { g[i][..] = 0 } }
+--- bulk-said-rows-text-3
+func h(p: *mut [2][3]i32) -> *mut [2][3]i32 { return p }
+func f(p: *mut [2][3]i32) { h(p)[..] = 0 }
+--- bulk-said-hint
+func f(d: [*]mut u32, s: []u32, n: u32) -> u32 {
+  assert n <= s.len
+  d[..n] = 0
+  return s[n]
+}
+--- bulk-said-hint-2
+func f(d: *mut [8]u32, n: u32) -> u32 {
+  d[..n] = 0
+  n += 1
+  return d[n]
+}
+--- bulk-said-hint-3
+func f(d: *mut [8]u32, w: [*]mut u32, n: u32) -> u32 {
+  w[..n] = 0
+  n += 1
+  return d[n]
+}
+--- bulk-said-hint-4
+func f(d: *mut [1073741823]u32, w: [*]mut u32, n: u32) -> u32 {
+  w[..n] = 0
+  return d[n]
+}
+--- bulk-said-hint-5
+func f(d: *mut [1073741824]u8, w: [*]mut u32, n: u32) -> u8 {
+  w[..n] = 0
+  return d[n]
+}
+--- bulk-said-hint-6
+func f(d: *mut [1073741824]u8, w: [*]mut u32, n: u32) -> u8 {
+  w[..n] = 0
+  n += 1
+  return d[n]
+}
+--- bulk-said-hint-7
+func f(d: *mut [1073741824]u8, w: [*]mut u32, n: u32) -> u8 {
+  if n > 3 { w[..n] = 0 }
+  return d[n]
+}
+--- bulk-said-hint-8
+func f(d: *mut [1073741824]u8, w: [*]mut u32, n: u32) -> []u8 {
+  w[..n] = 0
+  n = 5
+  let z = d[..n]
+  return z
+}
+--- bulk-said-hint-9
+func f(d: *mut [1073741824]u8, w: [*]mut u32, n: u32) {
+  w[..n] = 0
+  let z: u32#1073741824 = n
+}
+--- bulk-said-hint-10
+func f(d: *mut [1073741824]u8, w: [*]mut u32, n: u32) {
+  assert n < 1073741824
+  let z: u32#1073741824 = n
+}
+--- bulk-said-hint-11
+func f(d: *mut [1073741824]u8, w: [*]mut u32, n: u32) -> u8 {
+  w[..n] = 0
+  for i in 3 { let x = d[n]  n += 1 }
+  return 0
+}
+--- bulk-literal-a
+data buf = mut [0:u8; 8]
+func f(n: u32) { buf[0..2] = &[n, 1] }
+--- bulk-literal-b
+data buf = mut [0:u8; 8]
+func f(n: u32) { buf[0..2] = &[n, n] }
+--- bulk-literal-c
+data w = mut [0:u32; 8]
+func f(h: u16) { w[0..2] = &[h, 1] }
+--- bulk-literal-d
+data w = mut [0:u32; 8]
+func f(h: u16) { w[0..2] = &[h, h] }
+--- bulk-literal-e
+data w = mut [0:u32; 8]
+func f(h: u16) { w[0..2] = &[1:u16, 2] }
+--- bulk-literal-g
+data w = mut [0:u32; 8]
+func f(h: u16) { w[0..2] = &[1:u16, 2:u16] }
+--- bulk-literal-h
+data w = mut [0:u32; 8]
+func f(h: u16) { w[0..2] = [h, 1] }
+--- bulk-literal-i
+data w = mut [0:u32; 8]
+func f(h: u16) { let x: *[2]u32 = &[h, 1] }
+--- bulk-literal-j
+data w = mut [0:u32; 8]
+func f(h: u16) { let x: *[2]u32 = &[h, h] }
+--- bulk-literal-k
+data w = mut [0:u32; 8]
+func f(h: u32) { w[0..2] = &[h, 1]  let a = &[h, 2]  let b = &[1, 2]  w[0..2] = &[h, h]  let e = &[h, 2] w[0..2] = &[h + 1, 3] }
+--- bulk-literal-l
+type P = (a: u8, b: u32)
+data w = mut [P(1, 2), P(3, 4)]
+func f(h: u16) { w[..] = &[(1, 2), (h as u8, 3)] }
+--- bulk-literal-m
+type P = (a: u8, b: u32)
+data w = mut [P(1, 2), P(3, 4)]
+func f(h: u16) { w[..] = &[(1, h), (h as u8, 3)] }
+--- bulk-literal-n
+type P = (a: u8, b: u32)
+data w = mut [P(1, 2), P(3, 4)]
+func f(h: u16) { w[..] = &[P(1, 2), (h as u8, 3)] }
+--- bulk-literal-o
+type P = (a: u8, b: u32)
+data w = mut [P(1, 2), P(3, 4)]
+func f(h: u16) { w[..] = &[(h as u8, h as u32), (h as u8, h as u32)]  let a = &[h, h] }
+--- bulk-literal-p
+data w = mut [0:u32; 8]
+func f(h: u32) { w[0..2] = &[h; 2]  let a = &[h, 2]  let b = &[1, 2]  w[0..2] = &[h, h]  let e = &[h, 2] w[0..2] = &[3:u32; 2] }
+--- bulk-literal-q
+data w = mut [0:u32; 8]
+func f(h: u32) { w[0..2] = &[3:u32, 4]  let a = &[h, 2]  let b = &[1, 2]  w[0..2] = &[3:u32, 5:u32]  let e = &[h, 2]  w[0..2] = &[3, 6] }
+--- bulk-low-bits
+data hs = mut [1:u16, 2, 3]
+func one() -> u32 { return 1 }
+func f(n: u32) { hs[..n] = one() as u16 }
+--- bulk-low-bits-2
+func f(d: [*]mut u8, n: u32) { d[..n] = n as u8 }
+--- bulk-one-or-many on purpose: a literal that can be given to one element fills the range
+data names = mut ["a":[]u8, "bc", "def"]
+func f() { names[..] = &[1, 2] }
+--- bulk-length on purpose: the length of a range is what it was where the range is computed
+func f(d: [*]mut u8, q: [*]u8, a: u32) {
+  d[a..a + 2] = (if a == 1 { a = 4
+    q } else { q })[..2]
+}

@@ -979,10 +979,18 @@ impl<'a> Checker<'a> {
         };
         // A part of a place in memory is the place of the part
         let whole = of.ty();
+        let slice = match *self.types().kind(whole) {
+            TyKind::Slice { of, .. } if index == 1 => Some(of),
+            _ => None,
+        };
         if let ExprKind::At { address, offset, .. } = of.kind {
             let more = self.types().offset_of(whole, index) as u32;
             let element = if matches!(self.types().kind(whole), TyKind::Array { .. }) { more } else { 0 };
-            return Expr { kind: ExprKind::At { address, offset: offset + more, element }, ty: is(ty), span };
+            let part = Expr { kind: ExprKind::At { address, offset: offset + more, element }, ty: is(ty), span };
+            if let Some(of) = slice {
+                self.length_read(&part, of);
+            }
+            return part;
         }
         // A part of a tuple literal that is constants alone is that part,
         // as the number it comes to: the others do nothing
@@ -1010,6 +1018,9 @@ impl<'a> Checker<'a> {
             of
         };
         let part = Expr { kind: ExprKind::Part { of: Box::new(of), index: index as u32 }, ty: self.ty_of(ty), span };
+        if let Some(of) = slice {
+            self.length_read(&part, of);
+        }
         self.narrowed(part)
     }
 
@@ -1261,7 +1272,7 @@ impl<'a> Checker<'a> {
     /// An expression as a message writes it: names, whole numbers, typed
     /// ones, fields, indexes and calls of them. None for anything else.
     /// `defs`: how many defs' values it is inside of, which has an end.
-    fn expr_text(&self, e: ExprId, defs: u32) -> Option<String> {
+    pub(super) fn expr_text(&self, e: ExprId, defs: u32) -> Option<String> {
         if let Some(value) = self.def_written(e) {
             return if defs < 32 { self.expr_text(value, defs + 1) } else { None };
         }
@@ -1272,6 +1283,7 @@ impl<'a> Checker<'a> {
                 let digits = digits.trim_start_matches('0');
                 format!("{}{}", if *negative { "-" } else { "" }, if digits.is_empty() { "0" } else { digits })
             }
+            ast::ExprKind::Codepoint(code) => code.to_string(),
             ast::ExprKind::Annotation { expr, ty } => format!("{}:{}", text(*expr)?, self.ast.ty(*ty).span.text(self.source)),
             ast::ExprKind::Paren(inner) => format!("({})", text(*inner)?),
             ast::ExprKind::Index { expr, index } => format!("{}[{}]", text(*expr)?, text(*index)?),

@@ -887,6 +887,10 @@ fn find_in_stmt(stmt: &Stmt, finals: &mut Finals) {
             find_in_expr(place, finals);
             find_in_expr(value, finals);
         }
+        Stmt::Bulk(bulk) => {
+            find_in_expr(&bulk.to, finals);
+            find_in_expr(&bulk.value, finals);
+        }
         Stmt::If { branches, otherwise } => {
             for (cond, body) in branches {
                 find_in_expr(cond, finals);

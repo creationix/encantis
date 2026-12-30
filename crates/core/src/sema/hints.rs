@@ -43,6 +43,8 @@ pub enum Fact {
     Most(Value),
     Least(Value),
     Order(u32),
+    /// The count of a fill or a copy that ran, shown as its range
+    Filled(Value),
 }
 
 /// One side of a comparison as an error shows it: its text, or the length
@@ -309,8 +311,12 @@ impl<'a> Checker<'a> {
                 facts.order(pair).filter(|less| *less || !strict).map(|_| Fact::Order(pair))
             }
             (Some(a), None) => {
-                let (most, n) = (facts.most(a)?, high.number?);
-                (most < n || (!strict && most == n)).then_some(Fact::Most(a))
+                let n = high.number?;
+                let below = |most: Option<u64>| most.is_some_and(|most| most < n || (!strict && most == n));
+                if below(facts.most(a)) {
+                    return Some(Fact::Most(a));
+                }
+                below(facts.most_proven(a)).then_some(Fact::Filled(a))
             }
             (None, Some(b)) => {
                 let (least, n) = (facts.least(b), low.number?);
@@ -414,6 +420,10 @@ impl<'a> Checker<'a> {
                 (Some((local, register)), false) => format!("'{}' is assigned on line {line}", self.register_path(local, register)),
             };
             let shown = |shown: &Shown| format!("{}{}", shown.span.text(self.source), if shown.len { ".len" } else { "" });
+            if matches!(fact, Fact::Filled(_)) {
+                let what = if used == "index" { "the index" } else { "the bounds" };
+                return format!(". The fill or copy of '{}' limited its count, but {how}: compare {what} before this {used}", shown(a));
+            }
             return format!(". '{}' and '{}' were compared, but {how}: compare them again before this {used}", shown(a), shown(b));
         }
     }

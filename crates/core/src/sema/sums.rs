@@ -21,7 +21,7 @@ use super::check::Checker;
 use super::consts::Const;
 use super::flow::Value;
 use super::hints::Fact;
-use super::hir::{Conversion, DataId, Expr, ExprKind, Ty};
+use super::hir::{Conversion, DataId, Expr, ExprKind, GlobalId, Ty};
 use super::types::{TyId, TyKind};
 use crate::syntax::ast::BinOp;
 
@@ -386,6 +386,52 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The value of a global, or of a part of one, that an expression
+    /// reads in an assignment to a range: two reads are of one value while
+    /// nothing between them assigns or calls (`Checker::global_sums`).
+    /// Anywhere else a read of a global is a value of its own, as a call
+    /// may write it.
+    fn global_value_read(&mut self, read: &Expr) -> Option<Value> {
+        fn root(checker: &Checker, read: &Expr) -> Option<(GlobalId, u32)> {
+            match &read.kind {
+                ExprKind::Global(global) => Some((*global, 0)),
+                ExprKind::Part { of, index } => {
+                    let (global, first) = root(checker, of)?;
+                    Some((global, first + checker.types().field_registers(of.ty(), *index as usize).0))
+                }
+                _ => None,
+            }
+        }
+        self.global_sums.as_ref()?;
+        let (global, register) = root(self, read)?;
+        // (a call that may write it is one that may write memory)
+        let read = (global, register, self.state.as_ref()?.facts.memory());
+        if let Some(&value) = self.global_sums.as_ref()?.get(&read) {
+            return Some(value);
+        }
+        let value = self.make();
+        self.global_sums.as_mut()?.insert(read, value);
+        Some(value)
+    }
+
+    /// The length of a slice was read: so many elements are in memory, as
+    /// whoever made the slice says (reference 9.4), which the count of a
+    /// fill or a copy may be told by.
+    pub(super) fn length_read(&mut self, len: &Expr, elem: TyId) {
+        if self.state.is_none() || self.types().open(elem) {
+            return;
+        }
+        let width = self.types().size(elem);
+        if width <= 1 {
+            return;
+        }
+        let Some(sum) = self.sum(len).filter(|sum| sum.as_number().is_none()) else { return };
+        let id = self.sum_id(&sum);
+        if let Some(state) = &mut self.state {
+            state.facts.is_length(id, width);
+        }
+    }
+
     /// The sum an expression is, where it is one: what `+`, `-` and a
     /// product with a constant make of values and numbers, computed in 32
     /// bits. Computed where the expression has just been: its values are
@@ -413,6 +459,9 @@ impl<'a> Checker<'a> {
         }
         if let Some(value) = self.value_read(e) {
             return Some(self.value_sum(value));
+        }
+        if let Some(value) = self.global_value_read(e) {
+            return Some(Sum::value(value));
         }
         let base = self.types().base(ty);
         match &e.kind {
@@ -548,7 +597,7 @@ impl<'a> Checker<'a> {
                 self.sum(&len)
             }
             // (a variable or a part of one: its second register)
-            _ if self.register_read(slice).is_some() => {
+            _ if self.register_read(slice).is_some() || self.global_sums.is_some() => {
                 let len = Expr { kind: ExprKind::Part { of: Box::new(slice.clone()), index: 1 }, ty: Ty::Is(TyId::U32), span };
                 self.sum(&len)
             }

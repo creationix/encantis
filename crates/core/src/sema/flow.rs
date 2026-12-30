@@ -149,6 +149,13 @@ pub struct Facts {
     /// That one sum is at most another, by the number of the pair: and
     /// whether it is known to be less
     order: Trie<bool>,
+    /// The most a sum is known to be since a fill or a copy of as many
+    /// elements ran, which tests that or was proven it: what a proof may
+    /// use, and no range of a variable
+    filled: Trie<u64>,
+    /// The bytes of the elements of a slice that the sum is the length of,
+    /// the widest such: as many elements are in memory
+    lengths: Trie<u64>,
     /// The number of what memory holds: a store or a call gives it a new one
     memory: Value,
 }
@@ -197,6 +204,31 @@ impl Facts {
         self.order.set(pair, Some(strict));
     }
 
+    /// The most the sum is by what comparisons said and what a fill or a
+    /// copy of so many elements did.
+    pub fn most_proven(&self, sum: Value) -> Option<u64> {
+        self.most(sum).into_iter().chain(self.filled.get(sum).copied()).min()
+    }
+
+    /// So many elements were filled or copied, at most `most`.
+    pub fn filled(&mut self, sum: Value, most: u64) {
+        let most = self.filled.get(sum).map_or(most, |known| *known.min(&most));
+        self.filled.set(sum, Some(most));
+    }
+
+    /// The bytes of each element of a slice that has so many: 0 where the
+    /// sum is no slice's length.
+    pub fn length_of(&self, sum: Value) -> u64 {
+        self.lengths.get(sum).copied().unwrap_or(0)
+    }
+
+    /// The sum is the length of a slice of elements of so many bytes.
+    pub fn is_length(&mut self, sum: Value, width: u64) {
+        if self.length_of(sum) < width {
+            self.lengths.set(sum, Some(width));
+        }
+    }
+
     pub fn memory(&self) -> Value {
         self.memory
     }
@@ -208,11 +240,13 @@ impl Facts {
 
     /// What comparisons said is what they had said at an earlier place:
     /// the registers hold what they hold here, and memory is what it is.
-    /// What was said since is said no more.
+    /// What was said since is said no more, and neither is what a fill
+    /// tested. (A slice's length is one whatever was compared.)
     pub fn known_as(&mut self, earlier: &Facts) {
         self.most = earlier.most.clone();
         self.least = earlier.least.clone();
         self.order = earlier.order.clone();
+        self.filled = earlier.filled.clone();
     }
 
     /// What is known where either of two paths may have been taken: what
@@ -236,6 +270,13 @@ impl Facts {
         let mut most = self.most.meet(&other.most, &mut |a, b| Some(*a.max(b)), &mut |_, _, _| None);
         let mut least = self.least.meet(&other.least, &mut |a, b| Some(*a.min(b)), &mut |_, _, _| None);
         let order = self.order.meet(&other.order, &mut |a, b| Some(*a && *b), &mut |_, _, _| None);
+        // (what a fill tested on one path, a comparison may have said on
+        // the other)
+        let mut filled = self.filled.meet(&other.filled, &mut |a, b| Some(*a.max(b)), &mut |sum, most, ours| {
+            let there = if ours { other.most(sum) } else { self.most(sum) };
+            there.map(|there| there.max(*most))
+        });
+        let mut lengths = self.lengths.meet(&other.lengths, &mut |a, b| Some(*a.min(b)), &mut |_, _, _| None);
         // And the new value of a register is what both of its values are
         for (value, a, b) in new.into_inner() {
             if let (Some(a), Some(b)) = (self.most(a), other.most(b)) {
@@ -245,9 +286,16 @@ impl Facts {
             if low > 0 {
                 least.set(value, Some(low));
             }
+            if let (Some(a), Some(b)) = (self.most_proven(a), other.most_proven(b)) {
+                filled.set(value, Some(a.max(b)));
+            }
+            let width = self.length_of(a).min(other.length_of(b));
+            if width > 0 {
+                lengths.set(value, Some(width));
+            }
         }
         let memory = if self.memory == other.memory { self.memory } else { made(self.memory, other.memory) };
-        Facts { values, most, least, order, memory }
+        Facts { values, most, least, order, filled, lengths, memory }
     }
 }
 
@@ -355,6 +403,16 @@ mod tests {
         later.at_most(70, 1);
         later.known_as(&before);
         assert_eq!((later.most(later.value(1)), later.value(2), later.most(70)), (Some(11), 70, None));
+        // What a fill tested is no comparison, and lasts as one does
+        let (mut a, mut b) = (before.clone(), before.clone());
+        a.filled(40, 100);
+        a.is_length(41, 8);
+        b.at_most(40, 7);
+        b.is_length(41, 4);
+        let met = a.meet(&b, &made);
+        assert_eq!((met.most(40), met.most_proven(40), met.length_of(41)), (None, Some(100), 4));
+        a.known_as(&before);
+        assert_eq!((a.most_proven(40), a.length_of(41)), (None, 8));
         // Memory that one path wrote is another memory
         b.memory_written(90);
         assert_ne!(a.meet(&b, &made).memory(), 90);

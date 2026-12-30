@@ -791,6 +791,10 @@ pub fn each_expr<'e>(stmts: &'e [Stmt], visit: &mut dyn FnMut(&'e Expr)) {
                 of(place, visit);
                 of(value, visit);
             }
+            Stmt::Bulk(bulk) => {
+                of(&bulk.to, visit);
+                of(&bulk.value, visit);
+            }
             Stmt::If { branches, otherwise } => {
                 for (cond, body) in branches {
                     of(cond, visit);
@@ -821,6 +825,36 @@ pub fn each_expr<'e>(stmts: &'e [Stmt], visit: &mut dyn FnMut(&'e Expr)) {
     }
 }
 
+/// An assignment to a range (reference 4.8, Filling and Copying). The
+/// range is evaluated, its address and then its bounds, and then the value;
+/// what is not known to hold is tested after both, and traps before
+/// anything is written.
+#[derive(Clone, Debug)]
+pub struct Bulk {
+    /// The range that is written, an `ExprKind::Range`, whether or not it
+    /// is proven to fit
+    pub to: Expr,
+    /// The value of each element, of their type; or where `copies`, what
+    /// holds the elements: a slice, the address of an array, or an array
+    pub value: Expr,
+    pub copies: bool,
+    pub tests: Tests,
+}
+
+/// What an assignment to a range tests where it runs: what the checker
+/// does not know to hold.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tests {
+    /// That the range written fits what it is taken of
+    pub to: bool,
+    /// That the range copied from does
+    pub from: bool,
+    /// That as many elements are copied as the range has
+    pub lengths: bool,
+    /// That the bytes of the elements are a number of 32 bits
+    pub bytes: bool,
+}
+
 #[derive(Clone, Debug)]
 pub enum Stmt {
     Set(Target, Expr),
@@ -830,6 +864,9 @@ pub enum Stmt {
     /// A value written to a place in memory, an `ExprKind::At`: its address
     /// is computed once, before the value.
     Store(Expr, Expr),
+    /// `xs[a..b] = v`: a value written to each element of a range, or as
+    /// many elements copied into it
+    Bulk(Box<Bulk>),
     /// A pattern takes a value apart: `let (a, _, c) = v`, `(q, r) = v`.
     /// The takers are in the order of the value's registers.
     Unpack(Vec<Taker>, Expr),
