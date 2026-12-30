@@ -86,6 +86,11 @@ pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
     if let Some(&at) = checker.unstored.first() {
         checker.unsupported(at, "this literal in memory");
     }
+    // (the same net for a value that was refused: no program should come to
+    // this)
+    if let (Some(at), true) = (checker.refused_data, checker.diagnostics.iter().all(|d| d.severity == crate::diag::Severity::Warning)) {
+        checker.error(at, "the compiler refuses this value and does not know why: a mistake of the compiler's, not of the program");
+    }
     // One error for one mistake: what is said at a place is said there once,
     // also where a name like the unknown one is declared by then
     let mut said: HashSet<(u32, String)> = HashSet::new();
@@ -482,6 +487,8 @@ pub(super) struct Checker<'a> {
     /// The literals in memory of the function being checked whose stores
     /// were more than a function computes, and were not written out
     pub unstored: Vec<Span>,
+    /// Where a `data` is declared whose value was refused
+    pub refused_data: Option<u32>,
     /// How many times each `[v; count]` repeats, by its count
     pub repeat_times: HashMap<ExprId, u32>,
     /// The types of the constants of the literals a function lays out in
@@ -733,6 +740,7 @@ impl<'a> Checker<'a> {
             copies: HashMap::new(),
             stores: HashMap::new(),
             unstored: Vec::new(),
+            refused_data: None,
             repeat_times: HashMap::new(),
             laid_types: HashMap::new(),
             writing_part: false,

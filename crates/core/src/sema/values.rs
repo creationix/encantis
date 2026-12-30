@@ -1905,7 +1905,11 @@ impl<'a> Checker<'a> {
                         self.program.types.tuple(fields)
                     }
                     None => {
-                        let elem = self.agreed_already(&parts, &types);
+                        let place = match *self.types().kind(ty) {
+                            TyKind::Array { elem, .. } => Some(elem),
+                            _ => None,
+                        };
+                        let elem = self.agreed_already(&parts, &types, place);
                         self.program.types.array(parts.len() as u32, elem)
                     }
                 };
@@ -1917,7 +1921,8 @@ impl<'a> Checker<'a> {
                 let elem = self.id_of(&element.ty);
                 Expr { ty: is(self.program.types.array(*n, elem)), kind: ExprKind::Repeat(Box::new(element), *n), span }
             }
-            (ExprKind::If { .. }, _) if Self::open(value) => {
+            // (one whose branches are all numbers with no type is another)
+            (ExprKind::If { .. }, _) if Self::open(value) || own.is_none() && self.types().is_number(ty) => {
                 let mut value = value.clone();
                 let ExprKind::If { branches, otherwise, .. } = &mut value.kind else { unreachable!() };
                 let (mut values, mut types) = (Vec::new(), Vec::new());
@@ -1928,7 +1933,8 @@ impl<'a> Checker<'a> {
                         values.push((**given).clone());
                     }
                 }
-                value.ty = is(self.agreed_already(&values, &types));
+                let agreed = self.agreed_already(&values, &types, Some(ty));
+                value.ty = self.ty_of(agreed);
                 value
             }
             (_, Some(own)) => self.with_own(value.clone(), own),
@@ -1942,23 +1948,65 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The type of members that were found to agree.
-    fn agreed_already(&mut self, members: &[Expr], types: &[TyId]) -> TyId {
+    /// The type of members that were found to agree, given to a place of
+    /// the type `place`, which names their fields.
+    fn agreed_already(&mut self, members: &[Expr], types: &[TyId], place: Option<TyId>) -> TyId {
         let column: Vec<Member> = types.iter().copied().zip(members.iter().map(Some)).collect();
-        let said = self.diagnostics.len();
-        let agreed = self.agree_types(&column, true, None);
-        self.diagnostics.truncate(said);
-        agreed.unwrap_or(TyId::ERROR)
+        self.agree_types(&column, true, place).unwrap_or(TyId::ERROR)
     }
 
     /// Whether the elements of an array that is laid out in memory agree on
     /// a type, which they do before each is given to its place, as those of
     /// any array do (reference, Implicit Widening). What they do not agree
-    /// on is said here.
-    pub(super) fn elements_agree(&mut self, parts: &[Expr], elem: TyId) -> bool {
+    /// on is said here. A float literal that agrees with an `f32` is one,
+    /// also in the place of an `f64`: its number is the nearest `f32`.
+    pub(super) fn elements_agree(&mut self, parts: &mut [Expr], elem: TyId) -> bool {
         let mut written: Vec<Expr> = parts.iter().map(|part| self.as_written(part)).collect();
         let mut members: Vec<&mut Expr> = written.iter_mut().collect();
-        self.agree(&mut members, Set::Elements, Some(elem)).is_some()
+        if self.agree(&mut members, Set::Elements, Some(elem)).is_none() {
+            return false;
+        }
+        parts.iter_mut().zip(&written).for_each(|(part, agreed)| self.as_agreed(part, agreed));
+        true
+    }
+
+    /// Gives the numbers of a value that was given to its place what they
+    /// are in the same value as it agreed with others.
+    fn as_agreed(&mut self, value: &mut Expr, agreed: &Expr) {
+        let (Ty::Is(place), Ty::Is(own)) = (&value.ty, &agreed.ty) else { return };
+        let (place, own) = (*place, *own);
+        match (&mut value.kind, &agreed.kind) {
+            (ExprKind::Const(Const::Float(number)), ExprKind::Const(Const::Float(_))) if own == TyId::F32 => {
+                *number = super::consts::Float::computed(super::consts::widen_f32(number.to_f32()));
+            }
+            // (one with no type of its own agreed on one: it is chosen in
+            // that, and widened)
+            (ExprKind::If { .. }, ExprKind::If { .. }) if self.types().is_number(place) => {
+                if !self.types().same(self.types().base(own), self.types().base(place)) {
+                    *value = self.coerce(agreed.clone(), place, "");
+                }
+            }
+            (ExprKind::If { branches, otherwise, .. }, ExprKind::If { branches: others, otherwise: other, .. }) => {
+                let blocks = branches.iter_mut().map(|(_, block)| block).chain(otherwise.iter_mut());
+                for (block, other) in blocks.zip(others.iter().map(|(_, block)| block).chain(other.iter())) {
+                    if let (Some(given), Some(agreed)) = (&mut block.value, &other.value) {
+                        self.as_agreed(given, agreed);
+                    }
+                }
+            }
+            (ExprKind::Tuple { parts, .. }, ExprKind::Tuple { parts: others, .. }) => {
+                // (their parts are in one order or in two, but each is of
+                // one place in the source)
+                for (i, part) in parts.iter_mut().enumerate() {
+                    let at_place = others.get(i).filter(|other| other.span == part.span);
+                    if let Some(agreed) = at_place.or_else(|| others.iter().find(|other| other.span == part.span)) {
+                        self.as_agreed(part, agreed);
+                    }
+                }
+            }
+            (ExprKind::Repeat(element, _), ExprKind::Repeat(other, _)) => self.as_agreed(element, other),
+            _ => {}
+        }
     }
 
     /// A literal met by a type, down to its parts: each is converted to the

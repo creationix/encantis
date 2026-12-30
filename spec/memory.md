@@ -9388,4 +9388,62 @@ func f() -> u32 {
 [2]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own
 ```
 
+## A float literal beside a typed one, at any depth
+
+The elements of an array agree on a type before each is given to its place, and those of an array of arrays, or of structs, agree part by part. A float literal that agrees with an `f32` is one, so its number is the nearest `f32`, also where the place then holds an `f64`. That is so in data and after `&` as it is by value.
+
+```ents
+type P = (x: f64, y: f64)
+data rows: *[2][2]f64 = [[0.1, 1.5], [1.5:f32, 0.1]]
+data repeated: *[2][2]f64 = [[0.1; 2], [1.5:f32, 0.1]]
+data pairs: *[2](f64, u32) = [(1.5:f32, 1), (0.1, 2)]
+data named: *[2](a: f64, b: f64) = [(a: 1.5:f32, b: 0.1), (b: 0.1, a: 0.1)]
+data deep: *[2]([2]f64, f64) = [([0.1, 1.5:f32], 0.1), ([0.1, 0.5], 0.1)]
+data points: *[2]P = [(0.1, 0.1:f32), (0.1, 0.1)]
+data made: *[2]P = [P(0.1, 0.1:f32), (0.1, 0.1)]
+data single: *[2]f64 = [1.5:f32, 0.1]
+func at_run_time(k: f64, c: bool) -> *[2][2]f64 => &[[k, 1.5:f32], [0.1, 0.2]]
+func alone() -> *[2](f64, f64) => &[(0.1:f32, 0.1), (0.1, 0.1)]
+func value() -> [2][2]f64 => [[0.1, 1.5], [1.5:f32, 0.1]]
+test "rounded where it agrees with an f32" {
+  assert rows[0][0] == 0.1:f32 && rows[1][1] == 0.1:f32 && repeated[0][1] == 0.1:f32
+  assert pairs[1].0 == 0.1:f32 && named[1].a == 0.1:f32 && single[1] == 0.1:f32
+  assert deep[0].0[0] == 0.1:f32 && deep[1].0[0] == 0.1:f32
+  assert points[1].y == 0.1:f32 && value()[0][0] == 0.1:f32
+  let l = alone()
+  assert l[1].0 == 0.1:f32
+}
+test "and as it is written where it does not" {
+  assert named[0].b == 0.1 && named[1].b == 0.1 && deep[0].1 == 0.1 && points[1].x == 0.1
+  assert made[1].y == 0.1 && made[0].x == 0.1
+  let k = at_run_time(3.0, true)
+  assert k[1][0] == 0.1
+  let l = alone()
+  assert l[1].1 == 0.1
+}
+```
+
+What the two are given to does not matter, nor how they are written: by name in any order, beside a repeat, in the branches of an `if`.
+
+```ents
+type P = (x: f32, y: f64)
+data rows: *[1][2]P = [[(0.1, 0.3:f32), (y: 0.1, x: 0.3)]]
+data named: *[2][1]P = [[(y: 0.1:f32, x: 0.3)], [(0.3, 0.1)]]
+func made(c: bool) -> *[2](f64, u32) => &[(1.5:f32, 1), (if c { 0.1 } else { 0.3 }, 2)]
+func either(c: bool) -> *[2]P => &[(0.1, 0.1:f32), if c { (y: 0.1, x: 0.3) } else { (0.3, 0.3) }]
+test "each is the f32's number" {
+  assert rows[0][1].y == 0.1:f32 && rows[0][0].x == 0.1 && named[1][0].y == 0.1:f32
+  assert made(true)[1].0 == 0.1:f32 && made(false)[1].0 == 0.3:f32
+  assert either(true)[1].y == 0.1:f32 && either(false)[1].y == 0.3:f32
+}
+```
+
+One that has its type keeps its number.
+
+```ents
+data d: *[3]f64 = [0.1:f32, 0.1:f64, 0.1]
+data rows: *[2](f64, f64) = [(0.1:f64, 0.1), (0.1:f32, 0.1)]
+test "typed" { assert d[1] == 0.1 && d[2] == 0.1 && rows[0].0 == 0.1 && rows[1].0 == 0.1:f32 }
+```
+
 <!-- spec:end -->

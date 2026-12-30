@@ -945,12 +945,12 @@ impl<'a> Checker<'a> {
                 if !numbers && literals.first().zip(others.last()).is_some_and(|(literal, other)| literal < other) {
                     self.told_in(&told, others.into_iter().chain(literals));
                 }
-                let parts: Vec<Expr> = parts.into_iter().flatten().collect();
+                let mut parts: Vec<Expr> = parts.into_iter().flatten().collect();
                 self.laid_in = around;
                 let refused = parts.iter().any(Expr::is_error);
                 // (what all have the type of their places agrees)
                 if !refused && !numbers && self.noted_other {
-                    agreed = self.elements_agree(&parts, elem);
+                    agreed = self.elements_agree(&mut parts, elem);
                 }
                 (self.noting_own, self.noted_other) = (around_noting.0, around_noting.1 || self.noted_other);
                 if refused {
@@ -2539,6 +2539,7 @@ impl<'a> Checker<'a> {
     /// A `data` whose value is refused: the name is declared all the same,
     /// so its uses say nothing more.
     fn data_refused(&mut self, d: &ast::DataDecl, declared: Option<TyId>, mutable: bool, ty: Option<TyId>) -> DataState {
+        self.refused_data.get_or_insert(d.name.span.start);
         let Some(pointer) = declared.or_else(|| ty.map(|ty| self.program.types.pointer(mutable, ty))) else {
             return DataState::Refused;
         };
