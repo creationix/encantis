@@ -9519,7 +9519,12 @@ class CheckContext {
         // The function is named all the same, as it is in f(x) with x wrong:
         // it is used, and the editor finds it there.
         if (single) this.recordReference(name, at)
-        return fail()
+        const said = this.errorsReported
+        const refused = fail()
+        // A receiver that is wrong by itself has said so. One that only has
+        // no type of its own (none) is refused as the argument it is (#899).
+        if (this.errorsReported === said && first) this.checkExpr(receiver, first, 'argument 1')
+        return refused
       }
       if (!callable && type) {
         // A variable of the name hides a function of it, as in name(x)
@@ -9802,6 +9807,14 @@ class CheckContext {
       this.error(args[at].value.span.start, `${name} cannot be applied to ${typeToString(brand)}: a brand is compared, never computed with; ${read} reads it as a number`)
       return RECOVERY
     }
+    // (the lesser and the greater are of numbers: a brand of a bool, a
+    // pointer, a struct or an enum has none)
+    const base = stripMax(brandBase(brand))
+    const number = unwrap(base)
+    if (!(number.kind === 'param' ? classNumbers(number.class) !== null : isNumeric(base))) {
+      this.error(args[at].value.span.start, `${name} cannot be applied to ${typeToString(brand)}: it is a brand of ${typeToString(shownBase(brand))}, which is no number`)
+      return RECOVERY
+    }
     for (const [i, type] of types.entries()) {
       if (opaqueBrand(type)?.key === key) continue
       if (isLiteralType(unwrap(type)) && !brandOf(type)) {
@@ -9811,6 +9824,8 @@ class CheckContext {
       this.error(expr.span.start, `${name} cannot be applied to ${typeToString(brand)} and ${typeToString(type)}: a brand compares with its own brand or a constant`)
       return RECOVERY
     }
+    // It computes in the number the brand is of, as any min or max does (#897)
+    this.types.set(typeKey(expr.span.start, 'BuiltinCall'), base)
     return stripMax(brand)
   }
 
@@ -12733,7 +12748,13 @@ class CheckContext {
     if (type === RECOVERY || onlyConstants(type) || (own === RECOVERY && !isNoneLiteral(expr))) return
     const to = unwrap(type)
     if ((to.kind === 'pointer' || to.kind === 'slice') && !isConcreteType(to)) return
-    if ((wantsAddress(to) && !typeEquals(own, type)) || (to.kind === 'array' && !isValueArray(to))) {
+    // A literal meets a brand inside a larger literal as it does alone
+    // (2.13): true and false are values of a brand of bool, and a tuple or
+    // an array written out is one of a brand only of untyped constants.
+    const written = ungrouped(expr)
+    const branded = !!opaqueBrand(type) && (written.kind === 'TupleExpr' || written.kind === 'ArrayExpr' || written.kind === 'RepeatExpr'
+      || (written.kind === 'LiteralExpr' && written.value.kind === 'bool'))
+    if (branded || (wantsAddress(to) && !typeEquals(own, type)) || (to.kind === 'array' && !isValueArray(to))) {
       this.receive(expr, type, prefix ? prefix.slice(0, -2) : undefined)
     } else this.coerce(expr, own, type, prefix, exact)
   }
@@ -13205,6 +13226,8 @@ class CheckContext {
       const p = arm.pattern
       const value = ungrouped(arm.condition)
       if (!p || p.kind === 'binding' || value.kind !== 'IdentExpr' || value.name !== subject.name) return null
+      // (a variable: a unit variant's name is a value written out, #894)
+      if (this.variants.has(value)) return null
       const index = this.patternVariants.get(p)
       const t = this.patternEnums.get(p.span.start)
       if (index === undefined || !t || unwrap(t).kind !== 'enum') return null
@@ -16142,6 +16165,7 @@ class CheckContext {
     if (known !== undefined) return known
     const { kind } = node as { kind?: string }
     let writes = kind === 'CallExpr' || kind === 'PatternAssign' || !!kind?.endsWith('Stmt')
+      || (kind === 'UnaryExpr' && (node as AST.UnaryExpr).op === '&' && storedWhenRun((node as AST.UnaryExpr).operand))
     for (const key in node) {
       if (writes) break
       const part = (node as Record<string, unknown>)[key]
@@ -17273,6 +17297,14 @@ class CheckContext {
         if (n.target.kind !== 'IdentPattern' && n.target.kind !== 'TuplePattern' && targetRoot(n.target) !== n.target && !(known && assignsItsRoot(n.target, known))) write([IN_MEMORY], endAt(n.span.end))
       }
       if (n.kind === 'PatternAssign') for (const p of setPatternNames(n.pattern)) write([this.variableNamed(p.name)], endAt(n.span.end))
+      // A literal after & with a part that is computed is stored into its one
+      // cell each time it runs: that is a write to memory too (#900)
+      // (its parts are stored as they are computed, in whatever form it is
+      // written, so all of it is after a write: from its start to its end)
+      if (n.kind === 'UnaryExpr' && n.op === '&' && storedWhenRun(n.operand)) {
+        write([IN_MEMORY], endAt(n.span.start))
+        write([IN_MEMORY], endAt(n.span.end))
+      }
       if (n.kind !== 'CallExpr') return
       const callee = n.callee.kind === 'IdentExpr' ? n.callee.name : n.callee.kind === 'MemberExpr' && n.callee.member.kind === 'field' ? n.callee.member.name : ''
       if (!/^[A-Z]/.test(callee) && (!BUILTIN_NAMES.has(callee) || this.lookup(callee))) write([CALLED], endAt(n.span.end))
@@ -20576,7 +20608,38 @@ function mayWrite(node: unknown): boolean {
   if (Array.isArray(node)) return node.some(mayWrite)
   const { kind } = node as AST.TestItem | AST.Expr
   if (kind === 'CallExpr' || kind === 'AssignmentStmt' || kind === 'PatternAssign' || kind === 'FuncDecl') return true
+  if (kind === 'UnaryExpr' && (node as AST.UnaryExpr).op === '&' && storedWhenRun((node as AST.UnaryExpr).operand)) return true
   return codeEntries(node).some(mayWrite)
+}
+
+// Whether what stands after & may be stored when the program runs: it is no
+// place, whose address is all that is taken, and not literals alone, which
+// are laid out when the program is compiled. Told from how it is written,
+// as the writes of a region are found before it is checked, and so told of
+// more than is stored: a name, an operator or a call in it counts, whatever
+// its value turns out to be.
+function storedWhenRun(operand: AST.Expr): boolean {
+  const written = (expr: AST.Expr): boolean => {
+    const e = ungrouped(expr)
+    switch (e.kind) {
+      case 'LiteralExpr':
+        return true
+      case 'AnnotationExpr':
+        return written(e.expr)
+      case 'UnaryExpr':
+        return e.op === '-' && written(e.operand)
+      case 'TupleExpr':
+        return e.elements.every((arg) => !!arg.value && written(arg.value))
+      case 'ArrayExpr':
+        return e.elements.every(written)
+      case 'RepeatExpr':
+        return written(e.value)
+      default:
+        return false
+    }
+  }
+  const place = ungrouped(operand).kind
+  return place !== 'IdentExpr' && place !== 'MemberExpr' && place !== 'IndexExpr' && !written(operand)
 }
 
 function codeEntries(node: object): unknown[] {
