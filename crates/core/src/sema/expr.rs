@@ -572,12 +572,7 @@ impl<'a> Checker<'a> {
 
     /// The number of an expression of constants (`consts::constant_value`).
     pub fn constant_value(&self, value: &Expr) -> Option<Const> {
-        consts::constant_value(value, &|how, c, from, to| match c {
-            // (a bool as a float is converted where the program runs, and
-            // is a number here all the same)
-            Const::Bool(b) if self.types().is_float(to) => Some(Const::Float(Float::computed(*b as u8 as f64))),
-            _ => self.convert_const(how, c, from, to),
-        })
+        consts::constant_value(value, &|how, c, from, to| self.convert_const(how, c, from, to))
     }
 
     /// What a constant is as another type. None where the conversion is
@@ -591,6 +586,8 @@ impl<'a> Checker<'a> {
                 types.bound(to).is_none().then(|| Const::Int(wrap(v, bits, signed)))
             }
             (Conversion::Widen | Conversion::Convert, Const::Bool(b)) if types.is_int(to) => Some(Const::Int(BigInt::from(*b as u8))),
+            // (a bool is 0 or 1 as a float too)
+            (Conversion::Convert, Const::Bool(b)) if types.is_float(to) => Some(Const::Float(Float::computed(*b as u8 as f64))),
             (Conversion::Widen | Conversion::Convert, Const::Float(f)) if types.is_float(to) => {
                 let value = if single(to) { consts::widen_f32(f.to_f32()) } else { f.value };
                 Some(Const::Float(Float::computed(value)))
@@ -2242,17 +2239,20 @@ impl<'a> Checker<'a> {
         // set that is nothing by itself (an array written out, the
         // branches of an `if`) may still be what the function's first
         // parameter takes, as it is where it is written as the argument
-        let first = match symbol {
+        let param = match symbol {
             Some(Symbol::Func(id)) if !is_primitive(&name.text) => self.funcs[id.0 as usize].params.first().copied(),
             _ => None,
         };
-        let first = first.filter(|_| self.written_set(receiver));
+        let first = param.filter(|_| self.written_set(receiver));
         // (the receiver is in the name after the dot, which is in the call)
         self.deeper(1);
         let around = (std::mem::replace(&mut self.alone_first, first.is_some()), std::mem::replace(&mut self.met_layout, false));
-        let value = match first {
-            Some(first) => self.infer_with(receiver, Some(first)),
-            None => self.infer(receiver),
+        let value = match (self.written_none(receiver), param, first) {
+            // (a `none` is the call's first argument, and is refused as
+            // that argument is)
+            (Some(none), Some(param), _) => self.none_to(none, self.ast.expr(receiver).span, param, "argument 1: "),
+            (_, _, Some(first)) => self.infer_with(receiver, Some(first)),
+            _ => self.infer(receiver),
         };
         let met_layout = std::mem::replace(&mut self.met_layout, around.1);
         self.alone_first = around.0;
@@ -2673,10 +2673,7 @@ impl<'a> Checker<'a> {
                 // variants the last branch is the one left, with no test.
                 self.state = after;
                 match out.pop() {
-                    Some((cond, mut block, completes)) if chain.two => {
-                        Self::untested(cond, &mut block.stmts);
-                        (block, completes)
-                    }
+                    Some((_, block, completes)) if chain.two => (block, completes),
                     Some(last) => {
                         out.push(last);
                         (nothing(), false)

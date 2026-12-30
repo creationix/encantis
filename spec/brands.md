@@ -687,6 +687,81 @@ cannot assign float(1.5) to RopeId
 cannot assign int(-1) to RopeId
 ```
 
+They are of a brand of a number, as a function and as a method, and compute in the number the brand is of (#897).
+
+```ents
+type RopeId = brand u32
+type Level = brand i16
+type Wide = brand u64
+type Temp = brand f32
+
+func a(r: RopeId, s: RopeId) -> RopeId => max(r, s)
+func c(r: Level) -> Level => max(r, -3)
+func d(r: Wide, s: Wide) -> Wide => r.min(s)
+func e(r: Temp, s: Temp) -> Temp => max(r, s)
+func f(r: Level) -> Level => min(4, r)
+
+test "min and max of brands" {
+  assert a(3 as RopeId, 9 as RopeId) == 9
+  assert c(-7 as Level) == -3 && c(4 as Level) == 4
+  assert d((5000000000:u64) as Wide, 7 as Wide) == 7
+  assert e((1.5:f32) as Temp, (-2.0:f32) as Temp) == 1.5
+  assert f(9 as Level) == 4 && f(-9 as Level) == -9
+}
+```
+
+A brand of what is no number has no lesser and no greater: a `bool`, a struct, an array, an enum.
+
+```ents
+enum E { A, B }
+type Flag = brand bool
+type Pair = brand (a: u32, b: u32)
+type Row = brand [2]u32
+type Kind = brand E
+type RopeId = brand u32
+func a(r: Flag, s: Flag) -> Flag => max(r, s)
+func b(r: Pair, s: Pair) -> Pair => max(r, s)
+func c(r: Row, s: Row) -> Row => min(r, s)
+func d(r: Kind, s: Kind) -> Kind => min(r, s)
+func e(r: Flag) -> Flag => r.max(true)
+func f(r: Flag, s: RopeId) -> RopeId => max(r, s)
+func g(r: RopeId, s: Flag) -> RopeId => max(r, s)
+```
+
+```errors
+max cannot be applied to Flag: it is a brand of bool, which is no number
+max cannot be applied to Pair: it is a brand of (a: u32, b: u32), which is no number
+min cannot be applied to Row: it is a brand of [2]u32, which is no number
+min cannot be applied to Kind: it is a brand of E, which is no number
+max cannot be applied to Flag: it is a brand of bool, which is no number
+max cannot be applied to Flag: it is a brand of bool, which is no number
+max cannot be applied to RopeId and Flag: a brand compares with its own brand or a constant
+```
+
+Of constants they are a constant, as of numbers: computed exactly, a value of the brand's type, and a constant wherever one is wanted. The released compiler computes them where the program runs (#904).
+
+```ents known-bug=#904
+type Id = brand u8
+export func f() -> u8 => (max(250 as Id, 255) as u8) + 1
+export func g() -> u8 => (min(250 as Id, 1) as u8) - 2
+```
+
+```errors
+256 does not fit u8: a constant does not wrap. To wrap, write 0:u8
+-1 does not fit u8: a constant does not wrap. To wrap, write 255:u8
+```
+
+```ents known-bug=#904
+type Id = brand u8
+def most = max(250 as Id, 255)
+global least: Id = min(2 as Id, 3)
+export func f() -> u8 => (most as u8) - (least as u8)
+export func row() -> u32 => [7:u32; max(1 as Id, 2) as u8][1]
+test "min and max of constants of a brand" {
+  assert f() == 253 && row() == 7
+}
+```
+
 ## A value of a brand is no number
 
 A constant of a brand is no length of an array and no repeat count.
@@ -819,6 +894,40 @@ test "a flag is compared" {
   assert h == g
   assert g != false
 }
+```
+
+So are they where they are a part of a tuple or an element of an array (#898). Beside a value of the brand the elements agree first, and a `bool` that is no constant written out is none.
+
+```ents
+type Flag = brand bool
+type Id = brand u32
+type Row = (on: Flag, id: Id)
+
+func on(g: Flag) -> u32 => if g == true { 1 } else { 0 }
+test "flags in literals" {
+  let q: (Flag, u32) = (true, 1)
+  let r: Row = (on: false, id: 7)
+  let v: [2]Flag = [true, false]
+  let t: [2]Row = [(true, 1), (on: false, id: 2)]
+  assert on(q.0) + on(r.on) + on(v[0]) + on(v[1]) + on(t[0].on) + on(t[1].on) == 3
+}
+```
+
+```ents
+type Flag = brand bool
+func f(g: Flag, c: bool) {
+  let s: [2]Flag = [g, false]
+  let k: Flag = if c { true } else { false }
+  let j: [2]Flag = [true, c]
+  let i: (Flag, Flag) = (c, true)
+}
+```
+
+```errors
+elements have different types: Flag and bool (cast one explicitly)
+cannot assign bool to Flag
+cannot assign bool to Flag
+cannot assign bool to Flag
 ```
 
 It is no condition: of an `if`, a `while`, an `assert` or a `when`.
@@ -1226,6 +1335,90 @@ func f(a: u32) {
 ```errors
 cannot assign (u32, int(2)) to Pair: a brand is made from typed values with as, (…) as Pair
 cannot assign (a: u32, b: int(1)) to Pair: a brand is made from typed values with as, (…) as Pair
+```
+
+A literal meets a brand inside a larger literal as it does alone (#898): a part of a tuple, an element of an array, a branch of an `if`. One written out of untyped constants is a value of the brand, whatever the other members of its set are, and the first that has a typed part is refused, where it is and as it is written.
+
+```ents
+type Pair = brand (a: u32, b: u32)
+type Holds = (p: Pair, n: u32)
+
+func first(c: bool) -> Pair => if c { (1, 2) } elif !c { (3, 4) } else { (5, 6) }
+test "literals of constants for a brand, in larger literals" {
+  let h: Holds = ((1, 2), 3)
+  let k: [2]Pair = [(4, 1), (b: 2, a: 1)]
+  let rows: [2]Holds = [((1, 2), 1), (p: (3, 4), n: 2)]
+  let fill: [3]Pair = [(7, 8); 3]
+  assert h.p.b + k[0].a + k[1].b + rows[1].p.a + fill[2].b == 2 + 4 + 2 + 3 + 8
+  assert first(true).a == 1 && first(false).b == 4
+}
+```
+
+```ents
+type Pair = brand (a: u32, b: u32)
+type Row = brand [2]u32
+type Holds = (p: Pair, n: u32)
+func take(p: [2]Pair) -> u32 => 1
+func f(a: u32, c: bool) -> u32 {
+  let j: Holds = ((a, 2), 3)
+  let k: [2]Pair = [(a, 1), (1, 2)]
+  let l: [2]Pair = [(1, 2), (a, 1)]
+  let m: [3]Pair = [(a, 1), (a, 2), (1, 2)]
+  let n: Pair = if c { (a, 1) } else { (1, 2) }
+  let o: Holds = (if c { (1, 2) } else { (a, 1) }, 3)
+  let q: [2]Holds = [((1, 2), 1), ((a, 1), 2)]
+  let r: [2]Row = [[1; 2], [a; 2]]
+  let s: [2]Pair = [(1:u32, 2), (b: 4, a: 3)]
+  return take([(a, 1), (1, 2)])
+}
+```
+
+```errors
+cannot assign (u32, int(2)) to Pair: a brand is made from typed values with as, (…) as Pair
+cannot assign (u32, int(1)) to Pair: a brand is made from typed values with as, (…) as Pair
+cannot assign (u32, int(1)) to Pair: a brand is made from typed values with as, (…) as Pair
+cannot assign (u32, int(1)) to Pair: a brand is made from typed values with as, (…) as Pair
+cannot assign (u32, int(1)) to Pair: a brand is made from typed values with as, (…) as Pair
+cannot assign (u32, int(1)) to Pair: a brand is made from typed values with as, (…) as Pair
+cannot assign (u32, int(1)) to Pair: a brand is made from typed values with as, (…) as Pair
+cannot assign [2]u32 to Row: a brand is made from typed values with as, (…) as Row
+cannot assign (u32, int(2)) to Pair: a brand is made from typed values with as, (…) as Pair
+argument 1: cannot assign (u32, int(1)) to Pair: a brand is made from typed values with as, (…) as Pair
+```
+
+Each branch that has a typed part is refused, and a value in parentheses that is no value of the brand is said where its parentheses start, as a part of a literal is.
+
+```ents
+type Pair = brand (a: u32, b: u32)
+func f(a: u32, c: bool) -> Pair => if c { (a, 1) } else { (a, 2) }
+func g(c: bool, s: (a: u32, b: u32)) -> Pair => if c { (1, 2) } else { (s) }
+func h(c: bool, s: (a: f32, b: u32)) -> (a: u32, b: u32) => if c { (s) } else { ((s)) }
+```
+
+```errors
+cannot assign (u32, int(1)) to Pair: a brand is made from typed values with as, (…) as Pair
+cannot assign (u32, int(2)) to Pair: a brand is made from typed values with as, (…) as Pair
+cannot assign (a: u32, b: u32) to Pair
+cannot assign (a: f32, b: u32) to (a: u32, b: u32)
+cannot assign (a: f32, b: u32) to (a: u32, b: u32)
+```
+
+A literal in a branch that declares a variable is refused once, with the variable's type. The released compiler looks at it a second time outside the branch, where the variable is unknown (#904).
+
+```ents known-bug=#904
+type Pair = brand (a: u32, b: u32)
+type Holds = (p: Pair, n: u32)
+func f(c: bool) -> u32 {
+  let h: Holds = if c {
+    let a: u32 = 1
+    ((a, 2), 1)
+  } else { ((1, 2), 3) }
+  return h.n
+}
+```
+
+```errors
+cannot assign (u32, int(2)) to Pair: a brand is made from typed values with as, (…) as Pair
 ```
 
 A struct with the same fields is no value of it, and it is no value of the struct.

@@ -198,6 +198,47 @@ func a() -> u32 => take(none)
 argument 1: cannot assign none to u32: only an optional (?*T, ?[]T) has a none
 ```
 
+A method call's receiver is the first argument of the call it stands for, and a `none` there is refused as that argument is (#899). The other arguments are then looked at by themselves, and their number is not counted.
+
+```ents
+enum Dir { North, South }
+func twice(n: u32) -> u32 => n * 2
+func turned(d: Dir) -> u32 => 1
+func both(n: u32, m: u32) -> u32 => n * m
+func a() -> u32 => none.twice()
+func b() -> u32 => (none).twice()
+func c() -> u32 => none.turned()
+func d() -> u32 => none.twice(1)
+func e() -> u32 => none.both(none)
+```
+
+```errors
+argument 1: cannot assign none to u32: only an optional (?*T, ?[]T) has a none
+argument 1: cannot assign none to u32: only an optional (?*T, ?[]T) has a none
+argument 1: cannot assign none to Dir: only an optional (?*T, ?[]T) has a none
+argument 1: cannot assign none to u32: only an optional (?*T, ?[]T) has a none
+argument 1: cannot assign none to u32: only an optional (?*T, ?[]T) has a none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+```
+
+Where the name after the dot is no function of the module that takes an argument, the `none` has nothing to take a type from: a builtin, a name nothing declares, a function of no parameters, a function that a variable hides.
+
+```ents
+func zero() -> u32 => 1
+func twice(n: u32) -> u32 => n * 2
+func a() -> u32 => none.abs()
+func b() -> u32 => none.nope()
+func c() -> u32 => none.zero()
+func d(twice: u32) -> u32 => none.twice()
+```
+
+```errors
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+```
+
 ```ents
 type P = (x: i32, y: i32)
 func b() -> P => P(none, 1)

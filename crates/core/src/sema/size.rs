@@ -773,7 +773,6 @@ fn find_in_stmt(stmt: &Stmt, finals: &mut Finals) {
                 find_in_expr(when, finals);
             }
         }
-        Stmt::Hold(_, value) => find_in_expr(value, finals),
         Stmt::Unreachable | Stmt::NoVariant => {}
     }
 }
@@ -788,7 +787,7 @@ fn find_in_expr(e: &Expr, finals: &mut Finals) {
         finals.at.insert(e.span, (ty, matches!(e.kind, ExprKind::Const(_))));
     }
     match &e.kind {
-        ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Not(a) | ExprKind::Convert(_, a) | ExprKind::Repeat(a, _) => {
+        ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Not(a) | ExprKind::Convert(_, a) | ExprKind::Repeat(a, ..) => {
             find_in_expr(a, finals)
         }
         ExprKind::Part { of, .. } | ExprKind::Known { of, .. } | ExprKind::Tag(of) | ExprKind::Payload { of, .. } => {

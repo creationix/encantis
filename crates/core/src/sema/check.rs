@@ -1967,7 +1967,7 @@ impl<'a> Checker<'a> {
         if parts.len() == 1 {
             return parts.pop();
         }
-        Some(hir::Expr { kind: hir::ExprKind::Tuple { parts, order: None, literal: None }, ty: Ty::Is(result), span })
+        Some(hir::Expr { kind: hir::ExprKind::Tuple { parts, order: None, literal: None, constants: false }, ty: Ty::Is(result), span })
     }
 
     /// The type a type expression writes.
@@ -2999,10 +2999,7 @@ impl<'a> Checker<'a> {
                 // variants the last branch is the one left, with no test.
                 self.state = None;
                 match out.pop() {
-                    Some((cond, mut last)) if chain.two => {
-                        Self::untested(cond, &mut last);
-                        last
-                    }
+                    Some((_, last)) if chain.two => last,
                     Some(last) => {
                         out.push(last);
                         vec![Stmt::NoVariant]

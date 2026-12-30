@@ -223,7 +223,7 @@ fn has_assert(body: &[Stmt]) -> bool {
         Stmt::Loop { body, .. } | Stmt::Do { body, .. } => has_assert(body),
         // (a condition and a count can hold one, in the block of an `if`)
         Stmt::While { cond: head, body } | Stmt::For { count: head, body, .. } => expr_has_assert(head) || has_assert(body),
-        Stmt::Set(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Hold(_, e) => expr_has_assert(e),
+        Stmt::Set(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) => expr_has_assert(e),
         Stmt::Return { value, when } => value.iter().chain(when).any(expr_has_assert),
         Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(expr_has_assert),
         Stmt::Unreachable | Stmt::NoVariant => false,
@@ -236,7 +236,7 @@ fn expr_has_assert(e: &Expr) -> bool {
             let block = |b: &hir::Block| has_assert(&b.stmts) || b.value.as_ref().is_some_and(|v| expr_has_assert(v));
             branches.iter().any(|(c, b)| expr_has_assert(c) || block(b)) || otherwise.as_ref().is_some_and(block)
         }
-        ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Not(a) | ExprKind::Convert(_, a) | ExprKind::Repeat(a, _) => {
+        ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Not(a) | ExprKind::Convert(_, a) | ExprKind::Repeat(a, ..) => {
             expr_has_assert(a)
         }
         ExprKind::Part { of, .. } | ExprKind::Known { of, .. } | ExprKind::Tag(of) | ExprKind::Payload { of, .. } => expr_has_assert(of),
@@ -259,7 +259,7 @@ fn has_return(body: &[Stmt]) -> bool {
         Stmt::If { branches, otherwise } => branches.iter().any(|(c, b)| expr_has_return(c) || has_return(b)) || has_return(otherwise),
         Stmt::Loop { body, .. } | Stmt::Do { body, .. } => has_return(body),
         Stmt::While { cond: head, body } | Stmt::For { count: head, body, .. } => expr_has_return(head) || has_return(body),
-        Stmt::Set(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Hold(_, e) => expr_has_return(e),
+        Stmt::Set(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) => expr_has_return(e),
         Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(expr_has_return),
         Stmt::Unreachable | Stmt::NoVariant => false,
     })
@@ -271,7 +271,7 @@ fn expr_has_return(e: &Expr) -> bool {
             let block = |b: &hir::Block| has_return(&b.stmts) || b.value.as_ref().is_some_and(|v| expr_has_return(v));
             branches.iter().any(|(c, b)| expr_has_return(c) || block(b)) || otherwise.as_ref().is_some_and(block)
         }
-        ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Not(a) | ExprKind::Convert(_, a) | ExprKind::Repeat(a, _) => {
+        ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Not(a) | ExprKind::Convert(_, a) | ExprKind::Repeat(a, ..) => {
             expr_has_return(a)
         }
         ExprKind::Part { of, .. } | ExprKind::Known { of, .. } | ExprKind::Tag(of) | ExprKind::Payload { of, .. } => expr_has_return(of),
@@ -1263,7 +1263,7 @@ impl<'a> FuncLower<'a> {
                     }
                 }
             }
-            ExprKind::Repeat(element, n) => {
+            ExprKind::Repeat(element, n, _) => {
                 // The element's code, written out for each
                 let element = self.values(element);
                 // (a function has passed its limit of registers: what is
@@ -1579,10 +1579,6 @@ impl<'a> FuncLower<'a> {
                 out.push(Instr::If { label: None, result: Vec::new(), cond: Box::new(cond), then, otherwise: Vec::new() });
             }
             Stmt::Unreachable | Stmt::NoVariant => out.push(Instr::Unreachable),
-            Stmt::Hold(local, value) => {
-                let held = self.hold(*local, value);
-                out.extend(held);
-            }
         }
     }
 
@@ -1779,7 +1775,7 @@ impl<'a> FuncLower<'a> {
         body.iter().any(|stmt| match stmt {
             Stmt::Set(target, value) => sets(target) || expr(value),
             Stmt::Unpack(takers, value) => takers.iter().any(|t| t.to.as_ref().is_some_and(sets)) || expr(value),
-            Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Hold(_, e) => expr(e),
+            Stmt::Expr(e) | Stmt::Defer(e) => expr(e),
             Stmt::If { branches, otherwise } => {
                 branches.iter().any(|(c, b)| expr(c) || self.changes(b, read)) || self.changes(otherwise, read)
             }
@@ -1814,7 +1810,7 @@ impl<'a> FuncLower<'a> {
                 let block = |b: &hir::Block| self.changes(&b.stmts, read) || b.value.as_ref().is_some_and(|v| expr(v));
                 branches.iter().any(|(c, b)| expr(c) || block(b)) || otherwise.as_ref().is_some_and(block)
             }
-            Neg(a) | Complement(a) | Not(a) | Convert(_, a) | Repeat(a, _) => expr(a),
+            Neg(a) | Complement(a) | Not(a) | Convert(_, a) | Repeat(a, ..) => expr(a),
             Part { of, .. } | Known { of, .. } | Tag(of) | Payload { of, .. } => expr(of),
             Tuple { parts, .. } | Variant { parts, .. } => parts.iter().any(expr),
             Held { value: a, then: b, .. } => expr(a) || expr(b),
@@ -2353,8 +2349,8 @@ impl<'a> FuncLower<'a> {
         let from_signed = matches!(types.int(from), Some((_, true)));
         let to_signed = matches!(types.int(to), Some((_, true)));
         let to_narrow = narrow(self.program, to);
-        // (a bool is 0 or 1, and is cut as an unsigned integer of 8 bits is)
-        let from_bits = types.int(from).map_or(if from == TyId::BOOL { 8 } else { 32 }, |(bits, _)| bits);
+        // (a bool is 0 or 1: an unsigned integer of one bit)
+        let from_bits = types.int(from).map_or(if from == TyId::BOOL { 1 } else { 32 }, |(bits, _)| bits);
         let to_bits = types.int(to).map_or(32, |(bits, _)| bits);
         use ValType::*;
         match how {
@@ -2404,6 +2400,15 @@ impl<'a> FuncLower<'a> {
                 (I64, I64) | (F32, F32) | (F64, F64) => (self.kept(a), true),
                 (F32, F64) => (Instr::op1(Op::F64PromoteF32, self.kept(a)), true),
                 (F64, F32) => (Instr::op1(Op::F32DemoteF64, self.kept(a)), true),
+                // A bool that is written as its constant is the constant
+                // of the float, also where the checker has no constant for
+                // it: an element picked from an array of them
+                (I32, F32 | F64) if from == TyId::BOOL => match (self.kept(a), to_vt) {
+                    (Instr::I32Const(known @ (0 | 1)), F32) => (Instr::F32Const(known as f32), true),
+                    (Instr::I32Const(known @ (0 | 1)), _) => (Instr::F64Const(known as f64), true),
+                    (value, F32) => (Instr::op1(Op::F32ConvertI32U, value), true),
+                    (value, _) => (Instr::op1(Op::F64ConvertI32U, value), true),
+                },
                 (I32, F32) => (Instr::op1(if from_signed { Op::F32ConvertI32S } else { Op::F32ConvertI32U }, self.kept(a)), true),
                 (I32, F64) => (Instr::op1(if from_signed { Op::F64ConvertI32S } else { Op::F64ConvertI32U }, self.kept(a)), true),
                 (I64, F32) => (Instr::op1(if from_signed { Op::F32ConvertI64S } else { Op::F32ConvertI64U }, self.kept(a)), true),

@@ -289,27 +289,11 @@ fn float_operations(text: &str) -> usize {
     text.lines().map(str::trim).filter(|line| (line.starts_with("f32.") || line.starts_with("f64.")) && !line.contains(".const ")).count()
 }
 
-/// How many 64-bit constants a module cuts to 32 bits where it runs: the
-/// count of a shift written with a wider type.
-fn narrowed(text: &str) -> usize {
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    lines.windows(2).filter(|w| w[0].starts_with("i64.const ") && w[1].starts_with("i32.wrap_i64")).count()
-}
-
 /// How many `f32` constants a module widens to an `f64` where it runs: a
 /// literal that a set gave its type, met by a wider float.
 fn promoted(text: &str) -> usize {
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     lines.windows(2).filter(|w| w[0].starts_with("f32.const ") && w[1].starts_with("f64.promote_f32")).count()
-}
-
-/// How many bools that are known a module converts to a float where it runs.
-fn floated_bools(text: &str) -> usize {
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    lines
-        .windows(2)
-        .filter(|w| matches!(w[0], "i32.const 0" | "i32.const 1") && matches!(w[1], "f32.convert_i32_u" | "f64.convert_i32_u"))
-        .count()
 }
 
 /// A module's text without the instructions that cut an integer to 8 or 16
@@ -406,6 +390,34 @@ fn renumbered(a: &str, b: &str) -> bool {
     true
 }
 
+/// Whether a program has a brand and a `min` or a `max`: of constants of a
+/// brand the two are a constant, which the TypeScript compiler computes
+/// where the program runs (issue 904).
+fn least_of_a_brand(source: &str) -> bool {
+    source.contains("brand ") && (source.contains("min(") || source.contains("max("))
+}
+
+/// Whether the errors differ only by what follows from a `min` or a `max`
+/// that is a constant here and none in the TypeScript compiler: here a
+/// constant that does not fit, there a place that wants a constant.
+fn least_is_a_constant(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)]) -> bool {
+    const NO_CONSTANT: [&str; 4] = [
+        "repeat count must be a compile-time integer",
+        "global initializer must be a compile-time constant",
+        "def value must be a compile-time constant",
+        "array length must be a compile-time constant",
+    ];
+    let mut only_theirs = theirs.iter().filter(|e| !ours.contains(e));
+    let mut only_ours = ours.iter().filter(|e| !theirs.contains(e));
+    only_theirs.all(|(message, _, _)| NO_CONSTANT.iter().any(|sentence| message.starts_with(sentence)))
+        && only_ours.all(|(message, _, _)| message.contains(" does not fit ") && message.contains(": a constant does not wrap"))
+}
+
+/// How many `select`s a module has: a `min` or a `max` of integers that runs.
+fn selects(text: &str) -> usize {
+    text.lines().filter(|line| line.trim() == "select").count()
+}
+
 /// Whether the errors differ only by what the TypeScript compiler says of
 /// a length it takes for no constant: each error of its own is one of
 /// those, and each of ours is that an index is out of bounds.
@@ -460,39 +472,6 @@ fn type_refused_whole(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)]
     in_a_type && theirs.len() > ours.len() && ours.iter().all(|e| rest.any(|t| t == e))
 }
 
-/// Whether the errors differ only by a tuple or an array with a typed
-/// part that this compiler refuses as a brand inside another literal,
-/// where the TypeScript compiler takes it as it is.
-fn brand_inside_a_literal(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)]) -> bool {
-    let alone = |e: &&(String, u32, u32)| e.0.contains(": a brand is made from typed values with as, ") && !theirs.contains(e);
-    ours.iter().any(|e| alone(&e)) && ours.iter().filter(|e| !alone(e)).eq(theirs.iter())
-}
-
-/// Whether the errors differ only by a `true` or a `false` written as a
-/// part of a tuple or an array where a brand of `bool` is wanted, which
-/// the TypeScript compiler takes for a `bool`.
-fn bool_written_in_a_literal(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)], source: &str) -> bool {
-    let lines: Vec<&str> = source.lines().collect();
-    let written = |e: &&(String, u32, u32)| {
-        let rest = lines.get(e.1 as usize - 1).and_then(|line| line.get(e.2 as usize - 1..)).unwrap_or("");
-        // (after `argument 1: ` or `field x: ` too)
-        let brand =
-            e.0.rsplit_once("cannot assign bool to ").is_some_and(|(_, name)| source.contains(&format!("type {name} = brand bool")));
-        brand && (rest.starts_with("true") || rest.starts_with("false")) && !ours.contains(e)
-    };
-    theirs.iter().any(|e| e.1 > 0 && written(&e)) && theirs.iter().filter(|e| !(e.1 > 0 && written(e))).eq(ours.iter())
-}
-
-/// Whether this compiler refuses a `min` or a `max` of what is no number
-/// that the TypeScript compiler says nothing of: a brand of a `bool`, a
-/// struct or an enum.
-fn least_of_no_number(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)]) -> bool {
-    let said = |message: &str| {
-        message.starts_with("min requires a numeric type, got ") || message.starts_with("max requires a numeric type, got ")
-    };
-    ours.iter().any(|e| said(&e.0) && !theirs.contains(e))
-}
-
 pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
     if let Some(crash) = &ours.crash {
         return Verdict::Differ(format!("rust crash: {}", plain(crash)), format!("rust: {crash}\n"));
@@ -542,6 +521,9 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if source.contains(".len") && length_of_a_place(&ours.errors, &theirs.errors) {
             return Verdict::Skip("on purpose: the length of a global is a constant (#884)");
         }
+        if least_of_a_brand(source) && least_is_a_constant(&ours.errors, &theirs.errors) {
+            return Verdict::Skip("on purpose: min and max of constants of a brand are a constant (#904)");
+        }
         if said_again(&ours.errors, &theirs.errors, source) {
             return Verdict::Skip("on purpose: an error in a def's value is said once");
         }
@@ -553,15 +535,6 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         }
         if type_refused_whole(&ours.errors, &theirs.errors, source) {
             return Verdict::Skip("on purpose: a type with a part that is refused is refused whole");
-        }
-        if source.contains("brand") && brand_inside_a_literal(&ours.errors, &theirs.errors) {
-            return Verdict::Skip("on purpose: a tuple with a typed part is no brand inside another literal either");
-        }
-        if source.contains("brand") && bool_written_in_a_literal(&ours.errors, &theirs.errors, source) {
-            return Verdict::Skip("on purpose: true and false written in a literal are values of a brand of bool");
-        }
-        if source.contains("brand") && least_of_no_number(&ours.errors, &theirs.errors) {
-            return Verdict::Skip("on purpose: min and max are of numbers, with a brand too");
         }
         // The TypeScript compiler knows the range of `x % 8`, and its messages show it
         let ranged = |errors: &[(String, u32, u32)]| errors.iter().map(|(m, l, c)| (without_ranges(m), *l, *c)).collect::<Vec<_>>();
@@ -608,32 +581,22 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if counts_bool(source) && !other_results {
             return Verdict::Skip("on purpose: a constant converted to another type is one constant (a bool written as a number)");
         }
-        // (and so is a shift's count of 64 bits, which the TypeScript
-        // compiler cuts to the shift's width where the program runs)
-        if narrowed(&b) > narrowed(&a) && !other_results {
-            return Verdict::Skip("on purpose: a constant converted to another type is one constant (a count of 64 bits)");
-        }
         // (and a literal that a set gave an `f32`, which the TypeScript
         // compiler widens where the program runs)
         if promoted(&b) > promoted(&a) && !other_results {
             return Verdict::Skip("on purpose: a constant converted to another type is one constant (a literal typed by a set)");
         }
-        // A bool written as a float is converted where the program runs,
-        // also where it is a part of a literal (a decision): there the
-        // TypeScript compiler writes the float
-        if floated_bools(&a) > floated_bools(&b) && !other_results {
-            return Verdict::Skip("on purpose: a bool written as a float is converted where the program runs");
+        // A `min` or a `max` of constants of a brand is a constant, as of
+        // numbers: the TypeScript compiler computes it where the program
+        // runs (issue 904)
+        if least_of_a_brand(source) && selects(&b) > selects(&a) && !other_results {
+            return Verdict::Skip("on purpose: min and max of constants of a brand are a constant (#904)");
         }
         // A def is the number its value comes to (a decision): the
         // TypeScript compiler writes a float operation out where a builtin
         // in the def's value is called as a method
         if def_calls_method(source) && float_operations(&b) > float_operations(&a) && !other_results {
             return Verdict::Skip("on purpose: a def is the number it comes to");
-        }
-        // A memory exported under the empty name is exported, as a function
-        // or a global is (a decision): the TypeScript compiler leaves it out
-        if source.contains("export \"\" memory") && !other_results {
-            return Verdict::Skip("on purpose: a memory exported under the empty name is exported");
         }
         // The TypeScript compiler leaves out the cut of a value to 8 or 16
         // bits where it proves the value in range (crates/tools/differs.txt)

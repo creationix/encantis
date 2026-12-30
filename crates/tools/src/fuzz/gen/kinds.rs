@@ -182,8 +182,8 @@ impl Gen<'_> {
                 if t == T::Bool && !typed && self.rng.chance(45) {
                     return if self.rng.chance(50) { "true" } else { "false" }.to_string();
                 }
-                // (no `min` and no `max` of a brand, which the TypeScript
-                // compiler accepts and writes as a call of no function)
+                // (no `min` and no `max` of a brand here: the spec and the
+                // probes have them)
                 let value = if typed { self.exact(t, d) } else { self.fits(t, d) };
                 if !typed && value.lit.is_some() {
                     return value.s;
@@ -306,16 +306,17 @@ impl Gen<'_> {
 
     fn taken_apart(&mut self, t: T, d: u32) -> Option<Ex> {
         let held = self.kinds_held();
-        let (subject, k) = if held.is_empty() || self.rng.chance(10) {
+        let (subject, k, variable) = if held.is_empty() || self.rng.chance(10) {
             // (a value written where it is taken apart)
             let k = self.rng.below(self.kinds.len());
             let value = self.value(&V::Kind(k), 1, true);
-            (operand(&value), k)
+            (operand(&value), k, false)
         } else {
-            self.rng.pick(&held).clone()
+            let (name, k) = self.rng.pick(&held).clone();
+            (name, k, true)
         };
         if let Some(variants) = self.variants_of(k) {
-            return Some(self.enum_scalar(&subject, k, &variants, t, d));
+            return Some(self.enum_scalar(&subject, variable, k, &variants, t, d));
         }
         let Kind::Brand { of, .. } = self.kinds[k].clone() else { return None };
         match of {
@@ -352,7 +353,7 @@ impl Gen<'_> {
 
     /// A `t` from an enum: a comparison of unit variants, or a chain of
     /// `if let` whose branches each give one.
-    fn enum_scalar(&mut self, subject: &str, k: usize, variants: &[Variant], t: T, d: u32) -> Ex {
+    fn enum_scalar(&mut self, subject: &str, variable: bool, k: usize, variants: &[Variant], t: T, d: u32) -> Ex {
         let d = d.saturating_sub(1);
         if t == T::Bool && variants.iter().all(|v| v.fields.is_empty()) && self.rng.chance(60) {
             let other = self.value(&V::Kind(k), d, false);
@@ -360,8 +361,8 @@ impl Gen<'_> {
             return Ex::of(format!("{subject} {op} {}", operand(&other)), P_CMP);
         }
         // (a chain names every variant of a variable, which a field of
-        // one is not, or ends in an else)
-        let whole = plain(subject) && !subject.contains('.') && self.rng.chance(45);
+        // one is not and a variant's name is not, or ends in an else)
+        let whole = variable && plain(subject) && !subject.contains('.') && self.rng.chance(45);
         let mut order: Vec<usize> = (0..variants.len()).collect();
         for i in (1..order.len()).rev() {
             let j = self.rng.below(i + 1);

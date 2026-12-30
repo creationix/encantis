@@ -78,7 +78,7 @@ impl<'a> Checker<'a> {
         let part = |part: &Expr| part.refused() || self.constants_but_refused(part);
         match &e.kind {
             ExprKind::Tuple { parts, .. } => parts.iter().all(part),
-            ExprKind::Repeat(element, _) => part(element),
+            ExprKind::Repeat(element, ..) => part(element),
             ExprKind::Variant { parts, .. } => parts.iter().all(part),
             ExprKind::Convert(_, inner) if matches!(e.ty, Ty::Is(ty) if self.is_compound(ty)) => self.constants_but_refused(inner),
             _ => self.constants_alone(e),
@@ -669,7 +669,8 @@ impl<'a> Checker<'a> {
     /// leave out, and the branches that name a variant again. Read from
     /// what is written, before any branch is checked: each pattern takes
     /// its whole variant, and the branches are tried in turn on one value.
-    /// The name is a variable's, a global's or a unit variant's.
+    /// The name is a variable's or a global's: a unit variant's name is a
+    /// value written out, and a chain on it is an `if` with no `else`.
     pub fn variant_chain(&mut self, branches: &[ast::IfBranch]) -> Option<Chain> {
         let mut subject: Option<(&str, TyId)> = None;
         let mut covered: HashSet<usize> = HashSet::new();
@@ -677,15 +678,12 @@ impl<'a> Checker<'a> {
         for branch in branches {
             let Cond::Let { pattern, value, .. } = &branch.cond else { return None };
             let (LetPatternKind::Variant(name) | LetPatternKind::Constructor { name, .. }) = &pattern.kind else { return None };
-            let (ast::ExprKind::Ident(of) | ast::ExprKind::TypeName(of)) = super::check::ungrouped(self.ast, *value) else { return None };
+            let ast::ExprKind::Ident(of) = super::check::ungrouped(self.ast, *value) else { return None };
             let ty = match subject {
                 Some((first, ty)) if first == of.text => ty,
                 Some(_) => return None,
                 None => {
-                    let ty = match self.type_of_name(&of.text) {
-                        Some(ty) => ty,
-                        None => self.unit_variant_named(&of.text)?,
-                    };
+                    let ty = self.type_of_name(&of.text)?;
                     self.types().variants(ty)?;
                     subject = Some((&of.text, ty));
                     ty
@@ -699,24 +697,6 @@ impl<'a> Checker<'a> {
         let variants = self.types().variants(subject?.1)?;
         let missing = variants.iter().enumerate().filter(|(index, _)| !covered.contains(index)).map(|(_, v)| v.name.clone()).collect();
         Some(Chain { missing, again, two: variants.len() == 2 })
-    }
-
-    /// The enum a name is a unit variant of, where it is one.
-    fn unit_variant_named(&mut self, name: &str) -> Option<TyId> {
-        if self.scoped(name).is_some() {
-            return None;
-        }
-        let Some(Symbol::Variant(of, index)) = self.lookup_symbol(name) else { return None };
-        let (ty, variant) = self.variant_of(of, index)?;
-        variant.payload.is_none().then_some(ty)
-    }
-
-    /// The last branch of a chain on two variants, which runs with no
-    /// test: a value its `if let` holds is still put where it is held.
-    pub fn untested(cond: Expr, stmts: &mut Vec<Stmt>) {
-        if let ExprKind::Held { local, value, .. } = cond.kind {
-            stmts.insert(0, Stmt::Hold(local, *value));
-        }
     }
 
     /// Says of each branch of a chain that names a variant again that it

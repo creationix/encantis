@@ -651,7 +651,8 @@ impl<'a> Checker<'a> {
             return Expr::error(span);
         }
         let names = args.iter().map(|arg| arg.name.as_ref().map(|name| (name.text.clone(), arg.span.start))).collect();
-        Expr { kind: ExprKind::Tuple { parts, order: None, literal: Some(names) }, ty: is(ty), span }
+        let constants = self.types().untyped(ty);
+        Expr { kind: ExprKind::Tuple { parts, order: None, literal: Some(names), constants }, ty: is(ty), span }
     }
 
     /// The most a constant value is, at least 0: a constant's number, the
@@ -717,8 +718,9 @@ impl<'a> Checker<'a> {
                 }
             }
         };
+        let constants = self.types().untyped(elem);
         let ty = self.program.types.array(len, elem);
-        Expr { kind: ExprKind::Tuple { literal: Some(vec![None; parts.len()]), parts, order: None }, ty: is(ty), span }
+        Expr { kind: ExprKind::Tuple { literal: Some(vec![None; parts.len()]), parts, order: None, constants }, ty: is(ty), span }
     }
 
     /// `[v; N]`: the value N times, each computed.
@@ -768,11 +770,12 @@ impl<'a> Checker<'a> {
                 None => return Expr::error(span),
             }
         };
+        let constants = self.types().untyped(elem);
         let ty = self.program.types.array(n, elem);
         if self.sized(ty, Span::new(at, at)) == TyId::ERROR {
             return Expr::error(span);
         }
-        Expr { kind: ExprKind::Repeat(Box::new(element), n), ty: is(ty), span }
+        Expr { kind: ExprKind::Repeat(Box::new(element), n, constants), ty: is(ty), span }
     }
 
     /// `sizeof(T)`: the bytes of the type in memory, a `u32` constant.
@@ -886,7 +889,7 @@ impl<'a> Checker<'a> {
                     // not written, and counts for nothing (`size.rs`): its
                     // length is a plain constant, which what is computed
                     // with it folds (issue 869)
-                    if matches!(&value.kind, ExprKind::Repeat(element, _) if element.number().is_some()) {
+                    if matches!(&value.kind, ExprKind::Repeat(element, ..) if element.number().is_some()) {
                         return Expr { kind: ExprKind::Const(number), ty: is(TyId::U32), span };
                     }
                     // (a literal of numbers alone does nothing)
@@ -1217,7 +1220,7 @@ impl<'a> Checker<'a> {
         }
         let order: Vec<u32> = of_field.iter().map(|args| args[0] as u32).collect();
         let in_place = order.iter().enumerate().all(|(field, &part)| field as u32 == part);
-        Expr { kind: ExprKind::Tuple { parts, order: (!in_place).then_some(order), literal: None }, ty: is(want), span }
+        Expr { kind: ExprKind::Tuple { parts, order: (!in_place).then_some(order), literal: None, constants: false }, ty: is(want), span }
     }
 
     /// The numbers of a compound value of constants, one for each register,
@@ -1228,7 +1231,7 @@ impl<'a> Checker<'a> {
                 None => parts.iter().all(|part| self.constant_values(part, out)),
                 Some(order) => order.iter().all(|&part| self.constant_values(&parts[part as usize], out)),
             },
-            ExprKind::Repeat(element, n) => {
+            ExprKind::Repeat(element, n, _) => {
                 let mut one = Vec::new();
                 if !self.constant_values(element, &mut one) {
                     return false;
@@ -1268,7 +1271,7 @@ impl<'a> Checker<'a> {
     pub fn constants_alone(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Tuple { parts, .. } => parts.iter().all(|part| self.constants_alone(part)),
-            ExprKind::Repeat(element, _) => self.constants_alone(element),
+            ExprKind::Repeat(element, ..) => self.constants_alone(element),
             ExprKind::Variant { parts, .. } => parts.iter().all(|part| self.constants_alone(part)),
             ExprKind::Convert(_, inner) if matches!(e.ty, Ty::Is(ty) if self.is_compound(ty)) => self.constants_alone(inner),
             _ => self.constant_value(e).is_some(),
@@ -1280,7 +1283,7 @@ impl<'a> Checker<'a> {
     /// of the fields a type around it lays it out for.
     fn shown_alone(&self, value: &Expr, ty: TyId) -> String {
         match (&value.kind, self.types().kind(ty)) {
-            (ExprKind::Tuple { parts, literal: Some(names), order: None }, TyKind::Tuple(fields)) if parts.len() == fields.len() => {
+            (ExprKind::Tuple { parts, literal: Some(names), order: None, .. }, TyKind::Tuple(fields)) if parts.len() == fields.len() => {
                 let parts: Vec<String> = parts
                     .iter()
                     .zip(fields)
@@ -1313,7 +1316,12 @@ impl<'a> Checker<'a> {
                     None => self.show(ty),
                 }
             }
-            _ => self.show(ty),
+            // (a constant written in a member of a set has its own numbers,
+            // and not those of the other members)
+            _ => match &value.ty {
+                Ty::Lit(set) if self.types().literal(ty) => set.show(),
+                _ => self.show(ty),
+            },
         }
     }
 
@@ -1413,17 +1421,27 @@ impl<'a> Checker<'a> {
             value.ty = is(want);
             return value;
         }
-        // An `if` is refused where each of its branches gives its value
-        if !self.types().literal(have) {
+        // An `if` is refused where each of its branches gives its value.
+        // Each branch meets a brand as it does alone.
+        if !self.types().literal(have) || branded {
             if let ExprKind::If { branches, otherwise } = &mut value.kind {
                 let said = self.diagnostics.len();
+                let mut refused = false;
                 for block in branches.iter_mut().map(|(_, block)| block).chain(otherwise.iter_mut()) {
                     if let Some(part) = block.value.take() {
-                        block.value = Some(Box::new(self.coerce(*part, want, prefix)));
+                        // (said where the branch's value starts, as of a
+                        // part of a literal)
+                        let part = self.coerce_part(*part, want, prefix);
+                        refused |= part.is_error();
+                        block.value = Some(Box::new(part));
                     }
                 }
-                if self.diagnostics.len() > said {
+                if self.diagnostics.len() > said || refused {
                     return Expr::error(span);
+                }
+                if branded {
+                    value.ty = is(want);
+                    return value;
                 }
             }
         }
@@ -1526,7 +1544,7 @@ impl<'a> Checker<'a> {
             }
         };
         match kind {
-            ExprKind::Tuple { parts, order, literal: Some(names) } => {
+            ExprKind::Tuple { parts, order, literal: Some(names), constants } => {
                 match (self.types().kind(have).clone(), self.types().kind(want).clone()) {
                     (TyKind::Tuple(_), TyKind::Tuple(fields)) => {
                         if names.iter().any(Option::is_some) {
@@ -1542,18 +1560,19 @@ impl<'a> Checker<'a> {
                                 .collect();
                             let shown = self.show(want);
                             let mut made = self.give_fields(given, span.start, want, &shown, prefix, span);
-                            if let ExprKind::Tuple { literal, .. } = &mut made.kind {
+                            if let ExprKind::Tuple { literal, constants: made_of, .. } = &mut made.kind {
                                 *literal = Some(names);
+                                *made_of = constants;
                             }
                             return Ok(made);
                         }
                         if parts.len() != fields.len() {
-                            return Err(Expr { kind: ExprKind::Tuple { parts, order, literal: Some(names) }, ty, span });
+                            return Err(Expr { kind: ExprKind::Tuple { parts, order, literal: Some(names), constants }, ty, span });
                         }
                         let parts: Vec<Expr> =
                             parts.into_iter().zip(&fields).map(|(part, field)| self.coerce_part(part, field.ty, prefix)).collect();
                         let refused = parts.iter().any(Expr::is_error);
-                        done(ExprKind::Tuple { parts, order, literal: Some(names) }, refused)
+                        done(ExprKind::Tuple { parts, order, literal: Some(names), constants }, refused)
                     }
                     (TyKind::Array { .. }, TyKind::Array { elem, .. }) => {
                         let mut out = Vec::with_capacity(parts.len());
@@ -1568,18 +1587,18 @@ impl<'a> Checker<'a> {
                             refused = part.is_error();
                             out.push(part);
                         }
-                        done(ExprKind::Tuple { parts: out, order, literal: Some(names) }, refused)
+                        done(ExprKind::Tuple { parts: out, order, literal: Some(names), constants }, refused)
                     }
-                    _ => Err(Expr { kind: ExprKind::Tuple { parts, order, literal: Some(names) }, ty, span }),
+                    _ => Err(Expr { kind: ExprKind::Tuple { parts, order, literal: Some(names), constants }, ty, span }),
                 }
             }
-            ExprKind::Repeat(element, n) => match *self.types().kind(want) {
+            ExprKind::Repeat(element, n, constants) => match *self.types().kind(want) {
                 TyKind::Array { elem, .. } => {
                     let element = self.coerce_part(*element, elem, prefix);
                     let refused = element.is_error();
-                    done(ExprKind::Repeat(Box::new(element), n), refused)
+                    done(ExprKind::Repeat(Box::new(element), n, constants), refused)
                 }
-                _ => Err(Expr { kind: ExprKind::Repeat(element, n), ty, span }),
+                _ => Err(Expr { kind: ExprKind::Repeat(element, n, constants), ty, span }),
             },
             ExprKind::If { mut branches, mut otherwise } => {
                 // A choice of literals has one set of values for each part:
@@ -1718,7 +1737,7 @@ impl<'a> Checker<'a> {
     /// branch: the part of that name, or the part in that place.
     fn part_sites<'e>(site: &'e Expr, index: usize, name: Option<&str>, out: &mut Vec<&'e Expr>) {
         match &site.kind {
-            ExprKind::Tuple { parts, order, literal: Some(names) } => {
+            ExprKind::Tuple { parts, order, literal: Some(names), .. } => {
                 let named = names.iter().position(|written| matches!((written, name), (Some((written, _)), Some(name)) if written == name));
                 let part = named.or_else(|| order.as_ref().map_or(Some(index), |order| order.get(index).map(|&part| part as usize)));
                 out.extend(part.and_then(|part| parts.get(part)));
@@ -1740,7 +1759,7 @@ impl<'a> Checker<'a> {
     /// literal, or the literals its branches end in.
     fn field_sites<'e>(site: Option<&'e Expr>, index: usize, out: &mut Vec<Option<&'e Expr>>) {
         match site.map(|e| &e.kind) {
-            Some(ExprKind::Tuple { parts, order, literal: Some(_) }) => {
+            Some(ExprKind::Tuple { parts, order, literal: Some(_), .. }) => {
                 // (the part of a field, where names gave the parts another order)
                 let part = order.as_ref().map_or(Some(index), |order| order.get(index).map(|&part| part as usize));
                 out.push(part.and_then(|part| parts.get(part)));
@@ -1760,7 +1779,7 @@ impl<'a> Checker<'a> {
     fn element_sites<'e>(site: Option<&'e Expr>, out: &mut Vec<Option<&'e Expr>>) {
         match site.map(|e| &e.kind) {
             Some(ExprKind::Tuple { parts, literal: Some(_), .. }) => out.extend(parts.iter().map(Some)),
-            Some(ExprKind::Repeat(element, _)) => out.push(Some(element)),
+            Some(ExprKind::Repeat(element, ..)) => out.push(Some(element)),
             Some(ExprKind::If { branches, otherwise }) => {
                 for block in branches.iter().map(|(_, block)| block).chain(otherwise.iter()) {
                     if let Some(value) = &block.value {
@@ -2187,7 +2206,8 @@ impl<'a> Checker<'a> {
                     Some(fields) => self.program.types.tuple(fields),
                     None => agreed,
                 };
-                let mut value = self.coerce(value, to, prefix);
+                // (said where the member starts, as of a part of a literal)
+                let mut value = self.coerce_part(value, to, prefix);
                 // (each member that does not fit says so)
                 if value.is_error() {
                     refused = true;
@@ -2734,7 +2754,11 @@ impl<'a> Checker<'a> {
                 let mut refused = false;
                 for block in branches.iter_mut().map(|(_, block)| block).chain(otherwise.iter_mut()) {
                     if let Some(value) = block.value.take() {
+                        // (said where the branch's value starts, as of a
+                        // part of a literal)
+                        let around = std::mem::replace(&mut self.part_of_literal, true);
                         let value = self.give_back(*value, result);
+                        self.part_of_literal = around;
                         refused |= value.is_error();
                         block.value = Some(Box::new(value));
                     }

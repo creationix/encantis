@@ -124,7 +124,7 @@ impl<'a> Checker<'a> {
             value.ty = is(want);
             return Ok(value);
         }
-        if self.types().untyped(have) && self.is_compound(want) {
+        if (self.types().untyped(have) || Self::constants_written(&value)) && self.is_compound(want) {
             let span = value.span;
             let mut made = self.coerce(value, of, prefix);
             if made.is_error() {
@@ -134,6 +134,16 @@ impl<'a> Checker<'a> {
             return Ok(made);
         }
         Err(value)
+    }
+
+    /// Whether a value is a tuple or an array written out of untyped
+    /// constants alone, whatever type the set it is a member of holds it
+    /// to: it meets a brand as it does alone.
+    fn constants_written(value: &Expr) -> bool {
+        match &value.kind {
+            ExprKind::Tuple { literal: Some(_), constants, .. } | ExprKind::Repeat(_, _, constants) => *constants,
+            _ => false,
+        }
     }
 
     /// What is said after `cannot assign A to B` where a literal with a
@@ -266,8 +276,8 @@ impl<'a> Checker<'a> {
         }
         // (what has no least and no most without the brand has none with it)
         if !self.types().is_number(brand) {
-            let shown = self.show(brand);
-            self.error(values[first].span.start, format!("{name} requires a numeric type, got {shown}"));
+            let (shown, of) = (self.show(brand), self.shown_of(brand));
+            self.error(values[first].span.start, format!("{name} cannot be applied to {shown}: it is a brand of {of}, which is no number"));
             return Expr::error(span);
         }
         // (a typed value of another type, or of another brand)

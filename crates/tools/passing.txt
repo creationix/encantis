@@ -291,7 +291,9 @@ learn/wasm.md d1e634398c910074
 learn/wasm.md da70c9a9e337171e
 learn/wasm.md df2dc82f3cab4d98
 spec/brands.md 01e9d330cb7970a1
+spec/brands.md 035c471dd71bfd28
 spec/brands.md 06a149e1845819d4
+spec/brands.md 092f14da799ced21
 spec/brands.md 105647d4b92992b6
 spec/brands.md 11be86bcba5cb5e2
 spec/brands.md 133362a9d95f3708
@@ -301,7 +303,9 @@ spec/brands.md 15b92c4165f0a576
 spec/brands.md 173ceaa03dc4d6ca
 spec/brands.md 18c7f846154136c2
 spec/brands.md 18e3c22d806f625b
+spec/brands.md 1bcf25d491f52da1
 spec/brands.md 1c4d1ba7d0e88932
+spec/brands.md 1c5cd9086c0bf42b
 spec/brands.md 1ef6dd21491f63b3
 spec/brands.md 217062a94b8a1a2b
 spec/brands.md 251735fde49a17ac
@@ -326,6 +330,8 @@ spec/brands.md 4ef777759dee8920
 spec/brands.md 598d8d81f859d4df
 spec/brands.md 5a044a43ceb50e66
 spec/brands.md 5e945023be9791a7
+spec/brands.md 60876d278bb9e235
+spec/brands.md 64a129e95c3184f2
 spec/brands.md 64cbde567afd361b
 spec/brands.md 6508be5b1f616110
 spec/brands.md 66cdc13e4cbc9069
@@ -338,6 +344,7 @@ spec/brands.md 8c3eaab55fb0a60e
 spec/brands.md 8c670dee14d53848
 spec/brands.md 8c6cecccdef4c02d
 spec/brands.md 8e2c45516952e694
+spec/brands.md 90bbdab6cfa26fcc
 spec/brands.md 91af94f6a58b2249
 spec/brands.md 92435f9f428c6ed2
 spec/brands.md 941a52cd487bdadd
@@ -345,6 +352,7 @@ spec/brands.md 9674410e17bb4b41
 spec/brands.md 9794d263675fa87d
 spec/brands.md 9ed19f150be250ac
 spec/brands.md a03ab224e61a94a5
+spec/brands.md a2e14ac43f4619ea
 spec/brands.md a32917911d43d53a
 spec/brands.md a764081218f28571
 spec/brands.md a9b25560189f005b
@@ -373,8 +381,10 @@ spec/brands.md d409e978a0936b75
 spec/brands.md d72f3c6995e69f12
 spec/brands.md d9539206fba8472f
 spec/brands.md d95673c967887b4a
+spec/brands.md df2cb3fc231c6c2f
 spec/brands.md df9c29e71b5a95e6
 spec/brands.md e0fb3664f2d18091
+spec/brands.md e1763b363effd369
 spec/brands.md e18e3216381a7d02
 spec/brands.md e2969a7dfa95eaf6
 spec/brands.md e868722ab2921d4f
@@ -397,13 +407,17 @@ spec/checks.md 0afe24e458aa1a35
 spec/checks.md 0b42244dc57162b3
 spec/checks.md 0c5c9fdf720d27f1
 spec/checks.md 0e281f46a9b403ba
+spec/checks.md 0f9c5c5e09073869
 spec/checks.md 11460da033150978
 spec/checks.md 1bc3d58897143894
 spec/checks.md 220d3101f5d7f15e
 spec/checks.md 2541c3fed8a3bff2
 spec/checks.md 2594a9983f6066cb
+spec/checks.md 2a1d571342ca18ec
+spec/checks.md 2ac75f70d72a07aa
 spec/checks.md 2db8a86223d68109
 spec/checks.md 2f92782319bc1494
+spec/checks.md 31d582380ac7829a
 spec/checks.md 32383f944824e7bd
 spec/checks.md 3803ababf8823a9c
 spec/checks.md 3886d839a2af6381
@@ -412,10 +426,12 @@ spec/checks.md 4467f4c38141e88b
 spec/checks.md 46284d318ac3cfe0
 spec/checks.md 469461602b63a7a9
 spec/checks.md 4705a5fb6fd666dc
+spec/checks.md 477aa248cf1fedab
 spec/checks.md 48a16fa3c9c74c1f
 spec/checks.md 4900232f7693a44b
 spec/checks.md 49fdba34717ee9ad
 spec/checks.md 4c33cb5e1a5a812c
+spec/checks.md 4e5090f7d66dd2a7
 spec/checks.md 4eeb2884babb7fdd
 spec/checks.md 4f5755f149fea8c1
 spec/checks.md 5677a8c63af9333b
@@ -450,6 +466,7 @@ spec/checks.md a0aa0d282e5fb35a
 spec/checks.md a3c4e9cc914d33f9
 spec/checks.md a3cc312f23a33edf
 spec/checks.md a864b2d7c163d901
+spec/checks.md ad8bd2fc85ca1d78
 spec/checks.md af97bf0682b00544
 spec/checks.md b3b170d0aac797b4
 spec/checks.md b918b22d3d9991aa
@@ -509,7 +526,9 @@ spec/enums.md 120e0a9f07fc44bd
 spec/enums.md 121a35d04bad526a
 spec/enums.md 1220fa07750f5d7a
 spec/enums.md 1258b6c977fcfd4b
+spec/enums.md 12cdc9aa3ab10332
 spec/enums.md 131fcd28c4e1830a
+spec/enums.md 133105f019bf5a6f
 spec/enums.md 13a4a2f21463a416
 spec/enums.md 13f978e4f830801e
 spec/enums.md 1470102900c127de
@@ -546,7 +565,6 @@ spec/enums.md 2452f06ebd409a3b
 spec/enums.md 24660bfe2bc22ba7
 spec/enums.md 2715df9f19a823fb
 spec/enums.md 275b42923b1ce7c0
-spec/enums.md 27deb3074a1058ad
 spec/enums.md 286d4eb84760a8ff
 spec/enums.md 28736f22b05bde29
 spec/enums.md 288240614a6daec9
@@ -885,6 +903,7 @@ spec/enums.md cf1db9abf8e4cc33
 spec/enums.md d05fcbb5e4c897aa
 spec/enums.md d1674970a44a1d50
 spec/enums.md d167a25414eaffdd
+spec/enums.md d19fb1e3b886f3fc
 spec/enums.md d367caa9dc670451
 spec/enums.md d3817938e11aeff0
 spec/enums.md d42d99481943ad09
@@ -1011,9 +1030,11 @@ spec/optionals.md 314bbd4181e818c4
 spec/optionals.md 3837be07ac09cb57
 spec/optionals.md 475726ed28facead
 spec/optionals.md 4b63b0e693114cfc
+spec/optionals.md 4d6c05d126db480c
 spec/optionals.md 506243156d305e9f
 spec/optionals.md 5d53b09d558a21f6
 spec/optionals.md 5f4ff5f68ebcaf37
+spec/optionals.md 60b8bafc78ce9849
 spec/optionals.md 6228d67181424adf
 spec/optionals.md 6da404a5076d79a0
 spec/optionals.md 73232deea9f1a21d
@@ -1132,6 +1153,7 @@ spec/scalars.md 18322ecbc89df0a3
 spec/scalars.md 18f4ffc2eb40d81f
 spec/scalars.md 191f8bb5d9f5c8b4
 spec/scalars.md 19651950bd2fd4ef
+spec/scalars.md 19e24df5f7216c73
 spec/scalars.md 1a26d1cbaceb7121
 spec/scalars.md 1a56f70b27bff3c6
 spec/scalars.md 1aee78f0c9ffcfbf
@@ -1141,6 +1163,7 @@ spec/scalars.md 1b53bb252c57313b
 spec/scalars.md 1b9a633d19b2616a
 spec/scalars.md 1c1f47b697af4b7f
 spec/scalars.md 1c3ffcb426fe7331
+spec/scalars.md 1c75665f94e89200
 spec/scalars.md 1cbe6a8d3ee3133d
 spec/scalars.md 1d19c5be6d3e0366
 spec/scalars.md 1d1f500e25088085
@@ -1416,6 +1439,7 @@ spec/scalars.md 74d0261603a049b5
 spec/scalars.md 750e9b9e800cf997
 spec/scalars.md 7511f0e9014cb929
 spec/scalars.md 753286494e2d65d7
+spec/scalars.md 7556e8577b6b19be
 spec/scalars.md 75f4361df8cd4741
 spec/scalars.md 7605db87366aff99
 spec/scalars.md 7648f649dfd1386d
@@ -1970,6 +1994,7 @@ spec/values.md 16ee56a2bebd5d5c
 spec/values.md 16f70ab35c07a0e0
 spec/values.md 173fcd31350333e7
 spec/values.md 175ceaf01c20d7d7
+spec/values.md 17c36f84939888d3
 spec/values.md 181023c1d248b64a
 spec/values.md 18637f5265550535
 spec/values.md 18c0977c8a02c561
@@ -2113,6 +2138,7 @@ spec/values.md 36747999727a13c6
 spec/values.md 3676a63a2286ce51
 spec/values.md 369cb2c1f6ba4c3b
 spec/values.md 36b7c0562e11912c
+spec/values.md 372adc6422d6387d
 spec/values.md 37a067f77fb7df67
 spec/values.md 3802a3099599dd7b
 spec/values.md 3803b8370041b7fe
@@ -2142,6 +2168,7 @@ spec/values.md 3d83d2fc8a0901f3
 spec/values.md 3e28113bb557d71a
 spec/values.md 3e36796989455e60
 spec/values.md 3eadc9cc745ecf8c
+spec/values.md 3ede94d1ddb12b5e
 spec/values.md 3ee322c24767fb03
 spec/values.md 3f06a552e4637f2d
 spec/values.md 3f830b5ef25100ba
@@ -2562,6 +2589,7 @@ spec/values.md 9578ded7007a3d4e
 spec/values.md 95f8f0ce3ebce20a
 spec/values.md 9617872329522fa5
 spec/values.md 965f22880e8feab8
+spec/values.md 976afbfe0f3efab3
 spec/values.md 97b9cafa93e2f896
 spec/values.md 97ee632fda32818b
 spec/values.md 9817b0d122de9ae7
@@ -2606,6 +2634,7 @@ spec/values.md 9f720952b78f9b26
 spec/values.md a01bdf175f896c21
 spec/values.md a078340f8b1b212d
 spec/values.md a0c82a86022349b0
+spec/values.md a1313222bd7ddcb7
 spec/values.md a14101dc90f0ae2c
 spec/values.md a20106ae6922e529
 spec/values.md a21a4835acab33e6

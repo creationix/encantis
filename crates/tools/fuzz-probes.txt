@@ -6173,7 +6173,7 @@ export func f(r: RopeId, c: CellId, n: u32) -> u32 {
 --- brand-e9
 type Brand = brand u32
 type brand = u32
---- brand-e3
+--- brand-e3b
 type Flag = brand bool
 def yes = true
 export func f(g: Flag, c: bool) -> bool {
@@ -6190,7 +6190,7 @@ export func f(g: Flag, c: bool) -> bool {
   let p: Flag = !true
   return a
 }
---- brand-e7
+--- brand-e7b
 type RopeId = brand u32
 export func f(r: RopeId, n: u32) -> u32 {
   r *= r
@@ -7774,3 +7774,497 @@ export func f(e: E2) -> u16 {
   for i in min(if let V5(a) = e { 0x0:u16 } elif let V4(b, c, d) = e { d } else { 5:u16 }, 4) { s = i }
   return s
 }
+--- y-bool-u8-i16
+export func f(v: u8) -> i16 => v to i16
+--- y-bool-u8-i16-as
+export func f(v: u8) -> i16 => v as i16
+--- y-bool-u8-i8
+export func f(v: u8) -> i8 => v to i8
+--- y-bool-u16-i16
+export func f(v: u16) -> i16 => v as i16
+--- y-bool-u8-i16-lt
+export func f(v: u8, w: i16) -> bool => (v to i16) < w
+--- y-bool-b-i8-lt
+export func f(v: bool, w: i8) -> bool => (v to i8) < w
+--- y-bool-b-i8-as
+export func f(v: bool) -> i8 => v as i8
+--- y-bool-b-i8-max
+export func f(v: bool) -> i8 => max(7:i8, v as i8)
+--- y-bool-b-i8-abs
+export func f(v: bool) -> i8 => abs(v to i8)
+--- y-bool-b-i8-i64
+export func f(v: bool) -> i64 => (v to i8) to i64
+--- y-bool-b-i16-i64
+export func f(v: bool) -> i64 => (v to i16) to i64
+--- y-bool-b-f32
+export func f(v: bool) -> f32 => v to f32
+--- y-bool-t-f32-add
+export func f() -> f32 => (true to f32) + 1.0
+--- y-bool-t-f64-abs
+export func f() -> f64 => abs(true to f64)
+--- y-bool-t-f64-def
+def k = true to f64
+export func f() -> f64 => k + k
+--- y-bool-t-f64-global
+global g: f64 = (true to f64) + 1.0
+export func f() -> f64 => g
+--- y-bool-t-f64-min
+export func f() -> f64 => min(true to f64, 2.0)
+--- y-bool-t-and-f64
+export func f() -> f64 => (true & false) to f64
+--- y-bool-t-cmp-f64
+export func f() -> f64 => (1 < 2) to f64
+--- y-bool-t-def-bool
+def t = true
+export func f() -> f32 => t to f32
+--- y-bool-t-as-f64
+export func f() -> f64 => true as f64
+--- z-memory-empty-name
+export "" memory 1
+export func f() {}
+--- z-shift-count-wide
+export func rotated(a: u32) -> u32 => a >>> 7:u64
+export func shifted(a: u32) -> u32 => a << 3:u64
+export func right(a: i32) -> i32 => a >> 2:i64
+export func left(a: u32) -> u32 => a <<< 9:i64
+--- z-bool-of-array-float
+export func f() -> f64 => [true, false][1] to f64
+--- z-bool-of-fill-float
+export func f() -> f32 => [true; 3][2] to f32
+--- z-bool-of-tuple-neg
+export func f() -> f64 => -((true, 1:i16).0 to f64)
+--- z-bool-of-array-neg
+export func f() -> f64 => -([true][0] to f64)
+--- z-bool-of-array-abs
+export func f() -> f64 => abs([(true, 2:u8)][0].0 to f64)
+--- z-bool-of-array-global
+global g: f64 = [true][0] to f64
+export func f() -> f64 => g
+--- z-bool-of-array-def
+def k = [true][0] to f64
+export func f() -> f64 => k
+--- z-none-method
+func twice(n: u32) -> u32 => n * 2
+export func h() -> u32 => none.twice()
+export func k() -> u32 => twice(none)
+--- zz-none-n1
+func twice(n: u32) -> u32 => n * 2
+export func h() -> u32 => none.twice()
+--- zz-none-n2
+func twice(n: u32) -> u32 => n * 2
+export func h() -> u32 => (none).twice()
+--- zz-none-n3
+func twice(n: u32) -> u32 => n * 2
+export func h() -> u32 => none.twice(1)
+--- zz-none-n4
+export func h() -> u32 => none.abs()
+--- zz-none-n5
+export func h() -> u32 => none.nope()
+--- zz-none-n6
+export func h() -> u32 => none.x
+--- zz-none-n7
+func two(n: u32, m: u32) -> u32 => n * m
+export func h() -> u32 => none.two(none)
+--- zz-none-n8
+func zero() -> u32 => 1
+export func h() -> u32 => none.zero()
+--- zz-none-n9
+func twice(n: u32) -> u32 => n * 2
+export func h(twice: u32) -> u32 => none.twice()
+--- zz-none-n10
+inline func twice(n: u32) -> u32 => n * 2
+export func h() -> u32 => none.twice().twice()
+--- zz-none-n11
+func pair(n: (u32, u32)) -> u32 => n.0
+export func h() -> u32 => none.pair()
+--- zz-none-n12
+func twice(n: u32) -> u32 => n * 2
+export func h() -> u32 {
+  none.twice()
+  return 1
+}
+--- zz-none-n13
+export func h() -> u32 => none.min(1)
+--- zz-none-n14
+enum E { A, B }
+func of(e: E) -> u32 => 1
+export func h() -> u32 => none.of()
+--- zz-none-n15
+func twice(n: u32) -> u32 => n * 2
+export func h() -> u32 => none.len
+--- zz-none-n16
+export func h() -> u32 => none.0
+--- zz-none-n17
+func twice(n: f32) -> f32 => n
+def k = none.twice()
+--- zz-none-n18
+type Id = brand u32
+func twice(n: Id) -> Id => n
+export func h() -> Id => none.twice()
+--- zz-brand-m1
+type Flag = brand bool
+type Pair = brand (a: u32, b: u32)
+enum E { A, B }
+type Kind = brand E
+type RopeId = brand u32
+type Other = brand u32
+type Arr = brand [2]u32
+func a(r: Flag, s: Flag) -> Flag => max(r, s)
+func b(r: Pair, s: Pair) -> Pair => max(r, s)
+func d(r: Kind, s: Kind) -> Kind => min(r, s)
+func e(r: RopeId, s: Other) -> RopeId => min(r, s)
+func f(r: RopeId, s: u32) -> RopeId => min(r, s)
+func g(r: Arr, s: Arr) -> Arr => min(r, s)
+func h(r: Flag) -> Flag => r.max(true)
+func i(r: u32, s: RopeId) -> RopeId => max(r, s)
+func j(r: RopeId) -> RopeId => max(1.5, r)
+func k(r: RopeId) -> RopeId => max(-1, r)
+func l(r: Flag, s: RopeId) -> RopeId => max(r, s)
+func m(r: RopeId, s: Flag) -> RopeId => max(r, s)
+--- zz-brand-m2
+type RopeId = brand u32
+type Level = brand i16
+type Wide = brand u64
+type Temp = brand f32
+func a(r: RopeId, s: RopeId) -> RopeId => max(r, s)
+func c(r: Level) -> Level => max(r, -3)
+func d(r: Wide, s: Wide) -> Wide => r.min(s)
+func e(r: Temp, s: Temp) -> Temp => max(r, s)
+func f(r: Level) -> Level => min(4, r)
+test "min and max of brands" {
+  assert a(3 as RopeId, 9 as RopeId) == 9
+  assert c(-7 as Level) == -3 && c(4 as Level) == 4
+  assert d((5000000000:u64) as Wide, 7 as Wide) == 7
+  assert e((1.5:f32) as Temp, (-2.0:f32) as Temp) == 1.5
+  assert f(9 as Level) == 4
+}
+--- zz-brand-m3
+type Id = brand u8
+export func f() -> u8 => (max(250 as Id, 255) as u8) + 1
+--- zz-brand-m4
+type Id = brand u8
+export func f() -> u8 => (max(250 as Id, 255) as u8)
+--- zz-brand-m5
+type Id = brand u8
+def k = max(250 as Id, 255)
+global g: Id = max(2 as Id, 3)
+export func f() -> u8 => (k as u8) + (g as u8)
+--- zz-brand-m6
+type Id = brand u8
+export func f() -> [2]u8 => [0:u8; max(1 as Id, 2) as u8]
+--- zz-brand-m7
+type Id = brand u8
+export func f() -> u8 => (min(250 as Id, 1) as u8) - 2
+--- zz-brand-m8
+type Pair = brand (a: u32, b: u32)
+type Holds = (p: Pair, n: u32)
+func f(a: u32) -> u32 {
+  let j: Holds = ((a, 2), 3)
+  return j.n
+}
+func g(a: u32) -> u32 {
+  let k: [1]Pair = [(a, 2)]
+  return 1
+}
+func h(a: u32) -> u32 {
+  let k: [2]Pair = [(a, 1), (1, 2)]
+  return 1
+}
+--- zz-brand-m9 on purpose: an error in a branch is said once (#904)
+type Pair = brand (a: u32, b: u32)
+type Holds = (p: Pair, n: u32)
+func f(c: bool) -> u32 {
+  let h: Holds = if c {
+    let a: u32 = 1
+    ((a, 2), 1)
+  } else { ((1, 2), 3) }
+  return h.n
+}
+--- zz-brand-m10
+type Flag = brand bool
+type Id = brand u32
+type Pair = brand (a: u32, b: u32)
+type Holds = (p: Pair, n: u32)
+type Row = (on: Flag, id: Id)
+func f() -> u32 {
+  let q: (Flag, u32) = (true, 1)
+  let r: Row = (on: false, id: 7)
+  let v: [2]Flag = [true, false]
+  let h: Holds = ((1, 2), 3)
+  let t: [2]Row = [(true, 1), (on: false, id: 2)]
+  return (if q.0 == true { 1 } else { 0 }) + (if r.on == false { 10 } else { 0 }) + (if v[1] == false { 100 } else { 0 }) + (h.p as (a: u32, b: u32)).b * 1000 + (if t[0].on == true { 10000 } else { 0 })
+}
+test "brands in larger literals" {
+  assert f() == 12111
+}
+--- zz-brand-m11
+type Flag = brand bool
+func f(g: Flag) {
+  let s: [2]Flag = [g, false]
+}
+--- zz-brand-c1
+enum One { Only }
+export func g() -> u32 => if let Only = Only { 1 }
+enum Two { A, B }
+export func h() -> u32 => if let A = A { 1 } elif let B = A { 2 }
+--- zz-brand-c2
+enum Two { A, B }
+global g: Two = A
+func of(t: Two) -> u32 => if let A = t { 1 } elif let B = t { 2 }
+func of_global() -> u32 => if let A = g { 1 } elif let B = g { 2 }
+test "a chain on a variable names every variant" {
+  assert of(B) == 2 && of_global() == 1
+}
+--- zz-brand-c3
+enum Two { A, B }
+global last: u32 = 0
+export func h() -> u32 {
+  if let A = A { last = 1 } elif let B = A { last = 2 }
+  if let B = B { return 3 } elif let A = B { return 4 }
+  return last
+}
+test "t" { assert h() == 3 }
+--- zz-brand-c4
+enum Two { A, B }
+def k = A
+export func h() -> u32 => if let A = k { 1 } elif let B = k { 2 }
+--- zz-brand-c5
+enum Two { A, B }
+export func h(t: Two) -> u32 => if let A = (t) { 1 } elif let B = t { 2 }
+--- zz-brand-c6
+enum Two { A, B(u32) }
+export func h(p: (Two, u32)) -> u32 => if let A = p.0 { 1 } elif let B(x) = p.0 { x }
+--- zz-brand-c7
+enum Two { A, B }
+export func h() -> u32 {
+  let x = if let A = A { 1 } elif let B = A { 2 }
+  return 1
+}
+--- zz-brand-c8
+enum Three { A, B, C }
+export func h() -> u32 {
+  if let A = B { return 1 } elif let B = B { return 2 } elif let C = B { return 3 }
+}
+--- zz-brand-c9
+enum Two { A, B }
+export func h() -> u32 {
+  if let A = A { return 1 } elif let B = A { return 2 }
+}
+--- zz-lit-e1
+type Pair = brand (a: u32, b: u32)
+func h(a: u32) -> u32 {
+  let k: [2]Pair = [(a, 1), (1, 2)]
+  return 1
+}
+--- zz-lit-e2
+type Pair = brand (a: u32, b: u32)
+func h(a: u32) -> u32 {
+  let k: [2]Pair = [(1, 2), (a, 1)]
+  return 1
+}
+--- zz-lit-e3
+type Pair = brand (a: u32, b: u32)
+func h(a: u32) -> u32 {
+  let k: [3]Pair = [(a, 1), (a, 2), (1, 2)]
+  return 1
+}
+--- zz-lit-e4
+type Pair = brand (a: u32, b: u32)
+func h(a: u32, c: bool) -> u32 {
+  let k: Pair = if c { (a, 1) } else { (1, 2) }
+  return 1
+}
+--- zz-lit-e5
+type Pair = brand (a: u32, b: u32)
+type Holds = (p: Pair, n: u32)
+func h(a: u32, c: bool) -> u32 {
+  let k: Holds = (if c { (a, 1) } else { (1, 2) }, 3)
+  return 1
+}
+--- zz-lit-e6
+type Pair = brand (a: u32, b: u32)
+func h(a: u32) -> u32 {
+  let k: [2]Pair = [(a, 1); 2]
+  return 1
+}
+--- zz-lit-e7
+type Pair = brand (a: u32, b: u32)
+type Holds = (p: Pair, n: u32)
+func h(a: u32) -> u32 {
+  let k: [2]Holds = [((a, 1), 1), ((1, 2), 2)]
+  return 1
+}
+--- zz-lit-e8
+type Pair = brand (a: u32, b: u32)
+func take(p: [2]Pair) -> u32 => 1
+func h(a: u32) -> u32 => take([(a, 1), (1, 2)])
+--- zz-lit-e9
+type Arr = brand [2]u32
+func h(a: u32) -> u32 {
+  let k: [2]Arr = [[a, 1], [1, 2]]
+  return 1
+}
+--- zz-lit-e10
+type Pair = brand (a: u32, b: u32)
+func h(a: u32) -> u32 {
+  let k: [2]Pair = [(a, 1), (a, 2)]
+  return 1
+}
+--- zz-lit-e11
+type Pair = brand (a: u32, b: u32)
+func h(a: u32, b: u8) -> u32 {
+  let k: [2]Pair = [(a, 1), (b, 2)]
+  return 1
+}
+--- zz-lit-e12
+type Pair = brand (a: u32, b: u32)
+func h(a: u32, c: bool) -> u32 {
+  let k: Pair = if c { (a, 1) } else { (a, 2) }
+  return 1
+}
+--- zz-lit-e13
+type Pair = brand (a: u32, b: u32)
+func h(a: u32, c: bool) -> u32 {
+  let k: Pair = if c { (1, 2) } elif a > 1 { (3, 4) } else { (5, 6) }
+  return (k as (a: u32, b: u32)).a
+}
+test "t" { assert h(0, false) == 5 && h(0, true) == 1 }
+--- zz-lit-e14
+type Pair = brand (a: u32, b: u32)
+type Holds = (p: Pair, n: u32)
+func h(a: u32) -> u32 {
+  let k: [2]Holds = [((1, 2), 1), ((a, 1), 2)]
+  return 1
+}
+--- zz-lit-e15 on purpose: a second error that follows from the first is not said
+type Pair = brand (a: u32, b: u32)
+func h(a: u32, p: Pair) -> u32 {
+  let k: [3]Pair = [(1, 2), p, (a, 1)]
+  return 1
+}
+--- zz-lit-e16
+type Pair = brand (a: u32, b: u32)
+func h(a: u32, p: Pair) -> u32 {
+  let k: [3]Pair = [(1, 2), (3, 4), (5, a - a)]
+  return 1
+}
+--- zz-lit-e17
+type Pair = brand (a: u32, b: u32)
+func h(a: u32, p: Pair) -> u32 {
+  let k: [2]Pair = [(1, 2), (b: 4, a: 3)]
+  let j: [2]Pair = [(1:u32, 2), (b: 4, a: 3)]
+  return (k[1] as (a: u32, b: u32)).a
+}
+--- zz-lit-e18
+type Arr = brand [2]u32
+func h(a: u32) -> u32 {
+  let k: [2]Arr = [[1; 2], [a; 2]]
+  return 1
+}
+--- zz-lit-e19
+type Arr = brand [2]u32
+func h(a: u32) -> u32 {
+  let k: [2]Arr = [[1, 2], [a, 2]]
+  return 1
+}
+--- zz-lit-e20
+type Pair = brand (a: u32, b: u32)
+func h(a: u32, c: bool) -> u32 {
+  let k: [2]Pair = [if c { (1, 2) } else { (3, 4) }, (a, 1)]
+  return 1
+}
+--- zz-lit-e21
+type Pair = brand (a: u32, b: u32)
+global g: [2]Pair = [(1, 2), (3, 4)]
+global h: Pair = (1, 2)
+func f(c: bool) -> Pair => if c { (1, 2) } else { g[1] }
+func k(c: bool) -> Pair => if c { (1, 2) } else { (g[1] as (a: u32, b: u32)) }
+--- zz-lit-e22
+type Flag = brand bool
+func h(c: bool, g: Flag) -> u32 {
+  let k: Flag = if c { true } else { false }
+  let j: [2]Flag = [true, c]
+  let i: (Flag, Flag) = (c, true)
+  return 1
+}
+--- zz-place-p1
+type Pair = brand (a: u32, b: u32)
+func k(s: (a: u32, b: u32)) -> Pair => (s)
+--- zz-place-p2
+type Pair = brand (a: u32, b: u32)
+func k(s: (a: u32, b: u32)) -> Pair {
+  let x: Pair = (s)
+  return x
+}
+--- zz-place-p3
+type Pair = brand (a: u32, b: u32)
+func k(c: bool, s: (a: u32, b: u32)) -> Pair => if c { (1, 2) } else { (s) }
+--- zz-place-p4
+type Pair = brand (a: u32, b: u32)
+func k(c: bool, s: (a: u32, b: u32)) -> Pair => if c { (s) } else { (s) }
+--- zz-place-p5
+type Pair = (a: u32, b: u32)
+func k(c: bool, s: (a: u8, b: u32)) -> Pair => if c { (1, 2) } else { (s) }
+--- zz-place-p6
+type Pair = (a: u32, b: u32)
+func k(c: bool, s: (a: u8, b: u32)) -> Pair => if c { (s) } else { (s) }
+--- zz-place-p7
+type Pair = brand (a: u32, b: u32)
+func k(c: bool, s: (a: u32, b: u32)) -> [2]Pair => [(1, 2), (s)]
+--- zz-place-p8
+type Pair = brand (a: u32, b: u32)
+func k(c: bool, s: (a: u32, b: u32)) -> Pair => if c { (1, 2) } else { ((s)) }
+--- zz-place-p9
+type Id = brand u32
+func k(c: bool, s: u32) -> Id => if c { 1 } else { (s) }
+--- zz-place-p10
+type Pair = brand (a: u32, b: u32)
+func k(c: bool, s: (a: u32, b: u32)) -> Pair => if c { s } else { (s) }
+--- zz-place-p11
+type Pair = brand (a: u32, b: u32)
+func k(c: bool, s: (a: u32, b: u32), t: Pair) -> Pair => if c { t } else { (s) }
+--- zz-place-r1
+type Pair = (a: u32, b: u32)
+func k(c: bool, s: (a: f32, b: u32)) -> Pair => if c { (s) } else { (s) }
+--- zz-place-r2
+type Pair = (a: u32, b: u32)
+func k(c: bool, s: (a: f32, b: u32)) -> Pair => (s)
+--- zz-place-r3
+type Pair = (a: u32, b: u32)
+func k(c: bool, s: (a: f32, b: u32)) -> Pair => if c { (1, 2) } else { (s) }
+--- zz-place-r4
+type Pair = (a: u32, b: u32)
+func k(c: bool, s: [2]u32) -> Pair => if c { (s) } else { (1, 2) }
+--- zz-place-r5
+enum E { A, B }
+func k(c: bool, s: (a: f32, b: u32)) -> E => if c { (s) } else { A }
+--- zz-place-r6
+func k(c: bool, s: (a: f32, b: u32)) -> [2]u32 => if c { (s) } else { [1, 2] }
+--- zz-place-r7
+type Pair = (a: u32, b: u32)
+func k(c: bool, s: (a: f32, b: u32)) -> Pair {
+  let x: Pair = if c { (s) } else { (s) }
+  return x
+}
+--- zz-place-s1
+func h(c: bool, s: (a: f32, b: u32)) -> (a: u32, b: u32) => if c { (s) } else { ((s)) }
+--- zz-place-s2
+func h(c: bool, s: (a: f32, b: u32)) -> (a: u32, b: u32) => if c { (s) } else { (s) }
+--- zz-place-s3
+type Pair = (a: u32, b: u32)
+func h(c: bool, s: (a: f32, b: u32)) -> Pair => if c { (s) } else { ((s)) }
+--- zz-place-s4
+type Pair = (a: u32, b: u32)
+func h(c: bool, s: (a: f32, b: u32)) -> Pair => if c { ((s)) } else { (s) }
+--- zz-place-s5
+type Pair = (a: u32, b: u32)
+func h(c: bool, s: (a: f32, b: u32)) -> Pair => if c { ((s)) } else { (1, 2) }
+--- zz-place-s6 on purpose: a second error that follows from the first is not said
+type Pair = (a: u32, b: u32)
+func h(c: bool, s: (a: f32, b: u32)) -> [2]Pair => [((s)), (1, 2)]
+--- zz-place-s7 on purpose: a second error that follows from the first is not said
+type Pair = (a: u32, b: u32)
+func h(c: bool, s: (a: f32, b: u32)) -> [2]Pair => [(1, 2), ( (s) )]
+--- zz-place-s8
+type Pair = (a: u32, b: u32)
+func h(c: bool, s: (a: f32, b: u32)) -> (Pair, u32) => (((s)), 1)

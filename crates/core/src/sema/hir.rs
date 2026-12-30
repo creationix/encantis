@@ -252,9 +252,15 @@ pub enum ExprKind {
         /// destination still converts a literal part by part, by those
         /// names. A constructor's value is a value.
         literal: Option<Vec<Option<(String, u32)>>>,
+        /// Of a literal: whether it was written of untyped constants
+        /// alone. A set it is a member of may since have given its parts
+        /// the types of the other members, and a brand takes it as it is
+        /// by itself.
+        constants: bool,
     },
-    /// `[v; N]`: the value written out N times
-    Repeat(Box<Expr>, u32),
+    /// `[v; N]`: the value written out N times, and whether it was written
+    /// of an untyped constant (as `constants` of a `Tuple`)
+    Repeat(Box<Expr>, u32, bool),
     /// A part of a compound value: field or element `index` of it (`p.x`,
     /// `t.0`, `a[2]`)
     Part {
@@ -489,10 +495,6 @@ pub enum Stmt {
     /// The `else` of an `if let` chain that names every variant, where no
     /// variant has the tag: a trap, and all there is of that branch.
     NoVariant,
-    /// A value put in a local of the compiler's own, where no test reads
-    /// it: the last branch of a chain on two variants (`ExprKind::Held`
-    /// where one does).
-    Hold(LocalId, Expr),
 }
 
 /// Whether statements end by leaving their block: with a `return`, a `break`

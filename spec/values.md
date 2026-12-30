@@ -11590,7 +11590,7 @@ func f() -> i32 {
 
 ## Positions and names in a set, casts held by value, a global's length at the two levels
 
-A literal that gives its first fields by position and the rest by name meets its struct as an element and as a branch, under a written type or beside a struct value; one the struct does not take (a name given twice, a name it has not, too many parts) is refused in the set. A struct, a tuple or a fixed array held by value is cast only to the type it is already: names drop, in the elements of an array too, a struct is a struct of the same fields under another name, and no part is widened (#868). The length of a global is a constant in a function's body, also in a literal that is settled after the body, and none in a constant of the module. A constant computed from literals that a wider float then meets is one constant of the wider type; arithmetic on floats that have their type runs, and is widened after (#890). A bool is 0 or 1 in its register: given a signed type of 16 bits it is the number as it stands, and given an `i8` it is cut as a `u8` is.
+A literal that gives its first fields by position and the rest by name meets its struct as an element and as a branch, under a written type or beside a struct value; one the struct does not take (a name given twice, a name it has not, too many parts) is refused in the set. A struct, a tuple or a fixed array held by value is cast only to the type it is already: names drop, in the elements of an array too, a struct is a struct of the same fields under another name, and no part is widened (#868). The length of a global is a constant in a function's body, also in a literal that is settled after the body, and none in a constant of the module. A constant computed from literals that a wider float then meets is one constant of the wider type; arithmetic on floats that have their type runs, and is widened after (#890). A bool is 0 or 1 in its register: given a signed type of 8 or of 16 bits it is the number as it stands, and one that a literal of constants gives is the float's constant where it is converted to a float (#896).
 
 ```ents
 type T = (x: u32, w: u32)
@@ -11989,6 +11989,26 @@ export func f(v: bool) -> i16 => abs(v to i16)
 
 ```ents
 export func f(v: bool) -> i64 => (v to i16) to i64
+```
+
+```ents
+export func f() -> f64 => [true, false][1] to f64
+```
+
+```ents
+export func f() -> f32 => [true; 3][2] to f32
+```
+
+```ents
+export func f() -> f64 => ([true], 2:u8).0[0] to f64 + 1.0
+```
+
+```ents
+export func f() -> f64 => abs([(true, 2:u8)][0].0 to f64)
+```
+
+```ents
+export func f() -> f64 => -((true, 1:i16).0 to f64)
 ```
 
 ## The registers of a signature

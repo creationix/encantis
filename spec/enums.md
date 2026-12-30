@@ -5616,7 +5616,7 @@ func f(c: bool, b: Bit) -> u32 {
 test "branches that give nothing" { assert f(true, Off) == 1 && f(false, Off) == 1 && f(true, On) == 1 }
 ```
 
-A chain may name a unit variant in the place of a variable: it is the same value in each branch.
+A chain is on one variable: a parameter, a local or a global. A unit variant's name is a value written out, so a chain on it is an `if` with no `else`, which has no value (#894). As a statement it runs the branch whose variant the value is.
 
 ```ents
 enum One { Only }
@@ -5626,7 +5626,43 @@ func one() -> u32 => if let Only = Only { 1 }
 func two() -> u32 => if let North = North { 1 } elif let South = North { 2 }
 func other() -> u32 => if let North = South { 1 } elif let South = South { 2 }
 func three() -> u32 => if let A = B { 1 } elif let B = B { 2 } elif let C = B { 3 }
-test "a chain on a variant" { assert one() == 1 && two() == 1 && other() == 2 && three() == 2 }
+```
+
+```errors
+cannot assign () to u32
+cannot assign () to u32
+cannot assign () to u32
+cannot assign () to u32
+```
+
+```ents
+enum Dir { North, South }
+global last: u32 = 0
+global way: Dir = South
+func on_a_name() -> u32 {
+  if let North = North { last = 1 } elif let South = North { last = 2 }
+  if let South = South { return last + 10 } elif let North = South { return 4 }
+  return last
+}
+func on_a_global() -> u32 => if let North = way { 1 } elif let South = way { 2 }
+func on_a_local() -> u32 {
+  let d = North
+  return if let North = d { 1 } elif let South = d { 2 }
+}
+test "a chain on a variable, and none on a variant's name" {
+  assert on_a_name() == 11 && on_a_global() == 2 && on_a_local() == 1
+}
+```
+
+```ents
+enum Dir { North, South }
+func f() -> u32 {
+  if let North = North { return 1 } elif let South = North { return 2 }
+}
+```
+
+```errors
+a block body returns with 'return x'; for a single expression write '=> x'
 ```
 
 ```ents
