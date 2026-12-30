@@ -805,8 +805,9 @@ impl<'a> FuncLower<'a> {
         let own = !self.types_of(self.func.result).is_empty();
         let mut body = self.body(own, !own);
         // The locals in their order, and the body with their numbers. A
-        // local a builtin set aside and did not need is not one, nor is one
-        // of a body put in that nothing uses.
+        // local of the compiler's own that nothing uses is not one: one a
+        // builtin set aside and did not need, one of a body put in, or one
+        // of a branch that is left out, as it is never come to.
         let mut used = vec![false; self.slots.len()];
         for instr in &body {
             instr.walk(&mut |i| {
@@ -815,7 +816,7 @@ impl<'a> FuncLower<'a> {
                 }
             });
         }
-        let kept = |i: &usize| used[*i] || self.slots[*i].declared || !matches!(self.slots[*i].order.0, 1 | 3);
+        let kept = |i: &usize| used[*i] || self.slots[*i].declared || self.slots[*i].order.0 == 0;
         let class = |class: u8| (0..self.slots.len()).filter(|&i| self.slots[i].order.0 == class).filter(kept).collect::<Vec<usize>>();
         let mut declared = class(1);
         declared.sort_by_key(|&i| self.slots[i].order);

@@ -962,6 +962,25 @@ func again(o: ?*u8, p: ?*u8, c: bool) -> u8 {
 cannot dereference ?*u8: it may be none — resolve it with 'if let' or '??' first. 'o' was compared with none, but the loop on line 16 assigns 'o': compare it again before this
 ```
 
+An `if let` on what a comparison resolved always takes its first branch, and the others are left out of the module, with all they hold.
+
+```ents
+enum Shade { Plain, Tint(amount: u32), Both(a: u32, b: u32) }
+data tint: *Shade = Tint(3)
+data letters = "abcd"
+func pick(p: ?*u8, shade: *Shade, at: *[2]u32, x: u32) -> u8 {
+  return 0 when p == none
+  if let q = p { return q.* } elif let Tint(amount) = shade.* {
+    return letters[amount + at[1]] when amount + at[1] < 4
+  } else {
+    let held = shade.*
+    if let Both(a, b) = held { return (a + b) to u8 }
+  }
+  return 1
+}
+test "resolved" { assert pick(&letters[1], tint, &[1, 0], 0) == 'b' && pick(none, tint, &[1, 0], 0) == 0 }
+```
+
 ## An index and a range that are tested
 
 `if let` and `??` test an index that nothing proves, a range, and the address of an element. Nothing is known of the index in the branch: the value of an `if let` is no condition.

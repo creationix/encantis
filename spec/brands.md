@@ -2053,6 +2053,36 @@ cannot assign bool to u32
 global initializer must be a compile-time constant
 ```
 
+An `if` with no `else` gives nothing, also where its branch is a value of the brand, an enum or an optional.
+
+```ents
+type Pair = brand (u16, bool)
+type Bytes = brand [2]u8
+type Id = brand u32#2
+enum Shade { Plain, Tint(amount: u32) }
+func a(x: u32, p: Pair) -> Pair { return if x > 2 { p } }
+func b(x: u32) -> Pair => if x > 2 { (1, true) }
+func c(x: u32) -> Bytes => if x > 2 { [1, 2] } elif x > 1 { [3, 4] }
+func d(x: u32) -> [Id]u8 => if x > 2 { [1, 2] }
+func e(x: u32) -> Shade => if x > 2 { Tint(x) }
+func f(x: u32, p: Pair, s: Shade) {
+  let q: Pair = if x > 2 { p }
+  q = if x > 3 { p }
+  s = if x > 4 { Plain }
+}
+```
+
+```errors
+cannot assign () to Pair
+cannot assign () to Pair
+cannot assign () to Bytes
+cannot assign () to [Id]u8
+cannot assign () to Shade
+cannot assign () to Pair
+cannot assign () to Pair
+cannot assign () to Shade
+```
+
 ## What a message names
 
 The value a hint writes before `as` is the one written, without the parentheses around the whole of it: a name or a field as it is, and anything else in one pair.

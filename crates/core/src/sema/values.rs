@@ -1992,7 +1992,8 @@ impl<'a> Checker<'a> {
                 if self.diagnostics.len() > said || refused {
                     return Expr::error(span);
                 }
-                if branded {
+                // (with no `else` it gives nothing, whatever its branch is)
+                if branded && otherwise.is_some() {
                     value.ty = is(want);
                     return value;
                 }
