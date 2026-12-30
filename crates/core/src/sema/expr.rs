@@ -1436,7 +1436,7 @@ impl<'a> Checker<'a> {
         let alone = matches!(value.kind, ExprKind::Builtin(..) | ExprKind::Tuple { .. } | ExprKind::Const(_) | ExprKind::Known { .. });
         if !alone && !self.calls_view(callee) {
             self.stored();
-            self.hints.called();
+            self.hints.called(self.state.as_ref().map(|state| state.facts.memory()));
         }
         value
     }

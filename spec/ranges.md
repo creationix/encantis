@@ -5171,4 +5171,38 @@ index type u32#5 may exceed *[4]u8 bounds (max index 4 >= 4) — narrow the inde
 cannot cast ((1.5:f64 - 1.5:f64) to u32) to *u32: a plain pointer is never 0: use ?*u32 with none, or a real address such as a data cell
 ```
 
+## What is compared in memory gives no range
+
+A comparison of a field in memory gives it no range, so a plain number stands where a range is wanted, whatever is called in between. The error says what to write.
+
+```ents
+type Q = (at: u32, n: u32)
+data buf = [0:u8; 12]
+func ten(i: u32#12) -> u8 => buf[i]
+func give(i: u8) -> u32 => i as u32
+func f(q: *mut Q) -> u8 {
+  return 0 when q.at >= 12
+  let k = give(1)
+  return ten(q.at)
+}
+func g(q: *mut Q) -> u8 {
+  return 0 when q.at >= 12
+  if q.n > 3 { give(1) }
+  let k: u32#12 = q.at
+  return ten(k)
+}
+// (a store ends it: nothing that was compared is there)
+func h(q: *mut Q) -> u8 {
+  return 0 when q.at >= 12
+  q.at = 5000
+  return ten(q.at)
+}
+```
+
+```errors
+argument 1: cannot assign u32 to u32#12: a comparison doesn't narrow q.at, a field in memory, since a call or a write through a pointer could change it: copy it to a local before the comparison, and compare that
+cannot assign u32 to u32#12: a comparison doesn't narrow q.at, a field in memory, since a call or a write through a pointer could change it: copy it to a local before the comparison, and compare that
+argument 1: cannot assign u32 to u32#12
+```
+
 <!-- spec:end -->

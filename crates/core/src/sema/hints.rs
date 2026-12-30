@@ -140,6 +140,8 @@ pub struct Hints {
     /// The last value made before its first side was read
     pub since: Value,
     calls: u32,
+    /// What memory became by a call, which may write it
+    by_call: HashSet<Value>,
     initial: HashMap<LocalId, Initial>,
     pending: Vec<Pending>,
     /// The type with its ranges of the literal that a `let` with no type
@@ -181,8 +183,10 @@ impl Hints {
         self.comparison = Some(comparison);
     }
 
-    pub fn called(&mut self) {
+    /// A call was checked, after which memory is `memory`.
+    pub fn called(&mut self, memory: Option<Value>) {
         self.calls += 1;
+        self.by_call.extend(memory);
     }
 
     /// A global is assigned: what was compared of it is no more.
@@ -682,8 +686,9 @@ impl<'a> Checker<'a> {
         let text = value.span.text(self.source).to_string();
         let global = Self::global_read(value);
         let said = if matches!(value.kind, ExprKind::At { .. }) {
-            let id = self.side(value).and_then(|side| side.id);
-            id.and_then(|id| self.state.as_ref()?.facts.most(id))
+            // (a place that was compared by another name is not named)
+            let id = self.side(value).and_then(|side| side.id).filter(|_| self.hints.places.contains_key(&text));
+            id.and_then(|id| self.most_read(id))
         } else if global.is_some() || (signed && self.register_read(value).is_some()) {
             let stand = self.stand_in(value);
             stand.and_then(|stand| self.state.as_ref()?.facts.compared(stand))
@@ -711,8 +716,35 @@ impl<'a> Checker<'a> {
             let what = if text.ends_with(']') { "an element" } else { "a field" };
             format!("{shown}, {what} in memory, since a call or a write through a pointer could change it")
         };
-        let copy = self.copy_of_place(value, &text, &text, global.is_some());
+        let copy = self.copy_of_place(value, &text, &text, true);
         format!(": a comparison doesn't narrow {why}: copy it to a local before the comparison{copy}, and compare that")
+    }
+
+    /// What a comparison said that a value read from memory is at most, or
+    /// what was read there before the calls since: that a call could change
+    /// it is what the error says.
+    fn most_read(&self, read: Value) -> Option<u64> {
+        let facts = &self.state.as_ref()?.facts;
+        if let Some(most) = facts.most(read) {
+            return Some(most);
+        }
+        let (address, memory) = self.sums.read_from(read)?;
+        let history = self.history.borrow();
+        let mut seen = HashSet::from([memory]);
+        let mut todo = vec![memory];
+        while let Some(memory) = todo.pop() {
+            if let Some(most) = self.sums.read_as(read, address, memory).and_then(|read| facts.most(read)) {
+                return Some(most);
+            }
+            match history.get(&memory) {
+                Some(Made::Written { before, .. }) if self.hints.by_call.contains(&memory) => {
+                    todo.extend(seen.insert(*before).then_some(*before))
+                }
+                Some(Made::Joined(a, b)) => todo.extend([*a, *b].into_iter().filter(|held| seen.insert(*held))),
+                _ => {}
+            }
+        }
+        None
     }
 
     /// The `let` to write before the comparison of a place, in
