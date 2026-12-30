@@ -271,12 +271,6 @@ fn counts_bool(source: &str) -> bool {
     })
 }
 
-/// How many `f32` constants a module widens to `f64` where it runs.
-fn converted(text: &str) -> usize {
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    lines.windows(2).filter(|w| w[0].starts_with("f32.const ") && w[1].starts_with("f64.promote_f32")).count()
-}
-
 /// Whether a def's value calls something as a method: `(1.0:f32).abs()`.
 fn def_calls_method(source: &str) -> bool {
     source.lines().filter(|line| line.trim_start().starts_with("def ")).any(|line| {
@@ -508,8 +502,8 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         };
         let other_results = ran.starts_with("the exports give other");
         let (a, b) = (printed(ours.wasm.as_deref()), printed(theirs.wasm.as_deref()));
-        if (converted(&b) > converted(&a) || counts_bool(source)) && !other_results {
-            return Verdict::Skip("on purpose: a constant converted to another type is one constant (#890)");
+        if counts_bool(source) && !other_results {
+            return Verdict::Skip("on purpose: a constant converted to another type is one constant (a bool written as a number)");
         }
         // (and so is a shift's count of 64 bits, which the TypeScript
         // compiler cuts to the shift's width where the program runs)

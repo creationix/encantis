@@ -829,11 +829,11 @@ impl<'a> Checker<'a> {
                         return len;
                     }
                     if is_place(&value) {
-                        return Expr {
-                            kind: ExprKind::Known { number, idle: true, placed: true, of: Box::new(len) },
-                            ty: is(TyId::U32),
-                            span,
-                        };
+                        // (no constant of the module names a global, its
+                        // length either: in a global's value, a def or a
+                        // type of the module it is known and no constant)
+                        let idle = !(self.constant || self.declaring);
+                        return Expr { kind: ExprKind::Known { number, idle, placed: true, of: Box::new(len) }, ty: is(TyId::U32), span };
                     }
                     let value = self.defaulted(value, Taken::Nothing);
                     if value.is_error() {
@@ -1824,7 +1824,11 @@ impl<'a> Checker<'a> {
                 } else if !by_name[j] && (written.is_some() || literals[j].is_some()) {
                     Some(i)
                 } else if by_name[j] || !concrete[j] {
-                    f.name.as_deref().and_then(|name| named[j].get(name).copied())
+                    // (a literal gives its first fields by position and the
+                    // rest by name: a part without a name is the field at
+                    // its place)
+                    let place = (literals[j].is_some() && shape[i].name.is_none()).then_some(i);
+                    f.name.as_deref().and_then(|name| named[j].get(name).copied()).or(place)
                 } else {
                     at_place
                 };

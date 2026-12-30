@@ -3413,20 +3413,12 @@ func f(c: bool, d: bool, a: u32) -> u32 {
 test "t" { assert f(false, false, 1) == 95 }
 ```
 
-```errors
-branches have different types: (int(95), w: u32), (x: u32, w: u32) and T: give the value its type, as in let v: T = ..., and each branch is checked against T
-```
-
 ```ents
 type T = (x: u32, w: u32)
 func f(c: bool, d: bool, a: u32) -> u32 {
   let v: T = if c { if d { T(w: a, x: a) } else { (x: a + 2, w: a) } } else { (95, w: a + 1) }
   return v.x
 }
-```
-
-```errors
-branches have different types: (int(95), w: u32), (x: u32, w: u32) and T: give the value its type, as in let v: T = ..., and each branch is checked against T
 ```
 
 ```ents
@@ -6828,7 +6820,7 @@ export func run() -> i32 => f(true)
 
 ## Lengths, parts and members, as the fuzzer found them
 
-The length of an array is a constant, as `sizeof` is, wherever a constant is asked for (an index, a length, the count of a fill, a global's value, a def), where the array is a place that nothing runs for: a variable, a global, a part of either. The released compiler takes it for none of a global (#884), so those cases carry the marker. Of anything that has to run (a call's result) it is known and no constant. Where no constant is asked for, what is computed with the length of a global or a part is written out. A part picked of a tuple literal of constants is the number it comes to. Where a type lays out an array literal or the branches of an `if`, each member is converted to that type from its own, not through the type the members agree on. Members that do not agree are listed as each is by itself: a literal by position has no field names there. Members of one type that are literals still agree part by part, so a literal that names some of its fields and not others is no member of a set a struct type lays out. A function declared in a body that always traps does not end the body that declares it.
+The length of an array is a constant, as `sizeof` is, where the array is a place that nothing runs for. Of a variable or a part of one it is a constant wherever one is asked for. Of a global or a part of one it is a constant wherever a function's body asks for one (an index, the count of a fill, the length of a variable's type); the released compiler refuses it there (#884), so those cases carry the marker. No constant of the module names a global, its length either: a global's value, a global's type, a def and a type of the module refuse it. Of anything that has to run (a call's result) it is known and no constant. Where no constant is asked for, what is computed with the length of a global or a part is written out. A part picked of a tuple literal of constants is the number it comes to. Where a type lays out an array literal or the branches of an `if`, each member is converted to that type from its own, not through the type the members agree on. Members that do not agree are listed as each is by itself: a literal by position has no field names there. Members of one type that are literals still agree part by part: a literal that gives its first fields by position and the rest by name is a member of a set that a struct lays out, a part without a name being the field at its place (#872). A function declared in a body that always traps does not end the body that declares it.
 
 ```ents known-bug=#884
 global g = [1:u32, 2]
@@ -6920,19 +6912,26 @@ type T = [g.len]u8
 array length must be a compile-time constant
 ```
 
-```ents known-bug=#884
+```ents
 global g = [1:u32, 2]
 def n = g.len
 export func f() -> u32 => n
-test "a def of a global's length" { assert f() == 2 }
 ```
 
-```ents known-bug=#884
+```errors
+def value must be a compile-time constant
+```
+
+```ents
 global g = [1:u32, 2]
 global h: u32 = g.len
 global j = g.len - 1
 export func f() -> u32 => h + j
-test "a global of a global's length" { assert f() == 3 }
+```
+
+```errors
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
 ```
 
 ```ents
@@ -7286,20 +7285,12 @@ func f(c: bool) -> i32 {
 }
 ```
 
-```errors
-elements have different types: (u8, y: int(2)) (give the array its type)
-```
-
 ```ents
 type P = (x: i32, y: i32)
 func f(c: bool) -> i32 {
   let r: [1]P = [(1, y: 2)]
   return r[0].x
 }
-```
-
-```errors
-elements have different types: (int(1), y: int(2)) (give the array its type)
 ```
 
 ```ents
@@ -7318,20 +7309,12 @@ func f(c: bool) -> i32 {
 }
 ```
 
-```errors
-elements have different types: (int(1), int(2)) and (int(1), y: int(2)) (give the array its type)
-```
-
 ```ents
 type P = (x: i32, y: i32)
 func f(c: bool) -> i32 {
   let r: P = if c { (1, y: 2) } else { (3, 4) }
   return r.x
 }
-```
-
-```errors
-branches have different types: (int(1), y: int(2)) and (int(3), int(4)): give the value its type, as in let v: T = ..., and each branch is checked against T
 ```
 
 ```ents
@@ -7342,20 +7325,12 @@ func f(c: bool) -> i32 {
 }
 ```
 
-```errors
-elements have different types: (u32, y: int(3)) (give the array its type)
-```
-
 ```ents
 type P = (x: i32, y: i32)
 func f(c: bool) -> i32 {
   let r: [1]P = [(1:u32, y: 3); 1]
   return r[0].x
 }
-```
-
-```errors
-elements have different types: (u32, y: int(3)) (give the array its type)
 ```
 
 ```ents known-bug=#884
@@ -7398,11 +7373,14 @@ export func f(p: (x: [2]u8, y: u8)) -> u8 {
 test "a type as long as a part" { assert f(([1, 2], 3)) == 5 }
 ```
 
-```ents known-bug=#884
+```ents
 global g = [1:u32, 2]
 global k: [2]u8 = [1; g.len]
 export func f() -> u8 => k[1]
-test "a global filled as long as a global" { assert f() == 1 }
+```
+
+```errors
+repeat count must be a compile-time integer
 ```
 
 ```ents
@@ -7488,19 +7466,11 @@ export func f() -> u32 {
 }
 ```
 
-```errors
-elements have different types: (i32, lo: u32) (give the array its type)
-```
-
 ```ents
 export func f() -> u32 {
   let v9: [4](h: i32, lo: u32) = [(-8:i32, lo: 12:u32); 4]
   return v9[0].lo
 }
-```
-
-```errors
-elements have different types: (i32, lo: u32) (give the array its type)
 ```
 
 ```ents
@@ -7510,19 +7480,11 @@ export func f() -> u32 {
 }
 ```
 
-```errors
-elements have different types: (i32, lo: u32) (give the array its type)
-```
-
 ```ents
 export func f() -> u32 {
   let v9: [1](h: i32, lo: u32) = [(-8, lo: 12:u32)]
   return v9[0].lo
 }
-```
-
-```errors
-elements have different types: (int(-8), lo: u32) (give the array its type)
 ```
 
 ```ents
@@ -7532,19 +7494,11 @@ export func f(c: bool) -> u32 {
 }
 ```
 
-```errors
-branches have different types: (i32, lo: u32): give the value its type, as in let v: T = ..., and each branch is checked against T
-```
-
 ```ents
 export func f(c: bool) -> u32 {
   let v9: (h: i32, lo: u32) = if c { (-8:i32, lo: 12:u32) } else { (h: -9:i32, lo: 13:u32) }
   return v9.lo
 }
-```
-
-```errors
-branches have different types: (h: i32, lo: u32) and (i32, lo: u32): give the value its type, as in let v: T = ..., and each branch is checked against T
 ```
 
 ```ents
@@ -7554,10 +7508,6 @@ export func f(c: bool, a: i32, b: u32) -> u32 {
 }
 ```
 
-```errors
-branches have different types: (i32, lo: u32): give the value its type, as in let v: T = ..., and each branch is checked against T
-```
-
 ```ents
 export func f(c: bool, a: i32, b: u32) -> u32 {
   let v9: [2](h: i32, lo: u32) = [(a, lo: b), (h: a, lo: b)]
@@ -7565,24 +7515,12 @@ export func f(c: bool, a: i32, b: u32) -> u32 {
 }
 ```
 
-```errors
-elements have different types: (h: i32, lo: u32) and (i32, lo: u32) (give the array its type)
-```
-
 ```ents
 export func f(c: bool, a: i32, b: u32) -> (h: i32, lo: u32) => if c { (a, lo: b) } else { (a, lo: b) }
 ```
 
-```errors
-branches have different types: (i32, lo: u32): give the value its type, as in let v: T = ..., and each branch is checked against T
-```
-
 ```ents
 export func f(c: bool, a: i32, b: u32) -> (h: i32, lo: u32) => if c { (a, lo: b) } else { (a, b) }
-```
-
-```errors
-branches have different types: (i32, lo: u32) and (i32, u32): give the value its type, as in let v: T = ..., and each branch is checked against T
 ```
 
 ```ents
@@ -8614,17 +8552,13 @@ cannot assign float(2.5) to i32
 
 ## Names in a receiver, parts in parentheses, the hint among constants
 
-A literal by position in a receiver has the field names of the first parameter as it has those of any type that lays it out, so a literal that names some of its fields and not others is refused there too; whether a member wins is asked of the names written. A part of a literal that is in parentheses says what is wrong where the parentheses start. A variable that was refused where it was declared takes any part of a pattern. The hint on a constant element that does not fit is left out where the elements' type is unsigned and every element is a constant at least 0, the largest below the type's most.
+A literal by position in a receiver has the field names of the first parameter as it has those of any type that lays it out, and a literal that gives its first fields by position and the rest by name is taken there too; whether a member wins is asked of the names written. A part of a literal that is in parentheses says what is wrong where the parentheses start. A variable that was refused where it was declared takes any part of a pattern. The hint on a constant element that does not fit is left out where the elements' type is unsigned and every element is a constant at least 0, the largest below the type's most.
 
 ```ents
 func f9(a10: (hi: (x: u32, y: f32), x: u32)) -> u32 => a10.x
 func t(v19: u32, c: bool) -> u32 {
   return (if c { ((v19, y: 1.0:f32), v19) } else { (hi: (v19, 1.0:f32), x: v19) }).f9()
 }
-```
-
-```errors
-branches have different types: ((u32, y: f32), u32) and (hi: (u32, f32), x: u32): give the value its type, as in let v: T = ..., and each branch is checked against T
 ```
 
 ```ents
@@ -8634,10 +8568,6 @@ func t(v19: u32, c: bool) -> u32 {
 }
 ```
 
-```errors
-branches have different types: ((u32, y: f32), u32) and (hi: (u32, f32), x: u32): give the value its type, as in let v: T = ..., and each branch is checked against T
-```
-
 ```ents
 func f9(a10: (x: u32, y: f32)) -> u32 => a10.x
 func t(v19: u32, c: bool) -> u32 {
@@ -8645,19 +8575,11 @@ func t(v19: u32, c: bool) -> u32 {
 }
 ```
 
-```errors
-branches have different types: (u32, y: f32) and (y: f32, x: u32): give the value its type, as in let v: T = ..., and each branch is checked against T
-```
-
 ```ents
 func f9(a10: [2](x: u32, y: f32)) -> u32 => a10[0].x
 func t(v19: u32, c: bool) -> u32 {
   return [(v19, y: 1.0:f32), (y: 1.0:f32, x: v19)].f9()
 }
-```
-
-```errors
-elements have different types: (u32, y: f32) and (y: f32, x: u32) (give the array its type)
 ```
 
 ```ents
@@ -11636,6 +11558,389 @@ func f() -> i32 {
 
 ```errors
 4294967296 doesn't fit i32
+```
+
+## Positions and names in a set, casts held by value, a global's length at the two levels
+
+A literal that gives its first fields by position and the rest by name meets its struct as an element and as a branch, under a written type or beside a struct value; one the struct does not take (a name given twice, a name it has not, too many parts) is refused in the set. A struct, a tuple or a fixed array held by value is cast only to the type it is already: names drop, in the elements of an array too, a struct is a struct of the same fields under another name, and no part is widened (#868). The length of a global is a constant in a function's body, also in a literal that is settled after the body, and none in a constant of the module. A constant computed from literals that a wider float then meets is one constant of the wider type; arithmetic on floats that have their type runs, and is widened after (#890).
+
+```ents
+type T = (x: u32, w: u32)
+func f(a: u32) -> u32 { let v: [2]T = [(a, w: a + 1), (w: 4, x: 3)]
+ return v[0].w }
+```
+
+```ents
+type T = (x: u32, w: u32)
+func f(c: bool, a: u32) -> T => if c { (a, x: a) } else { (1, 2) }
+```
+
+```errors
+branches have different types: (int(1), int(2)) and (u32, x: u32): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type T = (x: u32, w: u32)
+func f(c: bool, t: T) { let v = if c { (9, w: 8) } else { t } }
+```
+
+```ents
+type T = (x: u32, w: u32)
+func f(c: bool, t: T) { let v = [(9, w: 8), t] }
+```
+
+```ents
+func f(c: bool) { let v = if c { (9, w: 8) } else { (1, w: 2) } }
+```
+
+```ents
+func f(c: bool) { let v = [(9, w: 8), (1, w: 2)] }
+```
+
+```ents
+func f(c: bool) { let v = [(9, w: 8), (x: 1, w: 2)] }
+```
+
+```errors
+elements have different types: (int(9), w: int(8)) and (x: int(1), w: int(2)) (give the array its type)
+```
+
+```ents
+func f(c: bool) { let v: [2](x: u8, w: u8) = [(9, w: 8), (1, 2)] }
+```
+
+```ents
+type T = (x: u32, w: u32, z: u8)
+func f(c: bool) -> u32 { let v: [2]T = [(9, z: 1, w: 8), (1, 2, z: 3)]
+ return v[0].x }
+```
+
+```ents
+type T = (x: u32, w: u32)
+func take(t: T) -> u32 => t.w
+func f(c: bool, a: u32) -> u32 => (if c { (a, w: 1) } else { (w: 2, x: a) }).take()
+```
+
+```ents
+type T = (x: u32, w: u32)
+func take(t: T) -> u32 => t.w
+func f(c: bool, a: u32) -> u32 => (a, w: 1).take()
+```
+
+```ents
+type T = (x: u32, w: u32)
+func take(t: T) -> u32 => t.w
+func f(c: bool, a: u32) -> u32 => (a, w: 1).w
+```
+
+```ents
+type T = (x: u32, w: u32)
+func f(c: bool, a: u32) -> u32 { let v: (T, u8) = if c { ((a, w: 1), 2) } else { ((w: 2, x: a), 3) }
+ return v.0.w }
+```
+
+```ents
+type T = (x: u32, w: u32)
+func f(c: bool, a: u32) -> u32 { let v: T = if c { (a, x: a) } else { (1, 2) }
+ return v.w }
+```
+
+```errors
+branches have different types: (int(1), int(2)) and (u32, x: u32): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type T = (x: u32, w: u32)
+func f(c: bool, a: u32) -> u32 { let v: [1]T = [if c { (a, x: a) } else { (1, 2) }]
+ return v[0].w }
+```
+
+```errors
+branches have different types: (int(1), int(2)) and (u32, x: u32): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type T = (x: u32, w: u32)
+func f(c: bool, a: u32, t: T) -> u32 { let v = [(a, x: a), t]
+ return v[0].w }
+```
+
+```errors
+elements have different types: (u32, x: u32) and T (give the array its type)
+```
+
+```ents
+func a(p: (u8, u8)) -> u16 => (p as (u16, u16)).0
+```
+
+```errors
+cannot cast (u8, u8) to (u16, u16)
+```
+
+```ents
+func b(v: [2]u8) -> u16 => (v as [2]u16)[0]
+```
+
+```errors
+cannot cast [2]u8 to [2]u16
+```
+
+```ents
+func c(p: ([2]u8, u8)) -> u16 => (p as ([2]u16, u8)).0[0]
+```
+
+```errors
+cannot cast ([2]u8, u8) to ([2]u16, u8)
+```
+
+```ents
+func d(p: (x: i8, y: i8)) -> i32 => (p as (i32, i32)).0
+```
+
+```errors
+cannot cast (x: i8, y: i8) to (i32, i32)
+```
+
+```ents
+type P = (x: i32, y: i32)
+type Q = (x: i32, y: i32)
+export func names(p: (dx: i32, dy: i32)) -> i32 => (p as (i32, i32)).0
+export func same(p: P) -> i32 => (p as Q).y
+export func points(v: [2]P) -> i32 => (v as [2](i32, i32))[1].0
+export func assigned(v: [2][2]P) -> i32 {
+  let w: [2][2](i32, i32) = v
+  return w[1][0].1
+}
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(p: (i32, i32)) -> i32 => (p as P).y
+```
+
+```errors
+cannot cast (i32, i32) to P
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(p: (dx: i32, dy: i32)) -> i32 => (p as P).y
+```
+
+```errors
+cannot cast (dx: i32, dy: i32) to P
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(v: [2](i32, i32)) -> i32 => (v as [2]P)[0].y
+```
+
+```errors
+cannot cast [2](i32, i32) to [2]P
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(v: [2](i32, i32)) -> i32 { let w: [2]P = v
+ return w[0].y }
+```
+
+```errors
+cannot assign [2](i32, i32) to [2]P
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(v: [2]P) -> i32 { let w: [2](a: i32, b: i32) = v
+ return w[0].a }
+```
+
+```errors
+cannot assign [2]P to [2](a: i32, b: i32)
+```
+
+```ents
+func f(v: [2]u8) -> u8 => (v as [3]u8)[0]
+```
+
+```errors
+cannot cast [2]u8 to [3]u8
+```
+
+```ents
+func f(v: (u8, u8)) -> u8 => (v as [2]u8)[0]
+```
+
+```errors
+cannot cast (u8, u8) to [2]u8
+```
+
+```ents
+func f(v: (u8, bool)) -> u8 => (v as (u8, u8)).1
+```
+
+```errors
+cannot cast (u8, bool) to (u8, u8)
+```
+
+```ents
+type P = (x: i32, y: i32)
+func g(v: [2](i32, i32)) -> i32 => v[1].0
+func f(v: [2]P) -> i32 => g(v)
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(v: [2]P, c: bool, w: [2](i32, i32)) -> i32 { let z = if c { v } else { w }
+ return z[0].0 }
+```
+
+```ents
+func f(p: (i32, i32)) -> i32 => (p as (x: i32, y: i32)).y
+```
+
+```errors
+cannot cast (i32, i32) to (x: i32, y: i32)
+```
+
+```ents
+global x: [3]u8 = [1, 2, 3]
+global n: u32 = x.len
+def width = x.len
+```
+
+```errors
+global initializer must be a compile-time constant
+def value must be a compile-time constant
+```
+
+```ents
+global g = [1:u32, 2]
+global k: [2]u8 = [1; g.len]
+export func f() -> u8 => k[1]
+```
+
+```errors
+repeat count must be a compile-time integer
+```
+
+```ents
+global g = [1:u32, 2]
+global k: [g.len]u8 = [1, 2]
+```
+
+```errors
+array length must be a compile-time constant
+```
+
+```ents
+global g = [1:u32, 2]
+type T = [g.len]u8
+```
+
+```errors
+array length must be a compile-time constant
+```
+
+```ents
+global g = [1:u32, 2]
+func h(a: [g.len]u8) {}
+```
+
+```errors
+array length must be a compile-time constant
+```
+
+```ents
+global g: [3]u32 = [1, 2, 3]
+export func f() -> u32 {
+  let v = [[g.len]]
+  return v[0][0]
+}
+```
+
+```ents
+global g: [3]u32 = [1, 2, 3]
+export func f() -> u32 {
+  let v: (a: [1]u32, b: u8) = ([g.len], 2)
+  return v.a[0]
+}
+```
+
+```ents
+global g: [3]u32 = [1, 2, 3]
+export func f(c: bool) -> u32 {
+  let v = if c { [g.len, 1] } else { [5, g.len] }
+  return v[0] + v[1]
+}
+```
+
+```ents
+global g: [3]u32 = [1, 2, 3]
+export func f() -> u32 => g.len
+```
+
+```ents
+global g: [3]u32 = [1, 2, 3]
+export func f() -> u32 => min(g.len, 2) + max(g.len - 1, 7)
+```
+
+```ents
+global g = (1:u32, [1:u32, 2])
+def d = g.1.len + 1
+global z: [2]u8 = [g.1.len as u8, 1]
+```
+
+```errors
+def value must be a compile-time constant
+global initializer must be a compile-time constant
+```
+
+```ents
+global g = [1:u32, 2]
+def n = sizeof([2]u32) + g.len
+func f() -> u32 { let x: [n]u8
+ return x.len }
+```
+
+```errors
+def value must be a compile-time constant
+'x' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+global g = [1:u32, 2]
+global t: (u32, u8) = (g.len, 1)
+```
+
+```errors
+global initializer must be a compile-time constant
+```
+
+```ents
+export func f() -> f64 => (1.0 + 1.0):f32
+```
+
+```ents
+export func f() -> f64 => ((0.1:f32) + (0.2:f32)):f32
+```
+
+```ents
+export func f() -> f64 => (0.1 + 0.2):f32
+```
+
+```errors
+cannot assign float(0.30000000000000004) to f32: not exactly representable
+```
+
+```ents
+export func f() -> f64 { let x: f64 = (1.5 * 2.0):f32
+ return x }
+```
+
+```ents
+export func f(a: f64) -> f64 => a + (1.0 + 1.0):f32
 ```
 
 ## The registers of a signature
