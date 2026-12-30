@@ -51,7 +51,7 @@ type Holder = (p: *mut Cursor, k: u32)
 type P = (a: u32, b: u32)
 type L = (p: *[2]u32, k: u32)
 type R = (n: u32#12, m: u32)
-enum E { No, One(n: u32), Two(a: u32, b: u32#12) }
+enum E { No, One(n: u32), Two(a: u32, b: u32#12), Far(a: u32, m: u32) }
 type Slot = (e: E, k: u32)
 type Id = brand u32
 type Ten = brand u32#12
@@ -647,11 +647,15 @@ impl Gen<'_> {
 
     /// A value of the enum.
     fn variant(&mut self) -> String {
-        match self.rng.below(6) {
+        match self.rng.below(9) {
             0 => "No".to_string(),
             1 => format!("One({})", self.large()),
             2 => format!("Two({}, 3)", self.index()),
             3 => format!("Two({}, {} % 12)", self.large(), self.index()),
+            // (what lies where an index of another variant does)
+            4 => format!("Far({}, {})", self.index(), self.large()),
+            // (a field that may leave, before one is written)
+            5 => format!("Two({}, 5)", self.after_effect("3:u32", true)),
             _ => format!("One({})", self.index()),
         }
     }
@@ -1617,6 +1621,8 @@ impl Gen<'_> {
                         self.taken_apart("elif let", &of, !two, None);
                         self.after_brace();
                         self.block(&format!("elif let No = {of}"), 1, None);
+                        self.after_brace();
+                        self.block(&format!("elif let Far(_, _) = {of}"), 1, None);
                     }
                     1 => {
                         self.after_brace();
@@ -1761,9 +1767,9 @@ impl Gen<'_> {
                 let d = self.rng.below(3);
                 let k = *self.rng.pick(&["3", "3", "40"]);
                 let to = *self.rng.pick(&["8", "12", "1"]);
-                let e = *self.rng.pick(&["No", "One(3)", "One(3)", "One(40)", "Two(3, 11)", "Two(2000, 5)"]);
+                let e = *self.rng.pick(&["No", "One(3)", "One(3)", "One(40)", "Two(3, 11)", "Two(2000, 5)", "Far(3, 2000)"]);
                 let (o, way) = (*self.rng.pick(&["far", "none"]), *self.rng.pick(&["far", "none"]));
-                let variants = ["No", "One(5)", "One(2000)", "Two(3, 11)"];
+                let variants = ["No", "One(5)", "One(2000)", "Two(3, 11)", "Far(5, 40)"];
                 let held = *self.rng.pick(&variants);
                 let (in_cell, listed) = (*self.rng.pick(&variants), *self.rng.pick(&variants));
                 let at = *self.rng.pick(&["3", "3", "40"]);

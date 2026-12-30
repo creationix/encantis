@@ -12,14 +12,16 @@ use super::rng::Rng;
 
 const PRELUDE: &str = "memory 1
 type Q = (at: u32, end: u32#12, s: []u8)
+enum E { Nil, Near(i: u32#12, n: u32), Far(n: u32, m: u32), Held(p: *[12]u8, n: u32) }
 global g: u32 = 3
+data held = mut [Nil, Far(40, 50)]
 func put(q: *mut Q, v: u32) -> u32 {
   q.at = v
   return 1
 }
 ";
 
-const PARAMETERS: &str = "x: u32, y: u32, r: u32#12, b: u8, w: u64, s: []u8, u: []u8, p: *[12]u8, q: *mut Q";
+const PARAMETERS: &str = "x: u32, y: u32, r: u32#12, b: u8, w: u64, s: []u8, u: []u8, p: *[12]u8, q: *mut Q, e: E, o: ?[]u8, z: ?*[12]u8";
 
 struct Edge<'r> {
     rng: &'r mut Rng,
@@ -178,7 +180,19 @@ impl Edge<'_> {
     /// Something that may end what was said, or say more.
     fn other(&mut self) {
         let var = self.rng.pick(&self.vars).clone();
-        match self.rng.below(12) {
+        match self.rng.below(15) {
+            12 => {
+                let of = self.one(&["e", "e", "held[1]"]);
+                self.assigned(of, &mut |edge, way| edge.variant(way));
+            }
+            13 => {
+                let to = self.one(&["o = none", "z = none", "o = u", "z = p", "o = s"]);
+                self.line(to);
+            }
+            14 => {
+                let of = self.one(&["o", "z"]);
+                self.assigned(of, &mut |edge, way| edge.leaving("none", way));
+            }
             0 | 1 => {
                 let value = self.number(1);
                 self.line(&format!("{var} = {value}"));
@@ -225,8 +239,96 @@ impl Edge<'_> {
         }
     }
 
+    /// The value, or a way out in its place.
+    fn leaving(&mut self, value: &str, way: &str) -> String {
+        let cond = self.said("y", "12");
+        format!("if {cond} {{ {way} }} else {{ {value} }}")
+    }
+
+    /// An assignment of a value that a part of may leave: out of the
+    /// function, or of a loop of its own, so that what the place was left
+    /// with is read after it.
+    fn assigned(&mut self, of: &str, value: &mut dyn FnMut(&mut Self, &str) -> String) {
+        if self.rng.chance(70) {
+            let to = value(self, "break");
+            self.line(&format!("loop {{ {of} = {to}  break }}"));
+        } else {
+            let to = value(self, "return 2");
+            self.line(&format!("{of} = {to}"));
+        }
+    }
+
+    /// A value of the enum, a field of which may leave.
+    fn variant(&mut self, way: &str) -> String {
+        let (n, k) = (self.number(1), self.small().min(11).to_string());
+        let n = if self.rng.chance(30) { self.leaving(&n, way) } else { n };
+        let k = if self.rng.chance(30) { self.leaving(&k, way) } else { k };
+        match self.rng.below(5) {
+            0 => "Nil".into(),
+            1 => format!("Near({k}, {n})"),
+            2 => format!("Held({}, {n})", self.one(&["p", "z ?? p"])),
+            _ => format!("Far({n}, {n})"),
+        }
+    }
+
+    /// Something that is taken apart or tested, and a use in the branch
+    /// that needs what that says.
+    fn taken(&mut self) {
+        let (a, b) = (self.name("m"), self.name("m"));
+        let of = self.one(&["e", "e", "held[1]"]);
+        match self.rng.below(8) {
+            0 | 1 => self.block(&format!("if let Near({a}, {b}) = {of} {{"), &mut |edge| {
+                edge.vars.push(b.clone());
+                edge.counters.push(a.clone());
+                edge.other();
+                edge.line(&format!("t += p[{a}]"));
+                edge.goal(1);
+            }),
+            2 => self.block(&format!("if let Held({a}, {b}) = {of} {{"), &mut |edge| {
+                edge.vars.push(b.clone());
+                edge.other();
+                edge.holds(&b, "12", &mut |edge| edge.line(&format!("t += {a}[{b}]")));
+            }),
+            3 => self.block(&format!("if let Far({a}, {b}) = {of} {{"), &mut |edge| {
+                edge.vars.extend([a.clone(), b.clone()]);
+                edge.goal(1);
+            }),
+            // (the test says that the index is below the length)
+            4 => {
+                let (index, of) = (self.number(1), self.one(&["s", "s", "q.s", "p"]));
+                self.block(&format!("if let {a} = {of}[{index}] {{"), &mut |edge| {
+                    edge.other();
+                    edge.line(&format!("t += {a} + {of}[{index}]"));
+                });
+            }
+            5 => {
+                let (index, of) = (self.number(1), self.one(&["o", "s[2..]", "o"]));
+                self.block(&format!("if let {a} = {of} {{"), &mut |edge| {
+                    edge.other();
+                    edge.holds(&index, &format!("{a}.len"), &mut |edge| edge.line(&format!("t += {a}[{index}]")));
+                });
+            }
+            6 => {
+                let index = self.number(1);
+                self.line("return 0 when z == none");
+                self.other();
+                self.holds(&index, "12", &mut |edge| edge.line(&format!("t += z[{index}]")));
+            }
+            _ => {
+                let index = self.number(1);
+                self.block("if o != none {", &mut |edge| {
+                    edge.other();
+                    edge.holds(&index, "o.len", &mut |edge| edge.line(&format!("t += o[{index}]")));
+                });
+            }
+        }
+    }
+
     /// A number that is said to be in range, and a use that needs it.
     fn goal(&mut self, depth: usize) {
+        if self.rng.chance(20) {
+            return self.taken();
+        }
         let index = self.number(depth);
         let (length, of) = match self.rng.below(5) {
             0 | 1 => ("12", "p"),

@@ -222,9 +222,9 @@ pub enum Verdict {
 const LAID_OUT: &str = "what_lies_around_buf";
 
 /// Whether an error is of a proof that was not made: an index or a range
-/// that is not known to fit.
+/// that is not known to fit, or an optional not known to be there.
 fn of_a_proof(message: &str) -> bool {
-    message.contains("requires 'if let' or '??'") || message.contains("may exceed") || message.contains("u32#")
+    ["requires 'if let' or '??'", "may exceed", "u32#", "it may be none"].iter().any(|part| message.contains(part))
 }
 
 /// A line of a program without the numbers in its names.
@@ -258,6 +258,26 @@ fn but_for_tests(source: &str, wasm: &str) -> bool {
             let module = compile_testing(source, options, &tested).module;
             module.is_some_and(|module| serve::hex(&emit(&module)) == wasm)
         })
+    })
+}
+
+const VARIANT_LEFT: &str = "a bug of the TypeScript compiler: an enum is left with its tag set where a field of the variant leaves (#925)";
+
+/// Whether a field of a variant that is made leaves: a `return`, a `break`
+/// or a `continue` in the parentheses after a capitalised name.
+fn variant_left(source: &str) -> bool {
+    source.match_indices('(').any(|(open, _)| {
+        let name = source[..open].rsplit(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or_default();
+        if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return false;
+        }
+        let mut depth = 0;
+        let close = source[open..].find(|c| {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            depth == 0
+        });
+        let inside = &source[open..close.map_or(source.len(), |close| open + close)];
+        inside.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| matches!(word, "return" | "break" | "continue"))
     })
 }
 
@@ -297,11 +317,14 @@ fn proven(source: &str, ours: &Answer, theirs: &Answer) -> Option<Verdict> {
     }
     if there {
         if let Some(verdict) = run(theirs, "ts") {
+            if variant_left(source) {
+                return Some(Verdict::Skip(VARIANT_LEFT));
+            }
             return Some(verdict);
         }
     }
-    let first =
-        |answer: &Answer| answer.errors.first().map(|(message, line, _)| format!("{} at `{}`", plain(message), line_shape(source, *line)));
+    let shown = |(message, line, _): &(String, u32, u32)| format!("{} at `{}`", plain(message), line_shape(source, *line));
+    let first = |answer: &Answer| answer.errors.first().map(shown);
     let detail = format!("rust:\n{}ts:\n{}", listed(&ours.errors), listed(&theirs.errors));
     match (here, there) {
         // (compared as any program is: the bytes, what the exports give)
@@ -309,19 +332,24 @@ fn proven(source: &str, ours: &Answer, theirs: &Answer) -> Option<Verdict> {
         (true, false) => Some(Verdict::Alone(format!("accepted here alone: {}", first(theirs).unwrap_or_default()), detail)),
         (false, true) => Some(Verdict::Alone(format!("refused here alone: {}", first(ours).unwrap_or_default()), detail)),
         (false, false) => {
-            let places = |answer: &Answer| answer.errors.iter().map(|(_, line, col)| (*line, *col)).collect::<Vec<_>>();
-            Some(if places(ours) == places(theirs) {
-                Verdict::Same("proofs: refused by both, at the same indexes")
-            } else {
-                Verdict::Skip("proofs: refused by both, at other indexes")
+            // (an index that is refused here and not there is a fact that
+            // was lost, also in a program that both refuse)
+            let refuses = |answer: &Answer, at: (u32, u32)| answer.errors.iter().any(|(_, line, col)| (*line, *col) == at);
+            let alone = |one: &Answer, other: &Answer| one.errors.iter().find(|(_, line, col)| !refuses(other, (*line, *col))).map(shown);
+            Some(match (alone(ours, theirs), alone(theirs, ours)) {
+                (Some(lost), _) => Verdict::Alone(format!("refused here alone, in a program that both refuse: {lost}"), detail),
+                (None, Some(_)) => Verdict::Skip("proofs: refused by both, some indexes by the TypeScript compiler alone"),
+                (None, None) => Verdict::Same("proofs: refused by both, at the same indexes"),
             })
         }
     }
 }
 
-/// Whether a program casts something to an address.
-fn casts_address(source: &str) -> bool {
-    ["as *", "as [", "to *", "to ["].iter().any(|cast| source.contains(cast))
+/// Whether a program may write past what is laid out where it writes: it
+/// casts something to an address, or has a many-pointer, which has no
+/// length.
+fn writes_anywhere(source: &str) -> bool {
+    ["as *", "as [", "to *", "to [", ".ptr"].iter().any(|how| source.contains(how))
 }
 
 /// What a run with each proof tested found (`crate::proofs`): a claim that
@@ -334,8 +362,9 @@ fn claimed(source: &str, ours: &Answer) -> Option<Verdict> {
         return Some(Verdict::Differ(format!("proofs tested: the program does not run: {}", plain(why)), format!("rust: {why}\n")));
     }
     // (memory holds what its type does not where a cast of an address said
-    // so. A program with no such cast has only what was stored there.)
-    let stored = tested.broken.iter().find(|said| said.starts_with("memory holds") && !casts_address(source));
+    // so, or a write went past the end of something. Any other program has
+    // only what was stored there.)
+    let stored = tested.broken.iter().find(|said| said.starts_with("memory holds") && !writes_anywhere(source));
     if let Some(claim) = tested.wrong.first().or(stored) {
         let (what, line) = claim.split_once(" in ").unwrap_or((claim, ""));
         let line = line.split_once(": ").map_or("", |(_, line)| line);
@@ -851,6 +880,9 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if fills && plain_a == plain_b && cuts_b > cuts_a && !other_results {
             return Verdict::Skip("on purpose: a fill's value is not cut to its type");
         }
+        if variant_left(source) {
+            return Verdict::Skip(VARIANT_LEFT);
+        }
         let (kind, shown) = first_difference(&a, &b);
         let what = if other_results { "wasm, and other results" } else { "wasm" };
         return Verdict::Differ(format!("{what}: {kind}"), format!("{ran}{shown}"));
@@ -1014,6 +1046,9 @@ pub fn run(config: &Config) -> Report {
                         Verdict::Same(how) => how.to_string(),
                         Verdict::Skip(why) => format!("not compared: {why}"),
                         Verdict::Differ(..) => "differ".to_string(),
+                        Verdict::Alone(kind, _) if kind.contains("both refuse") => {
+                            format!("proofs: {}", kind.split(':').next().unwrap_or("alone"))
+                        }
                         Verdict::Alone(kind, _) => format!("proofs: {}, and its tests pass", kind.split(':').next().unwrap_or("alone")),
                     };
                     *mine.entry(key).or_default() += 1;
@@ -1111,6 +1146,13 @@ mod tests {
         let errors: Vec<(String, u32, u32)> = errors.iter().map(|message| (message.to_string(), 3, 1)).collect();
         let tests = errors.is_empty().then(|| (vec!["test:f0_run_0".to_string()], failed.iter().map(|name| name.to_string()).collect()));
         Answer { errors, tests, ..Answer::default() }
+    }
+
+    #[test]
+    fn a_field_that_leaves_is_told_by_its_parentheses() {
+        assert!(variant_left("loop { e = Pick(if c { break } else { f(1) }, 2)  break }"));
+        assert!(!variant_left("loop { e = Pick(if c { f(1) } else { 1 }, 2)  break }"));
+        assert!(!variant_left("loop { p = (1, if c { break } else { 2 }) }"));
     }
 
     const UNPROVEN: &str = "runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })";

@@ -508,6 +508,12 @@ impl Gen<'_> {
                 self.rng.range(1, 3),
                 self.wide("v.*", p.0)
             ),
+            53 if self.rng.chance(50) => format!(
+                "let os{n}: ?[]{pt} = if x & {} == 0 {{ p }} else {{ none }}\n  if os{n} {} p[{}..] {{ acc += 3 }}\n  let ot{n} = os{n}\n  if x > 3 {{ os{n} = none }}\n  if ot{n} != os{n} {{ acc {op} 5 }}",
+                self.rng.range(1, 3),
+                self.rng.pick(&["==", "!="]),
+                self.rng.pick(&["x", "0", "1"])
+            ),
             53 => format!(
                 "let os{n}: ?[]{pt} = if x & {} == 0 {{ p }} else {{ none }}\n  if os{n} == none {{ acc += 3 }} else {{ for v in os{n} {{ acc {op} {} }} }}",
                 self.rng.range(1, 3),
