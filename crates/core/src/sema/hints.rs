@@ -19,9 +19,9 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::check::Checker;
-use super::flow::{Facts, Value};
+use super::flow::{Facts, Flow, Stand, Value};
 use super::hir::{Expr, ExprKind, GlobalId, LocalId, Ty};
-use super::sums::{Side, Sum};
+use super::sums::{Compares, Side, Sum};
 use super::types::{TyId, TyKind};
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId, StmtKind};
@@ -125,12 +125,12 @@ struct Pending {
 pub struct Hints {
     /// The comparisons that said a fact, in the order checked
     compared: HashMap<Fact, Vec<Compared>>,
-    /// The value that stands for a place no comparison narrows, by the
-    /// value its register holds
-    signed: HashMap<Value, Value>,
+    /// What stands for a signed variable, by the value it holds
+    signed: HashMap<Value, Stand>,
     /// And for a global or a part of one, by its text
-    globals: HashMap<(GlobalId, String), Value>,
-    stands: HashSet<Value>,
+    globals: HashMap<(GlobalId, String), Stand>,
+    /// How many places have something that stands for them
+    stands: usize,
     places: HashMap<String, Vec<Place>>,
     /// The comparisons of the statement being checked that a `let` before
     /// it can hold a side of
@@ -152,11 +152,6 @@ pub struct Hints {
 }
 
 impl Hints {
-    /// Whether a value stands for a place that nothing narrows.
-    pub fn stands(&self, value: Option<Value>) -> bool {
-        value.is_some_and(|value| self.stands.contains(&value))
-    }
-
     /// A comparison said a fact, with the number it said of a value.
     pub fn said(&mut self, fact: Fact, number: u64, low: Shown, high: Shown) {
         self.compared.entry(fact).or_default().push(Compared { number, low, high, since: self.since });
@@ -544,61 +539,81 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The value that stands for a place a comparison does not narrow,
-    /// for an error to say that it was compared: a signed variable, or a
-    /// global. None for any other value.
-    fn stand_in(&mut self, value: &Expr) -> Option<Value> {
+    /// What stands for a place that a comparison does not narrow: a signed
+    /// variable, or a global. None for any other value.
+    fn stand_in(&mut self, value: &Expr) -> Option<Stand> {
         let Ty::Is(ty) = value.ty else { return None };
         let (_, signed) = self.types().int(ty)?;
-        let stands = if let Some(global) = Self::global_read(value) {
+        let next = Stand::nth(self.hints.stands);
+        let stand = if let Some(global) = Self::global_read(value) {
             let text = value.span.text(self.source).to_string();
-            match self.hints.globals.get(&(global, text.clone())) {
-                Some(&stands) => stands,
-                None => {
-                    let stands = self.make();
-                    self.hints.globals.insert((global, text), stands);
-                    stands
-                }
-            }
+            *self.hints.globals.entry((global, text)).or_insert(next)
         } else if signed {
             let held = self.value_read(value)?;
-            match self.hints.signed.get(&held) {
-                Some(&stands) => stands,
-                None => {
-                    let stands = self.make();
-                    self.hints.signed.insert(held, stands);
-                    stands
-                }
-            }
+            *self.hints.signed.entry(held).or_insert(next)
         } else {
             return None;
         };
-        self.hints.stands.insert(stands);
-        Some(stands)
+        self.hints.stands += usize::from(stand == next);
+        Some(stand)
     }
 
-    /// A side of a comparison: the sum it is, or what stands for a place
-    /// that the comparison does not narrow.
-    pub(super) fn compared_side(&mut self, value: &Expr) -> Option<Side> {
+    /// A side of a comparison: the sum it is, or a place that the
+    /// comparison does not narrow.
+    pub(super) fn compared_side(&mut self, value: &Expr) -> Option<Compares> {
         match self.stand_in(value) {
-            Some(stands) => {
-                // (a global is at most what its type says, as any value)
+            Some(stand) => {
                 let typed = match value.ty {
                     Ty::Is(ty) => self.most_of_type(ty),
                     Ty::Lit(_) => None,
                 };
-                Some(Side { number: None, sum: Sum::value(stands), id: Some(stands), typed })
+                Some(Compares::Place(stand, typed))
             }
-            None => self.side(value),
+            None => self.side(value).map(Compares::Value),
         }
     }
 
-    /// A comparison bounds a side from above that it does not narrow, a
-    /// place in memory or what stands for a signed variable or a global:
-    /// the comparison is one of those the function makes of the place.
-    pub(super) fn place_bounded(&mut self, side: &Side, shown: Shown) {
-        let place = self.hints.stands(side.id) || side.id.is_some_and(|id| self.sums.read_from(id).is_some());
-        let (true, Some(comparison)) = (place, self.hints.comparison) else { return };
+    /// A comparison said that one side is at most the other, or less where
+    /// `strict`, and one of them is a place that it does not narrow. Of
+    /// that place nothing is known but what its type promises: what was
+    /// said of it before may be so no more, as a call may have set it. So a
+    /// value below one is below what the type lets it be, and what is said
+    /// of the place is for an error to say.
+    pub(super) fn learn_place(&mut self, flow: &mut Flow, low: &Compares, high: &Compares, strict: bool, shown: (Shown, Shown)) {
+        let less = u64::from(strict);
+        let most = match high {
+            Compares::Value(high) => self.most(high),
+            Compares::Place(_, typed) => *typed,
+        };
+        let Some(most) = most else { return };
+        match low {
+            Compares::Value(low) => {
+                if let Some(id) = low.id {
+                    flow.facts.at_most(id, most.saturating_sub(less));
+                }
+            }
+            Compares::Place(stand, _) => {
+                flow.facts.compared_at_most(*stand, most.saturating_sub(less));
+                // (nothing is below 0)
+                if most >= less {
+                    self.place_bounded(shown.0);
+                }
+            }
+        }
+    }
+
+    /// A value that a comparison bounds from above is read from memory,
+    /// which the comparison does not narrow.
+    pub(super) fn read_bounded(&mut self, side: &Side, shown: Shown) {
+        if side.id.is_some_and(|id| self.sums.read_from(id).is_some()) {
+            self.place_bounded(shown);
+        }
+    }
+
+    /// A comparison bounds a place from above that it does not narrow: it
+    /// is one of those the function makes of the place.
+    fn place_bounded(&mut self, shown: Shown) {
+        let Some(comparison) = self.hints.comparison else { return };
         let text = shown.span.text(self.source).to_string();
         let stated = self.hints.stated.get(&comparison).copied();
         let calls = self.hints.calls;
@@ -666,18 +681,15 @@ impl<'a> Checker<'a> {
         let Some((bits, signed)) = self.types().int(ty) else { return String::new() };
         let text = value.span.text(self.source).to_string();
         let global = Self::global_read(value);
-        let memory = matches!(value.kind, ExprKind::At { .. });
-        let id = if memory {
-            match self.side(value) {
-                Some(side) => side.id,
-                None => None,
-            }
+        let said = if matches!(value.kind, ExprKind::At { .. }) {
+            let id = self.side(value).and_then(|side| side.id);
+            id.and_then(|id| self.state.as_ref()?.facts.most(id))
         } else if global.is_some() || (signed && self.register_read(value).is_some()) {
-            self.stand_in(value)
+            let stand = self.stand_in(value);
+            stand.and_then(|stand| self.state.as_ref()?.facts.compared(stand))
         } else {
             None
         };
-        let said = id.and_then(|id| self.state.as_ref().and_then(|state| state.facts.most(id)));
         if !said.is_some_and(|most| most < needed) {
             return String::new();
         }

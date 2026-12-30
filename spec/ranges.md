@@ -4879,4 +4879,61 @@ func f(x: u32) -> u32 => if x < 12 {
 runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'x' and '12' were compared, but 'x' is assigned on line 3: compare them again before this index
 ```
 
+## Below a global that was written
+
+A global that a call or an assignment may have written is another number, and to be below it is to be below what its type holds, whatever the global was compared with before.
+
+```ents
+data buf = mut [0:u8; 12]
+data four = [1:u8, 2, 3, 4]
+global g: u32 = 5
+func setg() { g = 5000 }
+func called(x: u32) -> u8 {
+  assert g < 12
+  setg()
+  assert x < g
+  return buf[x]
+}
+func a_result(x: u32) -> u32#11 {
+  assert g < 12
+  setg()
+  assert x < g
+  return x
+}
+func a_length(s: []u8) -> u8 {
+  assert g < 3
+  setg()
+  let k = s.len
+  assert k < g
+  return four[k]
+}
+func a_pattern(x: u32) -> u8 {
+  assert g < 12
+  (g, _) = (5000, 1)
+  if x < g { return buf[x] }
+  return 0
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+cannot assign u32 to u32#11
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+What the type says of it holds after any write.
+
+```ents
+data buf = mut [0:u8; 12]
+global top: u32#12 = 5
+func give(v: u32#12) { top = v }
+func f(x: u32) -> u8 {
+  give(11)
+  assert x <= top
+  return buf[x]
+}
+test "below what its type holds" { assert f(11) == 0 }
+```
+
 <!-- spec:end -->

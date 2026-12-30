@@ -24,7 +24,7 @@ use num_traits::ToPrimitive;
 
 use super::check::Checker;
 use super::consts::Const;
-use super::flow::{Value, When};
+use super::flow::{Stand, Value, When};
 use super::hir::{Conversion, DataId, Expr, ExprKind, GlobalId, Ty};
 use super::types::{TyId, TyKind};
 use crate::syntax::ast::BinOp;
@@ -285,6 +285,14 @@ pub struct Side {
     pub id: Option<Value>,
     /// What it is at most by the type it has where it is read
     pub typed: Option<u64>,
+}
+
+/// One side of a comparison that the source writes.
+#[derive(Clone, Debug)]
+pub enum Compares {
+    Value(Side),
+    /// A place that no comparison narrows, and the most its type lets it be
+    Place(Stand, Option<u64>),
 }
 
 impl Side {

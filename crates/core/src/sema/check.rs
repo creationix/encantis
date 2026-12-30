@@ -14,7 +14,7 @@ use super::expr::Taken;
 use super::flow::{Facts, Flow, Moments, Registers, Value, When, FIRST_MADE};
 use super::hints::{Cause, Hints, Made, Shown};
 use super::nested::{own_names, test_names, FuncCx, Outer};
-use super::sums::{Side, Sums};
+use super::sums::{Compares, Side, Sums};
 use super::values::MAX_REGISTERS;
 use super::writes::{Again, BlockAt, Capturing, Frozen, Run, Start};
 
@@ -537,7 +537,7 @@ pub(super) struct Checker<'a> {
     pub said: Option<(Assigned, Assigned)>,
     /// The operands of the comparison being checked, each as the sum it
     /// was where it was computed
-    pub comparing: Option<(Side, Side)>,
+    pub comparing: Option<(Compares, Compares)>,
     /// The sums of the function being checked
     pub sums: Sums,
     /// The number of the last value a write or a meeting of paths made
