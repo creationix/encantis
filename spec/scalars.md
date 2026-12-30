@@ -7163,6 +7163,20 @@ func f(c: bool, d: bool, x: u8, y: f32) -> bool => if c { x } elif d { c } else 
 branches have different types: bool, float(2.5) and u8 (cast one explicitly)
 ```
 
+## A cast that is written, and widened by its place
+
+A cast to a wider type is written, so its place widens the type it names: the sign is extended for an `i32`, also where the value under the cast has none.
+
+```ents
+func f(a: u8) -> i64 { return a as i32 }
+func g(a: u16) -> i64 => (a as i32) as i64
+func h(a: u8, b: i16, c: bool) -> i64 => if c { a } else { b }
+test "each is the number it was" {
+  assert f(255) == 255 && g(65535) == 65535
+  assert h(255, -1, true) == 255 && h(255, -1, false) == -1
+}
+```
+
 ## A cast that always traps, and what a function that ends in a trap gives back
 
 A float known where the program is compiled that, truncated, is no value of the 32 or 64 bits the integer type is computed in traps where a cast with `to` runs, and nothing is reached past it; one in the right side of `&&` or `||`, or in the value of a branch, ends that side alone. A nested function with no result of its own gives back the variables it writes where it ends, though nothing reaches there. A `break` or `continue` with a condition is an `if` around the branch where deferred calls run first; one call that comes to nothing leaves the plain branch, two do not. An inline function that calls itself as a method is said where the receiver starts. An `if` with a type written on it is one value among the branches of another, and one in parentheses is its branches. A part of a def's value refused where the def is read is not also said to be no constant.

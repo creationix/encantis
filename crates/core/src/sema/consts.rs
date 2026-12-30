@@ -178,6 +178,20 @@ impl LitSet {
         }
     }
 
+    /// The values of all of several sets, or None for integers with floats.
+    pub fn of_all(sets: &[&LitSet]) -> Option<LitSet> {
+        fn distinct<'s, T: Clone + Eq + std::hash::Hash + 's>(values: impl Iterator<Item = &'s T>) -> Vec<T> {
+            let mut seen = std::collections::HashSet::new();
+            values.filter(|&value| seen.insert(value)).cloned().collect()
+        }
+        let ints: Option<Vec<&Vec<BigInt>>> = sets.iter().map(|set| if let LitSet::Ints(v) = set { Some(v) } else { None }).collect();
+        if let Some(ints) = ints {
+            return Some(LitSet::Ints(distinct(ints.into_iter().flatten())));
+        }
+        let floats: Option<Vec<&Vec<Float>>> = sets.iter().map(|set| if let LitSet::Floats(v) = set { Some(v) } else { None }).collect();
+        floats.map(|floats| LitSet::Floats(distinct(floats.into_iter().flatten())))
+    }
+
     /// `int(300)`, `int(1|300)`, `float(2.5)`
     pub fn show(&self) -> String {
         match self {

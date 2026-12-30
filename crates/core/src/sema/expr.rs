@@ -60,8 +60,24 @@ impl<'a> Checker<'a> {
     /// place, where it had one: the range in it is what a `let` with a
     /// type written, or a field, holds.
     pub(super) fn check_given(&mut self, e: ExprId, want: TyId, prefix: &str) -> (Expr, Option<TyId>) {
+        let value = match self.read_for(e, want, prefix) {
+            Ok(value) => value,
+            Err(given) => return (given, None),
+        };
+        let had = match value.ty {
+            Ty::Is(ty) => Some(ty),
+            Ty::Lit(_) => None,
+        };
+        let value = self.meet_place(e, value, want, prefix);
+        let had = had.filter(|_| !value.is_error());
+        (value, had)
+    }
+
+    /// The value of an expression that is for a place of a type, which it
+    /// is yet to meet (`meet_place`). `Err`: a literal that met it already.
+    pub(super) fn read_for(&mut self, e: ExprId, want: TyId, prefix: &str) -> Result<Expr, Expr> {
         if let Some(value) = self.laid_or_refused(e, want, prefix) {
-            return (value, None);
+            return Err(value);
         }
         // (a struct type written gives the literals of a set their layout,
         // and the type of an address the branches of an `if` theirs)
@@ -72,16 +88,16 @@ impl<'a> Checker<'a> {
         let value = self.infer_with(e, layout);
         self.given_as = given_as;
         self.float_to = float_to;
-        let had = match value.ty {
-            Ty::Is(ty) => Some(ty),
-            Ty::Lit(_) => None,
-        };
+        Ok(value)
+    }
+
+    /// The value that was read for a place meets its type.
+    pub(super) fn meet_place(&mut self, e: ExprId, value: Expr, want: TyId, prefix: &str) -> Expr {
         // (a literal refused is written out again with how to lay it out)
         let around = self.coerced.replace(e);
         let value = self.coerce(value, want, prefix);
         self.coerced = around;
-        let had = had.filter(|_| !value.is_error());
-        (value, had)
+        value
     }
 
     /// A literal given to a place that takes none such, which is refused,
@@ -209,6 +225,9 @@ impl<'a> Checker<'a> {
         if let (ExprKind::Data(id), 0) = (&value.kind, self.placing) {
             self.string_met(*id);
         }
+        if !self.own_types.is_empty() {
+            value = self.as_it_was(value, want);
+        }
         // The empty literal, given for a slice, is the empty slice
         if let (TyKind::Slice { .. }, ExprKind::Tuple { parts, literal: Some(_), .. }) = (self.types().kind(want), &value.kind) {
             let empty = match value.ty {
@@ -243,10 +262,15 @@ impl<'a> Checker<'a> {
                 value
             }
             Ty::Is(have) => {
+                if self.noting_own {
+                    self.note_own(&value, have, want);
+                }
                 if have == want {
                     return value;
                 }
                 self.took += 1;
+                let have = self.type_read(have, Some(&value));
+                value.ty = is(have);
                 self.cells_met(&value);
                 // A string's bytes fill the integers of another type
                 value = match self.string_given(value, want, prefix) {
@@ -796,11 +820,15 @@ impl<'a> Checker<'a> {
         // A value widened where it stands, as a member of a set is to the
         // type the set agrees on, and widened again by what the set is
         // given to, is widened once, from its own type: a u8 beside an
-        // i16 is extended to an i64 as a u8 is. (A cast that is written
-        // is longer than its operand, and stays.)
+        // i16 is extended to an i64 as a u8 is, and one given to the type
+        // it had is given as it was: no bits are added to be taken off
+        // again. (A cast that is written is longer than its operand, and
+        // stays.)
         if how == Conversion::Widen {
             if let ExprKind::Convert(Conversion::Widen, inner) = &value.kind {
-                if inner.span == span && matches!(inner.ty, Ty::Is(own) if self.types().is_number(own) && self.types().widens(own, ty)) {
+                let types = self.types();
+                let had = |own: TyId| types.same(types.base(own), types.base(ty)) || types.widens(own, ty);
+                if inner.span == span && matches!(inner.ty, Ty::Is(own) if own != TyId::ERROR && had(own)) {
                     let ExprKind::Convert(_, inner) = value.kind else { unreachable!() };
                     value = *inner;
                 }
@@ -813,20 +841,6 @@ impl<'a> Checker<'a> {
         if how == Conversion::Widen && value.ty() != ty && alike(self.types()) {
             value.ty = is(ty);
             return value;
-        }
-        // (a value that was widened to agree with others, and is given to
-        // a type that it had or widens to, is given as it was: no bits
-        // are added to be taken off again)
-        if how == Conversion::Widen && value.known().is_none() {
-            if let ExprKind::Convert(Conversion::Widen, inner) = &value.kind {
-                let from = inner.ty();
-                if from != TyId::ERROR
-                    && (self.types().same(self.types().base(from), self.types().base(ty)) || self.types().widens(from, ty))
-                {
-                    let ExprKind::Convert(_, inner) = value.kind else { unreachable!() };
-                    return self.convert(Conversion::Widen, *inner, ty);
-                }
-            }
         }
         // A known number converted is known: a constant is the constant
         // of the other type, and a size or what is computed with one is
@@ -896,7 +910,9 @@ impl<'a> Checker<'a> {
         match (how, c) {
             (Conversion::Widen | Conversion::Convert, Const::Int(v)) if types.is_int(to) => {
                 let (bits, signed) = types.int(to)?;
-                types.bound(to).is_none().then(|| Const::Int(wrap(v, bits, signed)))
+                // (what is widened to a range is in it, and a cast to one is
+                // tested where it is written)
+                (how == Conversion::Widen || types.bound(to).is_none()).then(|| Const::Int(wrap(v, bits, signed)))
             }
             (Conversion::Widen | Conversion::Convert, Const::Bool(b)) if types.is_int(to) => Some(Const::Int(BigInt::from(*b as u8))),
             // (a bool is 0 or 1 as a float too)
@@ -1181,6 +1197,10 @@ impl<'a> Checker<'a> {
         self.alone_first = alone_first;
         self.shallower(1);
         self.took = took;
+        if !self.own_types.is_empty() {
+            // (looked at again, it has the type it is found to have now)
+            self.own_types.remove(&value.span);
+        }
         self.saw(id, &value);
         if let Ty::Is(ty) = value.ty {
             self.addressed |= self.types().holds_address(ty);
@@ -3066,9 +3086,10 @@ impl<'a> Checker<'a> {
                 });
             }
         }
-        // What a `max` is at most: the most of what its operands are
+        // What a `max` is at most: the most of what its operands are. So is
+        // the `abs` of a number that has no sign, which is the number
         let widest = match builtin {
-            Builtin::Max => {
+            Builtin::Max | Builtin::Abs => {
                 let types: Vec<TyId> = values.iter().map(|v| self.id_of(&v.ty)).collect();
                 Some(self.with_bounds(common, types.into_iter().zip(values.iter().map(Some))))
             }
@@ -3092,10 +3113,7 @@ impl<'a> Checker<'a> {
                 value.ty = is(self.program.types.ranged(common, bound));
             }
         }
-        // (a number that is written out as it stands, what is computed
-        // with a size or with a length that something runs for, has the
-        // range its operands give it)
-        if let (Some(widest), false) = (widest, matches!(value.kind, ExprKind::Const(_))) {
+        if let Some(widest) = widest {
             value.ty = is(widest);
         }
         value
@@ -3351,6 +3369,28 @@ impl<'a> Checker<'a> {
         value
     }
 
+    /// The branches of an `if` that agree on no type, and how to make them.
+    fn branches_differ(&mut self, members: &[&mut Expr], concrete: &[TyId]) {
+        let shown: Vec<String> = members.iter().map(|m| self.show_ty(&m.ty)).collect();
+        let types = self.types();
+        // (a slice, or the address of an array, cannot be cast: the fix is
+        // to say what the value is)
+        let uncast = |ty: TyId| {
+            types.pointed_len(ty).is_some()
+                || matches!(types.kind(ty), TyKind::Slice { .. } | TyKind::Many { .. } | TyKind::Terminated { .. })
+        };
+        let what = if concrete.iter().any(|&ty| uncast(ty)) {
+            let shown = super::values::type_names(shown);
+            format!("{shown}: give the value its type, as in let v: T = ..., and each branch is checked against T")
+        } else if concrete.iter().all(|&ty| types.is_number(ty)) {
+            format!("{} (write a cast, as in x as T)", listed(shown))
+        } else {
+            format!("{} (cast one explicitly)", listed(shown))
+        };
+        let at = members.first().map_or(0, |m| m.span.start);
+        self.error(at, format!("branches have different types: {what}"));
+    }
+
     /// Rule 2 for a set: the concrete members agree on one type, which the
     /// literal members take; a set of literals alone is a literal type.
     pub(super) fn agree_set(&mut self, members: &mut [&mut Expr]) -> Option<Ty> {
@@ -3407,9 +3447,7 @@ impl<'a> Checker<'a> {
         // A literal among what is no number agrees with none of it
         let types = self.types();
         if members.iter().any(|m| matches!(m.ty, Ty::Lit(_))) && !concrete.iter().all(|&ty| types.is_number(ty)) {
-            let shown: Vec<String> = members.iter().map(|m| self.show_ty(&m.ty)).collect();
-            let at = members.first().map_or(0, |m| m.span.start);
-            self.error(at, format!("branches have different types: {} (cast one explicitly)", listed(shown)));
+            self.branches_differ(members, &concrete);
             return None;
         }
         // An integer among floats is said at the integer, as an operand is
@@ -3441,24 +3479,7 @@ impl<'a> Checker<'a> {
         let bases: Vec<TyId> = concrete.iter().map(|&ty| self.program.types.base(ty)).collect();
         let agreed = bases.iter().copied().find(|&candidate| bases.iter().all(|&ty| self.types().widens(ty, candidate)));
         let Some(agreed) = agreed else {
-            let shown: Vec<String> = concrete.iter().map(|&ty| self.show(ty)).collect();
-            let at = members.iter().find(|m| matches!(m.ty, Ty::Is(_))).map_or(0, |m| m.span.start);
-            let numbers = bases.iter().all(|&ty| self.types().is_number(ty));
-            // (an array pointer or a slice cannot be cast: the fix is to
-            // say what the value is)
-            let uncast = concrete.iter().any(|&ty| self.types().holds_slice(ty) || self.types().pointed_len(ty).is_some());
-            if uncast {
-                self.error(
-                    at,
-                    format!(
-                        "branches have different types: {}: give the value its type, as in let v: T = ..., and each branch is checked against T",
-                        super::values::type_names(shown)
-                    ),
-                );
-                return None;
-            }
-            let fix = if numbers { "write a cast, as in x as T" } else { "cast one explicitly" };
-            self.error(at, format!("branches have different types: {} ({fix})", listed(shown)));
+            self.branches_differ(members, &concrete);
             return None;
         };
         // The value keeps the largest of the members' bounds

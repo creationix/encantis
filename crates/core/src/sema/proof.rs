@@ -247,8 +247,7 @@ impl<'a> Checker<'a> {
             self.holds_at_most(held, most);
         }
         if let Some(most) = self.state.as_ref().and_then(|state| state.facts.most(held)) {
-            let own = self.types().bound(ty).map_or(u128::MAX, u128::from);
-            value.ty = Ty::Is(self.below(ty, Some(own.min(u128::from(most) + 1))));
+            value.ty = Ty::Is(self.at_most_in(ty, most));
         }
         value
     }
@@ -801,19 +800,35 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether a type is one that has a name of its own.
+    fn is_named(&self, ty: TyId) -> bool {
+        matches!(self.types().written(ty), TyKind::Named { .. })
+    }
+
     /// The type agreed on with the bound that one member has in it.
     pub(super) fn own_bound(&mut self, agreed: TyId, ty: TyId, site: &Expr) -> TyId {
         match self.bound_of(ty, Some(site)) {
+            _ if agreed == ty && self.is_named(ty) => ty,
             Some(bound) if self.width(agreed).is_some() => self.below(agreed, Some(bound)),
             _ => agreed,
         }
     }
 
-    /// The type of a value with the range each number of a literal has:
-    /// what a `let` that writes no type is said to hold.
+    /// The type of a value with the range each number of a literal has,
+    /// and each register of a variable: what a `let` that writes no type is
+    /// said to hold, and what is given to a type that is written.
     pub(super) fn with_ranges(&mut self, value: &Expr) -> TyId {
         let ty = value.ty();
         match &value.kind {
+            ExprKind::Local(..) | ExprKind::Part { .. } if self.width(ty).is_none() => {
+                let Some(values) = self.values_read(value) else { return ty };
+                let state = self.state.as_ref();
+                let most: Vec<Option<u64>> = values.map(|held| state?.facts.most(held?)).collect();
+                if most.iter().all(Option::is_none) {
+                    return ty;
+                }
+                self.with_most(ty, &mut most.into_iter())
+            }
             ExprKind::Repeat(element, n) => {
                 let elem = self.with_ranges(element);
                 self.program.types.array(*n, elem)
@@ -828,6 +843,63 @@ impl<'a> Checker<'a> {
             },
             _ if self.width(ty).is_some() => self.own_bound(ty, ty, value),
             _ => ty,
+        }
+    }
+
+    /// The type `ty` of a value with the ranges it was read with: a
+    /// variable of several registers, or a part of one, has the range that
+    /// each of them has, as one of one register has where it is read.
+    pub(super) fn type_read(&mut self, ty: TyId, value: Option<&Expr>) -> TyId {
+        match value {
+            Some(value) if matches!(value.kind, ExprKind::Local(..) | ExprKind::Part { .. }) && self.is_compound(ty) => {
+                self.with_ranges(value)
+            }
+            _ => ty,
+        }
+    }
+
+    /// The type of a value that is one of `ty` and at most `most`: the
+    /// type itself, and its name, where that says no more than it does.
+    fn at_most_in(&mut self, ty: TyId, most: u64) -> TyId {
+        match self.types().bound(ty) {
+            Some(own) if own <= most.saturating_add(1) => ty,
+            _ => self.below(ty, Some(u128::from(most) + 1)),
+        }
+    }
+
+    /// A type with the range that each register of a value of it has, given
+    /// what each is at most. A type with a name is what its name says, and
+    /// the elements of an array have one range, the largest of theirs.
+    fn with_most(&mut self, ty: TyId, most: &mut impl Iterator<Item = Option<u64>>) -> TyId {
+        let count = self.types().count(ty) as usize;
+        if self.is_named(ty) {
+            most.take(count).for_each(drop);
+            return ty;
+        }
+        match self.types().kind(ty).clone() {
+            TyKind::Tuple(fields) => {
+                let fields = fields.into_iter().map(|field| Field { ty: self.with_most(field.ty, most), name: field.name }).collect();
+                self.program.types.tuple(fields)
+            }
+            TyKind::Array { len, elem } => {
+                let each = self.types().count(elem) as usize;
+                let mut joined: Vec<Option<u64>> = most.take(each).collect();
+                for _ in 1..len {
+                    for (register, one) in joined.iter_mut().zip(most.take(each)) {
+                        *register = register.zip(one).map(|(a, b)| a.max(b));
+                    }
+                }
+                let elem = if len == 0 { elem } else { self.with_most(elem, &mut joined.into_iter()) };
+                self.program.types.array(len, elem)
+            }
+            _ if self.width(ty).is_some() => match most.next().flatten() {
+                Some(most) => self.at_most_in(ty, most),
+                None => ty,
+            },
+            _ => {
+                most.take(count).for_each(drop);
+                ty
+            }
         }
     }
 
@@ -1010,8 +1082,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Gives the value of an operator the range its operands give it. A
-    /// number that is known is a constant, which is its own range.
+    /// Gives the value of an operator the range its operands give it, a
+    /// number that is known too: what is made with it has the type.
     pub(super) fn ranged(&mut self, op: BinOp, mut value: Expr, a: &Operand, b: &Operand) -> Expr {
         let Ty::Is(ty) = value.ty else { return value };
         if matches!(value.kind, ExprKind::Compare(..)) {
@@ -1020,11 +1092,8 @@ impl<'a> Checker<'a> {
             return value;
         }
         let Some(width) = self.width(ty) else { return value };
-        // (a number that is known and written out as it stands, what is
-        // computed with a size or with the length of a receiver that is
-        // computed, has the range its operands give it, as any value has)
         let computed = match &value.kind {
-            ExprKind::Binary(..) => true,
+            ExprKind::Binary(..) | ExprKind::Const(_) => true,
             ExprKind::Known { of, .. } => matches!(of.kind, ExprKind::Binary(..)),
             _ => false,
         };
@@ -1089,24 +1158,35 @@ impl<'a> Checker<'a> {
     }
 
     /// The type that numbers agree on, with the largest of their bounds
-    /// (reference, Ranged Integers: joins). Where that is all of the type,
-    /// it is the type.
+    /// (reference, Ranged Integers: joins). It is the type of the first
+    /// member that holds a value of each other's, with its name, where
+    /// they all have that type or the bound is the one it has.
     pub(super) fn with_bounds<'m>(&mut self, agreed: TyId, members: impl Iterator<Item = (TyId, Option<&'m Expr>)>) -> TyId {
         let Some(width) = self.width(agreed) else { return agreed };
+        let members: Vec<_> = members.collect();
+        // (a literal has no type to hold the others)
+        let own = |ty: TyId| match self.types().written(ty) {
+            TyKind::Lit(_) => None,
+            _ => Some(self.types().bound(ty).map(u128::from).or(self.width(ty)).unwrap_or(width)),
+        };
+        let widest = members.iter().filter_map(|&(ty, _)| own(ty)).max();
+        let first = members.iter().map(|&(ty, _)| ty).find(|&ty| self.types().same(self.types().base(ty), agreed) && own(ty) == widest);
+        let first = first.unwrap_or(agreed);
+        if members.iter().all(|&(ty, _)| ty == first) && self.is_named(first) {
+            return first;
+        }
         let mut most = 0;
         for (ty, site) in members {
             match self.bound_of(ty, site) {
                 Some(bound) => most = most.max(bound),
                 None => return agreed,
             }
-            if most >= width {
-                return self.program.types.base(agreed);
-            }
         }
-        if most == 0 {
-            return agreed;
+        match own(first) {
+            Some(own) if own == most => first,
+            _ if most == 0 => agreed,
+            _ => self.below(agreed, Some(most)),
         }
-        self.below(agreed, Some(most))
     }
 }
 

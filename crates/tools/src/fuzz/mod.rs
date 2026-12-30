@@ -468,30 +468,6 @@ fn def_named_above(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)], s
     theirs.iter().all(|e| ours.contains(e)) && only_ours.peek().is_some() && only_ours.all(|e| below(&e))
 }
 
-/// A message without the ranges of its types: `u32` for `u32#8`.
-fn without_ranges(message: &str) -> String {
-    let mut out = String::new();
-    let mut chars = message.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '#' && chars.peek().is_some_and(char::is_ascii_digit) && out.chars().last().is_some_and(|p| p.is_ascii_digit()) {
-            while chars.peek().is_some_and(char::is_ascii_digit) {
-                chars.next();
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// Whether a message is about what lies in memory: an address, a slice,
-/// an index or a range of one.
-fn of_memory(message: &str) -> bool {
-    message.contains('*')
-        || message.contains("[]")
-        || ["index", "bounds", "slice", "pointer", "range"].iter().any(|word| message.contains(word))
-}
-
 /// Whether a def's value calls something as a method: `(1.0:f32).abs()`.
 fn def_calls_method(source: &str) -> bool {
     source.lines().filter(|line| line.trim_start().starts_with("def ")).any(|line| {
@@ -659,15 +635,6 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         }
         if said_again(&ours.errors, &theirs.errors, source) {
             return Verdict::Skip("on purpose: an error in a def's value is said once");
-        }
-        // The TypeScript compiler shows the range of a value held in
-        // registers (a typed constant in a tuple, what the branches of an
-        // `if` agree on), and checks against it: not all of those are
-        // computed here. What is said of memory is compared, ranges and all
-        let ranged: Vec<&String> =
-            ours.errors.iter().chain(&theirs.errors).map(|(m, _, _)| m).filter(|m| without_ranges(m) != **m).collect();
-        if !ranged.is_empty() && !ranged.iter().any(|m| of_memory(m)) {
-            return Verdict::Skip("until the ranges of values in registers: what is said of a ranged integer");
         }
         let detail = format!("rust:\n{}ts:\n{}", listed(&ours.errors), listed(&theirs.errors));
         // The first error that is another one, or at another place

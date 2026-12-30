@@ -4316,6 +4316,193 @@ runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if 
 runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
+## The range a value has where it is converted, joined and given on
+
+A number that is known is its own range: a constant computed of typed constants, an element or a part of a literal of them, and what `min` or `max` gives of them. So nothing is masked where one is converted to a narrower type. The `abs` of an unsigned number is the number, with its range.
+
+```ents
+func a() -> u8 {
+  let v = 2:u32 % 7
+  return v to u8
+}
+func b() -> u16 => [1:u32, 1:u32][1] to u16
+func c() -> u16 => ([1:u32, 1:u32][1] to u16).min(0)
+func d(i: u32) -> u8 => abs(i % 100) to u8
+func e() -> u8 => [200:u32][0] to u8
+test "each is its number" {
+  assert a() == 2 && b() == 1 && c() == 0 && d(250) == 50 && e() == 200
+}
+```
+
+```ents
+func a() -> u8 {
+  let v = 2:u32 % 7
+  return v as u8
+}
+func b() -> u16 => 1
+func d(i: u32) -> u8 => (i % 100) as u8
+```
+
+```ents same-wasm
+func a() -> u8 {
+  let v = 2:u32 % 7
+  return v to u8
+}
+func b() -> u16 => [1:u32, 1:u32][1] to u16
+func d(i: u32) -> u8 => abs(i % 100) to u8
+```
+
+A variable of several registers has the range that each of them has where it is read: given to a type with ranges, given on, and among the members of a set.
+
+```ents
+data buf = mut [1:u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+func take(p: (u32#3, u32)) -> u8 => buf[p.0]
+func pair(p: [2]u32#4) -> u8 => buf[p[0]] + buf[p[1]]
+func a(x: u32) -> u8 {
+  let d = (x % 3, x)
+  let e = d
+  return take(e) + take(d)
+}
+func b(x: u32, y: u32) -> u8 {
+  let d = [x & 3, y & 1]
+  return pair(d)
+}
+func c(x: u32, y: u32) -> u8 {
+  let d = (x, y)
+  return 0 when d.0 >= 3
+  return take(d)
+}
+func e(x: u32, y: u32, far: bool) -> u8 {
+  let d = ((x % 3, y), 1:u8)
+  return take(if far { d.0 } else { (1, y) })
+}
+test "each part is in its range" {
+  assert a(5) == 6 && b(7, 3) == 6 && c(2, 1) == 3 && c(3, 1) == 0
+  assert e(4, 9, true) == 2 && e(5, 9, true) == 3 && e(5, 9, false) == 2
+}
+```
+
+```ents
+func take(p: (u32#3, u32)) -> u32 => p.0
+func c(x: u32, y: u32) -> u32 {
+  let d = (x, y)
+  let e = take(d)
+  return 0 when d.0 >= 3
+  d.0 += 1
+  return take(d) + e
+}
+```
+
+```errors
+argument 1: cannot assign (u32, u32) to (u32#3, u32)
+argument 1: cannot assign (u32, u32) to (u32#3, u32)
+```
+
+A type with a name says what its parts are, and keeps its name where nothing more is known of the value.
+
+```ents
+type P = (a: u32#12, b: u32)
+type B = u32#12
+func a(p: P, q: (a: B, b: u32), z: B, y: B) -> u32 {
+  let a: bool = p
+  let b: bool = p.a
+  let c: bool = q
+  let d: bool = q.a
+  let f = q
+  let g: bool = f
+  if z < 5 { let h: bool = z }
+  if z < 14 { let h: bool = z }
+  z = 3
+  let i: bool = z
+  z = y
+  let j: bool = z
+  let k: bool = (if z == y { z } else { 3 })
+  return 0
+}
+```
+
+```errors
+cannot assign P to bool
+cannot assign u32#12 to bool
+cannot assign (a: B, b: u32) to bool
+cannot assign B to bool
+cannot assign (a: u32#12, b: u32) to bool
+cannot assign u32#5 to bool
+cannot assign B to bool
+cannot assign B to bool
+cannot assign B to bool
+cannot assign B to bool
+```
+
+## A member of a set meets the place as what it is
+
+The members of a set agree on a type, and the set is then given to its place. Each member is converted to the place from its own type, whatever it agreed on, so the one that does not fit is the one that is refused.
+
+```ents
+global g: [4]u8 = [4:u8, 1, 1, 1:i32]
+func a(j: u32, c: u32) -> u32 {
+  let v = (0:u16, 0:u32)
+  for i in 4 {
+    v = if c == 1 { (i, 1) } elif c == 2 { (i, i) } else { (j, 1) }
+  }
+  return v.0
+}
+func b(a: u8, b: i32, c: bool) -> u8 {
+  let x: (u8, u8) = if c { (a, 1) } else { (1, b) }
+  let y: [2]u8 = [a, b]
+  return x.0 + y[0]
+}
+```
+
+```errors
+cannot assign i32 to u8
+cannot assign u32 to u16
+cannot assign i32 to u8
+cannot assign i32 to u8
+cannot assign i32 to u8
+```
+
+A struct, a tuple or an array that is a value is no wider one, by a set or by its place. A range is no width: a part may be of the type there but for its range, which fits, and all of them may be of types that hold the same numbers, as a `u16` and a `u32#65536` do.
+
+```ents
+type P = (lo: u16, hi: u16)
+func p(w: u16) -> P => (w, w)
+func f(c: bool, w: u16) -> u32 {
+  let sum = 0:u32
+  for i in 4 {
+    let v: P = if c { p(w) } else { (lo: i, hi: 1) }
+    let k: [2]P = [p(w), (lo: i, hi: 1)]
+    sum += v.lo as u32 + k[1].lo as u32
+  }
+  let d = (lo: w % 3, hi: w)
+  let e: P = d
+  let l: P = if c { d } else { e }
+  return sum + e.lo as u32 + l.lo as u32
+}
+test "each is given as it is" {
+  assert f(true, 5) == 30 && f(false, 5) == 16
+}
+```
+
+```ents
+type P = (lo: u16, hi: u16)
+func f(c: bool, w: u16, x: u32) -> u32 {
+  for i in 4 {
+    let v: (lo: u32, hi: u16) = if c { P(w, w) } else { (lo: i, hi: 1) }
+  }
+  let u: P = if c { P(w, w) } else { (lo: x, hi: 1) }
+  let d = (lo: w % 3, hi: w)
+  let e: (lo: u32#4, hi: u16) = d
+  return u.lo as u32
+}
+```
+
+```errors
+cannot convert P to (lo: u32, hi: u16) implicitly: convert its fields
+cannot convert P to (lo: u32, hi: u16) implicitly: convert its fields
+cannot convert (lo: u16#3, hi: u16) to (lo: u32#4, hi: u16) implicitly: convert its fields
+```
+
 ## Proven indexes, run
 
 The same rules as tests that run.

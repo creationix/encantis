@@ -9293,4 +9293,70 @@ export func f() -> u32 => a.len + b.*[1] + c.*[0]
 a literal is constant: write `mut [1, 2]` for a *mut *[2]u8
 ```
 
+## The elements of a literal in memory agree first
+
+The elements of an array literal agree on one type before each goes to its place, in memory as in registers: a constant meets the type of the elements that have one, and not that of the place.
+
+```ents
+data a: *[2]u16 = [4:u8, 300]
+data b: *[2](u16, u8) = [(4:u8, 1), (300, 2)]
+data c: *[2][2]u16 = [[4:u8, 1], [300, 2]]
+data d: *[2]i64 = [4:u16, 3:i16]
+data e: *[2](n: []u8, v: u16) = [("a", 4:u8), ("b", 300)]
+func f(a: u8, b: i16, c: u16) {
+  let e1: *[2]u16 = &[300, a]
+  let e2: *[2]i64 = &[c, b]
+  let e3: []u16 = &[a, 300]
+}
+```
+
+```errors
+array elements must agree (widen 4:u8 or give this element a type): cannot assign int(300) to u8
+cannot assign int(300) to u8
+cannot assign int(300) to u8
+elements have different types: i16 and u16 (write a cast, as in x as T)
+cannot assign int(300) to u8
+array elements must agree (widen a or give this element a type): cannot assign int(300) to u8
+elements have different types: i16 and u16 (write a cast, as in x as T)
+array elements must agree (widen a or give this element a type): cannot assign int(300) to u8
+```
+
+```ents
+data a: *[2]u16 = [4:u8, 200]
+data b: *[2](u16, u8) = [(4:u16, 1), (300, 2:u8)]
+data c: *[2][2]u16 = [[4:u8; 2], [200, 2]]
+data d: *[2]i64 = [4:u8, 3:i16]
+data e: *[2](n: []u8, v: u32) = [(n: "a", v: 3:u16), (v: 60000, n: "bc")]
+data f: *[2]u8#4 = [3:u16, 2:u16]
+func g(x: u8, y: i16) -> i64 {
+  let p: *[2]i64 = &[x, y]
+  return p[0] + p[1]
+}
+test "each goes to its place from there" {
+  assert a[1] == 200 && b[1].0 == 300 && c[0][1] == 4 && c[1][0] == 200 && d[1] == 3
+  assert e[0].v == 3 && e[1].v == 60000 && e[1].n.len == 2 && f[0] == 3
+  assert g(255, -1) == 254
+}
+```
+
+A type that they agree on and that does not fit the place is said once, where the literal starts, and in a row of another literal at each element that does not fit. Where every element fits by its own type or by its value, the type they agree on says nothing.
+
+```ents
+data a: *[3]u8 = [4:u8, 1, 1:i32]
+data b: []u8 = [1:i32, 4, 2:i32]
+func f(b: i32) {
+  let p: *[2]u8 = &[1, b]
+  let q: *[2][2]u8 = &[[1:u8, 2:u8], [b, b]]
+  let r: *[2]u8 = &[4:u8, 1:u16]
+}
+```
+
+```errors
+cannot assign i32 to u8
+cannot assign i32 to u8
+cannot assign i32 to u8
+cannot assign i32 to u8
+cannot assign i32 to u8
+```
+
 <!-- spec:end -->

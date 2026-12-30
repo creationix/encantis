@@ -914,6 +914,8 @@ impl<'a> Checker<'a> {
         match &ast.expr(self.ungrouped(e)).kind {
             ast::ExprKind::Array(elements) => {
                 let around = self.laid_in.replace(shown);
+                let around_noting = (std::mem::replace(&mut self.noting_own, true), std::mem::take(&mut self.noted_other));
+                let numbers = self.types().is_number(elem) && !elements.iter().any(|&element| self.string_bytes(element).is_some());
                 // An element that is a value by itself (a constructor, a
                 // call) is read before a literal meets the element type:
                 // what each lays out is laid out in that order, and what
@@ -926,22 +928,42 @@ impl<'a> Checker<'a> {
                     )
                 };
                 let mut told = vec![self.told()];
-                let parts = self.each_element(elements, |checker, element| {
-                    let parts = checker.laid_element(element, elem);
-                    told.push(checker.told());
-                    parts
-                });
+                let mut agreed = true;
+                let parts: Vec<Vec<Expr>> = if numbers {
+                    let row = around.is_some();
+                    let parts = self.laid_numbers(elements, span, elem, row, prefix);
+                    agreed = parts.is_some();
+                    parts.into_iter().flatten().map(|part| vec![part]).collect()
+                } else {
+                    self.each_element(elements, |checker, element| {
+                        let parts = checker.laid_element(element, elem);
+                        told.push(checker.told());
+                        parts
+                    })
+                };
                 let (literals, others): (Vec<usize>, Vec<usize>) = (0..elements.len()).partition(|&i| written(self, elements[i]));
-                if literals.first().zip(others.last()).is_some_and(|(literal, other)| literal < other) {
+                if !numbers && literals.first().zip(others.last()).is_some_and(|(literal, other)| literal < other) {
                     self.told_in(&told, others.into_iter().chain(literals));
                 }
                 let parts: Vec<Expr> = parts.into_iter().flatten().collect();
                 self.laid_in = around;
-                if parts.iter().any(Expr::is_error) {
+                let refused = parts.iter().any(Expr::is_error);
+                // (what all have the type of their places agrees)
+                if !refused && !numbers && self.noted_other {
+                    agreed = self.elements_agree(&parts, elem);
+                }
+                (self.noting_own, self.noted_other) = (around_noting.0, around_noting.1 || self.noted_other);
+                if refused {
                     return Expr::error(span);
                 }
-                if parts.len() as u64 != len as u64 {
-                    return count(self, parts.len() as u64);
+                // (where the elements do not agree, their number is another
+                // mistake)
+                let written = if numbers { elements.len() } else { parts.len() };
+                if written as u64 != len as u64 {
+                    return count(self, written as u64);
+                }
+                if !agreed {
+                    return Expr::error(span);
                 }
                 Expr { kind: ExprKind::Tuple { literal: Some(vec![None; parts.len()]), parts, order: None }, ty: is(want), span }
             }
@@ -1027,6 +1049,66 @@ impl<'a> Checker<'a> {
         self.placing -= 1;
         self.agreeing -= 1;
         parts
+    }
+
+    /// The elements of a literal at `span`, an array of numbers that is
+    /// laid out. They agree on a type, as those of any array do
+    /// (reference, Implicit Widening), and each is then given to its place.
+    /// A type that does not fit is said once, of the literal, and in a
+    /// `row` of another literal of each element that does not fit. None
+    /// where they do not agree.
+    fn laid_numbers(&mut self, elements: &[ExprId], span: Span, elem: TyId, row: bool, prefix: &str) -> Option<Vec<Expr>> {
+        self.laying += 1;
+        self.agreeing += 1;
+        self.placing += 1;
+        let mut met: Vec<bool> = Vec::with_capacity(elements.len());
+        let mut parts = self.each_element(elements, |checker, element| {
+            let value = checker.read_for(element, elem, "");
+            met.push(value.is_err());
+            value.unwrap_or_else(|given| given)
+        });
+        let refused = parts.iter().any(Expr::is_error);
+        // (literals of one kind have nothing to agree on. What is no number,
+        // and a float literal beside an integer that has a type, is refused
+        // by its place)
+        let of_kind = |int: bool| {
+            let of = move |part: &Expr| matches!(&part.ty, Ty::Lit(set) if set.is_int() == int);
+            (parts.iter().any(of), parts.iter().all(of))
+        };
+        let ((_, ints), (float, floats)) = (of_kind(true), of_kind(false));
+        let typed = |part: &Expr| matches!(part.ty, Ty::Is(ty) if self.types().is_int(ty));
+        let number = |part: &Expr| match part.ty {
+            Ty::Is(ty) => self.types().is_number(ty),
+            Ty::Lit(_) => true,
+        };
+        let by_place = ints || floats || (float && parts.iter().any(typed)) || !parts.iter().all(number);
+        let agrees = !refused && !by_place;
+        let agreed = agrees.then(|| {
+            let mut members: Vec<&mut Expr> = parts.iter_mut().collect();
+            self.agree(&mut members, super::values::Set::Elements, None)
+        });
+        if agreed == Some(None) {
+            self.placing -= 1;
+            self.agreeing -= 1;
+            self.laying -= 1;
+            return None;
+        }
+        let said = self.diagnostics.len();
+        let mut given = Vec::with_capacity(parts.len());
+        for ((part, &element), met) in parts.into_iter().zip(elements).zip(met) {
+            let part = if met || part.is_error() { part } else { self.meet_place(element, part, elem, "") };
+            self.saw(element, &part);
+            given.push(part);
+        }
+        if let (Some(Some(agreed)), true, false) = (agreed, given.iter().any(Expr::is_error), row) {
+            self.diagnostics.truncate(said);
+            let (from, to) = (self.show_ty(&agreed), self.show(elem));
+            self.error(span.start, format!("{prefix}cannot assign {from} to {to}"));
+        }
+        self.placing -= 1;
+        self.agreeing -= 1;
+        self.laying -= 1;
+        Some(given)
     }
 
     fn laid_member(&mut self, element: ExprId, elem: TyId) -> Vec<Expr> {
@@ -1171,6 +1253,7 @@ impl<'a> Checker<'a> {
             let said = self.diagnostics.len();
             let value = self.infer(literal);
             let value = self.defaulted(value, Taken::Nothing);
+            let value = self.unranged(value);
             self.diagnostics.truncate(said);
             match value.ty {
                 Ty::Is(ty) if !value.is_error() => Some(match *self.types().kind(ty) {

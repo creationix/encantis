@@ -485,6 +485,13 @@ pub(super) struct Checker<'a> {
     /// The ranged type an array literal gave an element that is a number
     /// with no type, by where the number is
     pub met_first: HashMap<Span, TyId>,
+    /// The type of its own that a member of a set had, or a part of one,
+    /// before it was given the one that the set agreed on, by where it is
+    pub own_types: HashMap<Span, TyId>,
+    /// Whether what is given a type is given it by a set
+    pub noting_own: bool,
+    /// Whether one of those was given another type than its own
+    pub noted_other: bool,
     /// The lengths read of a fill of a constant number, which is not
     /// written: the fill counts for nothing
     pub measured: HashSet<u32>,
@@ -774,6 +781,9 @@ impl<'a> Checker<'a> {
             laid_ranged: None,
             cast_as: None,
             met_first: HashMap::new(),
+            own_types: HashMap::new(),
+            noting_own: false,
+            noted_other: false,
             measured: HashSet::new(),
             measuring: false,
             registers: Registers::default(),

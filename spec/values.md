@@ -14284,4 +14284,26 @@ array length must be a compile-time constant
 array length must be a compile-time constant
 ```
 
+## The length of a global in a tuple of constants
+
+The length of a global is a constant in a function, so a part picked of a tuple written out with one is a number, and what is computed with it is too: it is folded, and does not wrap. The released compiler computes it where the program runs (#884).
+
+```ents known-bug=#884
+global g = (1, (2, [1:u8, 2]))
+export func f() -> u32 {
+  let v = [10:u32, 20, 30, 40]
+  return v[(g.1.1.len, 6).0 | 1]
+}
+test "element 3" { assert f() == 40 }
+```
+
+```ents known-bug=#884
+global g = [1:u8, 2]
+func f() -> u8 => (g.len, 8:u8).1 * 255
+```
+
+```errors
+2040 does not fit u8: a constant does not wrap. To wrap, write 248:u8
+```
+
 <!-- spec:end -->
