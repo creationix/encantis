@@ -289,27 +289,11 @@ fn float_operations(text: &str) -> usize {
     text.lines().map(str::trim).filter(|line| (line.starts_with("f32.") || line.starts_with("f64.")) && !line.contains(".const ")).count()
 }
 
-/// How many 64-bit constants a module cuts to 32 bits where it runs: the
-/// count of a shift written with a wider type.
-fn narrowed(text: &str) -> usize {
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    lines.windows(2).filter(|w| w[0].starts_with("i64.const ") && w[1].starts_with("i32.wrap_i64")).count()
-}
-
 /// How many `f32` constants a module widens to an `f64` where it runs: a
 /// literal that a set gave its type, met by a wider float.
 fn promoted(text: &str) -> usize {
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     lines.windows(2).filter(|w| w[0].starts_with("f32.const ") && w[1].starts_with("f64.promote_f32")).count()
-}
-
-/// How many bools that are known a module converts to a float where it runs.
-fn floated_bools(text: &str) -> usize {
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    lines
-        .windows(2)
-        .filter(|w| matches!(w[0], "i32.const 0" | "i32.const 1") && matches!(w[1], "f32.convert_i32_u" | "f64.convert_i32_u"))
-        .count()
 }
 
 /// A module's text without the instructions that cut an integer to 8 or 16
@@ -521,32 +505,16 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if counts_bool(source) && !other_results {
             return Verdict::Skip("on purpose: a constant converted to another type is one constant (a bool written as a number)");
         }
-        // (and so is a shift's count of 64 bits, which the TypeScript
-        // compiler cuts to the shift's width where the program runs)
-        if narrowed(&b) > narrowed(&a) && !other_results {
-            return Verdict::Skip("on purpose: a constant converted to another type is one constant (a count of 64 bits)");
-        }
         // (and a literal that a set gave an `f32`, which the TypeScript
         // compiler widens where the program runs)
         if promoted(&b) > promoted(&a) && !other_results {
             return Verdict::Skip("on purpose: a constant converted to another type is one constant (a literal typed by a set)");
-        }
-        // A bool written as a float is converted where the program runs,
-        // also where it is a part of a literal (a decision): there the
-        // TypeScript compiler writes the float
-        if floated_bools(&a) > floated_bools(&b) && !other_results {
-            return Verdict::Skip("on purpose: a bool written as a float is converted where the program runs");
         }
         // A def is the number its value comes to (a decision): the
         // TypeScript compiler writes a float operation out where a builtin
         // in the def's value is called as a method
         if def_calls_method(source) && float_operations(&b) > float_operations(&a) && !other_results {
             return Verdict::Skip("on purpose: a def is the number it comes to");
-        }
-        // A memory exported under the empty name is exported, as a function
-        // or a global is (a decision): the TypeScript compiler leaves it out
-        if source.contains("export \"\" memory") && !other_results {
-            return Verdict::Skip("on purpose: a memory exported under the empty name is exported");
         }
         // The TypeScript compiler leaves out the cut of a value to 8 or 16
         // bits where it proves the value in range (crates/tools/differs.txt)

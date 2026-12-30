@@ -5826,3 +5826,76 @@ export func f() -> f64 => (if true { true } else { false }) to f64
 export func f() -> f64 => (1:u32 < 2:u32) to f64
 --- vn-r7-c12
 export func f() -> f64 => (!false) to f64
+--- y-bool-u8-i16
+export func f(v: u8) -> i16 => v to i16
+--- y-bool-u8-i16-as
+export func f(v: u8) -> i16 => v as i16
+--- y-bool-u8-i8
+export func f(v: u8) -> i8 => v to i8
+--- y-bool-u16-i16
+export func f(v: u16) -> i16 => v as i16
+--- y-bool-u8-i16-lt
+export func f(v: u8, w: i16) -> bool => (v to i16) < w
+--- y-bool-b-i8-lt
+export func f(v: bool, w: i8) -> bool => (v to i8) < w
+--- y-bool-b-i8-as
+export func f(v: bool) -> i8 => v as i8
+--- y-bool-b-i8-max
+export func f(v: bool) -> i8 => max(7:i8, v as i8)
+--- y-bool-b-i8-abs
+export func f(v: bool) -> i8 => abs(v to i8)
+--- y-bool-b-i8-i64
+export func f(v: bool) -> i64 => (v to i8) to i64
+--- y-bool-b-i16-i64
+export func f(v: bool) -> i64 => (v to i16) to i64
+--- y-bool-b-f32
+export func f(v: bool) -> f32 => v to f32
+--- y-bool-t-f32-add
+export func f() -> f32 => (true to f32) + 1.0
+--- y-bool-t-f64-abs
+export func f() -> f64 => abs(true to f64)
+--- y-bool-t-f64-def
+def k = true to f64
+export func f() -> f64 => k + k
+--- y-bool-t-f64-global
+global g: f64 = (true to f64) + 1.0
+export func f() -> f64 => g
+--- y-bool-t-f64-min
+export func f() -> f64 => min(true to f64, 2.0)
+--- y-bool-t-and-f64
+export func f() -> f64 => (true & false) to f64
+--- y-bool-t-cmp-f64
+export func f() -> f64 => (1 < 2) to f64
+--- y-bool-t-def-bool
+def t = true
+export func f() -> f32 => t to f32
+--- y-bool-t-as-f64
+export func f() -> f64 => true as f64
+--- z-memory-empty-name
+export "" memory 1
+export func f() {}
+--- z-shift-count-wide
+export func rotated(a: u32) -> u32 => a >>> 7:u64
+export func shifted(a: u32) -> u32 => a << 3:u64
+export func right(a: i32) -> i32 => a >> 2:i64
+export func left(a: u32) -> u32 => a <<< 9:i64
+--- z-bool-of-array-float
+export func f() -> f64 => [true, false][1] to f64
+--- z-bool-of-fill-float
+export func f() -> f32 => [true; 3][2] to f32
+--- z-bool-of-tuple-neg
+export func f() -> f64 => -((true, 1:i16).0 to f64)
+--- z-bool-of-array-neg
+export func f() -> f64 => -([true][0] to f64)
+--- z-bool-of-array-abs
+export func f() -> f64 => abs([(true, 2:u8)][0].0 to f64)
+--- z-bool-of-array-global
+global g: f64 = [true][0] to f64
+export func f() -> f64 => g
+--- z-bool-of-array-def
+def k = [true][0] to f64
+export func f() -> f64 => k
+--- z-none-method
+func twice(n: u32) -> u32 => n * 2
+export func h() -> u32 => none.twice()
+export func k() -> u32 => twice(none)

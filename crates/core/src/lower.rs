@@ -2112,8 +2112,8 @@ impl<'a> FuncLower<'a> {
         let from_signed = matches!(types.int(from), Some((_, true)));
         let to_signed = matches!(types.int(to), Some((_, true)));
         let to_narrow = narrow(self.program, to);
-        // (a bool is 0 or 1, and is cut as an unsigned integer of 8 bits is)
-        let from_bits = types.int(from).map_or(if from == TyId::BOOL { 8 } else { 32 }, |(bits, _)| bits);
+        // (a bool is 0 or 1: an unsigned integer of one bit)
+        let from_bits = types.int(from).map_or(if from == TyId::BOOL { 1 } else { 32 }, |(bits, _)| bits);
         let to_bits = types.int(to).map_or(32, |(bits, _)| bits);
         use ValType::*;
         match how {
@@ -2163,6 +2163,15 @@ impl<'a> FuncLower<'a> {
                 (I64, I64) | (F32, F32) | (F64, F64) => (self.kept(a), true),
                 (F32, F64) => (Instr::op1(Op::F64PromoteF32, self.kept(a)), true),
                 (F64, F32) => (Instr::op1(Op::F32DemoteF64, self.kept(a)), true),
+                // A bool that is written as its constant is the constant
+                // of the float, also where the checker has no constant for
+                // it: an element picked from an array of them
+                (I32, F32 | F64) if from == TyId::BOOL => match (self.kept(a), to_vt) {
+                    (Instr::I32Const(known @ (0 | 1)), F32) => (Instr::F32Const(known as f32), true),
+                    (Instr::I32Const(known @ (0 | 1)), _) => (Instr::F64Const(known as f64), true),
+                    (value, F32) => (Instr::op1(Op::F32ConvertI32U, value), true),
+                    (value, _) => (Instr::op1(Op::F64ConvertI32U, value), true),
+                },
                 (I32, F32) => (Instr::op1(if from_signed { Op::F32ConvertI32S } else { Op::F32ConvertI32U }, self.kept(a)), true),
                 (I32, F64) => (Instr::op1(if from_signed { Op::F64ConvertI32S } else { Op::F64ConvertI32U }, self.kept(a)), true),
                 (I64, F32) => (Instr::op1(if from_signed { Op::F32ConvertI64S } else { Op::F32ConvertI64U }, self.kept(a)), true),
