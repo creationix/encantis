@@ -1,5 +1,7 @@
 # Cases whose module is other bytes than the TypeScript compiler writes for it,
-# and why: a decision (docs/design/ts-isms.md), or a milestone still to come.
+# and why: a decision (docs/design/ts-isms.md, docs/design/rust-compiler.md), or a
+# milestone still to come.
 # A case is named by its key (its file and a hash of its source), a tab, and why.
 spec/checks.md 8155a93bca2563cc	ts-isms 1: a chain of 200 elifs is ifs in elses, with no flat form
 learn/wasm.md e6be185deab42405	until milestone 4: a range proof takes away the mask of an `as u8`
+spec/scalars.md 3f720d3fb29443d0	a decision (docs/design/rust-compiler.md): a bool is 0 or 1 wherever it is a number, so what an operator gives of one given an i8 is not extended (#896)
