@@ -490,6 +490,10 @@ impl<'c, 'a> Scan<'c, 'a> {
     /// Where to put what is written at a place from which control can go
     /// on as `after` says: nowhere, where that is no later pass.
     fn out_at(&mut self, after: Reach) -> Option<&mut Written> {
+        #[cfg(test)]
+        if tests::BLIND.get() {
+            return None;
+        }
         let after = if self.all || after & BACK != 0 { BACK } else { after };
         (after != NOWHERE).then(|| self.out.entry(after).or_default())
     }
@@ -1499,5 +1503,94 @@ impl<'a> Checker<'a> {
         }
         let part = any.unwrap_or((first, types.count(ty) as u32));
         (Reached::Variable, counted.then_some(part))
+    }
+}
+
+/// What the scan leaves out is found where it matters. Nothing but these
+/// tests shows that: of a right scan nothing is ever found.
+#[cfg(test)]
+mod tests {
+    use crate::{compile, Options};
+    use std::cell::Cell;
+
+    thread_local! {
+        /// The scan is wrong on purpose: it says that nothing is written
+        pub static BLIND: Cell<bool> = const { Cell::new(false) };
+    }
+
+    const UNSEEN: &str = "this statement writes what the compiler did not see it write: a mistake of the compiler's, not of the program";
+
+    /// What is said of a function `f`, by the scan as it is and by one
+    /// that sees nothing.
+    fn said(f: &str) -> [Vec<String>; 2] {
+        let source = format!(
+            "export memory
+type P = (a: u32, b: u32)
+data buf = mut [0:u8; 12]
+data cur = mut (at: 3:u32)
+global seen: u32 = 0
+func keep(v: u8) {{ seen += v as u32 }}
+export {f}
+"
+        );
+        [false, true].map(|blind| {
+            BLIND.set(blind);
+            let compiled = compile(&source, Options::default());
+            BLIND.set(false);
+            assert_eq!(compiled.module.is_some(), compiled.diagnostics.is_empty(), "{f}");
+            compiled.diagnostics.into_iter().map(|d| d.message).collect()
+        })
+    }
+
+    /// Each reads past `buf` after a write: refused at the index where the
+    /// scan sees the write, and at the place that finds it out where the
+    /// scan does not.
+    fn found_out(functions: &[&str]) {
+        for f in functions {
+            let [seen, unseen] = said(f);
+            assert!(seen.len() == 1 && seen[0].starts_with("runtime index on *mut [12]u8 requires"), "{f}: {seen:?}");
+            assert_eq!(unseen, [UNSEEN], "{f}");
+        }
+    }
+
+    #[test]
+    fn a_pass_that_writes_is_found_out_where_the_next_one_starts() {
+        found_out(&[
+            "func f(x: u32) { assert x < 12  for i in 3 { keep(buf[x])  x += 2000 } }",
+            "func f(x: u32) { assert x < 12  loop { keep(buf[x])  x += 2000  break when x > 9000 } }",
+            "func f(x: u32) { assert x < 12  while seen < 9 { keep(buf[x])  x += 2000 } }",
+            "func f(x: u32) { assert x < 12  for i in 3 { keep(buf[x])  if i == 1 { x = 2000  continue }  x = 3 } }",
+            "func f(x: u32, c: bool) { let p = P(x, 1)  assert p.a < 12
+               for i in 3 { keep(buf[p.a])  p = P(2000, if c { continue } else { return }) } }",
+            "func f() { assert cur.at < 12  for i in 3 { keep(buf[cur.at])  cur.at = 2000 } }",
+            "func f(x: u32) -> *[3]u32 { assert x < 12  return &[(if buf[x] == 0 { x += 2000  1:u32 } else { 2 }); 3] }",
+        ]);
+    }
+
+    #[test]
+    fn a_write_before_a_call_is_found_out_at_the_call() {
+        found_out(&[
+            "func f(x: u32) { assert x < 12  func g() { keep(buf[x]) }  x = 2000  g() }",
+            "func f(x: u32) { assert x < 12  func g() { keep(buf[x])  x += 2000 }  g()  g() }",
+            "func f(x: u32) { assert x < 12  func g(n: u32) { keep(buf[x])  x = 2000  if n > 0 { g(n - 1) } }  g(2) }",
+        ]);
+    }
+
+    /// (Each is of a builtin: what a call of a function writes is held to
+    /// what the scan said where it is deferred.)
+    #[test]
+    fn a_write_before_a_block_is_left_is_found_out_where_its_deferred_call_runs() {
+        found_out(&[
+            "func f(x: u32) { assert x < 12  defer min(buf[x], 1)  x = 2000 }",
+            "func f(x: u32, c: bool) { assert x < 12  defer min(buf[x], 1)  if c { x = 2000  return }  seen = 1 }",
+            "func f(x: u32) { assert x < 12  do { defer min(buf[x], 1)  if x > 1 { x = 2000  break }  seen = 2 } }",
+            "func f() { assert cur.at < 12  defer min(buf[cur.at], 1)  cur.at = 2000 }",
+        ]);
+    }
+
+    /// A pass that writes nothing is what the scan said of it.
+    #[test]
+    fn a_pass_that_writes_nothing_is_proven_by_either() {
+        assert_eq!(said("func f(x: u32) { assert x < 12  for i in 3 { return when buf[x] == i } }"), [Vec::<String>::new(), Vec::new()]);
     }
 }

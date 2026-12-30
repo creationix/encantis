@@ -394,3 +394,52 @@ fn what_is_proven_here_alone_runs_right() {
         ]
     );
 }
+
+/// What a proof does not say is tested where the program runs. Each of
+/// these asks for more than there is, after something that ended what was
+/// known: a write of a global by a pattern, or on one of two paths, and a
+/// length that is one of two, of elements of two sizes.
+#[test]
+fn what_is_not_proven_traps() {
+    let source = concat!(
+        "data few = mut [0:u8; 12]\n",
+        "data dst = mut [0:u8; 12]\n",
+        "data words = mut [1:u64, 2, 3, 4]\n",
+        "global g: u32 = 9\n",
+        "global h: u32 = 0\n",
+        "func by_pattern(c: bool, s: []u8) {\n",
+        "  dst[..g] = (if c { (g, h) = (3, 1)  s } else { s })[..g]\n",
+        "}\n",
+        "func on_a_path(c: bool, s: []u8) {\n",
+        "  dst[..g] = (if c { s } else { g = 3  s })[..g]\n",
+        "}\n",
+        "func of_two(c: bool, a: []u64, b: []u8, p: [*]mut u64, q: [*]u64) {\n",
+        "  let k = a.len\n",
+        "  if c { k = b.len }\n",
+        "  p[..k] = q[..k]\n",
+        "}\n",
+        "test \"a pattern wrote the count\" { g = 9  by_pattern(true, few[..3]) }\n",
+        "test \"one path wrote the count\" { g = 9  on_a_path(false, few[..3]) }\n",
+        "test \"as many bytes as no address counts\" { of_two(true, words[..1], few.ptr[..0x20000001], words.ptr, words.ptr + 2) }\n",
+        "test \"as many as there are\" {\n",
+        "  g = 3\n",
+        "  by_pattern(true, few[..3])\n",
+        "  on_a_path(false, few[..3])\n",
+        "  of_two(true, words[..1], few[..2], words.ptr, words.ptr + 2)\n",
+        "  assert words[0] == 3 && words[1] == 4\n",
+        "}\n",
+    );
+    for options in [Options { tests: true, ..Options::default() }, Options { test_proofs: true, ..Options::default() }] {
+        let said = run_with(source, options);
+        let of_a_test = |line: &&String| line.starts_with("  FAIL") || line.starts_with("  pass");
+        assert_eq!(
+            said.iter().filter(of_a_test).collect::<Vec<_>>(),
+            [
+                "  FAIL: a pattern wrote the count",
+                "  FAIL: one path wrote the count",
+                "  FAIL: as many bytes as no address counts",
+                "  pass: as many as there are",
+            ]
+        );
+    }
+}

@@ -1921,8 +1921,7 @@ impl<'a> Checker<'a> {
             takes: Takes::default(),
             taken: None,
         });
-        let cx =
-            FuncCx { id, path, own: test_names(ast, &test.items, decl.span), test: Some(written), group: true, ..FuncCx::default() };
+        let cx = FuncCx { id, path, own: test_names(ast, &test.items, decl.span), test: Some(written), group: true, ..FuncCx::default() };
         self.enter(cx, TyId::UNIT);
         let mut said = false;
         let mut out = Vec::new();
@@ -2473,13 +2472,7 @@ impl<'a> Checker<'a> {
         let (name, result) = (info.name.clone(), info.result);
         let types = info.params.clone();
         self.begin_function(result);
-        self.cx = FuncCx {
-            id,
-            path: name.clone(),
-            own: own_names(self.ast, f, decl.span),
-            inline: f.inline,
-            ..FuncCx::default()
-        };
+        self.cx = FuncCx { id, path: name.clone(), own: own_names(self.ast, f, decl.span), inline: f.inline, ..FuncCx::default() };
         self.whole = decl.span;
         let (params, body) = self.signature_and_body(f, &types, result, decl.span);
         self.finish_range_hints();
@@ -2522,13 +2515,8 @@ impl<'a> Checker<'a> {
             takes: Takes::default(),
             taken: None,
         });
-        let cx = FuncCx {
-            id,
-            path: name.to_string(),
-            own: test_names(self.ast, &test.items, span),
-            test: Some(written),
-            ..FuncCx::default()
-        };
+        let cx =
+            FuncCx { id, path: name.to_string(), own: test_names(self.ast, &test.items, span), test: Some(written), ..FuncCx::default() };
         // The groups around it are set aside: it sees what they declare
         self.enter(cx, TyId::UNIT);
         self.scopes.push(Scope::default());
