@@ -1,4 +1,4 @@
-#!/usr/bin/env encantis run
+#!/usr/bin/env -S encantis run
 // Advent of Code 2023, day 1, part 1: on each line, the first and last digits
 // make a two-digit number; print the sum of those numbers.
 // Usage: encantis run day1.ents < input.txt

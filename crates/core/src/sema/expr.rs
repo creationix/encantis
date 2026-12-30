@@ -1157,7 +1157,7 @@ impl<'a> Checker<'a> {
             // function is: the type that reads it says so. (In a body a
             // global has its type, and the length of an array it holds is
             // a constant: `[g.len]u8`.)
-            Some(Symbol::Global(_)) if self.length_at.is_some() && self.declaring => {
+            Some(Symbol::Global(_)) if self.length_at.is_some() && (self.declaring || self.constant) => {
                 self.unsaid = true;
                 Expr::error(span)
             }
@@ -1995,8 +1995,9 @@ impl<'a> Checker<'a> {
                 let what = cast_named(shown(value.span.text(self.source)), "within", &shown_to);
                 let a_from = self.types().show_a(from);
                 self.error(span.start, format!("{what} on {a_from} is invalid: within takes a float to i32, u32, i64 or u64"));
-            } else if !scalar(from) && !scalar(to) && self.passes(from, to) {
-                // A value passes for the type it is already, by another name
+            } else if !scalar(from) && !scalar(to) && self.passes(self.types().base(from), to) {
+                // A value passes for the type it is already, by another
+                // name; a range is nothing in a register
                 let mut value = self.closed(value);
                 value.ty = is(to);
                 value.span = span;

@@ -163,6 +163,22 @@ test "a variant with a pointer" { both.s = Line(one, 1)  assert if let Line(end,
     })
   })
 
+  // (the length of what a local pointer points to is a constant, of what a
+  // global points to it is not, so that the read is checked)
+  test('is one for the length of what it points to, as an operand too', async () => {
+    expect(await failures({
+      'main.ents': `memory 1
+type Row = (cells: [4]u8, n: u32)
+global row: *Row
+test "alone" { assert row.cells.len == 4 }
+test "an operand" { assert max(row.cells.len, 0) == 4 }
+`,
+    })).toEqual({
+      alone: 'row at main.ents:4',
+      'an operand': 'row at main.ents:5',
+    })
+  })
+
   test('is not one once an earlier test has set it: the tests share one instance', async () => {
     const { ran, failed } = await runTestsOfFiles({
       'main.ents': `type Rng = (a: u32)

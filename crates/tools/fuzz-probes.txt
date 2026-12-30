@@ -7270,3 +7270,409 @@ func f(e: E, t: (E, u32)) -> u64 => (if let A = t.0 { 1.5:f64 } elif let B(n) = 
 func f(c: bool) -> u64 => (if c { 1.5:f64 }) within u64
 --- long-operand-t6
 func f(c: bool, x: f64) -> i16 => (x + 1.0) within i16
+--- vn-r1-a1
+type T = (x: u32, w: u32)
+func f(a: u32) -> u32 { let v: [2]T = [(a, w: a + 1), (w: 4, x: 3)]
+ return v[0].w }
+--- vn-r1-a2 on purpose: a second error that follows from the first is not said
+type T = (x: u32, w: u32)
+func f(a: u32) -> u32 { let v: [2]T = [(a, x: a), (w: 4, x: 3)]
+ return v[0].w }
+--- vn-r1-a3
+type T = (x: u32, w: u32)
+func f(c: bool, a: u32) -> T => if c { (a, x: a) } else { (1, 2) }
+--- vn-r1-a4
+type T = (x: u32, w: u32)
+func f(c: bool, t: T) { let v = if c { (9, w: 8) } else { t } }
+--- vn-r1-a5
+type T = (x: u32, w: u32)
+func f(c: bool, t: T) { let v = [(9, w: 8), t] }
+--- vn-r1-a6
+func f(c: bool) { let v = if c { (9, w: 8) } else { (1, w: 2) } }
+--- vn-r1-a7
+func f(c: bool) { let v = [(9, w: 8), (1, w: 2)] }
+--- vn-r1-a8
+func f(c: bool) { let v = [(9, w: 8), (x: 1, w: 2)] }
+--- vn-r1-a9
+func f(c: bool) { let v: [2](x: u8, w: u8) = [(9, w: 8), (1, 2)] }
+--- vn-r1-a10 on purpose: a second error that follows from the first is not said
+type T = (x: u32, w: u32)
+func f(c: bool) -> u32 { let v: [1]T = [(9, y: 8)]
+ return v[0].x }
+--- vn-r1-a11
+type T = (x: u32, w: u32, z: u8)
+func f(c: bool) -> u32 { let v: [2]T = [(9, z: 1, w: 8), (1, 2, z: 3)]
+ return v[0].x }
+--- vn-r1-a12 on purpose: a second error that follows from the first is not said
+type T = (x: u32, w: u32)
+func f(c: bool) -> u32 { let v: [1]T = [(w: 8, 9)]
+ return v[0].x }
+--- vn-r1-a13
+type T = (x: u32, w: u32)
+func take(t: T) -> u32 => t.w
+func f(c: bool, a: u32) -> u32 => (if c { (a, w: 1) } else { (w: 2, x: a) }).take()
+--- vn-r1-a14
+type T = (x: u32, w: u32)
+func take(t: T) -> u32 => t.w
+func f(c: bool, a: u32) -> u32 => (a, w: 1).take()
+--- vn-r1-a15
+type T = (x: u32, w: u32)
+func take(t: T) -> u32 => t.w
+func f(c: bool, a: u32) -> u32 => (a, w: 1).w
+--- vn-r1-a16
+type T = (x: u32, w: u32)
+func f(c: bool, a: u32) -> u32 { let v: (T, u8) = if c { ((a, w: 1), 2) } else { ((w: 2, x: a), 3) }
+ return v.0.w }
+--- vn-r1-a17 on purpose: a second error that follows from the first is not said
+type T = (x: u32, w: u32)
+func f(c: bool, a: u32) -> u32 { let v: [2]T = [(a, w: 1.5), (300, w: 2)]
+ return v[0].w }
+--- vn-r1-a19 on purpose: a second error that follows from the first is not said
+func f(c: bool, a: u32) -> u32 { let v: [2](u8, u32) = [(1, w: 1), (2, w: 2)]
+ return v[0].1 }
+--- vn-r1-a20 on purpose: a second error that follows from the first is not said
+type T = (x: u32, w: u32)
+func f(c: bool, a: u32) -> u32 { let v: [2]T = [(a, w: 1, x: 3), (300, w: 2)]
+ return v[0].w }
+--- vn-r2-b1
+type T = (x: u32, w: u32)
+func f(c: bool, a: u32) -> u32 { let v: T = if c { (a, x: a) } else { (1, 2) }
+ return v.w }
+--- vn-r2-b2 on purpose: a second error that follows from the first is not said
+type T = (x: u32, w: u32)
+func f(a: u32) -> u32 { let v: [2]T = [(x: 1, y: 2), (w: 4, x: 3)]
+ return v[0].w }
+--- vn-r2-b3 on purpose: a second error that follows from the first is not said
+type T = (x: u32, w: u32)
+func f(a: u32) -> u32 { let v: [2]T = [(x: 1, x: 2), (w: 4, x: 3)]
+ return v[0].w }
+--- vn-r2-b4 on purpose: a second error that follows from the first is not said
+type T = (x: u32, w: u32)
+func f(a: u32) -> u32 { let v: [2]T = [(1, 2, 3), (w: 4, x: 3)]
+ return v[0].w }
+--- vn-r2-b5 on purpose: a second error that follows from the first is not said
+type T = (x: u32, w: u32)
+func g(v: [2]T) -> u32 => v[0].w
+func f(a: u32) -> u32 => g([(a, x: a), (w: 4, x: 3)])
+--- vn-r2-b6 on purpose: a second error that follows from the first is not said
+type T = (x: u32, w: u32)
+func f(a: u32) -> [2]T => [(a, x: a), (w: 4, x: 3)]
+--- vn-r2-b7 on purpose: a second error that follows from the first is not said
+type T = (x: u32, w: u32)
+func f(a: u32) -> u32 { let v: [2]T = [(a, x: a), (a, y: 3)]
+ return v[0].w }
+--- vn-r2-b8
+type T = (x: u32, w: u32)
+func f(c: bool, a: u32) -> u32 { let v: [1]T = [if c { (a, x: a) } else { (1, 2) }]
+ return v[0].w }
+--- vn-r2-b9
+type T = (x: u32, w: u32)
+func f(c: bool, a: u32, t: T) -> u32 { let v = [(a, x: a), t]
+ return v[0].w }
+--- vn-r3-c1
+func a(p: (u8, u8)) -> u16 => (p as (u16, u16)).0
+--- vn-r3-c2
+func b(v: [2]u8) -> u16 => (v as [2]u16)[0]
+--- vn-r3-c3
+func c(p: ([2]u8, u8)) -> u16 => (p as ([2]u16, u8)).0[0]
+--- vn-r3-c4
+func d(p: (x: i8, y: i8)) -> i32 => (p as (i32, i32)).0
+--- vn-r3-c5
+type P = (x: i32, y: i32)
+type Q = (x: i32, y: i32)
+export func names(p: (dx: i32, dy: i32)) -> i32 => (p as (i32, i32)).0
+export func same(p: P) -> i32 => (p as Q).y
+export func points(v: [2]P) -> i32 => (v as [2](i32, i32))[1].0
+export func assigned(v: [2][2]P) -> i32 {
+  let w: [2][2](i32, i32) = v
+  return w[1][0].1
+}
+--- vn-r3-c6
+type P = (x: i32, y: i32)
+func f(p: (i32, i32)) -> i32 => (p as P).y
+--- vn-r3-c7
+type P = (x: i32, y: i32)
+func f(p: (dx: i32, dy: i32)) -> i32 => (p as P).y
+--- vn-r3-c8
+type P = (x: i32, y: i32)
+func f(v: [2](i32, i32)) -> i32 => (v as [2]P)[0].y
+--- vn-r3-c9
+type P = (x: i32, y: i32)
+func f(v: [2](i32, i32)) -> i32 { let w: [2]P = v
+ return w[0].y }
+--- vn-r3-c10
+type P = (x: i32, y: i32)
+func f(v: [2]P) -> i32 { let w: [2](a: i32, b: i32) = v
+ return w[0].a }
+--- vn-r3-c11
+func f(v: [2]u8) -> u8 => (v as [3]u8)[0]
+--- vn-r3-c12
+func f(v: (u8, u8)) -> u8 => (v as [2]u8)[0]
+--- vn-r3-c13
+func f(v: (u8, bool)) -> u8 => (v as (u8, u8)).1
+--- vn-r3-c14
+type P = (x: i32, y: i32)
+func g(v: [2](i32, i32)) -> i32 => v[1].0
+func f(v: [2]P) -> i32 => g(v)
+--- vn-r3-c15
+type P = (x: i32, y: i32)
+func f(v: [2]P, c: bool, w: [2](i32, i32)) -> i32 { let z = if c { v } else { w }
+ return z[0].0 }
+--- vn-r3-c16
+func f(p: (i32, i32)) -> i32 => (p as (x: i32, y: i32)).y
+--- vn-r4-g1
+global x: [3]u8 = [1, 2, 3]
+global n: u32 = x.len
+def width = x.len
+--- vn-r4-g2
+global g = [1:u32, 2]
+def n = g.len
+export func f() -> u32 => n
+--- vn-r4-g3
+global g = [1:u32, 2]
+global h: u32 = g.len
+global j = g.len - 1
+export func f() -> u32 => h + j
+--- vn-r4-g4
+global g = [1:u32, 2]
+global k: [2]u8 = [1; g.len]
+export func f() -> u8 => k[1]
+--- vn-r4-g5
+global g = [1:u32, 2]
+global k: [g.len]u8 = [1, 2]
+--- vn-r4-g6
+global g = [1:u32, 2]
+type T = [g.len]u8
+--- vn-r4-g7
+global g = [1:u32, 2]
+func h(a: [g.len]u8) {}
+--- vn-r4-g11
+global g: [3]u32 = [1, 2, 3]
+export func f() -> u32 {
+  let v = [[g.len]]
+  return v[0][0]
+}
+--- vn-r4-g12
+global g: [3]u32 = [1, 2, 3]
+export func f() -> u32 {
+  let v: [1][1]u64 = [[g.len]]
+  return v[0][0] as u32
+}
+--- vn-r4-g13
+global g: [3]u32 = [1, 2, 3]
+export func f() -> u32 {
+  let v: (a: [1]u32, b: u8) = ([g.len], 2)
+  return v.a[0]
+}
+--- vn-r4-g14
+global g: [3]u32 = [1, 2, 3]
+export func f(c: bool) -> u32 {
+  let v = if c { [g.len, 1] } else { [5, g.len] }
+  return v[0] + v[1]
+}
+--- vn-r4-g15
+global g: [3]u32 = [1, 2, 3]
+export func f() -> u32 => g.len
+--- vn-r4-g16
+global g: [3]u32 = [1, 2, 3]
+export func f() -> u32 => min(g.len, 2) + max(g.len - 1, 7)
+--- vn-r4-g17
+global g = (1:u32, [1:u32, 2])
+def d = g.1.len + 1
+global z: [2]u8 = [g.1.len as u8, 1]
+--- vn-r4-g18
+global g = [1:u32, 2]
+def n = sizeof([2]u32) + g.len
+func f() -> u32 { let x: [n]u8
+ return x.len }
+--- vn-r4-g19
+global g = [1:u32, 2]
+global t: (u32, u8) = (g.len, 1)
+--- vn-r5-n1
+export func f() -> f64 => (1.0 + 1.0):f32
+--- vn-r5-n2
+export func f() -> f64 => ((0.1:f32) + (0.2:f32)):f32
+--- vn-r5-n3
+export func f() -> f64 => (0.1:f32):f64
+--- vn-r5-n4
+export func f() -> f64 => (0.1 + 0.2):f32
+--- vn-r5-n5
+export func f() -> f64 { let x: f64 = (1.5 * 2.0):f32
+ return x }
+--- vn-r5-n6
+export func f() -> f64 => (0.1:f32) + (0.2:f32)
+--- vn-r5-n7
+export func f() -> f64 => (0.1:f32)
+--- vn-r5-n8
+export func f() -> f64 => -(0.1:f32)
+--- vn-r5-n9
+export func f() -> f64 => abs(-0.1:f32)
+--- vn-r5-n10
+def k = 0.1:f32
+export func f() -> f64 => k
+--- vn-r5-n11
+def k = (0.1 + 0.2):f32
+export func f() -> f64 => k + 1.0
+--- vn-r5-n12
+export func f() -> i64 => (1 + 2):i32
+--- vn-r5-n13
+export func f() -> i64 => true to i32
+--- vn-r5-n14
+export func f() -> f64 => (1:i32) to f32
+--- vn-r5-n15
+export func f(a: f64) -> f64 => a + (1.0 + 1.0):f32
+--- vn-r5-n16
+export func f() -> f64 => min(0.5:f32, 0.25)
+--- vn-r5-n17
+export func f() -> f64 => (0.5:f32).sqrt()
+--- vn-r5-n18
+export func f() -> f64 => if true { 0.1:f32 } else { 0.2:f32 }
+--- vn-r6-p1
+export func f(a: f32) -> [2]f64 => [a, 100.0]
+--- vn-r6-p2
+export func f(a: f32) -> [2]f64 => [a, 0.1]
+--- vn-r6-p3
+export func f(c: bool, a: f32) -> (f64, u32) => if c { (a, 1) } else { (0.25, 2) }
+--- vn-r6-p4
+export func f(c: bool, a: f32) -> f64 => if c { a } else { 0.25 }
+--- vn-r6-p5
+export func f() -> (f64, u32) => (0.25:f32, 1)
+--- vn-r6-p6
+export func f() -> [2]f64 => [2.5:f32, 0.1]
+--- vn-r6-p7
+export func f(c: bool) -> [2]f64 { let v: [2]f64
+ if c { v = [0.25:f32, 4.0] } else { v = [0.1:f32, -2.0] }
+ return v }
+--- vn-r6-p8
+export func f(v: bool) -> i16 => min(-127:i16, v to i16)
+--- vn-r6-p9
+export func f(v: i8) -> i16 => min(-127:i16, v as i16)
+--- vn-r6-p10
+export func f(v: i16) -> i16 => min(-127:i16, v as i16)
+--- vn-r6-p11
+export func f(v: bool) -> i16 => min(-129:i16 + 2:i16, v to i16) | 1
+--- vn-r6-p12
+export func f(v: bool) -> i32 => max(3, v to i32)
+--- vn-r6-p13
+export func f(a: f64) -> f64 => max(a, (true, -32768:i16).0 to f64)
+--- vn-r6-p14
+export func f(a: f64) -> f64 => max(a, true to f64)
+--- vn-r6-p15
+export func f(a: f32) -> (f64, f64) => (a, 0.1)
+--- vn-r6-p16
+export func f(c: bool, a: f32) -> (f64, u32) => if c { (a, 1) } else { (0.1, 2) }
+--- vn-r6-p17
+export func f() -> [2]f64 => [0.1:f32, 0.1]
+--- vn-r6-p18
+export func f(a: f32) -> [2]f64 { let v = [a, 0.1]
+ return v }
+--- vn-r6-p19
+export func f(v: u8) -> i16 => min(-127:i16, v to i16)
+--- vn-r6-p20
+export func f(v: bool) -> u32 => min(7:u32, v as u32)
+--- vn-r7-b1
+export func f(v: bool) -> u8 => min(7:u8, v to u8)
+--- vn-r7-b2
+export func f(v: bool) -> i8 => min(7:i8, v to i8)
+--- vn-r7-b3
+export func f(v: bool) -> u16 => max(7:u16, v to u16)
+--- vn-r7-b4
+export func f(v: bool) -> i16 => max(7:i16, v as i16)
+--- vn-r7-b5
+export func f(v: bool, w: i16) -> bool => (v to i16) < w
+--- vn-r7-b6
+export func f(v: bool, w: i16) -> i16 => w / (v to i16)
+--- vn-r7-b7
+export func f(v: bool, w: i8) -> i8 => (v to i8) >> w
+--- vn-r7-b8
+export func f(v: bool) -> i64 => (v to i16) to i64
+--- vn-r7-b9
+export func f(v: bool) -> i16 => abs(v to i16)
+--- vn-r7-b10
+export func f(v: bool) -> f64 => (v to i16) to f64
+--- vn-r7-b11
+export func f(v: bool, w: i16) -> i16 => min(w, v to i16)
+--- vn-r7-b12
+export func f(v: bool) -> i64 => min(7:i64, v to i64)
+--- vn-r7-c1
+export func f() -> f64 => (true, -32768:i16).0 to f64
+--- vn-r7-c2
+export func f() -> i32 => (true, 1:i16).0 to i32
+--- vn-r7-c3
+export func f() -> f64 => (3:u32, 1:i16).0 to f64
+--- vn-r7-c4
+export func f() -> f64 => [true][0] to f64
+--- vn-r7-c5
+def k1 = true
+export func f() -> f64 => k1 to f64
+--- vn-r7-c6
+export func f() -> f32 => (true, 1:i16).0 to f32
+--- vn-r7-c7
+export func f() -> u8 => (true, 1:i16).0 as u8
+--- vn-r7-c8
+export func f() -> i64 => (true, 1:i16).0 to i64
+--- vn-r7-c9
+export func f() -> f64 => (false, (true, 2:u8)).1.0 to f64
+--- vn-r7-c10
+export func f() -> f64 => (if true { true } else { false }) to f64
+--- vn-r7-c11
+export func f() -> f64 => (1:u32 < 2:u32) to f64
+--- vn-r7-c12
+export func f() -> f64 => (!false) to f64
+--- enum-merge-m1
+type P = (x: u32, y: u32)
+enum E { A, B(P), C(x: u32, y: u32) }
+func f(c: bool, n: u32) -> E {
+  let a = B((1, y: n))
+  let b = C(1, y: n)
+  let d: [2]E = [B((n, y: 2)), C(n, y: 2)]
+  return if c { B((1, y: 2)) } else { C(3, y: n) }
+}
+--- enum-merge-m2
+type P = (x: u32, y: u32)
+enum E { A, B(P), C(x: u32, y: u32) }
+func f(c: bool, n: u32) -> E {
+  let b = C(y: 1, n)
+  return b
+}
+--- enum-merge-m3
+type P = (x: u32, y: u32)
+enum E { A, B(P), C(x: u32, y: u32) }
+func f(c: bool, n: u32) -> E {
+  let b = B((y: 1, n))
+  return b
+}
+--- enum-merge-m4
+type P = (x: u32, y: u32)
+enum E { A, B(P), C(x: u32, y: u32) }
+export func f(c: bool, n: u32) -> u32 {
+  let v: [2]P = [(n, y: 2), (x: 1, y: n)]
+  let e = if c { B((n, y: 7)) } else { C(n, y: 9) }
+  let w = if let B(p) = e { p.y } elif let C(x, y) = e { y } else { 0 }
+  return w + v[0].y
+}
+test "positions then names" { assert f(true, 1) == 9 && f(false, 1) == 11 }
+--- enum-merge-m5
+enum Color { Red, Green }
+enum Shade { Dark, Light }
+func f(c: Color, s: Shade, n: u32) {
+  let a = c as Shade
+  let b = c as u32
+  let d = n as Color
+  let e = c as Color
+  let g = c as u8
+  let h = (1:u8) as Color
+  let i = c to u32
+  let j = c as bool
+}
+--- enum-merge-m6
+enum Color { Red, Green(u32) }
+type Tint = Color
+func f(c: Color) -> Tint {
+  let e = c as Tint
+  let t = Red as Tint
+  return e
+}
+--- enum-merge-m7
+func f15(p: (lo: f64, hi: u32), n: u32) -> u32 => p.hi + n
+export func g(c: bool) -> u32 => (if c { (1.0:f64, hi: 10:u16) } else { (-4.0, hi: 12:u32) }).f15(8)

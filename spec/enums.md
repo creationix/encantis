@@ -3770,6 +3770,44 @@ func f() -> u32 {
 '+' cannot be applied to Color and int(1)
 ```
 
+## Positions, then names, in a set
+
+A variant's arguments, and a struct it holds, may give their first fields by position and the rest by name. As an element of an array or a branch of an `if` they meet their fields the same way as in a `let`.
+
+```ents
+type Pair = (x: u32, y: u32)
+enum Shape { Dot, Boxed(Pair), Sized(x: u32, y: u32) }
+
+export func pick(c: bool, n: u32) -> u32 {
+  let pairs: [2]Pair = [(n, y: 2), (x: 1, y: n)]
+  let shapes: [2]Shape = [Boxed((n, y: 2)), Sized(n, y: 2)]
+  let e = if c { Boxed((n, y: 7)) } else { Sized(n, y: 9) }
+  let w = if let Boxed(p) = e { p.y } elif let Sized(x, y) = e { y } else { 0 }
+  let first = if let Boxed(p) = shapes[0] { p.x } else { 0 }
+  return w + pairs[0].y + first
+}
+
+test "positions then names" {
+  assert pick(true, 1) == 10 && pick(false, 1) == 12
+}
+```
+
+A part by position is the field at its place, so a name written before it for that field is given twice, in a set too.
+
+```ents
+type Pair = (x: u32, y: u32)
+enum Shape { Dot, Boxed(Pair), Sized(x: u32, y: u32) }
+func f(c: bool, n: u32) -> Shape {
+  let a = [Sized(y: 1, n), Dot]
+  return if c { Boxed((y: 1, n)) } else { Dot }
+}
+```
+
+```errors
+Sized: field 'y' is given twice
+Pair: field 'y' is given twice
+```
+
 ## Chains that name every variant
 
 A chain of `if let` and `elif let` branches over one variable, with no `else`, that names every variant of its enum runs one of its branches. It is a value as an `if` with an `else` is.

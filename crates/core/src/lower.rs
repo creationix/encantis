@@ -2353,8 +2353,8 @@ impl<'a> FuncLower<'a> {
         let from_signed = matches!(types.int(from), Some((_, true)));
         let to_signed = matches!(types.int(to), Some((_, true)));
         let to_narrow = narrow(self.program, to);
-        // (a bool is 0 or 1: an unsigned integer of one bit)
-        let from_bits = types.int(from).map_or(if from == TyId::BOOL { 1 } else { 32 }, |(bits, _)| bits);
+        // (a bool is 0 or 1, and is cut as an unsigned integer of 8 bits is)
+        let from_bits = types.int(from).map_or(if from == TyId::BOOL { 8 } else { 32 }, |(bits, _)| bits);
         let to_bits = types.int(to).map_or(32, |(bits, _)| bits);
         use ValType::*;
         match how {
@@ -2390,8 +2390,12 @@ impl<'a> FuncLower<'a> {
                         (self.expr(a).0, to_narrow.is_none())
                     } else {
                         // A wider type reads the number: it is in range unless
-                        // a negative one is given an unsigned narrow type
-                        let clean = to_narrow.is_none() || how == Conversion::Widen || (from_signed == to_signed && to_bits >= from_bits);
+                        // a negative one is given an unsigned narrow type, or
+                        // an unsigned one a signed type of its own width
+                        let clean = to_narrow.is_none()
+                            || how == Conversion::Widen
+                            || (from_signed == to_signed && to_bits >= from_bits)
+                            || (!from_signed && to_bits > from_bits);
                         (self.kept(a), clean)
                     }
                 }

@@ -271,12 +271,6 @@ fn counts_bool(source: &str) -> bool {
     })
 }
 
-/// How many `f32` constants a module widens to `f64` where it runs.
-fn converted(text: &str) -> usize {
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    lines.windows(2).filter(|w| w[0].starts_with("f32.const ") && w[1].starts_with("f64.promote_f32")).count()
-}
-
 /// Whether a def's value calls something as a method: `(1.0:f32).abs()`.
 fn def_calls_method(source: &str) -> bool {
     source.lines().filter(|line| line.trim_start().starts_with("def ")).any(|line| {
@@ -300,6 +294,22 @@ fn float_operations(text: &str) -> usize {
 fn narrowed(text: &str) -> usize {
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     lines.windows(2).filter(|w| w[0].starts_with("i64.const ") && w[1].starts_with("i32.wrap_i64")).count()
+}
+
+/// How many `f32` constants a module widens to an `f64` where it runs: a
+/// literal that a set gave its type, met by a wider float.
+fn promoted(text: &str) -> usize {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    lines.windows(2).filter(|w| w[0].starts_with("f32.const ") && w[1].starts_with("f64.promote_f32")).count()
+}
+
+/// How many bools that are known a module converts to a float where it runs.
+fn floated_bools(text: &str) -> usize {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    lines
+        .windows(2)
+        .filter(|w| matches!(w[0], "i32.const 0" | "i32.const 1") && matches!(w[1], "f32.convert_i32_u" | "f64.convert_i32_u"))
+        .count()
 }
 
 /// A module's text without the instructions that cut an integer to 8 or 16
@@ -595,13 +605,24 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         };
         let other_results = ran.starts_with("the exports give other");
         let (a, b) = (printed(ours.wasm.as_deref()), printed(theirs.wasm.as_deref()));
-        if (converted(&b) > converted(&a) || counts_bool(source)) && !other_results {
-            return Verdict::Skip("on purpose: a constant converted to another type is one constant (#890)");
+        if counts_bool(source) && !other_results {
+            return Verdict::Skip("on purpose: a constant converted to another type is one constant (a bool written as a number)");
         }
         // (and so is a shift's count of 64 bits, which the TypeScript
         // compiler cuts to the shift's width where the program runs)
         if narrowed(&b) > narrowed(&a) && !other_results {
             return Verdict::Skip("on purpose: a constant converted to another type is one constant (a count of 64 bits)");
+        }
+        // (and a literal that a set gave an `f32`, which the TypeScript
+        // compiler widens where the program runs)
+        if promoted(&b) > promoted(&a) && !other_results {
+            return Verdict::Skip("on purpose: a constant converted to another type is one constant (a literal typed by a set)");
+        }
+        // A bool written as a float is converted where the program runs,
+        // also where it is a part of a literal (a decision): there the
+        // TypeScript compiler writes the float
+        if floated_bools(&a) > floated_bools(&b) && !other_results {
+            return Verdict::Skip("on purpose: a bool written as a float is converted where the program runs");
         }
         // A def is the number its value comes to (a decision): the
         // TypeScript compiler writes a float operation out where a builtin
