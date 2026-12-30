@@ -219,8 +219,11 @@ fn wasm_writes_the_module_beside_the_source_and_measures_it() {
     assert_eq!(failed(&dir, &["wasm", "a.ents"]), (0, "Wrote 111 bytes to a.wasm\n".to_string()));
     let module = std::fs::read(dir.join("a.wasm")).unwrap();
     assert_eq!((module.len(), &module[..4]), (111, &b"\0asm"[..]));
-    let unwritten = failed(&dir, &["wasm", "a.ents", "-o", "no-such-directory/b.wasm"]);
-    assert!(unwritten.0 == 1 && unwritten.1.starts_with("Error: couldn't write no-such-directory/b.wasm: "), "{}", unwritten.1);
+    // (a file is no directory)
+    let unwritten = failed(&dir, &["wasm", "a.ents", "-o", "plain/b.wasm"]);
+    assert!(unwritten.0 == 1 && unwritten.1.starts_with("Error: couldn't write plain/b.wasm: "), "{}", unwritten.1);
+    assert_eq!(failed(&dir, &["wasm", "a.ents", "-o", "new/deep/b.wasm"]), (0, "Wrote 111 bytes to new/deep/b.wasm\n".to_string()));
+    assert_eq!(std::fs::read(dir.join("new/deep/b.wasm")).unwrap(), module);
     assert_eq!(failed(&dir, &["wasm", "-o", "b.wasm", "a.ents"]), (0, "Wrote 111 bytes to b.wasm\n".to_string()));
     assert_eq!(std::fs::read(dir.join("b.wasm")).unwrap(), module);
     // (a source of another name is never what is written)

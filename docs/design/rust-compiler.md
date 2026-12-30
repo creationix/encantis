@@ -128,7 +128,7 @@ What differs from the released command, on purpose:
 - **`ENTS_TESTS`**, set, makes `compile` and `wasm` build the tests, to read what a test compiles to. It is this command's own, for the work on the compiler.
 - **What the core does not say yet**: warnings, and the parser generator's list after `Expected` in a syntax error, which `spec --syntax` leaves out too.
 
-- **`fmt` leaves a file that is no UTF-8 as it is**, with an error and 1. The released command writes U+FFFD over each byte it cannot read. And `fmt -o` makes no directory for its file, as `wasm -o` makes none.
+- **`fmt` leaves a file that is no UTF-8 as it is**, with an error and 1. The released command writes U+FFFD over each byte it cannot read.
 
 ### The optimizer
 

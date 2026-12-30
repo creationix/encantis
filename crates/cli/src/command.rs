@@ -287,9 +287,11 @@ fn check(input: &str, as_json: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Writes a file the user asked for, or says why not.
+/// Writes a file the user asked for, in a directory that is made where there
+/// is none, or says why not.
 fn write(path: &str, content: &[u8]) -> Result<(), ExitCode> {
-    std::fs::write(path, content).map_err(|e| fail(format!("couldn't write {path}: {e}")))
+    let made = Path::new(path).parent().map_or(Ok(()), std::fs::create_dir_all);
+    made.and_then(|()| std::fs::write(path, content)).map_err(|e| fail(format!("couldn't write {path}: {e}")))
 }
 
 /// A file's name with `.ents` replaced by an ending, which is added where
