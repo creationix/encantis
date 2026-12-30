@@ -850,7 +850,13 @@ impl<'a> Checker<'a> {
         // A known number converted is known: a constant is the constant
         // of the other type, and a size or what is computed with one is
         // converted where the program runs, as it is written
-        let converted = value.known().and_then(|(number, idle)| Some((self.convert_const(how, &number, value.ty(), ty)?, idle)));
+        // An integer made of a float that is computed from constants is a
+        // constant too, though the arithmetic is left to run
+        let number = value.known().or_else(|| {
+            let of_floats = self.types().is_int(ty) && self.types().is_float(value.ty());
+            Some((self.constant_value(&value).filter(|_| of_floats)?, true))
+        });
+        let converted = number.and_then(|(number, idle)| Some((self.convert_const(how, &number, value.ty(), ty)?, idle)));
         match converted {
             Some((number, _)) if matches!(value.kind, ExprKind::Const(_)) => Expr { kind: ExprKind::Const(number), ty: is(ty), span },
             Some((number, idle)) => {
@@ -1030,12 +1036,15 @@ impl<'a> Checker<'a> {
                 return true
             }
         };
-        // (beside a length that something runs for, a number computed from
-        // floats is known as well)
-        let runs = operands.iter().any(|e| matches!(e.known(), Some((_, false))));
-        let number = |e: &Expr| e.known().or_else(|| if runs { self.constant_value(e).map(|number| (number, true)) } else { None });
-        let Some(numbers) = operands.iter().map(|e| number(e)).collect::<Option<Vec<(Const, bool)>>>() else {
-            return self.fold_computed(value);
+        let Some(numbers) = operands.iter().map(|e| e.known()).collect::<Option<Vec<(Const, bool)>>>() else {
+            // (one that picks an operand, or its sign, of floats that are
+            // computed from constants is that constant)
+            if let ExprKind::Builtin(..) = &value.kind {
+                if let Some(picked) = self.constant_value(value) {
+                    value.kind = ExprKind::Const(picked);
+                }
+            }
+            return true;
         };
         // (constants alone, and whether nothing runs for any of them)
         let plain = operands.iter().all(|e| matches!(e.kind, ExprKind::Const(_)));
@@ -1123,44 +1132,6 @@ impl<'a> Checker<'a> {
             }
             Some(Err((number, op))) => {
                 self.does_not_fit(value.span.start, number, op, ty, idle);
-                false
-            }
-        }
-    }
-
-    /// An operation with an operand that is computed from constants where
-    /// the program runs (a cast of float arithmetic): its number is known
-    /// here all the same. A builtin that picks one of its operands is that
-    /// constant; a step on integers has to fit, and is left to run.
-    fn fold_computed(&mut self, value: &mut Expr) -> bool {
-        let ty = value.ty();
-        let int = |e: &Expr| match self.constant_value(e) {
-            Some(Const::Int(v)) => Some(v),
-            _ => None,
-        };
-        let computed: Option<Result<Const, (BigInt, &str)>> = match &value.kind {
-            ExprKind::Builtin(Builtin::Min | Builtin::Max | Builtin::Abs | Builtin::Copysign, _) => match self.constant_value(value) {
-                Some(Const::Int(v)) => Some(self.int_result(v, ty, "abs")),
-                Some(c) => Some(Ok(c)),
-                None => None,
-            },
-            ExprKind::Neg(a) if self.types().is_int(ty) => int(a).and_then(|v| self.int_result(-v, ty, "-").err()).map(Err),
-            ExprKind::Binary(op, a, b) if self.types().is_int(ty) && !matches!(op, BinOp::Rotl | BinOp::Rotr) => match (int(a), int(b)) {
-                (Some(x), Some(y)) if !(matches!(op, BinOp::Div | BinOp::Rem) && y.is_zero()) => {
-                    consts::int_op(*op, &x, &y).ok().and_then(|v| self.int_result(v, ty, op.text()).err()).map(Err)
-                }
-                _ => None,
-            },
-            _ => None,
-        };
-        match computed {
-            None => true,
-            Some(Ok(c)) => {
-                value.kind = ExprKind::Const(c);
-                true
-            }
-            Some(Err((number, op))) => {
-                self.does_not_fit(value.span.start, number, op, ty, true);
                 false
             }
         }
@@ -1943,12 +1914,12 @@ impl<'a> Checker<'a> {
     }
 
     /// A count known here, typed or not, is at least 0 and below the width
-    /// of the type that is shifted, where that is known: a constant, one
-    /// computed from floats, a length that something runs for. Says so.
+    /// of the type that is shifted, where that is known: a constant, or a
+    /// length that something runs for. Says so.
     fn count_problem(&mut self, count: &Expr, of: Option<TyId>, at: u32) -> bool {
-        let counts: Vec<BigInt> = match (&count.ty, count.known().map(|(number, _)| number).or_else(|| self.constant_value(count))) {
+        let counts: Vec<BigInt> = match (&count.ty, count.known()) {
             (Ty::Lit(LitSet::Ints(counts)), _) => counts.clone(),
-            (_, Some(Const::Int(count))) => vec![count],
+            (_, Some((Const::Int(count), _))) => vec![count],
             _ => Vec::new(),
         };
         let bits = of.and_then(|ty| self.types().int(ty)).map(|(bits, _)| bits);
@@ -2214,9 +2185,9 @@ impl<'a> Checker<'a> {
     /// An operator on two operands of one concrete type.
     fn operator(&mut self, op: BinOp, a: Expr, b: Expr, ty: TyId, span: Span) -> Expr {
         // (an integer divided by a zero of its type traps where it runs,
-        // also by one computed from floats, which is left to run. A length
-        // of 0 that something runs for is no constant)
-        if matches!(op, BinOp::Div | BinOp::Rem) && matches!(self.constant_value(&b), Some(Const::Int(zero)) if zero.is_zero()) {
+        // whatever it is computed from. A length of 0 that something runs
+        // for is no constant)
+        if matches!(op, BinOp::Div | BinOp::Rem) && matches!(b.number(), Some(Const::Int(zero)) if zero.is_zero()) {
             self.traps();
         }
         if op.is_comparison() {

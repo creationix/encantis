@@ -579,10 +579,11 @@ pub enum ExprKind {
     /// written: `sizeof(T) + 1` is an addition.
     Size(u32),
     /// An operation on numbers that are known, one of them no plain
-    /// constant (`sizeof(T) - 1`, `v.len * 2`, `sizeof(T) to f64`): the
-    /// number it comes to, which the next operation is computed from and
-    /// has to fit its type, and the operation as it is written, which is
-    /// what runs.
+    /// constant (`sizeof(T) - 1`, `v.len * 2`, `sizeof(T) to f64`), or an
+    /// integer made of a float that is computed from constants: the number
+    /// it comes to, which the next operation is computed from and has to
+    /// fit its type, and the operation as it is written, which is what
+    /// runs.
     Known {
         number: Const,
         /// Nothing runs to know it. Not so for a length read of a value

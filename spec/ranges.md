@@ -5094,4 +5094,81 @@ test "what it was before" {
 }
 ```
 
+## A number that comes of floats
+
+A cast of float arithmetic on constants is computed where the program runs, as float arithmetic is, and is a constant all the same: what it is decides an index, a range, a count, a loop and a comparison as the number written out does.
+
+```ents
+func index(p: *[4]u8, k: u32) -> u8 => p[((2.5:f64 + 0.5:f64) to u32)] + p[k % ((3.5:f64 + 0.5:f64) to u32)]
+func range(p: *[4]u8) -> u8 {
+  let r = p[((0.5:f64 + 0.5:f64) to u32)..((2.5:f64 + 0.5:f64) to u32)]
+  return r[1]
+}
+func of_a_pointer(p: [*]u8) -> u8 {
+  let r = p[..((2.5:f64 + 0.5:f64) to u32)]
+  return r[2]
+}
+func loops(p: *[4]u8) -> u32 {
+  let t = 0:u32
+  for i in ((3.5:f64 + 0.5:f64) to u32) { t += p[i] as u32 }
+  let k = 0:u32
+  while k < ((3.5:f64 + 0.5:f64) to u32) {
+    t += p[k] as u32
+    k += 1
+  }
+  return t
+}
+func compared(p: *[4]u8, s: []u8, x: u32) -> u8 {
+  return 0 when x >= ((3.5:f64 + 0.5:f64) to u32) || s.len < ((2.5:f64 + 0.5:f64) to u32)
+  return p[x] + s[2]
+}
+func filled(p: *mut [4]u8, q: [*]u8) {
+  p[((0.5:f64 + 0.5:f64) to u32)..3] = q[..((1.5:f64 + 0.5:f64) to u32)]
+  p[((2.5:f64 + 0.5:f64) to u32)] = 7
+}
+func given(p: *[4]u8, x: u32) -> u8 {
+  x = ((2.5:f64 + 0.5:f64) to u32)
+  return p[x]
+}
+data some = mut [1:u8, 2, 3, 4]
+data more: *[((1.5:f64 + 0.5:f64) to u32)]u32 = [8, 1]
+test "what they are" {
+  assert index(some, 5) == 6 && range(some) == 3 && of_a_pointer(some.ptr) == 3 && loops(some) == 20
+  assert compared(some, some, 3) == 7 && compared(some, some, 4) == 0 && given(some, 9) == 4 && more[0] == 8
+  filled(some, some.ptr)
+  assert some[1] == 1 && some[2] == 2 && some[3] == 7
+}
+```
+
+And it is refused where that one is.
+
+```ents
+func f(p: *[4]u8, a: [4]u8, s: []u8, q: [*]mut u8, m: *mut [4]u8, x: u32) -> u32 {
+  let v = p[((3.5:f64 + 0.5:f64) to u32)] + a[((3.5:f64 + 0.5:f64) to u32)] + s[((3.5:f64 + 0.5:f64) to u32)]
+  let r = p[1..((4.5:f64 + 0.5:f64) to u32)]
+  m[((2.5:f64 + 0.5:f64) to u32)..1] = 1
+  m[..((2.5:f64 + 0.5:f64) to u32)] = [1, 2]
+  q[..((2.5:f64 + 0.5:f64) to u32)] = s.ptr[..((1.5:f64 + 0.5:f64) to u32)]
+  for i in ((4.5:f64 + 0.5:f64) to u32) { v += p[i] }
+  return v as u32 when x < ((4.5:f64 + 0.5:f64) to u32)
+  let k: u32#4 = ((3.5:f64 + 0.5:f64) to u32)
+  return p[x & ((3.5:f64 + 0.5:f64) to u32)] as u32
+}
+func g() -> *u32 => ((1.5:f64 - 1.5:f64) to u32) as *u32
+```
+
+```errors
+index 4 out of bounds for *[4]u8
+index 4 out of bounds for [4]u8
+index 4 on []u8 requires 'if let' or '??': a slice's length is only known at run time (as in xs[i] ?? v, or if let x = xs[i] { ... })
+range 1..5 is out of bounds for *[4]u8
+range 3..1 is out of bounds for *mut [4]u8
+cannot copy 2 elements into a range of 3
+cannot copy 2 elements into a range of 3
+index type u32#5 may exceed *[4]u8 bounds (max index 4 >= 4) — narrow the index range to fit, or use '??'
+cannot assign u32 to u32#4: 4 does not fit
+index type u32#5 may exceed *[4]u8 bounds (max index 4 >= 4) — narrow the index range to fit, or use '??'
+cannot cast ((1.5:f64 - 1.5:f64) to u32) to *u32: a plain pointer is never 0: use ?*u32 with none, or a real address such as a data cell
+```
+
 <!-- spec:end -->
