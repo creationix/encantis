@@ -2518,6 +2518,10 @@ impl<'a> Checker<'a> {
             if ty == TyId::ERROR {
                 return Ok(TyId::ERROR);
             }
+            // (a number that is known has its bound in a literal that has no
+            // type yet, also where it is alone at its place)
+            let alone = matches!(column[..], [(_, Some(site))] if site.known().is_some());
+            let ty = if alone { self.with_bounds(ty, column.iter().copied()) } else { ty };
             fields.push(Field { name: f.name.clone(), ty });
         }
         Ok(self.program.types.tuple(fields))
