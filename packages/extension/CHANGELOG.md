@@ -20,7 +20,7 @@
 - **Breaking**: a result that is one struct written out, `-> ((p: u8, q: u8))`, takes no struct with other field names (#871).
 - **Breaking**: a tuple with a typed part is no brand of a struct inside a larger literal, and `true` is a brand of `bool` there (#898).
 - **Breaking**: an `if let` on a variant's name has no value without an `else` (#894).
-- Assigning to `.len` or `.ptr` of a fixed array, and a method call on `none`, are errors of `check`, where `compile` crashed (#865, #899).
+- Assigning to `.len` or `.ptr` of a fixed array, and `none.f()` where `f` takes no optional, are errors of `check`, where `compile` crashed (#865, #899).
 - A typed constant that is widened, a shift count of 64 bits and a constant bool made a float are one constant, and a bool made an `i8` is not sign extended (#881, #890, #893, #896).
 - `export "" memory 1` writes its export (#892).
 - `encantis wasm` and `encantis lib` never write over a source whose name doesn't end in `.ents` (#886).
