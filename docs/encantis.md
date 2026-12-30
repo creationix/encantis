@@ -15186,16 +15186,15 @@ A **comptime function parameter**, `comptime before: (T, T) -> bool`, is given a
 
 ```ents
 func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) {
-  for i, x in xs {
-    let hole = &xs[i]
-    let ahead = xs[..i]                  // sorted by now
-    while ahead.len > 0 && before(x, ahead[ahead.len - 1]) {
-      let last = &ahead[ahead.len - 1]
-      hole.* = last.*                    // up one, into the hole
-      hole = last
-      ahead = ahead[..ahead.len - 1]
+  let p = xs.ptr
+  for i in xs.len {
+    let x = p[i]
+    let j = i
+    while j > 0 && before(x, p[j - 1]) {
+      p[j] = p[j - 1]
+      j -= 1
     }
-    hole.* = x
+    p[j] = x
   }
 }
 
@@ -15221,30 +15220,28 @@ test "one sort, two orders" {
 
 ```ents same-wasm
 func sort_ascending(xs: []mut i32) {
-  for i, x in xs {
-    let hole = &xs[i]
-    let ahead = xs[..i]                  // sorted by now
-    while ahead.len > 0 && ascending(x, ahead[ahead.len - 1]) {
-      let last = &ahead[ahead.len - 1]
-      hole.* = last.*                    // up one, into the hole
-      hole = last
-      ahead = ahead[..ahead.len - 1]
+  let p = xs.ptr
+  for i in xs.len {
+    let x = p[i]
+    let j = i
+    while j > 0 && ascending(x, p[j - 1]) {
+      p[j] = p[j - 1]
+      j -= 1
     }
-    hole.* = x
+    p[j] = x
   }
 }
 
 func sort_descending(xs: []mut i32) {
-  for i, x in xs {
-    let hole = &xs[i]
-    let ahead = xs[..i]                  // sorted by now
-    while ahead.len > 0 && descending(x, ahead[ahead.len - 1]) {
-      let last = &ahead[ahead.len - 1]
-      hole.* = last.*                    // up one, into the hole
-      hole = last
-      ahead = ahead[..ahead.len - 1]
+  let p = xs.ptr
+  for i in xs.len {
+    let x = p[i]
+    let j = i
+    while j > 0 && descending(x, p[j - 1]) {
+      p[j] = p[j - 1]
+      j -= 1
     }
-    hole.* = x
+    p[j] = x
   }
 }
 
