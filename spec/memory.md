@@ -7380,4 +7380,330 @@ func a(p: *[8]u32, n: u32#4) -> u32 {
 }
 ```
 
+## The variables of a loop that is refused
+
+A loop that is refused still declares its variables, so that its body says what is wrong in it and nothing more. An index, where one is written, is a `u32`, whatever the loop is over. A range whose bounds are refused is still a range of its elements: the variable is one of them, or the address of one. What is refused another way counts, as far as its variables go: it has one variable, a `u32`, and no elements to take the address of.
+
+```ents
+func a(p: *[8]u8) -> u32 {
+  let acc: u32 = 0
+  for i, v in p[32..5] { acc += nope + i }
+  return acc
+}
+```
+
+```errors
+range 32..5 is out of bounds for *[8]u8
+unknown identifier 'nope'
+```
+
+```ents
+func a(p: *[8]u8) -> u32 {
+  let acc: u32 = 0
+  for i, v in nope { acc += zip + i + v }
+  return acc
+}
+```
+
+```errors
+unknown identifier 'nope'
+a count loop has one variable: for v in n counts, and an index is for an element loop over an array or slice
+unknown identifier 'zip' — did you mean 'i'?
+```
+
+```ents
+func a(p: *[8]u8) -> u32 {
+  let acc: u32 = 0
+  for acc in 3 { acc += zip }
+  for i, v in 3 { acc += zip + i + v }
+  return acc
+}
+```
+
+```errors
+'acc' is already declared: a loop variable cannot reuse the name of a variable in scope (first declared at 2:7)
+cannot assign to 'acc': a loop variable is read-only: copy it into a let to change it
+unknown identifier 'zip' — did you mean 'p'?
+a count loop has one variable: for v in n counts, and an index is for an element loop over an array or slice
+unknown identifier 'zip' — did you mean 'i'?
+```
+
+```ents
+func a(p: *[8]u8) -> u32 {
+  let acc: u32 = 0
+  for i, v in p[32..5] { let k: u8 = i
+    v = 1 }
+  return acc
+}
+```
+
+```errors
+range 32..5 is out of bounds for *[8]u8
+cannot assign u32 to u8
+cannot assign to 'v': a loop variable is read-only: copy it into a let to change it
+```
+
+```ents
+func a(p: *[8]u8) -> u32 {
+  let acc: u32 = 0
+  for i, acc in p[32..5] { acc += v as u32 + i }
+  return acc
+}
+```
+
+```errors
+range 32..5 is out of bounds for *[8]u8
+'acc' is already declared: a loop variable cannot reuse the name of a variable in scope (first declared at 2:7)
+cannot assign to 'acc': a loop variable is read-only: copy it into a let to change it
+unknown identifier 'v' — did you mean 'i'?
+```
+
+```ents
+func a(p: *[8]u8) -> u32 {
+  let acc: u32 = 0
+  for i, v in 3 { let k: u8 = i
+    let m: bool = v }
+  return acc
+}
+```
+
+```errors
+a count loop has one variable: for v in n counts, and an index is for an element loop over an array or slice
+cannot assign u32 to u8
+cannot assign u32#3 to bool
+```
+
+```ents
+func a(p: *[8]u8) -> u32 {
+  let acc: u32 = 0
+  for i, v in nope { let k: u8 = i
+    let m: bool = v }
+  for i, v in 1.5 { let k: u8 = i
+    let m: bool = v }
+  for i, v in p[32..5] { let m: bool = v }
+  return acc
+}
+```
+
+```errors
+unknown identifier 'nope'
+a count loop has one variable: for v in n counts, and an index is for an element loop over an array or slice
+cannot assign u32 to u8
+cannot assign u32 to bool
+cannot iterate over float(1.5): use a count, a slice, or a pointer to a fixed-size array
+cannot assign u32 to u8
+range 32..5 is out of bounds for *[8]u8
+cannot assign u8 to bool
+```
+
+```ents
+func a(p: *[8]u8) -> u32 {
+  let acc: u32 = 0
+  for i, acc in p[32..5] { acc += 1 }
+  for i, acc in p[32..5] { acc += zip }
+  for i, acc in p[32..5] { acc = zip }
+  for i, acc in p { acc += zip }
+  return acc
+}
+```
+
+```errors
+range 32..5 is out of bounds for *[8]u8
+'acc' is already declared: a loop variable cannot reuse the name of a variable in scope (first declared at 2:7)
+cannot assign to 'acc': a loop variable is read-only: copy it into a let to change it
+range 32..5 is out of bounds for *[8]u8
+'acc' is already declared: a loop variable cannot reuse the name of a variable in scope (first declared at 2:7)
+cannot assign to 'acc': a loop variable is read-only: copy it into a let to change it
+unknown identifier 'zip' — did you mean 'i'?
+range 32..5 is out of bounds for *[8]u8
+'acc' is already declared: a loop variable cannot reuse the name of a variable in scope (first declared at 2:7)
+cannot assign to 'acc': a loop variable is read-only: copy it into a let to change it
+unknown identifier 'zip' — did you mean 'i'?
+'acc' is already declared: a loop variable cannot reuse the name of a variable in scope (first declared at 2:7)
+cannot assign to 'acc': a loop variable is read-only: copy it into a let to change it
+unknown identifier 'zip' — did you mean 'i'?
+```
+
+```ents
+func a(p: *[8]u8, q: (u8, u8)) -> u32 {
+  let acc: u32 = 0
+  for i, v in q { let k: u8 = i
+    let m: bool = v }
+  for i, v in true { let k: u8 = i
+    let m: bool = v }
+  return acc
+}
+```
+
+```errors
+cannot iterate over (u8, u8): use a count, a slice, or a pointer to a fixed-size array
+cannot assign u32 to u8
+a count loop has one variable: for v in n counts, and an index is for an element loop over an array or slice
+a loop count must be an integer of at most 32 bits, not bool
+cannot assign u32 to u8
+cannot assign u32 to bool
+```
+
+```ents
+func a(p: *[8]u8, q: *mut [8]u16) -> u32 {
+  let acc: u32 = 0
+  for &v in nope { let m: bool = v }
+  for i, &v in nope { let m: bool = v }
+  for &v in p[32..5] { let m: bool = v }
+  for i, &v in q[32..5] { let m: bool = v
+    let k: bool = i }
+  for v in q[..nope] { let m: bool = v }
+  for v in q[1.5..2] { let m: bool = v }
+  return acc
+}
+```
+
+```errors
+unknown identifier 'nope'
+a count loop has no elements to take the address of: for v in n counts
+cannot assign u32 to bool
+unknown identifier 'nope'
+a count loop has one variable: for v in n counts, and an index is for an element loop over an array or slice
+cannot assign u32 to bool
+range 32..5 is out of bounds for *[8]u8
+cannot assign *u8 to bool
+range 32..5 is out of bounds for *mut [8]u16
+cannot assign *mut u16 to bool
+cannot assign u32 to bool
+unknown identifier 'nope'
+cannot assign u32 to bool
+a range bound must be an integer of at most 32 bits, not float(1.5)
+cannot assign u32 to bool
+```
+
+## A literal in a literal says what it is given to
+
+A message of a literal that is an argument or a field begins with which it is (`argument 1: `, `field a: `). A literal among its elements, an array or a string, begins what it says the same way, as it is a part of what was given. An element that is no literal is refused as itself, with no such beginning.
+
+```ents
+func f(p: *[1][]i16) -> u32 => p[0].len
+func g() -> u32 => f(&["ab"])
+```
+
+```errors
+argument 1: cannot assign a string literal to []i16 — a string is bytes ([]u8); write the i16 elements as an array literal ([1, 2, 3])
+```
+
+```ents
+func f(p: *[2][]i16) -> u32 => p[0].len
+func g() -> u32 => f(&["ab", "cd"])
+```
+
+```errors
+argument 1: cannot assign a string literal to []i16 — a string is bytes ([]u8); write the i16 elements as an array literal ([1, 2, 3])
+argument 1: cannot assign a string literal to []i16 — a string is bytes ([]u8); write the i16 elements as an array literal ([1, 2, 3])
+```
+
+```ents
+func f(p: [][]i16) -> u32 => p.len
+func g() -> u32 => f(&["ab", "cd"])
+```
+
+```errors
+argument 1: cannot assign a string literal to []i16 — a string is bytes ([]u8); write the i16 elements as an array literal ([1, 2, 3])
+argument 1: cannot assign a string literal to []i16 — a string is bytes ([]u8); write the i16 elements as an array literal ([1, 2, 3])
+```
+
+```ents
+func f(p: *[1][1][]i16) -> u32 => 1
+func g() -> u32 => f(&[["ab"]])
+```
+
+```errors
+argument 1: cannot assign a string literal to []i16 — a string is bytes ([]u8); write the i16 elements as an array literal ([1, 2, 3])
+```
+
+```ents
+func f(p: *[1][]bool) -> u32 => 1
+func g() -> u32 => f(&["ab"])
+```
+
+```errors
+argument 1: cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])
+```
+
+```ents
+type S = (a: *[1][]i16, n: u32)
+func g() -> u32 { let s: S = S(a: &["ab"], n: 1)
+  return s.n }
+```
+
+```errors
+field a: cannot assign a string literal to []i16 — a string is bytes ([]u8); write the i16 elements as an array literal ([1, 2, 3])
+```
+
+```ents
+func f(n: u32, p: *[1]*[2]i16) -> u32 => n
+func g() -> u32 => f(1, &["ab"])
+```
+
+```errors
+argument 2: cannot assign a string of 2 bytes to *[2]i16
+```
+
+```ents
+func f(p: *[1][]f32) -> u32 => p[0].len
+func g() -> u32 => f(&["ab"])
+```
+
+```errors
+argument 1: cannot assign a string literal to []f32 — a string is bytes ([]u8); write the f32 elements as an array literal ([1, 2, 3])
+```
+
+```ents
+func f(p: *[1][3]u8) -> u32 => 1
+func g() -> u32 => f(&[[1, 2]])
+```
+
+```errors
+argument 1: cannot assign 2 elements to [3]u8
+```
+
+```ents
+func f(p: *[1]*[4]u8) -> u32 => 1
+func g() -> u32 => f(&["ab"])
+```
+
+```errors
+argument 1: cannot assign a string of 2 bytes to *[4]u8
+```
+
+```ents
+func f(p: *[2]u16) -> u32 => 1
+func g() -> u32 => f(&["ab"])
+```
+
+```errors
+argument 1: cannot use a string literal among u16 elements — a string is bytes ([]u8); write the u16 elements as an array literal ([1, 2, 3])
+```
+
+```ents
+type P = (x: u8, y: u8)
+func f(p: *[1]P) -> u32 => 1
+func g() -> u32 => f(&[(1, 2, 3)])
+```
+
+```errors
+cannot assign (int(1), int(2), int(3)) to P
+```
+
+```ents
+func f(p: *[1][]u8) -> u32 => 1
+func g() -> u32 => f(&[[]])
+```
+
+```ents
+func f(p: *[1][2]bool) -> u32 => 1
+func g() -> u32 => f(&["ab"])
+```
+
+```errors
+argument 1: cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])
+```
+
 <!-- spec:end -->

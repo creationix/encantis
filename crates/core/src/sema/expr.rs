@@ -145,6 +145,8 @@ impl<'a> Checker<'a> {
     /// A string given where its bytes would be bools, or lie among bool
     /// elements: refused, once for the string.
     pub(super) fn string_as_bools(&mut self, e: ExprId, want: TyId, prefix: &str) -> Option<Expr> {
+        let around = self.string_prefix.clone();
+        let prefix = if prefix.is_empty() { around.as_str() } else { prefix };
         let ast = self.ast;
         let mut inner = self.ungrouped(e);
         while let ast::ExprKind::Annotation { expr, .. } = &ast.expr(inner).kind {

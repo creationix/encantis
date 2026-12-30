@@ -423,6 +423,13 @@ pub(super) struct Checker<'a> {
     /// same (an element at an index that is refused): what is assigned to
     /// it is still checked against it.
     pub refused_target: Option<TyId>,
+    /// The last range whose bounds were refused, and the type of what it
+    /// is a range of: a loop over it still has its elements
+    /// (`refused_elements`).
+    pub refused_range: Option<(Span, TyId)>,
+    /// What the literal being laid out is given to, as a message begins
+    /// with it (`argument 1: `): a string among its elements says it too.
+    pub string_prefix: String,
     /// The uses of a group's variables in the function being checked, each
     /// with the error that says so: they are said first (`nested_function`).
     pub group_uses: Vec<(LocalId, usize)>,
@@ -664,6 +671,8 @@ impl<'a> Checker<'a> {
             alone_first: false,
             met_layout: false,
             refused_target: None,
+            refused_range: None,
+            string_prefix: String::new(),
             group_uses: Vec::new(),
             part_of_literal: false,
             func_shown: HashMap::new(),
@@ -3494,8 +3503,12 @@ impl<'a> Checker<'a> {
         // A count is a number, or a bool, which is none
         let counts = !float && (self.types().is_number(ty) || ty == TyId::BOOL);
         let mut var_ty = None;
-        if ty == TyId::ERROR {
-        } else if counts {
+        // (a range that is refused is still of its elements, and what else
+        // is refused counts, as far as the loop's variables go)
+        let of_refused = if ty == TyId::ERROR { self.refused_elements(iter) } else { None };
+        if let Some((elem, mutable)) = of_refused {
+            var_ty = Some(if value.by_ref { self.program.types.pointer(mutable, elem) } else { elem });
+        } else if counts || ty == TyId::ERROR {
             if let Some(index) = index {
                 self.error(
                     index.span.start,
@@ -3506,7 +3519,7 @@ impl<'a> Checker<'a> {
             } else if value.by_ref {
                 self.error(value.span.start, format!("a count loop has no elements to take the address of: for {name} in n counts"));
             }
-            if !self.types().int(ty).is_some_and(|(bits, _)| bits <= 32) {
+            if ty != TyId::ERROR && !self.types().int(ty).is_some_and(|(bits, _)| bits <= 32) {
                 let shown = self.show(ty);
                 self.error(count.span.start, format!("a loop count must be an integer of at most 32 bits, not {shown}"));
             }
@@ -3549,10 +3562,10 @@ impl<'a> Checker<'a> {
             // declared while this one counts
             None => self.locals[var.0 as usize].alone = true,
         }
-        // (the index of a loop that is over nothing is declared all the
-        // same: its uses say nothing more)
-        if let (TyId::ERROR, Some(ast::ForName { name: Some(name), .. })) = (var_ty, index) {
-            let local = self.new_local(&name.text, TyId::ERROR, self.ast.block(body).span.start);
+        // (an index a loop has no use for is declared all the same, as the
+        // number it would be)
+        if let Some(ast::ForName { name: Some(name), .. }) = index {
+            let local = self.new_local(&name.text, TyId::U32, self.ast.block(body).span.start);
             self.assign(local);
             self.bind(name, local, true);
         }
@@ -3567,7 +3580,7 @@ impl<'a> Checker<'a> {
         let frame = self.frames.pop().unwrap();
         self.end_scope();
         self.state = frame.breaks.into_iter().fold(entry, |state, at_break| self.join(state, Some(at_break)));
-        if var_ty == TyId::ERROR {
+        if var_ty == TyId::ERROR || of_refused.is_some() {
             return;
         }
         out.push(Stmt::For { var, count, body, breaks: frame.broke, count_breaks, count_continues });

@@ -582,7 +582,19 @@ impl<'a> Checker<'a> {
 
     pub fn laid_for(&mut self, e: ExprId, want: TyId, shown: TyId, prefix: &str) -> Expr {
         self.laying += 1;
+        // (a string among its elements is refused as what the literal is
+        // given to: `argument 1: `)
+        let around = (!prefix.is_empty()).then(|| std::mem::replace(&mut self.string_prefix, prefix.to_string()));
+        let inherited = self.string_prefix.clone();
+        let literal = matches!(
+            self.ast.expr(self.written_cell(e).1).kind,
+            ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. } | ast::ExprKind::Str(_)
+        );
+        let prefix = if prefix.is_empty() && literal { inherited.as_str() } else { prefix };
         let value = self.laid_as(e, want, shown, prefix);
+        if let Some(around) = around {
+            self.string_prefix = around;
+        }
         self.laying -= 1;
         // (a function's count asks what each literal was given as)
         self.saw(e, &value);
@@ -803,10 +815,10 @@ impl<'a> Checker<'a> {
         let Some(bytes) = self.spread(element, elem) else {
             // (a string is bytes, and no element of another width)
             if self.string_bytes(element).is_some() && self.types().int(elem).is_some() {
-                let shown = self.show(elem);
+                let (shown, prefix) = (self.show(elem), self.string_prefix.clone());
                 self.error(
                     span.start,
-                    format!("cannot use a string literal among {shown} elements — a string is bytes ([]u8); write the {shown} elements as an array literal ([1, 2, 3])"),
+                    format!("{prefix}cannot use a string literal among {shown} elements — a string is bytes ([]u8); write the {shown} elements as an array literal ([1, 2, 3])"),
                 );
                 return vec![Expr::error(span)];
             }
@@ -1715,6 +1727,8 @@ impl<'a> Checker<'a> {
     /// byte. Each byte is a number of the element's type. Err for any
     /// other value and any other place.
     pub fn string_given(&mut self, mut value: Expr, want: TyId, prefix: &str) -> Result<Expr, Expr> {
+        let around = self.string_prefix.clone();
+        let prefix = if prefix.is_empty() { around.as_str() } else { prefix };
         let ExprKind::Data(id) = value.kind else { return Err(value) };
         // (a string written here: data that has a name is the type it has)
         if self.program.data[id.0 as usize].name.is_some() {
@@ -2379,6 +2393,7 @@ impl<'a> Checker<'a> {
                 if s < BigInt::from(0) || s > e || e > BigInt::from(n) {
                     let shown = self.show(ty);
                     self.error(span.start, format!("range {s}..{e} is out of bounds for {shown}"));
+                    self.refused_range = Some((span, ty));
                     return Expr::error(span);
                 }
             }
@@ -2387,6 +2402,7 @@ impl<'a> Checker<'a> {
         if !many && !self.range_proven(of_start.as_ref(), of_end.as_ref(), of_len.as_ref()) {
             // (else it is an optional, none where it does not fit)
             self.unsupported(span, "an optional type (a range whose bounds are not proven is one)");
+            self.refused_range = Some((span, ty));
             return Expr::error(span);
         }
         let size = self.types().size(elem) as u32;
@@ -3297,6 +3313,25 @@ impl<'a> Checker<'a> {
         match self.seen.get(e.0 as usize).copied().flatten() {
             Some(seen) => Some(seen.ty),
             None => self.part_type(e),
+        }
+    }
+
+    /// The elements of a range whose bounds were refused, and whether
+    /// they are written through it: what a loop over it would have walked.
+    pub fn refused_elements(&mut self, iter: ExprId) -> Option<(TyId, bool)> {
+        let (span, of) = self.refused_range.take()?;
+        if span != self.ast.expr(self.ungrouped(iter)).span {
+            return None;
+        }
+        match *self.types().kind(of) {
+            TyKind::Slice { mutable, of } => Some((of, mutable)),
+            TyKind::Many { mutable, to } => Some((to, mutable)),
+            TyKind::Terminated { elem } => Some((elem, false)),
+            TyKind::Pointer { mutable, to } => match *self.types().kind(to) {
+                TyKind::Array { elem, .. } => Some((elem, mutable)),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
