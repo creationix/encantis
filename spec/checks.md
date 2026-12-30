@@ -3639,6 +3639,256 @@ test "casts that keep every part" {
 
 <!-- spec:end -->
 
+## A literal after & is a write
+
+A literal after `&` that has a computed part is stored into its one cell each time it runs. That is a write to memory, and a fact about what lies in memory ends at it (#900). Here the second turn of the loop would read past `buf`: `q` is then the literal's cell, and the literal stores 2003 into it after the assert.
+
+```ents
+export memory
+data buf = mut [0:u8; 12]
+
+func c(x: u32) -> u8 {
+  let q: *[2]u32 = &[0:u32, 3]
+  let total: u8 = 0
+  for i in 2 {
+    assert q[0] < 12
+    let p: *[2]u32 = &[x, 3]
+    total += buf[q[0]]
+    q = p
+    x += 2000
+  }
+  return total
+}
+func tuple(x: u32) -> u8 {
+  let q = &(0:u32, 3:u32)
+  assert q.0 < 12
+  let p = &(x, 3:u32)
+  return buf[q.0]
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??'
+runtime index on *mut [12]u8 requires 'if let' or '??'
+```
+
+A literal of constants alone is laid out when the program is compiled, and writes nothing when it runs.
+
+<!-- spec:begin compile -->
+
+```ents
+export memory
+data buf = mut [5:u8; 12]
+def three = 3
+
+func kept() -> u8 {
+  let q: *[2]u32 = &[0:u32, 3]
+  assert q[0] < 12
+  let p: *[2]u32 = &[1:u32, three]
+  let s = &(2:u32, 3:u32)
+  return buf[q[0]] + (p[0] + s.0) as u8
+}
+
+test "a literal of constants ends no fact" {
+  assert kept() == 8
+}
+```
+
+<!-- spec:end -->
+
+## A receiver with no type of its own
+
+A method call's receiver is the first argument of the call it stands for, and is refused as that argument is (#899).
+
+```ents
+func twice(n: u32) -> u32 => n * 2
+export func h() -> u32 => none.twice()
+export func k() -> u32 => twice(none)
+```
+
+```errors
+argument 1: cannot assign none to u32: only an optional (?*T, ?[]T) has a none
+argument 1: cannot assign none to u32: only an optional (?*T, ?[]T) has a none
+```
+
+## Brands: min and max, and literals inside literals
+
+`min` and `max` compare, so they take two values of one brand of a number, or one and an untyped constant, and give the brand (#897).
+
+<!-- spec:begin compile -->
+
+```ents
+type RopeId = brand u32
+type Small = brand u8#8
+type Level = brand i16
+type Wide = brand u64
+type Temp = brand f32
+
+func a(r: RopeId, s: RopeId) -> RopeId => max(r, s)
+func b(r: Small, s: Small) -> Small => min(r, s)
+func c(r: Level) -> Level => max(r, -3)
+func d(r: Wide, s: Wide) -> Wide => r.min(s)
+func e(r: Temp, s: Temp) -> Temp => max(r, s)
+
+test "min and max of brands" {
+  assert a(3 as RopeId, 9 as RopeId) == 9
+  assert b(3 as Small, 5 as Small) == 3
+  assert c(-7 as Level) == -3 && c(4 as Level) == 4
+  assert d((5000000000:u64) as Wide, 7 as Wide) == 7
+  assert e((1.5:f32) as Temp, (-2.0:f32) as Temp) == 1.5
+}
+```
+
+<!-- spec:end -->
+
+```ents
+memory 1
+type Flag = brand bool
+type Pair = brand (a: u32, b: u32)
+type Ptr = brand *u8
+enum E { A, B }
+type Kind = brand E
+type RopeId = brand u32
+type Other = brand u32
+func a(r: Flag, s: Flag) -> Flag => max(r, s)
+func b(r: Pair, s: Pair) -> Pair => max(r, s)
+func c(r: Ptr, s: Ptr) -> Ptr => min(r, s)
+func d(r: Kind, s: Kind) -> Kind => min(r, s)
+func e(r: RopeId, s: Other) -> RopeId => min(r, s)
+func f(r: RopeId, s: u32) -> RopeId => min(r, s)
+```
+
+```errors
+max cannot be applied to Flag: it is a brand of bool, which is no number
+max cannot be applied to Pair: it is a brand of (a: u32, b: u32), which is no number
+min cannot be applied to Ptr: it is a brand of *u8, which is no number
+min cannot be applied to Kind: it is a brand of E, which is no number
+min cannot be applied to RopeId and Other: a brand compares with its own brand or a constant
+min cannot be applied to RopeId and u32: a brand compares with its own brand or a constant
+```
+
+A literal meets a brand inside a larger literal as it does alone (#898): `true` and `false` are values of a brand of `bool`, and a tuple or an array written out is a value of a brand only where each part is an untyped constant.
+
+<!-- spec:begin compile -->
+
+```ents
+type Flag = brand bool
+type Id = brand u32
+type Pair = brand (a: u32, b: u32)
+type Holds = (p: Pair, n: u32)
+type Row = (on: Flag, id: Id)
+
+func f() -> u32 {
+  let q: (Flag, u32) = (true, 1)
+  let r: Row = (on: false, id: 7)
+  let v: [2]Flag = [true, false]
+  let h: Holds = ((1, 2), 3)
+  let t: [2]Row = [(true, 1), (on: false, id: 2)]
+  return (if q.0 == true { 1 } else { 0 }) + (if r.on == false { 10 } else { 0 }) + (if v[1] == false { 100 } else { 0 }) + (h.p as (a: u32, b: u32)).b * 1000 + (if t[0].on == true { 10000 } else { 0 })
+}
+
+test "brands in larger literals" {
+  assert f() == 12111
+}
+```
+
+<!-- spec:end -->
+
+```ents
+type Pair = brand (a: u32, b: u32)
+type Holds = (p: Pair, n: u32)
+func f(a: u32) -> u32 {
+  let j: Holds = ((a, 2), 3)
+  return j.n
+}
+func g(a: u32) -> u32 {
+  let k: [1]Pair = [(a, 2)]
+  return 1
+}
+```
+
+```errors
+cannot assign (u32, int(2)) to Pair: a brand is made from typed values with as, (…) as Pair
+cannot assign (u32, int(2)) to Pair: a brand is made from typed values with as, (…) as Pair
+```
+
+## An if let chain is on a variable
+
+A chain of `if let`s that names every variant is on one variable. A unit variant's name is a value written out, so a chain on it is an `if` with no `else`, which has no value (#894).
+
+```ents
+enum One { Only }
+export func g() -> u32 => if let Only = Only { 1 }
+
+enum Two { A, B }
+export func h() -> u32 => if let A = A { 1 } elif let B = A { 2 }
+```
+
+```errors
+cannot assign () to u32
+cannot assign () to u32
+```
+
+<!-- spec:begin compile -->
+
+```ents
+enum Two { A, B }
+global g: Two = A
+func of(t: Two) -> u32 => if let A = t { 1 } elif let B = t { 2 }
+func of_global() -> u32 => if let A = g { 1 } elif let B = g { 2 }
+
+test "a chain on a variable names every variant" {
+  assert of(B) == 2 && of_global() == 1
+}
+```
+
+<!-- spec:end -->
+
+## No more wasm than the value needs
+
+A memory is exported under the empty name as under any other (#892).
+
+```ents
+export "" memory 1
+export func f() {}
+```
+
+```wat
+(memory (export "") 1)
+```
+
+A constant shift count of 64 bits is one constant of the operand's width (#893). A bool is 0 or 1, so it is that number in an `i8` as it stands, and a constant bool converted to a float is a constant (#896).
+
+```ents
+export func rotated(a: u32) -> u32 => a >>> 7:u64
+export func shifted(a: u32) -> u32 => a << 3:u64
+export func b8(b: bool) -> i8 => b to i8
+export func b16(b: bool) -> i16 => b to i16
+export func yes() -> f64 => true to f64
+export func no() -> f32 => false to f32
+```
+
+```wat
+(func $rotated (param $a i32) (result i32)
+  (i32.rotr (local.get $a) (i32.const 7))
+)
+(func $shifted (param $a i32) (result i32)
+  (i32.shl (local.get $a) (i32.const 3))
+)
+(func $b8 (param $b i32) (result i32)
+  (local.get $b)
+)
+(func $b16 (param $b i32) (result i32)
+  (local.get $b)
+)
+(func $yes (result f64)
+  (f64.const 1)
+)
+(func $no (result f32)
+  (f32.const 0)
+)
+```
+
 ## One error per mistake
 
 An expression that is refused takes a type that fits wherever it is used, so what it is used for says nothing more: a member or a tuple index the value has not, a call of what is no function, a builtin given the wrong operands, and a name nothing declares.

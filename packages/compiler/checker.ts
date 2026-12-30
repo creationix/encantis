@@ -1704,6 +1704,44 @@ class CheckContext {
     walk(module.decls)
   }
 
+  // Whether what stands after & is stored when the program runs: it is no
+  // place, whose address is all that is taken, and not constants alone, which
+  // are laid out when the program is compiled. Told from how it is written,
+  // as the writes of a region are found before it is checked.
+  private storedWhenRun(operand: AST.Expr): boolean {
+    const constant = (expr: AST.Expr): boolean => {
+      const e = ungrouped(expr)
+      switch (e.kind) {
+        case 'LiteralExpr':
+          return true
+        case 'IdentExpr': {
+          const kind = this.lookup(e.name)?.kind
+          return kind === 'def' || kind === 'func'
+        }
+        case 'AnnotationExpr':
+        case 'CastExpr':
+          return constant(e.expr)
+        case 'UnaryExpr':
+          return constant(e.operand)
+        case 'BinaryExpr':
+          return constant(e.left) && constant(e.right)
+        case 'TupleExpr':
+          return e.elements.every((arg) => {
+            const value = argValue(arg)
+            return !!value && constant(value)
+          })
+        case 'ArrayExpr':
+          return e.elements.every(constant)
+        case 'RepeatExpr':
+          return constant(e.value)
+        default:
+          return false
+      }
+    }
+    const place = ungrouped(operand).kind
+    return place !== 'IdentExpr' && place !== 'MemberExpr' && place !== 'IndexExpr' && !constant(operand)
+  }
+
   // The inline functions already said to call themselves (refuseInlineCycles)
   private readonly inlineCycles = new Set<AST.FuncDecl>()
 
@@ -9519,7 +9557,12 @@ class CheckContext {
         // The function is named all the same, as it is in f(x) with x wrong:
         // it is used, and the editor finds it there.
         if (single) this.recordReference(name, at)
-        return fail()
+        const said = this.errorsReported
+        const refused = fail()
+        // A receiver that is wrong by itself has said so. One that only has
+        // no type of its own (none) is refused as the argument it is (#899).
+        if (this.errorsReported === said && first) this.checkExpr(receiver, first, 'argument 1')
+        return refused
       }
       if (!callable && type) {
         // A variable of the name hides a function of it, as in name(x)
@@ -9802,6 +9845,13 @@ class CheckContext {
       this.error(args[at].value.span.start, `${name} cannot be applied to ${typeToString(brand)}: a brand is compared, never computed with; ${read} reads it as a number`)
       return RECOVERY
     }
+    // (the lesser and the greater are of numbers: a brand of a bool, a
+    // pointer, a struct or an enum has none)
+    const base = stripMax(brandBase(brand))
+    if (!isNumeric(base)) {
+      this.error(args[at].value.span.start, `${name} cannot be applied to ${typeToString(brand)}: it is a brand of ${typeToString(shownBase(brand))}, which is no number`)
+      return RECOVERY
+    }
     for (const [i, type] of types.entries()) {
       if (opaqueBrand(type)?.key === key) continue
       if (isLiteralType(unwrap(type)) && !brandOf(type)) {
@@ -9811,6 +9861,8 @@ class CheckContext {
       this.error(expr.span.start, `${name} cannot be applied to ${typeToString(brand)} and ${typeToString(type)}: a brand compares with its own brand or a constant`)
       return RECOVERY
     }
+    // It computes in the number the brand is of, as any min or max does (#897)
+    this.types.set(typeKey(expr.span.start, 'BuiltinCall'), base)
     return stripMax(brand)
   }
 
@@ -12733,7 +12785,13 @@ class CheckContext {
     if (type === RECOVERY || onlyConstants(type) || (own === RECOVERY && !isNoneLiteral(expr))) return
     const to = unwrap(type)
     if ((to.kind === 'pointer' || to.kind === 'slice') && !isConcreteType(to)) return
-    if ((wantsAddress(to) && !typeEquals(own, type)) || (to.kind === 'array' && !isValueArray(to))) {
+    // A literal meets a brand inside a larger literal as it does alone
+    // (2.13): true and false are values of a brand of bool, and a tuple or
+    // an array written out is one of a brand only of untyped constants.
+    const written = ungrouped(expr)
+    const branded = !!opaqueBrand(type) && (written.kind === 'TupleExpr' || written.kind === 'ArrayExpr' || written.kind === 'RepeatExpr'
+      || (written.kind === 'LiteralExpr' && written.value.kind === 'bool'))
+    if (branded || (wantsAddress(to) && !typeEquals(own, type)) || (to.kind === 'array' && !isValueArray(to))) {
       this.receive(expr, type, prefix ? prefix.slice(0, -2) : undefined)
     } else this.coerce(expr, own, type, prefix, exact)
   }
@@ -13205,6 +13263,8 @@ class CheckContext {
       const p = arm.pattern
       const value = ungrouped(arm.condition)
       if (!p || p.kind === 'binding' || value.kind !== 'IdentExpr' || value.name !== subject.name) return null
+      // (a variable: a unit variant's name is a value written out, #894)
+      if (this.variants.has(value)) return null
       const index = this.patternVariants.get(p)
       const t = this.patternEnums.get(p.span.start)
       if (index === undefined || !t || unwrap(t).kind !== 'enum') return null
@@ -17273,6 +17333,9 @@ class CheckContext {
         if (n.target.kind !== 'IdentPattern' && n.target.kind !== 'TuplePattern' && targetRoot(n.target) !== n.target && !(known && assignsItsRoot(n.target, known))) write([IN_MEMORY], endAt(n.span.end))
       }
       if (n.kind === 'PatternAssign') for (const p of setPatternNames(n.pattern)) write([this.variableNamed(p.name)], endAt(n.span.end))
+      // A literal after & with a part that is computed is stored into its one
+      // cell each time it runs: that is a write to memory too (#900)
+      if (n.kind === 'UnaryExpr' && n.op === '&' && this.storedWhenRun(n.operand)) write([IN_MEMORY], endAt(n.span.end))
       if (n.kind !== 'CallExpr') return
       const callee = n.callee.kind === 'IdentExpr' ? n.callee.name : n.callee.kind === 'MemberExpr' && n.callee.member.kind === 'field' ? n.callee.member.name : ''
       if (!/^[A-Z]/.test(callee) && (!BUILTIN_NAMES.has(callee) || this.lookup(callee))) write([CALLED], endAt(n.span.end))
