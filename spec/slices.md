@@ -2096,4 +2096,98 @@ test "each walks the range as it was" {
 }
 ```
 
+## An array given to every element of a slice of slices
+
+`names[..] = v` fills where `v` is an element, so an array whose address is a `[]u8` fills a slice of those.
+
+```ents known-bug=#928
+data names = mut ["a":[]u8, "bc", "def"]
+data two = [1:u8, 2]
+test "each element is the array" {
+  names[..] = &[1, 2]
+  assert names[0].len == 2 && names[2].len == 2 && names[2][1] == 2
+  names[..2] = "xyz"
+  assert names[1].len == 3 && names[1][2] == 'z' && names[2].len == 2
+  names[1..] = two
+  assert names[0].len == 3 && names[1].len == 2 && names[1][0] == 1
+}
+```
+
+## A range's address and bounds are the ones that were computed
+
+What comes after them, an end after a start and a value after both, may write what they were computed from.
+
+```ents
+data six = [1:u8, 2, 3, 4, 5, 6]
+data eight = [0:u8, 1, 2, 3, 4, 5, 6, 7]
+data into = mut [0:u8; 6]
+func by_value(c: bool, a: u32, b: u32) {
+  let x: []u8 = six
+  let y: []mut u8 = into
+  y[a..b] = if c {
+    a = 9
+    x[..2]
+  } else { x[2..4] }
+}
+func by_end(c: bool, a: u32) -> u32 {
+  let s: [*]u8 = eight
+  let r = s[a..if c {
+    a = 5
+    6
+  } else { 7 }]
+  return r.len * 10 + a
+}
+test "a start that the value sets" {
+  by_value(true, 3, 5)
+  assert into[3] == 1 && into[4] == 2 && into[5] == 0
+}
+test "a start that the end sets" { assert by_end(true, 2) == 45 && by_end(false, 2) == 52 }
+```
+
+A slice in memory that an index is taken of is read before the index is computed, and so is one whose range is tested before a value that writes it.
+
+```ents
+type H = (s: []mut u8, n: u32)
+data long = mut [1:u8, 2, 3, 4]
+data short = mut [9:u8]
+data h: *mut H = mut (long, 0)
+func swaps() -> u32 {
+  h.s = short
+  return 2
+}
+func reads() -> u8 => h.s[swaps()] ?? 0
+func fills(a: u32, b: u32) {
+  h.s = long
+  h.s[a..b] = if a < b {
+    h.s = short
+    7
+  } else { 8 }
+}
+test "the slice that was there" {
+  assert reads() == 3 && h.s.len == 1
+  fills(1, 3)
+  assert long[0] == 1 && long[1] == 7 && long[2] == 7 && long[3] == 4 && short[0] == 9
+}
+```
+
+A range that does not fit is found so after the value is computed, so a value that returns never comes to it.
+
+```ents
+data xs = mut [1:u8, 2, 3, 4]
+data ys = [5:u8, 6]
+func fill(s: []mut u8, a: u32, c: bool) -> u32 {
+  s[a..a + 2] = if c { return 1 } else { a as u8 }
+  return 2
+}
+func copy(s: []mut u8, a: u32, c: bool) -> u32 {
+  s[a..a + 2] = if c { return 1 } else { ys }
+  return 2
+}
+test "returned from inside the value" {
+  assert fill(xs, 100, true) == 1 && copy(xs, 100, true) == 1
+  assert fill(xs, 1, false) == 2 && xs[1] == 1 && xs[2] == 1 && xs[3] == 4
+  assert copy(xs, 2, false) == 2 && xs[2] == 5 && xs[3] == 6
+}
+```
+
 <!-- spec:end -->

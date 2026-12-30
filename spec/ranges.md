@@ -5205,4 +5205,41 @@ cannot assign u32 to u32#12: a comparison doesn't narrow q.at, a field in memory
 argument 1: cannot assign u32 to u32#12
 ```
 
+## What `??` knows of its two sides
+
+The value of `xs[i] ?? y` is an element or `y`, so it has the larger range of the two, and none where one of them has none. What `y` compares is known only on the path where `y` runs.
+
+```ents
+data xs = [1:u32, 2, 3, 4]
+data far = [0:u32; 200]
+data ks: *[2]u32#4 = [1, 2]
+func larger(i: u32) -> u32 => xs[ks[i] ?? 100]
+func either(i: u32, y: u32) -> u32 => xs[ks[i] ?? y]
+func compared(i: u32, x: u32) -> u32 {
+  let v = xs[i] ?? (if x < 4 { 5 } else { return 0 })
+  return xs[x] + v
+}
+```
+
+```errors
+index type u32#101 may exceed *[4]u32 bounds (max index 100 >= 4) — narrow the index range to fit, or use '??'
+runtime index on *[4]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[4]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents
+data xs = [1:u32, 2, 3, 4]
+data ks: *[2]u32#4 = [1, 2]
+func smaller(i: u32) -> u32 => xs[ks[i] ?? 0]
+func ranged(i: u32, y: u32#3) -> u32 => xs[ks[i] ?? y]
+func before(i: u32, x: u32) -> u32 {
+  return 0 when x >= 4
+  return xs[x] + (xs[i] ?? 5)
+}
+test "each index is one of the array" {
+  assert smaller(1) == 3 && smaller(9) == 1 && ranged(0, 2) == 2 && ranged(9, 2) == 3
+  assert before(9, 1) == 7 && before(0, 100) == 0
+}
+```
+
 <!-- spec:end -->
