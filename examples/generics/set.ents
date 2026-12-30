@@ -29,7 +29,7 @@ func hashset(comptime K: type, bits: u32, comptime hash: (K) -> u32, comptime eq
   let bytes = size * sizeof(Slot(K))
   let p = alloc(bytes)
   let raw = p as [*]mut u8
-  raw[0..bytes] = 0
+  raw[..bytes] = 0
   s.* = Set(K, hash, eq)(p as [*]mut Slot(K), size - 1, 0)
   return s
 }
@@ -58,10 +58,9 @@ func add(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> boo
   return true
 }
 
-func hash_u32(k: u32) -> u32 {
-  let h = (k ^ (k >> 16)) * 0x45d9f3b
-  h ^= h >> 16
-  return h
+func hash_u32(k: u32) -> (hash: u32) {
+  hash = (k ^ (k >> 16)) * 0x45d9f3b
+  hash ^= hash >> 16
 }
 func eq_u32(a: u32, b: u32) -> bool => a == b
 
@@ -74,8 +73,9 @@ func hash_words(k: []u32) -> (hash: u32) {
 }
 func eq_words(a: []u32, b: []u32) -> bool {
   return false when a.len != b.len
-  for i in a.len {
-    return false when a.ptr[i] != b.ptr[i]
+  let other = b[..a.len]  // as long as a, so i is in it
+  for i, w in a {
+    return false when w != other[i]
   }
   return true
 }
