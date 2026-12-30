@@ -1,11 +1,10 @@
 // The builtins' names are not reserved. A function the program declares takes
 // the place of the builtin of the same name, everywhere in the module.
 
-func max(a: i32, b: i32, c: i32) -> i32 {
-  let m = a
-  if b > m { m = b }
-  if c > m { m = c }
-  return m
+func max(a: i32, b: i32, c: i32) -> (most: i32) {
+  most = a
+  if b > most { most = b }
+  if c > most { most = c }
 }
 
 // Not the builtin's absolute value: the distance from ten.

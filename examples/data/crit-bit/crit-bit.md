@@ -349,7 +349,7 @@ Removing "a":
 
 **Space:**
 
-- n leaves + (n_1) internal nodes
+- n leaves + (n - 1) internal nodes
 - Internal nodes are tiny (just bit position + 2 pointers)
 
 **Ordering:**
