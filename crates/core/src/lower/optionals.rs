@@ -115,6 +115,53 @@ impl FuncLower<'_> {
         }
     }
 
+    /// Two slices compared (`==`, `!=`): they are equal where their
+    /// addresses and their lengths are. Where one may be none they are also
+    /// where both are, whatever length lies beside the address 0.
+    #[inline(never)]
+    pub(super) fn compare_slices(&mut self, op: BinOp, a: &Expr, b: &Expr) -> Instr {
+        let optional = self.is_optional(a) || self.is_optional(b);
+        let mut left = self.values(a);
+        let right = self.values(b);
+        // (the left one is read before the right one runs, which may write it)
+        if !matches!(right[..], [Instr::I32Const(_), Instr::I32Const(_)]) {
+            left = vec![Instr::Block { label: String::new(), result: vec![ValType::I32; 2], body: left }];
+        }
+        let mut body = Vec::new();
+        let [a, a_len] = self.read_twice(left, &mut body);
+        let [b, b_len] = self.read_twice(right, &mut body);
+        let mut lengths = Instr::op2(Op::I32Eq, a_len, b_len);
+        if optional {
+            lengths = Instr::op2(Op::I32Or, Instr::op1(Op::I32Eqz, a.clone()), lengths);
+        }
+        let equal = Instr::op2(Op::I32And, Instr::op2(Op::I32Eq, a, b), lengths);
+        let equal = if body.is_empty() {
+            equal
+        } else {
+            body.push(equal);
+            Instr::Block { label: String::new(), result: vec![ValType::I32], body }
+        };
+        if op == BinOp::Ne {
+            Instr::op1(Op::I32Eqz, equal)
+        } else {
+            equal
+        }
+    }
+
+    /// The two registers of a slice, each as code that may be written more
+    /// than once: as they are, or held in locals first.
+    fn read_twice(&mut self, slice: Vec<Instr>, setup: &mut Vec<Instr>) -> [Instr; 2] {
+        match <[Instr; 2]>::try_from(slice) {
+            Ok(pair) if pair.iter().all(is_simple) => pair,
+            slice => {
+                setup.extend(slice.map_or_else(|slice| slice, Vec::from));
+                let (ptr, len) = (self.scratch_local(ValType::I32), self.scratch_local(ValType::I32));
+                setup.extend([Instr::LocalTake(len), Instr::LocalTake(ptr)]);
+                [Instr::LocalGet(ptr), Instr::LocalGet(len)]
+            }
+        }
+    }
+
     /// An element whose index is tested (`ExprKind::Element`) as a value:
     /// none where it is out of range.
     #[inline(never)]

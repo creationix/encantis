@@ -507,10 +507,6 @@ impl<'a> Checker<'a> {
             self.error(span.start, format!("{no}{why}"));
             return Expr { kind: ExprKind::Error, ty: Ty::Is(TyId::BOOL), span };
         }
-        if held(&a).is_some_and(|ty| types.is_slice(ty)) {
-            self.unsupported(span, "a comparison of slices");
-            return Expr::error(span);
-        }
         Expr { kind: ExprKind::Compare(op, Box::new(a), Box::new(b)), ty: Ty::Is(TyId::BOOL), span }
     }
 

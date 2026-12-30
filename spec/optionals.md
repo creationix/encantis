@@ -981,6 +981,74 @@ func pick(p: ?*u8, shade: *Shade, at: *[2]u32, x: u32) -> u8 {
 test "resolved" { assert pick(&letters[1], tint, &[1, 0], 0) == 'b' && pick(none, tint, &[1, 0], 0) == 0 }
 ```
 
+## Two optionals compared
+
+Two optional slices are equal where both are none, or where they are one slice, address and length. A plain slice compares with an optional one as one that is there.
+
+```ents
+data primes = [2:u32, 3, 5, 7]
+func same(a: ?[]u32, b: ?[]u32) -> bool => a == b
+func other(a: []u32, b: ?[]u32) -> bool => a != b
+test "equal" {
+  assert same(none, none) && !same(primes, none) && !same(none, primes)
+  assert same(primes, primes) && !same(primes, primes[..2]) && !same(primes[..2], primes[1..3])
+  assert !other(primes, primes) && other(primes, none) && other(primes[1..], primes)
+}
+```
+
+The left one is read before the right one runs, and a tested range is one that is none where it does not fit.
+
+```ents
+data primes = [2:u32, 3, 5, 7]
+global last: ?[]u32 = none
+func moved(a: ?[]u32) -> bool {
+  func next() -> ?[]u32 {
+    a = none
+    return primes[1..]
+  }
+  return a == next()
+}
+func tail(a: ?[]u32, i: u32) -> bool => a == primes[i..]
+func seen(a: ?[]u32) -> bool {
+  let same = a == last
+  last = a
+  return same
+}
+test "in turn" {
+  assert moved(primes[1..]) && !moved(primes)
+  assert tail(none, 9) && tail(primes[2..], 2) && !tail(primes[..2], 2)
+  assert seen(none) && !seen(primes) && seen(primes) && !seen(none)
+}
+```
+
+What they compute is held once, and a `none` with a length beside it, which a host may give, is none.
+
+```ents
+func same(a: ?[]u8, b: ?[]u8) -> bool => a == b
+func apart(a: ?[]u8, b: ?[]u8) -> bool => a != b
+```
+
+```wat
+(func $same (param $a_ptr i32) (param $a_len i32) (param $b_ptr i32) (param $b_len i32) (result i32)
+  (local $__tmp_0 i32) (local $__tmp_1 i32)
+  (block (result i32)
+    (block (result i32 i32) (local.get $a_ptr) (local.get $a_len))
+    (local.set $__tmp_1)
+    (local.set $__tmp_0)
+    (i32.and
+      (i32.eq (local.get $__tmp_0) (local.get $b_ptr))
+      (i32.or (i32.eqz (local.get $__tmp_0)) (i32.eq (local.get $__tmp_1) (local.get $b_len))))))
+(func $apart (param $a_ptr i32) (param $a_len i32) (param $b_ptr i32) (param $b_len i32) (result i32)
+  (local $__tmp_0 i32) (local $__tmp_1 i32)
+  (i32.eqz (block (result i32)
+    (block (result i32 i32) (local.get $a_ptr) (local.get $a_len))
+    (local.set $__tmp_1)
+    (local.set $__tmp_0)
+    (i32.and
+      (i32.eq (local.get $__tmp_0) (local.get $b_ptr))
+      (i32.or (i32.eqz (local.get $__tmp_0)) (i32.eq (local.get $__tmp_1) (local.get $b_len)))))))
+```
+
 ## An index and a range that are tested
 
 `if let` and `??` test an index that nothing proves, a range, and the address of an element. Nothing is known of the index in the branch: the value of an `if let` is no condition.
@@ -1053,6 +1121,232 @@ func g(i: u32) -> u8 => (row[i] ?? &one[0]).*
 test "both are asked" {
   assert f(0) == 1 && f(1) == 7 && f(2) == 1
   assert g(0) == 7 && g(1) == 7 && g(2) == 7
+}
+```
+
+## What is bound is read once
+
+An `if let` and a `??` read what they test where they stand, once. What the branch or the fallback then does to the index, to the slice or to the variable does not reach the value that was read.
+
+```ents
+data primes = [2:u32, 3, 5, 7]
+data squares = [1:u32, 4, 9, 16, 25, 36]
+func index(i: u32) -> u32 {
+  if let y = primes[i] {
+    i = 100
+    return y
+  }
+  return i
+}
+func slice(s: []u32, i: u32) -> u32 {
+  if let y = s[i] {
+    s = squares
+    return y * 10 + s.len
+  }
+  return 0
+}
+func range(a: u32, b: u32) -> u32 {
+  if let r = primes[a..b] {
+    (a, b) = (90, 0)
+    let sum: u32 = 0
+    for v in r { sum += v }
+    return sum
+  }
+  return 0
+}
+test "a tested index and a tested range" {
+  assert index(1) == 3 && index(4) == 4
+  assert slice(primes, 3) == 76 && slice(primes[..2], 3) == 0
+  assert range(1, 3) == 8 && range(3, 1) == 0
+}
+```
+
+```ents
+data counts = mut [10:u32, 20, 30, 40]
+func bump(s: []mut u32, i: u32) -> u32 {
+  if let y = &s[i] {
+    s = counts[..1]
+    i = 0
+    y.* += 1
+    return y.*
+  }
+  return 0
+}
+func replaced(i: u32) -> u32 {
+  if let y = counts[i] {
+    counts[i & 3] = 99
+    return y
+  }
+  return 0
+}
+test "an address, and a write to the element" {
+  assert bump(counts, 1) == 21 && counts[1] == 21
+  assert replaced(0) == 10 && counts[0] == 99
+}
+```
+
+```ents
+data primes = [2:u32, 3, 5, 7]
+data squares = [1:u32, 4, 9, 16, 25, 36]
+func sum(s: ?[]u32) -> u32 {
+  let sum: u32 = 0
+  if let r = s {
+    for v in r {
+      s = none
+      sum += v
+    }
+    sum += r.len
+  }
+  return sum
+}
+func either(s: ?[]u32) -> u32 {
+  let sum: u32 = 0
+  for v in s ?? primes {
+    s = squares
+    sum += v
+  }
+  return sum
+}
+test "a loop over an optional's slice" {
+  assert sum(primes) == 21 && sum(none) == 0
+  assert either(none) == 17 && either(squares[..2]) == 5
+}
+```
+
+```ents
+data primes = [2:u32, 3, 5, 7]
+data squares = [1:u32, 4, 9, 16, 25, 36]
+func index(i: u32) -> u32 {
+  let y = primes[i] ?? if i > 8 {
+    i = 1
+    100
+  } else { 0 }
+  return y + i
+}
+func slice(s: []u32, i: u32) -> u32 {
+  let y = s[i] ?? if s.len > 0 {
+    s = squares
+    5
+  } else { 6 }
+  return y * 100 + s.len
+}
+func pointer(p: ?*u32) -> u32 {
+  let five = &primes[2]
+  let q = p ?? if primes[0] == 2 {
+    p = &primes[1]
+    five
+  } else { &primes[3] }
+  return q.* * 10 + if let r = p { r.* } else { 0 }
+}
+test "a fallback that writes what the left side read" {
+  assert index(0) == 2 && index(9) == 101 && index(4) == 4
+  assert slice(primes[..2], 1) == 302 && slice(primes[..2], 2) == 506 && slice(primes[..0], 0) == 600
+  assert pointer(none) == 53 && pointer(&primes[0]) == 22
+}
+```
+
+```ents
+data names: *mut [3]?[]u8 = mut ["ab", none, "cde"]
+func take(k: u32#3) -> u32 {
+  if let s = names[k] {
+    names[k] = none
+    return s.len
+  }
+  names[k] = "wxyz"
+  return 9
+}
+test "one in memory" { assert take(2) == 3 && take(2) == 9 && take(2) == 4 && take(1) == 9 }
+```
+
+```ents
+data primes = [2:u32, 3, 5, 7]
+func total(i: u32) -> u32 {
+  let sum: u32 = 0
+  while let y = primes[i] {
+    i += 1
+    sum += y
+  }
+  return sum * 10 + i
+}
+func down(p: ?*u32) -> u32 {
+  let n: u32 = 0
+  let sum: u32 = 0
+  while let q = p {
+    p = if n < 2 { &primes[n] } else { none }
+    n += 1
+    sum += q.*
+  }
+  return sum
+}
+test "while let reads again at each pass" {
+  assert total(1) == 154 && total(4) == 4
+  assert down(&primes[3]) == 12 && down(none) == 0
+}
+```
+
+An assignment that a part of its value leaves leaves an optional what it was, and none that was ruled out before stays ruled out only where nothing was assigned.
+
+```ents
+data primes = [2:u32, 3, 5, 7]
+func pointer(p: ?*u32, c: bool) -> u32 {
+  loop {
+    p = if c { break } else { none }
+    break
+  }
+  return if let q = p { q.* } else { 9 }
+}
+func slice(s: ?[]u32, c: bool) -> u32 {
+  loop {
+    s = if c { break } else { primes[1..] }
+    break
+  }
+  return if let r = s { r.len } else { 9 }
+}
+test "it is what it was" {
+  assert pointer(&primes[1], true) == 3 && pointer(&primes[1], false) == 9
+  assert slice(none, true) == 9 && slice(none, false) == 3 && slice(primes[..2], true) == 2
+}
+```
+
+```ents
+func f(p: ?*u32, c: bool) -> u32 {
+  return 0 when p == none
+  do { p = if c { break } else { none } }
+  return p.*
+}
+```
+
+```errors
+cannot dereference ?*u32: it may be none
+```
+
+## Where every branch leaves an optional's place
+
+An `if` whose branches all leave gives no value, so it stands where an optional goes, and where what `??` falls back to does.
+
+```ents
+data primes = [2:u32, 3, 5, 7]
+func pointer(c: bool) -> ?*u32 {
+  let p: ?*u32 = if c { return none } else { return &primes[1] }
+  return p
+}
+func slice(c: bool) -> ?[]u32 {
+  return if c { return none } else { return primes[1..] }
+}
+func fallback(p: ?*u32, c: bool) -> u32 {
+  let q = p ?? if c { return 1 } else { return 9 }
+  return q.*
+}
+func none_is_set(n: u32) -> u32 {
+  let p: ?*u32 = &primes[2]
+  for i in n { p = if i == 1 { break } else { continue } }
+  return if let q = p { q.* } else { 0 }
+}
+test "each leaves" {
+  assert pointer(true) == none && (pointer(false) ?? &primes[0]).* == 3
+  assert slice(true) == none && (slice(false) ?? primes[..1]).len == 3
+  assert fallback(&primes[3], true) == 7 && fallback(none, true) == 1 && fallback(none, false) == 9
+  assert none_is_set(4) == 5
 }
 ```
 

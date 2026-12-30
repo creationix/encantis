@@ -2501,6 +2501,9 @@ impl<'a> FuncLower<'a> {
         let op = compare_op(op, self.val_type(operand).unwrap_or(ValType::I32), matches!(self.program.types.int(operand), Some((_, true))));
         let a = self.kept(a);
         Instr::op2(op, a, self.kept(b))
+        if self.is_slice(operand) {
+            return self.compare_slices(op, a, b);
+        }
     }
 
     /// `a && b` (`and`) or `a || b`: the second runs only where the first
