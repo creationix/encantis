@@ -7602,3 +7602,23 @@ export func f(c: bool, k: u32) -> f64 {
   let v: *[2](f64, u64) = &[(0.1:f32, k), (if c { 0.1 } else { 0.3 }, if c { 3 } else { 5 })]
   return v[1].0
 }
+--- literal-order-1 on purpose: the strings of a set of literals lie in the order written, before the cells that hold them
+func f() -> u32 { let d = [&("a", 3), &("bc", 4)]  return 1 }
+--- literal-order-2 on purpose: the strings of a data's value lie in the order written
+data d = ("ab", (["x", &[4, 5]], 7))
+--- literal-typed-string on purpose: a type written on a string among bytes changes nothing
+func f() -> u32 { let s: []u8 = &["ab":[]u8, "q"]  return s.len }
+--- literal-typed-array on purpose: a literal with its type written is a literal after & where a pointer is asked for too
+func f(p: *[2]u8) -> bool => p == &([1, 2]:[2]u8)
+--- literal-one-element on purpose: a literal that can be given to one element fills the range
+func f(xs: *mut [4]*[2]u8) { xs[0..2] = &[1, 2] }
+--- literal-element-address on purpose: a second error that follows from the first is not said
+func f(i: u32#2) -> u32 { let p = &[1, 2][i]  return p.* }
+--- literal-data-refused on purpose: a second error that follows from the first is not said
+data e = mut [1:u8, 2]
+data d = [e, mut [3, 4, 5]]
+func f() -> u8 => d
+--- literal-strings-refused on purpose: a second error that follows from the first is not said
+func f(p: *[4]u16) -> bool => p == &["ab"; 2]
+--- literal-row-of-known-length on purpose: the length of an array given as a slice is known
+func f(p: *[4]u8, q: *[2]u8) -> u32 { let z = [q, p]  return z[1][0] }

@@ -2220,4 +2220,68 @@ test "a copy goes to the range that was computed" {
 }
 ```
 
+## Two slices compared
+
+Two slices are equal where their addresses and their lengths are, whatever lies there. Each side is computed once, the left one first, and what the right one writes is not seen in the left.
+
+```ents
+data text = mut [1:u8, 2, 1, 2]
+global held: []u8 = "abcd"
+global runs: u32 = 0
+func next(s: []u8) -> []u8 {
+  runs = runs * 10 + s.len
+  return s
+}
+func swap() -> []u8 {
+  held = "x"
+  return held
+}
+func fresh() -> []u8 {
+  held = "abcd"
+  return held
+}
+test "by where they lie" {
+  let (a, b): ([]u8, []u8) = (text[0..2], text[2..4])
+  assert a != b && a == a && a == text[..2] && a != text[..3] && !(a == b)
+  let whole: []u8 = text
+  assert whole == text[..] && whole[..0] != whole[..1] && whole[..1] == whole[..1]
+}
+test "each side once, in order" {
+  assert next(text[..1]) != next(text[..2]) && runs == 12
+}
+test "the left one is read first" {
+  assert held != swap()
+  assert held.len == 1 && fresh() == held
+  let s: []u8 = text[..2]
+  assert !(s == (if runs > 0 { s = text[1..]  s } else { s }))
+}
+```
+
+```ents
+func f(s: []u8, t: []mut u8, n: u32#4) -> bool => s == t && s.len >= 4 && s[..n] == s[1..4]
+```
+
+```ents
+type Lane = (id: u8, cells: []u8)
+data four = [1:u8, 2, 3, 4]
+data lane: *Lane = (1, four)
+func f(p: *Lane, x: Lane) -> bool => p.cells == x.cells && x.cells != four[1..]
+test "a field" { assert f(lane, (2, four)) && !f(lane, (2, four[1..])) && !f(lane, (2, four[..3])) }
+```
+
+```ents
+func a(s: []u8, t: []u8) -> bool => s >= t
+func b(s: []u8, t: []u16) -> bool => s == t
+func c(s: []u8, p: *[4]u8) -> bool => s == p
+func d(s: []u8, p: *[4]u8) -> bool => s != p[..]
+func e(s: []u8, n: u32) -> bool => s == n
+```
+
+```errors
+'>=' cannot be applied to []u8 and []u8: a slice compares with == and != only
+'==' cannot be applied to []u8 and []u16
+'==' cannot be applied to []u8 and *[4]u8: a pointer is no slice: compare p[..] == s
+'==' cannot be applied to []u8 and u32
+```
+
 <!-- spec:end -->

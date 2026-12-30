@@ -9800,4 +9800,182 @@ data after = [1:u8]
 test "no bytes" { assert empty.len == 0 && after[0] == 1 }
 ```
 
+## The address of a literal beside another address
+
+A literal after `&` that is given no type takes it from what it stands beside: another element of the array, another branch of the `if`, the other side of a comparison. It is laid out as a `let` with that type lays it out.
+
+```ents
+data big = [100:u64, 200]
+func sum(c: bool) -> u64 {
+  let rows = [&[1, 2], big]
+  let one = if c { big } else { &[3, 4] }
+  return rows[0][1] * 10 + rows[1][0] + one[0]
+}
+func cell(p: *u16, c: bool) -> u32 {
+  let q = if c { p } else { &7 }
+  let both = [&(300), p]
+  return q.* as u32 + both[0].*
+}
+test "of the type of the other" { assert sum(true) == 220 && sum(false) == 123 && cell(&5, false) == 307 }
+```
+
+Rows of different lengths are slices of the type that all their elements agree on, and so is a row beside a slice.
+
+```ents
+func lengths(s: []u16) -> u32 {
+  let r: u32 = 0
+  for row in &[&[1, 2, 3], s, &[4], &[]] {
+    r = r * 10 + row.len
+    for x in row { r += x }
+  }
+  return r
+}
+func alone(c: bool) -> u32 {
+  let rows = [&[1, 2:u8], &[300:u16, 4, 5]]
+  let r: u32 = 0
+  for x in if c { rows[0] } else { rows[1] } { r = r * 1000 + x }
+  return r
+}
+test "rows" { assert lengths(&[10, 20]) == 12250 && alone(true) == 1002 && alone(false) == 300004005 }
+```
+
+A slice in a literal that is laid out is stored there where it is computed, its address and its length, and an `if` is the slice of each of its branches.
+
+```ents
+func rows(p: *[3]u32, q: *[3]u32, s: []u32, c: bool) -> u32 {
+  let rows = &[s, p, if c { p } else { q }, &[s.len, 7]]
+  let one = &(s, 5:u32)
+  let r: u32 = 0
+  for row in rows {
+    r = r * 10 + row.len
+    for x in row { r += x }
+  }
+  return r * 10 + one.0.len
+}
+data low = [1:u32, 2, 3]
+data high = [4:u32, 5, 6]
+test "computed rows" { assert rows(low, high, &[9, 9], true) == 210012 && rows(low, high, &[9, 9], false) == 210912 }
+```
+
+Strings alone in such a literal are slices, and beside bytes they are their bytes.
+
+```ents
+func bytes(p: *[3]u8, c: bool) -> u32 {
+  let rows = [p, &["ab", "c"]]
+  let names = [&["ab", "c"], &["de", "f"]]
+  let s: []u8 = "xyz"
+  let one = if c { s } else { &["ab"; 2] }
+  let r = names[1].len * 10 + one.len
+  for x in rows[1] { r = r * 10 + (x - 'a') }
+  return r
+}
+test "strings" { assert bytes(&[1, 2, 3], true) == 23012 && bytes(&[1, 2, 3], false) == 24012 }
+```
+
+A string that is an element of a literal given no type is laid out with the literal, after what has a type.
+
+```ents
+func order(t: []u8) -> u32 {
+  let names = &["ab", "c"]
+  let more = [&["de", "f"], &["g", "hi"]]
+  let mixed = &[t, "jk"]
+  let one: []u8 = "xyz"
+  return (one.ptr as u32) * 1000 + (names[0].ptr as u32) + more[1].len + mixed.len
+}
+test "after" { assert order("q") > 0 }
+```
+
+What cannot be laid out as the type of the other says so.
+
+```ents
+func a(p: *[2]u8) -> u32 { let s = [p, &[1, 300]]  return 0 }
+func b(p: []u8, c: bool) -> u32 { let s = if c { p } else { &[1.5] }  return 0 }
+func c(p: *[3]u8, x: u16) -> bool => p == &["ab", x]
+func d(p: *[3]u8, c: bool) -> bool => p == &[if c { "ab" } else { "cd" }, "q"]
+func e(p: *[2]bool) -> bool => p == &["ab"]
+```
+
+```errors
+cannot assign int(300) to u8
+cannot assign float(1.5) to u8
+elements have different types: *[2]u8 and u16 (cast one explicitly)
+cannot assign []u8 to u8
+cannot use a string literal as bools
+```
+
+In a comparison the literal lies where no other value does, so the two are never equal. An element or a branch that has a type keeps it.
+
+```ents
+func a(p: *[2]i64) -> bool => p == &[1, 2] || &[1, 2] == p
+func b(p: *u16) -> bool => p != &1
+func c(s: []i64, i: u32#2) -> bool => s == [&[1], &[2, 3]][0]
+func d(p: *[2]i64, c: bool) -> bool => p == (if c { &[1, 2] } else { &[3, 4] })
+func e(p: *(u8, u16)) -> bool => p == &(1, 2)
+data near = mut [1:i64, 2]
+data other: *mut (u8, u16) = mut (1, 2)
+test "apart" { assert !a(near) && !c(near, 0) && !d(near, true) && !d(near, false) && !e(other) && b(near as *u16) }
+```
+
+```ents
+func d(p: [*]u8) -> bool => p == &[1, 2]
+func e(s: []u8) -> bool => s == &[1, 2]
+```
+
+```errors
+'==' cannot be applied to [*]u8 and *[2]u8: pointers of two types compare as numbers, (p as u32) == (q as u32)
+'==' cannot be applied to []u8 and *[2]u8: a pointer is no slice: compare p[..] == s
+```
+
+```ents
+func b(p: *u8) -> bool => p == &300
+func c(p: *[2]u8) -> bool => p == &[1, 2, 3]
+```
+
+```errors
+cannot assign int(300) to u8
+cannot assign 3 elements to *[2]u8
+```
+
+In the value of a `data`, an array written `mut` beside an address is a cell of its own, which is written; a string written `mut` is one wherever it stands.
+
+```ents
+data first = mut [1:u8, 2]
+data rows = mut [first, mut [3, 4], mut [5, 6]]
+data texts = [mut "ab", mut "ab"]
+data parts = [(first, 1), (mut [7, 8], 2)]
+test "each is a cell of its own" {
+  rows[1][0] = 9
+  texts[0][0] = 'z'
+  parts[1].0[1] = 3
+  assert rows[1][0] == 9 && rows[2][0] == 5 && first[0] == 1
+  assert texts[0][0] == 'z' && texts[1][0] == 'a' && parts[1].0[1] == 3 && rows[1][1] == 4
+}
+```
+
+```ents
+data first = mut [1:u8, 2]
+data a = [first, mut [3, 400]]
+data b = [first, mut [3, 4, 5]]
+data c = [first, [3, 4]]
+```
+
+```errors
+cannot assign int(400) to u8
+cannot assign 3 elements to *mut [2]u8
+elements have different types: *mut [2]u8 and [2]int(3|4) (cast one explicitly)
+```
+
+An element of an array that is held in registers has no address, whatever the array is a copy of.
+
+```ents
+type Bag = (id: u8, items: [3]u8)
+func a() -> u32 { let s: [2]u8 = [1, 2]  let p = &s[0]  return 1 }
+func b(bag: *Bag) -> u32 { let items = bag.items  let p = &items[1]  return 1 }
+```
+
+```errors
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer: items is a copy of bag.items; for its address, write let items = &bag.items
+```
+
 <!-- spec:end -->

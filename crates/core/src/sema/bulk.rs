@@ -157,16 +157,9 @@ impl<'a> Checker<'a> {
             }
             Role::Copy(elem) => {
                 if !self.types().same(elem, cell) && !self.types().reads_as(elem, cell, false) {
-                    let unproven = from.as_ref().is_some_and(|from| !from.proven);
-                    if unproven || self.gives_untyped_cell(&value_of) {
-                        // (the error shows the type, which is an optional;
-                        // and a literal takes its type from the range)
-                        let what = if unproven {
-                            "an optional type (a range whose bounds are not proven is one)"
-                        } else {
-                            "a literal in memory that takes its type from where it is given"
-                        };
-                        self.unsupported(value_of.span, what);
+                    if from.as_ref().is_some_and(|from| !from.proven) {
+                        // (the error shows the type, which is an optional)
+                        self.unsupported(value_of.span, "an optional type (a range whose bounds are not proven is one)");
                     } else {
                         let (shown, cell) = (self.shown_type(&value_of), self.show(cell));
                         self.error(value_of.span.start, format!("cannot copy {shown} into a range of {cell}"));
@@ -332,11 +325,25 @@ impl<'a> Checker<'a> {
                 }
             }
             TyKind::Pointer { to, .. } => match *types.kind(to) {
-                TyKind::Array { elem, .. } if !types.converts(ty, cell) => Role::Copy(elem),
+                TyKind::Array { elem, .. } if !self.is_one(value, cell) => Role::Copy(elem),
                 _ => Role::Fill,
             },
             _ => Role::Fill,
         }
+    }
+
+    /// Whether the address of an array is one element of the type. Of a
+    /// literal given no type: whether it is laid out as one, by itself.
+    fn is_one(&self, value: &Expr, cell: TyId) -> bool {
+        let types = self.types();
+        let Some(literals) = self.open_literals(value) else { return types.converts(value.ty(), cell) };
+        literals.iter().all(|literal| match (&literal.value.ty, types.kind(cell)) {
+            (&Ty::Is(literal), &TyKind::Pointer { mutable: false, to }) => self.is_element(literal, to),
+            (&Ty::Is(literal), &TyKind::Slice { mutable: false, of }) => {
+                matches!(*types.written(literal), TyKind::Array { elem, .. } if self.is_element(elem, of))
+            }
+            _ => false,
+        })
     }
 
     /// Whether an array held by value is an element of the type: as many
@@ -361,7 +368,7 @@ impl<'a> Checker<'a> {
     /// A value that is no range, and what it is to a range of elements of
     /// the type. A literal whose form says which it is takes its type from
     /// the element where it is read; any other value is read as it is by
-    /// itself. With how many elements a literal that is copied has.
+    /// itself. With how many elements a literal has that is refused.
     fn assigned_to_elements(&mut self, value: ExprId, cell: TyId) -> (Role, Expr, Option<u32>) {
         let ast = self.ast;
         match &ast.expr(self.ungrouped(value)).kind {
@@ -372,16 +379,24 @@ impl<'a> Checker<'a> {
                     return (Role::Array(n), self.check_to(value, want, ""), Some(n));
                 }
             }
-            ast::ExprKind::Unary { op: ast::UnOp::Ref, operand } => {
-                if let Some(value) = self.reference_for(value, cell) {
-                    let laid = if value.is_error() { self.elements_written(*operand) } else { None };
-                    return (self.role(&value, cell), value, laid);
-                }
-            }
             _ => {}
         }
         let value = self.infer(value);
-        (self.role(&value, cell), value, None)
+        let role = self.role(&value, cell);
+        // The address of a literal given no type: its elements are laid out
+        // as those of the range are
+        let len = match value.ty {
+            Ty::Is(ty) => self.types().pointed_len(ty),
+            Ty::Lit(_) => None,
+        };
+        if let (Role::Copy(_), Some(len), true) = (&role, len, self.open_literals(&value).is_some()) {
+            let elements = self.program.types.array(len, cell);
+            let want = self.program.types.pointer(false, elements);
+            let value = self.coerce(value, want, "");
+            let laid = value.is_error().then_some(len);
+            return (Role::Copy(cell), value, laid);
+        }
+        (role, value, None)
     }
 
     /// How many elements an array literal is written with: none where a

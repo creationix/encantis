@@ -720,6 +720,47 @@ impl FuncLower<'_> {
         vec![Instr::Block { label: String::new(), result: vec![ValType::I32, ValType::I32], body }]
     }
 
+    /// Two slices compared (`==`, `!=`): they are equal where their
+    /// addresses and their lengths are.
+    #[inline(never)]
+    pub(super) fn compare_slices(&mut self, op: BinOp, a: &Expr, b: &Expr) -> Instr {
+        let mut left = self.values(a);
+        let right = self.values(b);
+        // (the left one is read before the right one runs, which may write it)
+        if !matches!(right[..], [Instr::I32Const(_), Instr::I32Const(_)]) {
+            left = vec![Instr::Block { label: String::new(), result: vec![ValType::I32; 2], body: left }];
+        }
+        let mut body = Vec::new();
+        let [a, a_len] = self.read_twice(left, &mut body);
+        let [b, b_len] = self.read_twice(right, &mut body);
+        let equal = Instr::op2(Op::I32And, Instr::op2(Op::I32Eq, a, b), Instr::op2(Op::I32Eq, a_len, b_len));
+        let equal = if body.is_empty() {
+            equal
+        } else {
+            body.push(equal);
+            Instr::Block { label: String::new(), result: vec![ValType::I32], body }
+        };
+        if op == BinOp::Ne {
+            Instr::op1(Op::I32Eqz, equal)
+        } else {
+            equal
+        }
+    }
+
+    /// The two registers of a slice, each as code that may be written more
+    /// than once: as they are, or held in locals first.
+    fn read_twice(&mut self, slice: Vec<Instr>, setup: &mut Vec<Instr>) -> [Instr; 2] {
+        match <[Instr; 2]>::try_from(slice) {
+            Ok(pair) if pair.iter().all(is_simple) => pair,
+            slice => {
+                setup.extend(slice.map_or_else(|slice| slice, Vec::from));
+                let (ptr, len) = (self.scratch_local(ValType::I32), self.scratch_local(ValType::I32));
+                setup.extend([Instr::LocalTake(len), Instr::LocalTake(ptr)]);
+                [Instr::LocalGet(ptr), Instr::LocalGet(len)]
+            }
+        }
+    }
+
     /// How many elements of `to` bytes there are in `len` of `from` bytes.
     pub(super) fn viewed(len: Instr, from: u32, to: u32) -> Instr {
         let word = |n: u32| Instr::I32Const(n as i32);
@@ -1108,10 +1149,22 @@ impl FuncLower<'_> {
     }
 
     /// A literal laid out in memory: its parts that are computed are
-    /// stored, and its address is the value.
+    /// stored, and its address is the value. `e`: the literal.
     #[inline(never)]
-    pub(super) fn cell(&mut self, data: hir::DataId, stores: &[(Option<u32>, Expr)]) -> Instr {
+    pub(super) fn cell(&mut self, data: hir::DataId, stores: &[(Option<u32>, Expr)], e: &Expr) -> Instr {
         let address = self.known.data[data.0 as usize] as i32;
+        let types = &self.program.types;
+        // (what the elements of an array are, of rows or not)
+        let mut elem = match *types.kind(e.ty()) {
+            TyKind::Pointer { to, .. } if types.is_array(to) => Some(to),
+            TyKind::Many { to, .. } => Some(to),
+            _ => None,
+        };
+        let (array, end) = (elem.is_some(), e.span.end);
+        while let Some(TyKind::Array { elem: inner, .. }) = elem.map(|elem| types.kind(elem)) {
+            elem = Some(*inner);
+        }
+        let slices = elem.is_some_and(|elem| self.is_slice(elem));
         let mut body = Vec::new();
         // (each part's address is the cell's, that many bytes on)
         for (offset, value) in stores {
@@ -1130,10 +1183,35 @@ impl FuncLower<'_> {
             };
             // (an element that is repeated is written out for each)
             let at = address.wrapping_add(*offset as i32);
-            self.written_again(value.span, |lower| lower.store_value(value.ty(), |_| Instr::I32Const(at), 0, value, &mut body));
+            self.written_again(value.span, |lower| match slices {
+                true => lower.store_element(value, at, end, &mut body),
+                false => lower.store_value(value.ty(), |_| Instr::I32Const(at), 0, value, &mut body),
+            });
+        }
+        if self.slot_at.is_none() && !stores.is_empty() && array {
+            self.slot_at = Some(end);
         }
         body.push(Instr::I32Const(address));
         Instr::Seq(1, body)
+    }
+
+    /// A slice that is an element of an array literal laid out in memory,
+    /// known only when the program runs, stored at `at`: its address and its
+    /// length are each stored by themselves, at an address of their own.
+    fn store_element(&mut self, value: &Expr, at: i32, end: u32, out: &mut Vec<Instr>) {
+        let values = self.values(value);
+        if values.len() == 2 && self.split(&values, 2) {
+            let places = [at, at.wrapping_add(4)].map(Instr::I32Const);
+            out.extend(places.into_iter().zip(values).map(|(at, value)| Instr::store(MemOp::I32Store, 0, at, value)));
+        } else {
+            // (the address is stored where it is, once the length is out of
+            // its way: in one local for all that a function stores)
+            let len = self.named_local("__slot_len".into(), ValType::I32, self.slot_at.unwrap_or(end));
+            out.push(Instr::I32Const(at));
+            out.extend(values);
+            out.extend([Instr::LocalTake(len), Instr::Mem(MemOp::I32Store, 0, Vec::new())]);
+            out.push(Instr::store(MemOp::I32Store, 0, Instr::I32Const(at.wrapping_add(4)), Instr::LocalGet(len)));
+        }
     }
 
     /// A value written to the place of type `ty` at `base` plus `offset`
