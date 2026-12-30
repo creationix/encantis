@@ -1965,7 +1965,7 @@ impl<'a> Checker<'a> {
             return Expr { kind: ExprKind::Error, ty: is(to), span };
         }
         let cast = self.cast_value(value, to, how, span);
-        self.cast_runs |= runs && !cast.is_error();
+        self.cast_runs |= runs && !cast.refused();
         cast
     }
 
@@ -2012,6 +2012,11 @@ impl<'a> Checker<'a> {
                     ""
                 };
                 self.error(span.start, format!("cannot cast {shown_from} to {shown_to}{hint}"));
+                // (what is refused as an enum is a value of the enum all
+                // the same, as a variant that is refused is)
+                if self.types().variants(to).is_some() {
+                    return Expr { kind: ExprKind::Error, ty: is(to), span };
+                }
             }
             return Expr::error(span);
         }

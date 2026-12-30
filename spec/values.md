@@ -8373,6 +8373,20 @@ func f() -> [1]f64 {
 unknown identifier 'missing'
 ```
 
+A def sees the defs above it, also where a signature is the first to ask for its value.
+
+```ents
+def one = 1
+def count = one + one
+func total(a: [count]i16) -> i16 => a[0] + a[1]
+func rows(a: [2][count]i16) -> i16 => a[1][1]
+
+test "a def of a def is a length" {
+  assert total([3, 4]) == 7
+  assert rows([[1, 2], [3, 4]]) == 4
+}
+```
+
 ## Parts not picked, members shown, initializers refused
 
 A part picked of a tuple literal is its number only where the other parts have nothing to say with their default types: a literal too large for an `i32` beside it is still refused. A literal that a type does not take is shown as it is by itself: an array of literals with its own numbers, a tuple by position with no field names. A global whose value is a struct or an array that is refused says nothing more, unless the value calls a function. The hint for an element names an element with a range as any other. A struct type that takes a literal says that a field is given twice after what it says of each field.

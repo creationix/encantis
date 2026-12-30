@@ -1702,12 +1702,16 @@ impl<'a> Checker<'a> {
             return None;
         }
         let was = std::mem::replace(&mut self.constant, true);
+        // (it sees the defs above it, wherever its value is first asked
+        // for: a signature that names it is read before any def is)
+        let above = std::mem::replace(&mut self.defs_above, id);
         // (what the value takes in is its own, not the body's that names the def)
         let around = std::mem::take(&mut self.cx.takes);
         let mut expr = self.infer(value);
         let takes = std::mem::replace(&mut self.cx.takes, around);
         self.defs[id].written_bool = self.written_bool(&expr);
         self.constant = was;
+        self.defs_above = above;
         // The defs it names are above it, so what they take in is known
         let said = self.diagnostics.len();
         let taken = self.taken_in(&takes, &|checker| format!("def '{}'", checker.defs[id].name));

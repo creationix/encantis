@@ -6237,6 +6237,38 @@ cannot index type bool
 cannot assign u32 to bool
 ```
 
+A cast to an enum that is refused is a value of the enum all the same: what follows goes on with the enum, and a global asks nothing more of it.
+
+```ents
+enum Size { Small(u32), Big(y: u32), None }
+type Mark = brand Size
+global g = 1 as Size
+global h: Mark = 1 as Mark
+global k = (1 as Size, 2:u32)
+func f(n: u32) -> u32 {
+  let v = n as Size
+  let m = 1 as Mark
+  let a: u32 = if let Small(x) = v { x } elif let Big(y) = v { y } elif let None = v { 5 }
+  let b: u32 = if let Small(x) = m { x } elif let Big(y) = m { y } elif let None = m { 5 }
+  let w: u32 = v
+  let x = v == None
+  let y = (n as Mark) as u32
+  return a + b
+}
+```
+
+```errors
+cannot cast i32 to Size: an enum value is made by naming its variant
+cannot cast i32 to Mark: an enum value is made by naming its variant
+cannot cast i32 to Size: an enum value is made by naming its variant
+cannot cast u32 to Size: an enum value is made by naming its variant
+cannot cast i32 to Mark: an enum value is made by naming its variant
+cannot assign Size to u32
+'==' cannot be applied to Size and Size: an enum with a payload is compared with if let
+cannot cast u32 to Mark: an enum value is made by naming its variant
+cannot cast Mark to u32: an enum is no number; take it apart with if let
+```
+
 Another name of an enum is the enum: a variant cast to it with `as` is the variant, computed where the program runs, so it is no value of a global.
 
 ```ents

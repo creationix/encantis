@@ -947,6 +947,7 @@ spec/enums.md f81bffe2d2857efe
 spec/enums.md f83febc3a73bbabe
 spec/enums.md f87ffde9ea6e632d
 spec/enums.md f9229f1c0a606d15
+spec/enums.md f99737926436dc9f
 spec/enums.md f9a44ae342fa6efa
 spec/enums.md facf9fdf043ad731
 spec/enums.md faf36546140e60d5
@@ -2058,6 +2059,7 @@ spec/values.md 2a2677fc6c3b6c61
 spec/values.md 2a455ce01f3ef4a5
 spec/values.md 2a8c8461b53a8c33
 spec/values.md 2b2a8a62d098b13c
+spec/values.md 2b825b4bd6301c1b
 spec/values.md 2b90d4cf868f3597
 spec/values.md 2b97180529f8fd9b
 spec/values.md 2ba5b50c56023773

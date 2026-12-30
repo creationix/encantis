@@ -373,7 +373,12 @@ impl<'a> Checker<'a> {
             } else {
                 ""
             };
+            // (what is refused as an enum is a value of the enum all the same)
+            let an_enum = types.variants(to).is_some();
             self.error(span.start, format!("cannot cast {shown_from} to {shown_to}{hint}"));
+            if an_enum {
+                return Ok(Expr { kind: ExprKind::Error, ty: is(to), span });
+            }
             return Ok(Expr::error(span));
         }
         let (held_from, held_to) = (types.bare(from), types.bare(to));
