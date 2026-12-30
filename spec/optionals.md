@@ -1411,4 +1411,41 @@ index 9 out of bounds for *mut [3]u8
 cannot assign *mut u8 to u32
 ```
 
+## What an if let writes in a deferred call
+
+A deferred call runs where its block is left, so what the branches of an `if let` in one assign is assigned after the block: nothing that was compared before it is known of the variable then.
+
+```ents
+enum Step { Stay, Go(by: u32) }
+data buf = mut [0:u8; 12]
+global next: Step = Stay
+func keep(v: u32) { }
+func by_variant(x: u32) -> u8 {
+  assert x < 12
+  do { defer keep(if let Go(by) = next { x = by  1 } else { 2 }) }
+  return buf[x]
+}
+func by_optional(x: u32, p: ?*u32) -> u8 {
+  assert x < 12
+  do { defer keep(if let q = p { x = q.*  1 } else { 2 }) }
+  return buf[x]
+}
+func ends_optional(x: u32, p: ?*u32) -> u32 {
+  return 0 when p == none
+  do { defer keep(if let b = buf[x] { p = none  b } else { 2 }) }
+  return p.*
+}
+func reads_only(x: u32, p: ?*u32) -> u8 {
+  assert x < 12
+  do { defer keep(if let q = p { q.* } else { x }) }
+  return buf[x]
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'x' and '12' were compared, but 'x' is assigned on line 7: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'x' and '12' were compared, but 'x' is assigned on line 12: compare them again before this index
+cannot dereference ?*u32: it may be none — resolve it with 'if let' or '??' first. 'p' was compared with none, but 'p' is assigned on line 17: compare it again before this
+```
+
 <!-- spec:end -->

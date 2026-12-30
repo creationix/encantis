@@ -24,7 +24,7 @@ use num_traits::ToPrimitive;
 
 use super::check::Checker;
 use super::consts::Const;
-use super::flow::{Value, When};
+use super::flow::{Stand, Value, When};
 use super::hir::{Conversion, DataId, Expr, ExprKind, GlobalId, Ty};
 use super::types::{TyId, TyKind};
 use crate::syntax::ast::BinOp;
@@ -289,6 +289,14 @@ pub struct Side {
     pub typed: Option<u64>,
 }
 
+/// One side of a comparison that the source writes.
+#[derive(Clone, Debug)]
+pub enum Compares {
+    Value(Side),
+    /// A place that no comparison narrows, and the most its type lets it be
+    Place(Stand, Option<u64>),
+}
+
 impl Side {
     pub fn of_number(n: u64) -> Side {
         Side { number: Some(n), sum: Sum::number(n as u32), id: None, typed: None }
@@ -452,21 +460,7 @@ impl<'a> Checker<'a> {
             ExprKind::At { address, offset, when, .. } => {
                 let memory = self.moments.held(*when)?.memory();
                 let address = self.sum(address)?.add(&Sum::number(*offset), 1)?;
-                let address = match address.as_number() {
-                    Some(n) => Err(n),
-                    None => Ok(self.sum_id(&address)),
-                };
-                let read = Read { address, ty: base, memory };
-                let value = match self.sums.reads.get(&read) {
-                    Some(&value) => value,
-                    None => {
-                        let value = self.make();
-                        self.sums.read_of.insert(value, read.clone());
-                        self.sums.reads.insert(read, value);
-                        value
-                    }
-                };
-                Some(Sum::value(value))
+                Some(Sum::value(self.read_at(&address, base, memory)))
             }
             ExprKind::Offset { base, offset } => self.sum(base)?.add(&Sum::number(*offset), 1),
             ExprKind::Move { base, index, size, back, .. } => {
@@ -492,6 +486,23 @@ impl<'a> Checker<'a> {
             }
             _ => None,
         }
+    }
+
+    /// The value that is read as a type at an address while memory is what
+    /// it is: the same one each time.
+    pub(super) fn read_at(&mut self, address: &Sum, ty: TyId, memory: Value) -> Value {
+        let address = match address.as_number() {
+            Some(n) => Err(n),
+            None => Ok(self.sum_id(address)),
+        };
+        let read = Read { address, ty, memory };
+        if let Some(&value) = self.sums.reads.get(&read) {
+            return value;
+        }
+        let value = self.make();
+        self.sums.read_of.insert(value, read.clone());
+        self.sums.reads.insert(read, value);
+        value
     }
 
     /// The number that an expression of an integer type of 32 bits or

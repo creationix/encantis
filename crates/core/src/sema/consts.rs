@@ -39,8 +39,22 @@ impl std::hash::Hash for Float {
     }
 }
 
+/// The NaN that the compiler gives where it computes one, the canonical
+/// one. WebAssembly leaves its sign to the engine, and what it keeps of an
+/// operand's, and so do the machines the compiler runs on: one source is
+/// one module (#938).
+const NAN: f64 = f64::from_bits(0x7ff8 << 48);
+
 impl Float {
+    /// What a step of float arithmetic gives, or a conversion from one
+    /// float type to the other.
     pub fn computed(value: f64) -> Float {
+        Float::exact(if value.is_nan() { NAN } else { value })
+    }
+
+    /// These bits: a value as it is, or with another sign. A NaN that is
+    /// written by its bits keeps them.
+    pub fn exact(value: f64) -> Float {
         Float { value, text: None }
     }
 
@@ -358,7 +372,7 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
         // (what a length that has to run is computed with is no constant)
         ExprKind::Known { .. } => e.number(),
         ExprKind::Neg(a) => match value(a)? {
-            Const::Float(f) => Some(Const::Float(Float::computed(-f.value))),
+            Const::Float(f) => Some(Const::Float(Float::exact(-f.value))),
             // (an integer that is no constant by itself: a bool counted)
             Const::Int(v) => Some(Const::Int(-v)),
             Const::Bool(_) => None,
@@ -387,7 +401,8 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
         },
         ExprKind::Convert(how, a) => convert(*how, &value(a)?, a.ty(), e.ty()),
         ExprKind::Promised { value: of, .. } => value(of),
-        // (these pick one of their operands, or its sign: nothing is rounded)
+        // (these pick one of their operands, or its sign: nothing is
+        // rounded. Of a NaN they pick none: it is one computed)
         ExprKind::Builtin(builtin @ (Builtin::Min | Builtin::Max), operands) => match (value(&operands[0])?, value(&operands[1])?) {
             (Const::Int(x), Const::Int(y)) => Some(Const::Int(if (*builtin == Builtin::Min) == (x < y) { x } else { y })),
             (Const::Float(x), Const::Float(y)) => {
@@ -397,11 +412,11 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
         },
         ExprKind::Builtin(Builtin::Abs, operands) => match value(&operands[0])? {
             Const::Int(x) => Some(Const::Int(x.abs())),
-            Const::Float(x) => Some(Const::Float(Float::computed(x.value.abs()))),
+            Const::Float(x) => Some(Const::Float(Float::exact(x.value.abs()))),
             Const::Bool(_) => None,
         },
         ExprKind::Builtin(Builtin::Copysign, operands) => match (value(&operands[0])?, value(&operands[1])?) {
-            (Const::Float(x), Const::Float(y)) => Some(Const::Float(Float::computed(x.value.copysign(y.value)))),
+            (Const::Float(x), Const::Float(y)) => Some(Const::Float(Float::exact(x.value.copysign(y.value)))),
             _ => None,
         },
         // A part of a literal of numbers alone is its number where the
@@ -440,12 +455,8 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
 /// `min` or `max` of two floats, as the wasm instruction gives it: the NaN
 /// where either is one, and of the two zeros the negative one is less.
 pub fn float_min_max(min: bool, x: f64, y: f64) -> f64 {
-    // (the NaN it is given, with its sign and its payload)
-    if x.is_nan() {
-        return x;
-    }
-    if y.is_nan() {
-        return y;
+    if x.is_nan() || y.is_nan() {
+        return NAN;
     }
     if x == y {
         // 0.0 and -0.0 compare equal
@@ -501,5 +512,62 @@ pub fn zero_of(slot: ValType) -> Const {
     match slot {
         ValType::I32 | ValType::I64 => Const::Int(BigInt::from(0)),
         ValType::F32 | ValType::F64 => Const::Float(Float::computed(0.0)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{compile, Options};
+
+    fn module(source: &str) -> Vec<u8> {
+        let compiled = compile(source, Options::default());
+        assert!(compiled.diagnostics.is_empty(), "{source}: {:?}", compiled.diagnostics);
+        crate::wasm::emit::emit(&compiled.module.expect("a module"))
+    }
+
+    /// Each NaN that is computed is the canonical one. The operand has a
+    /// payload, which any machine that did the arithmetic would keep, so
+    /// this says the same on each of them, whatever sign one gives a NaN.
+    #[test]
+    fn a_nan_that_is_computed_is_the_canonical_one() {
+        let same = |computed: &str, of: &str, bits: &str| {
+            for (written, number) in
+                [(computed, format!("({bits}) asbits {of}")), (&format!("({computed}) asbits u{}", &of[1..]), bits.to_string())]
+            {
+                let of = if written == computed { of.to_string() } else { format!("u{}", &of[1..]) };
+                // (its bits are a number, and left to run is nothing)
+                let whole = |value: &str| match written == computed {
+                    true => format!("data row: *[1]{of} = [{value}]\nglobal g: {of} = {value}"),
+                    false => format!("data row: *[1]{of} = [{value}]\nglobal g = {value}\nexport func f() -> {of} => {value}"),
+                };
+                assert_eq!(module(&whole(written)), module(&whole(&number)), "{written}");
+            }
+        };
+        for (a, of, nan) in [
+            ("(0xffc00001:u32) asbits f32", "f32", "0x7fc00000:u32"),
+            ("(0xfff8000000000001:u64) asbits f64", "f64", "0x7ff8000000000000:u64"),
+        ] {
+            let one = format!("1.0:{of}");
+            for op in ["+", "-", "*", "/"] {
+                same(&format!("({a}) {op} ({one})"), of, nan);
+                same(&format!("({one}) {op} ({a})"), of, nan);
+            }
+            same(&format!("(0.0:{of}) / (0.0:{of})"), of, nan);
+            same(&format!("min({a}, {one})"), of, nan);
+            same(&format!("max({one}, {a})"), of, nan);
+        }
+        same("((0xffc00001:u32) asbits f32) to f64", "f64", "0x7ff8000000000000:u64");
+        same("((0xfff8000020000000:u64) asbits f64) to f32", "f32", "0x7fc00000:u32");
+        // One that is written by its bits keeps them, but for its sign
+        same("-((0x7fa00001:u32) asbits f32)", "f32", "0xffa00001:u32");
+        same("abs((0xffa00001:u32) asbits f32)", "f32", "0x7fa00001:u32");
+        same("copysign((0x7fa00001:u32) asbits f32, -1.0)", "f32", "0xffa00001:u32");
+        same("-((0.0:f64) / (0.0:f64))", "f64", "0xfff8000000000000:u64");
+        same("copysign(1.0:f64, (0.0:f64) / (0.0:f64))", "f64", "0x3ff0000000000000:u64");
+        // Also where the operand is left to run, as a size is
+        let least = "min(sizeof(u32) to f64, (0xfff8000000000001:u64) asbits f64)";
+        same(least, "f64", "0x7ff8000000000000:u64");
+        let sign = |value: &str| module(&format!("export func f() -> i32 => {value}"));
+        assert_eq!(sign(&format!("copysign(1.0:f64, {least}) to i32")), sign("1"));
     }
 }

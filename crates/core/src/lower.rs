@@ -271,6 +271,8 @@ pub fn lower(program: &Program, tests: bool, proofs: bool) -> Result<Module, Vec
             Helper::CastNot0 => cast_check(None),
             Helper::CastBelow(ty) => cast_check(Some(ty)),
             Helper::Fits(_) | Helper::Below | Helper::AtMost => tested::test(helper),
+            Helper::Viewed => tested::viewed(),
+            Helper::Ended(size) => tested::ended(size),
         });
     }
     module.report.sites = sites;
@@ -551,6 +553,11 @@ enum Helper {
     Below,
     /// Or where it is more than another
     AtMost,
+    /// Or where so many elements are not what a view has of so many bytes
+    Viewed,
+    /// Or where the first zero is not after so many elements: of so many
+    /// bytes each
+    Ended(u32),
 }
 
 struct FuncLower<'a> {

@@ -96,6 +96,11 @@ pub enum Said {
     There,
     /// The tag of an enum is of the variant, or of one of so many
     Tag(String),
+    /// The view has as many elements of `to` bytes as so many of `from`
+    /// bytes hold whole
+    Viewed { from: u64, to: u64 },
+    /// So many elements are not zero from an address on, and the next is
+    Ended,
 }
 
 /// The number that the bits of a register are.
@@ -121,6 +126,10 @@ impl Said {
             Said::Count => format!("the range has {value} elements, and {bound} are copied into it"),
             Said::There => "what is known to be there is none".to_string(),
             Said::Tag(of) => format!("the tag {value} is not {of}"),
+            Said::Viewed { from, to } => {
+                format!("the view has {value} elements of {to} bytes, and is of {bound} elements of {from}")
+            }
+            Said::Ended => format!("the first zero from address {bound} on is not after {value} elements"),
             Said::Bytes => format!("{value} elements are more bytes than 32 bits count, which {bound} are at most"),
         }
     }
@@ -506,26 +515,27 @@ impl Instr {
         leaves(self, &mut Vec::new())
     }
 
-    /// Calls `visit` on this instruction and every one inside it, each
-    /// after what is in it, for it to be another.
-    pub fn change(&mut self, visit: &mut dyn FnMut(&mut Instr)) {
+    /// Calls `visit` on this instruction and every one inside it, for it to
+    /// put another in its place.
+    pub fn walk_mut(&mut self, visit: &mut dyn FnMut(&mut Instr)) {
+        visit(self);
         let all = |list: &mut [Instr], visit: &mut dyn FnMut(&mut Instr)| {
             for i in list {
-                i.change(visit);
+                i.walk_mut(visit);
             }
         };
         match self {
-            Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => a.change(visit),
+            Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => a.walk_mut(visit),
             Instr::Op(_, args) | Instr::Call(_, args) | Instr::Mem(_, _, args) | Instr::Bulk(_, args) => all(args, visit),
             Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(_, body) | Instr::Beside(body) => all(body, visit),
             Instr::If { cond, then, otherwise, .. } => {
-                cond.change(visit);
+                cond.walk_mut(visit);
                 all(then, visit);
                 all(otherwise, visit);
             }
             Instr::Chain { arms, otherwise, .. } => {
                 for (cond, then) in arms {
-                    cond.change(visit);
+                    cond.walk_mut(visit);
                     all(then, visit);
                 }
                 all(otherwise, visit);
@@ -544,14 +554,14 @@ impl Instr {
             | Instr::Return
             | Instr::Unreachable => {}
         }
-        visit(self);
     }
+
     /// Gives each local the number `to` has for it.
     pub fn renumber(&mut self, to: &[u32]) {
-        self.change(&mut |i| match i {
-            Instr::LocalGet(n) | Instr::LocalTake(n) | Instr::LocalSet(n, _) | Instr::LocalTee(n, _) => *n = to[*n as usize],
-            // (a global's number stays, and nothing else names a local)
-            _ => {}
+        self.walk_mut(&mut |code| {
+            if let Instr::LocalGet(n) | Instr::LocalTake(n) | Instr::LocalSet(n, _) | Instr::LocalTee(n, _) = code {
+                *n = to[*n as usize];
+            }
         });
     }
 }

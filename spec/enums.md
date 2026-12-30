@@ -6638,6 +6638,23 @@ test "globals" {
 }
 ```
 
+An array that a zero ends lies before the other data (reference 9.0) also where an enum or an optional holds its address.
+
+```ents known-bug=#934
+enum Token { End, Word(text: *[!]u8, at: u32) }
+data a = [1:u8, 2, 3]
+data tokens: *[2]Token = [Word("ab", 1), Word("cd", 2)]
+data names: *[2]?*[!]u8 = ["ef", none]
+func text(i: u32#2) -> u32 => if let Word(t, _) = tokens[i] { t as u32 } else { 0 }
+test "first" {
+  let first = a as u32
+  assert first == 8 + 3 * 3
+  assert text(0) == 8 && text(1) < first
+  let name = names[0]
+  assert name != none && (name as u32) < first
+}
+```
+
 ## Payloads that hold addresses
 
 A pointer, a slice and an optional in a payload are each their registers.

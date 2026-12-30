@@ -6,7 +6,7 @@
 //! made an optional first: whether it is there is whether it fits, one
 //! test, and what it is is read only where it does (`tested`).
 
-use super::memory::{is_simple, same_code, sets_local_of, CheckedIndex, RangeParts};
+use super::memory::{is_simple, same_code, sets_local_of, CheckedIndex, RangeParts, Until};
 use super::*;
 use crate::sema::hir::Reads;
 
@@ -93,7 +93,7 @@ impl FuncLower<'_> {
                 Tested { setup, fits, value: vec![address], held: false }
             }
             ExprKind::Range { tested: true, .. } => {
-                let mut parts = self.range_parts(value, &[]);
+                let mut parts = self.range_parts(value, Until::Read);
                 let setup = std::mem::take(&mut parts.setup);
                 Tested { setup, fits: parts.fits(), value: vec![parts.present(), parts.count], held: false }
             }
@@ -318,7 +318,8 @@ impl FuncLower<'_> {
         names: &[u32],
         branch: &mut dyn FnMut(&mut Self) -> Vec<Instr>,
     ) -> Arm {
-        let mut range = self.range_parts(value, &[]);
+        // (what the branch changes of it is looked for below)
+        let mut range = self.range_parts(value, Until::Held);
         let setup = std::mem::take(&mut range.setup);
         let test = tested.then(|| range.fits());
         let Some(to) = to else {
@@ -397,12 +398,12 @@ impl FuncLower<'_> {
         let e = written(e);
         match &e.kind {
             ExprKind::Range { tested: false, .. } => {
-                let mut range = self.range_parts(e, &[]);
+                let mut range = self.range_parts(e, Until::Read);
                 let setup = std::mem::take(&mut range.setup);
                 Elements { setup, pair: vec![range.at(), range.count.clone()], range: Some(range), tested: false }
             }
             ExprKind::Coalesce { of, fallback, .. } if matches!(written(of).kind, ExprKind::Range { tested: true, .. }) => {
-                let mut range = self.range_parts(written(of), &[]);
+                let mut range = self.range_parts(written(of), Until::Read);
                 let setup = std::mem::take(&mut range.setup);
                 let other = self.elements_of(fallback).pair();
                 // A fallback of no elements, whatever its address: a length

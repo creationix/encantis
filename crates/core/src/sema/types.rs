@@ -1104,6 +1104,14 @@ impl Types {
         self.facts[ty.0 as usize].enums
     }
 
+    /// Whether an assignment of a value of the type may be left with some
+    /// of its parts set and others not, where one of them leaves the
+    /// statement: a value of several registers, but for an enum, which is
+    /// always one of its variants (reference 4.5).
+    pub fn set_by_parts(&self, ty: TyId) -> bool {
+        self.count(ty) > 1 && self.variants(ty).is_none()
+    }
+
     /// The variants of an enum.
     pub fn variants(&self, ty: TyId) -> Option<&[Variant]> {
         match self.kind(ty) {

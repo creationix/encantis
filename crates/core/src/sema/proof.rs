@@ -31,7 +31,7 @@ use super::consts::{Const, LitSet};
 use super::flow::{Flow, Value, When};
 use super::hints::{Fact, Shown};
 use super::hir::{Expr, ExprKind, LocalId, Ty};
-use super::sums::{Side, Sum};
+use super::sums::{Compares, Side, Sum};
 use super::types::{Field, TyId, TyKind};
 use crate::span::Span;
 use crate::syntax::ast::{BinOp, ExprId};
@@ -429,7 +429,7 @@ impl<'a> Checker<'a> {
                 self.hints.said(Fact::Most(low_id), most, shown.0, shown.1);
                 // (nothing is below 0)
                 if high.number.unwrap_or(0) >= less {
-                    self.place_bounded(low, shown.0);
+                    self.read_bounded(low, shown.0);
                 }
             }
             (None, Some(high)) => {
@@ -445,9 +445,18 @@ impl<'a> Checker<'a> {
                 flow.facts.at_least(high_id, less);
                 if let Some(most) = self.most(high) {
                     flow.facts.at_most(low_id, most.saturating_sub(less));
-                    self.place_bounded(low, shown.0);
+                    self.read_bounded(low, shown.0);
                 }
             }
+        }
+    }
+
+    /// The same of the sides of a comparison, one of which may be a place
+    /// that it does not narrow.
+    fn learn_sides(&mut self, flow: &mut Flow, low: &Compares, high: &Compares, strict: bool, shown: (Shown, Shown)) {
+        match (low, high) {
+            (Compares::Value(low), Compares::Value(high)) => self.learn(flow, low, high, strict, shown),
+            _ => self.learn_place(flow, low, high, strict, shown),
         }
     }
 
@@ -455,13 +464,14 @@ impl<'a> Checker<'a> {
     /// where it does not (reference, Ranged Integers: Narrowing, Two
     /// values). The sides are the operands as they were where each was
     /// computed.
-    fn says(&mut self, comparison: &Expr, sides: Option<(Side, Side)>) {
+    fn says(&mut self, comparison: &Expr, sides: Option<(Compares, Compares)>) {
         self.said = None;
         let (ExprKind::Compare(op, left, right), Some((a, b))) = (&comparison.kind, sides) else { return };
-        // (a side that stands for a place nothing narrows is compared for
-        // an error to say so: no proof reads it)
-        let stands = self.hints.stands(a.id) || self.hints.stands(b.id);
-        if (self.width(left.ty()).is_none() && !stands) || (a.id.is_none() && b.id.is_none()) {
+        let nothing_said = match (&a, &b) {
+            (Compares::Value(a), Compares::Value(b)) => self.width(left.ty()).is_none() || (a.id.is_none() && b.id.is_none()),
+            _ => false,
+        };
+        if nothing_said {
             return;
         }
         let (of_a, of_b) = (Shown::of(left.span), Shown::of(right.span));
@@ -469,32 +479,32 @@ impl<'a> Checker<'a> {
         // What is 0 or not: `x != 0` says that `x` is at least 1
         let differ = |flow: &mut Flow| {
             for (x, n) in [(&a, &b), (&b, &a)] {
-                if let (Some(x), Some(0)) = (x.id, n.number) {
-                    flow.facts.at_least(x, 1);
+                if let (Compares::Value(Side { id: Some(x), .. }), Compares::Value(Side { number: Some(0), .. })) = (x, n) {
+                    flow.facts.at_least(*x, 1);
                 }
             }
         };
         match op {
             BinOp::Lt => {
-                self.learn(&mut holds, &a, &b, true, (of_a, of_b));
-                self.learn(&mut fails, &b, &a, false, (of_b, of_a));
+                self.learn_sides(&mut holds, &a, &b, true, (of_a, of_b));
+                self.learn_sides(&mut fails, &b, &a, false, (of_b, of_a));
             }
             BinOp::Le => {
-                self.learn(&mut holds, &a, &b, false, (of_a, of_b));
-                self.learn(&mut fails, &b, &a, true, (of_b, of_a));
+                self.learn_sides(&mut holds, &a, &b, false, (of_a, of_b));
+                self.learn_sides(&mut fails, &b, &a, true, (of_b, of_a));
             }
             BinOp::Gt => {
-                self.learn(&mut holds, &b, &a, true, (of_b, of_a));
-                self.learn(&mut fails, &a, &b, false, (of_a, of_b));
+                self.learn_sides(&mut holds, &b, &a, true, (of_b, of_a));
+                self.learn_sides(&mut fails, &a, &b, false, (of_a, of_b));
             }
             BinOp::Ge => {
-                self.learn(&mut holds, &b, &a, false, (of_b, of_a));
-                self.learn(&mut fails, &a, &b, true, (of_a, of_b));
+                self.learn_sides(&mut holds, &b, &a, false, (of_b, of_a));
+                self.learn_sides(&mut fails, &a, &b, true, (of_a, of_b));
             }
             BinOp::Eq | BinOp::Ne => {
                 let (same, other) = if *op == BinOp::Eq { (&mut holds, &mut fails) } else { (&mut fails, &mut holds) };
-                self.learn(same, &a, &b, false, (of_a, of_b));
-                self.learn(same, &b, &a, false, (of_b, of_a));
+                self.learn_sides(same, &a, &b, false, (of_a, of_b));
+                self.learn_sides(same, &b, &a, false, (of_b, of_a));
                 differ(other);
             }
             _ => return,
@@ -613,9 +623,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether an expression that may be a sum names a variable. What is
-    /// no part of a sum (a call, an `if`) counts as naming it: such a
-    /// value is no sum.
     /// The variables of a pattern in a `let` take the parts of a value:
     /// each register holds a new value, which is at most what its part of
     /// the value is at most, as it was read (`part_most`). A pattern
@@ -707,6 +714,9 @@ impl<'a> Checker<'a> {
             .all(|index| self.registers.of(local, index).is_some_and(|register| self.sums.was_given(register, state.facts.value(register))))
     }
 
+    /// Whether an expression that may be a sum names a variable. What is
+    /// no part of a sum (a call, an `if`) counts as naming it: such a
+    /// value is no sum.
     fn names_variable(&self, e: ExprId, name: &str) -> bool {
         use crate::syntax::ast::ExprKind as E;
         let each = |e: &ExprId| self.names_variable(*e, name);
@@ -804,7 +814,29 @@ impl<'a> Checker<'a> {
                 let mut bounds = Vec::new();
                 self.register_bounds(given.unwrap_or(ty), &mut bounds);
                 bounds.resize(count, None);
-                out.extend(bounds.into_iter().map(|bound| (self.make(), bound.map(|bound| bound - 1))));
+                // (what is read whole is read in each of its parts)
+                let read = match &value.kind {
+                    ExprKind::At { address, offset, when, .. } => {
+                        let memory = self.moments.held(*when).map(|held| held.memory());
+                        let place = self.sum(address).and_then(|sum| sum.add(&Sum::number(*offset), 1));
+                        memory.zip(place)
+                    }
+                    _ => None,
+                };
+                let Some((memory, place)) = read else {
+                    return out.extend(bounds.into_iter().map(|bound| (self.make(), bound.map(|bound| bound - 1))));
+                };
+                let mut bounds = bounds.into_iter();
+                for (at, part) in self.types().layout(ty) {
+                    let known = self.word(part).then(|| u32::try_from(at).ok()).flatten();
+                    let held = known.and_then(|at| place.add(&Sum::number(at), 1)).map(|at| {
+                        let base = self.types().base(part);
+                        self.read_at(&at, base, memory)
+                    });
+                    for bound in bounds.by_ref().take(self.types().count(part) as usize) {
+                        out.push((held.unwrap_or_else(|| self.make()), bound.map(|bound| bound - 1)));
+                    }
+                }
             }
         }
     }

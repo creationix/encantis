@@ -1881,4 +1881,343 @@ a range of 1073741824 u32 is 4294967296 bytes, more than memory holds
 cannot assign [2]u32 to [2]u8
 ```
 
+## A range is computed once, and its loop may write what it was computed from
+
+The range a loop walks is computed before the first pass. What a pass writes to a variable that the range was read from changes no later pass: neither where the range ends, nor where it starts, nor the slice it is a range of.
+
+```ents
+data buf = [1:u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+data far = [100:u8; 64]
+func the_end(p: [*]u8, i: u32, j: u32) -> u32 {
+  let r: u32 = 0
+  for v in p[i..j] { r += v as u32  j = 40 }
+  return r
+}
+func the_address(p: [*]u8, i: u32, j: u32) -> u32 {
+  let r: u32 = 0
+  for v in p[i..j] { r += v as u32  p = far.ptr }
+  return r
+}
+func the_start(p: [*]u8, i: u32, j: u32) -> u32 {
+  let r: u32 = 0
+  for v, k in p[i..j] { r += v as u32 * k  i = 40 }
+  return r
+}
+func a_count(p: [*]u8, i: u32, j: u32) -> u32 {
+  let r: u32 = 0
+  for v in p[i..i + j] { r += v as u32  i = 9  j = 40 }
+  return r
+}
+func from_0(p: [*]u8, j: u32) -> u32 {
+  let r: u32 = 0
+  for v, k in p[0..j] { r += v as u32 * k  j = 40  p = far.ptr }
+  return r
+}
+func by_address(p: [*]u8, i: u32, j: u32) -> u32 {
+  let r: u32 = 0
+  for &v in p[i..j] { r += v.* as u32  j = 40  p = far.ptr }
+  return r
+}
+func a_slice(s: []u8) -> u32 {
+  let r: u32 = 0
+  for v in s { r += v as u32  s = far[..1] }
+  return r
+}
+test "as it was before the first pass" {
+  assert the_end(buf.ptr, 2, 5) == 12 && the_address(buf.ptr, 2, 5) == 12 && the_start(buf.ptr, 2, 5) == 14
+  assert a_count(buf.ptr, 2, 3) == 12 && from_0(buf.ptr, 3) == 8 && by_address(buf.ptr, 2, 5) == 12
+  assert a_slice(buf[..3]) == 6
+}
+```
+
+Whoever writes it: a loop inside, a nested function, a deferred call, or a write of a part of a tuple or of a global.
+
+```ents
+data buf = [1:u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+global first: u32 = 2
+global past: u32 = 5
+func loops(p: [*]u8, i: u32, j: u32) -> u32 {
+  let r: u32 = 0
+  for v in p[i..j] {
+    r += v as u32
+    for w in p[i..j] { r += w as u32  j = 2  i = 1 }
+  }
+  return r
+}
+func nested(p: [*]u8, i: u32, j: u32) -> u32 {
+  let r: u32 = 0
+  func write() { j = 40  i = 7 }
+  for v in p[i..j] { r += v as u32  write() }
+  return r
+}
+func deferred(p: [*]u8, i: u32, j: u32) -> u32 {
+  let r: u32 = 0
+  func write(x: u32) { j = x }
+  for v in p[i..j] { defer write(50)  r += v as u32 }
+  return r
+}
+func a_part(p: [*]u8, t: (a: u32, b: u32)) -> u32 {
+  let r: u32 = 0
+  for v in p[t.a..t.b] { r += v as u32  t.b = 40 }
+  return r
+}
+func a_tuple(p: [*]u8, t: (a: u32, b: u32)) -> u32 {
+  let r: u32 = 0
+  for v in p[t.a..t.b] { r += v as u32  t = (3, 9) }
+  return r
+}
+func of_globals(p: [*]u8) -> u32 {
+  let r: u32 = 0
+  for v in p[first..past] { r += v as u32  past = 40 }
+  return r
+}
+func a_number(n: u32) -> u32 {
+  let r: u32 = 0
+  for i in n { r += i  n = 40 }
+  return r
+}
+test "as it was before the first pass" {
+  assert loops(buf.ptr, 2, 5) == 28 && nested(buf.ptr, 2, 5) == 12 && deferred(buf.ptr, 2, 5) == 12
+  assert a_part(buf.ptr, (2, 5)) == 12 && a_tuple(buf.ptr, (2, 5)) == 12 && of_globals(buf.ptr) == 12
+  assert a_number(5) == 10
+}
+```
+
+A range that is filled is where it was before its value is computed, and as long.
+
+```ents
+data buf = mut [0:u8; 12]
+data far = mut [7:u8; 64]
+data wide = mut [0:u32; 12]
+func the_end(i: u32, j: u32) -> u32 {
+  buf[i..j] = if i > 0 { j = 100  5 } else { 6 }
+  return j
+}
+func the_slice(s: []mut u8, i: u32, j: u32) -> u32 {
+  s[i..j] = if i > 0 { s = far[..]  j = 1  5 } else { 6 }
+  return j
+}
+func of_words(i: u32, j: u32) -> u32 {
+  wide[i..j] = if i > 0 { i = 0  j = 2  5 } else { 6 }
+  return j
+}
+test "filled where it was" {
+  assert the_end(1, 4) == 100 && buf[0] == 0 && buf[1] == 5 && buf[3] == 5 && buf[4] == 0
+  buf[..] = 0
+  assert the_slice(buf, 1, 4) == 1 && buf[1] == 5 && buf[3] == 5 && buf[4] == 0 && far[1] == 7
+  assert of_words(1, 4) == 2 && wide[0] == 0 && wide[1] == 5 && wide[3] == 5 && wide[4] == 0
+}
+```
+
+## A pattern that writes a global
+
+An assignment by a pattern writes the globals it names, as any assignment does. So the two counts below are not one number, and whether they are is tested before a byte is copied.
+
+```ents
+data dst = mut [0:u8; 12]
+data src = mut [7:u8; 3]
+global g: u32 = 9
+global h: u32 = 0
+func f(c: bool, s: []u8) {
+  dst[..g] = (if c { (g, h) = (3, 1)  s } else { s })[..g]
+}
+test "as many as there were" {
+  g = 3
+  f(false, src)
+  assert dst[2] == 7 && dst[3] == 0
+}
+```
+
+## A range that a variable holds for a loop
+
+Where only loops read the variable that a `let` gives a range, each loop walks the range itself, from its start to its end, as they were at the `let`. The index and the start, summed, are the place of the walk.
+
+```ents
+data row = [3:u8, 5, 7, 11, 13, 17, 19, 23]
+func sum(m: []u8, a: u32, b: u32) -> u32 {
+  return 0 when a > b || b > m.len
+  let r: u32 = 0
+  let s = m[a..b]
+  a = 0
+  b = 1
+  m = ""
+  for v in s { r += v as u32 }
+  for i, v in s { r += v as u32 * i }
+  return r
+}
+func constant() -> u32 {
+  let r: u32 = 0
+  let s = row[2..6]
+  for v in s { for &w in s { r += v as u32 * w.* as u32 } }
+  return r
+}
+func placed(m: []u8, a: u32, b: u32) -> u32 {
+  return 0 when a > b || b > m.len
+  let r: u32 = 0
+  for i, v in m[a..b] { r += (a + i) * v as u32 + (i + a) }
+  return r
+}
+func changed(m: []u8, a: u32) -> u32 {
+  return 0 when a > m.len
+  let r: u32 = 0
+  let s = m[a..]
+  for i, v in s { r += v as u32 + i  a += 1  m = "x" }
+  return r + a
+}
+func inside(m: []u8, a: u32, b: u32) -> u32 {
+  return 0 when a > b || b > m.len
+  let r: u32 = 0
+  let s = m[a..b]
+  func add() { for v in s { r += v as u32 } }
+  add()
+  for v in s { r += v as u32 }
+  return r
+}
+inline func total(m: []u8, a: u32) -> u32 {
+  return 0 when a > m.len
+  let r: u32 = 0
+  let s = m[a..]
+  for v in s { r += v as u32 }
+  return r
+}
+func twice(a: u32) -> u32 => total(row, a) * 1000 + total(row, a + 1)
+// what does more than loop over it reads the slice
+func more(m: []u8, a: u32) -> u32 {
+  return 0 when a > m.len
+  let r: u32 = 0
+  let s = m[a..]
+  for v in s { r += v as u32 }
+  return r + s.len
+}
+test "each walks the range as it was" {
+  assert sum(row, 2, 5) == 7 + 11 + 13 + 11 + 26 && constant() == 48 * 48
+  assert placed(row, 2, 4) == 2 * 7 + 3 * 11 + 5 && changed(row, 6) == 19 + 23 + 1 + 8
+  assert inside(row, 0, 3) == 30 && twice(6) == 42023 && more(row, 6) == 44
+}
+```
+
+## An array given to every element of a slice of slices
+
+`names[..] = v` fills where `v` is an element, so an array whose address is a `[]u8` fills a slice of those.
+
+```ents known-bug=#928
+data names = mut ["a":[]u8, "bc", "def"]
+data two = [1:u8, 2]
+test "each element is the array" {
+  names[..] = &[1, 2]
+  assert names[0].len == 2 && names[2].len == 2 && names[2][1] == 2
+  names[..2] = "xyz"
+  assert names[1].len == 3 && names[1][2] == 'z' && names[2].len == 2
+  names[1..] = two
+  assert names[0].len == 3 && names[1].len == 2 && names[1][0] == 1
+}
+```
+
+## A range's address and bounds are the ones that were computed
+
+What comes after them, an end after a start and a value after both, may write what they were computed from.
+
+```ents
+data six = [1:u8, 2, 3, 4, 5, 6]
+data eight = [0:u8, 1, 2, 3, 4, 5, 6, 7]
+data into = mut [0:u8; 6]
+func by_value(c: bool, a: u32, b: u32) {
+  let x: []u8 = six
+  let y: []mut u8 = into
+  y[a..b] = if c {
+    a = 9
+    x[..2]
+  } else { x[2..4] }
+}
+func by_end(c: bool, a: u32) -> u32 {
+  let s: [*]u8 = eight
+  let r = s[a..if c {
+    a = 5
+    6
+  } else { 7 }]
+  return r.len * 10 + a
+}
+test "a start that the value sets" {
+  by_value(true, 3, 5)
+  assert into[3] == 1 && into[4] == 2 && into[5] == 0
+}
+test "a start that the end sets" { assert by_end(true, 2) == 45 && by_end(false, 2) == 52 }
+```
+
+A slice in memory that an index is taken of is read before the index is computed, and so is one whose range is tested before a value that writes it.
+
+```ents
+type H = (s: []mut u8, n: u32)
+data long = mut [1:u8, 2, 3, 4]
+data short = mut [9:u8]
+data h: *mut H = mut (long, 0)
+func swaps() -> u32 {
+  h.s = short
+  return 2
+}
+func reads() -> u8 => h.s[swaps()] ?? 0
+func fills(a: u32, b: u32) {
+  h.s = long
+  h.s[a..b] = if a < b {
+    h.s = short
+    7
+  } else { 8 }
+}
+test "the slice that was there" {
+  assert reads() == 3 && h.s.len == 1
+  fills(1, 3)
+  assert long[0] == 1 && long[1] == 7 && long[2] == 7 && long[3] == 4 && short[0] == 9
+}
+```
+
+A range that does not fit is found so after the value is computed, so a value that returns never comes to it.
+
+```ents
+data xs = mut [1:u8, 2, 3, 4]
+data ys = [5:u8, 6]
+func fill(s: []mut u8, a: u32, c: bool) -> u32 {
+  s[a..a + 2] = if c { return 1 } else { a as u8 }
+  return 2
+}
+func copy(s: []mut u8, a: u32, c: bool) -> u32 {
+  s[a..a + 2] = if c { return 1 } else { ys }
+  return 2
+}
+test "returned from inside the value" {
+  assert fill(xs, 100, true) == 1 && copy(xs, 100, true) == 1
+  assert fill(xs, 1, false) == 2 && xs[1] == 1 && xs[2] == 1 && xs[3] == 4
+  assert copy(xs, 2, false) == 2 && xs[2] == 5 && xs[3] == 6
+}
+```
+
+So are those of the range that a copy goes to, whose value may assign the slice it is of or a bound of it.
+
+```ents
+data mem = mut [0:u8; 16]
+func ini() { for i in 16 { mem[i] = (i % 10) as u8 } }
+func shown() -> u32 {
+  let r: u32 = 0
+  for v in mem[0..6] { r = r * 10 + v }
+  return r
+}
+func a_slice(b: u32, c: bool) -> u32 {
+  let xs: []mut u8 = mem[0..6]
+  let n = xs.len - b
+  xs[b..] = (if c { xs = mem[12..13]  mem } else { mem })[10..10 + n]
+  return shown()
+}
+func a_bound(b: u32, c: bool) -> u32 {
+  let e: u32 = 6
+  let xs: []mut u8 = mem
+  xs[b..e] = (if c { e = 1  mem } else { mem })[10..14]
+  return shown()
+}
+test "a copy goes to the range that was computed" {
+  ini()
+  assert a_slice(2, true) == 10123
+  ini()
+  assert a_bound(2, true) == 10123
+}
+```
+
 <!-- spec:end -->

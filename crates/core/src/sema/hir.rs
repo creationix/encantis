@@ -40,6 +40,31 @@ impl Program {
     }
 }
 
+impl Program {
+    /// Where the first value is that is an error, or has no type: of a
+    /// global, a variable, a function's result or an expression.
+    pub(super) fn refused(&self) -> Option<u32> {
+        let global = |global: &&Global| global.ty == TyId::ERROR || global.value.len() as u64 != self.types.count(global.ty);
+        let globals = self.globals.iter().find(global).map(|global| global.at);
+        globals.or_else(|| self.funcs.iter().find_map(|func| func.refused()))
+    }
+}
+
+impl Func {
+    fn refused(&self) -> Option<u32> {
+        if self.result == TyId::ERROR {
+            return Some(self.span.start);
+        }
+        let mut at = self.locals.iter().find(|local| local.ty == TyId::ERROR).map(|local| local.at);
+        each_expr(&self.body, &mut |e| {
+            if at.is_none() && (matches!(e.kind, ExprKind::Error | ExprKind::AtFloat) || e.ty == Ty::Is(TyId::ERROR)) {
+                at = Some(e.span.start);
+            }
+        });
+        at
+    }
+}
+
 #[derive(Debug)]
 pub struct Memory {
     pub pages: u32,
@@ -689,10 +714,11 @@ pub enum ExprKind {
     /// written: `sizeof(T) + 1` is an addition.
     Size(u32),
     /// An operation on numbers that are known, one of them no plain
-    /// constant (`sizeof(T) - 1`, `v.len * 2`, `sizeof(T) to f64`): the
-    /// number it comes to, which the next operation is computed from and
-    /// has to fit its type, and the operation as it is written, which is
-    /// what runs.
+    /// constant (`sizeof(T) - 1`, `v.len * 2`, `sizeof(T) to f64`), or an
+    /// integer made of a float that is computed from constants: the number
+    /// it comes to, which the next operation is computed from and has to
+    /// fit its type, and the operation as it is written, which is what
+    /// runs.
     Known {
         number: Const,
         /// Nothing runs to know it. Not so for a length read of a value
@@ -875,6 +901,12 @@ pub enum Claim {
     /// The value is the tag of an enum, and says one of its variants: this
     /// one, or any
     Tag(Option<u32>, Blame),
+    /// The value is a `View` of as many elements of `to` bytes as are whole
+    /// in the bytes there: as many as the slice has, of `from` bytes each
+    Viewed { from: u64, to: u64 },
+    /// The value is a `cstr` or a `cstr_len`, which counts up to the first
+    /// element that is zero
+    Ended,
 }
 
 /// Whose word a claim is that turns out to be false.
@@ -1298,4 +1330,79 @@ pub fn in_source_order(mut stmts: Vec<(u32, u32, u32)>) -> Vec<(u32, u32, u32)> 
 /// (`FuncLower::view_values`).
 pub fn viewed_length(len: u32, from: u32, to: u32) -> Option<u32> {
     u32::try_from(u64::from(len) * u64::from(from) / u64::from(to)).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A value that is an error is found wherever it stands, so that none
+    /// is given on with nothing said (`check`).
+    #[test]
+    fn a_value_that_is_an_error_is_found() {
+        let source = "\
+global g: (u32, u32) = (1, 2)
+data d = [1:u32, 2]
+func f(c: bool, x: u32) -> u32 {
+  let v = if c { x + 1 } else { let y = x  y }
+  for i in 3 { h(x) }
+  return v
+}
+func h(x: u32) { }
+";
+        let checked = || {
+            let ast = crate::syntax::parser::parse(source).expect("it reads");
+            let checked = crate::sema::check::check(&ast, source, &crate::sema::check::Options { tests: false, tested: &[] });
+            assert!(checked.diagnostics.iter().all(|d| d.severity == crate::diag::Severity::Warning), "{:?}", checked.diagnostics);
+            checked.program
+        };
+        assert_eq!(checked().refused(), None);
+        let mut program = checked();
+        program.globals[0].value.pop();
+        assert_eq!(program.refused(), Some(program.globals[0].at));
+        // (each wherever an expression can be: a statement's own, in a
+        // branch, in what a branch computes first, in a loop)
+        let spoilt: [fn(&mut Func) -> &mut Expr; 4] = [
+            |f| match &mut f.body[0] {
+                Stmt::Let(_, value) => value,
+                other => panic!("{other:?}"),
+            },
+            |f| match &mut f.body[0] {
+                Stmt::Let(_, Expr { kind: ExprKind::If { branches, .. }, .. }) => branches[0].1.value.as_mut().unwrap(),
+                other => panic!("{other:?}"),
+            },
+            |f| match &mut f.body[0] {
+                Stmt::Let(_, Expr { kind: ExprKind::If { otherwise: Some(block), .. }, .. }) => match &mut block.stmts[0] {
+                    Stmt::Let(_, value) => value,
+                    other => panic!("{other:?}"),
+                },
+                other => panic!("{other:?}"),
+            },
+            |f| match &mut f.body[1] {
+                Stmt::For { body, .. } => match &mut body[0] {
+                    Stmt::Expr(value) => value,
+                    other => panic!("{other:?}"),
+                },
+                other => panic!("{other:?}"),
+            },
+        ];
+        for spoil in spoilt {
+            let mut program = checked();
+            let value = spoil(&mut program.funcs[0]);
+            value.kind = ExprKind::Error;
+            let at = value.span.start;
+            assert_eq!(program.refused(), Some(at));
+            let mut program = checked();
+            let value = spoil(&mut program.funcs[0]);
+            value.ty = Ty::Is(TyId::ERROR);
+            let at = value.span.start;
+            assert_eq!(program.refused(), Some(at));
+        }
+        let mut program = checked();
+        program.funcs[0].locals[0].ty = TyId::ERROR;
+        assert_eq!(program.refused(), Some(program.funcs[0].locals[0].at));
+        let mut program = checked();
+        program.funcs[0].result = TyId::ERROR;
+        assert_eq!(program.refused(), Some(program.funcs[0].span.start));
+    }
 }

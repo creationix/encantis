@@ -13,10 +13,13 @@ pub mod edgegen;
 pub mod gen;
 pub mod memgen;
 pub mod mutate;
+pub mod oncegen;
+pub mod pathgen;
 pub mod proofgen;
 pub mod reduce;
 pub mod rng;
 pub mod serve;
+pub mod setgen;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -142,6 +145,8 @@ pub struct Tested {
     pub wrong: Vec<String>,
     /// What the program promised that is not so
     pub broken: Vec<String>,
+    /// A function that does something else than without
+    pub changed: Option<String>,
     pub endless: bool,
 }
 
@@ -194,6 +199,7 @@ impl Answer {
             calls: calls(tested.get("calls")).unwrap_or_default(),
             wrong: strings(tested.get("wrong")),
             broken: strings(tested.get("broken")),
+            changed: tested.get("changed").and_then(Value::as_str).map(str::to_string),
             endless: tested.get("endless").and_then(Value::as_bool).unwrap_or(false),
         });
         out.tests = value.get("tests").map(|t| (strings(t.get("ran")), strings(t.get("failed"))));
@@ -281,10 +287,25 @@ fn variant_left(source: &str) -> bool {
     })
 }
 
+/// What it says of a compiler where a test of a program fails that it
+/// accepts, by who wrote the program.
+fn failing(source: &str) -> Option<&'static str> {
+    // (every index is into zeros that nothing writes, and a test fails
+    // where a function read anything else: it was proven what is not so)
+    if source.starts_with(proofgen::MARK) {
+        return Some("UNSOUND, {who} accepts it and a read is past its array");
+    }
+    source.starts_with(oncegen::MARK).then_some("{who} reads an operand at another time")
+}
+
+/// Whether a program is one of those that a compiler may refuse alone, for
+/// a proof that the other makes.
+fn of_proofs(source: &str) -> bool {
+    [proofgen::MARK, pathgen::MARK, oncegen::MARK].iter().any(|mark| source.starts_with(mark))
+}
+
 /// How a program of proofs comes out, where that is not as any program
-/// does. Every index of it is into zeros that nothing writes, and its
-/// tests fail where a function read anything else (`proofgen`): so one
-/// that is accepted and whose test fails was proven what is not so.
+/// does.
 fn proven(source: &str, ours: &Answer, theirs: &Answer) -> Option<Verdict> {
     let others = |answer: &Answer| answer.errors.iter().filter(|(message, _, _)| !of_a_proof(message)).cloned().collect::<Vec<_>>();
     if others(ours) != others(theirs) {
@@ -300,10 +321,8 @@ fn proven(source: &str, ours: &Answer, theirs: &Answer) -> Option<Verdict> {
         if failed.iter().any(|name| name.contains(LAID_OUT)) {
             return Some(Verdict::Differ(format!("proofs: {who} does not lay buf out where the generator has it"), detail));
         }
-        if !failed.is_empty() {
-            return Some(Verdict::Differ(format!("proofs: UNSOUND, {who} accepts it and a read is past its array"), detail));
-        }
-        None
+        let said = failing(source).filter(|_| !failed.is_empty())?;
+        Some(Verdict::Differ(format!("proofs: {}", said.replace("{who}", who)), detail))
     };
     let (here, there) = (ours.errors.is_empty(), theirs.errors.is_empty());
     if here {
@@ -371,17 +390,25 @@ fn claimed(source: &str, ours: &Answer) -> Option<Verdict> {
         let kind = format!("UNSOUND, a claim is false where the program runs: {} at `{}`", plain(what), line_shape(line, 1));
         return Some(Verdict::Differ(kind, tested.wrong.iter().chain(&tested.broken).map(|claim| format!("rust: {claim}\n")).collect()));
     }
+    if let Some(changed) = &tested.changed {
+        let kind = "proofs tested: a function does something else".to_string();
+        return Some(Verdict::Differ(kind, format!("rust: {changed}\n")));
+    }
     // (what the program breaks itself it does no more after)
     if ours.endless || tested.endless || !tested.broken.is_empty() {
         return None;
     }
     let failed = ours.tests.iter().flat_map(|(_, failed)| failed);
     let traps = |name: &String| failed.clone().any(|test| test == name);
-    let other =
-        tested.calls.iter().find(|(name, gave)| match ours.calls.as_ref().and_then(|calls| calls.iter().find(|(of, _)| of == name)) {
+    // (after a trap, which may leave an assignment half made, the next has
+    // other things in memory)
+    let last = tested.calls.iter().position(|(_, gave)| gave == "trap").map_or(tested.calls.len(), |at| at + 1);
+    let other = tested.calls[..last].iter().find(|(name, gave)| {
+        match ours.calls.as_ref().and_then(|calls| calls.iter().find(|(of, _)| of == name)) {
             Some((_, plain)) => gave != plain,
             None => (gave == "trap") != traps(name),
-        });
+        }
+    });
     other.map(|(name, gave)| {
         let kind = "proofs tested: the program does something else".to_string();
         Verdict::Differ(kind, format!("rust: {name} gives {gave} where its proofs are tested\nplain: {:?} {:?}\n", ours.calls, ours.tests))
@@ -760,7 +787,7 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
     if let Some(verdict) = claimed(source, ours) {
         return verdict;
     }
-    if source.starts_with(proofgen::MARK) {
+    if of_proofs(source) {
         if let Some(verdict) = proven(source, ours, theirs) {
             return verdict;
         }
@@ -943,7 +970,7 @@ impl Pair {
         // (a program of proofs ends, as it is written: it is run there
         // also where it is refused here, which is where a proof of the
         // TypeScript compiler's that is not sound shows)
-        let proofs = source.starts_with(proofgen::MARK) && !self.reducing && ours.parse.is_none();
+        let proofs = of_proofs(source) && !self.reducing && ours.parse.is_none();
         let run = (built || proofs) && !ours.endless && ours.crash.is_none();
         let theirs = Answer::read(self.typescript.ask(&json!({ "id": self.asked, "content": source, "run": run, "wat": wat })), true);
         (ours, theirs)
@@ -980,16 +1007,35 @@ struct Found {
     least: Option<(String, String, String)>,
 }
 
+/// What the programs of a run are, each of a hundred of those that the
+/// ones before it leave.
+#[derive(Clone, Copy)]
+pub struct Mix {
+    /// Made of a case of the spec
+    pub mutants: u32,
+    /// Of proofs (`proofgen`)
+    pub proofs: u32,
+    /// Of a proof and the paths to it (`pathgen`)
+    pub paths: u32,
+    /// Of what is read once (`oncegen`)
+    pub once: u32,
+    /// Of literals whose parts decide each other's type (`setgen`)
+    pub sets: u32,
+    /// Of memory (`memgen`)
+    pub memory: u32,
+}
+
+impl Default for Mix {
+    fn default() -> Mix {
+        Mix { mutants: 25, proofs: 0, paths: 0, once: 0, sets: 0, memory: 30 }
+    }
+}
+
 pub struct Config {
     pub seed: u64,
     pub count: u64,
     pub workers: usize,
-    /// How many programs in a hundred are made of a case of the spec
-    pub mutants: u32,
-    /// How many of a hundred written programs are of memory (`memgen`)
-    pub memory: u32,
-    /// How many of a hundred programs are of proofs (`proofgen`)
-    pub proofs: u32,
+    pub mix: Mix,
     pub out: Option<PathBuf>,
     pub minimize: bool,
 }
@@ -1007,26 +1053,29 @@ pub struct Report {
     pub alone: Vec<Finding>,
 }
 
-/// How many of a hundred written programs are of memory (`memgen`), where
-/// a run does not say.
-pub const MEMORY: u32 = 30;
-
 /// Program `index` of a run: written from the seed, or made of a case.
-pub fn program(seed: u64, index: u64, mutants: u32, memory: u32, proofs: u32, cases: &[String]) -> (String, String) {
+pub fn program(seed: u64, index: u64, mix: Mix, cases: &[String]) -> (String, String) {
     let mut rng = rng::Rng::of(seed, index);
-    if !cases.is_empty() && rng.chance(mutants) {
-        (mutate::mutant(&mut rng, cases), format!("seed {seed} program {index}, of a case"))
-    } else if proofs > 0 && rng.chance(proofs) {
-        (proofgen::program(&mut rng), format!("seed {seed} program {index}, of proofs"))
-    } else if rng.chance(memory) {
-        (memgen::program(&mut rng), format!("seed {seed} program {index}, of memory"))
+    let (source, of) = if !cases.is_empty() && rng.chance(mix.mutants) {
+        (mutate::mutant(&mut rng, cases), ", of a case")
+    } else if mix.proofs > 0 && rng.chance(mix.proofs) {
+        (proofgen::program(&mut rng), ", of proofs")
+    } else if mix.paths > 0 && rng.chance(mix.paths) {
+        (pathgen::program(&mut rng), ", of paths")
+    } else if mix.once > 0 && rng.chance(mix.once) {
+        (oncegen::program(&mut rng), ", of what is read once")
+    } else if mix.sets > 0 && rng.chance(mix.sets) {
+        (setgen::program(&mut rng), ", of literals")
+    } else if rng.chance(mix.memory) {
+        (memgen::program(&mut rng), ", of memory")
     } else {
-        (gen::program(&mut rng), format!("seed {seed} program {index}"))
-    }
+        (gen::program(&mut rng), "")
+    };
+    (source, format!("seed {seed} program {index}{of}"))
 }
 
 pub fn run(config: &Config) -> Report {
-    let cases = Arc::new(if config.mutants > 0 { mutate::cases() } else { Vec::new() });
+    let cases = Arc::new(if config.mix.mutants > 0 { mutate::cases() } else { Vec::new() });
     let tally: Arc<Mutex<BTreeMap<String, usize>>> = Arc::default();
     let found: Arc<Mutex<BTreeMap<String, Found>>> = Arc::default();
     let workers = config.workers.max(1);
@@ -1040,7 +1089,7 @@ pub fn run(config: &Config) -> Report {
                 let mut mine: BTreeMap<String, usize> = BTreeMap::new();
                 let mut index = worker as u64;
                 while index < config.count {
-                    let (source, from) = program(config.seed, index, config.mutants, config.memory, config.proofs, &cases);
+                    let (source, from) = program(config.seed, index, config.mix, &cases);
                     let verdict = pair.verdict(&source);
                     let key = match &verdict {
                         Verdict::Same(how) => how.to_string(),

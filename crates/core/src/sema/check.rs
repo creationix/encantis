@@ -13,10 +13,10 @@ use std::collections::{HashMap, HashSet};
 use super::expr::Taken;
 use super::flow::{Facts, Flow, Moments, Registers, Value, When, FIRST_MADE};
 use super::hints::{Cause, Hints, Made, Shown};
-use super::nested::{own_names, FuncCx, Outer};
-use super::sums::{Side, Sums};
+use super::nested::{own_names, test_names, FuncCx, Outer};
+use super::sums::{Compares, Side, Sums};
 use super::values::MAX_REGISTERS;
-use super::writes::{Again, BlockAt, Capturing, Frozen, Run, Start};
+use super::writes::{Again, BlockAt, Capturing, Frozen, Run, Setting, Start};
 
 use super::consts::{Const, LitSet};
 use super::hir::{self, FuncId, GlobalId, LocalId, Place, Program, Stmt, Ty};
@@ -37,7 +37,9 @@ pub const MAX_TAKEN_IN: u32 = 10000;
 /// compilers knows a program over one by this.
 pub const PUT_IN: &str = "inline bodies and def values";
 
-/// A variable that holds a copy of a value in memory.
+/// A value that is an error, in a program with no error.
+const REFUSED: &str = "the compiler refuses this value and does not know why: a mistake of the compiler's, not of the program";
+
 /// How a value is written to a place in memory, where it is written as
 /// bytes and never held in registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +50,7 @@ pub enum Stored {
     Bytes,
 }
 
+/// A variable that holds a copy of a value in memory.
 pub struct Copied {
     /// What it is a copy of, as written
     pub of: String,
@@ -91,6 +94,14 @@ pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
     // (one that no function's count looked at)
     if let Some(&at) = checker.unstored.first() {
         checker.unsupported(at, "this literal in memory");
+    }
+    // (The same net for a value that was refused with nothing said: no
+    // program should come to this. A value that is an error is no value to
+    // lower or to lay out.)
+    if checker.diagnostics.iter().all(|d| d.severity == crate::diag::Severity::Warning) {
+        if let Some(at) = checker.refused_data.or_else(|| checker.program.refused()) {
+            checker.error(at, REFUSED);
+        }
     }
     // One error for one mistake: what is said at a place is said there once,
     // also where a name like the unknown one is declared by then
@@ -524,6 +535,8 @@ pub(super) struct Checker<'a> {
     /// The literals in memory of the function being checked whose stores
     /// were more than a function computes, and were not written out
     pub unstored: Vec<Span>,
+    /// Where a `data` is declared whose value was refused
+    pub refused_data: Option<u32>,
     /// How many times each `[v; count]` repeats, by its count
     pub repeat_times: HashMap<ExprId, u32>,
     /// The types of the constants of the literals a function lays out in
@@ -567,6 +580,8 @@ pub(super) struct Checker<'a> {
     pub gone: Flow,
     /// The blocks whose statements are being checked, the innermost last
     pub blocks: Vec<BlockAt<'a>>,
+    /// The assignments whose values are being checked, the innermost last
+    pub settings: Vec<Setting>,
     /// The type that each part of a literal had before it was given to its
     /// place in the literal, by where the literal is
     pub part_types: HashMap<(u32, u32), Vec<Option<TyId>>>,
@@ -582,7 +597,7 @@ pub(super) struct Checker<'a> {
     pub said: Option<(Assigned, Assigned)>,
     /// The operands of the comparison being checked, each as the sum it
     /// was where it was computed
-    pub comparing: Option<(Side, Side)>,
+    pub comparing: Option<(Compares, Compares)>,
     /// The sums of the function being checked
     pub sums: Sums,
     /// The number of the last value a write or a meeting of paths made
@@ -788,6 +803,7 @@ impl<'a> Checker<'a> {
             copies: HashMap::new(),
             stores: HashMap::new(),
             unstored: Vec::new(),
+            refused_data: None,
             repeat_times: HashMap::new(),
             laid_types: HashMap::new(),
             writing_part: false,
@@ -834,6 +850,7 @@ impl<'a> Checker<'a> {
             comparing: None,
             sums: Sums::default(),
             blocks: Vec::new(),
+            settings: Vec::new(),
             part_types: HashMap::new(),
             moments: Moments::default(),
             capturing: None,
@@ -2026,8 +2043,7 @@ impl<'a> Checker<'a> {
             takes: Takes::default(),
             taken: None,
         });
-        let cx =
-            FuncCx { id, path, own: own_names(ast, None, &test.items, decl.span), test: Some(written), group: true, ..FuncCx::default() };
+        let cx = FuncCx { id, path, own: test_names(ast, &test.items, decl.span), test: Some(written), group: true, ..FuncCx::default() };
         self.enter(cx, TyId::UNIT);
         let mut said = false;
         let mut out = Vec::new();
@@ -2657,17 +2673,7 @@ impl<'a> Checker<'a> {
         let (name, result) = (info.name.clone(), info.result);
         let types = info.params.clone();
         self.begin_function(result);
-        let stmts: &[StmtId] = match &f.body {
-            Body::Block(block) => &self.ast.block(*block).stmts,
-            Body::Arrow(_) => &[],
-        };
-        self.cx = FuncCx {
-            id,
-            path: name.clone(),
-            own: own_names(self.ast, Some(&f.sig), stmts, decl.span),
-            inline: f.inline,
-            ..FuncCx::default()
-        };
+        self.cx = FuncCx { id, path: name.clone(), own: own_names(self.ast, f, decl.span), inline: f.inline, ..FuncCx::default() };
         self.whole = decl.span;
         let (params, body) = self.signature_and_body(f, &types, result, decl.span);
         self.finish_range_hints();
@@ -2710,13 +2716,8 @@ impl<'a> Checker<'a> {
             takes: Takes::default(),
             taken: None,
         });
-        let cx = FuncCx {
-            id,
-            path: name.to_string(),
-            own: own_names(self.ast, None, &test.items, span),
-            test: Some(written),
-            ..FuncCx::default()
-        };
+        let cx =
+            FuncCx { id, path: name.to_string(), own: test_names(self.ast, &test.items, span), test: Some(written), ..FuncCx::default() };
         // The groups around it are set aside: it sees what they declare
         self.enter(cx, TyId::UNIT);
         self.scopes.push(Scope::default());
@@ -2781,8 +2782,7 @@ impl<'a> Checker<'a> {
             }
         }
         // (what it held, it holds no more)
-        let count = self.types().count(self.locals[local.0 as usize].ty) as u32;
-        self.write(local, 0, count);
+        self.sets(&self.whole(Place::Local(local), self.locals[local.0 as usize].ty));
     }
 
     /// Whether control goes on from here.
@@ -2887,8 +2887,8 @@ impl<'a> Checker<'a> {
 
     /// What is known where the blocks from the `from`th open one are left
     /// for, from `state` where the way out is: what was said in them is
-    /// said no more, and their deferred calls have run, the last declared
-    /// first. Each finds what it was assumed to find, reads its variables
+    /// said no more, what an assignment that is left was setting is
+    /// written, and their deferred calls have run, the last declared first. Each finds what it was assumed to find, reads its variables
     /// as they are there, and writes what it writes; one that traps is the
     /// last thing that runs.
     fn left(&mut self, from: usize, state: Assigned) -> Assigned {
@@ -2898,7 +2898,12 @@ impl<'a> Checker<'a> {
         }
         let here = self.state.replace(state);
         let mut unassigned = Vec::new();
+        let mut settings = self.settings.len();
         for scope in (from..self.scopes.len()).rev() {
+            while settings > 0 && self.settings[settings - 1].inside(scope) {
+                settings -= 1;
+                self.set_in_part(settings);
+            }
             let mut calls = std::mem::take(&mut self.scopes[scope].deferred);
             for call in calls.iter_mut().rev() {
                 self.runs(&call.run);
@@ -2973,17 +2978,9 @@ impl<'a> Checker<'a> {
 
     /// A condition that is a bool, with what is assigned where it is true
     /// and where it is false. `self.state` is left as it is after the
-    /// condition, whichever it was. (A condition that takes a variant
-    /// apart is `arm`'s.)
-    pub(super) fn condition(&mut self, e: ExprId) -> (hir::Expr, Assigned, Assigned) {
-        // (a condition is given to no place of a float type)
-        let around = self.float_to.take();
-        let condition = self.bool_condition(e);
-        self.float_to = around;
-        condition
-    }
-
-    fn bool_condition(&mut self, e: ExprId) -> (hir::Expr, Assigned, Assigned) {
+    /// condition, whichever it was. (A condition that takes a value apart
+    /// is `arm`'s.)
+    pub(super) fn bool_condition(&mut self, e: ExprId) -> (hir::Expr, Assigned, Assigned) {
         let cond = self.infer(e);
         let (when_true, when_false) = self.take_branches();
         if cond.is_error() || self.is_bool(&cond.ty) {
@@ -3231,7 +3228,7 @@ impl<'a> Checker<'a> {
                 }
             }
             StmtKind::Assign { target, op, value } if matches!(ungrouped(ast, *target), ast::ExprKind::Range { .. }) => {
-                self.range_assigned(*target, *op, *value, out);
+                self.range_assigned(*target, *op, *value, at, out);
             }
             StmtKind::Assign { target, op, value } => {
                 self.refused_target = None;
@@ -3242,6 +3239,7 @@ impl<'a> Checker<'a> {
                     }
                     let ty = place.ty();
                     let written = *value;
+                    self.setting_starts(at, Vec::new(), self.types().set_by_parts(ty));
                     let value = match op {
                         AssignOp::Set => self.check_to(*value, ty, ""),
                         AssignOp::Op(op) => {
@@ -3249,6 +3247,7 @@ impl<'a> Checker<'a> {
                             self.compound(*op, read, ty, *value, stmt.span)
                         }
                     };
+                    self.setting_ends();
                     // What is stored as bytes: a literal that is one byte
                     // over and over, of more parts than are stored one by
                     // one, and a value that lies in memory as the place
@@ -3300,7 +3299,9 @@ impl<'a> Checker<'a> {
                         self.assign(local);
                     }
                 }
-                let (root, first, count) = (place.root, place.first, place.count);
+                let set = place;
+                let by_parts = self.types().set_by_parts(ty).then_some(set);
+                self.setting_starts(at, by_parts.into_iter().collect(), false);
                 // (what a whole variable is given: its value, as a `let`
                 // gives one)
                 let (mut gives, mut given) = (None, None);
@@ -3348,19 +3349,13 @@ impl<'a> Checker<'a> {
                 }
                 // (what the assignment computes is read before it: from its
                 // end on, what was known of the registers it writes is not)
+                self.setting_ends();
                 self.cause = Cause::Stmt(at);
-                match root {
-                    Place::Local(local) => {
-                        self.hints.assigned(local, first, count, target_expr.span, given);
-                        self.write(local, first, count);
-                        if let Some(held) = gives {
-                            self.assignment_gives(local, held);
-                        }
-                    }
-                    Place::Global(global) => {
-                        self.globals_written();
-                        self.hints.global_written(global);
-                        self.asked_global_written(global);
+                self.sets(&set);
+                if let Place::Local(local) = set.root {
+                    self.hints.assigned(local, set.first, set.count, target_expr.span, given);
+                    if let Some(held) = gives {
+                        self.assignment_gives(local, held);
                     }
                 }
             }
@@ -3656,7 +3651,7 @@ impl<'a> Checker<'a> {
                 }
                 out.push(Stmt::Defer(value));
             }
-            StmtKind::PatternAssign { pattern, value } => self.pattern_assign(pattern, *value, out),
+            StmtKind::PatternAssign { pattern, value } => self.pattern_assign(pattern, *value, at, out),
         }
     }
 

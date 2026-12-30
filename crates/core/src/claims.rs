@@ -19,6 +19,8 @@
 //!   parameter, a result, a field, an element, a variable, a store;
 //! - an index is tested to be below its length and a range to fit its
 //!   sequence, with the length as it is there;
+//! - the length of a view is tested against the bytes it is of, and what
+//!   `cstr` counts against the elements there;
 //! - a number the compiler has for something that runs is tested to be it;
 //! - an optional that is read as what it is of is tested not to be none;
 //! - a field that is read out of an enum is tested to be of the variant
@@ -38,7 +40,7 @@ use std::collections::HashMap;
 use num_traits::ToPrimitive;
 
 use crate::sema::consts::Const;
-use crate::sema::hir::{Blame, Block, Bulk, Claim, Expr, ExprKind, LocalId, Place, Program, Stmt, Target, Test, Ty, Within};
+use crate::sema::hir::{Blame, Block, Builtin, Bulk, Claim, Expr, ExprKind, LocalId, Place, Program, Stmt, Target, Test, Ty, Within};
 use crate::sema::hir::{Conversion, Func, Taker, When};
 use crate::sema::types::{Field, TyId, TyKind, Types, ValType};
 
@@ -448,6 +450,7 @@ impl Claims<'_> {
         let claim = match &e.kind {
             // What is computed is a number of its type: one of a narrow
             // type too, where it is held as it is with no mask
+            ExprKind::Builtin(Builtin::Cstr | Builtin::CstrLen, _) => Some(Claim::Ended),
             ExprKind::Neg(_) | ExprKind::Complement(_) | ExprKind::Binary(..) | ExprKind::ShrExact(..) | ExprKind::Builtin(..) => {
                 self.computed(ty)
             }
@@ -498,6 +501,15 @@ impl Claims<'_> {
             ExprKind::Range { of, len, tested: false, .. } => {
                 (len.is_some() || matches!(self.types.kind(of.ty()), TyKind::Slice { .. })).then_some(Claim::Range)
             }
+            // (the sizes are asked of the two types here, whatever lowering
+            // counts with. Seen as elements of one size a slice is itself.)
+            ExprKind::View { of, .. } => {
+                let size = |ty: TyId| self.types.element(ty).map(|elem| self.types.size(elem));
+                match (size(of.ty()), size(ty)) {
+                    (Some(from), Some(to)) if from != to => Some(Claim::Viewed { from, to }),
+                    _ => None,
+                }
+            }
             // A constant is looked at here: it is one of its type, or the
             // test of it fails wherever it is computed
             ExprKind::Const(_) | ExprKind::Size(_) => (!self.constant_of(e, ty)).then_some(Claim::Holds(ty, Blame::Proof)),
@@ -529,7 +541,7 @@ impl Claims<'_> {
             // (a none that stands for a plain pointer or slice is a value it
             // cannot have)
             ExprKind::None => self.types.present(ty).is_none().then_some(Claim::There),
-            ExprKind::Offset { .. } | ExprKind::View { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Promised { .. } => None,
+            ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Promised { .. } => None,
             ExprKind::Error | ExprKind::AtFloat => None,
         };
         if let Some(claim) = claim {

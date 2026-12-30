@@ -203,7 +203,7 @@ impl<'a> Checker<'a> {
                 value: GivenValue::Written(arg.value, arg.name.as_ref()),
             })
             .collect();
-        let value = self.by_itself(|this| this.give_fields(given, span.start, payload, &name.text, "", span));
+        let value = self.give_fields(given, span.start, payload, &name.text, "", span);
         match value.kind {
             ExprKind::Tuple { parts, order, .. } => Expr { kind: ExprKind::Variant { index, parts, order }, ty: is(ty), span },
             // (refused, it is still a value of its type)
@@ -278,17 +278,22 @@ impl<'a> Checker<'a> {
     /// its pattern. `word`: `if let`, or `while let`. `branch`: the block
     /// that runs where it holds.
     pub fn arm(&mut self, cond: &Cond, at: u32, word: &'static str, branch: ast::BlockId) -> Arm {
-        match cond {
+        // (what is tested is given to no place, neither of a float type nor
+        // in a literal)
+        let around = self.float_to.take();
+        let arm = self.by_itself(|checker| match cond {
             Cond::Expr(e) => {
-                let (cond, when_true, when_false) = self.condition(*e);
+                let (cond, when_true, when_false) = checker.bool_condition(*e);
                 Arm { cond, when_true, when_false, binds: None, unknown: false }
             }
             Cond::Let { pattern, value, .. } => match &pattern.kind {
-                LetPatternKind::Binding(name) => self.let_name(name.as_ref(), *value, at, word, branch),
-                LetPatternKind::Variant(name) => self.let_variant(name, &[], false, *value, at, word),
-                LetPatternKind::Constructor { name, elems } => self.let_variant(name, elems, true, *value, at, word),
+                LetPatternKind::Binding(name) => checker.let_name(name.as_ref(), *value, at, word, branch),
+                LetPatternKind::Variant(name) => checker.let_variant(name, &[], false, *value, at, word),
+                LetPatternKind::Constructor { name, elems } => checker.let_variant(name, elems, true, *value, at, word),
             },
-        }
+        });
+        self.float_to = around;
+        arm
     }
 
     /// The end of a branch: the names its `if let` bound end with it, and

@@ -322,6 +322,30 @@ func f() -> f64 => g + h + i + j
 func f(x: f32) -> f64 => sqrt(x):f64 + nearest(x) + trunc(2.5:f32)
 ```
 
+A NaN that is computed, by an operator, by a conversion between the two float types, or by `min` or `max`, has no sign and no payload that is told, so the compiler gives the canonical one, whatever its operands hold: a program is one module, whichever machine compiles it. Its bits are a number like any other, and that is what is written: nothing is left to run, since another engine may give other bits.
+
+```ents known-bug=#938
+def a = (0x7fc00001:u32) asbits f32
+data sums: *[2]f32 = [a + 1.0, a / 2.0]
+global sum = (a + 1.0) asbits u32
+func added() -> u32 => (a + 1.0) asbits u32
+func turned() -> u32 => (-(a + 1.0)) asbits u32
+func widened() -> u64 => (a to f64) asbits u64
+func least() -> u32 => min(a, 1.0) asbits u32
+test "a NaN that is computed is the canonical one" {
+  assert sums[0] asbits u32 == 0x7fc00000 && sums[1] asbits u32 == 0x7fc00000
+  assert sum == 0x7fc00000 && added() == 0x7fc00000 && turned() == 0xffc00000
+  assert widened() == 0x7ff8000000000000 && least() == 0x7fc00000
+}
+```
+
+```ents known-bug=#938
+def a = (0x7fc00001:u32) asbits f32
+data one = mut [7:u8]
+func f() -> u8 => one[((a + 1.0) asbits u32) & 1]
+test "an index made of the bits is the one that runs" { assert f() == 7 }
+```
+
 ## Exported globals and the memory
 
 Exports are in the order they are written. A memory with no size has what the data needs.
@@ -6211,7 +6235,7 @@ func t25(x: u32#8) -> i32 => x + u
 
 ## Code nothing reaches, a cast to the same type, a NaN under `min` and `max`
 
-The branches of an `if` that nothing reaches are read as elsewhere: one that ends gives its value. A cast to the type a value has is the value as it is, and a bool is an unsigned integer of one bit. `min` and `max` of a NaN are that NaN. A method call of a builtin on constants is computed as the call is.
+The branches of an `if` that nothing reaches are read as elsewhere: one that ends gives its value. A cast to the type a value has is the value as it is, and a bool is an unsigned integer of one bit. `min` and `max` of a NaN are the canonical one. A method call of a builtin on constants is computed as the call is.
 
 ```ents
 func e8() -> i32 {
@@ -7612,6 +7636,47 @@ func f(c: bool, x: u32) -> u32 {
 a block body returns with 'return x'; for a single expression write '=> x'
 ```
 
+## What is written after a way out
+
+What follows a way out in a branch is a statement that nothing reaches, and no value of the `if`, also where it is an `if` itself: it takes no type from the others, and gives none.
+
+```ents
+func f(x: u32, y: u32) -> u32 {
+  let z: u32 = if y < 4 { return 1 } else {
+    return 8
+    if y < 7 { 3 } else { y }
+  }
+  return z
+}
+test "each branch leaves" { assert f(5, 5) == 8 && f(5, 1) == 1 }
+```
+
+```ents
+func f(y: u32) -> u8 {
+  let z = if y < 4 { 1:u8 } else {
+    return 8
+    if y < 7 { 3000 } else { 2.5 }
+  }
+  return z
+}
+test "one gives the value" { assert f(5) == 8 && f(1) == 1 }
+```
+
+```ents
+func f(x: u32, y: u32) -> u32 {
+  loop {
+    let z = if y < 4 { break } else {
+      if x < 3 { return 2 } else {
+        return 8
+        (if y < 7 { if x < 4 { 5 } else { 6 } } else { y })
+      }
+    }
+  }
+  return 4
+}
+test "an if in it that leaves" { assert f(1, 5) == 2 && f(5, 5) == 8 && f(5, 1) == 4 }
+```
+
 ## An if whose every branch leaves, where a value goes
 
 An `if` whose branches all leave, by a `return`, a `break` or a `continue`, never gives a value, so it can stand where a value of any type goes: a `let` with a type, an argument, a result, an assignment. It has no type of its own, so an operator refuses it. A branch that ends in a trap does not leave: with no value, it is an `if` with none.
@@ -7756,6 +7821,139 @@ func f(x: u32) -> u32 {
 
 ```errors
 cannot assign () to u32
+```
+
+## A number computed from floats is a constant too
+
+Float arithmetic on constants is left to run, but what it gives is known. An integer cast from it is a constant where one is checked: a shift count, and a divisor of zero, which traps and ends the path it is on.
+
+```ents
+func f(x: u32) -> u32 => x << (1.0:f64 - 3.0:f64) to i32
+```
+
+```errors
+shift count -2 is negative
+```
+
+```ents
+func f(x: i32) -> i32 => x << ((100.0:f64 + 1.0:f64) within i32)
+```
+
+```errors
+shift count 101 is not below the width of i32, 32 bits
+```
+
+```ents
+func f(x: u32) -> u32 => x << ((100.0:f64 + 1.0:f64) within u32)
+```
+
+```errors
+shift count 101 is not below the width of u32, 32 bits
+```
+
+```ents
+func f(x: u32) -> u32 => x >> ((30.0:f64 + 1.0:f64) to u32)
+```
+
+```ents
+func f(x: u32) -> u32 => x <<< ((30.0:f64 + 2.0:f64) to u32)
+```
+
+```errors
+shift count 32 is not below the width of u32, 32 bits
+```
+
+```ents
+func f(x: i64) -> i64 => x >> ((60.0:f64 + 4.0:f64) to i64)
+```
+
+```errors
+shift count 64 is not below the width of i64, 64 bits
+```
+
+```ents
+func f(x: i64) -> i64 => x >> (floor(64.5:f64) to i64)
+```
+
+```ents
+func f(x: u32) -> u32 => x << (((1.0:f64 - 3.0:f64) to i32) as u32)
+```
+
+```errors
+shift count 4294967294 is not below the width of u32, 32 bits
+```
+
+```ents
+func f(x: u32) -> u32 => x << (sqrt(1024.0:f64) to u32)
+```
+
+```ents
+func f(x: u32) -> u32 => x >> (((1.0:f64 - 1.0:f64) to u32) + 40)
+```
+
+```errors
+shift count 40 is not below the width of u32, 32 bits
+```
+
+```ents
+func f(x: i32) -> i32 => x << (-1:i32 - (((1.0:f64 - 1.0:f64) to u32) to i32))
+```
+
+```errors
+shift count -1 is negative
+```
+
+```ents
+func f(x: i32) -> i32 {
+  let y = x
+  y >>= ((30.0:f32 + 9.0:f32) to i32)
+  return y
+}
+```
+
+```errors
+shift count 39 is not below the width of i32, 32 bits
+```
+
+```ents
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  if c { k = 1 } elif x / ((1.0:f64 - 1.0:f64) to u32) > 1 { k = 2 }
+  return k
+}
+```
+
+```ents
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  if c { k = 1 } elif x % ((1.0:f64 - 1.0:f64) to u32) > 1 { k = 2 }
+  return k
+}
+```
+
+```ents
+func f(c: bool, x: i32) -> u32 {
+  let k: u32
+  if c { k = 1 } elif (1:i32 / ((0.0:f32 * 3.0:f32) to i32)) > x { k = 2 }
+  return k
+}
+```
+
+```ents
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  let y = x
+  if c { k = 1 } else { y /= ((1.0:f64 - 1.0:f64) to u32) }
+  return k + y
+}
+```
+
+```ents
+func f(c: bool, x: u32) -> u32 {
+  let k: u32
+  if c { k = 1 } else { return x + ((1.0:f64 - 1.0:f64) to u32) }
+  return k
+}
 ```
 
 ## A cast that always traps, and what a function that ends in a trap gives back

@@ -9663,4 +9663,416 @@ func f() -> u32 {
 [2]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own
 ```
 
+## A float literal beside a typed one, at any depth
+
+The elements of an array agree on a type before each is given to its place, and those of an array of arrays, or of structs, agree part by part. A float literal that agrees with an `f32` is one, so its number is the nearest `f32`, also where the place then holds an `f64`. That is so in data and after `&` as it is by value.
+
+```ents
+type P = (x: f64, y: f64)
+data rows: *[2][2]f64 = [[0.1, 1.5], [1.5:f32, 0.1]]
+data repeated: *[2][2]f64 = [[0.1; 2], [1.5:f32, 0.1]]
+data pairs: *[2](f64, u32) = [(1.5:f32, 1), (0.1, 2)]
+data named: *[2](a: f64, b: f64) = [(a: 1.5:f32, b: 0.1), (b: 0.1, a: 0.1)]
+data deep: *[2]([2]f64, f64) = [([0.1, 1.5:f32], 0.1), ([0.1, 0.5], 0.1)]
+data points: *[2]P = [(0.1, 0.1:f32), (0.1, 0.1)]
+data made: *[2]P = [P(0.1, 0.1:f32), (0.1, 0.1)]
+data single: *[2]f64 = [1.5:f32, 0.1]
+func at_run_time(k: f64, c: bool) -> *[2][2]f64 => &[[k, 1.5:f32], [0.1, 0.2]]
+func alone() -> *[2](f64, f64) => &[(0.1:f32, 0.1), (0.1, 0.1)]
+func value() -> [2][2]f64 => [[0.1, 1.5], [1.5:f32, 0.1]]
+test "rounded where it agrees with an f32" {
+  assert rows[0][0] == 0.1:f32 && rows[1][1] == 0.1:f32 && repeated[0][1] == 0.1:f32
+  assert pairs[1].0 == 0.1:f32 && named[1].a == 0.1:f32 && single[1] == 0.1:f32
+  assert deep[0].0[0] == 0.1:f32 && deep[1].0[0] == 0.1:f32
+  assert points[1].y == 0.1:f32 && value()[0][0] == 0.1:f32
+  let l = alone()
+  assert l[1].0 == 0.1:f32
+}
+test "and as it is written where it does not" {
+  assert named[0].b == 0.1 && named[1].b == 0.1 && deep[0].1 == 0.1 && points[1].x == 0.1
+  assert made[1].y == 0.1 && made[0].x == 0.1
+  let k = at_run_time(3.0, true)
+  assert k[1][0] == 0.1
+  let l = alone()
+  assert l[1].1 == 0.1
+}
+```
+
+What the two are given to does not matter, nor how they are written: by name in any order, beside a repeat, in the branches of an `if`.
+
+```ents
+type P = (x: f32, y: f64)
+data rows: *[1][2]P = [[(0.1, 0.3:f32), (y: 0.1, x: 0.3)]]
+data named: *[2][1]P = [[(y: 0.1:f32, x: 0.3)], [(0.3, 0.1)]]
+func made(c: bool) -> *[2](f64, u32) => &[(1.5:f32, 1), (if c { 0.1 } else { 0.3 }, 2)]
+func either(c: bool) -> *[2]P => &[(0.1, 0.1:f32), if c { (y: 0.1, x: 0.3) } else { (0.3, 0.3) }]
+test "each is the f32's number" {
+  assert rows[0][1].y == 0.1:f32 && rows[0][0].x == 0.1 && named[1][0].y == 0.1:f32
+  assert made(true)[1].0 == 0.1:f32 && made(false)[1].0 == 0.3:f32
+  assert either(true)[1].y == 0.1:f32 && either(false)[1].y == 0.3:f32
+}
+```
+
+One that has its type keeps its number.
+
+```ents
+data d: *[3]f64 = [0.1:f32, 0.1:f64, 0.1]
+data rows: *[2](f64, f64) = [(0.1:f64, 0.1), (0.1:f32, 0.1)]
+test "typed" { assert d[1] == 0.1 && d[2] == 0.1 && rows[0].0 == 0.1 && rows[1].0 == 0.1:f32 }
+```
+
+A literal whose parts have the type of its place already is one of the elements all the same: a number written with its type, `0.7:f64`, is the one that is written, whatever is beside it.
+
+```ents
+data pairs: *[2](x: f64, y: u8) = [(x: 0.7:f32, y: 1), (x: 0.7:f64, y: 1:u8)]
+data rows: *[2][2](f64, f32) = [[(0.7:f32, -2.5), (0.7, 2.0)], [(0.3, 0.3), (0.1:f64, 0.7:f32)]]
+test "a typed number is itself" {
+  assert pairs[0].x == 0.7:f32 && pairs[1].x == 0.7
+  assert rows[0][1].0 == 0.7:f32 && rows[1][0].0 == 0.3 && rows[1][1].0 == 0.1
+}
+```
+
+## What stands inside a literal and is no part of it
+
+An argument of a call, an index, a condition and a statement inside a literal are values of their own: what they lay out lies in the data where it is written, before the literal around it.
+
+```ents
+func first(p: *[2]u32) -> u32 => p[0]
+data words = [1:u32, 2, 3, 4]
+func argument() -> *[2]u32 => &[7, first(&[1, 2])]
+func index() -> *[2]u32 => &[7, words[first(&[1, 2]) & 3]]
+func condition() -> *[2]u32 => &[7, if first(&[1, 2]) > 0 { 5 } else { 6 }]
+func statement(c: bool) -> *[2]u32 => &[7, if c { return &[8, 9] } else { 6 }]
+func row() -> *[2][1]u32 => &[[7], [first(&[1, 2])]]
+test "each has its own" {
+  let (a, b, c) = (argument(), index(), condition())
+  assert a[0] == 7 && a[1] == 1 && b[1] == 2 && c[1] == 5 && row()[1][0] == 1
+  assert statement(true)[1] == 9 && statement(false)[1] == 6
+}
+```
+
+## The parts of a literal that names its fields
+
+Its parts agree with those of the elements beside it by the names of the fields, in whatever order they are written.
+
+```ents
+func f(n: u32) -> *[3][2](x: i32, y: u32, z: u64) =>
+  &[[(0, 1, n), (0, 1, 3)], [(x: 3, y: 1, z: 1), (z: 1, x: 7, y: n)], [(z: 0, x: 1, y: 0), (z: 1, y: 300, x: 200)]]
+test "each is in its field" {
+  let v = f(9)
+  assert v[1][1].x == 7 && v[1][1].y == 9 && v[1][1].z == 1
+  assert v[2][1].x == 200 && v[2][1].y == 300 && v[2][1].z == 1
+}
+```
+
+## An element in an inner array after `&` that is widened
+
+It is widened as it is anywhere, also where it stands in parentheses.
+
+```ents known-bug=#927
+func f(s: u8, k: f64, c: bool) -> f64 {
+  let v: *[1][2]u64 = &[[2:u64, (s)]]
+  let w: *[2][1]f64 = &[[k], [(if c { 1.5:f32 } else { -0.5 })]]
+  return (v[0][1] to f64) + w[1][0]
+}
+test "the number that it is" { assert f(7, 0.5, true) == 8.5 }
+```
+
+## An address is the one that was computed
+
+A store computes its address first and its value after. What the value changes of the variables, the globals and the memory that the address was computed from changes nothing of the address.
+
+```ents
+type P = (a: u32, b: u32, c: u32)
+data xs = mut [0:u32; 4]
+data ys = mut [0:u32; 4]
+data ps = mut [P(0, 0, 0), P(0, 0, 0)]
+func fills(c: bool) {
+  let p: *mut [4]u32 = xs
+  let q: *mut [4]u32 = ys
+  p[..] = if c {
+    p = q
+    5
+  } else { 6 }
+}
+func parts(c: bool) {
+  let p = &ps[0]
+  p.* = P(1, if c {
+    p = &ps[1]
+    2
+  } else { 3 }, 4)
+}
+test "a fill whose value sets the variable" {
+  fills(true)
+  assert xs[0] == 5 && xs[3] == 5 && ys[0] == 0
+}
+test "a struct whose part sets the variable" {
+  parts(true)
+  assert ps[0].a == 1 && ps[0].b == 2 && ps[0].c == 4 && ps[1].b == 0 && ps[1].c == 0
+}
+```
+
+The parts of a value are all computed before the first is stored, so what a part writes is written over.
+
+```ents
+type P = (a: u32, b: u32)
+data d = mut P(0, 0)
+func f(c: bool) {
+  d.* = P(1, if c {
+    d.a = 9
+    2
+  } else { 3 })
+}
+test "a part that writes the place" {
+  f(true)
+  assert d.a == 1 && d.b == 2
+}
+```
+
+Nothing is stored in a place of no bytes, or read from it, and nothing is walked of an array of none. What picks the place, or gives the address, runs all the same.
+
+```ents
+type E = (z: [0]u8, n: u32)
+data t: *mut [3]E = mut [([], 1), ([], 2), ([], 3)]
+data nothing: *[0]u32 = []
+global n: u32 = 0
+func pick() -> u32#3 {
+  n += 1
+  return 1
+}
+func empty() -> *[0]u32 {
+  n += 10
+  return nothing
+}
+func f() { t[pick()].z = [] }
+func g() -> u32 {
+  let sum: u32 = 0
+  for x in empty() { sum += x }
+  return sum
+}
+test "each runs once" {
+  f()
+  assert n == 1
+  assert g() == 0 && n == 11
+}
+```
+
+## What a store cuts off
+
+A store of 8 or 16 bits takes the low ones of a register, so a value that is masked or extended for its type alone is stored as it is. A mask that keeps fewer bits than the store, and an extension from fewer, are part of the value.
+
+```ents
+type P = (a: u8, b: u8)
+type Q = (a: i16, b: u8)
+data p = mut P(0, 0)
+data q = mut Q(0, 0)
+func masked(y: u64) { p.* = P((y to u8) & 0x7f, 1) }
+func extended(y: i64) { q.* = Q((y to i8) to i16, 1) }
+func cut(y: u64) { p.* = P(y to u8, y to u8) }
+test "the value that was computed" {
+  masked(200)
+  assert p.a == 72 && p.b == 1
+  extended(200)
+  assert q.a == -56 && q.b == 1
+  cut(0x1ff)
+  assert p.a == 255 && p.b == 255
+}
+```
+
+## Where data lies
+
+Equal bytes that no program writes may lie once, and then where the type that reads them needs them. Each `mut` literal has bytes of its own, also beside an equal one.
+
+```ents
+data z = [9:u8]
+data bytes = [1:u8, 0, 0, 0]
+data word = [1:u32]
+data same = [1:u32, 2]
+data one = mut [1:u32, 2]
+data other = mut [1:u32, 2]
+test "a word is aligned" { assert bytes[0] == 1 && word[0] == 1 && (word.ptr as u32) % 4 == 0 && z[0] == 9 }
+test "what is written is one's own" {
+  one[0] = 7
+  assert one[0] == 7 && other[0] == 1 && same[0] == 1 && (one as u32) != (other as u32)
+}
+```
+
+An address in data is moved both ways, and a struct's fields lie in the order of its type, however the literal gives them.
+
+```ents
+type P = (a: u32, b: u8, c: u16)
+data d = [1:u8, 2, 3, 4]
+data moved: *[3]*u8 = [d.ptr + 2 - 1, d.ptr + 3, d.ptr + 1 + 1]
+data ps: *[2]P = [(c: 3, a: 1, b: 2), (4, 5, 6)]
+func made(x: u16) -> *P => &(c: x, a: 1, b: 2)
+test "each is what is written" {
+  assert moved[0].* == 2 && moved[1].* == 4 && moved[2].* == 3
+  assert ps[0].a == 1 && ps[0].b == 2 && ps[0].c == 3 && ps[1].c == 6
+  let p = made(3)
+  assert p.a == 1 && p.b == 2 && p.c == 3
+}
+```
+
+The address of a literal with a part that is computed is of one cell, written once for a repeat of it.
+
+```ents
+func f(x: u32) -> *[3]*[2]u32 => &[&[x, 1]; 3]
+test "one cell" {
+  let p = f(5)
+  assert p[0][0] == 5 && p[1][0] == 5 && p[2][1] == 1 && p[0] == p[2]
+}
+```
+
+## The length of a view, past 2^32 bytes
+
+The bytes that a slice's length says are counted with 64 bits, so the length of a view is right where the memory could never hold them.
+
+```ents
+type P = (a: u32, b: u32, c: u32)
+func f(s: []u32) -> u32 => s.u64.len
+func h(s: []P) -> u32 => s.u64.len
+func g(s: []u64) -> u32 => s.u32.len
+test "counted whole" {
+  assert f((8 as [*]u32, 0x40000002)) == 0x20000001
+  assert f((8 as [*]u32, 0xffffffff)) == 0x7fffffff
+  assert g((8 as [*]u64, 0x7fffffff)) == 0xfffffffe
+  assert h((8 as [*]P, 0x20000001)) == 0x30000001
+}
+```
+
+## What a `mut` literal lays out apart is written with it
+
+`mut` before the literal of a `data` makes writable and its own what the literal lays out apart too, at every depth: an array for a pointer or a slice, a string, and what is written after `&`.
+
+```ents
+data a = [1:u8, 2]
+data rows: *mut [3]*mut [2]u8 = mut [[1, 2], &[1, 2], "ab"]
+data again: *mut [2][]mut u8 = mut ["ab"; 2]
+data pairs: *mut [2]*mut (u8, u8) = mut [&(1, 2); 2]
+data deep: *mut [1]*mut [2]*mut [2]u8 = mut [[[1, 2], &[1, 2]]]
+data many: *mut [2][*]mut u8 = mut ["ab", [1, 2]]
+data named: *mut [2](p: *mut [2]u8, n: u8) = mut [(n: 1, p: [1, 2]), (&"ab", 2)]
+data s = "ab"
+test "each is its own" {
+  rows[0][0] = 9
+  rows[1][1] = 8
+  rows[2][0] = 7
+  assert a[0] == 1 && a[1] == 2 && s[0] == 'a'
+  assert rows[0][1] == 2 && rows[1][0] == 1 && rows[2][1] == 'b'
+  again[0].ptr[0] = 5
+  assert again[1][0] == 'a' && again[0][0] == 5
+  pairs[0].0 = 6
+  assert pairs[1].0 == 1 && pairs[0].1 == 2
+  deep[0][0][0] = 5
+  assert deep[0][1][0] == 1 && a[0] == 1
+  many[0][0] = 5
+  many[1][0] = 5
+  assert s[0] == 'a' && a[0] == 1
+  named[0].p[1] = 5
+  named[1].p[1] = 5
+  assert a[1] == 2 && s[1] == 'b' && named[0].p[0] == 1
+}
+```
+
+```errors
+index 0 on []mut u8 requires 'if let' or '??': a slice's length is only known at run time (as in xs[i] ?? v, or if let x = xs[i] { ... })
+index 0 on []mut u8 requires 'if let' or '??': a slice's length is only known at run time (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents known-bug=#932
+data k = [1:u8]
+data ones: *mut [2]*mut u8 = mut [&1; 2]
+data two: *mut [2]*mut u8 = mut [&1, &2]
+test "a number too" {
+  ones[0].* = 7
+  two[0].* = 8
+  assert ones[1].* == 1 && k[0] == 1 && two[1].* == 2
+}
+```
+
+```ents known-bug=#933
+data a: *mut (*mut [2]u8, u8) = mut ([1, 2], 3)
+data b: *mut (s: []mut u8, p: *mut u8) = mut (p: &1, s: "ab")
+data s = "ab"
+test "in a struct" {
+  a.0[0] = 5
+  assert a.0[0] == 5 && a.0[1] == 2 && a.1 == 3
+  b.s.ptr[0] = 'x'
+  b.p.* = 4
+  assert b.s.ptr[1] == 'b' && s[0] == 'a' && b.p.* == 4
+}
+```
+
+Without the `mut` each is constant, and a pointer that writes is refused.
+
+```ents
+data a: *[2]*mut [2]u8 = [[1, 2], &[1, 2]]
+data b: *[1][]mut u8 = ["ab"]
+data c: *(*mut u8, u8) = (&1, 2)
+```
+
+```errors
+a literal is constant: write `mut [1, 2]` for a *mut [2]u8
+a literal is constant: write `mut [1, 2]` for a *mut [2]u8
+a literal is constant: write `mut "ab"` for a []mut u8
+a literal is constant: write `mut 1` for a *mut u8
+```
+
+## A def as the value of `data`
+
+A def stands for the literal that it is, so `data` lays it out, and `mut` before it is a cell of its own.
+
+```ents
+def seven = 7
+def half = 0.5
+def letter = 'a'
+data a = seven
+data b: *mut u16 = mut seven
+data c = mut half
+data d: *u8 = letter
+data e: *mut i16 = mut -seven
+data f = seven as u64
+test "laid out" {
+  b.* += 1
+  assert a.* == 7 && b.* == 8 && c.* == 0.5 && d.* == 'a' && e.* == -7 && f.* == 7
+}
+```
+
+## Where an array that a zero ends lies
+
+It lies before the other data wherever it is written (reference 9.0): as the value of a `data`, as an element, or in a struct.
+
+```ents known-bug=#934
+data a = [1:u8, 2, 3]
+data list: *[2]*[!]u8 = ["ab", "cd"]
+data one: **[!]u8 = [5, 6]
+data pair: *(*[!]u8, u8) = ("ef", 1)
+test "first" {
+  let first = a as u32
+  assert first == 8 + 3 * 4
+  assert (list[0] as u32) < first && (list[1] as u32) < first && (one.* as u32) < first && (pair.0 as u32) < first
+}
+```
+
+One written `mut` is a cell of its own, with its zero.
+
+```ents
+data v: *mut [3]*[!]u8 = mut [mut "ab", "cd", mut [1, 2]]
+data w: *[!]u8 = "ab"
+test "ends in its zero" {
+  assert cstr_len(v[0]) == 2 && cstr_len(v[1]) == 2 && cstr_len(v[2]) == 2
+  assert (v[0] as u32) != (w as u32)
+}
+```
+
+## A repeat of none lays nothing out
+
+`[&x; 0]` is an array of no elements, so nothing holds the address of `x`.
+
+```ents
+data empty: *[0]*u8 = [&5; 0]
+data after = [1:u8]
+test "no bytes" { assert empty.len == 0 && after[0] == 1 }
+```
+
 <!-- spec:end -->

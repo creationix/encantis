@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use encantis_core::diag::Severity;
-use encantis_core::sema::hir::Blame;
+use encantis_core::sema::hir::{each_expr, Blame, ExprKind, Program, Stmt, Ty};
 use encantis_core::sema::types::{TyId, TyKind, Types};
 use encantis_core::span::LineIndex;
 use encantis_core::wasm::{emit::emit, ExportKind, Fault, Module, ValType};
@@ -15,7 +15,7 @@ use encantis_core::{claims, compile, lower, sema, syntax, Options};
 use serde_json::{json, Value};
 
 use crate::execute::{run, try_out, Claimed, Made, Ran, Which};
-use crate::fuzz::{edgegen, plain, rng::Rng};
+use crate::fuzz::{plain, rng::Rng};
 use crate::spec::{passing_path, Case};
 
 /// How many programs are run at a time.
@@ -32,6 +32,9 @@ pub struct Proofs {
     /// What the program promised, or memory or the host held, that is not
     /// so: its own fault
     pub broken: Vec<String>,
+    /// A function that does something else with its proofs tested than
+    /// without: one of the two builds is wrong
+    pub changed: Option<String>,
 }
 
 /// Builds and runs a program that has a module. The error is why it cannot
@@ -74,11 +77,15 @@ fn shown(source: &str, index: &LineIndex, module: &Module, name: &str, (at, with
 /// arguments made up for it: numbers its types hold, and addresses of
 /// zeros. A proof holds for every argument of the types, so none of this
 /// makes one false. What a program is trusted with may be, as it asks for
-/// more of an address than its type says: that is not listed.
+/// more of an address than its type says: that is not listed. The same calls
+/// do the same with no proof tested, and leave the same in memory, but
+/// where an assignment is left halfway.
 fn try_functions(source: &str, index: &LineIndex, proofs: &mut Proofs) -> Result<(), String> {
     const MEMORY: &str = "proof:memory";
     let Ok(ast) = syntax::parse(source) else { return Ok(()) };
-    let mut program = sema::check(&ast, source, &sema::Options { tests: true, tested: &[] }).program;
+    let checked = || sema::check(&ast, source, &sema::Options { tests: true, tested: &[] }).program;
+    let mut program = checked();
+    let half = half_assigned(&program);
     let mut funcs = Vec::new();
     for (i, func) in program.funcs.iter_mut().enumerate() {
         let of_module = func.test.is_none() && !func.of_test && func.nested_in.is_none();
@@ -88,23 +95,30 @@ fn try_functions(source: &str, index: &LineIndex, proofs: &mut Proofs) -> Result
             .collect::<Option<Vec<_>>>()
             .map(|made| made.concat());
         if let (true, Some(made)) = (of_module, made) {
-            let name = format!("proof:{i}:{}", func.name);
-            func.export = Some(name.clone());
-            funcs.push((name, made));
+            funcs.push((i, format!("proof:{i}:{}", func.name), made));
         }
     }
     if funcs.is_empty() {
         return Ok(());
     }
-    if let Some(memory) = &mut program.memory {
-        memory.export = Some(MEMORY.into());
-    }
-    claims::claim(&mut program);
-    let mut module = lower::lower(&program, true, true).map_err(|_| "no module where its functions are exported".to_string())?;
-    // (a memory that no declaration wrote is exported by its place)
-    if let (Some(memory), None) = (&mut module.memory, &program.memory) {
-        memory.export = Some(MEMORY.into());
-    }
+    let exported = |mut program: Program, tested: bool| {
+        for (i, name, _) in &funcs {
+            program.funcs[*i].export = Some(name.clone());
+        }
+        if let Some(memory) = &mut program.memory {
+            memory.export = Some(MEMORY.into());
+        }
+        if tested {
+            claims::claim(&mut program);
+        }
+        let mut module = lower::lower(&program, true, tested).map_err(|_| "no module where its functions are exported".to_string())?;
+        // (a memory that no declaration wrote is exported by its place)
+        if let (Some(memory), None) = (&mut module.memory, &program.memory) {
+            memory.export = Some(MEMORY.into());
+        }
+        Ok::<Module, String>(module)
+    };
+    let module = exported(program, true)?;
     // (a function of 25000 stores takes the engine a minute to compile)
     const MOST_BYTES: usize = 32_000;
     let bytes = emit(&module);
@@ -112,13 +126,72 @@ fn try_functions(source: &str, index: &LineIndex, proofs: &mut Proofs) -> Result
         return Ok(());
     }
     proofs.tried = funcs.len();
-    for (name, claimed) in try_out(&bytes, MEMORY, &numbers_near(source), &funcs)? {
+    let plain = emit(&exported(checked(), false)?);
+    let funcs: Vec<(String, Vec<Made>)> = funcs.into_iter().map(|(_, name, made)| (name, made)).collect();
+    let near = numbers_near(source);
+    let (tested, plain) = (try_out(&bytes, MEMORY, &near, &funcs)?, try_out(&plain, MEMORY, &near, &funcs)?);
+    if let Some((tested, plain)) = tested.calls.iter().zip(&plain.calls).find(|(tested, plain)| tested != plain).filter(|_| !half) {
+        proofs.changed = Some(if tested.gave == plain.gave {
+            format!("{} leaves something else in memory where its proofs are tested", tested.call)
+        } else {
+            format!("{} gives {} where its proofs are tested, and {} where they are not", tested.call, tested.gave, plain.gave)
+        });
+    }
+    for (name, claimed) in tested.said {
         let (whose, said) = shown(source, index, &module, &name, claimed);
         if whose == Some(Blame::Proof) {
             proofs.wrong.push(said);
         }
     }
     Ok(())
+}
+
+/// Whether an assignment of several registers may be left halfway: a part of
+/// its value leaves the statement. The parts before it are assigned then or
+/// not, as the compiler finds cheaper, and a program counts on neither
+/// (reference 4.5), so two builds of it may differ.
+fn half_assigned(program: &Program) -> bool {
+    // Whether statements leave, by themselves or in a statement of theirs
+    fn leave(stmts: &[Stmt]) -> bool {
+        stmts.iter().any(|stmt| match stmt {
+            Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => true,
+            _ => inner(stmt).into_iter().any(leave),
+        })
+    }
+    fn inner(stmt: &Stmt) -> Vec<&[Stmt]> {
+        match stmt {
+            Stmt::If { branches, otherwise } => branches.iter().map(|(_, body)| &body[..]).chain([&otherwise[..]]).collect(),
+            Stmt::While { body, .. } | Stmt::Loop { body, .. } | Stmt::Do { body, .. } => vec![body],
+            Stmt::For { body, .. } | Stmt::Each { body, .. } => vec![body],
+            _ => Vec::new(),
+        }
+    }
+    // The statements of the blocks of each `if` that is a value
+    fn blocks(stmts: &[Stmt]) -> Vec<&[Stmt]> {
+        let mut found = Vec::new();
+        each_expr(stmts, &mut |e| {
+            if let ExprKind::If { branches, otherwise, .. } = &e.kind {
+                found.extend(branches.iter().map(|(_, block)| &block.stmts[..]).chain(otherwise.iter().map(|block| &block.stmts[..])));
+            }
+        });
+        found
+    }
+    program.funcs.iter().any(|func| {
+        let mut todo = blocks(&func.body);
+        todo.push(&func.body);
+        while let Some(stmts) = todo.pop() {
+            for stmt in stmts {
+                todo.extend(inner(stmt));
+                if let Stmt::Set(_, value) | Stmt::Store(_, value) | Stmt::Unpack(_, value) = stmt {
+                    let by_parts = matches!(value.ty, Ty::Is(ty) if program.types.set_by_parts(ty));
+                    if by_parts && blocks(std::slice::from_ref(stmt)).into_iter().any(leave) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    })
 }
 
 /// The numbers a program is written with, and those beside them.
@@ -183,7 +256,9 @@ fn made_for(types: &Types, ty: TyId) -> Option<Vec<Made>> {
 /// What the fuzzer is told: the wrong proofs, or that there is no run.
 pub fn report(source: &str) -> Value {
     match test(source, false) {
-        Ok(proofs) => json!({ "calls": proofs.ran.calls, "wrong": proofs.wrong, "broken": proofs.broken, "endless": proofs.ran.endless }),
+        Ok(proofs) => {
+            json!({ "calls": proofs.ran.calls, "wrong": proofs.wrong, "broken": proofs.broken, "changed": proofs.changed, "endless": proofs.ran.endless })
+        }
         Err(why) => json!({ "failed": why }),
     }
 }
@@ -269,6 +344,7 @@ impl Tally {
                 self.changed.push(of_case(format!("{name} fails where its proofs are tested")));
             }
         }
+        self.changed.extend(proofs.changed.into_iter().map(of_case));
         self.wrong.extend(proofs.wrong.into_iter().map(of_case));
         self.broken.extend(proofs.broken.into_iter().map(of_case));
     }
@@ -286,11 +362,11 @@ pub struct Edges {
     pub wrong: BTreeMap<String, (usize, String)>,
 }
 
-/// Writes `count` functions from a seed, and calls each that the compiler
-/// takes with its proofs tested.
-pub fn edges(seed: u64, count: u64) -> Edges {
+/// Writes `count` programs from a seed, and calls each function of those
+/// that the compiler takes with its proofs tested.
+pub fn edges(write: fn(&mut Rng) -> String, seed: u64, count: u64) -> Edges {
     let mut all = Edges::default();
-    for tally in in_threads(count as usize, |edges: &mut Edges, index| edges.add(&edgegen::program(&mut Rng::of(seed, index as u64)))) {
+    for tally in in_threads(count as usize, |edges: &mut Edges, index| edges.add(&write(&mut Rng::of(seed, index as u64)))) {
         all.taken += tally.taken;
         all.refused += tally.refused;
         for (error, count) in tally.errors {
@@ -321,6 +397,8 @@ impl Edges {
                 self.taken += 1;
                 if let Some(wrong) = proofs.wrong.first() {
                     self.found(plain(wrong.split(" in proof:").next().unwrap_or(wrong)), 1, format!("{source}// {wrong}\n"));
+                } else if let Some(changed) = &proofs.changed {
+                    self.found("another result".into(), 1, format!("{source}// {changed}\n"));
                 }
             }
             Ok(Ok(Err(why))) => self.found(plain(&why), 1, source.to_string()),

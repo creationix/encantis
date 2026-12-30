@@ -10,7 +10,7 @@
 //! local named after the range.
 
 use super::enums::StoredPart;
-use super::memory::{alters, is_simple, reads_memory, same_code, sets_local_of, RangeParts};
+use super::memory::{alters, is_simple, reads_memory, same_code, sets_local_of, RangeParts, Until};
 use super::*;
 use crate::sema::hir::{Bulk, Test, Tests};
 use crate::wasm::{BulkOp, Said};
@@ -162,7 +162,9 @@ impl FuncLower<'_> {
             Some(Source::Lies(address, _) | Source::Array(address, _)) => vec![address.clone()],
             None => Vec::new(),
         };
-        let parts = self.range_parts(target, &later);
+        // (a fill computes its value after the range: `fill`)
+        let until = if source.is_some() { Until::Runs(&later) } else { Until::Held };
+        let parts = self.range_parts(target, until);
         let mut tests = Asked::default();
         self.range_fits(bulk.tests.to, &parts, uid, &mut tests);
         let at = parts.at();
@@ -200,7 +202,7 @@ impl FuncLower<'_> {
         let types = &self.program.types;
         let (array, slice, len) = (types.is_array(ty), self.is_slice(ty), types.pointed_len(ty));
         match &value.kind {
-            ExprKind::Range { .. } => Source::Range(Box::new(self.range_parts(value, &[]))),
+            ExprKind::Range { .. } => Source::Range(Box::new(self.range_parts(value, Until::Read))),
             ExprKind::At { address, offset, .. } if array && types.size(ty) > 0 => Source::Lies(self.address(address), *offset),
             _ if array => Source::Registers(self.values(value)),
             _ if slice => Source::Slice(self.values(value)),

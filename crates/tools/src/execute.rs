@@ -174,30 +174,78 @@ const LITTLE_FUEL: u64 = 100_000;
 /// that the program is written with: those near a length, a width, a wrap.
 const NUMBERS: [i128; 26] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 16, 20, 31, 63, 100, 127, 200, 255, 300, 2000, 65535, -1, -128];
 
-/// Calls functions with arguments that are made up, on one instance: each
+/// What the calls of functions with arguments that are made up did.
+#[derive(Default)]
+pub struct Tried {
+    /// What a claim says is false, and in which function
+    pub said: Vec<(String, Claimed)>,
+    /// What each call did, in their order, up to one after which another
+    /// build of the program may do something else and be right: one that a
+    /// claim stopped, or that ran out of fuel or of stack
+    pub calls: Vec<Call>,
+}
+
+/// A call, with its arguments, and what it gave: `trap`, or its results and
+/// what is in memory after it.
+#[derive(PartialEq)]
+pub struct Call {
+    pub call: String,
+    pub gave: String,
+    pub left: u64,
+}
+
+/// An instance of a module that functions are called on.
+struct Live {
+    store: wasmtime::Store<Said>,
+    instance: wasmtime::Instance,
+    memory: Option<wasmtime::Memory>,
+    /// Where the zeros are that addresses are given of
+    zeros: u32,
+}
+
+impl Live {
+    fn new(module: &wasmtime::InstancePre<Said>, memory: &str, addresses: usize) -> Result<Live, String> {
+        let mut store = wasmtime::Store::new(engine(), None);
+        store.set_fuel(FUEL).map_err(|e| e.to_string())?;
+        let instance = module.instantiate(&mut store).map_err(|e| format!("cannot instantiate: {e}"))?;
+        let memory = instance.get_memory(&mut store, memory);
+        let zeros = match memory {
+            Some(memory) if addresses > 0 => memory.grow(&mut store, addresses as u64).map_err(|e| e.to_string())? << 16,
+            _ => 0,
+        };
+        Ok(Live { store, instance, memory, zeros: zeros as u32 })
+    }
+
+    /// The bytes in memory as one number, of the first million of them.
+    fn left(&self) -> u64 {
+        const MOST: usize = 1 << 20;
+        let bytes = self.memory.map_or(&[][..], |memory| memory.data(&self.store));
+        let words = bytes[..bytes.len().min(MOST)].as_chunks::<8>().0.iter().map(|&word| u64::from_le_bytes(word));
+        words.fold(0, |sum, word| (sum ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(23))
+    }
+}
+
+/// Calls functions with arguments that are made up, on one instance, and on
+/// a new one after a trap, which may leave an assignment half made: each
 /// function by the name of its export, with what its registers take. The
 /// module exports its memory, as `memory`, where it has one: what an address
 /// is given are zeros past all that the program has there, a page for each.
 /// A proof that is wrong by one is wrong where two numbers are the same, or
 /// next to each other: so half of what is given is `near`, the numbers of
 /// the program and those beside them, and some calls give one number alone.
-/// What a claim says is false comes back; how the calls ended says nothing.
-pub fn try_out(bytes: &[u8], memory: &str, near: &[i128], funcs: &[(String, Vec<Made>)]) -> Result<Vec<(String, Claimed)>, String> {
+/// The arguments are the same for another build of the program.
+pub fn try_out(bytes: &[u8], memory: &str, near: &[i128], funcs: &[(String, Vec<Made>)]) -> Result<Tried, String> {
     use encantis_core::wasm::ValType as Own;
-    use wasmtime::{Extern, Module, Store, Val, ValType};
+    use wasmtime::{Extern, Module, Val, ValType};
     let module = Module::new(engine(), bytes).map_err(|e| format!("the engine refuses the module: {e}"))?;
-    let mut store: Store<Said> = Store::new(engine(), None);
-    store.set_fuel(FUEL).map_err(|e| e.to_string())?;
-    let instance = linker()?.instantiate(&mut store, &module).map_err(|e| format!("cannot instantiate: {e}"))?;
+    let module = linker()?.instantiate_pre(&module).map_err(|e| format!("cannot instantiate: {e}"))?;
     let addresses = funcs.iter().map(|(_, made)| made.iter().map(Made::addresses).sum()).max().unwrap_or(0);
-    let zeros = match instance.get_memory(&mut store, memory) {
-        Some(memory) if addresses > 0 => memory.grow(&mut store, addresses as u64).map_err(|e| e.to_string())? << 16,
-        _ => 0,
-    };
-    let mut said = Vec::new();
+    let mut live = Live::new(&module, memory, addresses)?;
+    let (mut tried, mut the_same) = (Tried::default(), true);
     for (index, (name, made)) in funcs.iter().enumerate() {
-        let Some(Extern::Func(func)) = instance.get_export(&mut store, name) else { continue };
-        let ty = func.ty(&store);
+        let func = |live: &mut Live| live.instance.get_export(&mut live.store, name).and_then(Extern::into_func);
+        let Some(first) = func(&mut live) else { continue };
+        let ty = first.ty(&live.store);
         let mut results = vec![Val::I32(0); ty.results().len()];
         let mut rng = Rng::of(TRIES, index as u64);
         for try_number in 0..if made.is_empty() { 1 } else { TRIES } {
@@ -232,7 +280,7 @@ pub fn try_out(bytes: &[u8], memory: &str, near: &[i128], funcs: &[(String, Vec<
                         Made::Float => number(-1000, 1 << 40),
                         Made::Address => {
                             page += 1;
-                            i128::from(zeros) + (page - 1) * 65536
+                            i128::from(live.zeros) + (page - 1) * 65536
                         }
                         Made::Length => number(0, 5000),
                         Made::Slots(..) | Made::OneOf(_) => unreachable!("these are registers"),
@@ -251,15 +299,31 @@ pub fn try_out(bytes: &[u8], memory: &str, near: &[i128], funcs: &[(String, Vec<
                     }
                 })
                 .collect();
-            store.set_fuel(LITTLE_FUEL).map_err(|e| e.to_string())?;
-            *store.data_mut() = None;
-            if func.call(&mut store, &args, &mut results).is_err() {
-                if let Some(claimed) = store.data().filter(|(at, _)| *at < 0) {
-                    said.push((name.clone(), claimed));
-                    break;
+            live.store.set_fuel(LITTLE_FUEL).map_err(|e| e.to_string())?;
+            *live.store.data_mut() = None;
+            let Some(func) = func(&mut live) else { break };
+            let ended = func.call(&mut live.store, &args, &mut results);
+            let claimed = live.store.data().filter(|(at, _)| *at < 0);
+            let (gave, left) = match &ended {
+                Ok(()) => (results.iter().map(|value| shown(Some(value))).collect::<Vec<_>>().join(","), live.left()),
+                Err(trap) => {
+                    let why = format!("{trap:#}");
+                    the_same &= claimed.is_none() && !why.contains("fuel") && !why.contains("call stack exhausted");
+                    ("trap".into(), 0)
                 }
+            };
+            if the_same {
+                let args: Vec<String> = args.iter().map(|value| shown(Some(value))).collect();
+                tried.calls.push(Call { call: format!("{name}({})", args.join(", ")), gave, left });
+            }
+            if ended.is_err() {
+                live = Live::new(&module, memory, addresses)?;
+            }
+            if let (Err(_), Some(claimed)) = (&ended, claimed) {
+                tried.said.push((name.clone(), claimed));
+                break;
             }
         }
     }
-    Ok(said)
+    Ok(tried)
 }

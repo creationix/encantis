@@ -8,3 +8,20 @@ spec/scalars.md 3f720d3fb29443d0	a decision (docs/design/rust-compiler.md): a bo
 spec/ranges.md 9646c875c14c5b57	a decision (docs/design/rust-compiler.md): a constant converted to another type is one constant, also a literal beside a ranged value of 64 bits that is given a type of 32 bits
 spec/checks.md 3c2826b8dd8683c2	ts-isms 1: a chain of 201 if lets is ifs in elses, with no flat form
 spec/slices.md ccdc3146b13a61e1	a decision (docs/design/rust-compiler.md): the length of a range is what it was where the range is computed, before the value that may write what its bounds are
+spec/memory.md 4382cce237772292	a decision (docs/design/rust-compiler.md): a constant converted to another type is one constant, also a literal that has its type from the set it is in
+spec/memory.md 86af6ced24d195dd	a decision (docs/design/rust-compiler.md): a constant converted to another type is one constant, also a literal that has its type from the set it is in
+spec/memory.md 09d82d0d93e8224c	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)
+spec/memory.md efa99865881fbe41	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)
+spec/memory.md 3896129710b8d47a	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)
+spec/memory.md 83ff26370a95fb90	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)
+spec/memory.md 72d94a8c2a74b46a	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)
+spec/memory.md 8934c1c386571e77	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)
+spec/memory.md 349764b756fa29b6	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)
+spec/memory.md 0242c85e236e7b23	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)
+spec/memory.md b0af4a002b06e592	a decision (docs/design/rust-compiler.md): what an array repeats no times is not laid out, as nothing holds its address
+spec/scalars.md e3c48d610ee4bcd2	the reference (4.1): a NaN that the compiler computes is the canonical one, whatever its operands hold (#938)
+spec/scalars.md fa1edccdeccc46cf	the reference (4.1): a NaN that the compiler computes is the canonical one, whatever its operands hold (#938)
+spec/scalars.md 312ec1f6c26b7710	the reference (4.1): a NaN that the compiler computes is the canonical one, whatever its operands hold (#938)
+spec/scalars.md ac3a099518fdbbf8	the reference (4.1): a NaN that the compiler computes is the canonical one, whatever its operands hold (#938)
+docs/encantis.md 3fdb933c62adb92e	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)
+docs/encantis.md 63f9661cb8ec2582	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)

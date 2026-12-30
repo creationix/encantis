@@ -17,7 +17,7 @@ use super::hints::{Cause, Hints};
 use super::hir::{self, FuncId, LocalId, Stmt};
 use super::sums::Sums;
 use super::types::TyId;
-use super::writes::{BlockAt, Capturing, Frozen};
+use super::writes::{BlockAt, Capturing, Frozen, Setting};
 use crate::diag::Diagnostic;
 use crate::span::Span;
 use crate::syntax::ast::{
@@ -83,6 +83,7 @@ pub struct Outer<'a> {
     hints: Hints,
     cause: Cause,
     blocks: Vec<BlockAt<'a>>,
+    settings: Vec<Setting>,
     pub(super) capturing: Option<Capturing>,
     frozen: Option<Frozen>,
     branches: Option<(Assigned, Assigned)>,
@@ -93,16 +94,24 @@ pub struct Outer<'a> {
 
 /// The names a function declares, from its syntax alone. Those of its
 /// nested functions' bodies are theirs.
-pub fn own_names(ast: &Ast, sig: Option<&ast::FuncSig>, body: &[StmtId], span: Span) -> OwnNames {
+pub fn own_names(ast: &Ast, f: &ast::FuncDecl, span: Span) -> OwnNames {
     let mut names = OwnNames::new();
-    if let Some(sig) = sig {
-        for param in &sig.params {
-            if let ParamKind::Value { name: Some(name), .. } = &param.kind {
-                add(&mut names, name, span, false);
-            }
+    for param in &f.sig.params {
+        if let ParamKind::Value { name: Some(name), .. } = &param.kind {
+            add(&mut names, name, span, false);
         }
     }
-    stmts_names(ast, body, span, &mut names);
+    match &f.body {
+        Body::Block(block) => stmts_names(ast, &ast.block(*block).stmts, span, &mut names),
+        Body::Arrow(value) => expr_names(ast, *value, span, &mut names),
+    }
+    names
+}
+
+/// The same of a test, or of a group of them.
+pub fn test_names(ast: &Ast, items: &[StmtId], span: Span) -> OwnNames {
+    let mut names = OwnNames::new();
+    stmts_names(ast, items, span, &mut names);
     names
 }
 
@@ -285,6 +294,7 @@ impl<'a> Checker<'a> {
             hints: take(&mut self.hints),
             cause: self.cause,
             blocks: take(&mut self.blocks),
+            settings: take(&mut self.settings),
             capturing: self.capturing.take(),
             frozen: self.frozen.take(),
             branches: self.branches.take(),
@@ -314,6 +324,7 @@ impl<'a> Checker<'a> {
         self.hints = outer.hints;
         self.cause = outer.cause;
         self.blocks = outer.blocks;
+        self.settings = outer.settings;
         self.capturing = outer.capturing;
         self.frozen = outer.frozen;
         self.branches = outer.branches;
@@ -725,14 +736,10 @@ impl<'a> Checker<'a> {
             }
         }
         // Its body, with the function around it set aside
-        let body_stmts: &[StmtId] = match &f.body {
-            Body::Block(block) => &ast.block(*block).stmts,
-            Body::Arrow(_) => &[],
-        };
         let cx = FuncCx {
             id,
             path: path.clone(),
-            own: own_names(ast, Some(&f.sig), body_stmts, decl.span),
+            own: own_names(ast, f, decl.span),
             captures: Vec::new(),
             nested: Some(at),
             test: None,

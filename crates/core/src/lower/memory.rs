@@ -221,6 +221,20 @@ fn address_of(base: Instr, offset: u32) -> Instr {
     }
 }
 
+/// What runs between where a range is computed and where its parts are
+/// last read, which may change a local that one is read from. Whoever asks
+/// for the parts says which it is.
+#[derive(Clone, Copy)]
+pub(super) enum Until<'c> {
+    /// Nothing of the program's: they are read at once
+    Read,
+    /// This: a part that it changes waits in a local of its own
+    Runs(&'c [Instr]),
+    /// Code that whoever asks for the parts looks at, who holds what it
+    /// changes where they wait for it
+    Held,
+}
+
 /// The parts of a range (`range_parts`), each read where it stands: a
 /// local or a constant, or the sum `a + n` that an end is written as.
 #[derive(Clone)]
@@ -586,10 +600,9 @@ impl FuncLower<'_> {
     /// The parts of `xs[a..b]` (`ExprKind::Range`). Each is read where it
     /// stands where it is a local or a constant that nothing after it
     /// sets, and else kept in a local named after the range, so that it is
-    /// computed once and in order. `later`: code that runs after the range
-    /// and before its parts are read.
+    /// computed once and in order.
     #[inline(never)]
-    pub(super) fn range_parts(&mut self, e: &Expr, later: &[Instr]) -> RangeParts {
+    pub(super) fn range_parts(&mut self, e: &Expr, until: Until) -> RangeParts {
         // (what a range is of may be a range, as deep as ranges go: this
         // holds the code of the three while they are asked for, and the
         // work on them is `kept_parts`)
@@ -598,7 +611,7 @@ impl FuncLower<'_> {
         let unsigned = start.as_ref().is_some_and(|bound| self.unsigned(bound));
         let object = self.values(of);
         let bounds = (start.as_ref().map(|bound| self.kept(bound)), end.as_ref().map(|bound| self.kept(bound)));
-        self.kept_parts(self.program.starts(e), slice, object, bounds, (unsigned, *len, *size), later)
+        self.kept_parts(self.program.starts(e), slice, object, bounds, (unsigned, *len, *size), until)
     }
 
     /// The parts of a range from the code of each: what it is a range of,
@@ -612,8 +625,12 @@ impl FuncLower<'_> {
         object: Vec<Instr>,
         (start, given): (Option<Instr>, Option<Instr>),
         (unsigned, len, size): (bool, Option<u32>, u32),
-        later: &[Instr],
+        until: Until,
     ) -> RangeParts {
+        let later = match until {
+            Until::Runs(later) => later,
+            Until::Read | Until::Held => &[],
+        };
         let mut setup: Vec<Instr> = Vec::new();
         let keep = |lower: &mut Self, code: Instr, name: &str, rest: &[&Instr], setup: &mut Vec<Instr>| -> Instr {
             let set = |later: &[Instr]| sets_local_of(later, &code);
@@ -691,7 +708,7 @@ impl FuncLower<'_> {
     /// is the only one whose address is chosen (`RangeParts::present`).
     #[inline(never)]
     pub(super) fn range(&mut self, e: &Expr, tested: bool) -> Instr {
-        let parts = self.range_parts(e, &[]);
+        let parts = self.range_parts(e, Until::Read);
         Self::range_value(parts, tested)
     }
 
@@ -729,17 +746,21 @@ impl FuncLower<'_> {
         }
         let len = self.scratch_local(ValType::I32);
         body.push(Instr::LocalTake(len));
-        let len = Instr::LocalGet(len);
+        body.push(Self::viewed(Instr::LocalGet(len), from, to));
+        vec![Instr::Block { label: String::new(), result: vec![ValType::I32, ValType::I32], body }]
+    }
+
+    /// How many elements of `to` bytes there are in `len` of `from` bytes.
+    pub(super) fn viewed(len: Instr, from: u32, to: u32) -> Instr {
         let word = |n: u32| Instr::I32Const(n as i32);
-        body.push(if from.is_multiple_of(to) {
+        if from.is_multiple_of(to) {
             Instr::op2(Op::I32Mul, len, word(from / to))
         } else if to.is_multiple_of(from) {
             Instr::op2(Op::I32DivU, len, word(to / from))
         } else {
             let bytes = Instr::op2(Op::I64Mul, Instr::op1(Op::I64ExtendI32U, len), Instr::I64Const(from.into()));
             Instr::op1(Op::I32WrapI64, Instr::op2(Op::I64DivU, bytes, Instr::I64Const(to.into())))
-        });
-        vec![Instr::Block { label: String::new(), result: vec![ValType::I32, ValType::I32], body }]
+        }
     }
 
     /// `cstr_len(z)`: the elements of an array that a zero ends, counted
@@ -747,11 +768,20 @@ impl FuncLower<'_> {
     /// computed once, and that count.
     #[inline(never)]
     pub(super) fn scan(&mut self, slice: bool, z: &Expr) -> Instr {
-        let stride = match self.program.types.kind(z.ty()) {
+        let first = self.address(z);
+        self.scan_from(slice, first, self.ends_at(z.ty()))
+    }
+
+    /// The size of the elements of an array that a zero ends.
+    pub(super) fn ends_at(&self, ty: TyId) -> u32 {
+        match self.program.types.kind(ty) {
             TyKind::Terminated { elem } => self.program.types.size(*elem) as u32,
             _ => unreachable!("a scan is of an array that a zero ends"),
-        };
-        let mut first = self.address(z);
+        }
+    }
+
+    /// The same from an address on.
+    pub(super) fn scan_from(&mut self, slice: bool, mut first: Instr, stride: u32) -> Instr {
         let start = slice.then(|| self.scratch_local(ValType::I32));
         let start = start.map(|start| {
             let address = std::mem::replace(&mut first, Instr::LocalGet(start));
@@ -845,40 +875,44 @@ impl FuncLower<'_> {
             otherwise: Vec::new(),
         };
 
+        // What each pass reads of where the walk is, in the elements it is
+        // of: read where it is, where it is a constant or a variable that
+        // no pass changes, and else held from before the first
+        let own: Vec<u32> = value.iter().copied().chain(counter).collect();
+        let kept = |code: &Instr| match code {
+            Instr::I32Const(_) => true,
+            Instr::LocalGet(n) => !own.contains(n) && !pass.iter().any(|instr| changes(instr, code)),
+            Instr::GlobalGet(_) => !pass.iter().any(|instr| changes(instr, code)),
+            _ => false,
+        };
+
         if let Some(range) = walked {
             let walker = self.named_local(ptr_name, ValType::I32, at);
             // What the body changes is held from before it
-            let own: Vec<u32> = value.iter().copied().chain(counter).collect();
             let mut then = Vec::new();
-            let mut hold = |lower: &mut Self, code: &Instr| {
-                let steady = match code {
-                    Instr::I32Const(_) => true,
-                    Instr::LocalGet(n) => !own.contains(n) && !pass.iter().any(|instr| changes(instr, code)),
-                    Instr::GlobalGet(_) => !pass.iter().any(|instr| changes(instr, code)),
-                    _ => false,
-                };
-                if steady {
+            let mut hold = |code: &Instr, then: &mut Vec<Instr>| {
+                if kept(code) {
                     return code.clone();
                 }
-                let kept = lower.scratch_local(ValType::I32);
-                then.push(Instr::LocalSet(kept, Box::new(code.clone())));
-                Instr::LocalGet(kept)
+                let local = self.scratch_local(ValType::I32);
+                then.push(Instr::LocalSet(local, Box::new(code.clone())));
+                Instr::LocalGet(local)
             };
-            let (base, last) = (hold(self, &range.ptr), hold(self, &range.end));
+            let (base, last) = (hold(&range.ptr, &mut then), hold(&range.end, &mut then));
             // (an index counts from the start)
-            let from = if counter.is_some() { hold(self, &range.start) } else { range.start.clone() };
+            let from = if counter.is_some() { hold(&range.start, &mut then) } else { range.start.clone() };
             then.push(Instr::LocalSet(walker, Box::new(range.start.clone())));
             let mut inner = Vec::new();
             let mut pass = pass;
             if let Some(i) = counter {
                 // (the index and the start, summed, are where the walk is)
+                let is = |code: &Instr| matches!(code, Instr::LocalGet(n) if *n == i);
                 for instr in &mut pass {
-                    instr.change(&mut |i_| {
-                        if let Instr::Op(Op::I32Add, sum) = i_ {
-                            let index = |code: &Instr| matches!(code, Instr::LocalGet(n) if *n == i);
+                    instr.walk_mut(&mut |code| {
+                        if let Instr::Op(Op::I32Add, sum) = code {
                             if let [a, b] = sum.as_slice() {
-                                if index(a) && same_code(b, &from) || index(b) && same_code(a, &from) {
-                                    *i_ = Instr::LocalGet(walker);
+                                if is(a) && same_code(b, &from) || is(b) && same_code(a, &from) {
+                                    *code = Instr::LocalGet(walker);
                                 }
                             }
                         }
@@ -909,17 +943,8 @@ impl FuncLower<'_> {
 
         // With an index, which the body cannot assign, the walk is the
         // count loop over it: each element is at the first one's address
-        // plus the index times its size. The address, and a slice's
-        // length, are read where they are when each is a constant or a
-        // variable the body does not change, and held in a local otherwise.
+        // plus the index times its size.
         if let (Some(i), true) = (counter, stride > 0 && (slice || (len.is_some_and(|n| n > 0) && !terminated))) {
-            let own: Vec<u32> = value.iter().copied().chain([i]).collect();
-            let kept = |code: &Instr| match code {
-                Instr::I32Const(_) => true,
-                Instr::LocalGet(n) => !own.contains(n) && !pass.iter().any(|instr| changes(instr, code)),
-                Instr::GlobalGet(_) => !pass.iter().any(|instr| changes(instr, code)),
-                _ => false,
-            };
             let parts = match (slice, self.split(&iter, 2)) {
                 (true, true) => Some((iter[0].clone(), Some(iter[1].clone()))),
                 (true, false) => None,

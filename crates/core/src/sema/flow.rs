@@ -33,6 +33,20 @@ pub type Value = u32;
 /// own number, below this.
 pub const FIRST_MADE: Value = 1 << 30;
 
+/// What stands for a place that no comparison narrows, a global or a
+/// signed variable. It is no value: what is said of it is there for an
+/// error to say that the place was compared, and nothing that a proof asks
+/// can be asked of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stand(u32);
+
+impl Stand {
+    /// The `n`th of a function.
+    pub fn nth(n: usize) -> Stand {
+        Stand(n as u32)
+    }
+}
+
 /// A map from numbers to what is known, shared by its copies.
 #[derive(Debug)]
 pub struct Trie<V> {
@@ -231,6 +245,8 @@ pub struct Facts {
     /// The bytes of the elements of a slice that the sum is the length of,
     /// the widest such: as many elements are in memory
     lengths: Trie<u64>,
+    /// The most a comparison said that a place is which it does not narrow
+    compared: Trie<u64>,
     /// The number of what memory holds: a store or a call gives it a new one
     memory: Value,
     /// The number of what the globals hold: an assignment to one or a call
@@ -438,6 +454,18 @@ impl Facts {
         }
     }
 
+    /// A comparison said that a place which it does not narrow is at most
+    /// `most`.
+    pub fn compared_at_most(&mut self, stand: Stand, most: u64) {
+        let most = self.compared(stand).map_or(most, |known| known.min(most));
+        self.compared.set(stand.0, Some(most));
+    }
+
+    /// The most that comparisons said of such a place, for an error.
+    pub fn compared(&self, stand: Stand) -> Option<u64> {
+        self.compared.get(stand.0).copied()
+    }
+
     pub fn memory(&self) -> Value {
         self.memory
     }
@@ -461,6 +489,7 @@ impl Facts {
         self.least = earlier.least.clone();
         self.order = earlier.order.clone();
         self.filled = earlier.filled.clone();
+        self.compared = earlier.compared.clone();
     }
 
     /// What is known where either of two paths may have been taken: what
@@ -491,6 +520,7 @@ impl Facts {
             there.map(|there| there.max(*most))
         });
         let mut lengths = self.lengths.meet(&other.lengths, &mut |a, b| Some(*a.min(b)), &mut |_, _, _| None);
+        let compared = self.compared.meet(&other.compared, &mut |a, b| Some(*a.max(b)), &mut |_, _, _| None);
         // And the new value of a register is what both of its values are
         for (value, a, b) in new.into_inner() {
             if let (Some(a), Some(b)) = (self.most(a), other.most(b)) {
@@ -510,7 +540,7 @@ impl Facts {
         }
         let memory = if self.memory == other.memory { self.memory } else { made(self.memory, other.memory) };
         let globals = if self.globals == other.globals { self.globals } else { made(self.globals, other.globals) };
-        Facts { values, most, least, order, filled, lengths, memory, globals }
+        Facts { values, most, least, order, filled, lengths, compared, memory, globals }
     }
 }
 
