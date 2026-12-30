@@ -33,7 +33,7 @@ A type is an interned id (`TyId`); two types are the same type when their ids ar
 
 ### Narrow integers
 
-An integer narrower than 32 bits lives in an `i32`. A variable holds it as the number it is; inside an expression its high bits may be stale. Lowering returns each instruction with whether its value is normalized, and normalizes only where the high bits are read (reference 9.3): division, comparison, a shift right, widening, a call, a stored value.
+An integer narrower than 32 bits lives in an `i32`. A variable holds it as the number it is; inside an expression its high bits may be stale. Lowering returns each instruction with whether its value is normalized, and normalizes only where the high bits are read (reference 9.3): division, comparison, a shift right, widening, a call, a stored value. A conversion between two integers of 32 bits or fewer keeps the number as it stands where every value of the one is a value of the other: a signed one given a signed type that is no narrower, and an unsigned one given an unsigned type that is no narrower or a signed one that is wider. A bool is an unsigned integer of one bit there, so no integer type cuts it (`convert`).
 
 ### Definite assignment
 

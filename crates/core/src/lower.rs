@@ -1483,8 +1483,12 @@ impl<'a> FuncLower<'a> {
                         (self.expr(a).0, to_narrow.is_none())
                     } else {
                         // A wider type reads the number: it is in range unless
-                        // a negative one is given an unsigned narrow type
-                        let clean = to_narrow.is_none() || how == Conversion::Widen || (from_signed == to_signed && to_bits >= from_bits);
+                        // a negative one is given an unsigned narrow type, or
+                        // an unsigned one a signed type of its own width
+                        let clean = to_narrow.is_none()
+                            || how == Conversion::Widen
+                            || (from_signed == to_signed && to_bits >= from_bits)
+                            || (!from_signed && to_bits > from_bits);
                         (self.kept(a), clean)
                     }
                 }
