@@ -9665,4 +9665,139 @@ test "counted whole" {
 }
 ```
 
+## What a `mut` literal lays out apart is written with it
+
+`mut` before the literal of a `data` makes writable and its own what the literal lays out apart too, at every depth: an array for a pointer or a slice, a string, and what is written after `&`.
+
+```ents
+data a = [1:u8, 2]
+data rows: *mut [3]*mut [2]u8 = mut [[1, 2], &[1, 2], "ab"]
+data again: *mut [2][]mut u8 = mut ["ab"; 2]
+data pairs: *mut [2]*mut (u8, u8) = mut [&(1, 2); 2]
+data deep: *mut [1]*mut [2]*mut [2]u8 = mut [[[1, 2], &[1, 2]]]
+data many: *mut [2][*]mut u8 = mut ["ab", [1, 2]]
+data named: *mut [2](p: *mut [2]u8, n: u8) = mut [(n: 1, p: [1, 2]), (&"ab", 2)]
+data s = "ab"
+test "each is its own" {
+  rows[0][0] = 9
+  rows[1][1] = 8
+  rows[2][0] = 7
+  assert a[0] == 1 && a[1] == 2 && s[0] == 'a'
+  assert rows[0][1] == 2 && rows[1][0] == 1 && rows[2][1] == 'b'
+  again[0].ptr[0] = 5
+  assert again[1][0] == 'a' && again[0][0] == 5
+  pairs[0].0 = 6
+  assert pairs[1].0 == 1 && pairs[0].1 == 2
+  deep[0][0][0] = 5
+  assert deep[0][1][0] == 1 && a[0] == 1
+  many[0][0] = 5
+  many[1][0] = 5
+  assert s[0] == 'a' && a[0] == 1
+  named[0].p[1] = 5
+  named[1].p[1] = 5
+  assert a[1] == 2 && s[1] == 'b' && named[0].p[0] == 1
+}
+```
+
+```errors
+index 0 on []mut u8 requires 'if let' or '??': a slice's length is only known at run time (as in xs[i] ?? v, or if let x = xs[i] { ... })
+index 0 on []mut u8 requires 'if let' or '??': a slice's length is only known at run time (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents known-bug=#932
+data k = [1:u8]
+data ones: *mut [2]*mut u8 = mut [&1; 2]
+data two: *mut [2]*mut u8 = mut [&1, &2]
+test "a number too" {
+  ones[0].* = 7
+  two[0].* = 8
+  assert ones[1].* == 1 && k[0] == 1 && two[1].* == 2
+}
+```
+
+```ents known-bug=#933
+data a: *mut (*mut [2]u8, u8) = mut ([1, 2], 3)
+data b: *mut (s: []mut u8, p: *mut u8) = mut (p: &1, s: "ab")
+data s = "ab"
+test "in a struct" {
+  a.0[0] = 5
+  assert a.0[0] == 5 && a.0[1] == 2 && a.1 == 3
+  b.s.ptr[0] = 'x'
+  b.p.* = 4
+  assert b.s.ptr[1] == 'b' && s[0] == 'a' && b.p.* == 4
+}
+```
+
+Without the `mut` each is constant, and a pointer that writes is refused.
+
+```ents
+data a: *[2]*mut [2]u8 = [[1, 2], &[1, 2]]
+data b: *[1][]mut u8 = ["ab"]
+data c: *(*mut u8, u8) = (&1, 2)
+```
+
+```errors
+a literal is constant: write `mut [1, 2]` for a *mut [2]u8
+a literal is constant: write `mut [1, 2]` for a *mut [2]u8
+a literal is constant: write `mut "ab"` for a []mut u8
+a literal is constant: write `mut 1` for a *mut u8
+```
+
+## A def as the value of `data`
+
+A def stands for the literal that it is, so `data` lays it out, and `mut` before it is a cell of its own.
+
+```ents
+def seven = 7
+def half = 0.5
+def letter = 'a'
+data a = seven
+data b: *mut u16 = mut seven
+data c = mut half
+data d: *u8 = letter
+data e: *mut i16 = mut -seven
+data f = seven as u64
+test "laid out" {
+  b.* += 1
+  assert a.* == 7 && b.* == 8 && c.* == 0.5 && d.* == 'a' && e.* == -7 && f.* == 7
+}
+```
+
+## Where an array that a zero ends lies
+
+It lies before the other data wherever it is written (reference 9.0): as the value of a `data`, as an element, or in a struct.
+
+```ents known-bug=#934
+data a = [1:u8, 2, 3]
+data list: *[2]*[!]u8 = ["ab", "cd"]
+data one: **[!]u8 = [5, 6]
+data pair: *(*[!]u8, u8) = ("ef", 1)
+test "first" {
+  let first = a as u32
+  assert first == 8 + 3 * 4
+  assert (list[0] as u32) < first && (list[1] as u32) < first && (one.* as u32) < first && (pair.0 as u32) < first
+}
+```
+
+One written `mut` is a cell of its own, with its zero.
+
+```ents
+data v: *mut [3]*[!]u8 = mut [mut "ab", "cd", mut [1, 2]]
+data w: *[!]u8 = "ab"
+test "ends in its zero" {
+  assert cstr_len(v[0]) == 2 && cstr_len(v[1]) == 2 && cstr_len(v[2]) == 2
+  assert (v[0] as u32) != (w as u32)
+}
+```
+
+## A repeat of none lays nothing out
+
+`[&x; 0]` is an array of no elements, so nothing holds the address of `x`.
+
+```ents
+data empty: *[0]*u8 = [&5; 0]
+data after = [1:u8]
+test "no bytes" { assert empty.len == 0 && after[0] == 1 }
+```
+
 <!-- spec:end -->

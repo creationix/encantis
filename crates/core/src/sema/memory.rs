@@ -766,7 +766,7 @@ impl<'a> Checker<'a> {
         let around = (!prefix.is_empty()).then(|| std::mem::replace(&mut self.string_prefix, prefix.to_string()));
         let inherited = self.string_prefix.clone();
         let literal = matches!(
-            self.ast.expr(self.written_cell(e).1).kind,
+            self.ast.expr(self.written_cell(e, want).1).kind,
             ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. } | ast::ExprKind::Str(_)
         );
         let prefix = if prefix.is_empty() && literal { inherited.as_str() } else { prefix };
@@ -784,12 +784,18 @@ impl<'a> Checker<'a> {
         value
     }
 
-    /// A literal as it is written: without the `mut` before it in a
-    /// `data`, which says that the cell is written when the program runs.
-    fn written_cell(&self, e: ExprId) -> (bool, ExprId) {
+    /// A literal given for `want` as it is written, and whether it is a
+    /// cell that the program writes: one with `mut` before it in a `data`,
+    /// or one that the literal around it lays out apart, where that is
+    /// written `mut`: what is written with it needs no `mut` of its own
+    /// (reference 1.5).
+    fn written_cell(&self, e: ExprId, want: TyId) -> (bool, ExprId) {
         let inner = self.ungrouped(e);
+        let covered = self.in_data && self.covering > 0 && self.types().writable(want);
         match &self.ast.expr(inner).kind {
             ast::ExprKind::Unary { op: UnOp::Mut, operand } if self.in_data => (true, self.ungrouped(*operand)),
+            ast::ExprKind::Unary { op: UnOp::Ref, operand } if covered && self.literal_form(*operand) => (true, self.ungrouped(*operand)),
+            ast::ExprKind::Str(_) => (covered, inner),
             _ => (false, inner),
         }
     }
@@ -807,7 +813,7 @@ impl<'a> Checker<'a> {
         let ast = self.ast;
         let inner = self.ungrouped(e);
         let span = ast.expr(e).span;
-        let (cell, literal) = self.written_cell(e);
+        let (cell, literal) = self.written_cell(e, want);
         let listed = matches!(ast.expr(literal).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. });
         match self.types().kind(want).clone() {
             TyKind::Array { len, elem } if listed && !cell => self.laid_in_place(e, len, elem, want, shown, prefix),
@@ -825,21 +831,27 @@ impl<'a> Checker<'a> {
                 self.bytes_value(&bytes, want, span).unwrap_or_else(|| Expr::error(span))
             }
             _ if listed && self.types().element(want).is_some() => self.laid_apart(e, want, prefix),
-            // (a string that a zero ends, as an element or the one value:
-            // it is laid out in its turn)
-            TyKind::Terminated { .. } if !cell && self.laid_in.is_some() && self.string_bytes(e).is_some() => {
-                let value = self.infer(e);
-                match self.terminated_string_at(&value, want, false, prefix) {
-                    Some(string) => string,
-                    None => self.coerce(value, want, prefix),
-                }
-            }
             // A string written `mut`: a copy of its own
             TyKind::Slice { .. } | TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. }
                 if cell && matches!(ast.expr(literal).kind, ast::ExprKind::Str(_)) =>
             {
                 let ast::ExprKind::Str(bytes) = &ast.expr(literal).kind else { unreachable!() };
+                // (one that a zero ends is laid out with it)
+                if matches!(self.types().kind(want), TyKind::Terminated { .. }) {
+                    let string = self.infer(literal);
+                    let copy = match self.terminated_string(&string, want, prefix) {
+                        Some(copy) => copy,
+                        None => return self.coerce(string, want, prefix),
+                    };
+                    if let ExprKind::Data(id) = &copy.kind {
+                        self.program.data[id.0 as usize].own = true;
+                    }
+                    return copy;
+                }
                 let copy = self.string_copy(bytes, ast.expr(literal).span);
+                if self.placing > 0 {
+                    self.waits(&copy);
+                }
                 self.coerce(copy, want, prefix)
             }
             // (a cell holds its value, and a literal that is laid out apart
@@ -920,10 +932,11 @@ impl<'a> Checker<'a> {
                 // call) is read before a literal meets the element type:
                 // what each lays out is laid out in that order, and what
                 // is wrong with each is said in it. (They are computed in
-                // the order they are written: `each_element`.)
+                // the order they are written: `each_element`.) One written
+                // `mut` is the literal behind it.
                 let written = |checker: &Self, element: ExprId| {
                     matches!(
-                        ast.expr(checker.ungrouped(element)).kind,
+                        ast.expr(checker.below_muts(element)).kind,
                         ast::ExprKind::Tuple(_) | ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. } | ast::ExprKind::Str(_)
                     )
                 };
@@ -1048,6 +1061,16 @@ impl<'a> Checker<'a> {
         let parts = self.laid_member(element, elem);
         self.placing -= 1;
         self.agreeing -= 1;
+        // (an array written as the element is laid out apart, for an
+        // address or a slice: the first part of that is its address)
+        if matches!(self.ast.expr(self.below_muts(element)).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. }) {
+            for part in &parts {
+                match &part.kind {
+                    ExprKind::Tuple { parts, .. } if self.types().is_pointer(elem) => parts.iter().for_each(|part| self.waits(part)),
+                    _ => self.waits(part),
+                }
+            }
+        }
         parts
     }
 
@@ -1189,7 +1212,7 @@ impl<'a> Checker<'a> {
     fn laid_apart(&mut self, e: ExprId, want: TyId, prefix: &str) -> Expr {
         let ast = self.ast;
         let span = ast.expr(e).span;
-        let (cell, literal) = self.written_cell(e);
+        let (cell, literal) = self.written_cell(e, want);
         let Some(elem) = self.types().element(want) else { return Expr::error(span) };
         let writes = self.types().writable(want);
         let covers = cell || writes;
@@ -1230,6 +1253,7 @@ impl<'a> Checker<'a> {
                 let datum = &mut self.program.data[id.0 as usize];
                 let bytes = std::mem::replace(&mut datum.bytes, Lay::Zeros(0));
                 datum.bytes = Lay::Seq(vec![bytes, zero]);
+                datum.first = true;
                 address.ty = is(want);
                 address
             }
@@ -1328,7 +1352,7 @@ impl<'a> Checker<'a> {
             return None;
         }
         let span = ast.expr(e).span;
-        let (cell, literal) = self.written_cell(e);
+        let (cell, literal) = self.written_cell(e, want);
         let listed = matches!(ast.expr(literal).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. });
         let elem = self.types().element(want);
         // (a cell: of anything for a pointer, of elements or of a string
@@ -1710,12 +1734,16 @@ impl<'a> Checker<'a> {
     /// given no type does: in a function a member of a set, which meets
     /// what the set is given to; a part of a tuple that takes nothing
     /// from its place; and what an element of an array laid out names the
-    /// address of, but an array. A literal that holds its address lays it
-    /// out before, where it holds it. (A data's value is given its type
-    /// from the declaration down, so a member of a set in it that is no
-    /// such array waits as a part of a tuple does.)
+    /// address of, but an array in a struct. A literal that holds its
+    /// address lays it out before, where it holds it. (A data's value is
+    /// given its type from the declaration down, so a member of a set in
+    /// it that is no such array waits as a part of a tuple does. An array
+    /// that a zero ends lies before the other data and waits for none.)
     fn waits(&mut self, cell: &Expr) {
         if let ExprKind::Data(id) | ExprKind::Cell { data: id, .. } = &cell.kind {
+            if self.program.data[id.0 as usize].first {
+                return;
+            }
             self.open_cells.remove(id);
             if self.waiting.insert(*id) {
                 self.fresh.push(*id);
@@ -2222,15 +2250,9 @@ impl<'a> Checker<'a> {
     }
 
     /// A string given to a place that takes an array a zero ends: it is
-    /// laid out with the zero after it, before the other data.
+    /// laid out with the zero after it, before the other data, as every
+    /// array that a zero ends is (reference 9.0).
     pub fn terminated_string(&mut self, value: &Expr, want: TyId, prefix: &str) -> Option<Expr> {
-        self.terminated_string_at(value, want, true, prefix)
-    }
-
-    /// `first`: whether it lies before the other data. An element of an
-    /// array that is laid out, and the one value of a `data`, is laid
-    /// out in its turn.
-    fn terminated_string_at(&mut self, value: &Expr, want: TyId, first: bool, prefix: &str) -> Option<Expr> {
         let ExprKind::Data(id) = value.kind else { return None };
         if self.program.data[id.0 as usize].name.is_some() {
             return None;
@@ -2257,7 +2279,7 @@ impl<'a> Checker<'a> {
             bytes: Lay::Bytes(with_zero),
             align: 1,
             own: false,
-            first,
+            first: true,
             late: self.cx.test.is_some(),
             at: None,
             name: None,
@@ -2580,14 +2602,16 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether the value of a `data` is written as a literal that is one
-    /// cell: a number, a number cast, a tuple or a type that is called.
+    /// cell: a number, a number cast, a tuple or a type that is called, or
+    /// the name of a def that is one.
     fn data_form(&self, e: ExprId) -> bool {
         let ast = self.ast;
+        let e = self.standing(e);
         let number = |e: ExprId| {
-            matches!(ast.expr(self.ungrouped(e)).kind, ast::ExprKind::Int { .. } | ast::ExprKind::Float(_) | ast::ExprKind::Codepoint(_))
+            matches!(ast.expr(self.standing(e)).kind, ast::ExprKind::Int { .. } | ast::ExprKind::Float(_) | ast::ExprKind::Codepoint(_))
         };
         let e = match &ast.expr(e).kind {
-            ast::ExprKind::Unary { op: UnOp::Neg, operand } => *operand,
+            ast::ExprKind::Unary { op: UnOp::Neg, operand } => self.standing(*operand),
             _ => e,
         };
         match &ast.expr(e).kind {
@@ -3431,6 +3455,10 @@ impl<'a> Checker<'a> {
     /// the type the pointer points to. None for any other expression.
     pub fn reference_to(&mut self, e: ExprId, want: TyId, prefix: &str) -> Option<Expr> {
         let ast::ExprKind::Unary { op: UnOp::Ref, operand } = &self.ast.expr(self.ungrouped(e)).kind else { return None };
+        // (a cell under a `mut` is laid out as one written `mut` is)
+        if self.written_cell(e, want).0 {
+            return None;
+        }
         self.in_cell(*operand, |checker| checker.reference_given(e, want, prefix))
     }
 
