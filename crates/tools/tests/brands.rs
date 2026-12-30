@@ -33,14 +33,16 @@ fn a_program_with_brands_is_the_bytes_of_the_program_without() {
                let made: Rope = (after(r), h, q)\n  \
                next = if r == first || g == h {{ made.id }} else {{ max(r, 3) }}\n  \
                i[1] = sum(made.at)\n  \
-               return (next as u32) + i[1] + sum(p) + (min(r, first) as u32)\n\
+               let pairs = [(3, 4), q]\n  \
+               let t = if c {{ q }} else {{ (5, 6) }}\n  \
+               return (next as u32) + i[1] + sum(p) + (min(r, first) as u32) + sum(pairs[0]) + sum(t)\n\
              }}\n\
              export func shade(x: Real) -> f64 {{\n  \
                let s = Grey(9) as Shade\n  \
                let y: Real = 1.5\n  \
                return if x < y {{ x as f64 }} else {{ light(s) to f64 }}\n\
              }}\n\
-             test \"brands\" {{\n  assert rope(4, true) == 5 + 8 + 3 + 4\n  assert shade(2.5) == 9.0\n}}\n"
+             test \"brands\" {{\n  assert rope(4, true) == 5 + 8 + 3 + 4 + 7 + 8\n  assert shade(2.5) == 9.0\n}}\n"
         )
     };
     let branded = program("brand ", "brand ", "brand ", "brand ", "brand ", "brand ");

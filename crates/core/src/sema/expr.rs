@@ -1900,11 +1900,12 @@ impl<'a> Checker<'a> {
             self.error(span.start, message);
             return Expr { kind: ExprKind::Error, ty: is(to), span };
         }
-        // `none as T` gives the none its type, and `none to T` has no number
-        if let (Some(at), ast::Conversion::As | ast::Conversion::To) = (self.written_none(operand), how) {
+        // `none as T` gives the none its type, and a none has no number
+        // for `to`, `within` or `asbits` to convert
+        if let Some(at) = self.written_none(operand) {
             let to = self.resolve_type(ty);
-            if to != TyId::ERROR && how == ast::Conversion::To {
-                self.error(span.start, "none has no numeric value for 'to'");
+            if to != TyId::ERROR && how != ast::Conversion::As {
+                self.error(span.start, format!("none has no numeric value for '{}'", how.text()));
                 return Expr::error(span);
             }
             return self.none_to(at, span, to, "");

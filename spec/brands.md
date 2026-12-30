@@ -566,6 +566,8 @@ func f(r: RopeId) -> bool {
   let a = r == -1
   let b = r == 1.5
   let c = r == 4294967296
+  let d = r == true
+  let e = (false) != r
   return a
 }
 ```
@@ -574,6 +576,8 @@ func f(r: RopeId) -> bool {
 '==' cannot be applied to RopeId and int(-1): -1 is no u32, which RopeId is a brand of
 '==' cannot be applied to RopeId and float(1.5): 1.5 is no u32, which RopeId is a brand of
 '==' cannot be applied to RopeId and int(4294967296): 4294967296 is no u32, which RopeId is a brand of
+'==' cannot be applied to RopeId and bool: true is no u32, which RopeId is a brand of
+'!=' cannot be applied to bool and RopeId: false is no u32, which RopeId is a brand of
 ```
 
 A def of an untyped constant is one, and so is a constant expression.
@@ -795,15 +799,23 @@ It is no count of a loop.
 ```ents
 type RopeId = brand u32
 def four = 4 as RopeId
+global ids = [1 as RopeId; 4]
+func next(r: RopeId) -> RopeId => r
 func f(r: RopeId) {
   for i in four { }
   for i in r { }
+  for i in (r) { }
+  for i in ids[0] { }
+  for i in next(r) { }
 }
 ```
 
 ```errors
 cannot iterate over RopeId: a brand is an id, not a count; four as u32 reads it as a number
 cannot iterate over RopeId: a brand is an id, not a count; r as u32 reads it as a number
+cannot iterate over RopeId: a brand is an id, not a count; (r) as u32 reads it as a number
+cannot iterate over RopeId: a brand is an id, not a count; ids[0] as u32 reads it as a number
+cannot iterate over RopeId: a brand is an id, not a count; next(r) as u32 reads it as a number
 ```
 
 It is no number where one is wanted, and a variable it gives its type to is of the brand.
@@ -1790,6 +1802,120 @@ func f(c: bool, r: RopeId, k: CellId, n: u32) {
 branches have different types: RopeId and u32 (write a cast, as in x as T)
 elements have different types: RopeId and u32 (write a cast, as in x as T)
 branches have different types: CellId and RopeId (write a cast, as in x as T)
+```
+
+A tuple or an array written out of untyped constants is a constant too. Beside a value of a brand of a struct or of an array it is a value of the brand, as a number written beside a brand of a number is, and the values settle on the brand. The released compiler has them settle on the type the brand is of, and then refuses the brand (#906).
+
+```ents known-bug=#906
+type Pair = brand (a: u32, b: u32)
+type Row = brand [2]u32
+
+func pick(c: bool, p: Pair) -> Pair => if c { p } else { (1, 2) }
+func sum(p: Pair) -> u32 => p.a + p.b
+func last(c: bool, r: Row) -> u32 {
+  let k = if c { [7; 2] } else { r }
+  return k[1]
+}
+test "a brand of a struct or an array beside literals" {
+  let p: Pair = (5, 6)
+  assert sum(pick(true, p)) == 11 && sum(pick(false, p)) == 3
+  let k: [2]Pair = [(1, 2), p]
+  assert k[0].b == 2 && k[1].a == 5
+  let named = [(b: 4, a: 3), p]
+  assert named[0].a == 3
+  let m: Pair = if k[1].a == 5 { p } else { (1, 2) }
+  assert m.b == 6
+  assert sum(if m.b == 6 { (8, 9) } else { p }) == 17
+  let r: Row = [3, 4]
+  let rows = [[1, 2], r]
+  assert rows[0][1] == 2 && rows[1][0] == 3
+  assert last(true, r) == 7 && last(false, r) == 4
+}
+```
+
+So it is inside a larger value: a row of them, a field of a tuple, an `if` among the elements.
+
+```ents known-bug=#906
+type Pair = brand (a: u32, b: u32)
+type Two = brand [2]Pair
+
+test "a brand beside literals, inside larger values" {
+  let p: Pair = (5, 6)
+  let grid = [[(1, 2), p], [p, (3, 4)]]
+  assert grid[0][0].b == 2 && grid[1][1].a == 3
+  let held: [2](Pair, u8) = [((1, 2), 1), (p, 2)]
+  assert held[0].0.a == 1 && held[1].0.b == 6
+  let t = [p, p] as Two
+  let twos = [[(1, 2), (3, 4)], t]
+  assert twos[0][1].a == 3 && twos[1][0].a == 5
+  let both = [if p.a == 5 { (7, 8) } else { (9, 10) }, p]
+  assert both[0].a == 7
+}
+```
+
+What they settle on is the brand, which is no value of the type it is of.
+
+```ents known-bug=#906
+type Pair = brand (a: u32, b: u32)
+type Plain = (a: u32, b: u32)
+func f(c: bool, p: Pair) {
+  let k = [(1, 2), p]
+  let s: Plain = k[0]
+  let m = if c { p } else { (3, 4) }
+  let n: u32 = m
+}
+```
+
+```errors
+cannot assign Pair to Plain
+cannot assign Pair to u32
+```
+
+A literal with a typed part is no constant: it is a value of its own type, which the brand is no value of. A literal of another shape is no value of the type the brand is of, and the values settle on nothing.
+
+```ents
+type Pair = brand (a: u32, b: u32)
+type Row = brand [2]u32
+func f(c: bool, p: Pair, r: Row, x: u32) {
+  let a = [(x, 2), p]
+  let b = if c { p } else { (x, 2) }
+  let d = [(1, 2, 3), p]
+  let e = if c { (x: 1, y: 2) } else { p }
+  let g = if c { [1, 2, 3] } else { r }
+}
+```
+
+```errors
+cannot assign Pair to (a: u32, b: u32)
+cannot assign Pair to (a: u32, b: u32)
+elements have different types: (int(1), int(2), int(3)) and Pair (give the array its type)
+branches have different types: (x: int(1), y: int(2)) and Pair: give the value its type, as in let v: T = ..., and each branch is checked against T
+branches have different types: Row and [3]int(1|2|3): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+Values of two brands settle on nothing, whatever the brands are of, and with a literal beside them too.
+
+```ents
+type Pair = brand (a: u32, b: u32)
+type Other = brand (a: u32, b: u32)
+type Wide = brand (a: f64, b: u32)
+func f(c: bool, p: Pair, o: Other, w: Wide) {
+  let a = [p, o]
+  let b = if c { p } else { o }
+  let d = if c { p } elif p.a == 1 { (1, 2) } else { o }
+  let e = [(1, 2), p, o]
+  let g = [p, w]
+  let h = [(p, 1), (w, 2)]
+}
+```
+
+```errors
+elements have different types: Other and Pair (give the array its type)
+branches have different types: Other and Pair: give the value its type, as in let v: T = ..., and each branch is checked against T
+branches have different types: (int(1), int(2)), Other and Pair: give the value its type, as in let v: T = ..., and each branch is checked against T
+elements have different types: (int(1), int(2)), Other and Pair (give the array its type)
+elements have different types: Pair and Wide (give the array its type)
+elements have different types: (Pair, int(1)) and (Wide, int(2)) (give the array its type)
 ```
 
 A method is a call: its receiver is given as an argument is.

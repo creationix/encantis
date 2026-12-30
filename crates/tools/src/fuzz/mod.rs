@@ -437,6 +437,33 @@ fn least_is_a_constant(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)
         && only_ours.all(|(message, _, _)| message.contains(" does not fit ") && message.contains(": a constant does not wrap"))
 }
 
+/// Whether the TypeScript compiler refuses a value of a brand of a struct
+/// or of an array beside a literal of untyped constants (issue 906): it has
+/// the two agree on the type the brand is of, which the brand is no value
+/// of, and here they agree on the brand. Each error that it alone says is
+/// that one, of a brand the program declares. What uses the set is checked
+/// here alone, so this compiler may say more.
+fn brand_beside_a_literal(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)], source: &str) -> bool {
+    let brands: Vec<&str> = source
+        .lines()
+        .filter_map(|line| line.trim_start().trim_start_matches("export ").strip_prefix("type "))
+        .filter_map(|rest| rest.split_once(" = brand "))
+        .filter(|(_, of)| of.starts_with('(') || of.starts_with('['))
+        .map(|(name, _)| name.trim())
+        .collect();
+    let refused = |message: &str| {
+        brands.iter().any(|brand| {
+            message
+                .strip_prefix("cannot assign ")
+                .and_then(|rest| rest.strip_prefix(brand))
+                .and_then(|rest| rest.strip_prefix(" to "))
+                .is_some_and(|to| to.starts_with('(') || to.starts_with('['))
+        })
+    };
+    let mut only_theirs = theirs.iter().filter(|e| !ours.contains(e)).peekable();
+    only_theirs.peek().is_some() && only_theirs.all(|(message, _, _)| refused(message))
+}
+
 /// How many `select`s a module has: a `min` or a `max` of integers that runs.
 fn selects(text: &str) -> usize {
     text.lines().filter(|line| line.trim() == "select").count()
@@ -547,6 +574,11 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         }
         if least_of_a_brand(source) && least_is_a_constant(&ours.errors, &theirs.errors) {
             return Verdict::Skip("on purpose: min and max of constants of a brand are a constant (#904)");
+        }
+        if brand_beside_a_literal(&ours.errors, &theirs.errors, source) {
+            return Verdict::Skip(
+                "on purpose: a literal of constants beside a brand of a struct or an array is a value of the brand (#906)",
+            );
         }
         if def_named_above(&ours.errors, &theirs.errors, source) {
             return Verdict::Skip("a bug of the TypeScript compiler: a constant sees a def below it once a type has named the def");

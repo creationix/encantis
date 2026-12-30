@@ -1817,10 +1817,25 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Rule 2 for the members of a set, part by part: the type they agree
-    /// on. `Err`: they do not agree, which the set says. A type that is
-    /// `ERROR`: what is wrong was said here.
+    /// Rule 2 for the members of a set: the type they agree on. `Err`: they
+    /// do not agree, which the set says. A type that is `ERROR`: what is
+    /// wrong was said here.
+    ///
+    /// Values of two brands agree on nothing (`brands_apart`). The others
+    /// agree part by part, and on the brand where the typed ones among
+    /// them are of one (`brand_among`).
     fn agree_types(&mut self, members: &[Member], elements: bool, layout: Option<TyId>) -> Result<TyId, ()> {
+        if self.brands_apart(members) {
+            return Err(());
+        }
+        let agreed = self.agree_parts(members, elements, layout)?;
+        Ok(if agreed == TyId::ERROR { agreed } else { self.brand_among(members).unwrap_or(agreed) })
+    }
+
+    /// The members of a set part by part: arrays by their elements, tuples
+    /// and structs by their fields, and numbers whole. A brand is read as
+    /// the type it is of.
+    fn agree_parts(&mut self, members: &[Member], elements: bool, layout: Option<TyId>) -> Result<TyId, ()> {
         let empty = |checker: &Self, ty: TyId| matches!(checker.types().written(ty), TyKind::Lit(set) if set.len() == 0);
         let members: Vec<Member> = members.iter().copied().filter(|&(ty, _)| ty != TyId::ERROR).collect();
         if members.is_empty() {

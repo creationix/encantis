@@ -8432,3 +8432,347 @@ export func f() -> i64 {
 enum Slot { Empty, Full(lo: u32, hi: u32) }
 func made(c: bool) -> Slot => if c { Full(3, 4) } else { Empty }
 export func most(c: bool) -> i64 => max(-1:i64, if let Full(a, b) = made(c) { (a + b) as u8 } else { 9:u8 })
+--- zy-brand-set-h1
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair) -> u32 { let k: [2]Pair = [(1, 2), p]
+  return (k[0] as (a: u32, b: u32)).a }
+--- zy-brand-set-h2
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair, c: bool) -> u32 { let m: Pair = if c { p } else { (1, 2) }
+  return (m as (a: u32, b: u32)).b }
+--- zy-brand-set-h3 on purpose: a second error that follows from the first is not said
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair, x: u32) -> u32 { let k: [2]Pair = [(x, 2), p]
+  return 1 }
+--- zy-brand-set-h4
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair, x: u32, c: bool) -> u32 { let m: Pair = if c { p } else { (x, 2) }
+  return 1 }
+--- zy-brand-set-h5
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair, x: u32) -> u32 { let m: Pair = (x, 2)
+  return 1 }
+--- zy-brand-set-h6
+type Row = brand [2]u32
+export func f(q: Row) -> u32 { let k = [[1, 2], q]
+  return (k[1] as [2]u32)[0] }
+--- zy-brand-set-h7
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair) -> u32 { let k = [(1, 2), p]
+  return (k[0] as (a: u32, b: u32)).a }
+--- zy-brand-set-h8
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair) -> u32 { let k = [(a: 1, b: 2), p]
+  return (k[0] as (a: u32, b: u32)).a }
+--- zy-brand-set-h9
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair) -> u32 { let k = [(b: 1, a: 2), p]
+  return (k[0] as (a: u32, b: u32)).a }
+--- zy-brand-set-h10
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair) -> u32 { let k = [(1, 2, 3), p]
+  return 1 }
+--- zy-brand-set-h11
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair) -> u32 { let k = [(1, -2), p]
+  return 1 }
+--- zy-brand-set-h12
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair) -> u32 { let k = [(1, 2.5), p]
+  return 1 }
+--- zy-brand-set-h13
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair) -> u32 { let k = ((1, 2), 3) == (p, 3)
+  return 1 }
+--- zy-brand-set-h14
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair, c: bool) -> u32 { let k = [[(1, 2), p], [p, (3, 4)]]
+  return (k[1][1] as (a: u32, b: u32)).a }
+--- zy-brand-set-h15
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair, c: bool) -> u32 { let k = [(p, 1:u8), ((1, 2), 3)]
+  return (k[1].0 as (a: u32, b: u32)).a }
+--- zy-brand-set-h16
+type Id = brand u32
+export func f(r: Id) -> u32 { let k = [1.5, r]
+  return 1 }
+--- zy-brand-set-h17
+type Id = brand u32
+export func f(r: Id) -> u32 { let k = [-1, r]
+  return 1 }
+--- zy-brand-set-h18
+type Id = brand u32
+export func f(r: Id, c: bool) -> u32 { let k = if c { r } else { 1.5 }
+  return 1 }
+--- zy-brand-set-h19
+type Pair = brand (a: u32, b: u32)
+type Other = brand (a: u32, b: u32)
+export func f(p: Pair, o: Other) -> u32 { let k = [(1, 2), p, o]
+  return 1 }
+--- zy-brand-set-h20
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair, s: (a: u32, b: u32)) -> u32 { let k = [(1, 2), p, s]
+  return 1 }
+--- zy-brand-set-h21
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair, c: bool) -> u32 { let m = if c { p } else { (1, 2) }
+  return (m as (a: u32, b: u32)).b }
+--- zy-brand-set-h23
+type Pair = brand (a: u32, b: u32)
+func g(p: Pair) -> u32 => (p as (a: u32, b: u32)).a
+export func f(p: Pair, c: bool) -> u32 => g(if c { p } else { (1, 2) })
+--- zy-brand-set-h25
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair) -> u32 { let k: [2]Pair = [(1, 2), (p)]
+  let (a, b) = k[0] as (a: u32, b: u32)
+  return a + b }
+--- zy-brand-set-h26
+type Slot = brand u32#8
+export func f(s: Slot) -> u32 { let k = [1, s]
+  return k[0] as u32 }
+--- zy-brand-set-h27
+type Slot = brand u32#8
+export func f(s: Slot) -> u32 { let k = [9, s]
+  return k[0] as u32 }
+--- zy-brand-set-h28
+type FP = brand (f: bool, n: u32)
+export func f(p: FP) -> u32 { let k = [(true, 1), p]
+  return (k[0] as (f: bool, n: u32)).n }
+--- zy-brand-set-h29
+type FP = brand (f: bool, n: u32)
+export func f(p: FP, c: bool) -> u32 { let k = [if c { (true, 1) } else { (false, 2) }, p]
+  return (k[0] as (f: bool, n: u32)).n }
+--- zy-brand-set-h30
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair, c: bool) -> u32 { let k = [if c { (1, 2) } else { (3, 4) }, p]
+  return (k[0] as (a: u32, b: u32)).a }
+--- zy-brand-set-h31
+type Pair = brand (a: u32, b: u32)
+type Two = brand [2]Pair
+export func f(p: Pair, t: Two) -> u32 { let k = [[(1, 2), (3, 4)], t]
+  return ((k[0] as [2]Pair)[1] as (a: u32, b: u32)).a }
+--- zy-brand-set-h32
+type Pair = brand (a: u32, b: u32)
+func g(p: Pair, c: bool) -> Pair => if c { p } else { (1, 2) }
+export func f(c: bool) -> u32 => (g((5, 6), c) as (a: u32, b: u32)).a
+test "t" { assert f(true) == 5
+  assert f(false) == 1 }
+--- zy-brand-set-h33
+type Pair = brand (a: u32, b: u32)
+func g(p: Pair, c: bool) -> Pair { return if c { (b: 1, a: 2) } else { p } }
+export func f(c: bool) -> u32 => (g((5, 6), c) as (a: u32, b: u32)).a
+test "t" { assert f(true) == 2
+  assert f(false) == 5 }
+--- zy-brand-set-h35
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair, c: bool) -> bool => p == (if c { p } else { (1, 2) })
+--- zy-brand-set-h37
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair) -> u32 { let k = [(1, 2), p]
+  let s: (a: u32, b: u32) = k[0]
+  return s.a }
+--- zy-brand-set-h39
+type Row = brand [2]u32
+export func f(q: Row, c: bool) -> u32 { let k: Row = if c { [1, 2] } else { q }
+  return (k as [2]u32)[1] }
+--- zy-brand-set-h40
+type Row = brand [2]u32
+export func f(q: Row, c: bool) -> u32 { let k = if c { [7; 2] } else { q }
+  return (k as [2]u32)[1] }
+--- zy-brand-set-h41
+type Row = brand [2]u32
+export func f(q: Row, c: bool) -> u32 { let k = if c { [1, 2, 3] } else { q }
+  return 1 }
+--- zy-brand-set-h42
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair, c: bool) -> u32 { let k = if c { (x: 1, y: 2) } else { p }
+  return 1 }
+--- zy-brand-set-h43
+type Pair = brand (a: u8, b: u8)
+export func f(p: Pair, c: bool) -> u32 { let k = if c { (1000, 2) } else { p }
+  return 1 }
+--- zy-brand-set-h46
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair, c: bool) -> u32 { let k: [2](Pair, u8) = [((1, 2), 1), (p, 2)]
+  let (a, b) = k[0].0 as (a: u32, b: u32)
+  return a + b + k[1].1 }
+--- zy-brand-set-i1
+type FP = brand (f: bool, n: u32)
+export func f() -> u32 { let k: FP = (true, 1)
+  return (k as (f: bool, n: u32)).n }
+--- zy-brand-set-i2
+type Flag = brand bool
+export func f() -> u32 { let k: [2]Flag = [true, false]
+  return if k[0] == true { 1 } else { 2 } }
+--- zy-brand-set-i3
+type FP = brand (f: bool, n: u32)
+export func f(c: bool) -> u32 { let k: FP = if c { (true, 1) } else { (false, 2) }
+  return (k as (f: bool, n: u32)).n }
+--- zy-brand-set-i4
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair, q: Pair) -> bool => p == q
+--- zy-brand-set-i5
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair, q: Pair) -> bool => p == (1, 2)
+--- zy-brand-set-i6
+type FB = brand (f: bool, g: bool)
+export func f() -> u32 { let k: FB = (true, false)
+  return if (k as (f: bool, g: bool)).f { 1 } else { 2 } }
+--- zy-brand-set-i7
+type Flag = brand bool
+export func f(g: Flag, c: bool) -> u32 { let k: Flag = if c { true } else { g }
+  return if k == true { 1 } else { 2 } }
+--- zy-brand-set-i8
+type Flag = brand bool
+type FP = brand (f: Flag, n: u32)
+export func f(p: FP, c: bool) -> u32 { let k = [(true, 1), p]
+  return (k[0] as (f: Flag, n: u32)).n }
+--- zy-brand-set-j1
+type Pair = brand (a: u32, b: u32)
+type Other = brand (a: u32, b: u32)
+export func f(p: Pair, o: Other) -> u32 { let k = [p, o]
+  return 1 }
+--- zy-brand-set-j2
+type Pair = brand (a: u32, b: u32)
+type Other = brand (a: u32, b: u32)
+export func f(p: Pair, o: Other, c: bool) -> u32 { let k = if c { p } else { o }
+  return 1 }
+--- zy-brand-set-j3
+type Pair = brand (a: u32, b: u32)
+type Other = brand (a: u32, b: u32)
+export func f(p: Pair, o: Other, c: bool) -> u32 { let k = if c { p } elif p.a == 1 { (1, 2) } else { o }
+  return 1 }
+--- zy-brand-set-j4
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair, s: (a: u32, b: u32), c: bool) -> u32 { let k = [p, s]
+  return 1 }
+--- zy-brand-set-j5
+type Pair = brand (a: u32, b: u32)
+export func f(p: Pair, s: (u32, u32), c: bool) -> u32 { let k = if c { p } else { s }
+  return 1 }
+--- zy-brand-set-j6
+type Pair = brand (a: u32, b: u32)
+type Row = brand [2]u32
+func f(c: bool, p: Pair, r: Row, x: u32) {
+  let a = [(x, 2), p]
+  let b = if c { p } else { (x, 2) }
+  let d = [(1, 2, 3), p]
+  let e = if c { (x: 1, y: 2) } else { p }
+  let g = if c { [1, 2, 3] } else { r }
+}
+--- zy-brand-set-j7
+type Pair = brand (a: u32, b: u32)
+type Plain = (a: u32, b: u32)
+func f(c: bool, p: Pair) {
+  let k = [(1, 2), p]
+  let s: Plain = k[0]
+  let m = if c { p } else { (3, 4) }
+  let n: u32 = m
+}
+--- zy-brand-set-j8
+type Pair = brand (a: u32, b: u32)
+type Row = brand [2]u32
+
+func pick(c: bool, p: Pair) -> Pair => if c { p } else { (1, 2) }
+func sum(p: Pair) -> u32 => p.a + p.b
+func last(c: bool, r: Row) -> u32 {
+  let k = if c { [7; 2] } else { r }
+  return k[1]
+}
+test "a brand of a struct or an array beside literals" {
+  let p: Pair = (5, 6)
+  assert sum(pick(true, p)) == 11 && sum(pick(false, p)) == 3
+  let k: [2]Pair = [(1, 2), p]
+  assert k[0].b == 2 && k[1].a == 5
+  let named = [(b: 4, a: 3), p]
+  assert named[0].a == 3
+  let m: Pair = if k[1].a == 5 { p } else { (1, 2) }
+  assert m.b == 6
+  assert sum(if m.b == 6 { (8, 9) } else { p }) == 17
+  let r: Row = [3, 4]
+  let rows = [[1, 2], r]
+  assert rows[0][1] == 2 && rows[1][0] == 3
+  assert last(true, r) == 7 && last(false, r) == 4
+}
+--- zy-brand-set-j9
+type Pair = brand (a: u32, b: u32)
+type Two = brand [2]Pair
+test "a brand beside literals, inside larger values" {
+  let p: Pair = (5, 6)
+  let grid = [[(1, 2), p], [p, (3, 4)]]
+  assert grid[0][0].b == 2 && grid[1][1].a == 3
+  let held: [2](Pair, u8) = [((1, 2), 1), (p, 2)]
+  assert held[0].0.a == 1 && held[1].0.b == 6
+  let t: Two = [p, p]
+  let twos = [[(1, 2), (3, 4)], t]
+  assert twos[0][1].a == 3 && twos[1][0].a == 5
+  let both = [if p.a == 5 { (7, 8) } else { (9, 10) }, p]
+  assert both[0].a == 7
+}
+--- zy-brand-set-j10
+type Pair = brand (a: u32, b: u32)
+type Plain = (a: u32, b: u32)
+test "the same without the brand" {
+  let p: Plain = (5, 6)
+  let grid = [[(1, 2), p], [p, (3, 4)]]
+  assert grid[0][0].b == 2 && grid[1][1].a == 3
+  let held: [2](Plain, u8) = [((1, 2), 1), (p, 2)]
+  assert held[0].0.a == 1 && held[1].0.b == 6
+  let both = [if p.a == 5 { (7, 8) } else { (9, 10) }, p]
+  assert both[0].a == 7
+}
+--- zy-brand-set-j11
+type Pair = brand (a: u8, b: u8)
+func f(c: bool, p: Pair) {
+  let k = [(1, 256), p]
+  let m = if c { p } else { (-3, 4) }
+  let n = [(1, 2.5), p]
+}
+--- zy-brand-set-k1
+type Pair = brand (a: u32, b: u32)
+type Other = brand (a: u32, b: u32)
+func f(c: bool, p: Pair, o: Other) {
+  let a = [p, o]
+  let b = if c { p } else { o }
+  let d = if c { p } elif p.a == 1 { (1, 2) } else { o }
+  let e = [(1, 2), p, o]
+}
+--- zy-brand-set-k2
+type Pair = brand (a: u32, b: u32)
+type Other = brand (a: u32, b: u32)
+func f(c: bool, p: Pair, o: Other) {
+  let a = [(p, 1), (o, 2)]
+  let b = if c { [p, p] } else { [o, o] }
+  let d = [[p], [o]]
+}
+--- zy-brand-set-k3
+type Pair = brand (a: u32, b: u32)
+type Other = brand (x: u8)
+type Row = brand [2]u32
+func f(c: bool, p: Pair, o: Other, r: Row) {
+  let a = [p, o]
+  let b = if c { p } else { r }
+  let d = [r, [1, 2], o]
+}
+--- zy-brand-set-k4
+type Pair = brand (a: u32, b: u32)
+type Other = brand (a: u32, b: u32)
+func g() -> (Pair, Other) => ((1, 2), (3, 4))
+func f(c: bool, p: Pair, o: Other) -> (Pair, Other) {
+  let a = [(p, o), ((1, 2), o), (p, (3, 4)), ((5, 6), (7, 8))]
+  return if c { (p, o) } else { ((1, 2), (3, 4)) }
+}
+--- zy-brand-set-k5
+type Pair = brand (a: u32, b: u32)
+type Other = brand (a: u32, b: u32)
+func f(c: bool, p: Pair, o: Other) -> (Pair, Other) {
+  return if c { (p, o) } else { (o, p) }
+}
+--- zy-brand-set-k6
+type Id = brand u32
+type Pair = brand (a: Id, b: u32)
+func f(c: bool, p: Pair, i: Id) -> Pair {
+  let a = [(1, 2), p]
+  let b = [(i, 2), p]
+  return if c { p } else { (3, 4) }
+}

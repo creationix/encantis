@@ -325,10 +325,14 @@ cannot assign none to u32: only an optional (?*T, ?[]T) has a none
 
 ```ents
 func j() -> u32 => none to u32
+func k() -> u32 => none within u32
+func l() -> f32 => none asbits f32
 ```
 
 ```errors
 none has no numeric value for 'to'
+none has no numeric value for 'within'
+none has no numeric value for 'asbits'
 ```
 
 ```ents

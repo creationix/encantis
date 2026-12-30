@@ -8,6 +8,9 @@
 //!
 //! - A value given to a place (`coerce`): a brand takes its own brand and
 //!   an untyped constant, and nothing else (`same_brand`, `brand_made`).
+//! - The members of a set (`agree_types`): beside untyped constants a
+//!   brand is the type they agree on (`brand_among`), and two brands
+//!   agree on none (`brands_apart`).
 //! - An operator, a builtin, a condition, a count, an index: a brand is
 //!   compared with its own brand or a constant, and never computed with
 //!   (`brand_binary`, `brand_unary`, `brand_compound`, `brand_builtin`,
@@ -146,6 +149,30 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether members of a set are of two brands: such values agree on
+    /// nothing, whatever the brands are of, which the set says.
+    pub fn brands_apart(&self, members: &[(TyId, Option<&Expr>)]) -> bool {
+        let types = self.types();
+        let mut brands = members.iter().map(|&(ty, _)| ty).filter(|&ty| types.brand(ty).is_some());
+        brands.next().is_some_and(|first| brands.any(|ty| !types.same(ty, first)))
+    }
+
+    /// The brand the members of a set agree on: the one brand that the
+    /// typed ones among them are all of. Every other member is written of
+    /// untyped constants alone, and such a member is a value of the brand
+    /// as of the type the brand is of: it has no type of its own to give
+    /// the set, and keeps all its values until it meets a concrete type,
+    /// which is the brand. So it is with a number written beside a brand
+    /// of a number, and with a tuple or an array written out beside a
+    /// brand of a struct or of an array.
+    pub fn brand_among(&self, members: &[(TyId, Option<&Expr>)]) -> Option<TyId> {
+        let types = self.types();
+        let mut typed = members.iter().map(|&(ty, _)| ty).filter(|&ty| ty != TyId::ERROR && !types.untyped(ty));
+        let first = typed.next()?;
+        types.brand(first)?;
+        typed.all(|ty| types.same(ty, first)).then_some(first)
+    }
+
     /// What is said after `cannot assign A to B` where a literal with a
     /// typed part is given to a brand.
     pub fn brand_literal_hint(&self, value: &Expr, want: TyId) -> String {
@@ -207,6 +234,19 @@ impl<'a> Checker<'a> {
         if matches!(other.ty, Ty::Lit(_)) || (self.types().is_bool(brand) && self.written_bool(other)) {
             let (a, b) = (self.read(a), self.read(b));
             return self.arithmetic(op, a, b, span);
+        }
+        // (`true` and `false` written are constants as a number is, and
+        // no value of a brand of anything but `bool`)
+        let written = super::expr::ungrouped_span(self.source, other.span).text(self.source);
+        if matches!(other.kind, ExprKind::Const(_)) && other.ty() == TyId::BOOL && matches!(written, "true" | "false") {
+            let base = self.types().brand_of(brand).map_or(brand, |of| self.types().base(of));
+            let message = format!(
+                "'{text}' cannot be applied to {left} and {right}: {written} is no {}, which {} is a brand of",
+                self.show(base),
+                self.show(brand)
+            );
+            self.error(span.start, message);
+            return refused;
         }
         // A typed value of another type: how one of the brand is made of it
         let written = self.operand(other.span);
@@ -312,7 +352,9 @@ impl<'a> Checker<'a> {
         if !self.types().is_number(brand) && !self.types().is_bool(brand) {
             return false;
         }
-        let (shown, written, of) = (self.show_ty(&count.ty), self.operand(count.span), self.shown_of(count.ty()));
+        // (the count is said as it is written, with its parentheses)
+        let written = count.span.text(self.source).to_string();
+        let (shown, of) = (self.show_ty(&count.ty), self.shown_of(count.ty()));
         self.error(
             count.span.start,
             format!("cannot iterate over {shown}: a brand is an id, not a count; {written} as {of} reads it as a number"),
