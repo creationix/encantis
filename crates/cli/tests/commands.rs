@@ -129,7 +129,7 @@ fn what_is_wrong_with_the_arguments() {
     assert_eq!(said(&["check", "missing.ents"]), (1, "Error: File not found: missing.ents\n".to_string()));
     assert_eq!(said(&["run", "missing.wasm"]), (1, "Error: File not found: missing.wasm\n".to_string()));
     // What the released command has and this one waits for is said so
-    assert_eq!(said(&["fmt", "a.ents"]), (1, "Error: fmt is not supported by the new compiler yet\n".to_string()));
+    assert_eq!(said(&["ast", "a.ents"]), (1, "Error: ast is not supported by the new compiler yet\n".to_string()));
     assert_eq!(
         said(&["wasm", "a.ents", "--source-map"]),
         (1, "Error: --source-map is not supported by the new compiler yet\n".to_string())
@@ -144,6 +144,39 @@ fn what_is_wrong_with_the_arguments() {
     assert_eq!((none.code, none.out.as_str(), none.err.as_str()), (1, help.as_str(), "Error: Missing file argument\n"));
     let unknown = ents(&dir, &["nope", "a.ents"]);
     assert_eq!((unknown.code, unknown.out.as_str(), unknown.err.as_str()), (1, help.as_str(), "Error: Unknown command: nope\n"));
+}
+
+#[test]
+fn fmt_formats_files_in_place_or_says_which_need_it() {
+    let dir = dir("fmt");
+    const TIDY: &str = "func f(a: i32) -> i32 {\n  return a * 2\n}\n";
+    std::fs::write(dir.join("a.ents"), AREA).unwrap();
+    std::fs::write(dir.join("loose.ents"), "func f(a:i32)->i32{\nreturn a*2\n}").unwrap();
+    std::fs::write(dir.join("marked.ents"), format!("\u{feff}{TIDY}")).unwrap();
+    let read = |file: &str| std::fs::read(dir.join(file)).unwrap();
+    let answer = |args: &[&str]| {
+        let ran = ents(&dir, args);
+        (ran.code, ran.out, ran.err)
+    };
+    let said = |code: i32, out: &str, err: &str| (code, out.to_string(), err.to_string());
+    assert_eq!(answer(&["fmt", "--check", "a.ents", "loose.ents"]), said(1, "needs formatting: loose.ents\n", ""));
+    assert_eq!(answer(&["fmt", "loose.ents", "-o", "-"]), said(0, TIDY, ""));
+    assert_eq!(answer(&["fmt", "loose.ents", "-o", "tidy.ents"]), said(0, "", ""));
+    assert_eq!(read("tidy.ents"), TIDY.as_bytes());
+    assert_eq!(read("loose.ents"), b"func f(a:i32)->i32{\nreturn a*2\n}");
+    assert_eq!(answer(&["fmt", "a.ents", "loose.ents"]), said(0, "formatted: loose.ents\n", ""));
+    assert_eq!(read("loose.ents"), TIDY.as_bytes());
+    assert_eq!(read("a.ents"), AREA.as_bytes());
+    assert_eq!(answer(&["fmt", "--check", "a.ents", "loose.ents"]), said(0, "", ""));
+    // A byte order mark is no reason to write a file
+    assert_eq!(answer(&["fmt", "marked.ents"]), said(0, "", ""));
+    assert_eq!(read("marked.ents")[..3], [0xef, 0xbb, 0xbf]);
+    // What cannot be asked, or read, ends with nothing written
+    assert_eq!(answer(&["fmt", "a.ents", "loose.ents", "-o", "-"]), said(2, "", "Error: fmt -o formats one file\n"));
+    assert_eq!(answer(&["fmt", "missing.ents"]), said(2, "", "Error: File not found: missing.ents\n"));
+    std::fs::write(dir.join("latin.ents"), b"// caf\xe9\ndef a=1").unwrap();
+    assert_eq!(answer(&["fmt", "latin.ents"]), said(1, "", "Error: latin.ents is not UTF-8 text\n"));
+    assert_eq!(read("latin.ents"), b"// caf\xe9\ndef a=1");
 }
 
 #[test]

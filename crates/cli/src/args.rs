@@ -14,7 +14,7 @@ pub struct Args {
     pub command: String,
     /// The file, as it was written
     pub input: Option<String>,
-    /// Every argument that is no flag, the file first: `test` takes several
+    /// Every argument that is no flag, the file first: `test` and `fmt` take several
     pub files: Vec<String>,
     /// For `run`: what follows the file, which is the program's
     pub rest: Vec<String>,
@@ -30,6 +30,8 @@ pub struct Args {
     pub wasm2c: Option<String>,
     pub wasm2c_runtime: Option<String>,
     pub help: bool,
+    /// `fmt --check`
+    pub check: bool,
     /// The first flag given that this compiler does not have yet
     pub waits: Option<&'static str>,
 }
@@ -167,7 +169,7 @@ pub fn parse(args: Vec<String>) -> Result<Args, String> {
                 }
                 out.waits = out.waits.or(Some("-s"));
             }
-            Arg::Long("check") if command == "fmt" => {}
+            Arg::Long("check") if command == "fmt" => out.check = true,
             // (an editor gives lsp flags of its own, such as --stdio)
             Arg::Long(_) | Arg::Short(_) if command == "lsp" => {}
             Arg::Long(flag) => {

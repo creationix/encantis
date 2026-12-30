@@ -90,6 +90,22 @@ const LINES: &[&[&str]] = &[
     &["run", "missing.ents"],
     &["run", "missing.wasm"],
     &["run", "b.wasm"],
+    &["fmt"],
+    &["fmt", "missing.ents"],
+    &["fmt", "a.ents", "--frob"],
+    &["fmt", "a.ents"],
+    &["fmt", "--check", "a.ents"],
+    &["fmt", "--check", "loose.ents", "a.ents", "typed.ents"],
+    &["fmt", "--check", "loose.ents", "missing.ents"],
+    &["fmt", "loose.ents", "-o", "-"],
+    &["fmt", "loose.ents", "-o", "tidy.ents"],
+    &["fmt", "a.ents", "-o", "-"],
+    &["fmt", "loose.ents", "-o"],
+    &["fmt", "loose.ents", "a.ents", "-o", "-"],
+    &["fmt", "loose.ents", "-o", "-", "--check"],
+    &["fmt", "typed.ents", "missing.ents", "loose.ents"],
+    &["fmt", "loose.ents", "a.ents", "typed.ents"],
+    &["fmt", "--check", "loose.ents", "typed.ents", "tidy.ents"],
 ];
 
 /// With binaryen in this build: the optimized builds, and the library of
@@ -111,6 +127,9 @@ fn files(dir: &Path) {
     std::fs::write(dir.join("a.ents"), AREA).unwrap();
     std::fs::write(dir.join("err.ents"), "func f(a: i32) -> i64 => a + nope\n\nfunc g() -> i32 => 1.5\n").unwrap();
     std::fs::write(dir.join("none.ents"), "export func g(a: i32) -> i32 => a\n").unwrap();
+    // Two to format, one that ends where it is being typed
+    std::fs::write(dir.join("loose.ents"), "\n\nfunc f(a:i32)->i32{\nlet b=a *2   // twice\n\n\n\treturn b}").unwrap();
+    std::fs::write(dir.join("typed.ents"), "func f(a:i32)->i32{\nlet b=\"one").unwrap();
     std::fs::write(dir.join("sub/one.ents"), AREA).unwrap();
     std::fs::write(dir.join("sub/deep/two.ents"), "export func g(a: i32) -> i32 => a\n").unwrap();
     std::fs::write(dir.join("sub/deep/three.ents"), AREA).unwrap();

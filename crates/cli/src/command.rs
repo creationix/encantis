@@ -20,7 +20,7 @@ use crate::sizes::{brotli_size, change, gzip_size};
 use crate::{COMMAND, VERSION};
 
 /// The commands of the released command that this one does not have yet.
-const WAITING: [&str; 10] = ["ast", "meta", "fmt", "lsp", "definition", "hover", "references", "symbols", "signature", "rename"];
+const WAITING: [&str; 9] = ["ast", "meta", "lsp", "definition", "hover", "references", "symbols", "signature", "rename"];
 
 fn usage() -> String {
     format!(
@@ -38,6 +38,9 @@ Commands:
                                   (installed separately)
   run <file> [args...]            Compile and run with WASI (the args after the file are the program's)
   test <file|dir> [--only <name>]      Run inline tests, all of them or those of one name
+  fmt <file...>                   Format source files in place
+  fmt <file> -o <out|->           Write one file formatted to out (- for stdout)
+  fmt --check <file...>           Check formatting without changing
 
 Options:
   -o <file>       Output file (default: stdout; for a.ents, wasm writes a.wasm and lib
@@ -139,6 +142,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
         "compile" | "wasm" | "lib" => build(&input, &args),
         "run" => run(&input, &args),
         "test" => test(&args),
+        "fmt" => fmt(&args),
         _ => {
             if let Err(ended) = Source::read(&input) {
                 return ended;
@@ -436,6 +440,52 @@ fn run(input: &str, args: &Args) -> ExitCode {
     match crate::wasi::run(&bytes, input, &own) {
         Ok(status) => ExitCode::from(status as u8),
         Err(message) => fail(message),
+    }
+}
+
+/// `fmt`: each file formatted in place, or with `--check` named where it
+/// would change, and with `-o` one file's text written somewhere else.
+fn fmt(args: &Args) -> ExitCode {
+    let aside = args.output.as_deref().filter(|_| !args.check);
+    if aside.is_some() && args.files.len() != 1 {
+        fail("fmt -o formats one file");
+        return ExitCode::from(2);
+    }
+    let mut found = false;
+    for file in &args.files {
+        if !Path::new(file).is_file() {
+            fail(format!("File not found: {file}"));
+            return ExitCode::from(2);
+        }
+        let source = match std::fs::read(file).map(String::from_utf8) {
+            Ok(Ok(source)) => source,
+            // (what it cannot read it cannot write back)
+            Ok(Err(_)) => return fail(format!("{file} is not UTF-8 text")),
+            Err(e) => return fail(format!("couldn't read {file}: {e}")),
+        };
+        let formatted = syntax::format::format(&source);
+        let written = match aside {
+            Some("-") => {
+                print!("{formatted}");
+                Ok(())
+            }
+            Some(out) => write(out, formatted.as_bytes()),
+            // (a byte order mark alone is no reason to write a file)
+            None if source.strip_prefix('\u{feff}').unwrap_or(&source) == formatted => Ok(()),
+            None => {
+                found = true;
+                let written = if args.check { Ok(()) } else { write(file, formatted.as_bytes()) };
+                written.map(|()| println!("{}: {file}", if args.check { "needs formatting" } else { "formatted" }))
+            }
+        };
+        if let Err(ended) = written {
+            return ended;
+        }
+    }
+    if found && args.check {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
 }
 
