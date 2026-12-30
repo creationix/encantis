@@ -6317,6 +6317,21 @@ global c = Red as Name
 global initializer must be a compile-time constant
 ```
 
+An operand of a builtin that is widened to the type the builtin computes in is written once, and what it holds is held once.
+
+```ents
+enum Slot { Empty, Full(lo: u32, hi: u32) }
+func made(c: bool) -> Slot => if c { Full(3, 4) } else { Empty }
+export func least() -> i64 {
+  let v = min(63:i64, if if let Full(a, b) = Empty { false } else { true } { 0:u8 } else { 255:u8 })
+  return v
+}
+export func most(c: bool) -> i64 => max(-1:i64, if let Full(a, b) = made(c) { (a + b) as u8 } else { 9:u8 })
+test "an operand that holds a value is written once" {
+  assert least() == 0 && most(true) == 7 && most(false) == 9
+}
+```
+
 ## What waits
 
 Enums that lie in memory, and what a host sees of an enum, wait for the milestones that bring memory and modules.
