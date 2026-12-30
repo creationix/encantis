@@ -3591,9 +3591,10 @@ impl<'a> Checker<'a> {
         }
         let of_len = self.length_side(&of).or(len.map(|len| Side::of_number(u64::from(len))));
         let shown_of = of.span;
-        // (a range that has a start is walked from its start to its end)
-        if matches!(of.kind, hir::ExprKind::Range { start: Some(_), .. }) {
-            self.unsupported(of.span, "a loop over a range that has a start");
+        // (a range that has a start is walked from its start to its end,
+        // by the size of an element)
+        if matches!(of.kind, hir::ExprKind::Range { start: Some(_), .. }) && self.types().size(elem) == 0 {
+            self.unsupported(of.span, "a loop over a range that has a start, of elements of no size");
         }
         self.frames.push(Frame {
             kind: FrameKind::Loop,

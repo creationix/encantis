@@ -254,12 +254,12 @@ impl Gen<'_> {
         let (pi, qi) = (self.index(p.1), self.index(q.1));
         let (pm, qm) = (Self::mask(p.1), Self::mask(q.1));
         let op = *self.rng.pick(&["+=", "^=", "|=", "-="]);
-        let text = match self.rng.below(26) {
+        let text = match self.rng.below(35) {
             0 => format!("acc {op} {}", self.wide(&format!("p[{pi}]"), p.0)),
             1 => format!("acc {op} {}", self.wide(&format!("p[x & {pm}]"), p.0)),
             2 => format!("for i in p.len {{ acc {op} {} }}", self.wide("p[i]", p.0)),
             3 => format!("for v in p {{ acc {op} {} }}", self.wide("v", p.0)),
-            4 => format!("for (i, v) in p {{ acc {op} ({}) * (i as u64 + 1) }}", self.wide("v", p.0)),
+            4 => format!("for i, v in p {{ acc {op} ({}) * (i as u64 + 1) }}", self.wide("v", p.0)),
             5 => format!("for v in s {{ acc {op} {} }}", self.wide("v", s)),
             6 => format!("acc {op} s.len as u64"),
             7 if self.rng.chance(20) => {
@@ -318,7 +318,34 @@ impl Gen<'_> {
             21 if self.floats => format!("if fl[{}] < fl[{}] {{ acc {op} 1 }}", self.rng.below(3), self.rng.below(3)),
             22 => format!("for i in q.len {{ q[i] = {} }}", self.of_u32("(i + x)", q.0)),
             23 if pt == qt => format!("q[{qi}] = p[{pi}]"),
-            24 if st == qt => format!("for (i, v) in s {{ if i < {} {{ q[i] = v }} }}", q.1),
+            25 => format!("if x < s.len {{ acc {op} {} }}", self.wide("s[x]", s)),
+            26 => format!("let n{n}: u32 = 0\n  while n{n} < p.len {{ acc {op} {}\n    n{n} += 1 }}", self.wide(&format!("p[n{n}]"), p.0)),
+            27 => format!("acc {op} (p as u32) as u64 + (q as u32) as u64 + (s.ptr as u32) as u64"),
+            28 => {
+                let from = self.rng.range(0, q.1 as i64);
+                let to = self.rng.range(from, q.1 as i64);
+                format!("for &w in q[{from}..{to}] {{ w.* = {} }}", self.narrow(q.0))
+            }
+            29 => {
+                format!(
+                    "let qm{n} = q.ptr + {qi}\n  qm{n}[0] = {}\n  acc {op} {}",
+                    self.of_u32("x", q.0),
+                    self.wide(&format!("q[{qi}]"), q.0)
+                )
+            }
+            30 => {
+                let from = self.rng.range(0, p.1 as i64);
+                let to = self.rng.range(from, p.1 as i64);
+                format!("let t{n} = p[{from}..{to}]\n  acc {op} t{n}.len as u64\n  for v in t{n} {{ acc {op} {} }}", self.wide("v", p.0))
+            }
+            31 => format!("if 1 <= s.len {{ for i, v in s[1..] {{ acc {op} ({}) + i as u64 }} }}", self.wide("v", s)),
+            32 => {
+                let from = self.rng.range(0, p.1 as i64);
+                let to = self.rng.range(from, p.1 as i64);
+                format!("for i, v in p[{from}..{to}] {{ acc {op} ({}) * (i as u64 + 2) }}", self.wide("v", p.0))
+            }
+            33 => format!("if x < q.len {{ q[x] = {}\n    acc {op} {} }}", self.narrow(q.0), self.wide("q[x]", q.0)),
+            24 if st == qt => format!("for i, v in s {{ if i < {} {{ q[i] = v }} }}", q.1),
             _ => format!("acc {op} (p.len + q.len) as u64 + sizeof({pt}) as u64"),
         };
         self.line(&text);

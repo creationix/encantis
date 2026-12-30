@@ -1,6 +1,6 @@
 //! The differential fuzzer's command (docs/design/rust-compiler.md).
 //!
-//!   fuzz --seed S --count N [--workers W] [--mutants P] [--out FILE] [--keep]
+//!   fuzz --seed S --count N [--workers W] [--mutants P] [--memory P] [--out FILE] [--keep]
 //!                           write N programs from seed S, compare both
 //!                           compilers on each, and list each difference once,
 //!                           with the smallest program that shows it
@@ -17,7 +17,8 @@
 //!   fuzz --serve            answer for the Rust compiler, a line a program
 //!
 //! `--mutants P`: P programs in a hundred are a case of the spec, changed
-//! (25 where it is not given). `--keep`: the programs are listed as found,
+//! (25 where it is not given), and `--memory P`: P of a hundred of the
+//! others are of data, pointers and slices (30). `--keep`: the programs are listed as found,
 //! not made small. It needs `bun` and the repository's `node_modules`.
 
 use std::io::Write;
@@ -25,7 +26,7 @@ use std::io::Write;
 use encantis_tools::fuzz::{self, Config, Pair, Verdict};
 
 fn usage() -> ! {
-    eprintln!("usage: fuzz --seed S --count N [--workers W] [--mutants P] [--out FILE] [--keep] | --show S I | --file FILE... | --probes FILE [--all] | --reduce FILE [--workers W] | --serve");
+    eprintln!("usage: fuzz --seed S --count N [--workers W] [--mutants P] [--memory P] [--out FILE] [--keep] | --show S I | --file FILE... | --probes FILE [--all] | --reduce FILE [--workers W] | --serve");
     std::process::exit(2);
 }
 
@@ -75,7 +76,7 @@ fn run() {
             };
             let mutants = number("--mutants", 25) as u32;
             let cases = if mutants > 0 { fuzz::mutate::cases() } else { Vec::new() };
-            print!("{}", fuzz::program(seed, index, mutants, &cases).0);
+            print!("{}", fuzz::program(seed, index, mutants, number("--memory", fuzz::MEMORY as u64) as u32, &cases).0);
         }
         Some("--file") => {
             let mut pair = Pair::start();
@@ -163,6 +164,7 @@ fn run() {
                 count: number("--count", 1000),
                 workers: number("--workers", 4) as usize,
                 mutants: number("--mutants", 25) as u32,
+                memory: number("--memory", fuzz::MEMORY as u64) as u32,
                 out: value("--out").map(Into::into),
                 minimize: !args.iter().any(|a| a == "--keep"),
             };

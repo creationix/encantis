@@ -596,6 +596,8 @@ pub struct Config {
     pub workers: usize,
     /// How many programs in a hundred are made of a case of the spec
     pub mutants: u32,
+    /// How many of a hundred written programs are of memory (`memgen`)
+    pub memory: u32,
     pub out: Option<PathBuf>,
     pub minimize: bool,
 }
@@ -611,15 +613,16 @@ pub struct Report {
     pub findings: Vec<Finding>,
 }
 
-/// How many of a hundred written programs are of memory (`memgen`).
-const MEMORY: u32 = 30;
+/// How many of a hundred written programs are of memory (`memgen`), where
+/// a run does not say.
+pub const MEMORY: u32 = 30;
 
 /// Program `index` of a run: written from the seed, or made of a case.
-pub fn program(seed: u64, index: u64, mutants: u32, cases: &[String]) -> (String, String) {
+pub fn program(seed: u64, index: u64, mutants: u32, memory: u32, cases: &[String]) -> (String, String) {
     let mut rng = rng::Rng::of(seed, index);
     if !cases.is_empty() && rng.chance(mutants) {
         (mutate::mutant(&mut rng, cases), format!("seed {seed} program {index}, of a case"))
-    } else if rng.chance(MEMORY) {
+    } else if rng.chance(memory) {
         (memgen::program(&mut rng), format!("seed {seed} program {index}, of memory"))
     } else {
         (gen::program(&mut rng), format!("seed {seed} program {index}"))
@@ -641,7 +644,7 @@ pub fn run(config: &Config) -> Report {
                 let mut mine: BTreeMap<String, usize> = BTreeMap::new();
                 let mut index = worker as u64;
                 while index < config.count {
-                    let (source, from) = program(config.seed, index, config.mutants, &cases);
+                    let (source, from) = program(config.seed, index, config.mutants, config.memory, &cases);
                     let verdict = pair.verdict(&source);
                     let key = match &verdict {
                         Verdict::Same(how) => how.to_string(),

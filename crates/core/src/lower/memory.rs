@@ -220,6 +220,19 @@ fn address_of(base: Instr, offset: u32) -> Instr {
     }
 }
 
+/// The parts of a range (`range_parts`): what is set up for them, the
+/// address of what it is a range of, its start, and its end, or the
+/// count where the end is written as the start plus one.
+struct RangeParts {
+    setup: Vec<Instr>,
+    ptr: Instr,
+    first: Instr,
+    last: Instr,
+    added: bool,
+    /// The start, where it is a constant
+    known_first: Option<u32>,
+}
+
 /// The accesses of a value in memory: where each starts, its load, its
 /// store and the wasm value it is.
 struct Access {
@@ -462,19 +475,13 @@ impl FuncLower<'_> {
         }
     }
 
-    /// `xs[a..b]`, proven to fit (reference 4.8): the address of what it
-    /// is taken of plus the bytes of its start, and its end minus its
-    /// start. Each part is read where it stands where it is a local or a
-    /// constant that nothing after it sets, and else kept in a local
-    /// named after the range, so that it is computed once and in order.
-    pub(super) fn range(
-        &mut self,
-        e: &Expr,
-        of: &Expr,
-        (start, end): (Option<&Expr>, Option<&Expr>),
-        len: Option<u32>,
-        size: u32,
-    ) -> Instr {
+    /// The parts of `xs[a..b]`: the address of what it is taken of, its
+    /// start, and its end, or the count where the end is the start plus
+    /// one (`added`). Each part is read where it stands where it is a
+    /// local or a constant that nothing after it sets, and else kept in a
+    /// local named after the range, so that it is computed once and in
+    /// order.
+    fn range_parts(&mut self, e: &Expr, of: &Expr, (start, end): (Option<&Expr>, Option<&Expr>), len: Option<u32>) -> RangeParts {
         let at = e.span.start;
         let slice = matches!(self.program.types.kind(of.ty()), TyKind::Slice { .. });
         let object = self.values(of);
@@ -536,24 +543,44 @@ impl FuncLower<'_> {
         };
         // (a constant of an unsigned type is the number its bits are)
         let unsigned = starts.is_some_and(|bound| self.unsigned(bound));
-        let known = |code: &Instr| match code {
+        let known_first = match &first {
             Instr::I32Const(n) if *n >= 0 || unsigned => Some(*n as u32),
             _ => None,
         };
-        let count = match added {
-            Some(added) => keep(self, added, "b", &[], &mut setup),
+        let (last, added) = match added {
+            Some(added) => (keep(self, added, "b", &[], &mut setup), true),
             None => {
                 let last = given.or(length).unwrap_or(Instr::I32Const(0));
-                let last = keep(self, last, "b", &[], &mut setup);
-                if known(&first) == Some(0) {
-                    last
-                } else {
-                    Instr::op2(Op::I32Sub, last, first.clone())
-                }
+                (keep(self, last, "b", &[], &mut setup), false)
             }
         };
+        RangeParts { setup, ptr, first, last, added, known_first }
+    }
+
+    /// `xs[a..b]`, proven to fit (reference 4.8): the address of what it
+    /// is taken of plus the bytes of its start, and its end minus its
+    /// start. Each part is read where it stands where it is a local or a
+    /// constant that nothing after it sets, and else kept in a local
+    /// named after the range, so that it is computed once and in order.
+    pub(super) fn range(
+        &mut self,
+        e: &Expr,
+        of: &Expr,
+        (start, end): (Option<&Expr>, Option<&Expr>),
+        len: Option<u32>,
+        size: u32,
+    ) -> Instr {
+        let parts = self.range_parts(e, of, (start, end), len);
+        Self::range_value(parts, size)
+    }
+
+    /// A range as a value: the address of its start, and how many
+    /// elements it is of.
+    fn range_value(parts: RangeParts, size: u32) -> Instr {
+        let RangeParts { mut setup, ptr, first, last, added, known_first } = parts;
+        let count = if added || known_first == Some(0) { last } else { Instr::op2(Op::I32Sub, last, first.clone()) };
         // (a constant offset wraps as the product would)
-        let address = match known(&first) {
+        let address = match known_first {
             Some(0) => ptr,
             Some(a) => Instr::op2(Op::I32Add, ptr, Instr::I32Const(a.wrapping_mul(size) as i32)),
             None if size == 1 => Instr::op2(Op::I32Add, ptr, first),
@@ -590,7 +617,25 @@ impl FuncLower<'_> {
         self.frames.push(Frame { break_label: "break".into(), continue_label: Some("continue".into()), blocks: self.deferred.len() });
         let pass = self.block(body);
         self.frames.pop();
-        let iter = self.values(of);
+        // A range that has a start, and whose end is no count from it, is
+        // walked by the index of its elements in what it is a range of,
+        // from the start until the end
+        let mut walked = None;
+        let iter = match &written(of).kind {
+            ExprKind::Range { of: ranged, start: Some(start), end, len, size } => {
+                let parts = self.range_parts(written(of), ranged, (Some(start), end.as_deref()), *len);
+                if !parts.added && parts.known_first != Some(0) && stride > 0 {
+                    walked = Some(parts);
+                    Vec::new()
+                } else {
+                    match Self::range_value(parts, *size) {
+                        Instr::Seq(_, parts) => parts,
+                        whole => vec![whole],
+                    }
+                }
+            }
+            _ => self.values(of),
+        };
         let (ptr_name, end_name) =
             (format!("__for_ptr_{named}"), if slice { format!("__for_left_{named}") } else { format!("__for_end_{named}") });
         let bind = |lower: &mut Self, element: Vec<Instr>, out: &mut Vec<Instr>| {
@@ -614,6 +659,52 @@ impl FuncLower<'_> {
             then: vec![then],
             otherwise: Vec::new(),
         };
+
+        if let Some(RangeParts { setup, ptr: base, first, last, .. }) = walked {
+            let walker = self.named_local(ptr_name, ValType::I32, at);
+            let mut then = Vec::new();
+            // (an index counts from the start, kept where the body changes it)
+            let from = match (&first, counter) {
+                (Instr::LocalGet(_), Some(_)) if pass.iter().any(|instr| changes(instr, &first)) => {
+                    let kept = self.scratch_local(ValType::I32);
+                    then.push(Instr::LocalSet(kept, Box::new(first.clone())));
+                    Instr::LocalGet(kept)
+                }
+                _ => first.clone(),
+            };
+            then.push(Instr::LocalSet(walker, Box::new(first.clone())));
+            let mut inner = Vec::new();
+            if let Some(i) = counter {
+                inner.push(Instr::LocalSet(i, Box::new(Instr::op2(Op::I32Sub, Instr::LocalGet(walker), from))));
+            }
+            let offset = if stride == 1 {
+                Instr::LocalGet(walker)
+            } else {
+                Instr::op2(Op::I32Mul, Instr::LocalGet(walker), Instr::I32Const(stride as i32))
+            };
+            let place = Instr::op2(Op::I32Add, base, offset);
+            let element = if address {
+                vec![place]
+            } else if value.is_empty() {
+                Vec::new()
+            } else {
+                self.load(elem, place, 0)
+            };
+            bind(self, element, &mut inner);
+            inner.push(block("continue", pass));
+            let step = Instr::LocalTee(walker, Box::new(Instr::op2(Op::I32Add, Instr::LocalGet(walker), Instr::I32Const(1))));
+            inner.push(Instr::BrIf("__next".into(), Box::new(Instr::op2(Op::I32Ne, step, last.clone()))));
+            then.push(the_loop(inner));
+            out.extend(setup);
+            out.push(Instr::If {
+                label: Some("break".into()),
+                result: Vec::new(),
+                cond: Box::new(Instr::op2(Op::I32Ne, first, last)),
+                then,
+                otherwise: Vec::new(),
+            });
+            return;
+        }
 
         // With an index, which the body cannot assign, the walk is the
         // count loop over it: each element is at the first one's address
