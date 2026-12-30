@@ -95,8 +95,6 @@ export func mul(f: Fe, g: Fe) -> Fe {
 // f * f
 export func square(f: Fe) -> Fe => f.mul(f)
 
-export func mul_small(f: Fe, s: u64) -> Fe => carry((f.0 * s, f.1 * s, f.2 * s, f.3 * s, f.4 * s))
-
 // === Reduction and equality ===
 
 // The representation of f below p: carried twice, and then less p where it
@@ -179,9 +177,6 @@ export func curve_d() -> Fe => (
   0x52036CEE2B6FF
 )
 
-// 2d
-export func two_d() -> Fe => curve_d().add(curve_d()).carry()
-
 // sqrt(-1) mod p = 2^((p - 1) / 4) mod p
 export func sqrt_m1() -> Fe => (
   0x61B274A0EA0B0,
@@ -234,11 +229,6 @@ test "field arithmetic" {
     assert w.0 == 19 && w.4 == 0
   }
 
-  test "7 times the small 6 is 42" {
-    let result = mul_small((7, 0, 0, 0, 0), 6)
-    assert result.0 == 42
-  }
-
   test "a squared is a times a" {
     let a: Fe = (123, 456, 0, 0, 0)
     assert a.square().equals(a.mul(a))
@@ -281,10 +271,6 @@ test "field arithmetic" {
   test "d times 121666 is -121665" {
     let lhs = curve_d().mul((121666, 0, 0, 0, 0))
     assert lhs.equals(negate((121665, 0, 0, 0, 0)))
-  }
-
-  test "2d is d + d" {
-    assert two_d().equals(curve_d().mul((2, 0, 0, 0, 0)))
   }
 
   test "sqrt_m1 squared is -1" {
