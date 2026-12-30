@@ -199,7 +199,10 @@ impl Gen<'_> {
         // (first a branch: what is written in the open is written for sure)
         let (steps, open) = if deep == 0 { (1, 1) } else { (self.rng.range(1, 2), 1) };
         for _ in 0..steps {
-            match self.rng.weighted(&[open, if deep < 2 { 5 } else { 0 }, if deep < 3 { 5 } else { 0 }, if deep > 0 { 5 } else { 0 }]) {
+            let labelled = self.frames.iter().any(|frame| frame.label.is_some());
+            let past = if labelled && deep < 2 { 4 } else { 0 };
+            match self.rng.weighted(&[open, if deep < 2 { 5 } else { 0 }, if deep < 3 { 5 } else { 0 }, if deep > 0 { 5 } else { 0 }, past])
+            {
                 0 => self.hit(),
                 1 => self.looped(false, |gen| gen.ways(deep + 1)),
                 2 => {
@@ -215,6 +218,7 @@ impl Gen<'_> {
                     self.depth -= 1;
                     self.line("}");
                 }
+                4 => self.past_a_loop(),
                 _ => {
                     let (way, cond) = (self.leave(), self.sometimes());
                     self.line(&format!("{way} when {cond}"));
@@ -227,6 +231,37 @@ impl Gen<'_> {
         } else {
             self.leaves(if deep == 0 { 0 } else { 70 });
         }
+    }
+
+    /// A branch that is left at its end, and before that, after a write in
+    /// a loop of its own, by a label past that loop: what is written goes
+    /// on where the label says, and not where the branch ends.
+    fn past_a_loop(&mut self) {
+        let labels: Vec<(String, bool)> = self.frames.iter().filter_map(|frame| Some((frame.label.clone()?, frame.loops))).collect();
+        let (label, loops) = self.rng.pick(&labels).clone();
+        let way = format!("{} {label}", if loops && self.rng.chance(60) { "continue" } else { "break" });
+        let conds = [self.sometimes(), self.sometimes()];
+        self.line(&format!("if {} {{", conds[0]));
+        self.depth += 1;
+        self.scopes.push(Scope::default());
+        self.looped(false, |gen| {
+            gen.line(&format!("if {} {{", conds[1]));
+            gen.depth += 1;
+            gen.hit();
+            if gen.rng.chance(50) {
+                let cond = gen.sometimes();
+                gen.line(&format!("{way} when {cond}"));
+                gen.leaves(100);
+            } else {
+                gen.line(&way);
+            }
+            gen.depth -= 1;
+            gen.line("}");
+        });
+        self.leaves(100);
+        self.scopes.pop();
+        self.depth -= 1;
+        self.line("}");
     }
 
     /// A way out of what is around the statement being written.
