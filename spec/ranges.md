@@ -4587,4 +4587,182 @@ func length(i: u32) -> u8 { let s: []u8 = buf[..0]  return 0 when i >= s.len  re
 func viewed(i: u32) -> u8 { let s: []u8 = buf[..3]  return 0 when i >= s.u32.len  return buf[i] }
 ```
 
+## A trap in what may not run
+
+What traps ends the path it is on and no other. The condition of an `elif` runs only where those before it were false, and what is right of a `??`, an `&&` or an `||` only where the left side asks for it: a trap there says nothing of the way past it.
+
+```ents
+data buf = mut [0:u8; 12]
+func elif_condition(c: bool, d: bool, x: u32) -> u8 {
+  if x >= 12 { return 0 }
+  if d {
+    if c { x = 2000 } elif x / (0:u32) > 1 { x = 1 }
+  }
+  return buf[x]
+}
+func of_a_value(c: bool, d: bool, x: u32) -> u8 {
+  assert x < 12
+  if d {
+    let k = if c { x = 2000  1:u32 } elif x / (0:u32) > 1 { 2 } else { 3 }
+    x += k
+  }
+  return buf[x]
+}
+func fallback(s: []u8, d: bool, i: u32, x: u32) -> u8 {
+  assert x < 12
+  if d {
+    let k = s[i] ?? ((1:u32 / (0:u32)) & 7)
+    x = 2000
+  }
+  return buf[x]
+}
+func right_side(c: bool, d: bool, x: u32) -> u8 {
+  assert x < 12
+  if d {
+    let z = c && x / (0:u32) > 1
+    x = 2000
+  }
+  return buf[x]
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'x' and '12' were compared, but 'x' is assigned on line 5: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'x' and '12' were compared, but 'x' is assigned on line 12: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'x' and '12' were compared, but 'x' is assigned on line 21: compare them again before this index
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'x' and '12' were compared, but 'x' is assigned on line 29: compare them again before this index
+```
+
+Nor does it give a variable a value that no path past it has given.
+
+```ents
+data buf = mut [0:u8; 12]
+func in_an_arrow(c: bool, x: u32) -> u32 => if c {
+  do {
+    let k: u32 = x * 1000
+    buf[k & 7] = 7
+  }
+  let k: u32#12
+  buf[k] as u32
+} else {
+  0
+}
+func after(s: []u32, x: u32, d: bool) -> u8 {
+  let k: u32#12
+  let z = s[0] ?? x / (0:u32)
+  if d { return buf[k] }
+  return 0
+}
+```
+
+```errors
+'k' may be unassigned here: assign it on every path before reading it
+'k' may be unassigned here: assign it on every path before reading it
+```
+
+## What a join does not know
+
+What holds after an `if` is what holds on each way past it. A number is at least the smaller of what it was at least, and at most the larger of what it was at most.
+
+```ents
+data buf = mut [0:u8; 12]
+data four = [0:u8, 0, 0, 0]
+func least(c: bool, x: u32, y: u32) -> u8 {
+  assert x >= 1 && x < 12
+  assert y >= 5 && y < 12
+  let k: u32 = 6
+  if c { k = x } else { k = y }
+  return buf[k - 5]
+}
+func most(c: bool, x: u32, y: u32) -> u8 {
+  assert x < 4
+  let k: u32 = 0
+  if c { k = x } else { k = y }
+  return four[k]
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+An order is known where every way past knows it, and memory is as it was where none stored to it.
+
+```ents
+data buf = mut [0:u8; 12]
+data cur = mut (at: 3:u32)
+func order(x: u32, s: []u8) -> u8 {
+  if x < s.len { } elif x <= s.len { } else { return 0 }
+  return s[x]
+}
+func stored(c: bool) -> u8 {
+  assert cur.at < 12
+  if c { } else { cur.at = 2000 }
+  return buf[cur.at]
+}
+```
+
+```errors
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'cur.at' and '12' were compared, but what is on line 9 may write what is in memory: compare them again before this index
+```
+
+A global is the number it was where no way past wrote it. Here one may have, so whether the two counts are one is tested.
+
+```ents
+data dst = mut [0:u8; 12]
+data src = mut [7:u8; 3]
+global g: u32 = 9
+func f(c: bool, s: []u8) {
+  dst[..g] = (if c { s } else { g = 3  s })[..g]
+}
+test "as many as there were" {
+  g = 3
+  f(false, src)
+  assert dst[2] == 7 && dst[3] == 0
+}
+```
+
+A length counts elements of a size, and so many bytes as fit in an address. A number that is one of two lengths counts elements of the smaller size, so many of the larger size may be more bytes than that, which is tested.
+
+```ents
+data few = mut [0:u8; 12]
+data words = mut [1:u64, 2, 3, 4]
+func f(c: bool, a: []u64, b: []u8, p: [*]mut u64, q: [*]u64) {
+  let k = a.len
+  if c { k = b.len }
+  p[..k] = q[..k]
+}
+test "two are copied" {
+  f(true, words[..1], few[..2], words.ptr, words.ptr + 2)
+  assert words[0] == 3 && words[1] == 4
+}
+```
+
+A sum that may pass its type is no larger number, and a difference that may be below 0 is no smaller one.
+
+```ents
+data buf = mut [0:u8; 12]
+func past(p: [*]u8, i: u32, n: u32) -> u8 {
+  let s = p[..n + 1]
+  assert i <= n
+  return s[i]
+}
+func below(i: u32) -> u8 {
+  assert i < 12
+  return buf[i - 1]
+}
+func below_the_length(p: []u8, i: u32) -> u8 {
+  assert i <= p.len
+  return p[i - 1]
+}
+```
+
+```errors
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
 <!-- spec:end -->
