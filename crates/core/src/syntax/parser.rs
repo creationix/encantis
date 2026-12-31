@@ -2155,7 +2155,13 @@ impl<'a> Parser<'a> {
         if self.at(P::LParen) {
             let assigned = self.attempt(|p| {
                 let pattern = p.pattern()?;
-                p.expect_eq()?;
+                let eq = p.expect_eq()?;
+                if matches!(p.kind(), Tok::P(P::Eq | P::EqEq | P::FatArrow)) {
+                    // No = comes after this one: as with a | after a |,
+                    // what is wrong is said after the first
+                    p.miss_at(eq.end, "not \"=\"");
+                    return Err(Fail);
+                }
                 let value = p.expr()?;
                 Ok(StmtKind::PatternAssign { pattern, value })
             });
