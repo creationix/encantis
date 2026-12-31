@@ -348,7 +348,9 @@ jobs:
           check-latest: true   # the newest patch, not one the runner has cached
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: examples
+          sparse-checkout: |
+            examples
+            lib
       - uses: actions/download-artifact@v4
         with:
           name: release-artifacts

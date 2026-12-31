@@ -104,7 +104,7 @@ export func scalar_mult(base: Point, scalar: *[32]u8) -> (acc: Point) {
 
 // f as 32 bytes, little-endian, after reducing it below p: the five 51-bit
 // limbs packed into four u64 words
-export func to_bytes(f: Fe, out: *mut [32]u8) {
+func to_bytes(f: Fe, out: *mut [32]u8) {
   let (h0, h1, h2, h3, h4) = f.carry().reduce()
   out.u64[0] = h0 | h1 << 51
   out.u64[1] = h1 >> 13 | h2 << 38
@@ -113,7 +113,7 @@ export func to_bytes(f: Fe, out: *mut [32]u8) {
 }
 
 // The 32 bytes of an encoding as an element, leaving out bit 255
-export func from_bytes(s: *[32]u8) -> Fe => (
+func from_bytes(s: *[32]u8) -> Fe => (
   s.u64[0] & mask51,
   (s.u64[0] >> 51 | s.u64[1] << 13) & mask51,
   (s.u64[1] >> 38 | s.u64[2] << 26) & mask51,
