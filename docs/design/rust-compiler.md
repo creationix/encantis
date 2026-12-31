@@ -219,10 +219,11 @@ The rule is of the layout, since the brackets are what is wrong: counting them, 
 The released server is the measure, and `spec --lsp` counts each difference by its reason. On purpose:
 
 - **A diagnostic covers the word it is at**, a syntax error too, where the released server underlines one character. What the parser generator lists after `expected` is not said, as in `ents check`.
-- **A type is shown as it is written**: `u32#size`, where the released outline has `u32#8`. The value of a `def`, and the type of a `data` or a `global` that writes none, are not shown until the checker gives them. The type of an exported global is, which the released one leaves out.
+- **A type is shown as it is written**: `u32#size`, where the released outline has `u32#8`. The value of a `def`, and the type of a `data` or a `global` that writes none, are not shown until the checker gives them. The type of an exported global is, which the released one leaves out, and an empty enum shows no `i32` (#962).
 - **A name that is imported alone** (`import "./lib" ("stone")`) shows no type and is no token: the other file says what it is, and importing waits for milestone 7.
-- **A text that does not parse** keeps the signatures, what is nested, the links and the tokens of all that reads, where the released server often has the names alone, and tokens that may be of an older text.
-- **A place is the thing's own**: a variant ends before its comma, an exported `def` starts at its `export`, and what is selected for a test or an import is the name in its quotes. `_` is no name, and a declaration that has no name yet is not listed.
+- **A text that does not parse** keeps the signatures, what is nested, the links and the tokens of all that reads, where the released server often has the names alone (#962), and tokens that may be of an older text (#961).
+- **A place is the thing's own**: a variant ends before its comma and an exported `def` starts at its `export` (#962), and what is selected for a test or an import is the name in its quotes. `_` is no name, and a declaration that has no name yet is not listed.
+- **What the syntax names has a token**, also an exported global, a type inside a type, a parameter in an import and the variables of a generic that nothing calls, and a `#` or a `?` in the path of a link is escaped (#962).
 - **Half of a character is U+FFFD**: an edit that ends between the two units of an emoji keeps every place after it right, as the two are as long.
 - **A client may count in UTF-8 or UTF-32**, and diagnostics say the version of the text they are of.
 - **A file is known by its URI.** The released server follows links to the real path, so a file opened by a link is one with the file it leads to; here the search lists it twice. It matters for imports and is solved with them.
@@ -272,7 +273,7 @@ Of the module, 838 KB is code and 75 KB data, most of it messages. The compiler'
 
 ### The second part: what a name is
 
-This is a design, to be agreed on before it is built. Hover, definition, references, rename, completion, signature help, inlay hints, the call hierarchy and the colours of the names that are used all ask one thing: what is the name at this place, and where else is that. The typed tree does not say it. It is what lowering reads: a `def` that is used is its number there, a written type is an id, what is refused is an `Error`, and the tree of a generic's declaration is dropped.
+This is the design, and not built yet. Hover, definition, references, rename, completion, signature help, inlay hints, the call hierarchy and the colours of the names that are used all ask one thing: what is the name at this place, and where else is that. The typed tree does not say it. It is what lowering reads: a `def` that is used is its number there, a written type is an id, what is refused is an `Error`, and the tree of a generic's declaration is dropped.
 
 **So the checker gives a second value beside the tree, the names of the source:**
 
@@ -301,7 +302,7 @@ A name is added where the checker looks one up. The checker never reads the list
 - **A file with errors.** The check goes on after an error, so every other name is there. Of a text that does not parse the tree of `read` is checked too, for its names alone, as a lost line makes errors of its own. The names in that line are missing, so a rename is refused until it reads. Completion checks the text with a name put in at the cursor: `p.` is `p.x` then, an `Unknown` with the type of `p`.
 - **A generic.** Its names are those of the check of its declaration, where `T` is a type of its own, whether anything calls it or not. An instance adds none: its names stand at the same places and name the same things. What a call makes of it is in the type at the call's name.
 - **An import.** A name imported alone is the other file's thing. One with a declaration, `"stone" func rock()`, is a thing of this file, and the name in the quotes is the other's: definition goes on through it, and all uses are those of the exported thing and of each such declaration. The files to look in are those whose imports lead to the declaring one, which the syntax says; each is checked as the root of its program. The ids are of one check, so between two of them a file is compared by its URI and a type by what it is. A check that needs the text of an import waits for it as a request does.
-- **A field.** Types are structural and interned, so a field is a number in a type. `Point.x` and `Pair.x` are two things, as a type's name is in its id. But two types of one name and one shape are one type, and so are two structs without a name: they share their fields, where the released server keeps them apart by the place each is written at. A rename changes them all. To keep them apart, a type would have to carry that place, which its equality then has to look past.
+- **A field.** Types are structural and interned, so a field is a number in a type. `Point.x` and `Pair.x` are two things, as a type's name is in its id. But two types of one name and one shape are one type, and so are two structs without a name: they share their fields, and a rename changes them all. This is a difference on purpose from the released server, which keeps them apart by the place each is written at: a value goes from one to the other, so a rename that changes one alone leaves a program that does not compile.
 
 What is refused:
 
@@ -309,7 +310,7 @@ What is refused:
 - **Resolving names again in the server**, from the syntax. A field, a method, a variant and an `x:` need a type, so it ends as a second checker, with the rules in two places.
 - **A table of every node's type**, as the released checker has. Its codegen reads it too, so every look has to take its entries back. If the type of an expression that is no name is wanted, it is one more `Named`.
 
-Open: whether every check makes the list (for `lantern.ents` it is some 60 KB) or only an editor's.
+Every check makes the list, if that takes under 3% of its time, which is measured when it is built (for `lantern.ents` the list is some 60 KB). Else the editor asks for it.
 
 ## Decisions
 
