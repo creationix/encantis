@@ -96,8 +96,8 @@ export func is_sorted(comptime T: type, xs: []T, comptime before: (T, T) -> bool
 
 // The first index of sorted xs whose element x does not come after: where x
 // would go, after the elements before it. xs.len when there is none.
-export func lower_bound(comptime T: type, xs: []T, x: T, comptime before: (T, T) -> bool) -> u32 {
-  let lo: u32 = 0
+export func lower_bound(comptime T: type, xs: []T, x: T, comptime before: (T, T) -> bool) -> (lo: u32) {
+  lo = 0
   let hi = xs.len
   while lo < hi {
     let mid = lo + (hi - lo) / 2
@@ -107,7 +107,6 @@ export func lower_bound(comptime T: type, xs: []T, x: T, comptime before: (T, T)
       hi = mid
     }
   }
-  return lo
 }
 
 // The comparators the tests use. Like every function of a module, they are

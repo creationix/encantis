@@ -13,7 +13,7 @@
  * Key properties:
  *
  *   - Space efficient: Internal nodes store only a bit position, not key prefixes.
- *     For n keys, there are exactly n external nodes and n_1 internal nodes.
+ *     For n keys, there are exactly n external nodes and n - 1 internal nodes.
  *
  *   - Time efficient: Lookup, insert, and delete are O(k) where k is key length
  *     in bits. No key comparisons during tree traversal - just bit tests.
@@ -79,6 +79,8 @@
 // The tree stores keys by reference: they must outlive it. Freed nodes are not
 // reused; `clear` empties the tree and the pool.
 
+import "../../../lib/text" ("eq")
+
 type Branch = (byte: u32, otherbits: u32, child: [2]u32)
 type Leaf = (key: []u8)
 // What an insert takes, but for the first: a Leaf and the Branch above it.
@@ -133,25 +135,17 @@ func best_match(key: []u8) -> u32 {
   return p
 }
 
-// Whether two keys hold the same bytes.
-func same(a: []u8, b: []u8) -> bool {
-  return false when a.len != b.len
-  for i, x in a {
-    return false when x != b.ptr[i]        // b is as long as a
-  }
-  return true
-}
-
 // Whether the tree holds this key.
 export func contains(key: []u8) -> bool {
   return false when root.* == 0
-  return same(key_of(best_match(key)), key)
+  return eq(key_of(best_match(key)), key)
 }
 
 // Add a key. Returns false when it was already there or the pool is full.
 export func insert(key: []u8) -> bool {
   if root.* == 0 {
-    let only = if let at = alloc(Leaf) { at } else { return false }
+    let only = alloc(Leaf)
+    return false when only == none
     only.key = key
     root.* = leaf_ref(only)
     count = 1
@@ -170,7 +164,8 @@ export func insert(key: []u8) -> bool {
 
   // The leaf and the node are taken together, so that an insert the pool has
   // no room for takes none of it.
-  let grown = if let at = alloc(Grown) { at } else { return false }
+  let grown = alloc(Grown)
+  return false when grown == none
   grown.leaf.key = key
   let leaf = leaf_ref(&grown.leaf)
 
@@ -178,8 +173,7 @@ export func insert(key: []u8) -> bool {
   // tests a later byte, or a lower bit of the same byte.
   let slot = root
   let p = root.*
-  loop {
-    break when is_leaf(p)
+  while !is_leaf(p) {
     let b = branch(p)
     break when b.byte > newbyte || (b.byte == newbyte && b.otherbits > newotherbits)
     slot = child_slot(b, key)
@@ -208,7 +202,7 @@ export func delete(key: []u8) -> bool {
     slot = child_slot(b, key)
     p = slot.*
   }
-  return false when !same(key_of(p), key)
+  return false when !eq(key_of(p), key)
 
   count -= 1
   if let b = parent {
@@ -379,8 +373,7 @@ test "random inserts and deletes agree with a model" {
   for k in spelled.len {
     let m = k
     let len: u32 = 0
-    loop {
-      break when m == 0 || len >= 3
+    while m > 0 && len < 3 {
       m -= 1
       spelled[k][len] = symbols[m % 3]
       m /= 3

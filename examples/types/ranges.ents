@@ -12,8 +12,9 @@ func sum(s: []u32) -> (total: u32) {
 // Whether a and b hold the same bytes.
 func eq(a: []u8, b: []u8) -> bool {
   return false when a.len != b.len
+  let other = b[..a.len]           // as long as a, so i is in it
   for i, c in a {
-    return false when c != (b[i] ?? 0)
+    return false when c != other[i]
   }
   return true
 }

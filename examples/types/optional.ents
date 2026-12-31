@@ -1,8 +1,8 @@
 // Optional pointers and slices, ?*T and ?[]T: none is written none. Address
 // 0 is null: a ?*T is one word, none at the address 0, as C's pointers are,
 // and a ?[]T is none where its address is 0. An optional is read only after
-// if let or ?? has resolved it, and an index checked at run time is
-// resolved the same way.
+// if let or ?? has resolved it, or where a comparison says that it is not
+// none. An index checked at run time is resolved with the first two.
 
 export memory
 
@@ -19,6 +19,12 @@ export func deref_or_zero(p: ?*u32) -> u32 {
 
 // An optional slice, resolved with ??.
 export func slice_len(s: ?[]u8) -> u32 => (s ?? "empty").len
+
+// Two optional slices, compared with none: after the return both are there.
+func both_len(a: ?[]u8, b: ?[]u8) -> u32 {
+  return 0 when a == none || b == none
+  return a.len + b.len
+}
 
 // An element of a [][]u8 at a run-time index is checked where it is read: ??
 // gives the fallback past the end.
@@ -57,6 +63,8 @@ test "an optional pointer or slice is resolved before it is read" {
   assert slice_len("hi") == 2
   assert slice_len("") == 0
   assert slice_len(none) == 5
+  assert both_len("hi", "you") == 5
+  assert both_len("hi", none) == 0
 }
 
 test "an index checked at run time is resolved like an optional" {
