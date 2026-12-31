@@ -123,7 +123,7 @@ impl Server {
 
     /// Takes a message as it is sent, and gives those that go back.
     pub fn receive(&mut self, body: &str) -> Vec<Value> {
-        match serde_json::from_str(body) {
+        match serde_json::from_str(body).or_else(|_| serde_json::from_str(&text::whole(body))) {
             Ok(message) => self.handle(message),
             Err(e) => vec![refusal(Value::Null, Code::ParseError, e.to_string())],
         }

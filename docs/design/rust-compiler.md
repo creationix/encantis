@@ -224,6 +224,7 @@ The released server is the measure, and `spec --lsp` counts each difference by i
 - **A name that is imported alone** (`import "./lib" ("stone")`) shows no type and is no token: the other file says what it is, and importing waits for milestone 7.
 - **A text that does not parse** keeps the signatures, what is nested, the links and the tokens of all that reads, where the released server often has the names alone, and tokens that may be of an older text.
 - **A place is the thing's own**: a variant ends before its comma, an exported `def` starts at its `export`, and what is selected for a test or an import is the name in its quotes. `_` is no name, and a declaration that has no name yet is not listed.
+- **Half of a character is U+FFFD**: an edit that ends between the two units of an emoji keeps every place after it right, as the two are as long.
 - **A client may count in UTF-8 or UTF-32**, and diagnostics say the version of the text they are of.
 - **A file is known by its URI.** The released server follows links to the real path, so a file opened by a link is one with the file it leads to; here the search lists it twice. It matters for imports and is solved with them.
 - **The files of the workspace are listed at each search**, where the released server keeps a list for five seconds: there is no clock, and the search takes less than the list is worth.
