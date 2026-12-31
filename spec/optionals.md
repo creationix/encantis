@@ -949,7 +949,8 @@ func elements(all: [2]?*u8) -> u8 {
   return 0
 }
 func read_twice(at: *Row) -> u32 {
-  let (first, second) = (at.*, at.*)
+  let first = at.*
+  let second = at.*
   if first.name != none { return second.name.len }
   return 0
 }
