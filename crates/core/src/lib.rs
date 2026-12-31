@@ -47,14 +47,15 @@ pub struct Options {
 
 /// Compiles one module that imports no other source.
 pub fn compile(source: &str, options: Options) -> Compiled {
-    let ast = match syntax::parse(source) {
-        Ok(ast) => ast,
-        Err(e) => {
-            let diagnostics = vec![Diagnostic::error(e.span, e.message)];
-            return Compiled { diagnostics, module: None };
-        }
-    };
-    let checked = sema::check(&ast, source, &sema::Options { tests: options.tests });
+    match syntax::parse(source) {
+        Ok(ast) => compile_tree(&ast, source, options),
+        Err(e) => Compiled { diagnostics: vec![Diagnostic::error(e.span, e.message)], module: None },
+    }
+}
+
+/// Compiles a source text that is parsed already.
+pub fn compile_tree(ast: &syntax::ast::Ast, source: &str, options: Options) -> Compiled {
+    let checked = sema::check(ast, source, &sema::Options { tests: options.tests });
     let stop = checked.diagnostics.iter().any(|d| d.severity != Severity::Warning);
     let mut diagnostics = checked.diagnostics;
     let module = if stop {

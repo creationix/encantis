@@ -25,6 +25,8 @@ id!(BlockId);
 #[derive(Default, Debug)]
 pub struct Ast {
     pub decls: Vec<Decl>,
+    /// What stands among the declarations and does not read, as in `Block`
+    pub broken: Vec<Span>,
     pub exprs: Vec<Expr>,
     pub types: Vec<TypeExpr>,
     pub stmts: Vec<Stmt>,
@@ -214,6 +216,8 @@ pub struct DataDecl {
 pub struct TestDecl {
     pub name: StrLit,
     pub items: Vec<StmtId>,
+    /// As in `Block`
+    pub broken: Vec<Span>,
 }
 
 // ----------------------------------------------------------------------- types
@@ -294,6 +298,9 @@ pub struct Field {
 #[derive(Clone, Debug)]
 pub struct Block {
     pub stmts: Vec<StmtId>,
+    /// What stands among the statements and does not read: only in the tree
+    /// an editor asks for of a text with a syntax error (`parser::read`)
+    pub broken: Vec<Span>,
     pub span: Span,
 }
 

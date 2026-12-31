@@ -14,13 +14,20 @@
 //! What reads as the grammar has it and is refused all the same (`12a`, `''`,
 //! `[3]mut u8`, `mut x`) is reported once the whole source has been read: a
 //! syntax error anywhere in it comes first.
+//!
+//! An editor asks for what does read of such a text too: `recover`.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use super::advice::{self, Tried};
 use super::ast::*;
 use super::lexer::{codepoint_value, is_ident_char, lex, string_bytes, Kw, Tok, Token, P};
 use crate::span::{LineIndex, Span};
+
+mod recover;
+
+pub use recover::{read, Reading};
 
 /// Brackets and prefixes nest at most this deep (reference 2.12).
 pub const MAX_NESTING: u32 = 128;
@@ -101,22 +108,24 @@ pub fn parse_rule(source: &str, rule: Rule) -> Result<Ast, SyntaxError> {
     if source.len() >= u32::MAX as usize {
         return Err(SyntaxError { span: Span::default(), message: "a source file is less than 4 GiB".into() });
     }
-    // The line of a shebang is no part of the program: it is read as blanks,
-    // so that every place after it stays where it is.
-    let blanked;
-    let source = if source.starts_with("#!") {
-        let line = source.find('\n').unwrap_or(source.len());
-        blanked = format!("{}{}", " ".repeat(line), &source[line..]);
-        blanked.as_str()
-    } else {
-        source
-    };
+    let source = without_shebang(source);
+    let source = &*source;
     // Deeper than the limit is an error before anything is parsed.
     if let Some(at) = advice::too_deep(source) {
         let message = format!("nested more than {MAX_NESTING} deep: {NESTING_LIMIT}");
         return Err(SyntaxError { span: Span::new(at as u32, at as u32), message });
     }
     parse_words(source, rule, &[]).map_err(|failure| failure.error)
+}
+
+/// The line of a shebang is no part of the program: it is read as blanks, so
+/// that every place after it stays where it is.
+fn without_shebang(source: &str) -> Cow<'_, str> {
+    if !source.starts_with("#!") {
+        return Cow::Borrowed(source);
+    }
+    let line = source.find('\n').unwrap_or(source.len());
+    Cow::Owned(format!("{}{}", " ".repeat(line), &source[line..]))
 }
 
 /// A source that does not parse: the error, the place the parser came to,
@@ -273,6 +282,11 @@ struct Parser<'a> {
     unread: HashSet<u32>,
     expr_memo: HashMap<usize, Option<(ExprId, usize, Vec<Refusal>)>>,
     type_memo: HashMap<usize, Option<(TypeId, usize, Vec<Refusal>)>>,
+    /// Whether blocks are read as far as they do (`recover`), and for that
+    /// how far the line is indented where the declaration or the statement
+    /// starts that is being read
+    lenient: bool,
+    margin: usize,
 }
 
 /// What the parser read and the language refuses.
@@ -766,6 +780,8 @@ impl<'a> Parser<'a> {
             unread: HashSet::new(),
             expr_memo: HashMap::new(),
             type_memo: HashMap::new(),
+            lenient: false,
+            margin: 0,
         }
     }
 
@@ -1088,10 +1104,10 @@ impl<'a> Parser<'a> {
         self.stmt_heights.push(height);
         id
     }
-    fn new_block(&mut self, stmts: Vec<StmtId>, span: Span) -> BlockId {
+    fn new_block(&mut self, stmts: Vec<StmtId>, broken: Vec<Span>, span: Span) -> BlockId {
         let inside = stmts.iter().map(|s| self.stmt_heights[s.index()]).max().unwrap_or(0);
         let id = BlockId(self.ast.blocks.len() as u32);
-        self.ast.blocks.push(Block { stmts, span });
+        self.ast.blocks.push(Block { stmts, broken, span });
         let height = self.deeper(inside, span);
         self.block_heights.push(height);
         id
@@ -1733,19 +1749,8 @@ impl<'a> Parser<'a> {
         self.bump();
         let name = self.string()?;
         self.expect(P::LBrace)?;
-        let items = self.nested(|p| {
-            let mut items = Vec::new();
-            while !p.at(P::RBrace) {
-                p.miss("\"}\"");
-                if p.kind() == Tok::Eof {
-                    return Err(Fail);
-                }
-                items.push(p.test_item()?);
-            }
-            p.bump();
-            Ok(items)
-        })?;
-        Ok(TestDecl { name, items })
+        let (items, broken) = self.nested(|p| p.items(Self::test_item))?;
+        Ok(TestDecl { name, items, broken })
     }
 
     fn test_item(&mut self) -> PResult<StmtId> {
@@ -1991,18 +1996,28 @@ impl<'a> Parser<'a> {
     fn block(&mut self) -> PResult<BlockId> {
         let start = self.expect(P::LBrace)?;
         self.nested(|p| {
-            let mut stmts = Vec::new();
-            while !p.at(P::RBrace) {
-                p.miss("\"}\"");
-                if p.kind() == Tok::Eof {
-                    return Err(Fail);
-                }
-                stmts.push(p.stmt()?);
-            }
-            p.bump();
+            let (stmts, broken) = p.items(Self::stmt)?;
             let span = p.since(start);
-            Ok(p.new_block(stmts, span))
+            Ok(p.new_block(stmts, broken, span))
         })
+    }
+
+    /// What stands in a block or a test, up to its `}`, and what of it does
+    /// not read.
+    fn items(&mut self, item: fn(&mut Self) -> PResult<StmtId>) -> PResult<(Vec<StmtId>, Vec<Span>)> {
+        if self.lenient {
+            return Ok(self.items_that_read(item));
+        }
+        let mut items = Vec::new();
+        while !self.at(P::RBrace) {
+            self.miss("\"}\"");
+            if self.kind() == Tok::Eof {
+                return Err(Fail);
+            }
+            items.push(item(self)?);
+        }
+        self.bump();
+        Ok((items, Vec::new()))
     }
 
     fn when(&mut self) -> PResult<Option<ExprId>> {

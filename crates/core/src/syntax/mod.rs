@@ -6,5 +6,6 @@ pub mod ast;
 pub mod format;
 pub mod lexer;
 pub mod parser;
+pub mod walk;
 
-pub use parser::{parse, parse_rule, Rule, SyntaxError};
+pub use parser::{parse, parse_rule, read, Reading, Rule, SyntaxError};

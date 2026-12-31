@@ -186,6 +186,16 @@ What differs, on purpose:
 - **What is a value or a name is one everywhere**: `p.* * k`, `p.*[0]`, `true & x`, `[1, 2][0] * 3`, a parameter `int: u32`, the pattern in `let (x, y): Pair`, the elements of `[a:u8, b:u8]`; and `defer !f()` and `brand []u8` have a keyword before a prefix. For each the released one has a case it misses. In `let x: Count (a, b) = (b, a)` and `x as *Count (a, b) = (b, a)` it joins the type and the parenthesis, which makes them `Count(a, b)`.
 - **A token stays one**: `1e-10` and `b"ab"`, which are refused, and a name with a letter none may have are written as they stand, where the released one puts spaces in them.
 
+## The language server
+
+### A text that does not parse
+
+While a line is written the text does not parse, and an editor still needs the rest: the outline that does not empty with each keystroke, the links, the names' colours, and from the second part on what the names of the finished lines are. What it needs of the line itself is less, its first words.
+
+So the parser has a second way to read, `syntax::read`, which always gives a tree. Where the text parses it is the tree `parse` gives. Where it doesn't, each declaration is read as it is first, and one that does not read is read again with its blocks taken as far as they go. One rule says where the parser goes on: **what does not read ends before the next line that is indented no deeper than the line it starts on.** A line as deep that starts with a closing bracket, `elif` or `else` still belongs to it. So a statement is lost alone, and a declaration only where what is before its body is wrong; and a block that is not closed ends by the same rule, before a line as far out as the statement that holds it. That line is looked for in the text and not among the tokens, and the text is read afresh from there, so a quote that is not closed ends with its line and does not turn every string below inside out. What was lost is a list of places in the tree's block (`Block::broken`), and the outline lists one by the words it starts with, `func area`, so that it stays while its head is written.
+
+The rule is of the layout, since the brackets are what is wrong: counting them, one `(` moves everything below it. A text that parses is never read by it, however it is laid out. The released server's way is another (`recover.ts`): it takes text out, a line, then a declaration, until a parser that knows nothing of it is content, and so loses a whole function for one statement and tries many texts. Error nodes in the tree, or a placeholder for each thing missing, would give the checker and every later pass a case to know; a list beside the statements gives them none.
+
 ## Decisions
 
 - **The binary is written directly.** There is no text stage and no assembler, so the limits that were wabt's are gone ([TS-isms 1](ts-isms.md)). One guard is left: a function's `if`s, `block`s and `loop`s nest at most 10000 deep.
