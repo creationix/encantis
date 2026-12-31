@@ -60,6 +60,35 @@ test "out of range" {
 }
 "#;
 
+/// What crosses to the host with a range or a brand, in each way. (The slices
+/// are of bytes: of wider elements the released compiler checks more, #946.)
+const TOLD: &str = r##"export memory
+type Size = (w: u32#100, h: u32#100)
+type RopeId = brand u32
+type Small = brand u32#9
+type Flag = brand bool
+type Wrap = (id: RopeId)
+type Node = (v: u8#4, next: ?*Node, prev: ?*Node)
+enum Shape { Dot, Circle(r: u8#16), Box(s: Size) }
+export "q\"x" func area(s: Size) -> u32 => s.w * s.h
+export "é" func first(xs: []u8#6) -> u32 => xs[0] ?? 0
+export func radius(s: Shape) -> u32 => if let Circle(r) = s { r } else { 0 }
+export func clamp(i: u32) -> u32#6 => if i < 6 { i as u32#6 } else { 5 }
+export func split(n: u32#36) -> (u32#6, u32#6) => ((n / 6) as u32#6, (n % 6) as u32#6)
+export global level: u32#4 = 0
+export global size: Size = (1, 2)
+export func plain(i: u32) -> u32 => i
+export "a-b" func f1(i: u32#3) -> u32 => i
+export func rope(id: RopeId, s: Small, f: Flag) -> RopeId => id
+export func wrap(w: Wrap) -> Wrap => w
+export func named() -> (id: RopeId) => 3 as RopeId
+export func sized() -> Size => (1, 2)
+export func elems(k: [2]u8#3, p: [2]*u8#5) -> u32 => k[0] + p[1].*
+export func many(p: [*]u8#3, q: *[!]u8, r: *[4]u32#6, n: *Node, m: *Node, o: ?[]u8#7) -> u32 => 0
+export "a|b`c" func tick(x: u64#3) -> u32 => 1
+export func opt(x: ?*Size) -> u32 => 1
+"##;
+
 /// The command lines both commands answer alike.
 const LINES: &[&[&str]] = &[
     &["check"],
@@ -115,6 +144,8 @@ const LINES: &[&[&str]] = &[
     &["test", "--check-host", "trusted.ents", "--only", "null"],
     &["wasm", "trusted.ents", "--check-host"],
     &["lib", "a.ents", "--debug", "--check-host", "-o", "host"],
+    &["lib", "told.ents", "--debug", "-o", "told"],
+    &["lib", "told.ents", "--debug", "--check-host", "-o", "told-host"],
     &["test", "sub"],
     &["test", "sub", "--only", "adds"],
     &["wasm", "a.ents", "-o", "new/a.wasm"],
@@ -161,6 +192,7 @@ fn files(dir: &Path) {
     std::fs::create_dir_all(dir.join("sub/deep")).unwrap();
     std::fs::write(dir.join("a.ents"), AREA).unwrap();
     std::fs::write(dir.join("trusted.ents"), TRUSTED).unwrap();
+    std::fs::write(dir.join("told.ents"), TOLD).unwrap();
     let word = "export memory\nexport func at(p: [*]u32, i: u32) -> u32 {\n  return p[i]\n}\nexport func cell(n: u32) -> *u8 => n as *u8\n";
     std::fs::write(dir.join("word.ents"), word).unwrap();
     std::fs::write(dir.join("err.ents"), "func f(a: i32) -> i64 => a + nope\n\nfunc g() -> i32 => 1.5\n").unwrap();

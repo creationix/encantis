@@ -4,6 +4,7 @@
 //! command. docs/design/rust-compiler.md says how it is laid out.
 
 pub mod claims;
+pub mod crosses;
 pub mod data;
 pub mod diag;
 pub mod host;

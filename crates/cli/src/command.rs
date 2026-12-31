@@ -6,6 +6,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
+use encantis_core::crosses::{exported, Exported};
 use encantis_core::diag::Severity;
 use encantis_core::span::LineIndex;
 use encantis_core::syntax::ast::{Ast, Decl, DeclKind, StmtKind};
@@ -224,6 +225,7 @@ enum Refused {
 /// What a program with no error gives.
 struct Built {
     module: Module,
+    exports: Vec<Exported>,
     /// In the order of the source its warnings, and where it is taken at
     /// its word
     warnings: Vec<Said>,
@@ -251,7 +253,7 @@ fn checked(source: &Source, options: Options) -> Result<Built, Refused> {
     match compiled.module {
         Some(module) if errors.is_empty() => {
             let unchecked = compiled.unchecked.iter().map(|(at, what)| place(*at, what.text().to_string())).collect();
-            Ok(Built { module, warnings: said(true), unchecked })
+            Ok(Built { module, exports: exported(&compiled.program), warnings: said(true), unchecked })
         }
         _ => Err(Refused::Errors(errors)),
     }
@@ -381,7 +383,7 @@ fn build(input: &str, args: &Args) -> ExitCode {
     let shown = std::env::var_os("ENTS_TESTS");
     let test_proofs = shown.as_ref().is_some_and(|which| which == "proofs");
     let options = Options { tests: shown.is_some(), test_proofs, check_host: args.check_host, ..Options::default() };
-    let Some(Built { module, .. }) = built(&source, options) else {
+    let Some(Built { module, exports, .. }) = built(&source, options) else {
         return ExitCode::FAILURE;
     };
     if command == "compile" {
@@ -438,6 +440,7 @@ fn build(input: &str, args: &Args) -> ExitCode {
             wasm2c: &wasm2c,
             version: VERSION,
             build,
+            exports: &exports,
             check_host: args.check_host,
         };
         let written = clib::write_lib(&wasm, &lib).and_then(|files| Ok((files, lib.sources_written()?)));

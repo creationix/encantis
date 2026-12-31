@@ -13,13 +13,13 @@
 //! must be there.
 //!
 //! What the files say is what the released command writes, to the byte, but
-//! for the name of the command and its version. The ranges and brands of
-//! the exports, which it lists in the README and the FFI header, wait for
-//! ranged types.
+//! for the name of the command and its version.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use encantis_core::crosses::{Exported, Held, Range, Side};
 
 use crate::COMMAND;
 
@@ -292,14 +292,18 @@ fn write(path: &Path, text: &str) -> Result<(), LibError> {
 /// The C name of a library: the module name `wasm2c` prefixes to everything
 /// it writes (`w2c_<name>_<export>`), from a file name.
 pub fn lib_name(stem: &str) -> String {
-    // (a character past the first 65536 is two of JavaScript's, and so two `_`)
-    let name: String =
-        stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c.to_string() } else { "_".repeat(c.len_utf16()) }).collect();
+    let name = c_name(stem);
     match name.chars().next() {
         Some(first) if first.is_ascii_digit() => format!("_{name}"),
         Some(_) => name,
         None => "module".to_string(),
     }
+}
+
+/// A text with a `_` for each character that no name of C has. (One past the
+/// first 65536 is two of JavaScript's, and so two `_`.)
+fn c_name(text: &str) -> String {
+    text.chars().map(|c| if is_word(c) { c.to_string() } else { "_".repeat(c.len_utf16()) }).collect()
 }
 
 /// The module's C with the check on each load and store taken out. `wasm2c`
@@ -347,6 +351,8 @@ pub struct LibOptions<'a> {
     pub wasm2c: &'a Wasm2c,
     pub version: &'a str,
     pub build: Build,
+    /// What the program exports, for what the host is told of it
+    pub exports: &'a [Exported],
     /// Built with `--check-host`: the module checks the values the host gives
     pub check_host: bool,
 }
@@ -453,7 +459,7 @@ pub fn write_lib(wasm: &[u8], o: &LibOptions) -> Result<Vec<String>, LibError> {
 
     // The FFI layer, for a module that takes no imports
     let header = read(&out.join(format!("{}.h", o.name)))?;
-    let ffi = ffi_files(o.name, &header, threads, o.check_host)?;
+    let ffi = ffi_files(o.name, &header, threads, o.exports, o.check_host)?;
     for (ext, text) in [("h", ffi.as_ref().map(|f| &f.h)), ("c", ffi.as_ref().map(|f| &f.c))] {
         let file = format!("{}-ffi.{ext}", o.name);
         match text {
@@ -481,7 +487,7 @@ fn readme_text(o: &LibOptions, ffi: bool) -> Result<String, LibError> {
     }
     let ffi_files = if ffi { README_FFI_FILES } else { "" };
     let ffi_section = if ffi { README_FFI } else { "" };
-    let text = README.replace("@ffi-files@", ffi_files).replace("@ffi@", ffi_section);
+    let text = README.replace("@ffi-files@", ffi_files).replace("@ffi@", ffi_section).replace("@ranges@", &readme_ranges(o));
     Ok(text
         .replace("@command@", &o.command())
         .replace("@version@", o.version)
@@ -489,8 +495,105 @@ fn readme_text(o: &LibOptions, ffi: bool) -> Result<String, LibError> {
         .replace("@build@", &o.build_text())
         .replace("@files@", &files.join(" "))
         .replace("@N@", &n.to_ascii_uppercase())
-        .replace("@n@", n))
+        .replace("@n@", n)
+        .replace("@rows@", &readme_rows(o)))
 }
+
+/// The README's section on the ranges of the exports.
+fn readme_ranges(o: &LibOptions) -> String {
+    if o.exports.iter().all(|export| export.ranges.is_empty()) {
+        return String::new();
+    }
+    let (checks, trust, given) = if o.check_host {
+        (
+            "only what the host gives in an argument or a result is checked (`--check-host`)",
+            README_TRUST_CHECKED,
+            "traps where 7 comes in (`--check-host`)",
+        )
+    } else {
+        ("nothing checks it", README_TRUST, "returns 7")
+    };
+    README_RANGES.replace("@checks@", checks).replace("@trust@", trust).replace("@given@", given)
+}
+
+fn readme_rows(o: &LibOptions) -> String {
+    let row = |export: &Exported, range: &Range| {
+        let kind = if range.side == Side::Global { "global " } else { "" };
+        let at = crossing(export, range, "argument ");
+        let kept = kept_by(range, "the host", o.check_host);
+        format!(
+            "| export {kind}{} | {} | {at} | 0..{} ({}) | {kept} |\n",
+            code(&export.name),
+            code(&range.path),
+            range.most,
+            code(&range.ty)
+        )
+    };
+    o.exports.iter().flat_map(|export| export.ranges.iter().map(move |range| row(export, range))).collect()
+}
+
+/// A text as code in a cell of a Markdown table, where a `|` is escaped.
+fn code(text: &str) -> String {
+    let cell = text.replace('|', "\\|");
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let ticks = "`".repeat(longest + 1);
+    let space = if longest > 0 { " " } else { "" };
+    format!("{ticks}{space}{cell}{space}{ticks}")
+}
+
+/// Where a range crosses, with what a wasm argument is called before its
+/// number: `argument 0`, `memory at a0`, `result`, `global g_x`.
+fn crossing(export: &Exported, range: &Range, argument: &str) -> String {
+    let at = |i: &u32| match (&export.held, range.side) {
+        (Held::Global(names), _) => format!("global {}", names[*i as usize]),
+        (Held::Func { .. }, Side::Taken) => format!("{argument}{i}"),
+        (Held::Func { gives, .. }, _) if gives.len() == 1 => "result".to_string(),
+        _ => format!("result {i}"),
+    };
+    let memory = if range.memory { "memory at " } else { "" };
+    format!("{memory}{}", range.at.iter().map(at).collect::<Vec<_>>().join(", "))
+}
+
+/// Who keeps a number in its range: the side that gives it, `host` being
+/// what the other side is called, and both where either may write it.
+/// `--check-host` checks what comes in through an argument.
+fn kept_by(range: &Range, host: &str, check_host: bool) -> String {
+    match range.side {
+        Side::Taken if !range.memory => format!("{host}{}", if check_host { ", checked" } else { "" }),
+        Side::Given if !range.memory => "the program".to_string(),
+        _ => "both".to_string(),
+    }
+}
+
+const README_TRUST: &str = "The program trusts them: a value
+  out of its range gives wrong values or a trap, and can make the program read or write
+  anywhere in its memory (a memory it imports is the host's too).";
+
+const README_TRUST_CHECKED: &str = "Built with `--check-host`, the program checks each argument of an export and each
+  result of an import where it comes in, and traps on a value out of its range (`checked`
+  below). It trusts the rest: a value out of its range gives wrong values or a trap, and can
+  make the program read or write anywhere in its memory (a memory it imports is the host's too).";
+
+const README_RANGES: &str = r#"
+## Ranges
+
+A ranged type, `u32#6`, holds only 0 to 5 (reference 7.2). Where the program and the host
+pass such a value, @checks@: each side keeps its own promises.
+
+- The host keeps in its range each argument of an export, each result of an import, an
+  imported global, and what it writes in an exported global. @trust@
+- The program keeps in its range each result of an export, each argument of an import, and
+  what it writes in a global, as long as the host keeps its own: an export
+  `f(i: u32#6) -> u32#6 => i` given 7 @given@.
+- Both keep what lies in the memory a pointer points to, whichever side gave the pointer, since
+  either may write that memory at any time: it is in range while neither writes it out of range.
+
+Arguments are counted from 0 after the instance (`a0` in the FFI); one in memory is reached
+through the pointer at that argument.
+
+| Export or import | Value | Where | Range | Kept by |
+|---|---|---|---|---|
+@rows@"#;
 
 const README_FFI_FILES: &str = " `@n@-ffi.h` and `@n@-ffi.c` are the same exports as plain functions for an FFI.";
 
@@ -503,7 +606,7 @@ chosen.@ffi-files@
 Compile the C files with the program (`cc -O2 -c @files@`), link with `-lm`
 where the C library keeps its math apart (Linux, Android), and link one copy of the runtime into
 a program.
-@ffi@
+@ffi@@ranges@
 ## From C
 
 ```c
@@ -603,6 +706,9 @@ fn ffi_type(wasm2c: &str) -> Option<&'static str> {
 pub struct FfiExport {
     /// The export's name as `wasm2c` spells it in C (`w2c_<name>_<c>`)
     pub c: String,
+    /// Which of the exported functions it is: the header declares them in
+    /// the order of the module's exports
+    pub nth: usize,
     pub result: String,
     pub params: Vec<String>,
 }
@@ -725,13 +831,18 @@ pub fn ffi_exports(name: &str, header: &str) -> Ffi {
     let inst = instantiate(header);
     let prefix = inst.map_or(name, |(prefix, _)| prefix);
     let mut ffi = Ffi { prefix: prefix.to_string(), imports: inst.is_some_and(|(_, arguments)| arguments.contains(',')), ..Ffi::default() };
+    let mut funcs = 0;
     for at in line_starts(header) {
         let Some((result, c, params)) = declaration(&header[at..], prefix) else { continue };
+        // (a memory or a global is given as its address)
+        let nth = funcs;
+        funcs += !result.ends_with('*') as usize;
         if result == "wasm_rt_memory_t*" {
             ffi.memory.get_or_insert_with(|| c.to_string());
         } else if ffi_type(result).is_some() && params.iter().all(|p| *p != "void" && ffi_type(p).is_some()) {
             ffi.exports.push(FfiExport {
                 c: c.to_string(),
+                nth,
                 result: result.to_string(),
                 params: params.iter().map(|p| p.to_string()).collect(),
             });
@@ -754,8 +865,9 @@ pub struct FfiFiles {
 /// The FFI layer of a module, from the header `wasm2c` wrote for it, or
 /// `None` for a module that takes imports. `threads`: whether the runtime
 /// sets up a thread of its own; an older one is set up on the first thread
-/// only. `check_host`: whether the module checks what its exports are given.
-pub fn ffi_files(name: &str, header: &str, threads: bool, check_host: bool) -> Result<Option<FfiFiles>, LibError> {
+/// only. `exports`: what the program exports. `check_host`: whether the
+/// module checks what its exports are given.
+pub fn ffi_files(name: &str, header: &str, threads: bool, exports: &[Exported], check_host: bool) -> Result<Option<FfiFiles>, LibError> {
     let ffi = ffi_exports(name, header);
     if ffi.imports {
         return Ok(None);
@@ -763,10 +875,44 @@ pub fn ffi_files(name: &str, header: &str, threads: bool, check_host: bool) -> R
     let n = name;
     let upper = n.to_ascii_uppercase();
     let c_type = |t: &str| ffi_type(t).unwrap_or("void");
-    let signature = |e: &FfiExport| {
-        let args: String = e.params.iter().enumerate().map(|(i, p)| format!(", {} a{i}", c_type(p))).collect();
-        format!("{} {n}_{}({n}_ffi* p{args})", c_type(&e.result), e.c)
+    let funcs: Vec<&Exported> = exports.iter().filter(|export| matches!(export.held, Held::Func { .. })).collect();
+    // A number of a brand is a C type of its own name (reference 2.13), a
+    // typedef of the type it is of, which nothing checks.
+    let mut typedefs: Vec<String> = Vec::new();
+    let mut typed = |t: &str, brands: &[Option<String>], i: usize| {
+        let Some(Some(brand)) = brands.get(i) else { return c_type(t).to_string() };
+        let own = format!("{n}_{}", c_name(brand));
+        let typedef = format!("typedef {} {own};\n", c_type(t));
+        if !typedefs.contains(&typedef) {
+            typedefs.push(typedef);
+        }
+        own
     };
+    let mut signature = |e: &FfiExport| {
+        let (takes, gives) = match funcs.get(e.nth).map(|func| &func.held) {
+            Some(Held::Func { takes, gives }) => (&takes[..], &gives[..]),
+            _ => Default::default(),
+        };
+        let result = typed(&e.result, gives, 0);
+        let args: String = e.params.iter().enumerate().map(|(i, p)| format!(", {} a{i}", typed(p, takes, i))).collect();
+        format!("{result} {n}_{}({n}_ffi* p{args})", e.c)
+    };
+    let signatures: Vec<String> = ffi.exports.iter().map(&mut signature).collect();
+    let mut ranges = String::new();
+    for (e, func) in ffi.exports.iter().filter_map(|e| Some((e, funcs.get(e.nth)?))) {
+        // (its own name where C has another; one with the end of a comment
+        // in it is written as `wasm2c` writes it in one)
+        let own = if e.c == func.name { String::new() } else { format!(" (export \"{}\")", func.name.replace("*/", "*\\2F")) };
+        for range in &func.ranges {
+            let at = crossing(func, range, "a");
+            let path = if at == range.path { String::new() } else { format!(" ({})", range.path) };
+            let kept = kept_by(range, "the caller", check_host);
+            ranges += &format!("\n *   {n}_{}{own}: {at}{path} in 0..{} ({}), kept by {kept}", e.c, range.most, range.ty);
+        }
+    }
+    if !ranges.is_empty() {
+        ranges = format!("{}{ranges}", FFI_H_RANGES.replace("@checks@", if check_host { FFI_H_CHECKED } else { FFI_H_TRUSTED }));
+    }
     for e in &ffi.exports {
         // <n>_ffi is the instance's type, and <n>_ffi_<own> its functions
         let own = FFI_OWN.iter().any(|own| e.c == format!("ffi_{own}"));
@@ -775,7 +921,8 @@ pub fn ffi_files(name: &str, header: &str, threads: bool, check_host: bool) -> R
             return error(format!("the export {} has the name of {what} ({n}_{})", e.c, e.c));
         }
     }
-    let declarations: Vec<String> = ffi.exports.iter().map(|e| format!("{upper}_FFI_API {};", signature(e))).collect();
+    let declarations: Vec<String> = signatures.iter().map(|signature| format!("{upper}_FFI_API {signature};")).collect();
+    let declarations = typedefs.concat() + &declarations.join("\n");
     let set_up = if threads {
         "each thread that calls one is set up for the\n * runtime on its first call"
     } else {
@@ -796,12 +943,13 @@ pub fn ffi_files(name: &str, header: &str, threads: bool, check_host: bool) -> R
     let calls: String = ffi
         .exports
         .iter()
-        .map(|e| {
+        .zip(&signatures)
+        .map(|(e, signature)| {
             let void = e.result == "void";
             let passed: String = (0..e.params.len()).map(|i| format!(", a{i}")).collect();
             format!(
                 "\n{} {{\n  ready();\n  if (p->trap != WASM_RT_TRAP_NONE) return{}; /* trapped before: it stays so */\n{}  p->trap = (int32_t)wasm_rt_impl_try();\n  if (p->trap == WASM_RT_TRAP_NONE) {}w2c_{}_{}(&p->m{passed});\n{}}}\n",
-                signature(e),
+                signature,
                 if void { "" } else { " 0" },
                 if void { String::new() } else { format!("  volatile {} r = 0;\n", c_type(&e.result)) },
                 if void { "" } else { "r = " },
@@ -817,7 +965,7 @@ pub fn ffi_files(name: &str, header: &str, threads: bool, check_host: bool) -> R
             .replace("@left-out@", &left_out)
             .replace("@memory-h@", memory_h)
             .replace("@memory-c@", &memory_c)
-            .replace("@declarations@", &declarations.join("\n"))
+            .replace("@declarations@", &declarations)
             .replace("@init-thread@", if threads { FFI_C_INIT_THREAD } else { "  thread_ready = 1;" })
             .replace(
                 "@thread-end@",
@@ -830,6 +978,7 @@ pub fn ffi_files(name: &str, header: &str, threads: bool, check_host: bool) -> R
             .replace("@w@", &ffi.prefix)
             .replace("@N@", &upper)
             .replace("@n@", n)
+            .replace("@ranges@", &ranges)
     };
     Ok(Some(FfiFiles { h: fill(FFI_H), c: fill(FFI_C) }))
 }
@@ -838,6 +987,19 @@ const FFI_H_CHECK_HOST: &str = " --check-host:
  * each value an export is given is checked to be of its type (a u8 at
  * most 255, a bool 0 or 1, a u32#6 below 6), and a call given one that is
  * not traps";
+
+const FFI_H_RANGES: &str = "
+ *
+ * Ranges (reference 7.2): a ranged type, u32#6, holds only 0 to 5, and
+@checks@ The program keeps each result
+ * in its range, as long as the caller kept its own. Both keep what lies in
+ * the memory a pointer points to, since either may write it.";
+
+const FFI_H_TRUSTED: &str = " * nothing checks it. The caller keeps each argument in its range: one out
+ * of its range gives wrong values or a trap.";
+
+const FFI_H_CHECKED: &str = " * the program checks each argument (built with --check-host): one out of
+ * its range traps (checked below).";
 
 const FFI_H_MEMORY: &str = r#"/* The program's memory: pointers and slices it gives are offsets into it.
  * The address can change when the memory grows. */
@@ -854,7 +1016,7 @@ const FFI_H: &str = r#"/* @n@-ffi.h: the program's exports as plain C functions,
  * trapped). The trap stays: every later call of the instance returns 0
  * without running, so checking once after many calls is enough; delete the
  * instance and make a new one to go on. An instance is
- * used by one thread at a time; @set-up@.@left-out@
+ * used by one thread at a time; @set-up@.@left-out@@ranges@
  */
 #ifndef @N@_FFI_H_
 #define @N@_FFI_H_
@@ -1061,12 +1223,13 @@ mod tests {
         assert_eq!(ffi.prefix, "my__lib");
         assert!(!ffi.imports);
         assert_eq!(ffi.memory.as_deref(), Some("memory"));
-        let export = |c: &str, result: &str, params: &[&str]| FfiExport {
+        let export = |nth: usize, c: &str, result: &str, params: &[&str]| FfiExport {
             c: c.to_string(),
+            nth,
             result: result.to_string(),
             params: params.iter().map(|p| p.to_string()).collect(),
         };
-        assert_eq!(ffi.exports, [export("add", "u32", &["u32", "u64"]), export("go", "void", &[])]);
+        assert_eq!(ffi.exports, [export(0, "add", "u32", &["u32", "u64"]), export(1, "go", "void", &[])]);
         assert_eq!(ffi.skipped, ["pair", "ref"]);
         assert_eq!(
             ffi.held,
@@ -1077,12 +1240,12 @@ mod tests {
         );
         let imports = HEADER.replace("instantiate(w2c_my__lib*)", "instantiate(w2c_my__lib*, struct w2c_env*)");
         assert!(ffi_exports("my_lib", &imports).imports);
-        assert!(ffi_files("my_lib", &imports, true, false).unwrap().is_none());
+        assert!(ffi_files("my_lib", &imports, true, &[], false).unwrap().is_none());
     }
 
     #[test]
     fn the_ffi_layer_wraps_each_export() {
-        let files = ffi_files("my_lib", HEADER, true, false).unwrap().unwrap();
+        let files = ffi_files("my_lib", HEADER, true, &[], false).unwrap().unwrap();
         assert!(files.h.contains(
             "MY_LIB_FFI_API uint32_t my_lib_add(my_lib_ffi* p, uint32_t a0, uint64_t a1);\nMY_LIB_FFI_API void my_lib_go(my_lib_ffi* p);\n"
         ));
@@ -1095,12 +1258,44 @@ mod tests {
         assert!(files.c.ends_with(
             "\nvoid my_lib_go(my_lib_ffi* p) {\n  ready();\n  if (p->trap != WASM_RT_TRAP_NONE) return; /* trapped before: it stays so */\n  p->trap = (int32_t)wasm_rt_impl_try();\n  if (p->trap == WASM_RT_TRAP_NONE) w2c_my__lib_go(&p->m);\n}\n"
         ));
-        let old = ffi_files("my_lib", HEADER, false, false).unwrap().unwrap();
+        let old = ffi_files("my_lib", HEADER, false, &[], false).unwrap().unwrap();
         assert!(old.c.contains("#endif\n  thread_ready = 1;\n}\n"));
         let own = HEADER.replace("w2c_my__lib_go(", "w2c_my__lib_ffi_new(");
         assert_eq!(
-            ffi_files("my_lib", &own, true, false).err(),
+            ffi_files("my_lib", &own, true, &[], false).err(),
             Some(LibError("the export ffi_new has the name of a function of the FFI layer (my_lib_ffi_new)".to_string()))
         );
+    }
+
+    /// Two mistakes of the released command.
+    #[test]
+    fn a_name_ends_no_comment_and_a_brand_alone_is_no_range() {
+        let header = "void wasm2c_m_instantiate(w2c_m*);\n\n/* export: 'a*\\2Fb' */\nu32 w2c_m_a0x2A0x2Fb(w2c_m*, u32);\n";
+        let ranged = Range { path: "i".into(), ty: "u32#3".into(), most: 2, side: Side::Taken, at: vec![0], memory: false };
+        let export =
+            Exported { name: "a*/b".into(), held: Held::Func { takes: vec![Some("Id".into())], gives: vec![None] }, ranges: vec![ranged] };
+        let files = ffi_files("m", header, true, std::slice::from_ref(&export), false).unwrap().unwrap();
+        assert!(files.h.contains(
+            " * the memory a pointer points to, since either may write it.\n *   m_a0x2A0x2Fb (export \"a*\\2Fb\"): a0 (i) in 0..2 (u32#3), kept by the caller\n */\n"
+        ));
+        assert!(files.h.contains("\ntypedef uint32_t m_Id;\nM_FFI_API uint32_t m_a0x2A0x2Fb(m_ffi* p, m_Id a0);\n"));
+
+        let wasm2c = Wasm2c { bin: "".into(), version: "".into(), runtime: Vec::new() };
+        let readme = |export: &Exported| {
+            let o = LibOptions {
+                name: "m",
+                out_dir: "",
+                checks: Checks::Auto,
+                wasm2c: &wasm2c,
+                version: "",
+                build: Build::Debug,
+                exports: std::slice::from_ref(export),
+                check_host: false,
+            };
+            readme_text(&o, true).unwrap()
+        };
+        assert!(readme(&export)
+            .contains("|---|---|---|---|---|\n| export `a*/b` | `i` | argument 0 | 0..2 (`u32#3`) | the host |\n\n## From C\n"));
+        assert!(!readme(&Exported { ranges: Vec::new(), ..export }).contains("## Ranges"));
     }
 }
