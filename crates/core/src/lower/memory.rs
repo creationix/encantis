@@ -1202,7 +1202,9 @@ impl FuncLower<'_> {
             };
             // (an element that is repeated is written out for each)
             let at = address.wrapping_add(*offset as i32);
-            self.written_again(value.span, |lower| match slices {
+            // (a row that is no literal is a value of its own, of several)
+            let slice = slices && self.is_slice(value.ty());
+            self.written_again(value.span, |lower| match slice {
                 true => lower.store_element(value, at, end, &mut body),
                 false => lower.store_value(value.ty(), |_| Instr::I32Const(at), 0, value, &mut body),
             });
