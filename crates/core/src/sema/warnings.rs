@@ -7,6 +7,7 @@ use super::check::{Checker, Copied};
 use super::count::Count;
 use super::hir::Builtin;
 use super::names::{Names, Thing};
+use crate::diag::Severity;
 use crate::span::Span;
 use crate::syntax::ast::{self, DeclKind, PatternKind};
 use crate::syntax::lexer::{lex, Tok, P};
@@ -74,7 +75,6 @@ impl<'a> Checker<'a> {
         }
         // (one is where it is declared)
         let uses = |at: u32| uses.get(&at).into_iter().flatten().copied().filter(move |&place| place != at);
-        let by_tests = if self.tests { HashSet::new() } else { self.used_by_tests() };
         let mut unused = Vec::new();
         // (an exported one is in an `export`, and is used outside)
         for decl in &self.ast.decls {
@@ -86,7 +86,7 @@ impl<'a> Checker<'a> {
             };
             // (a name that is declared again is the first one's)
             let own = self.by_name.get(&name.text).is_some_and(|&first| self.symbols[first].2 == name.span.start);
-            if own && !by_tests.contains(name.text.as_str()) && uses(name.span.start).next().is_none() {
+            if own && uses(name.span.start).next().is_none() {
                 unused.push((at, name.text.clone()));
             }
         }
@@ -95,8 +95,13 @@ impl<'a> Checker<'a> {
                 unused.push((at, name.clone()));
             }
         }
-        for (at, name) in unused {
-            self.warn(at, format!("'{name}' is never used"));
+        if !unused.is_empty() {
+            let written = self.written_unseen(names);
+            for (at, name) in unused {
+                if !written.contains(name.as_str()) {
+                    self.warn(at, format!("'{name}' is never used"));
+                }
+            }
         }
         // A copy that is written in part, and never read: what is written is
         // lost, and was nearly always meant for the place in memory
@@ -109,24 +114,30 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The names that the tests write, where a build leaves the tests out
-    /// and does not look at them. (It is read off the tokens: a test's own
+    /// The names that are written where nothing was looked at: in the tests,
+    /// where a build leaves them out, and beside an error in what is refused.
+    /// (They are read off the tokens, so what they name is not known: a
     /// variable of a name is a use of the name, too.)
-    fn used_by_tests(&self) -> HashSet<&'a str> {
+    fn written_unseen(&self, names: &Names) -> HashSet<&'a str> {
         let source = self.source;
-        let mut used = HashSet::new();
-        for test in self.ast.decls.iter().filter(|decl| matches!(decl.kind, DeclKind::Test(_))) {
-            let text = test.span.text(source);
+        let refused = self.diagnostics.iter().any(|d| d.severity == Severity::Error);
+        let tests = self.ast.decls.iter().filter(|decl| !self.tests && matches!(decl.kind, DeclKind::Test(_)));
+        let unseen: Vec<Span> = if refused { vec![Span::new(0, source.len() as u32)] } else { tests.map(|decl| decl.span).collect() };
+        let known: HashSet<u32> = names.all.iter().map(|name| name.at.start).collect();
+        let mut written = HashSet::new();
+        for part in unseen {
+            let text = part.text(source);
             let tokens = lex(text);
             for (i, token) in tokens.iter().enumerate().filter(|(_, token)| token.kind == Tok::Ident) {
                 // (the name of a field is none of these, but where it is
                 // called: `x.f(a)` may be `f(x, a)`)
                 let is = |at: usize, p: P| tokens.get(at).is_some_and(|token| token.kind == Tok::P(p));
-                if i == 0 || !is(i - 1, P::Dot) || is(i + 1, P::LParen) {
-                    used.insert(token.span.text(text));
+                let field = i > 0 && is(i - 1, P::Dot) && !is(i + 1, P::LParen);
+                if !field && !known.contains(&(part.start + token.span.start)) {
+                    written.insert(token.span.text(text));
                 }
             }
         }
-        used
+        written
     }
 }

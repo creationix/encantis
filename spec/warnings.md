@@ -378,4 +378,35 @@ export func clear(comptime T: type, ps: *mut [4](T, T), v: T) {
 's' is a copy of ps[0], and what is written to it is never read: to change it in memory, write let s = &ps[0]
 ```
 
+## A warning beside an error
+
+The command line prints no warning where there is an error; an editor shows both. A name in what is refused is a use of it all the same.
+
+```ents known-bug=#976
+func helper() -> u32 => 1
+export func f() -> u32 => missing(helper())
+```
+
+```errors
+unknown identifier 'missing'
+```
+
+```warnings
+```
+
+One that is written nowhere else is unused.
+
+```ents
+func spare() -> u32 => 1
+export func f() -> u32 => missing()
+```
+
+```errors
+unknown identifier 'missing'
+```
+
+```warnings
+'spare' is never used
+```
+
 <!-- spec:end -->

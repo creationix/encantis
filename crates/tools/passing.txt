@@ -5841,6 +5841,8 @@ spec/warnings.md 95796dc59b4a9060
 spec/warnings.md a1d5cc11c3bf2f81
 spec/warnings.md b95422575d152ebd
 spec/warnings.md cbfd997798a73100
+spec/warnings.md cde8dd5a6f52f822
+spec/warnings.md d10f336d238b3b62
 spec/warnings.md d26805b01b659725
 spec/warnings.md e5f47fa6d095801d
 spec/warnings.md fec456d192edbb79
