@@ -97,7 +97,7 @@ export "_start" func main() {
 }
 ```
 
-`&["Hello, ", name, "!\n"]` is a list of byte ranges laid out in memory: `"Hello, "`, `name` and `"!\n"`, which is exactly the list `fd_write` writes in one call. The library's `io` module wraps this up, along with reading and command-line arguments.
+`&["Hello, ", name, "!\n"]` is a list of byte ranges laid out in memory: `"Hello, "`, `name` and `"!\n"`, which is exactly the list `fd_write` writes in one call. The library's `io` module wraps this up, along with reading.
 
 ## Native apps
 

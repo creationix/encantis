@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use super::check::{Assigned, Binding, Checker, Frame, FuncInfo, Named, NestedName, Scope, Takes};
+use super::check::{Assigned, Binding, Checker, Frame, FuncInfo, Named, NestedName, Scope, Symbol, Takes};
 use super::consts::LitSet;
 use super::flow::{Flow, Registers};
 use super::hints::{Cause, Hints};
@@ -406,7 +406,7 @@ impl<'a> Checker<'a> {
         }
         self.captured(theirs, local);
         self.cx.captures.push(hir::Capture { outer: theirs, local, written: false });
-        let bound = Binding { name: name.clone(), local, at: declared, loop_var, param, def: None, first: None };
+        let bound = Binding { name: name.clone(), local, at: declared, loop_var, param, own: None, first: None };
         if hidden {
             self.scopes[0].behind.push(bound);
         } else {
@@ -554,7 +554,8 @@ impl<'a> Checker<'a> {
     pub fn taken(&self, name: &str) -> Option<(&'static str, Option<u32>)> {
         match self.scoped(name) {
             Some((Named::Func(_), _, at)) => return Some(("a nested function in scope", Some(at))),
-            Some((Named::Def(_), _, at)) => return Some(("a def", Some(at))),
+            Some((Named::Own(Symbol::Data(_)), _, at)) => return Some(("a data block", Some(at))),
+            Some((Named::Own(_), _, at)) => return Some(("a def", Some(at))),
             // (a group's variable is none that can be used)
             Some((Named::Local { .. }, level, _)) if level > 0 && self.outer[self.outer.len() - level].cx.group => {}
             Some((Named::Local { loop_var, param, .. }, _, at)) => {
@@ -897,7 +898,7 @@ impl<'a> Checker<'a> {
             self.assign(local);
             if let Some(name) = name {
                 let binding =
-                    Binding { name: name.text.clone(), local, at: name.span.start, loop_var: false, param: true, def: None, first: None };
+                    Binding { name: name.text.clone(), local, at: name.span.start, loop_var: false, param: true, own: None, first: None };
                 self.bind_in_body(binding);
             }
         }
@@ -922,7 +923,7 @@ impl<'a> Checker<'a> {
             if f.sig.params.iter().any(|p| matches!(&p.kind, ParamKind::Value { name: Some(n), .. } if n.text == name.text)) {
                 self.assign(local);
             }
-            self.bind_in_body(Binding { name: name.text.clone(), local, at, loop_var: false, param: false, def: None, first: None });
+            self.bind_in_body(Binding { name: name.text.clone(), local, at, loop_var: false, param: false, own: None, first: None });
             self.cx.results.push(local);
         }
         self.flow.push(Vec::new());

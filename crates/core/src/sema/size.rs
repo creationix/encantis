@@ -136,7 +136,7 @@ impl<'a> Checker<'a> {
         let def = match &self.ast.expr(id).kind {
             ast::ExprKind::Ident(name) if self.lookup_nested(&name.text).is_none() => {
                 let named = match self.scoped(&name.text) {
-                    Some((super::check::Named::Def(id), ..)) => Some(id),
+                    Some((super::check::Named::Own(super::check::Symbol::Def(id)), ..)) => Some(id),
                     Some(_) => None,
                     None => match self.visible_symbol(&name.text) {
                         Some(super::check::Symbol::Def(id)) => Some(id),

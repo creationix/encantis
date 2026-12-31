@@ -20,8 +20,9 @@ use std::collections::{HashMap, HashSet};
 use super::check::{Assigned, Binding, Checker, Named, Scope, Symbol, TypeState};
 use super::consts::Const;
 use super::hir::{Expr, ExprKind, Init, LocalId, Place, Stmt, Ty};
-use super::types::{Field, TyId, TyKind, ValType, Variant};
+use super::types::{Field, Fields, TyId, TyKind, Variant};
 use super::values::{is_place, spoken, spoken_with, Given, GivenValue};
+use super::worked::Worked;
 use crate::span::Span;
 use crate::syntax::ast::{self, BinOp, Cond, ExprId, LetPatternElem, LetPatternKind};
 
@@ -98,7 +99,7 @@ impl<'a> Checker<'a> {
                 refused |= ty == TyId::ERROR;
                 fields.push(Field { name: field.name.as_ref().map(|n| n.text.clone()), ty });
             }
-            let payload = if fields.is_empty() || refused { None } else { Some(self.program.types.tuple(fields)) };
+            let payload = if fields.is_empty() || refused { None } else { Some(self.program.types.tuple(Fields::packed(fields))) };
             variants.push(Variant { name: variant.name.text.clone(), payload });
         }
         // A payload's fields are a struct's: each name once. (The enum is
@@ -231,9 +232,9 @@ impl<'a> Checker<'a> {
         for (value, (own, slot)) in payload.into_iter().zip(&registers) {
             out.push(match value {
                 Init::Const(value) => Init::Const(super::consts::in_slot(&value, *own, *slot)),
-                // (an address is an unsigned number of 32 bits)
-                Init::Address(id, more) if *slot == ValType::I64 => Init::Wide(id, more, false),
-                value => value,
+                value if own == slot => value,
+                Init::Address(id, more) => Init::Worked(Worked::Slot(Box::new(Worked::Address(id, more)), *own, *slot)),
+                Init::Worked(worked) => Init::Worked(Worked::Slot(Box::new(worked), *own, *slot)),
             });
         }
         for slot in &slots[registers.len().min(slots.len())..] {
@@ -656,7 +657,7 @@ impl<'a> Checker<'a> {
         let variable = &mut self.locals[local.0 as usize];
         (variable.bound, variable.plain_if_one) = (true, true);
         let first = self.taken(&name.text).filter(|(kind, _)| *kind != "a function of the module");
-        let binding = Binding { name: name.text.clone(), local, at: name.span.start, loop_var: false, param: false, def: None, first };
+        let binding = Binding { name: name.text.clone(), local, at: name.span.start, loop_var: false, param: false, own: None, first };
         let scope = self.scopes.last_mut().expect("the scope of the branch");
         // (a def's name is its value wherever it is read)
         if matches!(first, Some(("a def", _))) {

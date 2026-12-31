@@ -27,7 +27,7 @@ func reading_order(a: Cell, b: Cell) -> bool => if a.y != b.y { a.y < b.y } else
 
 // The cell of step i of a walk that goes one column right and one row down
 // at each step, wrapping at the edges: in 15 steps it reaches every cell.
-func step(i: u32) -> Cell => Cell((i % columns) as i32, (i % rows) as i32)
+func step(i: u32) -> Cell => Cell(i % columns, i % rows)
 
 // How many distinct cells a walk of n steps visits
 export func visited(n: u32) -> u32 {

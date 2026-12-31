@@ -2037,6 +2037,46 @@ global initializer must be a compile-time constant
 global initializer must be a compile-time constant
 ```
 
+Nor is it one of data, whose values are known when the program is laid out. A number, an address or a range of data cast to its brand is.
+
+```ents
+type Pair = brand (a: u8, b: u16)
+type Row = brand [2]u16
+enum Color { Red, Green }
+type Shade = brand Color
+data a: *Pair = (1:u8, 2:u16) as Pair
+data b = [(1:u8, 2:u16) as Pair, ((3:u8, 4:u16) as Pair)]
+data c: *(n: u8, row: Row) = (1, [1:u16, 2] as Row)
+data d: *[1]Shade = [Red as Shade]
+```
+
+```errors
+data 'a' is laid out at compile time: its values must be constants
+data 'b' is laid out at compile time: its values must be constants
+data 'b' is laid out at compile time: its values must be constants
+data 'c' is laid out at compile time: its values must be constants
+data 'd' is laid out at compile time: its values must be constants
+```
+
+```ents
+type Pair = brand (a: u8, b: u16)
+type Hz = brand u16
+type Name = brand []u8
+data bytes = [1:u8, 2, 3]
+data a: *Pair = (1, 2)
+data b = (440:u16) as Hz
+data c = [bytes[1..] as Name, "ab" as Name]
+func f() -> *[2]Pair => &[(1:u8, 2:u16) as Pair, (3, 4)]
+
+test "a brand in data" {
+  let p = a.* as (a: u8, b: u16)
+  assert p.a == 1 && p.b == 2 && b.* == 440
+  assert (c[0] as []u8).len == 2 && (c[1] as []u8) == "ab"[..]
+  let q = f()[0] as (a: u8, b: u16)
+  assert q.a == 1 && q.b == 2
+}
+```
+
 A cast that is refused has its error, and the global says nothing more of it. One whose operand is refused is still a cast.
 
 ```ents

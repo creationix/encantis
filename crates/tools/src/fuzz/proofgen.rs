@@ -1716,7 +1716,14 @@ impl Gen<'_> {
 
     fn module(&mut self) {
         self.out.push_str(MARK);
-        self.out.push_str(PRELUDE);
+        // (some of the structs that lie in memory are laid out as C does)
+        let mut prelude = PRELUDE.to_string();
+        for fields in ["(at: u32)", "(a: u32, b: u32)", "(p: *[2]u32, k: u32)"] {
+            if self.rng.chance(20) {
+                prelude = prelude.replace(&format!("= {fields}"), &format!("= extern {fields}"));
+            }
+        }
+        self.out.push_str(&prelude);
         let funcs = 1 + usize::from(self.rng.chance(30));
         for f in 0..funcs {
             self.out.push_str(&format!(

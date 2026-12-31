@@ -163,10 +163,7 @@ pub fn lower(program: &Program, tests: bool, proofs: bool) -> Result<Module, Vec
             let init = match value {
                 hir::Init::Const(value) => constant_of(value, *ty),
                 hir::Init::Address(data, more) => Instr::I32Const(layout.addresses[data.0 as usize].wrapping_add(*more) as i32),
-                hir::Init::Wide(data, more, signed) => {
-                    let address = layout.addresses[data.0 as usize].wrapping_add(*more);
-                    Instr::I64Const(if *signed { i64::from(address as i32) } else { i64::from(address) })
-                }
+                hir::Init::Worked(worked) => constant_of(&worked.number(&|data| layout.addresses[data.0 as usize]), *ty),
             };
             module.globals.push(Global { name, ty: *ty, mutable: true, init });
         }
@@ -576,7 +573,8 @@ struct FuncLower<'a> {
     known: Known<'a>,
     /// How many counts of loops are kept in locals so far
     counts: u32,
-    /// Where the first array literal with an element that is computed ends
+    /// Where the first array literal with an element that is computed ends:
+    /// at its last character, which is still in the value it is or is in
     slot_at: Option<u32>,
     /// In a body put in at a call: the block a `return` leaves
     exit: Option<Exit>,
@@ -1575,7 +1573,7 @@ impl<'a> FuncLower<'a> {
     /// slices are held in (`store_element`).
     fn array_written(&mut self, e: &Expr, elements: &[Expr]) {
         if self.slot_at.is_none() && self.program.types.is_array(e.ty()) && elements.iter().any(|e| self.computed(e)) {
-            self.slot_at = Some(e.span.end);
+            self.slot_at = Some(e.span.end.saturating_sub(1));
         }
     }
 
@@ -1942,6 +1940,11 @@ impl<'a> FuncLower<'a> {
                 } else {
                     self.count_loop(*var, count, body, *breaks, *count_continues, out);
                 }
+            }
+            Stmt::Each { of_breaks: true, .. } => {
+                let mut inner = Vec::new();
+                self.each_loop(stmt, &mut inner);
+                out.push(Instr::Block { label: "break".into(), result: Vec::new(), body: inner });
             }
             Stmt::Each { .. } => self.each_loop(stmt, out),
             Stmt::Defer(call) => self.deferred.last_mut().expect("a statement is in a block").push(call.clone()),
@@ -2933,8 +2936,20 @@ impl<'a> FuncLower<'a> {
                 let op = if signed { pick(Op::I32ShrS, Op::I64ShrS) } else { pick(Op::I32ShrU, Op::I64ShrU) };
                 (Instr::op2(op, self.kept(a), self.count(b, wide)), true)
             }
-            BinOp::Rotl => (Instr::op2(pick(Op::I32Rotl, Op::I64Rotl), self.kept(a), self.count(b, wide)), true),
-            BinOp::Rotr => (Instr::op2(pick(Op::I32Rotr, Op::I64Rotr), self.kept(a), self.count(b, wide)), true),
+            BinOp::Rotl | BinOp::Rotr => {
+                let turn = if op == BinOp::Rotl { pick(Op::I32Rotl, Op::I64Rotl) } else { pick(Op::I32Rotr, Op::I64Rotr) };
+                let mut value = self.kept(a);
+                if let Some((bits @ (8 | 16), _)) = self.program.types.int(ty) {
+                    // The instruction turns the whole register: the value is
+                    // repeated all through it, and each copy turns in place
+                    let (ones, copies) = if bits == 8 { (0xff, 0x0101_0101) } else { (0xffff, 0x0001_0001) };
+                    if signed {
+                        value = Instr::op2(Op::I32And, value, Instr::I32Const(ones));
+                    }
+                    value = Instr::op2(Op::I32Mul, value, Instr::I32Const(copies));
+                }
+                (Instr::op2(turn, value, self.count(b, wide)), !is_narrow)
+            }
             _ => unreachable!("not an arithmetic operator"),
         }
     }

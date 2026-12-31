@@ -2636,8 +2636,11 @@ mod tests {
         assert!(parse("func f() { let x = [,] }").is_ok());
         assert!(parse("func Point -> Point => p").is_ok());
         assert!(parse("import \"./m\" \"Map\" func Map").is_ok());
-        // mut before a value in parentheses, a mut, or a def that is a literal
-        assert!(parse("def k = 5\nfunc g(a: u8) -> u8 => mut (a) + mut mut [1] + mut k").is_ok());
+        // mut before a value in parentheses, or a def that is a literal
+        assert!(parse("def k = 5\nfunc g(a: u8) -> u8 => mut (a) + mut k").is_ok());
+        let second = "mut goes before a literal (an array, a string or a tuple), not before mut";
+        assert_eq!(says("data d = mut mut [1]"), (1, 10, format!("{second} [1]")));
+        assert_eq!(says("def k = 5\ndata d = mut mut k"), (2, 10, format!("{second} k")));
         assert_eq!(
             says("def k = g()\nfunc g() -> u8 => mut k").2,
             "mut goes before a literal (an array, a string or a tuple), not before k"

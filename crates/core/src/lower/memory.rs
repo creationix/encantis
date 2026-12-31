@@ -822,7 +822,7 @@ impl FuncLower<'_> {
     /// terminated array's tests each element before its pass. With an
     /// index, the loop is the count loop over it, and no pointer is stepped.
     pub(super) fn each_loop(&mut self, stmt: &Stmt, out: &mut Vec<Instr>) {
-        let Stmt::Each { var, index, of, elem, address, body, breaks, at: named, body_at: at } = stmt else { return };
+        let Stmt::Each { var, index, of, of_continues, elem, address, body, breaks, at: named, body_at: at, .. } = stmt else { return };
         let (var, index, elem, address, breaks, named, at) = (*var, *index, *elem, *address, *breaks, *named, *at);
         let types = &self.program.types;
         let stride = types.size(elem) as u32;
@@ -836,7 +836,6 @@ impl FuncLower<'_> {
         // The body is written before what is looped over
         self.frames.push(Frame { break_label: "break".into(), continue_label: Some("continue".into()), blocks: self.deferred.len() });
         let pass = self.block(body);
-        self.frames.pop();
         // A range that has a start, and whose end is no count from it, is
         // walked by the index of its elements in what it is a range of,
         // from the start until the end; and so is a variable that holds
@@ -847,8 +846,14 @@ impl FuncLower<'_> {
         };
         let mut elements = match known {
             Some((range, tested)) => Elements { setup: Vec::new(), pair: Vec::new(), range: Some(range), tested },
+            // (a continue in it computes it again)
+            None if *of_continues => {
+                let again = Instr::Loop { label: "continue".into(), result: self.types_of(of.ty()), body: self.values(of) };
+                Elements { setup: Vec::new(), pair: vec![again], range: None, tested: false }
+            }
             None => self.elements_of(of),
         };
+        self.frames.pop();
         let walked = elements.range.take().filter(|range| range.walks() && stride > 0);
         let tested = elements.tested;
         let iter = if walked.is_some() { Vec::new() } else { elements.pair() };
@@ -1131,7 +1136,7 @@ impl FuncLower<'_> {
             });
         }
         if self.slot_at.is_none() && !stores.is_empty() && array {
-            self.slot_at = Some(end);
+            self.slot_at = Some(end.saturating_sub(1));
         }
         body.push(Instr::I32Const(address));
         Instr::Seq(1, body)
@@ -1148,7 +1153,7 @@ impl FuncLower<'_> {
         } else {
             // (the address is stored where it is, once the length is out of
             // its way: in one local for all that a function stores)
-            let len = self.named_local("__slot_len".into(), ValType::I32, self.slot_at.unwrap_or(end));
+            let len = self.named_local("__slot_len".into(), ValType::I32, self.slot_at.unwrap_or(end.saturating_sub(1)));
             out.push(Instr::I32Const(at));
             out.extend(values);
             out.extend([Instr::LocalTake(len), Instr::Mem(MemOp::I32Store, 0, Vec::new())]);

@@ -374,12 +374,12 @@ export func to64(x: u64) -> u64 => narrow(u64, x)
 
 ### `asbits` and `within`
 
-`asbits` reads a float's bits as an integer of the same width, or back: one `reinterpret`. `within` truncates a float to a 32- or 64-bit integer and saturates instead of trapping: one `trunc_sat`. wasm has no saturating conversion to 8 or 16 bits, so `x within u8` is an error. Saturate to 32 bits, then clamp with `min`, and the `as` after it is a free view:
+`asbits` reads a float's bits as an integer of the same width, or back: one `reinterpret`. `within` truncates a float to a 32- or 64-bit integer and saturates instead of trapping: one `trunc_sat`. wasm has no saturating conversion to 8 or 16 bits, so `x within u8` is an error. Saturate to 32 bits, then clamp with `min`, whose result is known to be at most 255 and fits the `u8`:
 
 ```ents
 export func bits(f: f64, u: u32) -> (u64, f32) => (f asbits u64, u asbits f32)
 export func saturate(f: f64, g: f32) -> (i32, u64) => (f within i32, g within u64)
-export func byte(x: f64) -> u8 => min(x within u32, 255) as u8
+export func byte(x: f64) -> u8 => min(x within u32, 255)
 
 test "within saturates" {
   assert byte(300.0) == 255

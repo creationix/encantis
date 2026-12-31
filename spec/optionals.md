@@ -1380,6 +1380,46 @@ cannot use '+=' on ?[]u8: it may be none — resolve it with 'if let' or '??' fi
 '+=' cannot be applied to ?[]u8 and int(1)
 ```
 
+## None as data
+
+`none` is the value of data that is an optional, as of any place of one, and what is worked out from the address of data is one too (9.0). `none` by itself is no value laid out, and has no address.
+
+```ents
+data t = [1:u32, 2]
+data a: *mut ?*u8 = mut none
+data b: *?[]u8 = none
+data c: *mut [2]?*u32 = mut [((t as u32) * 1) as *u32, none]
+global d: ?*u32 = (((t as u32) + 7) & ~3:u32) as *u32
+
+test "none laid out" {
+  assert a.* == none && b.* == none && c[1] == none
+  if let p = c[0] { assert p.* == 1 } else { assert false }
+  if let p = d { assert p.* == 2 } else { assert false }
+  a.* = (t as u32) as *u8
+  assert a.* != none
+}
+```
+
+```ents
+data a: *mut u8 = mut none
+data b: *[2]?*u8 = none
+data c: []mut ?*u8 = mut none
+data d = none
+func e() -> *?*u8 => &none
+func f() -> *mut ?*u8 => mut none
+global g: ?*mut u8 = mut none
+```
+
+```errors
+cannot assign none to u8: only an optional (?*T, ?[]T) has a none
+cannot assign none to [2]?*u8: only an optional (?*T, ?[]T) has a none
+cannot assign none to []mut ?*u8: only an optional (?*T, ?[]T) has a none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none has no address: & takes a literal laid out in memory, a value in memory or an element
+`mut none` would be a writable cell, which only `data` declares: declare `data name: *mut ?*u8 = mut none` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut none` would be a writable cell, which only `data` declares: declare `data name: *mut u8 = mut none` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+```
+
 ## What was refused still has its type
 
 An element at an index that is out of range, and a range that does not fit, are of the types they would be, and so is a part of one. What is wrong with their use is said too.

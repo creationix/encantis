@@ -965,7 +965,6 @@ fn no_data_holds_its_own_address() {
         "data d: *[1]*mut *mut [1]u8 = [mut [5]]\n",
         "data d: *(e: **mut [1]u8) = (e: mut [5])\n",
         "data d: *(e: *mut []u8) = (e: mut [5])\n",
-        "data d: *(e: *mut *mut [1]u8) = (e: mut mut [5])\n",
         "data d: *(e: *mut *(u8, u8)) = (e: mut (1, 2))\n",
         "data d: *mut *mut [1]u8 = mut [5]\n",
         "data d: *(e: **[1]u8) = (e: &[5])\n",

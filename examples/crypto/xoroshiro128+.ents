@@ -19,17 +19,17 @@ data jump_poly = [0xdf900294d8f554a5:u64, 0x170865df4b3201fc]
 // The long-jump polynomial for 2^96 steps ahead
 data long_jump_poly = [0xd2a98b26625eee7b:u64, 0xdddf9b1090aa7ac1]
 
+// The state after s, with the constants a = 24, b = 16 and c = 37
+inline func step(s: [2]u64) -> [2]u64 {
+  let mixed = s[0] ^ s[1]
+  return [(s[0] <<< 24) ^ mixed ^ (mixed << 16), mixed <<< 37]
+}
+
 // Returns the next number, and steps the state on in place
 export func next(state: *mut [2]u64) -> u64 {
-  let s0 = state[0]
-  let s1 = state[1]
-
-  let result = s0 + s1
-
-  s1 ^= s0
-  state[0] = (s0 <<< 24) ^ s1 ^ (s1 << 16)     // a=24, b=16
-  state[1] = s1 <<< 37                          // c=37
-  return result
+  let s = state.*
+  state.* = step(s)
+  return s[0] + s[1]
 }
 
 // The next number as a double in [0, 1), from its upper 52 bits, as the
@@ -42,26 +42,21 @@ export func next_double(state: *mut [2]u64) -> f64 {
 
 // Moves state on by the jump polynomial poly, its words in order and each
 // word's bits from the lowest: at each set bit the state is XORed into the
-// sum, and at every bit the state steps as next steps it. The state is held
-// in registers meanwhile, and the sum stored in its place at the end.
+// sum, and at every bit the state steps. The state is held in registers
+// meanwhile, and the sum stored in its place at the end.
 func jump_by(state: *mut [2]u64, poly: *[2]u64) {
-  let s0 = state[0]
-  let s1 = state[1]
-  let t0: u64 = 0
-  let t1: u64 = 0
+  let s = state.*
+  let sum: [2]u64 = [0, 0]
   for word in poly {
     for b in 64 {
       if word & (1:u64 << b) != 0 {
-        t0 ^= s0
-        t1 ^= s1
+        sum[0] ^= s[0]
+        sum[1] ^= s[1]
       }
-      s1 ^= s0
-      s0 = (s0 <<< 24) ^ s1 ^ (s1 << 16)
-      s1 <<<= 37
+      s = step(s)
     }
   }
-  state[0] = t0
-  state[1] = t1
+  state.* = sum
 }
 
 // Jump function - equivalent to 2^64 calls to next()

@@ -24,6 +24,7 @@ use super::expr::{edit_distance, Taken};
 use super::hir::{Block, Conversion, DataId, Expr, ExprKind, Place, Stmt, Taker, Target, Ty};
 use super::memory::Open;
 use super::types::{Field, Fields, TyId, TyKind, Variant, MAX_PARTS};
+use super::worked::Worked;
 use super::writes::Again;
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId, PatternElem, PatternKind, TypeKind};
@@ -252,7 +253,10 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let of = match decl {
-                TypeSource::Type(decl) => self.resolve_type(decl.ty),
+                TypeSource::Type(decl) => match &self.ast.ty(decl.ty).kind {
+                    TypeKind::Composite(fields) if decl.extern_layout => self.extern_type(fields, self.ast.ty(decl.ty).span),
+                    _ => self.resolve_type(decl.ty),
+                },
                 TypeSource::Enum(decl) => self.enum_type(decl),
             };
             // (said while its type was resolved: it names itself)
@@ -506,8 +510,7 @@ impl<'a> Checker<'a> {
     /// `[N]T`: the length is a constant.
     pub fn array_type(&mut self, len: &ast::ArrayLen, mutable: bool, of: ast::TypeId, span: Span) -> TyId {
         let ast::ArrayLen::Expr(len) = len else {
-            self.unsupported(span, "an array that a zero ends");
-            return TyId::ERROR;
+            return self.terminated_type(of, span);
         };
         let written = *len;
         let at = self.ast.expr(written).span.start;
@@ -764,6 +767,9 @@ impl<'a> Checker<'a> {
         // there; in a `data`, a part written `mut` is a cell. It may
         // compute parts of its own, as the literal around it does.)
         if self.types().takes_pointer(layout) {
+            if let Some(cell) = self.cell_outside(id, Some((layout, ""))) {
+                return cell;
+            }
             let around = self.laid_in.take();
             let laid = self.literal_to(id, layout, "");
             self.laid_in = around;
@@ -920,7 +926,7 @@ impl<'a> Checker<'a> {
             self.parts_alone(parts, met);
             return Expr::error(span);
         }
-        let ty = self.program.types.tuple(fields);
+        let ty = self.program.types.tuple(Fields::packed(fields));
         // (a struct type that takes the literal says so, after what it
         // says of the number of fields and of each of them)
         if let Some((at, name)) = twice.filter(|_| wanted.is_none()) {
@@ -1046,7 +1052,6 @@ impl<'a> Checker<'a> {
             TyKind::Array { elem, .. } => Some(*elem),
             _ => None,
         });
-        let cast_runs = self.cast_runs;
         // (the members of a set: what one lays out waits for what the set
         // is given to, also where the place decides what they agree on)
         self.agreeing += 1;
@@ -1081,7 +1086,7 @@ impl<'a> Checker<'a> {
         let Some(mut elem) = elem else {
             // (an array that is refused has its error: a global asks
             // nothing more of what it holds)
-            self.cast_runs = cast_runs;
+            self.casts.retain(|cast| cast.start < span.start || span.end < cast.end);
             return Expr::error(span);
         };
         let constants = self.types().untyped(elem);
@@ -1836,16 +1841,6 @@ impl<'a> Checker<'a> {
                 out.push(super::hir::Init::Address(id, more));
                 true
             }
-            // (and so is one made a number of 64 bits)
-            ExprKind::Convert(_, inner)
-                if matches!(e.ty, Ty::Is(ty) if self.types().int(ty).is_some_and(|(bits, _)| bits == 64))
-                    && self.static_address(inner).is_some() =>
-            {
-                let Some((id, more)) = self.static_address(inner) else { return false };
-                let signed = matches!(inner.ty, Ty::Is(ty) if self.types().int(ty).is_some_and(|(_, signed)| signed));
-                out.push(super::hir::Init::Wide(id, more, signed));
-                true
-            }
             // (and so is a none, written or of data)
             _ if self.static_none(e) => {
                 let zero = super::hir::Init::Const(Const::Int(num_bigint::BigInt::from(0)));
@@ -1861,9 +1856,13 @@ impl<'a> Checker<'a> {
                 }
                 None => false,
             },
-            _ => match self.constant_value(e) {
-                Some(c) => {
+            _ => match self.worked(e) {
+                Some(Worked::Number(c)) => {
                     out.push(super::hir::Init::Const(c));
+                    true
+                }
+                Some(worked) => {
+                    out.push(super::hir::Init::Worked(worked));
                     true
                 }
                 None => false,
@@ -1982,6 +1981,20 @@ impl<'a> Checker<'a> {
         true
     }
 
+    /// A value that passes for one of the type, as one of it. The two are
+    /// the same registers, but may lie apart in memory (an extern struct and
+    /// the packed one of its fields): what is read from there is read as it
+    /// lies, and is a value of the type from there on.
+    pub(super) fn passed(&self, mut value: Expr, want: TyId) -> Expr {
+        let made = matches!(value.kind, ExprKind::Tuple { .. } | ExprKind::Repeat(..) | ExprKind::Call(..) | ExprKind::Convert(..));
+        let alike = matches!(value.ty, Ty::Is(have) if self.types().lies_as(have, want));
+        if alike || made || in_variable(&value) {
+            value.ty = is(want);
+            return value;
+        }
+        Expr { span: value.span, ty: is(want), kind: ExprKind::Convert(Conversion::Widen, Box::new(value)) }
+    }
+
     /// Whether a value would be of the type if its parts were widened: the
     /// same names, each part of the same type or one that widens to it.
     fn widens_by_parts(&self, have: TyId, want: TyId) -> bool {
@@ -2037,8 +2050,7 @@ impl<'a> Checker<'a> {
             };
         }
         if !other && (self.types().same(have, want) || (!self.types().literal(have) && self.passes(have, want))) {
-            value.ty = is(want);
-            return value;
+            return self.passed(value, want);
         }
         // So does each branch of an `if`, a brand's too: that is refused
         // where the branch gives its value, and any other where it starts.
@@ -3792,8 +3804,8 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Tuple(args)
                 if args.iter().all(|arg| arg.name.is_none()) && elems.iter().all(|e| matches!(e, PatternElem::Positional(_))) =>
             {
-                let fields: Vec<_> = args.iter().map(|_| Field { name: None, ty: TyId::ERROR }).collect();
-                self.program.types.tuple(fields)
+                let fields = args.iter().map(|_| Field { name: None, ty: TyId::ERROR }).collect();
+                self.program.types.tuple(Fields::packed(fields))
             }
             _ => TyId::ERROR,
         }
@@ -3963,7 +3975,7 @@ impl<'a> Checker<'a> {
         }
         // By position: the value's fields fill the results in order,
         // whatever they are called
-        let fields: Fields = self.types().fields(result).unwrap_or_default().clone();
+        let Some(fields) = self.types().fields(result).cloned() else { return self.coerce(value, result, "") };
         let own: Option<Vec<Field>> = match &value.ty {
             Ty::Is(have) => self.types().fields(*have).filter(|own| own.len() == fields.len()).map(|fields| fields.to_vec()),
             Ty::Lit(_) => None,

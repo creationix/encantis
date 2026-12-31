@@ -75,6 +75,9 @@ enum AskedOf {
     Global(GlobalId),
 }
 
+/// Why `none` is refused for a type.
+pub(super) const NONE_OF_OPTIONALS: &str = ": only an optional (?*T, ?[]T) has a none";
+
 impl<'a> Checker<'a> {
     /// Where an expression is the literal `none`, in parentheses or not.
     pub fn written_none(&self, mut e: ExprId) -> Option<u32> {
@@ -161,7 +164,7 @@ impl<'a> Checker<'a> {
         // (a place of a refused type has said what is wrong with it)
         if want != TyId::ERROR {
             let to = self.show(want);
-            self.error(at, format!("{prefix}cannot assign none to {to}: only an optional (?*T, ?[]T) has a none"));
+            self.error(at, format!("{prefix}cannot assign none to {to}{NONE_OF_OPTIONALS}"));
         }
         Expr::error(span)
     }
