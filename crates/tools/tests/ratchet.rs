@@ -87,7 +87,7 @@ fn no_text_panics() {
         }
         for text in texts {
             for tests in [false, true] {
-                let compiled = encantis_core::compile(&text, encantis_core::Options { tests });
+                let compiled = encantis_core::compile(&text, encantis_core::Options { tests, ..Default::default() });
                 if let Some(module) = &compiled.module {
                     encantis_core::wasm::emit::emit(module);
                     encantis_core::wasm::wat::print(module);

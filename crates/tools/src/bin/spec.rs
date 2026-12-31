@@ -4,6 +4,8 @@
 //!   spec --list             each case's outcome, one a line
 //!   spec --update           rewrite passing.txt with the cases that pass
 //!   spec --diff ORACLE      compare with the TypeScript compiler's answers
+//!   spec --proofs           run every case that passes with each of its
+//!                           proofs tested, and list the claims that are false
 //!   spec --release ORACLE   compare the optimized modules and their compressed
 //!                           sizes with the released command's (an oracle
 //!                           written with --release, or programs.ts's rows)
@@ -73,7 +75,7 @@ fn run() {
                 println!("{line}");
             }
             println!(
-                "compared {}: unsupported {}, same errors {}, other places {}, other errors {}; of the modules built: same wasm {}, other wasm {}, other on purpose {}, built here alone {}; not answered {}",
+                "compared {}: unsupported {}, same errors {}, other places {}, other errors {}; of the modules built: same wasm {}, other wasm {}, other on purpose {}, built here alone {}; not answered {}; known bugs of the TypeScript compiler {}",
                 tally.compared,
                 tally.unsupported,
                 tally.same_errors,
@@ -83,11 +85,32 @@ fn run() {
                 tally.other_wasm,
                 tally.listed,
                 tally.only_built_here,
-                tally.unanswered
+                tally.unanswered,
+                tally.known_bugs
             );
             // What differs and is not listed is a bug, or a decision to
             // record; a case with no answer is compared with nothing
             if tally.other_places + tally.other_errors + tally.other_wasm + tally.only_built_here + tally.unanswered > 0 {
+                std::process::exit(1);
+            }
+        }
+        Some("--proofs") => {
+            let started = std::time::Instant::now();
+            let tally = encantis_tools::proofs::spec(&cases);
+            for line in tally.wrong.iter().chain(&tally.changed).chain(&tally.broken) {
+                println!("{line}");
+            }
+            println!(
+                "proofs tested in {} cases, {} of them with tests, and {} functions called: wrong {}, another outcome {}, promises broken {}; {:.1} s",
+                tally.cases,
+                tally.tests,
+                tally.called,
+                tally.wrong.len(),
+                tally.changed.len(),
+                tally.broken.len(),
+                started.elapsed().as_secs_f64()
+            );
+            if tally.wrong.len() + tally.changed.len() > 0 {
                 std::process::exit(1);
             }
         }
@@ -145,7 +168,12 @@ fn run() {
             let mut passing = Vec::new();
             for case in &cases {
                 let outcome = run_case(case);
-                let counts = by_file.entry(case.file.as_str()).or_default();
+                // (the programs of a folder are one line)
+                let line = match case.file.split_once('/') {
+                    Some((folder, name)) if name.ends_with(".ents") => folder,
+                    _ => case.file.as_str(),
+                };
+                let counts = by_file.entry(line).or_default();
                 match &outcome {
                     Outcome::Pass => {
                         counts[0] += 1;
@@ -183,7 +211,7 @@ fn run() {
             }
         }
         _ => {
-            eprintln!("usage: spec [--list | --update | --diff oracle.jsonl | --release oracle.jsonl | --syntax oracle.jsonl | --cases | --parse | --format-cases | --format oracle.jsonl]");
+            eprintln!("usage: spec [--list | --update | --proofs | --diff oracle.jsonl | --release oracle.jsonl | --syntax oracle.jsonl | --cases | --parse | --format-cases | --format oracle.jsonl]");
             std::process::exit(2);
         }
     }

@@ -6,6 +6,7 @@
 pub mod emit;
 pub mod wat;
 
+use crate::sema::hir::Blame;
 pub use crate::sema::types::ValType;
 
 #[derive(Debug, Default)]
@@ -15,6 +16,145 @@ pub struct Module {
     pub funcs: Vec<Func>,
     pub globals: Vec<Global>,
     pub exports: Vec<Export>,
+    /// The data segments, in the order of their addresses
+    pub data: Vec<Data>,
+    /// Of a test build: what its runner says of it, which is no part of
+    /// its bytes
+    pub report: Report,
+}
+
+/// What the runner of a test build needs to say what failed (reference
+/// 12.5): the tests by the names they are exported under, with their names
+/// as they are written, and what each negative number given to
+/// `test.__assert_fail` stands for, the first for -1.
+#[derive(Debug, Default)]
+pub struct Report {
+    pub tests: Vec<(String, String)>,
+    pub sites: Vec<Site>,
+}
+
+impl Report {
+    /// The name of the test of an export, as it is written.
+    pub fn title<'a>(&'a self, export: &'a str) -> &'a str {
+        self.tests.iter().find(|(name, _)| name == export).map_or(export, |(_, title)| title)
+    }
+}
+
+/// A place where a test build checks what the program is trusted with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Site {
+    /// Where it is in the source
+    pub offset: u32,
+    pub fault: Fault,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fault {
+    /// A plain pointer of a global declared with no value is read before
+    /// it is set: the global, or the part of it
+    Unset(String),
+    /// A cast is not true: its type, and the bound its value is not
+    /// below, or none where the value is 0
+    Cast { ty: String, below: Option<u64> },
+    /// What the compiler took to be so is not (`claims`): what it was, and
+    /// whose word it was
+    Claim { said: Said, blame: Blame },
+}
+
+impl Fault {
+    /// What is wrong, as the runner says it. `with`: the value a claim is
+    /// false of, and what it was held to, which `__claim_false` is given.
+    pub fn said(&self, with: (i64, i64)) -> String {
+        match self {
+            Fault::Unset(name) => format!("'{name}' is read before it is set"),
+            Fault::Cast { ty, below: None } => format!("the cast to {ty} is not true: the value is 0"),
+            Fault::Cast { ty, below: Some(bound) } => format!("the cast to {ty} is not true: the value is {bound} or more"),
+            Fault::Claim { said, blame } => {
+                let whose = match blame {
+                    Blame::Proof => "wrong proof",
+                    Blame::Memory => "memory holds what its type does not",
+                    Blame::Host => "the host gave what the type does not hold",
+                };
+                format!("{whose}: {}", said.of(with.0, with.1))
+            }
+        }
+    }
+}
+
+/// What was said of a value that turned out not to be so.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Said {
+    /// It is of the type: `held` in such a register, as a number with a
+    /// sign or none
+    Holds { ty: String, held: ValType, signed: bool },
+    /// It is the number
+    Is { number: i128, held: ValType, signed: bool },
+    /// The index is below the length
+    Index,
+    /// The start of a range is at most its end
+    Start,
+    /// The end of a range is at most the length
+    End,
+    /// As many elements are copied as the range has
+    Count,
+    /// So many elements are a number of bytes that 32 bits count
+    Bytes,
+    /// An optional that is known to be there is not none
+    There,
+    /// The tag of an enum is of the variant, or of one of so many
+    Tag(String),
+    /// The view has as many elements of `to` bytes as so many of `from`
+    /// bytes hold whole
+    Viewed { from: u64, to: u64 },
+    /// So many elements are not zero from an address on, and the next is
+    Ended,
+    /// The data at an address is laid out as it is read, or holds what is
+    /// `stored` there
+    Laid { ty: String, laid: String, bytes: u64, stored: bool },
+}
+
+/// The number that the bits of a register are.
+pub fn number(bits: i64, held: ValType, signed: bool) -> i128 {
+    match (held, signed) {
+        (ValType::I64, true) => bits.into(),
+        (ValType::I64, false) => i128::from(bits as u64),
+        (_, true) => i128::from(bits as i32),
+        (_, false) => i128::from(bits as u32),
+    }
+}
+
+impl Said {
+    /// What is wrong with a value, which was held to `bound`: both are the
+    /// registers' bits, in 64.
+    pub fn of(&self, value: i64, bound: i64) -> String {
+        match self {
+            Said::Holds { ty, held, signed } => format!("the value {} is no {ty}", number(value, *held, *signed)),
+            Said::Is { number: known, held, signed } => format!("the value {} is not {known}", number(value, *held, *signed)),
+            Said::Index => format!("the index {value} is not below {bound}"),
+            Said::Start => format!("the start {value} of the range is past its end {bound}"),
+            Said::End => format!("the end {value} of the range is past the length {bound}"),
+            Said::Count => format!("the range has {value} elements, and {bound} are copied into it"),
+            Said::There => "what is known to be there is none".to_string(),
+            Said::Tag(of) => format!("the tag {value} is not {of}"),
+            Said::Viewed { from, to } => {
+                format!("the view has {value} elements of {to} bytes, and is of {bound} elements of {from}")
+            }
+            Said::Ended => format!("the first zero from address {bound} on is not after {value} elements"),
+            Said::Laid { ty, laid, bytes, stored } => {
+                let plural = if *bytes == 1 { "" } else { "s" };
+                let used = if *stored { format!("has no place for the {ty} stored there") } else { format!("is read as a {ty}") };
+                format!("data of {bytes} byte{plural} laid out as {laid} {used}")
+            }
+            Said::Bytes => format!("{value} elements are more bytes than 32 bits count, which {bound} are at most"),
+        }
+    }
+}
+
+/// Bytes that are in memory when the module starts, from `offset` on.
+#[derive(Debug)]
+pub struct Data {
+    pub offset: u32,
+    pub bytes: Vec<u8>,
 }
 
 #[derive(Debug)]
@@ -81,28 +221,45 @@ pub enum Instr {
     LocalTee(u32, Box<Instr>),
     GlobalGet(u32),
     GlobalSet(u32, Box<Instr>),
-    /// A numeric instruction with its operands
+    /// `global.set` of the value the instruction before it left
+    GlobalTake(u32),
+    /// A numeric instruction with its operands. With none written, its
+    /// operands are what the instructions before it left.
     Op(Op, Vec<Instr>),
     Call(u32, Vec<Instr>),
+    /// A load or a store, `offset` bytes on from its address, with its
+    /// operands: the address, and for a store the value. With none
+    /// written, they are what the instructions before it left.
+    Mem(MemOp, u32, Vec<Instr>),
+    /// `memory.copy` of (to, from, bytes), `memory.fill` of (to, byte, bytes)
+    Bulk(BulkOp, Vec<Instr>),
     /// Drops what the instruction before it left
     Drop,
     Block {
         label: Label,
-        result: Option<ValType>,
+        /// The values it leaves: one for each register of its value
+        result: Vec<ValType>,
         body: Vec<Instr>,
     },
     /// Instructions side by side that are one expression: the body of a
-    /// call put in, which no branch leaves. No instruction of its own.
-    Seq(Vec<Instr>),
+    /// call put in, which no branch leaves. No instruction of its own. It
+    /// leaves as many values as the function has results.
+    Seq(u32, Vec<Instr>),
+    /// Instructions side by side that are several expressions: what an
+    /// `if let` holds before its `if`, and then the `if`. No instruction
+    /// of its own. It leaves one value, and is no one instruction for it:
+    /// what it is a part of takes its parts from the stack, and an
+    /// operator on it is kept whole.
+    Beside(Vec<Instr>),
     Loop {
         label: Label,
         /// What it gives where it is a value: a count computed again
-        result: Option<ValType>,
+        result: Vec<ValType>,
         body: Vec<Instr>,
     },
     If {
         label: Option<Label>,
-        result: Option<ValType>,
+        result: Vec<ValType>,
         cond: Box<Instr>,
         then: Vec<Instr>,
         otherwise: Vec<Instr>,
@@ -112,7 +269,7 @@ pub enum Instr {
     /// one's. It is one instruction with its tests in a row, so that a
     /// chain of any length is no deeper a tree than a chain of two.
     Chain {
-        result: Option<ValType>,
+        result: Vec<ValType>,
         arms: Vec<(Instr, Vec<Instr>)>,
         otherwise: Vec<Instr>,
     },
@@ -179,7 +336,108 @@ ops! {
     F32ReinterpretI32 "f32.reinterpret_i32", F64ReinterpretI64 "f64.reinterpret_i64",
 }
 
+/// The loads and stores, under wasm's names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemOp {
+    I32Load,
+    I64Load,
+    F32Load,
+    F64Load,
+    I32Load8S,
+    I32Load8U,
+    I32Load16S,
+    I32Load16U,
+    I64Load8S,
+    I64Load8U,
+    I64Load16S,
+    I64Load16U,
+    I64Load32S,
+    I64Load32U,
+    I32Store,
+    I64Store,
+    F32Store,
+    F64Store,
+    I32Store8,
+    I32Store16,
+    I64Store8,
+    I64Store16,
+    I64Store32,
+}
+
+impl MemOp {
+    pub fn text(self) -> &'static str {
+        match self {
+            MemOp::I32Load => "i32.load",
+            MemOp::I64Load => "i64.load",
+            MemOp::F32Load => "f32.load",
+            MemOp::F64Load => "f64.load",
+            MemOp::I32Load8S => "i32.load8_s",
+            MemOp::I32Load8U => "i32.load8_u",
+            MemOp::I32Load16S => "i32.load16_s",
+            MemOp::I32Load16U => "i32.load16_u",
+            MemOp::I64Load8S => "i64.load8_s",
+            MemOp::I64Load8U => "i64.load8_u",
+            MemOp::I64Load16S => "i64.load16_s",
+            MemOp::I64Load16U => "i64.load16_u",
+            MemOp::I64Load32S => "i64.load32_s",
+            MemOp::I64Load32U => "i64.load32_u",
+            MemOp::I32Store => "i32.store",
+            MemOp::I64Store => "i64.store",
+            MemOp::F32Store => "f32.store",
+            MemOp::F64Store => "f64.store",
+            MemOp::I32Store8 => "i32.store8",
+            MemOp::I32Store16 => "i32.store16",
+            MemOp::I64Store8 => "i64.store8",
+            MemOp::I64Store16 => "i64.store16",
+            MemOp::I64Store32 => "i64.store32",
+        }
+    }
+
+    /// The bytes it reads or writes, as a power of two: its alignment.
+    pub fn log2_bytes(self) -> u32 {
+        match self {
+            MemOp::I32Load8S | MemOp::I32Load8U | MemOp::I64Load8S | MemOp::I64Load8U | MemOp::I32Store8 | MemOp::I64Store8 => 0,
+            MemOp::I32Load16S | MemOp::I32Load16U | MemOp::I64Load16S | MemOp::I64Load16U | MemOp::I32Store16 | MemOp::I64Store16 => 1,
+            MemOp::I32Load
+            | MemOp::F32Load
+            | MemOp::I64Load32S
+            | MemOp::I64Load32U
+            | MemOp::I32Store
+            | MemOp::F32Store
+            | MemOp::I64Store32 => 2,
+            MemOp::I64Load | MemOp::F64Load | MemOp::I64Store | MemOp::F64Store => 3,
+        }
+    }
+
+    pub fn is_store(self) -> bool {
+        matches!(
+            self,
+            MemOp::I32Store
+                | MemOp::I64Store
+                | MemOp::F32Store
+                | MemOp::F64Store
+                | MemOp::I32Store8
+                | MemOp::I32Store16
+                | MemOp::I64Store8
+                | MemOp::I64Store16
+                | MemOp::I64Store32
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BulkOp {
+    Copy,
+    Fill,
+}
+
 impl Instr {
+    pub fn load(op: MemOp, offset: u32, address: Instr) -> Instr {
+        Instr::Mem(op, offset, vec![address])
+    }
+    pub fn store(op: MemOp, offset: u32, address: Instr, value: Instr) -> Instr {
+        Instr::Mem(op, offset, vec![address, value])
+    }
     pub fn op1(op: Op, a: Instr) -> Instr {
         Instr::Op(op, vec![a])
     }
@@ -207,8 +465,8 @@ impl Instr {
         };
         match self {
             Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => a.walk(visit),
-            Instr::Op(_, args) | Instr::Call(_, args) => all(args, visit),
-            Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(body) => all(body, visit),
+            Instr::Op(_, args) | Instr::Call(_, args) | Instr::Mem(_, _, args) | Instr::Bulk(_, args) => all(args, visit),
+            Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(_, body) | Instr::Beside(body) => all(body, visit),
             Instr::If { cond, then, otherwise, .. } => {
                 cond.walk(visit);
                 all(then, visit);
@@ -221,38 +479,104 @@ impl Instr {
                 }
                 all(otherwise, visit);
             }
-            _ => {}
+            // (these hold no instruction)
+            Instr::I32Const(_)
+            | Instr::I64Const(_)
+            | Instr::F32Const(_)
+            | Instr::F64Const(_)
+            | Instr::LocalGet(_)
+            | Instr::LocalTake(_)
+            | Instr::GlobalGet(_)
+            | Instr::GlobalTake(_)
+            | Instr::Drop
+            | Instr::Br(_)
+            | Instr::Return
+            | Instr::Unreachable => {}
         }
     }
-    /// Gives each local the number `to` has for it.
-    pub fn renumber(&mut self, to: &[u32]) {
-        let all = |list: &mut [Instr]| {
+    /// Whether running it may go on elsewhere than after it: with a
+    /// `return`, or a branch to a label around it. (A trap goes on nowhere.)
+    pub fn leaves(&self) -> bool {
+        fn any<'a>(code: &'a [Instr], own: &mut Vec<&'a str>) -> bool {
+            code.iter().any(|i| leaves(i, own))
+        }
+        fn labelled<'a>(label: &'a str, code: &'a [Instr], own: &mut Vec<&'a str>) -> bool {
+            own.push(label);
+            let found = any(code, own);
+            own.pop();
+            found
+        }
+        fn leaves<'a>(i: &'a Instr, own: &mut Vec<&'a str>) -> bool {
+            match i {
+                Instr::Return => true,
+                Instr::Br(label) => !own.contains(&&**label),
+                Instr::BrIf(label, cond) => !own.contains(&&**label) || leaves(cond, own),
+                Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) => leaves(a, own),
+                Instr::Op(_, args) | Instr::Call(_, args) | Instr::Mem(_, _, args) | Instr::Bulk(_, args) => any(args, own),
+                Instr::Seq(_, body) | Instr::Beside(body) => any(body, own),
+                Instr::Block { label, body, .. } | Instr::Loop { label, body, .. } => labelled(label, body, own),
+                Instr::If { label, cond, then, otherwise, .. } => {
+                    let label = label.as_deref().unwrap_or_default();
+                    leaves(cond, own) || labelled(label, then, own) || labelled(label, otherwise, own)
+                }
+                Instr::Chain { arms, otherwise, .. } => {
+                    arms.iter().any(|(cond, then)| leaves(cond, own) || any(then, own)) || any(otherwise, own)
+                }
+                Instr::I32Const(_) | Instr::I64Const(_) | Instr::F32Const(_) | Instr::F64Const(_) => false,
+                Instr::LocalGet(_) | Instr::LocalTake(_) | Instr::GlobalGet(_) | Instr::GlobalTake(_) => false,
+                Instr::Drop | Instr::Unreachable => false,
+            }
+        }
+        leaves(self, &mut Vec::new())
+    }
+
+    /// Calls `visit` on this instruction and every one inside it, for it to
+    /// put another in its place.
+    pub fn walk_mut(&mut self, visit: &mut dyn FnMut(&mut Instr)) {
+        visit(self);
+        let all = |list: &mut [Instr], visit: &mut dyn FnMut(&mut Instr)| {
             for i in list {
-                i.renumber(to);
+                i.walk_mut(visit);
             }
         };
         match self {
-            Instr::LocalGet(n) | Instr::LocalTake(n) => *n = to[*n as usize],
-            Instr::LocalSet(n, a) | Instr::LocalTee(n, a) => {
-                *n = to[*n as usize];
-                a.renumber(to);
-            }
-            Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => a.renumber(to),
-            Instr::Op(_, args) | Instr::Call(_, args) => all(args),
-            Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(body) => all(body),
+            Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => a.walk_mut(visit),
+            Instr::Op(_, args) | Instr::Call(_, args) | Instr::Mem(_, _, args) | Instr::Bulk(_, args) => all(args, visit),
+            Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(_, body) | Instr::Beside(body) => all(body, visit),
             Instr::If { cond, then, otherwise, .. } => {
-                cond.renumber(to);
-                all(then);
-                all(otherwise);
+                cond.walk_mut(visit);
+                all(then, visit);
+                all(otherwise, visit);
             }
             Instr::Chain { arms, otherwise, .. } => {
                 for (cond, then) in arms {
-                    cond.renumber(to);
-                    all(then);
+                    cond.walk_mut(visit);
+                    all(then, visit);
                 }
-                all(otherwise);
+                all(otherwise, visit);
             }
-            _ => {}
+            // (these hold no instruction)
+            Instr::I32Const(_)
+            | Instr::I64Const(_)
+            | Instr::F32Const(_)
+            | Instr::F64Const(_)
+            | Instr::LocalGet(_)
+            | Instr::LocalTake(_)
+            | Instr::GlobalGet(_)
+            | Instr::GlobalTake(_)
+            | Instr::Drop
+            | Instr::Br(_)
+            | Instr::Return
+            | Instr::Unreachable => {}
         }
+    }
+
+    /// Gives each local the number `to` has for it.
+    pub fn renumber(&mut self, to: &[u32]) {
+        self.walk_mut(&mut |code| {
+            if let Instr::LocalGet(n) | Instr::LocalTake(n) | Instr::LocalSet(n, _) | Instr::LocalTee(n, _) = code {
+                *n = to[*n as usize];
+            }
+        });
     }
 }

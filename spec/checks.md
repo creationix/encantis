@@ -3270,6 +3270,18 @@ popcnt requires an integer of at most 64 bits, got u128
 ctz requires an integer type, got f64
 ```
 
+A count of a 64-bit value that goes to 64 bits stays in its register, also through `abs`, which leaves an unsigned number as it is.
+
+```ents
+export func leading(x: u64) -> u64 => abs(clz(x))
+export func shifted(x: u64) -> u64 => x << abs(ctz(x))
+```
+
+```ents same-wasm
+export func leading(x: u64) -> u64 => clz(x)
+export func shifted(x: u64) -> u64 => x << ctz(x)
+```
+
 `min` and `max` return one of their operands, so the result is in a range when every operand is, a constant's being its value plus one.
 
 ```ents
@@ -3409,6 +3421,17 @@ import "env" (
 
 ```errors
 'log' is already declared
+```
+
+Only a function does: a global or data with the name of a builtin is read by it, and the name that is called is still the builtin.
+
+```ents
+global min = 7:u32
+data abs = [3:u32, 4]
+func least(x: u32) -> u32 => min(x, min)
+func size(x: i32) -> u32 => (abs(x) as u32) + abs[1]
+global few = min(4:u32, 5)
+test "both are there" { assert least(9) == 7 && least(2) == 2 && size(-2) == 6 && few == 4 }
 ```
 
 A function the program declares with the name of a builtin takes the builtin's place.

@@ -30,6 +30,8 @@ pub struct Args {
     pub wasm2c: Option<String>,
     pub wasm2c_runtime: Option<String>,
     pub help: bool,
+    /// `test --test-proofs`: this command's own
+    pub test_proofs: bool,
     /// `fmt --check`
     pub check: bool,
     /// The first flag given that this compiler does not have yet
@@ -37,7 +39,7 @@ pub struct Args {
 }
 
 /// Every flag of the released command, for the nearest to one there is none
-/// of. (`--check` is `fmt`'s.)
+/// of. (`--check` is `fmt`'s, and `--test-proofs` this command's own.)
 const FLAGS: [&str; 22] = [
     "--check-host",
     "--checks",
@@ -87,7 +89,12 @@ fn unknown_flag(flag: &str, command: &str) -> String {
         Some((name, value)) => (name, Some(value)),
         None => (flag, None),
     };
-    let flags = (command == "fmt").then_some("--check").into_iter().chain(FLAGS);
+    let own = match command {
+        "fmt" => Some("--check"),
+        "test" => Some("--test-proofs"),
+        _ => None,
+    };
+    let flags = own.into_iter().chain(FLAGS);
     let (nearest, distance) =
         flags.map(|f| (f, edit_distance(name, f))).reduce(|a, b| if b.1 < a.1 { b } else { a }).expect("there are flags");
     // (any two short ones are near)
@@ -170,6 +177,7 @@ pub fn parse(args: Vec<String>) -> Result<Args, String> {
                 out.waits = out.waits.or(Some("-s"));
             }
             Arg::Long("check") if command == "fmt" => out.check = true,
+            Arg::Long("test-proofs") if command == "test" => out.test_proofs = true,
             // (an editor gives lsp flags of its own, such as --stdio)
             Arg::Long(_) | Arg::Short(_) if command == "lsp" => {}
             Arg::Long(flag) => {

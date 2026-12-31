@@ -459,7 +459,7 @@ fn the_tests_host_stands_in_for_the_programs() {
       (func (export "test:after"))
     )"#;
     let mut said = Vec::new();
-    encantis_cli::run_tests_each(&wat::parse_str(module).unwrap(), None, &mut |_, _| true, &mut |_, name, failure| {
+    encantis_cli::run_tests_each(&wat::parse_str(module).unwrap(), None, &mut |_| true, &mut |name, failure| {
         said.push(format!("{name}: {}", failure.map_or("passes".to_string(), |f| f.trap)));
     })
     .unwrap();
@@ -474,7 +474,7 @@ fn the_tests_host_stands_in_for_the_programs() {
     );
     // A module that does not start runs none of its tests
     let stops = "(module (func $start (unreachable)) (start $start) (func (export \"test:never\")))";
-    let ran = encantis_cli::run_tests_each(&wat::parse_str(stops).unwrap(), None, &mut |_, _| true, &mut |_, _, _| panic!("a test ran"));
+    let ran = encantis_cli::run_tests_each(&wat::parse_str(stops).unwrap(), None, &mut |_| true, &mut |_, _| panic!("a test ran"));
     assert!(ran.is_err());
 }
 
@@ -488,7 +488,7 @@ fn a_test_takes_as_long_as_it_takes() {
     )
     .unwrap();
     let mut said = Vec::new();
-    encantis_cli::run_tests_each(&long, None, &mut |_, _| true, &mut |_, _, failure| said.push(failure.map(|f| f.trap))).unwrap();
+    encantis_cli::run_tests_each(&long, None, &mut |_| true, &mut |_, failure| said.push(failure.map(|f| f.trap))).unwrap();
     assert_eq!(said, [None]);
     let (_, failed) = encantis_cli::run_tests(&long).unwrap();
     assert_eq!(failed.len(), 1);

@@ -2199,10 +2199,10 @@ impl<'a> Parser<'a> {
 
     fn cond(&mut self) -> PResult<Cond> {
         if self.at_kw(Kw::Let) {
-            self.bump();
+            let at = self.bump().start;
             let pattern = self.let_pattern()?;
             self.expect_eq()?;
-            return Ok(Cond::Let { pattern, value: self.expr()? });
+            return Ok(Cond::Let { at, pattern, value: self.expr()? });
         }
         Ok(Cond::Expr(self.expr()?))
     }
@@ -2540,6 +2540,27 @@ impl<'a> Parser<'a> {
     /// call, with or without its type written: before anything else it is
     /// refused, with the literal it was meant for where that is plain.
     fn check_mut(&mut self, whole: Span, operand: ExprId) {
+        self.refused.extend(self.mut_refusal(whole, operand));
+        // (another `mut` is no literal, whatever is in it: what is wrong
+        // there was noted first)
+        let mut inner = operand;
+        while let ExprKind::Paren(expr) | ExprKind::Annotation { expr, .. } = self.ast.expr(inner).kind {
+            inner = expr;
+        }
+        if matches!(self.ast.expr(inner).kind, ExprKind::Unary { op: UnOp::Mut, .. }) {
+            self.refused.push(self.no_literal(whole, operand));
+        }
+    }
+
+    /// What is said of a `mut` before what is no literal.
+    fn no_literal(&self, whole: Span, operand: ExprId) -> Refusal {
+        let text = self.ast.expr(operand).span.text(self.source);
+        let message = format!("mut goes before a literal (an array, a string or a tuple), not before {text}");
+        Refusal { order: whole.end, ended: true, span: whole, message, def: None, literal: None }
+    }
+
+    /// What is said of what the one or more `mut` stand before.
+    fn mut_refusal(&self, whole: Span, operand: ExprId) -> Option<Refusal> {
         let literal = |ast: &Ast, e: ExprId| {
             matches!(
                 ast.expr(e).kind,
@@ -2556,7 +2577,6 @@ impl<'a> Parser<'a> {
                     | ExprKind::Unit
             )
         };
-        // (a mut before a mut is the one mut)
         let unmarked = |ast: &Ast, mut e: ExprId| {
             while let ExprKind::Unary { op: UnOp::Mut, operand } = ast.expr(e).kind {
                 e = operand;
@@ -2570,33 +2590,27 @@ impl<'a> Parser<'a> {
         };
         let typed = operand != inner;
         if literal(&self.ast, inner) {
-            return;
+            return None;
         }
-        let text = self.ast.expr(operand).span.text(self.source);
         let end = self.ast.expr(operand).span.end as usize;
         let source = self.source;
-        let not_before = format!("mut goes before a literal (an array, a string or a tuple), not before {text}");
         let on_literal =
             |at: Span| format!("mut goes on the literal itself: write (mut {}){}", at.text(source), &source[at.end as usize..end]);
         let noted = |how: MutBefore, name: &Name, literal: Option<String>| Refusal {
-            order: whole.end,
-            ended: true,
-            span: whole,
-            message: not_before.clone(),
             def: Some(MutName { name: name.text.clone(), at: name.span.start, how }),
             literal,
+            ..self.no_literal(whole, operand)
         };
         // A constructor's call, unless what is called is a def's value
         if let ExprKind::Call { callee, .. } = &self.ast.expr(inner).kind {
             let called = self.ast.expr(*callee);
             let refusal = match &called.kind {
-                ExprKind::TypeName(_) | ExprKind::Call { .. } => return,
+                ExprKind::TypeName(_) | ExprKind::Call { .. } => return None,
                 ExprKind::Ident(name) => Some(noted(MutBefore::Called, name, (!typed).then(|| on_literal(called.span)))),
                 _ => None,
             };
-            if let Some(refusal) = refusal {
-                self.refused.push(refusal);
-                return;
+            if refusal.is_some() {
+                return refusal;
             }
         }
         // mut "ab".fill() is mut of the call: what the literal is the receiver of
@@ -2614,23 +2628,22 @@ impl<'a> Parser<'a> {
             };
         }
         let reached = self.ast.expr(receiver);
-        let refusal = if receiver != operand && literal(&self.ast, receiver) {
-            Refusal { order: whole.end, ended: true, span: whole, message: on_literal(reached.span), def: None, literal: None }
+        if receiver != operand && literal(&self.ast, receiver) {
+            Some(Refusal { message: on_literal(reached.span), ..self.no_literal(whole, operand) })
         } else {
             // (a - before a name negates what the name is, and a mut there is no more than the one)
             let (mut named, mut negated) = (inner, false);
             while let ExprKind::Unary { op: op @ (UnOp::Neg | UnOp::Mut), operand } = self.ast.expr(named).kind {
                 (named, negated) = (operand, negated || op == UnOp::Neg);
             }
-            match (&self.ast.expr(named).kind, &reached.kind) {
+            Some(match (&self.ast.expr(named).kind, &reached.kind) {
                 (ExprKind::Ident(name), _) => noted(MutBefore::Named { negated, typed }, name, None),
                 // (a number takes a sign as part of it)
-                (ExprKind::Int { .. } | ExprKind::Float(_) | ExprKind::Codepoint(_), _) if negated => return,
+                (ExprKind::Int { .. } | ExprKind::Float(_) | ExprKind::Codepoint(_), _) if negated => return None,
                 (_, ExprKind::Ident(name)) if receiver != operand => noted(MutBefore::Reached, name, Some(on_literal(reached.span))),
-                _ => Refusal { order: whole.end, ended: true, span: whole, message: not_before.clone(), def: None, literal: None },
-            }
-        };
-        self.refused.push(refusal);
+                _ => self.no_literal(whole, operand),
+            })
+        }
     }
 
     fn unary(&mut self) -> PResult<ExprId> {
@@ -3019,12 +3032,12 @@ impl<'a> Parser<'a> {
         let mut branches = Vec::new();
         let cond = self.cond()?;
         let block = self.block()?;
-        branches.push(IfBranch { cond, block });
+        branches.push(IfBranch { at: start.start, cond, block });
         while self.at_kw(Kw::Elif) {
-            self.bump();
+            let at = self.bump().start;
             let cond = self.cond()?;
             let block = self.block()?;
-            branches.push(IfBranch { cond, block });
+            branches.push(IfBranch { at, cond, block });
         }
         let else_block = if self.at_kw(Kw::Else) {
             self.bump();

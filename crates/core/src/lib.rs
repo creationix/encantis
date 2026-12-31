@@ -3,6 +3,8 @@
 //! builds for wasm32-unknown-unknown and runs in an editor as it does in the
 //! command. docs/design/rust-compiler.md says how it is laid out.
 
+pub mod claims;
+pub mod data;
 pub mod diag;
 pub mod lower;
 pub mod sema;
@@ -27,6 +29,9 @@ pub struct Compiled {
     /// The module, where the source has no error and uses nothing that is
     /// not supported yet.
     pub module: Option<wasm::Module>,
+    /// Where the source tests an index or a range that is known to fit,
+    /// and is not tested where the program runs (`compile_testing`).
+    pub untested: Vec<u32>,
 }
 
 impl Compiled {
@@ -43,24 +48,53 @@ pub struct Options {
     /// A test build: each `test` block is a function, exported as
     /// `test:<name>`, and a false `assert` reports where it is.
     pub tests: bool,
+    /// Every value an exported function is given is checked to be of its
+    /// type where it comes in (`--check-host`)
+    pub check_host: bool,
+    /// A test build that also tests what the compiler proved, and wrote no
+    /// check for, with the values the program has where it runs (`claims`):
+    /// for finding a wrong proof, never what is shipped
+    pub test_proofs: bool,
+    /// A slice that lies in memory is loaded whole where only its address
+    /// is used, and a view is computed whole where one part of it is, as
+    /// the TypeScript compiler has them (issue 952): for telling that
+    /// difference from any other, never what is shipped
+    pub whole_slices: bool,
 }
 
 /// Compiles one module that imports no other source.
 pub fn compile(source: &str, options: Options) -> Compiled {
+    compile_testing(source, options, &[])
+}
+
+/// As `compile`, and an index or a range that the source tests at one of
+/// the places `tested` (of `Compiled::untested`) is tested where the
+/// program runs, though it is known to fit. For a comparison with a
+/// compiler that proves less: where its module is this one, the two differ
+/// in those tests and in nothing else.
+pub fn compile_testing(source: &str, options: Options, tested: &[u32]) -> Compiled {
     let ast = match syntax::parse(source) {
         Ok(ast) => ast,
         Err(e) => {
             let diagnostics = vec![Diagnostic::error(e.span, e.message)];
-            return Compiled { diagnostics, module: None };
+            return Compiled { diagnostics, module: None, untested: Vec::new() };
         }
     };
-    let checked = sema::check(&ast, source, &sema::Options { tests: options.tests });
-    let stop = checked.diagnostics.iter().any(|d| d.severity != Severity::Warning);
+    let tests = options.tests || options.test_proofs;
+    let mut checked = sema::check(&ast, source, &sema::Options { tests, tested });
     let mut diagnostics = checked.diagnostics;
+    // (the host contract is not written yet: its checks would be missing)
+    if options.check_host {
+        diagnostics.push(Diagnostic::unsupported(span::Span::new(0, 0), "the host contract: --check-host"));
+    }
+    let stop = diagnostics.iter().any(|d| d.severity != Severity::Warning);
     let module = if stop {
         None
     } else {
-        match lower::lower(&checked.program, options.tests) {
+        if options.test_proofs {
+            claims::claim(&mut checked.program);
+        }
+        match lower::lower(&checked.program, &lower::Build { tests, proofs: options.test_proofs, whole_slices: options.whole_slices }) {
             Ok(module) => Some(module),
             Err(errors) => {
                 diagnostics.extend(errors);
@@ -68,5 +102,5 @@ pub fn compile(source: &str, options: Options) -> Compiled {
             }
         }
     };
-    Compiled { diagnostics, module }
+    Compiled { diagnostics, module, untested: checked.untested }
 }

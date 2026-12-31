@@ -11,7 +11,9 @@ pub mod optimize;
 pub mod sizes;
 pub mod wasi;
 
-use encantis_core::lower::ASSERT_FAIL;
+use encantis_core::lower::{ASSERT_FAIL, CLAIM_FALSE};
+use encantis_core::span::LineIndex;
+use encantis_core::wasm::{Report, Site};
 
 /// The command's name, in what it says of itself: `encantis` at the flip.
 pub const COMMAND: &str = "ents";
@@ -24,10 +26,56 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct Failure {
     /// The export, `test:` and the name
     pub test: String,
-    /// The offset of the `assert` that was false, if one was
-    pub assert: Option<u32>,
+    /// What the build said of it before it trapped, if it did: the offset
+    /// of the `assert` of the test that was false, or a negative number,
+    /// which is a place of the build's list (`Report::sites`)
+    pub at: Option<i32>,
+    /// Of a claim that is false (`Fault::Claim`): the value, and what it
+    /// was held to
+    pub with: (i64, i64),
     /// What the engine said of the trap that ended it
     pub trap: String,
+}
+
+impl Failure {
+    /// The place of the build's list that failed.
+    fn site<'a>(&self, build: &'a Report) -> Option<&'a Site> {
+        self.at.filter(|at| *at < 0).and_then(|at| build.sites.get((-(at as i64) - 1) as usize))
+    }
+
+    /// What was wrong: what the build says of the place, or what the engine
+    /// says of the trap.
+    pub fn error(&self, build: &Report) -> String {
+        match self.site(build) {
+            Some(site) => site.fault.said(self.with),
+            // (that the trap is an error of the engine's says nothing of a
+            // false assert)
+            None if self.at.is_some() => self.trap.trim_start_matches("RuntimeError: ").to_string(),
+            None => self.trap.clone(),
+        }
+    }
+
+    /// Where it failed, with that source line, and what was wrong where the
+    /// line does not say it.
+    fn place(&self, file: &str, source: &str, build: &Report) -> String {
+        let site = self.site(build);
+        let offset = site.map(|site| site.offset).or(self.at.and_then(|at| u32::try_from(at).ok()));
+        let Some(offset) = offset else { return self.trap.clone() };
+        let index = LineIndex::new(source);
+        let (line, _) = index.line_col(source, offset);
+        let said = site.map_or(String::new(), |_| format!("{}: ", self.error(build)));
+        format!("{file}:{line}: {said}{}", index.line_text(source, line).unwrap_or("").trim())
+    }
+}
+
+/// What is printed of a test that ran, by its export (reference 12.5): a
+/// line, and under a failed one where it failed and why.
+pub fn report(export: &str, failure: Option<&Failure>, file: &str, source: &str, build: &Report) -> String {
+    let title = build.title(export);
+    match failure {
+        None => format!("  pass: {title}"),
+        Some(failure) => format!("  FAIL: {title}\n         {}", failure.place(file, source, build)),
+    }
 }
 
 /// Runs the compiler's work on a thread that has the stack it needs
@@ -80,8 +128,8 @@ const FUEL: u64 = 2_000_000_000;
 /// What the tests' host knows while a test runs.
 #[derive(Default)]
 struct TestState {
-    /// The offset the last false `assert` gave
-    failed: Option<u32>,
+    /// What the build said of what failed (`Failure::at`, `Failure::with`)
+    failed: Option<(i32, (i64, i64))>,
 }
 
 /// Runs each `test:` export of a test build, in the order they are written,
@@ -92,16 +140,15 @@ struct TestState {
 pub fn run_tests(bytes: &[u8]) -> Result<(Vec<String>, Vec<Failure>), String> {
     let mut ran = Vec::new();
     let mut failures = Vec::new();
-    run_tests_each(bytes, Some(FUEL), &mut |_, _| true, &mut |_, name, failure| {
+    run_tests_each(bytes, Some(FUEL), &mut |_| true, &mut |name, failure| {
         ran.push(name.to_string());
         failures.extend(failure);
     })?;
     Ok((ran, failures))
 }
 
-/// Runs the `test:` exports of a test build that `wanted` picks, by their
-/// place among the tests and their export's name, and tells `each` how the
-/// test went as soon as it ends. An error where the module does not start.
+/// Runs the `test:` exports of a test build that `wanted` picks, by the name
+/// of the export, and tells `each` how the test went as soon as it ends. An error where the module does not start.
 ///
 /// Tests run without the program's host (reference 12.6). `fd_write` of
 /// WASI writes to this process's standard output and error and `fd_read`
@@ -114,8 +161,8 @@ pub fn run_tests(bytes: &[u8]) -> Result<(Vec<String>, Vec<Failure>), String> {
 pub fn run_tests_each(
     bytes: &[u8],
     fuel: Option<u64>,
-    wanted: &mut dyn FnMut(usize, &str) -> bool,
-    each: &mut dyn FnMut(usize, &str, Option<Failure>),
+    wanted: &mut dyn FnMut(&str) -> bool,
+    each: &mut dyn FnMut(&str, Option<Failure>),
 ) -> Result<(), String> {
     use wasmtime::{Config, Engine, Extern, ExternType, Global, Linker, Module, Store, Val};
     let mut config = Config::new();
@@ -133,8 +180,13 @@ pub fn run_tests_each(
         let (from, name) = (import.module(), import.name());
         let defined = match import.ty() {
             ExternType::Func(_) if from == "test" && name == ASSERT_FAIL => linker
-                .func_wrap(from, name, |mut caller: wasmtime::Caller<'_, TestState>, offset: i32| {
-                    caller.data_mut().failed = Some(offset as u32);
+                .func_wrap(from, name, |mut caller: wasmtime::Caller<'_, TestState>, at: i32| {
+                    caller.data_mut().failed = Some((at, (0, 0)));
+                })
+                .map(|_| ()),
+            ExternType::Func(_) if from == "test" && name == CLAIM_FALSE => linker
+                .func_wrap(from, name, |mut caller: wasmtime::Caller<'_, TestState>, at: i32, value: i64, bound: i64| {
+                    caller.data_mut().failed = Some((at, (value, bound)));
                 })
                 .map(|_| ()),
             ExternType::Func(ty) if from == wasi::MODULE => {
@@ -163,8 +215,8 @@ pub fn run_tests_each(
         defined.map_err(|e| e.to_string())?;
     }
     let instance = linker.instantiate(&mut store, &module).map_err(|e| format!("{e:#}").lines().last().unwrap_or("").trim().to_string())?;
-    for (i, name) in tests.iter().enumerate() {
-        if !wanted(i, name) {
+    for name in &tests {
+        if !wanted(name) {
             continue;
         }
         let Some(Extern::Func(func)) = instance.get_export(&mut store, name) else { continue };
@@ -172,12 +224,11 @@ pub fn run_tests_each(
         if let Some(fuel) = fuel {
             store.set_fuel(fuel).map_err(|e| e.to_string())?;
         }
-        let failure = func.call(&mut store, &[], &mut []).err().map(|e| Failure {
-            test: name.clone(),
-            assert: store.data().failed,
-            trap: trap_text(&e),
+        let failure = func.call(&mut store, &[], &mut []).err().map(|e| {
+            let (at, with) = store.data().failed.map_or((None, (0, 0)), |(at, with)| (Some(at), with));
+            Failure { test: name.clone(), at, with, trap: trap_text(&e) }
         });
-        each(i, name, failure);
+        each(name, failure);
     }
     Ok(())
 }

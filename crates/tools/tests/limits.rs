@@ -31,7 +31,7 @@ fn chain(arms: u32, value: bool) -> String {
 fn a_long_chain_of_elifs_nests_and_runs() {
     for value in [false, true] {
         let source = chain(3000, value);
-        let bytes = bytes_of(&source, true).expect("the chain compiles to a valid module");
+        let bytes = bytes_of(&source, true, false).expect("the chain compiles to a valid module");
         assert_eq!(run_tests(&bytes), Ok(1));
         let plain = compile(&source, Options::default()).module.expect("it compiles");
         assert_eq!(encantis_core::lower::nesting(&plain.funcs[0].body), 3000);
@@ -51,7 +51,52 @@ fn code_nests_as_deep_as_the_limit_and_no_deeper() {
     assert_eq!(over.diagnostics[0].span.start, 0);
 }
 
+/// The count of a function's registers looks at the typed body once, not
+/// once for each `if`: four times the `if`s take about four times as long,
+/// where a count that walks the body for each takes sixteen times.
+#[test]
+fn many_ifs_are_counted_in_time_that_grows_with_them() {
+    let ifs = |n: usize| format!("func f(c: bool) -> i32 {{\n  let p = 1\n{}  return p\n}}\n", "  p = if c { 7 } else { p }\n".repeat(n));
+    let time = |n: usize| {
+        let source = ifs(n);
+        let start = std::time::Instant::now();
+        let compiled = compile(&source, Options::default());
+        assert!(compiled.module.is_some(), "{:?}", compiled.diagnostics.first());
+        start.elapsed().as_secs_f64()
+    };
+    let (few, many) = (time(3000), time(12000));
+    assert!(many < 8.0 * few + 0.5, "3000 ifs took {few} s and 12000 took {many} s");
+}
+
 const TOO_DEEP: &str = "nested more than 2000 deep: operators, calls, and the types and blocks in them nest 2000 deep at most";
+
+/// A range that an `if let` tests is written again with its parts held
+/// where the branch sets what its bounds are read from. The branch is then
+/// lowered again once, and not once for each range around it.
+#[test]
+fn ranges_in_ranges_are_written_again_once() {
+    let ranges = |depth: usize| {
+        let mut source = String::from("export memory\ndata xs = mut [1:u32, 2, 3, 4]\n");
+        source += "export func f(a: u32, b: u32) -> u32 {\n  let r: u32 = 0\n";
+        for i in 0..depth {
+            source += &format!("  if let s{i} = xs[a..b] {{\n    for x in s{i} {{ r += x }}\n");
+        }
+        source += "  a = 0\n  b = 2\n";
+        for i in (0..depth).rev() {
+            source += &format!("  for x in s{i} {{ r += x * 2 }} }}\n");
+        }
+        source + "  return r\n}\ntest \"f\" { assert f(1, 3) == " + &(15 * depth).to_string() + " }\n"
+    };
+    let time = |depth: usize| {
+        let start = std::time::Instant::now();
+        let bytes = bytes_of(&ranges(depth), true, false).expect("a valid module");
+        let took = start.elapsed().as_secs_f64();
+        assert_eq!(run_tests(&bytes), Ok(1));
+        took
+    };
+    let (few, many) = (time(8), time(18));
+    assert!(many < 20.0 * few + 0.5, "8 ranges took {few} s and 18 took {many} s");
+}
 
 /// What compiling says first, or nothing where it gives a valid module.
 fn said(source: &str) -> Option<String> {
@@ -59,7 +104,7 @@ fn said(source: &str) -> Option<String> {
     if let Some(first) = compiled.diagnostics.iter().find(|d| d.severity != encantis_core::diag::Severity::Warning) {
         return Some(first.message.clone());
     }
-    bytes_of(source, false).err()
+    bytes_of(source, false, false).err()
 }
 
 /// Operators nest as deep as the limit and no deeper (reference 2.12): an
@@ -139,11 +184,11 @@ fn nests_too_deep(what: &str, deep: u32, advice: &str) -> String {
 /// The one thing compiling refuses, and where: none where it gives a valid
 /// module whose tests pass.
 fn refused(source: &str) -> Option<(String, usize)> {
-    let compiled = compile(source, Options { tests: true });
+    let compiled = compile(source, Options { tests: true, ..Options::default() });
     let errors: Vec<_> = compiled.diagnostics.iter().filter(|d| d.severity != encantis_core::diag::Severity::Warning).collect();
     match errors.as_slice() {
         [] => {
-            let bytes = bytes_of(source, true).expect("a valid module");
+            let bytes = bytes_of(source, true, false).expect("a valid module");
             run_tests(&bytes).expect("its tests pass");
             None
         }
@@ -438,6 +483,87 @@ fn nesting_counts_through_what_is_put_in() {
     });
 }
 
+/// A def and a call of an inline function count where they are a part of a
+/// value of several registers as they do anywhere: in a tuple, a struct by
+/// position and by name, an array, a repeat and a pattern, and where a type
+/// gives a literal its layout.
+#[test]
+fn what_is_put_in_counts_in_values_of_several_registers() {
+    with_stack(|| {
+        // Two for a line: a call, then a name
+        let shapes = [
+            ("let p: (u32, u32) = (0, 0)", "p = (g(p.0), k)", "p.0"),
+            ("let p: P = P(0, 0)", "p = P(g(p.x), k)", "p.x"),
+            ("let p: P = P(0, 0)", "p = P(y: g(p.y), x: k)", "p.y"),
+            ("let p: P = (0, 0)", "p = (y: g(p.y), x: k)", "p.y"),
+            ("let p: [2]u32 = [0, 0]", "p = [g(p[0]), k]", "p[0]"),
+            ("let a: u32 = 0\n  let b: u32 = 0", "(a, b) = (g(a), k)", "a"),
+        ];
+        for (declared, line, result) in shapes {
+            let program = |lines: u32| {
+                format!(
+                    "def k = 2\ntype P = (x: u32, y: u32)\nglobal n: u32 = 0\ninline func g(x: u32) -> u32 {{\n  n += 1\n  return x + 1\n}}\nexport func f() -> u32 {{\n  {declared}\n{}  return {result}\n}}\ntest \"it runs\" {{ assert f() == {lines} }}\n",
+                    format!("  {line}\n").repeat(lines as usize)
+                )
+            };
+            let most = MAX_TAKEN_IN / 2;
+            assert_eq!(refused(&program(most)), None, "{line}");
+            // (what is counted is what is written out: the element of a repeat once)
+            assert_eq!(bodies_written(&program(most)), most as usize, "{line}");
+            let over = program(most + 1);
+            assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "g", 1, NO_INLINE), last(&over, "g("))), "{line}");
+        }
+        // A pattern in a `let` takes what its value does
+        let lets = format!(
+            "def k = 2\nglobal n: u32 = 0\ninline func g(x: u32) -> u32 {{\n  n += 1\n  return x + 1\n}}\nexport func f() -> u32 {{\n  let a: u32 = 0\n{}  return a\n}}\ntest \"it runs\" {{ assert f() == 1000 }}\n",
+            "  if true { let (c, d) = (g(a), (k):u32)\n    a = c + d - 2 }\n".repeat(1000)
+        );
+        assert_eq!(refused(&lets), None);
+        assert_eq!(bodies_written(&lets), 1000);
+        // The element of a repeat is written out for each element, and an
+        // inline body in it counts as often: 2 a line, and 1 for the name
+        let repeats = |lines: u32| {
+            format!(
+                "def k = 0\nglobal n: u32 = 0\ninline func g(x: u32) -> u32 {{\n  n += 1\n  return x + 1\n}}\nexport func f() -> u32 {{\n  let p: [2]u32 = [0; 2]\n{}  return p[1]\n}}\ntest \"it runs\" {{ assert f() == {lines} }}\n",
+                "  p = [g(p[0]) + k; 2]\n".repeat(lines as usize)
+            )
+        };
+        let most = MAX_TAKEN_IN / 3;
+        assert_eq!(refused(&repeats(most)), None);
+        assert_eq!(bodies_written(&repeats(most)), 2 * most as usize);
+        // (3333 lines are 9999, and the call of the next 2 more)
+        let over = repeats(most + 1);
+        assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "g", 1, NO_INLINE), last(&over, "g("))));
+        // (a def's value is not counted again: the registers hold it)
+        let filled = "def k = 7\nexport func f() -> u32 {\n  let p: [20000]u32 = [k; 20000]\n  return p[19999]\n}\ntest \"it runs\" { assert f() == 7 }\n";
+        assert_eq!(refused(filled), None);
+        // (a repeat in a repeat is as many times as both)
+        let squares = "global n: u32 = 0\ninline func g() -> u32 {\n  n += 1\n  return 1\n}\nexport func f() -> u32 {\n  let p = [[g(); 100]; 100]\n  return p[99][99]\n}\n";
+        assert_eq!(bodies_written(squares), 10000);
+        let over = squares.replace("[[g(); 100]; 100]", "[[g(); 100]; 101]");
+        assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "g", 1, NO_INLINE), last(&over, "g("))));
+        // The parts of a literal nest as operators do, also where a type
+        // gives it its layout: in a literal 50 deep a body 1900 deep is put
+        // in, and one 1960 deep is not
+        let nested = |terms: usize, typed: bool| {
+            let body = format!("x{}", " + x".repeat(terms - 1));
+            let ty = format!("{}u32{}", "(".repeat(50), ", u32)".repeat(50));
+            let literal = format!("{}g(x){}", "(".repeat(50), ", 1)".repeat(50));
+            let written = if typed { format!("let v: T = {literal}") } else { format!("let v = {literal}") };
+            format!(
+                "inline func g(x: u32) -> u32 => {body}\ntype T = {ty}\nexport func f(x: u32) -> u32 {{\n  {written}\n  return x\n}}\ntest \"it runs\" {{ assert f(1) == 1 }}\n"
+            )
+        };
+        for typed in [false, true] {
+            assert_eq!(refused(&nested(1900, typed)), None);
+            let over = nested(1960, typed);
+            let (message, at) = refused(&over).expect("it nests too deep");
+            assert!(message.starts_with("inline 'g' put in here nests "), "{message}");
+            assert_eq!(at, last(&over, "g(x)"));
+        }
+    });
+}
+
 /// A call in a constant is refused as no constant, and puts nothing in: it
 /// is no call of the function by itself. And what names a def that is
 /// refused is told what it was told before there were limits.
@@ -448,4 +574,452 @@ fn a_constant_that_is_refused_says_what_it_did() {
     let source = "def k2 = k1\ndef k1 = 63\nglobal g: u32 = k2 as u32 << 1\n";
     let said: Vec<String> = compile(source, Options::default()).diagnostics.into_iter().map(|d| d.message).collect();
     assert_eq!(said, ["unknown identifier 'k1'", "global initializer must be a compile-time constant"]);
+}
+
+const FOUND: &str = "enum Found { Missing, At(i: u32) }\n";
+
+/// The limits on what is put in hold through an enum: a call in a value of
+/// a variant, in the value an `if let` takes apart and in the body of an
+/// inline function that takes an enum counts as it does anywhere.
+#[test]
+fn what_is_put_in_counts_through_variants_and_patterns() {
+    // One inside another, in a variant's value that a pattern takes apart
+    let deep = |count: u32| {
+        let user = format!(
+            "{FOUND}export func f(x: u32) -> u32 => if let At(i) = At(a{}(x)) {{ i }} else {{ 0 }}\ntest \"it runs\" {{ assert f(1) == 2 }}\n",
+            count - 1
+        );
+        inline_functions(count, 1, &user)
+    };
+    assert_eq!(refused(&deep(MAX_PUT_IN)), None);
+    let over = deep(MAX_PUT_IN + 1);
+    let message = format!("inline 'a100' is put in 101 deep here: {ONE_INSIDE_ANOTHER}; {NO_INLINE}");
+    assert_eq!(refused(&over), Some((message, last(&over, "a100(x)) {"))));
+
+    // (and through an inline function that takes the enum apart)
+    let through = |count: u32| {
+        let user = format!(
+            "{FOUND}inline func at(f: Found) -> u32 => if let At(i) = f {{ i }} elif let Missing = f {{ 0 }}\nexport func f(x: u32) -> u32 => at(At(a{}(x)))\ntest \"it runs\" {{ assert f(1) == 2 }}\n",
+            count - 1
+        );
+        inline_functions(count, 1, &user)
+    };
+    assert_eq!(refused(&through(MAX_PUT_IN)), None);
+    let over = through(MAX_PUT_IN + 1);
+    let message = format!("inline 'a100' is put in 101 deep here: {ONE_INSIDE_ANOTHER}; {NO_INLINE}");
+    assert_eq!(refused(&over), Some((message, last(&over, "a100(x)))"))));
+
+    // As many as the limit in one function: a12 takes in 8190, so a call of
+    // it is 8191, and each `if let` after it takes one in
+    let many = |more: u32| {
+        let lines = "  if let At(i) = At(a0(y)) { y = i }\n".repeat(more as usize);
+        let user = format!(
+            "{FOUND}export func f(x: u32) -> u32 {{\n  let y = x\n  if let At(i) = At(a12(y)) {{ y = i }}\n{lines}  return y\n}}\ntest \"it runs\" {{ assert f(0) == {} }}\n",
+            4096 + more
+        );
+        inline_functions(13, 2, &user)
+    };
+    assert_eq!(refused(&many(MAX_TAKEN_IN - 8191)), None);
+    let over = many(MAX_TAKEN_IN - 8190);
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "a0", 1, NO_INLINE), last(&over, "a0(y)"))));
+
+    // An inline function that gives an enum counts where it is called
+    let gives = |more: u32| {
+        let lines = "  if let At(i) = next(y) { y = i }\n".repeat(more as usize);
+        let user = format!(
+            "{FOUND}inline func next(x: u32) -> Found => At(x + 1)\nexport func f(x: u32) -> u32 {{\n  let y = a12(x)\n{lines}  return y\n}}\ntest \"it runs\" {{ assert f(0) == {} }}\n",
+            4096 + more
+        );
+        inline_functions(13, 2, &user)
+    };
+    assert_eq!(refused(&gives(MAX_TAKEN_IN - 8191)), None);
+    let over = gives(MAX_TAKEN_IN - 8190);
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "next", 1, NO_INLINE), last(&over, "next(y)"))));
+
+    // A def in a variant's value counts in a function and in a global's value
+    let global = |uses: &str| {
+        defs(13, 2, &format!("{FOUND}global g: Found = At({uses})\nexport func f() -> u32 => if let At(i) = g {{ i }} else {{ 0 }}\n"))
+    };
+    assert_eq!(refused(&(global("a11 + a10 + a9 + a9 + a0") + "test \"it runs\" { assert f() == 4097 }\n")), None);
+    let over = global("a12 + a12");
+    assert_eq!(refused(&over), Some((takes_in_too_many("global 'g'", "a12", 8191, ITS_NUMBER), last(&over, "a12)\nexport"))));
+    let over = defs(13, 2, &format!("{FOUND}export func f() -> u32 => if let At(i) = At(a12 + a12) {{ i }} else {{ 0 }}\n"));
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "a12", 8191, ITS_NUMBER), last(&over, "a12) {"))));
+}
+
+/// An enum costs time that grows with what is written: its variants, the
+/// enums of a module and the branches of a chain each take about four
+/// times as long where there are four times as many. So do the functions
+/// of a module that each give an `if`, and the brands of a module.
+#[test]
+fn enums_take_time_that_grows_with_them() {
+    let time = |source: String| {
+        let start = std::time::Instant::now();
+        let compiled = compile(&source, Options::default());
+        assert!(compiled.module.is_some(), "{:?}", compiled.diagnostics.first());
+        start.elapsed().as_secs_f64()
+    };
+    let variants = |n: usize| {
+        let list: Vec<String> = (0..n).map(|i| format!("V{i}(n: u32)")).collect();
+        format!(
+            "enum E {{ {} }}\nfunc f(e: E) -> u32 => if let V{}(n) = e {{ n }} else {{ 0 }}\nfunc g() -> E => V{}(1)\n",
+            list.join(", "),
+            n - 1,
+            n / 2
+        )
+    };
+    let enums = |n: usize| {
+        (0..n)
+            .map(|i| format!("enum E{i} {{ A{i}, B{i}(n: u32) }}\nfunc get{i}(e: E{i}) -> u32 => if let B{i}(n) = e {{ n }} elif let A{i} = e {{ 0 }}\n"))
+            .collect::<String>()
+    };
+    let chain = |n: usize| {
+        let list: Vec<String> = (0..n).map(|i| format!("V{i}(n: u32)")).collect();
+        let branches: Vec<String> = (0..n).map(|i| format!("let V{i}(n) = e {{ n + {i} }}\n")).collect();
+        format!("enum E {{ {} }}\nfunc f(e: E) -> u32 =>\n  if {}", list.join(", "), branches.join("  elif "))
+    };
+    // (what an agreement of branches says is looked for only where it is said)
+    let ifs =
+        |n: usize| (0..n).map(|i| format!("func g{i}(a: u32, b: u32) -> u32 => if a == 0 {{ b }} else {{ 7 }}\n")).collect::<String>();
+    // (a brand is found by its own facts, whatever it is a brand of)
+    let brands = |n: usize| {
+        (0..n)
+            .map(|i| {
+                format!(
+                    "type B{i} = brand u32
+type P{i} = brand (a: B{i}, b: u32)
+                     func get{i}(b: B{i}, p: P{i}) -> bool => b == p.a && b == {i} && p.b == (b as u32) && max(b, 3) == b
+                     func make{i}(n: u32) -> P{i} => (n as B{i}, n) as P{i}
+"
+                )
+            })
+            .collect::<String>()
+    };
+    let brand_of_brand = |n: usize| {
+        let chain: String = (1..n)
+            .map(|i| {
+                format!(
+                    "type B{i} = brand B{}
+",
+                    i - 1
+                )
+            })
+            .collect();
+        format!(
+            "type B0 = brand u32
+{chain}func f(b: B{}) -> bool => b == 3 && (b as u32) == 3 && b == (3 as B0) as B{}
+",
+            n - 1,
+            n - 1
+        )
+    };
+    // (each names the one that is declared below it, and the last the
+    // first. One link each: what lies behind an address counts too, so
+    // with two of them the types are too large)
+    let trees = |n: usize| {
+        let list = (0..n).map(|i| format!("enum T{i} {{ A{i}, B{i}(a: *T{}, b: [I]u8) }}\n", (i + 1) % n));
+        format!("type I = brand u32\n{}func f(p: *mut T0, q: *T0) {{ let a = q.*  p.* = a }}\n", list.collect::<String>())
+    };
+    let in_memory = |n: usize| {
+        let list: Vec<String> = (0..n).map(|i| format!("V{i}(n: u32)")).collect();
+        format!("enum E {{ {} }}\nfunc f(p: *mut [2]E, q: *[2]E) {{ let a = q.*  p.* = a  p[1] = V3(1) }}\n", list.join(", "))
+    };
+    for (what, few, many) in [
+        ("types that name each other", trees(1000), trees(4000)),
+        ("variants in memory", in_memory(1250), in_memory(5000)),
+        ("brands", brands(2500), brands(10000)),
+        ("brands of brands", brand_of_brand(250), brand_of_brand(1000)),
+        ("variants", variants(1250), variants(5000)),
+        ("enums", enums(1250), enums(5000)),
+        ("branches", chain(500), chain(2000)),
+        ("functions that give an if", ifs(10000), ifs(40000)),
+    ] {
+        let (few, many) = (time(few), time(many));
+        assert!(many < 8.0 * few + 0.5, "{what}: a quarter took {few} s and the whole {many} s");
+    }
+}
+
+/// An enum in memory is read by an `if` for each variant that has fields,
+/// whose value is the payload: a wasm block gives back 1000 registers. A
+/// store of one, and a copy from place to place, has no such value.
+#[test]
+fn an_enum_that_is_read_from_memory_is_what_a_wasm_block_gives_back() {
+    let source = |n: u32| {
+        format!(
+            "enum E {{ Gone, Has(xs: [{n}]u8) }}
+data es = mut [Gone, Has([7; {n}])]
+func copy() {{ es[0] = es[1]  es[1] = Gone }}
+func last(p: *E) -> u32 => if let Has(xs) = p.* {{ xs[{n} - 1] as u32 }} else {{ 0 }}
+test \"read\" {{ copy()  assert last(&es[0]) == 7 && last(&es[1]) == 0 }}
+"
+        )
+    };
+    let stored =
+        source(1001).replace("last(p: *E) -> u32 => if let Has(xs) = p.* { xs[1001 - 1] as u32 } else { 0 }", "last(p: *E) -> u32 => 0");
+    assert_eq!(refused(&source(1000)), None);
+    assert_eq!(refused(&stored.replace("last(&es[0]) == 7 && ", "")), None);
+    let (message, at) = refused(&source(1001)).expect("it is refused");
+    assert_eq!(at, source(1001).find("func last").unwrap());
+    assert_eq!(
+        message,
+        "function 'last' reads E from memory, whose payload is 1001 registers, more than the 1000 a wasm block gives back — keep the payload behind a pointer"
+    );
+}
+
+/// What lies in memory takes in what it names as what is held in
+/// registers does (reference 2.12): a literal that is laid out, a store,
+/// an index, and the value of a `data`.
+#[test]
+fn memory_takes_in_as_many_as_the_limit_and_no_more() {
+    let list = |what: &str, count: u32| vec![what; count as usize].join(", ");
+    // A def named in a literal after `&`, and a call of an inline function
+    let named = |count: u32| {
+        format!(
+            "def k = 2\nfunc f() -> u32 {{\n  let p: *[{count}]u32 = &[{}]\n  return p[{}]\n}}\ntest \"it runs\" {{ assert f() == 2 }}\n",
+            list("k", count),
+            count - 1
+        )
+    };
+    assert_eq!(refused(&named(MAX_TAKEN_IN)), None);
+    let over = named(MAX_TAKEN_IN + 1);
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "k", 1, ITS_NUMBER), last(&over, "k]"))));
+    let called = |count: u32| {
+        format!(
+            "inline func g(x: u32) -> u32 => x + 1\nfunc f(x: u32) -> u32 {{\n  let p: *[{count}]u32 = &[{}]\n  return p[{}]\n}}\ntest \"it runs\" {{ assert f(1) == 2 }}\n",
+            list("g(x)", count),
+            count - 1
+        )
+    };
+    assert_eq!(refused(&called(MAX_TAKEN_IN)), None);
+    let over = called(MAX_TAKEN_IN + 1);
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "g", 1, NO_INLINE), last(&over, "g(x)]"))));
+
+    // The element of a fill that is laid out is stored for each element
+    let filled = |each: u32, count: u32| {
+        format!(
+            "inline func g(x: u32) -> u32 => x + 1\nfunc f(x: u32) -> u32 {{\n  let p: *[{count}]u32 = &[{}; {count}]\n  return p[{}]\n}}\ntest \"it runs\" {{ assert f(1) == {} }}\n",
+            vec!["g(x)"; each as usize].join(" + "),
+            count - 1,
+            2 * each
+        )
+    };
+    assert_eq!(refused(&filled(100, MAX_TAKEN_IN / 100)), None);
+    let over = filled(100, MAX_TAKEN_IN / 100 + 1);
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "g", 1, NO_INLINE), last(&over, "g(x);"))));
+
+    // A store's value and an index
+    let stored = |count: u32| {
+        format!(
+            "inline func g(x: u32) -> u32 => x + 1\ndata cells = mut [0:u32; 4]\nfunc f(p: *mut [4]u32, x: u32) {{\n{}}}\ntest \"it runs\" {{\n  f(cells, 1)\n  assert cells[0] == 2\n}}\n",
+            "  p[0] = g(x)\n".repeat(count as usize)
+        )
+    };
+    assert_eq!(refused(&stored(MAX_TAKEN_IN)), None);
+    let over = stored(MAX_TAKEN_IN + 1);
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "g", 1, NO_INLINE), last(&over, "g(x)\n}"))));
+    let indexed = |count: u32| {
+        format!(
+            "def k = 2\ndata cells = mut [0:u32; 4]\nfunc f(p: *mut [4]u32) {{\n{}}}\ntest \"it runs\" {{\n  f(cells)\n  assert cells[2] == 1\n}}\n",
+            "  p[k] = 1\n".repeat(count as usize)
+        )
+    };
+    assert_eq!(refused(&indexed(MAX_TAKEN_IN)), None);
+    let over = indexed(MAX_TAKEN_IN + 1);
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "k", 1, ITS_NUMBER), last(&over, "k] = 1\n}"))));
+
+    // The value of a data, by itself and through what a def takes in
+    let table = |count: u32| {
+        format!("def k = 2\ndata d = [{}]\nfunc f() -> i32 => d[{}]\ntest \"it runs\" {{ assert f() == 2 }}\n", list("k", count), count - 1)
+    };
+    assert_eq!(refused(&table(MAX_TAKEN_IN)), None);
+    let over = table(MAX_TAKEN_IN + 1);
+    assert_eq!(refused(&over), Some((takes_in_too_many("data 'd'", "k", 1, ITS_NUMBER), last(&over, "k]"))));
+    // (a12 takes in 8190: a name of it is 8191)
+    let through = |uses: &str| defs(13, 2, &format!("data d = [{uses}]\nfunc f() -> i32 => d[0]\n"));
+    assert_eq!(refused(&(through("a12, a9, a8, a0") + "test \"it runs\" { assert f() == 4096 }\n")), None);
+    let over = through("a12, a12");
+    assert_eq!(refused(&over), Some((takes_in_too_many("data 'd'", "a12", 8191, ITS_NUMBER), last(&over, "a12]"))));
+    // (a def in the element of a fill counts once, as in registers)
+    let fill = "def k = 2\ndata d = [k; 20000]\nfunc f() -> i32 => d[19999]\ntest \"it runs\" { assert f() == 2 }\n";
+    assert_eq!(refused(fill), None);
+}
+
+// ------------------------------------------- the stack the proofs walk on
+
+/// Programs that the compiler walks as deep as they are written, through
+/// the proofs of memory too. `deep` is how much of a shape there is: the
+/// links of a chain, or the terms of the chain at each of the 50 levels
+/// of a shape with brackets (brackets nest 128 deep at most, and a chain
+/// makes the rest of the depth).
+fn deep_shape(shape: &str, deep: u32) -> String {
+    let n = deep as usize;
+    let terms = " + 0".repeat(n);
+    let nested =
+        |innermost: &str, around: &dyn Fn(usize, &str) -> String| (0..50).fold(innermost.to_string(), |inner, level| around(level, &inner));
+    match shape {
+        // Each `if` says a fact of `a` and holds the next in a chain, and
+        // the innermost index is proven by the last
+        "ifs that teach" => {
+            let inner = nested("p[a]", &|level, inner| format!("(if a < {} {{ {inner}{terms} }} else {{ 0 }})", 256 + level));
+            format!("func f(p: *[256]u8, a: u32) -> u8 => {inner}\n")
+        }
+        // One condition: `&&` says every comparison on its true side
+        "a condition of comparisons" => {
+            let all: String = (0..n).map(|i| format!(" && a < {}", 256 + n - i)).collect();
+            format!("func f(p: *[256]u8, a: u32) -> u8 {{\n  if a < 256{all} {{ return p[a] }}\n  return 0\n}}\n")
+        }
+        // An index in an index: each is below 256 by the width of a u8
+        "an index in an index" => format!("func f(p: *[256]u8) -> u8 => {}\n", nested("p[0]", &|_, inner| format!("p[{inner}{terms}]"))),
+        // The end of each range is the length of the range inside it, in a sum
+        "a range in a bound" => {
+            format!("func f(p: *[256]u8) -> u32 => {}\n", nested("p[..4].len", &|_, inner| format!("p[..{inner}{terms}].len")))
+        }
+        // A range of a range: each starts at 0, which is at most any length
+        "a range of a range" => format!("func f(p: *[256]u8) -> u32 => p{}.len\n", "[0..]".repeat(n)),
+        "a range of a slice" => format!("func f(s: []u8) -> u32 => s{}.len\n", "[0..]".repeat(n)),
+        "a store through ranges" => format!("func f(p: *mut [256]u8) {{\n  p{}[0] = 1\n}}\n", "[0..]".repeat(n)),
+        "a loop over ranges" => {
+            format!(
+                "func f(p: *[256]u8) -> u8 {{\n  let t: u8 = 0\n  for x in p{} {{\n    t += x\n  }}\n  return t\n}}\n",
+                "[0..]".repeat(n)
+            )
+        }
+        // A sum of a ranged value and constants, which a range keeps below
+        // the length at every step
+        "a sum that keeps its range" => format!("func f(p: *[4096]u8, a: u32#8) -> u8 => p[a{}]\n", " + 1".repeat(n)),
+        // A difference whose order a comparison said, asked at each term
+        "a difference in order" => format!(
+            "func f(p: *[4096]u8, a: u32#4096, b: u32) -> u8 {{\n  if b <= a {{ return p[a{}] }}\n  return 0\n}}\n",
+            " - b + b".repeat(n / 2 + 1)
+        ),
+        // Reads of memory, each proven, in one sum and in one condition
+        "reads in a sum" => {
+            let reads: String = (0..n).map(|i| format!(" + p[{}]", i % 256)).collect();
+            format!("func f(p: *[256]u8) -> u32 => p[0]{reads}\n")
+        }
+        "reads in a condition" => {
+            let reads: String = (0..n).map(|i| format!(" && p[{}] < 5", i % 256)).collect();
+            format!("func f(p: *[256]u8) -> bool => p[0] < 5{reads}\n")
+        }
+        // Each call is the receiver of the next
+        "a chain of method calls" => {
+            format!("func g(p: *[256]u8) -> *[256]u8 => p\nfunc f(p: *[256]u8) -> u8 => p{}[0]\n", ".g()".repeat(n))
+        }
+        // What is refused at its innermost link is walked as deep before
+        // it is: nothing of the first link has what the second asks for
+        "a chain of .*, refused" => format!("func f(p: *u8) -> u8 => p{}\n", ".*".repeat(n)),
+        "a chain of [0], refused" => format!("func f(p: *[4]u8) -> u8 => p{}\n", "[0]".repeat(n)),
+        "a chain of .x, refused" => format!("func f(p: *(x: u8)) -> u8 => p{}\n", ".x".repeat(n)),
+        "a chain of .0, refused" => format!("func f(p: (u8, u8)) -> u8 => p{}\n", ".0".repeat(n)),
+        _ => unreachable!(),
+    }
+}
+
+/// The compiler walks a program as deep as it nests on the stack it is
+/// said to need (`encantis_core::STACK`): a tenth of it built optimized,
+/// half of it built without. That is so of the checker, with the proofs
+/// of memory, and of every pass after it, and of a program that is
+/// refused as of one that is accepted. Each shape is taken at the deepest
+/// the parser accepts, which is found here, so that a change of how the
+/// depth is counted moves the test with it.
+#[test]
+fn the_deepest_programs_of_memory_are_walked_on_the_stack_the_compiler_has() {
+    let part = if cfg!(debug_assertions) { 2 } else { 10 };
+    let shapes = [
+        ("ifs that teach", true),
+        ("a condition of comparisons", true),
+        ("an index in an index", true),
+        ("a range in a bound", true),
+        ("a range of a range", true),
+        ("a range of a slice", true),
+        ("a store through ranges", true),
+        ("a loop over ranges", true),
+        ("a sum that keeps its range", true),
+        ("a difference in order", true),
+        ("reads in a sum", true),
+        ("reads in a condition", true),
+        ("a chain of method calls", true),
+        ("a chain of .*, refused", false),
+        ("a chain of [0], refused", false),
+        ("a chain of .x, refused", false),
+        ("a chain of .0, refused", false),
+    ];
+    for (shape, accepted) in shapes {
+        let deepest = with_stack(|| {
+            let too_deep =
+                |deep: u32| compile(&deep_shape(shape, deep), Options::default()).diagnostics.iter().any(|d| d.message == TOO_DEEP);
+            // (the last that is not too deep, by halving: more of a shape
+            // is deeper)
+            let (mut low, mut high) = (1, MAX_DEPTH + 1);
+            assert!(!too_deep(low) && too_deep(high), "{shape}");
+            while high - low > 1 {
+                let middle = (low + high) / 2;
+                if too_deep(middle) {
+                    high = middle;
+                } else {
+                    low = middle;
+                }
+            }
+            low
+        });
+        let source = deep_shape(shape, deepest);
+        // (what is accepted is a valid module, with the stack the command
+        // line gives)
+        let whole = source.clone();
+        assert_eq!(with_stack(move || said(&whole).is_none()), accepted, "{shape} at {deepest}");
+        // The stack that is left when a pass overflows it is no test's to
+        // catch: the test ends there, with the name of this thread
+        let small = std::thread::Builder::new().name(format!("deepest: {shape}")).stack_size(encantis_core::STACK / part);
+        let walked = small.spawn(move || {
+            let compiled = compile(&source, Options::default());
+            // (and the passes after the checker: the bytes, and the text)
+            if let Some(module) = &compiled.module {
+                encantis_core::wasm::emit::emit(module);
+                encantis_core::wasm::wat::print(module);
+            }
+            compiled.module.is_some()
+        });
+        assert_eq!(walked.expect("a thread").join().ok(), Some(accepted), "{shape} at {deepest}");
+    }
+}
+
+/// No data holds its own address: a cell given the address of what is laid
+/// out where the cell itself is written is another cell, so a walk of the
+/// data ends. (`mut [5]` for a `*mut *mut [1]u8` once named itself, and
+/// the count of what it lays out did not end.)
+#[test]
+fn no_data_holds_its_own_address() {
+    for source in [
+        "data d: *(e: *mut *mut [1]u8) = (e: mut [5])\n",
+        "data d: *(e: *mut *[1]u8) = (e: mut [5])\n",
+        "data d: *[1]*mut *mut [1]u8 = [mut [5]]\n",
+        "data d: *(e: **mut [1]u8) = (e: mut [5])\n",
+        "data d: *(e: *mut []u8) = (e: mut [5])\n",
+        "data d: *(e: *mut *(u8, u8)) = (e: mut (1, 2))\n",
+        "data d: *mut *mut [1]u8 = mut [5]\n",
+        "data d: *(e: **[1]u8) = (e: &[5])\n",
+        "data d: *[2]*mut *mut [1]u8 = [mut [5]; 2]\n",
+    ] {
+        for tests in [false, true] {
+            let ast = encantis_core::syntax::parse(source).expect("it parses");
+            let checked = encantis_core::sema::check(&ast, source, &encantis_core::sema::Options { tests, tested: &[] });
+            for (id, datum) in checked.program.data.iter().enumerate() {
+                assert!(!datum.bytes.names(encantis_core::sema::hir::DataId(id as u32)), "{source}");
+            }
+            // (and what counts and lays the data out ends, on the stack a
+            // test has)
+            compile(source, Options { tests, ..Options::default() });
+        }
+    }
+}
+
+/// A value of more registers than a function has is refused where they
+/// are counted, and nothing writes it out to say what each holds. (A `let`
+/// of a fill of a billion numbers once asked for 16 GB to name them.)
+#[test]
+fn a_value_of_too_many_registers_is_not_written_out() {
+    for value in ["[1:u8 + 1; 1000025000]", "[[0:u8; 60000]; 60000]", "[(1:u8, 2:u32); 4000000000]"] {
+        let source = format!("func f() -> u8 {{\n  let b = {value}\n  b = {value}\n  return 0\n}}\n");
+        assert!(said(&source).is_some(), "{value}");
+    }
 }

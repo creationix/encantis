@@ -23,3 +23,9 @@ debug = false
 
 [profile.release]
 debug = false
+
+# The tools compute what they write and compare, and are not what is timed: a
+# count that wraps ends the run (one that did made the fuzzer write a row
+# until the machine had no memory left).
+[profile.release.package.encantis-tools]
+overflow-checks = true
