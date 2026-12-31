@@ -33,6 +33,13 @@ pub struct Report {
     pub sites: Vec<Site>,
 }
 
+impl Report {
+    /// The name of the test of an export, as it is written.
+    pub fn title<'a>(&'a self, export: &'a str) -> &'a str {
+        self.tests.iter().find(|(name, _)| name == export).map_or(export, |(_, title)| title)
+    }
+}
+
 /// A place where a test build checks what the program is trusted with.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Site {
@@ -101,6 +108,9 @@ pub enum Said {
     Viewed { from: u64, to: u64 },
     /// So many elements are not zero from an address on, and the next is
     Ended,
+    /// The data at an address is laid out as it is read, or holds what is
+    /// `stored` there
+    Laid { ty: String, laid: String, bytes: u64, stored: bool },
 }
 
 /// The number that the bits of a register are.
@@ -130,6 +140,11 @@ impl Said {
                 format!("the view has {value} elements of {to} bytes, and is of {bound} elements of {from}")
             }
             Said::Ended => format!("the first zero from address {bound} on is not after {value} elements"),
+            Said::Laid { ty, laid, bytes, stored } => {
+                let plural = if *bytes == 1 { "" } else { "s" };
+                let used = if *stored { format!("has no place for the {ty} stored there") } else { format!("is read as a {ty}") };
+                format!("data of {bytes} byte{plural} laid out as {laid} {used}")
+            }
             Said::Bytes => format!("{value} elements are more bytes than 32 bits count, which {bound} are at most"),
         }
     }
@@ -148,15 +163,28 @@ pub struct Memory {
     pub export: Option<String>,
 }
 
-/// A function the host gives. Imported functions come first in the module's
-/// numbering of functions.
+/// What the host gives under a name (reference 7.1). Imported functions
+/// come first in the module's numbering of functions, and imported globals
+/// in that of its globals.
 #[derive(Debug)]
 pub struct Import {
     pub module: String,
     pub name: String,
-    pub func: String,
-    pub params: Vec<ValType>,
-    pub results: Vec<ValType>,
+    pub what: Imported,
+}
+
+#[derive(Debug)]
+pub enum Imported {
+    Func {
+        name: String,
+        params: Vec<(String, ValType)>,
+        results: Vec<ValType>,
+    },
+    /// The host's, given once: the module only reads it
+    Global {
+        name: String,
+        ty: ValType,
+    },
 }
 
 #[derive(Debug)]
@@ -186,13 +214,14 @@ pub struct Export {
 pub enum ExportKind {
     /// By the function's number, imports included
     Func(u32),
+    /// By the global's, imports included
     Global(u32),
 }
 
 /// A label's name, as the WAT shows it, without the `$`.
 pub type Label = String;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Instr {
     I32Const(i32),
     I64Const(i64),
@@ -260,6 +289,8 @@ pub enum Instr {
     },
     Br(Label),
     BrIf(Label, Box<Instr>),
+    /// How many pages of 64 KiB the memory has now
+    MemorySize,
     /// Returns what the instructions before it left
     Return,
     Unreachable,
@@ -473,6 +504,7 @@ impl Instr {
             | Instr::LocalTake(_)
             | Instr::GlobalGet(_)
             | Instr::GlobalTake(_)
+            | Instr::MemorySize
             | Instr::Drop
             | Instr::Br(_)
             | Instr::Return
@@ -509,7 +541,7 @@ impl Instr {
                 }
                 Instr::I32Const(_) | Instr::I64Const(_) | Instr::F32Const(_) | Instr::F64Const(_) => false,
                 Instr::LocalGet(_) | Instr::LocalTake(_) | Instr::GlobalGet(_) | Instr::GlobalTake(_) => false,
-                Instr::Drop | Instr::Unreachable => false,
+                Instr::MemorySize | Instr::Drop | Instr::Unreachable => false,
             }
         }
         leaves(self, &mut Vec::new())
@@ -549,6 +581,7 @@ impl Instr {
             | Instr::LocalTake(_)
             | Instr::GlobalGet(_)
             | Instr::GlobalTake(_)
+            | Instr::MemorySize
             | Instr::Drop
             | Instr::Br(_)
             | Instr::Return

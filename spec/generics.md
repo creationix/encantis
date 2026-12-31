@@ -890,6 +890,73 @@ test "in the order they are laid out" {
 }
 ```
 
+So a call that finds its types lays out what a call of the same function written by hand does, where that has it: in a set the type is what the place says, and a literal that has the type by itself has nothing to meet.
+
+```ents
+func f(comptime T: type, x: T, p: ?*T) -> u32 => 1
+func g(comptime T: type, x: T, p: [2]*[2]T) -> u32 => 1
+func h(comptime T: type, x: T, p: ([]*T, *T)) -> u32 => 1
+func k(comptime T: type, x: T, p: (*[2]T, [][2]T)) -> u32 => 1
+export func a(x: i32, c: bool) -> u32 => f(x, if c { &2 } else { &3 })
+export func b(x: i32) -> u32 => g(x, [&[2, x], &[4, 5]])
+export func c(x: i32) -> u32 => h(x, (&[&6, &7], &(8:i32)))
+export func d(x: u32) -> u32 => k(x, (&[2, 3], &[[x, 15], [(16:u8), 17]]))
+```
+
+```ents same-wasm
+func f(x: i32, p: ?*i32) -> u32 => 1
+func g(x: i32, p: [2]*[2]i32) -> u32 => 1
+func h(x: i32, p: ([]*i32, *i32)) -> u32 => 1
+func k(x: u32, p: (*[2]u32, [][2]u32)) -> u32 => 1
+export func a(x: i32, c: bool) -> u32 => f(x, if c { &2 } else { &3 })
+export func b(x: i32) -> u32 => g(x, [&[2, x], &[4, 5]])
+export func c(x: i32) -> u32 => h(x, (&[&6, &7], &(8:i32)))
+export func d(x: u32) -> u32 => k(x, (&[2, 3], &[[x, 15], [(16:u8), 17]]))
+```
+
+```ents
+func Pair(comptime T: type) -> type => (c: *T, next: ?*Pair(T))
+func same(comptime T: type, p: T) -> T => p
+export func run(b: u8) -> u8 {
+  let r = same(Pair((a: i64, b: u8))(&(a: 0, b: b), &(c: &(b: b, a: 0), next: &(c: &(b: 3, a: 0), next: none))))
+  return r.c.b
+}
+```
+
+```ents same-wasm
+type Pair = (c: *(a: i64, b: u8), next: ?*Pair)
+func same(p: Pair) -> Pair => p
+export func run(b: u8) -> u8 {
+  let r = same(Pair(&(a: 0, b: b), &(c: &(b: b, a: 0), next: &(c: &(b: 3, a: 0), next: none))))
+  return r.c.b
+}
+```
+
+An address that holds a number of no type decides nothing: not beside another in the branches of an `if`, not two deep, and not of the type of an instance that others give.
+
+```ents
+func f(comptime T: type, x: T, p: *[1]*T) -> T => p[0].*
+func count(comptime T: type, p: [2][]T) -> u32 => p[0].len + p[1].len
+func only(comptime T: type, p: []T) -> u32 => p.len
+func a(c: bool) -> i64 => f(0:i64, if c { &[&2] } else { &[&(5:u32)] })
+func b(x: i8) -> u32 => only(&[&[x, 1], &[x, x, x]])
+func c(x: i8) -> u32 => count([&[&[x, 1], &[x, x]], &[&[x, x, x]]])
+
+test "a branch, and two deep" {
+  assert a(true) == 2 && a(false) == 5
+  assert b(1) == 2 && c(1) == 3
+}
+```
+
+```ents
+func f(comptime T: type, p: *T) -> u32 => 1
+func g() -> u32 => (1, 2).f()
+```
+
+```errors
+cannot infer T for 'f' from untyped literals: write .f(T) or give a literal its type
+```
+
 A none in an argument says nothing of a type parameter, and takes its type once the others have decided it, also where the elements of a slice hold nones at unlike depths.
 
 ```ents
@@ -903,6 +970,34 @@ func b(x: u16) -> u32 => by_address(&(a: x, next: &(a: 1, next: none)))
 func c(x: u16) -> u32 => in_slice(&[(a: x, next: &(a: 1, next: none)), (a: 7, next: none)])
 func d() -> u32 => by_address(&(a: 7:u16, next: none)) + by_value((a: 7:u8, next: none)) + in_slice(&[(a: 7:u64, next: none)])
 func e(k: bool) -> u32 => by_value(if k { (a: 1:u8, next: &(a: 1, next: none)) } else { (a: 2, next: none) })
+```
+
+So it is of a none in a branch, whole or as a part of what the branch is, and of one that is the receiver.
+
+```ents
+func value(comptime T: type, p: ?*T, or: T) -> T => if let q = p { q.* } else { or }
+func second(comptime T: type, p: (q0: T, q1: ?*T), or: T) -> T => if let q = p.q1 { q.* } else { or }
+func a(c: bool) -> i32 => value(if c { none } else { &5 }, 3:i32)
+func b(c: bool, x: i16, y: i64) -> i64 => second(if c { (q0: x, q1: none) } else { (q0: x, q1: &5) }, y)
+func c() -> i32 => none.value(3:i32)
+
+test "a none, or a literal" {
+  assert a(true) == 3 && a(false) == 5
+  assert b(true, 1, 7) == 7 && b(false, 1, 7) == 5
+  assert c() == 3
+}
+```
+
+Where nothing else decides the parameter, each none is told so.
+
+```ents
+func f(comptime T: type, p: [2]?*T) -> u32 => 1
+func g() -> u32 => f([none, none])
+```
+
+```errors
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
 ```
 
 The receiver of a method call is an argument like the others.
@@ -978,6 +1073,57 @@ data xs: *[3]R = [(1, 7), (2, 7), (3, 7)]
 func named(d: u32) -> u32 => last(R, xs, (d & 3, 5)).a
 func written(d: u32) -> u32 => last((a: u32#4, b: u32), xs, (d & 3, 5)).a
 test "one instance for both" { assert named(9) == 3 && written(9) == 3 }
+```
+
+In an instance a type parameter is a name for its type, as a `type` above the function would be. So its parts keep the ranges they were declared with in a variable that writes no type, a struct's, a tuple's and a fixed array's alike, whichever call asked for the instance first and with what name.
+
+```ents known-bug=#981
+type R = (a: u32#4, b: u32)
+func last(comptime T: type, xs: []T, d: T) -> T {
+  let r = d
+  for x in xs { r = x }
+  return r
+}
+func written(xs: [](a: u32#4, b: u32), d: (a: u32#4, b: u32)) -> u32 => last(xs, d).b
+func named(xs: []R, d: R) -> u32 => last(xs, d).b
+```
+
+```ents
+type R = (a: u32#4, b: u32)
+func last(comptime T: type, xs: []T, d: T) -> T {
+  let r = d
+  for x in xs { r = x }
+  return r
+}
+func named(xs: []R, d: R) -> u32 => last(xs, d).b
+func written(xs: [](a: u32#4, b: u32), d: (a: u32#4, b: u32)) -> u32 => last(xs, d).b
+```
+
+```ents known-bug=#981
+func last(comptime T: type, xs: []T, d: T) -> T {
+  let r = d
+  for x in xs { r = x }
+  return r
+}
+data pairs: *[2](u32#4, u32) = [(1, 7), (3, 8)]
+data rows: *[2][2]u32#4 = [[1, 2], [3, 0]]
+data letters: *[4]u8 = "abcd"
+func pair(x: u32) -> u8 => letters[last(pairs, (x & 3, 5)).0]
+func row(x: u32) -> u8 => letters[last(rows, [x & 3, 0])[0]]
+test "a tuple and an array" { assert pair(9) == 'd' && row(9) == 'd' }
+```
+
+```ents
+type S = [2]u32#4
+data rows: *[2]S = [[1, 2], [3, 0]]
+data letters: *[4]u8 = "abcd"
+func last(xs: []S, d: S) -> S {
+  let r = d
+  for x in xs { r = x }
+  return r
+}
+func row(x: u32) -> u8 => letters[last(rows, [x & 3, 0])[0]]
+test "as it is by hand" { assert row(9) == 'd' }
 ```
 
 Two types that name themselves are one where nothing on the way round tells them apart, and have one instance.
@@ -5084,18 +5230,6 @@ data bytes: *[255]u8 = [0; 255]
 test "all of them" { assert first(256, bytes, 255) == 255 }
 ```
 
-```ents known-bug=#963
-func first(comptime n: u32, p: *[n - 1]u8, b: u8) -> u32 {
-  let t = p[..b as u32]
-  return t.len
-}
-func f(p: *[254]u8, b: u8) -> u32 => first(255, p, b)
-```
-
-```errors
-cannot use .len on ?[]u8: it may be none
-```
-
 `n` and `n / 2` are taken apart, though no `n` is below its half. An element that a number picks may be any of them, and what a cast gives and the size of a `T` that is not a number may be any number, and so may be what is computed from them.
 
 ```ents
@@ -5129,6 +5263,18 @@ index 8 out of bounds for *[4]u8, in half(n = 8)
 index type u32#9 may exceed *[4]u8 bounds
 index 304 out of bounds for *[4]u8, in cast(n = 4)
 index 4 out of bounds for *[4]u8, in size(T = u32)
+```
+
+What a call gives is no constant for any `n`: it needs its proof where it is written.
+
+```ents
+func same(n: u32) -> u32 => n
+func f(comptime n: u32, p: *[n]u8) -> u8 => p[same(n)]
+func g(comptime n: u32, p: *[n]u8) -> u8 => p[same(n)] ?? 0
+```
+
+```errors
+runtime index on *[n]u8 requires 'if let' or '??'
 ```
 
 ### Rejected at the declaration
@@ -5433,6 +5579,7 @@ func c(k: u32) { set_bit(seen, k % 100) }
 func d(t: Tagged(4)) -> u32 => tag(t)
 func e() -> u32 => sum([1, 2, 3])
 func f(v: [4]u32) -> u32 => sum(v)
+func g() -> u32 => [1, 2].sum() + [1; 7].sum()
 ```
 
 ```errors
@@ -5442,6 +5589,8 @@ cannot infer n for 'set_bit': [(n + 31) / 32] does not decide n, only a length t
 cannot infer n for 'tag': 'Tagged(n)' has no length that is n alone; write the value argument
 cannot infer n for 'sum' from an array literal: write sum(3, ...)
 cannot infer n for 'sum': write the value argument, as in sum(8, ...)
+cannot infer n for 'sum' from an array literal: write .sum(2)
+cannot infer n for 'sum' from an array literal: write .sum(7)
 ```
 
 Once `n` is decided, every other argument is an ordinary argument.
@@ -6160,6 +6309,48 @@ test "lengths" {
   assert len(c) == 3 && half(c, 1) == 2 && each(c) == 3 && v(c)
   assert fst(&(a: s, b: 1:u32)) == 4
 }
+```
+
+## A literal for a pointer to a slice
+
+`&[1, 2]` for a `*[]T` is a cell that holds the slice, whichever argument says what `T` is, and so is the address of a string for one of bytes.
+
+```ents
+func second(comptime T: type, a: *[]T, x: T) -> T => a.*[0] ?? x
+func third(comptime T: type, x: T, a: *(T, *[]T)) -> T => a.1.*[1] ?? a.0
+func first(comptime T: type, rows: []*[]T, x: T) -> T { if let r = rows[0] { return r.*[0] ?? x } else { return x } }
+func g(x: i64) -> i64 => second(&[1, 2], x)
+func h(x: u8) -> (u8, u8, u8) => (second(&"ab", x), third(x, &(1, &"cd")), first(&[&"ef", &[3, 1]], x))
+test "read" {
+  let (a, d, e) = h(9)
+  assert a == 'a' && d == 'd' && e == 'e'
+  assert g(9) == 1 && second(i64, &[3, 4], 9) == 3
+  assert third(9:u16, &(7, &[5])) == 7
+}
+```
+
+```ents
+func first(comptime T: type, rows: []*[]T, x: T) -> T { if let r = rows[0] { return r.*[0] ?? x } else { return x } }
+func h(x: u8) -> u8 => first(&[&"ef", &[x, 1]], x)
+```
+
+```errors
+an element of *[]u8 is laid out at compile time: its values must be constants
+```
+
+```ents
+func second(comptime T: type, a: *[]T, x: T) -> T => a.*[0] ?? x
+func first(comptime T: type, rows: []*[]T, x: T) -> T { if let r = rows[0] { return r.*[0] ?? x } else { return x } }
+export func g(x: i64) -> i64 => second(&[1, 2], x)
+export func h(x: u8) -> u8 => second(&"ab", x) + first(&[&"ef", &[3, 1]], x)
+```
+
+```ents same-wasm
+func second(a: *[]i64, x: i64) -> i64 => a.*[0] ?? x
+func second_byte(a: *[]u8, x: u8) -> u8 => a.*[0] ?? x
+func first(rows: []*[]u8, x: u8) -> u8 { if let r = rows[0] { return r.*[0] ?? x } else { return x } }
+export func g(x: i64) -> i64 => second(&[1, 2], x)
+export func h(x: u8) -> u8 => second_byte(&"ab", x) + first(&[&"ef", &[3, 1]], x)
 ```
 
 <!-- spec:end -->

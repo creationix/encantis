@@ -1,0 +1,11 @@
+[package]
+name = "encantis-lsp"
+description = "The Encantis language server as a value: a message in, messages out. No files, threads or clock: it builds for wasm32-unknown-unknown."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+encantis-core = { path = "../core" }
+serde_json = { version = "1", features = ["preserve_order"] }

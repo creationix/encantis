@@ -6,6 +6,7 @@
 pub mod claims;
 pub mod data;
 pub mod diag;
+pub mod host;
 pub mod lower;
 pub mod sema;
 pub mod span;
@@ -55,11 +56,13 @@ pub struct Options {
     /// check for, with the values the program has where it runs (`claims`):
     /// for finding a wrong proof, never what is shipped
     pub test_proofs: bool,
-    /// A slice that lies in memory is loaded whole where only its address
-    /// is used, and a view is computed whole where one part of it is, as
-    /// the TypeScript compiler has them (issue 952): for telling that
-    /// difference from any other, never what is shipped
-    pub whole_slices: bool,
+    /// What the TypeScript compiler writes, where this one writes less on
+    /// purpose: a slice that lies in memory is loaded whole where only its
+    /// address is used, and a view is computed whole where one part of it is
+    /// (issue 952); and the bytes of a slice from the host are compared with
+    /// 4 GiB too (issue 946). For telling these differences from any other,
+    /// never what is shipped
+    pub as_released: bool,
 }
 
 /// Compiles one module that imports no other source.
@@ -73,20 +76,21 @@ pub fn compile(source: &str, options: Options) -> Compiled {
 /// compiler that proves less: where its module is this one, the two differ
 /// in those tests and in nothing else.
 pub fn compile_testing(source: &str, options: Options, tested: &[u32]) -> Compiled {
-    let ast = match syntax::parse(source) {
-        Ok(ast) => ast,
-        Err(e) => {
-            let diagnostics = vec![Diagnostic::error(e.span, e.message)];
-            return Compiled { diagnostics, module: None, untested: Vec::new() };
-        }
-    };
-    let tests = options.tests || options.test_proofs;
-    let mut checked = sema::check(&ast, source, &sema::Options { tests, tested });
-    let mut diagnostics = checked.diagnostics;
-    // (the host contract is not written yet: its checks would be missing)
-    if options.check_host {
-        diagnostics.push(Diagnostic::unsupported(span::Span::new(0, 0), "the host contract: --check-host"));
+    match syntax::parse(source) {
+        Ok(ast) => build(&ast, source, options, tested),
+        Err(e) => Compiled { diagnostics: vec![Diagnostic::error(e.span, e.message)], module: None, untested: Vec::new() },
     }
+}
+
+/// Compiles a source text that is parsed already.
+pub fn compile_tree(ast: &syntax::ast::Ast, source: &str, options: Options) -> Compiled {
+    build(ast, source, options, &[])
+}
+
+fn build(ast: &syntax::ast::Ast, source: &str, options: Options, tested: &[u32]) -> Compiled {
+    let tests = options.tests || options.test_proofs;
+    let mut checked = sema::check(ast, source, &sema::Options { tests, tested });
+    let mut diagnostics = checked.diagnostics;
     let stop = diagnostics.iter().any(|d| d.severity != Severity::Warning);
     let module = if stop {
         None
@@ -94,7 +98,8 @@ pub fn compile_testing(source: &str, options: Options, tested: &[u32]) -> Compil
         if options.test_proofs {
             claims::claim(&mut checked.program);
         }
-        match lower::lower(&checked.program, &lower::Build { tests, proofs: options.test_proofs, whole_slices: options.whole_slices }) {
+        let build = lower::Build { tests, proofs: options.test_proofs, check_host: options.check_host, as_released: options.as_released };
+        match lower::lower(&checked.program, &build) {
             Ok(module) => Some(module),
             Err(errors) => {
                 diagnostics.extend(errors);

@@ -53,7 +53,8 @@ pub(super) struct Noted {
     /// that holds one is not said to be no constant too
     pub refused: Vec<Span>,
     /// The nested functions refused their names, by where each name is
-    pub refused_nested: HashSet<u32>,
+    /// (what has the name already, and where that is declared)
+    pub refused_nested: HashMap<u32, Option<(&'static str, Option<u32>)>>,
 }
 
 /// The notes of the module's constants, among those of its bodies.

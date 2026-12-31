@@ -47,7 +47,7 @@ impl FuncLower<'_> {
         match claim {
             Claim::NotZero => self.cast(value, None, at, ty),
             Claim::Below(bound) => self.cast(value, Some(*bound), at, ty),
-            Claim::Holds(..) | Claim::Range | Claim::There | Claim::Viewed { .. } | Claim::Ended if self.compound(ty) => {
+            Claim::Holds(..) | Claim::Range | Claim::There | Claim::Viewed { .. } | Claim::Ended | Claim::Laid(_) if self.compound(ty) => {
                 let mut values = self.promised_values(value, claim, at);
                 let one = values.len() == 1;
                 (if one { values.pop().unwrap() } else { Instr::Seq(self.program.types.count(ty) as u32, values) }, true)
@@ -95,6 +95,11 @@ impl FuncLower<'_> {
             }
             Claim::Index => (self.index_below(value, at), true),
             Claim::Ended => (self.ended(value, at).pop().expect("a count"), true),
+            Claim::Laid(laid) => {
+                let held = self.val_type(ty).unwrap_or(ValType::I32);
+                let code = self.kept(value);
+                (self.mislaid(code, held, laid, at), true)
+            }
             Claim::Range | Claim::Viewed { .. } => unreachable!("a range is a slice, and so is a view"),
         }
     }
@@ -105,6 +110,17 @@ impl FuncLower<'_> {
     pub(super) fn promised_values(&mut self, value: &Expr, claim: &Claim, at: u32) -> Vec<Instr> {
         match claim {
             Claim::Range => return self.range_within(value, at),
+            // (said once, of the first register)
+            Claim::Laid(laid) => {
+                let held = self.types_of(value.ty())[0];
+                let first = self.scratch_local(held);
+                let mut out = self.values(value);
+                let rest: Vec<u32> = self.types_of(value.ty())[1..].iter().map(|&ty| self.scratch_local(ty)).collect();
+                out.extend(rest.iter().rev().chain([&first]).map(|&local| Instr::LocalTake(local)));
+                out.push(self.mislaid(Instr::LocalGet(first), held, laid, at));
+                out.extend(rest.into_iter().map(Instr::LocalGet));
+                return vec![Instr::Block { label: String::new(), result: self.types_of(value.ty()), body: out }];
+            }
             Claim::Viewed { from, to } => return self.view_of(value, *from, *to, at),
             Claim::Ended => return self.ended(value, at),
             _ => {}
@@ -214,6 +230,14 @@ impl FuncLower<'_> {
         };
         let said = Said::Holds { ty, held, signed };
         self.fits(code, fits, Fault::Claim { said, blame }, at)
+    }
+
+    /// A value that holds the address of data which is not laid out as it is
+    /// used: said wherever it is asked for, as no number is right.
+    fn mislaid(&mut self, value: Instr, held: ValType, of: &hir::Mislaid, at: u32) -> Instr {
+        let types = &self.program.types;
+        let said = Said::Laid { ty: types.show(of.ty), laid: types.show(of.laid), bytes: of.bytes, stored: of.stored };
+        self.fits(value, Fits { ty: held, least: 0, count: 0 }, Fault::Claim { said, blame: hir::Blame::Proof }, at)
     }
 
     fn fits(&mut self, value: Instr, fits: Fits, fault: Fault, at: u32) -> Instr {

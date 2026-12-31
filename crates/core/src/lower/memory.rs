@@ -493,7 +493,7 @@ impl FuncLower<'_> {
     /// with its length not loaded where the slice lies in memory.
     #[inline(never)]
     pub(super) fn base(&mut self, base: &Expr, of_slice: bool) -> Instr {
-        let (true, ExprKind::At { address, offset, .. }) = (of_slice && self.whole_slices, &base.kind) else {
+        let (true, ExprKind::At { address, offset, .. }) = (of_slice && self.as_released, &base.kind) else {
             return self.address(base);
         };
         let mut accesses = self.accesses(TyId::U32);
@@ -1116,7 +1116,7 @@ impl FuncLower<'_> {
         let address = self.known.data[data.0 as usize] as i32;
         let types = &self.program.types;
         // (what the elements of an array are, of rows or not)
-        let mut elem = match *types.kind(e.ty()) {
+        let mut elem = match *types.held(e.ty()) {
             TyKind::Pointer { to, .. } if types.is_array(to) => Some(to),
             TyKind::Many { to, .. } => Some(to),
             _ => None,

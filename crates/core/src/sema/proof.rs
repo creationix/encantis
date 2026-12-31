@@ -663,13 +663,6 @@ impl<'a> Checker<'a> {
                 None => {}
             },
         }
-        // (and what the width of an unsigned number says of it, which the
-        // type of a signed variable does not)
-        if self.width(ty).is_none() {
-            if let (Some(most), Some(state)) = (self.most_by_width(value), &mut self.state) {
-                state.facts.read_as_wide(*made, most);
-            }
-        }
     }
 
     /// The assignment has been said (`write`): its registers hold what
@@ -825,8 +818,7 @@ impl<'a> Checker<'a> {
         let count = self.types().count(ty) as usize;
         // (a struct or an array of one register is its part)
         if count == 1 && !self.is_compound(ty) {
-            // (the width of a narrow type is no range of the variable)
-            let most = self.most_written(given.unwrap_or(ty));
+            let most = Count::least_of(self.most_written(given.unwrap_or(ty)).into_iter().chain(self.most_widened(value, given)));
             let holds = match self.side(value) {
                 Some(Side { id: Some(id), .. }) => id,
                 _ => match self.sum(value).filter(|sum| self.sums.number_of(sum).is_none()) {
@@ -834,6 +826,11 @@ impl<'a> Checker<'a> {
                     None => self.make(),
                 },
             };
+            // (and what the width of an unsigned number says of it, which
+            // the type of a signed or a wider variable does not)
+            if let (Some(most), Some(state)) = (self.most_by_width(value), &mut self.state) {
+                state.facts.read_as_wide(holds, most);
+            }
             return out.push((holds, most));
         }
         // A variable or a part of one: what its registers held. An optional
@@ -914,6 +911,23 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+    }
+
+    /// The most a number is by the narrower unsigned types that it was
+    /// widened from: a `u8` given to a `u32` is below 256 there (reference,
+    /// Ranged Integers: Assigning). The width of the variable's own type is
+    /// no range of it.
+    fn most_widened(&self, value: &Expr, given: Option<TyId>) -> Option<Count> {
+        let width = self.width(value.ty())?;
+        let narrower = |ty: TyId| self.width(ty).is_some_and(|own| own < width);
+        let mut most = given.filter(|&ty| narrower(ty)).and_then(|ty| self.most_of_type(ty));
+        let mut e = value;
+        while let ExprKind::Convert(super::hir::Conversion::Widen, of) | ExprKind::Known { of, .. } = &e.kind {
+            let from = of.ty();
+            most = Count::least_of(most.into_iter().chain(self.most_of_type(from).filter(|_| narrower(from))));
+            e = of;
+        }
+        most
     }
 
     /// Whether a type is one that has a name of its own.
@@ -1067,34 +1081,28 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The most a word is by the width of the unsigned place it is read
-    /// from: a variable, a global or a place in memory, however it is
-    /// converted since, where the number is still the same one. So
+    /// The most a word is by the width of the unsigned type it had, however
+    /// it is converted since, where the number is still the same one. So
     /// `p[b as i32]` with a `b: u8` is proven as `p[b]` is, and `p[i]`
-    /// after `let i: i32 = b`. A variable of an unsigned type is at most
-    /// what that type says, whatever it was given.
+    /// after `let i: i32 = b`, or after `i = b` in a wider variable.
     fn most_by_width(&self, mut e: &Expr) -> Option<Count> {
         while let ExprKind::Known { of, .. } = &e.kind {
             e = of;
         }
-        fn place(e: &Expr) -> bool {
-            match &e.kind {
-                ExprKind::Local(..) | ExprKind::Global(..) | ExprKind::At { .. } => true,
-                ExprKind::Part { of, .. } => place(of),
-                _ => false,
-            }
-        }
         let Ty::Is(ty) = e.ty else { return None };
-        match &e.kind {
-            _ if !self.word(ty) => None,
-            ExprKind::Convert(how, of) if self.same_bits(*how, of.ty(), ty) => self.most_by_width(of),
-            _ if !place(e) => None,
-            _ if self.width(ty).is_some() => self.most_of_type(ty),
-            _ => {
-                let value = self.value_read(e)?;
-                self.state.as_ref()?.facts.wide(value).or_else(|| self.known_at_start(value, Facts::wide))
+        if !self.word(ty) {
+            return None;
+        }
+        if let ExprKind::Convert(how, of) = &e.kind {
+            if self.same_bits(*how, of.ty(), ty) {
+                return self.most_by_width(of);
             }
         }
+        let given = self.value_read(e).and_then(|value| {
+            let known = self.state.as_ref()?.facts.wide(value);
+            known.or_else(|| self.known_at_start(value, Facts::wide))
+        });
+        Count::least_of(given.into_iter().chain(self.most_of_type(ty)))
     }
 
     /// An expression as a side that an index or a bound of a range is:

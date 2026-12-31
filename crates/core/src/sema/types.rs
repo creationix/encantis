@@ -143,6 +143,12 @@ pub enum TyKind {
     /// of a tuple or an array (`(1, x)` is an `(int(1), u8)`). Alone it is
     /// `hir::Ty::Lit`, and no variable has it.
     Lit(LitSet),
+    /// The address of a literal that has met no type yet, `&5` or
+    /// `&(&1, x)`: the pointer, or the slice, that it would be of the
+    /// literal as it is written. It is a literal as what it points to is:
+    /// nothing is laid out for it before it meets the type of its place, or
+    /// takes its default where nothing gives it one.
+    Unlaid(TyId),
     /// `*T`, `*mut T`: the address of one `T`. Of an array, `*[N]T`, the
     /// address of its N elements.
     Pointer {
@@ -338,6 +344,8 @@ struct Facts {
     /// Every value in it is of a literal type: a tuple or an array
     /// written out of untyped constants alone
     untyped: bool,
+    /// The address of a literal that is not laid out yet is among its parts
+    unlaid: bool,
     /// A declared type that names itself is in it, behind a pointer or a
     /// slice or not: it may be one type with another that is written apart
     knotted: bool,
@@ -626,6 +634,7 @@ impl Types {
             brand: None,
             unbranded: id,
             untyped: false,
+            unlaid: false,
             knotted: false,
             made: false,
             unsure: false,
@@ -671,6 +680,11 @@ impl Types {
                 Facts { plain, unranged: id, brand: Some(id), unbranded: facts.unbranded, untyped: false, present, ..facts }
             }
             TyKind::Rec { .. } => Facts { knotted: true, open: true, ..scalar(0, 0) },
+            TyKind::Unlaid(of) => {
+                let facts = self.facts[of.0 as usize];
+                let plain = if facts.plain == *of { id } else { self.intern(TyKind::Unlaid(facts.plain)) };
+                Facts { plain, unranged: id, unbranded: id, unlaid: true, ..facts }
+            }
             TyKind::Made { of, with } => {
                 let facts = self.facts[of.0 as usize];
                 let mut made = |ty: TyId| if ty == *of { id } else { self.intern(TyKind::Made { of: ty, with: with.clone() }) };
@@ -727,9 +741,9 @@ impl Types {
             TyKind::Named { of, .. } => {
                 let facts = self.facts[of.0 as usize];
                 // (a name for an integer with a range names that integer;
-                // a named struct is a type that was written, and keeps the
-                // ranges of its fields)
-                let written = matches!(self.kind(*of), TyKind::Tuple(_));
+                // a named struct, tuple or array is a type that was written,
+                // and keeps the ranges of its parts)
+                let written = matches!(self.kind(*of), TyKind::Tuple(_) | TyKind::Array { .. });
                 let unbranded = if facts.brand.is_some() { facts.unbranded } else { id };
                 Facts { unranged: if written || facts.unranged == *of { id } else { facts.unranged }, unbranded, ..facts }
             }
@@ -753,6 +767,7 @@ impl Types {
                     brand: None,
                     unbranded: id,
                     untyped: of.untyped,
+                    unlaid: of.unlaid,
                     knotted: of.knotted,
                     made: of.made,
                     unsure: of.unsure || len.known().is_none(),
@@ -812,6 +827,7 @@ impl Types {
                     facts.literal |= of.literal;
                     facts.enums |= of.enums;
                     facts.untyped &= of.untyped;
+                    facts.unlaid |= of.unlaid;
                     facts.knotted |= of.knotted;
                     facts.made |= of.made;
                     facts.unsure |= of.unsure;
@@ -836,10 +852,13 @@ impl Types {
 
     /// What a pointer to `to` points to with every name taken out, and what
     /// the pointer is, `scalar` with what is known of a type from what is
-    /// behind its address.
+    /// behind its address: it counts one more than that, which lies in
+    /// memory however the address is held.
     fn pointee(&self, to: TyId, scalar: Facts) -> (TyId, Facts) {
         let of = &self.facts[to.0 as usize];
-        (self.behind(to), Facts { literal: of.literal, knotted: of.knotted, made: of.made, unsure: of.unsure, address: true, ..scalar })
+        let parts = of.parts.saturating_add(1);
+        let (literal, knotted, made, unsure) = (of.literal, of.knotted, of.made, of.unsure);
+        (self.behind(to), Facts { parts, held: parts, literal, knotted, made, unsure, address: true, ..scalar })
     }
 
     /// A type behind an address with every name taken out. A declared type
@@ -964,6 +983,18 @@ impl Types {
             (Class::Eq, TyKind::Enum(_)) => self.unit_variants(ty),
             (Class::Eq, _) => self.takes_pointer(ty),
         }
+    }
+
+    /// What a type parameter is in an instance: a name for the type given,
+    /// as one that is declared, so a struct, a tuple or an array keeps the
+    /// ranges of its parts whether the type given had a name or not. It is
+    /// shown as the type.
+    pub fn as_parameter(&mut self, ty: TyId) -> TyId {
+        if self.base(ty) == ty || !matches!(self.written(ty), TyKind::Tuple(_) | TyKind::Array { .. }) {
+            return ty;
+        }
+        let shown = self.show(ty);
+        self.named(&shown, ty)
     }
 
     /// The type with the names taken off that only rename one: a struct, an
@@ -1277,6 +1308,29 @@ impl Types {
             _ => None,
         }
     }
+    /// The address of a literal that is not laid out yet: `of` is the
+    /// pointer or the slice it is of the literal as it is written.
+    pub fn unlaid(&mut self, of: TyId) -> TyId {
+        self.intern(TyKind::Unlaid(of))
+    }
+
+    /// Whether it is the address of a literal that is not laid out yet.
+    pub fn is_unlaid(&self, ty: TyId) -> bool {
+        matches!(self.written(ty), TyKind::Unlaid(_))
+    }
+
+    /// Whether the address of a literal that is not laid out yet is among
+    /// its parts.
+    pub fn holds_unlaid(&self, ty: TyId) -> bool {
+        self.facts[ty.0 as usize].unlaid
+    }
+
+    /// Whether a number of no type yet is among its parts, also behind the
+    /// address of a literal.
+    pub fn undecided(&self, ty: TyId) -> bool {
+        self.facts[ty.0 as usize].literal
+    }
+
     pub fn slice(&mut self, mutable: bool, of: TyId) -> TyId {
         // (its address is a many-pointer of the type's own)
         self.many(mutable, of);
@@ -1878,9 +1932,11 @@ impl Types {
         }
     }
 
-    /// Whether a literal type is among its parts: it is no type to hold yet.
+    /// Whether a literal type is among its parts, or the address of a
+    /// literal that is not laid out yet: it is no type to hold yet.
     pub fn literal(&self, ty: TyId) -> bool {
-        self.facts[ty.0 as usize].literal
+        let facts = &self.facts[ty.0 as usize];
+        facts.literal || facts.unlaid
     }
 
     /// The field of a struct that has the name: the first of them.
@@ -2174,6 +2230,18 @@ impl Types {
         self.widens(from, to) || self.slices(from, to).is_some()
     }
 
+    /// Whether the address of what is laid out as `laid` is, as it is, one
+    /// of the type `ty`: a pointer to it, or to the elements of an array.
+    pub fn laid_for(&self, laid: TyId, ty: TyId) -> bool {
+        match *self.held(ty) {
+            TyKind::Pointer { mutable, to } => self.reads_as(laid, to, mutable),
+            TyKind::Many { mutable, to: of } | TyKind::Slice { mutable, of } => {
+                matches!(*self.kind(laid), TyKind::Array { elem, .. } if self.reads_as(elem, of, mutable))
+            }
+            _ => false,
+        }
+    }
+
     /// Of a `*[N]T` given for a slice: N. A slice that only reads may read
     /// each element as a type it is read as. An optional of one is given
     /// for an optional of the other: none stays none, as its address is 0.
@@ -2276,6 +2344,7 @@ impl Types {
                 }
                 TyKind::Lit(set) => out.push_str(&set.show()),
                 TyKind::Param { name, .. } => out.push_str(name),
+                TyKind::Unlaid(of) => todo.push(Piece::Type(*of, depth)),
                 TyKind::Named { name, of, brand } => {
                     // (neither has a name of its own that what is in it may
                     // be known by)
@@ -2474,6 +2543,7 @@ impl Types {
                     out.push_str(&with.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", "))
                 }
                 TyKind::Made { of, .. } => todo.push(Piece::Type(*of)),
+                TyKind::Unlaid(of) => todo.push(Piece::Type(*of)),
                 TyKind::Pointer { mutable, to } => {
                     out.push_str(if *mutable { "*mut " } else { "*" });
                     todo.push(Piece::Type(*to));

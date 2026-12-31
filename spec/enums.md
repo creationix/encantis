@@ -6781,6 +6781,59 @@ func value(e: *Expr) -> i32 {
 test "a tree of two types" { assert value(nine) == 9 && value(call) == 5 }
 ```
 
+A literal behind an address in a payload is laid out as the payload's field, in data, in a global and where the program runs, whatever lies in the same bytes for another variant.
+
+```ents
+enum E { A(*(i32, u8), []u8), B(u64, ?*i32), C }
+data three: *[3]E = [A(&(1, 2), "abc"), B(5, &7), C]
+global g: E = B(6, &8)
+global h: E = A(&(3, 4), "de")
+func value(e: E) -> i32 {
+  if let A(q, s) = e { return q.0 * 10 + s.len as i32 }
+  if let B(n, r) = e { return (n to i32) * 10 + if let p = r { p.* } else { 0 } }
+  return 100
+}
+func made(x: i8, n: u64) -> i32 {
+  let p = &[A(&(x, 1), "xyz"), B(n, &7), B(n, none), C]
+  return value(p[0]) + value(p[1]) * 10 + value(p[2]) * 100 + value(p[3])
+}
+test "each variant has its own" {
+  assert value(three[0]) == 13 && value(three[1]) == 57 && value(three[2]) == 100 && value(g) == 68 && value(h) == 32
+  assert made(5, 2) == 53 + 270 + 2000 + 100
+}
+```
+
+What such a literal stores is stored when its field is computed, and the fields are computed in the order they are written.
+
+```ents
+enum E { A(p: *(i32, u8), q: *(i32, u8)), B(u64) }
+enum F { G(n: u32, p: *(i32, u8)), H(u32) }
+func both(a: i32) -> i32 { let v = A(&(a, 1), &(a + 1, 2))  if let A(p, q) = v { return p.0 * 10 + q.0 }  return 0 }
+func by_name(a: i32) -> i32 { let v = A(q: &(a, 1), p: &(a + 1, 2))  if let A(p, q) = v { return p.0 * 10 + q.0 }  return 0 }
+func beside(a: i32) -> i32 { let v = G(p: &(a, 1), n: a as u32)  if let G(n, p) = v { return n as i32 * 10 + p.0 }  return 0 }
+func repeated(a: i32) -> i32 { let v = [G(1, &(a, 1)); 2]  if let G(n, p) = v[1] { return p.0 }  return 0 }
+test "stored in a payload" { assert both(3) == 34 && by_name(3) == 43 && beside(3) == 33 && repeated(3) == 3 }
+```
+
+A number in a literal that a payload holds the address of is of the type that the variant's field says.
+
+```ents
+enum E { A(*(i64, u8)), B(?*u64), D(*(*i64, u8)), F([2]*u64), C }
+func f(e: E) -> i64 {
+  if let A(p) = e { return p.0 + p.1 as i64 }
+  if let B(q) = e { return if let r = q { r.* as i64 } else { -1 } }
+  if let D(p) = e { return p.0.* + p.1 as i64 }
+  if let F(p) = e { return p[0].* as i64 }
+  return -2
+}
+func pick(c: u32) -> i64 => f(if c == 0 { D(&(&5000000000, 1)) } elif c == 1 { F([&5000000000, &(3:u8)]) } else { C })
+test "a number past i32 in a payload" {
+  assert f(A(&(5000000000, 1))) == 5000000001 && A(&(5000000000, 1)).f() == 5000000001
+  assert f(B(&5000000000)) == 5000000000 && f(B(none)) == -1
+  assert pick(0) == 5000000001 && pick(1) == 5000000000 && pick(2) == -2
+}
+```
+
 ## Taken apart in place
 
 A pattern on a place in memory reads the enum once: its names are copies, and a write to the place changes none of them.

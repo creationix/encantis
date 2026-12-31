@@ -95,7 +95,7 @@ impl<'a> Checker<'a> {
         for variant in &decl.variants {
             let mut fields = Vec::with_capacity(variant.fields.len());
             for field in &variant.fields {
-                let ty = self.resolve_type(field.ty);
+                let ty = self.type_part(field.ty);
                 refused |= ty.is_error();
                 self.payload_checks.push((ty, self.begins(field.name.as_ref(), field.ty), &variant.name.text));
                 fields.push(Field { name: field.name.as_ref().map(|n| n.text.clone()), ty });
@@ -180,6 +180,7 @@ impl<'a> Checker<'a> {
     /// The variant of an enum of the module, where its enum has a type.
     fn variant_of(&mut self, of: usize, index: u32) -> Option<(TyId, Variant)> {
         let ty = self.type_decl(of);
+        self.refused_there(ty);
         let variant = self.types().variants(ty)?.get(index as usize)?.clone();
         Some((ty, variant))
     }

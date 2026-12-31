@@ -98,7 +98,7 @@ impl<'a> Checker<'a> {
     fn made_by(&self, from: TyId, brand: TyId) -> Option<&'static str> {
         let types = self.types();
         let of = types.bare(brand);
-        let scalar = |ty: TyId| types.is_number(ty) || types.is_bool(ty);
+        let scalar = |ty: TyId| types.is_number(ty) || types.is_bool(ty) || types.is_address(types.bare(ty));
         if scalar(from) && scalar(of) {
             return match cast_rule(types, types.bare(from), of, of, ast::Conversion::As, "") {
                 Ok(_) => Some("as"),
@@ -241,7 +241,7 @@ impl<'a> Checker<'a> {
     /// written out with a typed part is given to a brand.
     pub fn brand_literal_hint(&self, value: &Expr, want: TyId) -> String {
         let written = matches!(value.kind, ExprKind::Tuple { literal: Some(_), .. } | ExprKind::Repeat(..));
-        if self.types().brand(want).is_some() && written {
+        if self.types().brand(want).is_some() && written && !self.types().untyped(value.ty()) {
             format!(": a brand is made from typed values with as, (…) as {}", self.show(want))
         } else {
             String::new()
@@ -288,7 +288,7 @@ impl<'a> Checker<'a> {
                 let base = self.types().brand_of(brand).map_or(of, |of| self.types().base(of));
                 let message = format!(
                     "'{text}' cannot be applied to {left} and {right}: {} is no {}, which {} is a brand of",
-                    set.show_written(),
+                    super::expr::ungrouped_span(self.source, other.span).text(self.source),
                     self.show(base),
                     self.show(brand)
                 );

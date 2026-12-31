@@ -31,3 +31,44 @@ fn a_refused_member_has_no_type() {
         ]
     );
 }
+
+/// A none in a literal that is refused is shown as what it is, where the
+/// TypeScript compiler shows the type it made up for one, `i32`; and it is
+/// said of each none, in its place, that nothing gives it a type.
+#[test]
+fn a_refused_literal_shows_its_nones() {
+    let untyped = "none takes its type from where it is used: give it one, as in let p: ?*u8 = none";
+    let node = |body: &str| said(&format!("type Node = (a: u8, next: ?*Node)\nfunc b(x: u8) -> u8 => {body}\n"));
+    assert_eq!(
+        node("(&(a: x, next: &(a: 1, next: none))).b()"),
+        ["receiver: cannot assign *(a: u8, next: *(a: int(1), next: none)) to u8", untyped]
+    );
+    assert_eq!(node("b((a: x, next: none))"), ["argument 1: cannot assign (a: u8, next: none) to u8", untyped]);
+    assert_eq!(said("func f() -> u8 { let v: u8 = [none, none]  return v }\n"), ["cannot assign [2]none to u8", untyped, untyped]);
+    assert_eq!(
+        said("func f() -> u8 { let v: *(u8, u8) = &((none, 2), 1)  let w: u8 = true  return v.0 }\n"),
+        ["cannot assign (none, int(2)) to u8", untyped, "cannot assign bool to u8"]
+    );
+}
+
+/// A row of numbers with no type fits beside one that does not: each element
+/// of the refused row is a mistake, where the TypeScript compiler says one of
+/// each element of both.
+#[test]
+fn a_row_of_numbers_fits_beside_a_refused_one() {
+    let one = "cannot assign i32 to u8";
+    assert_eq!(said("func f(x: i32) -> *[2][2]u8 => &[[x, 1], [2, 3]]\n"), [one, one]);
+}
+
+/// A range that is right for some numbers is wrong in the instance of
+/// another, where the TypeScript compiler refuses the declaration for every
+/// number (#963).
+#[test]
+fn a_range_that_a_number_makes_wrong_is_the_instances() {
+    let source = "func first(comptime n: u32, p: *[n - 1]u8, b: u8) -> u32 { let t = p[..b as u32]  return t.len }\n\
+        func f(p: *[254]u8, b: u8) -> u32 => first(255, p, b)\n";
+    assert_eq!(
+        said(source),
+        ["cannot use .len on ?[]u8: it may be none \u{2014} resolve it with 'if let' or '??' first, in first(n = 255)"]
+    );
+}

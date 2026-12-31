@@ -15,3 +15,5 @@ agent.mjs
 .claude/scheduled_tasks.lock
 # the Rust compiler's build
 /target/
+# binaryen as built, where BINARYEN_KEEP is set to it (CI)
+/.binaryen/

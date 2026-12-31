@@ -9,9 +9,11 @@
 //! TypeScript one. So no start is waited for, and a compiler that panics,
 //! dies or does not end is a finding and not the end of the run.
 
+pub mod cellgen;
 pub mod edgegen;
 pub mod gen;
 pub mod genericgen;
+pub mod hostgen;
 pub mod memgen;
 mod moved;
 pub mod mutate;
@@ -258,17 +260,18 @@ fn line_shape(source: &str, line: u32) -> String {
 /// is built here where some of the indexes and ranges that the program
 /// tests, and that are proven here, are tested all the same. (So nothing
 /// else differs: it is the same module, byte for byte, or the one with
-/// slices read whole, `Options::whole_slices`.)
+/// more in it than is needed, `Options::as_released`.)
 fn but_for_tests(source: &str, wasm: &str) -> bool {
     encantis_cli::with_stack(|| {
-        let proven = compile(source, Options::default()).untested;
+        let options = hostgen::options(source);
+        let proven = compile(source, options).untested;
         // (all of them where there are too many to try each choice)
         let choices = if proven.len() > 7 { 1..2 } else { 1..1 << proven.len() };
         choices.into_iter().any(|choice: u32| {
             let all = proven.len() > 7;
             let tested: Vec<u32> = proven.iter().enumerate().filter(|(i, _)| all || choice >> i & 1 == 1).map(|(_, &at)| at).collect();
-            [false, true].into_iter().any(|whole_slices| {
-                let module = compile_testing(source, Options { whole_slices, ..Options::default() }, &tested).module;
+            [false, true].into_iter().any(|as_released| {
+                let module = compile_testing(source, Options { as_released, ..options }, &tested).module;
                 module.is_some_and(|module| hex(&emit(&module)) == wasm)
             })
         })
@@ -516,6 +519,26 @@ fn without_extensions(text: &str) -> (String, usize) {
     let lines = text.lines().map(str::trim);
     let kept: Vec<&str> = lines.clone().filter(|line| *line != "i32.extend8_s").collect();
     (kept.join("\n"), lines.count() - kept.len())
+}
+
+/// A module as text without the blocks in it, and how many those are. What
+/// a branch to one names is left as it is: with one, the texts differ.
+fn without_blocks(text: &str) -> (String, usize) {
+    let mut left = String::new();
+    let (mut inside, mut blocks) = (Vec::new(), 0);
+    for line in text.lines().map(|line| line.split(";;").next().unwrap_or(line).trim()) {
+        let first = line.split_whitespace().next().unwrap_or("");
+        let block = first == "block";
+        blocks += block as usize;
+        if matches!(first, "block" | "loop" | "if") {
+            inside.push(block);
+        }
+        if !(block || (first.starts_with("end") && inside.pop() == Some(true))) {
+            left.push_str(line);
+            left.push('\n');
+        }
+    }
+    (left, blocks)
 }
 
 /// A module without the instructions that cut a value to 8 or 16 bits, and
@@ -913,14 +936,15 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         let other_results = ran.starts_with("the exports give other");
         // A part of a slice that nothing takes is not loaded, and none of a
         // view is computed (a decision): the other compiler loads the
-        // length and drops it (issue 952). The rest of the module is
-        // compared with it as it writes them
-        let whole = compile(source, Options { whole_slices: true, ..Options::default() }).module.map(|module| hex(&emit(&module)));
-        if whole.is_some() && whole != ours.wasm && !other_results {
-            if whole == theirs.wasm {
-                return Verdict::Skip("on purpose: a part of a slice that nothing takes is not loaded (#952)");
+        // length and drops it (issue 952). And a slice from the host has one
+        // check (issue 946). The rest of the module is compared with it as
+        // it writes them
+        let more = compile(source, Options { as_released: true, ..hostgen::options(source) }).module.map(|module| hex(&emit(&module)));
+        if more.is_some() && more != ours.wasm && !other_results {
+            if more == theirs.wasm {
+                return Verdict::Skip("on purpose: less is loaded of a slice (#952), or it has one check where it comes in (#946)");
             }
-            return compare(source, &Answer { wasm: whole, ..ours.clone() }, theirs);
+            return compare(source, &Answer { wasm: more, ..ours.clone() }, theirs);
         }
         let (a, b) = (printed(ours.wasm.as_deref()), printed(theirs.wasm.as_deref()));
         // The values of an array given to a constructor of a generic type
@@ -989,6 +1013,12 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         let ((plain_a, cuts_a), (plain_b, cuts_b)) = (without_cuts(&a), without_cuts(&b));
         if fills && plain_a == plain_b && cuts_b > cuts_a && !other_results {
             return Verdict::Skip("on purpose: a fill's value is not cut to its type");
+        }
+        // What a variable is given of an array written out has no block
+        // around it (a decision), as the TypeScript compiler's has
+        let ((flat_a, blocks_a), (flat_b, blocks_b)) = (without_blocks(&a), without_blocks(&b));
+        if flat_a == flat_b && blocks_b > blocks_a && !other_results {
+            return Verdict::Skip("on purpose: what a variable is given of an array has no block around it");
         }
         if variant_left(source) {
             return Verdict::Skip(VARIANT_LEFT);
@@ -1120,17 +1150,21 @@ pub struct Mix {
     pub once: u32,
     /// Of literals whose parts decide each other's type (`setgen`)
     pub sets: u32,
+    /// Of literals behind addresses (`cellgen`)
+    pub cells: u32,
     /// Of generics (`genericgen`)
     pub generics: u32,
     /// Of generics that are given numbers (`numbergen`)
     pub numbers: u32,
     /// Of memory (`memgen`)
     pub memory: u32,
+    /// And of all of them, those whose functions the host calls (`hostgen`)
+    pub host: u32,
 }
 
 impl Default for Mix {
     fn default() -> Mix {
-        Mix { mutants: 25, proofs: 0, paths: 0, once: 0, sets: 0, generics: 25, numbers: 0, memory: 30 }
+        Mix { mutants: 25, proofs: 0, paths: 0, once: 0, sets: 0, cells: 0, generics: 25, numbers: 0, memory: 30, host: 20 }
     }
 }
 
@@ -1169,6 +1203,8 @@ pub fn program(seed: u64, index: u64, mix: Mix, cases: &[String]) -> (String, St
         (oncegen::program(&mut rng), ", of what is read once")
     } else if mix.sets > 0 && rng.chance(mix.sets) {
         (setgen::program(&mut rng), ", of literals")
+    } else if mix.cells > 0 && rng.chance(mix.cells) {
+        (cellgen::program(&mut rng), ", of literals behind addresses")
     } else if rng.chance(mix.generics) {
         (genericgen::program(&mut rng), ", of generics")
     } else if mix.numbers > 0 && rng.chance(mix.numbers) {
@@ -1178,6 +1214,14 @@ pub fn program(seed: u64, index: u64, mix: Mix, cases: &[String]) -> (String, St
     } else {
         (gen::program(&mut rng), "")
     };
+    if mix.host > 0 && rng.chance(mix.host) {
+        // (a program that the compiler does not end well on is found where
+        // it is compared)
+        let called = std::panic::AssertUnwindSafe(|| encantis_cli::with_stack(|| hostgen::called(&source, &mut rng)));
+        if let Ok(called) = std::panic::catch_unwind(called) {
+            return (called, format!("seed {seed} program {index}{of}, called by the host"));
+        }
+    }
     (source, format!("seed {seed} program {index}{of}"))
 }
 
@@ -1309,6 +1353,15 @@ mod tests {
         assert!(variant_left("loop { e = Pick(if c { break } else { f(1) }, 2)  break }"));
         assert!(!variant_left("loop { e = Pick(if c { f(1) } else { 1 }, 2)  break }"));
         assert!(!variant_left("loop { p = (1, if c { break } else { 2 }) }"));
+    }
+
+    #[test]
+    fn a_block_is_all_that_is_left_out() {
+        let flat = "local.get 0\nif  ;; label = @1\n  nop\nelse\n  drop\nend\nlocal.set 1\n";
+        let block = "block  ;; label = @1\n  local.get 0\n  if  ;; label = @2\n    nop\n  else\n    drop\n  end\nend\nlocal.set 1\n";
+        assert_eq!(without_blocks(flat).0, without_blocks(block).0);
+        assert_eq!((without_blocks(flat).1, without_blocks(block).1), (0, 1));
+        assert_ne!(without_blocks(flat).0, without_blocks(&block.replace("nop", "drop")).0);
     }
 
     const UNPROVEN: &str = "runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })";

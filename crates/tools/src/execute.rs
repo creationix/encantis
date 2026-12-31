@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 
 use encantis_core::lower::{ASSERT_FAIL, CLAIM_FALSE};
 
+use crate::fuzz::hostgen;
 use crate::fuzz::rng::Rng;
 
 /// What a call of an export may use before it is taken not to end.
@@ -61,33 +62,100 @@ pub struct Ran {
 /// What the build says before it traps: which place of its list, and with
 /// which numbers (`__claim_false`).
 pub type Claimed = (i32, (i64, i64));
-type Said = Option<Claimed>;
 
-fn linker() -> Result<wasmtime::Linker<Said>, String> {
-    use wasmtime::{Caller, Linker};
-    let mut linker: Linker<Said> = Linker::new(engine());
-    let assert_fail = |mut caller: Caller<'_, Said>, at: i32| *caller.data_mut() = Some((at, (0, 0)));
-    linker.func_wrap("test", ASSERT_FAIL, assert_fail).map_err(|e| e.to_string())?;
-    let claim_false = |mut caller: Caller<'_, Said>, at: i32, value: i64, bound: i64| *caller.data_mut() = Some((at, (value, bound)));
-    linker.func_wrap("test", CLAIM_FALSE, claim_false).map_err(|e| e.to_string())?;
-    Ok(linker)
+/// What an instance says to the host of it.
+#[derive(Default)]
+struct Heard {
+    said: Option<Claimed>,
+    /// How often it called the host's functions
+    asked: usize,
+    /// And the first of those calls, each with its arguments
+    calls: Vec<String>,
+}
+
+/// How many calls of the host are told apart.
+const ASKED: usize = 24;
+
+type Store = wasmtime::Store<Heard>;
+
+/// A register as a comment of a program says it (`fuzz::hostgen`).
+fn register(ty: &wasmtime::ValType, said: &str) -> Option<wasmtime::Val> {
+    use wasmtime::{Val, ValType};
+    match (ty, said.strip_suffix('n')) {
+        (ValType::I64, Some(n)) => n.parse::<u64>().ok().map(|n| Val::I64(n as i64)),
+        (ValType::I32, None) => said.parse::<u32>().ok().map(|n| Val::I32(n as i32)),
+        (ValType::F32, None) => said.parse::<f32>().ok().map(|n| Val::F32(n.to_bits())),
+        (ValType::F64, None) => said.parse::<f64>().ok().map(|n| Val::F64(n.to_bits())),
+        _ => None,
+    }
+}
+
+fn registers(tys: impl ExactSizeIterator<Item = wasmtime::ValType>, said: &[&str]) -> Option<Vec<wasmtime::Val>> {
+    let fits = tys.len() == said.len();
+    tys.zip(said).map(|(ty, said)| register(&ty, said)).collect::<Option<_>>().filter(|_| fits)
+}
+
+/// An instance of a module, whose host gives it what the comments of its
+/// program say (`fuzz::hostgen`), and the stand-in of a test for the rest.
+fn instance(store: &mut Store, module: &wasmtime::Module, source: &str) -> Result<wasmtime::Instance, String> {
+    use wasmtime::{Caller, ExternType, Global, Instance, Linker, Val};
+    let mut own: Linker<Heard> = Linker::new(engine());
+    let assert_fail = |mut caller: Caller<'_, Heard>, at: i32| caller.data_mut().said = Some((at, (0, 0)));
+    own.func_wrap("test", ASSERT_FAIL, assert_fail).map_err(|e| e.to_string())?;
+    let claim_false = |mut caller: Caller<'_, Heard>, at: i32, value: i64, bound: i64| caller.data_mut().said = Some((at, (value, bound)));
+    own.func_wrap("test", CLAIM_FALSE, claim_false).map_err(|e| e.to_string())?;
+    own.allow_shadowing(true);
+    for import in module.imports() {
+        let (from, name) = (import.module(), import.name());
+        let Some(answers) = hostgen::gives(source, name).filter(|_| from != "test") else { continue };
+        match import.ty() {
+            ExternType::Global(ty) => {
+                let Some(value) = answers[0].first().and_then(|said| register(ty.content(), said)) else { continue };
+                let global = Global::new(&mut *store, ty, value).map_err(|e| e.to_string())?;
+                own.define(&mut *store, from, name, global).map_err(|e| e.to_string())?;
+            }
+            ExternType::Func(ty) => {
+                let answers: Option<Vec<Vec<Val>>> = answers.iter().map(|answer| registers(ty.results(), answer)).collect();
+                let (Some(answers), called) = (answers, name.to_string()) else { continue };
+                let answer = move |mut caller: Caller<'_, Heard>, args: &[Val], results: &mut [Val]| {
+                    let heard = caller.data_mut();
+                    results.copy_from_slice(&answers[heard.asked % answers.len()]);
+                    heard.asked += 1;
+                    if heard.calls.len() < ASKED {
+                        let args: Vec<String> = args.iter().map(|arg| shown(Some(arg))).collect();
+                        heard.calls.push(format!("{called}({})", args.join(", ")));
+                    }
+                    Ok(())
+                };
+                own.func_new(from, name, ty, answer).map_err(|e| e.to_string())?;
+            }
+            _ => {}
+        }
+    }
+    let given = encantis_cli::given(&mut *store, module, &own, |_, _| {})?;
+    Instance::new(store, module, &given).map_err(|e| format!("cannot instantiate: {e}"))
+}
+
+fn store(fuel: u64) -> Result<Store, String> {
+    let mut store = Store::new(engine(), Heard::default());
+    store.set_fuel(fuel).map_err(|e| e.to_string())?;
+    Ok(store)
 }
 
 /// Calls the exports of a module that take nothing, in the order written:
 /// the tests on one instance, and the others on one of their own, as what
 /// one leaves in a global or in memory is there for the next.
 pub fn run(bytes: &[u8], which: Which) -> Result<Ran, String> {
-    use wasmtime::{Extern, Module, Store, Val};
+    use wasmtime::{Extern, Module, Val};
     let module = Module::new(engine(), bytes).map_err(|e| format!("the engine refuses the module: {e}"))?;
-    let linker = linker()?;
     let mut ran = Ran::default();
     for (tests, left_out) in [(false, Which::Tests), (true, Which::Exports)] {
         if which == left_out {
             continue;
         }
-        let mut store: Store<Said> = Store::new(engine(), None);
-        store.set_fuel(FUEL).map_err(|e| e.to_string())?;
-        let instance = linker.instantiate(&mut store, &module).map_err(|e| format!("cannot instantiate: {e}"))?;
+        let mut store = store(FUEL)?;
+        // (the host of a program has no part in this)
+        let instance = instance(&mut store, &module, "")?;
         for export in module.exports().filter(|e| e.name().starts_with("test:") == tests) {
             let name = export.name().to_string();
             let Some(Extern::Func(func)) = instance.get_export(&mut store, &name) else { continue };
@@ -97,7 +165,7 @@ pub fn run(bytes: &[u8], which: Which) -> Result<Ran, String> {
             }
             let mut results = vec![Val::I32(0); ty.results().len()];
             store.set_fuel(if tests { TEST_FUEL } else { FUEL }).map_err(|e| e.to_string())?;
-            *store.data_mut() = None;
+            store.data_mut().said = None;
             match func.call(&mut store, &[], &mut results) {
                 // (a value of several registers is each of them, in order)
                 Ok(()) if results.len() > 1 => {
@@ -110,7 +178,7 @@ pub fn run(bytes: &[u8], which: Which) -> Result<Ran, String> {
                     if said.contains("fuel") || said.contains("call stack exhausted") {
                         ran.endless = true;
                     }
-                    if let Some(claimed) = store.data().filter(|(at, _)| *at < 0) {
+                    if let Some(claimed) = store.data().said.filter(|(at, _)| *at < 0) {
                         ran.said.push((name.clone(), claimed));
                     }
                     ran.calls.push((name, "trap".into()));
@@ -119,6 +187,52 @@ pub fn run(bytes: &[u8], which: Which) -> Result<Ran, String> {
         }
     }
     Ok(ran)
+}
+
+/// Calls a module's exports as the comments of its program say that the
+/// host does (`fuzz::hostgen`), each on an instance of its own: what each
+/// gives, with the memory it leaves, or `trap`, and how it called the host.
+pub fn host(bytes: &[u8], source: &str) -> Result<Ran, String> {
+    use wasmtime::{Module, Val};
+    let mut ran = Ran::default();
+    let mut calls = hostgen::calls(source).peekable();
+    if calls.peek().is_none() {
+        return Ok(ran);
+    }
+    let module = Module::new(engine(), bytes).map_err(|e| format!("the engine refuses the module: {e}"))?;
+    for (call, name, args) in calls {
+        let mut store = store(FUEL)?;
+        let instance = instance(&mut store, &module, source)?;
+        // (a program that was made smaller may have lost the function, or
+        // a parameter of it)
+        let Some(func) = instance.get_func(&mut store, name) else { continue };
+        let ty = func.ty(&store);
+        let Some(given) = registers(ty.params(), &args) else { continue };
+        let mut results = vec![Val::I32(0); ty.results().len()];
+        let gave = match func.call(&mut store, &given, &mut results) {
+            Ok(()) => {
+                let each: Vec<String> = results.iter().map(|value| shown(Some(value))).collect();
+                let left = instance.get_memory(&mut store, "memory").map_or(0, |memory| free_memory(memory.data(&store)));
+                format!("{}; {left:x}", each.join(","))
+            }
+            Err(trap) => {
+                let said = format!("{trap:#}");
+                ran.endless |= said.contains("fuel") || said.contains("call stack exhausted");
+                "trap".into()
+            }
+        };
+        let asked: String = store.data().calls.iter().map(|call| format!("; {call}")).collect();
+        ran.calls.push((call.to_string(), gave + &asked));
+    }
+    Ok(ran)
+}
+
+/// What is in the first page of a memory past where a program has its data
+/// (which two compilers may lay out in another order), as one number.
+fn free_memory(bytes: &[u8]) -> u32 {
+    let free = bytes.get(hostgen::FREE as usize..65536).unwrap_or_default();
+    let words = free.as_chunks::<4>().0.iter().map(|&word| u32::from_le_bytes(word));
+    words.fold(0x811c_9dc5, |sum, word| (sum ^ word).wrapping_mul(0x0100_0193))
 }
 
 /// A register of an argument that is made up for a function.
@@ -199,7 +313,7 @@ pub struct Call {
 
 /// An instance of a module that functions are called on.
 struct Live {
-    store: wasmtime::Store<Said>,
+    store: Store,
     instance: wasmtime::Instance,
     memory: Option<wasmtime::Memory>,
     /// Where the zeros are that addresses are given of
@@ -207,10 +321,9 @@ struct Live {
 }
 
 impl Live {
-    fn new(module: &wasmtime::InstancePre<Said>, memory: &str, addresses: usize) -> Result<Live, String> {
-        let mut store = wasmtime::Store::new(engine(), None);
-        store.set_fuel(FUEL).map_err(|e| e.to_string())?;
-        let instance = module.instantiate(&mut store).map_err(|e| format!("cannot instantiate: {e}"))?;
+    fn new(module: &wasmtime::Module, source: &str, memory: &str, addresses: usize) -> Result<Live, String> {
+        let mut store = store(FUEL)?;
+        let instance = instance(&mut store, module, source)?;
         let memory = instance.get_memory(&mut store, memory);
         let zeros = match memory {
             Some(memory) if addresses > 0 => memory.grow(&mut store, addresses as u64).map_err(|e| e.to_string())? << 16,
@@ -236,14 +349,14 @@ impl Live {
 /// A proof that is wrong by one is wrong where two numbers are the same, or
 /// next to each other: so half of what is given is `near`, the numbers of
 /// the program and those beside them, and some calls give one number alone.
-/// The arguments are the same for another build of the program.
-pub fn try_out(bytes: &[u8], memory: &str, near: &[i128], funcs: &[(String, Vec<Made>)]) -> Result<Tried, String> {
+/// The arguments are the same for another build of the program, and so is
+/// what the host answers (`source`).
+pub fn try_out(bytes: &[u8], source: &str, memory: &str, near: &[i128], funcs: &[(String, Vec<Made>)]) -> Result<Tried, String> {
     use encantis_core::wasm::ValType as Own;
     use wasmtime::{Extern, Module, Val, ValType};
     let module = Module::new(engine(), bytes).map_err(|e| format!("the engine refuses the module: {e}"))?;
-    let module = linker()?.instantiate_pre(&module).map_err(|e| format!("cannot instantiate: {e}"))?;
     let addresses = funcs.iter().map(|(_, made)| made.iter().map(Made::addresses).sum()).max().unwrap_or(0);
-    let mut live = Live::new(&module, memory, addresses)?;
+    let mut live = Live::new(&module, source, memory, addresses)?;
     let (mut tried, mut the_same) = (Tried::default(), true);
     for (index, (name, made)) in funcs.iter().enumerate() {
         let func = |live: &mut Live| live.instance.get_export(&mut live.store, name).and_then(Extern::into_func);
@@ -303,10 +416,10 @@ pub fn try_out(bytes: &[u8], memory: &str, near: &[i128], funcs: &[(String, Vec<
                 })
                 .collect();
             live.store.set_fuel(LITTLE_FUEL).map_err(|e| e.to_string())?;
-            *live.store.data_mut() = None;
+            live.store.data_mut().said = None;
             let Some(func) = func(&mut live) else { break };
             let ended = func.call(&mut live.store, &args, &mut results);
-            let claimed = live.store.data().filter(|(at, _)| *at < 0);
+            let claimed = live.store.data().said.filter(|(at, _)| *at < 0);
             let (gave, left) = match &ended {
                 Ok(()) => (results.iter().map(|value| shown(Some(value))).collect::<Vec<_>>().join(","), live.left()),
                 Err(trap) => {
@@ -320,7 +433,7 @@ pub fn try_out(bytes: &[u8], memory: &str, near: &[i128], funcs: &[(String, Vec<
                 tried.calls.push(Call { call: format!("{name}({})", args.join(", ")), gave, left });
             }
             if ended.is_err() {
-                live = Live::new(&module, memory, addresses)?;
+                live = Live::new(&module, source, memory, addresses)?;
             }
             if let (Err(_), Some(claimed)) = (&ended, claimed) {
                 tried.said.push((name.clone(), claimed));
