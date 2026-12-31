@@ -1955,6 +1955,20 @@ test "a payload with no register" {
 }
 ```
 
+A field that is narrower than its slot is extended with zeros, whatever its sign: a host reads the same number there as the program wrote.
+
+```ents
+enum E { N, A(u32), B(i64), C(f32), D(i32) }
+export func number(x: u32) -> E => A(x)
+export func signed(x: i32) -> E => D(x)
+export func float(x: f32) -> E => C(x)
+test "the field is what was given" {
+  if let A(x) = number(0x80000000) { assert x == 0x80000000 } else { assert false }
+  if let D(x) = signed(-1) { assert x == -1 } else { assert false }
+  if let C(x) = float(-0.5) { assert x == -0.5 } else { assert false }
+}
+```
+
 ## Payloads that hold values
 
 A payload holds a struct, a tuple and a fixed array, each as its registers.
@@ -6819,6 +6833,130 @@ func f(p: *Bit) -> u32 {
 a block body returns with 'return x'; for a single expression write '=> x'
 ```
 
+## A variant whose parts read and write
+
+The parts of a variant are computed one after another, in the order they are written, and the enum is stored after the last. So a part reads the enum that was there, what a part writes is written before the store, and the address is the one that the statement began with.
+
+```ents
+enum E { N, A(u32, u32), B(u32, u32) }
+data es = mut [B(1, 2); 2]
+func reads() {
+  let p = &es[0]
+  p.* = A(5, if let B(_, y) = p.* { y } else { 9 })
+}
+func writes(c: bool) {
+  es[1] = A(5, if c {
+    es[1] = N
+    3
+  } else { 4 })
+}
+test "the second part reads the enum that was there" {
+  reads()
+  if let A(x, y) = es[0] { assert x == 5 && y == 2 } else { assert false }
+}
+test "the second part writes the element" {
+  writes(true)
+  if let A(x, y) = es[1] { assert x == 5 && y == 3 } else { assert false }
+}
+```
+
+```ents
+enum E { N, A(u32, u32), B(u32, u32) }
+type S = (k: u32, e: E, j: u32)
+data es = mut [N; 2]
+data ss: *mut [2]S = mut [(0, N, 0), (0, N, 0)]
+func branch(c: bool) {
+  let p = &es[0]
+  p.* = if c {
+    p = &es[1]
+    A(5, 3)
+  } else { N }
+}
+test "the value moves the pointer" {
+  branch(true)
+  if let A(x, y) = es[0] { assert x == 5 && y == 3 } else { assert false }
+  if let A(_, _) = es[1] { assert false }
+}
+test "a part of a struct moves it" {
+  let p = &ss[0]
+  func moved() -> u32 {
+    p = &ss[1]
+    return 3
+  }
+  p.* = (moved(), A(5, moved()), 4)
+  assert ss[0].k == 3 && ss[0].j == 4 && ss[1].k == 0 && ss[1].j == 0
+  if let A(x, y) = ss[0].e { assert x == 5 && y == 3 } else { assert false }
+}
+```
+
+A fill computes its value once, as an assignment does, and then stores it into each element.
+
+```ents
+enum E { N, A(u32, u32) }
+data es = mut [N; 3]
+global made: u32 = 0
+func next() -> u32 {
+  made += 1
+  return made
+}
+test "a part that is computed is computed once" {
+  es[..] = A(next(), 7)
+  if let A(x, y) = es[2] { assert x == 1 && y == 7 } else { assert false }
+  assert made == 1
+}
+```
+
+A part that is a variable is computed in its turn too: what a later part writes to the variable is not in it.
+
+```ents known-bug=#949
+enum E { N, A(u32, u32) }
+data es = mut [N; 4]
+test "the part written first keeps its value" {
+  let x: u32 = 5
+  func next() -> u32 {
+    x += 1
+    return x
+  }
+  es[..] = A(x, next())
+  if let A(a, b) = es[0] { assert a == 5 && b == 6 } else { assert false }
+}
+```
+
+```ents known-bug=#949
+enum E { N, A(u32, u32) }
+type S = (k: u32, e: E, j: u32)
+data ss: *mut [3]S = mut [(0, N, 0); 3]
+test "in a struct that holds the variant" {
+  let x: u32 = 5
+  func next() -> u32 {
+    x += 1
+    return x
+  }
+  ss[..] = (x, A(x, next()), x)
+  assert ss[2].k == 5 && ss[2].j == 6
+  if let A(a, b) = ss[2].e { assert a == 5 && b == 6 } else { assert false }
+}
+```
+
+```ents known-bug=#949
+enum E { N, K(u32#4, u32) }
+data es = mut [N; 4]
+data t: *[4]u32 = [10, 20, 30, 40]
+func sum(n: u32, c: bool) -> u32 {
+  let x = n
+  if x < 4 {
+    es[..] = K(x, if c {
+      x = 1000000
+      9
+    } else { 8 })
+  }
+  let r: u32 = 0
+  for e in es { if let K(a, _) = e { r += t[a] } }
+  return r
+}
+test "a part with a range has it" { assert sum(1, true) == 80 && sum(3, false) == 160 }
+```
+
 ## Assigned whole, or not at all
 
 An enum is one of its variants, wherever it is held. So where a field of the variant leaves the statement, by a `break`, a `continue` or a `return` in it, the enum is what it was, with its own tag and its own fields: the tag of one variant beside the fields of another would be no value of the type. What a type says of a field (a `u32#4` that indexes an array of 4, a pointer that is not null) holds in every branch that a pattern takes.
@@ -7061,6 +7199,30 @@ func f(n: u32) -> u32 {
   (if (result i32) (local.get $e_tag)
     (then (local.set $w (local.get $e_0)) (local.get $w))
     (else (i32.const 0)))))
+```
+
+So nothing is written where a part leaves, and what is known of the fields beside the enum still holds there.
+
+```ents
+enum E { N, A(u32, u32) }
+type S = (k: u32, e: E)
+func f(p: *mut S, t: *[4]u32, c: bool) -> u32 {
+  if p.k < 4 {
+    do {
+      p.e = A(1, if c { break } else { 2 })
+      return 0
+    }
+    return t[p.k]
+  }
+  return 1
+}
+data held: *mut S = mut (2, N)
+test "an index that was proven before" {
+  assert f(held, &[10, 20, 30, 40], true) == 30
+  if let A(_, _) = held.e { assert false }
+  assert f(held, &[10, 20, 30, 40], false) == 0
+  if let A(x, y) = held.e { assert x == 1 && y == 2 } else { assert false }
+}
 ```
 
 ## What a pattern bound is the branch's own

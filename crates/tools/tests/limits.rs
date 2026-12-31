@@ -70,6 +70,26 @@ fn many_ifs_are_counted_in_time_that_grows_with_them() {
 
 const TOO_DEEP: &str = "nested more than 2000 deep: operators, calls, and the types and blocks in them nest 2000 deep at most";
 
+/// A range that an `if let` tests is written again with its parts held
+/// where the branch sets what its bounds are read from. The branch is then
+/// lowered again once, and not once for each range around it.
+#[test]
+fn ranges_in_ranges_are_written_again_once() {
+    let depth = 45;
+    let mut source = String::from("export memory\ndata xs = mut [1:u32, 2, 3, 4]\nexport func f(a: u32, b: u32) -> u32 {\n  let r: u32 = 0\n");
+    for i in 0..depth {
+        source += &format!("  if let s{i} = xs[a..b] {{\n    for x in s{i} {{ r += x }}\n");
+    }
+    source += "  a = 0\n  b = 2\n";
+    for i in (0..depth).rev() {
+        source += &format!("  for x in s{i} {{ r += x * 2 }} }}\n");
+    }
+    source += "  return r\n}\n";
+    let started = std::time::Instant::now();
+    let bytes = bytes_of(&source, true, false).expect("a valid module");
+    assert!(started.elapsed().as_secs() < 10, "{:?} for {} bytes", started.elapsed(), bytes.len());
+}
+
 /// What compiling says first, or nothing where it gives a valid module.
 fn said(source: &str) -> Option<String> {
     let compiled = compile(source, Options::default());

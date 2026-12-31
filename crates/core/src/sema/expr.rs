@@ -2815,6 +2815,7 @@ impl<'a> Checker<'a> {
     /// A value cast to a type that is known to hold it.
     pub(super) fn cast_value(&mut self, value: Expr, how: ast::Conversion, to: TyId, span: Span) -> Expr {
         let from = value.ty();
+        let read = self.type_read(from, Some(&value));
         // (a brand is made and read with `as`)
         let value = match self.brand_cast(value, to, how, span) {
             Ok(cast) => return cast,
@@ -2857,9 +2858,9 @@ impl<'a> Checker<'a> {
                 let what = cast_named(shown(value.span.text(self.source)), "within", &shown_to);
                 let a_from = self.types().show_a(from);
                 self.error(span.start, format!("{what} on {a_from} is invalid: within takes a float to i32, u32, i64 or u64"));
-            } else if !scalar(from) && !scalar(to) && self.passes(self.types().base(from), to) {
+            } else if !scalar(from) && !scalar(to) && self.passes(read, to) {
                 // A value passes for the type it is already, by another
-                // name; a range is nothing in a register
+                // name, with the ranges that its parts were read with
                 let mut value = self.passed(self.closed(value), to);
                 value.span = span;
                 return value;

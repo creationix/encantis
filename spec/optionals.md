@@ -1049,6 +1049,32 @@ func apart(a: ?[]u8, b: ?[]u8) -> bool => a != b
       (i32.or (i32.eqz (local.get $__tmp_0)) (i32.eq (local.get $__tmp_1) (local.get $b_len)))))))
 ```
 
+Two slices that are both none are equal, whatever is in the register of the length: a host or a cast may leave a number there.
+
+```ents
+data raw = mut [0:u32, 5]
+func equal(a: ?[]u8, b: ?[]u8) -> bool => a == b
+test "none with a length" {
+  let p = (&raw[0]) as *?[]u8
+  let a = p.*
+  assert a == none && equal(a, none) && equal(none, a)
+}
+```
+
+What is compared of a copy is said of the copy alone.
+
+```ents
+func f(o: ?[]u8, i: u32) -> u8 {
+  let q = o
+  if q != none && i < q.len && o != none { return o[i] }
+  return 0
+}
+```
+
+```errors
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
 ## An index and a range that are tested
 
 `if let` and `??` test an index that nothing proves, a range, and the address of an element. Nothing is known of the index in the branch: the value of an `if let` is no condition.
@@ -1121,6 +1147,44 @@ func g(i: u32) -> u8 => (row[i] ?? &one[0]).*
 test "both are asked" {
   assert f(0) == 1 && f(1) == 7 && f(2) == 1
   assert g(0) == 7 && g(1) == 7 && g(2) == 7
+}
+```
+
+A range that fits is there, also where it is empty and its slice is one that lies at address 0. So its address is not 0 wherever it is read as an optional.
+
+```ents
+data raw = mut [0:u32, 0]
+func bound(a: u32, s: []u32) -> u32 {
+  if let q = s[..a] {
+    let o: ?[]u32 = q
+    return if o == none { 1 } else { 2 }
+  }
+  return 0
+}
+func kept(a: u32, s: []u32) -> u32 {
+  let q = s[..a]
+  return if q == none { 1 } else { 2 }
+}
+func fallen(a: u32, s: []u32) -> u32 {
+  let q: ?[]u32 = s[..a] ?? s
+  return if q == none { 1 } else { 2 }
+}
+test "an empty slice at address 0" {
+  let e = ((&raw[0]) as *[]u32).*
+  assert e.len == 0
+  assert bound(0, e) == 2 && bound(1, e) == 0
+  assert kept(0, e) == 2 && kept(1, e) == 1
+  assert fallen(0, e) == 2 && fallen(1, e) == 1
+}
+```
+
+```ents
+data xs = mut [1:u8, 2, 3, 4]
+func rest(a: u32, s: []u8) -> u32 => (s[a..] ?? s).len
+func next(s: []u8) -> u32 => (s[1..] ?? s).len
+test "the rest of a slice, or all of it" {
+  assert rest(1, xs) == 3 && rest(3, xs) == 1 && rest(4, xs) == 0 && rest(9, xs) == 4
+  assert next(xs) == 3 && next(xs[..1]) == 0 && next(xs[..0]) == 0
 }
 ```
 

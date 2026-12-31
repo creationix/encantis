@@ -1199,6 +1199,82 @@ test "a flag is read as a number with as" {
 }
 ```
 
+A constant cast to a brand of a ranged type is computed as it is cast to the type, so it is a constant, and one that is not in the range is refused.
+
+```ents
+type Slot = brand u32#4
+type Low = brand Slot
+def three = 3 as Slot
+data table: *[Slot]u32 = [10, 20, 30, 40]
+data picked = [3 as Slot, 2 as Slot]
+global first: Slot = 1 as Slot
+func read() -> u32 => table[three] + table[0 as Slot] + table[picked[1]] + table[first]
+func again() -> Low => 3 as Low
+test "each is a constant" { assert read() == 100 && again() as u32 == 3 }
+```
+
+```ents
+type Slot = brand u32#4
+type Low = brand Slot
+type Tiny = brand u8#4
+type On = brand u32#1
+def four = 4 as Slot
+data picked = [5 as Slot, 2 as Slot]
+global first: Slot = 6 as Slot
+func f() -> Slot => 9 as Slot
+func g() -> Low => 7 as Low
+func h() -> Tiny => -1 as Tiny
+func i() -> On => true as On
+```
+
+```errors
+cannot cast 4 to Slot: it is 4, not below 4
+cannot cast 5 to Slot: it is 5, not below 4
+cannot cast 6 to Slot: it is 6, not below 4
+cannot cast 9 to Slot: it is 9, not below 4
+cannot cast 7 to Low: it is 7, not below 4
+cannot cast -1 to Tiny: it is 255, not below 4
+cannot cast true to On: it is 1, not below 1
+```
+
+A struct or an array with a range in it is made a value of its brand, and read as the type it is of, as any other. A range in the type it is cast to is one that it has: a cast tests no part.
+
+```ents
+type Span = (k: u32#4, v: u32)
+type Id = brand Span
+type Two = brand [2]u32#4
+func made(s: Span) -> Id => s as Id
+func read(i: Id) -> Span => i as Span
+func wider(i: Id) -> (k: u32, v: u32) => i as (k: u32, v: u32)
+func two(a: [2]u32#4) -> Two => a as Two
+func known(k: u32) -> Id {
+  let s = (k: k & 3, v: 9:u32)
+  return s as Id
+}
+func same(p: (u32#4, u32)) -> (u32#8, u32) => p as (u32#8, u32)
+test "a span is a brand and back" {
+  assert read(made((3, 4))).k == 3 && wider(known(6)).k == 2
+  assert two([1, 2])[1] == 2 && same((3, 1)).0 == 3
+}
+```
+
+```ents
+type Span = (k: u32#4, v: u32)
+type Id = brand Span
+func plain(s: (k: u32, v: u32)) -> Id => s as Id
+func any(k: u32) -> Id {
+  let s = (k: k, v: 9:u32)
+  return s as Id
+}
+func pair(p: (u32, u32)) -> (u32#4, u32) => p as (u32#4, u32)
+```
+
+```errors
+cannot cast (k: u32, v: u32) to Id
+cannot cast (k: u32, v: u32) to Id
+cannot cast (u32, u32) to (u32#4, u32)
+```
+
 ## A name for a number has no constructor
 
 `Count(n)` is no cast, for a name and for a brand: a conversion is written `as` or `to`, and the message says which one takes the argument.

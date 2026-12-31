@@ -489,8 +489,12 @@ impl<'a> Checker<'a> {
             return Ok(value);
         }
         // The cast of the types the brands are of, whose error is said of
-        // the brands: what is refused is their cast, and why is the same
-        let (of_from, of_to) = (self.types().bare(from), self.types().bare(to));
+        // the brands: what is refused is their cast, and why is the same.
+        // As any cast to a ranged number it is one to the type without its
+        // range, which is asked of the result (`cast_to`)
+        let types = self.types();
+        let (of_from, of_to) = (types.bare(from), types.bare(to));
+        let of_to = if types.bound(of_to).is_some() { types.base(of_to) } else { of_to };
         value.ty = is(of_from);
         let (operand, said) = (value.span, self.diagnostics.len());
         let named = self.cast_as;
