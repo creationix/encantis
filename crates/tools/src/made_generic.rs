@@ -489,8 +489,9 @@ pub fn against_released(programs: &[(String, String)], workers: usize) -> Vec<St
 /// another type, and nothing more. That it is right to say so is not known
 /// from the program: `against_released` asks the TypeScript compiler.
 fn is_opaque(why: &str) -> bool {
-    // (without what it says to write)
-    let why = [": give the value", ": a value of the type parameter"].iter().fold(why, |why, hint| why.split(hint).next().unwrap_or(why));
+    // (without what it says to write, and of which variable)
+    let why =
+        [": give the value", ": a value of the type parameter", ": '"].iter().fold(why, |why, hint| why.split(hint).next().unwrap_or(why));
     // (a variable that a pattern assigns, and what a call is given)
     let one = [format!("({PARAM}) from a field of type "), format!(" accepts ({PARAM})")];
     if one.iter().any(|one| why.contains(one)) {
