@@ -3,7 +3,7 @@
 //! where, and how it ends are the released command's
 //! (docs/design/rust-compiler.md, "Commands", lists each and what differs).
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use encantis_core::crosses::{shared, Shared};
@@ -280,13 +280,17 @@ fn built(source: &Source, options: Options) -> Option<Built> {
     None
 }
 
-/// A whole path as it is from the directory the command runs in.
+/// A whole path as it is from the directory the command runs in. One on
+/// another drive stays whole.
 fn relative(path: &str) -> String {
     let here = resolve(".");
-    let (here, path): (Vec<&str>, Vec<&str>) = (here.split('/').collect(), path.split('/').collect());
-    let shared = here.iter().zip(&path).take_while(|(a, b)| a == b).count();
-    let up = here[shared..].iter().map(|_| "..");
-    up.chain(path[shared..].iter().copied()).collect::<Vec<_>>().join("/")
+    let (from, to): (Vec<_>, Vec<_>) = (Path::new(&here).components().collect(), Path::new(path).components().collect());
+    let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    if shared == 0 {
+        return path.to_string();
+    }
+    let up = from[shared..].iter().map(|_| Component::ParentDir);
+    up.chain(to[shared..].iter().copied()).collect::<PathBuf>().to_string_lossy().into_owned()
 }
 
 fn check(input: &str, args: &Args) -> ExitCode {
@@ -778,6 +782,13 @@ mod tests {
         assert_eq!(near_titles("one rows", &all), ["rectangles > one row", "rectangles > no rows"]);
         assert_eq!(near_titles("ROW", &all), ["rectangles > one row", "rectangles > no rows"]);
         assert!(near_titles("zzzzzz", &all).is_empty());
+    }
+
+    #[test]
+    fn a_path_is_shown_from_here() {
+        for path in ["a.ents", "in/a.ents", "../a.ents"] {
+            assert_eq!(Path::new(&relative(&resolve(path))), Path::new(path));
+        }
     }
 
     #[test]
