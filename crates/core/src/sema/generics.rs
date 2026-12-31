@@ -382,6 +382,7 @@ impl<'a> Checker<'a> {
     pub(super) fn generic_declared(&mut self, g: usize) {
         let (decl, f) = (self.generics[g].decl, self.generics[g].f);
         let said = self.diagnostics.len();
+        self.params_declared(&f.sig.params);
         if f.name.is_none() {
             self.error(decl.span.start, "a generic function needs a name");
         }
@@ -1011,6 +1012,7 @@ impl<'a> Checker<'a> {
         if let ast::ExprKind::Ident(name) = &self.ast.expr(self.ungrouped(value)).kind {
             let func = matches!(self.visible_symbol(&name.text), Some(Symbol::Func(_))) && self.given_func(&name.text).is_none();
             if func && self.lookup_local(&name.text, name.span.start).is_none() {
+                self.name_used(name);
                 return;
             }
         }
@@ -1043,6 +1045,7 @@ impl<'a> Checker<'a> {
     ) -> Option<FuncId> {
         let mut must = format!("the name of a function: {param} is a comptime function parameter");
         if let Some(ast::ExprKind::Ident(name)) = written.map(|e| &self.ast.expr(e).kind) {
+            self.name_used(name);
             if self.lookup_nested(&name.text).is_some() {
                 let within = if self.nested_in_test(&name.text) { "a test" } else { "a function" };
                 must = format!("a function declared at module level: '{}' is declared in {within}", name.text);

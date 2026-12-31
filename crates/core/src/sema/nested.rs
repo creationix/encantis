@@ -10,11 +10,12 @@
 
 use std::collections::HashMap;
 
-use super::check::{Assigned, Binding, Checker, Frame, FuncInfo, Named, NestedName, Scope, Symbol, Takes};
+use super::check::{Assigned, Binding, Checker, Frame, FuncInfo, Named, Scope, Symbol, Takes};
 use super::consts::LitSet;
 use super::flow::{Flow, Registers};
 use super::hints::{Cause, Hints};
 use super::hir::{self, FuncId, LocalId, Stmt};
+use super::names::Kind;
 use super::sums::Sums;
 use super::types::TyId;
 use super::writes::{BlockAt, Capturing, Frozen, Setting};
@@ -454,7 +455,7 @@ impl<'a> Checker<'a> {
     /// Whether a `do` or a `loop` of a function around this one has the
     /// name: a nested function's `break` and `continue` stay in it.
     pub fn names_outside(&self, label: &str) -> bool {
-        self.outer.iter().any(|outer| outer.frames.iter().any(|f| f.label.as_deref() == Some(label)))
+        self.outer.iter().any(|outer| outer.frames.iter().any(|f| f.named(label)))
     }
 
     /// A call of a nested function passes what it captures and takes back
@@ -631,7 +632,7 @@ impl<'a> Checker<'a> {
             self.error(at, format!("a generic function is declared at module level, not inside {inside}"));
             // Known by name all the same, so that its uses say nothing more
             if let Some(name) = &f.name {
-                self.scopes.last_mut().unwrap().funcs.push(NestedName { name: name.text.clone(), id: None, at: name.span.start });
+                self.bind_func(name, None);
             }
             return;
         }
@@ -702,7 +703,7 @@ impl<'a> Checker<'a> {
             self.unsupported(decl.span, "a function declared in an inline function");
         }
         if bound {
-            self.scopes.last_mut().unwrap().funcs.push(NestedName { name: name.text.clone(), id: Some(id), at: name_at });
+            self.bind_func(name, Some(id));
         }
         if deeper {
             // (it is known by its name, so that its calls say nothing more)
@@ -915,6 +916,7 @@ impl<'a> Checker<'a> {
             let local = self.new_local(name.as_ref().map_or("", |n| n.text.as_str()), ty, name.as_ref().map_or(0, |n| n.span.start));
             self.assign(local);
             if let Some(name) = name {
+                self.name_declared(name, Kind::Param);
                 let binding =
                     Binding { name: name.text.clone(), local, at: name.span.start, loop_var: false, param: true, own: None, first: None };
                 self.bind_in_body(binding);
@@ -926,6 +928,7 @@ impl<'a> Checker<'a> {
         let several = named.len() > 1;
         for (i, field) in named.iter().enumerate() {
             let Some(name) = &field.name else { continue };
+            self.name_declared(name, Kind::Variable);
             let at = name.span.start;
             let result = match self.types().fields(result) {
                 Some(fields) if several => fields[i].ty,

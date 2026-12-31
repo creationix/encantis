@@ -512,6 +512,7 @@ The other 40 need more than generics: 27 an export that takes an address, which 
   Four generators write what those do not, each where its share of the programs is asked for. `--paths P` (`pathgen.rs`): one proof of a variable, a field in memory, a part in registers or a length, and the ways to it, built from the inside out with a way out, a trap, a call of a nested function, a deferred call and a labelled loop in every place one can stand, also inside a value. `--once P` (`oncegen.rs`): loops over ranges, counts, fills, copies and stores whose operands are written while they run, where no proof is needed and both compilers take every program, so that the bytes are compared; and two operands of one construct, the second of which writes what the first has read, with a test that gives the same with each operand computed in a `let` before it. `--sets P` (`setgen.rs`): literals whose parts decide each other's type, arrays of arrays, of tuples and of structs with numbers written with a type and without, given to every place a literal goes to. `--generics P` (`genericgen.rs`, a quarter of a run unless it is told otherwise): functions with a type parameter of each class, one or two, and with functions given at compile time; generic types, also applied to each other and holding themselves behind an address; and calls of them with the types written, found from the arguments, and as methods, with one mistake in a third of the programs. `--edges --of proofs|paths` gives the programs of a proof generator to this compiler alone, with each proof tested where the program runs: some hundreds a second.
   In one of five programs, whoever wrote it, the host calls the functions (`--host P`, `hostgen.rs`): they are exported, and a comment says how each is called, with registers made up for what its parameters take, one of them near what is checked where it comes in, and some built with `--check-host`. Both modules are called so, each call on an instance of its own, and have to trap for the same ones, give the same results and leave the same memory. A number that its type does not hold is given with the flag alone, since what a program does with it otherwise is left open.
 - **The formatter.** `spec --format` compares it with the released one, on the repository's programs and on ones made from them ([The formatter](#the-formatter)).
+- **The names.** `spec --names` compares which places of a program are one name with what the released library renames together ([What a name is](#the-second-part-what-a-name-is)).
 - **The language server.** `spec --lsp` opens and edits the repository's programs in it and in the released one, and compares what they answer, and `crates/web/test.mjs` holds the web worker to the command on the same texts ([The language server](#the-language-server)).
 - **The released command.** `crates/cli/tests/parity.rs` runs `ents` and the released command on the same files, command line by command line: the same output, the same status, and for `lib` the same files ([Commands](#commands)). It runs where `ENTS_PARITY` is set, as CI sets it. `spec --release` compares the optimized modules ([The optimizer](#the-optimizer)).
 
@@ -717,36 +718,38 @@ Of the module, 2286 KB is code and the rest data, most of it messages. The compi
 
 ### The second part: what a name is
 
-This is the design, and not built yet. Hover, definition, references, rename, completion, signature help, inlay hints, the call hierarchy and the colours of the names that are used all ask one thing: what is the name at this place, and where else is that. The typed tree does not say it. It is what lowering reads: a `def` that is used is its number there, a written type is an id, what is refused is an `Error`, and the tree of a generic's declaration is dropped.
+Hover, definition, references, rename, completion, signature help, inlay hints, the call hierarchy and the colours of the names that are used all ask one thing: what is the name at this place, and where else is that. The typed tree does not say it. It is what lowering reads: a `def` that is used is its number there, a written type is an id, what is refused is an `Error`, and the tree of a generic's declaration is dropped.
 
-**So the checker gives a second value beside the tree, the names of the source:**
+**So the checker gives a second value beside the tree, the names of the source** (`sema/names.rs`):
 
 ```rust
-/// A name as it stands in the source, where it is declared too.
-pub struct Named { pub at: Span, pub thing: Thing, pub ty: TyId }
+/// A name as it stands in the source, where it is declared too. `label`: it
+/// is written `x:`, a field of what it is in.
+pub struct Named { pub at: Span, pub thing: Thing, pub label: bool }
 
 pub enum Thing {
-    /// By the file and the place its name is declared at
-    Declared { module: ModuleId, at: u32 },
-    /// A field or a variant: the type it is in, and its number there
-    Part(TyId, u32),
+    /// By the place its name is declared at
+    Declared(u32),
     Builtin,
-    /// Refused. After a dot, `ty` is the type before the dot
     Unknown,
 }
 
-/// A declaration, and from where to where its name is seen.
-pub struct Declared { pub at: Span, pub kind: Kind, pub ty: TyId, pub seen: Span }
+pub struct Declared { pub at: Span, pub kind: Kind }
 ```
 
-*What is at this offset* is a search in the names, sorted by place. *All uses of this* are the names with its thing. *What may stand here* are the declarations whose `seen` holds the place.
+*What is at this offset* is a search in the names, sorted by place. *All uses of this* are the names with its thing. The list is built, and the requests that read it are not. What they need more comes with them: the type of a name (hover), from where to where a declaration is seen (completion), and the module that a name imported alone is declared in, once imports are.
 
-A name is added where the checker looks one up. The checker never reads the list and takes nothing in it back, which sets it apart from a side table: it says something of the source, and that stays true where a look is dropped or an argument is read twice (the last type stands). A mistake in it is a wrong hover, never a wrong program.
+A name is added where the checker looks one up. The checker never reads the list and takes nothing in it back, which sets it apart from a side table: it says something of the source, and that stays true where a look is dropped or an argument is read twice (the last look stands). A mistake in it is a wrong hover, never a wrong program.
 
-- **A file with errors.** The check goes on after an error, so every other name is there. Of a text that does not parse the tree of `read` is checked too, for its names alone, as a lost line makes errors of its own. The names in that line are missing, so a rename is refused until it reads. Completion checks the text with a name put in at the cursor: `p.` is `p.x` then, an `Unknown` with the type of `p`.
-- **A generic.** Its names are those of the check of its declaration, where `T` is a type of its own, whether anything calls it or not. An instance adds none: its names stand at the same places and name the same things. What a call makes of it is in the type at the call's name.
+- **A file with errors.** The check goes on after an error, so every other name is there. Of a text that does not parse the tree of `read` is checked too, for its names alone, as a lost line makes errors of its own. The names in that line are missing, so a rename is refused until it reads. Completion checks the text with a name put in at the cursor: `p.` is `p.x` then, an `Unknown` after a `p` whose type is known.
+- **A generic.** Its names are those of the check of its declaration, where `T` is a type of its own, whether anything calls it or not. An instance adds none: its names stand at the same places and name the same things. The body of a generic type is resolved only where the type is applied, so what its names are is said where it is declared, from the syntax.
 - **An import.** A name imported alone is the other file's thing. One with a declaration, `"stone" func rock()`, is a thing of this file, and the name in the quotes is the other's: definition goes on through it, and all uses are those of the exported thing and of each such declaration. The files to look in are those whose imports lead to the declaring one, which the syntax says; each is checked as the root of its program. The ids are of one check, so between two of them a file is compared by its URI and a type by what it is. A check that needs the text of an import waits for it as a request does.
-- **A field.** Types are structural and interned, so a field is a number in a type. `Point.x` and `Pair.x` are two things, as a type's name is in its id. But two types of one name and one shape are one type, and so are two structs without a name: they share their fields, and a rename changes them all. This is a difference on purpose from the released server, which keeps them apart by the place each is written at: a value goes from one to the other, so a rename that changes one alone leaves a program that does not compile.
+- **A field knows where it is declared** (`types::Field::at`): where the type, the results of a function or the literal that makes its struct is written, and so does a variant. Every copy of a field keeps it, so a value takes it wherever it goes, and where a literal meets a type its names are the fields of that. It is a name as a type's is: two structs that are written apart are one type (`same` takes it out, as it takes out `Point`), and `Point.x` and `Pair.x` are two things. The first design had a field be a number in a type, which needs no more than the types there are. But structs with no name would share their fields then, and renaming the `value` of one function's results would rename it in the results of every function that gives the same two numbers.
+
+**How it is held to the released one.** `spec --format-cases | bun crates/tools/names-oracle.ts > names.jsonl` asks the released library for every place that a rename at each word would change, in every program of the repository, and `spec --names names.jsonl` compares them with the names here: 2758 programs have no error, and 2752 are the same. On purpose:
+
+- **A generic's parameters are named everywhere they stand**: the `K` in `comptime hash: (K) -> u32` and the `hash` in `t: Tally(K, hash)`, which the released library leaves out, so that a rename there leaves a program that does not compile. So are the fields of a generic type that nothing applies.
+- **What a comptime function parameter gives is what its type says**: in `func sum(comptime make: () -> Pair) -> u32 => make().x`, the `x` is `Pair`'s. There it is a field of the function that a call gives for `make`.
 
 What is refused:
 
@@ -754,7 +757,7 @@ What is refused:
 - **Resolving names again in the server**, from the syntax. A field, a method, a variant and an `x:` need a type, so it ends as a second checker, with the rules in two places.
 - **A table of every node's type**, as the released checker has. Its codegen reads it too, so every look has to take its entries back. If the type of an expression that is no name is wanted, it is one more `Named`.
 
-Every check makes the list, if that takes under 3% of its time, which is measured when it is built (for `lantern.ents` the list is some 60 KB). Else the editor asks for it.
+Every check makes the list. It takes less than can be measured of `lantern.ents` (3.4 ms for an edit, between 3.3 and 3.6 with it and without) and some 2% of the 1100 functions, and the limit set for it was 3%.
 
 ## Decisions
 

@@ -155,8 +155,8 @@ fn a_value_is_held_to_its_type_and_to_its_place() {
     let source =
         "func f(x: u32) -> (u32, u32) => (x, x)\ntest \"in it\" { assert f(4).0 == 4 }\ntest \"past it\" { assert f(300).1 == 300 }\n";
     let bytes = |program: &mut Program| {
-        let byte = sema::types::Field { name: None, ty: TyId::U8 };
-        let pair = program.types.tuple(sema::types::Fields::packed(vec![sema::types::Field { name: None, ty: TyId::U32 }, byte]));
+        let byte = sema::types::Field::part(TyId::U8);
+        let pair = program.types.tuple(sema::types::Fields::packed(vec![sema::types::Field::part(TyId::U32), byte]));
         program.funcs[0].result = pair;
         returned(program).ty = sema::hir::Ty::Is(pair);
         let called = |e: &mut Expr| {

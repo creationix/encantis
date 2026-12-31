@@ -104,6 +104,12 @@ jobs:
           ./target/release/spec --format-cases | bun crates/tools/format-oracle.ts > "$RUNNER_TEMP/format.jsonl"
           ./target/release/spec --format-cases --seed 1 --count 5000 | bun crates/tools/format-oracle.ts >> "$RUNNER_TEMP/format.jsonl"
           ./target/release/spec --format "$RUNNER_TEMP/format.jsonl" | tail -n 40 | tee -a "$GITHUB_STEP_SUMMARY"
+      # Which places are one name, in every program of the repository
+      - name: Compare what the names are with the released library
+        shell: bash   # with pipefail
+        run: |
+          ./target/release/spec --format-cases | bun crates/tools/names-oracle.ts > "$RUNNER_TEMP/names.jsonl"
+          ./target/release/spec --names "$RUNNER_TEMP/names.jsonl" | tail -n 40 | tee -a "$GITHUB_STEP_SUMMARY"
       # Every program of the repository, opened and then edited
       - name: Compare the language server with the released one
         shell: bash   # with pipefail

@@ -10,6 +10,7 @@ pub mod format_diff;
 pub mod fuzz;
 pub mod lsp_diff;
 pub mod made_generic;
+pub mod names_diff;
 pub mod proofs;
 pub mod run;
 pub mod spec;

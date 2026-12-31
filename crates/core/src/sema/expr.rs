@@ -21,6 +21,7 @@ use super::consts::{self, Const, Float, LitSet, Refused, MAX_VALUES};
 use super::count::Count;
 use super::generics::Receiver;
 use super::hir::{self, Arrives, Builtin, Conversion, Expr, ExprKind, Place, Stmt, Ty};
+use super::names::Thing;
 use super::types::{Class, TyId, TyKind, Types};
 use super::values::Set;
 use super::worked::{Promise, Worked};
@@ -389,6 +390,7 @@ impl<'a> Checker<'a> {
                     return value;
                 }
                 self.took += 1;
+                self.address_named(&value, want);
                 // (no value of it arrives anywhere: each branch leaves)
                 if let ExprKind::If { arrives: Arrives::Nothing, .. } = value.kind {
                     value.ty = is(want);
@@ -1500,6 +1502,7 @@ impl<'a> Checker<'a> {
     /// A capitalised name where a value is written: a variant of an enum
     /// is a value, and a type is none.
     fn capitalised(&mut self, name: &ast::Name, span: Span) -> Expr {
+        self.name_used(name);
         match self.visible_symbol(&name.text) {
             Some(Symbol::Type(_) | Symbol::Given) => return self.type_as_value(name, span),
             Some(Symbol::TypeFunc(id)) => {
@@ -1765,7 +1768,7 @@ impl<'a> Checker<'a> {
 
     /// The function of the module an expression names, in parentheses or
     /// not. It has no value: an operator and a cast say so of it.
-    fn function_named(&self, e: ExprId) -> Option<hir::FuncId> {
+    fn function_named(&self, e: ExprId) -> Option<(&'a ast::Name, hir::FuncId)> {
         let mut e = self.ast.expr(e);
         while let ast::ExprKind::Paren(inner) = &e.kind {
             e = self.ast.expr(*inner);
@@ -1777,7 +1780,7 @@ impl<'a> Checker<'a> {
         }
         // (nor has a comptime function parameter, which says so where it is read)
         match self.visible_symbol(&name.text) {
-            Some(Symbol::Func(id)) if self.given_func(&name.text).is_none() => Some(id),
+            Some(Symbol::Func(id)) if self.given_func(&name.text).is_none() => Some((name, id)),
             _ => None,
         }
     }
@@ -1799,14 +1802,15 @@ impl<'a> Checker<'a> {
     fn function_operand(&mut self, op: BinOp, lhs: ExprId, rhs: ExprId, span: Span) -> Expr {
         let text = op.text();
         let mut shown = Vec::new();
-        let mut name = None;
+        let mut first = None;
         let mut refused = false;
         for side in [lhs, rhs] {
             let at = self.ast.expr(side).span.start;
             let ty = match self.function_named(side) {
-                Some(id) => {
+                Some((name, id)) => {
+                    self.name_used(name);
                     let func = &self.funcs[id.0 as usize];
-                    name.get_or_insert(func.name.clone());
+                    first.get_or_insert(func.name.clone());
                     self.show(func.ty)
                 }
                 None => {
@@ -1830,7 +1834,7 @@ impl<'a> Checker<'a> {
         if matches!(op, BinOp::And | BinOp::Or) {
             return Expr { kind: ExprKind::Error, ty: is(TyId::BOOL), span };
         }
-        if let ([left, right], false, Some(name)) = (shown.as_slice(), refused, name) {
+        if let ([left, right], false, Some(name)) = (shown.as_slice(), refused, first) {
             self.error(
                 span.start,
                 format!("'{text}' cannot be applied to {left} and {right}: '{name}' is a function, which has no run-time value yet"),
@@ -1842,6 +1846,7 @@ impl<'a> Checker<'a> {
     #[inline(never)]
     pub(super) fn name(&mut self, name: &ast::Name) -> Expr {
         let span = name.span;
+        self.name_used(name);
         if self.lookup_nested(&name.text).is_some() && !self.bound_here(&name.text) {
             self.error(span.start, format!("'{}' is a nested function: it can only be called", name.text));
             return Expr::error(span);
@@ -2764,7 +2769,8 @@ impl<'a> Checker<'a> {
     #[inline(never)]
     fn cast(&mut self, operand: ExprId, how: ast::Conversion, ty: ast::TypeId, span: Span) -> Expr {
         // Not even as its own type: a function is no value to convert
-        if let Some(id) = self.function_named(operand) {
+        if let Some((name, id)) = self.function_named(operand) {
+            self.name_used(name);
             let to = self.resolve_type(ty);
             if to == TyId::ERROR {
                 return Expr::error(span);
@@ -3130,6 +3136,7 @@ impl<'a> Checker<'a> {
         let name = match &ast.expr(callee).kind {
             ast::ExprKind::Ident(name) => name,
             ast::ExprKind::TypeName(name) => {
+                self.name_used(name);
                 // (a nested function refused a type's name: nothing more is said of its calls)
                 if self.lookup_nested(&name.text).is_some() {
                     return Expr::error(span);
@@ -3173,6 +3180,7 @@ impl<'a> Checker<'a> {
                 return Expr::error(span);
             }
         };
+        self.name_used(name);
         match self.lookup_nested(&name.text) {
             Some(Some(id)) => return self.call_func(id, name, None, args, span),
             // (one refused where it is declared: nothing more is said of its calls)
@@ -3183,7 +3191,10 @@ impl<'a> Checker<'a> {
         if self.lookup_local(&name.text, name.span.start).is_some() {
             // A variable hides a function of its name, and no builtin
             match Builtin::named(&name.text) {
-                Some(builtin) if positional => return self.builtin(builtin, None, args, span),
+                Some(builtin) if positional => {
+                    self.name_of(name, Thing::Builtin);
+                    return self.builtin(builtin, None, args, span);
+                }
                 _ => return self.call_of_value(name, args, span),
             }
         }
@@ -3206,7 +3217,10 @@ impl<'a> Checker<'a> {
             // (nor does a global or data: only a function takes the place
             // of a builtin. A def's value is written out where its name is)
             Some(Symbol::Global(_) | Symbol::Data(_)) => match Builtin::named(&name.text) {
-                Some(builtin) if positional => self.builtin(builtin, None, args, span),
+                Some(builtin) if positional => {
+                    self.name_of(name, Thing::Builtin);
+                    self.builtin(builtin, None, args, span)
+                }
                 _ => self.call_of_value(name, args, span),
             },
             Some(Symbol::Def(_)) => self.call_of_value(name, args, span),
@@ -3383,6 +3397,7 @@ impl<'a> Checker<'a> {
         // refused says no more)
         if let Some(Symbol::Generic(generic)) = symbol {
             if self.given_by_name(generic, receiver) {
+                self.name_used(name);
                 let call = self.generic_call(generic, Some(Receiver::Name(receiver)), args, Span::new(at, span.end));
                 return Expr { span, ..call };
             }
@@ -3471,6 +3486,11 @@ impl<'a> Checker<'a> {
                 }
             }
             return Expr::error(span);
+        }
+        if builtin.is_some() {
+            self.name_of(name, Thing::Builtin);
+        } else {
+            self.name_used(name);
         }
         // (of a receiver that is refused nothing more is said, though it has a type)
         let refused = value.is_error() || value.refused() || self.holds_refused(value.span);

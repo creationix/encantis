@@ -14,6 +14,7 @@ mod generics;
 mod hints;
 pub mod hir;
 mod memory;
+pub mod names;
 mod nested;
 mod noted;
 mod optionals;

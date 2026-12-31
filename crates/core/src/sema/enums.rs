@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use super::check::{Assigned, Binding, Checker, Named, Scope, Symbol, TypeState};
 use super::consts::Const;
 use super::hir::{Expr, ExprKind, Init, LocalId, Place, Stmt, Ty};
+use super::names::{Kind, Thing};
 use super::types::{Field, Fields, TyId, TyKind, Variant};
 use super::values::{is_place, spoken, spoken_with, Given, GivenValue};
 use super::worked::Worked;
@@ -98,10 +99,12 @@ impl<'a> Checker<'a> {
                 let ty = self.resolve_type(field.ty);
                 refused |= ty == TyId::ERROR;
                 self.payload_checks.push((ty, self.begins(field.name.as_ref(), field.ty), &variant.name.text));
-                fields.push(Field { name: field.name.as_ref().map(|n| n.text.clone()), ty });
+                fields.push(Field::new(field.name.as_ref(), ty));
             }
             let payload = if fields.is_empty() || refused { None } else { Some(self.program.types.tuple(Fields::packed(fields))) };
-            variants.push(Variant { name: variant.name.text.clone(), payload });
+            variants.push(Variant { name: variant.name.text.clone(), payload, at: variant.name.span.start });
+            self.fields_declared(&variant.fields);
+            self.name_declared(&variant.name, Kind::Variant);
         }
         // A payload's fields are a struct's: each name once. (The enum is
         // still one: the first field of a name has it.)
@@ -484,6 +487,8 @@ impl<'a> Checker<'a> {
         at: u32,
     ) -> Found {
         let none = Found { index: None, fields: None };
+        // (what it names of the type is found below)
+        self.name_used(name);
         if value.is_error() {
             return none;
         }
@@ -537,6 +542,8 @@ impl<'a> Checker<'a> {
             return none;
         };
         let found = |fields| Found { index: Some(index as u32), fields };
+        let declared = self.types().variants(ty).map_or(0, |variants| variants[index].at);
+        self.name_of(name, Thing::declared(declared));
         // A name alone tests the variant, whatever it carries
         if !called {
             return found(Some(Vec::new()));
@@ -573,7 +580,9 @@ impl<'a> Checker<'a> {
         let mut taken: HashSet<usize> = HashSet::new();
         for elem in elems {
             let LetPatternElem::Named { field: written, binding } = elem else { continue };
-            let Some(field) = self.types().field_named(payload, &written.text) else {
+            let field = self.types().field_named(payload, &written.text);
+            self.label_used(written, payload);
+            let Some(field) = field else {
                 let names: Vec<Option<String>> = self.types().fields(payload).unwrap_or_default().iter().map(|f| f.name.clone()).collect();
                 let hint = if names.iter().all(Option::is_none) {
                     ", whose fields have no names: give the parts by position".to_string()
@@ -663,6 +672,7 @@ impl<'a> Checker<'a> {
     /// Declares a name an `if let` binds, in the scope of its branch. What
     /// is wrong with the name is said already (`binding_clash`).
     fn bind_let(&mut self, name: &ast::Name, local: LocalId) {
+        self.name_declared(name, Kind::Variable);
         let variable = &mut self.locals[local.0 as usize];
         (variable.bound, variable.plain_if_one) = (true, true);
         let first = self.taken(&name.text).filter(|(kind, _)| *kind != "a function of the module");

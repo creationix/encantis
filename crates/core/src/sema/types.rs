@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use super::consts::LitSet;
 use super::count::{Answer, Count};
 use super::hir::FuncId;
+use crate::syntax::ast::Name;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TyId(u32);
@@ -188,12 +189,30 @@ pub struct Variant {
     pub name: String,
     /// Of a payload variant: the struct of its fields, a `Tuple`
     pub payload: Option<TyId>,
+    /// Where it is declared (`Field::at`)
+    pub at: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Field {
     pub name: Option<String>,
     pub ty: TyId,
+    /// Where its name is declared, as a type or a literal is written. It is
+    /// a name as a type's is: taken out it is 0, which no field is at, and
+    /// two types that are written apart are the same.
+    pub at: u32,
+}
+
+impl Field {
+    /// A field that is written.
+    pub fn new(name: Option<&Name>, ty: TyId) -> Field {
+        Field { name: name.map(|name| name.text.clone()), ty, at: name.map_or(0, |name| name.span.start) }
+    }
+
+    /// A part of a tuple.
+    pub fn part(ty: TyId) -> Field {
+        Field::new(None, ty)
+    }
 }
 
 /// The fields of a tuple or a struct, and how they lie in memory (reference
@@ -267,7 +286,7 @@ impl Fields {
 
     /// The same fields with other types, laid out the same way.
     pub fn with(&self, mut ty: impl FnMut(&Field) -> TyId) -> Fields {
-        self.of(self.list.iter().map(|f| Field { name: f.name.clone(), ty: ty(f) }).collect())
+        self.of(self.list.iter().map(|f| Field { ty: ty(f), ..f.clone() }).collect())
     }
 
     /// Other fields, laid out the way these are.
@@ -634,7 +653,7 @@ impl Types {
                 }
                 facts.held = facts.parts;
                 // (its parts end a type that names itself, as an address does)
-                let plain = |parts: &Fields| parts.of(parts.iter().map(|f| Field { name: None, ty: self.behind(f.ty) }).collect());
+                let plain = |parts: &Fields| parts.of(parts.iter().map(|f| Field::part(self.behind(f.ty))).collect());
                 let plain = TyKind::Func { params: plain(params), results: plain(results) };
                 if plain != *kind {
                     facts.plain = self.intern(plain);
@@ -709,7 +728,7 @@ impl Types {
                     facts.unsure |= of.is_some_and(|of| of.unsure);
                     facts.address |= of.is_some_and(|of| of.address);
                     facts.open |= of.is_some_and(|of| of.open);
-                    plain.push(Variant { name: variant.name.clone(), payload: of.map(|of| of.plain) });
+                    plain.push(Variant { name: variant.name.clone(), payload: of.map(|of| of.plain), at: 0 });
                 }
                 facts.registers = widest.saturating_add(1);
                 facts.size = largest.plus(tag);
@@ -743,7 +762,8 @@ impl Types {
                 // (each element of an array of it is aligned too)
                 facts.laid = fields.next(facts.laid, facts.align);
                 facts.size = if known { Count::Known(facts.laid) } else { Count::Open };
-                let plain = fields.with(|f| self.facts[f.ty.0 as usize].plain);
+                let mut plain = fields.with(|f| self.facts[f.ty.0 as usize].plain);
+                plain.iter_mut().for_each(|field| field.at = 0);
                 let unranged = fields.with(|f| self.facts[f.ty.0 as usize].unranged);
                 if plain != *fields {
                     facts.plain = self.intern(TyKind::Tuple(plain));
@@ -2287,7 +2307,7 @@ impl Types {
                     // parentheses of its own: `() -> ((u32, u32))`)
                     match &results[..] {
                         [] => {}
-                        [Field { name: None, ty }] if !matches!(self.written(*ty), TyKind::Tuple(_)) => todo.push(Piece::Type(*ty)),
+                        [Field { name: None, ty, .. }] if !matches!(self.written(*ty), TyKind::Tuple(_)) => todo.push(Piece::Type(*ty)),
                         results => {
                             listed(results, &mut todo);
                             todo.push(Piece::Text("(".into()));

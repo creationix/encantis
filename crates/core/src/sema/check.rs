@@ -14,6 +14,7 @@ use super::expr::Taken;
 use super::flow::{Facts, Flow, Moments, Registers, Value, When, FIRST_MADE};
 use super::generics::{Generic, GivenName, Instances, Look};
 use super::hints::{Cause, Hints, Made, Shown};
+use super::names::{Kind, Names, Naming, Thing};
 use super::nested::{own_names, test_names, FuncCx, Outer};
 use super::noted::{Noted, Notes};
 use super::sums::{Compares, Side, Sums};
@@ -76,6 +77,8 @@ pub struct Checked {
     pub diagnostics: Vec<Diagnostic>,
     /// Where the program tests an index or a range that is proven
     pub untested: Vec<u32>,
+    /// What each name in the source is
+    pub names: Names,
 }
 
 pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
@@ -83,6 +86,7 @@ pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
     checker.tests = options.tests;
     checker.left_tested = options.tested.to_vec();
     checker.module(options);
+    let names = checker.names();
     // (what is told once the whole module is checked)
     let mut cells = std::mem::take(&mut checker.cells_outside);
     cells.sort_by_key(|(at, _)| *at);
@@ -122,7 +126,7 @@ pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
         };
         said.insert((d.span.start, message))
     });
-    Checked { program: checker.program, diagnostics, untested: checker.untested }
+    Checked { program: checker.program, diagnostics, untested: checker.untested, names }
 }
 
 #[derive(Clone, Copy)]
@@ -423,7 +427,7 @@ enum FrameKind {
 
 pub struct Frame {
     kind: FrameKind,
-    pub label: Option<String>,
+    pub label: Option<ast::Name>,
     /// What is assigned at each `break` that leaves it
     breaks: Vec<Flow>,
     broke: bool,
@@ -435,6 +439,13 @@ pub struct Frame {
     unreached: bool,
     /// Of a loop: what is there wherever a `continue` goes back to
     start: Option<Start>,
+}
+
+impl Frame {
+    /// Whether it has this name.
+    pub fn named(&self, label: &str) -> bool {
+        self.label.as_ref().is_some_and(|name| name.text == label)
+    }
 }
 
 pub(super) struct Checker<'a> {
@@ -814,6 +825,8 @@ pub(super) struct Checker<'a> {
     /// address 0, each with its error's place among the diagnostics, the
     /// cast's span, the pointer type and what is cast as it is shown
     pub nulls: Vec<(usize, Span, TyId, String)>,
+    /// What each name looked at so far is
+    pub naming: Naming,
 }
 
 impl<'a> Checker<'a> {
@@ -970,6 +983,7 @@ impl<'a> Checker<'a> {
             global_value: None,
             zeros: HashMap::new(),
             nulls: Vec::new(),
+            naming: Naming::default(),
         }
     }
 
@@ -1635,6 +1649,7 @@ impl<'a> Checker<'a> {
     /// Declares a name of the module. Gives where it was first declared if it
     /// is declared already, having said so.
     pub(super) fn declare(&mut self, name: &ast::Name, symbol: Symbol, at: u32) -> Option<usize> {
+        self.name_declared(name, Kind::of(symbol));
         if let Some(&first) = self.by_name.get(&name.text) {
             // A generic's name is its alone: what else declares it is no
             // second one of anything, and its uses are left alone
@@ -1782,7 +1797,8 @@ impl<'a> Checker<'a> {
     /// function: a `break` names one of them.
     fn label_is_new(&mut self, label: &Option<ast::Name>) {
         let Some(label) = label else { return };
-        if self.frames.iter().any(|f| f.label.as_deref() == Some(&label.text)) {
+        self.name_declared(label, Kind::Label);
+        if self.frames.iter().any(|f| f.named(&label.text)) {
             let message = format!("'{}' already names a do or loop around this one: give this one another name", label.text);
             self.error(label.span.start, message);
         }
@@ -2114,10 +2130,19 @@ impl<'a> Checker<'a> {
     /// A test's own def or data, seen from here to the end of the test. It
     /// takes any name, and is the name from here on.
     fn bind_own(&mut self, name: &ast::Name, own: Symbol) {
+        self.name_declared(name, Kind::of(own));
         let local = LocalId(u32::MAX);
         let binding =
             Binding { name: name.text.clone(), local, at: name.span.start, loop_var: false, param: false, own: Some(own), first: None };
         self.scopes.last_mut().expect("a block to declare it in").bind(binding);
+    }
+
+    /// A nested function's name, seen from here to the end of the block:
+    /// known by its name alone where it is refused.
+    pub(super) fn bind_func(&mut self, name: &ast::Name, id: Option<FuncId>) {
+        self.name_declared(name, Kind::Func);
+        let func = NestedName { name: name.text.clone(), id, at: name.span.start };
+        self.scopes.last_mut().expect("a block to declare it in").funcs.push(func);
     }
 
     /// What a name declared in a body means here, how many functions out
@@ -2612,16 +2637,16 @@ impl<'a> Checker<'a> {
     /// parameters and its result have.
     pub(super) fn type_of_func(&mut self, sig: &'a ast::FuncSig, params: &[TyId], result: TyId) -> TyId {
         let names = sig.params.iter().filter_map(|param| match &param.kind {
-            ParamKind::Value { name, .. } if !param.comptime => Some(name.as_ref().map(|name| name.text.clone())),
+            ParamKind::Value { name, .. } if !param.comptime => Some(name.as_ref()),
             _ => None,
         });
-        let params: Vec<Field> = names.zip(params).map(|(name, &ty)| Field { name, ty }).collect();
+        let params: Vec<Field> = names.zip(params).map(|(name, &ty)| Field::new(name, ty)).collect();
         let types = &self.program.types;
         let results: Fields = match (types.fields(result), self.result_names(sig).as_slice()) {
             _ if types.is_unit(result) => Fields::packed(Vec::new()),
             (Some(fields), _) if self.several_results(sig) => fields.clone(),
-            (_, [ast::Field { name: Some(name), .. }]) => Fields::packed(vec![Field { name: Some(name.text.clone()), ty: result }]),
-            _ => Fields::packed(vec![Field { name: None, ty: result }]),
+            (_, [ast::Field { name: Some(name), .. }]) => Fields::packed(vec![Field::new(Some(name), result)]),
+            _ => Fields::packed(vec![Field::part(result)]),
         };
         self.program.types.func(Fields::packed(params), results)
     }
@@ -2680,14 +2705,16 @@ impl<'a> Checker<'a> {
                     }
                     refused |= ty == TyId::ERROR;
                     parts.push((ty, self.begins(field.name.as_ref(), field.ty)));
-                    out.push(super::types::Field { name: field.name.as_ref().map(|n| n.text.clone()), ty });
+                    out.push(super::types::Field::new(field.name.as_ref(), ty));
                 }
                 if refused {
                     TyId::ERROR
                 } else if let [one] = out.as_slice() {
                     one.ty
                 } else {
-                    self.program.types.tuple(super::types::Fields::packed(out))
+                    let ty = self.program.types.tuple(super::types::Fields::packed(out));
+                    self.fields_declared(fields);
+                    ty
                 }
             }
             _ => self.resolve_type(written),
@@ -2990,8 +3017,17 @@ impl<'a> Checker<'a> {
         self.state.as_ref().is_none_or(Flow::unreached)
     }
 
+    /// The loop or the `do` around this that has a name.
+    fn frame_named(&mut self, label: &ast::Name) -> Option<usize> {
+        let frame = self.frames.iter().rposition(|f| f.named(&label.text));
+        let declared = frame.and_then(|frame| self.frames[frame].label.as_ref()).map(|label| label.span.start);
+        self.name_of(label, declared.map_or(Thing::Unknown, Thing::Declared));
+        frame
+    }
+
     /// A loop or a `do` starts here.
-    fn opens(&mut self, kind: FrameKind, label: Option<String>) {
+    fn opens(&mut self, kind: FrameKind, label: Option<&ast::Name>) {
+        let label = label.cloned();
         let (scopes, unreached) = (self.scopes.len(), self.unreached());
         self.frames.push(Frame { kind, label, breaks: Vec::new(), broke: false, continued: false, scopes, unreached, start: None });
     }
@@ -3177,7 +3213,7 @@ impl<'a> Checker<'a> {
                     let inside = if self.cx.test.is_some() { "a test" } else { "a function" };
                     self.error(decl.span.start, format!("a generic type is declared at module level, not inside {inside}"));
                     // Known by name all the same, so that its uses say nothing more
-                    self.scopes.last_mut().unwrap().funcs.push(NestedName { name: f.name.text.clone(), id: None, at: f.name.span.start });
+                    self.bind_func(&f.name, None);
                 }
                 _ => self.unsupported(decl.span, "a declaration in a body"),
             },
@@ -3526,8 +3562,8 @@ impl<'a> Checker<'a> {
             StmtKind::Loop { label, body } => {
                 self.label_is_new(label);
                 let named = label.as_ref().map(|l| l.text.as_str());
+                self.opens(FrameKind::Loop, label.as_ref());
                 let label = label.as_ref().map(|l| l.text.clone());
-                self.opens(FrameKind::Loop, label.clone());
                 self.loop_starts(Again::Body(named, *body));
                 let body = self.block(*body);
                 let frame = self.loop_ends();
@@ -3537,8 +3573,8 @@ impl<'a> Checker<'a> {
             }
             StmtKind::Do { label, body } => {
                 self.label_is_new(label);
+                self.opens(FrameKind::Do, label.as_ref());
                 let label = label.as_ref().map(|l| l.text.clone());
-                self.opens(FrameKind::Do, label.clone());
                 let body = self.block(*body);
                 let frame = self.frames.pop().unwrap();
                 let end = self.state.take();
@@ -3591,7 +3627,7 @@ impl<'a> Checker<'a> {
             StmtKind::Break { label, when } => {
                 let frame = match label {
                     None => self.frames.len().checked_sub(1),
-                    Some(label) => self.frames.iter().rposition(|f| f.label.as_deref() == Some(&label.text)),
+                    Some(label) => self.frame_named(label),
                 };
                 // (where it goes is said before what its condition is)
                 match (frame, label) {
@@ -3635,7 +3671,7 @@ impl<'a> Checker<'a> {
             StmtKind::Continue { label, when } => {
                 let frame = match label {
                     None => self.frames.iter().rposition(|f| f.kind == FrameKind::Loop),
-                    Some(label) => self.frames.iter().rposition(|f| f.label.as_deref() == Some(&label.text)),
+                    Some(label) => self.frame_named(label),
                 };
                 // (where it goes is said before what its condition is)
                 let frame = match frame {
@@ -3814,6 +3850,7 @@ impl<'a> Checker<'a> {
 
     /// Declares a variable's name in the innermost scope.
     pub(super) fn bind(&mut self, name: &ast::Name, local: LocalId, loop_var: bool) {
+        self.name_declared(name, Kind::Variable);
         // A name is one variable to the end of its block: no block inside
         // declares it again
         // (nor has it the name of a global or a def of the module; a
@@ -3889,6 +3926,7 @@ impl<'a> Checker<'a> {
 
     /// The variable a name assigns to, and its type.
     pub(super) fn place(&mut self, name: &ast::Name) -> Option<(Place, TyId)> {
+        self.name_used(name);
         let found = self.lookup_local(&name.text, name.span.start).map(|binding| (binding.local, binding.loop_var));
         // (a variable refused a def's name is the variable where the name is assigned)
         let found = match found {

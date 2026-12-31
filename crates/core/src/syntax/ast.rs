@@ -173,6 +173,15 @@ pub struct Param {
     pub span: Span,
 }
 
+impl Param {
+    pub fn name(&self) -> Option<&Name> {
+        match &self.kind {
+            ParamKind::Value { name, .. } => name.as_ref(),
+            ParamKind::Type { name, .. } => Some(name),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum ParamKind {
     /// `x: T`, or a type alone

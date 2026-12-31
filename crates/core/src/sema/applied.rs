@@ -18,11 +18,13 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use super::check::{Checker, Symbol, TypeSource, TypeState};
 use super::generics::{joined_class, Given, GivenName};
 use super::hir::{Builtin, Expr, FuncId};
+use super::names::{Kind, Thing};
 use super::types::{Class, TyId, TyKind, MAX_PARTS};
 use super::values::{need_between, Need};
 use crate::diag::{Diagnostic, Severity};
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId, ParamKind, TypeArg, TypeKind};
+use crate::syntax::walk;
 
 /// How many applications may be inside one another, and how many characters
 /// the name of one may have, with the names of its arguments.
@@ -238,6 +240,7 @@ impl<'a> Checker<'a> {
     fn type_func_declared(&mut self, id: usize) {
         let (f, at) = (self.type_funcs[id].f, self.type_funcs[id].at);
         let said = self.diagnostics.len();
+        self.params_declared(&f.params);
         let lower = |name: &ast::Name| !name.text.starts_with(|c: char| c.is_ascii_uppercase());
         let mut number = None;
         let mut taken = true;
@@ -292,6 +295,7 @@ impl<'a> Checker<'a> {
             }
             let mut used = Vec::new();
             self.names_used(f.body, &mut used);
+            self.body_named(f, &used);
             let own = |name: &str| {
                 f.params.iter().any(
                     |p| matches!(&p.kind, ParamKind::Type { name: own, .. } | ParamKind::Value { name: Some(own), .. } if own.text == name),
@@ -720,6 +724,7 @@ impl<'a> Checker<'a> {
         if self.applied.attempt.as_ref().is_some_and(|attempt| attempt.failed) {
             return TyId::ERROR;
         }
+        self.name_used(name);
         if self.given_type(&name.text).is_some() {
             self.error(span.start, "a type parameter cannot be applied");
             return TyId::ERROR;
@@ -880,11 +885,28 @@ impl<'a> Checker<'a> {
         types.into_iter().zip(funcs).map(|(ty, func)| ty.map(Given::Type).or(func.map(Given::Func))).collect()
     }
 
+    /// The names in the body of a generic type, which is resolved only
+    /// where it is applied.
+    fn body_named(&mut self, f: &'a ast::TypeFuncDecl, used: &[Used<'a>]) {
+        for Used::Type(name) | Used::Applied(name, ..) | Used::Value(name) in used {
+            match f.params.iter().filter_map(ast::Param::name).find(|param| param.text == name.text) {
+                Some(param) => self.name_of(name, Thing::Declared(param.span.start)),
+                None => self.name_used(name),
+            }
+        }
+        let ast = self.ast;
+        ast.all_of(walk::Part::Type(ast.ty(f.body)), &mut |part| {
+            if let walk::Part::Field(ast::Field { name: Some(name), .. }) = part {
+                self.name_declared(name, Kind::Field);
+            }
+        });
+    }
+
     /// The type parameters of a generic type by what they are given.
     fn params_named(&self, id: usize, types: &[Option<TyId>]) -> Vec<GivenName> {
         let generic = &self.type_funcs[id];
         let named = types.iter().enumerate().filter_map(|(i, ty)| {
-            let at = generic.f.params[i].span.start;
+            let at = generic.f.params[i].name().map_or(0, |name| name.span.start);
             ty.map(|ty| GivenName { name: generic.param_name(i).to_string(), at, given: Given::Type(ty) })
         });
         named.collect()

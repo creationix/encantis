@@ -244,7 +244,7 @@ impl<'a> Checker<'a> {
                 variants.iter().find(|v| v.payload.is_some_and(|payload| !self.types().needs_address(payload))),
             ) {
                 (Some(unit), _) => unit.name.clone(),
-                (None, Some(Variant { name, payload: Some(payload) })) => format!("{name}{}", self.empty_text(*payload)?),
+                (None, Some(Variant { name, payload: Some(payload), .. })) => format!("{name}{}", self.empty_text(*payload)?),
                 _ => return None,
             },
             TyKind::Func { .. } => return None,
@@ -483,6 +483,7 @@ impl<'a> Checker<'a> {
 
     /// The type of a name where a type is written.
     pub fn named_type(&mut self, name: &ast::Name) -> TyId {
+        self.name_used(name);
         // (in a generic, a type parameter is what the check is made for)
         if let Some(given) = self.given_type(&name.text) {
             return given;
@@ -556,8 +557,8 @@ impl<'a> Checker<'a> {
 
     /// `(A, B)`, `(x: A, y: B)`: a tuple or a struct type.
     pub fn composite_type(&mut self, fields: &[ast::Field], span: Span) -> TyId {
-        let fields: Vec<_> = fields.iter().map(|field| (field.name.as_ref(), self.resolve_type(field.ty))).collect();
-        self.struct_of(&fields, span)
+        let parts: Vec<_> = fields.iter().map(|field| (field.name.as_ref(), self.resolve_type(field.ty))).collect();
+        self.struct_of(&parts, span)
     }
 
     /// `[Name]T`, a table (reference 2.13): the slice of a brand of `u32`,
@@ -570,11 +571,13 @@ impl<'a> Checker<'a> {
             Some(Symbol::Type(id)) => matches!(self.type_decls[id], TypeState::Busy(..)),
             // (nor is one that a generic is given)
             Some(Symbol::Given) => {
+                self.name_used(name);
                 self.error(name.span.start, format!("'{}' is a type; a type can only be passed for a comptime parameter", name.text));
                 return TyId::ERROR;
             }
             _ => false,
         };
+        self.name_used(name);
         let index = if declaring { TyId::U32 } else { self.named_type(name) };
         // (the elements of a slice are behind its address)
         let slice = self.types().brand(index).is_some() && self.types().bound(index).is_none();
@@ -883,11 +886,10 @@ impl<'a> Checker<'a> {
             match &ast.ty(written).kind {
                 ast::TypeKind::Composite(fields) => {
                     for field in fields {
-                        let name = field.name.as_ref().map(|name| name.text.clone());
-                        parts.push((Field { name, ty: self.pointee(field.ty) }, self.begins(field.name.as_ref(), field.ty)));
+                        parts.push((Field::new(field.name.as_ref(), self.pointee(field.ty)), self.begins(field.name.as_ref(), field.ty)));
                     }
                 }
-                _ => parts.push((Field { name: None, ty: self.pointee(written) }, ast.ty(written).span.start)),
+                _ => parts.push((Field::part(self.pointee(written)), ast.ty(written).span.start)),
             }
             parts
         });
@@ -1079,12 +1081,10 @@ impl<'a> Checker<'a> {
             types.push(own_type(&value));
             let ty = self.id_of(&value.ty);
             // (a literal by position has the names of the fields it is for)
-            let name = match (&arg.name, &wanted) {
-                (Some(name), _) => Some(name.text.clone()),
-                (None, Some(wanted)) if positional && wanted.len() == args.len() => wanted[i].name.clone(),
-                _ => None,
-            };
-            fields.push(Field { name, ty });
+            fields.push(match (&arg.name, &wanted) {
+                (None, Some(wanted)) if positional && wanted.len() == args.len() => Field { ty, ..wanted[i].clone() },
+                (name, _) => Field::new(name.as_ref(), ty),
+            });
             parts.push(value);
         }
         self.parts_of(span, types);
@@ -1118,6 +1118,9 @@ impl<'a> Checker<'a> {
             let prefix = if layout.is_some() { self.given_as.clone() } else { String::new() };
             self.error(at, format!("{prefix}{shown}: field '{name}' is given twice"));
             return Expr::error(span);
+        }
+        for name in args.iter().filter_map(|arg| arg.name.as_ref()) {
+            self.label_used(name, ty);
         }
         let names = args.iter().map(|arg| arg.name.as_ref().map(|name| (name.text.clone(), arg.span.start))).collect();
         let constants = self.types().untyped(ty);
@@ -1506,6 +1509,7 @@ impl<'a> Checker<'a> {
             return Expr::error(span);
         }
         let value = self.read_through(value, &name.text, span);
+        self.member_used(&value.ty, name);
         if let Ty::Is(ty) = value.ty {
             // (the field is found in the type's table, and the type is not
             // copied to look at: a struct of many fields is read often)
@@ -1930,6 +1934,10 @@ impl<'a> Checker<'a> {
         let mut types = Vec::with_capacity(count);
         for (i, arg) in given.into_iter().enumerate() {
             let field = field_of(&arg, i);
+            if let Some(name) = &arg.name {
+                let span = Span::new(arg.at, arg.at + name.len() as u32);
+                self.label_used(&ast::Name { text: name.clone(), span }, want);
+            }
             starts.push(arg.at);
             let value = match (field, arg.value) {
                 (Some(field), GivenValue::Part(value)) => {
@@ -2485,7 +2493,7 @@ impl<'a> Checker<'a> {
                     Some(fields) => {
                         let named = names.iter().any(Option::is_some);
                         let name = |i: usize| if named { names[i].as_ref().map(|(name, _)| name.clone()) } else { fields[i].name.clone() };
-                        let own = types.into_iter().enumerate().map(|(i, ty)| Field { name: name(i), ty }).collect();
+                        let own = types.into_iter().enumerate().map(|(i, ty)| Field { name: name(i), ty, at: 0 }).collect();
                         self.program.types.tuple(fields.of(own))
                     }
                     None => {
@@ -3237,7 +3245,7 @@ impl<'a> Checker<'a> {
             // type yet, also where it is alone at its place)
             let alone = matches!(column[..], [(_, Some(site))] if site.known().is_some());
             let ty = if alone { self.with_bounds(ty, column.iter().copied()) } else { ty };
-            fields.push(Field { name: f.name.clone(), ty });
+            fields.push(Field { ty, ..f.clone() });
         }
         if refused {
             return Ok(TyId::ERROR);
@@ -3570,7 +3578,7 @@ impl<'a> Checker<'a> {
                 let filled = match (&value.ty, in_order) {
                     (Ty::Is(own), true) if !self.named_literal(&value) => match (self.types().fields(*own), self.types().fields(agreed)) {
                         (Some(own), Some(fields)) if own.len() == fields.len() => {
-                            Some(fields.of(fields.iter().zip(own).map(|(f, own)| Field { name: own.name.clone(), ty: f.ty }).collect()))
+                            Some(fields.of(fields.iter().zip(own).map(|(f, own)| Field { ty: f.ty, ..own.clone() }).collect()))
                         }
                         _ => None,
                     },
@@ -3645,6 +3653,7 @@ impl<'a> Checker<'a> {
                 }
                 let (target, ty) = self.target_or_type(*of)?;
                 let ty = self.target_there(target, ty, at, &format!("use .{} on", name.text));
+                self.member_used(&Ty::Is(ty), name);
                 // (the length of a fixed array is a constant of its type:
                 // nothing stores it, so it is no place. Its address is
                 // refused as where it is read.)
@@ -3824,6 +3833,7 @@ impl<'a> Checker<'a> {
             let field = index.map(|i| fields[i].ty);
             match elem {
                 PatternElem::Named { field: name, binding } => {
+                    self.label_used(name, ty);
                     if field.is_none() {
                         self.error(at, format!("field '{}' not found in {shown}", name.text));
                     }
@@ -3874,7 +3884,8 @@ impl<'a> Checker<'a> {
             PatternKind::Tuple(elems) => {
                 for elem in elems {
                     match elem {
-                        PatternElem::Named { binding, .. } => {
+                        PatternElem::Named { field, binding } => {
+                            self.label_used(field, TyId::ERROR);
                             if let Some(variable) = binding {
                                 self.bind_at = Some(pattern.span.start);
                                 self.bind_part(variable, TyId::ERROR);
@@ -3997,7 +4008,7 @@ impl<'a> Checker<'a> {
                             self.set_type(inner, f.ty, &parts)
                         }
                     };
-                    out.push(Field { name: f.name.clone(), ty });
+                    out.push(Field { ty, ..f.clone() });
                 }
                 self.program.types.tuple(fields.of(out))
             }
@@ -4048,7 +4059,7 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Tuple(args)
                 if args.iter().all(|arg| arg.name.is_none()) && elems.iter().all(|e| matches!(e, PatternElem::Positional(_))) =>
             {
-                let fields = args.iter().map(|_| Field { name: None, ty: TyId::ERROR }).collect();
+                let fields = args.iter().map(|_| Field::part(TyId::ERROR)).collect();
                 self.program.types.tuple(Fields::packed(fields))
             }
             _ => TyId::ERROR,
@@ -4063,6 +4074,7 @@ impl<'a> Checker<'a> {
         }
         let known = self.lookup_local(&name.text, name.span.start).is_some() || self.lookup_symbol(&name.text).is_some();
         if !known {
+            self.name_used(name);
             let fix = if named { "" } else { " (use 'let' to create a new binding)" };
             let at = if named { pattern_at } else { name.span.start };
             self.error(at, format!("cannot assign to '{}': not defined{fix}", name.text));
@@ -4109,7 +4121,8 @@ impl<'a> Checker<'a> {
             // Only the names the pattern sets are looked at
             for elem in elems {
                 match elem {
-                    PatternElem::Named { binding, .. } => {
+                    PatternElem::Named { field, binding } => {
+                        self.label_used(field, TyId::ERROR);
                         if let Some(variable) = binding {
                             self.set_part(variable, None, at, true);
                         }
@@ -4133,6 +4146,7 @@ impl<'a> Checker<'a> {
             let field = index.map(|i| fields[i].ty);
             match elem {
                 PatternElem::Named { field: name, binding } => {
+                    self.label_used(name, ty);
                     let taker = binding.as_ref().and_then(|variable| self.set_part(variable, field, at, true));
                     if field.is_none() {
                         self.error(at, format!("field '{}' not found in {shown}", name.text));
@@ -4225,7 +4239,7 @@ impl<'a> Checker<'a> {
             Ty::Lit(_) => None,
         };
         let Some(own) = own else { return self.coerce(value, result, "") };
-        let filled = fields.of(fields.iter().zip(own).map(|(f, own)| Field { name: own.name, ty: f.ty }).collect());
+        let filled = fields.of(fields.iter().zip(own).map(|(f, own)| Field { ty: f.ty, ..own }).collect());
         let filled = self.program.types.tuple(filled);
         value = self.coerce(value, filled, "");
         if !value.is_error() {

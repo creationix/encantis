@@ -13,6 +13,7 @@
 use super::check::Checker;
 use super::expr::cast_rule;
 use super::hir::{Builtin, Expr, ExprKind, Ty};
+use super::names::Kind;
 use super::types::{Field, Fields, TyId, TyKind, Types};
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId};
@@ -357,6 +358,7 @@ impl<'a> Checker<'a> {
         // field (issue 866). Said after what is wrong in the fields' types
         let mut names = std::collections::HashSet::new();
         for name in fields.iter().filter_map(|(name, _)| *name) {
+            self.name_declared(name, Kind::Field);
             if !names.insert(name.text.as_str()) {
                 self.error(name.span.start, format!("field '{}' is declared twice", name.text));
                 refused = true;
@@ -365,6 +367,6 @@ impl<'a> Checker<'a> {
         if refused {
             return None;
         }
-        Some(fields.iter().map(|(name, ty)| Field { name: name.map(|name| name.text.clone()), ty: *ty }).collect())
+        Some(fields.iter().map(|(name, ty)| Field::new(*name, *ty)).collect())
     }
 }
