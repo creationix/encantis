@@ -602,7 +602,7 @@ Every command ends with 0 where it did what was asked and with 1 where it did no
 | `definition`, `hover`, `references`, `symbols`, `signature`, `rename` | An editor's questions, at `file:line:col`. | wait: the server answers them, the commands are not written yet |
 | `fmt <file...>` | Formats source files in place ([The formatter](#the-formatter)). `formatted: a.ents` on standard output for each that changes, and nothing for one that is formatted already. | here |
 | `fmt --check <file...>`, `fmt <file> -o <out\|->` | `needs formatting: a.ents` for each that would change, and 1 where there is one; and one file's text written to `out` or to standard output. Neither changes a file that is formatted. | here |
-| `lsp` | The language server on standard input and output ([The language server](#the-language-server)). Ends with 0 at the client's `exit` after a `shutdown`, and with 1 at one without it or where the client is gone. | here |
+| `lsp` | The language server on standard input and output ([The language server](#the-language-server)). Ends with 0 at the client's `exit` after a `shutdown`, and with 1 at one without it, where the client is gone, or where [a check takes very long](#a-check-that-takes-very-long). | here |
 
 A command or a flag that waits is known and refused: `Error: ast is not supported by the new compiler yet`, and 1. A flag there is none of names the nearest, as in the released command: `Error: there is no flag --chekcs: did you mean --checks?`.
 
@@ -724,7 +724,7 @@ The released server is the measure, and `spec --lsp` counts each difference by i
 - **A client may count in UTF-8 or UTF-32**, and diagnostics say the version of the text they are of.
 - **A file is known by its URI.** The released server follows links to the real path, so a file opened by a link is one with the file it leads to; here the search lists it twice. It matters for imports and is solved with them.
 - **The files of the workspace are listed at each search**, where the released server keeps a list for five seconds: there is no clock, and the search takes less than the list is worth.
-- **`ents lsp` ends when its input does**, and does not ask whether the client's process still runs.
+- **`ents lsp` ends when its input does**, and does not ask whether the client's process still runs. It also ends where a check takes very long ([below](#a-check-that-takes-very-long)), which the released server does not.
 
 ### How it is held to the released one
 
@@ -746,7 +746,15 @@ From the keystroke to its diagnostics over the pipes, on the build machine, the 
 
 Both programs are checked whole, down to the module that is not written out. So each edit is checked from the start, with nothing kept from the last check.
 
-Nothing ends a check that takes long yet. The server is at one thing at a time, so until the check is done no question is answered, and `ents lsp` does not see that its input has ended. A small text can ask for much: 100000 instances of a function, the most there may be, take 14 seconds. A check that takes all memory ends the command, which an editor then starts again; in the web worker it is one more call that ends the module, and is taken back.
+### A check that takes very long
+
+The server is at one thing at a time, so until a check is done no question is answered. A small text can ask for much: 100000 instances of a function, the most there may be, take 14 seconds. And a mistake in the compiler can take for ever. What runs cannot be stopped from outside, so its host ends it (#997):
+
+- **`ents lsp` ends**, with status 1 and the reason on stderr, which an editor shows in its log, where one message or the check of one document takes more than 20 seconds. The client starts it again; VS Code gives up where that happened five times within three minutes, and says so. So the limit stays under some 40 seconds. A thread is told of the beginning and the end of each and waits for the end that long, so many things one after another are never too long, and nothing runs while the server has nothing to do. Where the client is gone, what it asked before has 2 seconds for each. `ENTS_LSP_LONGEST_MS` sets the limit, for a test, and for whoever has a program that takes longer.
+- **The module of the web worker has at most 1 GB of memory** (`.cargo/config.toml`). A check that takes all of it is one more call that ends the module, and is taken back ([The web worker](#the-web-worker)): a loop that takes memory is over in 4 seconds. 100000 instances take more than that, so there the document gets the diagnostic that says so.
+- **What takes no memory can be ended in a browser only by the page.** A worker cannot be interrupted from inside. The page's side, which is the extension's once it loads this server, has to keep the time of what it asked last, call `terminate()` on the worker where no answer came for 20 seconds, and start another as at first, with the documents that are open.
+
+Counting steps in the checker is no answer to a mistake: the one that was found (`&"ef"` in a set of literals) was in a walk that counts nothing.
 
 ### The web worker
 

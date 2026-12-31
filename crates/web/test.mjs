@@ -42,7 +42,7 @@ class Client {
 }
 
 class Page extends Client {
-  constructor() {
+  constructor(bytes = readFileSync(module)) {
     super()
     const host = `const { parentPort } = require('node:worker_threads')
       globalThis.self = { postMessage: (message) => parentPort.postMessage(message), close: () => process.exit() }
@@ -51,7 +51,7 @@ class Page extends Client {
     // (where a call fails the worker says so on stderr, which is not shown)
     this.worker = new Worker(host, { eval: true, stderr: true, resourceLimits: { stackSizeMb: 0.5 } })
     this.worker.on('message', (message) => this.came(message))
-    this.worker.postMessage(readFileSync(module))
+    this.worker.postMessage(bytes)
   }
   send(message) {
     this.worker.postMessage({ jsonrpc: '2.0', ...message })
@@ -183,6 +183,40 @@ test('a call that ends the module fails alone', once, async () => {
     assert.deepEqual(here, there)
   }
   for (const client of [page, pipe]) client.send({ method: 'exit' })
+})
+
+// The module with this many pages for the most its memory has, and not the
+// 16384 it is built with: a test of what takes them all waits for no gigabyte.
+// (The section of the memory: its id and length, one memory that has a most,
+// what it has at first, and the most, which are three bytes here too.)
+function bounded(pages) {
+  const bytes = readFileSync(module)
+  const found = /\x05.\x01\x01[\x80-\xff]*[\x00-\x7f](?=\x80\x80\x01)/s.exec(bytes.toString('latin1'))
+  assert(found, 'the module has at most 1 GB of memory')
+  bytes.set([128 | (pages & 127), 128 | (pages >> 7), 0], found.index + found[0].length)
+  return bytes
+}
+
+test('a check that takes all the memory there is fails alone', once, async () => {
+  // Right, and small: each of its calls asks for 511 instances
+  const levels = Array.from({ length: 8 }, (_, i) => `func f${i}(comptime T: type, x: T) -> u32 => f${i + 1}((x, 1:u8)) + f${i + 1}((x, 1:u16))\n`)
+  const calls = Array.from({ length: 10 }, (_, i) => `export func ask${i}() -> u32 => f0([${'1:u32, '.repeat(i)}1:u32])\n`)
+  const many = [...levels, 'func f8(comptime T: type, x: T) -> u32 => 1\n', ...calls].join('')
+  const [page, small] = [new Page(), new Page(bounded(256))]
+  for (const client of [page, small]) {
+    await client.initialize()
+    await told(client, 'file:///other.ents', 0, [{ text: text('examples/calc/calc.ents') }])
+  }
+  assert(!failed(await told(page, 'file:///many.ents', 0, [{ text: many }])))
+  const memory = async (version) => {
+    assert(failed(await told(small, 'file:///many.ents', version, [{ text: many }])))
+    return small.memory()
+  }
+  assert.equal(await memory(0), await memory(1))
+  const line = { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }
+  const [whole, bound] = await Promise.all([page, small].map((client) => told(client, 'file:///other.ents', 1, [{ range: line, text: '\n' }])))
+  assert.deepEqual(whole, bound)
+  for (const client of [page, small]) client.send({ method: 'exit' })
 })
 
 test('the memory does not grow with the edits', once, async () => {

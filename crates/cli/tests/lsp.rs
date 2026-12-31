@@ -13,12 +13,12 @@ struct Client {
 
 impl Client {
     fn start() -> Client {
-        let mut server = Command::new(env!("CARGO_BIN_EXE_ents"))
-            .args(["lsp", "--stdio", "--clientProcessId=1"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+        Client::of(&mut Command::new(env!("CARGO_BIN_EXE_ents")))
+    }
+
+    fn of(command: &mut Command) -> Client {
+        let command = command.args(["lsp", "--stdio", "--clientProcessId=1"]);
+        let mut server = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let out = BufReader::new(server.stdout.take().unwrap());
         Client { server, out }
     }
@@ -136,6 +136,52 @@ fn a_client_that_is_gone_ends_the_server() {
     let mut client = Client::start();
     client.send(json!({ "method": "exit" }));
     assert_eq!(client.server.wait().unwrap().code(), Some(1));
+}
+
+/// A program that is right and takes seconds: each call asks for 511 instances
+/// of its own, as each function asks for two of the next.
+fn slow() -> String {
+    let mut source = String::new();
+    for level in 0..8 {
+        let next = level + 1;
+        source += &format!("func f{level}(comptime T: type, x: T) -> u32 => f{next}((x, 1:u8)) + f{next}((x, 1:u16))\n");
+    }
+    source += "func f8(comptime T: type, x: T) -> u32 => 1\n";
+    for call in 1..190 {
+        source += &format!("export func ask{call}() -> u32 => f0([{}])\n", vec!["1:u32"; call].join(", "));
+    }
+    source
+}
+
+/// The process ends in the middle of a check that takes too long, and says so.
+#[test]
+fn what_takes_too_long_ends_the_server() {
+    let document = json!({ "uri": "file:///slow.ents", "languageId": "encantis", "version": 1, "text": slow() });
+    let open = json!({ "method": "textDocument/didOpen", "params": { "textDocument": document } });
+    let ended = |mut client: Client| {
+        let mut said = String::new();
+        client.server.stderr.take().unwrap().read_to_string(&mut said).unwrap();
+        assert_eq!(client.server.wait().unwrap().code(), Some(1));
+        said
+    };
+    let started = |command: &mut Command| {
+        let mut client = Client::of(command.stderr(Stdio::piped()));
+        client.send(json!({ "id": 0, "method": "initialize", "params": { "capabilities": {} } }));
+        client.next();
+        client.send(open.clone());
+        client
+    };
+    let ents = || Command::new(env!("CARGO_BIN_EXE_ents"));
+    let client = started(ents().env("ENTS_LSP_LONGEST_MS", "1000"));
+    assert_eq!(ended(client), "ents lsp ends: after 1s there is no end of the check of file:///slow.ents\n");
+    // The client asks something that needs the check, and is gone
+    let mut client = started(&mut ents());
+    let place = json!({ "textDocument": { "uri": "file:///slow.ents" }, "position": { "line": 0, "character": 5 } });
+    client.send(json!({ "id": 1, "method": "textDocument/hover", "params": place }));
+    drop(client.server.stdin.take());
+    let said = ended(client);
+    assert!(said.starts_with("ents lsp ends: the client is gone, and after 2s there is no end of the message {"), "{said}");
+    assert!(said.contains("textDocument/hover"), "{said}");
 }
 
 #[test]

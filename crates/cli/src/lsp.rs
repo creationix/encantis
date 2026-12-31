@@ -2,14 +2,17 @@
 //! editor or an agent that starts it as a command. The server is a value
 //! (`encantis_lsp`); here are the pipes, and the disk it asks for the files
 //! of a workspace. Each of the two is read on a thread of its own, so a
-//! keystroke waits for no listing of a large folder.
+//! keystroke waits for no listing of a large folder. One thread more ends the
+//! process where the server is at one thing for too long, as nothing else
+//! stops what runs in it.
 
 use std::collections::BTreeSet;
 use std::io::{stdin, stdout, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
-use std::sync::mpsc::channel;
+use std::process::{exit, Command, ExitCode};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::thread::spawn;
+use std::time::Duration;
 
 use encantis_lsp::uri::{decoded, encoded};
 use encantis_lsp::{Server, FIND_FILES, READ_FILE};
@@ -19,20 +22,59 @@ use serde_json::{json, Value};
 /// not looked for.
 const MOST_FILES: usize = 10_000;
 
+/// How long the server may be at one message, or at the check of one document,
+/// before the process ends. The client starts it again then, and VS Code gives
+/// up, and says so, where it ended five times within three minutes. So five of
+/// these fit in that, and the slowest check of a right program that is known
+/// (100000 instances of a function, 14 seconds) fits in one.
+const LONGEST: Duration = Duration::from_secs(20);
+
+/// The same where the client is gone, and what it asked before is still
+/// answered: as long as VS Code waits for a server that it stops.
+const LONGEST_ALONE: Duration = Duration::from_secs(2);
+
+/// The variable that sets LONGEST, in milliseconds: for a test, and for
+/// whoever has a program that takes longer.
+const LONGEST_SET: &str = "ENTS_LSP_LONGEST_MS";
+
 /// What the server is given next.
 enum Next {
     Message(String),
     /// What the disk says to one of the server's own requests
     Answer(Value),
+    /// Nothing, so there is time for the diagnostics of this document
+    Check(String),
     /// The client is gone
     End,
+}
+
+impl Next {
+    /// What an editor's log says of it. (The first words of a message have its
+    /// method, and most often its document.)
+    fn name(&self) -> String {
+        match self {
+            Next::Message(message) => format!("the message {}", message.chars().take(200).collect::<String>()),
+            Next::Answer(_) => "an answer of the disk".to_string(),
+            Next::Check(uri) => format!("the check of {uri}"),
+            Next::End => "the end".to_string(),
+        }
+    }
+}
+
+/// What the thread that watches the server is told.
+enum Told {
+    Begins(String),
+    Ends,
+    /// The client is gone
+    Alone,
 }
 
 /// Serves until the client says to end or is gone, which is an error.
 pub fn serve() -> ExitCode {
     let (sender, next) = channel();
     let (ask, asked) = channel::<Value>();
-    let from_disk = sender.clone();
+    let (tell, told) = channel();
+    let (from_disk, alone) = (sender.clone(), tell.clone());
     spawn(move || asked.iter().try_for_each(|request| from_disk.send(Next::Answer(answer(&request)))));
     spawn(move || {
         let mut input = stdin().lock();
@@ -42,26 +84,32 @@ pub fn serve() -> ExitCode {
             }
         }
         let _ = sender.send(Next::End);
+        let _ = alone.send(Told::Alone);
+    });
+    let set = std::env::var(LONGEST_SET).ok().and_then(|set| set.parse().ok());
+    let longest = set.map_or(LONGEST, Duration::from_millis);
+    spawn(move || {
+        if let Some(why) = too_long(&told, longest) {
+            eprintln!("ents lsp ends: {why}");
+            exit(1);
+        }
     });
 
     let mut server = Server::new();
     while server.exited().is_none() {
-        let came = match next.try_recv() {
-            Ok(came) => Some(came),
-            // Nothing waits: there is time for the diagnostics of a document
-            Err(_) => match server.idle() {
-                Some(found) => match send(&[found]) {
-                    Ok(()) => continue,
-                    Err(_) => None,
-                },
-                None => next.recv().ok(),
-            },
+        let came = match (next.try_recv(), server.changed()) {
+            (Ok(came), _) => came,
+            (Err(_), Some(uri)) => Next::Check(uri.to_string()),
+            (Err(_), None) => next.recv().unwrap_or(Next::End),
         };
+        let _ = tell.send(Told::Begins(came.name()));
         let out = match came {
-            Some(Next::Message(message)) => server.receive(&message),
-            Some(Next::Answer(answer)) => server.handle(answer),
-            Some(Next::End) | None => return ExitCode::FAILURE,
+            Next::Message(message) => server.receive(&message),
+            Next::Answer(answer) => server.handle(answer),
+            Next::Check(_) => server.idle().into_iter().collect(),
+            Next::End => return ExitCode::FAILURE,
         };
+        let _ = tell.send(Told::Ends);
         let (questions, out): (Vec<Value>, Vec<Value>) = out.into_iter().partition(|message| message.get("method").is_some_and(is_asked));
         questions.into_iter().for_each(|question| drop(ask.send(question)));
         if send(&out).is_err() {
@@ -69,6 +117,26 @@ pub fn serve() -> ExitCode {
         }
     }
     server.exited().map_or(ExitCode::FAILURE, ExitCode::from)
+}
+
+/// Waits until the server is at one thing for too long, and gives what is said
+/// of it. It asks no clock while the server has nothing to do, and what is
+/// done already is never too long, however late it is heard of.
+fn too_long(told: &Receiver<Told>, mut longest: Duration) -> Option<String> {
+    let (mut at, mut why) = (None, "");
+    loop {
+        let next = match at {
+            Some(_) => told.recv_timeout(longest),
+            None => told.recv().map_err(RecvTimeoutError::from),
+        };
+        match (next, &at) {
+            (Ok(Told::Begins(what)), _) => at = Some(what),
+            (Ok(Told::Ends), _) => at = None,
+            (Ok(Told::Alone), _) => (longest, why) = (longest.min(LONGEST_ALONE), "the client is gone, and "),
+            (Err(RecvTimeoutError::Timeout), Some(what)) => return Some(format!("{why}after {longest:?} there is no end of {what}")),
+            (Err(_), _) => return None,
+        }
+    }
 }
 
 /// The next message of the client: its headers, an empty line, and as many
@@ -220,4 +288,43 @@ fn git(folder: &Path, args: &[&str]) -> Option<String> {
     }
     let ran = git.arg("-C").arg(folder).args(["-c", "core.fsmonitor=false"]).args(args).output().ok()?;
     ran.status.success().then(|| String::from_utf8_lossy(&ran.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AT_ONCE: Duration = Duration::ZERO;
+
+    #[test]
+    fn what_does_not_end_is_named() {
+        let (tell, told) = channel();
+        tell.send(Told::Begins("a".to_string())).unwrap();
+        tell.send(Told::Ends).unwrap();
+        tell.send(Told::Begins("b".to_string())).unwrap();
+        assert_eq!(too_long(&told, AT_ONCE).unwrap(), "after 0ns there is no end of b");
+        tell.send(Told::Begins("c".to_string())).unwrap();
+        tell.send(Told::Alone).unwrap();
+        assert_eq!(too_long(&told, AT_ONCE).unwrap(), "the client is gone, and after 0ns there is no end of c");
+    }
+
+    /// Nor is it to have nothing to do, whether or not a client is there.
+    #[test]
+    fn what_ends_is_not_too_long() {
+        let (tell, told) = channel();
+        let watching = spawn(move || too_long(&told, AT_ONCE));
+        tell.send(Told::Alone).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!watching.is_finished());
+        drop(tell);
+        assert_eq!(watching.join().unwrap(), None);
+
+        let (tell, told) = channel();
+        for _ in 0..1000 {
+            tell.send(Told::Begins("a".to_string())).unwrap();
+            tell.send(Told::Ends).unwrap();
+        }
+        drop(tell);
+        assert_eq!(too_long(&told, AT_ONCE), None);
+    }
 }

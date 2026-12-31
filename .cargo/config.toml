@@ -3,3 +3,9 @@
 # own build links it (crates/binaryen): a program has one C runtime.
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# The module of the web worker (crates/web) has at most 1 GB of memory, so a
+# check that takes all there is ends in seconds, and is taken back. The
+# largest program of the repository takes 5 MB.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=--max-memory=1073741824"]

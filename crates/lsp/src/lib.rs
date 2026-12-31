@@ -105,8 +105,9 @@ pub struct Server {
     waiting: Vec<Request>,
     asked: u64,
     /// Says that the call which comes now was made before and its work ended
-    /// the module, as a panic does on wasm and a text nested deeper than the
-    /// stack: the work is not done again, and what goes back says so.
+    /// the module, as a panic does on wasm, a text nested deeper than the
+    /// stack and one that takes all the memory: the work is not done again,
+    /// and what goes back says so.
     pub failing: bool,
 }
 
@@ -165,6 +166,11 @@ impl Server {
         out
     }
 
+    /// The document that `idle` works on next, where one changed.
+    pub fn changed(&self) -> Option<&str> {
+        self.changed.first().map(String::as_str)
+    }
+
     /// The diagnostics of one document that changed, or none where there is
     /// none left. They are worked out here and not as a change comes, so that
     /// of a queue of keystrokes only the last is checked: whoever runs the
@@ -174,7 +180,7 @@ impl Server {
         let (version, document) = self.documents.get(&uri)?;
         let found = self.guarded(|| document.diagnostics()).unwrap_or_else(|| {
             let first = document.text.range(Default::default());
-            let message = "the compiler failed on this text: a bug in it, or more nesting than its stack holds";
+            let message = "the compiler failed on this text: a bug in it, or more nesting or memory than it has room for";
             vec![json!({ "range": first, "severity": 1, "source": "encantis", "message": message })]
         });
         Some(diagnostics(&uri, version, found))

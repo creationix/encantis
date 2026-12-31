@@ -9,9 +9,10 @@
 //! `idle`, until that gives an empty list.
 //!
 //! A panic ends the module, and so does a text nested deeper than the
-//! worker's stack. The host then starts it with the memory it had before the
-//! call, and makes the call again as one that `failed`: the server answers
-//! that, and is what it was in all else.
+//! worker's stack, or one that takes all the memory the module may have
+//! (.cargo/config.toml). The host then starts it with the memory it had
+//! before the call, and makes the call again as one that `failed`: the server
+//! answers that, and is what it was in all else.
 
 use std::cell::RefCell;
 
