@@ -271,16 +271,29 @@ fn counts_bool(source: &str) -> bool {
     })
 }
 
-/// How many constants a module converts to another type where it runs.
-fn converted(text: &str) -> usize {
+/// Whether a def's value calls something as a method: `(1.0:f32).abs()`.
+fn def_calls_method(source: &str) -> bool {
+    source.lines().filter(|line| line.trim_start().starts_with("def ")).any(|line| {
+        let bytes = line.as_bytes();
+        (1..bytes.len()).any(|i| {
+            bytes[i] == b'.'
+                && bytes.get(i + 1).is_some_and(|c| c.is_ascii_lowercase())
+                && line[i + 1..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').count()
+                    == line[i + 1..].find('(').unwrap_or(usize::MAX)
+        })
+    })
+}
+
+/// How many operations on floats a module has, constants aside.
+fn float_operations(text: &str) -> usize {
+    text.lines().map(str::trim).filter(|line| (line.starts_with("f32.") || line.starts_with("f64.")) && !line.contains(".const ")).count()
+}
+
+/// How many `f32` constants a module widens to an `f64` where it runs: a
+/// literal that a set gave its type, met by a wider float.
+fn promoted(text: &str) -> usize {
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    let conversion = |line: &str| {
-        ["f64.promote_f32", "f32.demote_f64", "i32.wrap_i64", "i64.extend_i32_"].iter().any(|c| line.starts_with(c))
-            || line.contains(".convert_i")
-            || line.contains(".trunc_")
-            || line.contains(".reinterpret_")
-    };
-    lines.windows(2).filter(|w| w[0].contains(".const ") && conversion(w[1])).count()
+    lines.windows(2).filter(|w| w[0].starts_with("f32.const ") && w[1].starts_with("f64.promote_f32")).count()
 }
 
 /// A module's text without the instructions that cut an integer to 8 or 16
@@ -313,6 +326,23 @@ fn without_extensions(text: &str) -> (String, usize) {
     (kept.join("\n"), lines.count() - kept.len())
 }
 
+/// Whether the errors differ only by a def that a constant's value names
+/// above the def's declaration: the TypeScript compiler takes it where a
+/// type has named the def before, and refuses it otherwise.
+fn def_named_above(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)], source: &str) -> bool {
+    let lines: Vec<&str> = source.lines().collect();
+    let below = |e: &&(String, u32, u32)| {
+        let name = e.0.strip_prefix("unknown identifier '").and_then(|rest| rest.split('\'').next());
+        let declares = |line: &&str, name: &str| {
+            let line = line.trim_start();
+            line.strip_prefix("export ").unwrap_or(line).strip_prefix("def ").is_some_and(|rest| rest.starts_with(&format!("{name} =")))
+        };
+        name.is_some_and(|name| lines.iter().skip(e.1 as usize).any(|line| declares(line, name)))
+    };
+    let mut only_ours = ours.iter().filter(|e| !theirs.contains(e)).peekable();
+    theirs.iter().all(|e| ours.contains(e)) && only_ours.peek().is_some() && only_ours.all(|e| below(&e))
+}
+
 /// A message without the ranges of its types: `u32` for `u32#8`.
 fn without_ranges(message: &str) -> String {
     let mut out = String::new();
@@ -340,6 +370,66 @@ fn first_difference(ours: &str, theirs: &str) -> (String, String) {
         lines.iter().enumerate().skip(from).take(16).map(|(i, l)| format!("{} {l}\n", if i == at { ">" } else { " " })).collect::<String>()
     };
     (format!("{} / {}", line(&a, at), line(&b, at)), format!("--- rust\n{}--- ts\n{}", around(&a), around(&b)))
+}
+
+/// Whether two modules, as printed, are the same but for the numbers their
+/// functions give their locals: each local of one is one local of the other.
+fn renumbered(a: &str, b: &str) -> bool {
+    use std::collections::HashMap;
+    let (a, b): (Vec<&str>, Vec<&str>) = (a.lines().map(str::trim).collect(), b.lines().map(str::trim).collect());
+    if a.len() != b.len() {
+        return false;
+    }
+    let local = |line: &str| -> Option<(String, String)> {
+        let (op, number) = line.split_once(' ')?;
+        (matches!(op, "local.get" | "local.set" | "local.tee") && number.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| (op.to_string(), number.to_string()))
+    };
+    let (mut to, mut back): (HashMap<String, String>, HashMap<String, String>) = (HashMap::new(), HashMap::new());
+    for (x, y) in a.iter().zip(&b) {
+        if x.starts_with("(func") {
+            to.clear();
+            back.clear();
+        }
+        match (local(x), local(y)) {
+            (Some((op, n)), Some((their_op, m))) => {
+                if op != their_op || *to.entry(n.clone()).or_insert_with(|| m.clone()) != m || *back.entry(m).or_insert(n.clone()) != n {
+                    return false;
+                }
+            }
+            (None, None) if x.starts_with("(local ") && y.starts_with("(local ") => {
+                let sorted = |line: &str| {
+                    let mut types: Vec<&str> = line.trim_end_matches(')').split(' ').skip(1).collect();
+                    types.sort_unstable();
+                    types.join(" ")
+                };
+                if sorted(x) != sorted(y) {
+                    return false;
+                }
+            }
+            (None, None) if x == y => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Whether the errors differ only by what the TypeScript compiler says of
+/// a length it takes for no constant: each error of its own is one of
+/// those, and each of ours is that an index is out of bounds.
+fn length_of_a_place(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)]) -> bool {
+    const NO_CONSTANT: [&str; 5] = [
+        "dynamic index on value type",
+        "repeat count must be a compile-time integer",
+        "global initializer must be a compile-time constant",
+        "def value must be a compile-time constant",
+        "array length must be a compile-time constant",
+    ];
+    let only_theirs = theirs.iter().filter(|e| !ours.contains(e));
+    let only_ours = ours.iter().filter(|e| !theirs.contains(e));
+    only_theirs.clone().count() > 0
+        && only_theirs.clone().all(|(message, _, _)| NO_CONSTANT.iter().any(|sentence| message.starts_with(sentence)))
+        && only_ours.clone().all(|(message, _, _)| message.contains("out of bounds for"))
 }
 
 pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
@@ -386,6 +476,14 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         return Verdict::Skip("not supported yet");
     }
     if ours.errors != theirs.errors {
+        // The length of a place is a constant (a decision): the TypeScript
+        // compiler takes it for none of a global (issue 884)
+        if source.contains(".len") && length_of_a_place(&ours.errors, &theirs.errors) {
+            return Verdict::Skip("on purpose: the length of a global is a constant (#884)");
+        }
+        if def_named_above(&ours.errors, &theirs.errors, source) {
+            return Verdict::Skip("a bug of the TypeScript compiler: a constant sees a def below it once a type has named the def");
+        }
         if said_again(&ours.errors, &theirs.errors, source) {
             return Verdict::Skip("on purpose: an error in a def's value is said once");
         }
@@ -394,18 +492,6 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if ours.errors.len() == theirs.errors.len() && ranged(&ours.errors) == ranged(&theirs.errors) && ours.errors == ranged(&ours.errors)
         {
             return Verdict::Skip("until range proofs: a message shows a range the TypeScript compiler computed");
-        }
-        // The TypeScript compiler refuses a variable the name of a def or
-        // of a loop's variable, and an assignment to the name is then to
-        // the variable all the same (what had the name is what it is read as)
-        let refused =
-            |name: &str| ours.errors.iter().any(|(m, _, _)| m.starts_with(&format!("'{name}' is already declared in this scope")));
-        let extra = |(m, _, _): &(String, u32, u32)| {
-            m.strip_prefix("cannot assign to '").and_then(|rest| rest.split_once("': ")).is_some_and(|(name, _)| refused(name))
-        };
-        let without: Vec<_> = ours.errors.iter().filter(|e| !extra(e)).cloned().collect();
-        if without.len() < ours.errors.len() && without == theirs.errors {
-            return Verdict::Skip("a bug of the TypeScript compiler: a variable refused its name is assigned all the same");
         }
         // What the TypeScript compiler proves of a ranged integer decides
         // what both say of one
@@ -443,14 +529,31 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         };
         let other_results = ran.starts_with("the exports give other");
         let (a, b) = (printed(ours.wasm.as_deref()), printed(theirs.wasm.as_deref()));
-        if (converted(&b) > converted(&a) || counts_bool(source)) && !other_results {
-            return Verdict::Skip("on purpose: a constant converted to another type is one constant");
+        if counts_bool(source) && !other_results {
+            return Verdict::Skip("on purpose: a constant converted to another type is one constant (a bool written as a number)");
+        }
+        // (and a literal that a set gave an `f32`, which the TypeScript
+        // compiler widens where the program runs)
+        if promoted(&b) > promoted(&a) && !other_results {
+            return Verdict::Skip("on purpose: a constant converted to another type is one constant (a literal typed by a set)");
+        }
+        // A def is the number its value comes to (a decision): the
+        // TypeScript compiler writes a float operation out where a builtin
+        // in the def's value is called as a method
+        if def_calls_method(source) && float_operations(&b) > float_operations(&a) && !other_results {
+            return Verdict::Skip("on purpose: a def is the number it comes to");
         }
         // The TypeScript compiler leaves out the cut of a value to 8 or 16
         // bits where it proves the value in range (crates/tools/differs.txt)
         let ((plain_a, masks_a), (plain_b, masks_b)) = (without_masks(&a), without_masks(&b));
         if plain_a == plain_b && masks_a > masks_b && !other_results {
             return Verdict::Skip("until range proofs: a value proven in range is not cut to its width");
+        }
+        // The locals of calls put in are numbered in the order the calls
+        // are written out (a decision): the TypeScript compiler places a
+        // deferred call's by a local it then leaves out
+        if source.contains("defer") && source.contains("inline") && renumbered(&a, &b) && !other_results {
+            return Verdict::Skip("on purpose: the locals of a deferred call put in are numbered where it is written out");
         }
         // A bool is 0 or 1 (a decision): given an `i8` it is one as it
         // stands, where the TypeScript compiler extends what `&`, `|` and

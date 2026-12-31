@@ -8,7 +8,12 @@
 //!   fuzz --file FILE...     what both compilers make of a source
 //!   fuzz --probes FILE [--all]
 //!                           the same for each `--- NAME` section of a file:
-//!                           the ones that differ, or all of them
+//!                           the ones that differ, or all of them; a
+//!                           section `--- NAME on purpose: WHY` differs by
+//!                           a decision, and is counted apart
+//!   fuzz --reduce FILE [--workers W]
+//!                           each section of such a file that differs, made
+//!                           small while it shows the same difference
 //!   fuzz --serve            answer for the Rust compiler, a line a program
 //!
 //! `--mutants P`: P programs in a hundred are a case of the spec, changed
@@ -20,7 +25,7 @@ use std::io::Write;
 use encantis_tools::fuzz::{self, Config, Pair, Verdict};
 
 fn usage() -> ! {
-    eprintln!("usage: fuzz --seed S --count N [--workers W] [--mutants P] [--out FILE] [--keep] | --show S I | --file FILE... | --probes FILE [--all] | --serve");
+    eprintln!("usage: fuzz --seed S --count N [--workers W] [--mutants P] [--out FILE] [--keep] | --show S I | --file FILE... | --probes FILE [--all] | --reduce FILE [--workers W] | --serve");
     std::process::exit(2);
 }
 
@@ -92,17 +97,65 @@ fn run() {
             });
             let all = args.iter().any(|a| a == "--all");
             let mut pair = Pair::start();
-            let (mut same, mut differ) = (0, 0);
+            let (mut same, mut differ, mut decided) = (0, 0, 0);
             for part in text.split("\n--- ").map(|p| p.strip_prefix("--- ").unwrap_or(p)) {
                 let Some((name, source)) = part.split_once('\n') else { continue };
-                if show(&mut pair, name.trim(), source, all) {
-                    same += 1;
-                } else {
-                    differ += 1;
+                // A probe that differs by a decision says which, after its
+                // name: `--- name on purpose: why`. It has to differ still
+                match name.trim().split_once(" on purpose: ") {
+                    None if show(&mut pair, name.trim(), source, all) => same += 1,
+                    None => differ += 1,
+                    Some((name, why)) => match pair.verdict(source) {
+                        Verdict::Differ(_, detail) => {
+                            println!("== {name}: not compared: on purpose: {why}");
+                            if all {
+                                println!("{}", detail.trim_end());
+                            }
+                            decided += 1;
+                        }
+                        _ => {
+                            println!("== {name}: is marked on purpose and does not differ: take the mark out");
+                            differ += 1;
+                        }
+                    },
                 }
             }
-            println!("same {same}, differ {differ}");
+            println!("same {same}, differ {differ}, on purpose {decided}");
             std::process::exit(if differ == 0 { 0 } else { 1 });
+        }
+        Some("--reduce") => {
+            let Some(path) = args.get(1) else { usage() };
+            let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
+                eprintln!("{path}: {e}");
+                std::process::exit(1);
+            });
+            let sections: Vec<(&str, &str)> =
+                text.split("\n--- ").map(|p| p.strip_prefix("--- ").unwrap_or(p)).filter_map(|part| part.split_once('\n')).collect();
+            let work = std::sync::Mutex::new(sections);
+            let rust = std::sync::Arc::new(std::sync::Mutex::new(fuzz::Server::rust(std::time::Duration::from_secs(20))));
+            std::thread::scope(|scope| {
+                for _ in 0..number("--workers", 4).max(1) {
+                    let (work, rust) = (&work, rust.clone());
+                    scope.spawn(move || {
+                        let mut pair = Pair::beside(rust);
+                        loop {
+                            let Some((name, source)) = work.lock().unwrap().pop() else { break };
+                            let Verdict::Differ(kind, detail) = pair.verdict(source) else { continue };
+                            let small = fuzz::reduce::reduce(
+                                source,
+                                600,
+                                |candidate| matches!(pair.verdict(candidate), Verdict::Differ(k, _) if k == kind),
+                            );
+                            let detail = match pair.verdict(&small) {
+                                Verdict::Differ(k, d) if k == kind => d,
+                                _ => detail,
+                            };
+                            let name = name.split_whitespace().next().unwrap_or("f");
+                            println!("--- {name} {kind}\n{}\n--\n{}\n", small.trim_end(), detail.trim_end());
+                        }
+                    });
+                }
+            });
         }
         Some(_) if value("--count").is_some() => {
             let config = Config {

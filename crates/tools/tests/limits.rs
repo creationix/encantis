@@ -51,6 +51,23 @@ fn code_nests_as_deep_as_the_limit_and_no_deeper() {
     assert_eq!(over.diagnostics[0].span.start, 0);
 }
 
+/// The count of a function's registers looks at the typed body once, not
+/// once for each `if`: four times the `if`s take about four times as long,
+/// where a count that walks the body for each takes sixteen times.
+#[test]
+fn many_ifs_are_counted_in_time_that_grows_with_them() {
+    let ifs = |n: usize| format!("func f(c: bool) -> i32 {{\n  let p = 1\n{}  return p\n}}\n", "  p = if c { 7 } else { p }\n".repeat(n));
+    let time = |n: usize| {
+        let source = ifs(n);
+        let start = std::time::Instant::now();
+        let compiled = compile(&source, Options::default());
+        assert!(compiled.module.is_some(), "{:?}", compiled.diagnostics.first());
+        start.elapsed().as_secs_f64()
+    };
+    let (few, many) = (time(3000), time(12000));
+    assert!(many < 8.0 * few + 0.5, "3000 ifs took {few} s and 12000 took {many} s");
+}
+
 const TOO_DEEP: &str = "nested more than 2000 deep: operators, calls, and the types and blocks in them nest 2000 deep at most";
 
 /// What compiling says first, or nothing where it gives a valid module.
@@ -435,6 +452,87 @@ fn nesting_counts_through_what_is_put_in() {
         assert_eq!(refused(&deferred(98)), None);
         let over = deferred(99);
         assert_eq!(refused(&over), Some((nests_too_deep("inline 'g'", 2002, NO_INLINE), last(&over, "g(x)\n  if"))));
+    });
+}
+
+/// A def and a call of an inline function count where they are a part of a
+/// value of several registers as they do anywhere: in a tuple, a struct by
+/// position and by name, an array, a repeat and a pattern, and where a type
+/// gives a literal its layout.
+#[test]
+fn what_is_put_in_counts_in_values_of_several_registers() {
+    with_stack(|| {
+        // Two for a line: a call, then a name
+        let shapes = [
+            ("let p: (u32, u32) = (0, 0)", "p = (g(p.0), k)", "p.0"),
+            ("let p: P = P(0, 0)", "p = P(g(p.x), k)", "p.x"),
+            ("let p: P = P(0, 0)", "p = P(y: g(p.y), x: k)", "p.y"),
+            ("let p: P = (0, 0)", "p = (y: g(p.y), x: k)", "p.y"),
+            ("let p: [2]u32 = [0, 0]", "p = [g(p[0]), k]", "p[0]"),
+            ("let a: u32 = 0\n  let b: u32 = 0", "(a, b) = (g(a), k)", "a"),
+        ];
+        for (declared, line, result) in shapes {
+            let program = |lines: u32| {
+                format!(
+                    "def k = 2\ntype P = (x: u32, y: u32)\nglobal n: u32 = 0\ninline func g(x: u32) -> u32 {{\n  n += 1\n  return x + 1\n}}\nexport func f() -> u32 {{\n  {declared}\n{}  return {result}\n}}\ntest \"it runs\" {{ assert f() == {lines} }}\n",
+                    format!("  {line}\n").repeat(lines as usize)
+                )
+            };
+            let most = MAX_TAKEN_IN / 2;
+            assert_eq!(refused(&program(most)), None, "{line}");
+            // (what is counted is what is written out: the element of a repeat once)
+            assert_eq!(bodies_written(&program(most)), most as usize, "{line}");
+            let over = program(most + 1);
+            assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "g", 1, NO_INLINE), last(&over, "g("))), "{line}");
+        }
+        // A pattern in a `let` takes what its value does
+        let lets = format!(
+            "def k = 2\nglobal n: u32 = 0\ninline func g(x: u32) -> u32 {{\n  n += 1\n  return x + 1\n}}\nexport func f() -> u32 {{\n  let a: u32 = 0\n{}  return a\n}}\ntest \"it runs\" {{ assert f() == 1000 }}\n",
+            "  if true { let (c, d) = (g(a), (k):u32)\n    a = c + d - 2 }\n".repeat(1000)
+        );
+        assert_eq!(refused(&lets), None);
+        assert_eq!(bodies_written(&lets), 1000);
+        // The element of a repeat is written out for each element, and an
+        // inline body in it counts as often: 2 a line, and 1 for the name
+        let repeats = |lines: u32| {
+            format!(
+                "def k = 0\nglobal n: u32 = 0\ninline func g(x: u32) -> u32 {{\n  n += 1\n  return x + 1\n}}\nexport func f() -> u32 {{\n  let p: [2]u32 = [0; 2]\n{}  return p[1]\n}}\ntest \"it runs\" {{ assert f() == {lines} }}\n",
+                "  p = [g(p[0]) + k; 2]\n".repeat(lines as usize)
+            )
+        };
+        let most = MAX_TAKEN_IN / 3;
+        assert_eq!(refused(&repeats(most)), None);
+        assert_eq!(bodies_written(&repeats(most)), 2 * most as usize);
+        // (3333 lines are 9999, and the call of the next 2 more)
+        let over = repeats(most + 1);
+        assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "g", 1, NO_INLINE), last(&over, "g("))));
+        // (a def's value is not counted again: the registers hold it)
+        let filled = "def k = 7\nexport func f() -> u32 {\n  let p: [20000]u32 = [k; 20000]\n  return p[19999]\n}\ntest \"it runs\" { assert f() == 7 }\n";
+        assert_eq!(refused(filled), None);
+        // (a repeat in a repeat is as many times as both)
+        let squares = "global n: u32 = 0\ninline func g() -> u32 {\n  n += 1\n  return 1\n}\nexport func f() -> u32 {\n  let p = [[g(); 100]; 100]\n  return p[99][99]\n}\n";
+        assert_eq!(bodies_written(squares), 10000);
+        let over = squares.replace("[[g(); 100]; 100]", "[[g(); 100]; 101]");
+        assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "g", 1, NO_INLINE), last(&over, "g("))));
+        // The parts of a literal nest as operators do, also where a type
+        // gives it its layout: in a literal 50 deep a body 1900 deep is put
+        // in, and one 1960 deep is not
+        let nested = |terms: usize, typed: bool| {
+            let body = format!("x{}", " + x".repeat(terms - 1));
+            let ty = format!("{}u32{}", "(".repeat(50), ", u32)".repeat(50));
+            let literal = format!("{}g(x){}", "(".repeat(50), ", 1)".repeat(50));
+            let written = if typed { format!("let v: T = {literal}") } else { format!("let v = {literal}") };
+            format!(
+                "inline func g(x: u32) -> u32 => {body}\ntype T = {ty}\nexport func f(x: u32) -> u32 {{\n  {written}\n  return x\n}}\ntest \"it runs\" {{ assert f(1) == 1 }}\n"
+            )
+        };
+        for typed in [false, true] {
+            assert_eq!(refused(&nested(1900, typed)), None);
+            let over = nested(1960, typed);
+            let (message, at) = refused(&over).expect("it nests too deep");
+            assert!(message.starts_with("inline 'g' put in here nests "), "{message}");
+            assert_eq!(at, last(&over, "g(x)"));
+        }
     });
 }
 

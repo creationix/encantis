@@ -81,28 +81,33 @@ pub enum Instr {
     LocalTee(u32, Box<Instr>),
     GlobalGet(u32),
     GlobalSet(u32, Box<Instr>),
-    /// A numeric instruction with its operands
+    /// `global.set` of the value the instruction before it left
+    GlobalTake(u32),
+    /// A numeric instruction with its operands. With none written, its
+    /// operands are what the instructions before it left.
     Op(Op, Vec<Instr>),
     Call(u32, Vec<Instr>),
     /// Drops what the instruction before it left
     Drop,
     Block {
         label: Label,
-        result: Option<ValType>,
+        /// The values it leaves: one for each register of its value
+        result: Vec<ValType>,
         body: Vec<Instr>,
     },
     /// Instructions side by side that are one expression: the body of a
-    /// call put in, which no branch leaves. No instruction of its own.
-    Seq(Vec<Instr>),
+    /// call put in, which no branch leaves. No instruction of its own. It
+    /// leaves as many values as the function has results.
+    Seq(u32, Vec<Instr>),
     Loop {
         label: Label,
         /// What it gives where it is a value: a count computed again
-        result: Option<ValType>,
+        result: Vec<ValType>,
         body: Vec<Instr>,
     },
     If {
         label: Option<Label>,
-        result: Option<ValType>,
+        result: Vec<ValType>,
         cond: Box<Instr>,
         then: Vec<Instr>,
         otherwise: Vec<Instr>,
@@ -112,7 +117,7 @@ pub enum Instr {
     /// one's. It is one instruction with its tests in a row, so that a
     /// chain of any length is no deeper a tree than a chain of two.
     Chain {
-        result: Option<ValType>,
+        result: Vec<ValType>,
         arms: Vec<(Instr, Vec<Instr>)>,
         otherwise: Vec<Instr>,
     },
@@ -208,7 +213,7 @@ impl Instr {
         match self {
             Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => a.walk(visit),
             Instr::Op(_, args) | Instr::Call(_, args) => all(args, visit),
-            Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(body) => all(body, visit),
+            Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(_, body) => all(body, visit),
             Instr::If { cond, then, otherwise, .. } => {
                 cond.walk(visit);
                 all(then, visit);
@@ -221,7 +226,19 @@ impl Instr {
                 }
                 all(otherwise, visit);
             }
-            _ => {}
+            // (these hold no instruction)
+            Instr::I32Const(_)
+            | Instr::I64Const(_)
+            | Instr::F32Const(_)
+            | Instr::F64Const(_)
+            | Instr::LocalGet(_)
+            | Instr::LocalTake(_)
+            | Instr::GlobalGet(_)
+            | Instr::GlobalTake(_)
+            | Instr::Drop
+            | Instr::Br(_)
+            | Instr::Return
+            | Instr::Unreachable => {}
         }
     }
     /// Gives each local the number `to` has for it.
@@ -239,7 +256,7 @@ impl Instr {
             }
             Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => a.renumber(to),
             Instr::Op(_, args) | Instr::Call(_, args) => all(args),
-            Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(body) => all(body),
+            Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(_, body) => all(body),
             Instr::If { cond, then, otherwise, .. } => {
                 cond.renumber(to);
                 all(then);
@@ -252,7 +269,10 @@ impl Instr {
                 }
                 all(otherwise);
             }
-            _ => {}
+            // (a global's number stays, and these name no local)
+            Instr::GlobalGet(_) | Instr::GlobalTake(_) => {}
+            Instr::I32Const(_) | Instr::I64Const(_) | Instr::F32Const(_) | Instr::F64Const(_) => {}
+            Instr::Drop | Instr::Br(_) | Instr::Return | Instr::Unreachable => {}
         }
     }
 }

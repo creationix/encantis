@@ -11,7 +11,9 @@ use num_traits::ToPrimitive;
 
 use crate::diag::Diagnostic;
 use crate::sema::consts::{low_bits, Const};
-use crate::sema::hir::{self, Builtin, Conversion, Expr, ExprKind, Place, Program, Stmt, Ty};
+use std::collections::HashMap;
+
+use crate::sema::hir::{self, Builtin, Conversion, Expr, ExprKind, Place, Program, Stmt, Target, Ty};
 use crate::sema::types::{TyId, TyKind, ValType};
 use crate::syntax::ast::BinOp;
 use crate::wasm::{Export, ExportKind, Func, Global, Import, Instr, Memory, Module, Op};
@@ -36,7 +38,7 @@ fn nesting_of(i: &Instr) -> u32 {
         Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => nesting_of(a),
         Instr::Op(_, args) | Instr::Call(_, args) => nesting(args),
         Instr::Block { body, .. } | Instr::Loop { body, .. } => 1 + nesting(body),
-        Instr::Seq(body) => nesting(body),
+        Instr::Seq(_, body) => nesting(body),
         // (a condition is written before its `if`, not in it)
         Instr::If { cond, then, otherwise, .. } => nesting_of(cond).max(1 + nesting(then).max(nesting(otherwise))),
         // The kth test is in the else of the one before: k ifs deep
@@ -44,7 +46,19 @@ fn nesting_of(i: &Instr) -> u32 {
             let inner = arms.iter().enumerate().map(|(k, (cond, then))| k as u32 + nesting_of(cond).max(1 + nesting(then)));
             inner.max().unwrap_or(0).max(arms.len() as u32 + nesting(otherwise))
         }
-        _ => 0,
+        // (these hold no instruction)
+        Instr::I32Const(_)
+        | Instr::I64Const(_)
+        | Instr::F32Const(_)
+        | Instr::F64Const(_)
+        | Instr::LocalGet(_)
+        | Instr::LocalTake(_)
+        | Instr::GlobalGet(_)
+        | Instr::GlobalTake(_)
+        | Instr::Drop
+        | Instr::Br(_)
+        | Instr::Return
+        | Instr::Unreachable => 0,
     }
 }
 
@@ -70,12 +84,37 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
     let imports = module.imports.len() as u32;
     // The exports of functions and globals, in the order they are written
     let mut exports: Vec<(u32, Export)> = Vec::new();
-    for (i, global) in program.globals.iter().enumerate() {
-        if let Some(name) = &global.export {
-            exports.push((global.at, Export { name: name.clone(), kind: ExportKind::Global(i as u32) }));
+    // A global is a wasm global for each of its registers, named and
+    // exported with what tells the register apart: `size_w`, `size_h`
+    let mut global_first = Vec::with_capacity(program.globals.len());
+    let mut global_names: HashMap<String, ()> = HashMap::new();
+    for global in &program.globals {
+        global_first.push(module.globals.len() as u32);
+        let registers = program.types.val_types(global.ty);
+        // (a name another global has already takes a prefix)
+        let named = |n: u32| -> Vec<String> {
+            let prefix = if n == 0 { String::new() } else { format!("_{n}_") };
+            program.types.global_names(global.ty, &format!("{prefix}{}", global.name))
+        };
+        let mut n = 0;
+        let mut names = named(n);
+        while names.iter().any(|name| global_names.contains_key(name)) {
+            n += 1;
+            names = named(n);
         }
-        let ty = program.types.val_type(global.ty).expect("a global has a value");
-        module.globals.push(Global { name: global.name.clone(), ty, mutable: true, init: constant(program, &global.value, global.ty) });
+        let exported = global.export.as_ref().map(|name| program.types.global_names(global.ty, name));
+        for (i, (ty, value)) in registers.iter().zip(&global.value).enumerate() {
+            if let Some(exported) = &exported {
+                exports.push((global.at, Export { name: exported[i].clone(), kind: ExportKind::Global(module.globals.len() as u32) }));
+            }
+            // (two parts of one global named alike: the later one is told apart)
+            let mut name = names[i].clone();
+            while global_names.contains_key(&name) {
+                name.push('_');
+            }
+            global_names.insert(name.clone(), ());
+            module.globals.push(Global { name, ty: *ty, mutable: true, init: constant_of(value, *ty) });
+        }
     }
     // A call names a function by its id. An inline function is one of the
     // module only where it is exported: its calls hold its body.
@@ -89,7 +128,16 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
             written += 1;
         }
     }
-    let known = Known { places: &places, numbers: &numbers, written };
+    // How many values a call of each function of the module leaves
+    let mut gives: HashMap<u32, u32> = HashMap::new();
+    for (i, func) in program.funcs.iter().enumerate() {
+        if numbers[i] != u32::MAX {
+            let back: u64 =
+                func.captures.iter().filter(|c| c.written).map(|c| program.types.count(func.locals[c.local.0 as usize].ty)).sum();
+            gives.insert(numbers[i], (program.types.count(func.result) + back) as u32);
+        }
+    }
+    let known = Known { places: &places, numbers: &numbers, written, globals: &global_first, gives: &gives };
     for (i, func) in program.funcs.iter().enumerate() {
         if numbers[i] == u32::MAX {
             continue;
@@ -128,6 +176,15 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
     }
 }
 
+/// The expression that runs: of a number that is known, the operation as
+/// it is written.
+fn written(mut e: &Expr) -> &Expr {
+    while let ExprKind::Known { of, .. } = &e.kind {
+        e = of;
+    }
+    e
+}
+
 fn has_assert(body: &[Stmt]) -> bool {
     body.iter().any(|stmt| match stmt {
         Stmt::Assert { .. } => true,
@@ -135,7 +192,7 @@ fn has_assert(body: &[Stmt]) -> bool {
         Stmt::Loop { body, .. } | Stmt::Do { body, .. } => has_assert(body),
         // (a condition and a count can hold one, in the block of an `if`)
         Stmt::While { cond: head, body } | Stmt::For { count: head, body, .. } => expr_has_assert(head) || has_assert(body),
-        Stmt::Set(_, e) | Stmt::Expr(e) | Stmt::Defer(e) => expr_has_assert(e),
+        Stmt::Set(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) => expr_has_assert(e),
         Stmt::Return { value, when } => value.iter().chain(when).any(expr_has_assert),
         Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(expr_has_assert),
     })
@@ -147,7 +204,13 @@ fn expr_has_assert(e: &Expr) -> bool {
             let block = |b: &hir::Block| has_assert(&b.stmts) || b.value.as_ref().is_some_and(|v| expr_has_assert(v));
             branches.iter().any(|(c, b)| expr_has_assert(c) || block(b)) || otherwise.as_ref().is_some_and(block)
         }
-        ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Not(a) | ExprKind::Convert(_, a) => expr_has_assert(a),
+        ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Not(a) | ExprKind::Convert(_, a) | ExprKind::Repeat(a, _) => {
+            expr_has_assert(a)
+        }
+        ExprKind::Part { of, .. } | ExprKind::Known { of, .. } => expr_has_assert(of),
+        ExprKind::Tuple { parts, .. } => parts.iter().any(expr_has_assert),
+        ExprKind::After(a, b) => expr_has_assert(a) || expr_has_assert(b),
+        ExprKind::Size(_) => false,
         ExprKind::Binary(_, a, b) | ExprKind::ShrExact(a, b) | ExprKind::Compare(_, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) => {
             expr_has_assert(a) || expr_has_assert(b)
         }
@@ -156,9 +219,50 @@ fn expr_has_assert(e: &Expr) -> bool {
     }
 }
 
+/// Whether statements hold a `return`, however deep.
+fn has_return(body: &[Stmt]) -> bool {
+    body.iter().any(|stmt| match stmt {
+        Stmt::Return { .. } => true,
+        Stmt::Assert { .. } => false,
+        Stmt::If { branches, otherwise } => branches.iter().any(|(c, b)| expr_has_return(c) || has_return(b)) || has_return(otherwise),
+        Stmt::Loop { body, .. } | Stmt::Do { body, .. } => has_return(body),
+        Stmt::While { cond: head, body } | Stmt::For { count: head, body, .. } => expr_has_return(head) || has_return(body),
+        Stmt::Set(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) => expr_has_return(e),
+        Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(expr_has_return),
+    })
+}
+
+fn expr_has_return(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::If { branches, otherwise, .. } => {
+            let block = |b: &hir::Block| has_return(&b.stmts) || b.value.as_ref().is_some_and(|v| expr_has_return(v));
+            branches.iter().any(|(c, b)| expr_has_return(c) || block(b)) || otherwise.as_ref().is_some_and(block)
+        }
+        ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Not(a) | ExprKind::Convert(_, a) | ExprKind::Repeat(a, _) => {
+            expr_has_return(a)
+        }
+        ExprKind::Part { of, .. } | ExprKind::Known { of, .. } => expr_has_return(of),
+        ExprKind::Tuple { parts, .. } => parts.iter().any(expr_has_return),
+        ExprKind::After(a, b) => expr_has_return(a) || expr_has_return(b),
+        ExprKind::Size(_) => false,
+        ExprKind::Binary(_, a, b) | ExprKind::ShrExact(a, b) | ExprKind::Compare(_, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) => {
+            expr_has_return(a) || expr_has_return(b)
+        }
+        ExprKind::Call(_, args) | ExprKind::Builtin(_, args) => args.iter().any(expr_has_return),
+        ExprKind::Error | ExprKind::AtFloat | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) => false,
+    }
+}
+
 /// A constant of a type as the instruction that gives it.
 fn constant(program: &Program, value: &Const, ty: TyId) -> Instr {
-    match (value, program.types.val_type(ty)) {
+    match program.types.val_type(ty) {
+        Some(ty) => constant_of(value, ty),
+        None => constant_of(value, ValType::I32),
+    }
+}
+
+fn constant_of(value: &Const, ty: ValType) -> Instr {
+    match (value, Some(ty)) {
         (Const::Int(v), Some(ValType::I64)) => Instr::I64Const(low_bits(v) as i64),
         (Const::Int(v), _) => Instr::I32Const(low_bits(v) as u32 as i32),
         (Const::Bool(b), _) => Instr::I32Const(*b as i32),
@@ -198,6 +302,30 @@ struct Known<'a> {
     places: &'a [usize],
     numbers: &'a [u32],
     written: u32,
+    /// The first wasm global of each global
+    globals: &'a [u32],
+    /// How many values a call of a function leaves, by its number
+    gives: &'a HashMap<u32, u32>,
+}
+
+/// The names the wasm locals of a function's variables have, and which
+/// variable part has each. Two variables of one name are never seen in one
+/// place, so a part of the second that is named and held as a part of the
+/// first has the first's local. A name that another part has is not taken:
+/// the variable then has all its names with a prefix, `_1_`, `_2_`.
+#[derive(Default)]
+struct Claims {
+    /// For each name: what has it, and its local
+    names: HashMap<String, (String, u32)>,
+    /// For a variable that shares with no other: the next prefix one of
+    /// its name and parts tries
+    next: HashMap<String, u32>,
+}
+
+/// The registers an assignment sets.
+struct Registers {
+    global: bool,
+    ids: Vec<u32>,
 }
 
 /// The block a body put in at a call is where a `return` before its end
@@ -217,8 +345,9 @@ enum Helper {
 struct FuncLower<'a> {
     program: &'a Program,
     func: &'a hir::Func,
-    /// The wasm local of each of the function's locals, where it has one
-    locals: Vec<Option<u32>>,
+    /// The wasm locals of each of the function's locals: one for each
+    /// register of its type
+    locals: Vec<Vec<u32>>,
     slots: Vec<Slot>,
     /// How many calls of each builtin that keeps operands in locals were
     /// written: their locals are named by it
@@ -244,6 +373,13 @@ struct FuncLower<'a> {
     frames: Vec<Frame>,
     /// The deferred calls of each open block, in the order written
     deferred: Vec<Vec<Expr>>,
+    /// What each deferred call of the function's own body kept its
+    /// builtins' operands in, by where the call is: it is one call, and
+    /// each way out that writes it out keeps them in the same locals
+    kept_again: std::collections::HashMap<(u32, u32), Vec<u32>>,
+    /// While such a call is written out: what it kept the first time, how
+    /// far along this time is, and whether this is the first time
+    replay: Option<(Vec<u32>, usize, bool)>,
     imports: u32,
     /// A test build: a false assert reports where it is.
     asserts: bool,
@@ -266,21 +402,47 @@ impl<'a> FuncLower<'a> {
         asserts: bool,
         helpers: &'a mut Vec<Helper>,
     ) -> FuncLower<'a> {
-        let mut locals = vec![None; func.locals.len()];
+        let mut locals = vec![Vec::new(); func.locals.len()];
         let mut slots = Vec::new();
-        for (i, local) in func.locals.iter().enumerate() {
-            let Some(ty) = program.types.val_type(local.ty) else { continue };
-            // A nested function takes what it captures after its own
-            // parameters, in the order the function around it declares them
-            let capture = func.captures.iter().find(|c| c.local.0 as usize == i);
-            let order = match capture {
-                Some(capture) => (0, 1, capture.outer.0),
-                None if i < func.params => (0, 0, i as u32),
-                None if local.temp => (2, 0, i as u32),
-                None => (1, local.at, i as u32),
+        // In the order they are claimed: the parameters, what a nested
+        // function captures (after its own parameters, in the order the
+        // function around it declares them), then the variables of the body
+        // in the order they are declared
+        let mut captures: Vec<&hir::Capture> = func.captures.iter().collect();
+        captures.sort_by_key(|c| c.outer);
+        let captured = |i: usize| func.captures.iter().any(|c| c.local.0 as usize == i);
+        let mut rest: Vec<usize> = (func.params..func.locals.len()).filter(|&i| !captured(i)).collect();
+        rest.sort_by_key(|&i| (func.locals[i].temp, func.locals[i].at, i));
+        let order: Vec<(usize, u8)> = (0..func.params)
+            .map(|i| (i, 0))
+            .chain(captures.iter().map(|c| (c.local.0 as usize, 1)))
+            .chain(rest.into_iter().map(|i| (i, 2)))
+            .collect();
+        let mut claims = Claims::default();
+        for (i, class) in order {
+            let local = &func.locals[i];
+            let kind = if class == 1 {
+                format!("capture{} ", i)
+            } else if local.alone {
+                format!("for {} ", local.at)
+            } else {
+                String::new()
             };
-            locals[i] = Some(slots.len() as u32);
-            slots.push(Slot { name: local.name.clone(), ty, order, declared: !local.result });
+            let own = class == 1 || local.alone;
+            let declared = !local.result;
+            let at = local.at;
+            let temp = local.temp;
+            locals[i] = claim(&mut claims, program, local, &kind, own, &mut |name, ty| {
+                let n = slots.len() as u32;
+                let order = match class {
+                    0 => (0, 0, n),
+                    1 => (0, 1, n),
+                    _ if temp => (2, 0, n),
+                    _ => (1, at, n),
+                };
+                slots.push(Slot { name, ty, order, declared });
+                n
+            });
         }
         FuncLower {
             program,
@@ -299,6 +461,8 @@ impl<'a> FuncLower<'a> {
             inlined: Vec::new(),
             frames: Vec::new(),
             deferred: Vec::new(),
+            kept_again: Default::default(),
+            replay: None,
             imports,
             asserts,
         }
@@ -320,7 +484,11 @@ impl<'a> FuncLower<'a> {
     }
 
     fn kept_local(&mut self, name: String, ty: ValType, at: u32) -> u32 {
+        if let Some(before) = self.kept_before() {
+            return before;
+        }
         let n = self.slots.len() as u32;
+        self.keeps(n);
         if self.depth > 0 {
             // (in a body put in: among that body's own)
             self.slots.push(Slot { name, ty, order: (3, 0, 0), declared: false });
@@ -352,14 +520,14 @@ impl<'a> FuncLower<'a> {
     /// This function's local for a variable that a nested function it calls
     /// captures: its own variable where it declares that function, and its
     /// own capture of the variable where it is another nested function.
-    /// None for a variable with no value (`()`), which is in no local.
-    fn captured(&self, callee: &hir::Func, capture: &hir::Capture) -> Option<u32> {
+    /// A variable with no value (`()`) is in no local: it has none.
+    fn captured(&self, callee: &hir::Func, capture: &hir::Capture) -> &[u32] {
         let local = if callee.nested_in == Some(self.func.id) {
             capture.outer
         } else {
             self.func.captures.iter().find(|c| c.outer == capture.outer).expect("what a nested function it calls captures").local
         };
-        self.locals[local.0 as usize]
+        &self.locals[local.0 as usize]
     }
 
     /// A call of a function: its number, its arguments and, for a nested
@@ -373,13 +541,13 @@ impl<'a> FuncLower<'a> {
             let at = args.first().filter(|receiver| receiver.span.start <= at).map_or(at, |receiver| receiver.span.end + 1);
             return (self.put_in(callee, args, at), Vec::new());
         }
-        let mut passed: Vec<Instr> = args.iter().map(|a| self.kept(a)).collect();
+        let mut passed: Vec<Instr> = args.iter().flat_map(|a| self.values(a)).collect();
         let mut written = Vec::new();
         for capture in &callee.captures {
-            let Some(local) = self.captured(callee, capture) else { continue };
-            passed.push(Instr::LocalGet(local));
+            let locals = self.captured(callee, capture);
+            passed.extend(locals.iter().map(|&local| Instr::LocalGet(local)));
             if capture.written {
-                written.push(local);
+                written.extend(locals.iter().copied());
             }
         }
         (Instr::Call(number, passed), written)
@@ -389,17 +557,16 @@ impl<'a> FuncLower<'a> {
     /// they go back after its own results.
     fn give_back(&self, out: &mut Vec<Instr>) {
         for capture in self.func.captures.iter().filter(|c| c.written) {
-            out.extend(self.locals[capture.local.0 as usize].map(Instr::LocalGet));
+            out.extend(self.locals[capture.local.0 as usize].iter().map(|&local| Instr::LocalGet(local)));
         }
     }
 
     fn lower(mut self) -> Func {
-        let types = &self.program.types;
-        let mut results: Vec<ValType> = types.val_type(self.func.result).into_iter().collect();
+        let mut results: Vec<ValType> = self.types_of(self.func.result);
         for capture in self.func.captures.iter().filter(|c| c.written) {
-            results.extend(types.val_type(self.func.locals[capture.local.0 as usize].ty));
+            results.extend(self.types_of(self.func.locals[capture.local.0 as usize].ty));
         }
-        let own = types.val_type(self.func.result).is_some();
+        let own = !self.types_of(self.func.result).is_empty();
         let mut body = self.body(own, !own);
         // The locals in their order, and the body with their numbers. A
         // local a builtin set aside and did not need is not one, nor is one
@@ -527,7 +694,7 @@ impl<'a> FuncLower<'a> {
     fn put_in(&mut self, callee: &'a hir::Func, args: &[Expr], at: u32) -> Instr {
         use std::mem::{replace, take};
         // The arguments, evaluated where the call is
-        let values: Vec<Instr> = args.iter().map(|a| self.kept(a)).collect();
+        let values: Vec<Vec<Instr>> = args.iter().map(|a| self.values(a)).collect();
         let call = match self.inlined.iter_mut().find(|(id, _)| *id == callee.id) {
             Some((_, n)) => {
                 *n += 1;
@@ -539,18 +706,27 @@ impl<'a> FuncLower<'a> {
             }
         };
         let nth = if call == 1 { String::new() } else { format!("_{call}") };
-        let mut locals = vec![None; callee.locals.len()];
+        // The body's variables share their locals among themselves, as a
+        // function's do, and with none of the function the call is in
+        let mut locals = vec![Vec::new(); callee.locals.len()];
         let (mut params, mut own) = (Vec::new(), Vec::new());
-        for (i, local) in callee.locals.iter().enumerate() {
-            let Some(ty) = self.val_type(local.ty) else { continue };
-            let slot = self.slots.len() as u32;
-            self.slots.push(Slot { name: local.name.clone(), ty, order: (3, 0, 0), declared: false });
-            locals[i] = Some(slot);
-            if i < callee.params {
-                params.push(slot);
-            } else {
-                own.push((local.at, slot));
-            }
+        let mut rest: Vec<usize> = (callee.params..callee.locals.len()).collect();
+        rest.sort_by_key(|&i| (callee.locals[i].at, i));
+        let mut claims = Claims::default();
+        for i in (0..callee.params).chain(rest) {
+            let local = &callee.locals[i];
+            let kind = if local.alone { format!("for {} ", local.at) } else { String::new() };
+            let slots = &mut self.slots;
+            locals[i] = claim(&mut claims, self.program, local, &kind, local.alone, &mut |name, ty| {
+                let slot = slots.len() as u32;
+                slots.push(Slot { name, ty, order: (3, 0, 0), declared: false });
+                if i < callee.params {
+                    params.push(slot);
+                } else {
+                    own.push((local.at, slot));
+                }
+                slot
+            });
         }
         let exit = Exit { label: format!("__inline_{}{nth}", callee.name), used: false };
         // The function being written is set aside for the body
@@ -566,13 +742,17 @@ impl<'a> FuncLower<'a> {
         let mut values = values.into_iter();
         for i in 0..callee.params {
             let Some(value) = values.next() else { break };
-            code.push(match self.locals[i] {
-                Some(slot) => Instr::LocalSet(slot, Box::new(value)),
-                None => value,
-            });
+            if callee.locals[i].name.is_empty() {
+                // A parameter with no name takes its argument for what it does
+                let count = self.program.types.count(callee.locals[i].ty) as usize;
+                self.dropped(value, count, &mut code);
+            } else {
+                let slots = self.locals[i].clone();
+                self.set_locals(&slots, value, &mut code);
+            }
         }
-        let result = self.val_type(callee.result);
-        code.extend(self.body(result.is_some(), false));
+        let result = self.types_of(callee.result);
+        code.extend(self.body(!result.is_empty(), false));
         self.depth -= 1;
         self.func = func;
         self.locals = was_locals;
@@ -601,7 +781,7 @@ impl<'a> FuncLower<'a> {
         if exit.used {
             Instr::Block { label: exit.label, result, body: code }
         } else {
-            Instr::Seq(code)
+            Instr::Seq(result.len() as u32, code)
         }
     }
 
@@ -609,15 +789,369 @@ impl<'a> FuncLower<'a> {
         self.program.types.val_type(ty)
     }
 
+    /// The wasm values a value of the type is held in.
+    fn types_of(&self, ty: TyId) -> Vec<ValType> {
+        self.program.types.val_types(ty)
+    }
+
+    fn compound(&self, ty: TyId) -> bool {
+        matches!(self.program.types.kind(ty), TyKind::Tuple(_) | TyKind::Array { .. })
+    }
+
     /// An expression's value where it has one; where it has none, what
     /// evaluating it does.
     fn value_or_effect(&mut self, e: &Expr, out: &mut Vec<Instr>) {
-        if self.val_type(e.ty()).is_some() {
-            let value = self.kept(e);
-            out.push(value);
+        let values = self.values(e);
+        out.extend(values);
+    }
+
+    // ------------------------------------------------------------ registers
+
+    /// The registers an assignment sets.
+    fn registers(&self, target: &Target) -> Registers {
+        let (first, count) = (target.first as usize, target.count as usize);
+        match target.root {
+            Place::Local(local) => Registers { global: false, ids: self.locals[local.0 as usize][first..first + count].to_vec() },
+            Place::Global(global) => {
+                let start = self.known.globals[global.0 as usize] + target.first;
+                Registers { global: true, ids: (start..start + target.count).collect() }
+            }
+        }
+    }
+
+    /// Whether an instruction leaves exactly one value, taking nothing
+    /// from the stack but its operands.
+    fn one_value(&self, i: &Instr) -> bool {
+        match i {
+            Instr::I32Const(_) | Instr::I64Const(_) | Instr::F32Const(_) | Instr::F64Const(_) => true,
+            Instr::LocalGet(_) | Instr::GlobalGet(_) | Instr::LocalTee(..) => true,
+            Instr::Op(_, operands) => !operands.is_empty(),
+            Instr::Block { result, .. } | Instr::Loop { result, .. } | Instr::If { result, .. } | Instr::Chain { result, .. } => {
+                result.len() == 1
+            }
+            // (a body put in at a call is the block of its results)
+            Instr::Seq(results, _) => *results == 1,
+            Instr::Call(number, _) => {
+                if *number >= self.imports + self.known.written {
+                    // (a function the compiler adds gives one value)
+                    true
+                } else {
+                    self.known.gives.get(number) == Some(&1)
+                }
+            }
+            // These leave nothing, or take what is on the stack
+            Instr::LocalSet(..)
+            | Instr::LocalTake(_)
+            | Instr::GlobalSet(..)
+            | Instr::GlobalTake(_)
+            | Instr::Drop
+            | Instr::Br(_)
+            | Instr::BrIf(..)
+            | Instr::Return
+            | Instr::Unreachable => false,
+        }
+    }
+
+    /// Whether the instructions are the `n` values of a value, one each:
+    /// then each can be taken by itself. Otherwise the values are taken
+    /// from the stack, which is right for any code that leaves `n`.
+    fn split(&self, value: &[Instr], n: usize) -> bool {
+        value.len() == n && value.iter().all(|part| self.one_value(part))
+    }
+
+    /// Assigns a value to registers. A value of several parts is set part
+    /// by part where it is written out that way. Where a later part reads
+    /// a register an earlier part sets (`p = Point(p.y, p.x)`) it would
+    /// see the new value, so then, as for a value that arrives in one
+    /// piece, the whole value goes on the stack first.
+    fn set_registers(&mut self, regs: &Registers, mut value: Vec<Instr>, out: &mut Vec<Instr>) {
+        let n = regs.ids.len();
+        let set = |id: u32, value: Instr| {
+            if regs.global {
+                Instr::GlobalSet(id, Box::new(value))
+            } else {
+                Instr::LocalSet(id, Box::new(value))
+            }
+        };
+        if n == 1 && value.len() == 1 {
+            out.push(set(regs.ids[0], value.pop().unwrap()));
+            return;
+        }
+        if n != 1 && self.split(&value, n) {
+            let order: HashMap<u32, usize> = regs.ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+            // A read is a get, a tee or a set of the register. A call may
+            // read any global.
+            let reads_earlier = |part: &Instr, i: usize| {
+                let mut found = false;
+                part.walk(&mut |x| {
+                    found |= match x {
+                        Instr::Call(..) => regs.global && i > 0,
+                        Instr::LocalGet(id) | Instr::LocalTee(id, _) | Instr::LocalSet(id, _) | Instr::LocalTake(id) if !regs.global => {
+                            order.get(id).is_some_and(|&at| at < i)
+                        }
+                        Instr::GlobalGet(id) | Instr::GlobalSet(id, _) | Instr::GlobalTake(id) if regs.global => {
+                            order.get(id).is_some_and(|&at| at < i)
+                        }
+                        // (a register of the other kind, and what names none)
+                        Instr::LocalGet(_) | Instr::LocalTee(..) | Instr::LocalSet(..) | Instr::LocalTake(_) => false,
+                        Instr::GlobalGet(_) | Instr::GlobalSet(..) | Instr::GlobalTake(_) => false,
+                        Instr::I32Const(_) | Instr::I64Const(_) | Instr::F32Const(_) | Instr::F64Const(_) => false,
+                        Instr::Op(..) | Instr::Drop | Instr::Block { .. } | Instr::Seq(..) | Instr::Loop { .. } => false,
+                        Instr::If { .. } | Instr::Chain { .. } | Instr::Br(_) | Instr::BrIf(..) | Instr::Return | Instr::Unreachable => {
+                            false
+                        }
+                    }
+                });
+                found
+            };
+            if !value.iter().enumerate().any(|(i, part)| reads_earlier(part, i)) {
+                out.extend(regs.ids.iter().zip(value).map(|(&id, part)| set(id, part)));
+                return;
+            }
+        }
+        // An if that gives two sets them in its arms, not over the stack,
+        // where an arm computes one
+        if n == 2 {
+            let simple = |arm: &[Instr]| self.split(arm, 2) && arm.iter().all(|i| matches!(i, Instr::LocalGet(_) | Instr::I32Const(_)));
+            match value.pop() {
+                Some(Instr::If { label, result, cond, then, otherwise }) if result.len() == 2 && !(simple(&then) && simple(&otherwise)) => {
+                    out.extend(value);
+                    let (mut yes, mut no) = (Vec::new(), Vec::new());
+                    self.set_registers(regs, then, &mut yes);
+                    self.set_registers(regs, otherwise, &mut no);
+                    out.push(Instr::If { label, result: Vec::new(), cond, then: yes, otherwise: no });
+                    return;
+                }
+                Some(Instr::Chain { result, mut arms, otherwise }) if result.len() == 2 => {
+                    out.extend(value);
+                    // The last test and what follows it are an if of their
+                    // own, in the else of the one before
+                    let last = match arms.last() {
+                        Some((_, then)) if simple(then) && simple(&otherwise) => arms.pop(),
+                        _ => None,
+                    };
+                    let mut tests = Vec::new();
+                    for (cond, then) in arms {
+                        let mut sets = Vec::new();
+                        self.set_registers(regs, then, &mut sets);
+                        tests.push((cond, sets));
+                    }
+                    let mut rest = Vec::new();
+                    match last {
+                        Some((cond, then)) => self.set_registers(
+                            regs,
+                            vec![Instr::If { label: None, result, cond: Box::new(cond), then, otherwise }],
+                            &mut rest,
+                        ),
+                        None => self.set_registers(regs, otherwise, &mut rest),
+                    }
+                    out.push(Instr::Chain { result: Vec::new(), arms: tests, otherwise: rest });
+                    return;
+                }
+                Some(last) => value.push(last),
+                None => {}
+            }
+        }
+        out.extend(value);
+        out.extend(regs.ids.iter().rev().map(|&id| if regs.global { Instr::GlobalTake(id) } else { Instr::LocalTake(id) }));
+    }
+
+    /// Sets locals, one for each wasm value of `value`, to its values.
+    fn set_locals(&self, slots: &[u32], mut value: Vec<Instr>, out: &mut Vec<Instr>) {
+        if slots.len() == 1 && value.len() == 1 {
+            out.push(Instr::LocalSet(slots[0], Box::new(value.pop().unwrap())));
+        } else if slots.len() != 1 && self.split(&value, slots.len()) {
+            out.extend(slots.iter().zip(value).map(|(&slot, part)| Instr::LocalSet(slot, Box::new(part))));
         } else {
-            let (instr, _) = self.expr(e);
-            out.push(instr);
+            out.extend(value);
+            out.extend(slots.iter().rev().map(|&slot| Instr::LocalTake(slot)));
+        }
+    }
+
+    /// A value computed for `_`, or as a statement, and dropped: each wasm
+    /// value it is, where the code says which, for what it does alone.
+    fn dropped(&self, value: Vec<Instr>, count: usize, out: &mut Vec<Instr>) {
+        if count == 0 {
+            out.extend(value);
+        } else if value.len() == count && (count == 1 || self.split(&value, count)) {
+            for part in value {
+                effects_of(part, out);
+            }
+        } else {
+            out.extend(value);
+            out.extend((0..count).map(|_| Instr::Drop));
+        }
+    }
+
+    /// The values `start..start + count` of a value of these types that is
+    /// no variable's: the parts themselves where the code says which they
+    /// are and the others can be left out, and else taken from the stack,
+    /// through locals of the compiler's own where values lie below them.
+    fn select_values(&mut self, value: Vec<Instr>, types: &[ValType], start: usize, count: usize) -> Vec<Instr> {
+        let kept = |i: usize| i >= start && i < start + count;
+        let parts = types.len() == 1 && value.len() == 1 || self.split(&value, types.len());
+        if parts && value.iter().enumerate().all(|(i, part)| if kept(i) { is_repeatable(part) } else { is_droppable(part) }) {
+            return value.into_iter().skip(start).take(count).collect();
+        }
+        let results = types[start..start + count].to_vec();
+        let mut body = value;
+        body.extend((0..types.len() - start - count).map(|_| Instr::Drop));
+        if start > 0 {
+            let temps: Vec<u32> = results.iter().map(|&ty| self.scratch_local(ty)).collect();
+            body.extend(temps.iter().rev().map(|&temp| Instr::LocalTake(temp)));
+            body.extend((0..start).map(|_| Instr::Drop));
+            body.extend(temps.iter().map(|&temp| Instr::LocalGet(temp)));
+        }
+        vec![Instr::Block { label: String::new(), result: results, body }]
+    }
+
+    /// The values of a tuple's elements, as written, put in the order of
+    /// the fields: `order` gives the element of each field. An element
+    /// that is free to move is computed at its field's place: nothing that
+    /// runs before or after it can tell. The others are computed in the
+    /// order written: one that comes after its field's place waits there
+    /// in locals of the compiler's own.
+    fn in_field_order(&mut self, parts: Vec<Vec<Instr>>, order: &[u32], types: &[Vec<ValType>]) -> Vec<Instr> {
+        let mut set = std::collections::HashSet::new();
+        for instr in parts.iter().flatten() {
+            instr.walk(&mut |i| {
+                if let Instr::LocalSet(n, _) | Instr::LocalTee(n, _) | Instr::LocalTake(n) = i {
+                    set.insert(*n);
+                }
+            });
+        }
+        let free: Vec<bool> = parts
+            .iter()
+            .map(|part| {
+                part.iter().all(|instr| {
+                    let mut reads = false;
+                    instr.walk(&mut |i| reads |= matches!(i, Instr::GlobalGet(_)) || matches!(i, Instr::LocalGet(n) if set.contains(n)));
+                    is_droppable(instr) && !reads
+                })
+            })
+            .collect();
+        let mut parts: Vec<Option<Vec<Instr>>> = parts.into_iter().map(Some).collect();
+        let mut waiting: Vec<Option<Vec<u32>>> = vec![None; parts.len()];
+        let mut out = Vec::new();
+        // Every element before this one is free or computed
+        let mut reached = 0;
+        for &element in order {
+            let element = element as usize;
+            // The elements written before this one that are not free go
+            // first, in the order written, each into locals of its own
+            while reached < element && !free[element] {
+                let earlier = reached;
+                reached += 1;
+                if free[earlier] || waiting[earlier].is_some() || parts[earlier].is_none() {
+                    continue;
+                }
+                let locals: Vec<u32> = types[earlier].iter().map(|&ty| self.scratch_local(ty)).collect();
+                let value = parts[earlier].take().unwrap_or_default();
+                self.set_locals(&locals, value, &mut out);
+                waiting[earlier] = Some(locals);
+            }
+            match &waiting[element] {
+                Some(locals) => out.extend(locals.iter().map(|&local| Instr::LocalGet(local))),
+                None => out.extend(parts[element].take().unwrap_or_default()),
+            }
+        }
+        out
+    }
+
+    /// The instructions of an expression's value: where they are as many
+    /// as its registers and each leaves one value (`split`), they are its
+    /// values, one each.
+    fn values(&mut self, e: &Expr) -> Vec<Instr> {
+        let e = written(e);
+        let ty = e.ty();
+        match &e.kind {
+            ExprKind::Tuple { parts, order, .. } => {
+                let values: Vec<Vec<Instr>> = parts.iter().map(|part| self.values(part)).collect();
+                match order {
+                    None => values.into_iter().flatten().collect(),
+                    Some(order) => {
+                        let types: Vec<Vec<ValType>> = parts.iter().map(|part| self.types_of(part.ty())).collect();
+                        self.in_field_order(values, order, &types)
+                    }
+                }
+            }
+            ExprKind::Repeat(element, n) => {
+                // The element's code, written out for each
+                let element = self.values(element);
+                // (a function has passed its limit of registers: what is
+                // written out here is no more than that)
+                let mut out = Vec::new();
+                for _ in 0..*n {
+                    out.extend(element.iter().cloned());
+                }
+                out
+            }
+            ExprKind::Part { .. } => {
+                // Down to the value the parts are of
+                let count = self.program.types.count(ty) as usize;
+                let mut first = 0;
+                let mut of = e;
+                while let ExprKind::Part { of: inner, index } = &of.kind {
+                    first += self.program.types.field_registers(inner.ty(), *index as usize).0 as usize;
+                    of = inner;
+                }
+                match &of.kind {
+                    ExprKind::Local(local) => {
+                        self.locals[local.0 as usize][first..first + count].iter().map(|&slot| Instr::LocalGet(slot)).collect()
+                    }
+                    ExprKind::Global(global) => {
+                        let start = self.known.globals[global.0 as usize] + first as u32;
+                        (start..start + count as u32).map(Instr::GlobalGet).collect()
+                    }
+                    _ => {
+                        let value = self.values(of);
+                        let types = self.types_of(of.ty());
+                        self.select_values(value, &types, first, count)
+                    }
+                }
+            }
+            // (a literal given its type is the literal)
+            ExprKind::Convert(_, inner) if self.compound(ty) => self.values(inner),
+            ExprKind::After(first, second) => {
+                // What the first does, where it does anything, then the second
+                let mut body = Vec::new();
+                let value = self.values(first);
+                self.dropped(value, self.program.types.count(first.ty()) as usize, &mut body);
+                let second = self.values(second);
+                if body.is_empty() {
+                    return second;
+                }
+                body.extend(second);
+                vec![Instr::Block { label: String::new(), result: self.types_of(ty), body }]
+            }
+            _ if !self.compound(ty) => {
+                if self.val_type(ty).is_some() {
+                    vec![self.kept(e)]
+                } else {
+                    vec![self.expr(e).0]
+                }
+            }
+            ExprKind::Local(local) => self.locals[local.0 as usize].iter().map(|&slot| Instr::LocalGet(slot)).collect(),
+            ExprKind::Global(global) => {
+                let start = self.known.globals[global.0 as usize];
+                (start..start + self.program.types.count(ty) as u32).map(Instr::GlobalGet).collect()
+            }
+            // One instruction leaves all of the value: a call, an `if`
+            ExprKind::Call(..) | ExprKind::If { .. } | ExprKind::Error | ExprKind::AtFloat => vec![self.expr(e).0],
+            // (none of these is a struct, a tuple or an array)
+            ExprKind::Const(_)
+            | ExprKind::Neg(_)
+            | ExprKind::Complement(_)
+            | ExprKind::Not(_)
+            | ExprKind::Binary(..)
+            | ExprKind::ShrExact(..)
+            | ExprKind::Compare(..)
+            | ExprKind::And(..)
+            | ExprKind::Or(..)
+            | ExprKind::Convert(..)
+            | ExprKind::Builtin(..)
+            | ExprKind::Size(_)
+            | ExprKind::Known { .. } => vec![self.expr(e).0],
         }
     }
 
@@ -643,25 +1177,74 @@ impl<'a> FuncLower<'a> {
         let open = self.deferred.len();
         let calls: Vec<Expr> = self.deferred[open - blocks..].iter().rev().flat_map(|block| block.iter().rev().cloned()).collect();
         for call in calls {
+            let key = (call.span.start, call.span.end);
+            let around = self.replay.take();
+            if self.depth == 0 {
+                self.replay = Some(match self.kept_again.get(&key) {
+                    Some(kept) => (kept.clone(), 0, false),
+                    None => (Vec::new(), 0, true),
+                });
+            }
             self.stmt(&Stmt::Expr(call), out);
+            if let Some((kept, _, true)) = self.replay.take() {
+                self.kept_again.insert(key, kept);
+            }
+            self.replay = around;
         }
+    }
+
+    /// What a deferred call that is written out again kept the time before.
+    fn kept_before(&mut self) -> Option<u32> {
+        if self.depth > 0 {
+            return None;
+        }
+        match &mut self.replay {
+            Some((kept, at, false)) => {
+                let before = kept.get(*at).copied();
+                *at += 1;
+                before
+            }
+            _ => None,
+        }
+    }
+
+    fn keeps(&mut self, n: u32) -> u32 {
+        if let (0, Some((kept, _, true))) = (self.depth, &mut self.replay) {
+            kept.push(n);
+        }
+        n
     }
 
     fn stmt(&mut self, stmt: &Stmt, out: &mut Vec<Instr>) {
         match stmt {
-            Stmt::Set(place, value) => {
-                if self.val_type(value.ty()).is_none() {
-                    let (instr, _) = self.expr(value);
-                    out.push(instr);
-                    return;
-                }
-                let value = Box::new(self.kept(value));
-                out.push(match place {
-                    Place::Local(local) => {
-                        Instr::LocalSet(self.locals[local.0 as usize].expect("a variable with a value has a local"), value)
+            Stmt::Set(target, value) => {
+                let regs = self.registers(target);
+                let value = self.values(value);
+                self.set_registers(&regs, value, out);
+            }
+            Stmt::Unpack(takers, value) => {
+                // The whole value, then its fields off the stack, the last first
+                let value = self.values(value);
+                out.extend(value);
+                for taker in takers.iter().rev() {
+                    let Some(target) = &taker.to else {
+                        out.extend((0..taker.count).map(|_| Instr::Drop));
+                        continue;
+                    };
+                    // A field its variable holds wider is converted where it lies
+                    if let Some((from, to)) = taker.widen {
+                        let signed = matches!(self.program.types.int(from), Some((_, true)));
+                        match (self.val_type(from), self.val_type(to)) {
+                            (Some(ValType::I32), Some(ValType::I64)) => {
+                                out.push(Instr::Op(if signed { Op::I64ExtendI32S } else { Op::I64ExtendI32U }, Vec::new()))
+                            }
+                            (Some(ValType::F32), Some(ValType::F64)) => out.push(Instr::Op(Op::F64PromoteF32, Vec::new())),
+                            _ => {}
+                        }
                     }
-                    Place::Global(global) => Instr::GlobalSet(global.0, value),
-                });
+                    let regs = self.registers(target);
+                    out.extend(regs.ids.iter().rev().map(|&id| if regs.global { Instr::GlobalTake(id) } else { Instr::LocalTake(id) }));
+                }
             }
             Stmt::Expr(Expr { kind: ExprKind::Call(id, args), ty, span }) if self.callee(*id).1.captures.iter().any(|c| c.written) => {
                 // A call that writes captured variables, as a statement: no block
@@ -669,10 +1252,12 @@ impl<'a> FuncLower<'a> {
                 out.push(call);
                 out.extend(written.iter().rev().map(|&local| Instr::LocalTake(local)));
                 if let Ty::Is(ty) = ty {
-                    if self.val_type(*ty).is_some() {
-                        out.push(Instr::Drop);
-                    }
+                    out.extend((0..self.program.types.count(*ty)).map(|_| Instr::Drop));
                 }
+            }
+            Stmt::Expr(e) if self.compound(e.ty()) => {
+                let value = self.values(e);
+                self.dropped(value, self.program.types.count(e.ty()) as usize, out);
             }
             Stmt::Expr(e) => {
                 let (instr, _) = self.expr(e);
@@ -698,8 +1283,8 @@ impl<'a> FuncLower<'a> {
                 self.frames.pop();
                 out.push(Instr::Block {
                     label: "break".into(),
-                    result: None,
-                    body: vec![Instr::Loop { label: "continue".into(), result: None, body: inner }],
+                    result: Vec::new(),
+                    body: vec![Instr::Loop { label: "continue".into(), result: Vec::new(), body: inner }],
                 });
             }
             Stmt::Loop { label, body } => {
@@ -717,8 +1302,8 @@ impl<'a> FuncLower<'a> {
                 self.frames.pop();
                 out.push(Instr::Block {
                     label: break_label,
-                    result: None,
-                    body: vec![Instr::Loop { label: continue_label, result: None, body: inner }],
+                    result: Vec::new(),
+                    body: vec![Instr::Loop { label: continue_label, result: Vec::new(), body: inner }],
                 });
             }
             Stmt::Do { label, body } => {
@@ -726,14 +1311,14 @@ impl<'a> FuncLower<'a> {
                 self.frames.push(Frame { break_label: label.clone(), continue_label: None, blocks: self.deferred.len() });
                 let body = self.block(body);
                 self.frames.pop();
-                out.push(Instr::Block { label, result: None, body });
+                out.push(Instr::Block { label, result: Vec::new(), body });
             }
             Stmt::For { var, count, body, breaks, count_breaks, count_continues } => {
                 // A count that leaves the loop leaves a block around all of it
                 if *count_breaks {
                     let mut inner = Vec::new();
                     self.count_loop(*var, count, body, *breaks, *count_continues, &mut inner);
-                    out.push(Instr::Block { label: "break".into(), result: None, body: inner });
+                    out.push(Instr::Block { label: "break".into(), result: Vec::new(), body: inner });
                 } else {
                     self.count_loop(*var, count, body, *breaks, *count_continues, out);
                 }
@@ -763,7 +1348,9 @@ impl<'a> FuncLower<'a> {
                 });
                 match cond {
                     None => out.extend(then),
-                    Some(cond) => out.push(Instr::If { label: None, result: None, cond: Box::new(cond), then, otherwise: Vec::new() }),
+                    Some(cond) => {
+                        out.push(Instr::If { label: None, result: Vec::new(), cond: Box::new(cond), then, otherwise: Vec::new() })
+                    }
                 }
             }
             Stmt::Break { frame, when } => {
@@ -783,7 +1370,7 @@ impl<'a> FuncLower<'a> {
                 }
                 then.push(Instr::Unreachable);
                 let cond = Instr::op1(Op::I32Eqz, self.kept(cond));
-                out.push(Instr::If { label: None, result: None, cond: Box::new(cond), then, otherwise: Vec::new() });
+                out.push(Instr::If { label: None, result: Vec::new(), cond: Box::new(cond), then, otherwise: Vec::new() });
             }
         }
     }
@@ -801,7 +1388,7 @@ impl<'a> FuncLower<'a> {
             Some(cond) if then.is_empty() && !several => out.push(Instr::BrIf(label, Box::new(cond))),
             Some(cond) => {
                 then.push(Instr::Br(label));
-                out.push(Instr::If { label: None, result: None, cond: Box::new(cond), then, otherwise: Vec::new() });
+                out.push(Instr::If { label: None, result: Vec::new(), cond: Box::new(cond), then, otherwise: Vec::new() });
             }
             None => {
                 out.extend(then);
@@ -820,13 +1407,13 @@ impl<'a> FuncLower<'a> {
                 None => rest = self.block(otherwise),
             }
         }
-        self.test_chain(tests.into_iter().flatten().collect(), rest, None)
+        self.test_chain(tests.into_iter().flatten().collect(), rest, Vec::new())
     }
 
     /// Tests tried in turn, the first that holds giving its `then`, and
     /// `otherwise` where none does (reference 11.3): `if`s each in the
     /// `else` of the one before.
-    fn test_chain(&mut self, mut tests: Vec<(Instr, Vec<Instr>)>, otherwise: Vec<Instr>, result: Option<ValType>) -> Vec<Instr> {
+    fn test_chain(&mut self, mut tests: Vec<(Instr, Vec<Instr>)>, otherwise: Vec<Instr>, result: Vec<ValType>) -> Vec<Instr> {
         match tests.len() {
             0 => otherwise,
             1 => {
@@ -838,32 +1425,46 @@ impl<'a> FuncLower<'a> {
     }
 
     fn count_loop(&mut self, var: hir::LocalId, count: &Expr, body: &[Stmt], breaks: bool, again: bool, out: &mut Vec<Instr>) {
-        let i = self.locals[var.0 as usize].expect("a loop variable has a local");
+        let i = self.locals[var.0 as usize][0];
         let signed = matches!(self.program.types.int(count.ty()), Some((_, true)));
-        let constant = match count.constant() {
-            Some(Const::Int(n)) => Some(n.to_i64().unwrap_or(0)),
-            _ => None,
+        // A count that is a number of 0 or less is nothing at all
+        let nothing = match &written(count).kind {
+            ExprKind::Const(Const::Int(n)) => n.to_i64().unwrap_or(0) <= 0,
+            ExprKind::Size(n) => *n == 0,
+            _ => false,
         };
-        // A constant count of 0 or less is nothing at all
-        if matches!(constant, Some(n) if n <= 0) {
+        if nothing {
+            // (a body put in that returns from inside it has its block all
+            // the same: the return is written, and the loop that holds it
+            // is what comes to nothing)
+            if let (Some(exit), true) = (&mut self.exit, has_return(body)) {
+                exit.used = true;
+            }
             return;
         }
-        // The count is read once, before the loop: into a local of its own
-        // unless it is a number, or a variable the body does not change
-        let held = self.count_is_held(count, body).then(|| {
-            self.slots.push(Slot { name: "__tmp".into(), ty: ValType::I32, order: (2, 0, 0), declared: false });
-            self.slots.len() as u32 - 1
-        });
         // The body is written before the count, and the count's own local
         // is made after both: what the compiler adds in the body comes
         // first, then what it adds in the count, then that local
         self.frames.push(Frame { break_label: "break".into(), continue_label: Some("continue".into()), blocks: self.deferred.len() });
+        let stmts = body;
         let body = self.block(body);
         // (the count's own break and continue are the loop's: a continue
         // there computes the count again)
         let value = self.kept(count);
         self.frames.pop();
-        let value = if again { Instr::Loop { label: "continue".into(), result: Some(ValType::I32), body: vec![value] } } else { value };
+        let value = if again { Instr::Loop { label: "continue".into(), result: vec![ValType::I32], body: vec![value] } } else { value };
+        // A count whose code is one number is that number where the loop
+        // tests it: nothing holds it, and above 0 the loop needs no guard
+        let number = match &value {
+            Instr::I32Const(n) => Some(if signed { *n as i64 } else { *n as u32 as i64 }),
+            _ => None,
+        };
+        // Any other count is read once, before the loop: into a local of
+        // its own, unless it is a variable the body does not change
+        let held = (number.is_none() && self.count_is_held(count, stmts)).then(|| {
+            self.slots.push(Slot { name: "__tmp".into(), ty: ValType::I32, order: (2, 0, 0), declared: false });
+            self.slots.len() as u32 - 1
+        });
         if let Some(held) = held {
             if self.depth > 0 {
                 self.slots[held as usize].order = (3, 0, 0);
@@ -885,18 +1486,18 @@ impl<'a> FuncLower<'a> {
         let again = Instr::BrIf("__next".into(), Box::new(Instr::op2(Op::I32LtU, step, n.clone())));
         let the_loop = Instr::Loop {
             label: "__next".into(),
-            result: None,
-            body: vec![Instr::Block { label: "continue".into(), result: None, body }, again],
+            result: Vec::new(),
+            body: vec![Instr::Block { label: "continue".into(), result: Vec::new(), body }, again],
         };
-        if constant.is_some() {
+        if matches!(number, Some(n) if n > 0) {
             // No guard: the loop alone, in a block where the body breaks
-            out.push(if breaks { Instr::Block { label: "break".into(), result: None, body: vec![the_loop] } } else { the_loop });
+            out.push(if breaks { Instr::Block { label: "break".into(), result: Vec::new(), body: vec![the_loop] } } else { the_loop });
             return;
         }
         let guard = if signed { Instr::op2(Op::I32GtS, n, Instr::I32Const(0)) } else { n };
         out.push(Instr::If {
             label: Some("break".into()),
-            result: None,
+            result: Vec::new(),
             cond: Box::new(guard),
             then: vec![the_loop],
             otherwise: Vec::new(),
@@ -906,60 +1507,102 @@ impl<'a> FuncLower<'a> {
     /// Whether a loop's count has to be evaluated once into a local of its
     /// own: anything but a number, or a variable the body does not change.
     fn count_is_held(&self, count: &Expr, body: &[Stmt]) -> bool {
-        match &count.kind {
-            ExprKind::Const(_) | ExprKind::Error | ExprKind::AtFloat => false,
-            ExprKind::Convert(Conversion::Widen, inner) if matches!(inner.kind, ExprKind::Local(_) | ExprKind::Global(_)) => {
-                self.count_is_held(inner, body)
-            }
-            ExprKind::Local(local) => self.changes(body, Place::Local(*local)),
-            ExprKind::Global(global) => self.changes(body, Place::Global(*global)),
-            _ => true,
+        match &written(count).kind {
+            ExprKind::Const(_) | ExprKind::Size(_) | ExprKind::Error | ExprKind::AtFloat => false,
+            ExprKind::Convert(Conversion::Widen, inner) if self.read_of(inner).is_some() => self.count_is_held(inner, body),
+            // A variable or a part of one, unless the body may change the
+            // registers that are read
+            ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Part { .. } => match self.read_of(count) {
+                Some(read) => self.changes(body, read),
+                None => true,
+            },
+            // What is computed is computed once
+            ExprKind::Neg(_)
+            | ExprKind::Complement(_)
+            | ExprKind::Not(_)
+            | ExprKind::Binary(..)
+            | ExprKind::ShrExact(..)
+            | ExprKind::Compare(..)
+            | ExprKind::And(..)
+            | ExprKind::Or(..)
+            | ExprKind::Convert(..)
+            | ExprKind::Call(..)
+            | ExprKind::Builtin(..)
+            | ExprKind::If { .. }
+            | ExprKind::Tuple { .. }
+            | ExprKind::Repeat(..)
+            | ExprKind::After(..)
+            | ExprKind::Known { .. } => true,
         }
+    }
+
+    /// The registers a value is read from, where it is a variable or a
+    /// part of one.
+    fn read_of(&self, e: &Expr) -> Option<hir::Target> {
+        let count = self.program.types.count(e.ty()) as u32;
+        let mut first = 0;
+        let mut of = written(e);
+        while let ExprKind::Part { of: inner, index } = &of.kind {
+            first += self.program.types.field_registers(inner.ty(), *index as usize).0;
+            of = inner;
+        }
+        let root = match &of.kind {
+            ExprKind::Local(local) => Place::Local(*local),
+            ExprKind::Global(global) => Place::Global(*global),
+            _ => return None,
+        };
+        Some(hir::Target { root, first, count })
     }
 
     /// Whether statements may change a variable: they assign it, or call a
     /// function that may (any function a global, and a nested function the
     /// variables it writes).
-    fn changes(&self, body: &[Stmt], place: Place) -> bool {
-        let expr = |e: &Expr| self.expr_changes(e, place);
+    fn changes(&self, body: &[Stmt], read: hir::Target) -> bool {
+        let expr = |e: &Expr| self.expr_changes(e, read);
+        // (an assignment to other registers of the variable changes none of these)
+        let sets = |to: &hir::Target| to.root == read.root && to.first < read.first + read.count && read.first < to.first + to.count;
         body.iter().any(|stmt| match stmt {
-            Stmt::Set(target, value) => *target == place || expr(value),
+            Stmt::Set(target, value) => sets(target) || expr(value),
+            Stmt::Unpack(takers, value) => takers.iter().any(|t| t.to.as_ref().is_some_and(sets)) || expr(value),
             Stmt::Expr(e) | Stmt::Defer(e) => expr(e),
             Stmt::If { branches, otherwise } => {
-                branches.iter().any(|(c, b)| expr(c) || self.changes(b, place)) || self.changes(otherwise, place)
+                branches.iter().any(|(c, b)| expr(c) || self.changes(b, read)) || self.changes(otherwise, read)
             }
-            Stmt::While { cond, body } => expr(cond) || self.changes(body, place),
-            Stmt::Loop { body, .. } | Stmt::Do { body, .. } => self.changes(body, place),
-            Stmt::For { var, count, body, .. } => Place::Local(*var) == place || expr(count) || self.changes(body, place),
+            Stmt::While { cond, body } => expr(cond) || self.changes(body, read),
+            Stmt::Loop { body, .. } | Stmt::Do { body, .. } => self.changes(body, read),
+            Stmt::For { var, count, body, .. } => Place::Local(*var) == read.root || expr(count) || self.changes(body, read),
             Stmt::Return { value, when } => value.as_ref().is_some_and(expr) || when.as_ref().is_some_and(expr),
             Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(expr),
             Stmt::Assert { cond, .. } => expr(cond),
         })
     }
 
-    fn expr_changes(&self, e: &Expr, place: Place) -> bool {
+    fn expr_changes(&self, e: &Expr, read: hir::Target) -> bool {
         use ExprKind::*;
-        let expr = |e: &Expr| self.expr_changes(e, place);
+        let place = read.root;
+        let expr = |e: &Expr| self.expr_changes(e, read);
         match &e.kind {
             Call(id, args) => {
                 let callee = self.callee(*id).1;
                 let writes = match place {
                     Place::Global(_) => true,
                     Place::Local(local) => {
-                        let slot = self.locals[local.0 as usize];
-                        slot.is_some() && callee.captures.iter().any(|c| c.written && self.captured(callee, c) == slot)
+                        let slots = &self.locals[local.0 as usize];
+                        !slots.is_empty() && callee.captures.iter().any(|c| c.written && self.captured(callee, c) == slots.as_slice())
                     }
                 };
                 writes || args.iter().any(expr)
             }
             Builtin(_, args) => args.iter().any(expr),
             If { branches, otherwise, .. } => {
-                let block = |b: &hir::Block| self.changes(&b.stmts, place) || b.value.as_ref().is_some_and(|v| expr(v));
+                let block = |b: &hir::Block| self.changes(&b.stmts, read) || b.value.as_ref().is_some_and(|v| expr(v));
                 branches.iter().any(|(c, b)| expr(c) || block(b)) || otherwise.as_ref().is_some_and(block)
             }
-            Neg(a) | Complement(a) | Not(a) | Convert(_, a) => expr(a),
-            Binary(_, a, b) | ShrExact(a, b) | Compare(_, a, b) | And(a, b) | Or(a, b) => expr(a) || expr(b),
-            Error | AtFloat | Const(_) | Local(_) | Global(_) => false,
+            Neg(a) | Complement(a) | Not(a) | Convert(_, a) | Repeat(a, _) => expr(a),
+            Part { of, .. } | Known { of, .. } => expr(of),
+            Tuple { parts, .. } => parts.iter().any(expr),
+            Binary(_, a, b) | ShrExact(a, b) | Compare(_, a, b) | And(a, b) | Or(a, b) | After(a, b) => expr(a) || expr(b),
+            Error | AtFloat | Const(_) | Local(_) | Global(_) | Size(_) => false,
         }
     }
 
@@ -987,16 +1630,26 @@ impl<'a> FuncLower<'a> {
 
     /// An expression's instruction, and whether its value is normalized.
     fn expr(&mut self, e: &Expr) -> (Instr, bool) {
+        let e = written(e);
         let ty = e.ty();
         let vt = self.val_type(ty);
         let is_narrow = narrow(self.program, ty).is_some();
         match &e.kind {
             ExprKind::Error | ExprKind::AtFloat => unreachable!("a program with errors is not lowered"),
             ExprKind::Const(c) => (constant(self.program, c, ty), true),
+            ExprKind::Size(bytes) => (Instr::I32Const(*bytes as i32), true),
+            ExprKind::Known { .. } => unreachable!("what a known number is written as is no known number"),
             // (a variable of a type with no value, `()`, is in no local: a
             // read of it is nothing)
-            ExprKind::Local(local) => (self.locals[local.0 as usize].map_or(Instr::Seq(Vec::new()), Instr::LocalGet), true),
-            ExprKind::Global(global) => (Instr::GlobalGet(global.0), true),
+            ExprKind::Local(local) => {
+                (self.locals[local.0 as usize].first().map_or(Instr::Seq(0, Vec::new()), |&slot| Instr::LocalGet(slot)), true)
+            }
+            ExprKind::Global(global) => (Instr::GlobalGet(self.known.globals[global.0 as usize]), true),
+            ExprKind::Tuple { .. } | ExprKind::Repeat(..) | ExprKind::Part { .. } | ExprKind::After(..) => {
+                let mut values = self.values(e);
+                let one = if values.len() == 1 { values.pop().unwrap() } else { Instr::Seq(self.program.types.count(ty) as u32, values) };
+                (one, true)
+            }
             ExprKind::Neg(a) => match vt {
                 Some(ValType::F32) => (Instr::op1(Op::F32Neg, self.kept(a)), true),
                 Some(ValType::F64) => (Instr::op1(Op::F64Neg, self.kept(a)), true),
@@ -1048,7 +1701,7 @@ impl<'a> FuncLower<'a> {
                 (
                     Instr::If {
                         label: None,
-                        result: Some(ValType::I32),
+                        result: vec![ValType::I32],
                         cond: Box::new(a),
                         then: vec![b],
                         otherwise: vec![Instr::I32Const(0)],
@@ -1061,7 +1714,7 @@ impl<'a> FuncLower<'a> {
                 (
                     Instr::If {
                         label: None,
-                        result: Some(ValType::I32),
+                        result: vec![ValType::I32],
                         cond: Box::new(a),
                         then: vec![Instr::I32Const(1)],
                         otherwise: vec![b],
@@ -1079,7 +1732,7 @@ impl<'a> FuncLower<'a> {
                 // back are a block, whose value is the call's own result
                 let mut body = vec![call];
                 body.extend(written.iter().rev().map(|&local| Instr::LocalTake(local)));
-                (Instr::Block { label: String::new(), result: self.val_type(ty), body }, true)
+                (Instr::Block { label: String::new(), result: self.types_of(ty), body }, true)
             }
             ExprKind::Builtin(builtin, args) => {
                 let operand = args[0].ty();
@@ -1134,7 +1787,7 @@ impl<'a> FuncLower<'a> {
                 let counts = matches!(builtin, Builtin::Clz | Builtin::Ctz | Builtin::Popcnt);
                 (if counts && wide { Instr::op1(Op::I32WrapI64, counted) } else { counted }, true)
             }
-            ExprKind::If { branches, otherwise, .. } => (self.if_value(branches, otherwise.as_ref(), vt), true),
+            ExprKind::If { branches, otherwise, .. } => (self.if_value(branches, otherwise.as_ref(), self.types_of(ty)), true),
         }
     }
 
@@ -1144,8 +1797,12 @@ impl<'a> FuncLower<'a> {
     /// written twice: a plain read is cheaper widened twice than kept, so
     /// of a plain read that is widened it is the read.
     fn operand(&mut self, e: &Expr, ty: TyId) -> (Instr, Instr) {
+        let e = written(e);
         let wat = self.kept(e);
-        let widened = matches!(&e.kind, ExprKind::Convert(Conversion::Widen, inner) if self.val_type(inner.ty()) != self.val_type(ty));
+        // (a cast that is written is an operation, kept as any is: it is
+        // longer than what it converts)
+        let widened = matches!(&e.kind, ExprKind::Convert(Conversion::Widen, inner)
+            if inner.span == e.span && self.val_type(inner.ty()) != self.val_type(ty));
         let raw = match &wat {
             Instr::Op(Op::I64ExtendI32S | Op::I64ExtendI32U, read) if widened && read[0].is_plain_read() => read[0].clone(),
             _ => wat.clone(),
@@ -1167,7 +1824,10 @@ impl<'a> FuncLower<'a> {
 
     /// Counts a call of a builtin that may keep operands in locals.
     fn kept_call(&mut self, builtin: &'static str) -> u32 {
-        match self.kept_calls.iter_mut().find(|(name, _)| *name == builtin) {
+        if let Some(before) = self.kept_before() {
+            return before;
+        }
+        let call = match self.kept_calls.iter_mut().find(|(name, _)| *name == builtin) {
             Some((_, n)) => {
                 *n += 1;
                 *n
@@ -1176,7 +1836,8 @@ impl<'a> FuncLower<'a> {
                 self.kept_calls.push((builtin, 1));
                 1
             }
-        }
+        };
+        self.keeps(call)
     }
 
     /// An operand's code for its first use and for its second. A plain read
@@ -1272,13 +1933,14 @@ impl<'a> FuncLower<'a> {
         Instr::select(x, negated, Instr::op2(if wide { Op::I64GeS } else { Op::I32GeS }, again, zero()))
     }
 
-    fn if_value(&mut self, branches: &[(Expr, hir::Block)], otherwise: Option<&hir::Block>, result: Option<ValType>) -> Instr {
+    fn if_value(&mut self, branches: &[(Expr, hir::Block)], otherwise: Option<&hir::Block>, result: Vec<ValType>) -> Instr {
+        let gives = !result.is_empty();
         let mut tests: Vec<Option<(Instr, Vec<Instr>)>> = branches.iter().map(|_| None).collect();
         let mut rest = Vec::new();
         for at in chain_order(branches.len()) {
             match at {
-                Some(i) => tests[i] = Some((self.kept(&branches[i].0), self.value_block(&branches[i].1, result))),
-                None => rest = otherwise.map_or(Vec::new(), |block| self.value_block(block, result)),
+                Some(i) => tests[i] = Some((self.kept(&branches[i].0), self.value_block(&branches[i].1, gives))),
+                None => rest = otherwise.map_or(Vec::new(), |block| self.value_block(block, gives)),
             }
         }
         let mut chain = self.test_chain(tests.into_iter().flatten().collect(), rest, result);
@@ -1286,7 +1948,7 @@ impl<'a> FuncLower<'a> {
         chain.pop().unwrap()
     }
 
-    fn value_block(&mut self, block: &hir::Block, result: Option<ValType>) -> Vec<Instr> {
+    fn value_block(&mut self, block: &hir::Block, gives: bool) -> Vec<Instr> {
         let mut out = Vec::new();
         self.deferred.push(Vec::new());
         for stmt in &block.stmts {
@@ -1294,8 +1956,9 @@ impl<'a> FuncLower<'a> {
         }
         // The deferred calls run after the value, which they leave where it is
         match &block.value {
-            Some(value) if result.is_some() => {
-                out.push(self.kept(value));
+            Some(value) if gives => {
+                let value = self.values(value);
+                out.extend(value);
                 self.run_deferred(1, &mut out);
             }
             Some(value) => {
@@ -1304,7 +1967,7 @@ impl<'a> FuncLower<'a> {
             }
             // Control does not reach the end of a branch that gives no
             // value where one is due: this never runs, and is for the validator
-            None if result.is_some() => out.push(Instr::Unreachable),
+            None if gives => out.push(Instr::Unreachable),
             None => {
                 if !hir::exits(&block.stmts) {
                     self.run_deferred(1, &mut out);
@@ -1385,6 +2048,7 @@ impl<'a> FuncLower<'a> {
     /// A shift's count, in the register of the value shifted. The
     /// instruction reads only its low 5 or 6 bits, so it is taken as it is.
     fn count(&mut self, count: &Expr, wide: bool) -> Instr {
+        let count = written(count);
         if let Some(Const::Int(n)) = count.constant() {
             return if wide { Instr::I64Const(low_bits(n) as i64) } else { Instr::I32Const(low_bits(n) as u32 as i32) };
         }
@@ -1395,7 +2059,7 @@ impl<'a> FuncLower<'a> {
         }
         let (instr, _) = self.expr(count);
         match (count_wide, wide) {
-            (false, true) => Instr::op1(if signed { Op::I64ExtendI32S } else { Op::I64ExtendI32U }, instr),
+            (false, true) => extended(instr, signed),
             // (a count written as its constant is the constant in the
             // register of the value shifted, as a count that is one is)
             (true, false) => match instr {
@@ -1408,6 +2072,7 @@ impl<'a> FuncLower<'a> {
 
     /// The bit count of a 64-bit value, left in its 64-bit register.
     fn wide_count(&mut self, e: &Expr) -> Option<Instr> {
+        let e = written(e);
         let ExprKind::Builtin(builtin @ (Builtin::Clz | Builtin::Ctz | Builtin::Popcnt), args) = &e.kind else { return None };
         if self.val_type(args[0].ty()) != Some(ValType::I64) {
             return None;
@@ -1421,6 +2086,7 @@ impl<'a> FuncLower<'a> {
     }
 
     fn convert(&mut self, how: Conversion, a: &Expr, to: TyId) -> (Instr, bool) {
+        let a = written(a);
         let types = &self.program.types;
         let from = a.ty();
         // A narrow value converted straight from and to a 64-bit register
@@ -1430,6 +2096,7 @@ impl<'a> FuncLower<'a> {
                 return (counted, true);
             }
             if let ExprKind::Convert(Conversion::Convert, inner) = &a.kind {
+                let inner = written(inner);
                 if self.val_type(inner.ty()) == Some(ValType::I64) {
                     let narrowed = match types.int(from) {
                         Some((8, true)) => Some(Instr::op1(Op::I64Extend8S, self.kept(inner))),
@@ -1496,7 +2163,7 @@ impl<'a> FuncLower<'a> {
                         (self.kept(a), clean)
                     }
                 }
-                (I32, I64) => (Instr::op1(if from_signed { Op::I64ExtendI32S } else { Op::I64ExtendI32U }, self.kept(a)), true),
+                (I32, I64) => (extended(self.kept(a), from_signed), true),
                 (I64, I32) => (Instr::op1(Op::I32WrapI64, self.kept(a)), how == Conversion::Widen || to_narrow.is_none()),
                 (I64, I64) | (F32, F32) | (F64, F64) => (self.kept(a), true),
                 (F32, F64) => (Instr::op1(Op::F64PromoteF32, self.kept(a)), true),
@@ -1520,6 +2187,14 @@ impl<'a> FuncLower<'a> {
                 (F64, I64) => (Instr::op1(if to_signed { Op::I64TruncF64S } else { Op::I64TruncF64U }, self.kept(a)), true),
             },
         }
+    }
+}
+
+/// A 32-bit value in a 64-bit register. Of a constant it is the constant.
+fn extended(value: Instr, signed: bool) -> Instr {
+    match value {
+        Instr::I32Const(n) => Instr::I64Const(if signed { n as i64 } else { n as u32 as i64 }),
+        value => Instr::op1(if signed { Op::I64ExtendI32S } else { Op::I64ExtendI32U }, value),
     }
 }
 
@@ -1547,7 +2222,11 @@ fn effects_of(value: Instr, out: &mut Vec<Instr>) {
             | Instr::I64Const(_)
             | Instr::F32Const(_)
             | Instr::F64Const(_) => false,
-            _ => true,
+            // What sets a register, calls, drops or leaves is kept as it
+            // is; what only holds instructions is as needed as they are
+            Instr::LocalSet(..) | Instr::LocalTake(_) | Instr::LocalTee(..) | Instr::GlobalSet(..) | Instr::GlobalTake(_) => true,
+            Instr::Call(..) | Instr::Drop | Instr::Br(_) | Instr::BrIf(..) | Instr::Return | Instr::Unreachable => true,
+            Instr::Block { .. } | Instr::Seq(..) | Instr::Loop { .. } | Instr::If { .. } | Instr::Chain { .. } => true,
         }
     });
     if !needed {
@@ -1563,6 +2242,133 @@ fn effects_of(value: Instr, out: &mut Vec<Instr>) {
             out.push(value);
             out.push(Instr::Drop);
         }
+    }
+}
+
+/// Whether code can be evaluated again for the same value and nothing
+/// else: it makes no calls, sets nothing, and has no control flow.
+fn is_repeatable(value: &Instr) -> bool {
+    let mut plain = true;
+    value.walk(&mut |i| {
+        plain &= matches!(
+            i,
+            Instr::Op(..)
+                | Instr::LocalGet(_)
+                | Instr::GlobalGet(_)
+                | Instr::I32Const(_)
+                | Instr::I64Const(_)
+                | Instr::F32Const(_)
+                | Instr::F64Const(_)
+                | Instr::Drop
+        )
+    });
+    plain
+}
+
+/// Whether code whose value is not needed can be left out: it does
+/// nothing else and cannot trap.
+fn is_droppable(value: &Instr) -> bool {
+    let mut trapping = false;
+    value.walk(&mut |i| trapping |= matches!(i, Instr::Op(op, _) if traps(*op)));
+    is_repeatable(value) && !trapping
+}
+
+/// The wasm locals of a variable, one for each register of its type: new
+/// ones, or those of a variable of its name before it whose parts are
+/// named and held alike (`Claims`). `own`: it shares with no other.
+fn claim(
+    claims: &mut Claims,
+    program: &Program,
+    local: &hir::Local,
+    kind: &str,
+    own: bool,
+    new_slot: &mut dyn FnMut(String, ValType) -> u32,
+) -> Vec<u32> {
+    let flat = program.types.registers(local.ty);
+    let name = &local.name;
+    // A parameter with no name is there to match a signature
+    if name.is_empty() {
+        return flat.into_iter().map(|(_, ty)| new_slot(String::new(), ty)).collect();
+    }
+    // A variable of one register is named as it is, where it is no part
+    let parts: Vec<(String, ValType)> = if flat.len() == 1 && (flat[0].0.is_empty() || local.plain_if_one) {
+        vec![(String::new(), flat[0].1)]
+    } else {
+        flat.into_iter().enumerate().map(|(i, (suffix, ty))| (if suffix.is_empty() { i.to_string() } else { suffix }, ty)).collect()
+    };
+    let owners: Vec<String> = parts.iter().map(|(suffix, ty)| format!("{kind}{name} {suffix} {}", ty.text())).collect();
+    let shape = format!("{name} {}", parts.iter().map(|part| part.0.as_str()).collect::<Vec<_>>().join(" "));
+    let own = own && !parts.is_empty();
+    let mut n = if own { claims.next.get(&shape).copied().unwrap_or(0) } else { 0 };
+    loop {
+        let prefix = if n == 0 { String::new() } else { format!("_{n}_") };
+        let mut names: Vec<String> = parts
+            .iter()
+            .map(|(suffix, _)| if suffix.is_empty() { format!("{prefix}{name}") } else { format!("{prefix}{name}_{suffix}") })
+            .collect();
+        // Two parts of one variable can be named alike: a field `x_y`, and
+        // the field `y` of a field `x`. The later one takes the next
+        // prefix whose name is free, or is the same part's of a variable
+        // like this one.
+        apart(&mut names, n, |i, k| {
+            let w = format!("_{k}_{name}_{}", parts[i].0);
+            match claims.names.get(&w) {
+                Some((owner, _)) if *owner != owners[i] => None,
+                _ => Some(w),
+            }
+        });
+        if names.iter().enumerate().any(|(i, w)| claims.names.get(w).is_some_and(|(owner, _)| *owner != owners[i])) {
+            n += 1;
+            continue;
+        }
+        let mut slots = Vec::with_capacity(names.len());
+        for (i, w) in names.into_iter().enumerate() {
+            let slot = match claims.names.get(&w) {
+                Some((_, slot)) => *slot,
+                None => {
+                    let slot = new_slot(w.clone(), parts[i].1);
+                    claims.names.insert(w, (owners[i].clone(), slot));
+                    slot
+                }
+            };
+            slots.push(slot);
+        }
+        if own {
+            claims.next.insert(shape, n + 1);
+        }
+        return slots;
+    }
+}
+
+/// Gives each of `names` that an earlier one has already the first name
+/// `candidate(i, k)` offers, for k from n + 1 on, that none of them has.
+fn apart(names: &mut [String], n: u32, candidate: impl Fn(usize, u32) -> Option<String>) {
+    let mut count: HashMap<String, u32> = HashMap::new();
+    for w in names.iter() {
+        *count.entry(w.clone()).or_insert(0) += 1;
+    }
+    let mut earlier: std::collections::HashSet<String> = names.first().cloned().into_iter().collect();
+    for (i, name) in names.iter_mut().enumerate().skip(1) {
+        let mut k = n + 1;
+        while earlier.contains(&*name) {
+            let w = candidate(i, k);
+            k += 1;
+            let Some(w) = w else { continue };
+            if count.contains_key(&w) {
+                continue;
+            }
+            match count.get(&*name).copied().unwrap_or(1) - 1 {
+                0 => {
+                    count.remove(&*name);
+                }
+                left => {
+                    count.insert(name.clone(), left);
+                }
+            }
+            count.insert(w.clone(), 1);
+            *name = w;
+        }
+        earlier.insert(name.clone());
     }
 }
 
@@ -1595,13 +2401,26 @@ fn traps(op: Op) -> bool {
 /// Whether `code` can change what the plain read `read` gives: it sets the
 /// local, or it sets the global or calls a function that may.
 fn changes(code: &Instr, read: &Instr) -> bool {
+    let (local, register) = match read {
+        Instr::LocalGet(n) => (true, *n),
+        Instr::GlobalGet(n) => (false, *n),
+        // (a constant, which nothing changes)
+        _ => return false,
+    };
     let mut found = false;
     code.walk(&mut |i| {
-        found |= match (read, i) {
-            (Instr::LocalGet(n), Instr::LocalSet(m, _) | Instr::LocalTee(m, _) | Instr::LocalTake(m)) => n == m,
-            (Instr::GlobalGet(n), Instr::GlobalSet(m, _)) => n == m,
-            (Instr::GlobalGet(_), Instr::Call(..)) => true,
-            _ => false,
+        found |= match i {
+            Instr::LocalSet(m, _) | Instr::LocalTee(m, _) | Instr::LocalTake(m) => local && *m == register,
+            Instr::GlobalSet(m, _) | Instr::GlobalTake(m) => !local && *m == register,
+            // A call may set any global. It sets no local of the function:
+            // what a nested function writes comes back among its results,
+            // which a `LocalTake` takes.
+            Instr::Call(..) => !local,
+            // Nothing else sets a register
+            Instr::I32Const(_) | Instr::I64Const(_) | Instr::F32Const(_) | Instr::F64Const(_) => false,
+            Instr::LocalGet(_) | Instr::GlobalGet(_) | Instr::Op(..) | Instr::Drop => false,
+            Instr::Block { .. } | Instr::Seq(..) | Instr::Loop { .. } | Instr::If { .. } | Instr::Chain { .. } => false,
+            Instr::Br(_) | Instr::BrIf(..) | Instr::Return | Instr::Unreachable => false,
         }
     });
     found

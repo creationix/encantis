@@ -6,6 +6,8 @@ pub mod consts;
 mod expr;
 pub mod hir;
 mod nested;
+mod size;
 pub mod types;
+mod values;
 
 pub use check::{check, Checked, Options, MAX_PUT_IN, MAX_TAKEN_IN, PUT_IN};

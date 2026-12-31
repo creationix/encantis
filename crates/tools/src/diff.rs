@@ -34,6 +34,10 @@ pub struct Tally {
     /// Modules only this compiler builds: the TypeScript one has no errors
     /// for them and writes none
     pub only_built_here: usize,
+    /// Cases that state what is right where the TypeScript compiler is
+    /// known to be wrong (`known-bug=#N`): the spec holds this compiler to
+    /// them, and the other is not asked
+    pub known_bugs: usize,
     pub lines: Vec<String>,
 }
 
@@ -89,6 +93,10 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
             tally.lines.push(format!("{} is not answered: the oracle's row has no errors", case.id()));
             continue;
         };
+        if case.block.known_bug.is_some() {
+            tally.known_bugs += 1;
+            continue;
+        }
         tally.compared += 1;
         let source = &case.block.content;
         let compiled = compile(source, Options { tests: true });
