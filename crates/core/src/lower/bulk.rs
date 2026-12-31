@@ -9,6 +9,7 @@
 //! the address where it is computed with no effect; else it waits in a
 //! local named after the range.
 
+use super::enums::StoredPart;
 use super::memory::{alters, is_simple, reads_memory, same_code, sets_local_of, RangeParts, Until};
 use super::*;
 use crate::sema::hir::{Bulk, Test, Tests};
@@ -16,7 +17,7 @@ use crate::wasm::{BulkOp, Said};
 
 /// What is copied, evaluated: where it lies, or its registers.
 enum Source {
-    Range(Box<RangeParts>, u32),
+    Range(Box<RangeParts>),
     /// An array that is part of a value in memory
     Lies(Instr, u32),
     /// An array held in registers
@@ -25,6 +26,14 @@ enum Source {
     Slice(Vec<Instr>),
     /// The address of an array of so many elements
     Array(Instr, u32),
+}
+
+/// What a fill stores into each element, computed before its loop.
+enum Filled {
+    /// Its registers
+    Registers(Vec<Instr>),
+    /// The parts of one that holds an enum and is written as variants
+    Parts(Vec<StoredPart>),
 }
 
 /// The range that is written: its parts, and how its address and its count
@@ -142,27 +151,24 @@ impl FuncLower<'_> {
     pub(super) fn bulk(&mut self, bulk: &Bulk, out: &mut Vec<Instr>) {
         self.stores_to(&bulk.to, &bulk.value);
         let target = written(&bulk.to);
-        let ExprKind::Range { of, start, end, len, size } = &target.kind else { return };
+        let ExprKind::Range { size, .. } = &target.kind else { return };
         let (uid, size) = (target.span.start, *size);
         // The source is computed after the range, and written first: what
         // it does to a local that the range reads is seen there
         let source = bulk.copies.then(|| self.copied(&bulk.value));
         let later: Vec<Instr> = match &source {
-            Some(Source::Range(parts, size)) => {
-                let (at, count) = parts.value(*size);
-                parts.setup.iter().cloned().chain([at, count]).collect()
-            }
+            Some(Source::Range(parts)) => parts.setup.iter().cloned().chain([parts.at(), parts.count.clone()]).collect(),
             Some(Source::Registers(values) | Source::Slice(values)) => values.clone(),
             Some(Source::Lies(address, _) | Source::Array(address, _)) => vec![address.clone()],
             None => Vec::new(),
         };
         // (a fill computes its value after the range: `fill`)
         let until = if source.is_some() { Until::Runs(&later) } else { Until::Held };
-        let parts = self.range_parts(target, of, (start.as_deref(), end.as_deref()), *len, until);
+        let parts = self.range_parts(target, until);
         let mut tests = Asked::default();
         self.range_fits(bulk.tests.to, &parts, uid, &mut tests);
-        let (at, count) = parts.value(size);
-        let to = Written { setup: parts.setup, at, count, held_at: None, held_count: None, size };
+        let at = parts.at();
+        let to = Written { setup: parts.setup, at, count: parts.count, held_at: None, held_count: None, size };
         match source {
             Some(source) => {
                 let to = self.read_after(to, &later, uid);
@@ -196,10 +202,7 @@ impl FuncLower<'_> {
         let types = &self.program.types;
         let (array, slice, len) = (types.is_array(ty), self.is_slice(ty), types.pointed_len(ty));
         match &value.kind {
-            ExprKind::Range { of, start, end, len, size } => {
-                let parts = self.range_parts(value, of, (start.as_deref(), end.as_deref()), *len, Until::Read);
-                Source::Range(Box::new(parts), *size)
-            }
+            ExprKind::Range { .. } => Source::Range(Box::new(self.range_parts(value, Until::Read))),
             ExprKind::At { address, offset, .. } if array && types.size(ty) > 0 => Source::Lies(self.address(address), *offset),
             _ if array => Source::Registers(self.values(value)),
             _ if slice => Source::Slice(self.values(value)),
@@ -211,7 +214,7 @@ impl FuncLower<'_> {
     fn range_fits(&mut self, test: Test, parts: &RangeParts, at: u32, asked: &mut Asked) {
         match test {
             Test::Known => {}
-            Test::Runs => asked.tests.extend(parts.fits()),
+            Test::Runs => asked.tests.extend(parts.test()),
             Test::Claimed => {
                 for (said, low, high) in parts.ordered() {
                     let claim = self.against(Helper::AtMost, low, high, said, at);
@@ -285,12 +288,12 @@ impl FuncLower<'_> {
                 tests.trap(out);
                 self.store_registers(ty, to.at(), values, out);
             }
-            Source::Range(parts, size) => {
+            Source::Range(parts) => {
                 self.range_fits(tested.from, &parts, uid, &mut tests);
-                let (at, count) = parts.value(size);
+                let at = parts.at();
                 to.set(out);
                 out.extend(parts.setup);
-                let at = self.address_and_length((at, count), &to, (tested.lengths, uid), &mut tests, out);
+                let at = self.address_and_length((at, parts.count), &to, (tested.lengths, uid), &mut tests, out);
                 self.counted_bytes(tested.bytes, to.count(), to.size, uid, &mut tests);
                 tests.trap(out);
                 out.push(copy(at));
@@ -380,6 +383,9 @@ impl FuncLower<'_> {
     /// any other value is stored into each element.
     fn fill(&mut self, value: &Expr, to: Written, mut tests: Asked, (tested, uid): (Tests, u32), out: &mut Vec<Instr>) {
         let ty = value.ty();
+        if self.program.types.holds_enum(ty) {
+            return self.fill_holding(value, to, tests, (tested, uid), out);
+        }
         let values = if self.is_slice(ty) || self.compound(ty) { self.values(value) } else { vec![self.expr(value).0] };
         let types = self.types_of(ty);
         let split = types.len() == 1 && values.len() == 1 || self.split(&values, types.len());
@@ -393,7 +399,7 @@ impl FuncLower<'_> {
                 _ if ones => Instr::I32Const(255),
                 Some(value) if !tests.is_empty() && !is_constant(&value) => {
                     let held = self.scratch_local(ValType::I32);
-                    self.tested(&to, &tests, vec![Instr::LocalSet(held, Box::new(value))], out);
+                    self.set_and_test(&to, &tests, vec![Instr::LocalSet(held, Box::new(value))], out);
                     out.push(Instr::Bulk(BulkOp::Fill, vec![to.at(), Instr::LocalGet(held), to.bytes()]));
                     return;
                 }
@@ -418,7 +424,59 @@ impl FuncLower<'_> {
             set.extend(temps.iter().rev().map(|&local| Instr::LocalTake(local)));
             temps.into_iter().map(Instr::LocalGet).collect()
         };
-        self.fill_loop(ty, held, set, to, tests, (tested, uid), out);
+        self.fill_loop(ty, Filled::Registers(held), set, to, tests, (tested, uid), out);
+    }
+
+    /// A fill of elements that hold an enum, each stored as an assignment
+    /// stores it: by its parts where it is written as variants (one whose
+    /// parts are all zeros is a `memory.fill`), and else from all of its
+    /// registers.
+    fn fill_holding(&mut self, value: &Expr, to: Written, mut tests: Asked, (tested, uid): (Tests, u32), out: &mut Vec<Instr>) {
+        let ty = value.ty();
+        let mut set = Vec::new();
+        let filled = match self.written_parts(ty, value, 0) {
+            Some(parts) if parts.iter().all(|part| is_zero(&part.value)) => {
+                let to = self.read_after(to, &[], uid);
+                self.counted_bytes(tested.bytes, to.count(), to.size, uid, &mut tests);
+                to.set(out);
+                tests.trap(out);
+                out.push(Instr::Bulk(BulkOp::Fill, vec![to.at(), Instr::I32Const(0), to.bytes()]));
+                return;
+            }
+            // (each part is computed once, in its turn, before the loop: a
+            // constant is what it is there, and so is a local that no part
+            // after it sets)
+            Some(mut parts) => {
+                for at in 0..parts.len() {
+                    let (part, later) = parts[at..].split_first_mut().expect("a part");
+                    let value = self.untested(&part.value);
+                    let kept = |code| is_simple(code) && !later.iter().any(|later| sets_local_of(std::slice::from_ref(&later.value), code));
+                    if is_constant(value) || kept(value) {
+                        continue;
+                    }
+                    let held = self.scratch_local(part.ty);
+                    set.push(std::mem::replace(&mut part.value, Instr::LocalGet(held)));
+                    set.push(Instr::LocalTake(held));
+                }
+                Filled::Parts(parts)
+            }
+            None => {
+                set.extend(self.values(value));
+                let temps: Vec<u32> = self.types_of(ty).into_iter().map(|ty| self.scratch_local(ty)).collect();
+                set.extend(temps.iter().rev().map(|&local| Instr::LocalTake(local)));
+                Filled::Registers(temps.into_iter().map(Instr::LocalGet).collect())
+            }
+        };
+        self.fill_loop(ty, filled, set, to, tests, (tested, uid), out);
+    }
+
+    /// Stores a value into an element.
+    fn store_filled(&mut self, ty: TyId, to: Instr, filled: Filled, out: &mut Vec<Instr>) {
+        match filled {
+            Filled::Registers(held) if self.program.types.holds_enum(ty) => self.store_part(ty, &to, 0, &held, out),
+            Filled::Registers(held) => self.store_registers(ty, to, held, out),
+            Filled::Parts(parts) => self.store_parts(parts, to, out),
+        }
     }
 
     /// The loop that stores a value into each element. Of a constant count
@@ -429,7 +487,7 @@ impl FuncLower<'_> {
     fn fill_loop(
         &mut self,
         ty: TyId,
-        held: Vec<Instr>,
+        filled: Filled,
         set: Vec<Instr>,
         mut to: Written,
         mut tests: Asked,
@@ -443,7 +501,7 @@ impl FuncLower<'_> {
         };
         let next = format!("__fill_next_{uid}");
         let nothing = passes == Some(0);
-        let indexed = passes.is_some_and(|n| n > 0) && held.len() == 1;
+        let indexed = passes.is_some_and(|n| n > 0) && self.program.types.count(ty) == 1;
         // (the address and the count are stepped where the range holds
         // them, where that is in locals of its own)
         let own = |lower: &Self, code: &Instr| match code {
@@ -467,7 +525,7 @@ impl FuncLower<'_> {
             }
         }
         self.counted_bytes(tested.bytes, to.count(), size, uid, &mut tests);
-        self.tested(&to, &tests, set, out);
+        self.set_and_test(&to, &tests, set, out);
         if nothing {
             return;
         }
@@ -476,7 +534,7 @@ impl FuncLower<'_> {
             out.push(Instr::LocalSet(i, Box::new(Instr::I32Const(0))));
             let offset = Instr::op2(Op::I32Mul, Instr::LocalGet(i), Instr::I32Const(size as i32));
             let mut body = Vec::new();
-            self.store_registers(ty, Instr::op2(Op::I32Add, to.at(), offset), held, &mut body);
+            self.store_filled(ty, Instr::op2(Op::I32Add, to.at(), offset), filled, &mut body);
             let step = Instr::LocalTee(i, Box::new(Instr::op2(Op::I32Add, Instr::LocalGet(i), Instr::I32Const(1))));
             body.push(Instr::BrIf(next.clone(), Box::new(Instr::op2(Op::I32LtU, step, to.count()))));
             out.push(Instr::Loop { label: next, result: Vec::new(), body });
@@ -484,7 +542,7 @@ impl FuncLower<'_> {
         }
         let (Some(at), Some(left)) = (own_at.or(to.held_at), own_count.or(to.held_count)) else { return };
         let mut body = Vec::new();
-        self.store_registers(ty, Instr::LocalGet(at), held, &mut body);
+        self.store_filled(ty, Instr::LocalGet(at), filled, &mut body);
         let step = Instr::op2(Op::I32Add, Instr::LocalGet(at), Instr::I32Const(size as i32));
         body.push(Instr::LocalSet(at, Box::new(step)));
         let rest = Instr::LocalTee(left, Box::new(Instr::op2(Op::I32Sub, Instr::LocalGet(left), Instr::I32Const(1))));
@@ -505,7 +563,7 @@ impl FuncLower<'_> {
     /// The range, the value of a fill (`set`), and the tests, in the order
     /// they are evaluated. Where the value may change what the tests read,
     /// whether they hold is computed with the range, and trapped on after.
-    fn tested(&mut self, to: &Written, tests: &Asked, set: Vec<Instr>, out: &mut Vec<Instr>) {
+    fn set_and_test(&mut self, to: &Written, tests: &Asked, set: Vec<Instr>, out: &mut Vec<Instr>) {
         to.set(out);
         claimed(&tests.ranges, out);
         match tests.all() {

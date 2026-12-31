@@ -70,6 +70,34 @@ fn many_ifs_are_counted_in_time_that_grows_with_them() {
 
 const TOO_DEEP: &str = "nested more than 2000 deep: operators, calls, and the types and blocks in them nest 2000 deep at most";
 
+/// A range that an `if let` tests is written again with its parts held
+/// where the branch sets what its bounds are read from. The branch is then
+/// lowered again once, and not once for each range around it.
+#[test]
+fn ranges_in_ranges_are_written_again_once() {
+    let ranges = |depth: usize| {
+        let mut source = String::from("export memory\ndata xs = mut [1:u32, 2, 3, 4]\n");
+        source += "export func f(a: u32, b: u32) -> u32 {\n  let r: u32 = 0\n";
+        for i in 0..depth {
+            source += &format!("  if let s{i} = xs[a..b] {{\n    for x in s{i} {{ r += x }}\n");
+        }
+        source += "  a = 0\n  b = 2\n";
+        for i in (0..depth).rev() {
+            source += &format!("  for x in s{i} {{ r += x * 2 }} }}\n");
+        }
+        source + "  return r\n}\ntest \"f\" { assert f(1, 3) == " + &(15 * depth).to_string() + " }\n"
+    };
+    let time = |depth: usize| {
+        let start = std::time::Instant::now();
+        let bytes = bytes_of(&ranges(depth), true, false).expect("a valid module");
+        let took = start.elapsed().as_secs_f64();
+        assert_eq!(run_tests(&bytes), Ok(1));
+        took
+    };
+    let (few, many) = (time(8), time(18));
+    assert!(many < 20.0 * few + 0.5, "8 ranges took {few} s and 18 took {many} s");
+}
+
 /// What compiling says first, or nothing where it gives a valid module.
 fn said(source: &str) -> Option<String> {
     let compiled = compile(source, Options::default());
@@ -548,6 +576,196 @@ fn a_constant_that_is_refused_says_what_it_did() {
     assert_eq!(said, ["unknown identifier 'k1'", "global initializer must be a compile-time constant"]);
 }
 
+const FOUND: &str = "enum Found { Missing, At(i: u32) }\n";
+
+/// The limits on what is put in hold through an enum: a call in a value of
+/// a variant, in the value an `if let` takes apart and in the body of an
+/// inline function that takes an enum counts as it does anywhere.
+#[test]
+fn what_is_put_in_counts_through_variants_and_patterns() {
+    // One inside another, in a variant's value that a pattern takes apart
+    let deep = |count: u32| {
+        let user = format!(
+            "{FOUND}export func f(x: u32) -> u32 => if let At(i) = At(a{}(x)) {{ i }} else {{ 0 }}\ntest \"it runs\" {{ assert f(1) == 2 }}\n",
+            count - 1
+        );
+        inline_functions(count, 1, &user)
+    };
+    assert_eq!(refused(&deep(MAX_PUT_IN)), None);
+    let over = deep(MAX_PUT_IN + 1);
+    let message = format!("inline 'a100' is put in 101 deep here: {ONE_INSIDE_ANOTHER}; {NO_INLINE}");
+    assert_eq!(refused(&over), Some((message, last(&over, "a100(x)) {"))));
+
+    // (and through an inline function that takes the enum apart)
+    let through = |count: u32| {
+        let user = format!(
+            "{FOUND}inline func at(f: Found) -> u32 => if let At(i) = f {{ i }} elif let Missing = f {{ 0 }}\nexport func f(x: u32) -> u32 => at(At(a{}(x)))\ntest \"it runs\" {{ assert f(1) == 2 }}\n",
+            count - 1
+        );
+        inline_functions(count, 1, &user)
+    };
+    assert_eq!(refused(&through(MAX_PUT_IN)), None);
+    let over = through(MAX_PUT_IN + 1);
+    let message = format!("inline 'a100' is put in 101 deep here: {ONE_INSIDE_ANOTHER}; {NO_INLINE}");
+    assert_eq!(refused(&over), Some((message, last(&over, "a100(x)))"))));
+
+    // As many as the limit in one function: a12 takes in 8190, so a call of
+    // it is 8191, and each `if let` after it takes one in
+    let many = |more: u32| {
+        let lines = "  if let At(i) = At(a0(y)) { y = i }\n".repeat(more as usize);
+        let user = format!(
+            "{FOUND}export func f(x: u32) -> u32 {{\n  let y = x\n  if let At(i) = At(a12(y)) {{ y = i }}\n{lines}  return y\n}}\ntest \"it runs\" {{ assert f(0) == {} }}\n",
+            4096 + more
+        );
+        inline_functions(13, 2, &user)
+    };
+    assert_eq!(refused(&many(MAX_TAKEN_IN - 8191)), None);
+    let over = many(MAX_TAKEN_IN - 8190);
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "a0", 1, NO_INLINE), last(&over, "a0(y)"))));
+
+    // An inline function that gives an enum counts where it is called
+    let gives = |more: u32| {
+        let lines = "  if let At(i) = next(y) { y = i }\n".repeat(more as usize);
+        let user = format!(
+            "{FOUND}inline func next(x: u32) -> Found => At(x + 1)\nexport func f(x: u32) -> u32 {{\n  let y = a12(x)\n{lines}  return y\n}}\ntest \"it runs\" {{ assert f(0) == {} }}\n",
+            4096 + more
+        );
+        inline_functions(13, 2, &user)
+    };
+    assert_eq!(refused(&gives(MAX_TAKEN_IN - 8191)), None);
+    let over = gives(MAX_TAKEN_IN - 8190);
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "next", 1, NO_INLINE), last(&over, "next(y)"))));
+
+    // A def in a variant's value counts in a function and in a global's value
+    let global = |uses: &str| {
+        defs(13, 2, &format!("{FOUND}global g: Found = At({uses})\nexport func f() -> u32 => if let At(i) = g {{ i }} else {{ 0 }}\n"))
+    };
+    assert_eq!(refused(&(global("a11 + a10 + a9 + a9 + a0") + "test \"it runs\" { assert f() == 4097 }\n")), None);
+    let over = global("a12 + a12");
+    assert_eq!(refused(&over), Some((takes_in_too_many("global 'g'", "a12", 8191, ITS_NUMBER), last(&over, "a12)\nexport"))));
+    let over = defs(13, 2, &format!("{FOUND}export func f() -> u32 => if let At(i) = At(a12 + a12) {{ i }} else {{ 0 }}\n"));
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "a12", 8191, ITS_NUMBER), last(&over, "a12) {"))));
+}
+
+/// An enum costs time that grows with what is written: its variants, the
+/// enums of a module and the branches of a chain each take about four
+/// times as long where there are four times as many. So do the functions
+/// of a module that each give an `if`, and the brands of a module.
+#[test]
+fn enums_take_time_that_grows_with_them() {
+    let time = |source: String| {
+        let start = std::time::Instant::now();
+        let compiled = compile(&source, Options::default());
+        assert!(compiled.module.is_some(), "{:?}", compiled.diagnostics.first());
+        start.elapsed().as_secs_f64()
+    };
+    let variants = |n: usize| {
+        let list: Vec<String> = (0..n).map(|i| format!("V{i}(n: u32)")).collect();
+        format!(
+            "enum E {{ {} }}\nfunc f(e: E) -> u32 => if let V{}(n) = e {{ n }} else {{ 0 }}\nfunc g() -> E => V{}(1)\n",
+            list.join(", "),
+            n - 1,
+            n / 2
+        )
+    };
+    let enums = |n: usize| {
+        (0..n)
+            .map(|i| format!("enum E{i} {{ A{i}, B{i}(n: u32) }}\nfunc get{i}(e: E{i}) -> u32 => if let B{i}(n) = e {{ n }} elif let A{i} = e {{ 0 }}\n"))
+            .collect::<String>()
+    };
+    let chain = |n: usize| {
+        let list: Vec<String> = (0..n).map(|i| format!("V{i}(n: u32)")).collect();
+        let branches: Vec<String> = (0..n).map(|i| format!("let V{i}(n) = e {{ n + {i} }}\n")).collect();
+        format!("enum E {{ {} }}\nfunc f(e: E) -> u32 =>\n  if {}", list.join(", "), branches.join("  elif "))
+    };
+    // (what an agreement of branches says is looked for only where it is said)
+    let ifs =
+        |n: usize| (0..n).map(|i| format!("func g{i}(a: u32, b: u32) -> u32 => if a == 0 {{ b }} else {{ 7 }}\n")).collect::<String>();
+    // (a brand is found by its own facts, whatever it is a brand of)
+    let brands = |n: usize| {
+        (0..n)
+            .map(|i| {
+                format!(
+                    "type B{i} = brand u32
+type P{i} = brand (a: B{i}, b: u32)
+                     func get{i}(b: B{i}, p: P{i}) -> bool => b == p.a && b == {i} && p.b == (b as u32) && max(b, 3) == b
+                     func make{i}(n: u32) -> P{i} => (n as B{i}, n) as P{i}
+"
+                )
+            })
+            .collect::<String>()
+    };
+    let brand_of_brand = |n: usize| {
+        let chain: String = (1..n)
+            .map(|i| {
+                format!(
+                    "type B{i} = brand B{}
+",
+                    i - 1
+                )
+            })
+            .collect();
+        format!(
+            "type B0 = brand u32
+{chain}func f(b: B{}) -> bool => b == 3 && (b as u32) == 3 && b == (3 as B0) as B{}
+",
+            n - 1,
+            n - 1
+        )
+    };
+    // (each names the one that is declared below it, and the last the
+    // first. One link each: what lies behind an address counts too, so
+    // with two of them the types are too large)
+    let trees = |n: usize| {
+        let list = (0..n).map(|i| format!("enum T{i} {{ A{i}, B{i}(a: *T{}, b: [I]u8) }}\n", (i + 1) % n));
+        format!("type I = brand u32\n{}func f(p: *mut T0, q: *T0) {{ let a = q.*  p.* = a }}\n", list.collect::<String>())
+    };
+    let in_memory = |n: usize| {
+        let list: Vec<String> = (0..n).map(|i| format!("V{i}(n: u32)")).collect();
+        format!("enum E {{ {} }}\nfunc f(p: *mut [2]E, q: *[2]E) {{ let a = q.*  p.* = a  p[1] = V3(1) }}\n", list.join(", "))
+    };
+    for (what, few, many) in [
+        ("types that name each other", trees(1000), trees(4000)),
+        ("variants in memory", in_memory(1250), in_memory(5000)),
+        ("brands", brands(2500), brands(10000)),
+        ("brands of brands", brand_of_brand(250), brand_of_brand(1000)),
+        ("variants", variants(1250), variants(5000)),
+        ("enums", enums(1250), enums(5000)),
+        ("branches", chain(500), chain(2000)),
+        ("functions that give an if", ifs(10000), ifs(40000)),
+    ] {
+        let (few, many) = (time(few), time(many));
+        assert!(many < 8.0 * few + 0.5, "{what}: a quarter took {few} s and the whole {many} s");
+    }
+}
+
+/// An enum in memory is read by an `if` for each variant that has fields,
+/// whose value is the payload: a wasm block gives back 1000 registers. A
+/// store of one, and a copy from place to place, has no such value.
+#[test]
+fn an_enum_that_is_read_from_memory_is_what_a_wasm_block_gives_back() {
+    let source = |n: u32| {
+        format!(
+            "enum E {{ Gone, Has(xs: [{n}]u8) }}
+data es = mut [Gone, Has([7; {n}])]
+func copy() {{ es[0] = es[1]  es[1] = Gone }}
+func last(p: *E) -> u32 => if let Has(xs) = p.* {{ xs[{n} - 1] as u32 }} else {{ 0 }}
+test \"read\" {{ copy()  assert last(&es[0]) == 7 && last(&es[1]) == 0 }}
+"
+        )
+    };
+    let stored =
+        source(1001).replace("last(p: *E) -> u32 => if let Has(xs) = p.* { xs[1001 - 1] as u32 } else { 0 }", "last(p: *E) -> u32 => 0");
+    assert_eq!(refused(&source(1000)), None);
+    assert_eq!(refused(&stored.replace("last(&es[0]) == 7 && ", "")), None);
+    let (message, at) = refused(&source(1001)).expect("it is refused");
+    assert_eq!(at, source(1001).find("func last").unwrap());
+    assert_eq!(
+        message,
+        "function 'last' reads E from memory, whose payload is 1001 registers, more than the 1000 a wasm block gives back — keep the payload behind a pointer"
+    );
+}
+
 /// What lies in memory takes in what it names as what is held in
 /// registers does (reference 2.12): a literal that is laid out, a store,
 /// an index, and the value of a `data`.
@@ -784,7 +1002,7 @@ fn no_data_holds_its_own_address() {
     ] {
         for tests in [false, true] {
             let ast = encantis_core::syntax::parse(source).expect("it parses");
-            let checked = encantis_core::sema::check(&ast, source, &encantis_core::sema::Options { tests });
+            let checked = encantis_core::sema::check(&ast, source, &encantis_core::sema::Options { tests, tested: &[] });
             for (id, datum) in checked.program.data.iter().enumerate() {
                 assert!(!datum.bytes.names(encantis_core::sema::hir::DataId(id as u32)), "{source}");
             }

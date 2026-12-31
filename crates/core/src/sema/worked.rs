@@ -8,7 +8,7 @@ use super::check::Checker;
 use super::consts::{self, Const, Float};
 use super::expr::wrap;
 use super::hir::{Builtin, Conversion, DataId, Expr, ExprKind, Ty};
-use super::types::{TyId, TyKind};
+use super::types::{TyId, TyKind, ValType};
 use crate::diag::Diagnostic;
 use crate::span::Span;
 use crate::syntax::ast::BinOp;
@@ -29,6 +29,8 @@ pub enum Worked {
     Pick(bool, Box<Worked>, Box<Worked>),
     Abs(Box<Worked>, Held),
     Convert(Box<Worked>, Held),
+    /// A register of an enum's payload, as the bits its slot holds
+    Slot(Box<Worked>, ValType, ValType),
 }
 
 /// The numbers a result is one of.
@@ -45,7 +47,7 @@ impl Worked {
         match self {
             Worked::Number(_) => {}
             Worked::Address(id, _) => out.push(*id),
-            Worked::Neg(a, _) | Worked::Complement(a, _) | Worked::Abs(a, _) | Worked::Convert(a, _) => a.named(out),
+            Worked::Neg(a, _) | Worked::Complement(a, _) | Worked::Abs(a, _) | Worked::Convert(a, _) | Worked::Slot(a, ..) => a.named(out),
             Worked::Binary(_, a, b, _) | Worked::Pick(_, a, b) => {
                 a.named(out);
                 b.named(out);
@@ -94,6 +96,7 @@ impl Worked {
                 Const::Float(f) => held.float(f.value),
                 other => held.of(int(&other)),
             },
+            Worked::Slot(a, own, slot) => consts::in_slot(&a.number(at), *own, *slot),
         }
     }
 }
@@ -216,7 +219,7 @@ impl<'a> Checker<'a> {
             TyKind::F32 => Some(Held::F32),
             TyKind::F64 => Some(Held::F64),
             TyKind::Bool => Some(Held::Int { bits: 32, signed: false }),
-            _ if self.types().is_address(ty) => Some(Held::Int { bits: 32, signed: false }),
+            _ if self.types().is_address(self.types().there(ty)) => Some(Held::Int { bits: 32, signed: false }),
             _ => self.types().int(ty).map(|(bits, signed)| Held::Int { bits, signed }),
         }
     }

@@ -1,7 +1,9 @@
 //! The types a value can have. A type is interned: two ids are equal exactly
 //! when the types are written alike, names included. A name is the type it
 //! names (reference 2.11), so two types are the same type when they are
-//! equal with every name taken out (`same`, `plain`).
+//! equal with every name taken out (`same`, `plain`). A brand is a name
+//! that is a type of its own (reference 2.13): it is never taken out, and
+//! what it is held in, its size and its layout are its type's (`kind`).
 //!
 //! What a type is made of is known when it is interned, so what is asked of
 //! it (its registers, its size, what it counts) is computed then from its
@@ -14,12 +16,22 @@ use super::consts::LitSet;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TyId(u32);
 
+/// Whether a name makes a type of its own (reference 2.13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Brand {
+    /// The type is the one it names
+    No,
+    /// `type Name = brand T`
+    Declared,
+    /// `[Name]T`: the brand is what indexes the table
+    Table(TyId),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TyKind {
     /// What a refused expression has: it fits wherever it is used, so one
     /// mistake is one error, and it is never shown.
     Error,
-    /// `()`: no value
     Bool,
     /// `bound` is the N of `u32#N`: the values are 0 to N - 1.
     Int {
@@ -36,11 +48,16 @@ pub enum TyKind {
         len: u32,
         elem: TyId,
     },
-    /// `type Name = T`: the type `of`, which a message shows by its name
+    /// `type Name = T`: the type `of`, which a message shows by its name.
+    /// A brand is a type of its own that is held as `of` is.
     Named {
         name: String,
         of: TyId,
+        brand: Brand,
     },
+    /// An enum: its variants in order (reference 2.9). Two enums are one
+    /// type when their variants are written alike.
+    Enum(Vec<Variant>),
     /// The type of a literal that has met no concrete type yet, as a part
     /// of a tuple or an array (`(1, x)` is an `(int(1), u8)`). Alone it is
     /// `hir::Ty::Lit`, and no variable has it.
@@ -71,11 +88,28 @@ pub enum TyKind {
         mutable: bool,
         of: TyId,
     },
+    /// `?*T`, `?[]T`: a pointer or a slice, or none, which is the address 0
+    /// (reference 2.5). It is held and laid out as what it is of, and is
+    /// a kind of its own, so that nothing reads through one that may be
+    /// none.
+    Optional(TyId),
+    /// The type of a `none` that has met no type yet, as a part of a literal
+    /// or the value of a branch: it takes the type of what it is given to,
+    /// or the one the values beside it agree on, and no variable has it.
+    None,
     /// A declared type that is named inside itself, behind a pointer or a
     /// slice: `type Node = (next: *Node)`. It is the type the declaration
     /// names once that is resolved (`Types::close`), and nothing asks what
     /// it holds before.
     Rec(String),
+}
+
+/// A variant of an enum. Its tag is its place among them.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Variant {
+    pub name: String,
+    /// Of a payload variant: the struct of its fields, a `Tuple`
+    pub payload: Option<TyId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -104,6 +138,14 @@ impl std::ops::Deref for Fields {
 impl std::ops::DerefMut for Fields {
     fn deref_mut(&mut self) -> &mut [Field] {
         &mut self.list
+    }
+}
+
+/// No fields: of what is no struct.
+impl Default for &Fields {
+    fn default() -> Self {
+        static NONE: Fields = Fields { list: Vec::new(), aligned: false };
+        &NONE
     }
 }
 
@@ -178,6 +220,17 @@ struct Facts {
     held: u64,
     /// A literal type is among its parts
     literal: bool,
+    /// Whether it holds an enum by value, at any depth
+    enums: bool,
+    /// The brand it is, as it is declared: its own for a brand, and for a
+    /// name what it names
+    brand: Option<TyId>,
+    /// The type a value of it is read as where a brand is compared: the
+    /// type its brand is of, and that one's if it is a brand too
+    unbranded: TyId,
+    /// Every value in it is of a literal type: a tuple or an array
+    /// written out of untyped constants alone
+    untyped: bool,
     /// The address of a literal that is not laid out yet is among its parts
     unlaid: bool,
     /// A declared type that names itself is in it, behind a pointer or a
@@ -185,6 +238,11 @@ struct Facts {
     knotted: bool,
     /// A value of it is an address or a slice, or holds one in a part
     address: bool,
+    /// Of an optional: the pointer or slice it is where it is not none
+    present: Option<TyId>,
+    /// A stand-in that is not resolved yet is in it by value: nothing is
+    /// known of its size
+    open: bool,
 }
 
 /// What is asked of two types (reference 2.10): whether they are one type,
@@ -208,6 +266,14 @@ struct Wide {
 
 /// A struct or tuple of more fields than this has those tables.
 const WIDE: usize = 16;
+
+/// What is asked of an enum at each use of it: the wasm type of each slot
+/// (reference 2.9, Stack Representation), and which variant has a name.
+#[derive(Debug)]
+struct Layout {
+    slots: Vec<ValType>,
+    by_name: HashMap<String, u32>,
+}
 
 /// The type being interned, in what is known of it, until it has its id.
 const SELF: TyId = TyId(u32::MAX);
@@ -242,9 +308,14 @@ pub struct Types {
     ids: HashMap<TyKind, TyId>,
     /// The tables of the structs of many fields, by the struct's own id
     wide: HashMap<TyId, Wide>,
+    /// The layout of each enum, by the enum's own id
+    enums: HashMap<TyId, Layout>,
     /// For the plain form of a declared type that names itself: the name's
     /// own stand-in (`TyKind::Rec`), which a pointer to that form points to
     folded: HashMap<TyId, TyId>,
+    /// The types that are open, in the order they are made: each is of
+    /// types made before it
+    waiting: Vec<TyId>,
 }
 
 impl TyId {
@@ -261,11 +332,20 @@ impl TyId {
     pub const U64: TyId = TyId(10);
     pub const F32: TyId = TyId(11);
     pub const F64: TyId = TyId(12);
+    pub const NONE: TyId = TyId(13);
 }
 
 impl Default for Types {
     fn default() -> Types {
-        let mut types = Types { kinds: Vec::new(), facts: Vec::new(), ids: HashMap::new(), wide: HashMap::new(), folded: HashMap::new() };
+        let mut types = Types {
+            kinds: Vec::new(),
+            facts: Vec::new(),
+            ids: HashMap::new(),
+            wide: HashMap::new(),
+            enums: HashMap::new(),
+            folded: HashMap::new(),
+            waiting: Vec::new(),
+        };
         let int = |bits, signed| TyKind::Int { bits, signed, bound: None };
         // In the order of the constants above
         for kind in [
@@ -282,6 +362,7 @@ impl Default for Types {
             int(64, false),
             TyKind::F32,
             TyKind::F64,
+            TyKind::None,
         ] {
             types.intern(kind);
         }
@@ -297,12 +378,27 @@ impl Types {
         // (what it is made of may be interned first: its plain form, say)
         let mut facts = self.facts_of(&kind, SELF);
         let id = TyId(self.kinds.len() as u32);
-        for of in [&mut facts.bare, &mut facts.plain, &mut facts.unranged] {
+        for of in [&mut facts.bare, &mut facts.plain, &mut facts.unranged, &mut facts.unbranded] {
             if *of == SELF {
                 *of = id;
             }
         }
-        if let TyKind::Tuple(fields) = &kind {
+        if facts.brand == Some(SELF) {
+            facts.brand = Some(id);
+        }
+        if facts.open {
+            self.waiting.push(id);
+        }
+        self.tables(id, &kind, &facts);
+        self.kinds.push(kind.clone());
+        self.facts.push(facts);
+        self.ids.insert(kind, id);
+        id
+    }
+
+    /// What is asked of a struct of many fields and of an enum at each use.
+    fn tables(&mut self, id: TyId, kind: &TyKind, facts: &Facts) {
+        if let TyKind::Tuple(fields) = kind {
             if fields.len() > WIDE {
                 let mut wide = Wide { by_name: HashMap::with_capacity(fields.len()), first: Vec::with_capacity(fields.len()) };
                 let mut registers: u64 = 0;
@@ -316,10 +412,48 @@ impl Types {
                 self.wide.insert(id, wide);
             }
         }
-        self.kinds.push(kind.clone());
-        self.facts.push(facts);
-        self.ids.insert(kind, id);
-        id
+        if let TyKind::Enum(variants) = kind {
+            let layout = self.layout_of(variants, facts.held <= MAX_PARTS);
+            self.enums.insert(id, layout);
+        }
+    }
+
+    /// The slots of an enum (reference 2.9): as many as its longest payload
+    /// has registers, each of the one wasm type the payloads have there, or
+    /// an `i64` where one has an `i64` or an `f64`, or else an `i32`.
+    /// `held`: the enum is small enough to hold by value; one that is not is
+    /// never laid out, and has no slots here.
+    fn layout_of(&self, variants: &[Variant], held: bool) -> Layout {
+        let mut by_name = HashMap::with_capacity(variants.len());
+        for (i, variant) in variants.iter().enumerate() {
+            by_name.entry(variant.name.clone()).or_insert(i as u32);
+        }
+        // For each slot: the type of the first value there, whether a value
+        // of another type is there too, and whether one is 64 bits wide
+        let mut found: Vec<(ValType, bool, bool)> = Vec::new();
+        if held {
+            for payload in variants.iter().filter_map(|v| v.payload) {
+                for (j, ty) in self.val_types(payload).into_iter().enumerate() {
+                    let wide = matches!(ty, ValType::I64 | ValType::F64);
+                    match found.get_mut(j) {
+                        Some((first, mixed, any_wide)) => {
+                            *mixed |= *first != ty;
+                            *any_wide |= wide;
+                        }
+                        None => found.push((ty, false, wide)),
+                    }
+                }
+            }
+        }
+        let slots = found
+            .into_iter()
+            .map(|(first, mixed, wide)| match (mixed, wide) {
+                (false, _) => first,
+                (true, true) => ValType::I64,
+                (true, false) => ValType::I32,
+            })
+            .collect();
+        Layout { slots, by_name }
     }
 
     /// What a type being interned as `id` is, from what its parts are.
@@ -334,9 +468,15 @@ impl Types {
             parts: 1,
             held: 1,
             literal: false,
+            enums: false,
+            brand: None,
+            unbranded: id,
+            untyped: false,
             unlaid: false,
             knotted: false,
             address: false,
+            present: None,
+            open: false,
         };
         match kind {
             TyKind::Error => scalar(0, 0),
@@ -348,32 +488,49 @@ impl Types {
             TyKind::Int { bits, .. } => scalar(1, *bits as u64 / 8),
             TyKind::F32 => scalar(1, 4),
             TyKind::F64 => scalar(1, 8),
-            TyKind::Lit(_) => Facts { literal: true, ..scalar(1, 0) },
-            TyKind::Rec(_) => Facts { knotted: true, ..scalar(0, 0) },
+            TyKind::Lit(_) => Facts { literal: true, untyped: true, ..scalar(1, 0) },
+            TyKind::None => Facts { literal: true, untyped: true, ..scalar(1, 4) },
+            TyKind::Named { name, of, brand: brand @ (Brand::Declared | Brand::Table(_)) } => {
+                let facts = self.facts[of.0 as usize];
+                // A brand keeps its name where names are taken out, and
+                // its range where a variable holds it: it is the brand of
+                // the plain type it is of
+                let plain =
+                    if facts.plain == *of { id } else { self.intern(TyKind::Named { name: name.clone(), of: facts.plain, brand: *brand }) };
+                // (a brand of an optional is there as that brand of what is there)
+                let present = facts.present.map(|of| self.intern(TyKind::Named { name: name.clone(), of, brand: *brand }));
+                Facts { plain, unranged: id, brand: Some(id), unbranded: facts.unbranded, untyped: false, present, ..facts }
+            }
+            TyKind::Rec(_) => Facts { knotted: true, open: true, ..scalar(0, 0) },
             TyKind::Unlaid(of) => {
                 let facts = self.facts[of.0 as usize];
                 let plain = if facts.plain == *of { id } else { self.intern(TyKind::Unlaid(facts.plain)) };
-                Facts { plain, unranged: id, unlaid: true, ..facts }
+                Facts { plain, unranged: id, unbranded: id, unlaid: true, ..facts }
             }
             TyKind::Pointer { mutable, to } => {
                 let (plain, below) = self.pointee(*to);
                 let plain = if plain == *to { id } else { self.intern(TyKind::Pointer { mutable: *mutable, to: plain }) };
-                Facts { plain, registers: 1, size: 4, align: 4, ..below }
+                Facts { plain, ..below }
             }
             TyKind::Many { mutable, to } => {
                 let (plain, below) = self.pointee(*to);
                 let plain = if plain == *to { id } else { self.intern(TyKind::Many { mutable: *mutable, to: plain }) };
-                Facts { plain, registers: 1, size: 4, align: 4, ..below }
+                Facts { plain, ..below }
             }
             TyKind::Terminated { elem } => {
                 let (plain, below) = self.pointee(*elem);
                 let plain = if plain == *elem { id } else { self.intern(TyKind::Terminated { elem: plain }) };
-                Facts { plain, registers: 1, size: 4, align: 4, ..below }
+                Facts { plain, ..below }
             }
             TyKind::Slice { mutable, of } => {
                 let (plain, below) = self.pointee(*of);
                 let plain = if plain == *of { id } else { self.intern(TyKind::Slice { mutable: *mutable, of: plain }) };
-                Facts { plain, registers: 2, size: 8, align: 4, ..below }
+                Facts { plain, registers: 2, size: 8, ..below }
+            }
+            TyKind::Optional(of) => {
+                let facts = self.facts[of.0 as usize];
+                let plain = if facts.plain == *of { id } else { self.intern(TyKind::Optional(facts.plain)) };
+                Facts { bare: id, plain, unranged: id, brand: None, unbranded: id, present: Some(*of), ..facts }
             }
             TyKind::Named { of, .. } => {
                 let facts = self.facts[of.0 as usize];
@@ -381,7 +538,8 @@ impl Types {
                 // a named struct is a type that was written, and keeps the
                 // ranges of its fields)
                 let written = matches!(self.kind(*of), TyKind::Tuple(_));
-                Facts { unranged: if written || facts.unranged == *of { id } else { facts.unranged }, ..facts }
+                let unbranded = if facts.brand.is_some() { facts.unbranded } else { id };
+                Facts { unranged: if written || facts.unranged == *of { id } else { facts.unranged }, unbranded, ..facts }
             }
             TyKind::Array { len, elem } => {
                 let of = self.facts[elem.0 as usize];
@@ -398,26 +556,52 @@ impl Types {
                     parts: of.parts.saturating_add(1),
                     held: of.held.saturating_mul(n.max(1)).saturating_add(1),
                     literal: of.literal,
+                    enums: of.enums,
+                    brand: None,
+                    unbranded: id,
+                    untyped: of.untyped,
                     unlaid: of.unlaid,
                     knotted: of.knotted,
                     address: of.address,
+                    present: None,
+                    open: of.open,
                 }
             }
-            TyKind::Tuple(fields) => {
-                let mut facts = Facts {
-                    bare: id,
-                    plain: id,
-                    unranged: id,
-                    registers: 0,
-                    size: 0,
-                    align: 1,
-                    parts: 1,
-                    held: 1,
-                    literal: false,
-                    unlaid: false,
-                    knotted: false,
-                    address: false,
+            TyKind::Enum(variants) => {
+                // 1 for the enum, 1 for each variant, and what each field
+                // counts: a payload is a struct, which counts 1 and its fields
+                let mut facts = Facts { enums: true, ..scalar(1, 0) };
+                let mut plain = Vec::with_capacity(variants.len());
+                let (mut widest, mut largest) = (0u64, 0u64);
+                // The tag is the smallest unsigned integer that counts the variants
+                let tag = match variants.len() {
+                    0..=256 => 1,
+                    257..=65536 => 2,
+                    _ => 4,
                 };
+                facts.align = tag as u8;
+                for variant in variants {
+                    let of = variant.payload.map(|payload| self.facts[payload.0 as usize]);
+                    widest = widest.max(of.map_or(0, |of| of.registers));
+                    largest = largest.max(of.map_or(0, |of| of.size));
+                    facts.align = facts.align.max(of.map_or(1, |of| of.align));
+                    facts.parts = facts.parts.saturating_add(of.map_or(1, |of| of.parts));
+                    facts.held = facts.held.saturating_add(of.map_or(1, |of| of.held));
+                    facts.knotted |= of.is_some_and(|of| of.knotted);
+                    facts.address |= of.is_some_and(|of| of.address);
+                    facts.open |= of.is_some_and(|of| of.open);
+                    plain.push(Variant { name: variant.name.clone(), payload: of.map(|of| of.plain) });
+                }
+                facts.registers = widest.saturating_add(1);
+                facts.size = largest.saturating_add(tag);
+                if plain != *variants {
+                    facts.plain = self.intern(TyKind::Enum(plain));
+                }
+                facts
+            }
+            TyKind::Tuple(fields) => {
+                // (`()` is a tuple of no parts, none of them typed)
+                let mut facts = Facts { align: 1, untyped: true, ..scalar(0, 0) };
                 for field in fields.iter() {
                     let of = self.facts[field.ty.0 as usize];
                     facts.registers = facts.registers.saturating_add(of.registers);
@@ -426,9 +610,12 @@ impl Types {
                     facts.parts = facts.parts.saturating_add(of.parts);
                     facts.held = facts.held.saturating_add(of.held);
                     facts.literal |= of.literal;
+                    facts.enums |= of.enums;
+                    facts.untyped &= of.untyped;
                     facts.unlaid |= of.unlaid;
                     facts.knotted |= of.knotted;
                     facts.address |= of.address;
+                    facts.open |= of.open;
                 }
                 // (each element of an array of it is aligned too)
                 facts.size = fields.next(facts.size, facts.align);
@@ -453,7 +640,28 @@ impl Types {
     fn pointee(&self, to: TyId) -> (TyId, Facts) {
         let of = self.facts[to.0 as usize];
         let parts = of.parts.saturating_add(1);
-        let address = Facts { bare: SELF, unranged: SELF, parts, held: parts, address: true, ..of };
+        // (only what a count, a literal type and a stand-in say goes through
+        // an address)
+        let address = Facts {
+            bare: SELF,
+            plain: SELF,
+            unranged: SELF,
+            unbranded: SELF,
+            registers: 1,
+            size: 4,
+            align: 4,
+            parts,
+            held: parts,
+            literal: of.literal,
+            unlaid: false,
+            knotted: of.knotted,
+            address: true,
+            enums: false,
+            brand: None,
+            untyped: false,
+            present: None,
+            open: false,
+        };
         (self.folded.get(&of.plain).copied().unwrap_or(of.plain), address)
     }
 
@@ -464,37 +672,62 @@ impl Types {
     }
 
     /// The declaration that names itself is resolved: its stand-in is the
-    /// type from here on.
+    /// type from here on, and what holds it by value is known now.
     pub fn close(&mut self, rec: TyId, named: TyId) {
         let of = self.facts[named.0 as usize];
         self.folded.insert(of.plain, rec);
         // (its plain form stays itself: that is what stops the type)
         self.facts[rec.0 as usize] = Facts { plain: rec, unranged: rec, knotted: true, ..of };
+        for id in std::mem::take(&mut self.waiting) {
+            if id == rec {
+                continue;
+            }
+            let kind = self.kinds[id.0 as usize].clone();
+            let facts = self.facts_of(&kind, id);
+            self.tables(id, &kind, &facts);
+            self.facts[id.0 as usize] = facts;
+            if facts.open {
+                self.waiting.push(id);
+            }
+        }
     }
 
     /// Whether the type is a stand-in that is not resolved yet, or holds
     /// one by value: nothing is known of its size.
     pub fn open(&self, ty: TyId) -> bool {
-        let mut todo = vec![ty];
-        while let Some(ty) = todo.pop() {
-            match self.written(ty) {
-                TyKind::Rec(_) => {
-                    if self.facts[ty.0 as usize].bare == ty {
-                        return true;
-                    }
-                }
-                TyKind::Tuple(fields) => todo.extend(fields.iter().map(|f| f.ty)),
-                TyKind::Array { elem, .. } => todo.push(*elem),
-                TyKind::Named { of, .. } => todo.push(*of),
-                _ => {}
-            }
-        }
-        false
+        self.facts[ty.0 as usize].open
     }
 
     /// What the type is, a name being the type it names.
     pub fn kind(&self, ty: TyId) -> &TyKind {
         &self.kinds[self.facts[ty.0 as usize].bare.0 as usize]
+    }
+
+    /// What a value of the type is held and laid out as: an optional as
+    /// the pointer or slice it is of.
+    pub fn held(&self, ty: TyId) -> &TyKind {
+        self.kind(self.there(ty))
+    }
+
+    /// Of an optional: the pointer or slice it is where it is not none.
+    pub fn present(&self, ty: TyId) -> Option<TyId> {
+        self.facts[ty.0 as usize].present
+    }
+
+    /// What a value of the type is where it is there: of an optional the
+    /// pointer or slice, and of any other type the type.
+    pub fn there(&self, ty: TyId) -> TyId {
+        self.present(ty).unwrap_or(ty)
+    }
+
+    /// `?T` of a pointer or a slice, a name for one taken off: with a
+    /// brand it is the optional of that brand. An optional is its own.
+    pub fn optional(&mut self, of: TyId) -> TyId {
+        if self.present(of).is_some() {
+            return of;
+        }
+        let of = self.brand(of).unwrap_or(self.bare(of));
+        self.intern(TyKind::Optional(of))
     }
 
     /// The type as it is written: a name is a name.
@@ -552,7 +785,7 @@ impl Types {
 
     /// The rule for two types that are not written alike: false, or what
     /// it asks of their parts. The rows of reference 2.10, Every Implicit
-    /// Conversion, are the arms of `Widens`: an optional's are not here.
+    /// Conversion, are the arms of `Widens`.
     fn rule(&self, asked: Asked, from: TyId, to: TyId, todo: &mut Vec<(Asked, TyId, TyId)>) -> bool {
         use TyKind::*;
         let mut ask = |asked: Asked, from: TyId, to: TyId| {
@@ -563,6 +796,22 @@ impl Types {
         // type it is read as, so it is that type; what is only read may be
         // any type that is read alike
         let target = |writes: bool| if writes { Asked::Same } else { Asked::Reads };
+        // What is there is a value of its optional, with the same bits, and
+        // converts on the way as it does alone; an optional that may be none
+        // is no value of anything plain (reference 2.5)
+        let there = self.present(from);
+        if let Some(to) = self.present(to) {
+            return (there.is_some() || asked != Asked::Same) && ask(asked, there.unwrap_or(from), to);
+        }
+        if there.is_some() {
+            return false;
+        }
+        // A brand is a value of its own brand alone, and nothing else is one
+        // of it: two types of one brand are written alike
+        // (and two tables of one brand convert as what they are)
+        if (self.brand(from).is_some() || self.brand(to).is_some()) && !self.same_brand(from, to) {
+            return false;
+        }
         match (asked, self.kind(from), self.kind(to)) {
             // One type, written apart: only types that name themselves
             (Asked::Same, Pointer { mutable: fm, to: ft }, Pointer { mutable: tm, to: tt })
@@ -572,6 +821,13 @@ impl Types {
             (Asked::Same, Array { len: fl, elem: fe }, Array { len: tl, elem: te }) => fl == tl && ask(Asked::Same, *fe, *te),
             (Asked::Same, Tuple(fs), Tuple(ts)) => {
                 fs.laid_as(ts) && fs.iter().zip(ts.iter()).all(|(f, t)| f.name == t.name && ask(Asked::Same, f.ty, t.ty))
+            }
+            (Asked::Same, Enum(fs), Enum(ts)) => {
+                let payload = |ask: &mut dyn FnMut(Asked, TyId, TyId) -> bool, f: Option<TyId>, t: Option<TyId>| match (f, t) {
+                    (Some(f), Some(t)) => ask(Asked::Same, f, t),
+                    (f, t) => f == t,
+                };
+                fs.len() == ts.len() && fs.iter().zip(ts).all(|(f, t)| f.name == t.name && payload(&mut ask, f.payload, t.payload))
             }
             (Asked::Same, ..) => false,
 
@@ -614,7 +870,7 @@ impl Types {
             // does: a number, a pointer, a tuple or a fixed array, and a
             // slice stays the slice it is
             (Asked::Widens, Pointer { mutable: fm, to: ft }, Pointer { mutable: tm, to: tt }) => {
-                let slice = matches!(self.kind(*ft), Slice { .. });
+                let slice = matches!(self.held(*ft), Slice { .. });
                 (*fm || !*tm) && ask(target(*tm || slice), *ft, *tt)
             }
             // `[]mut T` to `[]T`, and to `[]U`, which only reads, where
@@ -696,7 +952,17 @@ impl Types {
 
     /// Whether the type is an address, or a slice, which holds one.
     pub fn is_pointer(&self, ty: TyId) -> bool {
-        self.is_address(ty) || matches!(self.kind(ty), TyKind::Slice { .. })
+        self.is_address(ty) || self.is_slice(ty)
+    }
+
+    pub fn is_slice(&self, ty: TyId) -> bool {
+        matches!(self.kind(ty), TyKind::Slice { .. })
+    }
+
+    /// Whether a place of the type takes an address or a slice: it is one,
+    /// or an optional of one.
+    pub fn takes_pointer(&self, ty: TyId) -> bool {
+        self.is_pointer(self.there(ty))
     }
 
     /// The pointer or slice type that writes nothing: `*T` of a `*mut T`.
@@ -731,6 +997,9 @@ impl Types {
                 TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } => return true,
                 TyKind::Tuple(fields) => todo.extend(fields.iter().map(|f| f.ty)),
                 TyKind::Array { elem, .. } => todo.push(*elem),
+                TyKind::Enum(variants) if variants.iter().all(|v| v.payload.is_some_and(|payload| self.needs_address(payload))) => {
+                    return true;
+                }
                 _ => {}
             }
         }
@@ -742,14 +1011,6 @@ impl Types {
     /// other. Where it is `written` too, the two are one type.
     pub fn reads_as(&self, from: TyId, to: TyId, written: bool) -> bool {
         self.holds(if written { Asked::Same } else { Asked::Reads }, from, to)
-    }
-
-    /// Whether a pointer or a slice writes what it points to.
-    pub fn writes(&self, ty: TyId) -> bool {
-        matches!(
-            self.kind(ty),
-            TyKind::Pointer { mutable: true, .. } | TyKind::Many { mutable: true, .. } | TyKind::Slice { mutable: true, .. }
-        )
     }
 
     pub fn is_array(&self, ty: TyId) -> bool {
@@ -769,10 +1030,23 @@ impl Types {
                 TyKind::Bool => return true,
                 TyKind::Array { elem, .. } => todo.push(*elem),
                 TyKind::Tuple(fields) => todo.extend(fields.iter().take(64).map(|f| f.ty)),
+                TyKind::Enum(variants) => todo.extend(variants.iter().take(64).filter_map(|variant| variant.payload)),
                 _ => {}
             }
         }
         false
+    }
+
+    /// The first enum that a value of the type holds, by its name.
+    pub fn enum_in(&self, ty: TyId) -> Option<TyId> {
+        if !self.holds_enum(ty) {
+            return None;
+        }
+        match self.kind(ty) {
+            TyKind::Array { elem, .. } => self.enum_in(*elem),
+            TyKind::Tuple(fields) => fields.iter().find_map(|field| self.enum_in(field.ty)),
+            _ => Some(ty),
+        }
     }
 
     /// What the bytes of a string fill nothing of in a struct: an address,
@@ -813,7 +1087,7 @@ impl Types {
             if seen > 64 {
                 return false;
             }
-            match self.kind(ty) {
+            match self.held(ty) {
                 TyKind::Slice { .. } => return true,
                 TyKind::Pointer { to, .. } | TyKind::Many { to, .. } | TyKind::Terminated { elem: to } => todo.push(*to),
                 TyKind::Array { elem, .. } => todo.push(*elem),
@@ -823,18 +1097,19 @@ impl Types {
         false
     }
 
-    /// Whether what a pointer or a slice reaches is written through it.
+    /// Whether what a pointer or a slice reaches is written through it,
+    /// or through what an optional is of.
     pub fn writable(&self, ty: TyId) -> bool {
         matches!(
-            self.kind(ty),
+            self.held(ty),
             TyKind::Pointer { mutable: true, .. } | TyKind::Many { mutable: true, .. } | TyKind::Slice { mutable: true, .. }
         )
     }
 
     /// The elements a sequence in memory has: of a `*[N]T`, a `[]T`, a
-    /// `[*]T` or a `*[!]T`, the `T`.
+    /// `[*]T` or a `*[!]T`, the `T`, and so of an optional of one.
     pub fn element(&self, ty: TyId) -> Option<TyId> {
-        match self.kind(ty) {
+        match self.held(ty) {
             TyKind::Pointer { to, .. } => match self.kind(*to) {
                 TyKind::Array { elem, .. } => Some(*elem),
                 _ => None,
@@ -846,9 +1121,9 @@ impl Types {
         }
     }
 
-    /// Of a `*[N]T`: N.
+    /// Of a `*[N]T`, or an optional of one: N.
     pub fn pointed_len(&self, ty: TyId) -> Option<u32> {
-        match self.kind(ty) {
+        match self.held(ty) {
             TyKind::Pointer { to, .. } => match self.kind(*to) {
                 TyKind::Array { len, .. } => Some(*len),
                 _ => None,
@@ -860,7 +1135,7 @@ impl Types {
     /// Where field or element `index` of a value of the type starts in
     /// memory, in bytes from the value's start.
     pub fn offset_of(&self, ty: TyId, index: usize) -> u64 {
-        match self.kind(ty) {
+        match self.held(ty) {
             TyKind::Tuple(fields) => self.offsets(fields).nth(index).unwrap_or(0),
             TyKind::Array { elem, .. } => self.size(*elem).saturating_mul(index as u64),
             // (a slice is its address, then its length)
@@ -925,13 +1200,14 @@ impl Types {
         true
     }
 
-    /// Each register of a value of the type as it lies in memory, in the
-    /// order of the registers: where it starts, and the scalar it is.
-    pub fn layout(&self, ty: TyId) -> Vec<(u64, TyId)> {
+    /// The parts of a value of the type that are no struct, tuple or array,
+    /// in the order of their registers: where each starts in memory, and
+    /// what it is.
+    pub fn leaves(&self, ty: TyId) -> Vec<(u64, TyId)> {
         let mut out = Vec::new();
         let mut todo: Vec<(TyId, u64)> = vec![(ty, 0)];
         while let Some((ty, at)) = todo.pop() {
-            match self.kind(ty) {
+            match self.held(ty) {
                 TyKind::Tuple(fields) => {
                     let start = todo.len();
                     todo.extend(self.offsets(fields).zip(fields.iter()).map(|(offset, field)| (field.ty, at + offset)));
@@ -943,11 +1219,20 @@ impl Types {
                         todo.extend((0..*len as u64).rev().map(|i| (*elem, at + i * each)));
                     }
                 }
-                TyKind::Slice { .. } => {
-                    out.push((at, TyId::U32));
-                    out.push((at + 4, TyId::U32));
-                }
                 TyKind::Error => {}
+                _ => out.push((at, ty)),
+            }
+        }
+        out
+    }
+
+    /// The same with the two numbers that a slice is: each register of a
+    /// value that holds no enum, where it starts, and the scalar it is.
+    pub fn layout(&self, ty: TyId) -> Vec<(u64, TyId)> {
+        let mut out = Vec::new();
+        for (at, ty) in self.leaves(ty) {
+            match self.held(ty) {
+                TyKind::Slice { .. } => out.extend([(at, TyId::U32), (at + 4, TyId::U32)]),
                 _ => out.push((at, ty)),
             }
         }
@@ -968,10 +1253,165 @@ impl Types {
         self.intern(TyKind::Array { len, elem })
     }
     pub fn named(&mut self, name: &str, of: TyId) -> TyId {
-        self.intern(TyKind::Named { name: name.to_string(), of })
+        self.intern(TyKind::Named { name: name.to_string(), of, brand: Brand::No })
+    }
+    /// `type Name = brand T`: a type of its own, held as `of` is.
+    pub fn branded(&mut self, name: &str, of: TyId) -> TyId {
+        self.intern(TyKind::Named { name: name.to_string(), of, brand: Brand::Declared })
+    }
+    /// `[Name]T`, the table that the brand `index` indexes: a brand too, of
+    /// the slice or the array `of`.
+    pub fn table(&mut self, name: &str, of: TyId, index: TyId) -> TyId {
+        self.intern(TyKind::Named { name: name.to_string(), of, brand: Brand::Table(index) })
+    }
+
+    /// Whether two types are of one brand, or neither is of any. Two
+    /// tables that claim one brand are: whether the elements of one are
+    /// those of the other is asked as of any slice or array.
+    pub fn same_brand(&self, a: TyId, b: TyId) -> bool {
+        let brand = |ty: TyId| {
+            self.brand(ty).map(|brand| match self.written(brand) {
+                TyKind::Named { brand: Brand::Table(index), .. } => (true, self.plain(*index)),
+                _ => (false, self.plain(brand)),
+            })
+        };
+        brand(a) == brand(b)
+    }
+
+    /// The table a type is, or an address of, and the brand that indexes it.
+    pub fn table_of(&self, ty: TyId) -> Option<(TyId, TyId)> {
+        let table = |ty: TyId| match self.written(self.brand(ty)?) {
+            TyKind::Named { brand: Brand::Table(index), .. } => Some((ty, *index)),
+            _ => None,
+        };
+        table(ty).or_else(|| match self.kind(ty) {
+            TyKind::Pointer { to, .. } => table(*to),
+            _ => None,
+        })
+    }
+
+    /// The brand a type is, as it is declared: a name for a brand is the
+    /// brand. None for a type that is no brand.
+    pub fn brand(&self, ty: TyId) -> Option<TyId> {
+        self.facts[ty.0 as usize].brand
+    }
+
+    /// Whether a value of the type is of a brand, or is a struct or an
+    /// array with one in it.
+    pub fn holds_brand(&self, ty: TyId) -> bool {
+        self.brand(ty).is_some()
+            || match self.kind(ty) {
+                TyKind::Tuple(fields) => fields.iter().any(|field| self.holds_brand(field.ty)),
+                TyKind::Array { elem, .. } => self.holds_brand(*elem),
+                _ => false,
+            }
+    }
+
+    /// The type a brand is a brand of, as its declaration writes it.
+    pub fn brand_of(&self, ty: TyId) -> Option<TyId> {
+        match self.written(self.brand(ty)?) {
+            TyKind::Named { of, .. } => Some(*of),
+            _ => None,
+        }
+    }
+
+    /// The type a value of a brand is read as where it is compared: the
+    /// type the brand is of, and that one's if it is a brand too. A type
+    /// that is no brand is read as it is.
+    pub fn unbranded(&self, ty: TyId) -> TyId {
+        self.facts[ty.0 as usize].unbranded
+    }
+
+    /// Whether every value in a value of the type is of a literal type:
+    /// it is written out of untyped constants alone.
+    pub fn untyped(&self, ty: TyId) -> bool {
+        self.facts[ty.0 as usize].untyped
     }
     pub fn lit(&mut self, set: LitSet) -> TyId {
         self.intern(TyKind::Lit(set))
+    }
+    pub fn enumeration(&mut self, variants: Vec<Variant>) -> TyId {
+        self.intern(TyKind::Enum(variants))
+    }
+
+    /// Whether a value of the type holds an enum, at any depth: such a
+    /// value is held whole in registers wherever it is used.
+    pub fn holds_enum(&self, ty: TyId) -> bool {
+        self.facts[ty.0 as usize].enums
+    }
+
+    /// Whether an assignment of a value of the type may be left with some
+    /// of its parts set and others not, where one of them leaves the
+    /// statement: a value of several registers, but for an enum, which is
+    /// always one of its variants (reference 4.5).
+    pub fn set_by_parts(&self, ty: TyId) -> bool {
+        self.count(ty) > 1 && self.variants(ty).is_none()
+    }
+
+    /// The variants of an enum.
+    pub fn variants(&self, ty: TyId) -> Option<&[Variant]> {
+        match self.kind(ty) {
+            TyKind::Enum(variants) => Some(variants),
+            _ => None,
+        }
+    }
+
+    /// The variant of an enum that has the name: the first of them.
+    pub fn variant_named(&self, ty: TyId, name: &str) -> Option<usize> {
+        self.enums.get(&self.bare(ty))?.by_name.get(name).map(|&index| index as usize)
+    }
+
+    /// Whether an enum's every variant is a unit variant: such enums are
+    /// compared with `==`.
+    pub fn unit_variants(&self, ty: TyId) -> bool {
+        self.variants(ty).is_some_and(|variants| variants.iter().all(|v| v.payload.is_none()))
+    }
+
+    /// What the tag of an enum is in memory: the smallest unsigned integer
+    /// that counts the variants.
+    pub fn tag(&self, ty: TyId) -> TyId {
+        match self.variants(ty).map_or(0, <[Variant]>::len) {
+            0..=256 => TyId::U8,
+            257..=65536 => TyId::U16,
+            _ => TyId::U32,
+        }
+    }
+
+    /// The wasm type of each slot of an enum, in order: its registers after
+    /// the tag.
+    pub fn slots(&self, ty: TyId) -> &[ValType] {
+        self.enums.get(&self.bare(ty)).map_or(&[], |layout| &layout.slots)
+    }
+
+    /// Which registers of a value of the enum are field `field` of its
+    /// variant `variant`: the first, and how many.
+    pub fn payload_field(&self, ty: TyId, variant: usize, field: usize) -> (u32, u32) {
+        match self.variants(ty).and_then(|variants| variants[variant].payload) {
+            Some(payload) => {
+                let (first, count) = self.field_registers(payload, field);
+                (first + 1, count)
+            }
+            None => (0, 0),
+        }
+    }
+
+    /// The registers of one field of a variant's payload: for each, the
+    /// wasm type its value has by itself and the type of its slot.
+    pub fn field_slots(&self, ty: TyId, variant: usize, field: usize) -> Vec<(ValType, ValType)> {
+        let payload = self.variants(ty).and_then(|variants| variants[variant].payload);
+        let Some(of) = payload.and_then(|payload| self.fields(payload)).map(|fields| fields[field].ty) else { return Vec::new() };
+        // (the payload's first register is the enum's second, after the tag)
+        let first = self.payload_field(ty, variant, field).0 as usize - 1;
+        self.val_types(of).into_iter().zip(self.slots(ty)[first..].iter().copied()).collect()
+    }
+
+    /// The registers of a variant's payload, in order: for each, the wasm
+    /// type its value has by itself and the type of the slot it is held
+    /// in. The payload's first register is the enum's second, after the tag.
+    pub fn variant_registers(&self, ty: TyId, variant: usize) -> Vec<(ValType, ValType)> {
+        let payload = self.variants(ty).and_then(|variants| variants[variant].payload);
+        let own = payload.map_or(Vec::new(), |payload| self.val_types(payload));
+        own.into_iter().zip(self.slots(ty).iter().copied()).collect()
     }
 
     /// The fields of a tuple or a struct.
@@ -999,9 +1439,9 @@ impl Types {
             TyKind::Array { elem, .. } => self.has_c_layout(*elem),
             TyKind::Tuple(fields) => fields.aligned,
             TyKind::Bool | TyKind::Int { .. } | TyKind::F32 | TyKind::F64 => self.size(ty) <= 8,
-            TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } | TyKind::Slice { .. } => true,
+            TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } | TyKind::Slice { .. } | TyKind::Optional(_) => true,
             // (one that names itself is behind an address)
-            TyKind::Error | TyKind::Named { .. } | TyKind::Lit(_) | TyKind::Unlaid(_) | TyKind::Rec(_) => false,
+            _ => false,
         }
     }
 
@@ -1057,7 +1497,7 @@ impl Types {
     /// Which registers of a value of the type are field `index` of it:
     /// the first, and how many.
     pub fn field_registers(&self, ty: TyId, index: usize) -> (u32, u32) {
-        match self.kind(ty) {
+        match self.held(ty) {
             TyKind::Tuple(fields) => {
                 let first = match self.wide.get(&self.facts[ty.0 as usize].bare) {
                     Some(wide) => wide.first[index],
@@ -1084,7 +1524,7 @@ impl Types {
         let mut todo: Vec<(TyId, String, bool)> = vec![(ty, String::new(), false)];
         while let Some((ty, prefix, part)) = todo.pop() {
             let named = |inner: String| if part { format!("{prefix}_{inner}") } else { inner };
-            match self.kind(ty) {
+            match self.held(ty) {
                 TyKind::Tuple(fields) => {
                     for (i, field) in fields.iter().enumerate().rev() {
                         let name = field.name.clone().unwrap_or_else(|| i.to_string());
@@ -1095,6 +1535,11 @@ impl Types {
                     for i in (0..*len).rev() {
                         todo.push((*elem, named(i.to_string()), true));
                     }
+                }
+                // (an enum of one register is named as a number is)
+                TyKind::Enum(_) if self.count(ty) > 1 => {
+                    out.push((named("tag".to_string()), ValType::I32));
+                    out.extend(self.slots(ty).iter().enumerate().map(|(j, slot)| (named(j.to_string()), *slot)));
                 }
                 TyKind::Slice { .. } => {
                     out.push((named("ptr".to_string()), ValType::I32));
@@ -1128,12 +1573,17 @@ impl Types {
         let mut out = Vec::new();
         let mut todo = vec![ty];
         while let Some(ty) = todo.pop() {
-            match self.kind(ty) {
+            match self.held(ty) {
                 TyKind::Tuple(fields) => todo.extend(fields.iter().rev().map(|f| f.ty)),
                 TyKind::Array { len, elem } => {
                     if self.count(*elem) > 0 {
                         todo.extend((0..*len).map(|_| *elem));
                     }
+                }
+                // The tag, then the slots
+                TyKind::Enum(_) => {
+                    out.push(ValType::I32);
+                    out.extend(self.slots(ty));
                 }
                 TyKind::Slice { .. } => out.extend([ValType::I32, ValType::I32]),
                 _ => out.extend(self.val_type(ty)),
@@ -1191,8 +1641,13 @@ impl Types {
         self.facts[ty.0 as usize].unranged
     }
 
-    /// `base#bound`, or the base where the bound is all of it.
+    /// `base#bound`, or the base where the bound is all of it. A brand is
+    /// its own type whatever is known of a value of it: it has the range
+    /// its declaration writes.
     pub fn ranged(&mut self, base: TyId, bound: u64) -> TyId {
+        if self.brand(base).is_some() {
+            return base;
+        }
         match *self.kind(base) {
             TyKind::Int { bits, signed: false, .. } => {
                 let all = bits < 64 && bound >= 1u64 << bits;
@@ -1228,7 +1683,7 @@ impl Types {
     /// Whether the address of what is laid out as `laid` is, as it is, one
     /// of the type `ty`: a pointer to it, or to the elements of an array.
     pub fn laid_for(&self, laid: TyId, ty: TyId) -> bool {
-        match *self.kind(ty) {
+        match *self.held(ty) {
             TyKind::Pointer { mutable, to } => self.reads_as(laid, to, mutable),
             TyKind::Many { mutable, to: of } | TyKind::Slice { mutable, of } => {
                 matches!(*self.kind(laid), TyKind::Array { elem, .. } if self.reads_as(elem, of, mutable))
@@ -1238,9 +1693,18 @@ impl Types {
     }
 
     /// Of a `*[N]T` given for a slice: N. A slice that only reads may read
-    /// each element as a type it is read as.
+    /// each element as a type it is read as. An optional of one is given
+    /// for an optional of the other: none stays none, as its address is 0.
     pub fn slices(&self, from: TyId, to: TyId) -> Option<u32> {
-        match (self.kind(from), self.kind(to)) {
+        let from = match (self.present(from), self.present(to)) {
+            (Some(_), None) => return None,
+            (of, _) => of.unwrap_or(from),
+        };
+        // (a brand of a slice is made of one with `as`)
+        if self.brand(self.there(to)).is_some() {
+            return None;
+        }
+        match (self.kind(from), self.held(to)) {
             (TyKind::Pointer { mutable: fm, to: ft }, TyKind::Slice { mutable: tm, of }) => match self.kind(*ft) {
                 TyKind::Array { len, elem } if (*fm || !*tm) && self.reads_as(*elem, *of, *tm) => Some(*len),
                 _ => None,
@@ -1250,7 +1714,7 @@ impl Types {
     }
 
     pub fn val_type(&self, ty: TyId) -> Option<ValType> {
-        Some(match self.kind(ty) {
+        Some(match self.held(ty) {
             TyKind::Bool => ValType::I32,
             TyKind::Int { bits, .. } => {
                 if *bits <= 32 {
@@ -1261,6 +1725,8 @@ impl Types {
             }
             TyKind::F32 => ValType::F32,
             TyKind::F64 => ValType::F64,
+            // An enum that is its tag alone
+            TyKind::Enum(_) if self.count(ty) == 1 => ValType::I32,
             TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } => ValType::I32,
             _ => return None,
         })
@@ -1285,6 +1751,7 @@ impl Types {
             };
             match self.written(ty) {
                 TyKind::Error => out.push('?'),
+                TyKind::None => out.push_str("none"),
                 TyKind::Bool => out.push_str("bool"),
                 TyKind::F32 => out.push_str("f32"),
                 TyKind::F64 => out.push_str("f64"),
@@ -1313,9 +1780,23 @@ impl Types {
                     out.push_str(if *mutable { "[]mut " } else { "[]" });
                     todo.push(Piece::Type(*of));
                 }
+                TyKind::Optional(of) => {
+                    out.push('?');
+                    todo.push(Piece::Type(*of));
+                }
                 TyKind::Array { len, elem } => {
                     out.push_str(&format!("[{len}]"));
                     todo.push(Piece::Type(*elem));
+                }
+                TyKind::Enum(variants) => {
+                    out.push_str("enum { ");
+                    todo.push(Piece::Text(" }".into()));
+                    for (i, variant) in variants.iter().enumerate().rev() {
+                        if let Some(payload) = variant.payload {
+                            todo.push(Piece::Type(payload));
+                        }
+                        todo.push(Piece::Text(if i > 0 { format!(", {}", variant.name) } else { variant.name.clone() }));
+                    }
                 }
                 TyKind::Tuple(fields) => {
                     out.push_str(if fields.aligned { "extern (" } else { "(" });

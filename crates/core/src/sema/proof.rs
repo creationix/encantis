@@ -226,9 +226,16 @@ impl<'a> Checker<'a> {
     /// is said here, on the path that reads it, and of no other path that
     /// has the value. And one read from a register has the range that a
     /// comparison or a `let` gave what the register holds (reference,
-    /// Ranged Integers: Narrowing).
+    /// Ranged Integers: Narrowing), and an optional that a comparison said
+    /// is there is what it is of (reference 2.5).
     pub(super) fn narrowed(&mut self, mut value: Expr) -> Expr {
         let Ty::Is(ty) = value.ty else { return value };
+        if let Some(there) = self.types().present(ty) {
+            if self.is_there(&value) {
+                value.ty = Ty::Is(there);
+            }
+            return value;
+        }
         if self.width(ty).is_none() {
             return value;
         }
@@ -673,7 +680,7 @@ impl<'a> Checker<'a> {
             return;
         }
         match &value.kind {
-            ExprKind::Tuple { parts, order: None, literal: Some(_) } if matches!(self.types().kind(ty), TyKind::Tuple(fields) if fields.len() == parts.len()) => {
+            ExprKind::Tuple { parts, order: None, literal: Some(_), .. } if matches!(self.types().kind(ty), TyKind::Tuple(fields) if fields.len() == parts.len()) => {
                 for part in parts {
                     self.part_most(part, false, out);
                 }
@@ -771,11 +778,17 @@ impl<'a> Checker<'a> {
             };
             return out.push((holds, most));
         }
-        // A variable or a part of one: what its registers held
+        // A variable or a part of one: what its registers held. An optional
+        // in it is one in the copy too, of which nothing is known: a
+        // comparison with none is of the variable it names (reference 2.5)
         if let Some(values) = self.values_read(value) {
             let values: Vec<Option<Value>> = values.collect();
             let most = self.registers_most(given.unwrap_or(ty), count);
-            return out.extend(values.into_iter().zip(most).map(|(held, most)| (held.unwrap_or_else(|| self.make()), most)));
+            let optional: Vec<bool> = self.optional_registers(ty).collect();
+            return out.extend(values.into_iter().zip(optional).zip(most).map(|((held, optional), most)| {
+                let held = held.filter(|_| !optional);
+                (held.unwrap_or_else(|| self.make()), most)
+            }));
         }
         match &value.kind {
             ExprKind::Tuple { parts, order, .. } if matches!(self.types().kind(ty), TyKind::Tuple(_) | TyKind::Array { .. }) => {
@@ -825,13 +838,18 @@ impl<'a> Checker<'a> {
                     return out.extend(most.into_iter().map(|most| (self.make(), most)));
                 };
                 let mut most = most.into_iter();
-                for (at, part) in self.types().layout(ty) {
-                    let known = self.word(part).then(|| u32::try_from(at).ok()).flatten();
-                    let held = known.and_then(|at| place.add(&Sum::number(at), 1)).map(|at| {
-                        let base = self.types().base(part);
-                        self.read_at(&at, base, memory)
-                    });
-                    for most in most.by_ref().take(self.types().count(part) as usize) {
+                for (at, part) in self.types().leaves(ty) {
+                    // (an optional is another at each read, as in a copy, and
+                    // a slice is two numbers)
+                    let number = match self.types().held(part) {
+                        _ if self.types().present(part).is_some() => None,
+                        TyKind::Slice { .. } => Some(TyId::U32),
+                        _ => self.word(part).then(|| self.types().base(part)),
+                    };
+                    let count = self.types().count(part) as usize;
+                    for (i, most) in (0..).zip(most.by_ref().take(count)) {
+                        let at = u32::try_from(at + 4 * i).ok().and_then(|at| place.add(&Sum::number(at), 1));
+                        let held = number.zip(at).map(|(number, at)| self.read_at(&at, number, memory));
                         out.push((held.unwrap_or_else(|| self.make()), most));
                     }
                 }
@@ -868,11 +886,11 @@ impl<'a> Checker<'a> {
                 }
                 self.with_most(ty, &mut most.into_iter())
             }
-            ExprKind::Repeat(element, n) => {
+            ExprKind::Repeat(element, n, _) => {
                 let elem = self.with_ranges(element);
                 self.program.types.array(*n, elem)
             }
-            ExprKind::Tuple { parts, order: None, literal: Some(_) } => match self.types().kind(ty) {
+            ExprKind::Tuple { parts, order: None, literal: Some(_), .. } => match self.types().kind(ty) {
                 TyKind::Tuple(fields) if fields.len() == parts.len() => {
                     let (fields, mut parts) = (fields.clone(), parts.iter());
                     let fields = fields.with(|field| parts.next().map_or(field.ty, |part| self.with_ranges(part)));
@@ -940,6 +958,12 @@ impl<'a> Checker<'a> {
                 ty
             }
         }
+    }
+
+    /// Whether each register of a value of a type is one of an optional.
+    fn optional_registers(&self, ty: TyId) -> impl Iterator<Item = bool> + '_ {
+        let types = self.types();
+        types.leaves(ty).into_iter().flat_map(|(_, part)| std::iter::repeat_n(types.present(part).is_some(), types.count(part) as usize))
     }
 
     /// The most that each of the `count` registers of a value of a type

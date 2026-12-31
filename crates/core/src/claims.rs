@@ -22,10 +22,17 @@
 //! - the length of a view is tested against the bytes it is of, and what
 //!   `cstr` counts against the elements there;
 //! - a number the compiler has for something that runs is tested to be it;
+//! - an optional that is read as what it is of is tested not to be none;
+//! - a field that is read out of an enum is tested to be of the variant
+//!   that its tag says, and a branch that is taken with no test, as the
+//!   last one of a chain that names every variant, to be the one;
 //! - the address of data is of the type the data is laid out as, wherever
 //!   the program or other data names it, and what is stored into a literal
 //!   lies inside it. No number that runs is needed to see that, so it is
 //!   seen here, and what is false is said where the address is used.
+//!
+//! What the program tests by itself claims nothing: an index or a range
+//! that an `if let` or a `??` tests, an optional that one of them binds.
 //!
 //! A value made of parts (a literal, an `if`) is of its type where its parts
 //! are of theirs, so only the parts are tested, and what a call gives is
@@ -38,8 +45,9 @@ use num_traits::ToPrimitive;
 
 use crate::sema::consts::Const;
 use crate::sema::hir::{Blame, Block, Builtin, Bulk, Claim, Expr, ExprKind, LocalId, Place, Program, Stmt, Target, Test, Ty, Within};
-use crate::sema::hir::{Conversion, DataId, Datum, Func, Global, Init, Lay, Mislaid, Taker, When};
+use crate::sema::hir::{Conversion, DataId, Datum, Func, Init, Lay, Mislaid, Taker, When};
 use crate::sema::types::{Field, Fields, TyId, TyKind, Types, ValType};
+use crate::sema::worked::Worked;
 
 /// The least and the most a value of a scalar type is: none for what is
 /// no integer and no bool.
@@ -50,10 +58,54 @@ pub fn range(types: &Types, ty: TyId) -> Option<(i128, i128)> {
     types.int_range(ty)
 }
 
-/// The least and the most a register that holds a value of the type has
-/// with nothing claimed: the instructions that give a number of it keep it
-/// a number of the type without its range.
-fn kept(types: &Types, ty: TyId, blame: Blame) -> Option<(i128, i128)> {
+/// What one register of a value is.
+#[derive(Clone, Copy, Debug)]
+pub enum Register {
+    /// A scalar of the type
+    Scalar(TyId),
+    /// The tag of an enum: the number of one of its variants
+    Tag(TyId),
+    /// A slot of an enum's payload, whose type the tag says
+    /// (`payload_asked`), or a part of an address or of a slice, of which
+    /// nothing is claimed as a number
+    Any,
+}
+
+/// Each register of a value of the type, in order.
+pub fn registers(types: &Types, ty: TyId) -> Vec<Register> {
+    let mut out = Vec::new();
+    for (_, ty) in types.leaves(ty) {
+        match types.held(ty) {
+            TyKind::Enum(_) => {
+                out.push(Register::Tag(ty));
+                out.extend(types.slots(ty).iter().map(|_| Register::Any));
+            }
+            TyKind::Slice { .. } => out.extend([Register::Any; 2]),
+            _ => out.push(Register::Scalar(ty)),
+        }
+    }
+    out
+}
+
+/// The least and the most a register is that is what is claimed of it.
+pub fn range_of(types: &Types, register: Register) -> Option<(i128, i128)> {
+    match register {
+        Register::Scalar(ty) => range(types, ty),
+        Register::Tag(ty) => Some((0, types.variants(ty).map_or(0, <[_]>::len) as i128 - 1)),
+        Register::Any => None,
+    }
+}
+
+/// The least and the most a register has with nothing claimed: the
+/// instructions that give a number of a type keep it a number of the type
+/// without its range.
+fn kept(types: &Types, register: Register, blame: Blame) -> Option<(i128, i128)> {
+    let ty = match (register, blame) {
+        (Register::Scalar(ty), _) => ty,
+        // (the program makes no tag but a variant's)
+        (Register::Tag(_), Blame::Proof) | (Register::Any, _) => return range_of(types, register),
+        (Register::Tag(ty), Blame::Memory | Blame::Host) => types.tag(ty),
+    };
     match blame {
         // (the host gives a register whatever it likes)
         Blame::Host if types.int(ty).is_some_and(|(bits, _)| bits >= 32) => range(types, types.base(ty)),
@@ -73,6 +125,19 @@ fn inside(inner: Option<(i128, i128)>, outer: Option<(i128, i128)>) -> bool {
     }
 }
 
+/// Whether a register is to be tested to be what is claimed of it.
+pub fn asked(types: &Types, register: Register, blame: Blame) -> bool {
+    !inside(kept(types, register, blame), range_of(types, register))
+}
+
+/// Whether what one of the variants of an enum holds is to be tested.
+fn payload_asked(types: &Types, register: Register, blame: Blame) -> bool {
+    let Register::Tag(ty) = register else { return false };
+    let payloads = types.variants(ty).unwrap_or_default().iter().filter_map(|variant| variant.payload);
+    let mut registers = payloads.flat_map(|payload| registers(types, payload));
+    registers.any(|register| asked(types, register, blame) || payload_asked(types, register, blame))
+}
+
 /// Writes out what a checked program claims.
 pub fn claim(program: &mut Program) {
     let mut funcs = std::mem::take(&mut program.funcs);
@@ -83,7 +148,7 @@ pub fn claim(program: &mut Program) {
     }
     let globals = program.globals.iter().map(|global| (global.ty, global.export.is_some())).collect();
     let mislaid = Named::of(&program.types, &program.data);
-    let set = program.globals.iter().map(|global| mislaid.in_global(&program.types, &program.data, global)).collect();
+    let set = program.globals.iter().map(|global| mislaid.in_global(&program.types, &program.data, global.ty, &global.value)).collect();
     let mut claims = Claims {
         types: &mut program.types,
         data: &program.data,
@@ -114,7 +179,7 @@ impl Named {
             held_by(&datum.bytes, 0, &mut addresses);
             for (at, named, more) in addresses {
                 named_by[named.0 as usize].push(id);
-                let as_given = address_at(types, datum.ty, at);
+                let as_given = address_at(types, datum, at);
                 wrong[id] = wrong[id].or_else(|| as_given.and_then(|ty| given_as(types, data, named, more, ty)));
             }
         }
@@ -135,11 +200,26 @@ impl Named {
         given_as(types, data, id, more, ty).or(self.0[id.0 as usize])
     }
 
-    /// The addresses a global starts with.
-    fn in_global(&self, types: &Types, data: &[Datum], global: &Global) -> Option<Mislaid> {
-        types.layout(global.ty).iter().zip(&global.value).find_map(|(&(at, _), init)| match init {
-            Init::Address(id, more) => self.at(types, data, *id, u64::from(*more), address_at(types, global.ty, at)?),
-            _ => None,
+    /// The addresses a global starts with, by what each of its registers
+    /// has: of an enum, those of the variant its tag names.
+    fn in_global(&self, types: &Types, data: &[Datum], ty: TyId, value: &[Init]) -> Option<Mislaid> {
+        let mut first = 0;
+        types.leaves(ty).into_iter().find_map(|(_, ty)| {
+            let own = &value[first..];
+            first += types.count(ty) as usize;
+            match (&own[0], types.variants(ty)) {
+                (Init::Address(id, more), None) => self.at(types, data, *id, u64::from(*more), ty),
+                // (in a slot that holds other numbers too)
+                (Init::Worked(Worked::Slot(of, ..)), None) => match **of {
+                    Worked::Address(id, more) => self.at(types, data, id, u64::from(more), ty),
+                    _ => None,
+                },
+                (Init::Const(Const::Int(tag)), Some(variants)) => {
+                    let payload = variants.get(tag.to_usize()?)?.payload?;
+                    self.in_global(types, data, payload, &own[1..])
+                }
+                _ => None,
+            }
         })
     }
 }
@@ -160,27 +240,60 @@ fn held_by(bytes: &Lay, at: u64, out: &mut Vec<(u64, DataId, u64)>) {
     }
 }
 
-/// The field or the element of a type that holds its byte `at`, and which
-/// byte of the part that is.
-fn inward(types: &Types, ty: TyId, at: u64) -> Option<(TyId, u64)> {
+/// The number that lies in so many bytes, where they hold one.
+fn number_at(bytes: &Lay, at: u64, size: u64) -> Option<u64> {
+    match bytes {
+        Lay::Bytes(bytes) => {
+            let bytes = bytes.get(at as usize..(at + size) as usize)?;
+            Some(bytes.iter().rev().fold(0, |number, byte| number << 8 | u64::from(*byte)))
+        }
+        Lay::Zeros(n) => (at + size <= *n).then_some(0),
+        Lay::Seq(parts) => {
+            let mut start = 0;
+            parts.iter().find_map(|part| {
+                let own = at.checked_sub(start).filter(|own| own + size <= part.size());
+                start += part.size();
+                number_at(part, own?, size)
+            })
+        }
+        Lay::Repeat(of, _) if of.size() > 0 => number_at(of, at % of.size(), size),
+        Lay::Repeat(..) | Lay::Address(..) | Lay::Copy(..) | Lay::Worked(..) => None,
+    }
+}
+
+/// A part of what data is laid out as: its type, and the byte it starts at.
+type Part = (TyId, u64);
+
+/// The field or the element that holds the byte `at` of data, inside a part
+/// of it that does. (What an enum holds is of the variant its tag names.)
+fn inward(types: &Types, bytes: &Lay, (ty, start): Part, at: u64) -> Option<Part> {
+    let fields = |ty: TyId, start: u64| {
+        let fields = types.fields(ty)?.iter().enumerate().map(|(i, field)| (field.ty, start + types.offset_of(ty, i)));
+        let mut holding = fields.filter(|&(part, start)| start <= at && at < start + types.size(part));
+        holding.next()
+    };
     match types.kind(ty) {
-        TyKind::Array { elem, .. } if types.size(*elem) > 0 => Some((*elem, at % types.size(*elem))),
-        TyKind::Tuple(fields) => {
-            let parts = fields.iter().enumerate().map(|(i, field)| (field.ty, types.offset_of(ty, i)));
-            let mut holding = parts.filter(|&(part, start)| start <= at && at < start + types.size(part));
-            holding.next().map(|(part, start)| (part, at - start))
+        TyKind::Array { elem, .. } => {
+            let each = types.size(*elem);
+            (each > 0).then(|| (*elem, at - (at - start) % each))
+        }
+        TyKind::Tuple(_) => fields(ty, start),
+        TyKind::Enum(variants) => {
+            let size = types.size(types.tag(ty));
+            let payload = variants.get(number_at(bytes, start, size)? as usize)?.payload?;
+            fields(payload, start + size)
         }
         _ => None,
     }
 }
 
-/// The pointer or the slice that lies `at` bytes into a type.
-fn address_at(types: &Types, ty: TyId, at: u64) -> Option<TyId> {
-    let mut place = (ty, at);
-    while let Some(inner) = inward(types, place.0, place.1) {
+/// The pointer or the slice that lies at the byte `at` of data.
+fn address_at(types: &Types, datum: &Datum, at: u64) -> Option<TyId> {
+    let mut place = (datum.ty, 0);
+    while let Some(inner) = inward(types, &datum.bytes, place, at) {
         place = inner;
     }
-    (place.1 == 0 && types.is_pointer(place.0)).then_some(place.0)
+    (place.1 == at && types.takes_pointer(place.0)).then_some(place.0)
 }
 
 /// The address of data, `at` bytes on, given as a pointer or a slice: what
@@ -189,7 +302,7 @@ fn address_at(types: &Types, ty: TyId, at: u64) -> Option<TyId> {
 fn given_as(types: &Types, data: &[Datum], id: DataId, at: u64, ty: TyId) -> Option<Mislaid> {
     let datum = &data[id.0 as usize];
     let written = types.writable(ty);
-    let (to, several) = match *types.kind(ty) {
+    let (to, several) = match *types.held(ty) {
         TyKind::Pointer { to, .. } => (to, false),
         TyKind::Many { to: of, .. } | TyKind::Terminated { elem: of } | TyKind::Slice { of, .. } => (of, true),
         _ => return None,
@@ -204,9 +317,9 @@ fn given_as(types: &Types, data: &[Datum], id: DataId, at: u64, ty: TyId) -> Opt
         }
         _ => false,
     };
-    let mut place = Some((datum.ty, at));
-    while place.is_some_and(|(of, on)| !lies(of, on)) {
-        place = place.and_then(|(of, on)| inward(types, of, on));
+    let mut place = Some((datum.ty, 0));
+    while place.is_some_and(|(of, start)| !lies(of, at - start)) {
+        place = place.and_then(|place| inward(types, &datum.bytes, place, at));
     }
     // (nothing is read of what has no bytes)
     let as_laid = place.is_some() || datum.viewed || types.size(to) == 0;
@@ -284,7 +397,8 @@ impl Claims<'_> {
         if let Some(&known) = self.asked.get(&(ty, blame)) {
             return known;
         }
-        let needs = self.types.layout(ty).iter().any(|&(_, ty)| !inside(kept(self.types, ty, blame), range(self.types, ty)));
+        let types = &*self.types;
+        let needs = registers(types, ty).into_iter().any(|register| asked(types, register, blame) || payload_asked(types, register, blame));
         self.asked.insert((ty, blame), needs);
         needs
     }
@@ -295,15 +409,50 @@ impl Claims<'_> {
         if from == to || self.types.count(from) != self.types.count(to) {
             return true;
         }
-        let (from, to) = (self.types.layout(from), self.types.layout(to));
-        from.iter().zip(&to).all(|(from, to)| inside(range(self.types, from.1), range(self.types, to.1)))
+        let (from, to) = (registers(self.types, from), registers(self.types, to));
+        from.into_iter().zip(to).all(|(from, to)| inside(range_of(self.types, from), range_of(self.types, to)))
+    }
+
+    /// Whether a value of the type `from` may be none, and is read as one
+    /// of `to`, which never is.
+    fn resolves(&self, from: TyId, to: TyId) -> bool {
+        self.types.present(from).is_some() && self.types.present(to).is_none()
+    }
+
+    /// The type that the place a value is read from has, where the
+    /// expression is a variable or a part of one: what is known of a
+    /// variable there may give the expression another.
+    fn declared(&self, e: &Expr) -> TyId {
+        match &e.kind {
+            ExprKind::Local(local, _) => self.locals[local.0 as usize],
+            ExprKind::Global(global, _) => self.globals[global.0 as usize].0,
+            ExprKind::Part { of, index } => match self.types.kind(self.declared(of)) {
+                TyKind::Tuple(fields) => fields[*index as usize].ty,
+                TyKind::Array { elem, .. } => *elem,
+                _ => e.ty(),
+            },
+            _ => e.ty(),
+        }
     }
 
     /// An expression, and its value given to a place of a type.
     fn given(&mut self, e: &mut Expr, ty: TyId) {
         self.expr(e);
-        if !self.implied(e.ty(), ty) && !self.constant_of(e, ty) {
+        if self.resolves(e.ty(), ty) {
+            wrap(e, Claim::There);
+        } else if !self.implied(e.ty(), ty) && !self.constant_of(e, ty) {
             wrap(e, Claim::Holds(ty, Blame::Proof));
+        }
+    }
+
+    /// An expression, and its value written to a place in memory of a type.
+    /// An enum that lies in memory is copied from there with all its bytes,
+    /// whatever its tag: that is read where the copy is.
+    fn placed(&mut self, e: &mut Expr, ty: TyId) {
+        if matches!(e.kind, ExprKind::At { .. }) && self.types.holds_enum(ty) && self.implied(e.ty(), ty) {
+            self.children(e);
+        } else {
+            self.given(e, ty);
         }
     }
 
@@ -328,14 +477,30 @@ impl Claims<'_> {
         if target.first == 0 && u64::from(target.count) == self.types.count(root) {
             return root;
         }
-        let first = target.first as usize;
-        let registers = self.types.layout(root)[first..first + target.count as usize].iter().map(|(_, ty)| *ty).collect();
-        self.together(registers)
+        let parts = self.parts(root, target.first, target.count);
+        self.together(parts)
     }
 
-    /// A type of so many registers, each of its own type.
-    fn together(&mut self, registers: Vec<TyId>) -> TyId {
-        self.types.tuple(Fields::packed(registers.into_iter().map(|ty| Field { name: None, ty }).collect()))
+    /// The leaves that are the `count` registers from `first` on of a value
+    /// of the type.
+    fn parts(&self, ty: TyId, first: u32, count: u32) -> Vec<TyId> {
+        let mut at = 0;
+        let mut parts = Vec::new();
+        for (_, ty) in self.types.leaves(ty) {
+            if (u64::from(first)..u64::from(first) + u64::from(count)).contains(&at) {
+                parts.push(ty);
+            }
+            at += self.types.count(ty);
+        }
+        parts
+    }
+
+    /// A type of so many values, each of its own type: of one, that type.
+    fn together(&mut self, parts: Vec<TyId>) -> TyId {
+        if let [part] = parts[..] {
+            return part;
+        }
+        self.types.tuple(Fields::packed(parts.into_iter().map(|ty| Field { name: None, ty }).collect()))
     }
 
     fn stmts(&mut self, stmts: &mut Vec<Stmt>) {
@@ -371,7 +536,7 @@ impl Claims<'_> {
                 // (the place is written and not read: its address runs)
                 self.children(place);
                 let ty = place.ty();
-                self.given(value, ty);
+                self.placed(value, ty);
             }
             Stmt::Bulk(bulk) => self.bulk(bulk),
             Stmt::Unpack(takers, value) => {
@@ -382,14 +547,16 @@ impl Claims<'_> {
             Stmt::Assert { cond, .. } => self.expr(cond),
             Stmt::If { branches, otherwise } => {
                 for (cond, body) in branches {
-                    self.expr(cond);
+                    let bound = self.cond(cond);
                     self.stmts(body);
+                    body.splice(0..0, bound);
                 }
                 self.stmts(otherwise);
             }
             Stmt::While { cond, body } => {
-                self.expr(cond);
+                let bound = self.cond(cond);
                 self.stmts(body);
+                body.splice(0..0, bound);
             }
             Stmt::Loop { body, .. } | Stmt::Do { body, .. } => self.stmts(body),
             Stmt::For { count, body, .. } => {
@@ -413,7 +580,27 @@ impl Claims<'_> {
                 }
             }
             Stmt::Break { when, .. } | Stmt::Continue { when, .. } => self.when(when),
-            Stmt::Unreachable => {}
+            Stmt::Known(cond) => {
+                self.expr(cond);
+                let cond = std::mem::replace(cond, Expr::error(cond.span));
+                *stmt = Stmt::Expr(says(cond, Claim::Is(1)));
+            }
+            // (it is come to only where a tag is no variant's, which is
+            // said where the tag is read)
+            Stmt::NoVariant | Stmt::Unreachable => {}
+        }
+    }
+
+    /// The condition of a branch, and what its body begins with: the test
+    /// of what an `if let` bound to an element, which is read where it is
+    /// known to be there.
+    fn cond(&mut self, cond: &mut Expr) -> Option<Stmt> {
+        self.expr(cond);
+        match &cond.kind {
+            ExprKind::Bind { value, to: Some(to) } if matches!(value.kind, ExprKind::Element { .. }) => {
+                self.held(*to, Blame::Memory, value.span)
+            }
+            _ => None,
         }
     }
 
@@ -440,20 +627,17 @@ impl Claims<'_> {
 
     /// The type of the places a pattern gives the registers of a value to.
     fn taken(&mut self, takers: &[Taker], value: TyId) -> TyId {
-        let own = self.types.layout(value);
-        let mut registers = Vec::with_capacity(own.len());
+        let mut first = 0;
+        let mut parts = Vec::with_capacity(takers.len());
         for taker in takers {
-            let own = &own[registers.len()..registers.len() + taker.count as usize];
             match &taker.to {
                 // (an address taken for a slice is two registers, and no number)
-                Some(target) if target.count == taker.count => {
-                    let to = self.target(target);
-                    registers.extend(self.types.layout(to).iter().map(|(_, ty)| *ty));
-                }
-                _ => registers.extend(own.iter().map(|(_, ty)| *ty)),
+                Some(target) if target.count == taker.count => parts.push(self.target(target)),
+                _ => parts.extend(self.parts(value, first, taker.count)),
             }
+            first += taker.count;
         }
-        self.together(registers)
+        self.together(parts)
     }
 
     /// An expression whose value is tested to be of its type.
@@ -469,15 +653,38 @@ impl Claims<'_> {
             }
             ExprKind::Convert(Conversion::Widen, _) => None,
             ExprKind::Convert(..) => self.computed(ty),
-            // What is read
-            ExprKind::Local(..) | ExprKind::Part { .. } => {
+            ExprKind::Global(global, _) if self.set[global.0 as usize].is_some() => self.set[global.0 as usize].map(Claim::Laid),
+            // What is read. (A variable that is an optional is one of what
+            // it is of where it is known to be there.)
+            ExprKind::Local(..) | ExprKind::Part { .. } | ExprKind::Global(..) if self.resolves(self.declared(e), ty) => Some(Claim::There),
+            ExprKind::Local(..)
+            | ExprKind::Part { .. }
+            | ExprKind::Global(..)
+            | ExprKind::At { .. }
+            | ExprKind::Stored
+            | ExprKind::Coalesce { place: false, .. } => {
                 let blame = self.blame(e);
                 self.needs(ty, blame).then_some(Claim::Holds(ty, blame))
             }
-            ExprKind::Global(global, _) if self.set[global.0 as usize].is_some() => self.set[global.0 as usize].map(Claim::Laid),
-            ExprKind::Global(..) | ExprKind::At { .. } | ExprKind::Stored | ExprKind::Checked { place: false, .. } => {
-                let blame = self.blame(e);
-                self.needs(ty, blame).then_some(Claim::Holds(ty, blame))
+            // A field of the variant that a pattern named: the tag says so
+            // where it is read
+            ExprKind::Payload { of, variant, .. } => {
+                let (span, of) = (e.span, of.clone());
+                // (what the program puts into an enum is tested there, and
+                // what it reads from memory where it is read)
+                let blame = self.blame(&of);
+                let tag = says(Expr { kind: ExprKind::Tag(of), ty: Ty::Is(TyId::U32), span }, Claim::Tag(Some(*variant), Blame::Proof));
+                if self.needs(ty, blame) {
+                    wrap(e, Claim::Holds(ty, blame));
+                }
+                let read = std::mem::replace(e, Expr::error(span));
+                *e = Expr { kind: ExprKind::After(Box::new(tag), Box::new(read)), ty: Ty::Is(ty), span };
+                None
+            }
+            // (one held in a variable was tested where it was read)
+            ExprKind::Tag(of) => {
+                let blame = self.blame(of);
+                self.needs(of.ty(), blame).then_some(Claim::Tag(None, blame))
             }
             // An index that is proven, and a range
             ExprKind::Move { index, within: Some(within), .. } => {
@@ -489,7 +696,7 @@ impl Claims<'_> {
             }
             // (one of addresses alone, `p[a..b]` of a `[*]T`, is as the
             // program says)
-            ExprKind::Range { of, len, .. } => {
+            ExprKind::Range { of, len, tested: false, .. } => {
                 (len.is_some() || matches!(self.types.kind(of.ty()), TyKind::Slice { .. })).then_some(Claim::Range)
             }
             // (the sizes are asked of the two types here, whatever lowering
@@ -523,7 +730,15 @@ impl Claims<'_> {
             // address, or a cast that is tested as the program's word)
             ExprKind::If { .. } | ExprKind::Tuple { .. } | ExprKind::Repeat(..) | ExprKind::After(..) => None,
             ExprKind::Not(_) | ExprKind::Compare(..) | ExprKind::And(..) | ExprKind::Or(..) => None,
-            ExprKind::Move { within: None, .. } | ExprKind::Checked { place: true, .. } => None,
+            ExprKind::Variant { .. } | ExprKind::Held { .. } => None,
+            ExprKind::Move { within: None, .. } | ExprKind::Coalesce { place: true, .. } => None,
+            // (tested where it runs: what is read of it then is claimed by
+            // what it is in, a `Coalesce` or the branch of a `Bind`)
+            ExprKind::Element { .. } | ExprKind::Range { tested: true, .. } => None,
+            ExprKind::Bind { .. } | ExprKind::IsNone { .. } => None,
+            // (a none that stands for a plain pointer or slice is a value it
+            // cannot have)
+            ExprKind::None => self.types.present(ty).is_none().then_some(Claim::There),
             ExprKind::Data(id) => self.mislaid.at(self.types, self.data, *id, 0, ty).map(Claim::Laid),
             ExprKind::Cell { data, stores } => {
                 let out = stored_out(self.types, &self.data[data.0 as usize], stores);
@@ -553,7 +768,7 @@ impl Claims<'_> {
         match &e.kind {
             ExprKind::Part { of, .. } => self.blame(of),
             ExprKind::Global(global, _) if self.globals[global.0 as usize].1 => Blame::Host,
-            ExprKind::At { .. } | ExprKind::Stored | ExprKind::Checked { .. } => Blame::Memory,
+            ExprKind::At { .. } | ExprKind::Stored | ExprKind::Coalesce { .. } => Blame::Memory,
             _ => Blame::Proof,
         }
     }
@@ -590,8 +805,9 @@ impl Claims<'_> {
             ExprKind::Builtin(_, args) => args.iter_mut().for_each(|arg| self.expr(arg)),
             ExprKind::If { branches, otherwise, .. } => {
                 for (cond, block) in branches {
-                    self.expr(cond);
+                    let bound = self.cond(cond);
                     self.block(block, ty);
+                    block.stmts.splice(0..0, bound);
                 }
                 if let Some(block) = otherwise {
                     self.block(block, ty);
@@ -607,15 +823,55 @@ impl Claims<'_> {
                 TyKind::Array { elem, .. } => parts.iter_mut().for_each(|part| self.given(part, elem)),
                 _ => parts.iter_mut().for_each(|part| self.expr(part)),
             },
-            ExprKind::Repeat(element, _) => match *self.types.kind(ty) {
+            ExprKind::Repeat(element, ..) => match *self.types.kind(ty) {
                 TyKind::Array { elem, .. } => self.given(element, elem),
                 _ => self.expr(element),
             },
-            // (of a variable or a part of one, only the part is read)
+            // (of a variable or a part of one, only the part is read: but
+            // the address or the length of an optional slice that is known
+            // to be there is one of what is there)
             ExprKind::Part { of, .. } => match &of.kind {
-                ExprKind::Local(..) | ExprKind::Global(..) | ExprKind::Part { .. } => self.children(of),
+                ExprKind::Local(..) | ExprKind::Global(..) | ExprKind::Part { .. } if !self.resolves(self.declared(of), of.ty()) => {
+                    self.children(of)
+                }
                 _ => self.expr(of),
             },
+            // (an enum that is taken apart is a variable or a part of one)
+            ExprKind::Tag(of) | ExprKind::Payload { of, .. } => self.children(of),
+            ExprKind::Variant { index, parts, order } => {
+                let payload = self.types.variants(ty).and_then(|variants| variants[*index as usize].payload);
+                let fields = payload.and_then(|payload| self.types.fields(payload)).unwrap_or_default().to_vec();
+                for (i, field) in fields.iter().enumerate() {
+                    let part = order.as_ref().map_or(i, |order| order[i] as usize);
+                    self.given(&mut parts[part], field.ty);
+                }
+            }
+            ExprKind::Held { local, value, then } => {
+                let held = self.locals[local.0 as usize];
+                self.given(value, held);
+                self.expr(then);
+            }
+            ExprKind::Element { of, index, .. } => {
+                self.expr(of);
+                self.expr(index);
+            }
+            ExprKind::IsNone { of, .. } => self.expr(of),
+            // (an optional is tested here, and what is there is given)
+            ExprKind::Bind { value, to } => match to {
+                Some(to) if self.types.present(value.ty()).is_none() => {
+                    let to = self.locals[to.0 as usize];
+                    self.given(value, to);
+                }
+                _ => self.expr(value),
+            },
+            ExprKind::Coalesce { of, fallback, place } => {
+                self.expr(of);
+                if *place {
+                    self.expr(fallback);
+                } else {
+                    self.given(fallback, ty);
+                }
+            }
             ExprKind::After(first, second) => {
                 self.expr(first);
                 self.given(second, ty);
@@ -637,15 +893,6 @@ impl Claims<'_> {
                 self.expr(base);
                 self.expr(index);
             }
-            ExprKind::Checked { of, index, fallback, place, .. } => {
-                self.expr(of);
-                self.expr(index);
-                if *place {
-                    self.expr(fallback);
-                } else {
-                    self.given(fallback, ty);
-                }
-            }
             ExprKind::View { of, .. } => self.expr(of),
             ExprKind::Range { of, start, end, .. } => {
                 self.expr(of);
@@ -654,12 +901,12 @@ impl Claims<'_> {
                 }
             }
             ExprKind::Cell { data, stores } => {
-                let cell = self.types.layout(self.data[data.0 as usize].ty).into_iter().collect();
+                let cell = self.types.leaves(self.data[data.0 as usize].ty).into_iter().collect();
                 for (offset, value) in stores {
                     match offset {
                         Some(offset) => {
                             let place = self.stored(&cell, *offset, value.ty());
-                            self.given(value, place);
+                            self.placed(value, place);
                         }
                         None => self.expr(value),
                     }
@@ -675,6 +922,7 @@ impl Claims<'_> {
             | ExprKind::Local(..)
             | ExprKind::Global(..)
             | ExprKind::Data(_)
+            | ExprKind::None
             | ExprKind::Stored => {}
         }
     }
@@ -697,10 +945,11 @@ impl Claims<'_> {
     }
 
     /// The type of what a value is stored to, `offset` bytes from the
-    /// start of a cell, by what lies at each byte of that.
+    /// start of a cell, by what lies at each byte of that. (A slice is one
+    /// part of it: an optional of one may be none there.)
     fn stored(&mut self, places: &HashMap<u64, TyId>, offset: u32, value: TyId) -> TyId {
-        let registers = self.types.layout(value);
-        let there = registers.into_iter().map(|(at, own)| places.get(&(u64::from(offset) + at)).copied().unwrap_or(own));
+        let parts = self.types.leaves(value);
+        let there = parts.into_iter().map(|(at, own)| places.get(&(u64::from(offset) + at)).copied().unwrap_or(own));
         let there = there.collect();
         self.together(there)
     }

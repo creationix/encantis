@@ -181,6 +181,8 @@ pub struct Sums {
     /// that value: a register that holds another holds one that a write of
     /// it made. It says which, and nothing of the number
     gave: HashSet<(u32, Value)>,
+    /// What is known of the optionals that registers hold
+    pub(super) present: super::optionals::Presence,
 }
 
 impl Sums {
@@ -341,7 +343,7 @@ impl<'a> Checker<'a> {
     pub(super) fn declared(&self, read: &Expr) -> Option<TyId> {
         match &read.kind {
             ExprKind::Local(local, _) => Some(self.locals[local.0 as usize].ty),
-            ExprKind::Part { of, index } => match self.types().kind(self.declared(of)?) {
+            ExprKind::Part { of, index } => match self.types().held(self.declared(of)?) {
                 TyKind::Tuple(fields) => fields.get(*index as usize).map(|field| field.ty),
                 TyKind::Array { elem, .. } => Some(*elem),
                 TyKind::Slice { .. } if *index == 1 => Some(TyId::U32),
@@ -564,7 +566,8 @@ impl<'a> Checker<'a> {
             // (data that is a slice: its address and its length)
             ExprKind::Tuple { parts, literal: None, .. } => parts.get(1).and_then(|len| self.sum(len)),
             // The length of a range is its end less its start, which it
-            // is proven to be at most
+            // is proven to be at most (one that is tested is an optional,
+            // and has no length to ask for)
             ExprKind::Range { of, start, end, len, .. } => {
                 let end = match (end, len) {
                     (Some(end), _) => self.sum(end)?,

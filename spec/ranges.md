@@ -2339,6 +2339,19 @@ func e(rows: *[4]Row, i: u32) -> [3]i32 { return (rows[i] ?? rows[0]).v }
 func f(rows: *[4]Row, i: u32) -> u32 { return (rows[i] ?? rows[0]).v.len }
 ```
 
+An index whose cast is refused has no number: it says what is wrong with the cast, and nothing of where the index would lie.
+
+```ents known-bug=#955
+data t: *[4]u32 = [1, 2, 3, 4]
+func f() -> u32 => t[9 as u32#4]
+func g(a: [4]u32) -> u32 => a[9 as u32#4]
+```
+
+```errors
+cannot cast 9 to u32#4: it is 9, not below 4
+cannot cast 9 to u32#4: it is 9, not below 4
+```
+
 ## A range given to a variable, and its elements
 
 A slice variable that a `let` gives a range is set from what the range keeps, part by part, where nothing after reads the variable whole.
@@ -3709,6 +3722,157 @@ func c(x: u32) -> u8 {
 runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+## A name that a variant's pattern binds
+
+A name a pattern binds is a variable of its field's type: a field whose type has a range proves an index with it, and a comparison narrows the name as it does any variable.
+
+```ents
+enum Step { Stop, Go(n: u32), Turn(by: u32, slot: u32#12) }
+data buf = mut [0:u8; 12]
+func field(s: Step) -> u8 => if let Turn(_, slot) = s { buf[slot] } else { 9 }
+func compared(s: Step) -> u8 {
+  if let Go(n) = s {
+    if n < 12 { return buf[n] }
+  } elif let Turn(by, slot) = s {
+    return 2 when by > slot
+    return buf[by]
+  }
+  return 9
+}
+test "indexes out of a payload" {
+  buf[3] = 5
+  assert field(Turn(40, 3)) == 5 && field(Go(3)) == 9
+  assert compared(Go(3)) == 5 && compared(Go(12)) == 9
+  assert compared(Turn(3, 11)) == 5 && compared(Turn(11, 3)) == 2
+}
+```
+
+The name holds the field as it was where the pattern bound it. Another value for the enum leaves the name what it is, and an assignment to the name ends what a comparison said of it.
+
+```ents
+enum Step { Stop, Go(n: u32) }
+data buf = mut [7:u8; 12]
+func kept(s: Step) -> u8 {
+  if let Go(n) = s {
+    if n < 12 {
+      s = Go(4000)
+      return buf[n]
+    }
+  }
+  return 0
+}
+test "the name keeps its number" { assert kept(Go(3)) == 7 }
+```
+
+```ents
+enum Step { Stop, Go(n: u32) }
+data buf = mut [0:u8; 12]
+func f(s: Step, next: u32) -> u8 {
+  if let Go(n) = s {
+    return 0 when n >= 12
+    n = next
+    return buf[n]
+  }
+  return 0
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'n' and '12' were compared, but 'n' is assigned on line 6: compare them again before this index
+```
+
+What is said of the name a pass of a `while let` binds is said of that pass, and what the body writes ends what was known before the loop.
+
+```ents
+enum Step { Stop, Go(n: u32) }
+data buf = mut [7:u8; 12]
+func walk(s: Step) -> u32 {
+  let total: u32 = 0
+  while let Go(n) = s {
+    if n < 12 { total += buf[n] }
+    s = if n > 2 { Go(n - 3) } else { Stop }
+  }
+  return total
+}
+test "a pass for each value" { assert walk(Go(13)) == 28 && walk(Stop) == 0 }
+```
+
+```ents
+enum Step { Stop, Go(n: u32) }
+data buf = mut [0:u8; 12]
+func f(s: Step, i: u32) -> u8 {
+  return 0 when i >= 12
+  while let Go(n) = s {
+    keep(buf[i])
+    i = n
+    s = Stop
+  }
+  return 0
+}
+func keep(b: u8) {}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'i' and '12' were compared, but the loop on line 5 assigns 'i': compare them again before this index
+```
+
+A value of a variant is made and stored nowhere, as a constructor's is: what is known of memory is kept.
+
+```ents
+enum Step { Stop, Go(n: u32) }
+data buf = mut [7:u8; 12]
+data at = mut 3:u32
+func f(p: *u32) -> u32 {
+  let total: u32 = 0
+  return total when p.* >= 12
+  for i in 2 {
+    let s = Go(i)
+    if let Go(n) = s { total += buf[p.*] + n }
+  }
+  return total
+}
+test "a variant stores nothing" { assert f(at) == 15 }
+```
+
+## A brand read as a number
+
+A brand has no range of its own but the one its declaration writes. What it is read as is a number like any other, and a comparison of that number is said of the variable: it is one register, whatever type it is read as.
+
+```ents
+type Slot = brand u32#12
+type Id = brand u32
+data buf = mut [7:u8; 12]
+func declared(s: Slot) -> u8 => buf[s as u32]
+func compared(id: Id) -> u8 {
+  if (id as u32) < 12 { return buf[id as u32] }
+  return 0
+}
+func made(n: u32) -> u8 {
+  return 0 when n >= 12
+  let id = n as Id
+  return buf[id as u32]
+}
+test "an id as an index" {
+  assert declared(11 as Slot) == 7
+  assert compared(3 as Id) == 7 && compared(12 as Id) == 0
+  assert made(3) == 7 && made(12) == 0
+}
+```
+
+```ents
+type Id = brand u32
+data buf = mut [0:u8; 12]
+func f(id: Id) -> u8 {
+  return 0 when id as u32 >= 12
+  id = (id as u32 + 1) as Id
+  return buf[id as u32]
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'id as u32' and '12' were compared, but 'id' is assigned on line 5: compare them again before this index
 ```
 
 An element that always leaves is computed no times either, so what comes after the array runs, and a loop around it goes on.

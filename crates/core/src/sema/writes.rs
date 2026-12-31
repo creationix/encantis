@@ -276,6 +276,12 @@ impl Capturing {
     pub(super) fn kept(self) -> Kept {
         self.kept
     }
+
+    /// The value that a register of the function around it held at the
+    /// declaration, which it holds at each call.
+    pub(super) fn held_at_start(&self, theirs: LocalId, index: u32) -> Option<Value> {
+        self.kept.get(&(theirs, index)).copied()
+    }
 }
 
 /// In a deferred call, which runs where its block is left: what the rest
@@ -958,9 +964,9 @@ impl<'c, 'a> Scan<'c, 'a> {
     }
 
     /// Whether a call computes a value and stores nothing, told from what
-    /// is called: the constructor of a type, or a builtin, where no
-    /// function and no variable of the name is seen or declared in the
-    /// function. (The checker says a store for every other call:
+    /// is called: the constructor of a type, a variant of an enum, or a
+    /// builtin, where no function and no variable of the name is seen or
+    /// declared in the function. (The checker says a store for every other call:
     /// `infer_call`.)
     fn computes_alone(&self, callee: ExprId) -> bool {
         let checker = self.checker;
@@ -977,7 +983,7 @@ impl<'c, 'a> Scan<'c, 'a> {
             return false;
         }
         match checker.lookup_symbol(&name.text) {
-            Some(Symbol::Type(_)) => true,
+            Some(Symbol::Type(_) | Symbol::Variant(..)) => true,
             Some(_) => false,
             None => Builtin::named(&name.text).is_some(),
         }
@@ -1058,6 +1064,7 @@ impl<'a> Checker<'a> {
             Place::Global(global) => {
                 self.globals_written();
                 self.hints.global_written(global);
+                self.asked_global_written(global);
             }
         }
     }
@@ -1484,7 +1491,7 @@ impl<'a> Checker<'a> {
         let mut first: u32 = 0;
         let mut any: Option<(u32, u32)> = None;
         while let Some(step) = steps.next() {
-            match types.kind(ty) {
+            match types.held(ty) {
                 // (a part of what an address points to)
                 TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } => return (Reached::Memory, None),
                 // A slice is an address and a length in registers: its

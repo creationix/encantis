@@ -10,7 +10,7 @@ use encantis_core::diag::Severity;
 use encantis_core::sema::hir::{each_expr, Blame, ExprKind, Program, Stmt, Ty};
 use encantis_core::sema::types::{TyId, TyKind, Types};
 use encantis_core::span::LineIndex;
-use encantis_core::wasm::{emit::emit, ExportKind, Fault, Module};
+use encantis_core::wasm::{emit::emit, ExportKind, Fault, Module, ValType};
 use encantis_core::{claims, compile, lower, sema, syntax, Options};
 use serde_json::{json, Value};
 
@@ -83,7 +83,7 @@ fn shown(source: &str, index: &LineIndex, module: &Module, name: &str, (at, with
 fn try_functions(source: &str, index: &LineIndex, proofs: &mut Proofs) -> Result<(), String> {
     const MEMORY: &str = "proof:memory";
     let Ok(ast) = syntax::parse(source) else { return Ok(()) };
-    let checked = || sema::check(&ast, source, &sema::Options { tests: true }).program;
+    let checked = || sema::check(&ast, source, &sema::Options { tests: true, tested: &[] }).program;
     let mut program = checked();
     let half = half_assigned(&program);
     let mut funcs = Vec::new();
@@ -186,7 +186,7 @@ fn half_assigned(program: &Program) -> bool {
                 // (the elements written to a range are as many again)
                 let several = match stmt {
                     Stmt::Set(_, value) | Stmt::Store(_, value) | Stmt::Unpack(_, value) => {
-                        matches!(value.ty, Ty::Is(ty) if program.types.registers(ty).len() > 1)
+                        matches!(value.ty, Ty::Is(ty) if program.types.set_by_parts(ty))
                     }
                     Stmt::Bulk(_) => true,
                     _ => false,
@@ -214,6 +214,27 @@ fn numbers_near(source: &str) -> Vec<i128> {
 fn made_for(types: &Types, ty: TyId) -> Option<Vec<Made>> {
     let mut made = Vec::new();
     match types.kind(ty) {
+        // (first the one that is none, which an address of 0 says)
+        &TyKind::Optional(of) => {
+            let none = vec![Made::Number(0, 0); types.count(ty) as usize];
+            made.push(Made::OneOf(vec![none, made_for(types, of)?]));
+        }
+        TyKind::Enum(variants) => {
+            let mut ways = Vec::new();
+            for (tag, variant) in variants.iter().enumerate() {
+                let mut held = match variant.payload {
+                    Some(payload) => made_for(types, payload)?,
+                    None => Vec::new(),
+                };
+                let mut own = variant.payload.map_or_else(Vec::new, |payload| types.val_types(payload));
+                // (what the variant leaves is not read)
+                let slots = types.slots(ty).len();
+                held.resize(held.len() + slots - own.len(), Made::Number(0, 0));
+                own.resize(slots, ValType::I32);
+                ways.push(vec![Made::Number(tag as i128, tag as i128), Made::Slots(held, own)]);
+            }
+            made.push(Made::OneOf(ways));
+        }
         TyKind::Tuple(fields) => {
             for field in fields {
                 made.extend(made_for(types, field.ty)?);
@@ -221,7 +242,7 @@ fn made_for(types: &Types, ty: TyId) -> Option<Vec<Made>> {
         }
         TyKind::Array { len, elem } => {
             let of = made_for(types, *elem)?;
-            (0..*len).for_each(|_| made.extend(&of));
+            (0..*len).for_each(|_| made.extend(of.iter().cloned()));
         }
         TyKind::Slice { .. } => made.extend([Made::Address, Made::Length]),
         TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } => made.push(Made::Address),

@@ -253,7 +253,7 @@ fn write<'a>(w: &mut Writer<'_, 'a>, instr: &'a Instr) {
             w.labels.pop();
             w.out.instruction(&I::End);
         }
-        Instr::Seq(_, body) => {
+        Instr::Seq(_, body) | Instr::Beside(body) => {
             for instr in body {
                 write(w, instr);
             }

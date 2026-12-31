@@ -3423,6 +3423,17 @@ import "env" (
 'log' is already declared
 ```
 
+Only a function does: a global or data with the name of a builtin is read by it, and the name that is called is still the builtin.
+
+```ents
+global min = 7:u32
+data abs = [3:u32, 4]
+func least(x: u32) -> u32 => min(x, min)
+func size(x: i32) -> u32 => (abs(x) as u32) + abs[1]
+global few = min(4:u32, 5)
+test "both are there" { assert least(9) == 7 && least(2) == 2 && size(-2) == 6 && few == 4 }
+```
+
 A function the program declares with the name of a builtin takes the builtin's place.
 
 ```ents

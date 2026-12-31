@@ -3,7 +3,8 @@
 //! 2.10, 3.1, 3.3 to 3.5, 4, 5, 10.1, 10.2, 12), and in three programs of
 //! five the values held in registers too (2.4 to 2.6, 2.12): structs, tuples
 //! and fixed arrays, as types, literals, variables, parameters, results,
-//! globals and patterns.
+//! globals and patterns. Half of those have enums and brands as well (2.9,
+//! 2.13, 6.3): `gen/kinds.rs`.
 //!
 //! The generator knows the type of each expression it writes, whether that
 //! is a literal type or a concrete one, and the value of each constant, so
@@ -16,6 +17,9 @@
 //! is a comparison too.
 
 use super::rng::Rng;
+
+mod kinds;
+use kinds::Kind;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum T {
@@ -100,13 +104,16 @@ impl T {
 }
 
 /// The type of a value held in registers: a number, a struct or a tuple
-/// of such, or a fixed array of one.
+/// of such, a fixed array of one, or an enum or a brand the module
+/// declares.
 #[derive(Clone, PartialEq, Debug)]
 enum V {
     One(T),
     /// Fields that each have a name (a struct), or none of them (a tuple)
     Fields(Vec<(Option<String>, V)>),
     Array(u32, Box<V>),
+    /// An enum or a brand, by its place among the module's (`Gen::kinds`)
+    Kind(usize),
 }
 
 /// A step from a value to a part of it: a field by its name or its
@@ -118,10 +125,12 @@ enum Seg {
 }
 
 impl V {
-    /// The numbers in it, each with the steps that reach it.
+    /// The numbers in it, each with the steps that reach it. (An enum and
+    /// a brand have none that a path reaches.)
     fn leaves(&self, path: &mut Vec<Seg>, out: &mut Vec<(Vec<Seg>, T)>) {
         match self {
             V::One(t) => out.push((path.clone(), *t)),
+            V::Kind(_) => {}
             V::Fields(fields) => {
                 for (i, (name, of)) in fields.iter().enumerate() {
                     path.push(Seg::Field(name.clone().unwrap_or_else(|| i.to_string())));
@@ -145,7 +154,7 @@ impl V {
             out.push((path.clone(), self.clone()));
         }
         match self {
-            V::One(_) => {}
+            V::One(_) | V::Kind(_) => {}
             V::Fields(fields) => {
                 for (i, (name, of)) in fields.iter().enumerate() {
                     path.push(Seg::Field(name.clone().unwrap_or_else(|| i.to_string())));
@@ -334,9 +343,14 @@ enum Fault {
     PartFirst,
     ValueOp,
     Pattern,
+    // Of enums and brands
+    Variant,
+    VariantPattern,
+    Unbranded,
+    BrandOp,
 }
 
-const FAULTS: [Fault; 26] = [
+const FAULTS: [Fault; 30] = [
     Fault::WrongType,
     Fault::OutOfRange,
     Fault::ZeroDivisor,
@@ -363,6 +377,10 @@ const FAULTS: [Fault; 26] = [
     Fault::PartFirst,
     Fault::ValueOp,
     Fault::Pattern,
+    Fault::Variant,
+    Fault::VariantPattern,
+    Fault::Unbranded,
+    Fault::BrandOp,
 ];
 
 /// Where the body being written is.
@@ -405,6 +423,8 @@ pub struct Gen<'r> {
     values: bool,
     /// The types the module declares by name
     types: Vec<(String, V)>,
+    /// The enums and brands it declares: none in a program without them
+    kinds: Vec<Kind>,
     /// The variables of several registers in scope, and the globals
     held: Vec<Held>,
     held_globals: Vec<Held>,
@@ -416,6 +436,9 @@ pub struct Gen<'r> {
     vret: Option<V>,
     /// Calls being written whose arguments this one is among
     in_calls: u32,
+    /// Elements of an array and branches of an `if` being written: values
+    /// that agree with the ones beside them before any place gives a type
+    beside: u32,
 }
 
 pub fn program(rng: &mut Rng) -> String {
@@ -439,6 +462,7 @@ pub fn program(rng: &mut Rng) -> String {
         indent: 0,
         values,
         types: Vec::new(),
+        kinds: Vec::new(),
         held: Vec::new(),
         held_globals: Vec::new(),
         vfuncs: Vec::new(),
@@ -446,6 +470,7 @@ pub fn program(rng: &mut Rng) -> String {
         vnested: Vec::new(),
         vret: None,
         in_calls: 0,
+        beside: 0,
     };
     gen.module()
 }
@@ -991,6 +1016,11 @@ impl Gen<'_> {
     fn exact(&mut self, t: T, d: u32) -> Ex {
         if d == 0 || t == T::Unit {
             return self.leaf(t);
+        }
+        if !self.kinds.is_empty() && self.rng.chance(5) {
+            if let Some(found) = self.kind_scalar(t, d) {
+                return found;
+            }
         }
         match t {
             T::Bool => self.exact_bool(d),
@@ -2263,6 +2293,17 @@ impl Gen<'_> {
                 self.types.push((name.clone(), v));
                 decls.push(format!("type {name} = {written}"));
             }
+            // Enums and brands, and then types that hold them
+            if self.rng.chance(50) {
+                decls.extend(self.kind_decls());
+                for _ in 0..self.rng.weighted(&[3, 4, 2]) {
+                    let name = self.name("P");
+                    let v = self.fresh_type(1);
+                    let written = self.structure(&v);
+                    self.types.push((name.clone(), v));
+                    decls.push(format!("type {name} = {written}"));
+                }
+            }
         }
         for _ in 0..self.rng.weighted(&[3, 4, 3, 1]) {
             let global = self.global();
@@ -2339,6 +2380,9 @@ impl Gen<'_> {
 
     /// A type of several registers: one the module declares, or a new one.
     fn value_type(&mut self, depth: u32) -> V {
+        if !self.kinds.is_empty() && self.rng.chance(30) {
+            return V::Kind(self.rng.below(self.kinds.len()));
+        }
         if !self.types.is_empty() && self.rng.chance(40) {
             return self.rng.pick(&self.types).1.clone();
         }
@@ -2347,6 +2391,9 @@ impl Gen<'_> {
 
     /// The type of a part: a number, or below `depth` a value of its own.
     fn part_type(&mut self, depth: u32) -> V {
+        if !self.kinds.is_empty() && self.rng.chance(15) {
+            return V::Kind(self.rng.below(self.kinds.len()));
+        }
         if depth > 0 && self.rng.chance(22) {
             self.fresh_type(depth - 1)
         } else {
@@ -2420,6 +2467,9 @@ impl Gen<'_> {
         if let V::One(t) = v {
             return t.name().to_string();
         }
+        if let V::Kind(k) = v {
+            return self.kinds[*k].name().to_string();
+        }
         let named: Vec<String> = self.types.iter().filter(|(_, of)| of == v).map(|(name, _)| name.clone()).collect();
         if !named.is_empty() && self.rng.chance(70) {
             return self.rng.pick(&named).clone();
@@ -2432,6 +2482,7 @@ impl Gen<'_> {
     fn structure(&mut self, v: &V) -> String {
         match v {
             V::One(t) => t.name().to_string(),
+            V::Kind(k) => self.kinds[*k].name().to_string(),
             V::Fields(fields) => {
                 let mut parts = Vec::new();
                 for (name, of) in fields {
@@ -2521,6 +2572,12 @@ impl Gen<'_> {
     fn held_leaf(&mut self, t: T) -> Option<Ex> {
         if t == T::Unit {
             return None;
+        }
+        // What comes out of an enum or a brand
+        if !self.kinds.is_empty() && self.rng.chance(35) {
+            if let Some(found) = self.kind_scalar(t, 1) {
+                return Some(found);
+            }
         }
         // The size of a type, which is a constant
         if t == T::U32 && self.rng.chance(if self.cx.constant { 100 } else { 8 }) {
@@ -2667,14 +2724,18 @@ impl Gen<'_> {
         if !self.cx.constant && d > 0 && pick < 57 {
             // The branches of an `if` agree on the value
             let c = self.cond(d - 1);
+            self.beside += 1;
             let a = self.held_value(v, d - 1, typed);
             let b = self.held_value(v, d - 1, typed);
+            self.beside -= 1;
             if self.fault(Fault::NoElse) {
                 return format!("if {} {{ {a} }}", c.s);
             }
             if self.rng.chance(25) {
                 let c2 = self.cond(d - 1);
+                self.beside += 1;
                 let m = self.held_value(v, d - 1, typed);
+                self.beside -= 1;
                 return format!("if {} {{ {a} }} elif {} {{ {m} }} else {{ {b} }}", c.s, c2.s);
             }
             return format!("if {} {{ {a} }} else {{ {b} }}", c.s);
@@ -2685,9 +2746,13 @@ impl Gen<'_> {
     /// A literal of type `v`: its parts by position, by name in any order,
     /// or after the name of the type.
     fn written_value(&mut self, v: &V, d: u32, typed: bool) -> String {
+        if let V::Kind(k) = v {
+            return self.kind_written(*k, d, typed);
+        }
         let d = d.saturating_sub(1);
         match v {
             V::One(_) => self.value(v, d, typed),
+            V::Kind(_) => unreachable!("written above"),
             V::Array(n, of) => {
                 let n = *n;
                 // (one value for every element)
@@ -2697,10 +2762,12 @@ impl Gen<'_> {
                     return format!("[{}; {count}]", guard(&one));
                 }
                 let mut parts = Vec::new();
+                self.beside += 1;
                 for _ in 0..n {
                     let part = self.value(of, d, typed);
                     parts.push(guard(&part));
                 }
+                self.beside -= 1;
                 if self.fault(Fault::Arity) {
                     if parts.len() < 2 || self.rng.chance(50) {
                         parts.push("1".into());
@@ -2818,6 +2885,10 @@ impl Gen<'_> {
         let d = 1 + self.rng.below(2) as u32;
         let may_nest = !(self.cx.nested || self.cx.inline || self.cx.depth > 1);
         let deep = self.cx.depth >= 3;
+        // (what takes an enum apart, where one is in scope)
+        if !self.kinds.is_empty() && !deep && self.rng.chance(30) && self.kind_stmt(out) {
+            return;
+        }
         match self.rng.weighted(&[20, 10, 7, 16, 12, 12, 8, if deep { 0 } else { 6 }, if may_nest { 7 } else { 0 }, 4]) {
             0 => self.value_let(out),
             1 => {
@@ -2836,9 +2907,9 @@ impl Gen<'_> {
                 out.push(self.line(format!("let {name}: {ty}")));
                 self.hold(&name, v.clone(), false);
                 let at = self.held.len() - 1;
-                if self.fault(Fault::PartFirst) {
-                    let mut leaves = Vec::new();
-                    v.leaves(&mut Vec::new(), &mut leaves);
+                let mut leaves = Vec::new();
+                v.leaves(&mut Vec::new(), &mut leaves);
+                if !leaves.is_empty() && self.fault(Fault::PartFirst) {
                     let (steps, t) = self.rng.pick(&leaves).clone();
                     let value = self.fits(t, 1);
                     out.push(self.line(format!("{} = {}", path_of(&name, &steps), value.s)));

@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use encantis_core::wasm::emit::emit;
-use encantis_core::{compile, Options};
+use encantis_core::{compile, compile_testing, Options};
 use serde_json::{json, Value};
 
 use self::serve::hex;
@@ -230,9 +230,9 @@ pub enum Verdict {
 const LAID_OUT: &str = "what_lies_around_buf";
 
 /// Whether an error is of a proof that was not made: an index or a range
-/// that is not known to fit.
+/// that is not known to fit, or an optional not known to be there.
 fn of_a_proof(message: &str) -> bool {
-    message.contains("requires 'if let' or '??'") || message.contains("may exceed") || message.contains("u32#")
+    ["requires 'if let' or '??'", "may exceed", "u32#", "it may be none"].iter().any(|part| message.contains(part))
 }
 
 /// A line of a program without the numbers in its names.
@@ -248,6 +248,47 @@ fn line_shape(source: &str, line: u32) -> String {
         out.push(c);
     }
     out
+}
+
+/// Whether the module of the TypeScript compiler, `wasm`, is the one that
+/// is built here where some of the indexes and ranges that the program
+/// tests, and that are proven here, are tested all the same. (So nothing
+/// else differs: it is the same module, byte for byte, or the one with
+/// slices read whole, `Options::whole_slices`.)
+fn but_for_tests(source: &str, wasm: &str) -> bool {
+    encantis_cli::with_stack(|| {
+        let proven = compile(source, Options::default()).untested;
+        // (all of them where there are too many to try each choice)
+        let choices = if proven.len() > 7 { 1..2 } else { 1..1 << proven.len() };
+        choices.into_iter().any(|choice: u32| {
+            let all = proven.len() > 7;
+            let tested: Vec<u32> = proven.iter().enumerate().filter(|(i, _)| all || choice >> i & 1 == 1).map(|(_, &at)| at).collect();
+            [false, true].into_iter().any(|whole_slices| {
+                let module = compile_testing(source, Options { whole_slices, ..Options::default() }, &tested).module;
+                module.is_some_and(|module| hex(&emit(&module)) == wasm)
+            })
+        })
+    })
+}
+
+const VARIANT_LEFT: &str = "a bug of the TypeScript compiler: an enum is left with its tag set where a field of the variant leaves (#925)";
+
+/// Whether a field of a variant that is made leaves: a `return`, a `break`
+/// or a `continue` in the parentheses after a capitalised name.
+fn variant_left(source: &str) -> bool {
+    source.match_indices('(').any(|(open, _)| {
+        let name = source[..open].rsplit(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or_default();
+        if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return false;
+        }
+        let mut depth = 0;
+        let close = source[open..].find(|c| {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            depth == 0
+        });
+        let inside = &source[open..close.map_or(source.len(), |close| open + close)];
+        inside.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| matches!(word, "return" | "break" | "continue"))
+    })
 }
 
 /// What it says of a compiler where a test of a program fails that it
@@ -299,11 +340,14 @@ fn proven(source: &str, ours: &Answer, theirs: &Answer) -> Option<Verdict> {
     }
     if there {
         if let Some(verdict) = run(theirs, "ts") {
+            if variant_left(source) {
+                return Some(Verdict::Skip(VARIANT_LEFT));
+            }
             return Some(verdict);
         }
     }
-    let first =
-        |answer: &Answer| answer.errors.first().map(|(message, line, _)| format!("{} at `{}`", plain(message), line_shape(source, *line)));
+    let shown = |(message, line, _): &(String, u32, u32)| format!("{} at `{}`", plain(message), line_shape(source, *line));
+    let first = |answer: &Answer| answer.errors.first().map(shown);
     let detail = format!("rust:\n{}ts:\n{}", listed(&ours.errors), listed(&theirs.errors));
     match (here, there) {
         // (compared as any program is: the bytes, what the exports give)
@@ -311,19 +355,24 @@ fn proven(source: &str, ours: &Answer, theirs: &Answer) -> Option<Verdict> {
         (true, false) => Some(Verdict::Alone(format!("accepted here alone: {}", first(theirs).unwrap_or_default()), detail)),
         (false, true) => Some(Verdict::Alone(format!("refused here alone: {}", first(ours).unwrap_or_default()), detail)),
         (false, false) => {
-            let places = |answer: &Answer| answer.errors.iter().map(|(_, line, col)| (*line, *col)).collect::<Vec<_>>();
-            Some(if places(ours) == places(theirs) {
-                Verdict::Same("proofs: refused by both, at the same indexes")
-            } else {
-                Verdict::Skip("proofs: refused by both, at other indexes")
+            // (an index that is refused here and not there is a fact that
+            // was lost, also in a program that both refuse)
+            let refuses = |answer: &Answer, at: (u32, u32)| answer.errors.iter().any(|(_, line, col)| (*line, *col) == at);
+            let alone = |one: &Answer, other: &Answer| one.errors.iter().find(|(_, line, col)| !refuses(other, (*line, *col))).map(shown);
+            Some(match (alone(ours, theirs), alone(theirs, ours)) {
+                (Some(lost), _) => Verdict::Alone(format!("refused here alone, in a program that both refuse: {lost}"), detail),
+                (None, Some(_)) => Verdict::Skip("proofs: refused by both, some indexes by the TypeScript compiler alone"),
+                (None, None) => Verdict::Same("proofs: refused by both, at the same indexes"),
             })
         }
     }
 }
 
-/// Whether a program casts something to an address.
-fn casts_address(source: &str) -> bool {
-    ["as *", "as [", "to *", "to ["].iter().any(|cast| source.contains(cast))
+/// Whether a program may write past what is laid out where it writes: it
+/// casts something to an address, or has a many-pointer, which has no
+/// length.
+fn writes_anywhere(source: &str) -> bool {
+    ["as *", "as [", "to *", "to [", ".ptr"].iter().any(|how| source.contains(how))
 }
 
 /// What a run with each proof tested found (`crate::proofs`): a claim that
@@ -336,8 +385,9 @@ fn claimed(source: &str, ours: &Answer) -> Option<Verdict> {
         return Some(Verdict::Differ(format!("proofs tested: the program does not run: {}", plain(why)), format!("rust: {why}\n")));
     }
     // (memory holds what its type does not where a cast of an address said
-    // so. A program with no such cast has only what was stored there.)
-    let stored = tested.broken.iter().find(|said| said.starts_with("memory holds") && !casts_address(source));
+    // so, or a write went past the end of something. Any other program has
+    // only what was stored there.)
+    let stored = tested.broken.iter().find(|said| said.starts_with("memory holds") && !writes_anywhere(source));
     if let Some(claim) = tested.wrong.first().or(stored) {
         let (what, line) = claim.split_once(" in ").unwrap_or((claim, ""));
         let line = line.split_once(": ").map_or("", |(_, line)| line);
@@ -586,6 +636,61 @@ fn renumbered(a: &str, b: &str) -> bool {
     true
 }
 
+/// Whether a program has a brand and a `min` or a `max`: of constants of a
+/// brand the two are a constant, which the TypeScript compiler computes
+/// where the program runs (issue 904).
+fn least_of_a_brand(source: &str) -> bool {
+    source.contains("brand ") && (source.contains("min(") || source.contains("max("))
+}
+
+/// Whether the errors differ only by what follows from a `min` or a `max`
+/// that is a constant here and none in the TypeScript compiler: here a
+/// constant that does not fit, there a place that wants a constant.
+fn least_is_a_constant(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)]) -> bool {
+    const NO_CONSTANT: [&str; 4] = [
+        "repeat count must be a compile-time integer",
+        "global initializer must be a compile-time constant",
+        "def value must be a compile-time constant",
+        "array length must be a compile-time constant",
+    ];
+    let mut only_theirs = theirs.iter().filter(|e| !ours.contains(e));
+    let mut only_ours = ours.iter().filter(|e| !theirs.contains(e));
+    only_theirs.all(|(message, _, _)| NO_CONSTANT.iter().any(|sentence| message.starts_with(sentence)))
+        && only_ours.all(|(message, _, _)| message.contains(" does not fit ") && message.contains(": a constant does not wrap"))
+}
+
+/// Whether the TypeScript compiler refuses a value of a brand of a struct
+/// or of an array beside a literal of untyped constants (issue 906): it has
+/// the two agree on the type the brand is of, which the brand is no value
+/// of, and here they agree on the brand. Each error that it alone says is
+/// that one, of a brand the program declares. What uses the set is checked
+/// here alone, so this compiler may say more.
+fn brand_beside_a_literal(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)], source: &str) -> bool {
+    let brands: Vec<&str> = source
+        .lines()
+        .filter_map(|line| line.trim_start().trim_start_matches("export ").strip_prefix("type "))
+        .filter_map(|rest| rest.split_once(" = brand "))
+        .filter(|(_, of)| of.starts_with('(') || of.starts_with('['))
+        .map(|(name, _)| name.trim())
+        .collect();
+    let refused = |message: &str| {
+        brands.iter().any(|brand| {
+            message
+                .strip_prefix("cannot assign ")
+                .and_then(|rest| rest.strip_prefix(brand))
+                .and_then(|rest| rest.strip_prefix(" to "))
+                .is_some_and(|to| to.starts_with('(') || to.starts_with('['))
+        })
+    };
+    let mut only_theirs = theirs.iter().filter(|e| !ours.contains(e)).peekable();
+    only_theirs.peek().is_some() && only_theirs.all(|(message, _, _)| refused(message))
+}
+
+/// How many `select`s a module has: a `min` or a `max` of integers that runs.
+fn selects(text: &str) -> usize {
+    text.lines().filter(|line| line.trim() == "select").count()
+}
+
 /// Whether a program takes the address of an element of a view of numbers,
 /// `&s.u32[i]`.
 fn addresses_view(source: &str) -> bool {
@@ -622,6 +727,42 @@ fn length_of_a_place(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)])
     only_theirs.clone().count() > 0
         && only_theirs.clone().all(|(message, _, _)| NO_CONSTANT.iter().any(|sentence| message.starts_with(sentence)))
         && only_ours.clone().all(|(message, _, _)| message.contains("out of bounds for"))
+}
+
+/// Whether a function of the program has a capitalised name, which is a
+/// type's: this compiler says so and leaves every type its name.
+fn function_named_as_a_type(ours: &[(String, u32, u32)]) -> bool {
+    ours.iter().any(|(message, _, _)| message.starts_with("a function's name starts with a lower-case letter"))
+}
+
+/// A message without the name an unknown type is proposed.
+fn without_proposal(message: &str) -> &str {
+    match message.split_once(" — did you mean ") {
+        Some((said, _)) if said.starts_with("unknown type ") => said,
+        _ => message,
+    }
+}
+
+/// Whether the errors are the same but for the name this compiler
+/// proposes for an unknown type in the declaration of a type.
+fn proposed_in_a_type(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)]) -> bool {
+    ours.len() == theirs.len()
+        && ours.iter().zip(theirs).all(|(a, b)| (a.1, a.2) == (b.1, b.2) && (a.0 == b.0 || (without_proposal(&a.0) == b.0)))
+}
+
+/// Whether the errors differ only by what the TypeScript compiler goes on
+/// to say of a type that this compiler refused whole: a `type` or an
+/// `enum` whose declaration has an error here, of which the TypeScript
+/// compiler says all this compiler says, and more.
+fn type_refused_whole(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)], source: &str) -> bool {
+    let lines: Vec<&str> = source.lines().collect();
+    let declares = |line: u32| {
+        let text = lines.get(line as usize - 1).map_or("", |l| l.trim_start().trim_start_matches("export "));
+        text.starts_with("type ") || text.starts_with("enum ")
+    };
+    let in_a_type = ours.iter().any(|(_, line, _)| *line > 0 && declares(*line));
+    let mut rest = theirs.iter();
+    in_a_type && theirs.len() > ours.len() && ours.iter().all(|e| rest.any(|t| t == e))
 }
 
 pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
@@ -681,11 +822,28 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if source.contains(".len") && length_of_a_place(&ours.errors, &theirs.errors) {
             return Verdict::Skip("on purpose: the length of a global is a constant (#884)");
         }
+        if least_of_a_brand(source) && least_is_a_constant(&ours.errors, &theirs.errors) {
+            return Verdict::Skip("on purpose: min and max of constants of a brand are a constant (#904)");
+        }
+        if brand_beside_a_literal(&ours.errors, &theirs.errors, source) {
+            return Verdict::Skip(
+                "on purpose: a literal of constants beside a brand of a struct or an array is a value of the brand (#906)",
+            );
+        }
         if def_named_above(&ours.errors, &theirs.errors, source) {
             return Verdict::Skip("a bug of the TypeScript compiler: a constant sees a def below it once a type has named the def");
         }
         if said_again(&ours.errors, &theirs.errors, source) {
             return Verdict::Skip("on purpose: an error in a def's value is said once");
+        }
+        if function_named_as_a_type(&ours.errors) {
+            return Verdict::Skip("on purpose: a function named as a type takes no name from one");
+        }
+        if proposed_in_a_type(&ours.errors, &theirs.errors) {
+            return Verdict::Skip("on purpose: a type's declaration is proposed a type declared anywhere");
+        }
+        if type_refused_whole(&ours.errors, &theirs.errors, source) {
+            return Verdict::Skip("on purpose: a type with a part that is refused is refused whole");
         }
         let detail = format!("rust:\n{}ts:\n{}", listed(&ours.errors), listed(&theirs.errors));
         // The first error that is another one, or at another place
@@ -710,6 +868,13 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         return Verdict::Differ(format!("ts builds no module: {}", plain(why)), format!("ts: {why}\n"));
     }
     if ours.wasm != theirs.wasm {
+        // An index that a program tests and that is known to be in range
+        // is not tested (reference 4.7): which are known is a compiler's
+        // own, and more are here
+        let same_runs = ours.calls == theirs.calls && ours.tests == theirs.tests;
+        if same_runs && theirs.wasm.as_deref().is_some_and(|wasm| but_for_tests(source, wasm)) {
+            return Verdict::Skip("on purpose: an index that is tested is proven here alone, and the module is the same but for the test");
+        }
         let ran = match (&ours.calls, &theirs.calls) {
             (Some(a), Some(b)) if a != b => format!("the exports give other results:\n  rust: {a:?}\n  ts:   {b:?}\n"),
             (Some(a), Some(_)) if !a.is_empty() => "the exports give the same results\n".to_string(),
@@ -735,6 +900,12 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         // compiler widens where the program runs)
         if promoted(&b) > promoted(&a) && !other_results {
             return Verdict::Skip("on purpose: a constant converted to another type is one constant (a literal typed by a set)");
+        }
+        // A `min` or a `max` of constants of a brand is a constant, as of
+        // numbers: the TypeScript compiler computes it where the program
+        // runs (issue 904)
+        if least_of_a_brand(source) && selects(&b) > selects(&a) && !other_results {
+            return Verdict::Skip("on purpose: min and max of constants of a brand are a constant (#904)");
         }
         // (and a literal that took 64 bits from what it stands beside, a
         // ranged value or another branch, and is given a type of 32 bits,
@@ -782,6 +953,9 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         let ((plain_a, cuts_a), (plain_b, cuts_b)) = (without_cuts(&a), without_cuts(&b));
         if fills && plain_a == plain_b && cuts_b > cuts_a && !other_results {
             return Verdict::Skip("on purpose: a fill's value is not cut to its type");
+        }
+        if variant_left(source) {
+            return Verdict::Skip(VARIANT_LEFT);
         }
         // What reads the low bits of a value alone takes a narrow rotation
         // as it is (a decision), as it takes a shift; and what is computed
@@ -978,6 +1152,9 @@ pub fn run(config: &Config) -> Report {
                         Verdict::Same(how) => how.to_string(),
                         Verdict::Skip(why) => format!("not compared: {why}"),
                         Verdict::Differ(..) => "differ".to_string(),
+                        Verdict::Alone(kind, _) if kind.contains("both refuse") => {
+                            format!("proofs: {}", kind.split(':').next().unwrap_or("alone"))
+                        }
                         Verdict::Alone(kind, _) => format!("proofs: {}, and its tests pass", kind.split(':').next().unwrap_or("alone")),
                     };
                     *mine.entry(key).or_default() += 1;
@@ -1077,6 +1254,13 @@ mod tests {
         Answer { errors, tests, ..Answer::default() }
     }
 
+    #[test]
+    fn a_field_that_leaves_is_told_by_its_parentheses() {
+        assert!(variant_left("loop { e = Pick(if c { break } else { f(1) }, 2)  break }"));
+        assert!(!variant_left("loop { e = Pick(if c { f(1) } else { 1 }, 2)  break }"));
+        assert!(!variant_left("loop { p = (1, if c { break } else { 2 }) }"));
+    }
+
     const UNPROVEN: &str = "runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })";
 
     /// A program of proofs that a compiler accepts and whose test fails
@@ -1100,5 +1284,31 @@ mod tests {
         assert!(matches!(verdict(&moved, &moved), Verdict::Differ(kind, _) if kind.contains("does not lay buf out")));
         // Any other program is compared as it always was
         assert!(matches!(compare("func f() {}\n", &passes, &refuses), Verdict::Differ(kind, _) if kind.starts_with("errors: only ts")));
+    }
+
+    /// A module that differs from the one built here in the test of an
+    /// index that is proven here is no difference; one that differs in
+    /// anything else is one, also beside such an index.
+    #[test]
+    fn a_test_that_is_left_out_is_all_that_differs() {
+        let read = |least: &str| {
+            format!(
+                "data xs = [1:u32, 2, 3]\nexport func f(i: u32, k: u32) -> u32 {{\n  return 9 when i >= 3\n  if let x = xs[i] {{ return x }}\n  return xs[k] ?? {least}\n}}\n"
+            )
+        };
+        let (source, other) = (read("4"), read("5"));
+        let options = Options::default();
+        let proven = compile(&source, options).untested;
+        assert_eq!(proven, [source.find("i] {").unwrap() as u32]);
+        let built = |source: &str, tested: &[u32]| {
+            let module = compile_testing(source, options, tested).module.unwrap();
+            Answer { wasm: Some(serve::hex(&emit(&module))), tests: Some((vec![], vec![])), ..Answer::default() }
+        };
+        let ours = built(&source, &[]);
+        let tested = built(&source, &proven);
+        assert_ne!(ours.wasm, tested.wasm);
+        assert!(matches!(compare(&source, &ours, &tested), Verdict::Skip(why) if why.starts_with("on purpose: an index that is tested")));
+        assert!(matches!(compare(&source, &ours, &built(&other, &proven)), Verdict::Differ(..)));
+        assert!(matches!(compare(&source, &ours, &built(&other, &[])), Verdict::Differ(..)));
     }
 }

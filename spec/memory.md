@@ -331,6 +331,23 @@ func f() -> u32 => (b as u32)
 data value must be a literal (array, string, tuple, or scalar)
 ```
 
+A tuple is no array: it is refused for the address the data is, and one written `mut` for the array in the cell.
+
+```ents
+type A = [2]u8
+data a: *[2]u8 = (1, 2)
+data b: *A = (1:u8, 2:u8)
+data c: *mut A = mut (1, 2)
+data d: *[2]A = [(1, 2), [3, 4]]
+```
+
+```errors
+cannot assign (int(1), int(2)) to *[2]u8
+cannot assign (u8, u8) to *A
+cannot assign (int(1), int(2)) to A
+cannot assign (int(1), int(2)) to A
+```
+
 ## The order of data
 
 A literal is laid out when it meets the type of its place. One given no type is laid out where its function ends, after those that were, and the strings that met no type after it.
@@ -8062,6 +8079,45 @@ cannot cast u8 to bool: compare it instead (a != 0)
 & requires a literal, a value in memory, or an element of an array, slice or many-pointer
 ```
 
+An index that was refused leaves a place that is somewhere, so its address has its type, and so has that of a part of it. It writes where the pointer that the place is reached through does.
+
+```ents
+type T = (a: [4]u8, n: u32, t: (u8, u16), q: *mut [2]u32, m: [2][3]u8)
+type L = (len: u32, ptr: u32)
+func whole(p: *[2]T) -> u32 {
+  let x = &p[63].a
+  return x.len + (&p[63].t).1
+}
+func part(p: *[2]T) -> *u8 => &p[63].n
+func deeper(p: *mut [2]T) -> *mut u8 => &p[63].t.1
+func reads(p: *[2]T) -> *mut u32 => &p[63].n
+func through(p: *[2]T) -> *u8 => &p[63].q[1]
+func an_address(p: *[2]T) -> *u8 => &p[63].q
+func a_field(p: *[2]L) -> *u8 => &p[63].len
+func ranged(p: *[2]T) -> []u8 => p[0].m[9][0..2]
+func too_far(p: *[2]T) -> []u8 => p[0].m[9][0..9]
+```
+
+```errors
+index 63 out of bounds for *[2]T
+index 63 out of bounds for *[2]T
+index 63 out of bounds for *[2]T
+cannot assign *u32 to *u8
+index 63 out of bounds for *mut [2]T
+cannot assign *mut u16 to *mut u8
+index 63 out of bounds for *[2]T
+cannot assign *u32 to *mut u32
+index 63 out of bounds for *[2]T
+cannot assign *mut u32 to *u8
+index 63 out of bounds for *[2]T
+cannot assign **mut [2]u32 to *u8
+index 63 out of bounds for *[2]L
+cannot assign *u32 to *u8
+index 9 out of bounds for [2][3]u8
+index 9 out of bounds for [2][3]u8
+range 0..9 is out of bounds for *[3]u8
+```
+
 An array in memory whose element is given to `&` is the pointer to it that it is there, also where the index is refused.
 
 ```ents
@@ -9330,6 +9386,264 @@ export func f() -> u32 => a.len + b.*[1] + c.*[0]
 a literal is constant: write `mut [1, 2]` for a *mut *[2]u8
 ```
 
+## `&` of a value that is read
+
+A cast, a type written on a place, a `??` and an `if` give a value, read out of memory. A value has no address, whatever it was read from.
+
+```ents
+type P = (x: u32, y: u32)
+func f(p: *P, xs: []u32, i: u32) -> u32 {
+  let a = &(p.x as u32)
+  let b = &(p.x: u32)
+  let c = &(xs[i] ?? p.x)
+  let d = &(p.* as P).x
+  let e = &(p.x)
+  return e.*
+}
+```
+
+```errors
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+```
+
+## A type written on the value of data
+
+A type written on the value is the one the name has, as if it were written on the name, and `mut` before the literal makes it writable. Where both are written the value's has to be one the name's takes.
+
+```ents
+data a = [1, 2]: [2]u16
+data b = [1, 2]: []u8
+data c = mut [1, 2]: [2]u8
+data d = "ab": []u8
+data e: []u8 = [1, 2]: *[2]u8
+test "each is laid out as it is typed" {
+  c[0] = 5
+  assert a[1] == 2 && b.len == 2 && c[0] == 5 && d.len == 2 && e.len == 2
+}
+```
+
+```ents
+data a: []u16 = [1, 2]: *[2]u8
+data b = [1, 2]: ?*[2]u8
+```
+
+```errors
+cannot assign *[2]u8 to []u16
+data is never none: write `*[2]u8`
+```
+
+## Data of a slice is given its elements
+
+Data whose type is a slice lays out the elements that are written: an address of others is no literal, and neither is a pair of an address and a length.
+
+```ents
+data cells = [1:u8, 2]
+data a: []u8 = cells
+data b: []u8 = &[1, 2]
+data c: []u8 = (cells.ptr, 2)
+data d: []u8 = 5
+```
+
+```errors
+data value must be a literal (array, string, tuple, or scalar)
+data value must be a literal (array, string, tuple, or scalar)
+data value must be a literal to lay out: a (ptr, len) pair is a slice already
+cannot assign int(5) to []u8
+```
+
+## A def that a signature names
+
+A signature may name a def that is written after it. The data below the def names it as well.
+
+```ents
+func bump(i: u32#slots) -> u32 {
+  cells[i] += 1
+  return cells[i]
+}
+def slots = 4
+data cells = mut [0:u32; slots]
+test "each cell is one" {
+  assert bump(3) == 1 && bump(3) == 2 && cells.len == slots
+}
+```
+
+## 0 is no address
+
+A plain pointer is never 0, wherever the 0 is written, and the error says how to write that there is none.
+
+```ents
+func a(c: bool, q: *u8) -> *u8 => if c { 0 } else { q }
+func b() -> [*]mut i32 {
+  let p: [*]mut i32 = 0
+  return p
+}
+func d(p: *u8) -> u32 => 1
+func e() -> u32 => d(0)
+global w: *u8 = 0
+```
+
+```errors
+cannot assign int(0) to *u8: a plain pointer is never 0: declare the global with no value, global w: *u8, and set it before it is read
+branches have different types: *u8 and int(0) (cast one explicitly)
+cannot assign int(0) to [*]mut i32: a plain pointer is never 0: use ?[*]mut i32 with none, or a real address such as a data cell (an empty slice is &[])
+argument 1: cannot assign int(0) to *u8: a plain pointer is never 0: use ?*u8 with none, or a real address such as a data cell
+```
+
+## A slice given to a global is its parts
+
+A global that holds a slice is two wasm globals. A part of it given to it is computed whole before the first of the two is set.
+
+```ents
+data nums = mut [1:u32, 2, 3, 4]
+global rest: []u32 = nums
+global pair: (rest: []u32, n: u32) = (nums, 1)
+global maybe: ?[]u32 = none
+func skip(n: u32) { rest = rest[n..] ?? rest }
+func keep(n: u32) { if let r = rest[..n] { rest = r } }
+func sum(xs: []u32) -> (n: u32) {
+  n = 0
+  for x in xs { n += x }
+}
+test "parts of a global" {
+  skip(1)
+  assert rest.len == 3 && sum(rest) == 9
+  rest = rest[..]
+  keep(2)
+  assert rest.len == 2 && sum(rest) == 5
+  pair.rest = nums[..rest.len & 1]
+  assert pair.rest.len == 0 && pair.n == 1
+  pair = (rest[1..] ?? rest, 2)
+  assert sum(pair.rest) == 3 && pair.n == 2
+  maybe = nums[2..rest.len + 2]
+  assert maybe != none && sum(maybe ?? &[]) == 7
+}
+```
+
+## A loop over a part of structs
+
+```ents
+type Point = (x: u32, y: f32)
+data points: *[4]Point = [(1, 2.0), (3, 4.0), (5, 6.0), (7, 8.0)]
+func sum(n: u32) -> f32 {
+  let s: f32 = 0.0
+  for p in points[1..] { s += p.y }
+  for i, p in points[1..3] { s += p.y * (i to f32) }
+  if let some = points[n..] { for p in some { s += p.x to f32 } }
+  return s
+}
+test "each pass reads a whole struct" { assert sum(2) == 36.0 && sum(4) == 24.0 && sum(5) == 24.0 }
+```
+
+An element that is an array or a struct is one value where it is tested.
+
+```ents
+data rows: *[3][2]u16 = [[1, 2], [3, 4], [5, 6]]
+func f(n: u32) -> u32 {
+  let s: u32 = 0
+  if let r = rows[n] { s += r[0] * 10 + r[1] }
+  let row = rows[n + 1] ?? [7, 8]
+  return s * 100 + row[0] * 10 + row[1]
+}
+test "elements that are arrays" { assert f(0) == 1234 && f(2) == 5678 && f(3) == 78 }
+```
+
+## What cannot be written says what holds it
+
+```ents
+data nums: []u32 = [1, 2, 3]
+type Row = (v: [4]u8, n: u32)
+data rows = [Row([1, 2, 3, 4], 1), Row([5, 6, 7, 8], 2)]
+func f(i: u32#2, j: u32#4) {
+  nums[0] = 1
+  rows[i].v[j] = 1
+  rows[1].v[2] = 1
+}
+```
+
+```errors
+cannot write through const slice — use []mut for mutable access
+cannot write through const pointer — use *mut for mutable access
+cannot write through const pointer — use *mut for mutable access
+```
+
+A copy has no address, and what it was copied from does.
+
+```ents
+type Row = (xs: [4]u8, n: u32)
+data rows = mut [Row([1, 2, 3, 4], 1), Row([5, 6, 7, 8], 2)]
+func f(p: *Row, i: u32) -> u8 {
+  let r = p.xs
+  let whole = rows[0]
+  return (r[i] ?? 0) + (whole.xs[i] ?? 0)
+}
+func g(i: u32) -> u8 {
+  let r = &rows[1].xs
+  return r[i] ?? 0
+}
+```
+
+```errors
+dynamic index on value type [4]u8: r is a copy of p.xs; for its address, write let r = &p.xs
+dynamic index on value type [4]u8 — use a pointer or slice for dynamic access
+```
+
+## Types that name themselves
+
+A type refers to itself through an address, at any depth and through any type between.
+
+```ents
+type Node = (n: u32, next: ?*Node)
+type Pair = (left: ?*Pair, right: []Leaf)
+type Leaf = (up: ?*Pair, n: u32)
+data last: *Node = (3, none)
+data list: *Node = (1, &(2, last))
+data pair: *Pair = (none, [(none, 4), (none, 5)])
+func sum(from: ?*Node) -> (s: u32) {
+  s = 0
+  while let node = from {
+    s += node.n
+    from = node.next
+  }
+}
+test "a list and a tree" {
+  assert sum(list) == 6 && sum(last.next) == 0
+  assert pair.right.len == 2 && if let leaf = pair.right[1] { leaf.n == 5 && leaf.up == none } else { false }
+}
+```
+
+```ents
+type Row = [Id]Row
+type Id = brand u32
+type Grid = [Few][2]Cell
+type Few = brand u32#2
+type Cell = (up: ?*Grid, v: u32)
+data grid: *mut Grid = mut [[(none, 1), (none, 2)], [(none, 3), (none, 4)]]
+func at(g: *Grid, f: Few, i: u32#2) -> u32 => g[f][i].v
+test "tables of themselves" {
+  grid[1][0] = (grid, 9)
+  assert at(grid, 1, 0) == 9 && at(grid, 1, 1) == 4
+  assert if let up = grid[1][0].up { at(up, 0, 1) == 2 } else { false }
+}
+```
+
+```ents
+type A = (n: u32, a: A)
+type B = (n: u32, c: [2]C)
+type C = (b: B)
+type D = [3]D
+type E = ?E
+```
+
+```errors
+type 'A' contains itself: a type can only refer to itself through a pointer or a slice
+type 'C' contains itself: a type can only refer to itself through a pointer or a slice
+type 'D' contains itself: a type can only refer to itself through a pointer or a slice
+cannot make E optional: only a pointer or a slice has a none
+```
+
 ## The elements of a literal in memory agree first
 
 The elements of an array literal agree on one type before each goes to its place, in memory as in registers: a constant meets the type of the elements that have one, and not that of the place.
@@ -10029,12 +10343,14 @@ In a comparison the literal lies where no other value does, so the two are never
 ```ents
 func a(p: *[2]i64) -> bool => p == &[1, 2] || &[1, 2] == p
 func b(p: *u16) -> bool => p != &1
-func c(s: []i64, i: u32#2) -> bool => s == [&[1], &[2, 3]][0]
+def first = 0
+func c(s: []bool) -> bool => s == [&[true], &[false, true]][first]
 func d(p: *[2]i64, c: bool) -> bool => p == (if c { &[1, 2] } else { &[3, 4] })
 func e(p: *(u8, u16)) -> bool => p == &(1, 2)
 data near = mut [1:i64, 2]
 data other: *mut (u8, u16) = mut (1, 2)
-test "apart" { assert !a(near) && !c(near, 0) && !d(near, true) && !d(near, false) && !e(other) && b(near as *u16) }
+data flags = mut [true]
+test "apart" { assert !a(near) && !c(flags) && !d(near, true) && !d(near, false) && !e(other) && b(near as *u16) }
 ```
 
 ```ents
@@ -10055,6 +10371,60 @@ func c(p: *[2]u8) -> bool => p == &[1, 2, 3]
 ```errors
 cannot assign int(300) to u8
 cannot assign 3 elements to *[2]u8
+```
+
+Beside an address that may be none it is laid out as beside the address, and so may be none too. Beside a brand its elements are those that the brand is of, and it is of the brand.
+
+```ents
+type Ids = brand []u8
+enum Color { Red, Green, Blue }
+data colors: []Color = [Red, Blue]
+data near = mut [1:u8, 2]
+func cells(p: ?*[2]u8, s: ?[]u16, x: u32) -> u32 {
+  let q = if x > 1 { p } else { &[1, 2] }
+  let r = if x > 1 { &[1, 2, 3] } elif x == 1 { s } else { none }
+  let rows = [s, &[4, 5], none]
+  return (if let v = q { v[1] as u32 } else { 9 }) * 100 + (if let v = r { v.len } else { 9 }) * 10 + (if let v = rows[1] { v[1] ?? 0 } else { 9 })
+}
+func apart(p: ?*[2]u8, o: ?*u16) -> bool => p == &[1, 2] || o == &5
+func ids(n: Ids, c: bool) -> u32 {
+  let all = if c { n } else { &[7, 8, 9] }
+  let maybe: ?Ids = &[1, 2]
+  return (all[0] ?? 0) as u32 * 10 + (maybe ?? n).len
+}
+func named(s: []Color, c: bool) -> u32 {
+  let rows = [s, &[Red], &[Red, Green, Blue]]
+  return (if c { rows[2] } else { rows[0] }).len
+}
+test "of what may be none, brands and enums" {
+  assert cells(none, none, 0) == 295 && cells(none, none, 1) == 295 && cells(&[3, 4], none, 2) == 435
+  assert !apart(near, none)
+  assert ids(&[3], true) == 32 && ids(&[3], false) == 72
+  assert named(colors, true) == 3 && named(colors, false) == 2
+}
+```
+
+```ents
+type Ids = brand []u8
+enum E { A, B }
+func a(p: ?*[2]u8, c: bool) { let q = if c { p } else { &[300, 2] } }
+func b(p: ?[]u8) -> bool => p == &[1, 2]
+func c(p: ?*[2]u8) -> bool => p == &[1, 2, 3]
+func d(n: Ids, c: bool) { let q = if c { n } else { "abc" } }
+func e(p: *[2]E) { let q = [p, &["ab"]] }
+func f() -> *[1][2]E => ["ab"]
+func g() -> *[2]E => &["ab"]
+```
+
+```errors
+cannot assign int(300) to u8
+'==' cannot be applied to ?[]u8 and *[2]u8: a pointer is no slice: compare p[..] == s
+cannot assign 3 elements to *[2]u8
+branches have different types: *[3]u8 and Ids: give the value its type, as in let v: T = ..., and each branch is checked against T
+cannot use a string literal as E values
+cannot use a string literal as E values
+cannot use a string literal as E values
+cannot assign 1 element to *[2]E
 ```
 
 In the value of a `data`, an array written `mut` beside an address is a cell of its own, which is written; a string written `mut` is one wherever it stands.
@@ -11283,6 +11653,68 @@ data t = [1:u8, 2]
 test "two bytes" { assert sizeof(R) == 2 }
 ```
 
+A part in parentheses is pointed at inside them, and a number with its type written, cast, is a literal still.
+
+```ents
+global g: i32 = 3
+data a = [((g))]
+data b: *i32 = (g + 1)
+data c = [(g + 1) * (g + 2)]
+```
+
+```errors
+data 'a' is laid out at compile time: its values must be constants
+data 'b' is laid out at compile time: its values must be constants
+data 'c' is laid out at compile time: its values must be constants
+```
+
+```ents
+data a = (1:u16) as u32
+data b = -(300:i32) as i64
+test "cast" { assert a.* == 1 && b.* == -300 }
+```
+
+## A string where the elements are no bytes
+
+A string gives bytes, or the numbers of a slice's or a many-pointer's elements. An address is none, and a row of a slice is an element, and none either: a row is written as a string of its own (2.5). Behind a pointer to an array of rows a string is the bytes of all of it (9.0).
+
+```ents
+type P = (a: u8, b: *u8)
+func a(s: []*u8) -> u32 => s.len
+func b(s: [][]u8) -> u32 => s.len
+func c(s: [][2]u8) -> u32 => s.len
+func d(s: [*][2]u8) -> u32 => 1
+func e(s: *[2]*u8) -> u32 => 1
+func f(s: *[!]*u8) -> u32 => 1
+func g(s: []P) -> u32 => s.len
+func h(s: *[1][2]*u8) -> u32 => 1
+func i(s: ?[]?*u8) -> u32 => 1
+data j: []mut *u8 = mut "ab"
+data k: *mut [2]*u8 = mut "ab"
+func l() -> u32 => a("ab") + b("ab") + c("ab") + d("ab") + e("ab") + f("ab") + g("ab") + h("ab") + i("ab")
+```
+
+```errors
+cannot assign a string literal to []mut *u8 — a string is bytes ([]u8); write the *u8 elements as an array literal
+cannot assign a string literal to *mut [2]*u8 — a string is bytes ([]u8); write the *u8 elements as an array literal
+argument 1: cannot assign a string literal to []*u8 — a string is bytes ([]u8); write the *u8 elements as an array literal
+argument 1: cannot assign a string literal to [][]u8 — a string is bytes ([]u8); write the []u8 elements as an array literal
+argument 1: cannot assign a string literal to [][2]u8 — a string is bytes ([]u8); write the [2]u8 elements as an array literal
+argument 1: cannot assign a string literal to [*][2]u8 — a string is bytes ([]u8); write the [2]u8 elements as an array literal
+argument 1: cannot assign a string literal to *[2]*u8 — a string is bytes ([]u8); write the *u8 elements as an array literal
+argument 1: cannot assign a string literal to *[!]*u8 — a string is bytes ([]u8); write the *u8 elements as an array literal
+argument 1: cannot assign a string literal to []P — a string is bytes ([]u8); write the P elements as an array literal
+argument 1: cannot use a string literal as *u8 — a string's bytes fill integers, and numbers in structs, not addresses or the padding of an extern struct; write it as a literal
+argument 1: cannot assign a string of 2 bytes to *[1][2]*u8
+argument 1: cannot assign a string literal to ?[]?*u8 — a string is bytes ([]u8); write the ?*u8 elements as an array literal
+```
+
+```ents
+data rows: [][2]u8 = ["ab", "cd"]
+data all: *[2][2]u8 = "abcd"
+test "rows" { assert rows.len == 2 && rows[1][0] == 'c' && all[1][1] == 'd' }
+```
+
 ## A cast to a range of a number the compiler knows
 
 A wrong promise about a constant is an error in every build (2.2, Ranged Integers). What is worked out from an address of data is such a constant: it is known once the data is laid out. So is a number that a cast alone makes something else.
@@ -11322,6 +11754,89 @@ global g: u32#4 = (8 as *u8) as u32#4
 
 ```errors
 cannot cast (8 as *u8) to u32#4: it is 8, not below 4
+```
+
+## A none in a literal in memory
+
+A `none` takes its type from the place the literal is given to, also where `&` lays the literal out for a part of a struct, a tuple or an array, at any depth and in each branch of an `if`.
+
+```ents
+type Node = (a: u8, next: ?*Node)
+type Two = (l: ?*Node, r: ?*Node, s: []u8)
+type Many = (n: []Node, m: [2]?*Node, o: *[2]?*u8)
+func a() -> Many => (n: &[(a: 1, next: none), (a: 2, next: &(a: 3, next: none))], m: [&(a: 4, next: none), &(a: 5, next: &(a: 6, next: none))], o: &[none, none])
+func b(x: u8) -> Many => (n: &[(a: 1, next: none), (a: 2, next: &(a: 3, next: none))], m: [&(a: 4, next: none), &(a: x, next: &(a: x, next: none))], o: &[none, none])
+func c(x: u8, k: bool) -> Many => (n: &[(a: 1, next: none); 2], m: [if k { &(a: x, next: none) } else { none }; 2], o: &[none; 2])
+func d(x: u8) -> [2]Two => [(l: none, r: &(a: 1, next: none), s: &[]), (l: &(a: x, next: &(a: 9, next: none)), r: none, s: &[x])]
+func f(x: u8, k: bool) -> ?*Node {
+  let t: (?*Node, u32) = if k { (&(a: 1, next: &(a: x, next: none)), 1) } else { (none, 2) }
+  t = (&(a: 1, next: &(a: x, next: none)), 1)
+  t.0 = &(a: 1, next: &(a: x, next: none))
+  let (p, n): (?*Node, u32) = (&(a: 1, next: &(a: x, next: none)), 1)
+  return if n > 1 { p } else { t.0 }
+}
+func j(x: u8, k: bool) -> Many => if k { (n: &[(a: 1, next: none), (a: 2, next: &(a: 3, next: none))], m: [&(a: 4, next: none), &(a: 5, next: &(a: 6, next: none))], o: &[none, none]) } else { (n: &[], m: [none, none], o: &[none; 2]) }
+func l(x: u8, k: bool) -> [2]?*Node => if k { [&(a: 4, next: none), &(a: 5, next: &(a: 6, next: none))] } else { [&(a: x, next: &(a: 5, next: none)), none] }
+```
+
+```ents
+type Node = (a: u8, next: ?*Node)
+
+func list(x: u8) -> Node => (a: 1, next: &(a: x, next: &(a: 3, next: none)))
+func pick(x: u8, k: bool) -> Node => (a: 1, next: if k { &(a: x, next: none) } else { none })
+func sum(n: Node) -> u32 {
+  let total = n.a as u32
+  let at = n.next
+  for _ in 9 {
+    if let node = at {
+      total += node.a
+      at = node.next
+    }
+  }
+  return total
+}
+
+test "each node is where the one before it says" {
+  assert sum(list(20)) == 24
+  assert sum(pick(5, true)) == 6
+  assert sum(pick(5, false)) == 1
+}
+```
+
+So it does in the receiver of a method call, which is the call's first argument.
+
+```ents
+type Node = (a: u8, next: ?*Node)
+func first(n: *Node) -> u8 => n.a
+func count(n: Node) -> u32 => if n.next == none { 1 } else { 2 }
+func a(x: u8) -> u8 => (&(a: x, next: none)).first()
+func b(x: u8) -> u8 => (&(a: x, next: &(a: 1, next: none))).first()
+func c(x: u8) -> u32 => (a: x, next: &(a: 1, next: none)).count()
+test "each is a list" { assert a(3) == 3 && b(4) == 4 && c(5) == 2 }
+```
+
+Where the place says nothing of it, the none has no type, whatever else the literal says.
+
+```ents
+type Leaf = (a: u8, p: *u8)
+func a() -> u32 { let p = &(a: 1, next: none)  return 1 }
+func b() -> (x: u32, y: u32) => (x: 1, y: [&none].len)
+func c() -> *?*u8 => &none
+```
+
+```errors
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none has no address: & takes a literal laid out in memory, a value in memory or an element
+none has no address: & takes a literal laid out in memory, a value in memory or an element
+```
+
+Slices of one length in the branches of an `if`, each in a struct beside other parts: what a branch lays out waits for the end of the function, the last written first.
+
+```ents
+type Two = (r: ?*u8, s: []u8)
+func a(q: ?*u8, k: bool) -> Two => if k { (r: q, s: &[1, 5]) } else { (r: q, s: &[1, 2]) }
+func b(q: ?*u8, k: bool) -> Two => if k { (r: none, s: &[1, 5]) } else { (r: &9, s: &[1, 2]) }
+func c(q: u32, k: bool) -> (r: u32, s: *[2]u8) => if k { (r: q, s: &[1, 5]) } else { (r: q, s: &[1, 2]) }
 ```
 
 ## A row of slices that is a value

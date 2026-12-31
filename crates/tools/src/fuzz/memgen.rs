@@ -10,12 +10,19 @@
 //! into, with bounds that are constant, proven, or tested where they run;
 //! views of all of these as numbers of another type and as structs of
 //! them, read, written, filled and copied into; arrays that a zero ends,
-//! scanned; and literals after `&` that take their type from an address
-//! beside them, in an array, in the branches of an `if` and in a
-//! comparison, with slices compared too; and slices that lie in memory, in
-//! a field of a struct and in an array of slices, with what is read and
-//! written through them, and through views of them, where a comparison
-//! proves the index.
+//! scanned; and slices that lie in memory, in a field of a struct and in
+//! an array of slices, with what is read and written through them, and
+//! through views of them, where a comparison proves the index. Of what may
+//! be none: an index and a range that nothing proves, tested by an `if
+//! let`, a `while let`, a `??` or a chain of them, the address of such an
+//! element, optional pointers and slices that are compared with `none`,
+//! given by an `if` and held in a struct in memory, a list of them.
+//! Literals after `&` that take their type from an address beside them, in
+//! an array, in the branches of an `if` and in a comparison, with slices
+//! compared too. In half of them enums lie in memory as well
+//! (`memgen/enums.rs`), and in a third tables and brands of addresses
+//! (`memgen/tables.rs`). One in twenty-five is a module of types that name
+//! each other instead (`memgen/types.rs`).
 //!
 //! What a function computes goes into one `u64`, so that every program is
 //! of types that agree, and an exported function with a number for its
@@ -26,6 +33,10 @@
 //! is said of a wrong program is compared too.
 
 use super::rng::Rng;
+
+mod enums;
+mod tables;
+mod types;
 
 /// The integer types: name, bits, signed.
 const INTS: [(&str, u32, bool); 8] = [
@@ -62,6 +73,11 @@ struct Gen<'r> {
     /// type of their elements, and how many slices the array has
     held: Option<(usize, u32)>,
     floats: bool,
+    /// Whether there is a list of structs, each with an optional pointer to
+    /// the next one and an optional string
+    list: bool,
+    enums: Vec<enums::Enum>,
+    tables: Option<tables::Tables>,
     /// Data of structs of two numbers, some laid out as C does, and data of
     /// packed structs of the same fields: their types and how many there are
     pairs: Option<(usize, usize, u32)>,
@@ -83,7 +99,7 @@ struct Params {
     slice: usize,
 }
 
-const FAULTS: usize = 13;
+const FAULTS: usize = 18;
 
 /// No row that is written has more elements. One that would is a mistake
 /// in what is computed here, and ends the run: a count that wrapped once
@@ -91,6 +107,9 @@ const FAULTS: usize = 13;
 const LONGEST: u32 = 64;
 
 pub fn program(rng: &mut Rng) -> String {
+    if rng.chance(4) {
+        return types::program(rng);
+    }
     let fault = if rng.chance(33) { Some(rng.below(FAULTS)) } else { None };
     let mut gen = Gen {
         rng,
@@ -100,6 +119,9 @@ pub fn program(rng: &mut Rng) -> String {
         slice: None,
         held: None,
         floats: false,
+        list: false,
+        enums: Vec::new(),
+        tables: None,
         pairs: None,
         texts: None,
         ended: None,
@@ -231,6 +253,23 @@ impl Gen<'_> {
             let ty = if self.rng.chance(50) { "f32" } else { "f64" };
             self.out.push_str(&format!("data fl = [1.5:{ty}, -2.25, 0.5]\n"));
             self.floats = true;
+        }
+        if self.rng.chance(40) {
+            self.out.push_str("type N = (v: u32, next: ?*N, text: ?[]u8, at: ?*mut u8)\ndata bytes = mut \"list\"\n");
+            for i in 0..3 {
+                let next = if i == 0 || self.rng.chance(20) { "none".to_string() } else { format!("e{}", i - 1) };
+                let text = *self.rng.pick(&["none", "\"ab\"", "\"\"", "bytes"]);
+                let at = *self.rng.pick(&["none", "&bytes[1]"]);
+                let v = self.rng.range(0, 99);
+                self.out.push_str(&format!("data e{i}: *mut N = mut ({v}, {next}, {text}, {at})\n"));
+            }
+            self.list = true;
+        }
+        if self.rng.chance(50) {
+            self.declare_enums();
+        }
+        if self.rng.chance(35) {
+            self.declare_tables();
         }
         if self.rng.chance(40) {
             let (a, b, len) = (self.rng.below(INTS.len()), self.rng.below(INTS.len()), self.rng.range(1, 5) as u32);
@@ -426,8 +465,18 @@ impl Gen<'_> {
         let (pi, qi) = (self.index(p.1), self.index(q.1));
         let (pm, qm) = (Self::mask(p.1), Self::mask(q.1));
         let op = *self.rng.pick(&["+=", "^=", "|=", "-="]);
-        let text = match self.rng.below(82) {
-            75..=81 if self.held.is_some() => self.through_held(n),
+        if !self.enums.is_empty() && self.rng.chance(60) {
+            let text = self.enum_statement(n, op);
+            self.line(&text);
+            return;
+        }
+        if self.tables.is_some() && self.rng.chance(60) {
+            let text = self.table_statement(n, op);
+            self.line(&text);
+            return;
+        }
+        let text = match self.rng.below(107) {
+            100..=106 if self.held.is_some() => self.through_held(n),
             0 => format!("acc {op} {}", self.wide(&format!("p[{pi}]"), p.0)),
             1 => format!("acc {op} {}", self.wide(&format!("p[x & {pm}]"), p.0)),
             2 => format!("for i in p.len {{ acc {op} {} }}", self.wide("p[i]", p.0)),
@@ -488,7 +537,7 @@ impl Gen<'_> {
                     ),
                 }
             }
-            73 | 74 if !self.worked.is_empty() => format!("acc {op} {}", self.rng.pick(&self.worked)),
+            98 | 99 if !self.worked.is_empty() => format!("acc {op} {}", self.rng.pick(&self.worked)),
             21 if self.floats => format!("if fl[{}] < fl[{}] {{ acc {op} 1 }}", self.rng.below(3), self.rng.below(3)),
             22 => format!("for i in q.len {{ q[i] = {} }}", self.of_u32("(i + x)", q.0)),
             23 if pt == qt => format!("q[{qi}] = p[{pi}]"),
@@ -569,10 +618,73 @@ impl Gen<'_> {
                 "func rc{n}(k: u32) -> u64 {{\n    return acc when k == 0\n    acc += {}\n    return rc{n}(k - 1)\n  }}\n  acc {op} rc{n}(x & 3)",
                 self.wide(&format!("p[{pi}]"), p.0)
             ),
-            43..=52 => self.range_assigned(params, n),
-            53..=55 if self.pairs.is_some() => self.elements_assigned(n),
-            56..=63 => self.viewed(params, n),
-            66..=72 => self.beside(params, n),
+            // An element at an index that nothing proves
+            42 => format!("if let v = p[x] {{ acc {op} {} }} else {{ acc ^= {} }}", self.wide("v", p.0), self.rng.range(1, 99)),
+            43 => format!("if let v = s[x + {}] {{ acc {op} {} }}", self.rng.below(3), self.wide("v", s)),
+            44 => {
+                let fallback = self.number(p.0);
+                format!("acc {op} {}", self.wide(&format!("(p[x] ?? {fallback})"), p.0))
+            }
+            45 => format!("acc {op} {}", self.wide(&format!("(p[x] ?? (p[x - 1] ?? p[{pi}]))"), p.0)),
+            46 => {
+                format!("let wn{n}: u32 = x & 3\n  while let v = p[wn{n}] {{ acc {op} {}\n    wn{n} += 1 }}", self.wide("v", p.0))
+            }
+            47 => format!("if let w = &q[x] {{ w.* = {}\n    acc {op} {} }}", self.narrow(q.0), self.wide("w.*", q.0)),
+            48 => format!("let oe{n} = &p[x]\n  if oe{n} != none {{ acc {op} {} }}", self.wide(&format!("oe{n}.*"), p.0)),
+            // A range whose bounds nothing proves
+            49 => {
+                let range = *self.rng.pick(&["p[x..]", "p[..x]", "p[x..x + 2]", "p[x & 1..x]", "p[1..x]"]);
+                format!("if let r = {range} {{ for v in r {{ acc {op} {} }} }} else {{ acc += 5 }}", self.wide("v", p.0))
+            }
+            50 => {
+                let range = *self.rng.pick(&["s[x..]", "s[..x]", "s[1..]", "s[x..x + 2]"]);
+                format!("let or{n} = {range}\n  acc {op} (or{n} ?? s).len as u64")
+            }
+            51 => format!("for v in q[x..] ?? q {{ acc {op} {} }}", self.wide("v", q.0)),
+            // Optional addresses, given by an `if`, compared and resolved
+            52 => format!(
+                "let op{n}: ?*{pt} = if x & {} == 0 {{ &p[{pi}] }} else {{ none }}\n  acc {op} if let v = op{n} {{ {} }} else {{ 7 }}",
+                self.rng.range(1, 3),
+                self.wide("v.*", p.0)
+            ),
+            53 if self.rng.chance(50) => format!(
+                "let os{n}: ?[]{pt} = if x & {} == 0 {{ p }} else {{ none }}\n  if os{n} {} p[{}..] {{ acc += 3 }}\n  let ot{n} = os{n}\n  if x > 3 {{ os{n} = none }}\n  if ot{n} != os{n} {{ acc {op} 5 }}",
+                self.rng.range(1, 3),
+                self.rng.pick(&["==", "!="]),
+                self.rng.pick(&["x", "0", "1"])
+            ),
+            53 => format!(
+                "let os{n}: ?[]{pt} = if x & {} == 0 {{ p }} else {{ none }}\n  if os{n} == none {{ acc += 3 }} else {{ for v in os{n} {{ acc {op} {} }} }}",
+                self.rng.range(1, 3),
+                self.wide("v", p.0)
+            ),
+            54 => format!("let oq{n} = &q[x]\n  return acc when oq{n} == none\n  oq{n}.* = {}", self.narrow(q.0)),
+            55 => format!("let of{n} = (&p[x]) ?? &p[{pi}]\n  acc {op} {}", self.wide(&format!("of{n}.*"), p.0)),
+            // (written after it is resolved, by a nested function)
+            56 => format!(
+                "let on{n}: ?*{pt} = &p[{pi}]\n  func ng{n}() -> u64 {{\n    let was = on{n}\n    on{n} = none\n    return if was != none {{ {} }} else {{ 9 }}\n  }}\n  acc {op} ng{n}() + ng{n}()",
+                self.wide("was.*", p.0)
+            ),
+            57 => format!(
+                "let oa{n}: [2]?*{pt} = [none, &p[x]]\n  acc {op} if oa{n}[1] != none {{ {} }} else {{ oa{n}.len as u64 }}",
+                self.wide(&format!("oa{n}[1].*"), p.0)
+            ),
+            // A list
+            58..=62 if self.list => match self.rng.below(7) {
+                0 => format!("let at{n}: ?*N = e2\n  while let node = at{n} {{ acc {op} node.v as u64\n    at{n} = node.next }}"),
+                1 => format!("let at{n}: ?*mut N = e2\n  while at{n} != none {{ at{n}.v += 1\n    acc {op} at{n}.v as u64\n    break when at{n}.text == none\n    at{n} = none }}"),
+                2 => format!("acc {op} (e1.text ?? \"none\").len as u64"),
+                3 => format!("e{}.next = if x > 40 {{ none }} else {{ e0 }}", self.rng.range(1, 2)),
+                4 => format!("e{}.text = if x > 40 {{ none }} else {{ bytes[1..x] }}", self.rng.below(3)),
+                5 => "if let at = e2.at { at.* += 1\n    e1.at = at }".to_string(),
+                _ => format!("let node{n} = e{}.*\n  if let text = node{n}.text {{ acc {op} text.len as u64 }}\n  if node{n}.next != none {{ acc {op} node{n}.next.v as u64 }}", self.rng.below(3)),
+            },
+            63 => format!("if let _ = p[x] {{ acc {op} 11 }} elif let v = s[x] {{ acc {op} {} }}", self.wide("v", s)),
+            64 => format!("if let v = p[x] {{ q[{qi}] = {}\n    acc {op} {} }}", self.of_u32("x", q.0), self.wide("v", p.0)),
+            65..=74 => self.range_assigned(params, n),
+            75..=77 if self.pairs.is_some() => self.elements_assigned(n),
+            78..=88 => self.viewed(params, n),
+            91..=97 => self.beside(params, n),
             _ => format!("acc {op} (p.len + q.len) as u64 + sizeof({pt}) as u64"),
         };
         self.line(&text);
@@ -956,6 +1068,18 @@ impl Gen<'_> {
     /// A statement that is refused, each for a reason of its own.
     fn mistake(&mut self, fault: usize, params: &Params) {
         let (p, q) = (params.read, params.write);
+        if !self.enums.is_empty() && self.rng.chance(70) {
+            let fault = self.rng.below(enums::FAULTS);
+            let text = self.enum_mistake(fault);
+            self.line(&text);
+            return;
+        }
+        if self.tables.is_some() && self.rng.chance(70) {
+            let fault = self.rng.below(tables::FAULTS);
+            let text = self.table_mistake(fault);
+            self.line(&text);
+            return;
+        }
         let text = match fault {
             0 => {
                 let past = p.1 + self.rng.below(3) as u32;
@@ -968,9 +1092,15 @@ impl Gen<'_> {
             5 => format!("{}.len = 3", self.rng.pick(&["p", "q", "s.ptr"])),
             6 => "acc += p.ptr.len as u64".to_string(),
             7 if INTS[q.0].1 < 64 => format!("q[{}] = acc", self.index(q.1)),
-            8 => format!("q[0..{}] = {}", q.1, self.rng.pick(&["1.5", "true", "\"ab\"", "acc", "nope", "p[0..0]", "&[1.5]", "(1, 2)"])),
-            9 => format!("q[..{}] = q[0..{}]", q.1, self.index(q.1)),
-            11 => {
+            // What may be none, used as if it were there
+            8 => format!("let bad = &p[x]\n  acc += {}", self.wide("bad.*", p.0)),
+            9 => format!("let bad: *{} = &p[x]\n  acc += 1", self.ty(p.0)),
+            10 => "for v in p[x..] { acc += 1 }".to_string(),
+            11 => "if p == none { acc += 1 }".to_string(),
+            12 => format!("let bad = &p[x]\n  let copy = bad\n  if bad != none {{ acc += {} }}", self.wide("copy.*", p.0)),
+            13 => format!("q[0..{}] = {}", q.1, self.rng.pick(&["1.5", "true", "\"ab\"", "acc", "nope", "p[0..0]", "&[1.5]", "(1, 2)"])),
+            14 => format!("q[..{}] = q[0..{}]", q.1, self.index(q.1)),
+            15 => {
                 let wrong = [
                     "q.u16 = 3",
                     "s.u32.len = 1",
@@ -988,7 +1118,7 @@ impl Gen<'_> {
                 ];
                 self.rng.pick(&wrong).to_string()
             }
-            10 => format!("{} = 0", self.rng.pick(&["p[..]", "q.ptr[..]", "x[..]", "q[1.5..]", "q[..nope]"])),
+            16 => format!("{} = 0", self.rng.pick(&["p[..]", "q.ptr[..]", "x[..]", "q[1.5..]", "q[..nope]"])),
             _ => {
                 let past = p.1 + 1 + self.rng.below(3) as u32;
                 format!("for v in p[{}..{past}] {{ acc += {} }}", p.1, self.wide("v", p.0))

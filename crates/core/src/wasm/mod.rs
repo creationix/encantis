@@ -92,6 +92,10 @@ pub enum Said {
     Count,
     /// So many elements are a number of bytes that 32 bits count
     Bytes,
+    /// An optional that is known to be there is not none
+    There,
+    /// The tag of an enum is of the variant, or of one of so many
+    Tag(String),
     /// The view has as many elements of `to` bytes as so many of `from`
     /// bytes hold whole
     Viewed { from: u64, to: u64 },
@@ -123,6 +127,8 @@ impl Said {
             Said::Start => format!("the start {value} of the range is past its end {bound}"),
             Said::End => format!("the end {value} of the range is past the length {bound}"),
             Said::Count => format!("the range has {value} elements, and {bound} are copied into it"),
+            Said::There => "what is known to be there is none".to_string(),
+            Said::Tag(of) => format!("the tag {value} is not {of}"),
             Said::Viewed { from, to } => {
                 format!("the view has {value} elements of {to} bytes, and is of {bound} elements of {from}")
             }
@@ -232,6 +238,12 @@ pub enum Instr {
     /// call put in, which no branch leaves. No instruction of its own. It
     /// leaves as many values as the function has results.
     Seq(u32, Vec<Instr>),
+    /// Instructions side by side that are several expressions: what an
+    /// `if let` holds before its `if`, and then the `if`. No instruction
+    /// of its own. It leaves one value, and is no one instruction for it:
+    /// what it is a part of takes its parts from the stack, and an
+    /// operator on it is kept whole.
+    Beside(Vec<Instr>),
     Loop {
         label: Label,
         /// What it gives where it is a value: a count computed again
@@ -447,7 +459,7 @@ impl Instr {
         match self {
             Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => a.walk(visit),
             Instr::Op(_, args) | Instr::Call(_, args) | Instr::Mem(_, _, args) | Instr::Bulk(_, args) => all(args, visit),
-            Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(_, body) => all(body, visit),
+            Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(_, body) | Instr::Beside(body) => all(body, visit),
             Instr::If { cond, then, otherwise, .. } => {
                 cond.walk(visit);
                 all(then, visit);
@@ -475,7 +487,44 @@ impl Instr {
             | Instr::Unreachable => {}
         }
     }
-    /// The same, where `visit` may put another in its place.
+    /// Whether running it may go on elsewhere than after it: with a
+    /// `return`, or a branch to a label around it. (A trap goes on nowhere.)
+    pub fn leaves(&self) -> bool {
+        fn any<'a>(code: &'a [Instr], own: &mut Vec<&'a str>) -> bool {
+            code.iter().any(|i| leaves(i, own))
+        }
+        fn labelled<'a>(label: &'a str, code: &'a [Instr], own: &mut Vec<&'a str>) -> bool {
+            own.push(label);
+            let found = any(code, own);
+            own.pop();
+            found
+        }
+        fn leaves<'a>(i: &'a Instr, own: &mut Vec<&'a str>) -> bool {
+            match i {
+                Instr::Return => true,
+                Instr::Br(label) => !own.contains(&&**label),
+                Instr::BrIf(label, cond) => !own.contains(&&**label) || leaves(cond, own),
+                Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) => leaves(a, own),
+                Instr::Op(_, args) | Instr::Call(_, args) | Instr::Mem(_, _, args) | Instr::Bulk(_, args) => any(args, own),
+                Instr::Seq(_, body) | Instr::Beside(body) => any(body, own),
+                Instr::Block { label, body, .. } | Instr::Loop { label, body, .. } => labelled(label, body, own),
+                Instr::If { label, cond, then, otherwise, .. } => {
+                    let label = label.as_deref().unwrap_or_default();
+                    leaves(cond, own) || labelled(label, then, own) || labelled(label, otherwise, own)
+                }
+                Instr::Chain { arms, otherwise, .. } => {
+                    arms.iter().any(|(cond, then)| leaves(cond, own) || any(then, own)) || any(otherwise, own)
+                }
+                Instr::I32Const(_) | Instr::I64Const(_) | Instr::F32Const(_) | Instr::F64Const(_) => false,
+                Instr::LocalGet(_) | Instr::LocalTake(_) | Instr::GlobalGet(_) | Instr::GlobalTake(_) => false,
+                Instr::Drop | Instr::Unreachable => false,
+            }
+        }
+        leaves(self, &mut Vec::new())
+    }
+
+    /// Calls `visit` on this instruction and every one inside it, for it to
+    /// put another in its place.
     pub fn walk_mut(&mut self, visit: &mut dyn FnMut(&mut Instr)) {
         visit(self);
         let all = |list: &mut [Instr], visit: &mut dyn FnMut(&mut Instr)| {
@@ -486,7 +535,7 @@ impl Instr {
         match self {
             Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => a.walk_mut(visit),
             Instr::Op(_, args) | Instr::Call(_, args) | Instr::Mem(_, _, args) | Instr::Bulk(_, args) => all(args, visit),
-            Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(_, body) => all(body, visit),
+            Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(_, body) | Instr::Beside(body) => all(body, visit),
             Instr::If { cond, then, otherwise, .. } => {
                 cond.walk_mut(visit);
                 all(then, visit);
@@ -514,6 +563,7 @@ impl Instr {
             | Instr::Unreachable => {}
         }
     }
+
     /// Gives each local the number `to` has for it.
     pub fn renumber(&mut self, to: &[u32]) {
         self.walk_mut(&mut |code| {

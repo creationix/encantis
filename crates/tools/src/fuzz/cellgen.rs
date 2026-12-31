@@ -2,10 +2,11 @@
 //! meet the type they are read as only after they have agreed with others:
 //! as the receiver of a method, as the elements of a literal or the
 //! branches of an `if` that is one, in a set of sets, as an element picked
-//! of a literal, and where a `??` or a `let` gives it on. Some numbers are
-//! written with a narrower type than the place has, some fit the type of the
-//! place and not the one that a literal has by default, and some are known
-//! only where the program runs.
+//! of a literal, and where a `??` or a `let` gives it on. The place may take
+//! an optional, of which some literals are none. Some numbers are written
+//! with a narrower type than the place has, some fit the type of the place
+//! and not the one that a literal has by default, and some are known only
+//! where the program runs.
 //!
 //! What such a literal is laid out as is no part of what it says, so the
 //! bytes of its cell show nothing wrong. Each program gives the sum of the
@@ -26,6 +27,8 @@ enum Shape {
     Pointer(Box<Shape>),
     /// `[]T` of numbers
     Slice(&'static str),
+    /// `?*T`, `?[]T`
+    Optional(Box<Shape>),
     Array(usize, Box<Shape>),
     /// A tuple; with names, a struct written in place
     Fields(Vec<(Option<&'static str>, Shape)>),
@@ -59,7 +62,9 @@ impl Gen<'_> {
     /// that gives it literals.
     fn site(&mut self, n: usize) {
         let deep = 1 + self.rng.weighted(&[2, 5, 4]);
-        let shape = self.address(deep);
+        let address = self.address(deep);
+        let optional = self.rng.chance(25);
+        let shape = if optional { Shape::Optional(Box::new(address.clone())) } else { address.clone() };
         let ty = text(&shape);
         let mut reads = Vec::new();
         numbers(&shape, "r", &mut reads);
@@ -73,7 +78,12 @@ impl Gen<'_> {
         let there = self.value(&shape, false);
         self.out.push_str(&format!("func there{n}({HEAD}) -> {ty} => {there}\n"));
         let there = format!("let q = there{n}(c, a, u, i, n, s)");
-        let body = match self.rng.below(13) {
+        let mut form = self.rng.below(15);
+        // (an element that may not be there is no optional of one)
+        if optional && form == 7 {
+            form = 13;
+        }
+        let body = match form {
             0 | 1 => format!("=> {}.read{n}()", self.branches(&shape)),
             2 | 3 => format!("=> {}.all{n}()", self.elements(&shape, several)),
             4 => format!("=> read{n}({})", self.branches(&shape)),
@@ -89,6 +99,17 @@ impl Gen<'_> {
                 }
                 format!("{{\n  {there}\n  let v = [{}]\n  return v[0].all{n}() + v[1].all{n}() * 5.0\n}}", sets.join(", "))
             }
+            13 => {
+                let there = self.value(&address, false);
+                self.out.push_str(&format!("func maybe{n}({HEAD}) -> ?{} => if c {{ none }} else {{ {there} }}\n", text(&address)));
+                let fallback = match self.rng.below(3) {
+                    0 => self.branches(&address),
+                    1 => format!("{}[{}]", self.elements(&address, several), self.rng.below(several)),
+                    _ => self.value(&address, true),
+                };
+                format!("=> (maybe{n}(c, a, u, i, n, s) ?? {fallback}).read{n}()")
+            }
+            14 if optional => format!("=> (if c {{ none }} else {{ {} }}).read{n}()", self.value(&address, true)),
             10 => format!("{{\n  let v: {ty} = {}\n  return v.read{n}()\n}}", self.branches(&shape)),
             11 => {
                 let (first, second) = (self.elements(&shape, several), self.elements(&shape, several));
@@ -146,7 +167,11 @@ impl Gen<'_> {
 
     fn part(&mut self, deep: usize) -> Shape {
         if deep > 0 {
-            self.address(deep)
+            let address = self.address(deep);
+            if self.rng.chance(15) {
+                return Shape::Optional(Box::new(address));
+            }
+            address
         } else {
             Shape::Number(self.number())
         }
@@ -157,6 +182,12 @@ impl Gen<'_> {
     fn value(&mut self, shape: &Shape, alone: bool) -> String {
         match shape {
             Shape::Number(ty) => self.leaf(ty, alone),
+            Shape::Optional(of) => {
+                if self.rng.chance(15) {
+                    return "none".to_string();
+                }
+                self.value(of, alone)
+            }
             // (a variable has no address)
             Shape::Pointer(of) => match **of {
                 Shape::Number(ty) => format!("&{}", self.written(ty, alone)),
@@ -253,6 +284,7 @@ fn text(shape: &Shape) -> String {
         Shape::Number(name) => name.to_string(),
         Shape::Pointer(of) => format!("*{}", text(of)),
         Shape::Slice(of) => format!("[]{of}"),
+        Shape::Optional(of) => format!("?{}", text(of)),
         Shape::Array(n, elem) => format!("[{n}]{}", text(elem)),
         Shape::Fields(fields) => {
             let one = |(name, shape): &(Option<&str>, Shape)| match name {
@@ -264,6 +296,18 @@ fn text(shape: &Shape) -> String {
     }
 }
 
+/// A literal that stands for an address that is none.
+fn instead(shape: &Shape) -> String {
+    match shape {
+        Shape::Number(ty) => (if ty.starts_with('f') { "7.0" } else { "7" }).to_string(),
+        Shape::Pointer(of) => format!("&{}", instead(of)),
+        Shape::Slice(ty) => format!("&[{0}, {0}]", instead(&Shape::Number(ty))),
+        Shape::Optional(_) => "none".to_string(),
+        Shape::Array(n, elem) => format!("[{}]", vec![instead(elem); *n].join(", ")),
+        Shape::Fields(fields) => format!("({})", fields.iter().map(|(_, field)| instead(field)).collect::<Vec<_>>().join(", ")),
+    }
+}
+
 /// How each number that a value reaches is read.
 fn numbers(shape: &Shape, at: &str, out: &mut Vec<String>) {
     match shape {
@@ -272,6 +316,7 @@ fn numbers(shape: &Shape, at: &str, out: &mut Vec<String>) {
             Shape::Array(..) | Shape::Fields(_) => numbers(of, at, out),
             _ => numbers(of, &format!("{at}.*"), out),
         },
+        Shape::Optional(of) => numbers(of, &format!("({at} ?? {})", instead(of)), out),
         Shape::Slice(ty) => {
             let none = if ty.starts_with('f') { "77.0" } else { "77" };
             out.push(format!("{at}.len"));

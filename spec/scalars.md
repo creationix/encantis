@@ -2072,6 +2072,22 @@ result 'k' is already a parameter
 'g' is already declared: a result of a nested function cannot reuse the name of a nested function in scope (first declared at 3:8)
 ```
 
+A named result is a local in a block alone. With a single expression for a body it declares nothing, so it may have a name in scope, and the name in the body is the one in scope.
+
+```ents
+export func f(a: u32) -> u32 {
+  let y: u32 = a
+  func first(p: u32) -> (x: u32, y: u32) => (p, y)
+  func second(q: u32) -> (x: u32, y: u32) => (x: q, y: y)
+  let t = second(first(1).x)
+  return t.x + t.y
+}
+
+test "the y in the bodies is the one of f" {
+  assert f(5) == 6
+}
+```
+
 ```ents
 func f(n: u32) -> (total: u32) {
   total = 1
@@ -7201,6 +7217,20 @@ test "each is the number it was" {
 }
 ```
 
+## A cast that is written, and widened by its place
+
+A cast to a wider type is written, so its place widens the type it names: the sign is extended for an `i32`, also where the value under the cast has none.
+
+```ents
+func f(a: u8) -> i64 { return a as i32 }
+func g(a: u16) -> i64 => (a as i32) as i64
+func h(a: u8, b: i16, c: bool) -> i64 => if c { a } else { b }
+test "each is the number it was" {
+  assert f(255) == 255 && g(65535) == 65535
+  assert h(255, -1, true) == 255 && h(255, -1, false) == -1
+}
+```
+
 ## A trap ends the path it is on, where it is
 
 A trap ends its path where it stands, as a `return` in a value does: what is computed after it in the same statement is not reached. It ends no other path: the condition of an `elif`, the value of a branch and the right side of `&&` may not run, and what follows is reached by the paths where they do not. Where every path traps, nothing follows. A deferred call that traps ends each way out of its block, where it runs, and not the block it stands in. Unlike a way out of a block, a trap leaves a branch its value: `if c { x / (0:u32) } else { 5 }` is a `u32`; where the branch has none, the trap stands in for it.
@@ -8419,6 +8449,28 @@ func e12(v15: bool) -> u64 {
   if v15 { return (-1024.0:f64) to u64 }
   return 2
 }
+```
+
+Branches that agree on no type are each named, a literal too, where the first of them is.
+
+```ents
+func f(a: bool, b: bool, x: u8) -> u32 => if a { x as i16 } elif b { x as u32 } else { 0 }
+```
+
+```errors
+branches have different types: i16, int(0) and u32 (write a cast, as in x as T)
+```
+
+```ents
+func f(a: bool, b: bool, x: u8) -> u32 => if a { 1 } elif b { 2 } elif a { x as i16 } else { x as u32 }
+func g(a: bool, b: bool, x: u8) -> u32 => if a { 1 } elif b { 1 } elif a { x as i16 } else { x as u32 }
+func h(a: bool, b: bool, x: u8) -> u32 => if a { x as i16 } elif b { x as u32 } else { if a { 0 } else { 5 } }
+```
+
+```errors
+branches have different types: i16, int(1), int(2) and u32 (write a cast, as in x as T)
+branches have different types: i16, int(1) and u32 (write a cast, as in x as T)
+branches have different types: i16, int(0), int(5) and u32 (write a cast, as in x as T)
 ```
 
 ## A bool as a number

@@ -7,7 +7,7 @@
 //! which is run once, in its order, and is never left out.
 
 use super::*;
-use crate::claims::range;
+use crate::claims::{asked, range_of, registers, Register};
 use crate::sema::hir::{Claim, Within};
 use crate::wasm::{MemOp, Said};
 
@@ -28,13 +28,26 @@ fn bits(ty: ValType, n: i128) -> Instr {
 }
 
 impl FuncLower<'_> {
+    /// A value with the tests of a test build around it taken off: the value
+    /// that a plain build has there. What is decided by the form of a value
+    /// is decided by this one, so that a mistake in the code of a plain
+    /// build is in the build that tests it too, and not mended by the test.
+    pub(super) fn untested<'c>(&self, mut code: &'c Instr) -> &'c Instr {
+        while let Instr::Call(callee, args) = code {
+            let helper = callee.checked_sub(self.imports + self.known.written).and_then(|at| self.helpers.get(at as usize));
+            let Some(Helper::Fits(_) | Helper::CastNot0 | Helper::CastBelow(_)) = helper else { break };
+            code = &args[0];
+        }
+        code
+    }
+
     /// What is said of a value (`ExprKind::Promised`), tested.
     #[inline(never)]
     pub(super) fn promised(&mut self, value: &Expr, claim: &Claim, at: u32, ty: TyId) -> (Instr, bool) {
         match claim {
             Claim::NotZero => self.cast(value, None, at, ty),
             Claim::Below(bound) => self.cast(value, Some(*bound), at, ty),
-            Claim::Holds(..) | Claim::Range | Claim::Viewed { .. } | Claim::Ended | Claim::Laid(_) if self.compound(ty) => {
+            Claim::Holds(..) | Claim::Range | Claim::There | Claim::Viewed { .. } | Claim::Ended | Claim::Laid(_) if self.compound(ty) => {
                 let mut values = self.promised_values(value, claim, at);
                 let one = values.len() == 1;
                 (if one { values.pop().unwrap() } else { Instr::Seq(self.program.types.count(ty) as u32, values) }, true)
@@ -48,7 +61,28 @@ impl FuncLower<'_> {
                     return (code, false);
                 }
                 let code = if clean { code } else { self.normalize(code, from) };
-                (self.held(code, from, *to, *blame, at), true)
+                let to = registers(&self.program.types, *to);
+                let as_held = (self.val_type(from).unwrap_or(ValType::I32), self.signed(from));
+                (to.into_iter().fold(code, |code, to| self.held(code, as_held, to, *blame, at)), true)
+            }
+            Claim::There => {
+                let code = self.kept(value);
+                (self.there(code, at), true)
+            }
+            Claim::Tag(variant, blame) => {
+                let ExprKind::Tag(of) = &value.kind else { unreachable!("a tag is claimed of an enum") };
+                let types = &self.program.types;
+                let variants = types.variants(of.ty()).unwrap_or_default();
+                let of = types.show(of.ty());
+                let (fits, said) = match variant {
+                    Some(index) => {
+                        let fits = Fits { ty: ValType::I32, least: (*index).into(), count: 1 };
+                        (fits, format!("{of}'s {}", variants[*index as usize].name))
+                    }
+                    None => (Fits { ty: ValType::I32, least: 0, count: variants.len() as i128 }, format!("one of {of}")),
+                };
+                let code = self.kept(value);
+                (self.fits(code, fits, Fault::Claim { said: Said::Tag(said), blame: *blame }, at), true)
             }
             Claim::Is(number) => {
                 let from = value.ty();
@@ -74,8 +108,8 @@ impl FuncLower<'_> {
     /// where that can be.
     #[inline(never)]
     pub(super) fn promised_values(&mut self, value: &Expr, claim: &Claim, at: u32) -> Vec<Instr> {
-        let (to, blame) = match claim {
-            Claim::Holds(to, blame) => (to, blame),
+        match claim {
+            Claim::Range => return self.range_within(value, at),
             // (said once, of the first register)
             Claim::Laid(laid) => {
                 let held = self.types_of(value.ty())[0];
@@ -89,33 +123,93 @@ impl FuncLower<'_> {
             }
             Claim::Viewed { from, to } => return self.view_of(value, *from, *to, at),
             Claim::Ended => return self.ended(value, at),
-            _ => return self.range_within(value, at),
-        };
-        let types = &self.program.types;
-        let registers: Vec<(TyId, TyId)> =
-            types.layout(value.ty()).into_iter().zip(types.layout(*to)).map(|((_, from), (_, to))| (from, to)).collect();
-        let mut out = self.values(value);
-        if self.split(&out, registers.len()) {
-            return out.into_iter().zip(registers).map(|(code, (from, to))| self.held(code, from, to, *blame, at)).collect();
+            _ => {}
         }
         let result = self.types_of(value.ty());
+        let types = &self.program.types;
+        let from = registers(types, value.ty());
+        let signed = |from: Register| matches!(from, Register::Scalar(ty) if types.int(ty).is_some_and(|(_, signed)| signed));
+        let held: Vec<(ValType, bool)> = result.iter().copied().zip(from.into_iter().map(signed)).collect();
+        let claimed: Vec<Register> = match claim {
+            Claim::Holds(to, _) => registers(types, *to),
+            Claim::There => vec![Register::Any; held.len()],
+            _ => unreachable!("a claim of one register"),
+        };
+        let test = |lower: &mut Self, i: usize, code: Instr| match claim {
+            Claim::Holds(_, blame) => lower.held(code, held[i], claimed[i], *blame, at),
+            // (the address of a slice says whether it is there)
+            _ if i == 0 => lower.there(code, at),
+            _ => code,
+        };
+        let mut out = self.values(value);
+        // (what an enum holds is tested by its tag, both read from locals)
+        let holds_enum = matches!(claim, Claim::Holds(..)) && claimed.iter().any(|register| matches!(register, Register::Tag(_)));
+        if !holds_enum && self.split(&out, result.len()) {
+            return out.into_iter().enumerate().map(|(i, code)| test(self, i, code)).collect();
+        }
         let locals: Vec<u32> = result.iter().map(|&ty| self.scratch_local(ty)).collect();
         out.extend(locals.iter().rev().map(|&local| Instr::LocalTake(local)));
-        for (local, (from, to)) in locals.into_iter().zip(registers) {
-            out.push(self.held(Instr::LocalGet(local), from, to, *blame, at));
+        if let (true, Claim::Holds(_, blame)) = (holds_enum, claim) {
+            self.payloads_held(&claimed, &locals, *blame, at, &mut out);
+        }
+        for (i, local) in locals.into_iter().enumerate() {
+            out.push(test(self, i, Instr::LocalGet(local)));
         }
         vec![Instr::Block { label: String::new(), result, body: out }]
+    }
+
+    /// Tests what each enum among the registers of a value holds to be what
+    /// the fields of the variant are that its tag says.
+    fn payloads_held(&mut self, claimed: &[Register], locals: &[u32], blame: hir::Blame, at: u32, out: &mut Vec<Instr>) {
+        for (tag, register) in claimed.iter().enumerate() {
+            let Register::Tag(ty) = *register else { continue };
+            let slots = self.program.types.slots(ty).to_vec();
+            let payloads: Vec<_> = self.program.types.variants(ty).unwrap_or_default().iter().map(|variant| variant.payload).collect();
+            for (index, payload) in payloads.iter().enumerate() {
+                let Some(payload) = *payload else { continue };
+                let types = &self.program.types;
+                let (fields, own) = (registers(types, payload), types.val_types(payload));
+                let mut tests = Vec::new();
+                let mut held = Vec::new();
+                for (i, &ty) in own.iter().enumerate() {
+                    held.push(self.scratch_local(ty));
+                    let value = out_of_slot(Instr::LocalGet(locals[tag + 1 + i]), ty, slots[i]);
+                    tests.push(Instr::LocalSet(held[i], Box::new(value)));
+                }
+                let read = tests.len();
+                for (i, &field) in fields.iter().enumerate() {
+                    if asked(&self.program.types, field, blame) {
+                        let signed = matches!(field, Register::Scalar(ty) if self.signed(ty));
+                        tests.push(self.held(Instr::LocalGet(held[i]), (own[i], signed), field, blame, at));
+                        tests.push(Instr::Drop);
+                    }
+                }
+                self.payloads_held(&fields, &held, blame, at, &mut tests);
+                if tests.len() > read {
+                    let cond = Instr::op2(Op::I32Eq, Instr::LocalGet(locals[tag]), Instr::I32Const(index as i32));
+                    out.push(Instr::If { label: None, result: Vec::new(), cond: Box::new(cond), then: tests, otherwise: Vec::new() });
+                }
+            }
+        }
+    }
+
+    /// The address of an optional that is known to be there, tested not to
+    /// be 0.
+    fn there(&mut self, address: Instr, at: u32) -> Instr {
+        let fits = Fits { ty: ValType::I32, least: 1, count: u32::MAX.into() };
+        self.fits(address, fits, Fault::Claim { said: Said::There, blame: hir::Blame::Proof }, at)
     }
 
     fn signed(&self, ty: TyId) -> bool {
         self.program.types.int(ty).is_some_and(|(_, signed)| signed)
     }
 
-    /// A value held in one register as a `from`, tested to be a `to`: every
-    /// number the register can have is tested, whatever is known of it.
-    fn held(&mut self, code: Instr, from: TyId, to: TyId, blame: hir::Blame, at: u32) -> Instr {
-        let (Some((least, most)), Some(held)) = (range(&self.program.types, to), self.val_type(from)) else { return code };
-        let signed = self.signed(from);
+    /// A value held in one register, as a number with a sign or none, tested
+    /// to be what the register `to` is: every number that it can have is
+    /// tested, whatever is known of it.
+    fn held(&mut self, code: Instr, (held, signed): (ValType, bool), to: Register, blame: hir::Blame, at: u32) -> Instr {
+        let types = &self.program.types;
+        let Some((least, most)) = range_of(types, to) else { return code };
         let whole: (i128, i128) = match (held, signed) {
             (ValType::I32, true) => (i32::MIN.into(), i32::MAX.into()),
             (ValType::I32, false) => (0, u32::MAX.into()),
@@ -129,7 +223,12 @@ impl FuncLower<'_> {
         }
         // (no value is of a type with a bound of 0)
         let fits = Fits { ty: held, least, count: (most - least + 1).max(0) };
-        let said = Said::Holds { ty: self.program.types.show(to), held, signed };
+        let ty = match to {
+            Register::Scalar(ty) => types.show(ty),
+            Register::Tag(ty) => format!("variant of {}", types.show(ty)),
+            Register::Any => return code,
+        };
+        let said = Said::Holds { ty, held, signed };
         self.fits(code, fits, Fault::Claim { said, blame }, at)
     }
 
@@ -196,7 +295,9 @@ impl FuncLower<'_> {
     /// A range of a sequence, its start tested to be at most its end, and
     /// its end at most the length there is.
     fn range_within(&mut self, value: &Expr, at: u32) -> Vec<Instr> {
-        let ExprKind::Range { of, start, end, len, size } = &value.kind else { unreachable!("a range is claimed of a range") };
+        let ExprKind::Range { of, start, end, len, size, tested: false } = &value.kind else {
+            unreachable!("a range is claimed of a range")
+        };
         let mut body = Vec::new();
         let (ptr, len) = self.sequence(of, *len, &mut body);
         let (first, last) = (self.scratch_local(ValType::I32), self.scratch_local(ValType::I32));

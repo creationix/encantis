@@ -102,21 +102,25 @@ impl<'a> Checker<'a> {
 
         let written = self.ungrouped(value);
         let source = matches!(self.ast.expr(written).kind, ast::ExprKind::Range { .. });
-        let (role, value_of, from) = if source {
-            let (from, of_source) = self.tested_range(value);
+        let (role, mut value_of, from) = if source {
+            let (mut from, of_source) = self.tested_range(value);
             if from.is_error() {
                 return;
             }
+            // (one that is not proven to fit is an optional: given to each
+            // element it is none where it does not fit, and copied it traps
+            // there)
+            let slice = from.ty();
+            let unproven = of_source.as_ref().is_some_and(|of_source| !of_source.proven);
+            if unproven {
+                from.ty = Ty::Is(self.program.types.optional(slice));
+            }
             let role = self.role(&from, cell);
-            // (one that is not proven to fit is an optional, which is the
-            // value of no element here)
-            let role = match (role, &of_source, from.ty.clone()) {
-                (Role::Fill, Some(of_source), Ty::Is(ty)) if !of_source.proven => match self.types().element(ty) {
-                    Some(elem) => Role::Copy(elem),
-                    None => Role::Fill,
-                },
-                (role, ..) => role,
-            };
+            if let (true, Role::Fill, ExprKind::Range { tested, .. }) = (unproven, &role, &mut from.kind) {
+                *tested = true;
+            } else {
+                from.ty = Ty::Is(slice);
+            }
             (role, from, of_source)
         } else {
             let (role, value, laid) = self.assigned_to_elements(value, cell);
@@ -162,12 +166,14 @@ impl<'a> Checker<'a> {
             Role::Copy(elem) => {
                 if !self.types().same(elem, cell) && !self.types().reads_as(elem, cell, false) {
                     if from.as_ref().is_some_and(|from| !from.proven) {
-                        // (the error shows the type, which is an optional)
-                        self.unsupported(value_of.span, "an optional type (a range whose bounds are not proven is one)");
-                    } else {
-                        let (shown, cell) = (self.shown_type(&value_of), self.show(cell));
-                        self.error(value_of.span.start, format!("cannot copy {shown} into a range of {cell}"));
+                        value_of.ty = Ty::Is(self.program.types.optional(value_of.ty()));
                     }
+                    let (shown, cell) = (self.shown_type(&value_of), self.show(cell));
+                    self.error(value_of.span.start, format!("cannot copy {shown} into a range of {cell}"));
+                    return;
+                }
+                if self.types().present(value_of.ty()).is_some() {
+                    self.error(value_of.span.start, "the source may be none: resolve it with ?? or if let first");
                     return;
                 }
                 let known = match &from {
@@ -317,7 +323,9 @@ impl<'a> Checker<'a> {
         }
         let ty = self.with_ranges(value);
         let types = self.types();
-        match *types.kind(ty) {
+        // (an optional is given to an optional element, and is else no
+        // elements to copy until it is known to be there)
+        match *types.kind(types.there(ty)) {
             TyKind::Int { .. } | TyKind::F32 | TyKind::F64 | TyKind::Bool => Role::Scalar,
             TyKind::Array { len, .. } => {
                 if self.is_element(ty, cell) {
@@ -381,7 +389,8 @@ impl<'a> Checker<'a> {
     fn assigned_to_elements(&mut self, value: ExprId, cell: TyId) -> (Role, Expr, Option<u32>) {
         let ast = self.ast;
         match &ast.expr(self.ungrouped(value)).kind {
-            ast::ExprKind::Tuple(_) => return (Role::Fill, self.check_to(value, cell, "fill value: "), None),
+            // (a none takes its type from the element)
+            ast::ExprKind::Tuple(_) | ast::ExprKind::None => return (Role::Fill, self.check_to(value, cell, "fill value: "), None),
             ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. } if !self.types().is_array(cell) => {
                 if let Some(n) = self.elements_written(value) {
                     let want = self.program.types.array(n, cell);

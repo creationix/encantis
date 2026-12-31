@@ -121,6 +121,26 @@ impl<'a> Checker<'a> {
             return Expr::error(span);
         };
         let view = &name.text;
+        // (`view(u32, ids)` names the type that brands are read as, as `as`
+        // does: reference 2.13)
+        let types = self.types();
+        let held = match *types.kind(value.ty()) {
+            TyKind::Slice { of: held, .. } | TyKind::Many { to: held, .. } | TyKind::Terminated { elem: held } => Some(held),
+            TyKind::Pointer { to, .. } => match *types.kind(to) {
+                TyKind::Array { elem, .. } => Some(elem),
+                _ => Some(to),
+            },
+            _ => None,
+        };
+        if let Some(held) = held.filter(|&held| types.holds_brand(held)) {
+            let (shown, held) = (self.show(value.ty()), self.show(held));
+            let text = self.ast.expr(self.ungrouped(of)).span.text(self.source);
+            self.error(
+                span.start,
+                format!(".{view} of {shown} is no view: it reads {held} as numbers, naming neither; view({view}, {text}) names them"),
+            );
+            return Expr::error(span);
+        }
         if !self.viewable(to) {
             self.error(
                 span.start,
@@ -263,7 +283,7 @@ impl<'a> Checker<'a> {
 
     /// The type a struct or a tuple of fields is, their types looked at.
     pub(super) fn struct_of(&mut self, fields: &[(Option<&ast::Name>, TyId)], span: Span) -> TyId {
-        match self.struct_fields(fields, span) {
+        match self.struct_fields(fields) {
             Some(fields) => {
                 let ty = self.program.types.tuple(Fields::packed(fields));
                 self.sized(ty, span)
@@ -278,7 +298,7 @@ impl<'a> Checker<'a> {
     /// struct all the same.)
     pub(super) fn extern_type(&mut self, written: &[ast::Field], span: Span) -> TyId {
         let fields: Vec<_> = written.iter().map(|field| (field.name.as_ref(), self.type_part(field.ty))).collect();
-        let made = self.struct_fields(&fields, span);
+        let made = self.struct_fields(&fields);
         for (i, (field, &(name, ty))) in written.iter().zip(&fields).enumerate() {
             let at = name.map_or(self.ast.ty(field.ty).span.start, |name| name.span.start);
             let name = name.map_or_else(|| i.to_string(), |name| name.text.clone());
@@ -311,7 +331,7 @@ impl<'a> Checker<'a> {
 
     /// The fields of a struct that is written, or None where one of them,
     /// or a name, is refused.
-    fn struct_fields(&mut self, fields: &[(Option<&ast::Name>, TyId)], span: Span) -> Option<Vec<Field>> {
+    fn struct_fields(&mut self, fields: &[(Option<&ast::Name>, TyId)]) -> Option<Vec<Field>> {
         let mut refused = fields.iter().any(|(_, ty)| *ty == TyId::ERROR);
         // Each name once, as in a literal: nothing would name the second
         // field (issue 866). Said after what is wrong in the fields' types
@@ -323,10 +343,6 @@ impl<'a> Checker<'a> {
             }
         }
         if refused {
-            return None;
-        }
-        if fields.iter().any(|(_, ty)| self.types().open(*ty)) {
-            self.unsupported(span, "a type that names itself in a struct behind a pointer");
             return None;
         }
         Some(fields.iter().map(|(name, ty)| Field { name: name.map(|name| name.text.clone()), ty: *ty }).collect())

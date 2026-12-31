@@ -122,7 +122,7 @@ pub fn run(bytes: &[u8], which: Which) -> Result<Ran, String> {
 }
 
 /// A register of an argument that is made up for a function.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Made {
     /// An integer from the least to the most its type holds
     Number(i128, i128),
@@ -131,6 +131,40 @@ pub enum Made {
     Address,
     /// How many elements lie there
     Length,
+    /// The slots of an enum, with registers whose own types these are
+    Slots(Vec<Made>, Vec<encantis_core::wasm::ValType>),
+    /// The registers of one or another, of as many each: an optional that
+    /// is none or there, a variant of an enum
+    OneOf(Vec<Vec<Made>>),
+}
+
+impl Made {
+    /// How many addresses it has at most.
+    fn addresses(&self) -> usize {
+        match self {
+            Made::Address => 1,
+            Made::Slots(made, _) => made.iter().map(Made::addresses).sum(),
+            Made::OneOf(ways) => ways.iter().map(|way| way.iter().map(Made::addresses).sum()).max().unwrap_or(0),
+            Made::Number(..) | Made::Float | Made::Length => 0,
+        }
+    }
+
+    /// The registers, one way picked where there are several (the first
+    /// where `first`), each with the type of its own where it is in a slot.
+    fn registers(made: &[Made], first: bool, rng: &mut Rng) -> Vec<(Made, Option<encantis_core::wasm::ValType>)> {
+        let mut out = Vec::new();
+        for made in made {
+            match made {
+                Made::OneOf(ways) => out.extend(Made::registers(if first { &ways[0] } else { rng.pick(ways) }, first, rng)),
+                Made::Slots(made, own) => {
+                    let held = Made::registers(made, first, rng);
+                    out.extend(held.into_iter().zip(own).map(|((made, inner), own)| (made, inner.or(Some(*own)))));
+                }
+                made => out.push((made.clone(), None)),
+            }
+        }
+        out
+    }
 }
 
 /// How often a function is called with arguments that are made up, and the
@@ -204,10 +238,11 @@ impl Live {
 /// the program and those beside them, and some calls give one number alone.
 /// The arguments are the same for another build of the program.
 pub fn try_out(bytes: &[u8], memory: &str, near: &[i128], funcs: &[(String, Vec<Made>)]) -> Result<Tried, String> {
+    use encantis_core::wasm::ValType as Own;
     use wasmtime::{Extern, Module, Val, ValType};
     let module = Module::new(engine(), bytes).map_err(|e| format!("the engine refuses the module: {e}"))?;
     let module = linker()?.instantiate_pre(&module).map_err(|e| format!("cannot instantiate: {e}"))?;
-    let addresses = funcs.iter().map(|(_, made)| made.iter().filter(|made| matches!(made, Made::Address)).count()).max().unwrap_or(0);
+    let addresses = funcs.iter().map(|(_, made)| made.iter().map(Made::addresses).sum()).max().unwrap_or(0);
     let mut live = Live::new(&module, memory, addresses)?;
     let (mut tried, mut the_same) = (Tried::default(), true);
     for (index, (name, made)) in funcs.iter().enumerate() {
@@ -217,6 +252,7 @@ pub fn try_out(bytes: &[u8], memory: &str, near: &[i128], funcs: &[(String, Vec<
         let mut results = vec![Val::I32(0); ty.results().len()];
         let mut rng = Rng::of(TRIES, index as u64);
         for try_number in 0..if made.is_empty() { 1 } else { TRIES } {
+            let registers = Made::registers(made, try_number == 0, &mut rng);
             let mut page = 0;
             let one = (try_number % 4 == 3).then(|| if near.is_empty() { *rng.pick(&NUMBERS) } else { *rng.pick(near) });
             let mut number = |least: i128, most: i128| {
@@ -232,11 +268,17 @@ pub fn try_out(bytes: &[u8], memory: &str, near: &[i128], funcs: &[(String, Vec<
                 let held: Vec<i128> = from.iter().copied().chain([least, most]).filter(fits).collect();
                 *rng.pick(&held)
             };
-            let args: Vec<Val> = made
-                .iter()
+            let args: Vec<Val> = registers
+                .into_iter()
                 .zip(ty.params())
-                .map(|(made, ty)| {
-                    let number = match *made {
+                .map(|((made, own), ty)| {
+                    let own = own.unwrap_or(match ty {
+                        ValType::I64 => Own::I64,
+                        ValType::F32 => Own::F32,
+                        ValType::F64 => Own::F64,
+                        _ => Own::I32,
+                    });
+                    let number = match made {
                         Made::Number(least, most) => number(least, most),
                         Made::Float => number(-1000, 1 << 40),
                         Made::Address => {
@@ -244,12 +286,19 @@ pub fn try_out(bytes: &[u8], memory: &str, near: &[i128], funcs: &[(String, Vec<
                             i128::from(live.zeros) + (page - 1) * 65536
                         }
                         Made::Length => number(0, 5000),
+                        Made::Slots(..) | Made::OneOf(_) => unreachable!("these are registers"),
+                    };
+                    let bits = match own {
+                        Own::I32 => u64::from(number as u32),
+                        Own::I64 => number as u64,
+                        Own::F32 => u64::from((number as f32 + 0.5).to_bits()),
+                        Own::F64 => (number as f64 + 0.5).to_bits(),
                     };
                     match ty {
-                        ValType::I64 => Val::I64(number as i64),
-                        ValType::F32 => Val::F32((number as f32 + 0.5).to_bits()),
-                        ValType::F64 => Val::F64((number as f64 + 0.5).to_bits()),
-                        _ => Val::I32(number as i32),
+                        ValType::I64 => Val::I64(bits as i64),
+                        ValType::F32 => Val::F32(bits as u32),
+                        ValType::F64 => Val::F64(bits),
+                        _ => Val::I32(bits as i32),
                     }
                 })
                 .collect();

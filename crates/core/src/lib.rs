@@ -29,6 +29,9 @@ pub struct Compiled {
     /// The module, where the source has no error and uses nothing that is
     /// not supported yet.
     pub module: Option<wasm::Module>,
+    /// Where the source tests an index or a range that is known to fit,
+    /// and is not tested where the program runs (`compile_testing`).
+    pub untested: Vec<u32>,
 }
 
 impl Compiled {
@@ -61,15 +64,24 @@ pub struct Options {
 
 /// Compiles one module that imports no other source.
 pub fn compile(source: &str, options: Options) -> Compiled {
+    compile_testing(source, options, &[])
+}
+
+/// As `compile`, and an index or a range that the source tests at one of
+/// the places `tested` (of `Compiled::untested`) is tested where the
+/// program runs, though it is known to fit. For a comparison with a
+/// compiler that proves less: where its module is this one, the two differ
+/// in those tests and in nothing else.
+pub fn compile_testing(source: &str, options: Options, tested: &[u32]) -> Compiled {
     let ast = match syntax::parse(source) {
         Ok(ast) => ast,
         Err(e) => {
             let diagnostics = vec![Diagnostic::error(e.span, e.message)];
-            return Compiled { diagnostics, module: None };
+            return Compiled { diagnostics, module: None, untested: Vec::new() };
         }
     };
     let tests = options.tests || options.test_proofs;
-    let mut checked = sema::check(&ast, source, &sema::Options { tests });
+    let mut checked = sema::check(&ast, source, &sema::Options { tests, tested });
     let mut diagnostics = checked.diagnostics;
     // (the host contract is not written yet: its checks would be missing)
     if options.check_host {
@@ -90,5 +102,5 @@ pub fn compile(source: &str, options: Options) -> Compiled {
             }
         }
     };
-    Compiled { diagnostics, module }
+    Compiled { diagnostics, module, untested: checked.untested }
 }

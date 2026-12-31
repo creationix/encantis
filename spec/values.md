@@ -8359,6 +8359,34 @@ func f(r: u8, c: bool) -> u8 {
 }
 ```
 
+A repeat count that names a def whose value is refused says nothing more: the def has its error.
+
+```ents
+def count = missing / 8
+func f() -> [1]f64 {
+  let a: [1]f64 = [2.5; count]
+  return a
+}
+```
+
+```errors
+unknown identifier 'missing'
+```
+
+A def sees the defs above it, also where a signature is the first to ask for its value.
+
+```ents
+def one = 1
+def count = one + one
+func total(a: [count]i16) -> i16 => a[0] + a[1]
+func rows(a: [2][count]i16) -> i16 => a[1][1]
+
+test "a def of a def is a length" {
+  assert total([3, 4]) == 7
+  assert rows([[1, 2], [3, 4]]) == 4
+}
+```
+
 ## Parts not picked, members shown, initializers refused
 
 A part picked of a tuple literal is its number only where the other parts have nothing to say with their default types: a literal too large for an `i32` beside it is still refused. A literal that a type does not take is shown as it is by itself: an array of literals with its own numbers, a tuple by position with no field names. A global whose value is a struct or an array that is refused says nothing more, unless the value calls a function. The hint for an element names an element with a range as any other. A struct type that takes a literal says that a field is given twice after what it says of each field.
@@ -8551,6 +8579,37 @@ cannot assign float(2.5) to i32
 ```
 
 ## Names in a receiver, parts in parentheses, the hint among constants
+
+A part of a literal that is itself written there as a tuple or an array is still that literal: the type it is given to names its fields and widens them.
+
+```ents
+type Head = (at: u32, kind: u8)
+func first(p: u32) -> Head => ((p, 1:u8), 1).0
+func second(p: u32) -> Head => (1, (p, 1:u8)).1
+func listed(p: u32) -> [2]Head => [((p, 1:u8), 1).0, (1, 2)]
+func wide(p: u32) -> (u32, (u64, u64)) => (1, ((p, 1:u8), 1).0)
+func row(p: u8) -> [2]u32 => ([p, 1:u8], 1).0
+func deep(p: u32) -> Head => (((p, 1:u8), 1), 2).0.0
+func chosen(p: u32, c: bool) -> Head => ((if c { (p, 1:u8) } else { (2:u32, 3:u8) }), 1).0
+test "a part that is written as a literal is one" {
+  assert first(5).at == 5 && second(5).kind == 1 && listed(5)[0].at == 5 && deep(6).at == 6
+  assert wide(7).1.0 == 7 && row(9)[0] == 9 && chosen(4, false).kind == 3
+}
+```
+
+```ents
+type Head = (at: u32, kind: u8)
+func count(p: u32) -> Head => ((p, 1:u8, 2), 1).0
+func kind(p: u32) -> Head => ((p, 1:u16), 1).0
+func held(p: u32) -> Head { let t = ((p, 1:u8), 1)  return t.0 }
+func given(h: (u32, u8)) -> Head => (h, 1).0
+```
+
+```errors
+cannot assign (u32, u8, int(2)) to Head
+cannot assign (u32, u8) to Head
+cannot assign (u32, u8) to Head
+```
 
 A literal by position in a receiver has the field names of the first parameter as it has those of any type that lays it out, and a literal that gives its first fields by position and the rest by name is taken there too; whether a member wins is asked of the names written. A part of a literal that is in parentheses says what is wrong where the parentheses start. A variable that was refused where it was declared takes any part of a pattern. The hint on a constant element that does not fit is left out where the elements' type is unsigned and every element is a constant at least 0, the largest below the type's most.
 
@@ -9685,6 +9744,75 @@ func f(b: bool) {
 a loop count must be an integer of at most 32 bits, not bool
 a loop count must be an integer of at most 32 bits, not bool
 cannot iterate over (): use a count, a slice, or a pointer to a fixed-size array
+```
+
+## `()` is a value
+
+`()` is the one value of its type, the empty tuple, and takes no register: a variable, a parameter, a field, an element or a result can be one.
+
+```ents
+func nothing() { }
+func same(u: ()) -> () { return u }
+func count(u: (), n: u32) -> u32 => n + 1
+func pair() -> ((), u32) => ((), 3)
+func f(c: bool) -> u32 {
+  let u = ()
+  let v: () = nothing()
+  let w = if c { u } else { () }
+  let (x, n) = (same(w), count(v, 4))
+  x = ()
+  return n + count(x, 1) + pair().1
+}
+func early(c: bool) {
+  return () when c
+  return nothing()
+}
+test "it goes where a value goes" { assert f(true) == 10 && f(false) == 10 }
+```
+
+```ents
+type Cell = (u: (), n: u32)
+enum Step { Stay, Go(u: (), n: u32) }
+global cell: Cell = ((), 4)
+data cells: *mut [2]Cell = mut [((), 1), ((), 2)]
+func go(s: Step) -> u32 => if let Go(_, n) = s { n } else { 0 }
+test "it takes no room" {
+  cells[1] = ((), 9)
+  assert cells[1].n + cell.n == 13 && go(Go((), 5)) == 5
+  assert sizeof(()) == 0 && sizeof(Cell) == 4
+}
+```
+
+It has no operators, no fields and no elements. A branch that gives it is one of a set, which a branch that gives a number doesn't agree with, where a call of a function with no result gives nothing at all.
+
+```ents
+func nothing() { }
+func f(c: bool, u: ()) -> u32 {
+  let a = () == ()
+  let b = u + 1
+  let d = ().len
+  let g = if c { () } else { 5:u32 }
+  let h = if c { nothing() } else { 5:u32 }
+  return ()
+}
+def k = ()
+```
+
+```errors
+def cannot hold a tuple: a def is one number or bool — write a def for each part
+'==' cannot be applied to () and ()
+'+' cannot be applied to () and int(1)
+no field 'len' on type ()
+branches have different types: () and u32: give the value its type
+cannot assign () to u32
+```
+
+```ents
+func f() { let p = &() }
+```
+
+```errors
+[1]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own
 ```
 
 ## Where a value in parentheses says it does not fit

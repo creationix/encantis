@@ -19,7 +19,7 @@ fn run(source: &str, change: impl Fn(&mut Program)) -> Vec<String> {
 /// The same where `written` changes what the tree compiled to.
 fn run_lowered(source: &str, change: impl Fn(&mut Program), written: impl Fn(&mut Module)) -> Vec<String> {
     let ast = syntax::parse(source).expect("it parses");
-    let mut checked = sema::check(&ast, source, &sema::Options { tests: true });
+    let mut checked = sema::check(&ast, source, &sema::Options { tests: true, tested: Default::default() });
     assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
     change(&mut checked.program);
     claims::claim(&mut checked.program);
@@ -301,4 +301,106 @@ fn what_the_program_promised_is_told_apart() {
         assert_eq!(module.imports.len(), imports, "{options:?}");
         assert_eq!(module.funcs.iter().any(|func| func.name == "__fits_i32"), options.test_proofs, "{options:?}");
     }
+}
+
+#[test]
+fn an_optional_that_is_known_to_be_there_is_held_to_that() {
+    let source = concat!(
+        "data xs = [3:u32]\n",
+        "func f(p: ?*u32) -> u32 { return 1 when p == none\n",
+        "  return p.* }\n",
+        "func g(s: ?[]u32) -> u32 { return 1 when s == none\n",
+        "  return s.len }\n",
+        "test \"there\" { assert f(&xs[0]) == 3 && g(xs) == 1 }\n",
+        "test \"none\" { assert f(none) == 1 }\n",
+        "test \"no slice\" { assert g(none) == 1 }\n",
+    );
+    assert!(run(source, |_| {}).is_empty());
+    let untested = |program: &mut Program| {
+        for func in &mut program.funcs[..2] {
+            func.body.remove(0);
+        }
+    };
+    assert_eq!(
+        run(source, untested),
+        [
+            "t.ents:3: wrong proof: what is known to be there is none: return p.* }",
+            "t.ents:5: wrong proof: what is known to be there is none: return s.len }",
+        ]
+    );
+}
+
+#[test]
+fn a_field_of_an_enum_is_held_to_the_variant_it_is_of() {
+    let source = concat!(
+        "enum Shape { Dot, Box(w: u16, h: u64), Text(s: []u8) }\n",
+        "func f(s: Shape) -> u32 { if let Box(w, _) = s { return w }\n",
+        "  return 7 }\n",
+        "test \"a box\" { assert f(Box(3, 4)) == 3 }\n",
+        "test \"a text\" { assert f(Text(\"ab\")) == 7 }\n",
+    );
+    assert!(run(source, |_| {}).is_empty());
+    let untested = |program: &mut Program| match &mut program.funcs[0].body[0] {
+        Stmt::If { branches, .. } => branches[0].0.kind = ExprKind::Const(Const::Bool(true)),
+        other => panic!("no if: {other:?}"),
+    };
+    assert_eq!(
+        run(source, untested),
+        ["t.ents:2: wrong proof: the tag 2 is not Shape's Box: func f(s: Shape) -> u32 { if let Box(w, _) = s { return w }"]
+    );
+}
+
+/// The last branch of a chain that names every variant has no test.
+#[test]
+fn a_branch_that_is_taken_with_no_test_is_held_to_its_condition() {
+    let source = concat!(
+        "enum Way { Up, Down }\n",
+        "func f(w: Way) -> u32 { if let Up = w { return 1 }\n",
+        "  elif let Down = w { return 2 } }\n",
+        "test \"up\" { assert f(Up) == 1 }\n",
+        "test \"down\" { assert f(Down) == 2 }\n",
+    );
+    assert!(run(source, |_| {}).is_empty());
+    let skipped = |program: &mut Program| match &mut program.funcs[0].body[0] {
+        Stmt::If { branches, .. } => branches[0].0.kind = ExprKind::Const(Const::Bool(false)),
+        other => panic!("no if: {other:?}"),
+    };
+    assert_eq!(run(source, skipped), ["t.ents:3: wrong proof: the value 0 is not 1: elif let Down = w { return 2 } }"]);
+}
+
+/// Memory may hold a tag that no variant has, which the program or the host
+/// wrote there.
+#[test]
+fn a_tag_that_is_read_is_one_of_a_variant() {
+    let source = concat!(
+        "enum Way { Up, Down, Left }\n",
+        "data bytes = mut [0:u8, 9]\n",
+        "func f(p: *Way) -> u32 { if p.* == Up { return 1 }\n",
+        "  return 2 }\n",
+        "test \"up\" { assert f((&bytes[0]) as *Way) == 1 }\n",
+        "test \"none of them\" { assert f((&bytes[1]) as *Way) == 2 }\n",
+    );
+    assert_eq!(
+        run(source, |_| {}),
+        ["t.ents:3: memory holds what its type does not: the value 9 is no variant of Way: func f(p: *Way) -> u32 { if p.* == Up { return 1 }"]
+    );
+}
+
+/// And what a variant holds there may be what its field's type does not:
+/// that is tested where the enum is read, by its tag, however deep it is.
+#[test]
+fn what_an_enum_holds_in_memory_is_of_its_variant() {
+    let source = concat!(
+        "enum Way { Far(n: u8), Near(i: u8#4) }\n",
+        "enum Step { Stay, Go(way: Way, count: u8) }\n",
+        "data bytes = mut [1:u8, 0, 9, 7, 1, 1, 9, 7]\n",
+        "func f(p: *Step) -> u32 { let step = p.*\n",
+        "  return if let Go(_, count) = step { count } else { 0 } }\n",
+        "test \"far\" { assert f((&bytes[0]) as *Step) == 7 }\n",
+        "test \"near\" { assert f((&bytes[4]) as *Step) == 7 }\n",
+    );
+    assert_eq!(
+        run(source, |_| {}),
+        ["t.ents:4: memory holds what its type does not: the value 9 is no u8#4: func f(p: *Step) -> u32 { let step = p.*"]
+    );
 }
