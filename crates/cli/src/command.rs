@@ -56,6 +56,9 @@ Options:
                   on 64-bit, else bounds checks; none checks no load or store)
   --only <name>   With test: run only the test of this name, as the report prints it, or the
                   tests of the group of this name ('rectangles > one row', 'rectangles')
+  --test-proofs   With test: also test, where the program runs, what the compiler proved
+                  and wrote no check for: that an index is in range, that a value is of
+                  its type. A test that fails with 'wrong proof' found a bug of the compiler
   --name <name>   With lib: the module's C name (default: the file's name)
   --debug         With lib: translate the unoptimized module, not the release build
   --wasm2c <path>, --wasm2c-runtime <dir>
@@ -209,11 +212,11 @@ enum Checked {
     Module(encantis_core::wasm::Module, Vec<Said>),
 }
 
-fn checked(source: &Source, tests: bool) -> Checked {
+fn checked(source: &Source, options: Options) -> Checked {
     if let Err(e) = syntax::parse(&source.text) {
         return Checked::Syntax(e.render(&source.text));
     }
-    let compiled = compile(&source.text, Options { tests });
+    let compiled = compile(&source.text, options);
     let index = LineIndex::new(&source.text);
     let said = |warnings: bool| -> Vec<Said> {
         let mut found: Vec<_> = compiled.diagnostics.iter().filter(|d| (d.severity == Severity::Warning) == warnings).collect();
@@ -238,8 +241,8 @@ fn checked(source: &Source, tests: bool) -> Checked {
 /// The module of a source, with its errors or its warnings printed to
 /// standard error: `file:line:col: message`. Warnings never fail the
 /// command, and are left out where there are errors.
-fn module_of(source: &Source, tests: bool) -> Option<encantis_core::wasm::Module> {
-    match checked(source, tests) {
+fn module_of(source: &Source, options: Options) -> Option<encantis_core::wasm::Module> {
+    match checked(source, options) {
         Checked::Syntax(message) => eprintln!("{}: {message}", source.path),
         Checked::Errors(errors) => {
             for (line, col, message) in errors {
@@ -261,10 +264,11 @@ fn check(input: &str, as_json: bool) -> ExitCode {
         Ok(source) => source,
         Err(ended) => return ended,
     };
+    let tests = Options { tests: true, ..Options::default() };
     let places = |said: Vec<Said>| -> Vec<serde_json::Value> {
         said.into_iter().map(|(line, col, message)| json!({ "file": source.path, "line": line, "col": col, "message": message })).collect()
     };
-    let warnings = match checked(&source, true) {
+    let warnings = match checked(&source, tests) {
         Checked::Module(_, warnings) => warnings,
         Checked::Syntax(message) if as_json => {
             println!("{}", json!([{ "file": source.path, "message": message }]));
@@ -275,7 +279,7 @@ fn check(input: &str, as_json: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
         _ => {
-            module_of(&source, true);
+            module_of(&source, tests);
             return ExitCode::FAILURE;
         }
     };
@@ -321,9 +325,13 @@ fn build(input: &str, args: &Args) -> ExitCode {
         Ok(source) => source,
         Err(ended) => return ended,
     };
-    // (ENTS_TESTS: the test build, to read what a test compiles to. This
-    // command's own, for the work on the compiler.)
-    let Some(module) = module_of(&source, std::env::var_os("ENTS_TESTS").is_some()) else {
+    // (ENTS_TESTS: the test build, to read what a test compiles to, and with
+    // `proofs` the one that tests its proofs. This command's own, for the
+    // work on the compiler.)
+    let shown = std::env::var_os("ENTS_TESTS");
+    let test_proofs = shown.as_ref().is_some_and(|which| which == "proofs");
+    let options = Options { tests: shown.is_some(), test_proofs, ..Options::default() };
+    let Some(module) = module_of(&source, options) else {
         return ExitCode::FAILURE;
     };
     if command == "compile" {
@@ -437,7 +445,7 @@ fn run(input: &str, args: &Args) -> ExitCode {
             Ok(source) => source,
             Err(ended) => return ended,
         };
-        match module_of(&source, false) {
+        match module_of(&source, Options::default()) {
             Some(module) => emit(&module),
             None => return ExitCode::FAILURE,
         }
@@ -606,6 +614,7 @@ fn test(args: &Args) -> ExitCode {
         }
     }
 
+    let options = Options { tests: true, test_proofs: args.test_proofs, ..Options::default() };
     let (mut passed, mut failed) = (0usize, 0usize);
     let mut results: Vec<serde_json::Value> = Vec::new();
     for file in &files {
@@ -619,45 +628,35 @@ fn test(args: &Args) -> ExitCode {
             }
         };
         // A file that does not check prints its errors and counts as one failure
-        let Some(module) = module_of(&source, true) else {
+        let Some(module) = module_of(&source, options) else {
             failed += 1;
             continue;
         };
-        let names = syntax::parse(&source.text).map(|ast| titles(&ast)).unwrap_or_default();
-        if names.is_empty() {
+        let build = &module.report;
+        if build.tests.is_empty() {
             continue;
         }
         let bytes = emit(&module);
-        let title = |i: usize, export: &str| names.get(i).cloned().unwrap_or_else(|| export.trim_start_matches("test:").to_string());
-        let index = LineIndex::new(&source.text);
         let ran = crate::validate(&bytes).and_then(|_| {
-            crate::run_tests_each(&bytes, None, &mut |i, export| asked(&title(i, export)), &mut |i, export, failure| {
-                let name = title(i, export);
-                let Some(failure) = failure else {
-                    passed += 1;
-                    results.push(json!({ "file": file, "name": name, "pass": true }));
-                    println!("  pass: {name}");
-                    return;
-                };
-                failed += 1;
-                // A false assert is said by its place and its source line; any
-                // other trap by what the engine says of it
-                let (error, detail) = match failure.assert {
-                    Some(offset) => {
-                        let (line, _) = index.line_col(&source.text, offset);
-                        let text = index.line_text(&source.text, line).unwrap_or("").trim();
-                        (failure.trap.trim_start_matches("RuntimeError: ").to_string(), format!("{file}:{line}: {text}"))
+            crate::run_tests_each(&bytes, None, &mut |export| asked(build.title(export)), &mut |export, failure| {
+                println!("{}", crate::report(export, failure.as_ref(), file, &source.text, build));
+                let name = build.title(export);
+                results.push(match failure {
+                    None => {
+                        passed += 1;
+                        json!({ "file": file, "name": name, "pass": true })
                     }
-                    None => (failure.trap.clone(), failure.trap),
-                };
-                results.push(json!({ "file": file, "name": name, "pass": false, "error": error }));
-                println!("  FAIL: {name}\n         {detail}");
+                    Some(failure) => {
+                        failed += 1;
+                        json!({ "file": file, "name": name, "pass": false, "error": failure.error(build) })
+                    }
+                });
             })
         });
         // A module that does not start runs none of its tests
         if let Err(why) = ran {
             eprintln!("{file}: the module did not start: {why}");
-            for name in names.iter().filter(|name| asked(name)) {
+            for (_, name) in build.tests.iter().filter(|(_, name)| asked(name)) {
                 failed += 1;
                 results.push(json!({ "file": file, "name": name, "pass": false, "error": format!("the module did not start: {why}") }));
             }

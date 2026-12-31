@@ -96,24 +96,29 @@ const failed = (answers) => answers[0].params.diagnostics.some(({ message }) => 
 const nested = (depth) => `func f(a: u32) -> u32 => a${' + a'.repeat(depth)}\n`
 
 test('every document of the repository, opened and edited, has the same answers', async () => {
-  const [page, pipe] = [new Page(), new Pipe()]
-  assert.deepEqual(await page.initialize(), await pipe.initialize())
+  const lines = readFileSync(documents, 'utf8').split('\n').filter(Boolean)
   let texts = 0
-  for (const line of readFileSync(documents, 'utf8').split('\n').filter(Boolean)) {
-    const { id, uri, steps } = JSON.parse(line)
-    for (const [version, { changes }] of steps.entries()) {
-      const [here, there] = await Promise.all([page, pipe].map((client) => told(client, uri, version, changes)))
-      assert.deepEqual(here, there, `${id}, edit ${version}`)
-      texts++
+  // (a program at the language's limits leaves the memory long, and every call
+  // after it copies that: so there is a new pair now and then)
+  for (let from = 0; from < lines.length; from += 500) {
+    const [page, pipe] = [new Page(), new Pipe()]
+    assert.deepEqual(await page.initialize(), await pipe.initialize())
+    for (const line of lines.slice(from, from + 500)) {
+      const { id, uri, steps } = JSON.parse(line)
+      for (const [version, { changes }] of steps.entries()) {
+        const [here, there] = await Promise.all([page, pipe].map((client) => told(client, uri, version, changes)))
+        assert.deepEqual(here, there, `${id}, edit ${version}`)
+        texts++
+      }
+      for (const client of [page, pipe]) client.send({ method: 'textDocument/didClose', params: { textDocument: { uri } } })
+      assert.deepEqual(await page.next(), await pipe.next())
     }
-    for (const client of [page, pipe]) client.send({ method: 'textDocument/didClose', params: { textDocument: { uri } } })
+    for (const client of [page, pipe]) client.send({ id: 1, method: 'shutdown' })
     assert.deepEqual(await page.next(), await pipe.next())
+    for (const client of [page, pipe]) client.send({ method: 'exit' })
+    await Promise.all([new Promise((done) => page.worker.on('exit', done)), new Promise((done) => pipe.server.on('exit', done))])
   }
   assert(texts > 10000, `only ${texts} texts`)
-  for (const client of [page, pipe]) client.send({ id: 1, method: 'shutdown' })
-  assert.deepEqual(await page.next(), await pipe.next())
-  for (const client of [page, pipe]) client.send({ method: 'exit' })
-  await Promise.all([new Promise((done) => page.worker.on('exit', done)), new Promise((done) => pipe.server.on('exit', done))])
 })
 
 test('it asks for the files of the workspace, and finds what the pipe finds', async () => {

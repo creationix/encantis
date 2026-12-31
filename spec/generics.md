@@ -4602,6 +4602,13 @@ data d = mut [0:u64; 536870912]
 array [536870912]u64 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses
 ```
 
+An array of the addresses of literals of two lengths is an array of slices, whether an element is a constant or a comptime parameter.
+
+```ents known-bug=#954
+func c(comptime n: i32, s: []i64) -> bool => s == [&[1], &[n, 3]][0]
+test "one is picked" { assert c(2, &[1]) && !c(2, &[1, 2]) }
+```
+
 ## Imported generics
 
 A block here is checked on its own, as the editor checks a file it cannot read the imports of: a generic function imported from a source module is then known by the signature the import writes. Its calls are checked against that signature with the types filled in. What its body requires of them is found out when the program is checked, which the fixtures under `packages/compiler/tests/fixtures/generics` and `loader.test.ts` do. A block with a source import is never compiled.

@@ -50,7 +50,7 @@ impl Document {
         let reading = self.reading();
         let mut found = match &reading.error {
             Some(error) => vec![Diagnostic::error(error.span, &error.message)],
-            None => compile_tree(&reading.ast, self.source(), Options { tests: true }).diagnostics,
+            None => compile_tree(&reading.ast, self.source(), Options { tests: true, ..Options::default() }).diagnostics,
         };
         let unsupported = |diagnostic: &Diagnostic| diagnostic.severity == Severity::Unsupported;
         if found.iter().any(unsupported) {

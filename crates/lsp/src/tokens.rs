@@ -113,7 +113,7 @@ pub fn bound<'a>(pattern: &'a Pattern, each: &mut dyn FnMut(&'a Name)) {
         PatternKind::Tuple(elems) => {
             for elem in elems {
                 match elem {
-                    PatternElem::Named { field, binding } => each(binding.as_ref().unwrap_or(field)),
+                    PatternElem::Named { binding, .. } => binding.iter().for_each(&mut *each),
                     PatternElem::Positional(inner) => bound(inner, each),
                 }
             }

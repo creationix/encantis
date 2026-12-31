@@ -10,9 +10,15 @@
 
 use std::collections::HashMap;
 
-use super::check::{Assigned, Binding, Checker, Flow, Frame, FuncInfo, Named, NestedName, Scope, Takes};
+use super::check::{Assigned, Binding, Checker, Frame, FuncInfo, Named, NestedName, Scope, Symbol, Takes};
+use super::consts::LitSet;
+use super::flow::{Flow, Registers};
+use super::hints::{Cause, Hints};
 use super::hir::{self, FuncId, LocalId, Stmt};
+use super::sums::Sums;
 use super::types::TyId;
+use super::writes::{BlockAt, Capturing, Frozen, Setting};
+use crate::diag::Diagnostic;
 use crate::span::Span;
 use crate::syntax::ast::{
     self, Ast, Body, Cond, Decl, ExprId, ExprKind, LetPatternElem, LetPatternKind, ParamKind, PatternElem, PatternKind, StmtId, StmtKind,
@@ -44,11 +50,17 @@ pub struct FuncCx {
     pub test: Option<String>,
     /// A test that holds tests: its statements are never run
     pub group: bool,
-    /// The variable of its named result, `-> (total: u32)`
-    pub result: Option<LocalId>,
-    /// Whether the body has assigned it
-    pub result_claimed: bool,
+    /// The variables of its named results, `-> (total: u32)`
+    pub results: Vec<LocalId>,
+    /// Those the body has assigned
+    pub results_claimed: Vec<LocalId>,
+    /// The variables declared with the name of a named result, each with
+    /// the result: a result is asked for a value by its name, so where
+    /// such a variable has one the result has
+    pub result_names: Vec<(LocalId, LocalId)>,
     pub inline: bool,
+    /// Its loop variables, each with where its name is written
+    pub loop_vars: Vec<(LocalId, u32)>,
     /// The variables said to be unassigned: each is said once
     pub unassigned: Vec<LocalId>,
     /// Its statements so far (`hir::Func::stmts`)
@@ -58,13 +70,22 @@ pub struct FuncCx {
 }
 
 /// The function around a nested function, as it is where that one is declared.
-pub struct Outer {
-    locals: Vec<hir::Local>,
-    let_values: HashMap<LocalId, (Span, super::consts::LitSet)>,
+pub struct Outer<'a> {
+    pub locals: Vec<hir::Local>,
+    let_values: HashMap<LocalId, (Span, LitSet)>,
     pub scopes: Vec<Scope>,
     frames: Vec<Frame>,
     deferring: Option<usize>,
-    state: Assigned,
+    pub(super) state: Assigned,
+    gone: Flow,
+    pub(super) registers: Registers,
+    pub(super) sums: Sums,
+    hints: Hints,
+    cause: Cause,
+    blocks: Vec<BlockAt<'a>>,
+    settings: Vec<Setting>,
+    pub(super) capturing: Option<Capturing>,
+    frozen: Option<Frozen>,
     branches: Option<(Assigned, Assigned)>,
     pending: Option<Vec<(LocalId, u32)>>,
     result: TyId,
@@ -73,16 +94,24 @@ pub struct Outer {
 
 /// The names a function declares, from its syntax alone. Those of its
 /// nested functions' bodies are theirs.
-pub fn own_names(ast: &Ast, sig: Option<&ast::FuncSig>, body: &[StmtId], span: Span) -> OwnNames {
+pub fn own_names(ast: &Ast, f: &ast::FuncDecl, span: Span) -> OwnNames {
     let mut names = OwnNames::new();
-    if let Some(sig) = sig {
-        for param in &sig.params {
-            if let ParamKind::Value { name: Some(name), .. } = &param.kind {
-                add(&mut names, name, span, false);
-            }
+    for param in &f.sig.params {
+        if let ParamKind::Value { name: Some(name), .. } = &param.kind {
+            add(&mut names, name, span, false);
         }
     }
-    stmts_names(ast, body, span, &mut names);
+    match &f.body {
+        Body::Block(block) => stmts_names(ast, &ast.block(*block).stmts, span, &mut names),
+        Body::Arrow(value) => expr_names(ast, *value, span, &mut names),
+    }
+    names
+}
+
+/// The same of a test, or of a group of them.
+pub fn test_names(ast: &Ast, items: &[StmtId], span: Span) -> OwnNames {
+    let mut names = OwnNames::new();
+    stmts_names(ast, items, span, &mut names);
     names
 }
 
@@ -150,7 +179,11 @@ fn pattern_names(pattern: &ast::Pattern, block: Span, names: &mut OwnNames) {
             for elem in elems {
                 match elem {
                     PatternElem::Positional(inner) => pattern_names(inner, block, names),
-                    PatternElem::Named { field, binding } => add(names, binding.as_ref().unwrap_or(field), block, false),
+                    PatternElem::Named { binding, .. } => {
+                        if let Some(name) = binding {
+                            add(names, name, block, false);
+                        }
+                    }
                 }
             }
         }
@@ -160,13 +193,17 @@ fn pattern_names(pattern: &ast::Pattern, block: Span, names: &mut OwnNames) {
 fn cond_names(ast: &Ast, cond: &Cond, block: Span, names: &mut OwnNames) {
     match cond {
         Cond::Expr(e) => expr_names(ast, *e, block, names),
-        Cond::Let { pattern, value } => {
+        Cond::Let { pattern, value, .. } => {
             match &pattern.kind {
                 LetPatternKind::Binding(Some(name)) => add(names, name, block, false),
                 LetPatternKind::Constructor { elems, .. } => {
                     for elem in elems {
                         match elem {
-                            LetPatternElem::Named { field, binding } => add(names, binding.as_ref().unwrap_or(field), block, false),
+                            LetPatternElem::Named { binding, .. } => {
+                                if let Some(name) = binding {
+                                    add(names, name, block, false);
+                                }
+                            }
                             LetPatternElem::Positional(Some(name)) => add(names, name, block, false),
                             LetPatternElem::Positional(None) => {}
                         }
@@ -251,6 +288,15 @@ impl<'a> Checker<'a> {
             frames: take(&mut self.frames),
             deferring: self.deferring.take(),
             state: self.state.replace(Flow::default()),
+            gone: take(&mut self.gone),
+            registers: take(&mut self.registers),
+            sums: take(&mut self.sums),
+            hints: take(&mut self.hints),
+            cause: self.cause,
+            blocks: take(&mut self.blocks),
+            settings: take(&mut self.settings),
+            capturing: self.capturing.take(),
+            frozen: self.frozen.take(),
             branches: self.branches.take(),
             pending: self.pending.take(),
             result: replace(&mut self.result, result),
@@ -271,6 +317,16 @@ impl<'a> Checker<'a> {
         self.frames = outer.frames;
         self.deferring = outer.deferring;
         self.state = outer.state;
+        self.gone = outer.gone;
+        self.registers = outer.registers;
+        self.sums = outer.sums;
+        self.finish_range_hints();
+        self.hints = outer.hints;
+        self.cause = outer.cause;
+        self.blocks = outer.blocks;
+        self.settings = outer.settings;
+        self.capturing = outer.capturing;
+        self.frozen = outer.frozen;
         self.branches = outer.branches;
         self.pending = outer.pending;
         self.result = outer.result;
@@ -292,10 +348,14 @@ impl<'a> Checker<'a> {
             let group = around.cx.test.clone().unwrap_or_default();
             let user = if level == 1 && self.cx.nested.is_some() { "a function declared at its top" } else { "a test nested in it" };
             let ty = around.locals[local.0 as usize].ty;
+            let said = self.diagnostics.len();
             self.error(
                 at,
                 format!("'{name}' is a variable of the group \"{group}\", whose statements are never run (12.3): {user} cannot use it"),
             );
+            if level == 1 && self.cx.nested.is_some() && self.diagnostics.len() > said {
+                self.group_uses.push((local, said));
+            }
             let local = self.new_local(name, ty, at);
             self.assign(local);
             return Some(Found { local, loop_var, param });
@@ -307,9 +367,23 @@ impl<'a> Checker<'a> {
         Some(Found { local, loop_var, param })
     }
 
+    /// The type of the variable or global a name is here, with nothing
+    /// said of it and nothing captured: what a look ahead asks.
+    pub fn type_of_name(&self, name: &str) -> Option<TyId> {
+        match self.scoped(name) {
+            Some((Named::Local { local, .. }, 0, _)) => Some(self.locals[local.0 as usize].ty),
+            Some((Named::Local { local, .. }, level, _)) => Some(self.outer[self.outer.len() - level].locals[local.0 as usize].ty),
+            Some(_) => None,
+            None => match self.visible_symbol(name) {
+                Some(super::check::Symbol::Global(id)) => Some(self.globals[id.0 as usize].ty),
+                _ => None,
+            },
+        }
+    }
+
     /// The nested function's own variable for a variable of the function
     /// around it, which it takes as a parameter from here on.
-    fn capture(&mut self, theirs: LocalId, at: u32) -> LocalId {
+    pub(super) fn capture(&mut self, theirs: LocalId, at: u32) -> LocalId {
         if let Some(capture) = self.cx.captures.iter().find(|c| c.outer == theirs) {
             return capture.local;
         }
@@ -320,12 +394,24 @@ impl<'a> Checker<'a> {
             None => true,
             Some(state) => state.has(theirs),
         };
-        let binding = outer.scopes.iter().flat_map(|scope| &scope.names).find(|b| b.local == theirs);
+        // (one that was refused a def's name is still read as the def here)
+        let hidden = outer.scopes.iter().flat_map(|scope| &scope.behind).find(|b| b.local == theirs);
+        let binding = hidden.or_else(|| outer.scopes.iter().flat_map(|scope| &scope.names).find(|b| b.local == theirs));
+        let hidden = hidden.is_some();
         let (declared, loop_var, param) = binding.map_or((0, false, false), |b| (b.at, b.loop_var, b.param));
         let local = self.new_local(&name, ty, declared);
-        self.assign(local);
+        // (it has its value from the call: nothing writes it here)
+        if let Some(state) = &mut self.state {
+            state.assign(local);
+        }
+        self.captured(theirs, local);
         self.cx.captures.push(hir::Capture { outer: theirs, local, written: false });
-        self.scopes[0].names.push(Binding { name: name.clone(), local, at: declared, loop_var, param, def: None });
+        let bound = Binding { name: name.clone(), local, at: declared, loop_var, param, own: None, first: None };
+        if hidden {
+            self.scopes[0].behind.push(bound);
+        } else {
+            self.scopes[0].bind(bound);
+        }
         if !assigned {
             self.flow_error(
                 at,
@@ -341,7 +427,7 @@ impl<'a> Checker<'a> {
     }
 
     /// A variable is assigned: a captured one is given back.
-    pub fn wrote(&mut self, local: LocalId) {
+    pub fn gives_back(&mut self, local: LocalId) {
         if let Some(capture) = self.cx.captures.iter_mut().find(|c| c.local == local) {
             capture.written = true;
         }
@@ -364,23 +450,53 @@ impl<'a> Checker<'a> {
 
     /// A call of a nested function passes what it captures and takes back
     /// what it writes: called from another nested function, those are that
-    /// one's captures too (a call of itself adds nothing).
+    /// one's captures too. A call of itself captures nothing more, and
+    /// writes what its body writes: the body is not checked yet, so that
+    /// is what its syntax says (`Capturing::own`).
     pub fn nested_call(&mut self, id: FuncId, at: u32) {
         if id == self.cx.id {
+            // (of what it takes: its own variables are the call's own)
+            self.writes_own();
             return;
         }
         let callee = &self.funcs[id.0 as usize];
         let Some(captures) = callee.captures.clone() else { return };
+        // (the registers of a variable that its body was seen to write:
+        // the others it gives back as it took them)
+        let (writes, kept) = (callee.writes.clone(), callee.kept.clone());
+        let registers = |name: &str, count: u32| match &writes {
+            Some(writes) => writes.registers(name, count),
+            None => vec![(0, count)],
+        };
         // Called in the function that declares it, the variables are that
         // one's own; in a function declared beside it, that one's captures
         let depth = self.outer.len();
+        if callee.home == depth {
+            self.calls_nested(&kept, false);
+            // (what it writes holds what it gives back)
+            for (theirs, written) in captures {
+                if written {
+                    let count = self.types().count(self.locals[theirs.0 as usize].ty) as u32;
+                    for (first, count) in registers(&self.locals[theirs.0 as usize].name, count) {
+                        self.write(theirs, first, count);
+                    }
+                }
+            }
+            return;
+        }
         if callee.home + 1 != depth {
             return;
         }
-        for (theirs, written) in captures {
-            let local = self.capture(theirs, at);
+        let captures: Vec<(LocalId, bool)> = captures.into_iter().map(|(theirs, written)| (self.capture(theirs, at), written)).collect();
+        self.calls_nested(&kept, true);
+        for (local, written) in captures {
             if written {
-                self.wrote(local);
+                self.gives_back(local);
+                // (what it held, it holds no more)
+                let count = self.types().count(self.locals[local.0 as usize].ty) as u32;
+                for (first, count) in registers(&self.locals[local.0 as usize].name, count) {
+                    self.write(local, first, count);
+                }
             }
         }
     }
@@ -438,16 +554,25 @@ impl<'a> Checker<'a> {
     pub fn taken(&self, name: &str) -> Option<(&'static str, Option<u32>)> {
         match self.scoped(name) {
             Some((Named::Func(_), _, at)) => return Some(("a nested function in scope", Some(at))),
-            Some((Named::Def(_), _, at)) => return Some(("a def", Some(at))),
+            Some((Named::Own(Symbol::Data(_)), _, at)) => return Some(("a data block", Some(at))),
+            Some((Named::Own(_), _, at)) => return Some(("a def", Some(at))),
             // (a group's variable is none that can be used)
             Some((Named::Local { .. }, level, _)) if level > 0 && self.outer[self.outer.len() - level].cx.group => {}
             Some((Named::Local { loop_var, param, .. }, _, at)) => {
+                // (of a name declared again: what had it first)
+                if let Some(first) = self.first_named(name) {
+                    return Some(first);
+                }
                 let kind = if param {
                     "a parameter"
                 } else if loop_var {
                     "a loop variable in scope"
                 } else {
-                    "a variable in scope"
+                    match self.bound_by(name) {
+                        Some("if let") => "an if let binding in scope",
+                        Some(_) => "a while let binding in scope",
+                        None => "a variable in scope",
+                    }
                 };
                 return Some((kind, Some(at)));
             }
@@ -458,14 +583,29 @@ impl<'a> Checker<'a> {
             super::check::Symbol::Global(_) => Some(("a global", at)),
             super::check::Symbol::Def(_) => Some(("a def", at)),
             super::check::Symbol::Func(_) => Some(("a function of the module", at)),
-            super::check::Symbol::Other => None,
+            super::check::Symbol::Data(_) => Some(("a data block", at)),
+            super::check::Symbol::Type(_) | super::check::Symbol::Variant(..) | super::check::Symbol::Other => None,
         }
+    }
+
+    /// Of a variable an `if let` or a `while let` binds: which of the two.
+    fn bound_by(&self, name: &str) -> Option<&'static str> {
+        let levels = std::iter::once(&self.scopes).chain(self.outer.iter().rev().map(|outer| &outer.scopes));
+        levels.flat_map(|scopes| scopes.iter().rev()).find(|scope| scope.named(name).is_some())?.let_word
+    }
+
+    /// What had a variable's name first, where the variable declares it
+    /// again.
+    fn first_named(&self, name: &str) -> Option<(&'static str, Option<u32>)> {
+        let levels = std::iter::once(&self.scopes).chain(self.outer.iter().rev().map(|outer| &outer.scopes));
+        levels.flat_map(|scopes| scopes.iter().rev()).find_map(|scope| scope.named(name))?.first
     }
 
     /// A `func` statement in a body.
     pub fn nested_function(&mut self, decl: &'a Decl, f: &'a ast::FuncDecl) {
         let ast = self.ast;
         let at = decl.span.start;
+        let said_before = self.diagnostics.len();
         let in_test = self.cx.test.is_some();
         let inside = if in_test { "a test" } else { "a function" };
         if f.inline {
@@ -516,13 +656,21 @@ impl<'a> Checker<'a> {
             }
         }
         // Its signature
+        self.function_name(f);
+        let around = self.signature.replace(&f.sig);
         let mut params = Vec::new();
         self.signature_names(f);
         for param in &f.sig.params {
             let ParamKind::Value { ty, .. } = &param.kind else { continue };
-            params.push(self.resolve_type(*ty));
+            let param = self.resolve_type(*ty);
+            params.push(self.held(param, self.ast.ty(*ty).span.start));
         }
-        let result = self.result_type(&f.sig);
+        let result = self.result_type(&f.sig, &params);
+        self.signature = around;
+        let several = self.several_results(&f.sig);
+        // (what is said of the registers it takes with what it captures,
+        // which its body tells, is said here)
+        let mut signature_said = self.diagnostics.len();
         let id = FuncId(self.funcs.len() as u32);
         let path = format!("{}.{}", self.cx.path, name.text);
         let home = self.outer.len();
@@ -530,7 +678,10 @@ impl<'a> Checker<'a> {
             name: path.clone(),
             params: params.clone(),
             result,
+            several,
             captures: (!deeper).then(Vec::new),
+            writes: None,
+            kept: Default::default(),
             home,
             inline: false,
             takes: Takes::default(),
@@ -564,8 +715,13 @@ impl<'a> Checker<'a> {
                 );
             }
         }
-        // Nor does its named result
-        if let Some(ast::Field { name: Some(result_name), .. }) = self.result_name(&f.sig) {
+        // Nor does its named result, which is a local in a block alone
+        let results = match &f.body {
+            Body::Block(_) => self.result_names(&f.sig),
+            Body::Arrow(_) => Vec::new(),
+        };
+        for field in results {
+            let Some(result_name) = &field.name else { continue };
             match self.taken(&result_name.text) {
                 Some((kind, first)) if !matches!(kind, "a def" | "a global" | "a function of the module") => {
                     let first = first.map_or(String::new(), |first| format!(" (first declared at {})", self.line_col(first)));
@@ -581,40 +737,95 @@ impl<'a> Checker<'a> {
             }
         }
         // Its body, with the function around it set aside
-        let body_stmts: &[StmtId] = match &f.body {
-            Body::Block(block) => &ast.block(*block).stmts,
-            Body::Arrow(_) => &[],
-        };
         let cx = FuncCx {
             id,
             path: path.clone(),
-            own: own_names(ast, Some(&f.sig), body_stmts, decl.span),
+            own: own_names(ast, f, decl.span),
             captures: Vec::new(),
             nested: Some(at),
             test: None,
             group: false,
-            result: None,
-            result_claimed: false,
+            results: Vec::new(),
+            results_claimed: Vec::new(),
+            result_names: Vec::new(),
             inline: false,
+            loop_vars: Vec::new(),
             unassigned: Vec::new(),
             stmts: Vec::new(),
             takes: Takes::default(),
         };
+        let capturing = self.capturing(&f.body);
+        let writes = std::rc::Rc::new(capturing.own().clone());
         self.enter(cx, result);
+        self.capturing = Some(capturing);
         let (count, body) = self.signature_and_body(f, &params, result, decl.span);
         let ends = self.reached();
+        let owner = format!("function '{}'", name.text);
+        self.check_size(&owner, decl.span, self.counted(&f.body), &body, matches!(f.body, Body::Block(_)));
+        let kept = self.capturing.take().map(|capturing| capturing.kept()).unwrap_or_default();
         let (locals, cx) = self.leave_nested();
         let mut captures = cx.captures;
         // (one that named a group's variable is taken to capture nothing)
         if self.cx.group {
             captures.clear();
         }
+        // What a function at the top of a group uses of the group's
+        // variables is said first, variable by variable, before what else
+        // is wrong with the function
+        let uses = std::mem::take(&mut self.group_uses);
+        if !uses.is_empty() {
+            let mut order: Vec<LocalId> = Vec::new();
+            for (local, _) in &uses {
+                if !order.contains(local) {
+                    order.push(*local);
+                }
+            }
+            let mut rest: Vec<Option<Diagnostic>> = self.diagnostics.drain(said_before..).map(Some).collect();
+            let mut first = Vec::with_capacity(uses.len());
+            for local in order {
+                for (_, index) in uses.iter().filter(|(of, _)| *of == local) {
+                    first.extend(rest[index - said_before].take());
+                }
+            }
+            signature_said += uses.iter().filter(|(_, index)| *index >= signature_said).count();
+            self.diagnostics.extend(first);
+            self.diagnostics.extend(rest.into_iter().flatten());
+        }
         captures.sort_by_key(|c| c.outer);
+        // Its wasm function takes its parameters and the registers of what
+        // it captures, and gives back its results and those of what it writes
+        {
+            let types = self.types();
+            let count = |of: &mut dyn Iterator<Item = TyId>| of.filter(|&ty| ty != TyId::ERROR).map(|ty| types.count(ty)).sum::<u64>();
+            let own = count(&mut params.iter().copied());
+            let results = count(&mut std::iter::once(result));
+            let taken = own + count(&mut captures.iter().map(|c| self.locals[c.outer.0 as usize].ty));
+            let given = results + count(&mut captures.iter().filter(|c| c.written).map(|c| self.locals[c.outer.0 as usize].ty));
+            let most = super::values::MAX_REGISTERS;
+            let mut said = Vec::new();
+            if own <= most && taken > most {
+                said.push(format!(
+                    "the parameters are {taken} registers with the variables '{}' captures, more than the {most} a wasm function takes — pass a large value by pointer",
+                    name.text
+                ));
+            }
+            if results <= most && given > most {
+                said.push(format!(
+                    "the results are {given} registers with the variables '{}' writes, more than the {most} a wasm function gives back — give a large value back through a pointer",
+                    name.text
+                ));
+            }
+            for (i, message) in said.into_iter().enumerate() {
+                self.diagnostics.insert(signature_said + i, Diagnostic::error(Span::new(name_at, name_at), message));
+            }
+        }
         self.funcs[id.0 as usize].captures = Some(captures.iter().map(|c| (c.outer, c.written)).collect());
+        self.funcs[id.0 as usize].writes = Some(writes);
+        self.funcs[id.0 as usize].kept = std::rc::Rc::new(kept);
         self.nested_done.push(hir::Func {
             id,
             inline: false,
-            stmts: cx.stmts,
+            stmts: hir::in_source_order(cx.stmts),
             name: path,
             params: count,
             locals,
@@ -623,6 +834,7 @@ impl<'a> Checker<'a> {
             ends,
             export: None,
             test: None,
+            title: None,
             of_test: self.cx.test.is_some(),
             captures,
             nested_in: Some(self.cx.id),
@@ -650,7 +862,10 @@ impl<'a> Checker<'a> {
                 );
             }
         }
-        if let (Some(ast::Field { name: Some(name), .. }), Body::Block(_)) = (self.result_name(&f.sig), &f.body) {
+        // (each named result of a block body, in the order written)
+        let results = if matches!(f.body, Body::Block(_)) { self.result_names(&f.sig) } else { Vec::new() };
+        for field in results {
+            let Some(name) = &field.name else { continue };
             let at = name.span.start;
             if f.sig.params.iter().any(|p| named(p, &name.text)) {
                 self.error(at, format!("result '{}' is already a parameter", name.text));
@@ -658,6 +873,17 @@ impl<'a> Checker<'a> {
             if let Some(first) = def(self, &name.text) {
                 self.error(at, format!("'{}' is already declared: a named result cannot reuse the name of a def{first}", name.text));
             }
+        }
+    }
+
+    /// Declares a parameter or a named result. One that has a def's name
+    /// is refused (`signature_names`), and the name stays the def's value
+    /// wherever it is read; where it is assigned, it is the variable.
+    fn bind_in_body(&mut self, binding: Binding) {
+        if matches!(self.taken(&binding.name), Some(("a def", _))) {
+            self.scopes[0].behind.push(binding);
+        } else {
+            self.scopes[0].bind(binding);
         }
     }
 
@@ -671,44 +897,50 @@ impl<'a> Checker<'a> {
             let local = self.new_local(name.as_ref().map_or("", |n| n.text.as_str()), ty, name.as_ref().map_or(0, |n| n.span.start));
             self.assign(local);
             if let Some(name) = name {
-                self.scopes[0].names.push(Binding {
-                    name: name.text.clone(),
-                    local,
-                    at: name.span.start,
-                    loop_var: false,
-                    param: true,
-                    def: None,
-                });
+                let binding =
+                    Binding { name: name.text.clone(), local, at: name.span.start, loop_var: false, param: true, own: None, first: None };
+                self.bind_in_body(binding);
             }
         }
         let params = self.locals.len();
         // A named result is a variable of a block body, with no value yet
-        if let (Some(ast::Field { name: Some(name), .. }), Body::Block(_)) = (self.result_name(&f.sig), &f.body) {
+        let named = if matches!(f.body, Body::Block(_)) { self.result_names(&f.sig) } else { Vec::new() };
+        let several = named.len() > 1;
+        for (i, field) in named.iter().enumerate() {
+            let Some(name) = &field.name else { continue };
             let at = name.span.start;
+            let result = match self.types().fields(result) {
+                Some(fields) if several => fields[i].ty,
+                _ if several => TyId::ERROR,
+                _ => result,
+            };
             let local = self.new_local(&name.text, result, at);
             self.locals[local.0 as usize].result = true;
-            // (one refused a parameter's name is no variable: the name is the parameter)
-            if self.scopes[0].names.iter().any(|b| b.param && b.name == name.text) {
+            self.locals[local.0 as usize].plain_if_one = true;
+            // (one refused a parameter's name is the variable of the name
+            // from there on, as any name declared again, and is not asked
+            // for a value)
+            if f.sig.params.iter().any(|p| matches!(&p.kind, ParamKind::Value { name: Some(n), .. } if n.text == name.text)) {
                 self.assign(local);
-            } else {
-                self.scopes[0].names.push(Binding { name: name.text.clone(), local, at, loop_var: false, param: false, def: None });
             }
-            self.cx.result = Some(local);
+            self.bind_in_body(Binding { name: name.text.clone(), local, at, loop_var: false, param: false, own: None, first: None });
+            self.cx.results.push(local);
         }
         self.flow.push(Vec::new());
         let body = match &f.body {
             Body::Block(block) => {
                 let mut body = self.block(*block);
                 let ends = self.reached();
-                // The end of the body gives the named result back
-                if let (Some(local), true) = (self.cx.result, ends) {
+                let named = !self.cx.results.is_empty();
+                // The end of the body gives the named results back
+                if named && ends {
                     let state = self.state.take();
                     let end = self.ast.block(*block).span.end.saturating_sub(1);
-                    let value = self.read_result(local, &state, end);
+                    let value = self.read_result(&state, end);
                     body.push(Stmt::Return { value, when: None });
                 }
                 self.flow_said();
-                if self.cx.result.is_none() && result != TyId::UNIT && result != TyId::ERROR && ends {
+                if !named && !self.types().is_unit(result) && result != TyId::ERROR && ends {
                     self.error(span.start, "a block body returns with 'return x'; for a single expression write '=> x'");
                 }
                 body
@@ -716,8 +948,8 @@ impl<'a> Checker<'a> {
             Body::Arrow(value) => {
                 // (an expression with no value is what the function does
                 // before it returns, and what it wrote goes back)
-                let value = self.check_to(*value, result, "");
-                self.state = None;
+                let value = self.returned(*value);
+                self.leaves();
                 self.flow_said();
                 vec![Stmt::Return { value: Some(value), when: None }]
             }

@@ -30,6 +30,8 @@ const first = (e: unknown) => String((e as Error)?.message ?? e).split('\n')[0]
 // by the bits of the f64 it is, so that -0.0 is not 0 and a NaN is one NaN.
 const shown = (value: unknown): string => {
   if (value === undefined) return 'none'
+  // (a value of several registers is each of them, in order)
+  if (Array.isArray(value)) return value.map(shown).join(',')
   if (typeof value === 'bigint') return `i${BigInt.asIntN(64, value)}`
   const n = value as number
   if (Number.isNaN(n)) return 'nan'

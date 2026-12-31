@@ -53,3 +53,15 @@ impl Rng {
         weights.len() - 1
     }
 }
+
+/// One of several texts, each as likely: only the one that is chosen is
+/// written.
+macro_rules! one {
+    ($g:ident, $($text:expr),+ $(,)?) => {{
+        type Writes<'a> = &'a dyn Fn(&mut Gen) -> String;
+        let ways: &[Writes] = &[$(&|#[allow(unused_variables)] $g: &mut Gen| String::from($text)),+];
+        let at = $g.rng.below(ways.len());
+        ways[at]($g)
+    }};
+}
+pub(super) use one;

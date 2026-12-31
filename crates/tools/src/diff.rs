@@ -34,6 +34,10 @@ pub struct Tally {
     /// Modules only this compiler builds: the TypeScript one has no errors
     /// for them and writes none
     pub only_built_here: usize,
+    /// Cases that state what is right where the TypeScript compiler is
+    /// known to be wrong (`known-bug=#N`): the spec holds this compiler to
+    /// them, and the other is not asked
+    pub known_bugs: usize,
     pub lines: Vec<String>,
 }
 
@@ -89,9 +93,13 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
             tally.lines.push(format!("{} is not answered: the oracle's row has no errors", case.id()));
             continue;
         };
+        if case.block.known_bug.is_some() {
+            tally.known_bugs += 1;
+            continue;
+        }
         tally.compared += 1;
         let source = &case.block.content;
-        let compiled = compile(source, Options { tests: true });
+        let compiled = compile(source, Options { tests: true, check_host: case.block.check_host, ..Options::default() });
         if compiled.unsupported().next().is_some() {
             tally.unsupported += 1;
             continue;
@@ -128,7 +136,7 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
         if !ours.is_empty() {
             continue;
         }
-        let plain = compile(source, Options { tests: false });
+        let plain = compile(source, Options { tests: false, check_host: case.block.check_host, ..Options::default() });
         let Some(module) = &plain.module else { continue };
         let Some(their_wasm) = theirs.get("wasm").and_then(Value::as_str) else {
             // (a difference as any other: listed with why, or a failure)
@@ -234,12 +242,13 @@ pub fn diff_release(cases: &[Case], oracle: &HashMap<String, Value>, mode: encan
         // Whether this compiler builds the module to the same bytes
         let case = by_id.get(id).filter(|case| Rule::named(case.rule()) == Some(Rule::Module));
         let alike = case.is_some_and(|case| {
-            let plain = compile(&case.block.content, Options { tests: false });
+            let plain = compile(&case.block.content, Options { tests: false, ..Options::default() });
             plain.module.as_ref().is_some_and(|module| emit(module) == wasm)
         });
         tally.built_alike += usize::from(alike);
-        tally.built_alike_tested +=
-            usize::from(alike && case.is_some_and(|case| compile(&case.block.content, Options { tests: true }).module.is_some()));
+        tally.built_alike_tested += usize::from(
+            alike && case.is_some_and(|case| compile(&case.block.content, Options { tests: true, ..Options::default() }).module.is_some()),
+        );
         let size = |of: &str, i: usize| row.get("sizes").and_then(|s| s.get(of)).and_then(|s| s.get(i)).and_then(Value::as_u64);
         if mode == Mode::Release {
             tally.gzip.add(gzip_size(&wasm), size("wasm", 0));

@@ -382,7 +382,12 @@ pub enum AssignOp {
 #[derive(Clone, Debug)]
 pub enum Cond {
     Expr(ExprId),
-    Let { pattern: LetPattern, value: ExprId },
+    /// `at`: where its `let` is written
+    Let {
+        at: u32,
+        pattern: LetPattern,
+        value: ExprId,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -522,6 +527,8 @@ pub enum ExprKind {
 
 #[derive(Clone, Debug)]
 pub struct IfBranch {
+    /// Where its `if` or `elif` is written
+    pub at: u32,
     pub cond: Cond,
     pub block: BlockId,
 }

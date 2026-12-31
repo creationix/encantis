@@ -184,7 +184,7 @@ impl Answers<'_> {
         };
         // The server says what the compiler says
         let lines = LineIndex::new(self.text);
-        let compiled = compile(self.text, Options { tests: true }).diagnostics;
+        let compiled = compile(self.text, Options { tests: true, ..Options::default() }).diagnostics;
         let of = |severity: Severity| -> Vec<&Diagnostic> { compiled.iter().filter(|one| one.severity == severity).collect() };
         let (errors, unsupported) = (of(Severity::Error), of(Severity::Unsupported));
         let shown = if unsupported.is_empty() { errors } else { unsupported };
@@ -202,12 +202,13 @@ impl Answers<'_> {
         } else if !self.parses {
             let same = ours[0]["range"]["start"] == theirs[0]["range"]["start"];
             let listed = theirs[0]["message"].as_str().is_some_and(|message| message.starts_with("Line "));
-            differ(
-                &mut out,
-                (same && listed).then_some("the parser generator's list of what it expected"),
-                &said(ours, 1),
-                &said(theirs, 1),
-            );
+            let second = ours[0]["message"].as_str().is_some_and(|message| message.starts_with("mut goes before"));
+            let why = if second {
+                Some("a mut before no literal, which the released parser takes (#879)")
+            } else {
+                (same && listed).then_some("the parser generator's list of what it expected")
+            };
+            differ(&mut out, why, &said(ours, 1), &said(theirs, 1));
             differ(&mut out, Some("a syntax error covers the word it is at"), &ours[0]["range"], &theirs[0]["range"]);
         } else {
             differ(&mut out, Some("the compilers differ, which spec --diff and the fuzzer are for"), &said(ours, 1), &said(theirs, 1));

@@ -1,6 +1,10 @@
 //! Writes a program of numbers, functions and control flow from a stream of
 //! random numbers: what the Rust compiler does today (reference 1.5, 2.2,
-//! 2.10, 3.1, 3.3 to 3.5, 4, 5, 10.1, 10.2, 12).
+//! 2.10, 3.1, 3.3 to 3.5, 4, 5, 10.1, 10.2, 12), and in three programs of
+//! five the values held in registers too (2.4 to 2.6, 2.12): structs, tuples
+//! and fixed arrays, as types, literals, variables, parameters, results,
+//! globals and patterns. Half of those have enums and brands as well (2.9,
+//! 2.13, 6.3): `gen/kinds.rs`.
 //!
 //! The generator knows the type of each expression it writes, whether that
 //! is a literal type or a concrete one, and the value of each constant, so
@@ -13,6 +17,9 @@
 //! is a comparison too.
 
 use super::rng::Rng;
+
+mod kinds;
+use kinds::Kind;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum T {
@@ -94,6 +101,110 @@ impl T {
     fn narrower(self) -> Vec<T> {
         INTS.iter().chain(&[T::F32]).copied().filter(|t| *t != self && t.widens(self)).collect()
     }
+}
+
+/// The type of a value held in registers: a number, a struct or a tuple
+/// of such, a fixed array of one, or an enum or a brand the module
+/// declares.
+#[derive(Clone, PartialEq, Debug)]
+enum V {
+    One(T),
+    /// Fields that each have a name (a struct), or none of them (a tuple)
+    Fields(Vec<(Option<String>, V)>),
+    Array(u32, Box<V>),
+    /// An enum or a brand, by its place among the module's (`Gen::kinds`)
+    Kind(usize),
+}
+
+/// A step from a value to a part of it: a field by its name or its
+/// number, or the element `.0` of the `.1` an array has.
+#[derive(Clone, Debug)]
+enum Seg {
+    Field(String),
+    At(u32, u32),
+}
+
+impl V {
+    /// The numbers in it, each with the steps that reach it. (An enum and
+    /// a brand have none that a path reaches.)
+    fn leaves(&self, path: &mut Vec<Seg>, out: &mut Vec<(Vec<Seg>, T)>) {
+        match self {
+            V::One(t) => out.push((path.clone(), *t)),
+            V::Kind(_) => {}
+            V::Fields(fields) => {
+                for (i, (name, of)) in fields.iter().enumerate() {
+                    path.push(Seg::Field(name.clone().unwrap_or_else(|| i.to_string())));
+                    of.leaves(path, out);
+                    path.pop();
+                }
+            }
+            V::Array(n, of) => {
+                for i in 0..*n {
+                    path.push(Seg::At(i, *n));
+                    of.leaves(path, out);
+                    path.pop();
+                }
+            }
+        }
+    }
+
+    /// Its parts that are values of several registers themselves.
+    fn parts(&self, path: &mut Vec<Seg>, out: &mut Vec<(Vec<Seg>, V)>) {
+        if !path.is_empty() && !matches!(self, V::One(_)) {
+            out.push((path.clone(), self.clone()));
+        }
+        match self {
+            V::One(_) | V::Kind(_) => {}
+            V::Fields(fields) => {
+                for (i, (name, of)) in fields.iter().enumerate() {
+                    path.push(Seg::Field(name.clone().unwrap_or_else(|| i.to_string())));
+                    of.parts(path, out);
+                    path.pop();
+                }
+            }
+            V::Array(n, of) => {
+                for i in 0..*n {
+                    path.push(Seg::At(i, *n));
+                    of.parts(path, out);
+                    path.pop();
+                }
+            }
+        }
+    }
+
+    fn named(&self) -> bool {
+        matches!(self, V::Fields(fields) if fields.iter().all(|(name, _)| name.is_some()))
+    }
+}
+
+/// A part of a variable as it is written with plain numbers: `p.x`, `a[1]`.
+fn path_of(root: &str, steps: &[Seg]) -> String {
+    let mut out = root.to_string();
+    for step in steps {
+        match step {
+            Seg::Field(name) => out.push_str(&format!(".{name}")),
+            Seg::At(i, _) => out.push_str(&format!("[{i}]")),
+        }
+    }
+    out
+}
+
+/// A variable or a global of several registers.
+#[derive(Clone, Debug)]
+struct Held {
+    name: String,
+    v: V,
+    assigned: bool,
+}
+
+/// A function with a value of several registers among its parameters or
+/// for its result.
+#[derive(Clone, Debug)]
+struct VFunc {
+    name: String,
+    params: Vec<V>,
+    /// None: it gives nothing
+    ret: Option<V>,
 }
 
 /// The values of a literal type.
@@ -225,9 +336,21 @@ enum Fault {
     LateCapture,
     NoElse,
     Mixed,
+    // Of values in registers
+    BadField,
+    BadIndex,
+    Arity,
+    PartFirst,
+    ValueOp,
+    Pattern,
+    // Of enums and brands
+    Variant,
+    VariantPattern,
+    Unbranded,
+    BrandOp,
 }
 
-const FAULTS: [Fault; 20] = [
+const FAULTS: [Fault; 30] = [
     Fault::WrongType,
     Fault::OutOfRange,
     Fault::ZeroDivisor,
@@ -248,6 +371,16 @@ const FAULTS: [Fault; 20] = [
     Fault::LateCapture,
     Fault::NoElse,
     Fault::Mixed,
+    Fault::BadField,
+    Fault::BadIndex,
+    Fault::Arity,
+    Fault::PartFirst,
+    Fault::ValueOp,
+    Fault::Pattern,
+    Fault::Variant,
+    Fault::VariantPattern,
+    Fault::Unbranded,
+    Fault::BrandOp,
 ];
 
 /// Where the body being written is.
@@ -286,9 +419,30 @@ pub struct Gen<'r> {
     cx: Cx,
     ret: T,
     indent: usize,
+    /// Whether the program has values of several registers
+    values: bool,
+    /// The types the module declares by name
+    types: Vec<(String, V)>,
+    /// The enums and brands it declares: none in a program without them
+    kinds: Vec<Kind>,
+    /// The variables of several registers in scope, and the globals
+    held: Vec<Held>,
+    held_globals: Vec<Held>,
+    vfuncs: Vec<VFunc>,
+    /// How many of `vfuncs` the body being written may call
+    vcallable: usize,
+    vnested: Vec<VFunc>,
+    /// What the body being written gives back, where that is several registers
+    vret: Option<V>,
+    /// Calls being written whose arguments this one is among
+    in_calls: u32,
+    /// Elements of an array and branches of an `if` being written: values
+    /// that agree with the ones beside them before any place gives a type
+    beside: u32,
 }
 
 pub fn program(rng: &mut Rng) -> String {
+    let values = rng.chance(60);
     let fault = if rng.chance(33) { Some(*rng.pick(&FAULTS)) } else { None };
     let fault_in = rng.below(5) as u32;
     let mut gen = Gen {
@@ -306,6 +460,17 @@ pub fn program(rng: &mut Rng) -> String {
         cx: Cx::default(),
         ret: T::Unit,
         indent: 0,
+        values,
+        types: Vec::new(),
+        kinds: Vec::new(),
+        held: Vec::new(),
+        held_globals: Vec::new(),
+        vfuncs: Vec::new(),
+        vcallable: 0,
+        vnested: Vec::new(),
+        vret: None,
+        in_calls: 0,
+        beside: 0,
     };
     gen.module()
 }
@@ -365,6 +530,10 @@ impl Gen<'_> {
 
     fn name(&mut self, prefix: &str) -> String {
         self.names += 1;
+        // (f32 and i8 are types, and no name of anything else)
+        if matches!(self.names, 8 | 16 | 32 | 64) {
+            self.names += 1;
+        }
         format!("{prefix}{}", self.names)
     }
 
@@ -802,6 +971,11 @@ impl Gen<'_> {
             self.pending.push((name.clone(), t));
             return Ex::atom(name);
         }
+        if self.values && self.rng.chance(if self.cx.constant { 6 } else { 30 }) {
+            if let Some(part) = self.held_leaf(t) {
+                return part;
+            }
+        }
         let mut names: Vec<Ex> = Vec::new();
         if !self.cx.constant {
             names.extend(self.vars.iter().filter(|v| v.t == t && v.bound.is_none() && v.assigned).map(|v| Ex::atom(v.name.clone())));
@@ -842,6 +1016,11 @@ impl Gen<'_> {
     fn exact(&mut self, t: T, d: u32) -> Ex {
         if d == 0 || t == T::Unit {
             return self.leaf(t);
+        }
+        if !self.kinds.is_empty() && self.rng.chance(5) {
+            if let Some(found) = self.kind_scalar(t, d) {
+                return found;
+            }
         }
         match t {
             T::Bool => self.exact_bool(d),
@@ -901,7 +1080,7 @@ impl Gen<'_> {
 
     fn shift(&mut self, t: T, d: u32) -> Ex {
         let x = self.exact(t, d - 1);
-        let rotation = self.rng.chance(20) && t.bits() >= 32 && !self.cx.constant;
+        let rotation = self.rng.chance(20) && !self.cx.constant;
         let op = if rotation { *self.rng.pick(&["<<<", ">>>"]) } else { *self.rng.pick(&["<<", ">>"]) };
         let bits = t.bits() as i128;
         if self.fault(Fault::ShiftCount) {
@@ -1145,6 +1324,12 @@ impl Gen<'_> {
             let x = self.fits(t, 0);
             return Some(Ex::atom(if self.rng.chance(50) { format!("nope({})", guard(&x.s)) } else { format!("{}.nope()", x.at(P_ATOM)) }));
         }
+        // (a function that takes values of several registers and gives a number)
+        if self.values && self.rng.chance(30) {
+            if let Some(call) = self.value_call(&V::One(t), d) {
+                return Some(Ex::atom(call));
+            }
+        }
         let mut found: Vec<Func> = self.funcs[..self.callable].iter().filter(|f| f.ret == t).cloned().collect();
         found.extend(self.nested.iter().filter(|f| f.ret == t).cloned());
         if found.is_empty() {
@@ -1340,6 +1525,8 @@ impl Gen<'_> {
             taken.extend(self.defs.iter().map(|d| d.name.clone()));
             taken.extend(self.funcs.iter().map(|f| f.name.clone()));
             taken.extend(self.nested.iter().map(|f| f.name.clone()));
+            taken.extend(self.held.iter().chain(&self.held_globals).map(|h| h.name.clone()));
+            taken.extend(self.types.iter().map(|(name, _)| name.clone()));
             taken.extend(["max", "u32", "sqrt"].map(String::from));
             return self.rng.pick(&taken).clone();
         }
@@ -1349,8 +1536,10 @@ impl Gen<'_> {
     /// A block's statements, in a scope of their own.
     fn block(&mut self, count: usize, out: &mut Vec<String>) {
         let (vars, nested) = (self.vars.len(), self.nested.len());
+        let (held, vnested) = (self.held.len(), self.vnested.len());
         // (what a block assigns is assigned after it only where every path does: not followed)
         let before: Vec<bool> = self.vars.iter().map(|v| v.assigned).collect();
+        let held_before: Vec<bool> = self.held.iter().map(|h| h.assigned).collect();
         self.indent += 1;
         self.cx.depth += 1;
         for _ in 0..count {
@@ -1360,8 +1549,13 @@ impl Gen<'_> {
         self.indent -= 1;
         self.vars.truncate(vars);
         self.nested.truncate(nested);
+        self.held.truncate(held);
+        self.vnested.truncate(vnested);
         for (v, was) in self.vars.iter_mut().zip(before) {
             v.assigned = was;
+        }
+        for (h, was) in self.held.iter_mut().zip(held_before) {
+            h.assigned = was;
         }
     }
 
@@ -1369,6 +1563,19 @@ impl Gen<'_> {
         let mut out: Vec<Var> =
             self.vars.iter().filter(|v| v.assigned && !v.readonly && !v.kept && v.bound.is_none() && v.t != T::Unit).cloned().collect();
         out.extend(self.globals.iter().cloned());
+        // (the numbers in a variable of several registers, each by its path)
+        for held in self.held.iter().chain(&self.held_globals).filter(|h| h.assigned) {
+            let mut leaves = Vec::new();
+            held.v.leaves(&mut Vec::new(), &mut leaves);
+            out.extend(leaves.into_iter().filter(|(_, t)| *t != T::Unit).map(|(steps, t)| Var {
+                name: path_of(&held.name, &steps),
+                t,
+                bound: None,
+                assigned: true,
+                readonly: false,
+                kept: false,
+            }));
+        }
         out
     }
 
@@ -1380,6 +1587,9 @@ impl Gen<'_> {
             out.push(self.line(format!("let {name}: {} = {}", t.name(), value.s)));
             self.declare(&name, t, true);
             return;
+        }
+        if self.values && self.rng.chance(24) {
+            return self.value_stmt(out);
         }
         let deep = self.cx.depth >= 3;
         let in_loop = self.cx.loops > 0;
@@ -1485,7 +1695,10 @@ impl Gen<'_> {
             10 => {
                 // A way out with a condition
                 let c = self.cond(d);
-                if self.ret == T::Unit {
+                if let Some(v) = self.vret.clone() {
+                    let value = self.value(&v, d, false);
+                    out.push(self.line(format!("return {value} when {}", c.s)));
+                } else if self.ret == T::Unit {
                     out.push(self.line(format!("return when {}", c.s)));
                 } else {
                     let value = self.fits(self.ret, d);
@@ -1559,7 +1772,8 @@ impl Gen<'_> {
             }
         };
         // (a line that starts with an operator goes on the line before)
-        let text = if e.s.starts_with('-') || e.s.starts_with('\'') || e.s.starts_with("if ") { paren(&e.s) } else { e.s };
+        let text =
+            if e.s.starts_with('-') || e.s.starts_with('\'') || e.s.starts_with("if ") || e.s.starts_with('[') { paren(&e.s) } else { e.s };
         out.push(self.line(text));
     }
 
@@ -1629,9 +1843,6 @@ impl Gen<'_> {
         let bits = v.t.bits() as i128;
         let value = match op {
             "<<=" | ">>=" | "<<<=" | ">>>=" => {
-                if op.len() == 4 && bits < 32 {
-                    return self.stmt_expr(out);
-                }
                 if self.fault(Fault::ShiftCount) {
                     Ex::atom(format!("{}", bits + self.rng.below(3) as i128))
                 } else if self.rng.chance(70) {
@@ -1773,11 +1984,14 @@ impl Gen<'_> {
         let saved_cx = std::mem::take(&mut self.cx);
         let saved_ret = self.ret;
         let saved_vars = self.vars.clone();
+        let saved_held = self.held.clone();
+        let saved_vret = self.vret.take();
         let saved_pending = std::mem::take(&mut self.pending);
         self.cx.nested = true;
         self.cx.inline = saved_cx.inline;
         self.cx.depth = saved_cx.depth;
         self.ret = ret;
+        self.held.retain(|h| h.assigned);
         // (what has no value where the function is declared is not its to use)
         if !self.fault(Fault::LateCapture) {
             self.vars.retain(|v| v.assigned);
@@ -1798,6 +2012,8 @@ impl Gen<'_> {
         let late = std::mem::replace(&mut self.pending, saved_pending);
         self.pending.extend(late);
         self.vars = saved_vars;
+        self.held = saved_held;
+        self.vret = saved_vret;
         self.cx = saved_cx;
         self.ret = saved_ret;
         self.nested.push(func);
@@ -1845,6 +2061,7 @@ impl Gen<'_> {
         }
         out.push(self.line(format!("{head} -> {} {{", ret.name())));
         let (vars, nested) = (self.vars.len(), self.nested.len());
+        let (held, vnested) = (self.held.len(), self.vnested.len());
         self.indent += 1;
         self.cx.depth += 1;
         for _ in 0..count {
@@ -1858,6 +2075,8 @@ impl Gen<'_> {
         self.indent -= 1;
         self.vars.truncate(vars);
         self.nested.truncate(nested);
+        self.held.truncate(held);
+        self.vnested.truncate(vnested);
         out.push(self.line("}"));
     }
 
@@ -1947,6 +2166,10 @@ impl Gen<'_> {
         self.vars.clear();
         self.nested.clear();
         self.pending.clear();
+        self.held.clear();
+        self.vnested.clear();
+        self.vret = None;
+        self.vcallable = 0;
         self.ret = func.ret;
         // (an inline function that calls itself is refused: only by mistake)
         self.callable = if self.fault(Fault::InlineSelf) { index + 1 } else { index };
@@ -1977,7 +2200,21 @@ impl Gen<'_> {
         self.cx = Cx::default();
         self.vars.clear();
         self.nested.clear();
+        self.held.clear();
+        self.vnested.clear();
+        self.vret = None;
         self.callable = self.funcs.len();
+        self.vcallable = self.vfuncs.len();
+        // (what it gives is now and then a value of several registers)
+        if self.values && self.rng.chance(35) {
+            let v = self.result_type();
+            let mut out = Vec::new();
+            self.vret = Some(v.clone());
+            self.ret = T::Unit;
+            self.value_body(&format!("export func {name}()"), &v, &mut out);
+            self.vret = None;
+            return out.join("\n");
+        }
         let t = self.any_type();
         self.ret = t;
         let mut out = Vec::new();
@@ -1988,11 +2225,15 @@ impl Gen<'_> {
     fn test(&mut self, out: &mut Vec<String>, group_depth: u32) {
         let name = self.name("t");
         self.vars.clear();
+        self.held.clear();
         // (a group's functions are seen by the tests in it)
         if group_depth == 0 {
             self.nested.clear();
+            self.vnested.clear();
         }
         self.pending.clear();
+        self.vret = None;
+        self.vcallable = self.vfuncs.len();
         self.callable = self.funcs.len();
         self.ret = T::Unit;
         self.cx = Cx::default();
@@ -2044,9 +2285,35 @@ impl Gen<'_> {
             let def = self.def();
             decls.push(def);
         }
+        if self.values {
+            for _ in 0..self.rng.weighted(&[2, 4, 3, 1]) {
+                let name = self.name("P");
+                let v = self.fresh_type(1);
+                let written = self.structure(&v);
+                self.types.push((name.clone(), v));
+                decls.push(format!("type {name} = {written}"));
+            }
+            // Enums and brands, and then types that hold them
+            if self.rng.chance(50) {
+                decls.extend(self.kind_decls());
+                for _ in 0..self.rng.weighted(&[3, 4, 2]) {
+                    let name = self.name("P");
+                    let v = self.fresh_type(1);
+                    let written = self.structure(&v);
+                    self.types.push((name.clone(), v));
+                    decls.push(format!("type {name} = {written}"));
+                }
+            }
+        }
         for _ in 0..self.rng.weighted(&[3, 4, 3, 1]) {
             let global = self.global();
             decls.push(global);
+        }
+        if self.values {
+            for _ in 0..self.rng.weighted(&[4, 4, 2]) {
+                let global = self.value_global();
+                decls.push(global);
+            }
         }
         let count = 1 + self.rng.weighted(&[3, 4, 3, 2, 1]);
         let mut names = Vec::new();
@@ -2058,6 +2325,19 @@ impl Gen<'_> {
         for (index, params) in names.iter().enumerate() {
             let function = self.function(index, params);
             decls.push(function);
+        }
+        if self.values {
+            let count = self.rng.weighted(&[2, 4, 3, 2]);
+            let mut names = Vec::new();
+            for _ in 0..count {
+                let (func, params) = self.value_signature();
+                self.vfuncs.push(func);
+                names.push(params);
+            }
+            for (index, params) in names.iter().enumerate() {
+                let function = self.value_function(index, params);
+                decls.push(function);
+            }
         }
         if self.fault(Fault::Duplicate) {
             let again = self.rng.pick(&decls).clone();
@@ -2086,5 +2366,981 @@ impl Gen<'_> {
         let mut text = decls.join("\n");
         text.push('\n');
         text
+    }
+
+    // ------------------------------------------------------ values in registers
+
+    /// Declares a variable of a type that may be several registers.
+    fn hold(&mut self, name: &str, v: V, assigned: bool) {
+        match v {
+            V::One(t) => self.declare(name, t, assigned),
+            v => self.held.push(Held { name: name.to_string(), v, assigned }),
+        }
+    }
+
+    /// A type of several registers: one the module declares, or a new one.
+    fn value_type(&mut self, depth: u32) -> V {
+        if !self.kinds.is_empty() && self.rng.chance(30) {
+            return V::Kind(self.rng.below(self.kinds.len()));
+        }
+        if !self.types.is_empty() && self.rng.chance(40) {
+            return self.rng.pick(&self.types).1.clone();
+        }
+        self.fresh_type(depth)
+    }
+
+    /// The type of a part: a number, or below `depth` a value of its own.
+    fn part_type(&mut self, depth: u32) -> V {
+        if !self.kinds.is_empty() && self.rng.chance(15) {
+            return V::Kind(self.rng.below(self.kinds.len()));
+        }
+        if depth > 0 && self.rng.chance(22) {
+            self.fresh_type(depth - 1)
+        } else {
+            V::One(self.any_type())
+        }
+    }
+
+    /// A parameter's or a result's type: a number as often as not.
+    fn param_type(&mut self) -> V {
+        if self.rng.chance(60) {
+            self.value_type(1)
+        } else {
+            V::One(self.any_type())
+        }
+    }
+
+    /// A result's type of several registers. (A struct of one field with
+    /// no name of its own would be written as one named result.)
+    fn result_type(&mut self) -> V {
+        loop {
+            let v = self.value_type(1);
+            let one = matches!(&v, V::Fields(fields) if fields.len() == 1 && v.named());
+            if !one || self.types.iter().any(|(_, of)| *of == v) {
+                return v;
+            }
+        }
+    }
+
+    /// A result's type as written.
+    fn result_text(&mut self, v: &V) -> String {
+        let one = matches!(v, V::Fields(fields) if fields.len() == 1 && v.named());
+        match self.types.iter().find(|(_, of)| of == v) {
+            Some((name, _)) if one => name.clone(),
+            _ => self.type_text(v),
+        }
+    }
+
+    fn fresh_type(&mut self, depth: u32) -> V {
+        const NAMES: [&str; 6] = ["x", "y", "w", "h", "lo", "hi"];
+        match self.rng.below(10) {
+            0..=3 => {
+                let count = 1 + self.rng.weighted(&[2, 5, 3]);
+                let from = self.rng.below(NAMES.len());
+                let mut fields = Vec::new();
+                for i in 0..count {
+                    let of = self.part_type(depth);
+                    fields.push((Some(NAMES[(from + i) % NAMES.len()].to_string()), of));
+                }
+                V::Fields(fields)
+            }
+            4..=6 => {
+                let count = 2 + self.rng.below(2);
+                let mut fields = Vec::new();
+                for _ in 0..count {
+                    let of = self.part_type(depth);
+                    fields.push((None, of));
+                }
+                V::Fields(fields)
+            }
+            _ => {
+                let n = 1 + self.rng.below(4) as u32;
+                let of = self.part_type(depth);
+                V::Array(n, Box::new(of))
+            }
+        }
+    }
+
+    /// A type as a program writes it: by a name the module declares for
+    /// it, or as it is made.
+    fn type_text(&mut self, v: &V) -> String {
+        if let V::One(t) = v {
+            return t.name().to_string();
+        }
+        if let V::Kind(k) = v {
+            return self.kinds[*k].name().to_string();
+        }
+        let named: Vec<String> = self.types.iter().filter(|(_, of)| of == v).map(|(name, _)| name.clone()).collect();
+        if !named.is_empty() && self.rng.chance(70) {
+            return self.rng.pick(&named).clone();
+        }
+        self.structure(v)
+    }
+
+    /// A type as it is made: its fields in parentheses, or its length and
+    /// its element.
+    fn structure(&mut self, v: &V) -> String {
+        match v {
+            V::One(t) => t.name().to_string(),
+            V::Kind(k) => self.kinds[*k].name().to_string(),
+            V::Fields(fields) => {
+                let mut parts = Vec::new();
+                for (name, of) in fields {
+                    let of = self.type_text(of);
+                    parts.push(match name {
+                        Some(name) => format!("{name}: {of}"),
+                        None => of,
+                    });
+                }
+                format!("({})", parts.join(", "))
+            }
+            V::Array(n, of) => {
+                let of = self.type_text(of);
+                let length = self.known_text(*n, None);
+                format!("[{length}]{of}")
+            }
+        }
+    }
+
+    /// A number the compiler has to know, a length, a count or an index,
+    /// as written: the number, or a constant that comes to it. `last`: an
+    /// array it is the last index of.
+    fn known_text(&mut self, n: u32, last: Option<&str>) -> String {
+        match self.rng.below(16) {
+            0 => format!("{n}:u8"),
+            1 => format!("{n}:u32"),
+            2 if n == 1 => "sizeof(u8)".to_string(),
+            2 if n == 2 => "sizeof(i16)".to_string(),
+            2 if n == 4 => "sizeof(f32)".to_string(),
+            3 if n == 2 => "sizeof(u8) + 1".to_string(),
+            3 if n == 4 => "sizeof(u16) * 2".to_string(),
+            3 if n == 3 => "sizeof(u32) - 1".to_string(),
+            4 if n > 0 => format!("{} + 1", n - 1),
+            5 => {
+                // (a def that is the number)
+                let fitting: Vec<String> = self
+                    .defs
+                    .iter()
+                    .filter(|def| matches!(&def.lit, Some(Lit::I(values)) if values.len() == 1 && values[0] == n as i128))
+                    .map(|def| def.name.clone())
+                    .collect();
+                if fitting.is_empty() {
+                    format!("{n}")
+                } else {
+                    self.rng.pick(&fitting).clone()
+                }
+            }
+            // (the length of a variable of the function's: that of a
+            // global, or of a part, is known and no constant)
+            6 => match last {
+                Some(array) if !array.contains(['.', '[']) && !array.starts_with('g') => format!("{array}.len - 1"),
+                _ => format!("{n}"),
+            },
+            _ => format!("{n}"),
+        }
+    }
+
+    /// A part of a variable as it is written, each index a number the
+    /// compiler knows.
+    fn path_text(&mut self, root: &str, steps: &[Seg]) -> String {
+        let mut out = root.to_string();
+        for step in steps {
+            match step {
+                Seg::Field(name) => out.push_str(&format!(".{name}")),
+                Seg::At(i, n) => {
+                    let plain = !self.cx.constant && out.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+                    let array = out.clone();
+                    let index = self.known_text(*i, if i + 1 == *n && plain { Some(array.as_str()) } else { None });
+                    out.push_str(&format!("[{index}]"));
+                }
+            }
+        }
+        out
+    }
+
+    /// The variables and globals of several registers that have a value.
+    fn held_now(&self) -> Vec<Held> {
+        if self.cx.constant {
+            return Vec::new();
+        }
+        self.held.iter().chain(&self.held_globals).filter(|h| h.assigned).cloned().collect()
+    }
+
+    /// A number of type `t` that is a part of a value of several
+    /// registers: of a variable, of a call's result or of a literal; the
+    /// length of an array, or the size of a type.
+    fn held_leaf(&mut self, t: T) -> Option<Ex> {
+        if t == T::Unit {
+            return None;
+        }
+        // What comes out of an enum or a brand
+        if !self.kinds.is_empty() && self.rng.chance(35) {
+            if let Some(found) = self.kind_scalar(t, 1) {
+                return Some(found);
+            }
+        }
+        // The size of a type, which is a constant
+        if t == T::U32 && self.rng.chance(if self.cx.constant { 100 } else { 8 }) {
+            const SIZED: [(T, i128); 6] = [(T::U8, 1), (T::I16, 2), (T::U32, 4), (T::F32, 4), (T::I64, 8), (T::F64, 8)];
+            if !self.types.is_empty() && self.rng.chance(30) {
+                let name = self.rng.pick(&self.types).0.clone();
+                return Some(Ex { s: format!("sizeof({name})"), prec: P_ATOM, lit: None, k: None, konst: true });
+            }
+            let (of, size) = *self.rng.pick(&SIZED);
+            return Some(Ex { s: format!("sizeof({})", of.name()), prec: P_ATOM, lit: None, k: Some(size), konst: false });
+        }
+        if self.cx.constant {
+            return None;
+        }
+        let held = self.held_now();
+        // The length of an array, which is one too
+        if t == T::U32 && self.rng.chance(15) {
+            let mut arrays: Vec<(String, u32)> = Vec::new();
+            for h in &held {
+                if let V::Array(n, _) = &h.v {
+                    arrays.push((h.name.clone(), *n));
+                }
+                let mut parts = Vec::new();
+                h.v.parts(&mut Vec::new(), &mut parts);
+                for (steps, of) in parts {
+                    if let V::Array(n, _) = of {
+                        arrays.push((path_of(&h.name, &steps), n));
+                    }
+                }
+            }
+            if !arrays.is_empty() {
+                let (array, n) = self.rng.pick(&arrays).clone();
+                return Some(Ex { s: format!("{array}.len"), prec: P_ATOM, lit: None, k: Some(n as i128), konst: false });
+            }
+        }
+        match self.rng.below(10) {
+            // A part of a call's result
+            0 | 1 => {
+                if self.in_calls >= 2 {
+                    return None;
+                }
+                let mut found: Vec<VFunc> = self.vfuncs[..self.vcallable].to_vec();
+                found.extend(self.vnested.iter().cloned());
+                let mut with: Vec<(VFunc, Vec<Seg>)> = Vec::new();
+                for func in found {
+                    let Some(ret) = &func.ret else { continue };
+                    let mut leaves = Vec::new();
+                    ret.leaves(&mut Vec::new(), &mut leaves);
+                    for (steps, of) in leaves {
+                        if of == t && !steps.is_empty() {
+                            with.push((func.clone(), steps));
+                        }
+                    }
+                }
+                if with.is_empty() {
+                    return None;
+                }
+                let (func, steps) = self.rng.pick(&with).clone();
+                let call = self.call_of(&func, 1);
+                Some(Ex::atom(self.path_text(&call, &steps)))
+            }
+            // A part of a literal
+            2 => {
+                let other = self.any_type();
+                let (v, steps) = match self.rng.below(3) {
+                    0 => (V::Fields(vec![(None, V::One(t)), (None, V::One(other))]), vec![Seg::Field("0".into())]),
+                    1 => (V::Fields(vec![(None, V::One(other)), (None, V::One(t))]), vec![Seg::Field("1".into())]),
+                    _ => {
+                        let n = 2 + self.rng.below(2) as u32;
+                        let i = self.rng.below(n as usize) as u32;
+                        (V::Array(n, Box::new(V::One(t))), vec![Seg::At(i, n)])
+                    }
+                };
+                let literal = self.written_value(&v, 1, true);
+                Some(Ex::atom(self.path_text(&literal, &steps)))
+            }
+            // A part of a variable
+            _ => {
+                let mut found: Vec<(String, Vec<Seg>)> = Vec::new();
+                for h in &held {
+                    let mut leaves = Vec::new();
+                    h.v.leaves(&mut Vec::new(), &mut leaves);
+                    found.extend(leaves.into_iter().filter(|(_, of)| *of == t).map(|(steps, _)| (h.name.clone(), steps)));
+                }
+                if found.is_empty() {
+                    return None;
+                }
+                let (root, mut steps) = self.rng.pick(&found).clone();
+                if self.fault(Fault::BadField) {
+                    steps.push(Seg::Field(self.rng.pick(&["nope", "9", "x", "len", "0"]).to_string()));
+                    return Some(Ex::atom(path_of(&root, &steps)));
+                }
+                if self.fault(Fault::BadIndex) {
+                    // An index past the end, below the start, or no constant
+                    let counter: Vec<String> = self.vars.iter().filter(|v| v.assigned && v.t == T::U32).map(|v| v.name.clone()).collect();
+                    let index = match self.rng.below(4) {
+                        0 => "-1".to_string(),
+                        1 if !counter.is_empty() => self.rng.pick(&counter).clone(),
+                        2 => "1.5".to_string(),
+                        _ => "7".to_string(),
+                    };
+                    let at = steps.iter().rposition(|step| matches!(step, Seg::At(..)));
+                    return Some(Ex::atom(match at {
+                        Some(at) => format!("{}[{index}]", path_of(&root, &steps[..at])),
+                        None => format!("{}[{index}]", path_of(&root, &steps)),
+                    }));
+                }
+                Some(Ex::atom(self.path_text(&root, &steps)))
+            }
+        }
+    }
+
+    /// An expression for a value of type `v`. `typed`: it has that type
+    /// by itself, with nothing around it to give it (the value of a `let`
+    /// that writes no type).
+    fn value(&mut self, v: &V, d: u32, typed: bool) -> String {
+        match v {
+            V::One(t) if typed => self.exact(*t, d).s,
+            V::One(t) => self.fits(*t, d).s,
+            _ => self.held_value(v, d, typed),
+        }
+    }
+
+    fn held_value(&mut self, v: &V, d: u32, typed: bool) -> String {
+        // What has the type already: a variable, a part of one, a call
+        let mut names: Vec<String> = Vec::new();
+        for h in self.held_now() {
+            if h.v == *v {
+                names.push(h.name.clone());
+            }
+            let mut parts = Vec::new();
+            h.v.parts(&mut Vec::new(), &mut parts);
+            names.extend(parts.into_iter().filter(|(_, of)| of == v).map(|(steps, _)| path_of(&h.name, &steps)));
+        }
+        let pick = self.rng.below(100);
+        if !names.is_empty() && pick < 30 {
+            return self.rng.pick(&names).clone();
+        }
+        if pick < 45 {
+            if let Some(call) = self.value_call(v, d) {
+                return call;
+            }
+        }
+        if !self.cx.constant && d > 0 && pick < 57 {
+            // The branches of an `if` agree on the value
+            let c = self.cond(d - 1);
+            self.beside += 1;
+            let a = self.held_value(v, d - 1, typed);
+            let b = self.held_value(v, d - 1, typed);
+            self.beside -= 1;
+            if self.fault(Fault::NoElse) {
+                return format!("if {} {{ {a} }}", c.s);
+            }
+            if self.rng.chance(25) {
+                let c2 = self.cond(d - 1);
+                self.beside += 1;
+                let m = self.held_value(v, d - 1, typed);
+                self.beside -= 1;
+                return format!("if {} {{ {a} }} elif {} {{ {m} }} else {{ {b} }}", c.s, c2.s);
+            }
+            return format!("if {} {{ {a} }} else {{ {b} }}", c.s);
+        }
+        self.written_value(v, d, typed)
+    }
+
+    /// A literal of type `v`: its parts by position, by name in any order,
+    /// or after the name of the type.
+    fn written_value(&mut self, v: &V, d: u32, typed: bool) -> String {
+        if let V::Kind(k) = v {
+            return self.kind_written(*k, d, typed);
+        }
+        let d = d.saturating_sub(1);
+        match v {
+            V::One(_) => self.value(v, d, typed),
+            V::Kind(_) => unreachable!("written above"),
+            V::Array(n, of) => {
+                let n = *n;
+                // (one value for every element)
+                if self.rng.chance(30) {
+                    let one = self.value(of, d, typed);
+                    let count = if self.fault(Fault::Arity) { format!("{}", n + 1) } else { self.known_text(n, None) };
+                    return format!("[{}; {count}]", guard(&one));
+                }
+                let mut parts = Vec::new();
+                self.beside += 1;
+                for _ in 0..n {
+                    let part = self.value(of, d, typed);
+                    parts.push(guard(&part));
+                }
+                self.beside -= 1;
+                if self.fault(Fault::Arity) {
+                    if parts.len() < 2 || self.rng.chance(50) {
+                        parts.push("1".into());
+                    } else {
+                        parts.pop();
+                    }
+                }
+                format!("[{}]", parts.join(", "))
+            }
+            V::Fields(fields) => {
+                let named = v.named();
+                let mut parts: Vec<(Option<String>, String)> = Vec::new();
+                for (name, of) in fields {
+                    let part = self.value(of, d, typed);
+                    parts.push((name.clone(), guard(&part)));
+                }
+                // The name of the type before it makes a value of the type
+                let of_type: Vec<String> = self.types.iter().filter(|(_, of)| of == v).map(|(name, _)| name.clone()).collect();
+                let wanted = if self.cx.constant { 15 } else { 40 };
+                let ctor = if !of_type.is_empty() && self.rng.chance(wanted) { self.rng.pick(&of_type).clone() } else { String::new() };
+                // By position, by name in any order, or the first by
+                // position and the rest by name
+                // (with no type to meet, the names and their order are the
+                // type's; one part in parentheses is the part)
+                let how = if !named {
+                    0
+                } else if ctor.is_empty() && (typed || fields.len() == 1) {
+                    1
+                } else {
+                    self.rng.below(4)
+                };
+                let by_name = |(name, part): &(Option<String>, String)| match name {
+                    Some(name) => format!("{name}: {part}"),
+                    None => part.clone(),
+                };
+                let mut written: Vec<String> = match how {
+                    0 => parts.iter().map(|(_, part)| part.clone()).collect(),
+                    1 => parts.iter().map(by_name).collect(),
+                    2 => {
+                        let mut all: Vec<String> = parts.iter().map(by_name).collect();
+                        for i in (1..all.len()).rev() {
+                            let j = self.rng.below(i + 1);
+                            all.swap(i, j);
+                        }
+                        all
+                    }
+                    _ => {
+                        let mut all = vec![parts[0].1.clone()];
+                        all.extend(parts[1..].iter().map(by_name));
+                        all
+                    }
+                };
+                if self.fault(Fault::Arity) {
+                    match self.rng.below(4) {
+                        0 if written.len() > 1 => {
+                            written.pop();
+                        }
+                        1 => written.push("1".into()),
+                        2 => written.push("nope: 1".into()),
+                        _ => {
+                            let again = written[0].clone();
+                            written.push(again);
+                        }
+                    }
+                }
+                format!("{ctor}({})", written.join(", "))
+            }
+        }
+    }
+
+    /// A call of a function that gives a `v`.
+    fn value_call(&mut self, v: &V, d: u32) -> Option<String> {
+        // (a call among the arguments of a call among the arguments of a call is deep enough)
+        if self.cx.constant || self.in_calls >= 2 {
+            return None;
+        }
+        let mut found: Vec<VFunc> = self.vfuncs[..self.vcallable].iter().filter(|f| f.ret.as_ref() == Some(v)).cloned().collect();
+        found.extend(self.vnested.iter().filter(|f| f.ret.as_ref() == Some(v)).cloned());
+        if found.is_empty() {
+            return None;
+        }
+        let func = self.rng.pick(&found).clone();
+        Some(self.call_of(&func, d.saturating_sub(1)))
+    }
+
+    /// A call of a function, each argument given to its parameter.
+    fn call_of(&mut self, func: &VFunc, d: u32) -> String {
+        let mut args: Vec<String> = Vec::new();
+        self.in_calls += 1;
+        for param in &func.params {
+            let arg = self.value(param, d, false);
+            args.push(guard(&arg));
+        }
+        self.in_calls -= 1;
+        if self.fault(Fault::ArgCount) {
+            if args.is_empty() || self.rng.chance(50) {
+                args.push("1".into());
+            } else {
+                args.pop();
+            }
+        }
+        // `x.f(a)` is `f(x, a)`
+        if !args.is_empty() && self.rng.chance(20) {
+            let receiver = &args[0];
+            let plain =
+                receiver.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && receiver.starts_with(|c: char| c.is_ascii_alphabetic());
+            let receiver = if plain { receiver.clone() } else { format!("({receiver})") };
+            return format!("{receiver}.{}({})", func.name, args[1..].join(", "));
+        }
+        format!("{}({})", func.name, args.join(", "))
+    }
+
+    /// A statement of values of several registers.
+    fn value_stmt(&mut self, out: &mut Vec<String>) {
+        let d = 1 + self.rng.below(2) as u32;
+        let may_nest = !(self.cx.nested || self.cx.inline || self.cx.depth > 1);
+        let deep = self.cx.depth >= 3;
+        // (what takes an enum apart, where one is in scope)
+        if !self.kinds.is_empty() && !deep && self.rng.chance(30) && self.kind_stmt(out) {
+            return;
+        }
+        match self.rng.weighted(&[20, 10, 7, 16, 12, 12, 8, if deep { 0 } else { 6 }, if may_nest { 7 } else { 0 }, 4]) {
+            0 => self.value_let(out),
+            1 => {
+                // A let with no type: its value's
+                let v = self.value_type(1);
+                let value = self.value(&v, d, true);
+                let name = self.fresh();
+                out.push(self.line(format!("let {name} = {value}")));
+                self.hold(&name, v, true);
+            }
+            2 => {
+                // A let with no value, which is assigned whole before a part is
+                let v = self.value_type(1);
+                let name = self.fresh();
+                let ty = self.type_text(&v);
+                out.push(self.line(format!("let {name}: {ty}")));
+                self.hold(&name, v.clone(), false);
+                let at = self.held.len() - 1;
+                let mut leaves = Vec::new();
+                v.leaves(&mut Vec::new(), &mut leaves);
+                if !leaves.is_empty() && self.fault(Fault::PartFirst) {
+                    let (steps, t) = self.rng.pick(&leaves).clone();
+                    let value = self.fits(t, 1);
+                    out.push(self.line(format!("{} = {}", path_of(&name, &steps), value.s)));
+                } else if self.rng.chance(40) {
+                    let c = self.cond(1);
+                    let a = self.value(&v, d, false);
+                    let b = self.value(&v, d, false);
+                    out.push(self.line(format!("if {} {{ {name} = {a} }} else {{ {name} = {b} }}", c.s)));
+                } else {
+                    let a = self.value(&v, d, false);
+                    out.push(self.line(format!("{name} = {a}")));
+                }
+                if self.held.get(at).is_some_and(|h| h.name == name) {
+                    self.held[at].assigned = true;
+                }
+            }
+            3 => {
+                // A variable, a global or a part that is several registers, assigned whole
+                let mut targets: Vec<(String, V)> = Vec::new();
+                for h in self.held_now() {
+                    let mut parts = Vec::new();
+                    h.v.parts(&mut Vec::new(), &mut parts);
+                    targets.extend(parts.into_iter().map(|(steps, of)| (path_of(&h.name, &steps), of)));
+                    targets.push((h.name, h.v));
+                }
+                if targets.is_empty() {
+                    return self.value_let(out);
+                }
+                let (name, v) = self.rng.pick(&targets).clone();
+                let value = self.value(&v, d, false);
+                out.push(self.line(format!("{name} = {value}")));
+            }
+            4 => self.pattern_let(out),
+            5 => self.pattern_set(out),
+            6 => {
+                // A call whose value nothing takes, or `_` does
+                let mut found: Vec<VFunc> = self.vfuncs[..self.vcallable].to_vec();
+                found.extend(self.vnested.iter().cloned());
+                if found.is_empty() {
+                    return self.value_let(out);
+                }
+                let func = self.rng.pick(&found).clone();
+                let call = self.call_of(&func, 1);
+                let taken = func.ret.is_some() && self.rng.chance(50);
+                let text = if taken { format!("let _ = {call}") } else { call };
+                out.push(self.line(text));
+            }
+            7 => {
+                // A loop whose count is a length, or a part of a variable
+                let name = self.name("i");
+                // (a length is known, and the loop variable has its range)
+                let mut counts: Vec<(String, T, Option<u64>)> = Vec::new();
+                for h in self.held_now() {
+                    if let V::Array(n, _) = &h.v {
+                        counts.push((format!("{}.len", h.name), T::U32, Some(*n as u64)));
+                    }
+                    let mut leaves = Vec::new();
+                    h.v.leaves(&mut Vec::new(), &mut leaves);
+                    counts.extend(
+                        leaves
+                            .into_iter()
+                            .filter(|(_, t)| matches!(t, T::U8 | T::U16))
+                            .map(|(steps, t)| (format!("{} % 5", path_of(&h.name, &steps)), t, None)),
+                    );
+                }
+                if counts.is_empty() {
+                    return self.value_let(out);
+                }
+                let (count, t, bound) = self.rng.pick(&counts).clone();
+                out.push(self.line(format!("for {name} in {count} {{")));
+                let saved = self.enter_loop(None);
+                let at = self.vars.len();
+                self.vars.push(Var { name, t, bound, assigned: true, readonly: true, kept: false });
+                let n = 1 + self.rng.below(2);
+                self.block(n, out);
+                self.vars.truncate(at);
+                self.cx = saved;
+                out.push(self.line("}"));
+            }
+            8 => self.nested_value_func(out),
+            _ => {
+                // An operator on a value that has none: only by mistake
+                let held = self.held_now();
+                if held.is_empty() || !self.fault(Fault::ValueOp) {
+                    return self.value_let(out);
+                }
+                let a = self.rng.pick(&held).name.clone();
+                let b = self.rng.pick(&held).name.clone();
+                let name = self.fresh();
+                let text = match self.rng.below(8) {
+                    0 => format!("let {name} = {a} + {b}"),
+                    1 => format!("let {name} = {a} == {b}"),
+                    2 => format!("let {name} = -{a}"),
+                    3 => format!("{a} += {b}"),
+                    4 => format!("let {name} = {a} as u32"),
+                    5 => format!("let {name} = {a} << 1"),
+                    6 => format!("let {name} = !{a}"),
+                    _ => format!("let {name} = {a} < 1"),
+                };
+                out.push(self.line(text));
+            }
+        }
+    }
+
+    /// `let v: T = value`.
+    fn value_let(&mut self, out: &mut Vec<String>) {
+        let d = 1 + self.rng.below(2) as u32;
+        let v = self.value_type(1);
+        let value = self.value(&v, d, false);
+        let name = self.fresh();
+        let ty = self.type_text(&v);
+        out.push(self.line(format!("let {name}: {ty} = {value}")));
+        self.hold(&name, v, true);
+    }
+
+    /// A pattern for the fields of a type, and the variables it declares:
+    /// by position, or for a struct by name in any order; `_` takes a part
+    /// and names nothing, and a part that has fields may have a pattern of
+    /// its own.
+    fn pattern(&mut self, fields: &[(Option<String>, V)], bound: &mut Vec<(String, V)>) -> String {
+        let by_name = fields.iter().all(|(name, _)| name.is_some()) && (fields.len() == 1 || self.rng.chance(50));
+        let mut parts: Vec<String> = Vec::new();
+        for (name, of) in fields {
+            let inner = match of {
+                V::Fields(inner) if self.rng.chance(40) => Some(inner.clone()),
+                _ => None,
+            };
+            let variable = if let (Some(inner), false) = (inner, by_name) {
+                self.pattern(&inner, bound)
+            } else if self.rng.chance(15) {
+                "_".to_string()
+            } else {
+                let variable = self.fresh();
+                bound.push((variable.clone(), of.clone()));
+                variable
+            };
+            parts.push(match name {
+                Some(field) if by_name => format!("{field}: {variable}"),
+                _ => variable,
+            });
+        }
+        if by_name {
+            for i in (1..parts.len()).rev() {
+                let j = self.rng.below(i + 1);
+                parts.swap(i, j);
+            }
+        }
+        if self.fault(Fault::Pattern) {
+            match self.rng.below(4) {
+                0 if parts.len() > 1 => {
+                    parts.pop();
+                }
+                1 => parts.push(self.name("v")),
+                2 => parts.push("nope: _".into()),
+                _ => {
+                    let again = parts[0].clone();
+                    parts.push(again);
+                }
+            }
+        }
+        format!("({})", parts.join(", "))
+    }
+
+    /// `let (a, b) = value`: a variable for each part.
+    fn pattern_let(&mut self, out: &mut Vec<String>) {
+        let mut v = self.value_type(1);
+        if !matches!(v, V::Fields(_)) {
+            let other = self.part_type(0);
+            v = V::Fields(vec![(None, v), (None, other)]);
+        }
+        let V::Fields(fields) = v.clone() else { return };
+        // The type is the value's own, or written after the pattern
+        let typed = self.rng.chance(50);
+        let value = self.value(&v, 1, typed);
+        let mut bound = Vec::new();
+        let pattern = self.pattern(&fields, &mut bound);
+        let annotation = if typed { String::new() } else { format!(": {}", self.type_text(&v)) };
+        out.push(self.line(format!("let {pattern}{annotation} = {value}")));
+        for (name, of) in bound {
+            self.hold(&name, of, true);
+        }
+    }
+
+    /// `(a, b) = value`: variables assigned together; with themselves in
+    /// another order, a swap.
+    fn pattern_set(&mut self, out: &mut Vec<String>) {
+        // (a pattern assigns variables: a field or an element only by mistake)
+        let parts = self.fault(Fault::Pattern);
+        let mut targets: Vec<(String, V)> =
+            self.targets().into_iter().filter(|v| parts || !v.name.contains(['.', '['])).map(|v| (v.name, V::One(v.t))).collect();
+        targets.extend(self.held_now().into_iter().map(|h| (h.name, h.v)));
+        if targets.len() < 2 {
+            return self.value_let(out);
+        }
+        // Variables of one type change places
+        if self.rng.chance(35) {
+            let (a, v) = self.rng.pick(&targets).clone();
+            let others: Vec<String> = targets.iter().filter(|(name, of)| *of == v && *name != a).map(|(name, _)| name.clone()).collect();
+            if !others.is_empty() {
+                let b = self.rng.pick(&others).clone();
+                out.push(self.line(format!("({a}, {b}) = ({b}, {a})")));
+                return;
+            }
+        }
+        let count = 2 + self.rng.below(2);
+        let mut picked: Vec<(String, V)> = Vec::new();
+        for _ in 0..count {
+            // (`_` takes a part and assigns nothing)
+            if self.rng.chance(10) {
+                let t = self.any_type();
+                picked.push(("_".to_string(), V::One(t)));
+                continue;
+            }
+            let target = self.rng.pick(&targets).clone();
+            if parts || !picked.iter().any(|(name, _)| *name == target.0) {
+                picked.push(target);
+            }
+        }
+        if picked.len() < 2 {
+            return self.value_let(out);
+        }
+        let names: Vec<String> = picked.iter().map(|(name, _)| name.clone()).collect();
+        let turns = picked.iter().all(|(name, v)| *v == picked[0].1 && name != "_");
+        let value = if turns && self.rng.chance(50) {
+            let mut turned = names.clone();
+            turned.rotate_left(1);
+            format!("({})", turned.join(", "))
+        } else {
+            let v = V::Fields(picked.iter().map(|(_, v)| (None, v.clone())).collect());
+            self.value(&v, 1, false)
+        };
+        out.push(self.line(format!("({}) = {value}", names.join(", "))));
+    }
+
+    /// A function in a body that takes or gives values of several registers.
+    fn nested_value_func(&mut self, out: &mut Vec<String>) {
+        let name = self.name("n");
+        let mut params: Vec<(String, V)> = Vec::new();
+        for _ in 0..self.rng.below(3) {
+            let param = self.name("p");
+            let v = self.param_type();
+            params.push((param, v));
+        }
+        let ret = match self.rng.below(10) {
+            0 | 1 => None,
+            2 | 3 => Some(V::One(self.any_type())),
+            _ => Some(self.result_type()),
+        };
+        let func = VFunc { name: name.clone(), params: params.iter().map(|(_, v)| v.clone()).collect(), ret: ret.clone() };
+        let saved_cx = std::mem::take(&mut self.cx);
+        let saved_ret = self.ret;
+        let saved_vret = self.vret.take();
+        let saved_vars = self.vars.clone();
+        let saved_held = self.held.clone();
+        let saved_pending = std::mem::take(&mut self.pending);
+        self.cx.nested = true;
+        self.cx.inline = saved_cx.inline;
+        self.cx.depth = saved_cx.depth;
+        // (what has no value where the function is declared is not its to use)
+        self.vars.retain(|v| v.assigned);
+        self.held.retain(|h| h.assigned);
+        let mut shown = Vec::new();
+        for (param, v) in &params {
+            shown.push(format!("{param}: {}", self.type_text(v)));
+            self.hold(param, v.clone(), true);
+        }
+        let head = format!("func {name}({})", shown.join(", "));
+        self.given_body(&head, &ret, out);
+        let late = std::mem::replace(&mut self.pending, saved_pending);
+        self.pending.extend(late);
+        self.vars = saved_vars;
+        self.held = saved_held;
+        self.cx = saved_cx;
+        self.ret = saved_ret;
+        self.vret = saved_vret;
+        self.vnested.push(func);
+    }
+
+    /// A function's body after its head, whatever it gives.
+    fn given_body(&mut self, head: &str, ret: &Option<V>, out: &mut Vec<String>) {
+        match ret {
+            None => {
+                self.ret = T::Unit;
+                self.vret = None;
+                self.body(head, T::Unit, out);
+            }
+            Some(V::One(t)) => {
+                self.ret = *t;
+                self.vret = None;
+                self.body(head, *t, out);
+            }
+            Some(v) => {
+                self.ret = T::Unit;
+                self.vret = Some(v.clone());
+                self.value_body(head, v, out);
+                self.vret = None;
+            }
+        }
+    }
+
+    /// A function's body after its head, where it gives a value of several
+    /// registers: an arrow and the value, a block that returns it, or the
+    /// fields of a struct as named results, each a variable with no value
+    /// at first.
+    fn value_body(&mut self, head: &str, ret: &V, out: &mut Vec<String>) {
+        let d = 1 + self.rng.below(2) as u32;
+        if self.rng.chance(30) {
+            let value = self.value(ret, d, false);
+            let ty = self.result_text(ret);
+            out.push(self.line(format!("{head} -> {ty} => {value}")));
+            return;
+        }
+        let count = 1 + self.rng.below(4);
+        let (vars, nested) = (self.vars.len(), self.nested.len());
+        let (held, vnested) = (self.held.len(), self.vnested.len());
+        // (a result's name is no other variable's)
+        let taken: Vec<String> = self.vars.iter().map(|v| v.name.clone()).chain(self.held.iter().map(|h| h.name.clone())).collect();
+        let results: Option<Vec<(String, V)>> = match ret {
+            V::Fields(fields)
+                if ret.named() && fields.len() > 1 && fields.iter().all(|(name, _)| name.as_ref().is_some_and(|n| !taken.contains(n))) =>
+            {
+                Some(fields.iter().map(|(name, of)| (name.clone().unwrap_or_default(), of.clone())).collect())
+            }
+            _ => None,
+        };
+        if let (Some(results), true) = (results, self.rng.chance(40)) {
+            let written = self.structure(ret);
+            out.push(self.line(format!("{head} -> {written} {{")));
+            self.indent += 1;
+            for (name, of) in &results {
+                self.hold(name, of.clone(), false);
+                if !self.fault(Fault::NoReturn) {
+                    let value = self.value(of, d, false);
+                    out.push(self.line(format!("{name} = {value}")));
+                    if let Some(v) = self.vars.iter_mut().rev().find(|v| v.name == *name) {
+                        v.assigned = true;
+                    }
+                    if let Some(h) = self.held.iter_mut().rev().find(|h| h.name == *name) {
+                        h.assigned = true;
+                    }
+                }
+            }
+            self.indent -= 1;
+            self.block(count, out);
+        } else {
+            let ty = self.result_text(ret);
+            out.push(self.line(format!("{head} -> {ty} {{")));
+            self.indent += 1;
+            self.cx.depth += 1;
+            for _ in 0..count {
+                self.stmt(out);
+            }
+            if !self.fault(Fault::NoReturn) {
+                let value = self.value(ret, d, false);
+                out.push(self.line(format!("return {value}")));
+            }
+            self.cx.depth -= 1;
+            self.indent -= 1;
+        }
+        self.vars.truncate(vars);
+        self.nested.truncate(nested);
+        self.held.truncate(held);
+        self.vnested.truncate(vnested);
+        out.push(self.line("}"));
+    }
+
+    /// A global of several registers: its value is constants.
+    fn value_global(&mut self) -> String {
+        let name = self.name("g");
+        self.cx = Cx { constant: true, ..Cx::default() };
+        let v = self.value_type(1);
+        let export = if self.rng.chance(25) { "export " } else { "" };
+        let text = if self.rng.chance(70) {
+            let value = self.value(&v, 1, false);
+            let ty = self.type_text(&v);
+            format!("{export}global {name}: {ty} = {value}")
+        } else {
+            let value = self.value(&v, 1, true);
+            format!("{export}global {name} = {value}")
+        };
+        self.cx = Cx::default();
+        self.held_globals.push(Held { name, v, assigned: true });
+        text
+    }
+
+    fn value_signature(&mut self) -> (VFunc, Vec<String>) {
+        let name = self.name("f");
+        let count = self.rng.weighted(&[1, 4, 4, 2]);
+        let mut params = Vec::new();
+        let mut names = Vec::new();
+        for _ in 0..count {
+            params.push(self.param_type());
+            names.push(self.name("a"));
+        }
+        let ret = match self.rng.below(10) {
+            0 => None,
+            1..=3 => Some(V::One(self.any_type())),
+            _ => Some(self.result_type()),
+        };
+        (VFunc { name, params, ret }, names)
+    }
+
+    /// A function of the module that takes or gives values of several
+    /// registers. It may call the ones before it, and every function of
+    /// numbers alone.
+    fn value_function(&mut self, index: usize, names: &[String]) -> String {
+        let func = self.vfuncs[index].clone();
+        let inline = self.rng.chance(25);
+        self.cx = Cx { inline, ..Cx::default() };
+        self.vars.clear();
+        self.nested.clear();
+        self.pending.clear();
+        self.held.clear();
+        self.vnested.clear();
+        self.callable = self.funcs.len();
+        self.vcallable = index;
+        let mut shown = Vec::new();
+        for (v, name) in func.params.iter().zip(names) {
+            shown.push(format!("{name}: {}", self.type_text(v)));
+            self.hold(name, v.clone(), true);
+        }
+        let export = match self.rng.below(10) {
+            0 | 1 => "export ".to_string(),
+            2 => format!("export \"x{}\" ", func.name),
+            _ => String::new(),
+        };
+        let inline = if inline { "inline " } else { "" };
+        let head = format!("{export}{inline}func {}({})", func.name, shown.join(", "));
+        let mut out = Vec::new();
+        self.given_body(&head, &func.ret, &mut out);
+        self.vret = None;
+        out.join("\n")
     }
 }
