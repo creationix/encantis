@@ -5,9 +5,6 @@
 //! of it or a cast is one, is asked for each number type of the class, by
 //! the rule that type has.
 
-use num_bigint::BigInt;
-use num_traits::Signed;
-
 use super::check::Checker;
 use super::consts::{Const, LitSet};
 use super::expr::{as_floats, cast_rule, Taken};
@@ -272,20 +269,14 @@ impl<'a> Checker<'a> {
     /// that a value of a type parameter may be of. Says so: at the count, or
     /// at the shift where it is negative.
     fn param_count_problem(&mut self, count: &Expr, name: &str, at: u32, shift: u32) -> bool {
-        let counts: Vec<BigInt> = match (&count.ty, count.known()) {
-            (Ty::Lit(LitSet::Ints(counts)), _) => counts.clone(),
-            (_, Some((Const::Int(count), _))) => vec![count],
-            _ => Vec::new(),
-        };
-        let bits = BigInt::from(8);
-        let Some(count) = counts.iter().find(|count| count.is_negative() || **count >= bits) else { return false };
-        if count.is_negative() {
-            self.error(shift, format!("shift count {count} is negative"));
+        // (the class has the integers of 8 bits to 64)
+        let Some((is, negative)) = self.count_outside(count, Some(8), Some(64)) else { return false };
+        if negative {
+            self.error(shift, format!("shift count {is} is negative"));
+        } else if count.known().is_some_and(|(count, _)| count.is_open()) {
+            self.error(at, format!("shift count {is} is not below the width of any type {name}: int may be, 64 bits at most"));
         } else {
-            self.error(
-                at,
-                format!("shift count {count} is not below the width of every type {name}: int may be, which is {bits} bits at least"),
-            );
+            self.error(at, format!("shift count {is} is not below the width of every type {name}: int may be, which is 8 bits at least"));
         }
         true
     }
@@ -470,7 +461,7 @@ impl<'a> Checker<'a> {
             return Expr::error(span);
         }
         // A number is known where it is the same for every type it is cast to
-        let known = self.constant_value(&value).filter(|number| matches!(number, Const::Int(_) | Const::Float(_)));
+        let known = self.constant_value(&value).filter(|number| !matches!(number, Const::Bool(_)));
         let number = known.zip(of_to.flatten()).and_then(|(number, targets)| {
             let mut all = targets.iter().map(|&target| {
                 let conversion = cast_rule(self.types(), from, target, target, how, "").ok().flatten()?;
@@ -480,7 +471,7 @@ impl<'a> Checker<'a> {
             all.all(|other| other.as_ref() == Some(&first)).then_some(first)
         });
         match number {
-            Some(number @ Const::Int(_)) => Expr { kind: ExprKind::Const(number), ty: is(to), span },
+            Some(number @ (Const::Int(_) | Const::Open(_))) => Expr { kind: ExprKind::Const(number), ty: is(to), span },
             _ => Expr { kind: ExprKind::Convert(Conversion::Convert, Box::new(value)), ty: is(to), span },
         }
     }

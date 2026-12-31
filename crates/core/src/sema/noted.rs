@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::check::{Checker, Stored};
+use super::count::Count;
 use super::hir::DataId;
 use super::size::Seen;
 use super::types::TyId;
@@ -27,7 +28,7 @@ pub(super) struct Noted {
     /// The values of assignments that are written to memory as bytes
     pub stores: HashMap<ExprId, Stored>,
     /// How many times each `[v; count]` repeats, by its count
-    pub repeat_times: HashMap<ExprId, u32>,
+    pub repeat_times: HashMap<ExprId, Count>,
     /// The types of the constants of the literals a function lays out in
     /// memory, which are bytes of its data and no part of its typed tree
     pub laid_types: HashMap<Span, TyId>,

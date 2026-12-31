@@ -114,11 +114,6 @@ struct Told {
     said: usize,
 }
 
-/// The length of an array as an expression of its elements has it.
-fn laid_len(len: Option<Count>) -> Option<u32> {
-    len.map(|len| len.laid() as u32)
-}
-
 impl<'a> Checker<'a> {
     // ------------------------------------------------------------------ types
 
@@ -392,9 +387,10 @@ impl<'a> Checker<'a> {
             || matches!(&value.kind, ExprKind::Repeat(element, ..) if element.is_error());
         let counted = !refused || !matches!(self.types().kind(to), &TyKind::Array { elem, .. } if self.types().int(elem).is_some());
         let types = self.types();
-        if let (&TyKind::Array { len, .. }, &TyKind::Array { len: asked, elem }) = (types.kind(from), types.kind(to)) {
+        if let (TyKind::Array { len, .. }, &TyKind::Array { len: ref asked, elem }) = (types.kind(from), types.kind(to)) {
             if len.is(asked).no() && counted && matches!(value.kind, ExprKind::Tuple { literal: Some(_), .. } | ExprKind::Repeat(..)) {
-                let own = self.program.types.array(len, elem);
+                let len = len.clone();
+                let own = self.program.types.array(&len, elem);
                 value = self.coerce(value, own, prefix);
                 if !value.is_error() {
                     let (shown, plural) = (self.show(shown), if len.known() == Some(1) { "" } else { "s" });
@@ -1224,12 +1220,12 @@ impl<'a> Checker<'a> {
                 }
             }
             ast::ExprKind::Repeat { value, count: times } => {
-                let Some(n) = self.noted(|notes| notes.repeat_times.get(times).copied()).or_else(|| self.repeat_count(*times)) else {
+                let Some(n) = self.noted(|notes| notes.repeat_times.get(times).cloned()).or_else(|| self.repeat_count(*times)) else {
                     self.infer(*value);
                     return Expr::error(span);
                 };
                 let around = self.laid_among(shown);
-                let (mut one, _) = self.repeated(*value, |_| Some(n), |checker| checker.laid_element(*value, elem));
+                let (mut one, _) = self.repeated(*value, |_| Some(n.clone()), |checker| checker.laid_element(*value, elem));
                 self.laid_in = around;
                 // (a cell of its own for each is one of constants)
                 let own = self.in_data && one.iter().any(|part| self.holds_own_cell(part));
@@ -1245,8 +1241,9 @@ impl<'a> Checker<'a> {
                 // (a string among bytes is as many elements as it has bytes)
                 let each = one.len() as u64;
                 let refused = one.iter().any(Expr::is_error);
-                if len.is(n as u64 * each).no() && !(refused && self.spread(*value, elem).is_some()) {
-                    return count(self, n as u64 * each);
+                let n_of = n.times(each);
+                if len.is(&n_of).no() && !(refused && self.spread(*value, elem).is_some()) {
+                    return count(self, n_of.laid());
                 }
                 if refused {
                     return Expr::error(span);
@@ -1262,7 +1259,7 @@ impl<'a> Checker<'a> {
                     ty: is(row),
                     span,
                 };
-                let rows = self.program.types.array(n, row.ty());
+                let rows = self.program.types.array(&n, row.ty());
                 let mut value = Expr { kind: ExprKind::Repeat(Box::new(row), n, false), ty: is(rows), span };
                 // (as many bytes, read as the array asked for)
                 value.ty = is(want);
@@ -1415,7 +1412,7 @@ impl<'a> Checker<'a> {
             TyKind::Bool | TyKind::Enum(_) => self.string_as_values_text(elem)?,
             TyKind::Int { bits: 8, .. } => {
                 let over = |bound: u64| bytes.iter().position(|&byte| byte as u64 >= bound);
-                let Some(i) = self.types().bound(elem).and_then(Count::known).and_then(over) else {
+                let Some(i) = self.types().bound(elem).and_then(|bound| bound.known()).and_then(over) else {
                     return Some(bytes.iter().map(|&byte| self.byte_value(byte, elem, span)).collect());
                 };
                 self.error(span.start, format!("byte {i} value 0x{:x} exceeds {shown} range", bytes[i]));
@@ -1481,7 +1478,7 @@ impl<'a> Checker<'a> {
     /// integers, through its rows. None where they do not fill it.
     fn bytes_value(&mut self, bytes: &[u8], ty: TyId, span: Span) -> Option<Expr> {
         match *self.types().kind(ty) {
-            TyKind::Array { len, elem } => {
+            TyKind::Array { ref len, elem } => {
                 let each = self.types().laid(elem) as usize;
                 if each == 0 || len.times(each as u64).is(bytes.len() as u64).no() {
                     return None;
@@ -1777,11 +1774,11 @@ impl<'a> Checker<'a> {
                 for &element in elements {
                     fits &= self.element_fits(element, elem, want);
                 }
-                Some(elements.len() as u64)
+                Some(Count::from(elements.len() as u64))
             }
             ast::ExprKind::Repeat { value, count } if self.types().takes_pointer(elem) => {
                 fits = self.element_fits(*value, elem, want);
-                self.repeat_count(*count).map(u64::from)
+                self.repeat_count(*count)
             }
             _ => {
                 let said = self.diagnostics.len();
@@ -1797,8 +1794,8 @@ impl<'a> Checker<'a> {
         let (text, shown) = (self.written_literal(literal), self.show(want));
         // (a pointer to an array has as many elements as are asked for)
         if let (Some(len), Some(n)) = (self.types().pointed_len(want), written) {
-            if len.is(n).no() {
-                let plural = if n == 1 { "" } else { "s" };
+            if len.is(&n).no() {
+                let plural = if n.known() == Some(1) { "" } else { "s" };
                 self.error(at, format!("{prefix}cannot assign {n} element{plural} to {shown}"));
                 return Some(Expr::error(span));
             }
@@ -1862,10 +1859,7 @@ impl<'a> Checker<'a> {
 
     /// A slice of so many elements from an address.
     pub fn slice_of(&mut self, ptr: Expr, len: Count, ty: TyId, span: Span) -> Expr {
-        let len = match len {
-            Count::Known(len) => Expr { kind: ExprKind::Const(Const::Int(BigInt::from(len))), ty: is(TyId::U32), span },
-            Count::Open => self.unknown_number(span),
-        };
+        let len = Expr { kind: ExprKind::Const(len.into()), ty: is(TyId::U32), span };
         Expr { kind: ExprKind::Tuple { parts: vec![ptr, len], order: None, literal: None, constants: false }, ty: is(ty), span }
     }
 
@@ -1938,9 +1932,9 @@ impl<'a> Checker<'a> {
         // (a string among bytes is as many elements as it has bytes)
         let each = |checker: &Self, element: ExprId| checker.spread(element, of).map_or(1, |bytes| bytes.len() as u64);
         let count = match &ast.expr(self.ungrouped(e)).kind {
-            ast::ExprKind::Array(elements) => elements.iter().map(|&element| each(self, element)).sum::<u64>(),
+            ast::ExprKind::Array(elements) => elements.iter().map(|&element| each(self, element)).sum::<u64>().into(),
             ast::ExprKind::Repeat { value, count } => match self.repeat_count(*count) {
-                Some(n) => n as u64 * each(self, *value),
+                Some(n) => n.times(each(self, *value)),
                 None => {
                     self.infer(*value);
                     return Expr::error(span);
@@ -1948,10 +1942,10 @@ impl<'a> Checker<'a> {
             },
             _ => return Expr::error(span),
         };
-        let Ok(count) = u32::try_from(count) else {
+        if count.at_most(u32::MAX).no() {
             self.unsupported(span, "a literal of so many elements");
             return Expr::error(span);
-        };
+        }
         let array = self.program.types.array(count, of);
         self.laid_for(e, array, shown, prefix)
     }
@@ -2163,7 +2157,8 @@ impl<'a> Checker<'a> {
                 // (an array of as many as are written)
                 let any = self.program.types.array(1u32, of);
                 literal = self.strings_spread(literal, any);
-                let TyKind::Array { len, .. } = *self.types().kind(literal.ty()) else { return Err(value) };
+                let TyKind::Array { len, .. } = self.types().kind(literal.ty()) else { return Err(value) };
+                let len = len.clone();
                 self.program.types.array(len, of)
             }
             _ => return Err(value),
@@ -2259,13 +2254,13 @@ impl<'a> Checker<'a> {
                         let refused = parts.iter().any(Expr::is_error);
                         let kind = ExprKind::Tuple { literal: Some(vec![None; parts.len()]), parts, order: None, constants: false };
                         **repeated = if refused { Expr::error(span) } else { Expr { kind, ty: is(row), span } };
-                        literal.ty = is(self.program.types.array(*n * len, elem));
+                        literal.ty = is(self.program.types.array(n.times(len), elem));
                     }
                     None => {
                         let strings = self.written_string(&given).is_some();
                         **repeated = element(self, given);
                         if strings && !self.types().takes_pointer(elem) {
-                            literal.ty = is(self.program.types.array(*n, elem));
+                            literal.ty = is(self.program.types.array(&*n, elem));
                         }
                     }
                 }
@@ -2281,8 +2276,8 @@ impl<'a> Checker<'a> {
     /// memory, of one element where it is no array.
     fn laid_sized(&mut self, ty: TyId, at: u32) -> bool {
         let (len, elem) = match *self.types().kind(ty) {
-            TyKind::Array { len, elem } => (len, elem),
-            _ => (Count::Known(1), ty),
+            TyKind::Array { ref len, elem } => (len.clone(), elem),
+            _ => (Count::from(1u32), ty),
         };
         if elem == TyId::ERROR || self.types().size(elem).any().may() {
             return true;
@@ -2741,8 +2736,11 @@ impl<'a> Checker<'a> {
                 Some(Lay::Address(data, 0))
             }
             ExprKind::Tuple { ref parts, .. } if value.is_inner_cell() => {
-                let (ExprKind::Cell { data, .. }, Some(Const::Int(len))) = (&parts[0].kind, parts[1].constant()) else { return None };
-                let lay = Lay::Seq(vec![Lay::Address(*data, 0), Lay::Bytes(self.const_bytes(&Const::Int(len.clone()), TyId::U32))]);
+                let (ExprKind::Cell { data, .. }, Some(len @ (Const::Int(_) | Const::Open(_)))) = (&parts[0].kind, parts[1].constant())
+                else {
+                    return None;
+                };
+                let lay = Lay::Seq(vec![Lay::Address(*data, 0), Lay::Bytes(self.const_bytes(len, TyId::U32))]);
                 stores.push((None, value));
                 Some(lay)
             }
@@ -2827,6 +2825,7 @@ impl<'a> Checker<'a> {
                 Some(Lay::Seq(out))
             }
             ExprKind::Repeat(element, n, _) => {
+                let n = n.laid();
                 let mut inner = Vec::new();
                 let element =
                     Box::new(if self.is_compound(element.ty()) { self.passed(*element, self.types().part(ty, 0)) } else { *element });
@@ -2839,13 +2838,13 @@ impl<'a> Checker<'a> {
                     // stores than a function has registers are more than
                     // it may compute: its count says so, and they are not
                     // written out
-                    if n as u64 * inner.len() as u64 > super::size::MAX_FUNCTION_REGISTERS {
+                    if n * inner.len() as u64 > super::size::MAX_FUNCTION_REGISTERS {
                         self.unstored.push(value_span);
                         return Some(Lay::Zeros(size));
                     }
                     for i in 0..n {
                         for (offset, value) in &inner {
-                            stores.push((offset.map(|offset| offset + i * each as u32), value.clone()));
+                            stores.push((offset.map(|offset| offset + (i * each) as u32), value.clone()));
                         }
                     }
                 }
@@ -2863,7 +2862,7 @@ impl<'a> Checker<'a> {
                 // (it is counted here and copied where the data is laid out:
                 // a repeat costs what its one value does)
                 let one = one.with_copies(&|id| self.holds_cells(id, &stored));
-                Some(Lay::Repeat(Box::new(one), n as u64))
+                Some(Lay::Repeat(Box::new(one), n))
             }
             // (what is read from memory is of the type it has there)
             ExprKind::Convert(_, inner)
@@ -2941,7 +2940,7 @@ impl<'a> Checker<'a> {
             ExprKind::Convert(_, inner) => self.static_address(inner),
             // (an element that is there)
             ExprKind::Element { of, index, len, size, loads: false } => {
-                let ((id, more), whole) = self.static_elements(of, *len)?;
+                let ((id, more), whole) = self.static_elements(of, len.as_ref())?;
                 bytes(index).filter(|&index| index < whole).map(|index| (id, more.wrapping_add(index.wrapping_mul(*size))))
             }
             ExprKind::Binary(ast::BinOp::Add, a, b) => match (self.static_address(a), self.static_address(b)) {
@@ -2963,7 +2962,7 @@ impl<'a> Checker<'a> {
         match &value.kind {
             ExprKind::View { of, from, to } => {
                 let (at, len) = self.static_slice(of)?;
-                Some((at, super::hir::viewed_length(len, *from, *to)?))
+                Some((at, super::hir::viewed_length(&len.into(), from, to)?.known()? as u32))
             }
             ExprKind::Range { size, .. } => {
                 let ((id, more), start, end, whole) = self.static_range(value)?;
@@ -2987,9 +2986,9 @@ impl<'a> Checker<'a> {
 
     /// The elements that an index or a range is of, where they are data:
     /// an array of `len` at an address, or a slice that is known itself.
-    fn static_elements(&self, of: &Expr, len: Option<u32>) -> Option<((DataId, u32), u32)> {
+    fn static_elements(&self, of: &Expr, len: Option<&Count>) -> Option<((DataId, u32), u32)> {
         match len {
-            Some(len) => Some((self.static_address(of)?, len)),
+            Some(len) => Some((self.static_address(of)?, len.known()? as u32)),
             None => self.static_slice(of),
         }
     }
@@ -2998,7 +2997,7 @@ impl<'a> Checker<'a> {
     /// bounds, and how many elements the data has.
     fn static_range(&self, value: &Expr) -> Option<((DataId, u32), u32, u32, u32)> {
         let ExprKind::Range { of, start, end, len, .. } = &value.kind else { return None };
-        let (at, whole) = self.static_elements(of, *len)?;
+        let (at, whole) = self.static_elements(of, len.as_ref())?;
         let start = start.as_ref().map_or(Some(0), |start| self.static_number(start))?;
         let end = end.as_ref().map_or(Some(whole), |end| self.static_number(end))?;
         Some((at, start, end, whole))
@@ -3010,10 +3009,12 @@ impl<'a> Checker<'a> {
     pub fn static_none(&self, value: &Expr) -> bool {
         match &value.kind {
             ExprKind::None => true,
-            ExprKind::Element { of, index, len, loads: false, .. } => match (self.static_elements(of, *len), self.constant_value(index)) {
-                (Some((_, whole)), Some(Const::Int(n))) => n.to_u32().is_none_or(|index| index >= whole),
-                _ => false,
-            },
+            ExprKind::Element { of, index, len, loads: false, .. } => {
+                match (self.static_elements(of, len.as_ref()), self.constant_value(index)) {
+                    (Some((_, whole)), Some(Const::Int(n))) => n.to_u32().is_none_or(|index| index >= whole),
+                    _ => false,
+                }
+            }
             ExprKind::Range { tested: true, .. } => {
                 self.static_range(value).is_some_and(|(_, start, end, whole)| start > end || end > whole)
             }
@@ -3297,7 +3298,7 @@ impl<'a> Checker<'a> {
         Ok(match *self.types().held(want) {
             TyKind::Slice { of, .. } => {
                 value.ty = is(self.program.types.many(writable, of));
-                self.slice_of(value, Count::Known(bytes.len() as u64), want, span)
+                self.slice_of(value, Count::from(bytes.len() as u64), want, span)
             }
             _ => {
                 value.ty = is(want);
@@ -3911,7 +3912,7 @@ impl<'a> Checker<'a> {
                     let len = self.program.data[data.0 as usize].bytes.size() / each;
                     let many = self.program.types.many(mutable, of);
                     let ptr = Expr { kind: ExprKind::Data(data), ty: is(many), span };
-                    self.slice_of(ptr, Count::Known(len), ty, span)
+                    self.slice_of(ptr, Count::from(len), ty, span)
                 }
                 _ => Expr { kind: ExprKind::Data(data), ty: is(ty), span },
             },
@@ -4043,8 +4044,8 @@ impl<'a> Checker<'a> {
                 return Expr::error(span);
             }
             TyKind::Pointer { mutable, to } if self.types().is_array(to) => {
-                let TyKind::Array { len, elem } = *self.types().kind(to) else { unreachable!() };
-                (elem, mutable, Some(len))
+                let TyKind::Array { ref len, elem } = *self.types().kind(to) else { unreachable!() };
+                (elem, mutable, Some(len.clone()))
             }
             _ => {
                 let hint = self
@@ -4062,34 +4063,35 @@ impl<'a> Checker<'a> {
         let slice = matches!(self.types().kind(ty), TyKind::Slice { .. });
         let many = matches!(self.types().kind(ty), TyKind::Many { .. });
         // Two constants on a `*[N]T` are in range, or an error
-        let number = |this: &Self, bound: &Option<Expr>| {
-            bound.as_ref().and_then(|b| this.index_number(b)).and_then(|c| match c {
-                Const::Int(n) => Some(n),
-                _ => None,
-            })
+        let zero = Const::Int(BigInt::from(0));
+        let number = |this: &Self, bound: &Option<Expr>, unwritten: Option<Const>| match bound {
+            Some(bound) => this.index_number(bound),
+            None => unwritten,
         };
-        if let Some(n) = len {
-            let s = if start.is_some() { number(self, &start) } else { Some(BigInt::from(0)) };
-            let e = if end.is_some() { number(self, &end) } else { n.known().map(BigInt::from) };
+        if let Some(n) = &len {
+            let s = number(self, &start, Some(zero.clone()));
+            let e = number(self, &end, Some(n.clone().into()));
             if let (Some(s), Some(e)) = (s, e) {
-                if s < BigInt::from(0) || s > e || n.known().is_some_and(|n| e > BigInt::from(n)) {
+                let fits = match (s.count(), e.count()) {
+                    (Some(s), Some(e)) => s.at_most(&e).may() && e.at_most(n).may(),
+                    // (one is below 0)
+                    _ => false,
+                };
+                if !fits {
                     let shown = self.show(ty);
-                    self.error(span.start, format!("range {s}..{e} is out of bounds for {shown}"));
+                    self.error(span.start, format!("range {}..{} is out of bounds for {shown}", s.text(), e.text()));
                     // (it is of its elements all the same)
                     return Expr { kind: ExprKind::Error, ty: is(self.program.types.slice(mutable, elem)), span };
                 }
             }
         }
-        let of_len = if slice { of_len } else { len.map(|len| self.side_of_len(len)) };
+        let of_len = if slice { of_len } else { len.clone().map(|len| self.side_of_len(len)) };
         let proven = many || self.range_proven(of_start.as_ref(), of_end.as_ref(), of_len.as_ref());
         let tested = if self.tested == Some(span) {
             // (an assignment writes it, or copies it: `sema/bulk.rs`)
-            let bounds = (
-                if start.is_some() { number(self, &start) } else { Some(BigInt::from(0)) },
-                if end.is_some() { number(self, &end) } else { len.and_then(Count::known).map(BigInt::from) },
-            );
+            let bounds = (number(self, &start, Some(zero)), number(self, &end, len.clone().map(Const::from)));
             let known = match bounds {
-                (Some(start), Some(end)) => (end - start).to_u64(),
+                (Some(start), Some(end)) => start.count().zip(end.count()).filter(|(s, e)| s.at_most(e).may()).map(|(s, e)| e.less(s)),
                 _ => None,
             };
             let zero = Side::of_number(0);
@@ -4112,14 +4114,7 @@ impl<'a> Checker<'a> {
         let slice = of_brand.unwrap_or_else(|| self.program.types.slice(mutable, elem));
         let ty = if tested { self.program.types.optional(slice) } else { slice };
         Expr {
-            kind: ExprKind::Range {
-                of: Box::new(value),
-                start: start.map(Box::new),
-                end: end.map(Box::new),
-                len: laid_len(len),
-                size,
-                tested,
-            },
+            kind: ExprKind::Range { of: Box::new(value), start: start.map(Box::new), end: end.map(Box::new), len, size, tested },
             ty: is(ty),
             span,
         }
@@ -4202,10 +4197,10 @@ impl<'a> Checker<'a> {
                     let address = self.program.types.pointer(mutable, elem);
                     self.program.types.optional(address)
                 };
-                Ok(Expr { kind: ExprKind::Element { of, index, len: laid_len(len), size, loads }, ty: is(ty), span })
+                Ok(Expr { kind: ExprKind::Element { of, index, len, size, loads }, ty: is(ty), span })
             }
             Indexed::Unproven { of, index, len, of_len, elem } => {
-                self.unproven(&of, &index, len, of_len, elem, writing);
+                self.unproven(&of, &index, len.clone(), of_len, elem, writing);
                 // (the element is what it would be: what else is wrong
                 // with what is done with it is another fact)
                 let size = self.types().laid(elem) as u32;
@@ -4238,7 +4233,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let too_wide = len.is_some() && ranged.is_some();
-        let message = match (len, ranged) {
+        let message = match (&len, ranged) {
             (None, _) if writing => "writing to an element of a slice needs its index checked: use if let on its address (&s[i]), or compare it with the length first (assert i < s.len)".to_string(),
             (None, _) => match self.index_number(index) {
                 Some(Const::Int(n)) => {
@@ -4249,7 +4244,13 @@ impl<'a> Checker<'a> {
             // (a range that may pass the length was meant to prove it)
             (Some(len), Some((ranged, bound))) => {
                 let way = if writing { "if let on its address (&xs[i])" } else { "'??'" };
-                format!("index type {ranged} may exceed {shown} bounds (max index {} >= {len}) — narrow the index range to fit, or use {way}", bound.less(1u64))
+                // (a number that each instance has otherwise is shown by the
+                // types)
+                let most = match (bound.known(), len.known()) {
+                    (Some(bound), Some(len)) => format!(" (max index {} >= {len})", bound.saturating_sub(1)),
+                    _ => String::new(),
+                };
+                format!("index type {ranged} may exceed {shown} bounds{most} — narrow the index range to fit, or use {way}")
             }
             (Some(_), None) if writing => {
                 "writing to an element needs an index known to be in range: use a constant or ranged index, or if let on its address (&xs[i])".to_string()
@@ -4265,12 +4266,12 @@ impl<'a> Checker<'a> {
         // why the index has no range that a comparison or a `let` nearly
         // gave it
         let low = self.side_asked(index);
-        let high = of_len.or_else(|| len.map(|len| self.side_of_len(len)));
+        let high = of_len.or_else(|| len.clone().map(|len| self.side_of_len(len)));
         let ended = high.map_or_else(String::new, |high| self.ended_hint(&low, &high, true, "index"));
         match len {
             _ if !ended.is_empty() => self.error(at, format!("{message}{ended}")),
             Some(needed) => {
-                let why = self.range_hint(index, needed);
+                let why = self.range_hint(index, needed.clone());
                 self.error(at, format!("{message}{why}"));
                 if !writing {
                     self.range_ended(index, needed);
@@ -4293,9 +4294,10 @@ impl<'a> Checker<'a> {
             TyKind::Array { .. } if matches!(&value.kind, ExprKind::At { address, .. } if matches!(address.kind, ExprKind::Coalesce { place: true, .. })) => {
                 return Err(value)
             }
-            TyKind::Array { len, elem } if matches!(value.kind, ExprKind::At { .. }) => {
+            TyKind::Array { ref len, elem } if matches!(value.kind, ExprKind::At { .. }) => {
                 // (given to `&` it is the pointer to it that it is there)
                 let addressed = self.testing.iter().any(|&(tested, loads)| tested == index && !loads);
+                let len = len.clone();
                 let shown = match &value.kind {
                     ExprKind::At { address, .. } if addressed => {
                         let mutable = types.writable(address.ty());
@@ -4306,11 +4308,12 @@ impl<'a> Checker<'a> {
                 (elem, Some(len), shown)
             }
             TyKind::Pointer { to, .. } => match *types.kind(to) {
-                TyKind::Array { len, elem } => (elem, Some(len), ty),
+                TyKind::Array { ref len, elem } => (elem, Some(len.clone()), ty),
                 // What a pointer points to is its one element
                 _ => {
                     let Some(index) = self.index_value(ty, index) else { return Ok(Indexed::Element(Expr::error(span))) };
-                    if !matches!(self.index_number(&index), Some(Const::Int(n)) if n == BigInt::from(0)) {
+                    let number = self.index_number(&index).and_then(|n| n.side());
+                    if number.is_none_or(|n| Count::from(1u32).has(&n).no()) {
                         let (shown, elem) = (self.show(ty), self.show(to));
                         self.error(
                             index.span.start,
@@ -4352,9 +4355,9 @@ impl<'a> Checker<'a> {
         let asked = self.is_tested(index);
         let Some(index) = self.index_value(ty, index) else { return Ok(Indexed::Element(Expr::error(span))) };
         let number = self.index_number(&index);
-        if let (Some(len), Some(Const::Int(n))) = (len, &number) {
-            if n.to_u32().is_none_or(|i| Count::from(i).below(len).no()) {
-                let shown = self.show(shown_of);
+        if let (Some(len), Some(n)) = (&len, &number) {
+            if n.side().is_some_and(|n| len.has(&n).no()) {
+                let (n, shown) = (n.text(), self.show(shown_of));
                 self.error(index.span.start, format!("index {n} out of bounds for {shown}"));
                 return Ok(Indexed::Element(Expr { kind: ExprKind::Error, ty: is(elem), span }));
             }
@@ -4374,11 +4377,11 @@ impl<'a> Checker<'a> {
         }
         // (any other is reached through the array's address)
         let of = if in_place { self.address_of(value, span) } else { value };
-        if let Some(len) = len {
-            let side = self.side_of_len(len);
+        if let Some(len) = &len {
+            let side = self.side_of_len(len.clone());
             let proven = self.index_proven(&index, &side);
             if !(proven && self.without_test(asked, index.span.start)) {
-                return Ok(Indexed::Unproven { of: Box::new(of), index: Box::new(index), len: Some(len), of_len: None, elem });
+                return Ok(Indexed::Unproven { of: Box::new(of), index: Box::new(index), len: Some(len.clone()), of_len: None, elem });
             }
         }
         let mut address = self.moved(of, index, size, None, elem, span);
@@ -4567,11 +4570,11 @@ impl<'a> Checker<'a> {
         let elements = match *self.types().kind(value.ty()) {
             // (one that was refused where it is, an element of an array of
             // arrays, has elements all the same)
-            TyKind::Array { len, elem } if value.refused() => Some((elem, true, Some(len))),
+            TyKind::Array { ref len, elem } if value.refused() => Some((elem, true, Some(len.clone()))),
             TyKind::Slice { mutable, of } => Some((of, mutable, None)),
             TyKind::Terminated { elem } => Some((elem, false, None)),
             TyKind::Pointer { mutable, to } => match *self.types().kind(to) {
-                TyKind::Array { len, elem } => Some((elem, mutable, Some(len))),
+                TyKind::Array { ref len, elem } => Some((elem, mutable, Some(len.clone()))),
                 _ => None,
             },
             _ => None,
@@ -4724,7 +4727,7 @@ impl<'a> Checker<'a> {
         let types = self.types();
         match *types.held(ty) {
             TyKind::Pointer { to, .. } => match *types.kind(to) {
-                TyKind::Array { len, elem } => Some((elem, Some(len))),
+                TyKind::Array { ref len, elem } => Some((elem, Some(len.clone()))),
                 _ => None,
             },
             TyKind::Many { to, .. } => Some((to, None)),
@@ -4748,7 +4751,7 @@ impl<'a> Checker<'a> {
         let cells = self.open_literals(value).filter(|_| types.is_pointer(own) && types.is_pointer(to))?;
         let beside = self.open_literals(peer);
         let (row, elements) = (self.row_of(own), self.row_of(to));
-        let sized = beside.is_none() && elements.is_some_and(|(_, len)| len.is_some());
+        let sized = beside.is_none() && matches!(elements, Some((_, Some(_))));
         if types.is_address(own) && types.is_address(to) && row.is_some() == elements.is_some() && (row.is_none() || sized) {
             let agreed = self.agree_types(&[(own, Some(value)), (to, Some(peer))], Set::Branches, None).ok()?;
             let agreed = self.default_of(agreed);

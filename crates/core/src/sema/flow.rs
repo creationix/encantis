@@ -398,16 +398,16 @@ impl Facts {
     }
 
     pub fn most(&self, sum: Value) -> Option<Count> {
-        self.most.get(sum).copied()
+        self.most.get(sum).cloned()
     }
 
     pub fn least(&self, sum: Value) -> Count {
-        self.least.get(sum).copied().unwrap_or(Count::Known(0))
+        self.least.get(sum).cloned().unwrap_or(Count::from(0u32))
     }
 
     /// The sum is at most `most`: the tighter of that and what was known.
     pub fn at_most(&mut self, sum: Value, most: Count) {
-        let most = self.most(sum).map_or(most, |known| known.min(most));
+        let most = self.most(sum).map_or(most.clone(), |known| known.min(most));
         self.most.set(sum, Some(most));
     }
 
@@ -433,12 +433,12 @@ impl Facts {
     /// The most the sum is by what comparisons said and what a fill or a
     /// copy of so many elements did.
     pub fn most_proven(&self, sum: Value) -> Option<Count> {
-        Count::least(self.most(sum).into_iter().chain(self.filled.get(sum).copied()))
+        Count::least_of(self.most(sum).into_iter().chain(self.filled.get(sum).cloned()))
     }
 
     /// So many elements were filled or copied, at most `most`.
     pub fn filled(&mut self, sum: Value, most: Count) {
-        let most = self.filled.get(sum).map_or(most, |known| known.min(most));
+        let most = self.filled.get(sum).map_or(most.clone(), |known| known.min(most));
         self.filled.set(sum, Some(most));
     }
 
@@ -458,13 +458,13 @@ impl Facts {
     /// A comparison said that a place which it does not narrow is at most
     /// `most`.
     pub fn compared_at_most(&mut self, stand: Stand, most: Count) {
-        let most = self.compared(stand).map_or(most, |known| known.min(most));
+        let most = self.compared(stand).map_or(most.clone(), |known| known.min(most));
         self.compared.set(stand.0, Some(most));
     }
 
     /// The most that comparisons said of such a place, for an error.
     pub fn compared(&self, stand: Stand) -> Option<Count> {
-        self.compared.get(stand.0).copied()
+        self.compared.get(stand.0).cloned()
     }
 
     pub fn memory(&self) -> Value {
@@ -511,17 +511,17 @@ impl Facts {
             // (where one path has not written it, it holds what it did)
             &mut |register, value, ours| Some(if ours { differ(*value, register) } else { differ(register, *value) }),
         );
-        let mut most = self.most.meet(&other.most, &mut |a, b| Some(a.max(*b)), &mut |_, _, _| None);
-        let mut least = self.least.meet(&other.least, &mut |a, b| Some(a.min(*b)), &mut |_, _, _| None);
+        let mut most = self.most.meet(&other.most, &mut |a, b| Some(a.max(b)), &mut |_, _, _| None);
+        let mut least = self.least.meet(&other.least, &mut |a, b| Some(a.min(b)), &mut |_, _, _| None);
         let order = self.order.meet(&other.order, &mut |a, b| Some(*a && *b), &mut |_, _, _| None);
         // (what a fill tested on one path, a comparison may have said on
         // the other)
-        let mut filled = self.filled.meet(&other.filled, &mut |a, b| Some(a.max(*b)), &mut |sum, most, ours| {
+        let mut filled = self.filled.meet(&other.filled, &mut |a, b| Some(a.max(b)), &mut |sum, most, ours| {
             let there = if ours { other.most(sum) } else { self.most(sum) };
-            there.map(|there| there.max(*most))
+            there.map(|there| there.max(most))
         });
         let mut lengths = self.lengths.meet(&other.lengths, &mut |a, b| Some(*a.min(b)), &mut |_, _, _| None);
-        let compared = self.compared.meet(&other.compared, &mut |a, b| Some(a.max(*b)), &mut |_, _, _| None);
+        let compared = self.compared.meet(&other.compared, &mut |a, b| Some(a.max(b)), &mut |_, _, _| None);
         // And the new value of a register is what both of its values are
         for (value, a, b) in new.into_inner() {
             if let (Some(a), Some(b)) = (self.most(a), other.most(b)) {
@@ -614,7 +614,10 @@ impl Flow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use Count::Known;
+
+    fn known(n: u32) -> Count {
+        n.into()
+    }
 
     #[test]
     fn a_map_is_shared_by_its_copies() {
@@ -694,21 +697,21 @@ mod tests {
             next.get()
         };
         let mut before = Facts::default();
-        before.at_most(before.value(1), Known(11));
-        before.at_most(before.value(2), Known(11));
+        before.at_most(before.value(1), known(11));
+        before.at_most(before.value(2), known(11));
         let (mut a, mut b) = (before.clone(), before.clone());
         // One path knows more, the other writes a register
-        a.at_most(a.value(1), Known(3));
-        a.at_most(a.value(3), Known(7));
-        a.at_least(a.value(1), Known(2));
+        a.at_most(a.value(1), known(3));
+        a.at_most(a.value(3), known(7));
+        a.at_least(a.value(1), known(2));
         a.ordered(9, true);
         b.ordered(9, false);
         b.ordered(8, true);
-        b.at_least(b.value(1), Known(1));
+        b.at_least(b.value(1), known(1));
         b.write(2, 77);
         let met = a.meet(&b, &made);
-        assert_eq!(met.most(met.value(1)), Some(Known(11)));
-        assert_eq!(met.least(met.value(1)), Known(1));
+        assert_eq!(met.most(met.value(1)), Some(known(11)));
+        assert_eq!(met.least(met.value(1)), known(1));
         assert_eq!(met.most(met.value(3)), None);
         assert_eq!((met.order(9), met.order(8)), (Some(false), None));
         assert_ne!(met.value(2), 2);
@@ -717,31 +720,31 @@ mod tests {
         // Two values of one register that are each at most something
         let (mut a, mut b) = (before.clone(), before.clone());
         a.write(5, 80);
-        a.at_most(80, Known(3));
+        a.at_most(80, known(3));
         b.write(5, 81);
-        b.at_most(81, Known(8));
+        b.at_most(81, known(8));
         let met = a.meet(&b, &made);
-        assert_eq!(met.most(met.value(5)), Some(Known(8)));
+        assert_eq!(met.most(met.value(5)), Some(known(8)));
         b.write(6, 82);
-        b.at_most(82, Known(2));
-        a.at_most(6, Known(6));
+        b.at_most(82, known(2));
+        a.at_most(6, known(6));
         let met = a.meet(&b, &made);
-        assert_eq!(met.most(met.value(6)), Some(Known(6)));
+        assert_eq!(met.most(met.value(6)), Some(known(6)));
         // What was said since an earlier place is said no more
         let mut later = before.clone();
-        later.at_most(later.value(1), Known(3));
+        later.at_most(later.value(1), known(3));
         later.write(2, 70);
-        later.at_most(70, Known(1));
+        later.at_most(70, known(1));
         later.known_as(&before);
-        assert_eq!((later.most(later.value(1)), later.value(2), later.most(70)), (Some(Known(11)), 70, None));
+        assert_eq!((later.most(later.value(1)), later.value(2), later.most(70)), (Some(known(11)), 70, None));
         // What a fill tested is no comparison, and lasts as one does
         let (mut a, mut b) = (before.clone(), before.clone());
-        a.filled(40, Known(100));
+        a.filled(40, known(100));
         a.is_length(41, 8);
-        b.at_most(40, Known(7));
+        b.at_most(40, known(7));
         b.is_length(41, 4);
         let met = a.meet(&b, &made);
-        assert_eq!((met.most(40), met.most_proven(40), met.length_of(41)), (None, Some(Known(100)), 4));
+        assert_eq!((met.most(40), met.most_proven(40), met.length_of(41)), (None, Some(known(100)), 4));
         a.known_as(&before);
         assert_eq!((a.most_proven(40), a.length_of(41)), (None, 8));
         // Memory that one path wrote is another memory

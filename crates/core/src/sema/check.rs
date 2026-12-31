@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::expr::Taken;
 use super::flow::{Facts, Flow, Moments, Registers, Value, When, FIRST_MADE};
-use super::generics::{Generic, GivenName, Instances, Look};
+use super::generics::{Generic, GivenName, Instances};
 use super::hints::{Cause, Hints, Made, Shown};
 use super::nested::{own_names, test_names, FuncCx, Outer};
 use super::noted::{Noted, Notes};
@@ -144,6 +144,8 @@ pub(super) enum Symbol {
     /// While a generic is checked: a type parameter of it, which is a type
     /// (`given_type`)
     Given,
+    /// And a number parameter of it (`given_number`)
+    Number,
     /// A declaration of a kind this compiler does not do yet
     Other,
 }
@@ -682,7 +684,7 @@ pub(super) struct Checker<'a> {
     /// written and its variant: looked at once every type is known
     pub payload_checks: Vec<(TyId, u32, &'a str)>,
     /// While the declaration of a generic is checked
-    pub look: Option<Look>,
+    pub look: bool,
     /// How many errors were of a literal as it is written (it lacks an `&`,
     /// it is in the wrong quotes): whatever a generic is given, it has them
     pub literal_mistakes: u32,
@@ -899,7 +901,7 @@ impl<'a> Checker<'a> {
             instances: Instances::default(),
             given: Vec::new(),
             payload_checks: Vec::new(),
-            look: None,
+            look: false,
             literal_mistakes: 0,
             test_paths: Default::default(),
             needs: Need::Whole,
@@ -1016,6 +1018,19 @@ impl<'a> Checker<'a> {
     pub fn flow_said(&mut self) {
         let found = self.flow.pop().unwrap_or_default();
         self.diagnostics.extend(found);
+    }
+
+    /// How much was found unassigned in the body being checked, and nothing
+    /// that was found since.
+    pub fn unassigned_so_far(&self) -> (usize, usize) {
+        (self.flow.last().map_or(self.diagnostics.len(), Vec::len), self.cx.unassigned.len())
+    }
+
+    pub fn unassigned_until(&mut self, (said, locals): (usize, usize)) {
+        if let Some(found) = self.flow.last_mut() {
+            found.truncate(said);
+            self.cx.unassigned.truncate(locals);
+        }
     }
 
     /// Says once that a variable may have no value: `before` reading it,
@@ -1705,6 +1720,10 @@ impl<'a> Checker<'a> {
         // (and a comptime function parameter the function it is given)
         if let Some(func) = self.given_func(name) {
             return Some(Symbol::Func(func));
+        }
+        // (and a number parameter its number)
+        if self.given_number(name).is_some() {
+            return Some(Symbol::Number);
         }
         self.by_name.get(name).map(|&i| self.symbols[i].1)
     }
@@ -2782,7 +2801,7 @@ impl<'a> Checker<'a> {
         self.finish_range_hints();
         let owner = format!("function '{}'", f.name.as_ref().map_or("anonymous", |n| n.text.as_str()));
         // (what a generic's declaration comes to is not compiled)
-        if self.look.is_none() {
+        if !self.look {
             self.check_size(&owner, decl.span, self.counted(&f.body), &body, matches!(f.body, Body::Block(_)));
         }
         self.funcs[id.0 as usize].takes = std::mem::take(&mut self.cx.takes);
@@ -3917,6 +3936,10 @@ impl<'a> Checker<'a> {
                 self.error(name.span.start, format!("cannot assign to '{}': it is not a variable", name.text));
                 None
             }
+            Some(Symbol::Number) => {
+                self.error(name.span.start, format!("cannot assign to '{}': it is a comptime value parameter", name.text));
+                None
+            }
             Some(Symbol::Other) => None,
             None => {
                 let message = self.unknown_identifier(&name.text, name.span.start);
@@ -4074,7 +4097,7 @@ impl<'a> Checker<'a> {
         }
         // The variable is below the count: a constant's, or its range's
         let below = match count.known() {
-            Some((Const::Int(n), _)) => u64::try_from(n).ok().map(Count::Known),
+            Some((number, _)) => number.count(),
             _ => self.types().bound(ty).map(|b| b.less(1u64)),
         };
         let var_ty = match (var_ty, below) {
@@ -4146,7 +4169,7 @@ impl<'a> Checker<'a> {
         if self.types().open(elem) {
             self.unsupported(of.span, "a type that names itself, read where it is declared");
         }
-        let of_len = self.length_side(&of).or_else(|| len.map(|len| self.side_of_len(len)));
+        let of_len = self.length_side(&of).or_else(|| len.clone().map(|len| self.side_of_len(len)));
         let shown_of = of.span;
         // (a range that has a start is walked from its start to its end,
         // by the size of an element)
@@ -4158,7 +4181,7 @@ impl<'a> Checker<'a> {
         let var_ty = if value.by_ref { self.program.types.pointer(mutable, elem) } else { elem };
         // The index is below the length of a `*[N]T`, and that of a table
         // is the brand it claims
-        let index_ty = match len {
+        let index_ty = match &len {
             _ if claimed.is_some() => claimed.unwrap_or(TyId::U32),
             Some(n) if n.any().may() => self.program.types.ranged(TyId::U32, n),
             _ => TyId::U32,

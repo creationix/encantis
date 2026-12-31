@@ -370,7 +370,7 @@ impl<'a> Checker<'a> {
         let text = super::expr::ungrouped_span(self.source, optional.span).text(self.source).to_string();
         self.sums.present.asked.push(Asked { text, place, there: stands });
         let (Some(mut present), Some(none)) = (self.state.clone(), self.state.clone()) else { return };
-        present.facts.at_least(stands, Count::Known(1));
+        present.facts.at_least(stands, Count::from(1u32));
         self.said = Some(if there { (Some(present), Some(none)) } else { (Some(none), Some(present)) });
     }
 

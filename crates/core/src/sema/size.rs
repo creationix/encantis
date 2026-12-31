@@ -641,8 +641,8 @@ impl<'a> Counter<'_, 'a> {
 
     /// How many times `[v; count]` writes `v` out.
     fn repeats(&self, id: ExprId, count: ExprId) -> u64 {
-        if let Some(times) = self.checker.noted(|notes| notes.repeat_times.get(&count).copied()) {
-            return times as u64;
+        if let Some(times) = self.checker.noted(|notes| notes.repeat_times.get(&count).cloned()) {
+            return times.laid();
         }
         match self.checker.types().kind(self.seen(id).ty) {
             TyKind::Array { len, .. } => len.laid(),

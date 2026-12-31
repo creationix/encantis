@@ -275,7 +275,7 @@ impl FuncLower<'_> {
             unreachable!("a range is claimed of a range")
         };
         let mut body = Vec::new();
-        let (ptr, len) = self.sequence(of, *len, &mut body);
+        let (ptr, len) = self.sequence(of, known_len(len), &mut body);
         let (first, last) = (self.scratch_local(ValType::I32), self.scratch_local(ValType::I32));
         for (local, bound, otherwise) in [(first, start, Instr::I32Const(0)), (last, end, len.clone())] {
             let code = bound.as_deref().map_or(otherwise, |bound| self.kept(bound));
@@ -298,7 +298,7 @@ impl FuncLower<'_> {
         let (ptr, len) = self.sequence(of, None, &mut body);
         let site = self.site(at, Fault::Claim { said: Said::Viewed { from, to }, blame: hir::Blame::Proof });
         let args = vec![
-            Self::viewed(len.clone(), *counted, *into),
+            Self::viewed(len.clone(), counted.number() as u32, into.number() as u32),
             len,
             Instr::I64Const(from as i64),
             Instr::I64Const(to as i64),

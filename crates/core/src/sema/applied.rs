@@ -15,9 +15,11 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use super::amount::{Amount, Side};
 use super::check::{Checker, Symbol, TypeSource, TypeState};
 use super::generics::{joined_class, Given, GivenName};
 use super::hir::{Builtin, Expr, FuncId};
+use super::numbers::ForNumber;
 use super::types::{Class, TyId, TyKind, MAX_PARTS};
 use super::values::{need_between, Need};
 use crate::diag::{Diagnostic, Severity};
@@ -43,6 +45,11 @@ pub(super) struct TypeFunc<'a> {
     named: bool,
     /// What the type needs each argument for
     needs: Vec<Need>,
+    /// Its comptime parameters, each after those that its type names
+    order: Vec<usize>,
+    /// Any number at all: what it is given for a parameter inside itself,
+    /// where that is computed from what it was given (`given_inside`)
+    any: Amount,
 }
 
 /// What a parameter of a generic type is given.
@@ -51,7 +58,9 @@ enum TypeParam {
     Type(Option<Class>),
     /// A function of the type that is written
     Func(ast::TypeId),
-    /// A number, or nothing that a generic type takes
+    /// A number of the type that is written
+    Number(ast::TypeId),
+    /// Nothing that a generic type takes
     Other,
 }
 
@@ -85,8 +94,6 @@ struct Application {
     /// What is wrong in its body, which is said once, where it is first used
     said: Vec<Diagnostic>,
     told: bool,
-    /// Its body asked for the size of a type parameter
-    sized: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -158,10 +165,18 @@ enum Over {
 }
 
 /// A name in a type as it is written.
-enum Used<'a> {
+pub(super) enum Used<'a> {
     Type(&'a ast::Name),
     Applied(&'a ast::Name, &'a [TypeArg], Span),
     Value(&'a ast::Name),
+}
+
+impl Used<'_> {
+    fn name(&self) -> &str {
+        match self {
+            Used::Type(name) | Used::Applied(name, ..) | Used::Value(name) => &name.text,
+        }
+    }
 }
 
 /// A part of a constant that names something.
@@ -219,7 +234,8 @@ impl<'a> Checker<'a> {
         let number = self.type_funcs.len();
         if self.declare(&f.name, Symbol::TypeFunc(number), f.name.span.start).is_none() {
             let needs = vec![Need::Behind; f.params.len()];
-            let generic = TypeFunc { f, at, params: Vec::new(), valid: true, named: false, needs };
+            let order = self.in_type_order(&f.params);
+            let generic = TypeFunc { f, at, params: Vec::new(), valid: true, named: false, needs, order, any: Amount::other() };
             self.type_funcs.push(generic);
         }
     }
@@ -239,7 +255,6 @@ impl<'a> Checker<'a> {
         let (f, at) = (self.type_funcs[id].f, self.type_funcs[id].at);
         let said = self.diagnostics.len();
         let lower = |name: &ast::Name| !name.text.starts_with(|c: char| c.is_ascii_uppercase());
-        let mut number = None;
         let mut taken = true;
         let params: Vec<TypeParam> = f
             .params
@@ -253,8 +268,7 @@ impl<'a> Checker<'a> {
                             (TypeParam::Func(*ty), true)
                         } else {
                             let is_number = named.is_some() && self.leads_to_int(*ty);
-                            number = number.or(is_number.then_some(param.span));
-                            (TypeParam::Other, is_number)
+                            (if is_number { TypeParam::Number(*ty) } else { TypeParam::Other }, is_number)
                         }
                     }
                 };
@@ -286,6 +300,11 @@ impl<'a> Checker<'a> {
                             self.error(at, problem);
                         }
                     }
+                    (_, TypeParam::Number(_)) => {
+                        if let Some(problem) = self.number_param_problem(&f.params, i, self.type_funcs[id].order.contains(&i)) {
+                            self.error(at, problem);
+                        }
+                    }
                     _ if twice => self.error(at, format!("parameter '{}' is declared twice", name.text)),
                     _ => {}
                 }
@@ -306,11 +325,8 @@ impl<'a> Checker<'a> {
             }
         }
         let wrong = self.errors_since(said);
-        if let (false, Some(span)) = (wrong, number) {
-            self.unsupported(span, "a comptime parameter that is a number");
-        }
         let generic = &mut self.type_funcs[id];
-        (generic.params, generic.valid) = (params, !wrong && number.is_none());
+        (generic.params, generic.valid) = (params, !wrong);
     }
 
     /// The generic types that apply themselves, through others too, to a type
@@ -497,8 +513,22 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether a written type names something, and whether a length, a bound
+    /// or an argument does.
+    pub(super) fn type_names(&self, ty: ast::TypeId, name: &str) -> bool {
+        let mut used = Vec::new();
+        self.names_used(ty, &mut used);
+        used.iter().any(|used| used.name() == name)
+    }
+
+    pub(super) fn value_names(&self, e: ExprId, name: &str) -> bool {
+        let mut used = Vec::new();
+        self.names_in_value(e, &mut used);
+        used.iter().any(|used| used.name() == name)
+    }
+
     /// The names in a length, a bound or an argument.
-    fn names_in_value(&self, e: ExprId, out: &mut Vec<Used<'a>>) {
+    pub(super) fn names_in_value(&self, e: ExprId, out: &mut Vec<Used<'a>>) {
         self.parts_of_constant(e, &mut |part| match part {
             Part::Name(name) => out.push(Used::Value(name)),
             Part::TypeName(name) => out.push(Used::Type(name)),
@@ -602,12 +632,13 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether a type is an integer type, written out or by a name. (One that
-    /// is refused says that alone.)
+    /// is refused says that alone, and so does one of more bits than this
+    /// compiler does yet.)
     pub(super) fn leads_to_int(&self, ty: ast::TypeId) -> bool {
         match self.led_by(ty) {
             Lead::Known(ty) => ty == TyId::ERROR || self.types().is_int(ty),
             Lead::Written(ty) => match &self.ast.ty(ty).kind {
-                TypeKind::Prim { name, .. } => super::types::Types::primitive(&name.text).is_some_and(|ty| self.types().is_int(ty)),
+                TypeKind::Prim { name, .. } => super::types::Types::primitive(&name.text).is_none_or(|ty| self.types().is_int(ty)),
                 _ => false,
             },
             Lead::Nothing => false,
@@ -686,7 +717,7 @@ impl<'a> Checker<'a> {
         for (i, arg) in args.iter().enumerate() {
             let value = arg.value?;
             let param = params.get(i);
-            if !matches!(param, Some(TypeParam::Func(_) | TypeParam::Other)) && self.reads_as_type(value) {
+            if !matches!(param, Some(TypeParam::Func(_) | TypeParam::Number(_) | TypeParam::Other)) && self.reads_as_type(value) {
                 written.push(Written::As(value));
             } else if types_alone || matches!(param, Some(TypeParam::Type(_))) {
                 return None;
@@ -828,24 +859,48 @@ impl<'a> Checker<'a> {
         ty
     }
 
-    /// What the arguments are, each for its parameter: the types first, then
-    /// the functions, whose types they say. None where one is refused.
+    /// What the arguments are, each for its parameter: the types and the
+    /// numbers first, then the functions, whose types they say. None where one
+    /// is refused.
     fn arguments_given(&mut self, id: usize, args: &[Written]) -> Option<Vec<Given>> {
         let ast = self.ast;
         let callee = self.type_funcs[id].name();
         let params = self.type_funcs[id].params.clone();
-        let mut types: Vec<Option<TyId>> = vec![None; args.len()];
+        let mut given: Vec<Option<Given>> = vec![None; args.len()];
         let mut wrong = false;
-        for (i, (&arg, param)) in args.iter().zip(&params).enumerate() {
+        for i in self.type_funcs[id].order.clone() {
+            let (param, arg) = (params[i], args[i]);
             let (name, at) = (self.type_funcs[id].param_name(i), arg.span(ast).start);
             let must = match (param, arg) {
                 (TypeParam::Func(_), Written::Value(_)) => continue,
                 (TypeParam::Func(_), _) => format!("must be the name of a function: {name} is a comptime function parameter"),
+                (TypeParam::Number(ty), Written::Value(e)) => {
+                    let place = format!("argument {} of '{callee}'", i + 1);
+                    let of = ForNumber { callee, param: name, place: &format!("argument {}", i + 1), prefix: &format!("{place}: ") };
+                    let named = self.params_named(id, &given);
+                    let number = self.number_written(of, e, |checker| checker.number_type(callee, ty, named, at));
+                    wrong |= number.is_none();
+                    given[i] = number.map(|number| self.given_inside(id, number));
+                    continue;
+                }
+                (TypeParam::Number(_), _) => {
+                    if let Written::Type(ty) = arg {
+                        if let TypeKind::Named(name) = &ast.ty(ty).kind {
+                            if self.names_nothing(&name.text) {
+                                let unknown = self.unknown_identifier(&name.text, at);
+                                self.error(at, unknown);
+                                wrong = true;
+                                continue;
+                            }
+                        }
+                    }
+                    format!("must be a compile-time constant: {name} is a comptime value parameter")
+                }
                 (_, Written::Value(_)) => format!("must be a type: {name} is a type parameter"),
                 _ => {
                     let ty = self.argument_type(arg, self.need_of_param(id, i));
                     wrong |= ty == TyId::ERROR;
-                    types[i] = Some(ty);
+                    given[i] = Some(Given::Type(ty));
                     continue;
                 }
             };
@@ -855,12 +910,12 @@ impl<'a> Checker<'a> {
         if wrong {
             return None;
         }
-        let mut funcs: Vec<Option<FuncId>> = vec![None; args.len()];
+        let found = given.clone();
         for (i, (&arg, param)) in args.iter().zip(&params).enumerate() {
             let (TypeParam::Func(ty), Written::Value(e)) = (param, arg) else { continue };
             let name = self.type_funcs[id].param_name(i);
             let func = self.function_written(callee, name, &format!("argument {}", i + 1), Some(e), ast.expr(e).span)?;
-            let named = self.params_named(id, &types);
+            let named = self.params_named(id, &found);
             let around = std::mem::replace(&mut self.given, named);
             let want = self.in_module(None, |checker| checker.resolve_type(*ty));
             self.given = around;
@@ -869,25 +924,42 @@ impl<'a> Checker<'a> {
             }
             let at = ast.expr(e).span.start;
             self.asks(LateCheck::Func { callee: callee.to_string(), param: name.to_string(), want, given: func }, at)?;
-            funcs[i] = Some(func);
+            given[i] = Some(Given::Func(func));
         }
         for (i, param) in params.iter().enumerate() {
-            let (TypeParam::Type(Some(class)), Some(ty)) = (param, types[i]) else { continue };
+            let (TypeParam::Type(Some(class)), Some(&Given::Type(ty))) = (param, given[i].as_ref()) else { continue };
             let (param, at) = (self.type_funcs[id].param_name(i).to_string(), args[i].span(ast).start);
             // (of a type that is being resolved it is asked once it is known)
             self.asks(LateCheck::Class { callee: callee.to_string(), param, class: *class, ty }, at)?;
         }
-        types.into_iter().zip(funcs).map(|(ty, func)| ty.map(Given::Type).or(func.map(Given::Func))).collect()
+        given.into_iter().collect()
     }
 
-    /// The type parameters of a generic type by what they are given.
-    fn params_named(&self, id: usize, types: &[Option<TyId>]) -> Vec<GivenName> {
+    /// The type and the number parameters of a generic type by what they are
+    /// given.
+    fn params_named(&self, id: usize, given: &[Option<Given>]) -> Vec<GivenName> {
         let generic = &self.type_funcs[id];
-        let named = types.iter().enumerate().filter_map(|(i, ty)| {
-            let at = generic.f.params[i].span.start;
-            ty.map(|ty| GivenName { name: generic.param_name(i).to_string(), at, given: Given::Type(ty) })
+        let named = given.iter().enumerate().filter_map(|(i, given)| {
+            let given = given.clone().filter(|given| !matches!(given, Given::Func(_)))?;
+            Some(GivenName { name: generic.param_name(i).to_string(), at: generic.f.params[i].span.start, given })
         });
         named.collect()
+    }
+
+    /// A number that a generic type is given in the check of a declaration. A
+    /// body that applies its own type to one computed from its own, `L(n % 8)`
+    /// in `L(n)`, comes to another amount each time, without end. There it may
+    /// be any number, which is one amount.
+    fn given_inside(&self, id: usize, number: Given) -> Given {
+        let Given::Number(Side::Open(amount), ty) = &number else { return number };
+        let all = &self.applied.all;
+        let top = self.applied.attempt.as_ref().map(|attempt| &all[attempt.app]);
+        let around = std::iter::successors(top, |of| of.from.map(|from| &all[from]));
+        let other = |given: &Given| matches!(given, Given::Number(Side::Open(own), _) if own != amount);
+        if around.filter(|of| of.of == id).any(|of| of.args.iter().any(other)) {
+            return Given::Number(Side::Open(self.type_funcs[id].any.clone()), *ty);
+        }
+        number
     }
 
     /// Whether an argument is what its parameter takes: where it is not, that
@@ -987,7 +1059,7 @@ impl<'a> Checker<'a> {
         let args = key.1.clone();
         let shown = args.iter().map(|arg| match *arg {
             Given::Type(ty) => self.show(ty),
-            Given::Func(id) => self.funcs[id.0 as usize].name.clone(),
+            _ => self.given_shown(arg),
         });
         let shown = format!("{}({})", self.type_funcs[of].name(), shown.collect::<Vec<_>>().join(", "));
         if shown.len() > MAX_SHOWN {
@@ -1010,7 +1082,6 @@ impl<'a> Checker<'a> {
             rec: None,
             said: Vec::new(),
             told: false,
-            sized: false,
         });
         self.applied.known.insert(key, number);
         Some(number)
@@ -1059,6 +1130,15 @@ impl<'a> Checker<'a> {
         self.applied.attempt.is_some()
     }
 
+    /// Whether the application being made is of a generic type that takes
+    /// types.
+    pub(super) fn application_takes_types(&self) -> bool {
+        self.applied.attempt.as_ref().is_some_and(|attempt| {
+            let of = &self.type_funcs[self.applied.all[attempt.app].of];
+            of.params.iter().any(|param| matches!(param, TypeParam::Type(_)))
+        })
+    }
+
     /// What stands in for an application inside itself.
     fn application_itself(&mut self, app: usize) -> TyId {
         let rec = self.program.types.rec(&self.applied.all[app].shown, app as u32 + 1);
@@ -1081,10 +1161,6 @@ impl<'a> Checker<'a> {
 
     /// Says what is wrong in an application, where it is first used.
     fn tell(&mut self, app: usize) {
-        let application = &mut self.applied.all[app];
-        if application.sized {
-            self.size_unknown();
-        }
         let application = &mut self.applied.all[app];
         if application.said.is_empty() || std::mem::replace(&mut application.told, true) {
             return;
@@ -1146,6 +1222,10 @@ impl<'a> Checker<'a> {
         }
         let waiting = (self.sized_checks.len(), self.applied.late.len());
         let mut over = None;
+        // Once one is refused, the whole is, and nothing else of it is made:
+        // `T(n * 2)` and `T(n * 2 + 1)` in `T(n)` would refuse as many as
+        // there are numbers
+        let mut cut = false;
         let mut todo = vec![first];
         while let Some(&top) = todo.last() {
             if matches!(self.applied.all[top].state, State::Done(_)) {
@@ -1162,29 +1242,17 @@ impl<'a> Checker<'a> {
             }
             let (said, told, late) = (self.diagnostics.len(), self.applied.told.len(), self.applied.late.len());
             let checks = (self.sized_checks.len(), self.sequence_checks.as_ref().map_or(0, Vec::len));
-            let sized = self.look.as_mut().and_then(|look| look.sized.take());
             let of = self.applied.all[top].of;
             self.applied.all[top].state = State::Busy;
             self.applied.attempt = Some(Attempt { app: top, missing: Vec::new(), failed: false });
-            let types: Vec<Option<TyId>> = self.applied.all[top]
-                .args
-                .iter()
-                .map(|arg| match *arg {
-                    Given::Type(ty) => Some(ty),
-                    Given::Func(_) => None,
-                })
-                .collect();
-            let named = self.params_named(of, &types);
+            let given: Vec<Option<Given>> = self.applied.all[top].args.iter().cloned().map(Some).collect();
+            let named = self.params_named(of, &given);
             let around = std::mem::replace(&mut self.given, named);
             let body = self.type_funcs[of].f.body;
             let ty = self.in_module(None, |checker| checker.resolve_type(body));
             self.given = around;
             let attempt = self.applied.attempt.take().expect("a body is being resolved");
-            let asked = match &mut self.look {
-                Some(look) => std::mem::replace(&mut look.sized, sized).is_some(),
-                None => false,
-            };
-            if !attempt.missing.is_empty() {
+            if !attempt.missing.is_empty() && !cut {
                 self.unsay(said, told, late);
                 self.sized_checks.truncate(checks.0);
                 if let Some(sequences) = &mut self.sequence_checks {
@@ -1200,7 +1268,6 @@ impl<'a> Checker<'a> {
                 continue;
             }
             todo.pop();
-            self.applied.all[top].sized = asked;
             self.label(top, said);
             // (what it was told of others is its own to say now: they say it
             // again where they are asked for by themselves)
@@ -1208,7 +1275,11 @@ impl<'a> Checker<'a> {
             for app in self.applied.told.split_off(told) {
                 self.applied.all[app].told = false;
             }
-            let failed = attempt.failed || ty == TyId::ERROR || own.iter().any(|d| d.severity == Severity::Error);
+            let failed =
+                attempt.failed || !attempt.missing.is_empty() || ty == TyId::ERROR || own.iter().any(|d| d.severity == Severity::Error);
+            if failed && !std::mem::replace(&mut cut, true) {
+                todo.retain(|&app| app == first || matches!(self.applied.all[app].state, State::Busy));
+            }
             let ty = if failed { TyId::ERROR } else { self.application_type(top, ty) };
             if self.types().parts(ty, false) > MAX_PARTS {
                 self.applied.all[top].state = State::Pending;
@@ -1272,7 +1343,7 @@ impl<'a> Checker<'a> {
             // (one brand for one list of arguments, however each is written)
             let plain = args.iter().map(|arg| match *arg {
                 Given::Type(ty) => self.show(self.types().plain(ty)),
-                Given::Func(id) => self.funcs[id.0 as usize].name.clone(),
+                _ => self.given_shown(arg),
             });
             let own = format!("{name}({})", plain.collect::<Vec<_>>().join(", "));
             ty = self.program.types.branded(&own, ty);

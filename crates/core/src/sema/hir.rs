@@ -6,12 +6,12 @@
 
 use std::collections::HashMap;
 
-use num_bigint::BigInt;
-
 use super::consts::{Const, LitSet};
+use super::count::Count;
 pub use super::flow::When;
 use super::types::{TyId, Types};
 use super::worked::{Promise, Worked};
+use super::writes::Part;
 use crate::span::Span;
 use crate::syntax::ast::BinOp;
 
@@ -503,7 +503,7 @@ impl Expr {
     pub fn known(&self) -> Option<(Const, bool)> {
         match &self.kind {
             ExprKind::Const(c) => Some((c.clone(), true)),
-            ExprKind::Size(n) => Some((Const::Int((*n).into()), true)),
+            ExprKind::Size(n) => Some((n.clone().into(), true)),
             ExprKind::Known { number, idle, .. } => Some((number.clone(), *idle)),
             // (the length of what is computed first; an address of data is
             // known as it stands, so nothing runs for its length)
@@ -558,28 +558,22 @@ impl Expr {
             // A range of constant bounds: its end minus its start, with
             // nothing to run where it is a range of data
             ExprKind::Range { of, start, end, len, .. } => {
-                let bound = |bound: &Option<Box<Expr>>, unwritten: Option<u32>| match bound {
-                    Some(bound) => match bound.number()? {
-                        Const::Int(n) => Some(n),
-                        _ => None,
-                    },
-                    None => unwritten.map(BigInt::from),
+                let bound = |bound: &Option<Box<Expr>>, unwritten: Option<Count>| match bound {
+                    Some(bound) => bound.number()?.count(),
+                    None => unwritten,
                 };
-                let (start, end) = (bound(start, Some(0))?, bound(end, *len)?);
-                (end >= start).then(|| (Const::Int(end - start), matches!(of.kind, ExprKind::Data(_))))
+                let (start, end) = (bound(start, Some(Count::from(0u32)))?, bound(end, len.clone())?);
+                start.at_most(&end).may().then(|| (end.less(start).into(), matches!(of.kind, ExprKind::Data(_))))
             }
             // Data that is a slice: the address of the data with its
             // number of elements
             ExprKind::Tuple { parts, literal: None, .. } if parts.len() == 2 && matches!(parts[0].kind, ExprKind::Data(_)) => {
                 parts[1].known()
             }
-            ExprKind::View { of, from, to } => match of.known_length()? {
-                (Const::Int(n), idle) => {
-                    let len = viewed_length(u32::try_from(n).ok()?, *from, *to)?;
-                    Some((Const::Int(len.into()), idle))
-                }
-                _ => None,
-            },
+            ExprKind::View { of, from, to } => {
+                let (len, idle) = of.known_length()?;
+                Some((viewed_length(&len.count()?, from, to)?.into(), idle))
+            }
             _ => None,
         }
     }
@@ -678,7 +672,7 @@ pub enum ExprKind {
     },
     /// `[v; N]`: the value written out N times, and whether it was written
     /// of an untyped constant (as `constants` of a `Tuple`)
-    Repeat(Box<Expr>, u32, bool),
+    Repeat(Box<Expr>, Count, bool),
     /// A part of a compound value: field or element `index` of it (`p.x`,
     /// `t.0`, `a[2]`)
     Part {
@@ -727,7 +721,7 @@ pub enum ExprKind {
     /// that is a variable or a part of one. Its number is known
     /// (`Expr::known`), and what is computed with it is left as it is
     /// written: `sizeof(T) + 1` is an addition.
-    Size(u32),
+    Size(Count),
     /// An operation on numbers that are known, one of them no plain
     /// constant (`sizeof(T) - 1`, `v.len * 2`, `sizeof(T) to f64`), or an
     /// integer made of a float that is computed from constants: the number
@@ -790,7 +784,7 @@ pub enum ExprKind {
     Element {
         of: Box<Expr>,
         index: Box<Expr>,
-        len: Option<u32>,
+        len: Option<Count>,
         size: u32,
         /// Whether the element is read, or its address taken
         loads: bool,
@@ -803,7 +797,7 @@ pub enum ExprKind {
         of: Box<Expr>,
         start: Option<Box<Expr>>,
         end: Option<Box<Expr>>,
-        len: Option<u32>,
+        len: Option<Count>,
         size: u32,
         /// Whether its bounds are tested where it runs: it is an optional
         /// then, and none where they do not fit, and it claims nothing.
@@ -848,8 +842,8 @@ pub enum ExprKind {
     /// and as many elements as fit in its bytes.
     View {
         of: Box<Expr>,
-        from: u32,
-        to: u32,
+        from: Count,
+        to: Count,
     },
     /// The address `offset` bytes on from `base`: `&p.x`
     Offset {
@@ -937,7 +931,7 @@ pub enum Blame {
     Host,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Conversion {
     /// Nothing is lost: implicit, or written `as` or `to`
     Widen,
@@ -1049,6 +1043,14 @@ pub struct Target {
     pub first: u32,
     /// How many are: all of them for the variable itself
     pub count: u32,
+    /// Of these it is some, and which each instance has otherwise (`Part`)
+    pub picked: bool,
+}
+
+impl Target {
+    pub fn part(&self) -> Part {
+        Part { first: self.first, count: self.count, picked: self.picked }
+    }
 }
 
 /// A part of a pattern, for the registers of the value it stands at.
@@ -1303,7 +1305,7 @@ pub fn literal_byte(types: &Types, value: &Expr) -> Option<u8> {
             }
             byte
         }
-        ExprKind::Repeat(element, n, _) if *n > 0 => literal_byte(types, element),
+        ExprKind::Repeat(element, n, _) if n.any().may() => literal_byte(types, element),
         ExprKind::Convert(_, inner) if compound => literal_byte(types, inner),
         ExprKind::Const(c) => {
             let size = types.laid(ty);
@@ -1346,8 +1348,8 @@ pub fn in_source_order(mut stmts: Vec<(u32, u32, u32)>) -> Vec<(u32, u32, u32)> 
 /// more than a length holds: a slice of zero-filled memory would have to
 /// reach past the end of all memory for it, and there the length wraps
 /// (`FuncLower::view_values`).
-pub fn viewed_length(len: u32, from: u32, to: u32) -> Option<u32> {
-    u32::try_from(u64::from(len) * u64::from(from) / u64::from(to)).ok()
+pub fn viewed_length(len: &Count, from: &Count, to: &Count) -> Option<Count> {
+    Some(len.times(from).over(to)).filter(|len| len.at_most(u32::MAX).may())
 }
 
 #[cfg(test)]

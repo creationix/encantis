@@ -40,13 +40,35 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use super::check::{Checker, Named, Symbol};
-use super::count::Count;
+use super::count::{Answer, Count};
 use super::flow::{Held, Value};
 use super::hints::Cause;
 use super::hir::{Builtin, LocalId, Place, Target};
 use super::sums::Sum;
 use super::types::{TyId, TyKind};
 use crate::syntax::ast::{self, BinOp, Body, Cond, DeclKind, ExprId, ExprKind, PatternElem, PatternKind, StmtId, StmtKind, UnOp};
+
+/// Registers of a variable, one after another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Part {
+    pub first: u32,
+    pub count: u32,
+    /// Of these it is some, and which they are each instance has otherwise:
+    /// `v[n]`, of a comptime parameter `n`
+    pub picked: bool,
+}
+
+impl Part {
+    /// A whole variable of so many.
+    pub fn whole(count: u32) -> Part {
+        Part { first: 0, count, picked: false }
+    }
+
+    /// Whether `count` registers from `first` on are among them.
+    fn holds(&self, first: u32, count: u32) -> bool {
+        self.first <= first && u64::from(first) + u64::from(count) <= u64::from(self.first) + u64::from(self.count)
+    }
+}
 
 /// What a part of a body may write.
 #[derive(Clone, Debug, Default)]
@@ -56,8 +78,8 @@ pub struct Written {
     /// seen, so a name is enough.)
     pub names: BTreeSet<String>,
     /// The registers of a variable that it assigns where its target is a
-    /// part of the variable: the first of them, and how many
-    pub parts: BTreeMap<String, BTreeSet<(u32, u32)>>,
+    /// part of the variable
+    pub parts: BTreeMap<String, BTreeSet<Part>>,
     /// Whether it may write memory: a store, or a call
     pub memory: bool,
 }
@@ -73,22 +95,28 @@ impl Written {
 
     /// Whether it was said to write `count` registers of a variable from
     /// `first` on.
-    fn says(&self, name: &str, first: u32, count: u32) -> bool {
-        self.names.contains(name) || self.parts.get(name).is_some_and(|parts| parts.iter().any(|&part| within(part, first, count)))
+    fn says(&self, name: &str, first: u32, count: u32) -> Answer {
+        let parts = self.parts.get(name).into_iter().flatten();
+        written(self.names.contains(name), parts, first, count)
     }
 
     /// The registers of a variable of `count` that it writes.
-    pub(super) fn registers(&self, name: &str, count: u32) -> Vec<(u32, u32)> {
+    pub(super) fn registers(&self, name: &str, count: u32) -> Vec<Part> {
         match self.parts.get(name) {
             Some(parts) if !self.names.contains(name) => parts.iter().copied().collect(),
-            _ => vec![(0, count)],
+            _ => vec![Part::whole(count)],
         }
     }
 }
 
-/// Whether `count` registers from `first` on are among those of a part.
-fn within((from, len): (u32, u32), first: u32, count: u32) -> bool {
-    from <= first && u64::from(first) + u64::from(count) <= u64::from(from) + u64::from(len)
+/// Whether registers are written where the variable is written whole, or
+/// these parts of it: `Some` where each that has them is one of which some
+/// are.
+fn written<'p>(whole: bool, parts: impl Iterator<Item = &'p Part>, first: u32, count: u32) -> Answer {
+    parts.filter(|part| part.holds(first, count)).fold(whole.into(), |found, part| match (found, part.picked) {
+        (Answer::Yes, _) | (_, false) => Answer::Yes,
+        _ => Answer::Some,
+    })
 }
 
 /// What the statements of a block write, by the last statement that
@@ -97,27 +125,27 @@ fn within((from, len): (u32, u32), first: u32, count: u32) -> bool {
 pub struct BlockWrites {
     last: HashMap<String, usize>,
     /// (the registers of a variable that are written as a part of it)
-    parts: HashMap<String, HashMap<(u32, u32), usize>>,
+    parts: HashMap<String, HashMap<Part, usize>>,
     memory: Option<usize>,
 }
 
 impl BlockWrites {
     /// The registers of a variable of `count` that a statement after the
     /// `at`th writes.
-    fn registers_after(&self, at: usize, name: &str, count: u32) -> Vec<(u32, u32)> {
+    fn registers_after(&self, at: usize, name: &str, count: u32) -> Vec<Part> {
         if self.last.get(name).is_some_and(|&last| last > at) {
-            return vec![(0, count)];
+            return vec![Part::whole(count)];
         }
         let Some(parts) = self.parts.get(name) else { return Vec::new() };
-        let mut out: Vec<(u32, u32)> = parts.iter().filter(|(_, &last)| last > at).map(|(&part, _)| part).collect();
+        let mut out: Vec<Part> = parts.iter().filter(|(_, &last)| last > at).map(|(&part, _)| part).collect();
         out.sort_unstable();
         out
     }
 
     /// Whether a statement after the `at`th writes a register of a variable.
-    fn touches_after(&self, at: usize, name: &str, register: u32) -> bool {
-        self.last.get(name).is_some_and(|&last| last > at)
-            || self.parts.get(name).is_some_and(|parts| parts.iter().any(|(&part, &last)| last > at && within(part, register, 1)))
+    fn touches_after(&self, at: usize, name: &str, register: u32) -> Answer {
+        let parts = self.parts.get(name).into_iter().flatten().filter(|(_, &last)| last > at).map(|(part, _)| part);
+        written(self.last.get(name).is_some_and(|&last| last > at), parts, register, 1)
     }
 
     /// Whether a statement after the `at`th may write memory.
@@ -137,14 +165,14 @@ pub struct BlockAt<'a> {
     nested: bool,
 }
 
-/// Registers of variables, in runs: the first and how many.
+/// Registers of variables.
 #[derive(Debug, Default)]
-struct Runs(BTreeMap<LocalId, Vec<(u32, u32)>>);
+struct Runs(BTreeMap<LocalId, Vec<Part>>);
 
 impl Runs {
     /// Whether `count` registers of a variable from `first` on are among them.
     fn has(&self, local: LocalId, first: u32, count: u32) -> bool {
-        self.0.get(&local).is_some_and(|runs| runs.iter().any(|&run| within(run, first, count)))
+        self.0.get(&local).is_some_and(|runs| runs.iter().any(|run| run.holds(first, count)))
     }
 }
 
@@ -210,12 +238,13 @@ pub struct Run {
 }
 
 /// A step of an assignment's target, from its root on.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Step<'a> {
     /// `.name`, `.0`
     Field(&'a str),
-    /// `[i]`, `[a..b]`: with the index, where it is written as a number
-    Element(Option<u64>),
+    /// `[i]`, `[a..b]`: with the index, where it is written as a number or
+    /// is a comptime parameter
+    Element(Option<Count>),
     /// `.u32`
     View,
 }
@@ -239,7 +268,7 @@ pub struct Later {
 
 impl Later {
     /// Whether they write a register of a variable.
-    fn touches(&self, name: &str, register: u32) -> bool {
+    fn touches(&self, name: &str, register: u32) -> Answer {
         self.writes.touches_after(self.at, name, register)
     }
 
@@ -824,7 +853,7 @@ impl<'c, 'a> Scan<'c, 'a> {
                     let held = checker.captured_type(&name.text);
                     let (reached, part) = match held {
                         _ if steps.is_empty() => (Reached::Variable, None),
-                        Some(ty) => checker.target_reaches(ty, steps.iter().rev().copied()),
+                        Some(ty) => checker.target_reaches(ty, steps.iter().rev().cloned()),
                         None => (Reached::Either, None),
                     };
                     if let Some(out) = self.out_at(after) {
@@ -853,10 +882,12 @@ impl<'c, 'a> Scan<'c, 'a> {
         computed
     }
 
-    /// The number an index or a count is written as.
-    fn written_number(&self, e: ExprId) -> Option<u64> {
+    /// The number an index or a count is written as, by its digits or by the
+    /// name of a comptime parameter.
+    fn written_number(&self, e: ExprId) -> Option<Count> {
         match &self.checker.ast.expr(self.checker.ungrouped(e)).kind {
-            ExprKind::Int { negative: false, radix, digits } => u64::from_str_radix(digits, *radix).ok(),
+            ExprKind::Int { negative: false, radix, digits } => u64::from_str_radix(digits, *radix).ok().map(Count::from),
+            ExprKind::Ident(name) => self.checker.given_number(&name.text)?.count(),
             _ => None,
         }
     }
@@ -908,7 +939,7 @@ impl<'c, 'a> Scan<'c, 'a> {
                 let head = self.opens();
                 let start = self.expr(*value, head | after);
                 let start = self.closes(head, start);
-                let runs = self.written_number(*count).is_some_and(|count| count > 0);
+                let runs = self.written_number(*count).is_some_and(|count| count.any().may());
                 self.expr(*count, if runs { start } else { start | after })
             }
             ExprKind::Binary { .. } => {
@@ -1061,7 +1092,7 @@ impl<'a> Checker<'a> {
     /// write of a variable or a global by a statement is one of these.
     pub(super) fn sets(&mut self, target: &Target) {
         match target.root {
-            Place::Local(local) => self.write(local, target.first, target.count),
+            Place::Local(local) => self.write(local, target.part()),
             Place::Global(global) => {
                 self.globals_written();
                 self.hints.global_written(global);
@@ -1135,8 +1166,8 @@ impl<'a> Checker<'a> {
 
     fn renew_runs(&mut self, runs: &Runs) {
         for (&local, runs) in &runs.0 {
-            for &(first, count) in runs {
-                self.renew(local, first, count);
+            for &part in runs {
+                self.renew_part(local, part);
             }
         }
     }
@@ -1164,6 +1195,16 @@ impl<'a> Checker<'a> {
         self.globals_written();
         let held = self.state.as_ref().filter(|state| state.reached()).map(|state| state.facts.held())?;
         Some(Start { locals: self.locals.len() as u32, held, renewed, memory: written.memory })
+    }
+
+    /// Code that runs again has run here, or has not, as each instance has it.
+    pub(super) fn may_have_run(&mut self, start: &Option<Start>) {
+        let Some(start) = start else { return };
+        for (&local, parts) in &start.renewed.0 {
+            for part in parts {
+                self.holds_either(local, part.first, part.count);
+            }
+        }
     }
 
     /// Control goes back from here to where code that runs again starts:
@@ -1199,7 +1240,7 @@ impl<'a> Checker<'a> {
                 run.locals,
                 |checker, local, index| {
                     let name = &checker.locals[local.0 as usize].name;
-                    run.later.as_ref().is_none_or(|later| later.touches(name, index))
+                    run.later.as_ref().is_none_or(|later| later.touches(name, index).may())
                 },
                 |_| run.later.as_ref().is_none_or(|later| later.memory()),
             );
@@ -1246,7 +1287,7 @@ impl<'a> Checker<'a> {
             frozen.wrote.push((local, first, count));
         }
         let Some(capturing) = &self.capturing else { return };
-        let own = |name: &str| capturing.own.says(name, first, count);
+        let own = |name: &str| capturing.own.says(name, first, count).may();
         if self.cx.captures.iter().any(|c| c.local == local) && !own(&self.locals[local.0 as usize].name) {
             self.unexpected();
         }
@@ -1260,8 +1301,8 @@ impl<'a> Checker<'a> {
         for (local, runs) in self.runs_of(&own).0 {
             // (its own variables are the call's own)
             if self.cx.captures.iter().any(|c| c.local == local) {
-                for (first, count) in runs {
-                    self.write(local, first, count);
+                for part in runs {
+                    self.write(local, part);
                 }
             }
         }
@@ -1316,8 +1357,9 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether an expression is literals alone: numbers, strings, tuples
-    /// and arrays of them, a type written after one, a unary minus, and
-    /// the name of a `def` whose value is such (`standing`).
+    /// and arrays of them, a type written after one, a unary minus, the name
+    /// of a `def` whose value is such (`standing`), and that of a comptime
+    /// number parameter.
     fn written_out(&self, id: ExprId, depth: u32) -> bool {
         let ast = self.ast;
         if depth > 64 {
@@ -1332,6 +1374,7 @@ impl<'a> Checker<'a> {
             | ExprKind::Bool(_)
             | ExprKind::None
             | ExprKind::Unit => true,
+            ExprKind::Ident(name) => self.scoped(&name.text).is_none() && self.given_number(&name.text).is_some(),
             ExprKind::Annotation { expr, .. } => self.written_out(*expr, depth),
             ExprKind::Unary { op: UnOp::Neg, operand } => self.written_out(*operand, depth),
             ExprKind::Tuple(args) => args.iter().all(|arg| arg.value.is_some_and(|value| self.written_out(value, depth))),
@@ -1364,12 +1407,17 @@ impl<'a> Checker<'a> {
         let mut kept = Vec::new();
         for index in 0..count {
             let Some(register) = outer.registers.of(theirs, index) else { continue };
-            if own.says(name, index, 1) || later.touches(name, index) {
-                continue;
-            }
             let held = state.facts.value(register);
-            kept.push(((theirs, index), held));
-            starts.push((index, outer.sums.sum_of(held), outer.sums.given(held)));
+            let (sum, open) = (outer.sums.sum_of(held), outer.sums.open(&Sum::value(held)));
+            match (own.says(name, index, 1), later.touches(name, index)) {
+                (Answer::Yes, _) | (_, Answer::Yes) => {}
+                (Answer::No, Answer::No) => {
+                    kept.push(((theirs, index), held));
+                    starts.push((index, Some(sum), outer.sums.given(held).cloned(), open));
+                }
+                // (it is what it was, or another)
+                _ => starts.push((index, None, None, true)),
+            }
         }
         // (what is taken is held to at each call: `calls_nested`)
         if let Some(capturing) = &mut self.capturing {
@@ -1377,12 +1425,15 @@ impl<'a> Checker<'a> {
         }
         // (the value it has where the nested function starts is one that
         // the variable had at a call, on every path)
-        for (index, sum, number) in starts {
+        for (index, sum, number, open) in starts {
             let Some(register) = self.register(local, index) else { continue };
-            if let Some(n) = number {
-                self.sums.is_number(register, n);
+            if open {
+                self.sums.is_open(register);
             }
-            if let Some(capturing) = &mut self.capturing {
+            if let Some(n) = number {
+                self.holds_number(register, n);
+            }
+            if let (Some(capturing), Some(sum)) = (&mut self.capturing, sum) {
                 capturing.starts.insert(register, sum);
             }
         }
@@ -1460,13 +1511,13 @@ impl<'a> Checker<'a> {
         // (the registers of it that the rest of the block writes)
         let written = match &frozen.later {
             Some(later) => later.writes.registers_after(later.at, &variable.name, count),
-            None => vec![(0, count)],
+            None => vec![Part::whole(count)],
         };
         // (no statement of the function writes it here: no error puts
         // what it finds down to one)
         let cause = std::mem::replace(&mut self.cause, Cause::Nothing);
-        for (first, count) in written {
-            self.renew(local, first, count);
+        for part in written {
+            self.renew_part(local, part);
         }
         self.cause = cause;
     }
@@ -1478,14 +1529,14 @@ impl<'a> Checker<'a> {
     /// registers of the variable, which: the first and how many. An
     /// element whose index is not written as a number is any element, so
     /// all of the array's registers.
-    fn target_reaches<'s>(&self, mut ty: TyId, steps: impl Iterator<Item = Step<'s>>) -> (Reached, Option<(u32, u32)>) {
+    fn target_reaches<'s>(&self, mut ty: TyId, steps: impl Iterator<Item = Step<'s>>) -> (Reached, Option<Part>) {
         let types = self.types();
         // (a variable of more registers than a function has is refused,
         // and nothing of it is counted: all of it)
         let counted = types.count(ty) <= super::size::MAX_FUNCTION_REGISTERS;
         let mut steps = steps.peekable();
         let mut first: u32 = 0;
-        let mut any: Option<(u32, u32)> = None;
+        let mut any: Option<Part> = None;
         while let Some(step) = steps.next() {
             match types.held(ty) {
                 // (a part of what an address points to)
@@ -1495,7 +1546,7 @@ impl<'a> Checker<'a> {
                 TyKind::Slice { .. } => {
                     return match step {
                         Step::Field(name @ ("len" | "ptr")) if steps.peek().is_none() => {
-                            let part = any.unwrap_or((first + u32::from(name == "len"), 1));
+                            let part = any.unwrap_or(Part { first: first + u32::from(name == "len"), count: 1, picked: false });
                             (Reached::Variable, counted.then_some(part))
                         }
                         Step::Field("ptr") | Step::Element(_) | Step::View => (Reached::Memory, None),
@@ -1517,9 +1568,9 @@ impl<'a> Checker<'a> {
                 TyKind::Array { elem, len } => match step {
                     Step::Element(at) => {
                         let each = types.count(*elem);
-                        match at {
-                            Some(at) if counted && len.known().is_some_and(|len| at < len) => first += (at * each) as u32,
-                            _ => any = any.or(Some((first, types.count(ty) as u32))),
+                        match at.as_ref().map(Count::known) {
+                            Some(Some(at)) if counted && len.known().is_some_and(|len| at < len) => first += (at * each) as u32,
+                            at => any = any.or(Some(Part { first, count: types.count(ty) as u32, picked: matches!(at, Some(None)) })),
                         }
                         ty = *elem;
                     }
@@ -1528,7 +1579,7 @@ impl<'a> Checker<'a> {
                 _ => return (Reached::Either, None),
             }
         }
-        let part = any.unwrap_or((first, types.count(ty) as u32));
+        let part = any.unwrap_or(Part { first, count: types.count(ty) as u32, picked: false });
         (Reached::Variable, counted.then_some(part))
     }
 }

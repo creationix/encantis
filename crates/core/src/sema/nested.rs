@@ -17,7 +17,7 @@ use super::hints::{Cause, Hints};
 use super::hir::{self, FuncId, LocalId, Stmt};
 use super::sums::Sums;
 use super::types::TyId;
-use super::writes::{BlockAt, Capturing, Frozen, Setting};
+use super::writes::{BlockAt, Capturing, Frozen, Part, Setting};
 use crate::diag::Diagnostic;
 use crate::span::Span;
 use crate::syntax::ast::{
@@ -475,7 +475,7 @@ impl<'a> Checker<'a> {
         let (writes, kept) = (callee.writes.clone(), callee.kept.clone());
         let registers = |name: &str, count: u32| match &writes {
             Some(writes) => writes.registers(name, count),
-            None => vec![(0, count)],
+            None => vec![Part::whole(count)],
         };
         // Called in the function that declares it, the variables are that
         // one's own; in a function declared beside it, that one's captures
@@ -486,8 +486,8 @@ impl<'a> Checker<'a> {
             for (theirs, written) in captures {
                 if written {
                     let count = self.types().count(self.locals[theirs.0 as usize].ty) as u32;
-                    for (first, count) in registers(&self.locals[theirs.0 as usize].name, count) {
-                        self.write(theirs, first, count);
+                    for part in registers(&self.locals[theirs.0 as usize].name, count) {
+                        self.write(theirs, part);
                     }
                 }
             }
@@ -503,8 +503,8 @@ impl<'a> Checker<'a> {
                 self.gives_back(local);
                 // (what it held, it holds no more)
                 let count = self.types().count(self.locals[local.0 as usize].ty) as u32;
-                for (first, count) in registers(&self.locals[local.0 as usize].name, count) {
-                    self.write(local, first, count);
+                for part in registers(&self.locals[local.0 as usize].name, count) {
+                    self.write(local, part);
                 }
             }
         }
@@ -592,6 +592,7 @@ impl<'a> Checker<'a> {
         }
         let at = self.by_name.get(name).map(|&i| self.symbols[i].2);
         match self.lookup_symbol(name)? {
+            super::check::Symbol::Number => Some(("a comptime value parameter", self.given_at(name))),
             super::check::Symbol::Global(_) => Some(("a global", at)),
             super::check::Symbol::Def(_) => Some(("a def", at)),
             super::check::Symbol::Func(_) | super::check::Symbol::Generic(_) => Some(("a function of the module", at)),

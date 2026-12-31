@@ -95,7 +95,7 @@ fn a_range_is_held_to_its_order_and_the_length() {
         // (and with no comparison before it)
         program.funcs[0].body.remove(0);
         match &mut returned(program).kind {
-            ExprKind::Range { len, .. } => *len = Some(5),
+            ExprKind::Range { len, .. } => *len = Some(5u32.into()),
             other => panic!("no range: {other:?}"),
         }
     };
@@ -197,7 +197,7 @@ fn a_view_is_held_to_the_bytes_it_is_of() {
     assert!(run(source, |_| {}).is_empty());
     let sized = |size: u32| {
         move |program: &mut Program| match &mut returned(program).kind {
-            ExprKind::View { to, .. } => *to = size,
+            ExprKind::View { to, .. } => *to = size.into(),
             other => panic!("no view: {other:?}"),
         }
     };

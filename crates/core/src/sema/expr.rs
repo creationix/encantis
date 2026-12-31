@@ -16,6 +16,7 @@
 use num_bigint::BigInt;
 use num_traits::{FromPrimitive, One, Signed, ToPrimitive, Zero};
 
+use super::amount::{Amount, Ends, Step};
 use super::check::{Assigned, Checker, Symbol, Take};
 use super::consts::{self, Const, Float, LitSet, Refused, MAX_VALUES};
 use super::count::Count;
@@ -197,7 +198,7 @@ impl<'a> Checker<'a> {
         let align = self.types().align(of).max(1);
         let start = BigInt::from(crate::data::DATA_START.div_ceil(align) * align);
         let ptr = Expr { kind: ExprKind::Const(Const::Int(start)), ty: is(many), span };
-        self.slice_of(ptr, Count::Known(0), want, span)
+        self.slice_of(ptr, Count::from(0u32), want, span)
     }
 
     /// A string of one character, or of one byte, given to an integer: it
@@ -500,10 +501,9 @@ impl<'a> Checker<'a> {
                 // A constant of an unsigned type is its number: it is given
                 // to every integer type that holds it (a typed one is a
                 // value of no brand but its own: reference 2.13)
-                if let (false, Some((Const::Int(n), _)), Some(_), Some((least, most))) =
-                    (branded, value.known(), self.width(have), self.types().int_range(want))
-                {
-                    if BigInt::from(least) <= n && n <= BigInt::from(most) {
+                let number = value.known().and_then(|(number, _)| number.side());
+                if let (false, Some(number), Some(_), true) = (branded, number, self.width(have), self.types().is_int(want)) {
+                    if self.types().takes(want, &number).may() {
                         // (every value it can be is a value of the type:
                         // nothing is lost, and nothing is masked)
                         let base = self.program.types.base(want);
@@ -512,6 +512,7 @@ impl<'a> Checker<'a> {
                         return value;
                     }
                     let (from, to) = (self.show(have), self.show(want));
+                    let n = Const::from(number).text();
                     self.error(span.start, format!("{prefix}cannot assign {from} to {to}: {n} does not fit"));
                     return Expr::error(span);
                 }
@@ -546,7 +547,7 @@ impl<'a> Checker<'a> {
                     // none, where a comparison or a `let` nearly gave one)
                     match (self.types().bound(want), self.types().int(have).is_some() && self.types().bound(have).is_none()) {
                         (Some(needed), true) if !branded => {
-                            let why = self.range_hint(&value, needed);
+                            let why = self.range_hint(&value, needed.clone());
                             self.error(span.start, format!("{message}{why}"));
                             self.range_ended(&value, needed);
                         }
@@ -1076,6 +1077,7 @@ impl<'a> Checker<'a> {
             (true, Some(Symbol::Def(id))) => {
                 self.def_exprs.get(id).is_some_and(|&value| self.written_literal_at(self.ast.expr(value).span))
             }
+            (true, Some(Symbol::Number)) => true,
             _ => false,
         }
     }
@@ -1108,6 +1110,12 @@ impl<'a> Checker<'a> {
         let (from, to) = (number(from), number(to));
         let single = |ty: TyId| matches!(types.kind(ty), TyKind::F32);
         match (how, c) {
+            // (a cast to a range is tested where it is written)
+            (Conversion::Convert | Conversion::Within, Const::Open(_)) if types.bound(to).is_some() => None,
+            // (what a type is given it holds)
+            (Conversion::Widen, Const::Open(n)) if types.is_int(to) => Some(Const::Open(n.fitting(&types.ends(to)))),
+            (Conversion::Widen, Const::Open(_)) => Some(c.clone()),
+            (_, Const::Open(_)) => Some(Const::stepped(Step::Cast(how, to), c, None)),
             (Conversion::Widen | Conversion::Convert, Const::Int(v)) if types.is_int(to) => {
                 let (bits, signed) = types.int(to)?;
                 // (what is widened to a range is in it, and a cast to one is
@@ -1248,21 +1256,26 @@ impl<'a> Checker<'a> {
         let first = &numbers[0].0;
         let second = numbers.get(1).map(|(number, _)| number);
         let mut picks = false;
+        // (what is computed from a number that each instance has otherwise
+        // is another of those, where an instance computes it here)
+        let open = numbers.iter().any(|(number, _)| number.is_open());
+        let stepped = |step: Step| open.then(|| Ok(Const::stepped(step, first, second)));
         // The number, or the exact one that does not fit and the operator
         let folded: Option<Result<Const, (BigInt, &str)>> = match &value.kind {
             ExprKind::Neg(_) => match first {
                 Const::Int(v) => Some(self.int_result(-v, ty, "-")),
                 // (a float's negation is exact: its sign alone changes)
                 Const::Float(f) => Some(Ok(Const::Float(negated(f)))),
+                Const::Open(_) => stepped(Step::Neg),
                 Const::Bool(_) => None,
             },
             ExprKind::Complement(_) => match (first, types.int(ty)) {
                 (Const::Int(v), Some((bits, signed))) => Some(Ok(Const::Int(wrap(&(-v - BigInt::one()), bits, signed)))),
-                _ => None,
+                _ => stepped(Step::Complement),
             },
             ExprKind::ShrExact(..) => match (first, second) {
                 (Const::Int(x), Some(Const::Int(y))) => consts::int_op(BinOp::Shr, x, y).ok().map(|v| self.int_result(v, ty, ">>")),
-                _ => None,
+                _ => stepped(Step::Op(BinOp::Shr)),
             },
             ExprKind::Binary(op, ..) => match (first, second) {
                 // Two bools are one, as two integers are; what compares
@@ -1279,6 +1292,8 @@ impl<'a> Checker<'a> {
                     BinOp::Rotl | BinOp::Rotr => None,
                     _ => consts::int_op(*op, x, y).ok().map(|v| self.int_result(v, ty, op.text())),
                 },
+                (_, Some(Const::Int(y))) if y.is_zero() && matches!(op, BinOp::Div | BinOp::Rem) => None,
+                _ if types.is_int(ty) && !matches!(op, BinOp::Rotl | BinOp::Rotr) => stepped(Step::Op(*op)),
                 // Float arithmetic rounds as it does when the program runs,
                 // and is left to: only `constant_value` computes it
                 _ => None,
@@ -1293,7 +1308,7 @@ impl<'a> Checker<'a> {
                     (Const::Float(x), Some(Const::Float(y))) => {
                         Some(Ok(Const::Float(Float::computed(consts::float_min_max(*builtin == Builtin::Min, x.value, y.value)))))
                     }
-                    _ => None,
+                    _ => stepped(if *builtin == Builtin::Min { Step::Min } else { Step::Max }),
                 }
             }
             ExprKind::Builtin(Builtin::Abs, _) => {
@@ -1301,6 +1316,7 @@ impl<'a> Checker<'a> {
                 match first {
                     Const::Int(x) => Some(self.int_result(x.abs(), ty, "abs")),
                     Const::Float(x) => Some(Ok(Const::Float(Float::exact(x.value.abs())))),
+                    Const::Open(_) => stepped(Step::Abs),
                     Const::Bool(_) => None,
                 }
             }
@@ -1308,7 +1324,7 @@ impl<'a> Checker<'a> {
                 picks = true;
                 match (first, second) {
                     (Const::Float(x), Some(Const::Float(y))) => Some(Ok(Const::Float(Float::exact(x.value.copysign(y.value))))),
-                    _ => None,
+                    _ => open.then(|| Ok(Const::Open(Amount::other()))),
                 }
             }
             _ => None,
@@ -1321,6 +1337,14 @@ impl<'a> Checker<'a> {
             None => true,
             Some(Ok(_)) if any && !idle => true,
             Some(Ok(c)) => {
+                let c = match if open { self.fitting(c, ty) } else { Ok(c) } {
+                    Ok(c) => c,
+                    Err(is) => {
+                        let shown = self.show(ty);
+                        self.error(value.span.start, format!("this is {is} for every number it can be given, which does not fit {shown}"));
+                        return false;
+                    }
+                };
                 if plain || (picks && idle && (any || !placed)) {
                     value.kind = ExprKind::Const(c);
                 } else {
@@ -1331,26 +1355,76 @@ impl<'a> Checker<'a> {
                 true
             }
             Some(Err((number, op))) => {
-                self.does_not_fit(value.span.start, number, op, ty, idle);
+                let wrapping = if idle { self.wrapping(value, &number, op, ty) } else { String::new() };
+                let shown = self.show(ty);
+                self.error(value.span.start, format!("{number} does not fit {shown}: a constant does not wrap{wrapping}"));
                 false
             }
         }
     }
 
-    /// An exact number that is no value of the type of its step. `idle`:
-    /// nothing runs for it, so the constant that wraps can be written, but
-    /// not where the type is another in the next instance.
-    fn does_not_fit(&mut self, at: u32, number: BigInt, op: &str, ty: TyId, idle: bool) {
+    /// A number that each instance has otherwise, as one of the type of its
+    /// step: only the numbers that fit it are any instance's. Where none
+    /// does, how far each is.
+    fn fitting(&self, number: Const, ty: TyId) -> Result<Const, String> {
+        let holds = self.types().ends(ty);
+        let ends = match &number {
+            Const::Int(n) => Ends::from(n.clone()),
+            Const::Open(n) if self.types().is_int(ty) => n.ends(),
+            _ => return Ok(number),
+        };
+        match (ends.outside(&holds), number) {
+            (Some(is), _) => Err(is),
+            (None, Const::Open(n)) => Ok(Const::Open(n.fitting(&holds))),
+            (None, number) => Ok(number),
+        }
+    }
+
+    /// How a constant that is meant to wrap is written, where its step gives
+    /// a number that is none of its type: as the number it wraps to, or in a
+    /// generic, where each instance has another, as what computes it in every
+    /// one. Nothing where the type may be another there too, where no type is
+    /// wide enough, and for the least of a signed type divided by -1.
+    fn wrapping(&self, step: &Expr, number: &BigInt, op: &str, ty: TyId) -> String {
         let shown = self.show(ty);
         let (bits, signed) = self.types().int(ty).unwrap_or((32, true));
-        let held = wrap(&number, bits, signed);
-        let wrapping = match op {
-            _ if !idle || self.instance_checked().is_some() || self.making_application() => String::new(),
-            "/" => String::new(),
-            "<<" if !signed => format!(". To drop the bits past it, write 0x{held:x}:{shown}"),
-            _ => format!(". To wrap, write {held}:{shown}"),
+        let generic = match self.instance_checked() {
+            _ if self.making_application() => Some(self.application_takes_types()),
+            instance => instance.map(|instance| self.instance_takes_types(instance)),
         };
-        self.error(at, format!("{number} does not fit {shown}: a constant does not wrap{wrapping}"));
+        let shift = match &step.kind {
+            ExprKind::Binary(BinOp::Shl, value, by) => Some([value, by].map(|side| {
+                let text = side.span.text(self.source);
+                let word = text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.'));
+                if word {
+                    text.to_string()
+                } else {
+                    format!("({text})")
+                }
+            })),
+            _ => None,
+        };
+        match (generic, shift) {
+            _ if op == "/" => String::new(),
+            (None, Some(_)) if !signed => format!(". To drop the bits past it, write 0x{:x}:{shown}", wrap(number, bits, signed)),
+            (None, _) => format!(". To wrap, write {}:{shown}", wrap(number, bits, signed)),
+            (Some(true), _) => String::new(),
+            (Some(false), Some([value, by])) => {
+                let kept = |value: &str| format!("({value} & (~0:u{bits} >> {by})) << {by}");
+                let kept = if signed { format!("({}) as {shown}", kept(&format!("({value} as u{bits})"))) } else { kept(&value) };
+                format!(". To drop the bits past it, write {kept}")
+            }
+            (Some(false), None) => {
+                let up = !signed && op != "-";
+                let wide = match bits {
+                    0..=32 if up => "u64",
+                    0..=32 => "i64",
+                    64 if up => "u128",
+                    _ => return String::new(),
+                };
+                format!(". To wrap, compute it in {wide} and write to {shown} after it")
+            }
+        }
     }
 
     /// An exact result as a constant of a type, or the number that does not fit.
@@ -1413,7 +1487,7 @@ impl<'a> Checker<'a> {
             Some(Const::Int(n)) => (consts::low_bits(&n) as u32 == 0).then(|| n == BigInt::from(0)),
             Some(Const::Bool(b)) => (!b).then_some(true),
             Some(Const::Float(f)) => (f.value.trunc() == 0.0).then(|| f.value == 0.0 && f.value.is_sign_positive()),
-            None => None,
+            Some(Const::Open(_)) | None => None,
         };
         if let Some(exact) = zero {
             self.zeros.insert(id.0, exact);
@@ -1848,7 +1922,8 @@ impl<'a> Checker<'a> {
         }
         // In a signature, a parameter of it has no value to read: what
         // names one is no constant, which the type that reads it says
-        if self.signature_param(&name.text).is_some() {
+        // (but for a comptime one, which is what it is given)
+        if self.given_number(&name.text).is_none() && self.signature_param(&name.text).is_some() {
             self.unsaid = true;
             return Expr::error(span);
         }
@@ -1909,6 +1984,7 @@ impl<'a> Checker<'a> {
                     None => Expr::error(span),
                 }
             }
+            Some(Symbol::Number) => self.number_named(&name.text, span).unwrap_or_else(|| Expr::error(span)),
             Some(Symbol::Func(_)) => {
                 let message = match self.given_func(&name.text) {
                     None => {
@@ -2070,7 +2146,7 @@ impl<'a> Checker<'a> {
             }
         }
         // (and what a generic is given has a name as its other parameters do)
-        let locals = locals.into_iter().chain(self.given_functions());
+        let locals = locals.into_iter().chain(self.given_values());
         // (a constant sees what is declared above it, a function too, and
         // the value of a data the data that has one)
         let seen = |symbol: &Symbol, declared: u32| match symbol {
@@ -2301,21 +2377,34 @@ impl<'a> Checker<'a> {
     /// of the type that is shifted, where that is known: a constant, or a
     /// length that something runs for. Says so.
     pub(super) fn count_problem(&mut self, count: &Expr, of: Option<TyId>, at: u32) -> bool {
-        let counts: Vec<BigInt> = match (&count.ty, count.known()) {
-            (Ty::Lit(LitSet::Ints(counts)), _) => counts.clone(),
-            (_, Some((Const::Int(count), _))) => vec![count],
-            _ => Vec::new(),
-        };
         let bits = of.and_then(|ty| self.types().int(ty)).map(|(bits, _)| bits);
-        let Some(count) = counts.iter().find(|c| c.is_negative() || bits.is_some_and(|bits| **c >= BigInt::from(bits))) else {
-            return false;
-        };
-        let message = match (count.is_negative(), of, bits) {
+        let Some((count, negative)) = self.count_outside(count, bits, bits) else { return false };
+        let message = match (negative, of, bits) {
             (false, Some(ty), Some(bits)) => format!("shift count {count} is not below the width of {}, {bits} bits", self.show(ty)),
             _ => format!("shift count {count} is negative"),
         };
         self.error(at, message);
         true
+    }
+
+    /// A count known here that is negative, or not below a number of bits:
+    /// as an error says it, and whether it is negative. Where each instance
+    /// has another, one that none has right, for the most bits that may be
+    /// shifted.
+    pub(super) fn count_outside(&self, count: &Expr, bits: Option<u16>, most: Option<u16>) -> Option<(String, bool)> {
+        let counts: Vec<BigInt> = match (&count.ty, count.known()) {
+            (Ty::Lit(LitSet::Ints(counts)), _) => counts.clone(),
+            (_, Some((Const::Int(count), _))) => vec![count],
+            (_, Some((Const::Open(count), _))) => {
+                let ends = count.ends();
+                let is = ends.outside(&Ends { least: Some(BigInt::zero()), most: most.map(|bits| BigInt::from(bits - 1)) })?;
+                let negative = ends.most.is_some_and(|most| most.is_negative());
+                return Some((format!("is {is} for every number it can be given, which"), negative));
+            }
+            _ => Vec::new(),
+        };
+        let past = |count: &&BigInt| count.is_negative() || bits.is_some_and(|bits| **count >= BigInt::from(bits));
+        counts.iter().find(past).map(|count| (count.to_string(), count.is_negative()))
     }
 
     /// An operator on two operands. One of them that is a refused meeting
@@ -2941,7 +3030,7 @@ impl<'a> Checker<'a> {
                 Some((Const::Int(n), _)) => consts::low_bits(&n) as u32 == 0,
                 Some((Const::Bool(b), _)) => !b,
                 Some((Const::Float(f), _)) => f.value.trunc() == 0.0,
-                None => false,
+                Some((Const::Open(_), _)) | None => false,
             };
         let nulled = |checker: &mut Self| {
             // (an operand too long to show is not named)
@@ -3205,7 +3294,7 @@ impl<'a> Checker<'a> {
                 Some(builtin) if positional => self.builtin(builtin, None, args, span),
                 _ => self.call_of_value(name, args, span),
             },
-            Some(Symbol::Def(_)) => self.call_of_value(name, args, span),
+            Some(Symbol::Def(_) | Symbol::Number) => self.call_of_value(name, args, span),
             None if is_primitive(&name.text) => {
                 self.error(
                     span.start,
@@ -3734,14 +3823,14 @@ impl<'a> Checker<'a> {
         let mut least: Option<Count> = None;
         for value in &values {
             let bound = match (&value.ty, value.known()) {
-                (_, Some((Const::Int(n), _))) if !n.is_negative() => (n + BigInt::one()).to_u64().map(Count::Known),
+                (_, Some((number, _))) if number.count().is_some() => number.count().map(|n| n.plus(1u32)),
                 (Ty::Is(ty), _) => self.types().bound(*ty),
                 (Ty::Lit(LitSet::Ints(all)), _) => {
-                    all.iter().max().filter(|n| !n.is_negative()).and_then(|n| (n + BigInt::one()).to_u64()).map(Count::Known)
+                    all.iter().max().filter(|n| !n.is_negative()).and_then(|n| Const::Int(n + BigInt::one()).count())
                 }
                 _ => None,
             };
-            least = Count::least(least.into_iter().chain(bound));
+            least = Count::least_of(least.into_iter().chain(bound));
         }
         // What a `max` is at most: the most of what its operands are. So is
         // the `abs` of a number that has no sign, which is the number
