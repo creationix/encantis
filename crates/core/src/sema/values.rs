@@ -18,6 +18,7 @@ use std::rc::Rc;
 use num_bigint::BigInt;
 use num_traits::{One, Signed, ToPrimitive};
 
+use super::applied::no_constructor;
 use super::check::{Checker, Symbol, TypeSource, TypeState};
 use super::consts::{Const, LitSet};
 use super::expr::{edit_distance, Taken};
@@ -127,6 +128,48 @@ pub(super) fn type_names(mut names: Vec<String>) -> String {
     spoken(&names)
 }
 
+const NO_SIZE: &str = "sizeof: cannot compute size of dynamically sized type";
+
+/// What a type needs another for that it names, the more the later.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum Need {
+    /// It is behind an address: that it is a type is enough
+    Behind,
+    /// A length or a bound asks for its size
+    Size,
+    /// A value of it is a part of each value
+    Whole,
+}
+
+impl Need {
+    /// What one needs that needs another so, which needs this one `inner`.
+    /// (A length is computed wherever it is written.)
+    pub fn of(self, inner: Need) -> Need {
+        if inner == Need::Size {
+            inner
+        } else {
+            self.min(inner)
+        }
+    }
+}
+
+/// What the type `id` needs `other` for, through those that `named` says
+/// each names: a value of it where only values are on a way, else a size.
+/// None where it needs it for nothing, or only behind an address.
+pub(super) fn need_between(id: usize, other: usize, named: impl Fn(usize) -> Vec<(usize, Need)>) -> Option<Need> {
+    let reached = |least: Need| {
+        let (mut todo, mut met) = (vec![id], HashSet::from([id]));
+        while let Some(id) = todo.pop() {
+            if id == other {
+                return true;
+            }
+            todo.extend(named(id).into_iter().filter(|&(id, need)| need >= least && met.insert(id)).map(|(id, _)| id));
+        }
+        false
+    };
+    [Need::Whole, Need::Size].into_iter().find(|&least| reached(least))
+}
+
 impl<'a> Checker<'a> {
     // ------------------------------------------------------------------ types
 
@@ -219,7 +262,7 @@ impl<'a> Checker<'a> {
     pub fn type_decl(&mut self, id: usize) -> TyId {
         // The declarations still to resolve: one is resolved once those it
         // names are, so that none is resolved inside another
-        let mut todo = vec![id];
+        let (mut todo, mut put_first) = (vec![id], HashSet::new());
         while let Some(&top) = todo.last() {
             let (decl, span) = match &self.type_decls[top] {
                 TypeState::Done(_) => {
@@ -231,25 +274,33 @@ impl<'a> Checker<'a> {
             if matches!(self.type_decls[top], TypeState::Pending(..)) {
                 self.type_decls[top] = TypeState::Busy(decl, span);
                 let mut waits = false;
-                for (other, behind) in self.types_named(decl) {
-                    match self.type_decls[other] {
-                        TypeState::Pending(..) => {
+                for (other, need) in self.types_named(decl) {
+                    let TypeState::Busy(decl, span) = self.type_decls[other] else {
+                        if let TypeState::Pending(..) = self.type_decls[other] {
                             todo.push(other);
                             waits = true;
                         }
+                        continue;
+                    };
+                    match (need, self.need_between(other, top)) {
                         // (behind a pointer it is named, and stands in for itself)
-                        TypeState::Busy(..) if behind => {}
+                        (Need::Behind, _) => {}
                         // This one is inside the one it names, which is
                         // being resolved for it: it contains itself
-                        TypeState::Busy(..) if self.holds_a_type(other, top) => self.contains_itself(top),
+                        (Need::Whole, Some(Need::Whole)) => self.contains_itself(top),
+                        // (a length of its own asks for its size, which is
+                        // said where the length is: once, in the first that
+                        // is written of those that ask each other)
+                        (Need::Size, Some(Need::Whole)) => {}
+                        (Need::Size, Some(_)) if other > top || !put_first.insert(other) => {}
                         // That one names this one behind a pointer alone,
-                        // where this one stands in for itself: it is first
-                        TypeState::Busy(decl, span) => {
+                        // where this one stands in for itself, or in a
+                        // length, which says so: it is first
+                        _ => {
                             self.type_decls[other] = TypeState::Pending(decl, span);
                             todo.push(other);
                             waits = true;
                         }
-                        TypeState::Done(_) => {}
                     }
                 }
                 if waits {
@@ -260,28 +311,18 @@ impl<'a> Checker<'a> {
             if matches!(self.type_decls[top], TypeState::Done(_)) {
                 continue;
             }
-            let of = match decl {
-                TypeSource::Type(decl) => self.resolve_type(decl.ty),
-                TypeSource::Enum(decl) => self.enum_type(decl),
-            };
+            let said = self.diagnostics.len();
+            // (it is written in the module: what names it says nothing of it)
+            let ty = self.declared_alone(|checker| match decl {
+                TypeSource::Type(decl) => checker.resolve_type(decl.ty),
+                TypeSource::Enum(decl) => checker.enum_type(decl),
+            });
             // (said while its type was resolved: it names itself)
-            if matches!(self.type_decls[top], TypeState::Done(_)) {
-                continue;
+            if !matches!(self.type_decls[top], TypeState::Done(_)) {
+                let ty = self.declared_type(top, decl, ty, span.start);
+                self.type_decls[top] = TypeState::Done(ty);
             }
-            let brand = matches!(decl, TypeSource::Type(decl) if decl.brand);
-            let ty = if of == TyId::ERROR || self.too_large(of, &decl.name().text, span.start) {
-                TyId::ERROR
-            } else {
-                let name = &decl.name().text;
-                let named = if brand { self.program.types.branded(name, of) } else { self.program.types.named(name, of) };
-                // What stood in for it while it was resolved is it from here on
-                let rec = self.recs.get(&top).copied();
-                if let Some(rec) = rec {
-                    self.program.types.close(rec, named);
-                }
-                named
-            };
-            self.type_decls[top] = TypeState::Done(ty);
+            self.said_by_type(span.start, said);
         }
         match self.type_decls[id] {
             TypeState::Done(ty) => ty,
@@ -289,38 +330,48 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The declared types that a declaration names, in the order written,
-    /// and whether each is behind a pointer there.
-    fn types_named(&self, decl: TypeSource<'a>) -> Vec<(usize, bool)> {
+    /// The type of a declaration, by the type it writes.
+    fn declared_type(&mut self, id: usize, decl: TypeSource<'a>, of: TyId, at: u32) -> TyId {
+        let name = &decl.name().text;
+        if of == TyId::ERROR || self.too_large(of, name, at) {
+            return TyId::ERROR;
+        }
+        let brand = matches!(decl, TypeSource::Type(decl) if decl.brand);
+        let named = if brand { self.program.types.branded(name, of) } else { self.program.types.named(name, of) };
+        // What stood in for it while it was resolved is it from here on
+        if let Some(rec) = self.recs.get(&id).copied() {
+            self.program.types.close(rec, named);
+        }
+        named
+    }
+
+    /// The declared types that a declaration names, and what it needs each
+    /// for.
+    fn types_named(&self, decl: TypeSource<'a>) -> Vec<(usize, Need)> {
         let mut named = Vec::new();
         match decl {
-            TypeSource::Type(decl) => self.names_in_type(decl.ty, false, &mut named),
+            TypeSource::Type(decl) => self.names_in_type(decl.ty, &mut named),
             TypeSource::Enum(decl) => {
                 for field in decl.variants.iter().flat_map(|v| &v.fields) {
-                    self.names_in_type(field.ty, false, &mut named);
+                    self.names_in_type(field.ty, &mut named);
                 }
             }
         }
-        let declared = |(name, behind): (&str, bool)| match self.by_name.get(name).map(|&i| self.symbols[i].1) {
-            Some(Symbol::Type(id)) => Some((id, behind)),
+        let declared = |(name, need): (&str, Need)| match self.module_symbol(name) {
+            Some(Symbol::Type(id)) => Some((id, need)),
             _ => None,
         };
         named.into_iter().filter_map(declared).collect()
     }
 
-    /// Whether a value of a declared type has one of another in it, by
-    /// what the declarations that are not resolved yet say.
-    fn holds_a_type(&self, id: usize, other: usize) -> bool {
-        let (mut todo, mut met) = (vec![id], HashSet::from([id]));
-        while let Some(id) = todo.pop() {
-            if id == other {
-                return true;
-            }
-            let (TypeState::Pending(decl, _) | TypeState::Busy(decl, _)) = &self.type_decls[id] else { continue };
-            let held = self.types_named(*decl).into_iter().filter(|&(_, behind)| !behind).map(|(id, _)| id);
-            todo.extend(held.filter(|&id| met.insert(id)));
-        }
-        false
+    /// What a declared type needs another for, through others too, by what
+    /// the declarations that are not resolved yet say. None where it can be
+    /// resolved without it.
+    fn need_between(&self, id: usize, other: usize) -> Option<Need> {
+        need_between(id, other, |id| match &self.type_decls[id] {
+            TypeState::Pending(decl, _) | TypeState::Busy(decl, _) => self.types_named(*decl),
+            TypeState::Done(_) => Vec::new(),
+        })
     }
 
     fn contains_itself(&mut self, id: usize) {
@@ -329,41 +380,73 @@ impl<'a> Checker<'a> {
                 format!("type '{}' contains itself: a type can only refer to itself through a pointer or a slice", decl.name().text);
             let at = span.start;
             self.type_decls[id] = TypeState::Done(TyId::ERROR);
+            let said = self.diagnostics.len();
             self.error(at, message);
+            self.said_by_type(at, said);
         }
     }
 
-    /// The names of types a type expression holds, and whether each is
-    /// behind a pointer there.
-    fn names_in_type(&self, ty: ast::TypeId, behind: bool, out: &mut Vec<(&'a str, bool)>) {
+    /// The names of types that a type expression holds, also in the bodies of
+    /// the generic types it applies, and what each is needed for.
+    fn names_in_type(&self, ty: ast::TypeId, out: &mut Vec<(&'a str, Need)>) {
+        // (what the parameters of a body are named is no type of the module)
+        let (mut met, mut todo, mut applied) = (HashSet::new(), vec![(ty, Need::Whole)], Vec::new());
+        while let Some((ty, need)) = todo.pop() {
+            self.type_names_written(ty, need, out, &mut applied);
+            for (generic, need) in applied.drain(..) {
+                if met.insert((generic, need)) {
+                    todo.extend(self.types_written_in(generic).map(|(ty, inner)| (ty, need.of(inner))));
+                }
+            }
+        }
+    }
+
+    /// The names that a type expression writes, and the generic types that it
+    /// applies.
+    pub(super) fn type_names_written(&self, ty: ast::TypeId, need: Need, out: &mut Vec<(&'a str, Need)>, applied: &mut Vec<(usize, Need)>) {
         let ast = self.ast;
         // (as deep as the type is written, which the parser bounds)
-        let mut todo = vec![(ty, behind)];
-        while let Some((ty, behind)) = todo.pop() {
+        let mut todo = vec![(ty, need)];
+        while let Some((ty, need)) = todo.pop() {
             match &ast.ty(ty).kind {
-                TypeKind::Named(name) => out.push((&name.text, behind)),
-                TypeKind::Composite(fields) => todo.extend(fields.iter().rev().map(|field| (field.ty, behind))),
+                TypeKind::Named(name) => out.push((&name.text, need)),
+                TypeKind::Composite(fields) => todo.extend(fields.iter().rev().map(|field| (field.ty, need))),
                 TypeKind::Array { len, of, .. } => {
                     let table = match len {
                         ast::ArrayLen::Expr(len) => match &ast.expr(*len).kind {
                             ast::ExprKind::TypeName(name) => Some(name),
-                            _ => None,
+                            _ => {
+                                self.sizes_in(*len, &mut todo);
+                                None
+                            }
                         },
                         _ => None,
                     };
                     // (a table is of the brand it names, which is resolved
                     // before it, and one of a plain `u32` is a slice)
-                    out.extend(table.map(|name| (name.text.as_str(), true)));
-                    todo.push((*of, behind || table.is_some_and(|name| self.names_a_slice(name))));
+                    out.extend(table.map(|name| (name.text.as_str(), Need::Behind)));
+                    let slice = table.is_some_and(|name| self.names_a_slice(name));
+                    todo.push((*of, if slice { Need::Behind } else { need }));
                 }
+                TypeKind::Prim { bound: Some(ast::Bound::Expr(bound)), .. } => self.sizes_in(*bound, &mut todo),
+                TypeKind::Prim { .. } => {}
                 // (an optional of what is no address is no type, and says so)
                 TypeKind::Optional(of) => match &ast.ty(*of).kind {
                     TypeKind::Named(name) if self.names_an_address(name) == Some(false) => {}
-                    _ => todo.push((*of, behind)),
+                    _ => todo.push((*of, need)),
                 },
-                TypeKind::Pointer { to, .. } | TypeKind::ManyPointer { to, .. } => todo.push((*to, true)),
-                TypeKind::Slice { of, .. } => todo.push((*of, true)),
-                _ => {}
+                TypeKind::Pointer { to, .. } | TypeKind::ManyPointer { to, .. } => todo.push((*to, Need::Behind)),
+                TypeKind::Slice { of, .. } => todo.push((*of, Need::Behind)),
+                TypeKind::Func { param, result } => todo.extend([(*result, Need::Behind), (*param, Need::Behind)]),
+                TypeKind::Apply { name, args } => {
+                    let generic = self.type_func_of(&name.text);
+                    applied.extend(generic.map(|generic| (generic, need)));
+                    for (i, arg) in args.iter().enumerate().rev() {
+                        if let ast::TypeArg::Type(ty) = arg {
+                            todo.push((*ty, need.of(generic.map_or(Need::Behind, |generic| self.need_of_param(generic, i)))));
+                        }
+                    }
+                }
             }
         }
     }
@@ -400,8 +483,10 @@ impl<'a> Checker<'a> {
             Some(Symbol::Type(id)) => match self.type_decls[id] {
                 TypeState::Done(ty) => ty,
                 TypeState::Pending(..) => self.type_decl(id),
-                TypeState::Busy(..) if self.behind_pointer => {
-                    let rec = self.program.types.rec(&name.text);
+                // (in a `sizeof` it is its size that is asked for, which says
+                // that it has none yet)
+                TypeState::Busy(..) if self.needs != Need::Whole => {
+                    let rec = self.program.types.rec(&name.text, 0);
                     self.recs.insert(id, rec);
                     rec
                 }
@@ -417,31 +502,48 @@ impl<'a> Checker<'a> {
                 }
             },
             Some(Symbol::Other) => TyId::ERROR,
+            Some(Symbol::TypeFunc(id)) => {
+                self.type_func_alone(id, name.span.start);
+                TyId::ERROR
+            }
             Some(Symbol::Variant(of, _)) => {
                 let of = self.type_names[of];
                 self.error(name.span.start, format!("'{}' is a variant of {of}, not a type: write {of}", name.text));
                 TyId::ERROR
             }
+            // (one that a body declares, and is refused there)
+            _ if self.lookup_nested(&name.text).is_some() => TyId::ERROR,
             _ => {
-                let mut best: Option<&str> = None;
-                let mut best_distance = 3;
-                for (candidate, symbol, _) in &self.symbols {
-                    if !matches!(symbol, Symbol::Type(_) | Symbol::Other) {
-                        continue;
-                    }
-                    let distance = edit_distance(&name.text, candidate);
-                    if distance < best_distance {
-                        best_distance = distance;
-                        best = Some(candidate);
-                    }
-                }
-                // (a length of a declaration is read before anything has a name to offer)
-                let best = best.filter(|_| !(self.declaring && self.length_at.is_some()));
-                let hint = best.map_or(String::new(), |similar| format!(" — did you mean '{similar}'?"));
-                self.error(name.span.start, format!("unknown type '{}'{hint}", name.text));
+                let message = self.unknown_type(&name.text);
+                self.error(name.span.start, message);
                 TyId::ERROR
             }
         }
+    }
+
+    /// The message for a type's name that nothing declares.
+    pub(super) fn unknown_type(&self, name: &str) -> String {
+        // (a length of a declaration is read before anything has a name to offer)
+        let similar = self.similar_type(name).filter(|_| !(self.declaring && self.length_at.is_some()));
+        let hint = similar.map_or(String::new(), |similar| format!(" — did you mean '{similar}'?"));
+        format!("unknown type '{name}'{hint}")
+    }
+
+    /// The type of the module whose name is nearest to one that none has.
+    pub(super) fn similar_type(&self, name: &str) -> Option<&str> {
+        let mut best: Option<&str> = None;
+        let mut best_distance = 3;
+        for (candidate, symbol, _) in &self.symbols {
+            if !matches!(symbol, Symbol::Type(_) | Symbol::TypeFunc(_) | Symbol::Other) {
+                continue;
+            }
+            let distance = edit_distance(name, candidate);
+            if distance < best_distance {
+                best_distance = distance;
+                best = Some(candidate);
+            }
+        }
+        best
     }
 
     /// `(A, B)`, `(x: A, y: B)`: a tuple or a struct type.
@@ -531,7 +633,11 @@ impl<'a> Checker<'a> {
         let at = self.ast.expr(written).span.start;
         // A type between the brackets indexes a table, where it is a brand
         let table = match &self.ast.expr(written).kind {
-            ast::ExprKind::TypeName(name) if matches!(self.lookup_symbol(&name.text), Some(Symbol::Type(_) | Symbol::Given)) => Some(name),
+            ast::ExprKind::TypeName(name)
+                if matches!(self.lookup_symbol(&name.text), Some(Symbol::Type(_) | Symbol::TypeFunc(_) | Symbol::Given)) =>
+            {
+                Some(name)
+            }
             _ => None,
         };
         if let Some(name) = table {
@@ -551,7 +657,7 @@ impl<'a> Checker<'a> {
         if self.sizeless {
             if around.is_none() {
                 self.sizeless = false;
-                self.error(at, "sizeof: cannot compute size of dynamically sized type");
+                self.error(at, NO_SIZE);
             }
             return TyId::ERROR;
         }
@@ -1237,8 +1343,20 @@ impl<'a> Checker<'a> {
     /// `sizeof(T)`: the bytes of the type in memory, a `u32` constant.
     #[inline(never)]
     pub fn sizeof(&mut self, ty: ast::TypeId, span: Span) -> Expr {
+        let around = std::mem::replace(&mut self.needs, Need::Size);
         let ty = self.resolve_type(ty);
+        self.needs = around;
         if ty == TyId::ERROR {
+            return Expr::error(span);
+        }
+        // (a type that is being resolved has no size yet: in a length that
+        // is said of the length)
+        if self.types().open(ty) {
+            if self.length_at.is_some() {
+                self.sizeless = true;
+            } else {
+                self.error(span.start, NO_SIZE);
+            }
             return Expr::error(span);
         }
         // (none is asked of a size either: a function has none)
@@ -1706,8 +1824,9 @@ impl<'a> Checker<'a> {
     }
 
     /// `Point(1, 2)`, `Point(y: 2, x: 1)`: a value of a struct type, each
-    /// argument for its field.
-    pub fn constructor(&mut self, name: &ast::Name, ty: TyId, args: &'a [ast::Arg], span: Span) -> Expr {
+    /// argument for its field. `callee`: where the type is written, and
+    /// `name`: how a message writes it.
+    pub fn constructor(&mut self, name: &str, callee: Span, ty: TyId, args: &'a [ast::Arg], span: Span) -> Expr {
         // An enum's own name is no value, called or not
         if let Some(message) = self.enum_as_value(ty) {
             self.error(span.start, message);
@@ -1722,7 +1841,7 @@ impl<'a> Checker<'a> {
         }
         // A brand has no constructor, and neither has a name for a number
         if self.types().brand(ty).is_some() && matches!(self.types().kind(ty), TyKind::Tuple(_)) {
-            return self.brand_constructor(name, args, span);
+            return self.brand_constructor(name, callee, args, span);
         }
         if self.types().is_number(ty) || self.types().is_bool(ty) {
             return self.number_constructor(name, ty, args, span);
@@ -1741,9 +1860,7 @@ impl<'a> Checker<'a> {
                 }
             }
             if self.types().param(ty).is_some() {
-                let message =
-                    format!("{0} is not a struct or tuple type: it has no constructor; to convert a number write x as {0}", name.text);
-                self.error(span.start, message);
+                self.error(span.start, no_constructor(name));
             } else if ty != TyId::ERROR {
                 self.unsupported(span, "a call of a type that is no struct");
             }
@@ -1757,7 +1874,7 @@ impl<'a> Checker<'a> {
                 value: GivenValue::Written(arg.value, arg.name.as_ref()),
             })
             .collect();
-        let mut value = self.give_fields(given, span.start, ty, &name.text, "", span);
+        let mut value = self.give_fields(given, span.start, ty, name, "", span);
         // (refused, it is still a value of its type)
         if value.is_error() {
             value.ty = is(ty);
@@ -2068,7 +2185,7 @@ impl<'a> Checker<'a> {
 
     /// Whether a value would be of the type if its parts were widened: the
     /// same names, each part of the same type or one that widens to it.
-    fn widens_by_parts(&self, have: TyId, want: TyId) -> bool {
+    pub(super) fn widens_by_parts(&self, have: TyId, want: TyId) -> bool {
         let mut pairs = vec![(have, want)];
         while let Some((have, want)) = pairs.pop() {
             if self.types().same(have, want) {
@@ -2090,6 +2207,12 @@ impl<'a> Checker<'a> {
                     TyKind::Array { elem, .. } if self.types().same(*elem, *of) && (*writes || !*mutable) => {}
                     _ => return false,
                 },
+                (TyKind::Lit(LitSet::Ints(values)), _) if self.types().is_int(want) => {
+                    if !values.iter().all(|value| super::consts::int_fits(self.types(), value, want)) {
+                        return false;
+                    }
+                }
+                (TyKind::Lit(LitSet::Floats(_)), _) if self.types().is_float(want) => {}
                 _ => {
                     if !self.types().widens(have, want) {
                         return false;

@@ -971,7 +971,7 @@ impl<'c, 'a> Scan<'c, 'a> {
         let checker = self.checker;
         let name = match &checker.ast.expr(callee).kind {
             ExprKind::Ident(name) | ExprKind::TypeName(name) => name,
-            _ => return false,
+            _ => return checker.reads_as_type(callee),
         };
         let declares = |cx: &super::nested::FuncCx| cx.own.contains_key(&name.text);
         if self.declared.contains_key(name.text.as_str())
@@ -982,7 +982,7 @@ impl<'c, 'a> Scan<'c, 'a> {
             return false;
         }
         match checker.lookup_symbol(&name.text) {
-            Some(Symbol::Type(_) | Symbol::Given | Symbol::Variant(..)) => true,
+            Some(Symbol::Type(_) | Symbol::TypeFunc(_) | Symbol::Given | Symbol::Variant(..)) => true,
             Some(_) => false,
             None => Builtin::named(&name.text).is_some(),
         }

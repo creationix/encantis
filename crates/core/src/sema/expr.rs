@@ -1457,6 +1457,10 @@ impl<'a> Checker<'a> {
     fn capitalised(&mut self, name: &ast::Name, span: Span) -> Expr {
         match self.visible_symbol(&name.text) {
             Some(Symbol::Type(_) | Symbol::Given) => return self.type_as_value(name, span),
+            Some(Symbol::TypeFunc(id)) => {
+                self.type_func_alone(id, span.start);
+                return Expr::error(span);
+            }
             Some(Symbol::Variant(of, index)) => return self.variant_value(of, index, span),
             _ => {}
         }
@@ -1859,6 +1863,10 @@ impl<'a> Checker<'a> {
                 Expr::error(span)
             }
             Some(Symbol::Type(_) | Symbol::Given) => self.type_as_value(name, span),
+            Some(Symbol::TypeFunc(id)) => {
+                self.type_func_alone(id, span.start);
+                Expr::error(span)
+            }
             Some(Symbol::Variant(of, index)) => self.variant_value(of, index, span),
             Some(Symbol::Data(id)) => self.data_name(id, span),
             Some(Symbol::Other) => Expr::error(span),
@@ -2998,7 +3006,7 @@ impl<'a> Checker<'a> {
         // (a struct or a variant made by its name is a literal: its
         // arguments are parts of the one around it, but for the turns of
         // what they lay out)
-        if matches!(self.ast.expr(callee).kind, ast::ExprKind::TypeName(_)) {
+        if matches!(self.ast.expr(callee).kind, ast::ExprKind::TypeName(_)) || self.constructs(callee) {
             use std::mem::take;
             let around = (self.meeting.take(), take(&mut self.placing), take(&mut self.agreeing));
             let value = self.called(callee, args, span);
@@ -3037,6 +3045,9 @@ impl<'a> Checker<'a> {
                 if let Some(Symbol::Variant(of, index)) = self.lookup_symbol(&name.text) {
                     return self.variant_call(name, of, index, args, span);
                 }
+                if let Some(Symbol::TypeFunc(id)) = self.lookup_symbol(&name.text) {
+                    return self.type_func_called(name, id, args, span);
+                }
                 if !matches!(self.lookup_symbol(&name.text), Some(Symbol::Type(_) | Symbol::Given)) {
                     // (a variant of an enum that is left out: that is its one error)
                     if self.lookup_symbol(&name.text).is_none() && self.left_out.contains(name.text.as_str()) {
@@ -3052,13 +3063,12 @@ impl<'a> Checker<'a> {
                     return Expr::error(span);
                 }
                 let ty = self.named_type(name);
-                return self.constructor(name, ty, args, span);
+                return self.constructor(&name.text, name.span, ty, args, span);
             }
             ast::ExprKind::Field { expr, name } => return self.method_call(*expr, name, args, span),
             _ => {
-                if self.type_given(callee).is_some() {
-                    self.unsupported(span, "a call of a type in parentheses");
-                    return Expr::error(span);
+                if let Some(value) = self.written_constructor(callee, args, span) {
+                    return value;
                 }
                 let value = self.infer(callee);
                 if let Some(call) = self.call_of_func_value(&value.ty, None, args, span) {
@@ -3096,8 +3106,9 @@ impl<'a> Checker<'a> {
             Some(Symbol::Generic(generic)) => self.generic_call(generic, None, args, span),
             Some(Symbol::Type(_) | Symbol::Given) => {
                 let ty = self.named_type(name);
-                self.constructor(name, ty, args, span)
+                self.constructor(&name.text, name.span, ty, args, span)
             }
+            Some(Symbol::TypeFunc(id)) => self.type_func_called(name, id, args, span),
             Some(Symbol::Variant(of, index)) => self.variant_call(name, of, index, args, span),
             Some(Symbol::Other) => Expr::error(span),
             // (nor does a global or data: only a function takes the place
@@ -3135,7 +3146,7 @@ impl<'a> Checker<'a> {
 
     /// The arguments of a call that is refused for how they are written:
     /// each is still something by itself, and says what is wrong in it.
-    fn arguments_alone(&mut self, args: &[ast::Arg]) {
+    pub(super) fn arguments_alone(&mut self, args: &[ast::Arg]) {
         for arg in args {
             // (but for one that is written as a type)
             if let Some(value) = arg.value.filter(|&value| !self.reads_as_type(value)) {
@@ -3148,13 +3159,30 @@ impl<'a> Checker<'a> {
     /// types in parentheses.
     pub(super) fn reads_as_type(&self, e: ExprId) -> bool {
         match &self.ast.expr(e).kind {
-            ast::ExprKind::TypeName(_) => true,
+            ast::ExprKind::Type(_) => true,
+            ast::ExprKind::TypeName(name) => !matches!(self.lookup_symbol(&name.text), Some(Symbol::Variant(..))),
             ast::ExprKind::Ident(name) => name.text.starts_with(|c: char| c.is_ascii_uppercase()) || is_primitive(&name.text),
-            ast::ExprKind::Paren(inner) => self.reads_as_type(*inner),
+            // (`(at: Pt)`, the struct of that one field)
+            ast::ExprKind::Paren(inner) => match &self.ast.expr(*inner).kind {
+                ast::ExprKind::Annotation { expr, .. } => matches!(self.ast.expr(*expr).kind, ast::ExprKind::Ident(_)),
+                _ => self.reads_as_type(*inner),
+            },
+            ast::ExprKind::Call { .. } => self.application(e).is_some(),
             ast::ExprKind::Tuple(args) => {
                 !args.is_empty() && args.iter().all(|arg| arg.value.is_some_and(|value| self.reads_as_type(value)))
             }
             _ => false,
+        }
+    }
+
+    /// Whether a call of this makes a value of a type: of one that is named,
+    /// or written out.
+    pub(super) fn constructs(&self, callee: ExprId) -> bool {
+        match &self.ast.expr(callee).kind {
+            ast::ExprKind::Ident(name) | ast::ExprKind::TypeName(name) => {
+                matches!(self.lookup_symbol(&name.text), Some(Symbol::Type(_) | Symbol::Given))
+            }
+            _ => self.reads_as_type(callee),
         }
     }
 
@@ -3341,6 +3369,17 @@ impl<'a> Checker<'a> {
             }
             return Expr::error(span);
         }
+        // A value has no address, and none is taken for it
+        let first = match (func, generic) {
+            (Some(id), _) => self.funcs[id.0 as usize].params.first().copied(),
+            (_, Some(generic)) => self.receiver_type(generic, &value, args),
+            _ => None,
+        };
+        if let Some(message) = first.and_then(|first| self.receiver_by_value(&name.text, &value, first)) {
+            self.requirement(at, message);
+            self.arguments_alone(args);
+            return Expr::error(span);
+        }
         // The call has a place of its own, where the method's name is: the
         // calls of a chain all start where the chain does
         let written = Span::new(at, span.end);
@@ -3358,6 +3397,27 @@ impl<'a> Checker<'a> {
         };
         call.span = span;
         call
+    }
+
+    /// What is wrong with a receiver that is a value where the function
+    /// takes the address of such a one.
+    fn receiver_by_value(&mut self, name: &str, receiver: &Expr, first: TyId) -> Option<String> {
+        let types = self.types();
+        let TyKind::Pointer { to, .. } = *types.kind(types.there(first)) else { return None };
+        let taken = match &receiver.ty {
+            Ty::Is(have) if types.is_pointer(types.there(*have)) => false,
+            // (an array written out is laid out where an `&` says so)
+            Ty::Is(have) if types.is_array(*have) && Self::written(receiver) => false,
+            Ty::Is(have) => self.same_brand(*have, to) && (self.passes(*have, to) || self.widens_by_parts(*have, to)),
+            Ty::Lit(set) => self.literal_problem(receiver, set, to, Taken::Nothing).is_none(),
+        };
+        if !taken {
+            return None;
+        }
+        let hint = self.address_hint(receiver, Some(first), true);
+        let hint = hint.unwrap_or(", which is held in registers and has no address".to_string());
+        let (first, shown) = (self.show(first), self.show_ty(&receiver.ty));
+        Some(format!("{name} takes {first} first; the receiver is a {shown}{hint}"))
     }
 
     /// Whether a value has a field of a name by itself: one written in a

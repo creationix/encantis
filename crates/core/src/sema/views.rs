@@ -258,6 +258,10 @@ impl<'a> Checker<'a> {
                 }
                 _ => self.type_given(*inner),
             },
+            // (`(*T)`, a type in parentheses)
+            ast::ExprKind::Tuple(args) if matches!(args.as_slice(), [ast::Arg { name: None, .. }]) => {
+                args[0].value.and_then(|only| self.type_given(only))
+            }
             ast::ExprKind::Tuple(args) if self.reads_as_type(e) => {
                 let mut fields = Vec::with_capacity(args.len());
                 for arg in args {
@@ -265,13 +269,9 @@ impl<'a> Checker<'a> {
                 }
                 Some(self.struct_of(&fields, written.span))
             }
-            ast::ExprKind::Call { callee, args } if !args.is_empty() => {
-                let applied = matches!(ast.expr(*callee).kind, ast::ExprKind::TypeName(_));
-                if !applied || !args.iter().all(|arg| arg.name.is_none() && arg.value.is_some_and(|value| self.reads_as_type(value))) {
-                    return None;
-                }
-                self.unsupported(written.span, "a generic type");
-                Some(TyId::ERROR)
+            ast::ExprKind::Call { .. } => {
+                let (name, args) = self.application(e)?;
+                Some(self.applied_type(name, &args, written.span))
             }
             _ => None,
         }

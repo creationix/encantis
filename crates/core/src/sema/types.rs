@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 
 use super::consts::LitSet;
+use super::hir::FuncId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TyId(u32);
@@ -158,8 +159,19 @@ pub enum TyKind {
     /// A declared type that is named inside itself, behind a pointer or a
     /// slice: `type Node = (next: *Node)`. It is the type the declaration
     /// names once that is resolved (`Types::close`), and nothing asks what
-    /// it holds before.
-    Rec(String),
+    /// it holds before. An application of a generic type that is named
+    /// inside itself is one too: `of` tells it from another of its name.
+    Rec {
+        name: String,
+        of: u32,
+    },
+    /// A generic type made with functions (reference 8.5), `Tally(u32,
+    /// exact)`, under its name: held as `of` is, and one type with what is
+    /// written alike and made with no function, or with the same ones.
+    Made {
+        of: TyId,
+        with: Vec<(FuncId, String)>,
+    },
     /// A type parameter where the body of its generic is checked for every
     /// type it may be given (reference 8.3): a type of its own that does
     /// what its class says, and that nothing else is known of, its size
@@ -276,6 +288,9 @@ struct Facts {
     /// A declared type that names itself is in it, behind a pointer or a
     /// slice or not: it may be one type with another that is written apart
     knotted: bool,
+    /// A type made with functions is in it, behind a pointer or a slice or
+    /// not: it is one type with what has none in that place
+    made: bool,
     /// A value of it is an address or a slice, or holds one in a part
     address: bool,
     /// Of an optional: the pointer or slice it is where it is not none
@@ -355,6 +370,8 @@ pub struct Types {
     /// For the plain form of a declared type that names itself: the name's
     /// own stand-in (`TyKind::Rec`), which a pointer to that form points to
     folded: HashMap<TyId, TyId>,
+    /// The type each stand-in is, once that is known
+    closed: HashMap<TyId, TyId>,
     /// The types that are open, in the order they are made: each is of
     /// types made before it
     waiting: Vec<TyId>,
@@ -386,6 +403,7 @@ impl Default for Types {
             wide: HashMap::new(),
             enums: HashMap::new(),
             folded: HashMap::new(),
+            closed: HashMap::new(),
             waiting: Vec::new(),
         };
         let int = |bits, signed| TyKind::Int { bits, signed, bound: None };
@@ -515,6 +533,7 @@ impl Types {
             unbranded: id,
             untyped: false,
             knotted: false,
+            made: false,
             address: false,
             present: None,
             open: false,
@@ -545,29 +564,36 @@ impl Types {
                 let present = facts.present.map(|of| self.intern(TyKind::Named { name: name.clone(), of, brand: *brand }));
                 Facts { plain, unranged: id, brand: Some(id), unbranded: facts.unbranded, untyped: false, present, ..facts }
             }
-            TyKind::Rec(_) => Facts { knotted: true, open: true, ..scalar(0, 0) },
+            TyKind::Rec { .. } => Facts { knotted: true, open: true, ..scalar(0, 0) },
+            TyKind::Made { of, with } => {
+                let facts = self.facts[of.0 as usize];
+                let mut made = |ty: TyId| if ty == *of { id } else { self.intern(TyKind::Made { of: ty, with: with.clone() }) };
+                let (plain, unranged, present) = (made(facts.plain), made(facts.unranged), facts.present.map(&mut made));
+                let unbranded = if facts.brand.is_some() { facts.unbranded } else { id };
+                Facts { plain, unranged, present, unbranded, made: true, ..facts }
+            }
             // (one register and one byte, for what counts them: nothing is
             // laid out or written where a parameter is a type)
             TyKind::Param { .. } => Facts { sizeless: true, ..scalar(1, 1) },
             TyKind::Pointer { mutable, to } => {
-                let (plain, literal, knotted) = self.pointee(*to);
+                let (plain, behind) = self.pointee(*to, scalar(1, 4));
                 let plain = if plain == *to { id } else { self.intern(TyKind::Pointer { mutable: *mutable, to: plain }) };
-                Facts { plain, literal, knotted, address: true, ..scalar(1, 4) }
+                Facts { plain, ..behind }
             }
             TyKind::Many { mutable, to } => {
-                let (plain, literal, knotted) = self.pointee(*to);
+                let (plain, behind) = self.pointee(*to, scalar(1, 4));
                 let plain = if plain == *to { id } else { self.intern(TyKind::Many { mutable: *mutable, to: plain }) };
-                Facts { plain, literal, knotted, address: true, ..scalar(1, 4) }
+                Facts { plain, ..behind }
             }
             TyKind::Terminated { elem } => {
-                let (plain, literal, knotted) = self.pointee(*elem);
+                let (plain, behind) = self.pointee(*elem, scalar(1, 4));
                 let plain = if plain == *elem { id } else { self.intern(TyKind::Terminated { elem: plain }) };
-                Facts { plain, literal, knotted, address: true, ..scalar(1, 4) }
+                Facts { plain, ..behind }
             }
             TyKind::Slice { mutable, of } => {
-                let (plain, literal, knotted) = self.pointee(*of);
+                let (plain, behind) = self.pointee(*of, scalar(2, 8));
                 let plain = if plain == *of { id } else { self.intern(TyKind::Slice { mutable: *mutable, of: plain }) };
-                Facts { plain, literal, knotted, address: true, align: 4, ..scalar(2, 8) }
+                Facts { plain, align: 4, ..behind }
             }
             TyKind::Func { params, results } => {
                 let mut facts = scalar(1, 4);
@@ -575,10 +601,11 @@ impl Types {
                     let of = &self.facts[part.ty.0 as usize];
                     facts.parts = facts.parts.saturating_add(of.held);
                     facts.knotted |= of.knotted;
+                    facts.made |= of.made;
                 }
                 facts.held = facts.parts;
                 // (its parts end a type that names itself, as an address does)
-                let plain = |parts: &Fields| parts.of(parts.iter().map(|f| Field { name: None, ty: self.pointee(f.ty).0 }).collect());
+                let plain = |parts: &Fields| parts.of(parts.iter().map(|f| Field { name: None, ty: self.behind(f.ty) }).collect());
                 let plain = TyKind::Func { params: plain(params), results: plain(results) };
                 if plain != *kind {
                     facts.plain = self.intern(plain);
@@ -619,6 +646,7 @@ impl Types {
                     unbranded: id,
                     untyped: of.untyped,
                     knotted: of.knotted,
+                    made: of.made,
                     address: of.address,
                     present: None,
                     open: of.open,
@@ -646,6 +674,7 @@ impl Types {
                     facts.parts = facts.parts.saturating_add(of.map_or(1, |of| of.parts));
                     facts.held = facts.held.saturating_add(of.map_or(1, |of| of.held));
                     facts.knotted |= of.is_some_and(|of| of.knotted);
+                    facts.made |= of.is_some_and(|of| of.made);
                     facts.address |= of.is_some_and(|of| of.address);
                     facts.open |= of.is_some_and(|of| of.open);
                     facts.sizeless |= of.is_some_and(|of| of.sizeless);
@@ -671,6 +700,7 @@ impl Types {
                     facts.enums |= of.enums;
                     facts.untyped &= of.untyped;
                     facts.knotted |= of.knotted;
+                    facts.made |= of.made;
                     facts.address |= of.address;
                     facts.open |= of.open;
                     facts.sizeless |= of.sizeless;
@@ -688,18 +718,70 @@ impl Types {
         }
     }
 
-    /// What a pointer to `to` points to with every name taken out, and
-    /// whether a literal type is in it. A declared type that names itself
-    /// is its own stand-in there, however it is written.
-    fn pointee(&self, to: TyId) -> (TyId, bool, bool) {
-        let facts = &self.facts[to.0 as usize];
-        (self.folded.get(&facts.plain).copied().unwrap_or(facts.plain), facts.literal, facts.knotted)
+    /// What a pointer to `to` points to with every name taken out, and what
+    /// the pointer is, `scalar` with what is known of a type from what is
+    /// behind its address.
+    fn pointee(&self, to: TyId, scalar: Facts) -> (TyId, Facts) {
+        let of = &self.facts[to.0 as usize];
+        (self.behind(to), Facts { literal: of.literal, knotted: of.knotted, made: of.made, address: true, ..scalar })
+    }
+
+    /// A type behind an address with every name taken out. A declared type
+    /// that names itself is its own stand-in there, however it is written.
+    fn behind(&self, ty: TyId) -> TyId {
+        let plain = self.facts[ty.0 as usize].plain;
+        self.folded.get(&plain).copied().unwrap_or(plain)
     }
 
     /// The stand-in of a declared type that names itself, while it is
-    /// resolved.
-    pub fn rec(&mut self, name: &str) -> TyId {
-        self.intern(TyKind::Rec(name.to_string()))
+    /// resolved. `of` is 0, or an application's own number.
+    pub fn rec(&mut self, name: &str, of: u32) -> TyId {
+        self.intern(TyKind::Rec { name: name.to_string(), of })
+    }
+
+    /// A type with the functions it was made with.
+    pub fn made(&mut self, of: TyId, with: Vec<(FuncId, String)>) -> TyId {
+        self.intern(TyKind::Made { of, with })
+    }
+
+    /// The functions a type was made with, and the type without them.
+    pub fn made_with(&self, ty: TyId) -> Option<(&[(FuncId, String)], TyId)> {
+        if !self.facts[ty.0 as usize].made {
+            return None;
+        }
+        let mut ty = ty;
+        loop {
+            match self.written(ty) {
+                TyKind::Named { of, brand: Brand::No, .. } => ty = *of,
+                TyKind::Made { of, with } => return Some((with, *of)),
+                TyKind::Rec { .. } => ty = *self.closed.get(&ty)?,
+                _ => return None,
+            }
+        }
+    }
+
+    /// Whether two types were made with other functions.
+    pub fn made_apart(&self, a: TyId, b: TyId) -> bool {
+        self.made_with(a).zip(self.made_with(b)).is_some_and(|((a, _), (b, _))| a != b)
+    }
+
+    /// The functions a type was made with, also of a brand and of an optional.
+    pub fn functions_of(&self, ty: TyId) -> Option<&[(FuncId, String)]> {
+        let mut ty = ty;
+        loop {
+            if let Some((with, _)) = self.made_with(ty) {
+                return Some(with);
+            }
+            ty = match self.present(ty) {
+                Some(there) if there != ty => there,
+                _ => self.brand_of(ty)?,
+            };
+        }
+    }
+
+    /// Whether a type made with functions is in the type.
+    pub fn holds_made(&self, ty: TyId) -> bool {
+        self.facts[ty.0 as usize].made
     }
 
     /// The declaration that names itself is resolved: its stand-in is the
@@ -707,6 +789,7 @@ impl Types {
     pub fn close(&mut self, rec: TyId, named: TyId) {
         let of = self.facts[named.0 as usize];
         self.folded.insert(of.plain, rec);
+        self.closed.insert(rec, named);
         // (its plain form stays itself: that is what stops the type)
         self.facts[rec.0 as usize] = Facts { plain: rec, unranged: rec, knotted: true, ..of };
         for id in std::mem::take(&mut self.waiting) {
@@ -780,7 +863,8 @@ impl Types {
     pub fn renamed(&mut self, ty: TyId) -> TyId {
         match self.written(ty).clone() {
             TyKind::Named { of, brand: Brand::No, .. }
-                if !matches!(self.kind(of), TyKind::Tuple(_) | TyKind::Enum(_)) || self.brand(of).is_some() =>
+                if self.brand(of).is_some()
+                    || (!matches!(self.kind(of), TyKind::Tuple(_) | TyKind::Enum(_)) && self.made_with(of).is_none()) =>
             {
                 self.renamed(of)
             }
@@ -848,7 +932,8 @@ impl Types {
         if self.present(of).is_some() {
             return of;
         }
-        let of = self.brand(of).unwrap_or(self.bare(of));
+        // (and so with the functions it is made with)
+        let of = if self.made_with(of).is_some() { of } else { self.brand(of).unwrap_or(self.bare(of)) };
         self.intern(TyKind::Optional(of))
     }
 
@@ -872,7 +957,14 @@ impl Types {
     /// two types that name themselves are one where nothing on the way
     /// round tells them apart (reference 2.8).
     pub fn same(&self, a: TyId, b: TyId) -> bool {
-        self.alike(a, b) || (self.facts[a.0 as usize].knotted && self.facts[b.0 as usize].knotted && self.holds(Asked::Same, a, b))
+        self.alike(a, b) || (self.apart(a, b) && self.holds(Asked::Same, a, b))
+    }
+
+    /// Whether two types may be one that are written apart: both name
+    /// themselves, or one is made with functions.
+    fn apart(&self, a: TyId, b: TyId) -> bool {
+        let (a, b) = (&self.facts[a.0 as usize], &self.facts[b.0 as usize]);
+        (a.knotted && b.knotted) || a.made || b.made
     }
 
     /// Two types that are written alike, names taken out.
@@ -897,8 +989,7 @@ impl Types {
             if f.knotted && t.knotted && !met.get_or_insert_with(Default::default).insert((asked, f.plain, t.plain)) {
                 continue;
             }
-            // (two types written apart are one only where each names itself)
-            if (asked == Asked::Same && !(f.knotted && t.knotted)) || !self.rule(asked, from, to, &mut todo) {
+            if (asked == Asked::Same && !self.apart(from, to)) || !self.rule(asked, from, to, &mut todo) {
                 return false;
             }
         }
@@ -928,6 +1019,12 @@ impl Types {
         if there.is_some() {
             return false;
         }
+        // The functions a type is made with tell it from one made with
+        // others, and from nothing else (reference 8.5)
+        let (f, t) = (self.made_with(from), self.made_with(to));
+        if f.is_some() || t.is_some() {
+            return !self.made_apart(from, to) && ask(asked, f.map_or(from, |(_, of)| of), t.map_or(to, |(_, of)| of));
+        }
         // A brand is a value of its own brand alone, and nothing else is one
         // of it: two types of one brand are written alike
         // (and two tables of one brand convert as what they are)
@@ -935,7 +1032,7 @@ impl Types {
             return false;
         }
         match (asked, self.kind(from), self.kind(to)) {
-            // One type, written apart: only types that name themselves
+            // One type, written apart (`apart`)
             (Asked::Same, Pointer { mutable: fm, to: ft }, Pointer { mutable: tm, to: tt })
             | (Asked::Same, Many { mutable: fm, to: ft }, Many { mutable: tm, to: tt })
             | (Asked::Same, Slice { mutable: fm, of: ft }, Slice { mutable: tm, of: tt }) => fm == tm && ask(Asked::Same, *ft, *tt),
@@ -1322,8 +1419,13 @@ impl Types {
 
     /// Whether two types are of one brand, or neither is of any. Two
     /// tables that claim one brand are: whether the elements of one are
-    /// those of the other is asked as of any slice or array.
+    /// those of the other is asked as of any slice or array. Two types made
+    /// with other functions are of two brands, and one made with some is of
+    /// none beside what is made with none (reference 8.5).
     pub fn same_brand(&self, a: TyId, b: TyId) -> bool {
+        if self.made_apart(a, b) {
+            return false;
+        }
         let brand = |ty: TyId| {
             self.brand(ty).map(|brand| match self.written(brand) {
                 TyKind::Named { brand: Brand::Table(index), .. } => (true, self.plain(*index)),
@@ -1792,7 +1894,7 @@ impl Types {
             let kind = self.written(ty);
             if self.knotted(ty) && matches!(kind, TyKind::Tuple(_) | TyKind::Enum(_)) {
                 let whole = self.names_in(ty).into_iter().find(|&named| {
-                    let (TyKind::Named { name, .. } | TyKind::Rec(name)) = self.written(named) else { return false };
+                    let (TyKind::Named { name, .. } | TyKind::Rec { name, .. }) = self.written(named) else { return false };
                     back(name) != Some(depth) && self.same(ty, named)
                 });
                 if let Some(named) = whole {
@@ -1832,13 +1934,18 @@ impl Types {
                             todo.push(Piece::Type(*index, 0));
                             todo.push(Piece::Text("~'".into()));
                         }
-                        _ => todo.push(Piece::Text(format!("~:{name}"))),
+                        Brand::Declared => todo.push(Piece::Text(format!("~:{}", in_key(name)))),
                     }
                     todo.push(Piece::Close);
                     todo.push(Piece::Type(*of, depth));
                     open.push((name, depth));
                 }
-                TyKind::Rec(name) => match back(name) {
+                TyKind::Made { of, with } => {
+                    let with: Vec<String> = with.iter().map(|(_, name)| format!(":{name}")).collect();
+                    todo.push(Piece::Text(format!("~{}", with.join("|"))));
+                    todo.push(Piece::Type(*of, depth));
+                }
+                TyKind::Rec { name, .. } => match back(name) {
                     Some(depth) => out.push_str(&format!("@{depth}")),
                     None => {
                         let of = self.facts[ty.0 as usize].bare;
@@ -1847,7 +1954,7 @@ impl Types {
                             continue;
                         }
                         if self.brand(ty).is_some() {
-                            todo.push(Piece::Text(format!("~:{name}")));
+                            todo.push(Piece::Text(format!("~:{}", in_key(name))));
                         }
                         todo.push(Piece::Close);
                         todo.push(Piece::Type(of, depth));
@@ -1924,13 +2031,13 @@ impl Types {
         let mut todo = vec![ty];
         while let Some(ty) = todo.pop() {
             match self.written(ty) {
-                TyKind::Named { .. } | TyKind::Rec(_) => {
+                TyKind::Named { .. } | TyKind::Rec { .. } => {
                     if !names.contains(&ty) {
                         names.push(ty);
                     }
                 }
                 TyKind::Pointer { to, .. } | TyKind::Many { to, .. } => todo.push(*to),
-                TyKind::Slice { of, .. } | TyKind::Optional(of) => todo.push(*of),
+                TyKind::Slice { of, .. } | TyKind::Optional(of) | TyKind::Made { of, .. } => todo.push(*of),
                 TyKind::Array { elem, .. } | TyKind::Terminated { elem } => todo.push(*elem),
                 TyKind::Tuple(fields) => todo.extend(fields.iter().rev().map(|field| field.ty)),
                 TyKind::Func { params, results } => todo.extend(params.iter().chain(results).rev().map(|part| part.ty)),
@@ -1980,7 +2087,8 @@ impl Types {
                     }
                 }
                 TyKind::Lit(set) => out.push_str(&set.show()),
-                TyKind::Named { name, .. } | TyKind::Rec(name) | TyKind::Param { name, .. } => out.push_str(name),
+                TyKind::Named { name, .. } | TyKind::Rec { name, .. } | TyKind::Param { name, .. } => out.push_str(name),
+                TyKind::Made { of, .. } => todo.push(Piece::Type(*of)),
                 TyKind::Pointer { mutable, to } => {
                     out.push_str(if *mutable { "*mut " } else { "*" });
                     todo.push(Piece::Type(*to));
@@ -2063,6 +2171,12 @@ impl Types {
         let shown = self.show(ty);
         format!("{} {shown}", article_for(&shown))
     }
+}
+
+/// The name of a brand in the name of an instance: that of an application,
+/// `Set(u32, []u8)`, in the characters a type is written in there.
+fn in_key(name: &str) -> String {
+    name.replace(", ", "|").replace(": ", ":").replace('(', "<").replace(')', ">").replace(['[', ']'], "'").replace(' ', ".")
 }
 
 fn article_for(shown: &str) -> &'static str {

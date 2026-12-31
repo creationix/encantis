@@ -17,7 +17,7 @@ use super::hints::{Cause, Hints, Made, Shown};
 use super::nested::{own_names, test_names, FuncCx, Outer};
 use super::noted::{Noted, Notes};
 use super::sums::{Compares, Side, Sums};
-use super::values::given_over;
+use super::values::{given_over, Need};
 use super::writes::{Again, BlockAt, Capturing, Frozen, Run, Setting, Start};
 
 use super::consts::{Const, LitSet};
@@ -136,6 +136,8 @@ pub(super) enum Symbol {
     Data(usize),
     /// A generic function: its number among them
     Generic(usize),
+    /// A generic type: its number among them
+    TypeFunc(usize),
     /// While a generic is checked: a type parameter of it, which is a type
     /// (`given_type`)
     Given,
@@ -446,6 +448,12 @@ pub(super) struct Checker<'a> {
     /// While the types of a signature are resolved: the signature. A
     /// length there reads none of its parameters.
     pub signature: Option<&'a ast::FuncSig>,
+    /// The generic types of the module, and what they are applied to
+    pub type_funcs: Vec<super::applied::TypeFunc<'a>>,
+    pub applied: super::applied::Applied<'a>,
+    /// The names that two types, or a type and a variant, were declared
+    /// with: which one a use means is not known
+    pub contested_types: HashSet<String>,
     /// While the length of an array type is looked at: where it is
     /// written. A division by zero there is said of the length.
     pub length_at: Option<u32>,
@@ -669,9 +677,9 @@ pub(super) struct Checker<'a> {
     pub literal_mistakes: u32,
     /// The names the tests and their groups have in the test build
     test_paths: std::collections::HashSet<String>,
-    /// While the type behind a pointer is resolved: a declared type that
-    /// is being resolved may be named there
-    pub behind_pointer: bool,
+    /// What the type that is resolved is needed for: behind an address, or
+    /// for its size alone, a type that is being resolved may be named
+    pub(super) needs: Need,
     /// The stand-in handed out for each declared type that names itself
     pub recs: HashMap<usize, TyId>,
     /// The `data` declarations, in the order written
@@ -800,6 +808,9 @@ impl<'a> Checker<'a> {
             results_in_order: false,
             signature: None,
             length_at: None,
+            type_funcs: Vec::new(),
+            applied: Default::default(),
+            contested_types: HashSet::new(),
             sizeless: false,
             unsaid: false,
             declaring: false,
@@ -868,7 +879,7 @@ impl<'a> Checker<'a> {
             look: None,
             literal_mistakes: 0,
             test_paths: Default::default(),
-            behind_pointer: false,
+            needs: Need::Whole,
             recs: HashMap::new(),
             datas: Vec::new(),
             strings: HashMap::new(),
@@ -1188,8 +1199,9 @@ impl<'a> Checker<'a> {
                 }
                 DeclKind::Import(_) => self.unsupported(decl.span, "an import"),
                 DeclKind::TypeFunc(f) => {
-                    self.unsupported(decl.span, "a generic type");
-                    self.declare(&f.name, Symbol::Other, at);
+                    let said = self.diagnostics.len();
+                    self.type_func_named(f, decl.span.start);
+                    said_types.extend(self.diagnostics.split_off(said));
                 }
                 DeclKind::Type(t) => {
                     if export.is_some() {
@@ -1264,16 +1276,24 @@ impl<'a> Checker<'a> {
             self.collect_tests(decl, "", "", &mut test_funcs);
         }
         self.test_paths = test_funcs.iter().map(|t| t.export.clone()).collect();
+        self.type_funcs_declared();
         // The types, in the order written: what is wrong with one is said
         // once, before the other declarations have their turn
         self.declaring = true;
-        let types_from = self.diagnostics.len();
+        self.applied.typing = true;
+        for (id, decl, _) in &funcs {
+            if let DeclKind::Func(f) = &decl.kind {
+                self.applied.unsigned.insert(*id, (f, false));
+            }
+        }
         for id in 0..self.type_decls.len() {
             self.type_decl(id);
         }
         // (one that another names is resolved before it, and has its turn
         // where it stands all the same)
-        self.diagnostics[types_from..].sort_by_key(|d| d.span.start);
+        let mut said_by = std::mem::take(&mut self.applied.said_by_type);
+        said_by.sort_by_key(|&(at, _)| at);
+        self.diagnostics.extend(said_by.into_iter().map(|(_, error)| error));
         for (ty, at, variant) in std::mem::take(&mut self.payload_checks) {
             self.payload_check(ty, at, variant);
         }
@@ -1287,6 +1307,8 @@ impl<'a> Checker<'a> {
         for (at, written, elem, terminated) in self.sequence_checks.take().unwrap_or_default() {
             self.sequence_check(at, &written, elem, terminated);
         }
+        self.applied.typing = false;
+        self.late_type_checks(0);
 
         // 2. Signatures: a constant's value may call a function, which is
         // then no constant, and says so
@@ -1294,6 +1316,7 @@ impl<'a> Checker<'a> {
         for (id, decl, export) in &funcs {
             let DeclKind::Func(f) = &decl.kind else { continue };
             let said = self.diagnostics.len();
+            self.applied.unsigned.insert(*id, (f, true));
             self.function_name(f);
             self.signature = Some(&f.sig);
             let mut params = Vec::new();
@@ -1317,6 +1340,7 @@ impl<'a> Checker<'a> {
             info.params = params;
             info.result = result;
             info.several = several;
+            self.applied.unsigned.remove(id);
             // (what is wrong with a signature is said in the order written)
             let mut said = self.diagnostics.split_off(said);
             if taken.contains(&(*decl as *const Decl)) {
@@ -1329,6 +1353,8 @@ impl<'a> Checker<'a> {
             self.generic_declared(number);
             said_of.insert(decl as *const Decl, self.diagnostics.split_off(said));
         }
+        // (a function that its own signature gives to a generic type)
+        self.late_type_checks(0);
         self.declaring = false;
         // (each declaration is looked up by itself, not among all of them)
         let func_of: HashMap<*const Decl, FuncId> = funcs.iter().map(|(id, of, _)| (*of as *const Decl, *id)).collect();
@@ -1603,11 +1629,12 @@ impl<'a> Checker<'a> {
             }
             // Two functions, or two of the capitalised names (types, enums
             // and their variants): the second says where the first is
-            let capitalised = |symbol: Symbol| matches!(symbol, Symbol::Type(_) | Symbol::Variant(..));
-            let alike = match (self.symbols[first].1, symbol) {
-                (Symbol::Func(_), Symbol::Func(_)) => true,
-                (a, b) => capitalised(a) && capitalised(b),
-            };
+            let capitalised = |symbol: Symbol| matches!(symbol, Symbol::Type(_) | Symbol::TypeFunc(_) | Symbol::Variant(..));
+            let types = capitalised(self.symbols[first].1) && capitalised(symbol);
+            if types {
+                self.contested_types.insert(name.text.clone());
+            }
+            let alike = types || matches!((self.symbols[first].1, symbol), (Symbol::Func(_), Symbol::Func(_)));
             let whence = if alike { format!(" (first declared at {})", self.line_col(self.symbols[first].2)) } else { String::new() };
             self.error(at, format!("'{}' is already declared{whence}", name.text));
             return Some(first);
@@ -1693,13 +1720,7 @@ impl<'a> Checker<'a> {
             Tuple(args) => args.iter().all(|arg| arg.value.as_ref().is_some_and(alone)),
             Array(elements) => elements.iter().all(alone),
             Repeat { value, count } => alone(value) && alone(count),
-            Call { callee, args } => {
-                let made = match &self.ast.expr(*callee).kind {
-                    Ident(name) | TypeName(name) => matches!(self.lookup_symbol(&name.text), Some(Symbol::Type(_) | Symbol::Given)),
-                    _ => false,
-                };
-                made && args.iter().all(|arg| arg.value.as_ref().is_some_and(alone))
-            }
+            Call { callee, args } => self.constructs(*callee) && args.iter().all(|arg| arg.value.as_ref().is_some_and(alone)),
             _ => false,
         }
     }
@@ -2532,9 +2553,7 @@ impl<'a> Checker<'a> {
             }
             (TyKind::Slice { .. }, _) => false,
             (TyKind::Tuple(fields), ast::ExprKind::Tuple(args)) => parts(args, fields),
-            (TyKind::Tuple(fields), ast::ExprKind::Call { callee, args }) => {
-                matches!(ast.expr(*callee).kind, ast::ExprKind::TypeName(_)) && parts(args, fields)
-            }
+            (TyKind::Tuple(fields), ast::ExprKind::Call { callee, args }) => self.constructs(*callee) && parts(args, fields),
             (TyKind::Tuple(_), _) => false,
             (TyKind::Array { elem, .. }, ast::ExprKind::Repeat { value, .. }) => self.is_unset_value(*value, *elem),
             (TyKind::Array { elem, .. }, ast::ExprKind::Array(elements)) => elements.iter().all(|&part| self.is_unset_value(part, *elem)),
@@ -2697,14 +2716,7 @@ impl<'a> Checker<'a> {
             TypeKind::Slice { mutable, of } => self.slice_type(*mutable, *of, written.span),
             TypeKind::Optional(of) => self.optional_type(*of, written.span),
             TypeKind::Func { param, result } => self.func_type(*param, *result),
-            TypeKind::Apply { name, .. } if self.given_type(&name.text).is_some() => {
-                self.error(written.span.start, "a type parameter cannot be applied");
-                TyId::ERROR
-            }
-            TypeKind::Apply { .. } => {
-                self.unsupported(written.span, "a generic type");
-                TyId::ERROR
-            }
+            TypeKind::Apply { name, args } => self.apply(name, args, written.span),
         }
     }
 
@@ -3693,17 +3705,20 @@ impl<'a> Checker<'a> {
                 }
                 // A constructor is written as a call, and makes a value only
                 if let ast::ExprKind::Call { callee, .. } = &call.kind {
-                    let callee = ast.expr(*callee);
-                    if let ast::ExprKind::TypeName(name) | ast::ExprKind::Ident(name) = &callee.kind {
-                        if matches!(self.visible_symbol(&name.text), Some(Symbol::Type(_)))
-                            && self.lookup_local(&name.text, name.span.start).is_none()
-                        {
-                            self.error(
-                                ast.expr(*e).span.start,
-                                format!("defer takes a call of a function: {}(...) makes a value, which nothing would take", name.text),
-                            );
-                            return;
+                    let made = match &ast.expr(*callee).kind {
+                        ast::ExprKind::TypeName(name) | ast::ExprKind::Ident(name) => {
+                            matches!(self.visible_symbol(&name.text), Some(Symbol::Type(_)))
+                                && self.lookup_local(&name.text, name.span.start).is_none()
                         }
+                        _ => self.reads_as_type(*callee),
+                    };
+                    if made {
+                        let made = self.type_text(ast.expr(*callee).span);
+                        self.error(
+                            ast.expr(*e).span.start,
+                            format!("defer takes a call of a function: {made}(...) makes a value, which nothing would take"),
+                        );
+                        return;
                     }
                 }
                 if let Some(scope) = self.scopes.last_mut() {
@@ -3875,6 +3890,7 @@ impl<'a> Checker<'a> {
                 | Symbol::Func(_)
                 | Symbol::Generic(_)
                 | Symbol::Type(_)
+                | Symbol::TypeFunc(_)
                 | Symbol::Given
                 | Symbol::Variant(..)
                 | Symbol::Data(_),

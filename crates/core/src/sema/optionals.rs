@@ -99,14 +99,22 @@ impl<'a> Checker<'a> {
                 let named = if names == Some(false) { TyId::ERROR } else { self.named_type(name) };
                 // (a name that names no type says that, and no more)
                 if names == Some(false) || (names.is_none() && named != TyId::ERROR && !self.types().takes_pointer(named)) {
-                    self.error(span.start, format!("cannot make {} optional: only a pointer or a slice has a none", name.text));
+                    let shown = self.given_type(&name.text).map_or(name.text.clone(), |given| self.show(given));
+                    self.error(span.start, no_none(&shown));
                     return TyId::ERROR;
                 }
                 named
             }
             ast::TypeKind::Apply { .. } => {
-                self.unsupported(span, "an optional generic type");
-                TyId::ERROR
+                let applied = self.resolve_type(of);
+                // (one that is being resolved is what its generic type writes)
+                let open = self.types().open(applied) && self.leads_to_address(of) == Some(true);
+                if applied != TyId::ERROR && !open && !self.types().takes_pointer(applied) {
+                    let shown = self.show(applied);
+                    self.error(span.start, no_none(&shown));
+                    return TyId::ERROR;
+                }
+                applied
             }
             _ => self.resolve_type(of),
         };
@@ -143,6 +151,7 @@ impl<'a> Checker<'a> {
                         let slice = matches!(&self.ast.expr(*len).kind, ast::ExprKind::TypeName(brand) if self.names_a_slice(brand));
                         return if slice { Some(true) } else { undone };
                     }
+                    ast::TypeKind::Apply { .. } => return Some(self.leads_to_address(ty) == Some(true)),
                     _ => return undone,
                 }
             };
@@ -613,4 +622,8 @@ impl<'a> Checker<'a> {
             format!("{what} has nothing to check here: {shown} has no length, so its index is never checked — index it directly"),
         );
     }
+}
+
+fn no_none(name: &str) -> String {
+    format!("cannot make {name} optional: only a pointer or a slice has a none")
 }

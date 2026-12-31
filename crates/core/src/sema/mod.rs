@@ -1,6 +1,7 @@
 //! From a syntax tree to a checked program (`hir`): names, types, constants
 //! and the flow of control.
 
+mod applied;
 mod brands;
 mod bulk;
 pub mod check;

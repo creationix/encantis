@@ -21,7 +21,7 @@ use super::hints::Cause;
 use super::hir::{Claim, DataId, Datum, Expr, ExprKind, Lay, LocalId, Ty, Within};
 use super::sums::Side;
 use super::types::{Class, TyId, TyKind, Types};
-use super::values::Set;
+use super::values::{Need, Set};
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId, TypeKind, UnOp};
 
@@ -133,8 +133,16 @@ impl<'a> Checker<'a> {
         if elem == TyId::ERROR {
             return;
         }
-        // (the type as it is shown: a space after `mut`, a comma and a
-        // colon, and nowhere else)
+        let written = self.type_text(span);
+        match &mut self.sequence_checks {
+            Some(checks) if terminated || self.program.types.open(elem) => checks.push((span.start, written, elem, terminated)),
+            _ => self.sequence_check(span.start, &written, elem, terminated),
+        }
+    }
+
+    /// A type as it is written, for a message: with a space after `mut`, a
+    /// comma and a colon, and nowhere else.
+    pub(super) fn type_text(&self, span: Span) -> String {
         let mut written = String::new();
         for word in span.text(self.source).split_whitespace() {
             let after = written.ends_with(',') || written.ends_with(':') || written.ends_with("mut") || written.ends_with("->");
@@ -143,10 +151,7 @@ impl<'a> Checker<'a> {
             }
             written.push_str(word);
         }
-        match &mut self.sequence_checks {
-            Some(checks) if terminated || self.program.types.open(elem) => checks.push((span.start, written, elem, terminated)),
-            _ => self.sequence_check(span.start, &written, elem, terminated),
-        }
+        written
     }
 
     pub fn sequence_check(&mut self, at: u32, written: &str, elem: TyId, terminated: bool) {
@@ -191,9 +196,9 @@ impl<'a> Checker<'a> {
     /// The type behind a pointer: a declared type that is being resolved
     /// is named there, and stands in for itself until it is.
     pub(super) fn pointee(&mut self, ty: ast::TypeId) -> TyId {
-        let was = std::mem::replace(&mut self.behind_pointer, true);
+        let was = std::mem::replace(&mut self.needs, Need::Behind);
         let resolved = self.resolve_type(ty);
-        self.behind_pointer = was;
+        self.needs = was;
         resolved
     }
 
@@ -748,6 +753,7 @@ impl<'a> Checker<'a> {
             _ if self.standing(e) != self.ungrouped(e) => self.literal_text(self.standing(e)),
             ast::ExprKind::Paren(inner) => format!("({})", self.literal_text(*inner)),
             ast::ExprKind::Ident(name) | ast::ExprKind::TypeName(name) => name.text.clone(),
+            ast::ExprKind::Type(ty) => self.type_text(ast.ty(*ty).span),
             ast::ExprKind::Call { callee, args: given } => format!("{}({})", self.literal_text(*callee), args(given)),
             _ => "...".to_string(),
         }
@@ -1479,7 +1485,8 @@ impl<'a> Checker<'a> {
             // (a field written `v:` reads the variable v, which no data sees)
             ast::ExprKind::Tuple(args) => args.iter().all(|arg| arg.value.as_ref().is_some_and(each)),
             ast::ExprKind::Call { callee, args } => {
-                matches!(ast.expr(*callee).kind, ast::ExprKind::TypeName(_)) && args.iter().all(|arg| arg.value.as_ref().is_some_and(each))
+                let made = matches!(ast.expr(*callee).kind, ast::ExprKind::TypeName(_)) || self.constructs(*callee);
+                made && args.iter().all(|arg| arg.value.as_ref().is_some_and(each))
             }
             _ => false,
         }
@@ -3360,7 +3367,7 @@ impl<'a> Checker<'a> {
     fn makes_a_struct(&self, callee: ExprId) -> bool {
         match &self.ast.expr(callee).kind {
             ast::ExprKind::TypeName(name) => !matches!(self.visible_symbol(&name.text), Some(Symbol::Variant(..))),
-            _ => false,
+            _ => self.constructs(callee),
         }
     }
 

@@ -953,6 +953,40 @@ fn the_deepest_programs_of_memory_are_walked_on_the_stack_the_compiler_has() {
     }
 }
 
+/// Generic types are made one inside another 1000 deep, and one type is of
+/// at most 65536 parts written out in full (reference 8.5). The deepest are
+/// made on a tenth of the stack: none is made inside another.
+#[test]
+fn generic_types_nest_as_deep_as_the_limit_and_no_deeper() {
+    // Each names the next in its body, and the last names none
+    let chain = |count: u32| {
+        let link = |i: u32| format!("func C{i}(comptime T: type) -> type => (a: T, next: *C{}(T))\n", i + 1);
+        let links: String = (0..count - 1).map(link).collect();
+        format!("{links}func C{}(comptime T: type) -> type => (a: T)\nfunc f(p: *C0(u32)) -> u32 => p.next.next.a\n", count - 1)
+    };
+    let doubled = |times: u32| {
+        let twice = "func Two(comptime T: type) -> type => (a: T, b: T)\ntype D0 = Two(u8)\n";
+        let types: String = (1..times).map(|i| format!("type D{i} = Two(D{})\n", i - 1)).collect();
+        format!("{twice}{types}func f(p: *D{}) -> u32 => 1\n", times - 1)
+    };
+    // As deep as brackets nest, of a type that is its argument
+    let written = format!("func Id(comptime T: type) -> type => T\nfunc f(x: {}u32{}) -> u32 => x\n", "Id(".repeat(120), ")".repeat(120));
+    let programs = [
+        (chain(1000), None),
+        (chain(1001), Some("generic types are nested more than 1000 deep in 'C0(u32)'")),
+        (doubled(15), None),
+        (doubled(16), Some("type 'Two(D14)' is too large: written out in full it has more than 65536 parts")),
+        (written, None),
+    ];
+    let part = if cfg!(debug_assertions) { 2 } else { 10 };
+    for (source, message) in programs {
+        let small = std::thread::Builder::new().stack_size(encantis_core::STACK / part);
+        let walked = small.spawn(move || compile(&source, Options::default()));
+        let compiled = walked.expect("a thread").join().expect("it is walked on that stack");
+        assert_eq!(compiled.diagnostics.first().map(|d| d.message.as_str()), message);
+    }
+}
+
 /// No data holds its own address: a cell given the address of what is laid
 /// out where the cell itself is written is another cell, so a walk of the
 /// data ends. (`mut [5]` for a `*mut *mut [1]u8` once named itself, and

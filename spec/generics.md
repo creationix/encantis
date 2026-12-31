@@ -2841,6 +2841,39 @@ export func f(a: u32) -> u32 => a + 1
 export func f(a: u32) -> u32 => a + 1
 ```
 
+A brand that says nothing of its parameter in what it is of is still another type for each argument, so an index of one pool is not one of another.
+
+```ents
+memory 1
+func Pool(comptime T: type) -> type => (items: [*]mut T, len: u32)
+func Handle(comptime T: type) -> type => brand u32
+type Ship = (x: u32, y: u32)
+
+func at(comptime T: type, p: Pool(T), h: Handle(T)) -> T {
+  assert h as u32 < p.len
+  return p.items[h as u32]
+}
+
+data ships = mut [Ship(1, 2), (3, 4)]
+
+export func f(a: u32) -> u32 {
+  let pool = Pool(Ship)(ships.ptr, ships.len)
+  let one = (a & 1) as Handle(Ship)
+  return pool.at(one).x + at(pool, one).y
+}
+test "a handle of its own pool" { assert f(1) == 7 && f(0) == 3 }
+```
+
+A length may ask for the size of a type that has the one being made behind an address alone.
+
+```ents
+func Buf(comptime T: type) -> type => (raw: [sizeof(Cell(T)) * 2]u8, used: u32)
+func Cell(comptime T: type) -> type => (v: T, home: ?*Buf(T))
+
+export func sizes() -> (u32, u32) => (sizeof(Buf(u8)), sizeof(Buf(f64)))
+test "a cell is its value and an address" { assert sizeof(Cell(f64)) == 12 && sizes().1 == 28 }
+```
+
 ### Rejected where it is declared
 
 Each of these is one mistake and one error.
@@ -3114,6 +3147,36 @@ func f(p: [*]mut u32) -> u32 => Vec(u32)(ptr: p, len: 0, ptr: p).len
 
 ```errors
 Vec(u32): field 'ptr' is given twice
+```
+
+A brand made for another type.
+
+```ents
+func Pool(comptime T: type) -> type => (items: [*]mut T, len: u32)
+func Handle(comptime T: type) -> type => brand u32
+type Ship = (x: u32, y: u32)
+type Rock = (x: u32, y: u32, z: u32)
+
+func at(comptime T: type, p: Pool(T), h: Handle(T)) -> T => p.items[h as u32]
+
+func f(ships: Pool(Ship), rock: Handle(Rock)) -> u32 => ships.at(rock).x
+```
+
+```errors
+argument 1: cannot assign Handle(Rock) to Handle(Ship)
+```
+
+A length that asks for the size of the type it is a part of, through another, has none to give.
+
+```ents
+func Head(comptime T: type) -> type => (raw: [sizeof(Whole(T))]u8)
+func Whole(comptime T: type) -> type => (head: Head(T), v: T)
+
+func f(w: Whole(u32)) -> u32 => w.v
+```
+
+```errors
+sizeof: cannot compute size of dynamically sized type, in Head(u32)
 ```
 
 ## Comptime function parameters
@@ -3831,6 +3894,27 @@ func h(p: Pt) -> i32 => p.norm()
 push takes *mut Vec(u32) first; the receiver is a Vec(u32), which is held in registers and has no address
 push takes *mut Vec(u32) first; the receiver is a Vec(u32), which is held in registers and has no address
 norm takes *Pt first; the receiver is a Pt, which is held in registers and has no address
+```
+
+Nor is it passed for an optional pointer. Where the receiver doesn't decide what the parameter is of, that is said first.
+
+```ents
+type Pt = (q: i32, r: i32)
+func Tally(comptime K: type, comptime hash: (K) -> u32) -> type => (n: [*]mut u32, mask: u32)
+func exact(k: u32) -> u32 => k
+func count(comptime K: type, comptime hash: (K) -> u32, t: *Tally(K, hash)) -> u32 => t.mask
+func ends(comptime A: type, comptime B: type, p: *(first: A, second: B)) -> u32 => 1
+func norm(p: ?*Pt) -> i32 => 1
+
+func f(t: Tally(u32, exact)) -> u32 => t.count()
+func g(p: (u8, u16)) -> u32 => p.ends()
+func h(p: Pt) -> i32 => p.norm()
+```
+
+```errors
+cannot infer hash for 'count': no argument is a Tally(K, hash) made with a function for it; write the comptime arguments
+cannot infer A for 'ends': write the type arguments, as in p.ends(u32, u32)
+norm takes ?*Pt first; the receiver is a Pt, which is held in registers and has no address
 ```
 
 An array written out is no such value: laid out with `&` for a pointer, it is laid out in memory, as it is when it is written as the first argument, rows known only at run time and all.
