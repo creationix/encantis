@@ -1,7 +1,11 @@
 //! The outline of a document: its declarations with what is inside of each,
 //! as an editor lists them. The type of each is shown as it is written; what
-//! has none written (a def, a `data`) shows none until the checker says it.
+//! has none written shows the one it has, and a def of a literal its value.
 
+use std::collections::HashSet;
+
+use encantis_core::sema::names::Kind as Declares;
+use encantis_core::sema::types::TyId;
 use encantis_core::span::Span;
 use encantis_core::syntax::ast::*;
 use encantis_core::syntax::format::format;
@@ -10,6 +14,7 @@ use encantis_core::syntax::walk::Part;
 use serde_json::{json, Value};
 
 use crate::document::Document;
+use crate::scope;
 use crate::tokens::bound;
 
 /// What a symbol is, by the protocol's numbers.
@@ -63,17 +68,30 @@ impl Symbol {
 }
 
 pub fn symbols(document: &Document) -> Value {
-    fn shown(document: &Document, symbols: &[Symbol]) -> Value {
-        let one = |symbol: &Symbol| {
+    fn shown(document: &Document, untyped: &HashSet<u32>, symbols: Vec<Symbol>) -> Value {
+        let one = |mut symbol: Symbol| {
+            if untyped.contains(&symbol.at.start) {
+                symbol.detail = labelled(&[&symbol.detail], known(document, symbol.at.start));
+            }
             let mut said = symbol.shown(document);
             if !symbol.inside.is_empty() {
-                said["children"] = shown(document, &symbol.inside);
+                said["children"] = shown(document, untyped, symbol.inside);
             }
             said
         };
-        symbols.iter().map(one).collect()
+        symbols.into_iter().map(one).collect()
     }
-    shown(document, &outline(document))
+    let scopes = scope::scopes(&document.reading().ast, document.source().len() as u32);
+    let untyped = scopes.iter().filter(|seen| !seen.typed && matches!(seen.kind, Declares::Global | Declares::Data | Declares::Def));
+    shown(document, &untyped.map(|seen| seen.name.span.start).collect(), outline(document))
+}
+
+/// What the checker knows of a name that is declared with no type.
+fn known(document: &Document, at: u32) -> String {
+    let names = document.names();
+    let ty = names.type_at(at).filter(|&ty| ty != TyId::ERROR).map(|ty| document.compiled().program.types.show(ty));
+    let value = || names.values.iter().find(|(def, _)| *def == at).map(|(_, value)| value.clone());
+    ty.or_else(value).unwrap_or_default()
 }
 
 fn in_order(mut symbols: Vec<Symbol>) -> Vec<Symbol> {

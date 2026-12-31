@@ -297,7 +297,7 @@ test \"areas\" {
   22 Empty | Shape [3:13-3:18]
   22 Circle | (f32, r: f32) -> Shape [3:20-3:39]
 13 first | export \"one\" *Point [4:0-4:40]
-14 limit [5:0-5:14]
+14 limit | 10 [5:0-5:14]
 13 a [6:0-6:41]
 13 b [6:0-6:41]
 19 memory | export \"mem\" 2 [7:0-7:21]
@@ -341,7 +341,7 @@ fun c() {}
 12 half [8:0-8:19]
 3 test \"one\" [9:0-12:1]
   12 help | () -> () [11:2-11:16]
-14 b [13:0-13:9]
+14 b | 2 [13:0-13:9]
 ";
     assert_eq!(outline(text), expected.lines().collect::<Vec<_>>());
 }

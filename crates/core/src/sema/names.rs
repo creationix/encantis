@@ -4,6 +4,7 @@
 //! up or declares it, and never reads the list.
 
 use super::check::{Checker, DefState, Symbol};
+use super::consts::{written_f64, Const};
 use super::hir::{Builtin, DataId, Expr, ExprKind, LocalId, Ty};
 use super::memory::DataState;
 use super::types::{TyId, TyKind};
@@ -200,12 +201,14 @@ impl<'a> Checker<'a> {
             Symbol::Def(id) => {
                 let DefState::Done(Some(value)) = &self.defs[id].state else { return };
                 let shown = match (&value.ty, value.known()) {
-                    (Ty::Lit(set), _) => set.show_values(),
-                    (_, Some((known, _))) => known.show(),
-                    _ => return,
+                    (Ty::Lit(set), _) => Some(set.show_written()),
+                    (_, Some((Const::Float(known), _))) => Some(written_f64(known.value)),
+                    (_, known) => known.map(|(known, _)| known.show()),
                 };
-                self.naming.values.push((at, shown));
-                return;
+                let ty = value.ty.clone();
+                self.naming.values.extend(shown.map(|shown| (at, shown)));
+                let Ty::Is(ty) = ty else { return };
+                ty
             }
             _ => return,
         };
