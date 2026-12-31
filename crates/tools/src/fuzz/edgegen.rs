@@ -29,13 +29,15 @@ struct Edge<'r> {
     vars: Vec<String>,
     /// Those that are only read: a loop's
     counters: Vec<String>,
+    /// And those of a signed type, which are compared as unsigned numbers
+    signed: Vec<String>,
     names: usize,
 }
 
 /// A program of one function, `f`.
 pub fn program(rng: &mut Rng) -> String {
     let vars = ["x", "y"].map(String::from).to_vec();
-    let mut edge = Edge { rng, lines: Vec::new(), depth: 1, vars, counters: Vec::new(), names: 0 };
+    let mut edge = Edge { rng, lines: Vec::new(), depth: 1, vars, counters: Vec::new(), signed: Vec::new(), names: 0 };
     edge.line("let t: u32 = 0");
     for _ in 0..1 + edge.rng.below(2) {
         if edge.rng.chance(40) {
@@ -75,6 +77,7 @@ impl Edge<'_> {
             3 => "q.end".into(),
             4 => "b".into(),
             5 => "q.s.len".into(),
+            6 if !self.signed.is_empty() => format!("({} as u32)", self.rng.pick(&self.signed)),
             _ => self.rng.pick(&of).clone(),
         }
     }
@@ -105,6 +108,10 @@ impl Edge<'_> {
                 format!("(if {cond} {{ {a} }} else {{ {other} }})")
             }
             13 => format!("s[{k}..].len"),
+            14 => {
+                let op = self.one(&["+", "-", "*"]);
+                format!("(({a} as i32 {op} {k}) as u32)")
+            }
             _ => a,
         }
     }
@@ -165,7 +172,7 @@ impl Edge<'_> {
     }
 
     fn block(&mut self, head: &str, body: &mut dyn FnMut(&mut Self)) {
-        let seen = (self.vars.len(), self.counters.len());
+        let seen = (self.vars.len(), self.counters.len(), self.signed.len());
         self.line(head);
         self.depth += 1;
         body(self);
@@ -173,12 +180,13 @@ impl Edge<'_> {
         self.line("}");
         self.vars.truncate(seen.0);
         self.counters.truncate(seen.1);
+        self.signed.truncate(seen.2);
     }
 
     /// Something that may end what was said, or say more.
     fn other(&mut self) {
         let var = self.rng.pick(&self.vars).clone();
-        match self.rng.below(12) {
+        match self.rng.below(14) {
             0 | 1 => {
                 let value = self.number(1);
                 self.line(&format!("{var} = {value}"));
@@ -218,10 +226,34 @@ impl Edge<'_> {
                 let (a, b) = (self.place(), self.place());
                 self.line(&format!("(x, y) = ({a}, {b})"));
             }
+            // A signed variable, given a number of an unsigned type
+            11 | 12 => {
+                let value = self.number(1);
+                let given = format!("{value} as i32");
+                let given = self.one(&["b", "r", &given, &given]).to_string();
+                if !self.signed.is_empty() && self.rng.chance(30) {
+                    let (name, small) = (self.rng.pick(&self.signed).clone(), self.one(&["b", "r"]));
+                    self.line(&format!("{name} = {small}"));
+                    return;
+                }
+                let name = self.name("n");
+                let ty = if given.len() == 1 { self.one(&["i32", "i16"]) } else { "i32" };
+                self.line(&format!("let {name}: {ty} = {given}"));
+                self.signed.push(name);
+            }
             _ => {
                 let name = self.name("i");
                 self.block(&format!("for {name} in 2 {{"), &mut |edge| edge.other());
             }
+        }
+    }
+
+    /// A number as an index or a bound is written: in a signed type too.
+    fn used(&mut self, index: &str) -> String {
+        match index.strip_prefix('(').and_then(|rest| rest.strip_suffix(" as u32)")) {
+            Some(name) if self.signed.iter().any(|signed| signed == name) => name.to_string(),
+            _ if self.rng.chance(20) => format!("{index} as i32"),
+            _ => index.to_string(),
         }
     }
 
@@ -244,7 +276,10 @@ impl Edge<'_> {
                     let near = [(end - start).to_string(), end.to_string(), format!("({length} - {start})")];
                     let near: Vec<&str> = near.iter().map(String::as_str).chain([own.as_str(), own.as_str(), length]).collect();
                     let near = edge.one(&near).to_string();
-                    edge.holds(&index, &near, &mut |edge| edge.line(&format!("t += {name}[{index}]")));
+                    edge.holds(&index, &near, &mut |edge| {
+                        let index = edge.used(&index);
+                        edge.line(&format!("t += {name}[{index}]"));
+                    });
                 });
             }
             // An index
@@ -253,6 +288,7 @@ impl Edge<'_> {
                     if edge.rng.chance(35) {
                         edge.other();
                     }
+                    let index = edge.used(&index);
                     edge.line(&format!("t += {of}[{index}]"));
                 };
                 if self.rng.chance(15) {
@@ -269,6 +305,7 @@ impl Edge<'_> {
                 let name = self.name("v");
                 self.holds(&index, &format!("({end} + 1)"), &mut |edge| {
                     edge.holds(&end, &format!("({length} + 1)"), &mut |edge| {
+                        let index = edge.used(&index);
                         edge.line(&format!("let {name} = {of}[{index}..{written}]"));
                         edge.line(&format!("t += {name}.len"));
                         edge.line(&format!("return {name}[0] when {name}.len > 0"));

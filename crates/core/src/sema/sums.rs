@@ -303,12 +303,22 @@ impl Side {
 
 impl<'a> Checker<'a> {
     /// Whether a value of the type is one register of at most 32 bits
-    /// that a sum can be of: an unsigned number, or an address.
+    /// that a sum can be of: an integer, or an address. A sum is of the
+    /// bits of a register, whichever sign its type reads in them; what is
+    /// more than another is asked of them as unsigned numbers.
     pub(super) fn word(&self, ty: TyId) -> bool {
         match self.types().int(ty) {
-            Some((bits, signed)) => bits <= 32 && !signed,
+            Some((bits, _)) => bits <= 32,
             None => self.types().is_address(ty),
         }
+    }
+
+    /// Whether a conversion of a word leaves the register what it is: a
+    /// number is the same one in every type that holds it, and between two
+    /// types of 32 bits the bits are the same.
+    pub(super) fn same_bits(&self, how: Conversion, from: TyId, to: TyId) -> bool {
+        let whole = |ty| self.types().int(ty).is_some_and(|(bits, _)| bits == 32);
+        how == Conversion::Widen || (how == Conversion::Convert && whole(from) && whole(to))
     }
 
     /// The number of a sum that has values, made where it has none yet.
@@ -424,7 +434,8 @@ impl<'a> Checker<'a> {
         // that something runs for, the length of a receiver that is
         // computed, is a value of which nothing is known)
         match (e.known(), &e.kind) {
-            (Some((Const::Int(n), true)), _) => return n.to_u32().map(Sum::number),
+            // (one below 0 is the bits it is)
+            (Some((Const::Int(n), true)), _) => return n.to_u32().or_else(|| n.to_i32().map(|n| n as u32)).map(Sum::number),
             (Some(_), ExprKind::After(..)) => return None,
             (Some(_), ExprKind::Known { of, .. }) => return self.sum(of),
             _ => {}
@@ -439,15 +450,17 @@ impl<'a> Checker<'a> {
             return Some(Sum::value(value));
         }
         let base = self.types().base(ty);
+        // (narrower arithmetic wraps at its own width)
+        let whole = self.types().int(ty).is_some_and(|(bits, _)| bits == 32);
         match &e.kind {
-            // (a narrower unsigned number is the same number in 32 bits)
-            ExprKind::Convert(Conversion::Widen, inner) => self.sum(inner),
+            ExprKind::Convert(how, inner) if self.same_bits(*how, inner.ty(), ty) => self.sum(inner),
             ExprKind::Promised { value, .. } => self.sum(value),
-            ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub), a, b) if base == TyId::U32 => {
+            ExprKind::Neg(a) if whole => Sum::default().add(&self.sum(a)?, u32::MAX),
+            ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub), a, b) if whole => {
                 let (a, b) = (self.sum(a)?, self.sum(b)?);
                 a.add(&b, if *op == BinOp::Add { 1 } else { u32::MAX })
             }
-            ExprKind::Binary(BinOp::Mul, a, b) if base == TyId::U32 => {
+            ExprKind::Binary(BinOp::Mul, a, b) if whole => {
                 let (a, b) = (self.sum(a)?, self.sum(b)?);
                 match (a.as_number(), b.as_number()) {
                     (_, Some(by)) => Sum::default().add(&a, by),
@@ -478,7 +491,8 @@ impl<'a> Checker<'a> {
             }
             // (the length of a range)
             ExprKind::Part { of, index: 1 } if matches!(of.kind, ExprKind::Range { .. } | ExprKind::View { .. }) => self.length_sum(of),
-            // (a signed number that is known, as the unsigned one it is)
+            // (a narrower signed number that is known, as the unsigned one
+            // it is)
             ExprKind::Convert(_, inner) if base == TyId::U32 && self.width(inner.ty()).is_none() => {
                 self.signed_number(inner).map(|n| Sum::number(n as u32))
             }
@@ -624,8 +638,9 @@ impl<'a> Checker<'a> {
             return n.to_u64().map(Side::of_number);
         }
         let Some(width) = self.width(ty) else {
-            // (a signed variable that was given a number holds it, and
-            // nothing else is known of a signed one)
+            // (a signed variable that was given a number holds it. What
+            // else is known of a signed one is for an index to ask
+            // (`side_asked`): no comparison of signed numbers says any)
             // (one below 0 is no side of a question of unsigned ones)
             let n = self.signed_number(e).and_then(|n| u64::try_from(n).ok())?;
             return Some(match self.value_read(e) {
