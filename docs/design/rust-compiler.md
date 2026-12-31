@@ -251,6 +251,47 @@ From the keystroke to its diagnostics over the pipes, on the build machine while
 
 `lantern.ents` is not checked whole yet, as most of its functions use memory; the 1100 functions are, down to the module's bytes. So each edit is checked from the start, with nothing kept from the last check.
 
+### The second part: what a name is
+
+This is a design, to be agreed on before it is built. Hover, definition, references, rename, completion, signature help, inlay hints, the call hierarchy and the colours of the names that are used all ask one thing: what is the name at this place, and where else is that. The typed tree does not say it. It is what lowering reads: a `def` that is used is its number there, a written type is an id, what is refused is an `Error`, and the tree of a generic's declaration is dropped.
+
+**So the checker gives a second value beside the tree, the names of the source:**
+
+```rust
+/// A name as it stands in the source, where it is declared too.
+pub struct Named { pub at: Span, pub thing: Thing, pub ty: TyId }
+
+pub enum Thing {
+    /// By the file and the place its name is declared at
+    Declared { module: ModuleId, at: u32 },
+    /// A field or a variant: the type it is in, and its number there
+    Part(TyId, u32),
+    Builtin,
+    /// Refused. After a dot, `ty` is the type before the dot
+    Unknown,
+}
+
+/// A declaration, and from where to where its name is seen.
+pub struct Declared { pub at: Span, pub kind: Kind, pub ty: TyId, pub seen: Span }
+```
+
+*What is at this offset* is a search in the names, sorted by place. *All uses of this* are the names with its thing. *What may stand here* are the declarations whose `seen` holds the place.
+
+A name is added where the checker looks one up. The checker never reads the list and takes nothing in it back, which sets it apart from a side table: it says something of the source, and that stays true where a look is dropped or an argument is read twice (the last type stands). A mistake in it is a wrong hover, never a wrong program.
+
+- **A file with errors.** The check goes on after an error, so every other name is there. Of a text that does not parse the tree of `read` is checked too, for its names alone, as a lost line makes errors of its own. The names in that line are missing, so a rename is refused until it reads. Completion checks the text with a name put in at the cursor: `p.` is `p.x` then, an `Unknown` with the type of `p`.
+- **A generic.** Its names are those of the check of its declaration, where `T` is a type of its own, whether anything calls it or not. An instance adds none: its names stand at the same places and name the same things. What a call makes of it is in the type at the call's name.
+- **An import.** A name imported alone is the other file's thing. One with a declaration, `"stone" func rock()`, is a thing of this file, and the name in the quotes is the other's: definition goes on through it, and all uses are those of the exported thing and of each such declaration. The files to look in are those whose imports lead to the declaring one, which the syntax says; each is checked as the root of its program. The ids are of one check, so between two of them a file is compared by its URI and a type by what it is. A check that needs the text of an import waits for it as a request does.
+- **A field.** Types are structural and interned, so a field is a number in a type. `Point.x` and `Pair.x` are two things, as a type's name is in its id. But two types of one name and one shape are one type, and so are two structs without a name: they share their fields, where the released server keeps them apart by the place each is written at. A rename changes them all. To keep them apart, a type would have to carry that place, which its equality then has to look past.
+
+What is refused:
+
+- **Finding the name in the typed tree.** It would need a node for each thing that is folded away, for lowering to see through, and the trees of generics kept.
+- **Resolving names again in the server**, from the syntax. A field, a method, a variant and an `x:` need a type, so it ends as a second checker, with the rules in two places.
+- **A table of every node's type**, as the released checker has. Its codegen reads it too, so every look has to take its entries back. If the type of an expression that is no name is wanted, it is one more `Named`.
+
+Open: whether every check makes the list (for `lantern.ents` it is some 60 KB) or only an editor's.
+
 ## Decisions
 
 - **The binary is written directly.** There is no text stage and no assembler, so the limits that were wabt's are gone ([TS-isms 1](ts-isms.md)). One guard is left: a function's `if`s, `block`s and `loop`s nest at most 10000 deep.
