@@ -9,8 +9,9 @@ import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { parse } from '@encantis/compiler/parser'
 import { typecheck, typecheckProgram } from '@encantis/compiler/checker'
+import { programToWat } from '@encantis/compiler/codegen'
 import { isSourceImport, loadModule } from '@encantis/compiler/loader'
-import { runTestsOfProgram, runTestsOfSource, wasmOfWat, watOfProgram, watOfSource } from '@encantis/compiler/test-utils'
+import { runTestsOfFiles, runTestsOfSource, wasmOfWat, watOfSource } from '@encantis/compiler/test-utils'
 import type * as AST from '@encantis/compiler/ast'
 
 // compile: the block is in a region whose accepted modules are also compiled.
@@ -139,7 +140,7 @@ function stripSpans(node: unknown): unknown {
   return node
 }
 
-// Whether a module, or a test of it, names another source file.
+// Whether a module, or a test of it, imports another source file.
 function hasSourceImport(decls: readonly (AST.Declaration | AST.TestItem)[]): boolean {
   return decls.some(d => (d.kind === 'ImportDecl' && isSourceImport(d.module)) || (d.kind === 'TestDecl' && hasSourceImport(d.children)))
 }
@@ -150,9 +151,11 @@ const fileNamed = (content: string) => /^\/\/ ([\w./-]+\.ents)$/.exec(content.sp
 // The program of a source that imports other files, each a source above it
 // under its heading, the last one of that name, or one of the repository, by
 // its path from the page. Null where one that the source itself imports is
-// not there: the source is checked alone then.
+// not there, or it imports none: the source is checked alone then.
 async function programOf(page: string, above: Block[], content: string, includeTests: boolean) {
+  if (!hasSourceImport(parse(content).module?.decls ?? [])) return null
   const texts = new Map<string, string>()
+  const files: Record<string, string> = {} // those it is made of
   const put = (text: string, name: string) => texts.set(join(dirname(page), name), text)
   for (const block of above) if (isSource(block)) put(block.content, fileNamed(block.content) ?? '')
   const name = fileNamed(content) ?? 'example.ents'
@@ -160,10 +163,25 @@ async function programOf(page: string, above: Block[], content: string, includeT
   const path = join(dirname(page), name)
   const load = await loadModule(path, {
     includeTests,
-    readFile: async file => texts.get(file) ?? (await readText(file).catch(() => null)),
+    readFile: async file => {
+      const text = texts.get(file) ?? (await readText(file).catch(() => null))
+      if (text !== null) files[file] = text
+      return text
+    },
     realPath: file => file,
   })
-  return load.errors.some(e => e.message.startsWith('Module not found') && e.importedFrom === path) ? null : { load, path }
+  return load.errors.some(e => e.message.startsWith('Module not found') && e.importedFrom === path) ? null : { load, path, files }
+}
+
+// The WAT of a source, and of the files that it imports.
+async function watOf(page: string, above: Block[], content: string, options: { checkHost: boolean }): Promise<string> {
+  const program = await programOf(page, above, content, false)
+  if (!program) return watOfSource(content, options)
+  const { load, path } = program
+  const check = typecheckProgram(load.modules, path, { includeTests: false })
+  const errors = [...load.errors, ...check.errors]
+  if (errors.length > 0) throw new Error(errors.map(e => e.message).join('\n'))
+  return programToWat(load.modules, check.results, path, options)
 }
 
 const update = !!process.env.UPDATE_SPEC
@@ -235,7 +253,7 @@ async function runExample(file: string, page: string, above: Block[], block: Blo
   let errors = parseErrors
   const isModule = parseErrors.length === 0 && rule === 'Module'
   const imports = isModule && hasSourceImport((parsed.module as AST.Module).decls)
-  const program = imports ? await programOf(page, above, block.content, true) : null
+  const program = isModule ? await programOf(page, above, block.content, true) : null
   if (program) {
     const { load, path } = program
     errors = (load.errors.length > 0 ? load.errors : typecheckProgram(load.modules, path, { includeTests: true }).errors).map(e => e.message)
@@ -273,20 +291,16 @@ async function runExample(file: string, page: string, above: Block[], block: Blo
   const compiles = rule === 'Module' && !errorBlock && (!imports || program)
   if (!twin && shown.length === 0 && !(block.compile && compiles)) return null
   const options = { checkHost: !!block.checkHost }
-  const watOf = async (content: string, options: { checkHost: boolean }) => {
-    const plain = program && (await programOf(page, above, content, false))
-    return plain ? watOfProgram(plain.load, plain.path, options) : watOfSource(content, options)
-  }
-  const wat = await watOf(block.content, options)
+  const wat = await watOf(page, above, block.content, options)
   const wasm = await wasmOfWat(wat, `${file}:${block.line}`)
   for (const exp of shown) expectWat(wat, exp.content, `${file}:${exp.line}`)
   if (block.compile && (parsed.module as AST.Module).decls.some(d => d.kind === 'TestDecl')) {
-    const { ran, failed } = program ? await runTestsOfProgram(program.load, program.path, options) : await runTestsOfSource(block.content, {}, options)
+    const { ran, failed } = program ? await runTestsOfFiles(program.files, options, program.path) : await runTestsOfSource(block.content, {}, options)
     expect(ran).not.toEqual([])
     expect(failed).toEqual([])
   }
   if (twin) {
-    const twinWat = twin.lang === 'wat' ? twin.content : await watOf(twin.content, { checkHost: !!twin.checkHost })
+    const twinWat = twin.lang === 'wat' ? twin.content : await watOf(page, above, twin.content, { checkHost: !!twin.checkHost })
     const twinWasm = await wasmOfWat(twinWat, `${file}:${twin.line}`)
     if (!Buffer.from(wasm).equals(Buffer.from(twinWasm))) {
       throw new Error(

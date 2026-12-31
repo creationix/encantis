@@ -33,13 +33,6 @@ export async function wasmOfWat(wat: string, name = 'test.wat'): Promise<Uint8Ar
   }
 }
 
-// The WAT of a program that is loaded without its tests, as `watOfSource`
-export function watOfProgram(load: LoadResult, path: string, options?: { checkHost?: boolean }): string {
-  const check = typecheckProgram(load.modules, path, { includeTests: false })
-  if (check.errors.length > 0) throw new Error(`Type errors:\n${check.errors.map(e => e.message).join('\n')}`)
-  return programToWat(load.modules, check.results, path, options)
-}
-
 export async function wasmOfSource(source: string, options?: { checkHost?: boolean }): Promise<Uint8Array> {
   return wasmOfWat(watOfSource(source, options))
 }
@@ -69,11 +62,6 @@ export async function loadFiles(files: Record<string, string>, options: { includ
 // load, check or validate.
 export async function runTestsOfFiles(files: Record<string, string>, options?: { checkHost?: boolean }, entry?: string): Promise<{ ran: string[]; failed: string[]; wat: string }> {
   const { load, path } = await loadFiles(files, { includeTests: true }, entry)
-  return runTestsOfProgram(load, path, options)
-}
-
-// The same of a program that is loaded with its tests
-export async function runTestsOfProgram(load: LoadResult, path: string, options?: { checkHost?: boolean }): Promise<{ ran: string[]; failed: string[]; wat: string }> {
   const check = typecheckProgram(load.modules, path, { includeTests: true })
   if (check.errors.length > 0) throw new Error(`Type errors:\n${check.errors.map((e) => e.message).join('\n')}`)
   const { wat, testExports, testTitles } = programToWatWithTests(load.modules, check.results, path, undefined, options)
