@@ -3597,7 +3597,7 @@ impl<'a> Checker<'a> {
                 match (declared, self.types().present(given)) {
                     (Some(declared), _) => {
                         if !self.types().converts(given, declared) {
-                            let (from, to) = (self.show(given), self.show(declared));
+                            let (from, to) = self.told_apart(given, declared, self.show(given), self.show(declared));
                             self.error(at, format!("cannot assign {from} to {to}"));
                         }
                     }

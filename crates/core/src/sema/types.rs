@@ -1718,6 +1718,48 @@ impl Types {
         self.facts[ty.0 as usize].brand
     }
 
+    /// The number of the declaration of the brand that a type is, and its
+    /// name there: none for one that a generic type gives, or a table.
+    pub fn declared_brand(&self, ty: TyId) -> Option<(u32, &str)> {
+        match self.written(self.brand(ty)?) {
+            TyKind::Named { brand: Brand::Declared(id), .. } => Some((*id, &self.brands[id])),
+            _ => None,
+        }
+    }
+
+    /// The first two declared brands, at one place of two types, that are
+    /// two brands and read alike: the `RopeId` of two files.
+    pub fn brands_alike(&self, a: TyId, b: TyId) -> Option<(TyId, TyId)> {
+        let mut todo = vec![(a, b)];
+        let mut met = std::collections::HashSet::new();
+        while let Some((a, b)) = todo.pop() {
+            if a == b || !met.insert((a, b)) {
+                continue;
+            }
+            if let (Some((x, _)), Some((y, _))) = (self.declared_brand(a), self.declared_brand(b)) {
+                if x != y && self.show(a) == self.show(b) {
+                    return Some((a, b));
+                }
+            }
+            if self.brand(a).is_some() || self.brand(b).is_some() {
+                continue;
+            }
+            match (self.kind(a), self.kind(b)) {
+                (TyKind::Pointer { to: a, .. }, TyKind::Pointer { to: b, .. })
+                | (TyKind::Many { to: a, .. }, TyKind::Many { to: b, .. })
+                | (TyKind::Terminated { elem: a }, TyKind::Terminated { elem: b })
+                | (TyKind::Slice { of: a, .. }, TyKind::Slice { of: b, .. })
+                | (TyKind::Array { elem: a, .. }, TyKind::Array { elem: b, .. })
+                | (TyKind::Optional(a), TyKind::Optional(b)) => todo.push((*a, *b)),
+                (TyKind::Tuple(a), TyKind::Tuple(b)) if a.len() == b.len() => {
+                    todo.extend(a.iter().zip(b).rev().map(|(a, b)| (a.ty, b.ty)));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// Whether a value of the type is of a brand, or is a struct or an
     /// array with one in it.
     pub fn holds_brand(&self, ty: TyId) -> bool {

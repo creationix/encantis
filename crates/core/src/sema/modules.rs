@@ -242,11 +242,16 @@ impl<'a> Checker<'a> {
     /// of an instance.
     pub fn home(&self, of: Home) -> &str {
         let file = match of {
-            Home::Declared(id) => self.last_begun(|module| module.types <= id as usize),
+            Home::Declared(id) => self.file_of_type(id),
             Home::Applied(id) => self.sources.file_at(self.type_funcs[id as usize].declared_at()),
             Home::Func(id) => self.module_of(id),
         };
         &self.modules[file].home
+    }
+
+    /// The file that a type is declared in, by the number of its declaration.
+    pub fn file_of_type(&self, id: u32) -> usize {
+        self.last_begun(|module| module.types <= id as usize)
     }
 
     /// A place as a message says it: with its file where that is another
@@ -568,11 +573,11 @@ impl<'a> Checker<'a> {
     pub(super) fn func_as_exported(&mut self, imported: &Imported<'a>, id: FuncId, sig: &'a ast::FuncSig) -> FuncId {
         let said = self.diagnostics.len();
         let (params, result) = self.signature_types(sig);
-        if self.diagnostics.len() > said {
-            return id;
-        }
+        // (a type that is refused has its own error, here or where it is
+        // declared)
+        let refused = |params: &[TyId], result: TyId| result == TyId::ERROR || params.contains(&TyId::ERROR);
         let theirs = &self.funcs[id.0 as usize];
-        if theirs.result == TyId::ERROR || theirs.params.contains(&TyId::ERROR) {
+        if self.diagnostics.len() > said || refused(&params, result) || refused(&theirs.params, theirs.result) {
             return id;
         }
         let there = theirs.ty;
@@ -584,8 +589,7 @@ impl<'a> Checker<'a> {
         let name = self.funcs[id.0 as usize].name.clone();
         self.host_func(name);
         self.declared_as_func(mine, sig, params, result);
-        let shown = |id: FuncId| self.show(self.funcs[id.0 as usize].ty);
-        self.not_as_exported(imported, shown(mine), shown(id));
+        self.not_as_exported(imported, written, there);
         mine
     }
 
@@ -597,13 +601,15 @@ impl<'a> Checker<'a> {
         let mine = self.held(mine, self.ast.ty(ty).span.start);
         let theirs = self.globals[id.0 as usize].ty;
         if self.diagnostics.len() == said && mine != TyId::ERROR && theirs != TyId::ERROR && !self.types().same(mine, theirs) {
-            self.not_as_exported(imported, self.show(mine), self.show(theirs));
+            self.not_as_exported(imported, mine, theirs);
         }
     }
 
-    fn not_as_exported(&mut self, imported: &Imported<'a>, mine: String, theirs: String) {
-        let (name, module) = (text(&imported.item.name), &imported.module);
-        self.error(imported.item.span.start, format!("import '{name}' of '{module}' writes {mine}, but the module exports {theirs}"));
+    fn not_as_exported(&mut self, imported: &Imported<'a>, mine: TyId, theirs: TyId) {
+        let (name, module, brands) = (text(&imported.item.name), &imported.module, self.brands_written(mine, theirs));
+        let (mine, theirs) = (self.show(mine), self.show(theirs));
+        let said = format!("import '{name}' of '{module}' writes {mine}, but the module exports {theirs}{brands}");
+        self.error(imported.item.span.start, said);
     }
 
     /// What is wrong with a name imported alone, which it has here too: a
@@ -674,7 +680,7 @@ impl<'a> Checker<'a> {
     /// What a type that a file exports is a brand of, where it is one that
     /// an import may write as such: declared there, or made by a generic
     /// type.
-    fn brand_of_file(&self, ty: TyId) -> Option<TyId> {
+    pub(super) fn brand_of_file(&self, ty: TyId) -> Option<TyId> {
         match *self.types().written(self.types().brand(ty)?) {
             TyKind::Named { of, brand: Brand::Declared(_) | Brand::Applied(..), .. } => Some(of),
             _ => None,

@@ -516,9 +516,11 @@ pub(super) struct Checker<'a> {
     /// The generic types of the module, and what they are applied to
     pub type_funcs: Vec<super::applied::TypeFunc<'a>>,
     pub applied: super::applied::Applied<'a>,
-    /// While the length of an array type is looked at: where it is
-    /// written. A division by zero there is said of the length.
-    pub length_at: Option<u32>,
+    /// While the length of an array type, or the bound of a range, is looked
+    /// at: where it is written, and which of the two it is. A division by
+    /// zero there is said of it, as it is computed where the program is
+    /// compiled.
+    pub length_at: Option<(u32, &'static str)>,
     /// While a length is looked at: it asked for the size of a type that
     /// is still being resolved, which is said of it
     pub sizeless: bool,

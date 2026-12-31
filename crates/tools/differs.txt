@@ -83,3 +83,4 @@ examples/generics/sort.ents 4a7ec3c2d7ab2300	a decision (docs/design/rust-compil
 spec/modules.md 3c656f43d6181487	the reference (8.4): an instance is the function written by hand; the released compiler does not see that a function of another file which one is given writes no memory, and keeps its value in a local
 devlog/0.9.5.md 7ccf3c468b5d6a42	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
 spec/memory.md 86f5e8bd534d4f0d	a decision (docs/design/rust-compiler.md): a string after & in a literal of a set, for a cell that holds it as a slice, lies in another place among the literals
+spec/host.md a9c7cf98d38440c5	a decision (docs/design/rust-compiler.md): the length of a slice of extern structs that goes out is itself the condition, with no != 0 after it

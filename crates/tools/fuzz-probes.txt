@@ -10509,3 +10509,7 @@ export "Pair" func k() -> u32 => 1
 export func Pair(comptime T: type) -> type => (x: T, y: T)
 --- primitive-name-imported-in-a-test on purpose: a function takes no primitive type's name, wherever it is declared (reference, Explicit Casts)
 test "t" { import "env" "a" func u32()  assert true }
+--- address-of-a-def-whose-bound-is-below on purpose: a use of a def is taken as the value written there would be, wherever what it names is declared
+func f() -> *u32 => &m
+def m = 2:u32#n
+def n = 8

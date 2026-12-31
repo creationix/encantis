@@ -487,7 +487,7 @@ impl<'a> Checker<'a> {
                     if let Some(string) = self.terminated_string(&value, want, prefix) {
                         return string;
                     }
-                    let (from, to) = (self.shown_type(&value), self.show(want));
+                    let (from, to) = self.told_apart(have, want, self.shown_type(&value), self.show(want));
                     // A string of another length than the bytes asked for
                     if let (ExprKind::Data(_), TyKind::Pointer { to: array, .. }) = (&value.kind, self.types().kind(there).clone()) {
                         if let (Some(bytes), TyKind::Array { elem, .. }) = (self.written_string(&value), self.types().kind(array).clone()) {
@@ -534,7 +534,7 @@ impl<'a> Checker<'a> {
                     self.error(span.start, format!("{prefix}cannot assign {from} to {to}: {n} does not fit"));
                     return Expr::error(span);
                 }
-                let (from, to) = (self.shown_by_itself(&value, have), self.show(want));
+                let (from, to) = self.told_apart(have, want, self.shown_by_itself(&value, have), self.show(want));
                 let types = self.types();
                 if types.is_int(have) && types.is_float(want) {
                     let written = self.cast_operand(span);
@@ -2649,8 +2649,8 @@ impl<'a> Checker<'a> {
             Ty::Lit(LitSet::Ints(values)) if values.iter().all(Zero::is_zero) => {
                 // (a length is computed where the program is compiled:
                 // nothing is there to trap)
-                if let Some(at) = self.length_at {
-                    self.error(at, "array length divides by zero");
+                if let Some((at, what)) = self.length_at {
+                    self.error(at, format!("{what} divides by zero"));
                     return true;
                 }
                 format!("integer '{text}' by zero: it always traps")
@@ -2728,7 +2728,7 @@ impl<'a> Checker<'a> {
                             }
                             Err(Refused::DivisionByZero) => {
                                 match self.length_at {
-                                    Some(at) => self.error(at, "array length divides by zero"),
+                                    Some((at, what)) => self.error(at, format!("{what} divides by zero")),
                                     None => self.error(span.start, format!("integer '{}' by zero: it always traps", op.text())),
                                 }
                                 return None;

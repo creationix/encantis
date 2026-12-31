@@ -61,9 +61,10 @@ pub struct Options {
     /// What the TypeScript compiler writes, where this one writes less on
     /// purpose: a slice that lies in memory is loaded whole where only its
     /// address is used, and a view is computed whole where one part of it is
-    /// (issue 952); and the bytes of a slice from the host are compared with
-    /// 4 GiB too (issue 946). For telling these differences from any other,
-    /// never what is shipped
+    /// (issue 952); the bytes of a slice from the host are compared with
+    /// 4 GiB too (issue 946); and the length of one that goes out is
+    /// compared with 0 to be a condition. For telling these differences
+    /// from any other, never what is shipped
     pub as_released: bool,
 }
 

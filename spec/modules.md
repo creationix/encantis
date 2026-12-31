@@ -372,6 +372,68 @@ func f(i: Id) -> u32 => 0
 import 'RopeId' of './ropes' writes type Id = u32, but the module exports a brand of u32
 ```
 
+What an import writes of a function says whose brand each is, where the two read alike, or what each is of:
+
+```ents
+// ids.ents
+export type UserId = brand u32
+export type Pair = (a: u32, b: u32)
+type Hidden = u32
+export func first() -> UserId => 1 as UserId
+export func number(id: UserId) -> u32 => id as u32
+export func at(id: *UserId) -> u32 => id.* as u32
+export func sum(p: Pair) -> u32 => p.a + p.b
+export func hidden(x: Hidden) -> Hidden => x
+```
+
+```ents
+import "./ids" ("first" func () -> UserId  "number")
+type UserId = brand u32
+```
+
+```errors
+import 'first' of './ids' writes func() -> UserId, but the module exports func() -> UserId: the UserId written here is example.ents's, and the one it exports is ids.ents's. A brand is its module's own, and another module uses it by importing it, as in "UserId" type UserId = brand u32
+```
+
+```ents
+import "./ids" ("first" func () -> UserId  "number")
+type UserId = brand u64
+```
+
+```errors
+import 'first' of './ids' writes func() -> UserId, but the module exports func() -> UserId: UserId is a brand of u64 here, and of u32 there
+```
+
+So does a value of the one that is given where the other is wanted, each under the name that this file has for it, and a brand in a type after the types. Two types that are no brands are shown with what each is.
+
+```ents
+import "./ids" ("UserId" type Id = brand u32  "number" "at" "sum")
+type UserId = brand u32
+type Pair = (a: u8, b: u8, c: u8)
+func one(id: UserId) -> u32 => number(id)
+func two(id: *UserId) -> u32 => at(id)
+func three(id: UserId) -> Id => id
+func four(p: Pair) -> u32 => sum(p)
+```
+
+```errors
+argument 1: cannot assign UserId (example.ents's) to Id (ids.ents's UserId)
+argument 1: cannot assign *UserId to *UserId: the UserId here is example.ents's, and the one wanted is Id (ids.ents's UserId)
+cannot assign UserId to Id
+argument 1: cannot assign Pair ((a: u8, b: u8, c: u8)) to Pair ((a: u32, b: u32))
+```
+
+A type that the import can't have is said once, and what it writes with it is not compared.
+
+```ents
+import "./ids" ("Hidden" type H = u32  "hidden" func shown(x: H) -> H)
+func f() -> u32 => 1
+```
+
+```errors
+'Hidden' is not exported from './ids'
+```
+
 A table that a brand indexes is written with the brand, by the name it has here.
 
 ```ents

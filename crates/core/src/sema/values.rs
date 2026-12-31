@@ -704,27 +704,10 @@ impl<'a> Checker<'a> {
             return self.table_type(name, mutable, of, span);
         }
         let elem = self.type_part(of);
-        let around = self.length_at.replace(at);
-        // (a type sees what is declared below it as well as above, also
-        // where a constant writes it: a global's type, a `sizeof`. A def
-        // there is its number; a global or a function is no constant)
-        let below = std::mem::replace(&mut self.below_seen, true);
-        let value = self.infer(written);
-        self.below_seen = below;
-        self.length_at = around;
-        // A type whose own length asks for its size has none: said once,
-        // of the length that was looked at first
-        if self.sizeless {
-            if around.is_none() {
-                self.sizeless = false;
-                self.error(at, NO_SIZE);
-            }
+        let said = self.diagnostics.len();
+        let Some(value) = self.number_of_type("array length", at, |checker| checker.infer(written)) else {
             return TyId::ERROR;
-        }
-        // (a constant of a brand is no number)
-        if !value.is_error() && self.brand_number("array length", &value, at) {
-            return TyId::ERROR;
-        }
+        };
         let len = match Self::number_of(&value) {
             _ if value.is_error() || value.refused() => {
                 // (what is wrong in it is said already, but for a
@@ -751,6 +734,8 @@ impl<'a> Checker<'a> {
                 self.error(at, format!("array length must be an integer: it is {shown}"));
                 return TyId::ERROR;
             }
+            // (a part of it is refused, and that is said)
+            None if self.diagnostics.len() > said => return TyId::ERROR,
             None => {
                 let hint = self.parameter_hint(written);
                 self.error(at, format!("array length must be a compile-time constant{hint}"));
@@ -764,6 +749,31 @@ impl<'a> Checker<'a> {
         self.sized(ty, span)
     }
 
+    /// The number that a type is written with, `what` it is, a length or a
+    /// bound, being at `at`: none where that is refused as a whole. A type
+    /// sees what is declared below it as well as above, also where a
+    /// constant writes it: a global's type, a `sizeof`. A def there is its
+    /// number; a global or a function is no constant.
+    fn number_of_type(&mut self, what: &'static str, at: u32, infer: impl FnOnce(&mut Self) -> Expr) -> Option<Expr> {
+        let around = self.length_at.replace((at, what));
+        let below = std::mem::replace(&mut self.below_seen, true);
+        let value = infer(self);
+        self.below_seen = below;
+        self.length_at = around;
+        // A type whose own number asks for its size has none: said once, of
+        // the number that was looked at first
+        if self.sizeless {
+            if around.is_none() {
+                self.sizeless = false;
+                self.error(at, NO_SIZE);
+            }
+            return None;
+        }
+        // (a constant of a brand is no number: reference 2.13)
+        let number = value.is_error() || !self.brand_number(what, &value, at);
+        number.then_some(value)
+    }
+
     /// `u32#N`: the bound is a constant, a number, a name or an expression
     /// in parentheses, of at least 1 and at most the values the type has.
     pub fn ranged_type(&mut self, prim: TyId, name: &str, bound: &ast::Bound, span: Span) -> TyId {
@@ -773,24 +783,26 @@ impl<'a> Checker<'a> {
         };
         // (a number is said of the type, and what is computed where it is
         // written)
-        let (value, at, named) = match bound {
-            ast::Bound::Number(n) => (self.infer(*n), span.start, None),
-            ast::Bound::Name(named) => (self.name(named), named.span.start, Some(named)),
+        let (at, named) = match bound {
+            ast::Bound::Number(_) => (span.start, None),
+            ast::Bound::Name(named) => (named.span.start, Some(named)),
             ast::Bound::Expr(e) => {
                 let named = match &self.ast.expr(*e).kind {
                     ast::ExprKind::Ident(named) => Some(named),
                     _ => None,
                 };
-                (self.infer(*e), self.ast.expr(*e).span.start, named)
+                (self.ast.expr(*e).span.start, named)
             }
         };
-        // (a brand is no number: reference 2.13)
-        if !value.is_error() && self.brand_number("range bound", &value, at) {
-            return TyId::ERROR;
-        }
+        let said = self.diagnostics.len();
+        let value = self.number_of_type("range bound", at, |checker| match bound {
+            ast::Bound::Name(named) => checker.name(named),
+            ast::Bound::Number(e) | ast::Bound::Expr(e) => checker.infer(*e),
+        });
+        let Some(value) = value else { return TyId::ERROR };
         let hint = |checker: &mut Self| named.map_or(String::new(), |named| checker.parameter_named_hint(named));
         let bound = match Self::number_of(&value) {
-            _ if value.is_error() => {
+            _ if value.is_error() || value.refused() => {
                 if std::mem::take(&mut self.unsaid) {
                     let hint = hint(self);
                     self.error(at, format!("range bound must be a compile-time constant{hint}"));
@@ -803,6 +815,8 @@ impl<'a> Checker<'a> {
                 self.error(at, format!("range bound must be an integer: it is {shown}"));
                 return TyId::ERROR;
             }
+            // (a part of it is refused, and that is said)
+            None if self.diagnostics.len() > said => return TyId::ERROR,
             None => {
                 let hint = hint(self);
                 self.error(at, format!("range bound must be a compile-time constant{hint}"));
@@ -823,6 +837,14 @@ impl<'a> Checker<'a> {
             Some(bound) if BigInt::from(bound) < all => self.program.types.ranged(prim, bound),
             _ => prim,
         }
+    }
+
+    /// `x:`, the value of the name `x`. What it is refused for is said where
+    /// it is declared, as of a name that is an expression (`reason_given`).
+    fn shorthand(&mut self, name: &ast::Name) -> Expr {
+        let value = self.name(name);
+        self.heard.1 += value.is_error() as u32;
+        value
     }
 
     /// The number a length, a count or an index is written as: a literal's
@@ -1173,7 +1195,7 @@ impl<'a> Checker<'a> {
                 }
                 // `x:` is the variable of that name
                 (None, Some(name)) => {
-                    let mut value = self.name(name);
+                    let mut value = self.shorthand(name);
                     if let Ty::Is(ty) = value.ty {
                         self.notes.body.shorthand.insert(arg.span.start, ty);
                     }
@@ -2133,7 +2155,7 @@ impl<'a> Checker<'a> {
                     let (value, had) = match (value, name) {
                         (Some(value), _) => self.check_given(value, to, &place),
                         (None, Some(name)) => {
-                            let value = self.name(name);
+                            let value = self.shorthand(name);
                             let had = own_type(&value);
                             if let Some(ty) = had {
                                 self.notes.body.shorthand.insert(arg.at, ty);
@@ -2496,6 +2518,7 @@ impl<'a> Checker<'a> {
         if !branded && self.widens_by_parts(have, want) {
             self.error(span.start, format!("{prefix}cannot convert {from} to {to} implicitly: convert its fields"));
         } else {
+            let (from, to) = self.told_apart(have, want, from, to);
             let hint = match self.address_hint(&value, Some(want), prefix.starts_with("receiver")) {
                 Some(hint) => hint,
                 None if branded => self.brand_literal_hint(&value, want),
