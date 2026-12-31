@@ -121,7 +121,7 @@ impl<'a> Checker<'a> {
     pub fn pointer_type(&mut self, mutable: bool, to: ast::TypeId, span: Span) -> TyId {
         if let TypeKind::Array { len: ast::ArrayLen::NullTerminated, of, .. } = &self.ast.ty(to).kind {
             let elem = self.pointee(*of);
-            if elem == TyId::ERROR {
+            if elem.is_error() {
                 return TyId::ERROR;
             }
             self.sequence_type(elem, "", span, false);
@@ -137,7 +137,7 @@ impl<'a> Checker<'a> {
             return self.program.types.terminated(elem);
         }
         let to = self.pointee(to);
-        if to == TyId::ERROR {
+        if to.is_error() {
             return TyId::ERROR;
         }
         if let TyKind::Array { elem, .. } = *self.types().kind(to) {
@@ -152,7 +152,7 @@ impl<'a> Checker<'a> {
         let written = type_text(span.text(self.source));
         self.error(span.start, format!("{written} is a terminated array, held as its pointer: write *{written}"));
         let elem = self.pointee(of);
-        if elem == TyId::ERROR {
+        if elem.is_error() {
             return TyId::ERROR;
         }
         self.sequence_type(elem, "*", span, true);
@@ -161,7 +161,7 @@ impl<'a> Checker<'a> {
 
     pub fn many_type(&mut self, mutable: bool, to: ast::TypeId, span: Span) -> TyId {
         let to = self.pointee(to);
-        if to == TyId::ERROR {
+        if to.is_error() {
             return TyId::ERROR;
         }
         self.sequence_type(to, "", span, false);
@@ -174,7 +174,7 @@ impl<'a> Checker<'a> {
     /// is looked at once the types all are. `before`: what the type
     /// lacks before it, for the message.
     fn sequence_type(&mut self, elem: TyId, before: &str, span: Span, terminated: bool) {
-        if elem == TyId::ERROR {
+        if elem.is_error() {
             return;
         }
         let written = format!("{before}{}", type_text(span.text(self.source)));
@@ -223,7 +223,7 @@ impl<'a> Checker<'a> {
             return TyId::ERROR;
         }
         let of = self.pointee(of);
-        if of == TyId::ERROR {
+        if of.is_error() {
             return TyId::ERROR;
         }
         self.sequence_type(of, "", span, false);
@@ -2280,7 +2280,7 @@ impl<'a> Checker<'a> {
             TyKind::Array { ref len, elem } => (len.clone(), elem),
             _ => (Count::from(1u32), ty),
         };
-        if elem == TyId::ERROR || self.types().size(elem).any().may() {
+        if elem.is_error() || self.types().size(elem).any().may() {
             return true;
         }
         let shown = format!("[{len}]{}", self.show(elem));
@@ -3376,7 +3376,7 @@ impl<'a> Checker<'a> {
             }
         }
         if let (Some(ty), Some(at)) = (declared, d.ty) {
-            if ty != TyId::ERROR && !self.types().is_pointer(self.types().there(ty)) {
+            if !ty.is_error() && !self.types().is_pointer(self.types().there(ty)) {
                 let pointer = self.program.types.pointer(mutable, ty);
                 let shown = self.show(pointer);
                 self.error(
@@ -3399,7 +3399,7 @@ impl<'a> Checker<'a> {
                 }
                 _ => given,
             };
-            if given == TyId::ERROR || self.types().is_pointer(self.types().there(given)) {
+            if given.is_error() || self.types().is_pointer(self.types().there(given)) {
                 written = literal;
                 match (declared, self.types().present(given)) {
                     (Some(declared), _) => {
@@ -4757,7 +4757,7 @@ impl<'a> Checker<'a> {
         if beside.is_none() {
             set.push((elem, None));
         }
-        let agreed = self.agree_types(&set, Set::Part, None).ok().filter(|&agreed| agreed != TyId::ERROR)?;
+        let agreed = self.agree_types(&set, Set::Part, None).ok().filter(|&agreed| !agreed.is_error())?;
         let agreed = self.default_of(agreed);
         let types = &mut self.program.types;
         let elem = types.base(agreed);
@@ -5201,7 +5201,7 @@ impl<'a> Checker<'a> {
             // (a part that a read-only pointer's target has not would be
             // written through the pointer all the same, and so would an
             // element at an index that is refused, which is of its type)
-            self.refused_target = Some(place.ty()).filter(|&ty| ty != TyId::ERROR);
+            self.refused_target = Some(place.ty()).filter(|&ty| !ty.is_error());
             if let Some(through) = self.written_through(target).filter(|&ty| self.types().takes_pointer(ty) && !self.types().writable(ty)) {
                 self.constant_through(Some(through), place.span.start);
             }

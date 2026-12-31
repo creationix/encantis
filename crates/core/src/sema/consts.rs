@@ -50,11 +50,13 @@ impl Const {
     /// What a step on numbers gives, one of which each instance has
     /// otherwise.
     pub fn stepped(step: Step, a: &Const, b: Option<&Const>) -> Const {
-        let sides = a.side().zip(b.map_or(Some(Side::None), Const::side));
+        let open = a.is_open() || b.is_some_and(Const::is_open);
+        let sides = a.side().zip(b.map_or(Some(Side::None), Const::side)).filter(|_| open);
         match sides.map(|(a, b)| Amount::computed(step, [a, b])) {
             Some(Side::Known(n)) => Const::Int(n),
             Some(Side::Open(amount)) => Const::Open(amount),
-            // (of a number that is no integer nothing is worked out)
+            // (of a number that is no integer nothing is worked out, nor of
+            // one that is known where each instance's type gives another)
             Some(Side::None) | None => Const::Open(Amount::other()),
         }
     }
@@ -74,7 +76,7 @@ impl Const {
             Const::Int(n) => n.to_string(),
             Const::Float(f) => show_f64(f.value),
             Const::Bool(b) => b.to_string(),
-            Const::Open(amount) => amount.text().unwrap_or("_").to_string(),
+            Const::Open(amount) => amount.alone(),
         }
     }
 

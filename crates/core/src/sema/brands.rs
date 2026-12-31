@@ -231,7 +231,7 @@ impl<'a> Checker<'a> {
     /// brand of a struct or of an array.
     pub fn brand_among(&self, members: &[(TyId, Option<&Expr>)]) -> Option<TyId> {
         let types = self.types();
-        let mut typed = members.iter().map(|&(ty, _)| ty).filter(|&ty| ty != TyId::ERROR && !types.untyped(ty));
+        let mut typed = members.iter().map(|&(ty, _)| ty).filter(|&ty| !ty.is_error() && !types.untyped(ty));
         let first = typed.next()?;
         types.brand(first)?;
         typed.all(|ty| types.same(ty, first)).then_some(first)

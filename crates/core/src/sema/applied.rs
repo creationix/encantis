@@ -639,7 +639,7 @@ impl<'a> Checker<'a> {
     /// compiler does yet.)
     pub(super) fn leads_to_int(&self, ty: ast::TypeId) -> bool {
         match self.led_by(ty) {
-            Lead::Known(ty) => ty == TyId::ERROR || self.types().is_int(ty),
+            Lead::Known(ty) => ty.is_error() || self.types().is_int(ty),
             Lead::Written(ty) => match &self.ast.ty(ty).kind {
                 TypeKind::Prim { name, .. } => super::types::Types::primitive(&name.text).is_none_or(|ty| self.types().is_int(ty)),
                 _ => false,
@@ -902,7 +902,7 @@ impl<'a> Checker<'a> {
                 (_, Written::Value(_)) => format!("must be a type: {name} is a type parameter"),
                 _ => {
                     let ty = self.argument_type(arg, self.need_of_param(id, i));
-                    wrong |= ty == TyId::ERROR;
+                    wrong |= ty.is_error();
                     given[i] = Some(Given::Type(ty));
                     continue;
                 }
@@ -922,7 +922,7 @@ impl<'a> Checker<'a> {
             let around = std::mem::replace(&mut self.given, named);
             let want = self.in_module(None, |checker| checker.resolve_type(*ty));
             self.given = around;
-            if want == TyId::ERROR {
+            if want.is_error() {
                 return None;
             }
             let at = ast.expr(e).span.start;
@@ -1286,7 +1286,7 @@ impl<'a> Checker<'a> {
                 self.applied.all[app].told = false;
             }
             let failed =
-                attempt.failed || !attempt.missing.is_empty() || ty == TyId::ERROR || own.iter().any(|d| d.severity == Severity::Error);
+                attempt.failed || !attempt.missing.is_empty() || ty.is_error() || own.iter().any(|d| d.severity == Severity::Error);
             if failed && !std::mem::replace(&mut cut, true) {
                 todo.retain(|&(app, _)| app == first || matches!(self.applied.all[app].state, State::Busy));
             }
@@ -1427,7 +1427,7 @@ impl<'a> Checker<'a> {
     pub(super) fn written_constructor(&mut self, callee: ExprId, args: &'a [ast::Arg], span: Span) -> Option<Expr> {
         let said = self.diagnostics.len();
         let ty = self.type_given(callee)?;
-        if ty == TyId::ERROR || self.errors_since(said) {
+        if ty.is_error() || self.errors_since(said) {
             self.arguments_alone(args);
             return Some(Expr::error(span));
         }

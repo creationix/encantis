@@ -102,7 +102,7 @@ impl<'a> Checker<'a> {
                 let names = self.names_an_address(name);
                 let named = if names == Some(false) { TyId::ERROR } else { self.named_type(name) };
                 // (a name that names no type says that, and no more)
-                if names == Some(false) || (names.is_none() && named != TyId::ERROR && !self.types().takes_pointer(named)) {
+                if names == Some(false) || (names.is_none() && !named.is_error() && !self.types().takes_pointer(named)) {
                     let shown = self.given_type(&name.text).map_or(name.text.clone(), |given| self.show(given));
                     self.error(span.start, no_none(&shown));
                     return TyId::ERROR;
@@ -113,7 +113,7 @@ impl<'a> Checker<'a> {
                 let applied = self.resolve_type(of);
                 // (one that is being resolved is what its generic type writes)
                 let open = self.types().open(applied) && self.leads_to_address(of) == Some(true);
-                if applied != TyId::ERROR && !open && !self.types().takes_pointer(applied) {
+                if !applied.is_error() && !open && !self.types().takes_pointer(applied) {
                     let shown = self.show(applied);
                     self.error(span.start, no_none(&shown));
                     return TyId::ERROR;
@@ -122,7 +122,7 @@ impl<'a> Checker<'a> {
             }
             _ => self.resolve_type(of),
         };
-        if resolved == TyId::ERROR {
+        if resolved.is_error() {
             return TyId::ERROR;
         }
         self.program.types.optional(resolved)
@@ -172,7 +172,7 @@ impl<'a> Checker<'a> {
             return Expr { kind: ExprKind::None, ty: Ty::Is(want), span };
         }
         // (a place of a refused type has said what is wrong with it)
-        if want != TyId::ERROR {
+        if !want.is_error() {
             let to = self.show(want);
             self.error(at, format!("{prefix}cannot assign none to {to}{NONE_OF_OPTIONALS}"));
         }
@@ -668,7 +668,7 @@ impl<'a> Checker<'a> {
             _ => (e, false),
         };
         let ast::ExprKind::Index { expr, .. } = &ast.expr(index).kind else { return };
-        let Some(of) = self.seen_type(*expr).filter(|&of| of != TyId::ERROR) else { return };
+        let Some(of) = self.seen_type(*expr).filter(|&of| !of.is_error()) else { return };
         let types = self.types();
         if !types.is_address(of) || types.pointed_len(of).is_some() {
             return;

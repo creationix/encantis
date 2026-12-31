@@ -939,7 +939,7 @@ impl<'a> Checker<'a> {
         if self.generics[g].f.inline && !self.constant {
             self.take(Take::Inline(id), starts);
         }
-        if values.iter().any(Expr::is_error) || result == TyId::ERROR {
+        if values.iter().any(Expr::is_error) || result.is_error() {
             return Expr { kind: ExprKind::Error, ty: Ty::Is(result), span };
         }
         Expr { kind: ExprKind::Call(id, values), ty: Ty::Is(result), span }
@@ -1004,7 +1004,7 @@ impl<'a> Checker<'a> {
         let ParamKind::Value { ty, .. } = &f.sig.params[slot].kind else { return None };
         let of =
             self.silently(|checker| checker.with_given(g, &given, |checker| checker.in_module(None, |checker| checker.resolve_type(*ty))));
-        (of != TyId::ERROR).then_some(of)
+        (!of.is_error()).then_some(of)
     }
 
     /// Whether the receiver of a method call of a generic is a name that it
@@ -1205,7 +1205,7 @@ impl<'a> Checker<'a> {
             self.error(arg.span.start, format!("{} of '{name}' must be a type: {param} is a type parameter", arg.place));
             return None;
         };
-        if ty == TyId::ERROR || self.diagnostics.len() > said {
+        if ty.is_error() || self.diagnostics.len() > said {
             return None;
         }
         if self.types().is_unit(ty) {
@@ -1442,7 +1442,7 @@ impl<'a> Checker<'a> {
         for param in 0..given.len() {
             let Some(Given::Number(number, _)) = given[param].clone() else { continue };
             let ty = self.number_type_of(g, param, &given, span.start);
-            if ty == TyId::ERROR {
+            if ty.is_error() {
                 return None;
             }
             if self.types().takes(ty, &number).no() {
@@ -1496,7 +1496,7 @@ impl<'a> Checker<'a> {
         // (a type that names itself is come to again)
         let mut met = HashSet::new();
         while let Some((pattern, actual, site, by_value)) = todo.pop() {
-            if actual == TyId::ERROR || (types.knotted(pattern) && site.is_none() && !met.insert((pattern, actual, by_value))) {
+            if actual.is_error() || (types.knotted(pattern) && site.is_none() && !met.insert((pattern, actual, by_value))) {
                 continue;
             }
             // (what a brand is made of, `brand T`, is laid over what the
@@ -1613,7 +1613,7 @@ impl<'a> Checker<'a> {
         let own = self.own_found(g);
         let mentions = |checker: &Self, ty: TyId| checker.mentions(ty, Some(&own[missing]));
         // (nothing more is said where a parameter's type is refused)
-        if wants.iter().any(|&(want, _)| want == TyId::ERROR) {
+        if wants.iter().any(|&(want, _)| want.is_error()) {
             return;
         }
         // (a none that is given for it says that it has no type)
@@ -1878,7 +1878,7 @@ impl<'a> Checker<'a> {
             let params = &self.generics[g].params;
             let nth = params[..func.param].iter().filter(|p| matches!(p.kind, Kind::Func(_) | Kind::Number(..))).count();
             let (want, given) = (signature.comptime[nth], self.funcs[func.id.0 as usize].ty);
-            if want == TyId::ERROR || self.same_signature(want, given) {
+            if want.is_error() || self.same_signature(want, given) {
                 continue;
             }
             let (callee, param) = (self.generics[g].name.clone(), self.generics[g].params[func.param].name.clone());
@@ -1894,12 +1894,12 @@ impl<'a> Checker<'a> {
     /// where it is, and where its own types are refused, which is said there.
     pub(super) fn func_problem(&mut self, written: &str, id: FuncId, callee: &str, param: &str, want: TyId) -> Option<String> {
         let given = self.funcs[id.0 as usize].ty;
-        if want == TyId::ERROR || self.same_signature(want, given) {
+        if want.is_error() || self.same_signature(want, given) {
             return None;
         }
         let shown = |ty: TyId| self.types().signature(ty).map(|(params, results)| self.types().show_signature(params, results));
         let func = &self.funcs[id.0 as usize];
-        let refused = func.result == TyId::ERROR || func.params.contains(&TyId::ERROR);
+        let refused = func.result.is_error() || func.params.contains(&TyId::ERROR);
         let (given, want) = (shown(given)?, shown(want)?);
         (!refused).then(|| format!("'{written}' is {given}, but '{callee}' needs {param}: {want}"))
     }

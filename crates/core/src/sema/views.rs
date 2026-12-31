@@ -32,7 +32,7 @@ impl<'a> Checker<'a> {
             TyKind::Tuple(fields) => fields.iter().all(|field| self.viewable(field.ty)),
             TyKind::Array { elem, .. } => self.viewable(*elem),
             TyKind::Param { class, .. } => class.is_some_and(|class| class.numbers().is_some()),
-            _ => types.is_number(ty) && types.bound(ty).is_none(),
+            _ => types.is_number(ty) && types.whole(ty).may(),
         }
     }
 
@@ -204,7 +204,7 @@ impl<'a> Checker<'a> {
             return Expr::error(span);
         };
         let value = self.infer(of);
-        if to == TyId::ERROR || value.is_error() {
+        if to.is_error() || value.is_error() {
             return Expr::error(span);
         }
         let value = self.in_place(value);
@@ -330,7 +330,7 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn extern_field(&mut self, name: &str, ty: TyId, at: u32) {
-        if ty != TyId::ERROR && !self.types().has_c_layout(ty) {
+        if !ty.is_error() && !self.types().has_c_layout(ty) {
             let shown = self.show(ty);
             self.error(
                 at,
@@ -345,7 +345,7 @@ impl<'a> Checker<'a> {
     /// The fields of a struct that is written, or None where one of them,
     /// or a name, is refused.
     fn struct_fields(&mut self, fields: &[(Option<&ast::Name>, TyId)]) -> Option<Vec<Field>> {
-        let mut refused = fields.iter().any(|(_, ty)| *ty == TyId::ERROR);
+        let mut refused = fields.iter().any(|(_, ty)| ty.is_error());
         // Each name once, as in a literal: nothing would name the second
         // field (issue 866). Said after what is wrong in the fields' types
         let mut names = std::collections::HashSet::new();

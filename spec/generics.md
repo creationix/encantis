@@ -5110,6 +5110,41 @@ func Box(comptime x: f64) -> type => (a: u32)
 generic type 'Box' takes comptime type, integer and function parameters only, as (comptime n: u32, comptime T: type, comptime hash: (T) -> u32)
 ```
 
+What no number makes right is said here, whether or not the function is called. `x - n` is any `u32` where `x` is, whatever `n` is, and nothing is below 0.
+
+```ents
+func c(comptime n: u32, q: *[4]u8, x: u32, y: u32) -> u8 { if x + n < 4 { return q[y] } return 0 }
+func d(comptime n: u32, q: *[4]u8, x: u32) -> u8 => q[x - n]
+func e(comptime n: u32, q: *[0]u8, x: u32) -> u8 { if x > 5 { return q[x - n] } return 0 }
+func f(comptime n: u32, s: []u8, x: u32) -> u8 { assert s.len >= x + 3 && x < 100  return s[x + n] }
+```
+
+```errors
+runtime index on *[4]u8 requires 'if let' or '??'
+runtime index on *[4]u8 requires 'if let' or '??'
+runtime index on *[0]u8 requires 'if let' or '??'
+runtime index on []u8 requires 'if let' or '??'
+```
+
+A number that the source does not write is shown by the parameters where that is short, and else by what it depends on. The size of a type parameter is such a number.
+
+```ents
+func f(comptime n: u32, comptime m: u32, comptime T: type, i: u32#n, j: u32#m) -> T {
+  let a = i + j + sizeof(T)
+  return a
+}
+func g(comptime n: u32, i: u32#n) -> bool => (i + 1000) * 1000 + 1000
+func h(comptime n: u32, i: u32#n) -> bool => i + 1
+func k(comptime n: u32, comptime m: u32, p: *[4]u8) -> u8 => p[n * 1000 + m * 1000 + 1000]
+```
+
+```errors
+cannot assign u32#_ to T (_ depends on n or m or sizeof(T))
+cannot assign u32#_ to bool (_ depends on n)
+cannot assign u32#(n + 1) to bool
+index _ out of bounds for *[4]u8 (_ depends on n or m)
+```
+
 ### Rejected at the call
 
 A value that is not known at compile time, for a value parameter.
@@ -5625,6 +5660,178 @@ func small(x: u32#257) -> u8 {
 
 ```errors
 cannot assign u32#257 to u8
+```
+
+A range has every value of its type, and is one, or it has not. (Two generics in the place of two hand-written functions, as only a generic is given a class.)
+
+```ents
+func bytes(comptime n: u32, p: *[8]u8) -> u32 => view(u8#n, p).len
+func add(comptime T: int, a: T, b: T) -> T => a + b
+func twice(comptime n: u32, x: u8#n) -> u8#n => add(u8#n, x, x)
+
+test "all of a byte" {
+  assert bytes(256, &[1, 2, 3, 4, 5, 6, 7, 8]) == 8
+  assert twice(256, 4) == 8
+}
+```
+
+```ents
+func bytes(comptime n: u32, p: *[8]u8) -> u32 => view(u8#n, p).len
+func add(comptime T: int, a: T, b: T) -> T => a + b
+func twice(comptime n: u32, x: u8#n) -> u8#n => add(u8#n, x, x)
+
+test "less than all of a byte" {
+  bytes(255, &[1, 2, 3, 4, 5, 6, 7, 8])
+  twice(255, 4)
+}
+```
+
+```errors
+cannot view memory as u8#255: only numbers, and structs, tuples and arrays of them, have a byte for every bit pattern, in bytes(n = 255)
+'add' needs T: int, and u8#255 is not int, in twice(n = 255)
+```
+
+A step traps, so that nothing is reached past it and nothing has to be returned there, or it does not.
+
+```ents
+func over(comptime n: u32, x: u32) -> u32 {
+  let y = x / (n - 8)
+}
+func cut(comptime n: u32) -> u32 {
+  let y = ((n to f64) * 1000000000.0) to u32
+}
+func shared(comptime n: u32, x: u32) -> u32 {
+  let y = x / (n - 8)
+  return y
+}
+
+test "past what may trap" {
+  assert shared(10, 6) == 3
+}
+```
+
+```ents
+func over(comptime n: u32, x: u32) -> u32 {
+  let y = x / (n - 8)
+}
+func f() -> u32 => over(8, 1) + over(9, 1)
+```
+
+```errors
+a block body returns with 'return x'; for a single expression write '=> x', in over(n = 9)
+```
+
+A variable that is given a range has that one, or its own where that is less.
+
+```ents
+func more(comptime n: u32, x: u32#n) -> u32 {
+  let i: u32#9000 = x
+  i += 8000
+  return i
+}
+test "few" { assert more(100, 5) == 8005 }
+```
+
+```ents
+func more(comptime n: u32, x: u32#n) -> u32 {
+  let i: u32#9000 = x
+  i += 8000
+  return i
+}
+func f() -> u32 => more(1001, 5)
+```
+
+```errors
+cannot assign u32#9001 to u32#9000 (the result of '+='), in more(n = 1001)
+```
+
+A number makes two names one, `p[n]` and `p[2]`, `x + n` and `x + 2`, and what a comparison said of one is known of the other. Otherwise it is not.
+
+```ents
+func a(comptime n: u32, p: *[9]u32, q: *[4]u8) -> u8 { if p[2] < 4 { return q[p[n]] } return 0 }
+func b(comptime n: u32, p: *[9]u32, q: *[4]u8) -> u8 { if p[n] < 4 { return q[p[2]] } return 0 }
+func c(comptime n: u32, q: *[4]u8, x: u32) -> u8 { if x + n < 4 { return q[x + 2] } return 0 }
+func d(comptime n: u32, q: *[4]u8, x: u32) -> u8 { if x * n < 4 { return q[x * 3] } return 0 }
+func e(comptime n: u32, q: *[4]u8, x: u32) -> u8 {
+  let v = [x, 1, 2]
+  if v[n] < 4 { return q[v[0]] }
+  return 0
+}
+func f(comptime n: u32, p: [*]u32, s: []u8, x: u32) -> u8 { if p[x + 1] < s.len { return s[p[x + n]] } return 0 }
+
+test "one place" {
+  let p = &[0:u32, 0, 3, 0, 0, 0, 0, 0, 0]
+  let q = &[5:u8, 6, 7, 8]
+  assert a(2, p, q) == 8 && b(2, p, q) == 8
+  assert c(2, q, 1) == 8 && d(3, q, 1) == 8 && e(0, q, 3) == 8
+  assert f(1, p as [*]u32, q, 1) == 8
+}
+```
+
+```ents
+func a(comptime n: u32, p: *[9]u32, q: *[4]u8) -> u8 { if p[2] < 4 { return q[p[n]] } return 0 }
+func c(comptime n: u32, q: *[4]u8, x: u32) -> u8 { if x + n < 4 { return q[x + 2] } return 0 }
+
+test "two places" {
+  a(3, &[0:u32, 0, 3, 0, 0, 0, 0, 0, 0], &[5:u8, 6, 7, 8])
+  c(3, &[5:u8, 6, 7, 8], 1)
+}
+```
+
+```errors
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }), in a(n = 3)
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }), in c(n = 3)
+```
+
+Rows are addresses where they have one length, and slices where they do not. Neither is accepted where the other is, so what is made of them is taken for either, wherever it is.
+
+```ents
+func same(comptime n: u32, p: *[2]u8, q: *[n]u8) -> u32 {
+  let x = [p, q]
+  let y: [2]*[2]u8 = x
+  return y[1].len
+}
+func apart(comptime n: u32, p: *[2]u8, q: *[n]u8) -> u32 {
+  let x = [p, q]
+  let y: [2][]u8 = x
+  return y[1].len
+}
+func inside(comptime n: u32, p: *[2]u8, q: *[n]u8, c: bool) -> u32 {
+  let x = [([p, q], 1:u8), ([p, p], 2)]
+  let y: [2]([2][]u8, u8) = x
+  let z = if c { [p, q] } else { [p, p] }
+  let w: [2][]u8 = z
+  return y[0].0[1].len + w[1].len
+}
+
+test "one length, or two" {
+  assert same(&[1, 2], &[3, 4]) == 2
+  assert apart(&[1, 2], &[3, 4, 5]) == 3
+  assert inside(&[1, 2], &[3, 4, 5], true) == 6
+}
+```
+
+```ents
+func same(comptime n: u32, p: *[2]u8, q: *[n]u8) -> u32 {
+  let x = [p, q]
+  let y: [2]*[2]u8 = x
+  return y[1].len
+}
+func apart(comptime n: u32, p: *[2]u8, q: *[n]u8) -> u32 {
+  let x = [p, q]
+  let y: [2][]u8 = x
+  return y[1].len
+}
+
+test "the other length" {
+  same(&[1, 2], &[3, 4, 5])
+  apart(&[1, 2], &[3, 4])
+}
+```
+
+```errors
+cannot assign [2][]u8 to [2]*[2]u8, in same(n = 3)
+cannot convert [2]*[2]u8 to [2][]u8 implicitly: convert its fields, in apart(n = 2)
 ```
 
 ## Imported generics

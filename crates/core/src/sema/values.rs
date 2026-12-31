@@ -354,7 +354,7 @@ impl<'a> Checker<'a> {
     /// The type of a declaration, by the type it writes.
     fn declared_type(&mut self, id: usize, decl: TypeSource<'a>, of: TyId, at: u32) -> TyId {
         let name = &decl.name().text;
-        if of == TyId::ERROR || self.too_large(of, name, at) {
+        if of.is_error() || self.too_large(of, name, at) {
             return TyId::ERROR;
         }
         let brand = matches!(decl, TypeSource::Type(decl) if decl.brand);
@@ -586,7 +586,7 @@ impl<'a> Checker<'a> {
         // (the elements of a slice are behind its address)
         let slice = self.types().brand(index).is_some() && self.types().bound(index).is_none();
         let elem = if slice { self.pointee(of) } else { self.resolve_type(of) };
-        if index == TyId::ERROR || elem == TyId::ERROR {
+        if index.is_error() || elem.is_error() {
             return TyId::ERROR;
         }
         let shown = |this: &Self, name: &str| format!("[{name}]{}{}", if mutable { "mut " } else { "" }, this.show(elem));
@@ -624,7 +624,7 @@ impl<'a> Checker<'a> {
             }
             Some(_) => TyId::ERROR,
         };
-        if of == TyId::ERROR {
+        if of.is_error() {
             return TyId::ERROR;
         }
         self.program.types.table(of, index)
@@ -685,7 +685,7 @@ impl<'a> Checker<'a> {
                 self.error(at, format!("array length cannot be negative: it is {n}"));
                 return TyId::ERROR;
             }
-            Some(Const::Open(n)) if self.types().int(value.ty()).is_some() => {
+            Some(Const::Open(n)) if self.types().is_whole(value.ty()) => {
                 n.write(|| self.number_text(written));
                 Count::Open(n)
             }
@@ -703,11 +703,11 @@ impl<'a> Checker<'a> {
             }
             None => {
                 let hint = self.parameter_hint(written);
-                self.error(at, format!("array length must be a compile-time constant{hint}"));
+                self.error(at, self.no_constant("array length", &value, &format!("a compile-time constant{hint}")));
                 return TyId::ERROR;
             }
         };
-        if elem == TyId::ERROR {
+        if elem.is_error() {
             return TyId::ERROR;
         }
         let ty = self.program.types.array(len, elem);
@@ -748,9 +748,12 @@ impl<'a> Checker<'a> {
                 return TyId::ERROR;
             }
             Some(Const::Int(n)) => n,
-            Some(Const::Open(n)) if self.types().int(value.ty()).is_some() => {
-                // (one of more than the type has is refused where it is known)
-                n.limit(&BigInt::from(1u128 << bits));
+            Some(Const::Open(n)) if self.types().is_whole(value.ty()) => {
+                // (one of more than the type has is refused where it is
+                // known, and so is 0)
+                let all = BigInt::from(1u128 << bits);
+                n.limit(&all);
+                let n = n.fitting(&super::amount::Ends { least: Some(1.into()), most: Some(all) });
                 if let ast::Bound::Expr(e) = bound {
                     n.write(|| self.number_text(*e));
                 }
@@ -763,7 +766,7 @@ impl<'a> Checker<'a> {
             }
             None => {
                 let hint = hint(self);
-                self.error(at, format!("range bound must be a compile-time constant{hint}"));
+                self.error(at, self.no_constant("range bound", &value, &format!("a compile-time constant{hint}")));
                 return TyId::ERROR;
             }
         };
@@ -903,7 +906,7 @@ impl<'a> Checker<'a> {
             }
             parts
         });
-        if params.iter().chain(&results).any(|(part, _)| part.ty == TyId::ERROR) {
+        if params.iter().chain(&results).any(|(part, _)| part.ty.is_error()) {
             return TyId::ERROR;
         }
         let fields = |parts: &[(Field, u32)]| Fields::packed(parts.iter().map(|(part, _)| part.clone()).collect());
@@ -1103,8 +1106,9 @@ impl<'a> Checker<'a> {
         if refused {
             // A part that is refused is one mistake: each other part is
             // still held to the field it is for
+            let whole = Expr::unknown(&parts, span);
             self.parts_alone(parts, met);
-            return Expr::error(span);
+            return whole;
         }
         let ty = self.program.types.tuple(Fields::packed(fields));
         // (a struct type that takes the literal says so, after what it
@@ -1165,6 +1169,9 @@ impl<'a> Checker<'a> {
     /// others are, which the place may refuse too. (Constants alone are
     /// nothing yet: what they are is said where every member is known.)
     pub(super) fn others_agree(&mut self, mut members: Vec<&mut Expr>, set: Set, layout: Option<TyId>) -> Option<TyId> {
+        if members.iter().any(|member| member.unsure()) {
+            return Some(TyId::UNSURE);
+        }
         members.retain(|member| !member.is_error());
         if members.iter().all(|member| member.ty == is(TyId::NONE)) {
             members.iter().for_each(|member| _ = self.nones_alone(member));
@@ -1274,7 +1281,7 @@ impl<'a> Checker<'a> {
             let met = vec![layout; parts.len()];
             self.parts_alone(parts, met);
             self.agreeing -= 1;
-            let ty = elem.map_or(TyId::ERROR, |elem| self.program.types.array(len, elem));
+            let ty = elem.map_or(TyId::ERROR, |elem| self.array_of(len, elem));
             return Expr { kind: ExprKind::Error, ty: is(ty), span };
         }
         let elem = if parts.is_empty() {
@@ -1306,8 +1313,17 @@ impl<'a> Checker<'a> {
                 elem = self.own_bound(elem, elem, one);
             }
         }
-        let ty = self.program.types.array(len, elem);
+        let ty = self.array_of(len, elem);
         Expr { kind: ExprKind::Tuple { literal: Some(vec![None; parts.len()]), parts, order: None, constants }, ty: is(ty), span }
+    }
+
+    /// The type of an array literal: not known where its elements' is not.
+    fn array_of(&mut self, len: u32, elem: TyId) -> TyId {
+        if elem.is_error() {
+            elem
+        } else {
+            self.program.types.array(len, elem)
+        }
     }
 
     /// `[v; N]`: the value N times, each computed.
@@ -1337,7 +1353,7 @@ impl<'a> Checker<'a> {
         let at = self.ast.expr(count).span.start;
         let Some(n) = n else { return Expr::error(span) };
         if element.is_error() {
-            return Expr::error(span);
+            return Expr::unknown(&[element], span);
         }
         let elem = {
             let mut members: Vec<&mut Expr> = vec![&mut element];
@@ -1351,7 +1367,7 @@ impl<'a> Checker<'a> {
         };
         let constants = self.types().untyped(elem);
         let ty = self.program.types.array(&n, elem);
-        if self.sized(ty, Span::new(at, at)) == TyId::ERROR {
+        if self.sized(ty, Span::new(at, at)).is_error() {
             return Expr::error(span);
         }
         let elem = if element.known().is_some() { self.own_bound(elem, elem, &element) } else { elem };
@@ -1369,7 +1385,7 @@ impl<'a> Checker<'a> {
         }
         let n = match Self::number_of(&counted) {
             Some(Const::Int(n)) if !counted.is_error() => n,
-            Some(Const::Open(n)) if self.types().int(counted.ty()).is_some() => {
+            Some(Const::Open(n)) if self.types().is_whole(counted.ty()) => {
                 self.notes.body.repeat_times.insert(count, Count::Open(n.clone()));
                 return Some(Count::Open(n));
             }
@@ -1377,7 +1393,7 @@ impl<'a> Checker<'a> {
                 // (a count that is refused has its error, where it is
                 // written or where the def it names is)
                 if self.diagnostics.len() == said && !counted.is_error() {
-                    self.error(at, "repeat count must be a compile-time integer");
+                    self.error(at, self.no_constant("repeat count", &counted, "a compile-time integer"));
                 }
                 return None;
             }
@@ -1401,7 +1417,7 @@ impl<'a> Checker<'a> {
         let around = std::mem::replace(&mut self.needs, Need::Size);
         let ty = self.resolve_type(ty);
         self.needs = around;
-        if ty == TyId::ERROR {
+        if ty.is_error() {
             return Expr::error(span);
         }
         // (a type that is being resolved has no size yet: in a length that
@@ -1932,7 +1948,7 @@ impl<'a> Checker<'a> {
             }
             if self.types().param(ty).is_some() {
                 self.error(span.start, no_constructor(name));
-            } else if ty != TyId::ERROR {
+            } else if !ty.is_error() {
                 self.unsupported(span, "a call of a type that is no struct");
             }
             return Expr::error(span);
@@ -2977,7 +2993,7 @@ impl<'a> Checker<'a> {
             return Err(());
         }
         let agreed = self.agree_parts(members, set, layout)?;
-        Ok(if agreed == TyId::ERROR { agreed } else { self.brand_among(members).unwrap_or(agreed) })
+        Ok(if agreed.is_error() { agreed } else { self.brand_among(members).unwrap_or(agreed) })
     }
 
     /// The members of a set part by part: arrays by their elements, tuples
@@ -2985,7 +3001,10 @@ impl<'a> Checker<'a> {
     /// the type it is of.
     fn agree_parts(&mut self, members: &[Member], set: Set, layout: Option<TyId>) -> Result<TyId, ()> {
         let empty = |checker: &Self, ty: TyId| matches!(checker.types().written(ty), TyKind::Lit(set) if set.len() == 0);
-        let known = members.iter().filter(|&&(ty, _)| ty != TyId::ERROR);
+        if members.iter().any(|&(ty, _)| ty == TyId::UNSURE) {
+            return Ok(TyId::UNSURE);
+        }
+        let known = members.iter().filter(|&&(ty, _)| !ty.is_error());
         let members: Vec<Member> = known.map(|&(ty, site)| (self.type_read(ty, site), site)).collect();
         if members.is_empty() {
             return Ok(TyId::ERROR);
@@ -3037,11 +3056,21 @@ impl<'a> Checker<'a> {
         if members.iter().all(|&(ty, _)| types.is_unit(ty)) {
             return Ok(TyId::UNIT);
         }
+        // Rows whose lengths are one for some numbers alone are addresses
+        // there and slices elsewhere, and neither accepts all that the other
+        // does: what they are is the place's to say, and with none it is
+        // not known here
+        if set != Set::Branches && self.rows_may_differ(&members) {
+            return Ok(layout.filter(|&want| types.takes_pointer(want)).unwrap_or(TyId::UNSURE));
+        }
         // One type has nothing to agree on. Not so where a literal is among
         // its members and the type has no name: its fields are still held
-        // to the names a layout gives them, part by part
+        // to the names a layout gives them, part by part. And not so where
+        // the parts are of one type for some numbers alone
         let first = members[0].0;
-        let undecided = members.iter().any(|&(_, site)| site.is_some_and(|site| self.gives_untyped_cell(site)));
+        let undecided = members.iter().any(|&(ty, site)| {
+            site.is_some_and(|site| self.gives_untyped_cell(site)) || (self.is_compound(first) && types.may_differ(ty, first))
+        });
         if !undecided && members.iter().all(|&(ty, _)| !types.literal(ty) && types.same(ty, first)) {
             let named = matches!(types.written(first), TyKind::Named { .. });
             let in_place = members.iter().any(|&(_, site)| site.is_some_and(Self::open));
@@ -3122,8 +3151,8 @@ impl<'a> Checker<'a> {
                 _ => None,
             });
             let inner = self.agree_types(&column, set.within(), layout)?;
-            if inner == TyId::ERROR {
-                return Ok(TyId::ERROR);
+            if inner.is_error() {
+                return Ok(inner);
             }
             return Ok(self.program.types.array(&rows[0].0, inner));
         }
@@ -3132,6 +3161,21 @@ impl<'a> Checker<'a> {
             return self.agree_fields(&members, shapes, set, layout);
         }
         self.agree_numbers(&members, set)
+    }
+
+    /// Whether the members are pointers to arrays that have one length for
+    /// some numbers and more for others.
+    ///
+    /// (An element of an array that is held converts to no slice, so a row
+    /// among such is of the one length.)
+    fn rows_may_differ(&self, members: &[Member]) -> bool {
+        if members.iter().any(|(_, site)| site.is_none()) {
+            return false;
+        }
+        let lengths: Option<Vec<Count>> = members.iter().map(|&(ty, _)| self.row_of(ty)?.1).collect();
+        let Some(lengths) = lengths else { return false };
+        let same = lengths.iter().fold(Answer::Yes, |all, len| all.and(len.is(&lengths[0])));
+        same == Answer::Some
     }
 
     /// Addresses agree, some of them (`open`) of literals that are given no
@@ -3181,7 +3225,7 @@ impl<'a> Checker<'a> {
                             self.literal_elements(&literal.value, &mut column);
                         }
                         let agreed = self.agree_types(&column, set.within(), None)?;
-                        if agreed == TyId::ERROR {
+                        if agreed.is_error() {
                             return Ok(agreed);
                         }
                         let agreed = self.default_of(agreed);
@@ -3200,7 +3244,7 @@ impl<'a> Checker<'a> {
             column.push((self.id_of(&literal.value.ty), Some(&literal.value)));
         }
         let agreed = self.agree_types(&column, set, None)?;
-        if agreed == TyId::ERROR {
+        if agreed.is_error() {
             return Ok(agreed);
         }
         let agreed = self.default_of(agreed);
@@ -3261,7 +3305,7 @@ impl<'a> Checker<'a> {
             return Err(());
         }
         let mut fields = Vec::with_capacity(order.len());
-        let mut refused = false;
+        let mut refused = None;
         let named: Vec<HashMap<&str, usize>> = shapes.iter().map(|shape| first_of_name(shape)).collect();
         let written_named = written.as_deref().map(first_of_name);
         for (i, f) in order.iter().enumerate() {
@@ -3292,8 +3336,8 @@ impl<'a> Checker<'a> {
             });
             let ty = self.agree_types(&column, set.within(), inner.map(|field| field.ty))?;
             // (each field that does not agree says so)
-            if ty == TyId::ERROR {
-                refused = true;
+            if ty.is_error() {
+                refused = refused.filter(|&before| before == TyId::UNSURE).or(Some(ty));
                 continue;
             }
             // (a number that is known has its bound in a literal that has no
@@ -3302,8 +3346,8 @@ impl<'a> Checker<'a> {
             let ty = if alone { self.with_bounds(ty, column.iter().copied()) } else { ty };
             fields.push(Field { name: f.name.clone(), ty });
         }
-        if refused {
-            return Ok(TyId::ERROR);
+        if let Some(refused) = refused {
+            return Ok(refused);
         }
         Ok(self.program.types.tuple(order.of(fields)))
     }
@@ -3485,6 +3529,7 @@ impl<'a> Checker<'a> {
         let joined = std::mem::take(&mut self.agreed_cells);
         let agreed = match agreed {
             Ok(TyId::ERROR) => return None,
+            Ok(TyId::UNSURE) => return Some(is(TyId::UNSURE)),
             Ok(agreed) => {
                 if set == Set::Branches {
                     for (&ty, member) in types.iter().zip(members.iter()) {
@@ -3806,7 +3851,7 @@ impl<'a> Checker<'a> {
             Some((target, ty)) => (Some(target), ty),
             None => (None, self.refused_target.take()?),
         };
-        (ty != TyId::ERROR).then_some((target, ty))
+        (!ty.is_error()).then_some((target, ty))
     }
 
     /// The part at an index of a target, or only its type where the target
@@ -3881,7 +3926,7 @@ impl<'a> Checker<'a> {
         let at = pattern.span.start;
         let fields: Option<Fields> = self.types().fields(ty).filter(|_| !nothing).cloned();
         let Some(fields) = fields else {
-            if ty != TyId::ERROR {
+            if !ty.is_error() {
                 let shown = self.show(ty);
                 self.error(at, format!("cannot destructure non-tuple type: {shown}"));
             }
@@ -4148,7 +4193,7 @@ impl<'a> Checker<'a> {
             Place::Global(_) => self.sets(&to),
         }
         let field = field?;
-        if field == TyId::ERROR || ty == TyId::ERROR {
+        if field.is_error() || ty.is_error() {
             return None;
         }
         let (count, to) = (to.count, Some(to));
@@ -4175,7 +4220,7 @@ impl<'a> Checker<'a> {
         let PatternKind::Tuple(elems) = &pattern.kind else { return };
         let fields: Option<Fields> = self.types().fields(ty).filter(|_| !nothing).cloned();
         let Some(fields) = fields else {
-            if ty != TyId::ERROR {
+            if !ty.is_error() {
                 let shown = self.show(ty);
                 self.error(at, format!("cannot take apart a value of a type that is no tuple or struct: {shown}"));
             }
@@ -4248,7 +4293,7 @@ impl<'a> Checker<'a> {
         let result = self.result;
         let several = self.funcs.get(self.cx.id.0 as usize).is_some_and(|f| f.several);
         // (a `none` takes the type of the results, as it does of one)
-        if !several || result == TyId::ERROR || self.written_none(value).is_some() {
+        if !several || result.is_error() || self.written_none(value).is_some() {
             return self.check_to(value, result, "");
         }
         let before = std::mem::replace(&mut self.results_in_order, true);

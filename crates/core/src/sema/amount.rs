@@ -56,6 +56,8 @@ type Computed = (Step, [Side; 2]);
 enum What {
     /// What a number parameter is given
     Given,
+    /// The size of a type: one number, with the sizes it is made of
+    Size(Vec<Amount>),
     /// Any number between its ends, and another each time it is asked for
     Any,
     /// `moved`: it is another moved by a number, `n + 3`
@@ -139,9 +141,10 @@ impl Amount {
         Amount::new(Some(name.into()), What::Given, Ends::default())
     }
 
-    /// A size, by how it is written: any number from `least` on.
-    pub fn size(written: Option<String>, least: impl Into<BigInt>) -> Amount {
-        Amount::new(written, What::Any, Ends { least: Some(least.into()), most: None })
+    /// The size of a type, by how it is written or by the sizes it is made
+    /// of: from `least` on, a `u32`.
+    pub fn size(written: Option<String>, of: Vec<Amount>, least: impl Into<BigInt>) -> Amount {
+        Amount::new(written, What::Size(of), Ends { least: Some(least.into()), most: Some(u32::MAX.into()) })
     }
 
     /// One of which nothing is known.
@@ -233,7 +236,7 @@ impl Amount {
     pub fn ends(&self) -> Ends {
         let own = || self.0.own.borrow().clone();
         match &self.0.what {
-            What::Given | What::Any => own(),
+            What::Given | What::Size(_) | What::Any => own(),
             What::Sum { form, .. } => own().and(form.ends()),
             What::Within(of) => own().and(of.ends()),
             What::Step { step, sides, .. } => {
@@ -250,7 +253,7 @@ impl Amount {
     /// It as a sum of amounts, where all it is computed from is one number.
     fn form(&self) -> Option<Form> {
         match &self.0.what {
-            What::Given | What::Step { whole: true, .. } => {
+            What::Given | What::Size(_) | What::Step { whole: true, .. } => {
                 Some(Form { terms: vec![(self.clone(), BigInt::one())], constant: BigInt::zero() })
             }
             What::Sum { form, .. } => Some(form.clone()),
@@ -295,31 +298,51 @@ impl Amount {
                     }
                 }
             }
-            What::Any | What::Step { .. } => {}
+            What::Size(_) | What::Any | What::Step { .. } => {}
         }
     }
 
     /// Whether it is another, or was computed from it.
     pub fn has(&self, other: &Amount) -> bool {
-        let mut todo = vec![self];
+        self.made_of().contains(other)
+    }
+
+    /// It and all it was computed from, each once, as they stand in it.
+    fn made_of(&self) -> Vec<Amount> {
+        let mut all = Vec::new();
         let mut met = HashSet::new();
+        let mut todo = vec![self.clone()];
         while let Some(amount) = todo.pop() {
-            if amount == other {
-                return true;
-            }
             if !met.insert(Rc::as_ptr(&amount.0)) {
                 continue;
             }
+            let before = todo.len();
             match &amount.0.what {
                 What::Given | What::Any => {}
-                What::Sum { form, .. } => todo.extend(form.terms.iter().map(|(of, _)| of)),
-                What::Within(of) => todo.push(of),
+                What::Size(of) => todo.extend(of.iter().cloned()),
+                What::Sum { form, .. } => todo.extend(form.terms.iter().map(|(of, _)| of.clone())),
+                What::Within(of) => todo.push(of.clone()),
                 What::Step { sides, .. } => {
-                    todo.extend(sides.iter().filter_map(|side| if let Side::Open(of) = side { Some(of) } else { None }))
+                    todo.extend(sides.iter().filter_map(|side| if let Side::Open(of) = side { Some(of.clone()) } else { None }))
                 }
             }
+            todo[before..].reverse();
+            all.push(amount);
         }
-        false
+        all
+    }
+
+    /// `_`, which an error shows for one that is long and written nowhere,
+    /// with what it depends on, for `depends`.
+    fn unnamed(&self) -> String {
+        let mut names = String::new();
+        for of in self.made_of() {
+            if let (What::Given | What::Size(_), Some(name)) = (&of.0.what, of.text()) {
+                names.push(NAMES);
+                names.push_str(name);
+            }
+        }
+        format!("_{names}{END}")
     }
 
     /// It as an error shows it by itself, where it is short: `n + 1`
@@ -327,9 +350,14 @@ impl Amount {
         self.0.shown.as_deref().map(bare)
     }
 
-    /// Takes the text of the type that has it for how it is written there.
+    /// Takes the text of the type that has it for how it is written there: of
+    /// a parameter its name.
     pub fn write(&self, text: impl FnOnce() -> String) {
-        if !matches!(self.0.what, What::Given) {
+        let mut of = self;
+        while let What::Within(inner) = &of.0.what {
+            of = inner;
+        }
+        if !matches!(of.0.what, What::Given) {
             self.0.written.get_or_init(text);
         }
     }
@@ -339,9 +367,46 @@ impl Amount {
         match (self.0.written.get(), &self.0.shown) {
             (Some(written), _) => format!("({written})"),
             (None, Some(shown)) => shown.clone(),
-            (None, None) => "_".to_string(),
+            (None, None) => self.unnamed(),
         }
     }
+
+    /// It as an error shows it by itself: as it is computed, also where a
+    /// type writes it.
+    pub fn alone(&self) -> String {
+        self.text().map_or_else(|| self.unnamed(), str::to_string)
+    }
+}
+
+// (what stands before each name after a `_`, and after the last: no source
+// has them)
+const NAMES: char = '\u{1}';
+const END: char = '\u{2}';
+
+/// An error's message, with what each `_` in it depends on said after it:
+/// `cannot assign u32#_ to T (_ depends on n or sizeof(T))`.
+pub fn depends(message: String) -> String {
+    if !message.contains(END) {
+        return message;
+    }
+    let mut parts = message.split(END);
+    let mut text = String::new();
+    let mut names: Vec<&str> = Vec::new();
+    let last = parts.next_back().unwrap_or_default();
+    for part in parts {
+        let mut after = part.split(NAMES);
+        text.push_str(after.next().unwrap_or_default());
+        for name in after {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    text.push_str(last);
+    if !names.is_empty() {
+        text.push_str(&format!(" (_ depends on {})", names.join(" or ")));
+    }
+    text
 }
 
 /// How many whole times a number above 0 goes into another.
@@ -640,7 +705,10 @@ impl Hash for Amount {
 /// is written nowhere.
 impl fmt::Display for Amount {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str(self.0.written.get().map(String::as_str).or(self.text()).unwrap_or("_"))
+        match self.0.written.get() {
+            Some(written) => f.write_str(written),
+            None => f.write_str(&self.alone()),
+        }
     }
 }
 
@@ -700,7 +768,9 @@ mod tests {
         assert_eq!((shown.to_string().as_str(), shown.as_bound().as_str()), ("(n + 1) * (-2)", "((n + 1) * (-2))"));
         // (one that is long is not written out, but where a type writes it)
         let long = (0..5).fold(n, |of, _| step(BinOp::Add, &of, 1000));
-        assert_eq!((long.to_string().as_str(), long.as_bound().as_str(), long.text()), ("_", "_", None));
+        assert_eq!((long.text(), long.to_string(), long.as_bound()), (None, long.unnamed(), long.unnamed()));
+        let both = step(BinOp::Sub, &long, &Amount::given("m"));
+        assert_eq!(depends(format!("{long} to {}", both.as_bound())), "_ to _ (_ depends on n or m)");
         long.write(|| "n + size".to_string());
         assert_eq!((long.to_string().as_str(), long.as_bound().as_str(), long.text()), ("n + size", "(n + size)", None));
     }
@@ -718,9 +788,10 @@ mod tests {
         // What is no sum is a number of its own, the same wherever it is
         let half = step(BinOp::Div, &n, 2);
         assert_eq!((half.ends(), more(&step(BinOp::Add, &half, 1), &half), more(&half, &n)), (ends(0, 127), Some(1), Some(-255)));
-        // Any number is another each time
-        let size = Amount::size(None, 1);
-        assert_eq!((more(&size, &size), more(&size, 0)), (None, Some(1)));
+        // The size of a type is one number, and any number is another each
+        // time
+        let (size, other) = (Amount::size(None, Vec::new(), 1), Amount::other());
+        assert_eq!((more(&size, &size), more(&size, 0), more(&other, &other)), (Some(0), Some(1), None));
         // The less of two, where one is whatever they are
         let less = |a: &Amount, b: &Amount| Amount::computed(Step::Min, [a.into(), b.into()]);
         assert_eq!(less(&step(BinOp::Add, &n, 1), &n), Side::from(&n));

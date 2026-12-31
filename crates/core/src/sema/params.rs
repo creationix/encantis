@@ -5,6 +5,7 @@
 //! of it or a cast is one, is asked for each number type of the class, by
 //! the rule that type has.
 
+use super::amount::Step;
 use super::check::Checker;
 use super::consts::{Const, LitSet};
 use super::expr::{as_floats, cast_rule, Taken};
@@ -135,7 +136,17 @@ impl<'a> Checker<'a> {
         }
         let ty = a.ty.clone();
         let kind = if op == UnOp::Neg { ExprKind::Neg(Box::new(a)) } else { ExprKind::Complement(Box::new(a)) };
-        Expr { kind, ty, span }
+        self.folded(Expr { kind, ty, span })
+    }
+
+    /// What is computed, as its number where that is known: of constants of
+    /// a type parameter it is, as a constant does not wrap.
+    fn folded(&mut self, mut value: Expr) -> Expr {
+        if self.fold(&mut value) {
+            value
+        } else {
+            Expr::error(value.span)
+        }
     }
 
     /// An operator with a type parameter's value on a side, or on both.
@@ -172,7 +183,7 @@ impl<'a> Checker<'a> {
                     return refused;
                 }
                 Ty::Lit(_) => true,
-                Ty::Is(count) => self.types().is_int(*count) || self.types().in_class(*count, Class::Int),
+                Ty::Is(count) => self.types().is_whole(*count),
             };
             if count {
                 if !needed.met(class) {
@@ -184,7 +195,7 @@ impl<'a> Checker<'a> {
                     refused
                 } else {
                     let b = self.defaulted(b, Taken::Nothing);
-                    Expr { kind: ExprKind::Binary(op, Box::new(a), Box::new(b)), ty: result, span }
+                    self.folded(Expr { kind: ExprKind::Binary(op, Box::new(a), Box::new(b)), ty: result, span })
                 };
             }
         }
@@ -224,7 +235,7 @@ impl<'a> Checker<'a> {
         self.divided_by(op, &b);
         let (a, b) = (Box::new(a), Box::new(b));
         let kind = if op.is_comparison() { ExprKind::Compare(op, a, b) } else { ExprKind::Binary(op, a, b) };
-        Expr { kind, ty, span }
+        self.folded(Expr { kind, ty, span })
     }
 
     /// A shift by a count of a type parameter has the type of what it shifts,
@@ -250,7 +261,7 @@ impl<'a> Checker<'a> {
         if self.count_problem(&b, Some(ty), span.start) {
             return Expr::error(span);
         }
-        Expr { kind: ExprKind::Binary(op, Box::new(a), Box::new(b)), ty: is(ty), span }
+        self.folded(Expr { kind: ExprKind::Binary(op, Box::new(a), Box::new(b)), ty: is(ty), span })
     }
 
     /// Whether the count of a compound shift is of a type parameter that may
@@ -301,7 +312,7 @@ impl<'a> Checker<'a> {
         if is_shift(op) {
             let count = match &value.ty {
                 Ty::Lit(set) => set.is_int(),
-                Ty::Is(count) => self.types().is_int(*count) || self.types().in_class(*count, Class::Int),
+                Ty::Is(count) => self.types().is_whole(*count),
             };
             if !count {
                 let (left, right) = (self.show(ty), self.show_ty(&value.ty));
@@ -390,7 +401,7 @@ impl<'a> Checker<'a> {
             operands.push(value);
         }
         let result = if matches!(builtin, Builtin::Clz | Builtin::Ctz | Builtin::Popcnt) { TyId::U8 } else { common };
-        Expr { kind: ExprKind::Builtin(builtin, operands), ty: is(result), span }
+        self.folded(Expr { kind: ExprKind::Builtin(builtin, operands), ty: is(result), span })
     }
 
     /// A cast from or to a type parameter: one keyword that works for every
@@ -461,8 +472,9 @@ impl<'a> Checker<'a> {
             return Expr::error(span);
         }
         // A number is known where it is the same for every type it is cast
-        // from and to
+        // from and to. Else an integer is another in each instance
         let known = self.constant_value(&value).filter(|number| !matches!(number, Const::Bool(_)));
+        let whole = self.types().in_class(to, Class::Int).then(|| known.clone()).flatten();
         let each = |ty: TyId, numbers: Option<Option<&'static [TyId]>>| numbers.flatten().map_or(vec![ty], <[TyId]>::to_vec);
         let number = known.and_then(|number| {
             let pairs = each(from, of_from).into_iter().flat_map(|a| each(to, of_to).into_iter().map(move |b| (a, b)));
@@ -473,6 +485,7 @@ impl<'a> Checker<'a> {
             let first = all.next()??;
             all.all(|other| other.as_ref() == Some(&first)).then_some(first)
         });
+        let number = number.or_else(|| Some(Const::stepped(Step::Cast(Conversion::Convert, to), &whole?, None)));
         match number {
             Some(number @ (Const::Int(_) | Const::Open(_))) => Expr { kind: ExprKind::Const(number), ty: is(to), span },
             _ => Expr { kind: ExprKind::Convert(Conversion::Convert, Box::new(value)), ty: is(to), span },

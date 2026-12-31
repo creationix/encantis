@@ -239,7 +239,7 @@ impl<'a> Checker<'a> {
         let written = self.source.get(local.at as usize + local.name.len()..).unwrap_or_default();
         let written = written.trim_start().strip_prefix(':').unwrap_or_default().trim_start();
         let of = ["*", "[]", "[*]"].iter().find_map(|address| written.strip_prefix(address))?;
-        (local.ty == TyId::ERROR).then(|| of.trim_start().starts_with("mut"))
+        (local.ty.is_error()).then(|| of.trim_start().starts_with("mut"))
     }
 
     /// The count of a range as a sum: its end less its start. None where

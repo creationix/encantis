@@ -16,10 +16,10 @@
 use num_bigint::BigInt;
 use num_traits::{FromPrimitive, One, Signed, ToPrimitive, Zero};
 
-use super::amount::{Amount, Ends, Step};
+use super::amount::{Amount, Ends, Side, Step};
 use super::check::{Assigned, Checker, Symbol, Take};
 use super::consts::{self, Const, Float, LitSet, Refused, MAX_VALUES};
-use super::count::Count;
+use super::count::{Answer, Count};
 use super::generics::Receiver;
 use super::hir::{self, Arrives, Builtin, Conversion, Expr, ExprKind, Place, Stmt, Ty};
 use super::types::{Class, TyId, TyKind, Types};
@@ -291,7 +291,7 @@ impl<'a> Checker<'a> {
 
     /// Rule 3: a value meets the type of the place it is given to.
     pub fn coerce(&mut self, mut value: Expr, want: TyId, prefix: &str) -> Expr {
-        if value.is_error() || want == TyId::ERROR || matches!(value.kind, ExprKind::AtFloat) {
+        if value.is_error() || want.is_error() || matches!(value.kind, ExprKind::AtFloat) {
             return Expr::error(value.span);
         }
         let span = value.span;
@@ -1018,7 +1018,7 @@ impl<'a> Checker<'a> {
             if let ExprKind::Convert(Conversion::Widen, inner) = &value.kind {
                 let types = self.types();
                 let had = |own: TyId| types.same(types.base(own), types.base(ty)) || types.widens(own, ty);
-                if inner.span == span && matches!(inner.ty, Ty::Is(own) if own != TyId::ERROR && had(own)) {
+                if inner.span == span && matches!(inner.ty, Ty::Is(own) if !own.is_error() && had(own)) {
                     let ExprKind::Convert(_, inner) = value.kind else { unreachable!() };
                     value = *inner;
                 }
@@ -1211,13 +1211,9 @@ impl<'a> Checker<'a> {
     /// length among them the operation stays as it is written, with its
     /// number (`ExprKind::Known`), but `min`, `max` and `abs`, which pick
     /// a number and compute none.
-    fn fold(&mut self, value: &mut Expr) -> bool {
+    pub(super) fn fold(&mut self, value: &mut Expr) -> bool {
         let ty = value.ty();
         let types = self.types();
-        // (what a type parameter's value comes to is each instance's own)
-        if types.param(ty).is_some() {
-            return true;
-        }
         let operands: Vec<&Expr> = match &value.kind {
             ExprKind::Neg(a) | ExprKind::Complement(a) => vec![a],
             ExprKind::ShrExact(a, b) | ExprKind::Binary(_, a, b) => vec![a, b],
@@ -1276,6 +1272,8 @@ impl<'a> Checker<'a> {
             },
             ExprKind::Complement(_) => match (first, types.int(ty)) {
                 (Const::Int(v), Some((bits, signed))) => Some(Ok(Const::Int(wrap(&(-v - BigInt::one()), bits, signed)))),
+                // (the bits of a type parameter's are of its instance's type)
+                (Const::Int(_), None) => Some(Ok(Const::stepped(Step::Complement, first, None))),
                 _ => stepped(Step::Complement),
             },
             ExprKind::ShrExact(..) => match (first, second) {
@@ -1298,7 +1296,7 @@ impl<'a> Checker<'a> {
                     _ => consts::int_op(*op, x, y).ok().map(|v| self.int_result(v, ty, op.text())),
                 },
                 (_, Some(Const::Int(y))) if y.is_zero() && matches!(op, BinOp::Div | BinOp::Rem) => None,
-                _ if types.is_int(ty) && !matches!(op, BinOp::Rotl | BinOp::Rotr) => stepped(Step::Op(*op)),
+                _ if types.is_whole(ty) && !matches!(op, BinOp::Rotl | BinOp::Rotr) => stepped(Step::Op(*op)),
                 // Float arithmetic rounds as it does when the program runs,
                 // and is left to: only `constant_value` computes it
                 _ => None,
@@ -1432,9 +1430,11 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// An exact result as a constant of a type, or the number that does not fit.
+    /// An exact result as a constant of a type, or the number that does not
+    /// fit. Of a type parameter it is the number, as a constant does not
+    /// wrap: an instance whose type does not hold it says so.
     fn int_result<'o>(&self, value: BigInt, ty: TyId, op: &'o str) -> Result<Const, (BigInt, &'o str)> {
-        if consts::int_fits(self.types(), &value, ty) {
+        if self.types().param(ty).is_some() || consts::int_fits(self.types(), &value, ty) {
             Ok(Const::Int(value))
         } else {
             Err((value, op))
@@ -1745,7 +1745,7 @@ impl<'a> Checker<'a> {
         value.span = span;
         // A value refused the type written on it is of that type
         // all the same, and a part refused where it is
-        if value.is_error() && ty != TyId::ERROR {
+        if value.is_error() && !ty.is_error() {
             self.notes.body.refused.push(span);
             return Expr { kind: ExprKind::Error, ty: is(ty), span };
         }
@@ -2329,7 +2329,7 @@ impl<'a> Checker<'a> {
                     return Expr::error(span);
                 }
                 let integer = match &value.ty {
-                    Ty::Is(count) => *count == TyId::ERROR || self.types().is_int(*count) || self.types().param(*count).is_some(),
+                    Ty::Is(count) => count.is_error() || self.types().is_int(*count) || self.types().param(*count).is_some(),
                     Ty::Lit(set) => set.is_int(),
                 };
                 if !integer {
@@ -2355,7 +2355,7 @@ impl<'a> Checker<'a> {
             // The variable was refused: a count is still one, and where
             // the variable's type is not known, it is no negative one
             if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Rotl | BinOp::Rotr) && !value.is_error() {
-                let of = (ty != TyId::ERROR).then(|| self.program.types.base(ty)).filter(|ty| self.types().is_int(*ty));
+                let of = (!ty.is_error()).then(|| self.program.types.base(ty)).filter(|ty| self.types().is_int(*ty));
                 self.count_problem(&value, of, span.start);
             }
             return Expr::error(span);
@@ -2417,7 +2417,7 @@ impl<'a> Checker<'a> {
         let held = matches!(a.kind, ExprKind::AtFloat) || matches!(b.kind, ExprKind::AtFloat);
         let value = self.binary_of(op, a, b, span);
         match value.ty {
-            Ty::Is(ty) if held && !value.refused() && ty != TyId::ERROR => {
+            Ty::Is(ty) if held && !value.refused() && !ty.is_error() => {
                 let kind = if ty == TyId::BOOL { ExprKind::Error } else { ExprKind::AtFloat };
                 Expr { kind, ty: is(ty), span }
             }
@@ -2700,7 +2700,12 @@ impl<'a> Checker<'a> {
     /// it is computed from. (A length of 0 that something runs for is no
     /// constant.)
     pub(super) fn divided_by(&mut self, op: BinOp, divisor: &Expr) {
-        if matches!(op, BinOp::Div | BinOp::Rem) && matches!(divisor.number(), Some(Const::Int(zero)) if zero.is_zero()) {
+        let zero = match divisor.number() {
+            Some(Const::Int(n)) => n.is_zero(),
+            Some(Const::Open(n)) => self.types().is_int(divisor.ty()) && Count::Open(n).is(0u32).may(),
+            _ => false,
+        };
+        if zero && matches!(op, BinOp::Div | BinOp::Rem) {
             self.traps();
         }
     }
@@ -2859,7 +2864,7 @@ impl<'a> Checker<'a> {
         // Not even as its own type: a function is no value to convert
         if let Some(id) = self.function_named(operand) {
             let to = self.resolve_type(ty);
-            if to == TyId::ERROR {
+            if to.is_error() {
                 return Expr::error(span);
             }
             let message = format!(
@@ -2875,7 +2880,7 @@ impl<'a> Checker<'a> {
         // for `to`, `within` or `asbits` to convert
         if let Some(at) = self.written_none(operand) {
             let to = self.resolve_type(ty);
-            if to != TyId::ERROR && how != ast::Conversion::As {
+            if !to.is_error() && how != ast::Conversion::As {
                 self.error(span.start, format!("none has no numeric value for '{}'", how.text()));
                 return Expr::error(span);
             }
@@ -2932,7 +2937,7 @@ impl<'a> Checker<'a> {
         // A literal takes its default first, and must fit it
         let direct = matches!(value.kind, ExprKind::Const(_));
         let value = self.defaulted(value, Taken::Cast { how, to, direct });
-        if to == TyId::ERROR {
+        if to.is_error() {
             return Expr::error(span);
         }
         // A cast to a struct, an array or an enum is computed where the
@@ -3149,11 +3154,19 @@ impl<'a> Checker<'a> {
         // bits the integer type is computed in traps where the cast runs
         // (reference 2.10): nothing is reached past it
         if how == ast::Conversion::To && self.types().is_float(from) {
-            if let (Some((bits, signed)), Some(Const::Float(f))) = (self.types().int(to), self.constant_value(&value)) {
-                let width = if bits > 32 { 64 } else { 32 };
-                let half: BigInt = BigInt::one() << (width - 1);
-                let (least, most): (BigInt, BigInt) = if signed { (-half.clone(), half - 1) } else { (BigInt::zero(), half * 2 - 1) };
-                if !BigInt::from_f64(f.value.trunc()).is_some_and(|n| least <= n && n <= most) {
+            if let (Some((bits, signed)), Some(number)) = (self.types().int(to), self.constant_value(&value)) {
+                let computed = match (bits > 32, signed) {
+                    (true, true) => TyId::I64,
+                    (true, false) => TyId::U64,
+                    (false, true) => TyId::I32,
+                    (false, false) => TyId::U32,
+                };
+                let number = match number {
+                    Const::Open(n) => Some(Side::Open(n)),
+                    Const::Float(f) => BigInt::from_f64(f.value.trunc()).map(Side::Known),
+                    _ => None,
+                };
+                if number.map_or(Answer::No, |number| self.types().takes(computed, &number)) != Answer::Yes {
                     self.traps();
                 }
             }
@@ -3406,7 +3419,7 @@ impl<'a> Checker<'a> {
         }
         let info = &self.funcs[id.0 as usize];
         // (one that is given for a parameter whose type is refused)
-        if info.ty == TyId::ERROR && self.given_func(&name.text) == Some(id) {
+        if info.ty.is_error() && self.given_func(&name.text) == Some(id) {
             self.arguments_alone(args);
             return Expr::error(span);
         }
@@ -3453,7 +3466,7 @@ impl<'a> Checker<'a> {
         if self.funcs[id.0 as usize].inline && !self.constant {
             self.take(Take::Inline(id), starts);
         }
-        if params.len() != got || values.iter().any(Expr::is_error) || result == TyId::ERROR {
+        if params.len() != got || values.iter().any(Expr::is_error) || result.is_error() {
             return Expr { kind: ExprKind::Error, ty: is(result), span };
         }
         Expr { kind: ExprKind::Call(id, values), ty: is(result), span }
@@ -4213,7 +4226,7 @@ impl<'a> Checker<'a> {
     /// A member of a set as the type the set agreed on. A member that is an
     /// `if` is the values of its branches: each of them takes the type.
     pub(super) fn joined(&mut self, mut value: Expr, ty: TyId) -> Expr {
-        let other = matches!(value.ty, Ty::Is(have) if have != ty && have != TyId::ERROR);
+        let other = matches!(value.ty, Ty::Is(have) if have != ty && !have.is_error());
         if !other || !self.is_choice(&value) {
             return self.coerce(value, ty, "");
         }

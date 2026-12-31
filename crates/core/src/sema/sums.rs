@@ -185,8 +185,9 @@ pub struct Sums {
     amount_of: HashMap<Value, Amount>,
     /// The values that are another in each instance and of which nothing is
     /// known, `v[n]` or the length of a view of elements of a type
-    /// parameter: a question about one is answered `Some`
-    open: HashSet<Value>,
+    /// parameter: a question about one is answered `Some`. Each with the
+    /// values it is computed from, where it may be no others: `x * n`
+    open: HashMap<Value, Option<Vec<Value>>>,
     /// The registers that a `let` or an assignment gave a value, each with
     /// that value: a register that holds another holds one that a write of
     /// it made. It says which, and nothing of the number
@@ -245,7 +246,21 @@ impl Sums {
 
     /// A value is another in each instance, and nothing is known of it.
     pub fn is_open(&mut self, value: Value) {
-        self.open.insert(value);
+        self.open.insert(value, None);
+    }
+
+    /// The same of what is computed from these sums alone.
+    pub fn is_open_of(&mut self, value: Value, sums: &[&Sum]) {
+        let mut of: Vec<Value> = Vec::new();
+        for value in sums.iter().flat_map(|sum| sum.values()) {
+            match self.open.get(&value) {
+                Some(None) => return self.is_open(value),
+                Some(Some(own)) => of.extend(own),
+                None => {}
+            }
+            of.push(value);
+        }
+        self.open.insert(value, Some(of));
     }
 
     /// The number a sum is, where it is one: also one that each instance
@@ -254,6 +269,13 @@ impl Sums {
         if let Some(n) = sum.as_number() {
             return Some(n.into());
         }
+        let number = self.computed(sum)?;
+        let words = Ends { least: Some(0.into()), most: Some(u32::MAX.into()) };
+        number.ends().inside(&words).then(|| number.count()).flatten()
+    }
+
+    /// What a sum of nothing but numbers comes to, before it wraps.
+    fn computed(&self, sum: &Sum) -> Option<Number> {
         let step = |op, a, b| Amount::computed(Step::Op(op), [a, b]);
         let signed = |n: u32| Number::Known((n as i32).into());
         let (terms, constant) = sum.parts();
@@ -262,18 +284,60 @@ impl Sums {
             let of = Number::Open(self.amount_of.get(value)?.clone());
             number = step(BinOp::Add, step(BinOp::Mul, of, signed(*times)), number);
         }
-        let words = Ends { least: Some(0.into()), most: Some(u32::MAX.into()) };
-        number.ends().inside(&words).then(|| number.count()).flatten()
+        Some(number)
     }
 
-    /// Whether a question about a sum is one that each instance answers
-    /// otherwise: it has a value of which that is so, or a number that is
-    /// another in each beside a value, which one that is known would move
-    /// (`at_most_said`).
+    /// The sums that a sum may be for some number, of those that something
+    /// may be known of: `x + n` is `x` where `n` is 0, and `x + 2` where it
+    /// is 2, and `p[n]` is `p[2]`. A value that each instance has otherwise
+    /// may be any.
+    pub fn alike(&self, sum: &Sum) -> Vec<Sum> {
+        if (self.amounts.is_empty() && self.open.is_empty()) || sum.as_number().is_some() {
+            return Vec::new();
+        }
+        let mut all: Vec<Sum> = vec![sum.clone()];
+        for value in sum.values() {
+            let Some(read) = self.read_of.get(&value) else { continue };
+            let there = |read: &Read| read.address.map_or_else(Sum::number, |id| self.sum_of(id));
+            let at = there(read);
+            let same = |other: &Read| other.ty == read.ty && other.memory == read.memory && self.may_be_one(&there(other), &at);
+            all.extend(self.read_of.iter().filter(|(_, other)| same(other)).filter_map(|(&other, _)| sum.replaced(value, other)));
+        }
+        let own = self.beside(sum);
+        let known = self.of.values().cloned().chain(own).chain(self.open.keys().map(|&value| Sum::value(value)));
+        let moved: Vec<Sum> = known.filter(|other| all.iter().any(|sum| self.may_be_one(other, sum))).collect();
+        all.into_iter().skip(1).chain(moved).collect()
+    }
+
+    /// The values that a sum has beside a number which each instance has
+    /// otherwise: `x` of `x + n` and of `x - n - 1`.
+    pub fn beside(&self, sum: &Sum) -> Option<Sum> {
+        let own = |(value, _): &(Value, u32)| !self.amount_of.contains_key(value);
+        let terms: Vec<(Value, u32)> = sum.terms.iter().copied().filter(own).collect();
+        (!terms.is_empty() && terms.len() < sum.terms.len()).then_some(Sum { terms, constant: 0 })
+    }
+
+    /// Whether two sums that are not one may be for some number: what is
+    /// between them is a number that may be 0 in 32 bits.
+    fn may_be_one(&self, a: &Sum, b: &Sum) -> bool {
+        let Some(apart) = a.add(b, u32::MAX).filter(|apart| apart.as_number().is_none()) else { return false };
+        match self.computed(&apart).map(|apart| apart.ends()) {
+            Some(Ends { least: Some(least), most: Some(most) }) => (most >> 32u32) << 32u32 >= least,
+            Some(_) => true,
+            None => {
+                let open: Vec<&Option<Vec<Value>>> = apart.values().filter_map(|value| self.open.get(&value)).collect();
+                let of = |value: Value| open.iter().any(|of| of.as_ref().is_none_or(|of| of.contains(&value)));
+                apart.values().all(|value| self.open.contains_key(&value) || self.amount_of.contains_key(&value) || of(value))
+            }
+        }
+    }
+
+    /// Whether nothing is known here of a sum that each instance knows more
+    /// of: it has a value that is another in each, or is a number that
+    /// wraps for some.
     pub fn open(&self, sum: &Sum) -> bool {
-        let among = |values: &HashSet<Value>| sum.values().any(|value| values.contains(&value));
-        let amounts = !self.amount_of.is_empty() && sum.values().any(|value| self.amount_of.contains_key(&value));
-        among(&self.open) || amounts && self.number_of(sum).is_none()
+        let numbers = || !self.amount_of.is_empty() && sum.values().all(|value| self.amount_of.contains_key(&value));
+        sum.values().any(|value| self.open.contains_key(&value)) || (numbers() && self.number_of(sum).is_none())
     }
 
     /// What the length of a view is worked out from: the number of that
@@ -528,7 +592,7 @@ impl<'a> Checker<'a> {
                     (None, None) if !self.sums.open(&a) && !self.sums.open(&b) => None,
                     _ => {
                         let value = self.make();
-                        self.sums.is_open(value);
+                        self.sums.is_open_of(value, &[&a, &b]);
                         Some(Sum::value(value))
                     }
                 }

@@ -96,7 +96,7 @@ impl<'a> Checker<'a> {
             let mut fields = Vec::with_capacity(variant.fields.len());
             for field in &variant.fields {
                 let ty = self.resolve_type(field.ty);
-                refused |= ty == TyId::ERROR;
+                refused |= ty.is_error();
                 self.payload_checks.push((ty, self.begins(field.name.as_ref(), field.ty), &variant.name.text));
                 fields.push(Field { name: field.name.as_ref().map(|n| n.text.clone()), ty });
             }
@@ -383,7 +383,7 @@ impl<'a> Checker<'a> {
         let after = self.state.clone();
         let span = value.span;
         let unknown =
-            value.is_error() && matches!(self.lookup_symbol(&name.text), Some(Symbol::Variant(of, _)) if self.type_decl(of) == TyId::ERROR);
+            value.is_error() && matches!(self.lookup_symbol(&name.text), Some(Symbol::Variant(of, _)) if self.type_decl(of).is_error());
         // The names it binds, in the order written
         let names: Vec<&ast::Name> = elems
             .iter()

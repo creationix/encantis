@@ -82,7 +82,7 @@ impl Finals {
     }
 
     fn ty(&self, spans: &[Span]) -> Option<TyId> {
-        self.at(spans).and_then(|(ty, _)| ty).filter(|&ty| ty != TyId::ERROR)
+        self.at(spans).and_then(|(ty, _)| ty).filter(|&ty| !ty.is_error())
     }
 
     /// Whether nothing runs where an expression of these spans stands: the
@@ -193,7 +193,7 @@ impl<'a> Checker<'a> {
             if local.temp || local.name.is_empty() || local.name == "_" || captured.contains(&(i as u32)) || named_result {
                 continue;
             }
-            let n = if local.ty == TyId::ERROR { 1 } else { self.types().count(local.ty) };
+            let n = if local.ty.is_error() { 1 } else { self.types().count(local.ty) };
             let shown = if n > 1 { Shown::Variable(local.name.clone(), local.ty) } else { Shown::Nothing };
             // (a loop's variable is declared where its name is)
             let at = loop_vars.get(&(i as u32)).copied().unwrap_or(local.at);
@@ -209,8 +209,8 @@ impl<'a> Checker<'a> {
         for (what, spans, ty, n, at) in blocks {
             // (a `??` gives an element of memory, whose type it had at once:
             // where a part of it is read, the tree has its address)
-            let ty = if what == "a ??" && ty != TyId::ERROR { ty } else { finals.ty(&spans).unwrap_or(ty) };
-            let n = if ty == TyId::ERROR { n } else { self.types().count(ty) };
+            let ty = if what == "a ??" && !ty.is_error() { ty } else { finals.ty(&spans).unwrap_or(ty) };
+            let n = if ty.is_error() { n } else { self.types().count(ty) };
             if n > MAX_REGISTERS {
                 let shown = self.show(ty);
                 self.error(
@@ -394,7 +394,7 @@ impl<'a> Counter<'_, 'a> {
         } else {
             Shown::Nothing
         };
-        let enums = seen.ty != TyId::ERROR && self.checker.types().holds_enum(seen.ty);
+        let enums = !seen.ty.is_error() && self.checker.types().holds_enum(seen.ty);
         self.uses.push(Use { at: self.site, n: own, shown, enums });
     }
 
@@ -631,7 +631,7 @@ impl<'a> Counter<'_, 'a> {
                     }
                     if !held {
                         let ty = self.checker.noted(|notes| notes.shorthand.get(&arg.span.start).copied()).unwrap_or(TyId::ERROR);
-                        let registers = if ty == TyId::ERROR { 1 } else { self.checker.types().count(ty) };
+                        let registers = if ty.is_error() { 1 } else { self.checker.types().count(ty) };
                         self.count(&[arg.span], Seen { ty, registers, literal: false, def: None, typed: false }, n);
                     }
                 }

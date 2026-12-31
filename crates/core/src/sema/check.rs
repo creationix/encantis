@@ -10,6 +10,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
+use super::amount::depends;
 use super::expr::Taken;
 use super::flow::{Facts, Flow, Moments, Registers, Value, When, FIRST_MADE};
 use super::generics::{Generic, GivenName, Instances};
@@ -978,12 +979,12 @@ impl<'a> Checker<'a> {
     // ------------------------------------------------------------ diagnostics
 
     pub fn error(&mut self, at: u32, message: impl Into<String>) {
-        self.diagnostics.push(Diagnostic::error(Span::new(at, at), message));
+        self.diagnostics.push(Diagnostic::error(Span::new(at, at), depends(message.into())));
     }
 
     /// Says what is no error: the program is built all the same.
     pub fn warn(&mut self, at: u32, message: impl Into<String>) {
-        self.diagnostics.push(Diagnostic::warning(Span::new(at, at), message));
+        self.diagnostics.push(Diagnostic::warning(Span::new(at, at), depends(message.into())));
     }
 
     /// A function's name starts with a lower-case letter: a capitalised
@@ -1599,7 +1600,7 @@ impl<'a> Checker<'a> {
         for (id, decl, export, _) in &globals {
             let DeclKind::Global { pattern, .. } = &decl.kind else { continue };
             let ty = self.globals[id.0 as usize].ty;
-            let n = if ty == TyId::ERROR { 1 } else { self.types().count(ty) };
+            let n = if ty.is_error() { 1 } else { self.types().count(ty) };
             let name = match &pattern.kind {
                 PatternKind::Name(name) => name.text.as_str(),
                 _ => "",
@@ -2377,7 +2378,7 @@ impl<'a> Checker<'a> {
                 // A global that holds an address may have no value: it is
                 // 0 until the program sets it. (Of one that may be none
                 // that is a none, which is written.)
-                (Some(_), Some(declared)) if declared != TyId::ERROR && self.types().needs_address(declared) => {
+                (Some(_), Some(declared)) if !declared.is_error() && self.types().needs_address(declared) => {
                     self.globals[id.0 as usize].ty = declared;
                     let zeros = self
                         .types()
@@ -2396,7 +2397,7 @@ impl<'a> Checker<'a> {
                     self.unset_parts(declared, name.to_string(), &[], &mut unset);
                     self.program.globals.push(hir::Global { name: name.to_string(), ty: declared, value: zeros, export, at, unset });
                 }
-                (Some(written), Some(declared)) if declared != TyId::ERROR => {
+                (Some(written), Some(declared)) if !declared.is_error() => {
                     let written = self.ast.ty(written).span.text(self.source);
                     let shown = self.empty_text(declared).map_or(String::new(), |empty| format!(": global {name}: {written} = {empty}"));
                     self.error(
@@ -2478,11 +2479,11 @@ impl<'a> Checker<'a> {
         if self.diagnostics.len() > said
             || self.holds_refused(expr.span)
             || (matches!(expr.kind, hir::ExprKind::Error) && self.reads_memory(value))
-            || (ty != TyId::ERROR && expr.refused() && self.literals_alone(value))
+            || (!ty.is_error() && expr.refused() && self.literals_alone(value))
         {
             return;
         }
-        if ty == TyId::ERROR {
+        if ty.is_error() {
             // A value of another type than the global's is still asked to
             // be a constant, and so is one that is refused and calls a function
             if runs || cast_runs || !matches!(expr.kind, hir::ExprKind::Error) || self.calls_function(value) {
@@ -2680,7 +2681,7 @@ impl<'a> Checker<'a> {
                     if named {
                         ty = self.held(ty, self.ast.ty(field.ty).span.start);
                     }
-                    refused |= ty == TyId::ERROR;
+                    refused |= ty.is_error();
                     parts.push((ty, self.begins(field.name.as_ref(), field.ty)));
                     out.push(super::types::Field { name: field.name.as_ref().map(|n| n.text.clone()), ty });
                 }
@@ -2696,7 +2697,7 @@ impl<'a> Checker<'a> {
         };
         self.registers_of_params(params, sig);
         let ty = if named { ty } else { self.held(ty, at) };
-        if parts.is_empty() || ty == TyId::ERROR {
+        if parts.is_empty() || ty.is_error() {
             parts = vec![(ty, at)];
         }
         if !self.registers_within(&parts, given_over) {
@@ -3262,9 +3263,8 @@ impl<'a> Checker<'a> {
                     None => {
                         // (a `let` holds its value, whoever wrote the type:
                         // one too large is said with the ranges it has)
-                        let ty = value
-                            .as_ref()
-                            .map_or(TyId::ERROR, |value| if value.is_error() { TyId::ERROR } else { self.with_ranges(value) });
+                        let ty =
+                            value.as_ref().map_or(TyId::ERROR, |value| if value.is_error() { value.ty() } else { self.with_ranges(value) });
                         let ty = self.held(ty, pattern.span.start);
                         self.program.types.base(ty)
                     }
@@ -3564,7 +3564,7 @@ impl<'a> Checker<'a> {
                 let value = match value {
                     Some(value) => Some(self.returned(*value)),
                     None => {
-                        if !self.types().is_unit(result) && result != TyId::ERROR && !named {
+                        if !self.types().is_unit(result) && !result.is_error() && !named {
                             let shown = self.show(result);
                             self.error(at, format!("return needs a value: the function returns {shown}"));
                         }
@@ -4059,9 +4059,9 @@ impl<'a> Checker<'a> {
         let counts = !float && (self.types().is_number(ty) || ty == TyId::BOOL);
         let mut var_ty = None;
         // (what is refused counts, as far as the loop's variables go)
-        if ty == TyId::ERROR && !told {
+        if ty.is_error() && !told {
             // (refused where it was declared: nothing is said of it here)
-        } else if counts || ty == TyId::ERROR {
+        } else if counts || ty.is_error() {
             if let Some(index) = index {
                 self.error(
                     index.span.start,
@@ -4072,7 +4072,7 @@ impl<'a> Checker<'a> {
             } else if value.by_ref {
                 self.error(value.span.start, format!("a count loop has no elements to take the address of: for {name} in n counts"));
             }
-            if ty != TyId::ERROR && !self.types().int(ty).is_some_and(|(bits, _)| bits <= 32) {
+            if !ty.is_error() && !self.types().int(ty).is_some_and(|(bits, _)| bits <= 32) {
                 let shown = self.show(ty);
                 self.error(count.span.start, format!("a loop count must be an integer of at most 32 bits, not {shown}"));
             }
@@ -4140,7 +4140,7 @@ impl<'a> Checker<'a> {
         let frame = self.loop_ends();
         self.end_scope();
         self.state = frame.breaks.into_iter().fold(entry, |state, at_break| self.join(state, Some(at_break)));
-        if var_ty == TyId::ERROR {
+        if var_ty.is_error() {
             return;
         }
         out.push(Stmt::For { var, count, body, breaks: frame.broke, count_breaks, count_continues });

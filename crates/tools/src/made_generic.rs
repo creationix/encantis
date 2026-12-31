@@ -491,6 +491,8 @@ pub fn against_released(programs: &[(String, String)], workers: usize) -> Vec<St
 fn is_opaque(why: &str) -> bool {
     // (without what it says to write)
     let why = [": give the value", ": a value of the type parameter"].iter().fold(why, |why, hint| why.split(hint).next().unwrap_or(why));
+    // (a number of its size is of no type parameter)
+    let why = &why.replace(&format!("sizeof({PARAM})"), "_");
     // (a variable that a pattern assigns, and what a call is given)
     let one = [format!("({PARAM}) from a field of type "), format!(" accepts ({PARAM})")];
     if one.iter().any(|one| why.contains(one)) {

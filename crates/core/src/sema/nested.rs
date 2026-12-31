@@ -807,7 +807,7 @@ impl<'a> Checker<'a> {
         // it captures, and gives back its results and those of what it writes
         {
             let types = self.types();
-            let count = |of: &mut dyn Iterator<Item = TyId>| of.filter(|&ty| ty != TyId::ERROR).map(|ty| types.count(ty)).sum::<u64>();
+            let count = |of: &mut dyn Iterator<Item = TyId>| of.filter(|&ty| !ty.is_error()).map(|ty| types.count(ty)).sum::<u64>();
             let own = count(&mut params.iter().copied());
             let results = count(&mut std::iter::once(result));
             let taken = own + count(&mut captures.iter().map(|c| self.locals[c.outer.0 as usize].ty));
@@ -959,7 +959,7 @@ impl<'a> Checker<'a> {
                     body.push(Stmt::Return { value, when: None });
                 }
                 self.flow_said();
-                if !named && !self.types().is_unit(result) && result != TyId::ERROR && ends {
+                if !named && !self.types().is_unit(result) && !result.is_error() && ends {
                     self.error(span.start, "a block body returns with 'return x'; for a single expression write '=> x'");
                 }
                 body

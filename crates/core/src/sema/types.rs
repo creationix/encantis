@@ -107,6 +107,11 @@ pub enum TyKind {
     /// What a refused expression has: it fits wherever it is used, so one
     /// mistake is one error, and it is never shown.
     Error,
+    /// What an expression has whose type the numbers of a generic decide, in
+    /// the look at its declaration, where neither type accepts all that the
+    /// other does. It fits wherever it is used, as what is refused does,
+    /// but nothing is wrong with it: what is made of it is not known either.
+    Unsure,
     Bool,
     /// `bound` is the N of `u32#N`: the values are 0 to N - 1.
     Int {
@@ -447,6 +452,14 @@ impl TyId {
     pub const F32: TyId = TyId(11);
     pub const F64: TyId = TyId(12);
     pub const NONE: TyId = TyId(13);
+    /// What the numbers of a generic decide (`TyKind::Unsure`)
+    pub const UNSURE: TyId = TyId(14);
+
+    /// Whether nothing is known of the type of what has it, so that nothing
+    /// more is said of that: it is refused, or the numbers decide it.
+    pub fn is_error(self) -> bool {
+        self == TyId::ERROR || self == TyId::UNSURE
+    }
 }
 
 impl Default for Types {
@@ -479,6 +492,7 @@ impl Default for Types {
             TyKind::F32,
             TyKind::F64,
             TyKind::None,
+            TyKind::Unsure,
         ] {
             types.intern(kind);
         }
@@ -522,12 +536,16 @@ impl Types {
                 // (one of no number class may have none)
                 TyKind::Param { name, class, .. } => {
                     let number = matches!(class, Some(Class::Int | Class::Float));
-                    Count::Open(Amount::size(Some(format!("sizeof({name})")), u32::from(number)))
+                    Count::Open(Amount::size(Some(format!("sizeof({name})")), Vec::new(), u32::from(number)))
                 }
                 // (it is no sum: what is before a field depends on what the
                 // others are aligned to)
                 TyKind::Tuple(fields) => {
-                    Count::Open(Amount::size(None, fields.iter().map(|field| self.least_size(field.ty)).sum::<BigInt>()))
+                    let of = fields.iter().filter_map(|field| match self.size(field.ty) {
+                        Count::Open(of) => Some(of),
+                        Count::Known(_) => None,
+                    });
+                    Count::Open(Amount::size(None, of.collect(), fields.iter().map(|field| self.least_size(field.ty)).sum::<BigInt>()))
                 }
                 _ => Count::Open(Amount::other()),
             };
@@ -616,7 +634,7 @@ impl Types {
             open: false,
         };
         match kind {
-            TyKind::Error => scalar(0, 0),
+            TyKind::Error | TyKind::Unsure => scalar(0, 0),
             TyKind::Bool => scalar(1, 1),
             TyKind::Int { bits, signed, bound: Some(bound) } => {
                 let unranged = self.intern(TyKind::Int { bits: *bits, signed: *signed, bound: None });
@@ -938,7 +956,7 @@ impl Types {
             (_, TyKind::Param { class: own, .. }) => own.is_some_and(|own| own.includes(class)),
             // (a range is no type to compute in: what an operator gives is
             // outside it)
-            (Class::Int, TyKind::Int { bound, .. }) => bound.is_none(),
+            (Class::Int, TyKind::Int { .. }) => self.whole(ty).may(),
             (Class::Int, _) => false,
             (Class::Float, kind) => matches!(kind, TyKind::F32 | TyKind::F64),
             (Class::Ord, kind) => matches!(kind, TyKind::Int { .. } | TyKind::F32 | TyKind::F64 | TyKind::Many { .. }),
@@ -1055,6 +1073,12 @@ impl Types {
     /// what tells two brands of a generic type apart, and two instances.
     pub fn exactly(&self, a: TyId, b: TyId) -> bool {
         self.alike(a, b) || (self.apart(a, b) && self.holds(Asked::Exact, a, b))
+    }
+
+    /// Whether two types are one for some numbers and two for others.
+    pub fn may_differ(&self, a: TyId, b: TyId) -> bool {
+        let unsure = |ty: TyId| self.facts[ty.0 as usize].unsure;
+        !self.alike(a, b) && (unsure(a) || unsure(b)) && self.same(a, b)
     }
 
     /// Whether two types may be one that are written apart: both name
@@ -1564,7 +1588,7 @@ impl Types {
                         todo.extend((0..len.laid()).rev().map(|i| (*elem, at + i * each)));
                     }
                 }
-                TyKind::Error => {}
+                TyKind::Error | TyKind::Unsure => {}
                 _ => out.push((at, ty)),
             }
         }
@@ -1685,7 +1709,7 @@ impl Types {
     /// Whether a type that was refused is in it by value.
     pub fn holds_refused(&self, ty: TyId) -> bool {
         match self.kind(ty) {
-            TyKind::Error => true,
+            TyKind::Error | TyKind::Unsure => true,
             TyKind::Tuple(fields) => fields.iter().any(|field| self.holds_refused(field.ty)),
             TyKind::Array { elem, .. } => self.holds_refused(*elem),
             _ => false,
@@ -2004,6 +2028,10 @@ impl Types {
     pub fn is_int(&self, ty: TyId) -> bool {
         matches!(self.kind(ty), TyKind::Int { .. })
     }
+    /// An integer, or a value of a type parameter that is one.
+    pub fn is_whole(&self, ty: TyId) -> bool {
+        self.is_int(ty) || self.in_class(ty, Class::Int)
+    }
     pub fn is_float(&self, ty: TyId) -> bool {
         matches!(self.kind(ty), TyKind::F32 | TyKind::F64)
     }
@@ -2101,6 +2129,15 @@ impl Types {
         Ends { least: Some(BigInt::ZERO), most }
     }
 
+    /// Whether an integer type has every value of its bits: a range of all
+    /// of them is the type.
+    pub fn whole(&self, ty: TyId) -> Answer {
+        match self.kind(ty) {
+            TyKind::Int { bits, bound: Some(bound), .. } => bound.is(1u128 << bits),
+            _ => Answer::Yes,
+        }
+    }
+
     /// Whether a number is a value of an integer type.
     pub fn takes(&self, ty: TyId, number: &Side) -> Answer {
         let ends = self.ends(ty);
@@ -2127,7 +2164,7 @@ impl Types {
     /// Whether a value of `from` is a value of `to` with nothing written: the
     /// same type, or a number that widens within its kind (reference 2.10).
     pub fn widens(&self, from: TyId, to: TyId) -> bool {
-        from == TyId::ERROR || to == TyId::ERROR || self.holds(Asked::Widens, from, to)
+        from.is_error() || to.is_error() || self.holds(Asked::Widens, from, to)
     }
 
     /// Whether a `from` is given where a `to` is wanted: a value of it is
@@ -2226,7 +2263,7 @@ impl Types {
                 }
             }
             match kind {
-                TyKind::Error => out.push('?'),
+                TyKind::Error | TyKind::Unsure => out.push('?'),
                 TyKind::None => out.push_str("none"),
                 TyKind::Bool => out.push_str("bool"),
                 TyKind::F32 => out.push_str("f32"),
@@ -2400,7 +2437,7 @@ impl Types {
                 Piece::Type(ty) => ty,
             };
             match self.written(ty) {
-                TyKind::Error => out.push('?'),
+                TyKind::Error | TyKind::Unsure => out.push('?'),
                 TyKind::None => out.push_str("none"),
                 TyKind::Bool => out.push_str("bool"),
                 TyKind::F32 => out.push_str("f32"),

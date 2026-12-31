@@ -2392,6 +2392,25 @@ array length divides by zero
 -5 does not fit u32: a constant does not wrap. To wrap, write 4294967291:u32
 ```
 
+A divisor with a type divides by zero too, wherever a number is asked for: the zero is a def's, and so is what divides by it.
+
+```ents
+def z = 0:u32
+type T = [4 / z]u8
+func a(p: *[10 / z]u8) {}
+func b(p: *[10 % z + 1]u8) {}
+func c(x: u32#(10 / z)) {}
+func d() { let v = [1:u8; 10 / z] }
+```
+
+```errors
+array length divides by zero
+array length divides by zero
+array length divides by zero
+range bound divides by zero
+repeat count divides by zero
+```
+
 ```ents
 func f() -> i64 {
   let a: i64 = sizeof(u8)

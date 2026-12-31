@@ -134,18 +134,16 @@ impl<'a> Checker<'a> {
             return None;
         }
         let value = value.filter(|value| !value.is_error());
-        let divided = value.as_ref().is_some_and(|value| self.zero_divides(value));
+        let ForNumber { callee, param, place, .. } = of;
+        let (what, constant) =
+            (format!("{place} of '{callee}'"), format!("a compile-time constant: {param} is a comptime value parameter"));
+        let unknown = value.as_ref().map(|value| self.no_constant(&what, value, &constant));
         let Some(value) = value.filter(|value| Self::number_of(value).is_some()) else {
-            let ForNumber { callee, param, place, .. } = of;
-            let why = match divided {
-                true => "divides by zero".to_string(),
-                false => format!("must be a compile-time constant: {param} is a comptime value parameter"),
-            };
-            self.error(span.start, format!("{place} of '{callee}' {why}"));
+            self.error(span.start, unknown.unwrap_or_else(|| format!("{what} must be {constant}")));
             return None;
         };
         let ty = declared(self);
-        if ty == TyId::ERROR {
+        if ty.is_error() {
             return None;
         }
         let value = self.coerce(value, ty, of.prefix);
@@ -237,9 +235,16 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether a value that is worked out where the program is compiled is
-    /// divided by a zero of its type on the way.
-    pub(super) fn zero_divides(&self, value: &Expr) -> bool {
+    /// What is said where a number is asked for and a value has none: it is
+    /// divided by a zero of its type on the way, or is no `constant`.
+    pub(super) fn no_constant(&self, what: &str, value: &Expr, constant: &str) -> String {
+        match self.zero_divides(value) {
+            true => format!("{what} divides by zero"),
+            false => format!("{what} must be {constant}"),
+        }
+    }
+
+    fn zero_divides(&self, value: &Expr) -> bool {
         let mut found = false;
         value.each(&mut |part| {
             if let ExprKind::Binary(BinOp::Div | BinOp::Rem, _, divisor) = &part.kind {

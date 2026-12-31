@@ -48,7 +48,7 @@ impl Program {
     /// Where the first value is that is an error, or has no type: of a
     /// global, a variable, a function's result or an expression.
     pub(super) fn refused(&self) -> Option<u32> {
-        let global = |global: &&Global| global.ty == TyId::ERROR || global.value.len() as u64 != self.types.count(global.ty);
+        let global = |global: &&Global| global.ty.is_error() || global.value.len() as u64 != self.types.count(global.ty);
         let globals = self.globals.iter().find(global).map(|global| global.at);
         globals.or_else(|| self.funcs.iter().find_map(|func| func.refused()))
     }
@@ -56,10 +56,10 @@ impl Program {
 
 impl Func {
     fn refused(&self) -> Option<u32> {
-        if self.result == TyId::ERROR {
+        if self.result.is_error() {
             return Some(self.span.start);
         }
-        let mut at = self.locals.iter().find(|local| local.ty == TyId::ERROR).map(|local| local.at);
+        let mut at = self.locals.iter().find(|local| local.ty.is_error()).map(|local| local.at);
         each_expr(&self.body, &mut |e| {
             if at.is_none() && (matches!(e.kind, ExprKind::Error | ExprKind::AtFloat) || e.ty == Ty::Is(TyId::ERROR)) {
                 at = Some(e.span.start);
@@ -486,8 +486,19 @@ impl Expr {
         Expr { kind: ExprKind::Error, ty: Ty::Is(TyId::ERROR), span }
     }
 
+    /// A literal with a part of which nothing is known.
+    pub fn unknown(parts: &[Expr], span: Span) -> Expr {
+        let ty = if parts.iter().any(Expr::unsure) { TyId::UNSURE } else { TyId::ERROR };
+        Expr { kind: ExprKind::Error, ty: Ty::Is(ty), span }
+    }
+
     pub fn is_error(&self) -> bool {
-        self.ty == Ty::Is(TyId::ERROR)
+        matches!(self.ty, Ty::Is(ty) if ty.is_error())
+    }
+
+    /// Whether the numbers of a generic decide what type it has.
+    pub fn unsure(&self) -> bool {
+        self.ty == Ty::Is(TyId::UNSURE)
     }
 
     /// Whether it is refused, with what is wrong said: also one that has

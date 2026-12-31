@@ -26,7 +26,7 @@
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
 
-use super::amount::Amount;
+use super::amount::{Amount, Ends};
 use super::check::Checker;
 use super::consts::{Const, LitSet};
 use super::count::{Answer, Count};
@@ -84,7 +84,8 @@ fn with_constant(op: BinOp, range: Option<&Count>, k: &Count, on_right: bool, wi
         (BinOp::Div | BinOp::Rem, false) => within(k.plus(1u32), width),
         (BinOp::Rem, true) if k.any().may() => limit(k.clone()),
         (BinOp::Shr, true) => limit(current.less(1u32).shifted(k).plus(1u32)),
-        (BinOp::Div, true) if k.any().may() => limit(current.less(1u32).over(k).plus(1u32)),
+        // (nothing goes on past a division by 0)
+        (BinOp::Div, true) if k.any().may() => limit(current.less(1u32).over(k.max(1u32)).plus(1u32)),
         // K - x, with x below N: from K - (N - 1) up to K
         (BinOp::Sub, false) => range.filter(|n| n.less(1u32).at_most(k).may()).and_then(|_| within(k.plus(1u32), width)),
         (BinOp::Add, _) => range.and_then(|n| within(n.plus(k), width)),
@@ -356,11 +357,12 @@ impl<'a> Checker<'a> {
         if self.at_most_said(a, b, strict) {
             return true;
         }
-        // (what each instance has otherwise may be right, but is not below
-        // itself)
+        // (of a value that each instance has otherwise nothing is known. It
+        // may be right, but nothing is below itself, or below 0)
         let open = |a: &Side, b: &Side| self.sums.open(&a.sum) || self.sums.open(&b.sum);
+        let may = |a: &Side, b: &Side| a.sum != b.sum && !(strict && self.most(b).is_some_and(|most| most.any().no()));
         if open(a, b) {
-            return a.sum != b.sum;
+            return may(a, b);
         }
         let (given_a, given_b) = (self.as_given(a), self.as_given(b));
         let asked_again = given_a.is_some() || given_b.is_some();
@@ -371,7 +373,7 @@ impl<'a> Checker<'a> {
             return true;
         }
         if asked_again && open(a, b) {
-            return a.sum != b.sum;
+            return may(a, b);
         }
         let order = |pair: u32| self.state.as_ref().and_then(|state| state.facts.order(pair));
         // (what is below a value that is a number is below the number,
@@ -389,7 +391,19 @@ impl<'a> Checker<'a> {
             .filter_map(|&(low, pair)| Some(self.number_given(low)?.plus(u64::from(order(pair)?))));
         let most = Count::least_of(self.most_proven(a).into_iter().chain(most));
         let least = least.fold(self.least_of(b), |a, b| a.max(b));
-        most.is_some_and(|most| most.ordered(least, strict).may())
+        most.is_some_and(|most| most.ordered(least, strict).may()) || self.may_be_known(a, b, strict)
+    }
+
+    /// Whether that is known of what a side is for some number. Of `x - n`
+    /// it is, too, where it is of `x` and `x` is more than 0, and of
+    /// `x + n` where it cannot wrap.
+    fn may_be_known(&self, a: &Side, b: &Side, strict: bool) -> bool {
+        let alike = |side: &Side| self.sums.alike(&side.sum).into_iter().map(|sum| self.side_of(sum));
+        let beside = |side: &Side| self.sums.beside(&side.sum).map(|sum| self.side_of(sum));
+        alike(a).any(|a| self.at_most_said(&a, b, strict))
+            || alike(b).any(|b| self.at_most_said(a, &b, strict))
+            || beside(a).is_some_and(|a| self.least_said(a.id).any().may() && self.at_most_as_is(&a, b, false))
+            || beside(b).is_some_and(|b| self.most_known(b.id, None).is_some() && self.at_most_as_is(a, &b, false))
     }
 
     /// The number that a sum is by the numbers its values were made for.
@@ -620,8 +634,11 @@ impl<'a> Checker<'a> {
         };
         match n {
             Some(n) => self.holds_number(*made, n),
-            None if self.number_open(value) || self.sum(value).is_some_and(|sum| self.sums.open(&sum)) => self.sums.is_open(*made),
-            None => {}
+            None => match self.sum(value).filter(|sum| self.sums.open(sum)) {
+                Some(sum) => self.sums.is_open_of(*made, &[&sum]),
+                None if self.number_open(value) => self.sums.is_open(*made),
+                None => {}
+            },
         }
         // (and what the width of an unsigned number says of it, which the
         // type of a signed variable does not)
@@ -938,9 +955,12 @@ impl<'a> Checker<'a> {
     /// type itself, and its name, where that says no more than it does.
     fn at_most_in(&mut self, ty: TyId, most: Count) -> TyId {
         match self.types().bound(ty) {
-            // (a bound that is not known says all that another does)
-            Some(own) if own.at_most(most.plus(1u32)).may() => ty,
-            _ => self.below(ty, Some(most.plus(1u32))),
+            Some(own) => match own.at_most(most.plus(1u32)) {
+                Answer::Yes => ty,
+                Answer::Some => self.below(ty, Some(own.min(most.plus(1u32)))),
+                Answer::No => self.below(ty, Some(most.plus(1u32))),
+            },
+            None => self.below(ty, Some(most.plus(1u32))),
         }
     }
 
@@ -1162,9 +1182,14 @@ impl<'a> Checker<'a> {
         Operand { range, known }
     }
 
-    /// The type of a value below `range`, of the unsigned type `ty`.
+    /// The type of a value below `range`, of the unsigned type `ty`. (There
+    /// is a value, so a range that is not known is of one at least.)
     pub(super) fn below(&mut self, ty: TyId, range: Option<Count>) -> TyId {
         let base = self.program.types.base(ty);
+        let range = range.map(|range| match range {
+            Count::Open(n) => Count::Open(n.fitting(&Ends { least: Some(1.into()), most: None })),
+            range => range,
+        });
         match (range, self.width(base)) {
             (Some(range), Some(width)) if range.below(width).may() => self.program.types.ranged(base, range),
             _ => base,
