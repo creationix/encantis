@@ -982,7 +982,7 @@ impl<'c, 'a> Scan<'c, 'a> {
             return false;
         }
         match checker.lookup_symbol(&name.text) {
-            Some(Symbol::Type(_) | Symbol::Variant(..)) => true,
+            Some(Symbol::Type(_) | Symbol::Given | Symbol::Variant(..)) => true,
             Some(_) => false,
             None => Builtin::named(&name.text).is_some(),
         }

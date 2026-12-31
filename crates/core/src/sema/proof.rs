@@ -779,7 +779,8 @@ impl<'a> Checker<'a> {
         }
         match &value.kind {
             ExprKind::Tuple { parts, order, .. } if matches!(self.types().kind(ty), TyKind::Tuple(_) | TyKind::Array { .. }) => {
-                let types = self.notes.body.part_types.get(&(value.span.start, value.span.end)).filter(|types| types.len() == parts.len()).cloned();
+                let types =
+                    self.notes.body.part_types.get(&(value.span.start, value.span.end)).filter(|types| types.len() == parts.len()).cloned();
                 for field in 0..parts.len() {
                     let part = order.as_ref().map_or(field, |order| order[field] as usize);
                     let from = out.len();

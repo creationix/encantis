@@ -48,6 +48,11 @@ pub(super) struct Noted {
     /// The arrays written `mut` inside the value of a data, each by where
     /// what follows the `mut` is: a cell of its own beside an address
     pub written_mut: HashMap<Span, ExprId>,
+    /// The parts of constants that are refused where they are: a value
+    /// that holds one is not said to be no constant too
+    pub refused: Vec<Span>,
+    /// The nested functions refused their names, by where each name is
+    pub refused_nested: HashSet<u32>,
 }
 
 /// The notes of the module's constants, among those of its bodies.

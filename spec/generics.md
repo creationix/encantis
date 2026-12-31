@@ -846,6 +846,50 @@ export func c(p: *mut u16) { clear(p) }
 export func d(xs: []bool) -> u8 => first(xs)
 ```
 
+A literal behind an address says no type by itself: it is a member of the set its type parameter gets its type from, as a value given for it is.
+
+```ents
+func second(comptime T: type, p: *T, x: T) -> T => x
+func last(comptime T: type, s: []T, x: T) -> T => s[s.len - 1] ?? x
+func same(comptime T: type, p: T, q: T) -> T => p
+
+func a() -> i64 => second(&1, 2:i64)
+func b(x: i64) -> i64 => last(&[1, 2, 3], x)
+func c(x: i64) -> i64 => last(&[1, 2:u8, 3], x)
+func d(p: bool) -> i64 => second(if p { &1 } else { &2 }, 4:i64)
+func e() -> i64 => last(&[(1, 2), (3, 4)], (5:i64, 6)).1
+func f(x: f32) -> f32 => last(&[&[1.5], &[2.5, x]], &[3.5])[1] ?? 0.0
+func g(p: bool) -> i64 => same(if p { &1 } else { &2 }, &(3:i64)).*
+
+test "literals behind an address" {
+  assert a() == 2 && b(9) == 3 && c(9) == 3
+  assert d(true) == 4 && e() == 4 && f(4.5) == 4.5
+  assert g(true) == 1 && g(false) == 2
+}
+```
+
+Each literal an argument lays out has its place among the data where the argument meets its type. What the members of a set lay out comes after it, where the function ends.
+
+```ents
+func both(comptime T: type, p: T, q: T) -> T => p
+func pair(comptime T: type, p: (T, T), q: T) -> T => p.1
+func pick(comptime T: type, p: [2]T, q: T) -> T => p[1]
+
+func a() -> i64 => both(&1, &(2:i64)).*
+func b(p: bool) -> i64 => both(if p { &3 } else { &4 }, &(5:i64)).*
+func c() -> i64 => pair((&6, &7), &(8:i64)).*
+func d() -> i64 => pick([&9, &10], &(11:i64)).*
+func e() -> i32 => pick([&12, &13], &14).*
+func f(p: bool) -> i64 => pick([&(15:i64), if p { &16 } else { &17 }], &18).*
+func g() -> i64 => pick([(&19, 1), (&20, 2)], (&(21:i64), 3)).0.*
+
+test "in the order they are laid out" {
+  assert a() == 1 && b(true) == 3 && b(false) == 4
+  assert c() == 7 && d() == 10 && e() == 13
+  assert f(true) == 16 && f(false) == 17 && g() == 20
+}
+```
+
 ## Rejected at the declaration
 
 Each of these is one mistake and one error.
@@ -1189,6 +1233,28 @@ func g(a: Pt) -> i32 {
 
 ```errors
 'max' expects 2 arguments, or 3 with its type argument written; got 1
+```
+
+The empty literal says no type, behind an address either.
+
+```ents
+func count(comptime T: type, s: []T) -> u32 => s.len
+func f() -> u32 => count(&[])
+```
+
+```errors
+cannot infer T for 'count': write the type argument, as in count(u32, ...)
+```
+
+An array with no `&` where a slice is asked for would be refused with one too where an element has another type: that is what is said.
+
+```ents
+func plain(xs: []i32) -> u32 => xs.len
+func f(a: u32) -> u32 => plain([a, 5, 5])
+```
+
+```errors
+cannot assign u32 to i32
 ```
 
 An argument with an error of its own decides nothing: the call adds no error about the type it would have guessed.

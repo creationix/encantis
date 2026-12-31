@@ -27,6 +27,60 @@ pub enum Brand {
     Table(TyId),
 }
 
+/// What a type parameter is declared to be (reference 8.3): what every type
+/// given for it can do. The classes nest: `int` and `float` include `ord`,
+/// which includes `eq`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Class {
+    Eq,
+    Ord,
+    Int,
+    Float,
+}
+
+impl Class {
+    pub fn named(name: &str) -> Option<Class> {
+        Some(match name {
+            "eq" => Class::Eq,
+            "ord" => Class::Ord,
+            "int" => Class::Int,
+            "float" => Class::Float,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Class::Eq => "eq",
+            Class::Ord => "ord",
+            Class::Int => "int",
+            Class::Float => "float",
+        }
+    }
+
+    /// Whether every type of this class is of the other too.
+    pub fn includes(self, other: Class) -> bool {
+        self == other || other == Class::Eq || (other == Class::Ord && self != Class::Eq)
+    }
+
+    /// The one of two classes that includes the other. None for `int` and
+    /// `float`: no type is of both.
+    pub fn both(self, other: Class) -> Option<Class> {
+        [(self, other), (other, self)].into_iter().find(|(a, b)| a.includes(*b)).map(|(a, _)| a)
+    }
+
+    /// The number types a parameter of the class may be, in the order a
+    /// message names the first that does not do. None where the class says
+    /// nothing of numbers: it may be a pointer, or a bool.
+    pub fn numbers(self) -> Option<&'static [TyId]> {
+        match self {
+            Class::Int => Some(&[TyId::I8, TyId::I16, TyId::I32, TyId::I64, TyId::U8, TyId::U16, TyId::U32, TyId::U64]),
+            Class::Float => Some(&[TyId::F32, TyId::F64]),
+            Class::Eq | Class::Ord => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TyKind {
     /// What a refused expression has: it fits wherever it is used, so one
@@ -98,6 +152,15 @@ pub enum TyKind {
     /// names once that is resolved (`Types::close`), and nothing asks what
     /// it holds before.
     Rec(String),
+    /// A type parameter where the body of its generic is checked for every
+    /// type it may be given (reference 8.3): a type of its own that does
+    /// what its class says, and that nothing else is known of, its size
+    /// neither. `of` is which generic it is a parameter of.
+    Param {
+        name: String,
+        class: Option<Class>,
+        of: u32,
+    },
 }
 
 /// A variant of an enum. Its tag is its place among them.
@@ -212,6 +275,8 @@ struct Facts {
     /// A stand-in that is not resolved yet is in it by value: nothing is
     /// known of its size
     open: bool,
+    /// A type parameter is in it by value: its size is each instance's own
+    sizeless: bool,
 }
 
 /// What is asked of two types (reference 2.10): whether they are one type,
@@ -445,6 +510,7 @@ impl Types {
             address: false,
             present: None,
             open: false,
+            sizeless: false,
         };
         match kind {
             TyKind::Error => scalar(0, 0),
@@ -472,6 +538,9 @@ impl Types {
                 Facts { plain, unranged: id, brand: Some(id), unbranded: facts.unbranded, untyped: false, present, ..facts }
             }
             TyKind::Rec(_) => Facts { knotted: true, open: true, ..scalar(0, 0) },
+            // (one register and one byte, for what counts them: nothing is
+            // laid out or written where a parameter is a type)
+            TyKind::Param { .. } => Facts { sizeless: true, ..scalar(1, 1) },
             TyKind::Pointer { mutable, to } => {
                 let (plain, literal, knotted) = self.pointee(*to);
                 let plain = if plain == *to { id } else { self.intern(TyKind::Pointer { mutable: *mutable, to: plain }) };
@@ -529,6 +598,7 @@ impl Types {
                     address: of.address,
                     present: None,
                     open: of.open,
+                    sizeless: of.sizeless,
                 }
             }
             TyKind::Enum(variants) => {
@@ -554,6 +624,7 @@ impl Types {
                     facts.knotted |= of.is_some_and(|of| of.knotted);
                     facts.address |= of.is_some_and(|of| of.address);
                     facts.open |= of.is_some_and(|of| of.open);
+                    facts.sizeless |= of.is_some_and(|of| of.sizeless);
                     plain.push(Variant { name: variant.name.clone(), payload: of.map(|of| of.plain) });
                 }
                 facts.registers = widest.saturating_add(1);
@@ -578,6 +649,7 @@ impl Types {
                     facts.knotted |= of.knotted;
                     facts.address |= of.address;
                     facts.open |= of.open;
+                    facts.sizeless |= of.sizeless;
                 }
                 let plain = fields.with(|f| self.facts[f.ty.0 as usize].plain);
                 let unranged = fields.with(|f| self.facts[f.ty.0 as usize].unranged);
@@ -631,6 +703,93 @@ impl Types {
     /// one by value: nothing is known of its size.
     pub fn open(&self, ty: TyId) -> bool {
         self.facts[ty.0 as usize].open
+    }
+
+    /// A type parameter of a generic, by the generic's number.
+    pub fn type_param(&mut self, name: &str, class: Option<Class>, of: u32) -> TyId {
+        self.intern(TyKind::Param { name: name.to_string(), class, of })
+    }
+
+    /// Whether the type names itself somewhere in it.
+    pub fn knotted(&self, ty: TyId) -> bool {
+        self.facts[ty.0 as usize].knotted
+    }
+
+    /// The type parameter a type is, where it is one: its name and its class.
+    pub fn param(&self, ty: TyId) -> Option<(&str, Option<Class>)> {
+        match self.kind(ty) {
+            TyKind::Param { name, class, .. } => Some((name, *class)),
+            _ => None,
+        }
+    }
+
+    /// Whether the size of the type is each instance's own: a type parameter
+    /// is in it by value.
+    pub fn sizeless(&self, ty: TyId) -> bool {
+        self.facts[ty.0 as usize].sizeless
+    }
+
+    /// Whether a type is of a class, by what the operators of the class do
+    /// with two values of it (reference 8.3).
+    pub fn in_class(&self, ty: TyId, class: Class) -> bool {
+        // (a brand compares as what it is of, and has no arithmetic)
+        if let Some(of) = self.brand_of(ty) {
+            return matches!(class, Class::Eq | Class::Ord) && self.in_class(of, class);
+        }
+        match (class, self.kind(ty)) {
+            (_, TyKind::Param { class: own, .. }) => own.is_some_and(|own| own.includes(class)),
+            // (a range is no type to compute in: what an operator gives is
+            // outside it)
+            (Class::Int, TyKind::Int { bound, .. }) => bound.is_none(),
+            (Class::Int, _) => false,
+            (Class::Float, kind) => matches!(kind, TyKind::F32 | TyKind::F64),
+            (Class::Ord, kind) => matches!(kind, TyKind::Int { .. } | TyKind::F32 | TyKind::F64 | TyKind::Many { .. }),
+            (Class::Eq, TyKind::Bool | TyKind::Int { .. } | TyKind::F32 | TyKind::F64) => true,
+            (Class::Eq, TyKind::Enum(_)) => self.unit_variants(ty),
+            (Class::Eq, _) => self.takes_pointer(ty),
+        }
+    }
+
+    /// The type with the names taken off that only rename one: a struct, an
+    /// enum and a brand are known by their names, and a name for any other
+    /// type is that type. It is what a generic holds its type arguments as.
+    pub fn renamed(&mut self, ty: TyId) -> TyId {
+        match self.written(ty).clone() {
+            TyKind::Named { of, brand: Brand::No, .. }
+                if !matches!(self.kind(of), TyKind::Tuple(_) | TyKind::Enum(_)) || self.brand(of).is_some() =>
+            {
+                self.renamed(of)
+            }
+            TyKind::Pointer { mutable, to } => {
+                let to = self.renamed(to);
+                self.pointer(mutable, to)
+            }
+            TyKind::Many { mutable, to } => {
+                let to = self.renamed(to);
+                self.many(mutable, to)
+            }
+            TyKind::Slice { mutable, of } => {
+                let of = self.renamed(of);
+                self.slice(mutable, of)
+            }
+            TyKind::Terminated { elem } => {
+                let elem = self.renamed(elem);
+                self.terminated(elem)
+            }
+            TyKind::Optional(of) => {
+                let of = self.renamed(of);
+                self.optional(of)
+            }
+            TyKind::Array { len, elem } => {
+                let elem = self.renamed(elem);
+                self.array(len, elem)
+            }
+            TyKind::Tuple(fields) => {
+                let fields = fields.with(|f| self.renamed(f.ty));
+                self.tuple(fields)
+            }
+            _ => ty,
+        }
     }
 
     /// What the type is, a name being the type it names.
@@ -1522,6 +1681,178 @@ impl Types {
         })
     }
 
+    /// The type in the name of an instance: the same text for two types
+    /// exactly where they are one, with the names taken out but for a brand's.
+    /// Its characters are those a name in a WAT file may have: `<` and `>`
+    /// for parentheses, `'` for brackets, `|` for a comma, `.` for a space.
+    /// A type that names itself ends where it comes round again, in how deep
+    /// that was (`@0`). The text of a type may be far longer than the type:
+    /// it is cut where nothing can come of the rest (`MAX_KEY`).
+    pub fn key(&self, ty: TyId) -> String {
+        const MAX_KEY: usize = 1 << 20;
+        // What is still to write: a type and how deep it is in the whole,
+        // text, or the end of the last name that was opened
+        enum Piece {
+            Type(TyId, u32),
+            Text(String),
+            Close,
+        }
+        let mut out = String::new();
+        let mut open: Vec<(&str, u32)> = Vec::new();
+        let mut todo = vec![Piece::Type(ty, 0)];
+        while let Some(piece) = todo.pop() {
+            if out.len() > MAX_KEY {
+                break;
+            }
+            let (ty, depth) = match piece {
+                Piece::Text(text) => {
+                    out.push_str(&text);
+                    continue;
+                }
+                Piece::Close => {
+                    open.pop();
+                    continue;
+                }
+                Piece::Type(ty, depth) => (ty, depth),
+            };
+            let back = |name: &str| open.iter().find(|(of, _)| *of == name).map(|&(_, depth)| depth);
+            // A type that names itself, written out one time or more, is
+            // the type of the name in it that it is
+            let kind = self.written(ty);
+            if self.knotted(ty) && matches!(kind, TyKind::Tuple(_) | TyKind::Enum(_)) {
+                let whole = self.names_in(ty).into_iter().find(|&named| {
+                    let (TyKind::Named { name, .. } | TyKind::Rec(name)) = self.written(named) else { return false };
+                    back(name) != Some(depth) && self.same(ty, named)
+                });
+                if let Some(named) = whole {
+                    todo.push(Piece::Type(named, depth));
+                    continue;
+                }
+            }
+            match kind {
+                TyKind::Error => out.push('?'),
+                TyKind::Unit => out.push_str("<>"),
+                TyKind::None => out.push_str("none"),
+                TyKind::Bool => out.push_str("bool"),
+                TyKind::F32 => out.push_str("f32"),
+                TyKind::F64 => out.push_str("f64"),
+                TyKind::Int { bits, signed, bound } => {
+                    out.push_str(&format!("{}{bits}", if *signed { 'i' } else { 'u' }));
+                    if let Some(n) = bound {
+                        out.push_str(&format!("#{n}"));
+                    }
+                }
+                TyKind::Lit(set) => out.push_str(&set.show()),
+                TyKind::Param { name, .. } => out.push_str(name),
+                TyKind::Named { name, of, brand } => {
+                    // (a name for a type of the same name is that one)
+                    if matches!((brand, self.written(*of)), (Brand::No, TyKind::Named { name: inner, .. }) if inner == name) {
+                        todo.push(Piece::Type(*of, depth));
+                        continue;
+                    }
+                    if let Some(depth) = back(name) {
+                        out.push_str(&format!("@{depth}"));
+                        continue;
+                    }
+                    match brand {
+                        Brand::No => {}
+                        Brand::Table(index) => {
+                            todo.push(Piece::Text("'".into()));
+                            todo.push(Piece::Type(*index, 0));
+                            todo.push(Piece::Text("~'".into()));
+                        }
+                        _ => todo.push(Piece::Text(format!("~:{name}"))),
+                    }
+                    todo.push(Piece::Close);
+                    todo.push(Piece::Type(*of, depth));
+                    open.push((name, depth));
+                }
+                TyKind::Rec(name) => match back(name) {
+                    Some(depth) => out.push_str(&format!("@{depth}")),
+                    None => {
+                        let of = self.facts[ty.0 as usize].bare;
+                        if of == ty {
+                            out.push_str(&format!("@{name}"));
+                            continue;
+                        }
+                        if self.brand(ty).is_some() {
+                            todo.push(Piece::Text(format!("~:{name}")));
+                        }
+                        todo.push(Piece::Close);
+                        todo.push(Piece::Type(of, depth));
+                        open.push((name, depth));
+                    }
+                },
+                TyKind::Pointer { mutable, to } => {
+                    out.push_str(if *mutable { "*mut." } else { "*" });
+                    todo.push(Piece::Type(*to, depth + 1));
+                }
+                TyKind::Many { mutable, to } => {
+                    out.push_str(if *mutable { "'*'mut." } else { "'*'" });
+                    todo.push(Piece::Type(*to, depth + 1));
+                }
+                TyKind::Terminated { elem } => {
+                    out.push_str("*'!'");
+                    todo.push(Piece::Type(*elem, depth + 1));
+                }
+                TyKind::Slice { mutable, of } => {
+                    out.push_str(if *mutable { "''mut." } else { "''" });
+                    todo.push(Piece::Type(*of, depth + 1));
+                }
+                TyKind::Optional(of) => {
+                    out.push('?');
+                    todo.push(Piece::Type(*of, depth));
+                }
+                TyKind::Array { len, elem } => {
+                    out.push_str(&format!("'{len}'"));
+                    todo.push(Piece::Type(*elem, depth + 1));
+                }
+                TyKind::Tuple(fields) => {
+                    out.push('<');
+                    todo.push(Piece::Text(">".into()));
+                    for (i, field) in fields.iter().enumerate().rev() {
+                        todo.push(Piece::Type(field.ty, depth + 1));
+                        let name = field.name.as_ref().map_or(String::new(), |name| format!("{name}:"));
+                        todo.push(Piece::Text(if i > 0 { format!("|{name}") } else { name }));
+                    }
+                }
+                TyKind::Enum(variants) => {
+                    out.push_str("enum<");
+                    todo.push(Piece::Text(">".into()));
+                    for (i, variant) in variants.iter().enumerate().rev() {
+                        if let Some(payload) = variant.payload {
+                            todo.push(Piece::Type(payload, depth));
+                        }
+                        todo.push(Piece::Text(if i > 0 { format!("|{}", variant.name) } else { variant.name.clone() }));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The names written in a type, each once, and nothing of what they name.
+    fn names_in(&self, ty: TyId) -> Vec<TyId> {
+        let mut names = Vec::new();
+        let mut todo = vec![ty];
+        while let Some(ty) = todo.pop() {
+            match self.written(ty) {
+                TyKind::Named { .. } | TyKind::Rec(_) => {
+                    if !names.contains(&ty) {
+                        names.push(ty);
+                    }
+                }
+                TyKind::Pointer { to, .. } | TyKind::Many { to, .. } => todo.push(*to),
+                TyKind::Slice { of, .. } | TyKind::Optional(of) => todo.push(*of),
+                TyKind::Array { elem, .. } | TyKind::Terminated { elem } => todo.push(*elem),
+                TyKind::Tuple(fields) => todo.extend(fields.iter().rev().map(|field| field.ty)),
+                TyKind::Enum(variants) => todo.extend(variants.iter().rev().filter_map(|variant| variant.payload)),
+                _ => {}
+            }
+        }
+        names
+    }
+
     /// The type as a message shows it.
     pub fn show(&self, ty: TyId) -> String {
         // What is still to write: a type, or text between types
@@ -1553,7 +1884,7 @@ impl Types {
                     }
                 }
                 TyKind::Lit(set) => out.push_str(&set.show()),
-                TyKind::Named { name, .. } | TyKind::Rec(name) => out.push_str(name),
+                TyKind::Named { name, .. } | TyKind::Rec(name) | TyKind::Param { name, .. } => out.push_str(name),
                 TyKind::Pointer { mutable, to } => {
                     out.push_str(if *mutable { "*mut " } else { "*" });
                     todo.push(Piece::Type(*to));

@@ -25,3 +25,4 @@ spec/scalars.md 312ec1f6c26b7710	the reference (4.1): a NaN that the compiler co
 spec/scalars.md ac3a099518fdbbf8	the reference (4.1): a NaN that the compiler computes is the canonical one, whatever its operands hold (#938)
 docs/encantis.md 3fdb933c62adb92e	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)
 docs/encantis.md 63f9661cb8ec2582	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)
+docs/encantis.md b15fc7fc7bb7dab2	a decision (docs/design/rust-compiler.md): a slice in an array that a literal gives has the length that its literal has, so an index below it is not checked

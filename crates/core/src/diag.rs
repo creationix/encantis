@@ -18,26 +18,35 @@ pub struct Diagnostic {
     pub severity: Severity,
     pub span: Span,
     pub message: String,
+    /// Of an error in an instance of a generic: the calls it was required
+    /// from, by where each is written, the one that asked for it first
+    pub required_from: Vec<u32>,
 }
 
 impl Diagnostic {
     pub fn error(span: Span, message: impl Into<String>) -> Diagnostic {
-        Diagnostic { severity: Severity::Error, span, message: message.into() }
+        Diagnostic { severity: Severity::Error, span, message: message.into(), required_from: Vec::new() }
     }
 
     pub fn warning(span: Span, message: impl Into<String>) -> Diagnostic {
-        Diagnostic { severity: Severity::Warning, span, message: message.into() }
+        Diagnostic { severity: Severity::Warning, span, message: message.into(), required_from: Vec::new() }
     }
 
     pub fn unsupported(span: Span, what: impl AsRef<str>) -> Diagnostic {
         let message = format!("{} is not supported by the new compiler yet", what.as_ref());
-        Diagnostic { severity: Severity::Unsupported, span, message }
+        Diagnostic { severity: Severity::Unsupported, span, message, required_from: Vec::new() }
     }
 
-    /// `file:line:col: message`, as the command line prints it.
+    /// `file:line:col: message`, as the command line prints it, with a line
+    /// for each call it was required from.
     pub fn render(&self, file: &str, source: &str, index: &LineIndex) -> String {
         let (line, col) = index.line_col(source, self.span.start);
         let kind = if self.severity == Severity::Warning { "warning: " } else { "" };
-        format!("{file}:{line}:{col}: {kind}{}", self.message)
+        let mut text = format!("{file}:{line}:{col}: {kind}{}", self.message);
+        for &at in &self.required_from {
+            let (line, col) = index.line_col(source, at);
+            text.push_str(&format!("\n  required from {file}:{line}:{col}"));
+        }
+        text
     }
 }

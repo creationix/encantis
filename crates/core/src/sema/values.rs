@@ -383,6 +383,10 @@ impl<'a> Checker<'a> {
 
     /// The type of a name where a type is written.
     pub fn named_type(&mut self, name: &ast::Name) -> TyId {
+        // (in a generic, a type parameter is what the check is made for)
+        if let Some(given) = self.given_type(&name.text) {
+            return given;
+        }
         match self.by_name.get(&name.text).map(|&i| self.symbols[i].1) {
             Some(Symbol::Type(id)) => match self.type_decls[id] {
                 TypeState::Done(ty) => ty,
@@ -445,6 +449,11 @@ impl<'a> Checker<'a> {
         // may not name a table of it)
         let declaring = match self.lookup_symbol(&name.text) {
             Some(Symbol::Type(id)) => matches!(self.type_decls[id], TypeState::Busy(..)),
+            // (nor is one that a generic is given)
+            Some(Symbol::Given) => {
+                self.error(name.span.start, format!("'{}' is a type; a type can only be passed for a comptime parameter", name.text));
+                return TyId::ERROR;
+            }
             _ => false,
         };
         let index = if declaring { TyId::U32 } else { self.named_type(name) };
@@ -513,7 +522,7 @@ impl<'a> Checker<'a> {
         let at = self.ast.expr(written).span.start;
         // A type between the brackets indexes a table, where it is a brand
         let table = match &self.ast.expr(written).kind {
-            ast::ExprKind::TypeName(name) if matches!(self.lookup_symbol(&name.text), Some(Symbol::Type(_))) => Some(name),
+            ast::ExprKind::TypeName(name) if matches!(self.lookup_symbol(&name.text), Some(Symbol::Type(_) | Symbol::Given)) => Some(name),
             _ => None,
         };
         if let Some(name) = table {
@@ -1183,6 +1192,9 @@ impl<'a> Checker<'a> {
         if ty == TyId::ERROR {
             return Expr::error(span);
         }
+        if self.look.is_some() && self.types().sizeless(ty) {
+            return self.size_of_param(span);
+        }
         let size = self.types().size(ty);
         Expr { kind: ExprKind::Size(size as u32), ty: is(TyId::U32), span }
     }
@@ -1672,7 +1684,11 @@ impl<'a> Checker<'a> {
                     self.infer(value);
                 }
             }
-            if ty != TyId::ERROR {
+            if self.types().param(ty).is_some() {
+                let message =
+                    format!("{0} is not a struct or tuple type: it has no constructor; to convert a number write x as {0}", name.text);
+                self.error(span.start, message);
+            } else if ty != TyId::ERROR {
                 self.unsupported(span, "a call of a type that is no struct");
             }
             return Expr::error(span);
@@ -2144,6 +2160,26 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether a value holds the address of a cell that is written where the
+    /// program runs.
+    fn written_in(value: &Expr) -> bool {
+        let mut written = false;
+        value.each(&mut |part| written |= matches!(part.kind, ExprKind::Cell { .. }));
+        written
+    }
+
+    /// An element of a literal that was read before the type of its elements
+    /// was known meets that type. The elements are a set: what they lay out
+    /// waits, as it does where it is read with its type, but for a cell that
+    /// is written where the program runs.
+    fn coerce_element(&mut self, element: Expr, ty: TyId, prefix: &str) -> Expr {
+        let waits = (self.types().holds_address(ty) && !Self::written_in(&element)) as u32;
+        self.agreeing += waits;
+        let element = self.coerce_part(element, ty, prefix);
+        self.agreeing -= waits;
+        element
+    }
+
     /// A part of a literal met by the type of the part: what is wrong with
     /// it is said where the part is written, parentheses and all.
     fn coerce_part(&mut self, part: Expr, ty: TyId, prefix: &str) -> Expr {
@@ -2409,7 +2445,7 @@ impl<'a> Checker<'a> {
                                 out.push(Expr::error(part.span));
                                 continue;
                             }
-                            let part = self.coerce_part(part, elem, prefix);
+                            let part = self.coerce_element(part, elem, prefix);
                             refused |= part.is_error();
                             out.push(part);
                         }
@@ -2420,7 +2456,7 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Repeat(element, n, constants) => match *self.types().kind(want) {
                 TyKind::Array { elem, .. } => {
-                    let element = self.coerce_part(*element, elem, prefix);
+                    let element = self.coerce_element(*element, elem, prefix);
                     let refused = element.is_error();
                     done(ExprKind::Repeat(Box::new(element), n, constants), refused)
                 }
@@ -2572,7 +2608,7 @@ impl<'a> Checker<'a> {
     /// The expressions that make a field of a member, where it is a literal,
     /// or the literals its branches end in: the part written with the
     /// field's name, or the part in its place, `index`.
-    fn field_sites<'e>(site: Option<&'e Expr>, index: usize, name: Option<&str>, out: &mut Vec<Option<&'e Expr>>) {
+    pub(super) fn field_sites<'e>(site: Option<&'e Expr>, index: usize, name: Option<&str>, out: &mut Vec<Option<&'e Expr>>) {
         match site.map(|e| &e.kind) {
             Some(ExprKind::Tuple { parts, order, literal: Some(names), .. }) => {
                 let named = names.iter().position(|written| matches!((written, name), (Some((written, _)), Some(name)) if written == name));
@@ -2998,6 +3034,10 @@ impl<'a> Checker<'a> {
             _ => None,
         };
         let concrete: Vec<TyId> = members.iter().map(|&(ty, _)| ty).filter(|&ty| literal(ty).is_none()).collect();
+        // (values of a type parameter, which each constant meets by itself)
+        if let Some(param) = concrete.iter().copied().find(|&ty| types.param(ty).is_some()) {
+            return if concrete.iter().all(|&ty| types.same(ty, param)) { Ok(param) } else { Err(()) };
+        }
         let literals: Vec<LitSet> = members.iter().filter_map(|&(ty, _)| literal(ty)).collect();
         if concrete.len() != members.len() && !concrete.iter().all(|&ty| types.is_number(ty)) {
             return Err(());
@@ -3124,7 +3164,10 @@ impl<'a> Checker<'a> {
                 for member in members.iter_mut() {
                     let span = member.span;
                     let value = std::mem::replace(&mut **member, Expr::error(span));
+                    let waits = (alone && !Self::written_in(&value)) as u32;
+                    self.agreeing += waits;
                     let value = self.coerce(value, want, "");
+                    self.agreeing -= waits;
                     if value.is_error() {
                         refused = true;
                         continue;

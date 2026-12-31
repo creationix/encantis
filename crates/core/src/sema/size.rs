@@ -528,7 +528,7 @@ impl<'a> Counter<'_, 'a> {
                 let callee = ast.expr(self.inner(*callee).0);
                 let constructor = match &callee.kind {
                     ast::ExprKind::TypeName(name) | ast::ExprKind::Ident(name) => {
-                        matches!(self.checker.lookup_symbol(&name.text), Some(super::check::Symbol::Type(_)))
+                        matches!(self.checker.lookup_symbol(&name.text), Some(super::check::Symbol::Type(_) | super::check::Symbol::Given))
                     }
                     _ => false,
                 };

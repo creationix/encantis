@@ -12,9 +12,10 @@ use std::collections::{HashMap, HashSet};
 
 use super::expr::Taken;
 use super::flow::{Facts, Flow, Moments, Registers, Value, When, FIRST_MADE};
+use super::generics::{Generic, Instances, Look};
 use super::hints::{Cause, Hints, Made, Shown};
 use super::nested::{own_names, test_names, FuncCx, Outer};
-use super::noted::Notes;
+use super::noted::{Noted, Notes};
 use super::sums::{Compares, Side, Sums};
 use super::values::MAX_REGISTERS;
 use super::writes::{Again, BlockAt, Capturing, Frozen, Run, Setting, Start};
@@ -133,6 +134,11 @@ pub(super) enum Symbol {
     Variant(usize, u32),
     /// A `data`: its number among them
     Data(usize),
+    /// A generic function: its number among them
+    Generic(usize),
+    /// While a generic is checked: a type parameter of it, which is a type
+    /// (`given_type`)
+    Given,
     /// A declaration of a kind this compiler does not do yet
     Other,
 }
@@ -184,6 +190,27 @@ pub(super) struct FuncInfo {
     /// comes to: none where it is refused
     pub takes: Takes,
     pub taken: Option<TakenIn>,
+    /// The instance of a generic that it is, or that declares it
+    pub instance: Option<usize>,
+}
+
+impl FuncInfo {
+    pub fn new(name: String, params: Vec<TyId>, result: TyId) -> FuncInfo {
+        FuncInfo {
+            name,
+            params,
+            result,
+            several: false,
+            captures: None,
+            writes: None,
+            kept: Default::default(),
+            home: 0,
+            inline: false,
+            takes: Takes::default(),
+            taken: None,
+            instance: None,
+        }
+    }
 }
 
 /// What is put in where it is named: a def's value, or the body of an
@@ -477,9 +504,8 @@ pub(super) struct Checker<'a> {
     /// How many functions of the module are declared above the constant
     /// being checked: it sees no function declared below it
     pub funcs_above: u32,
-    /// The parts of constants that are refused where they are: a value
-    /// that holds one is not said to be no constant too
-    pub refused_parts: Vec<Span>,
+    /// And how many of the generic ones
+    pub generics_above: usize,
     /// Whether the literal being given a type is one an operation is
     /// computed from
     pub exact: bool,
@@ -618,8 +644,16 @@ pub(super) struct Checker<'a> {
     pub outer: Vec<Outer<'a>>,
     /// The nested functions checked, of the module function being checked
     pub nested_done: Vec<hir::Func>,
-    /// The nested functions refused their names, by where each name is
-    pub refused_nested: std::collections::HashSet<u32>,
+    /// The generic functions of the module, in the order written
+    pub generics: Vec<Generic<'a>>,
+    pub instances: Instances,
+    /// In a generic: its type parameters, and what each is in this check
+    pub given: Vec<(String, TyId)>,
+    /// While the declaration of a generic is checked
+    pub look: Option<Look>,
+    /// How many errors were of a literal as it is written (it lacks an `&`,
+    /// it is in the wrong quotes): whatever a generic is given, it has them
+    pub literal_mistakes: u32,
     /// The names the tests and their groups have in the test build
     test_paths: std::collections::HashSet<String>,
     /// While the type behind a pointer is resolved: a declared type that
@@ -779,7 +813,7 @@ impl<'a> Checker<'a> {
             below_seen: false,
             globals_above: 0,
             funcs_above: u32::MAX,
-            refused_parts: Vec::new(),
+            generics_above: usize::MAX,
             exact: false,
             storing: false,
             assigned_root: None,
@@ -815,7 +849,11 @@ impl<'a> Checker<'a> {
             flow: Vec::new(),
             def_named: Default::default(),
             def_refused: Default::default(),
-            refused_nested: Default::default(),
+            generics: Vec::new(),
+            instances: Instances::default(),
+            given: Vec::new(),
+            look: None,
+            literal_mistakes: 0,
             test_paths: Default::default(),
             behind_pointer: false,
             recs: HashMap::new(),
@@ -984,6 +1022,8 @@ impl<'a> Checker<'a> {
         // (a function that has the name of what is no function has no
         // signature looked at)
         let mut taken: HashSet<*const Decl> = HashSet::new();
+        // The generic functions
+        let mut generics: Vec<(usize, &Decl)> = Vec::new();
         let mut said_types: Vec<Diagnostic> = Vec::new();
         for outer in &ast.decls {
             said_from.push(self.diagnostics.len());
@@ -1006,19 +1046,18 @@ impl<'a> Checker<'a> {
             let at = outer.span.start;
             match &decl.kind {
                 DeclKind::Func(f) => {
+                    // (one with an export name has none outside: each of its
+                    // instances is a function of the module)
+                    if super::generics::is_generic(f) {
+                        generics.push((self.generic_named(decl, f), decl));
+                        continue;
+                    }
                     let Some(name) = &f.name else {
-                        // (a generic one says so with what else is wrong with it)
-                        if f.sig.params.iter().any(|p| p.comptime || matches!(p.kind, ParamKind::Type { .. })) {
-                            self.unsupported(decl.span, "a generic function");
-                        } else {
-                            self.error(decl.span.start, "a function needs a name: func name(x: T) -> R => ...");
-                        }
+                        self.error(decl.span.start, "a function needs a name: func name(x: T) -> R => ...");
                         continue;
                     };
-                    let generic = f.sig.params.iter().any(|p| p.comptime || matches!(p.kind, ParamKind::Type { .. }));
-                    if generic || f.sig.plain {
-                        let what = if generic { "a generic function" } else { "a function type written without parentheses" };
-                        self.unsupported(decl.span, what);
+                    if f.sig.plain {
+                        self.unsupported(decl.span, "a function type written without parentheses");
                         self.declare(name, Symbol::Other, at);
                         continue;
                     }
@@ -1040,19 +1079,7 @@ impl<'a> Checker<'a> {
                     } else if !again && is_primitive(&name.text) {
                         self.error(decl.span.start, format!("'{}' is a primitive type's name: a function cannot take it", name.text));
                     }
-                    self.funcs.push(FuncInfo {
-                        name: name.text.clone(),
-                        params: Vec::new(),
-                        result: TyId::ERROR,
-                        several: false,
-                        captures: None,
-                        writes: None,
-                        kept: Default::default(),
-                        home: 0,
-                        inline: f.inline,
-                        takes: Takes::default(),
-                        taken: None,
-                    });
+                    self.funcs.push(FuncInfo { inline: f.inline, ..FuncInfo::new(name.text.clone(), Vec::new(), TyId::ERROR) });
                     // (a second function of a name exports nothing; one
                     // that has a global's name is said to export its name too)
                     let export = export.filter(|_| !both).map(|written| written.unwrap_or_else(|| name.text.clone()));
@@ -1301,14 +1328,21 @@ impl<'a> Checker<'a> {
             }
             said_of.insert(*decl as *const Decl, said);
         }
+        for &(number, decl) in &generics {
+            let said = self.diagnostics.len();
+            self.generic_declared(number);
+            said_of.insert(decl as *const Decl, self.diagnostics.split_off(said));
+        }
         self.declaring = false;
         // (each declaration is looked up by itself, not among all of them)
         let func_of: HashMap<*const Decl, FuncId> = funcs.iter().map(|(id, of, _)| (*of as *const Decl, *id)).collect();
+        let generic_of: HashMap<*const Decl, usize> = generics.iter().map(|&(number, of)| (of as *const Decl, number)).collect();
         let def_of: HashMap<*const Decl, usize> = defs.iter().map(|(of, id)| (*of as *const Decl, *id)).collect();
 
         // 3. Constants and globals, in the order written
         self.constant = true;
         self.funcs_above = 0;
+        self.generics_above = 0;
         let mut global_at = 0;
         let mut data_at = 0;
         for (outer, first) in ast.decls.iter().zip(&mut said_first) {
@@ -1326,6 +1360,9 @@ impl<'a> Checker<'a> {
             if let DeclKind::Func(_) = &decl.kind {
                 if let Some(id) = func_of.get(&(decl as *const Decl)) {
                     self.funcs_above = id.0 + 1;
+                }
+                if let Some(number) = generic_of.get(&(decl as *const Decl)) {
+                    self.generics_above = number + 1;
                 }
             }
             match &decl.kind {
@@ -1379,6 +1416,7 @@ impl<'a> Checker<'a> {
         self.globals_above = u32::MAX;
         self.settle_data();
         self.funcs_above = u32::MAX;
+        self.generics_above = usize::MAX;
 
         // Two exports of one name would be one name for two things. A
         // global of several values is exported a wasm global a value, each
@@ -1463,6 +1501,10 @@ impl<'a> Checker<'a> {
             };
             match &decl.kind {
                 DeclKind::Func(_) => {
+                    if let Some(&number) = generic_of.get(&(decl as *const Decl)) {
+                        self.generic_body(number);
+                        continue;
+                    }
                     let Some((id, at, export)) = funcs.get(next_func) else { continue };
                     if !std::ptr::eq(*at, decl) {
                         continue;
@@ -1488,7 +1530,9 @@ impl<'a> Checker<'a> {
                 _ => {}
             }
         }
+        self.check_instances();
         self.put_in();
+        self.place_instances();
         // The wasm module has at most 1000000 globals and 100000 exports: a
         // global held by value is a wasm global for each of its registers,
         // and an exported one an export for each. Going over is one error
@@ -1546,8 +1590,15 @@ impl<'a> Checker<'a> {
 
     /// Declares a name of the module. Gives where it was first declared if it
     /// is declared already, having said so.
-    fn declare(&mut self, name: &ast::Name, symbol: Symbol, at: u32) -> Option<usize> {
+    pub(super) fn declare(&mut self, name: &ast::Name, symbol: Symbol, at: u32) -> Option<usize> {
         if let Some(&first) = self.by_name.get(&name.text) {
+            // A generic's name is its alone: what else declares it is no
+            // second one of anything, and its uses are left alone
+            if let Symbol::Generic(number) = self.symbols[first].1 {
+                self.generics[number].contested = true;
+                self.error(at, format!("'{}' is already declared: a generic function's name is unique in its module", name.text));
+                return Some(first);
+            }
             // (a function that was refused a type's name does not hold it)
             let capital = name.text.starts_with(|c: char| c.is_ascii_uppercase());
             if capital && matches!(self.symbols[first].1, Symbol::Func(_)) && !matches!(symbol, Symbol::Func(_)) {
@@ -1590,6 +1641,7 @@ impl<'a> Checker<'a> {
             // (nor a global declared below it; one above is no constant)
             Symbol::Global(id) => all || id.0 < self.globals_above,
             Symbol::Func(id) => all || id.0 < self.funcs_above,
+            Symbol::Generic(number) => all || *number < self.generics_above,
             _ => true,
         })
     }
@@ -1598,6 +1650,10 @@ impl<'a> Checker<'a> {
         // (a test's own def is before the module's name)
         if let Some((Named::Def(id), ..)) = self.scoped(name) {
             return Some(Symbol::Def(id));
+        }
+        // (in a generic, a type parameter is what the check is made for)
+        if self.given_type(name).is_some() {
+            return Some(Symbol::Given);
         }
         self.by_name.get(name).map(|&i| self.symbols[i].1)
     }
@@ -1622,7 +1678,8 @@ impl<'a> Checker<'a> {
 
     /// Whether a constant's value holds a part refused where it is.
     pub(super) fn holds_refused(&self, value: Span) -> bool {
-        self.refused_parts.iter().any(|part| part.start >= value.start && part.end <= value.end)
+        let inside = |notes: &Noted| notes.refused.iter().any(|part| part.start >= value.start && part.end <= value.end).then_some(());
+        self.noted(inside).is_some()
     }
 
     /// Whether an expression is written with literals alone: numbers and
@@ -1638,7 +1695,7 @@ impl<'a> Checker<'a> {
             Repeat { value, count } => alone(value) && alone(count),
             Call { callee, args } => {
                 let made = match &self.ast.expr(*callee).kind {
-                    Ident(name) | TypeName(name) => matches!(self.lookup_symbol(&name.text), Some(Symbol::Type(_))),
+                    Ident(name) | TypeName(name) => matches!(self.lookup_symbol(&name.text), Some(Symbol::Type(_) | Symbol::Given)),
                     _ => false,
                 };
                 made && args.iter().all(|arg| arg.value.as_ref().is_some_and(alone))
@@ -1659,8 +1716,10 @@ impl<'a> Checker<'a> {
             Binary { lhs, rhs, .. } => calls(lhs) || calls(rhs),
             Call { callee, args } => {
                 let named = match &self.ast.expr(*callee).kind {
-                    Ident(name) => matches!(self.visible_symbol(&name.text), Some(Symbol::Func(_))),
-                    Field { expr, name } => matches!(self.visible_symbol(&name.text), Some(Symbol::Func(_))) || calls(expr),
+                    Ident(name) => matches!(self.visible_symbol(&name.text), Some(Symbol::Func(_) | Symbol::Generic(_))),
+                    Field { expr, name } => {
+                        matches!(self.visible_symbol(&name.text), Some(Symbol::Func(_) | Symbol::Generic(_))) || calls(expr)
+                    }
                     _ => false,
                 };
                 named || args.iter().filter_map(|a| a.value.as_ref()).any(calls)
@@ -1824,8 +1883,25 @@ impl<'a> Checker<'a> {
         let info = &self.funcs[f];
         match info.name.strip_prefix("test:") {
             Some(test) => format!("test '{test}'"),
-            None if info.inline => format!("inline '{}'", info.name),
-            None => format!("function '{}'", info.name),
+            None if info.inline => format!("inline '{}'", self.func_name(f)),
+            None => format!("function '{}'", self.func_name(f)),
+        }
+    }
+
+    /// The name a function is declared with: an instance has what it was
+    /// given in its own (`larger<u32>`).
+    fn func_name(&self, f: usize) -> &str {
+        let info = &self.funcs[f];
+        let end = if info.instance.is_some() { info.name.find('<') } else { None };
+        &info.name[..end.unwrap_or(info.name.len())]
+    }
+
+    /// An error in what functions take in, said of an instance as one.
+    fn error_in(&mut self, f: usize, at: u32, message: String) {
+        let from = self.diagnostics.len();
+        self.error(at, message);
+        if let Some(instance) = self.funcs[f].instance {
+            self.said_in_instance(instance, from);
         }
     }
 
@@ -1899,8 +1975,12 @@ impl<'a> Checker<'a> {
                 }
                 if alone {
                     let takes = std::mem::take(&mut self.funcs[f].takes);
+                    let from = self.diagnostics.len();
                     self.funcs[f].taken = self.taken_in(&takes, &|checker| checker.shown_func(f));
                     self.funcs[f].takes = takes;
+                    if let Some(instance) = self.funcs[f].instance {
+                        self.said_in_instance(instance, from);
+                    }
                 }
             }
         }
@@ -1919,17 +1999,17 @@ impl<'a> Checker<'a> {
                 from = next;
                 search += 1;
                 let Some(through) = self.leads_to(callee, f, &round, &mut tried, search) else { continue };
-                let name = &self.funcs[f].name;
+                let name = self.func_name(f);
                 let via = if through.is_empty() {
                     String::new()
                 } else {
-                    let names: Vec<String> = through.iter().map(|&g| format!("'{}'", self.funcs[g].name)).collect();
+                    let names: Vec<String> = through.iter().map(|&g| format!("'{}'", self.func_name(g))).collect();
                     format!(" through {}", names.join(", "))
                 };
                 let message = format!(
                     "inline '{name}' calls itself{via}: its body would be put in at its own calls without end; declare it without inline"
                 );
-                self.error(at, message);
+                self.error_in(f, at, message);
                 said[f] = true;
                 for g in through {
                     said[g] = true;
@@ -2025,19 +2105,7 @@ impl<'a> Checker<'a> {
             path = format!("test:{name}~{n}");
         }
         let id = FuncId(self.funcs.len() as u32);
-        self.funcs.push(FuncInfo {
-            name: path.clone(),
-            params: Vec::new(),
-            result: TyId::UNIT,
-            several: false,
-            captures: None,
-            writes: None,
-            kept: Default::default(),
-            home: 0,
-            inline: false,
-            takes: Takes::default(),
-            taken: None,
-        });
+        self.funcs.push(FuncInfo::new(path.clone(), Vec::new(), TyId::UNIT));
         let cx = FuncCx { id, path, own: test_names(ast, &test.items, decl.span), test: Some(written), group: true, ..FuncCx::default() };
         self.enter(cx, TyId::UNIT);
         let mut said = false;
@@ -2617,6 +2685,10 @@ impl<'a> Checker<'a> {
             TypeKind::ManyPointer { mutable, to } => self.many_type(*mutable, *to, written.span),
             TypeKind::Slice { mutable, of } => self.slice_type(*mutable, *of, written.span),
             TypeKind::Optional(of) => self.optional_type(*of, written.span),
+            TypeKind::Apply { name, .. } if self.given_type(&name.text).is_some() => {
+                self.error(written.span.start, "a type parameter cannot be applied");
+                TyId::ERROR
+            }
             other => {
                 let what = match other {
                     TypeKind::Apply { .. } => "a generic type",
@@ -2664,7 +2736,7 @@ impl<'a> Checker<'a> {
         self.result = result;
     }
 
-    fn function(&mut self, id: FuncId, decl: &'a Decl, export: Option<String>, span: Span) -> hir::Func {
+    pub(super) fn function(&mut self, id: FuncId, decl: &'a Decl, export: Option<String>, span: Span) -> hir::Func {
         let DeclKind::Func(f) = &decl.kind else { unreachable!() };
         let info = &self.funcs[id.0 as usize];
         let (name, result) = (info.name.clone(), info.result);
@@ -2675,7 +2747,10 @@ impl<'a> Checker<'a> {
         let (params, body) = self.signature_and_body(f, &types, result, decl.span);
         self.finish_range_hints();
         let owner = format!("function '{}'", f.name.as_ref().map_or("anonymous", |n| n.text.as_str()));
-        self.check_size(&owner, decl.span, self.counted(&f.body), &body, matches!(f.body, Body::Block(_)));
+        // (what a generic's declaration comes to is not compiled)
+        if self.look.is_none() {
+            self.check_size(&owner, decl.span, self.counted(&f.body), &body, matches!(f.body, Body::Block(_)));
+        }
         self.funcs[id.0 as usize].takes = std::mem::take(&mut self.cx.takes);
         hir::Func {
             id,
@@ -2700,19 +2775,7 @@ impl<'a> Checker<'a> {
     fn test(&mut self, name: &str, written: String, test: &'a ast::TestDecl, span: Span) -> hir::Func {
         // (a test is no function a call names: its number is its own)
         let id = FuncId(self.funcs.len() as u32);
-        self.funcs.push(FuncInfo {
-            name: name.to_string(),
-            params: Vec::new(),
-            result: TyId::UNIT,
-            several: false,
-            captures: None,
-            writes: None,
-            kept: Default::default(),
-            home: 0,
-            inline: false,
-            takes: Takes::default(),
-            taken: None,
-        });
+        self.funcs.push(FuncInfo::new(name.to_string(), Vec::new(), TyId::UNIT));
         let cx =
             FuncCx { id, path: name.to_string(), own: test_names(self.ast, &test.items, span), test: Some(written), ..FuncCx::default() };
         // The groups around it are set aside: it sees what they declare
@@ -3807,7 +3870,15 @@ impl<'a> Checker<'a> {
         }
         match self.lookup_symbol(&name.text) {
             Some(Symbol::Global(id)) => Some((Place::Global(id), self.globals[id.0 as usize].ty)),
-            Some(Symbol::Def(_) | Symbol::Func(_) | Symbol::Type(_) | Symbol::Variant(..) | Symbol::Data(_)) => {
+            Some(
+                Symbol::Def(_)
+                | Symbol::Func(_)
+                | Symbol::Generic(_)
+                | Symbol::Type(_)
+                | Symbol::Given
+                | Symbol::Variant(..)
+                | Symbol::Data(_),
+            ) => {
                 self.error(name.span.start, format!("cannot assign to '{}': it is not a variable", name.text));
                 None
             }

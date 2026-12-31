@@ -24,12 +24,14 @@ fn is(ty: TyId) -> Ty {
 
 impl<'a> Checker<'a> {
     /// Whether every bit pattern is a value of a type: a number with no
-    /// range, or what is made of such alone.
+    /// range, or what is made of such alone. A type parameter is one where
+    /// its class has only numbers.
     fn viewable(&self, ty: TyId) -> bool {
         let types = self.types();
         match types.kind(ty) {
             TyKind::Tuple(fields) => fields.iter().all(|field| self.viewable(field.ty)),
             TyKind::Array { elem, .. } => self.viewable(*elem),
+            TyKind::Param { class, .. } => class.is_some_and(|class| class.numbers().is_some()),
             _ => types.is_number(ty) && types.bound(ty).is_none(),
         }
     }
@@ -69,6 +71,17 @@ impl<'a> Checker<'a> {
         if self.types().open(held) {
             self.unsupported(span, "a type that names itself, read where it is declared");
             return Ok(Expr::error(span));
+        }
+        if self.look.is_some() && (self.types().sizeless(held) || self.types().sizeless(to)) {
+            // (one that may be a function has none)
+            if self.may_be_function(held).is_some() {
+                return Err(value);
+            }
+            self.size_unknown();
+            if matches!(self.types().kind(value.ty()), TyKind::Pointer { .. }) {
+                self.unsupported(span, "a view of as many elements as the size of a type parameter gives");
+                return Ok(Expr::error(span));
+            }
         }
         let Some(ty) = self.view_type(value.ty(), to) else { return Err(value) };
         if matches!(self.types().kind(ty), TyKind::Slice { .. }) {
@@ -138,7 +151,10 @@ impl<'a> Checker<'a> {
             TyKind::Terminated { .. } => {
                 format!("cannot view {shown}: a terminated array has no length to view; make it a slice first, cstr(z)")
             }
-            TyKind::Slice { .. } | TyKind::Many { .. } => format!("cannot view {shown}: its elements have no size in memory"),
+            TyKind::Slice { of: held, .. } | TyKind::Many { to: held, .. } | TyKind::Pointer { to: held, .. } => {
+                let why = self.may_be_function(*held);
+                format!("cannot view {shown}: {}", why.unwrap_or_else(|| "its elements have no size in memory".to_string()))
+            }
             kind => {
                 let text = self.expr_text(of, 0).unwrap_or_else(|| "it".to_string());
                 let held = if matches!(kind, TyKind::Array { .. }) { "held by value" } else { "held in a register" };
@@ -192,9 +208,11 @@ impl<'a> Checker<'a> {
             Err(value) => value,
         };
         let why = match self.types().kind(value.ty()) {
-            TyKind::Terminated { .. } => ": a terminated array has no length to view; make it a slice first, cstr(z)",
-            TyKind::Slice { .. } | TyKind::Many { .. } => "",
-            _ => ": view reads memory through a pointer or a slice",
+            TyKind::Terminated { .. } => ": a terminated array has no length to view; make it a slice first, cstr(z)".to_string(),
+            TyKind::Slice { of: held, .. } | TyKind::Many { to: held, .. } | TyKind::Pointer { to: held, .. } => {
+                self.may_be_function(*held).map_or(String::new(), |why| format!(": {why}"))
+            }
+            _ => ": view reads memory through a pointer or a slice".to_string(),
         };
         let at = self.ast.expr(of).span.start;
         self.error(at, format!("cannot view {shown} as {seen}{why}"));

@@ -1,0 +1,1603 @@
+//! Generic functions (reference 8): what a declaration may say, the types a
+//! call gives for its type parameters, and the function that each set of
+//! them makes.
+//!
+//! An instance is a check of the body with its types in scope: the names of
+//! the type parameters mean them (`Symbol::Given`), and nothing is copied.
+//! Instances wait in a queue and are checked after the module's own bodies,
+//! each as the function that would be written by hand is.
+//!
+//! The declaration is checked once itself, where it stands, with every type
+//! parameter as a type of its own that is known by its class alone
+//! (`TyKind::Param`, `params`). What it refuses is refused of every
+//! instance, so the instances say nothing of it again. That check is a
+//! look: it lays nothing out, asks for no instance, and what it made is
+//! taken back.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
+use std::rc::Rc;
+
+use super::check::{Checker, FuncInfo, Symbol, Take};
+use super::expr::Taken;
+use super::hir::{self, DataId, Expr, ExprKind, FuncId, Ty};
+use super::memory::Open;
+use super::types::{Class, TyId, TyKind};
+use super::values::{type_names, Set};
+use crate::diag::{Diagnostic, Severity};
+use crate::span::Span;
+use crate::syntax::ast::{self, Decl, ExprId, ParamKind};
+
+/// How deep instances may ask for one another, and how many one call may
+/// come to: more is a generic that asks for itself without end.
+const MAX_DEPTH: u32 = 64;
+const MAX_FROM_ONE: u32 = 1000;
+/// The functions a wasm module may have, by the limits of the WebAssembly
+/// JS API. Many calls, each within its own limit, can ask for more. (The
+/// tests of this crate ask for fewer than that many.)
+const MAX_FUNCTIONS: usize = if cfg!(test) { 2000 } else { 1_000_000 };
+/// The type arguments of a chain may grow to so many characters, or to so
+/// many times what they were where it began
+const MAX_KEY: usize = 4096;
+const MAX_KEY_GROWTH: usize = 16;
+/// An instance's name holds what it was given up to so many characters
+const MAX_NAME: usize = 120;
+/// How many instances of a chain, and how much of a type, a message shows
+const SHOWN_CHAIN: usize = 3;
+const SHOWN_TYPE: usize = 60;
+/// How many of the calls that led to an instance an error in it names
+const SHOWN_CALLS: usize = 4;
+
+/// A generic function of the module.
+pub(super) struct Generic<'a> {
+    pub name: String,
+    decl: &'a Decl,
+    f: &'a ast::FuncDecl,
+    params: Vec<Param>,
+    /// Its declaration is right: only of such a one are the calls looked at
+    /// further than their arguments
+    valid: bool,
+    /// What it gives, with its type parameters in it
+    result: TyId,
+    /// What is wrong in the types of its signature, which is said with what
+    /// is wrong in its body
+    said: Vec<Diagnostic>,
+    /// The check of its declaration refused something
+    refused: bool,
+    /// Another declaration has its name too, which is refused: a use of the
+    /// name that is no call may be of that one
+    pub contested: bool,
+    /// How many turns among the data, and how many functions of the program,
+    /// there were where it stands: its instances have their place there
+    turn: u32,
+    place: usize,
+    made: Vec<usize>,
+    /// Its instances by the types they were given, names taken out
+    known: HashMap<Vec<TyId>, usize>,
+    names: HashSet<String>,
+}
+
+struct Param {
+    name: String,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    /// `comptime T: ord`, and the type it is in the declaration's check
+    Type(Option<Class>, TyId),
+    /// A value: its type with the type parameters in it, and whether one is
+    Value(TyId, bool),
+}
+
+/// The function a generic is for the types it was given.
+pub(super) struct Instance {
+    generic: usize,
+    args: Vec<TyId>,
+    pub id: FuncId,
+    /// `larger(T = u32)`
+    label: String,
+    name: String,
+    /// The instance whose body asked for it, and how deep it is from the
+    /// module's own code
+    from: Option<usize>,
+    /// Where the call that first asked for it is written
+    asked: u32,
+    depth: u32,
+    chain: usize,
+    funcs: Vec<hir::Func>,
+    turns: Range<usize>,
+    data: Range<usize>,
+}
+
+/// The instances that one call of the module's own code comes to.
+struct Chain {
+    size: u32,
+    key: usize,
+    /// It went over a limit, which was said: nothing more of it is made
+    stopped: bool,
+}
+
+/// The types of a call: what each value is given to, and what comes back.
+struct Signature {
+    params: Vec<TyId>,
+    result: TyId,
+}
+
+#[derive(Default)]
+pub(super) struct Instances {
+    all: Vec<Instance>,
+    chains: Vec<Chain>,
+    queue: VecDeque<usize>,
+    /// The instance whose body is being checked
+    current: Option<usize>,
+    /// How much was said before the body of the generic being checked
+    said: usize,
+    /// While the arguments of a call that is refused are read again
+    alone: bool,
+    /// Which function asks for which instance
+    asks: HashMap<u32, Vec<usize>>,
+    signatures: HashMap<(usize, Vec<TyId>), Rc<Signature>>,
+    /// Whether the module has all the functions it may have, which is said
+    full: bool,
+}
+
+/// The check of a generic's declaration.
+pub(super) struct Look {
+    /// What was said before the size of a type parameter was first asked
+    /// for, which has no number there: what is said from then on may be
+    /// wrong for one size and right for another
+    sized: Option<usize>,
+}
+
+/// What there was before a look, which is all there is after it.
+struct Mark {
+    data: usize,
+    turns: usize,
+    funcs: usize,
+    nested: usize,
+    untested: usize,
+    late: usize,
+    unstored: usize,
+    addressed: bool,
+}
+
+/// What stands before the dot of a method call.
+pub(super) enum Receiver {
+    Value(Expr),
+    /// The name of a type, which is one of the types that a generic is given:
+    /// `Point.size()`
+    Type(ExprId),
+}
+
+/// An argument of a call of a generic, for its parameter.
+struct Arg {
+    param: usize,
+    /// None for a receiver that was read
+    written: Option<ExprId>,
+    /// What a message calls it: `argument 1`, `receiver`
+    place: String,
+    span: Span,
+}
+
+/// What an argument was read to be, before its type is known.
+enum Read {
+    /// A `none`, by where it is written
+    None(u32),
+    Value(Expr),
+    /// It has met its type already
+    Met(Expr),
+}
+
+/// The literals written after `&` that the arguments of a call are, or hold,
+/// the address of, each with the type it was read with. What such a literal
+/// is laid out as is open yet, so it decides a type parameter as a value
+/// does, not as an address of something that is there already.
+type Cells = HashMap<DataId, (Rc<Open>, TyId)>;
+
+/// The types that the arguments of a call give for the type parameters.
+struct Found<'e> {
+    decided: Vec<Option<TyId>>,
+    /// The values given for a parameter itself, in the order of the
+    /// arguments: they decide it together, as operands do
+    operands: Vec<Vec<(TyId, Option<&'e Expr>)>>,
+    order: Vec<usize>,
+}
+
+/// Whether a function is declared as a generic.
+pub(super) fn is_generic(f: &ast::FuncDecl) -> bool {
+    f.sig.params.iter().any(|p| p.comptime || matches!(p.kind, ParamKind::Type { .. }))
+}
+
+fn plural(n: usize) -> String {
+    format!("{n} argument{}", if n == 1 { "" } else { "s" })
+}
+
+/// A text of at most so many characters, with `...` where it is cut.
+fn shortened(text: String, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text;
+    }
+    text.chars().take(most - 3).chain("...".chars()).collect()
+}
+
+/// The name of an instance: the generic's, and what it was given. Of a long
+/// one the start, and a hash of the whole from either end.
+fn instance_name(generic: &str, key: &str) -> String {
+    if key.len() <= MAX_NAME {
+        return format!("{generic}<{key}>");
+    }
+    fn hash(text: impl Iterator<Item = u8>) -> u32 {
+        text.fold(0x811c_9dc5, |h, byte| (h ^ u32::from(byte)).wrapping_mul(0x0100_0193))
+    }
+    format!("{generic}<{}~{:08x}{:08x}>", &key[..MAX_NAME / 2], hash(key.bytes()), hash(key.bytes().rev()))
+}
+
+impl<'a> Checker<'a> {
+    // -------------------------------------------------------- the declaration
+
+    /// A generic function among the names of the module.
+    pub(super) fn generic_named(&mut self, decl: &'a Decl, f: &'a ast::FuncDecl) -> usize {
+        let number = self.generics.len();
+        let mut taken = false;
+        let name = f.name.as_ref().map_or(String::new(), |name| name.text.clone());
+        if let Some(written) = &f.name {
+            if self.by_name.contains_key(&written.text) {
+                taken = true;
+                self.error(decl.span.start, format!("'{name}' is already declared: a generic function's name is unique in its module"));
+            } else {
+                self.declare(written, Symbol::Generic(number), decl.span.start);
+            }
+        }
+        self.generics.push(Generic {
+            name,
+            decl,
+            f,
+            params: Vec::new(),
+            valid: !taken,
+            result: TyId::ERROR,
+            said: Vec::new(),
+            refused: false,
+            contested: false,
+            turn: 0,
+            place: 0,
+            made: Vec::new(),
+            known: HashMap::new(),
+            names: HashSet::new(),
+        });
+        number
+    }
+
+    /// In a generic: the type that a type parameter of this name is in the
+    /// check being made.
+    pub(super) fn given_type(&self, name: &str) -> Option<TyId> {
+        self.given.iter().find(|(param, _)| param == name).map(|&(_, ty)| ty)
+    }
+
+    /// The instance whose body is being checked.
+    pub(super) fn instance_checked(&self) -> Option<usize> {
+        self.instances.current
+    }
+
+    /// What is wrong with the declaration of a generic, and where nothing
+    /// is, the types of its signature with its type parameters in them.
+    pub(super) fn generic_declared(&mut self, g: usize) {
+        let (decl, f) = (self.generics[g].decl, self.generics[g].f);
+        let said = self.diagnostics.len();
+        if f.name.is_none() {
+            self.error(decl.span.start, "a generic function needs a name");
+        }
+        self.function_name(f);
+        self.signature_names(f);
+        let unnamed = f.sig.params.iter().find(|p| matches!(&p.kind, ParamKind::Value { name: None, .. }));
+        if let Some(unnamed) = unnamed {
+            self.error(unnamed.span.start, "a generic function's parameters need names");
+        }
+        let mut params: Vec<Param> = Vec::new();
+        let mut unsupported = None;
+        for param in &f.sig.params {
+            let at = param.span.start;
+            match &param.kind {
+                ParamKind::Type { name, classes } => {
+                    let class = self.type_param(f, param, name, classes, &params);
+                    let of = self.program.types.type_param(&name.text, class, g as u32);
+                    params.push(Param { name: name.text.clone(), kind: Kind::Type(class, of) });
+                }
+                ParamKind::Value { name: Some(name), ty } if param.comptime => {
+                    if let Some(problem) = self.comptime_param_problem(f, name, *ty) {
+                        self.error(at, problem);
+                    } else {
+                        unsupported.get_or_insert(param.span);
+                    }
+                    params.push(Param { name: name.text.clone(), kind: Kind::Value(TyId::ERROR, false) });
+                }
+                ParamKind::Value { name, .. } => {
+                    let name = name.as_ref().map_or(String::new(), |name| name.text.clone());
+                    params.push(Param { name, kind: Kind::Value(TyId::ERROR, false) });
+                }
+            }
+        }
+        let wrong = self.diagnostics[said..].iter().any(|d| d.severity == Severity::Error);
+        if wrong {
+            self.generics[g].valid = false;
+        } else if let Some(span) = unsupported {
+            self.unsupported(span, "a comptime parameter that is no type");
+            self.generics[g].valid = false;
+        }
+        self.generics[g].params = params;
+        if !self.generics[g].valid {
+            return;
+        }
+        // (what is wrong in its types is said with its body)
+        let said = self.diagnostics.len();
+        let given = self.own_types(g);
+        self.look = Some(Look { sized: None });
+        let signature = self.signature_given(g, given);
+        let look = self.look.take();
+        self.said_of_look(look, f.sig.params[0].span);
+        let mut values = signature.params.iter();
+        for (param, own) in f.sig.params.iter().zip(0..) {
+            if let ParamKind::Value { .. } = &param.kind {
+                let of = *values.next().expect("a type for each value");
+                self.generics[g].params[own].kind = Kind::Value(of, self.sees_params(of));
+            }
+        }
+        self.generics[g].result = signature.result;
+        self.generics[g].said = self.diagnostics.split_off(said);
+    }
+
+    /// What is wrong with a parameter written as a type parameter is, and
+    /// the class it declares.
+    fn type_param(
+        &mut self,
+        f: &'a ast::FuncDecl,
+        param: &'a ast::Param,
+        name: &'a ast::Name,
+        classes: &'a [ast::Name],
+        before: &[Param],
+    ) -> Option<Class> {
+        let at = param.span.start;
+        let named: Vec<Class> = classes.iter().filter_map(|class| Class::named(&class.text)).collect();
+        // (the class that includes the others, where one does)
+        let (mut class, mut apart) = (named.first().copied(), false);
+        for &other in &named {
+            let both = class.and_then(|class| class.both(other));
+            apart |= both.is_none();
+            class = both.or(class);
+        }
+        if !param.comptime {
+            let hint = self.type_param_hint(f, name, classes);
+            self.error(at, format!("a parameter of type 'type' must be comptime{hint}"));
+        } else if !name.text.starts_with(|c: char| c.is_ascii_uppercase()) {
+            let hint = self.type_param_hint(f, name, classes);
+            self.error(at, format!("a type parameter's name starts with an upper-case letter{hint}"));
+        } else if let (Some(first), true) = (classes.first(), classes.len() > 1) {
+            // (one class is all a parameter names: it has the others it
+            // includes)
+            let message = match class {
+                Some(class) if !apart => {
+                    let mut others: Vec<&str> = Vec::new();
+                    for other in named.iter().filter(|&&other| other != class) {
+                        if !others.contains(&other.name()) {
+                            others.push(other.name());
+                        }
+                    }
+                    let includes =
+                        if others.is_empty() { String::new() } else { format!(" ({} includes {})", class.name(), others.join(" and ")) };
+                    format!("a type parameter names one class: write `comptime {}: {}`{includes}", name.text, class.name())
+                }
+                _ => "no type is both int and float".to_string(),
+            };
+            self.error(first.span.start, message);
+        } else if before.iter().any(|p| matches!(p.kind, Kind::Type(..)) && p.name == name.text) {
+            self.error(at, format!("type parameter '{}' is declared twice", name.text));
+        } else {
+            match self.by_name.get(&name.text).map(|&i| self.symbols[i].1) {
+                Some(Symbol::Type(_)) => {
+                    self.error(at, format!("type parameter '{}' has the name of a type declared in this module", name.text));
+                }
+                Some(Symbol::Variant(..)) => {
+                    self.error(at, format!("type parameter '{}' has the name of a variant declared in this module", name.text));
+                }
+                _ => {}
+            }
+        }
+        class
+    }
+
+    /// The type parameter to write for one that is refused: its name with a
+    /// capital, where nothing else has that.
+    fn type_param_hint(&self, f: &ast::FuncDecl, name: &ast::Name, classes: &[ast::Name]) -> String {
+        let mut written = String::new();
+        for word in name.text.split('_').filter(|word| !word.is_empty()) {
+            let mut letters = word.chars();
+            written.extend(letters.next().map(|c| c.to_ascii_uppercase()));
+            written.push_str(letters.as_str());
+        }
+        let param = |p: &ast::Param| match &p.kind {
+            ParamKind::Type { name: other, .. } => other.span != name.span && other.text == written,
+            ParamKind::Value { name: other, .. } => other.as_ref().is_some_and(|other| other.text == written),
+        };
+        let held =
+            matches!(self.by_name.get(&written).map(|&i| self.symbols[i].1), Some(Symbol::Type(_) | Symbol::Variant(..) | Symbol::Other));
+        if held || f.sig.params.iter().any(param) || !written.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return String::new();
+        }
+        let class = classes.first().map_or("type", |class| class.text.as_str());
+        format!(": write 'comptime {written}: {class}'")
+    }
+
+    /// What is wrong with a comptime parameter that is no type parameter: it
+    /// is an integer or a function.
+    fn comptime_param_problem(&mut self, f: &'a ast::FuncDecl, name: &ast::Name, ty: ast::TypeId) -> Option<String> {
+        let ast = self.ast;
+        let written = ast.ty(ty);
+        let text = written.span.text(self.source);
+        let capital = name.text.starts_with(|c: char| c.is_ascii_uppercase());
+        // (in an instance a function given for it would be hidden by the
+        // other parameter of the name, or hide it)
+        let named = |p: &&ast::Param| matches!(&p.kind, ParamKind::Value { name: Some(other), .. } if other.text == name.text);
+        let twice = || f.sig.params.iter().filter(named).count() > 1;
+        if matches!(written.kind, ast::TypeKind::Func { .. }) {
+            if capital {
+                let mut letters = name.text.chars();
+                let lower: String = letters.next().map(|c| c.to_ascii_lowercase()).into_iter().chain(letters).collect();
+                let message = "a comptime function parameter's name starts with a lower-case letter: write 'comptime";
+                return Some(format!("{message} {lower}: {text}'"));
+            }
+            return twice().then(|| format!("parameter '{}' is declared twice", name.text));
+        }
+        // (a name of an integer type is one, and a type parameter is none)
+        let of_param =
+            |name: &ast::Name| f.sig.params.iter().any(|p| matches!(&p.kind, ParamKind::Type { name: of, .. } if of.text == name.text));
+        let integer = match &written.kind {
+            ast::TypeKind::Prim { name, .. } => super::types::Types::primitive(&name.text).is_some_and(|ty| self.types().is_int(ty)),
+            ast::TypeKind::Named(name) if !of_param(name) => match self.by_name.get(&name.text).map(|&i| self.symbols[i].1) {
+                Some(Symbol::Type(_)) => {
+                    let ty = self.named_type(name);
+                    ty == TyId::ERROR || self.types().is_int(ty)
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        if !integer {
+            return Some(format!(
+                "comptime parameter '{}' is {text}: a comptime parameter is a type (comptime T: type), an integer (comptime n: u32) or a function (comptime f: (T) -> T)",
+                name.text
+            ));
+        }
+        if capital {
+            return Some("a value parameter's name starts with a lower-case letter: write 'comptime n: u32'".to_string());
+        }
+        if twice() {
+            return Some(format!("parameter '{}' is declared twice", name.text));
+        }
+        if matches!(self.by_name.get(&name.text).map(|&i| self.symbols[i].1), Some(Symbol::Def(_))) {
+            return Some(format!("comptime parameter '{}' has the name of a def declared in this module", name.text));
+        }
+        None
+    }
+
+    /// The type parameters of a generic as the types they are in its own
+    /// check.
+    fn own_types(&self, g: usize) -> Vec<TyId> {
+        let kinds = self.generics[g].params.iter().map(|p| p.kind);
+        kinds.filter_map(|kind| if let Kind::Type(_, ty) = kind { Some(ty) } else { None }).collect()
+    }
+
+    /// Whether a type parameter is in a type.
+    fn sees_params(&self, ty: TyId) -> bool {
+        let mut todo = vec![ty];
+        let mut met = HashSet::new();
+        while let Some(ty) = todo.pop() {
+            if !met.insert(ty) {
+                continue;
+            }
+            match self.types().kind(ty) {
+                TyKind::Param { .. } => return true,
+                TyKind::Pointer { to, .. } | TyKind::Many { to, .. } => todo.push(*to),
+                TyKind::Slice { of, .. } | TyKind::Optional(of) => todo.push(*of),
+                TyKind::Array { elem, .. } | TyKind::Terminated { elem } => todo.push(*elem),
+                TyKind::Tuple(fields) => todo.extend(fields.iter().map(|field| field.ty)),
+                TyKind::Enum(variants) => todo.extend(variants.iter().filter_map(|variant| variant.payload)),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// What `check` finds with the names of a generic's type parameters
+    /// meaning these types.
+    fn with_types<T>(&mut self, g: usize, given: &[TyId], check: impl FnOnce(&mut Self) -> T) -> T {
+        let names = self.generics[g].params.iter().filter(|p| matches!(p.kind, Kind::Type(..))).map(|p| p.name.clone());
+        let around = std::mem::replace(&mut self.given, names.zip(given.iter().copied()).collect());
+        let found = check(self);
+        self.given = around;
+        found
+    }
+
+    /// The signature of a generic for the types it is given. It is written
+    /// in the module: nothing of the body that calls it is seen there.
+    fn signature_given(&mut self, g: usize, given: Vec<TyId>) -> Rc<Signature> {
+        let key = (g, given);
+        if let Some(known) = self.instances.signatures.get(&key) {
+            return known.clone();
+        }
+        let f = self.generics[g].f;
+        use std::mem::{replace, take};
+        let around = (take(&mut self.scopes), take(&mut self.outer), take(&mut self.cx), self.signature.replace(&f.sig));
+        let constant = (replace(&mut self.constant, false), self.length_at.take());
+        self.scopes.push(Default::default());
+        let signature = self.with_types(g, &key.1, |checker| {
+            let mut params = Vec::new();
+            for param in f.sig.params.iter().filter(|p| !p.comptime) {
+                let ParamKind::Value { ty, .. } = &param.kind else { continue };
+                let of = checker.resolve_type(*ty);
+                params.push(checker.held(of, checker.ast.ty(*ty).span.start));
+            }
+            let result = checker.result_type(&f.sig, &params);
+            Rc::new(Signature { params, result })
+        });
+        (self.constant, self.length_at) = constant;
+        (self.scopes, self.outer, self.cx, self.signature) = around;
+        self.instances.signatures.insert(key, signature.clone());
+        signature
+    }
+
+    /// The check of a generic's declaration, where it stands.
+    pub(super) fn generic_body(&mut self, g: usize) {
+        let (turn, place) = (self.turns.len() as u32, self.program.funcs.len());
+        let generic = &mut self.generics[g];
+        (generic.turn, generic.place) = (turn, place);
+        if !generic.valid {
+            return;
+        }
+        let (decl, f) = (generic.decl, generic.f);
+        let from = self.diagnostics.len();
+        let mut said = std::mem::take(&mut generic.said);
+        self.diagnostics.append(&mut said);
+        let mark = self.mark();
+        let given = self.own_types(g);
+        let signature = self.signature_given(g, given.clone());
+        let id = self.func_for(g, self.generics[g].name.clone(), &signature);
+        self.look = Some(Look { sized: None });
+        self.instances.said = from;
+        self.with_types(g, &given, |checker| checker.function(id, decl, None, decl.span));
+        self.nested_done.truncate(mark.nested);
+        let look = self.look.take();
+        self.said_of_look(look, f.name.as_ref().map_or(decl.span, |name| name.span));
+        self.take_back(mark);
+        self.generics[g].refused = self.diagnostics[from..].iter().any(|d| d.severity == Severity::Error);
+    }
+
+    /// What a look said after it asked for the size of a type parameter may
+    /// be wrong for one type and right for another. Said to be what this
+    /// compiler does not do yet.
+    fn said_of_look(&mut self, look: Option<Look>, span: Span) {
+        let Some(from) = look.and_then(|look| look.sized) else { return };
+        if self.diagnostics[from..].iter().any(|d| d.severity == Severity::Error) {
+            self.diagnostics.truncate(from);
+            self.unsupported(span, "a size of a type parameter that decides whether the declaration is right");
+        }
+    }
+
+    /// What a look says from here on may be wrong for some sizes of a type
+    /// parameter alone.
+    pub(super) fn size_unknown(&mut self) {
+        let from = self.diagnostics.len();
+        if let Some(look) = &mut self.look {
+            look.sized.get_or_insert(from);
+        }
+    }
+
+    /// The size of a type with a type parameter in it, asked for by a look:
+    /// a number that nothing is known of.
+    pub(super) fn size_of_param(&mut self, span: Span) -> Expr {
+        self.size_unknown();
+        let size = self.new_local("", TyId::U32, span.start);
+        self.assign(size);
+        Expr { kind: ExprKind::Local(size, Default::default()), ty: Ty::Is(TyId::U32), span }
+    }
+
+    fn mark(&self) -> Mark {
+        Mark {
+            data: self.program.data.len(),
+            turns: self.turns.len(),
+            funcs: self.funcs.len(),
+            nested: self.nested_done.len(),
+            untested: self.untested.len(),
+            late: self.late_errors.len(),
+            unstored: self.unstored.len(),
+            addressed: self.addressed,
+        }
+    }
+
+    /// What was made since is as if it had not been: the literals laid out
+    /// and the functions declared.
+    fn take_back(&mut self, mark: Mark) {
+        for id in (mark.data..self.program.data.len()).map(|id| DataId(id as u32)) {
+            self.strings.remove(&id);
+            self.open_cells.remove(&id);
+            self.open_shown.remove(&id);
+            self.untyped_cells.remove(&id);
+            self.empty_cells.remove(&id);
+            self.open_literals.remove(&id);
+            self.met.remove(&id);
+        }
+        if self.program.data.len() > mark.data {
+            // (a def's value has its literals once for the module)
+            self.notes.module.cells.retain(|_, id| (id.0 as usize) < mark.data);
+        }
+        for id in mark.funcs..self.funcs.len() {
+            self.func_shown.remove(&(id as u32));
+        }
+        self.program.data.truncate(mark.data);
+        self.turns.truncate(mark.turns);
+        self.funcs.truncate(mark.funcs);
+        self.untested.truncate(mark.untested);
+        self.late_errors.truncate(mark.late);
+        self.unstored.truncate(mark.unstored);
+        self.addressed = mark.addressed;
+        self.fresh.clear();
+        self.with_cell.clear();
+        self.in_fresh.clear();
+        self.waiting.clear();
+        self.unplaced.clear();
+        self.group_uses.clear();
+    }
+
+    /// A function for a generic with the types of a signature.
+    fn func_for(&mut self, g: usize, name: String, signature: &Signature) -> FuncId {
+        let f = self.generics[g].f;
+        let id = FuncId(self.funcs.len() as u32);
+        self.funcs.push(FuncInfo {
+            several: self.several_results(&f.sig),
+            inline: f.inline,
+            ..FuncInfo::new(name, signature.params.clone(), signature.result)
+        });
+        id
+    }
+
+    // --------------------------------------------------------------- the call
+
+    /// A call of a generic: `name(a, b)`, or `x.name(b)` with its receiver,
+    /// which is the first argument that is no type.
+    pub(super) fn generic_call(&mut self, g: usize, receiver: Option<Receiver>, args: &'a [ast::Arg], span: Span) -> Expr {
+        let name = self.generics[g].name.clone();
+        let values = |checker: &mut Self| {
+            for value in args.iter().filter_map(|arg| arg.value) {
+                if !checker.reads_as_type(value) {
+                    checker.value_alone(value);
+                }
+            }
+            Expr::error(span)
+        };
+        if !self.generics[g].valid {
+            return values(self);
+        }
+        if args.iter().any(|arg| arg.name.is_some() || arg.value.is_none()) {
+            self.error(span.start, format!("'{name}' takes positional arguments"));
+            return values(self);
+        }
+        // Which form the call has depends on how many arguments it has
+        // alone: every type parameter is written, or none is
+        let all = self.generics[g].params.len();
+        let runtime = self.generics[g].params.iter().filter(|p| matches!(p.kind, Kind::Value(..))).count();
+        let got = args.len() + receiver.is_some() as usize;
+        let explicit = got == all;
+        if !explicit && got != runtime {
+            let types = all - runtime;
+            let its = if types == 1 { "its type argument" } else { "its type arguments" };
+            let of_receiver = (receiver.is_some() && runtime > 0) as usize;
+            let written = format!(", or {} with {its} written; ", all - of_receiver);
+            let counted = match &receiver {
+                None => format!("{}{written}got {got}", plural(runtime)),
+                Some(_) if runtime == 0 => format!("{}{written}got {got}: the receiver is one", plural(0)),
+                Some(_) => format!("{} after the receiver{written}got {}", plural(runtime - 1), got - 1),
+            };
+            self.error(span.start, format!("'{name}' expects {counted}"));
+            return values(self);
+        }
+        // Each argument with its parameter
+        let kinds: Vec<Kind> = self.generics[g].params.iter().map(|p| p.kind).collect();
+        let mut taking: Vec<usize> = (0..all).filter(|&i| explicit || matches!(kinds[i], Kind::Value(..))).collect();
+        let slot = receiver.as_ref().map(|_| taking.iter().position(|&i| matches!(kinds[i], Kind::Value(..))).unwrap_or(0));
+        let mut written = args.iter().filter_map(|arg| arg.value).enumerate();
+        let pairs: Vec<Arg> = taking
+            .drain(..)
+            .enumerate()
+            .filter_map(|(i, param)| {
+                if let (true, Some(receiver)) = (slot == Some(i), &receiver) {
+                    let (written, span) = match receiver {
+                        Receiver::Value(value) => (None, value.span),
+                        Receiver::Type(e) => (Some(*e), self.ast.expr(*e).span),
+                    };
+                    return Some(Arg { param, written, place: "receiver".to_string(), span });
+                }
+                let (n, value) = written.next()?;
+                Some(Arg { param, written: Some(value), place: format!("argument {}", n + 1), span: self.ast.expr(value).span })
+            })
+            .collect();
+        let (starts, receiver) = match receiver {
+            Some(Receiver::Value(value)) => (value.span.start, Some(value)),
+            Some(Receiver::Type(e)) => (self.ast.expr(e).span.start, None),
+            None => (span.start, None),
+        };
+        let called = if explicit { self.explicit_call(g, &pairs, receiver, span) } else { self.inferred_call(g, &pairs, receiver, span) };
+        let Some((id, result, values)) = called else { return Expr::error(span) };
+        if self.generics[g].f.inline && !self.constant {
+            self.take(Take::Inline(id), starts);
+        }
+        if values.iter().any(Expr::is_error) || result == TyId::ERROR {
+            return Expr { kind: ExprKind::Error, ty: Ty::Is(result), span };
+        }
+        Expr { kind: ExprKind::Call(id, values), ty: Ty::Is(result), span }
+    }
+
+    /// Whether a generic takes types alone: the receiver of a method call of
+    /// it is one. (Of a call of one that is refused nothing is said of the
+    /// types.)
+    pub(super) fn takes_types(&self, g: usize) -> bool {
+        !self.generics[g].valid || self.generics[g].f.sig.params.iter().all(|p| matches!(p.kind, ParamKind::Type { .. }))
+    }
+
+    /// The values among the arguments of a call that is refused, which say
+    /// what is wrong with them all the same.
+    fn values_alone(&mut self, g: usize, pairs: &[Arg]) {
+        for arg in pairs {
+            let Kind::Value(..) = self.generics[g].params[arg.param].kind else { continue };
+            if let Some(value) = arg.written {
+                self.value_alone(value);
+            }
+        }
+    }
+
+    /// An argument of a call that is refused. The name of a function may
+    /// have been for a comptime function parameter: nothing is said of it.
+    fn value_alone(&mut self, value: ExprId) {
+        if let ast::ExprKind::Ident(name) = &self.ast.expr(self.ungrouped(value)).kind {
+            if matches!(self.visible_symbol(&name.text), Some(Symbol::Func(_))) && self.lookup_local(&name.text, name.span.start).is_none()
+            {
+                return;
+            }
+        }
+        let value = self.infer(value);
+        self.defaulted(value, Taken::Nothing);
+    }
+
+    /// `larger(u32, a, b)`: the types are written, and each other argument
+    /// is one of the function they make.
+    fn explicit_call(&mut self, g: usize, pairs: &[Arg], mut receiver: Option<Expr>, span: Span) -> Option<(FuncId, TyId, Vec<Expr>)> {
+        let mut given = Vec::new();
+        for arg in pairs {
+            let Kind::Type(..) = self.generics[g].params[arg.param].kind else { continue };
+            let Some(ty) = self.type_argument(g, arg) else {
+                self.values_alone(g, pairs);
+                return None;
+            };
+            given.push(ty);
+        }
+        let Some((id, signature)) = self.function_given(g, given, span.start) else {
+            self.values_alone(g, pairs);
+            return None;
+        };
+        let mut values = Vec::new();
+        let runtime = pairs.iter().filter(|arg| matches!(self.generics[g].params[arg.param].kind, Kind::Value(..)));
+        for (arg, &want) in runtime.collect::<Vec<_>>().into_iter().zip(&signature.params) {
+            let prefix = format!("{}: ", arg.place);
+            values.push(match arg.written {
+                Some(value) => self.check_to(value, want, &prefix),
+                None => {
+                    let receiver = receiver.take().expect("a receiver is one argument");
+                    self.coerce(receiver, want, &prefix)
+                }
+            });
+        }
+        Some((id, signature.result, values))
+    }
+
+    /// An argument written for a type parameter: a type of the module that
+    /// calls. None where it is refused.
+    fn type_argument(&mut self, g: usize, arg: &Arg) -> Option<TyId> {
+        let (name, param) = (self.generics[g].name.clone(), self.generics[g].params[arg.param].name.clone());
+        let variant = |checker: &Self, e: ExprId| match &checker.ast.expr(checker.ungrouped(e)).kind {
+            ast::ExprKind::TypeName(name) => matches!(checker.visible_symbol(&name.text), Some(Symbol::Variant(..))),
+            _ => false,
+        };
+        let said = self.diagnostics.len();
+        let ty = arg.written.filter(|&e| !variant(self, e)).and_then(|e| self.type_given(e));
+        let Some(ty) = ty else {
+            self.error(arg.span.start, format!("{} of '{name}' must be a type: {param} is a type parameter", arg.place));
+            return None;
+        };
+        if ty == TyId::ERROR || self.diagnostics.len() > said {
+            return None;
+        }
+        if self.types().is_unit(ty) {
+            self.error(arg.span.start, format!("type argument {param} of '{name}' cannot be (): it has no values"));
+            return None;
+        }
+        Some(ty)
+    }
+
+    /// `larger(a, b)`: what the values are decides the types.
+    ///
+    /// The arguments are read in the order written, once each. One whose
+    /// parameter mentions a type parameter is read as what it is by itself,
+    /// and meets its type when that is known.
+    fn inferred_call(&mut self, g: usize, pairs: &[Arg], mut receiver: Option<Expr>, span: Span) -> Option<(FuncId, TyId, Vec<Expr>)> {
+        let mut read: Vec<Read> = Vec::new();
+        let mut laid: Vec<Range<usize>> = Vec::new();
+        let mut said: Vec<Vec<Diagnostic>> = Vec::new();
+        let mut wants: Vec<(TyId, bool)> = Vec::new();
+        for arg in pairs {
+            let Kind::Value(want, sees) = self.generics[g].params[arg.param].kind else { continue };
+            let (from, data) = (self.diagnostics.len(), self.program.data.len());
+            read.push(match arg.written {
+                None => Read::Value(receiver.take().expect("a receiver is one argument")),
+                Some(value) if sees => match self.written_none(value) {
+                    Some(at) => Read::None(at),
+                    None => Read::Value(self.infer(value)),
+                },
+                Some(value) => match self.read_for(value, want, &format!("{}: ", arg.place)) {
+                    Ok(value) => Read::Value(value),
+                    Err(met) => Read::Met(met),
+                },
+            });
+            said.push(self.diagnostics.split_off(from));
+            laid.push(data..self.program.data.len());
+            wants.push((want, sees));
+        }
+        // What is wrong with an argument that decides a type is said first,
+        // and is all: the call would add errors about a guess
+        let wrong = |said: &[Diagnostic], read: &Read| {
+            said.iter().any(|d| d.severity != Severity::Warning)
+                || matches!(read, Read::Value(value) if value.is_error() || value.refused())
+        };
+        let mut found = None;
+        let first_wrong = (0..read.len()).find(|&i| wants[i].1 && wrong(&said[i], &read[i]));
+        if let Some(i) = first_wrong {
+            let own = std::mem::take(&mut said[i]);
+            self.diagnostics.extend(own);
+        } else {
+            found = self.types_found(g, pairs, &read, &wants, span);
+        }
+        let made = found.and_then(|given| self.function_given(g, given, span.start));
+        let Some((id, signature)) = made else {
+            for (i, of) in read.into_iter().enumerate() {
+                self.diagnostics.append(&mut said[i]);
+                match of {
+                    Read::None(_) => {
+                        let value = pairs[i].written.map(|value| self.infer(value));
+                        if let Some(value) = value {
+                            self.defaulted(value, Taken::Nothing);
+                        }
+                    }
+                    Read::Value(value) if first_wrong.is_none() => {
+                        self.defaulted(value, Taken::Nothing);
+                    }
+                    _ => {}
+                }
+            }
+            return None;
+        };
+        let mut values = Vec::new();
+        for (i, (of, &want)) in read.into_iter().zip(&signature.params).enumerate() {
+            self.diagnostics.append(&mut said[i]);
+            let prefix = format!("{}: ", pairs[i].place);
+            values.push(match (of, pairs[i].written) {
+                (Read::Met(value), _) => value,
+                (Read::None(at), _) => self.none_to(at, pairs[i].span, want, &prefix),
+                (Read::Value(value), Some(written)) if wants[i].1 => self.meet_found(written, value, want, &prefix),
+                (Read::Value(value), Some(written)) => self.meet_place(written, value, want, &prefix),
+                (Read::Value(value), None) => self.coerce(value, want, &prefix),
+            });
+            // (the literals of an argument have their turn where it meets its
+            // type, after those of the arguments before it)
+            self.turns_again(&values[i], &laid[i]);
+        }
+        Some((id, signature.result, values))
+    }
+
+    /// The type for each type parameter, from what the arguments are. None
+    /// where one is not found, which is said.
+    fn types_found(&mut self, g: usize, pairs: &[Arg], read: &[Read], wants: &[(TyId, bool)], span: Span) -> Option<Vec<TyId>> {
+        let name = self.generics[g].name.clone();
+        let own = self.own_types(g);
+        let mut cells = Cells::new();
+        for (of, _) in read.iter().zip(wants).filter(|(_, want)| want.1) {
+            if let Read::Value(value) = of {
+                self.cells_in(value, &mut cells);
+            }
+        }
+        let mut found = Found { decided: vec![None; own.len()], operands: vec![Vec::new(); own.len()], order: Vec::new() };
+        for (i, of) in read.iter().enumerate() {
+            let (Read::Value(value), (want, true)) = (of, wants[i]) else { continue };
+            if value.ty == Ty::Is(TyId::UNIT) {
+                self.error(pairs[i].span.start, format!("{} of '{name}' has no value", pairs[i].place));
+                return None;
+            }
+            let ty = self.id_of(&value.ty);
+            self.lay_over(&own, want, ty, Some(value), &cells, &mut found);
+        }
+        // A parameter that no address and no slice decided is what the values
+        // given for it agree on, as the operands of an operator do
+        for p in found.order.clone() {
+            if found.decided[p].is_some() {
+                continue;
+            }
+            let members = std::mem::take(&mut found.operands[p]);
+            let agreed = self.agree_types(&members, Set::Branches, None);
+            match agreed {
+                Ok(TyId::ERROR) => return None,
+                Ok(TyId::NONE) => {}
+                Ok(ty) if self.empty_array_in(ty) => {}
+                Ok(ty) => {
+                    let ty = self.default_of(ty);
+                    found.decided[p] = Some(self.program.types.base(ty));
+                }
+                Err(()) => {
+                    let shown = type_names(members.iter().map(|&(ty, _)| self.show(ty)).collect());
+                    let param = self.show(own[p]);
+                    self.error(
+                        span.start,
+                        format!("cannot infer {param} for '{name}': its arguments are {shown} (write a cast, as in x as T)"),
+                    );
+                    return None;
+                }
+            }
+            found.operands[p] = members;
+        }
+        // A range behind an address is dropped where the class has no ranges,
+        // or where another argument is not in it
+        for (p, &param) in own.iter().enumerate() {
+            let Some(ty) = found.decided[p].filter(|&ty| self.types().bound(ty).is_some() && self.types().brand(ty).is_none()) else {
+                continue;
+            };
+            let base = self.program.types.base(ty);
+            let class = self.types().param(param).and_then(|(_, class)| class);
+            let ranged = class.is_none_or(|class| self.types().in_class(ty, class) || !self.types().in_class(base, class));
+            let held = |member: TyId| match self.types().written(member) {
+                TyKind::Lit(super::consts::LitSet::Ints(values)) => {
+                    values.iter().all(|value| super::consts::int_fits(self.types(), value, ty))
+                }
+                _ => self.types().same(member, ty) || self.types().widens(member, ty),
+            };
+            if !ranged || !found.operands[p].iter().all(|&(member, _)| held(member)) {
+                found.decided[p] = Some(base);
+            }
+        }
+        let missing = found.decided.iter().position(Option::is_none);
+        let Some(missing) = missing else { return found.decided.into_iter().collect() };
+        self.not_found(g, missing, &found.decided, pairs, read, wants, span);
+        None
+    }
+
+    /// The open literals that a value is or holds the address of, and those
+    /// that they do.
+    fn cells_in(&mut self, value: &Expr, cells: &mut Cells) {
+        if self.open_literals.is_empty() {
+            return;
+        }
+        let mut named = Vec::new();
+        value.each(&mut |part| {
+            if let ExprKind::Data(id) | ExprKind::Cell { data: id, .. } = &part.kind {
+                named.push(*id);
+            }
+        });
+        for id in named {
+            let Some(open) = self.open_literals.get(&id).cloned() else { continue };
+            if cells.contains_key(&open.id) {
+                continue;
+            }
+            let ty = self.id_of(&open.value.ty);
+            cells.insert(open.id, (open.clone(), ty));
+            self.cells_in(&open.value, cells);
+        }
+    }
+
+    /// What an argument that is an address leads to: each literal it may be
+    /// the address of, or else what is there already, by its type alone.
+    fn led_to<'e>(&self, site: Option<&Expr>, cells: &'e Cells) -> Option<Vec<(&'e Expr, TyId)>> {
+        let open = self.open_literals(site?)?;
+        open.iter().map(|open| cells.get(&open.id).map(|(open, ty)| (&open.value, *ty))).collect()
+    }
+
+    /// Lays the type of a parameter over what its argument is, and gives
+    /// each type parameter in it what is there. Only where: whether the
+    /// argument fits is asked when the types are known.
+    fn lay_over<'e>(&self, own: &[TyId], pattern: TyId, actual: TyId, site: Option<&'e Expr>, cells: &'e Cells, found: &mut Found<'e>) {
+        let types = self.types();
+        let mut todo = vec![(pattern, actual, site, true)];
+        while let Some((pattern, actual, site, by_value)) = todo.pop() {
+            if actual == TyId::ERROR {
+                continue;
+            }
+            match types.kind(pattern) {
+                TyKind::Param { .. } => {
+                    let Some(p) = own.iter().position(|&of| of == pattern) else { continue };
+                    if found.decided[p].is_some() || types.is_unit(actual) {
+                        continue;
+                    }
+                    if by_value {
+                        if found.operands[p].is_empty() {
+                            found.order.push(p);
+                        }
+                        found.operands[p].push((actual, site));
+                    } else if !types.literal(actual) {
+                        found.decided[p] = Some(actual);
+                    }
+                }
+                // (`?T` takes the plain address, and any other type to say
+                // that it has no none)
+                TyKind::Optional(of) => todo.push((*of, types.present(actual).unwrap_or(actual), site, by_value)),
+                TyKind::Pointer { to, .. } => {
+                    let TyKind::Pointer { to: held, .. } = types.kind(actual) else { continue };
+                    match self.led_to(site, cells) {
+                        Some(open) => todo.extend(open.into_iter().rev().map(|(cell, ty)| (*to, ty, Some(cell), true))),
+                        None => todo.push((*to, *held, None, false)),
+                    }
+                }
+                TyKind::Slice { of: elem, .. }
+                | TyKind::Many { to: elem, .. }
+                | TyKind::Terminated { elem }
+                | TyKind::Array { elem, .. } => {
+                    // The arrays whose elements are the argument's: itself,
+                    // or each literal it may be the address of
+                    let fixed = matches!(types.kind(pattern), TyKind::Array { .. });
+                    let rows = match (types.kind(actual), types.element(actual)) {
+                        (TyKind::Array { elem: held, .. }, _) if fixed => vec![(site, *held, by_value)],
+                        (_, Some(held)) => match self.led_to(site, cells) {
+                            Some(open) => {
+                                let row = |(cell, ty): (&'e Expr, TyId)| match *types.kind(ty) {
+                                    TyKind::Array { elem, .. } => (Some(cell), elem, true),
+                                    _ => (None, held, false),
+                                };
+                                open.into_iter().map(row).collect()
+                            }
+                            None => vec![(None, held, false)],
+                        },
+                        _ => continue,
+                    };
+                    for (row, held, by_value) in rows.into_iter().rev() {
+                        let mut sites = Vec::new();
+                        Self::element_sites(row, &mut sites);
+                        todo.extend(sites.into_iter().rev().map(|site| (*elem, held, site, by_value)));
+                    }
+                }
+                TyKind::Tuple(fields) => {
+                    let TyKind::Tuple(held) = types.kind(actual) else { continue };
+                    if held.len() != fields.len() {
+                        continue;
+                    }
+                    // A field is the argument's field of its name, or else
+                    // the one at its place
+                    for (i, field) in fields.iter().enumerate().rev() {
+                        let named = field.name.as_ref().and_then(|name| held.iter().position(|f| f.name.as_ref() == Some(name)));
+                        let at = named.unwrap_or(i);
+                        let mut sites = Vec::new();
+                        Self::field_sites(site, at, held[at].name.as_deref(), &mut sites);
+                        todo.extend(sites.into_iter().rev().map(|site| (field.ty, held[at].ty, site, by_value)));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Why a type parameter is not found from the arguments, and what to
+    /// write.
+    #[allow(clippy::too_many_arguments)]
+    fn not_found(
+        &mut self,
+        g: usize,
+        missing: usize,
+        decided: &[Option<TyId>],
+        pairs: &[Arg],
+        read: &[Read],
+        wants: &[(TyId, bool)],
+        span: Span,
+    ) {
+        let name = self.generics[g].name.clone();
+        let own = self.own_types(g);
+        let mentions = |checker: &Self, ty: TyId| checker.mentions(ty, own[missing]);
+        // (nothing more is said where a parameter's type is refused)
+        if wants.iter().any(|&(want, _)| want == TyId::ERROR) {
+            return;
+        }
+        // (a none that is given for it says that it has no type)
+        if read.iter().zip(wants).any(|(of, &(want, _))| matches!(of, Read::None(_)) && mentions(self, want)) {
+            return;
+        }
+        let none = Cells::new();
+        // An array given by its value where an address of elements is taken
+        for (i, of) in read.iter().enumerate() {
+            let (Read::Value(value), (want, true)) = (of, wants[i]) else { continue };
+            if !mentions(self, want) {
+                continue;
+            }
+            let receiver = pairs[i].written.is_none();
+            let Some(address) = self.address_of_value(value) else { continue };
+            let mut found = Found { decided: decided.to_vec(), operands: vec![Vec::new(); own.len()], order: Vec::new() };
+            self.lay_over(&own, want, address, None, &none, &mut found);
+            let hint = match found.decided.into_iter().collect::<Option<Vec<TyId>>>() {
+                Some(given) => {
+                    let said = self.diagnostics.len();
+                    let signature = self.signature_given(g, given);
+                    self.diagnostics.truncate(said);
+                    signature.params.get(i).and_then(|&want| self.address_hint(value, Some(want), receiver))
+                }
+                None => None,
+            };
+            let (shown, want) = (self.show_ty(&value.ty), self.show(want));
+            self.error(pairs[i].span.start, format!("{}: cannot assign {shown} to {want}{}", pairs[i].place, hint.unwrap_or_default()));
+            return;
+        }
+        // What is shown to write: each type, and where the literals alone
+        // would have said it, what they are by themselves
+        let literal = |checker: &Self, of: &Read| match of {
+            Read::Value(value) => match value.ty {
+                Ty::Lit(_) => true,
+                Ty::Is(ty) => checker.types().literal(ty),
+            },
+            _ => false,
+        };
+        let giving = |checker: &Self, i: usize| wants[i].1 && mentions(checker, wants[i].0);
+        let literals: Vec<usize> = (0..read.len()).filter(|&i| literal(self, &read[i]) && giving(self, i)).collect();
+        let passed_over = (0..read.len()).any(|i| matches!(read[i], Read::Value(_)) && !literal(self, &read[i]) && giving(self, i));
+        let missed = self.show(own[missing]);
+        let call = |types: Vec<String>| {
+            let receiver = pairs.iter().find(|arg| arg.written.is_none());
+            let rest = if pairs.len() - receiver.is_some() as usize > 0 { ", ..." } else { "" };
+            let before = receiver.map_or(String::new(), |arg| {
+                let text = arg.span.text(self.source);
+                let named = text.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+                    && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                if named {
+                    format!("{text}.")
+                } else {
+                    ".".to_string()
+                }
+            });
+            format!("{before}{name}({}{rest})", types.join(", "))
+        };
+        if literals.is_empty() || passed_over {
+            let the = if own.len() == 1 { "the type argument" } else { "the type arguments" };
+            let example = call(vec!["u32".to_string(); own.len()]);
+            self.error(span.start, format!("cannot infer {missed} for '{name}': write {the}, as in {example}"));
+            return;
+        }
+        let mut guess = Found { decided: decided.to_vec(), operands: vec![Vec::new(); own.len()], order: Vec::new() };
+        for &i in &literals {
+            let Read::Value(value) = &read[i] else { continue };
+            let ty = self.id_of(&value.ty);
+            let ty = self.default_of(ty);
+            self.lay_over(&own, wants[i].0, ty, None, &none, &mut guess);
+        }
+        let shown = (0..own.len())
+            .map(|p| self.show(guess.decided[p].or_else(|| guess.operands[p].first().map(|&(ty, _)| ty)).unwrap_or(own[p])))
+            .collect();
+        let example = match &read[literals[0]] {
+            Read::Value(value) if matches!(value.kind, ExprKind::Const(_)) && self.written_literal_at(value.span) => {
+                let ty = self.id_of(&value.ty);
+                let ty = self.default_of(ty);
+                format!(" ({}:{})", value.span.text(self.source).trim_matches(|c| c == '(' || c == ')'), self.show(ty))
+            }
+            _ => String::new(),
+        };
+        let call = call(shown);
+        self.error(
+            span.start,
+            format!("cannot infer {missed} for '{name}' from untyped literals: write {call} or give a literal its type{example}"),
+        );
+    }
+
+    /// Whether a type parameter is in a type.
+    fn mentions(&self, ty: TyId, param: TyId) -> bool {
+        let mut todo = vec![ty];
+        while let Some(ty) = todo.pop() {
+            if ty == param {
+                return true;
+            }
+            match self.types().written(ty) {
+                TyKind::Pointer { to, .. } | TyKind::Many { to, .. } => todo.push(*to),
+                TyKind::Slice { of, .. } | TyKind::Optional(of) => todo.push(*of),
+                TyKind::Array { elem, .. } | TyKind::Terminated { elem } => todo.push(*elem),
+                TyKind::Tuple(fields) => todo.extend(fields.iter().map(|field| field.ty)),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    // ---------------------------------------------------------- the instances
+
+    /// The function a generic is for the types a call gives it, and its
+    /// types as that call wrote them. None where it is none, which is said
+    /// at the call.
+    fn function_given(&mut self, g: usize, given: Vec<TyId>, at: u32) -> Option<(FuncId, Rc<Signature>)> {
+        let name = self.generics[g].name.clone();
+        let classes = self.generics[g].params.iter().filter_map(|p| match p.kind {
+            Kind::Type(class, _) => Some((p.name.clone(), class)),
+            Kind::Value(..) => None,
+        });
+        for ((param, class), &ty) in classes.collect::<Vec<_>>().iter().zip(&given) {
+            if let Some(problem) = class.and_then(|class| self.class_problem(&name, param, class, ty)) {
+                self.error(at, problem);
+                return None;
+            }
+        }
+        // A look asks for no instance, and a constant for none either, as a
+        // call is no constant: the call is one of a function of these types
+        if self.look.is_some() || self.constant {
+            let signature = self.signature_given(g, given);
+            let id = self.func_for(g, name, &signature);
+            return Some((id, signature));
+        }
+        let held: Vec<TyId> = given.iter().map(|&ty| self.program.types.renamed(ty)).collect();
+        let i = self.instance(g, held, at)?;
+        self.instances.asks.entry(self.cx.id.0).or_default().push(i);
+        let known = self.instances.signatures.contains_key(&(g, given.clone()));
+        let said = self.diagnostics.len();
+        let signature = self.signature_given(g, given);
+        if !known {
+            self.said_in_instance(i, said);
+        }
+        Some((self.instances.all[i].id, signature))
+    }
+
+    /// The instance for these types, made where there is none yet.
+    fn instance(&mut self, g: usize, given: Vec<TyId>, at: u32) -> Option<usize> {
+        let plain: Vec<TyId> = given.iter().map(|&ty| self.types().plain(ty)).collect();
+        if let Some(&known) = self.generics[g].known.get(&plain) {
+            return Some(known);
+        }
+        // (types that name themselves may be one type and written apart)
+        if plain.iter().any(|&ty| self.types().knotted(ty)) {
+            let same = |&&i: &&usize| self.instances.all[i].args.iter().zip(&given).all(|(&a, &b)| self.types().same(a, b));
+            if let Some(&known) = self.generics[g].made.iter().find(same) {
+                self.generics[g].known.insert(plain, known);
+                return Some(known);
+            }
+        }
+        if self.funcs.len() >= MAX_FUNCTIONS {
+            if !std::mem::replace(&mut self.instances.full, true) {
+                let name = &self.generics[g].name;
+                let message = format!(
+                    "the program has more than {MAX_FUNCTIONS} wasm functions, the most a wasm module has: this call of '{name}' asks for one more"
+                );
+                self.error(at, message);
+            }
+            return None;
+        }
+        let keys: Vec<String> = given.iter().map(|&ty| self.types().key(ty)).collect();
+        let key = keys.join("|");
+        let name = &self.generics[g].name;
+        let from = self.instances.current;
+        let depth = from.map_or(1, |from| self.instances.all[from].depth + 1);
+        let chain = match from {
+            None => {
+                self.instances.chains.push(Chain { size: 1, key: key.len(), stopped: false });
+                self.instances.chains.len() - 1
+            }
+            Some(from) => {
+                let number = self.instances.all[from].chain;
+                let chain = &self.instances.chains[number];
+                if chain.stopped {
+                    return None;
+                }
+                let endless = if depth > MAX_DEPTH {
+                    Some(format!("too many nested instantiations ({MAX_DEPTH})"))
+                } else if chain.size >= MAX_FROM_ONE {
+                    Some(format!("too many instantiations ({MAX_FROM_ONE}) from one call"))
+                } else if key.len() > MAX_KEY.max(chain.key * MAX_KEY_GROWTH) {
+                    Some("type arguments grow without end".to_string())
+                } else {
+                    None
+                };
+                if let Some(endless) = endless {
+                    let message = format!("{endless} while instantiating '{name}': {}", self.chain_shown(from));
+                    self.instances.chains[number].stopped = true;
+                    self.error(at, message);
+                    return None;
+                }
+                self.instances.chains[number].size += 1;
+                number
+            }
+        };
+        let params = self.generics[g].params.iter().filter(|p| matches!(p.kind, Kind::Type(..)));
+        let shown: Vec<String> =
+            params.zip(&given).map(|(p, &ty)| format!("{} = {}", p.name, shortened(self.show(ty), SHOWN_TYPE))).collect();
+        let label = format!("{name}({})", shown.join(", "));
+        let mut name = instance_name(name, &key);
+        let first = name.clone();
+        let mut n = 1;
+        while !self.generics[g].names.insert(name.clone()) {
+            n += 1;
+            name = format!("{}~{n}>", &first[..first.len() - 1]);
+        }
+        let number = self.instances.all.len();
+        // (its signature is asked for by the call, which has a function by
+        // then)
+        let id = FuncId(self.funcs.len() as u32);
+        self.funcs.push(FuncInfo {
+            inline: self.generics[g].f.inline,
+            instance: Some(number),
+            ..FuncInfo::new(name.clone(), Vec::new(), TyId::ERROR)
+        });
+        self.instances.all.push(Instance {
+            generic: g,
+            args: given.clone(),
+            id,
+            label,
+            name,
+            from,
+            depth,
+            chain,
+            asked: at,
+            funcs: Vec::new(),
+            turns: 0..0,
+            data: 0..0,
+        });
+        self.generics[g].made.push(number);
+        self.generics[g].known.insert(plain, number);
+        self.instances.queue.push_back(number);
+        let said = self.diagnostics.len();
+        let signature = self.signature_given(g, given);
+        self.said_in_instance(number, said);
+        let info = &mut self.funcs[id.0 as usize];
+        (info.params, info.result) = (signature.params.clone(), signature.result);
+        self.funcs[id.0 as usize].several = self.several_results(&self.generics[g].f.sig);
+        Some(number)
+    }
+
+    /// Whether the body being checked is a generic's: of its declaration, or
+    /// of an instance.
+    pub(super) fn in_generic(&self) -> bool {
+        self.look.is_some() || self.instances.current.is_some()
+    }
+
+    /// An error of a literal as it is written.
+    pub(super) fn literal_mistake(&mut self, at: u32, message: String) {
+        self.literal_mistakes += 1;
+        self.error(at, message);
+    }
+
+    /// Something that a generic needs of the types it is given and that they
+    /// do not have is said once in a body.
+    pub(super) fn requirement(&mut self, at: u32, message: String) {
+        if !self.in_generic() || !self.diagnostics[self.instances.said..].iter().any(|d| d.message == message) {
+            self.error(at, message);
+        }
+    }
+
+    /// Arguments that a function of the module does not take are something
+    /// that the body of a generic requires of its types and that they do not
+    /// have: one error, in place of the one that each argument was given,
+    /// those said since `from`. Only where each argument is something by
+    /// itself: an error of its own stays as it is. `first`: what the receiver
+    /// of a method call is.
+    pub(super) fn not_accepted(&mut self, name: &str, first: Option<String>, args: &[ast::Arg], at: u32, from: usize) -> bool {
+        let errors = |said: &[Diagnostic]| said.iter().any(|d| d.severity != Severity::Warning);
+        if self.instances.alone || !errors(&self.diagnostics[from..]) {
+            return false;
+        }
+        let own = self.diagnostics.split_off(from);
+        self.instances.alone = true;
+        let mut shown: Vec<String> = first.into_iter().collect();
+        let mut wrong = false;
+        for value in args.iter().filter_map(|arg| arg.value) {
+            let value = self.infer(value);
+            wrong |= value.is_error() || value.refused();
+            shown.push(self.show_ty(&value.ty));
+        }
+        self.instances.alone = false;
+        if wrong || errors(&self.diagnostics[from..]) {
+            self.diagnostics.truncate(from);
+            self.diagnostics.extend(own);
+            return false;
+        }
+        self.diagnostics.truncate(from);
+        self.requirement(at, format!("no function '{name}' accepts ({})", shown.join(", ")));
+        true
+    }
+
+    /// The instances that led to one, as a message shows the first of them.
+    fn chain_shown(&self, last: usize) -> String {
+        let mut chain = vec![last];
+        while let Some(from) = self.instances.all[chain[chain.len() - 1]].from {
+            chain.push(from);
+        }
+        let shown: Vec<&str> = chain.iter().rev().take(SHOWN_CHAIN).map(|&i| self.instances.all[i].label.as_str()).collect();
+        format!("{} → …", shown.join(" → "))
+    }
+
+    /// What was said since of an instance's body: with the name of the
+    /// instance, and not what its declaration has said of every one.
+    pub(super) fn said_in_instance(&mut self, i: usize, from: usize) {
+        if self.diagnostics.len() == from {
+            return;
+        }
+        let instance = &self.instances.all[i];
+        let refused = self.generics[instance.generic].refused;
+        let label = &instance.label;
+        let outward = std::iter::successors(Some(instance), |inner| inner.from.map(|outer| &self.instances.all[outer]));
+        let asked: Vec<u32> = outward.take(SHOWN_CALLS).map(|instance| instance.asked).collect();
+        let said = self.diagnostics.split_off(from);
+        for mut diagnostic in said {
+            match diagnostic.severity {
+                // (what the declaration's check warned of is said)
+                Severity::Warning => continue,
+                Severity::Error if refused => continue,
+                Severity::Error => {
+                    diagnostic.message.push_str(&format!(", in {label}"));
+                    diagnostic.required_from.clone_from(&asked);
+                }
+                Severity::Unsupported => {}
+            }
+            self.diagnostics.push(diagnostic);
+        }
+    }
+
+    /// The bodies of the instances, in the order they were asked for: those
+    /// that the module's bodies asked for, and then the ones those ask for.
+    pub(super) fn check_instances(&mut self) {
+        while let Some(i) = self.instances.queue.pop_front() {
+            let instance = &self.instances.all[i];
+            if self.instances.chains[instance.chain].stopped {
+                continue;
+            }
+            let (g, id, given) = (instance.generic, instance.id, instance.args.clone());
+            let decl = self.generics[g].decl;
+            let (turns, data, said, late) = (self.turns.len(), self.program.data.len(), self.diagnostics.len(), self.late_errors.len());
+            (self.instances.current, self.instances.said) = (Some(i), said);
+            let func = self.with_types(g, &given, |checker| checker.function(id, decl, None, decl.span));
+            self.settle_data();
+            self.said_in_instance(i, said);
+            self.instances.current = None;
+            // (what is told once the module is checked)
+            if self.late_errors.len() > late {
+                let (refused, label) = (self.generics[g].refused, self.instances.all[i].label.clone());
+                let own = self.late_errors.split_off(late);
+                if !refused {
+                    self.late_errors.extend(own.into_iter().map(|(at, message)| (at, format!("{message}, in {label}"))));
+                }
+            }
+            let mut funcs = vec![func];
+            funcs.append(&mut self.nested_done);
+            let (turns, data) = (turns..self.turns.len(), data..self.program.data.len());
+            let instance = &mut self.instances.all[i];
+            (instance.funcs, instance.turns, instance.data) = (funcs, turns, data);
+        }
+    }
+
+    /// The functions that these come to, through the inline functions they
+    /// take in and the instances they ask for: which instances are among
+    /// them.
+    fn asked_from(&self, from: Vec<u32>, asked: &mut [bool]) {
+        let mut met: HashSet<u32> = from.iter().copied().collect();
+        let mut todo = from;
+        while let Some(id) = todo.pop() {
+            let mut next = Vec::new();
+            for used in &self.funcs[id as usize].takes.uses {
+                if let Take::Inline(callee) = used.what {
+                    next.push(callee.0);
+                }
+            }
+            for &i in self.instances.asks.get(&id).into_iter().flatten() {
+                next.push(self.instances.all[i].id.0);
+            }
+            for id in next {
+                if !met.insert(id) {
+                    continue;
+                }
+                todo.push(id);
+                if let Some(i) = self.funcs[id as usize].instance {
+                    asked[i] = true;
+                    todo.extend(self.instances.all[i].funcs.iter().skip(1).map(|nested| nested.id.0));
+                }
+            }
+        }
+    }
+
+    /// The instances take their places among the functions and the data of
+    /// the program: those of a generic stand where it does, in the order of
+    /// their names, so that a program is the bytes of the one with its
+    /// instances written out by hand. One that nothing in the build asks for
+    /// (an inline function that is never called does) is left out, and what
+    /// one that tests alone ask for lays out is the tests'.
+    pub(super) fn place_instances(&mut self) {
+        if self.instances.all.is_empty() {
+            return;
+        }
+        let count = self.instances.all.len();
+        let mut asked = vec![false; count];
+        let written = |of_test: bool| {
+            let own = self.program.funcs.iter().filter(move |f| f.of_test == of_test && (!f.inline || f.export.is_some()));
+            own.map(|f| f.id.0).collect::<Vec<u32>>()
+        };
+        let (program, tests) = (written(false), written(true));
+        self.asked_from(program, &mut asked);
+        let mut tested = vec![false; count];
+        self.asked_from(tests, &mut tested);
+        for i in (0..count).filter(|&i| !asked[i]) {
+            for datum in &mut self.program.data[self.instances.all[i].data.clone()] {
+                datum.late = true;
+            }
+        }
+        // The turns of the data: those of an instance come after the turns
+        // there were where its generic stands
+        let mut rank = vec![(0, 0); count];
+        let mut functions = std::mem::take(&mut self.program.funcs).into_iter();
+        let mut placed = 0;
+        let mut next = 0;
+        for generic in &mut self.generics {
+            let mut made = std::mem::take(&mut generic.made);
+            made.sort_by(|&a, &b| self.instances.all[a].name.cmp(&self.instances.all[b].name));
+            self.program.funcs.extend(functions.by_ref().take(generic.place - placed));
+            placed = generic.place;
+            for i in made {
+                rank[i] = (generic.turn, next);
+                next += 1;
+                let funcs = std::mem::take(&mut self.instances.all[i].funcs);
+                if asked[i] || tested[i] {
+                    self.program.funcs.extend(funcs);
+                }
+            }
+        }
+        self.program.funcs.extend(functions);
+        let mut turns: Vec<(u32, u32, u32)> = (0..self.turns.len() as u32).map(|turn| (turn + 1, 0, turn)).collect();
+        for (i, instance) in self.instances.all.iter().enumerate() {
+            for turn in instance.turns.clone() {
+                let (after, rank) = rank[i];
+                turns[turn] = (after, rank + 1, turn as u32);
+            }
+        }
+        turns.sort_unstable();
+        let mut orders = Vec::new();
+        for (order, (_, _, turn)) in turns.into_iter().enumerate() {
+            let id = self.turns[turn as usize].0 as usize;
+            // (one that has had another turn since has that one; what is
+            // laid out last stays so)
+            let was = self.program.data[id].order;
+            let last = was / (u32::MAX / 2) * (u32::MAX / 2);
+            if was - last == turn + 1 {
+                orders.push((id, last + order as u32 + 1));
+            }
+        }
+        for (id, order) in orders {
+            self.program.data[id].order = order;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MAX_FUNCTIONS;
+
+    /// `calls` calls, each of which asks for 511 instances, which is within
+    /// the limit of one call.
+    fn asking(calls: usize) -> String {
+        let mut source = String::new();
+        for level in 0..8 {
+            let next = level + 1;
+            source += &format!("func f{level}(comptime T: type, x: T) -> u32 => f{next}((x, 1:u8)) + f{next}((x, 1:u16))\n");
+        }
+        source += "func f8(comptime T: type, x: T) -> u32 => 1\n";
+        for call in 0..calls {
+            source += &format!("func ask{call}() -> u32 => f0({})\n", vec!["1:u32"; call + 1].join(", ").replacen("", "(", 1) + ", 1:u8)");
+        }
+        source
+    }
+
+    #[test]
+    fn a_module_has_so_many_functions() {
+        let fits = crate::compile(&asking(MAX_FUNCTIONS / 512), crate::Options::default());
+        assert!(fits.diagnostics.is_empty(), "{:?}", fits.diagnostics.first());
+        let over = crate::compile(&asking(MAX_FUNCTIONS / 512 + 1), crate::Options::default());
+        let said: Vec<&str> = over.diagnostics.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("the program has more than 2000 wasm functions, the most a wasm module has"), "{said:?}");
+    }
+}
