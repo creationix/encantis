@@ -145,13 +145,16 @@ impl Meaning {
     }
 }
 
-/// The text of a tree without its spans.
+/// The text of a tree without its spans and its places.
 fn without_places(tree: &str) -> String {
-    let mut out = String::with_capacity(tree.len());
-    for (i, part) in tree.split("Span { ").enumerate() {
-        out.push_str(if i == 0 { part } else { part.split_once('}').map_or("", |(_, rest)| rest) });
-    }
-    out
+    let without = |tree: &str, from: &str, to: char| {
+        let mut out = String::with_capacity(tree.len());
+        for (i, part) in tree.split(from).enumerate() {
+            out.push_str(if i == 0 { part } else { part.split_once(to).map_or("", |(_, rest)| rest) });
+        }
+        out
+    };
+    without(&without(tree, "Span { ", '}'), "{ at: ", ',')
 }
 
 #[cfg(test)]

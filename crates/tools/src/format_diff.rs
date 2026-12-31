@@ -219,6 +219,7 @@ fn differences(source: &str, theirs: &str, ours: &str) -> Vec<(Option<&'static s
             let kinds = |n: usize| before.get(n).and_then(|p| p.kind);
             let odd = |p: Option<Tok>| matches!(p, Some(Tok::Error | Tok::P(P::Hash) | Tok::Discard));
             let prefix = |n: usize| was(n, &["-", "&", "*", "!", "~", "?"]);
+            let value = |n: usize| matches!(kinds(n), Some(Tok::Kw(Kw::True | Kw::False | Kw::None)));
             let starts_line = before.first().is_some_and(|p| p.starts_line());
             let why = if b[line..=i].iter().any(Piece::stops) {
                 Some(COMMENT)
@@ -230,7 +231,7 @@ fn differences(source: &str, theirs: &str, ours: &str) -> Vec<(Option<&'static s
                 Some("the type of a pattern (#912)")
             } else if was(0, &["int", "float"]) || was(1, &["int", "float"]) {
                 Some("int and float are names")
-            } else if matches!(kinds(1), Some(Tok::Kw(Kw::True | Kw::False | Kw::None))) && prefix(0) {
+            } else if value(1) && prefix(0) || value(0) && y.is(&["["]) {
                 Some("true, false and none are values")
             } else if starts_line && prefix(0) {
                 Some("a line that starts with an operator")
