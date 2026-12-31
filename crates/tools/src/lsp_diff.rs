@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader};
 
 use encantis_core::diag::{Diagnostic, Severity};
 use encantis_core::span::{LineIndex, Span};
-use encantis_core::syntax::ast::{DeclKind, ImportKind};
+use encantis_core::syntax::ast::{DeclKind, ImportKind, StmtKind};
 use encantis_core::syntax::lexer::{lex, lex_noting, Tok};
 use encantis_core::syntax::walk::Part;
 use encantis_core::syntax::{parse, read};
@@ -414,6 +414,15 @@ impl Answers<'_> {
                     }
                     DeclKind::Export { item, .. } if matches!(item.kind, DeclKind::Global { .. }) => {
                         (decl.span, "the name of an exported global")
+                    }
+                    _ => return,
+                },
+                // (the variables of a pattern are told with their types)
+                Part::Stmt(stmt) => match &stmt.kind {
+                    StmtKind::Let { value: Some(value), .. }
+                        if words(ast.expr(*value).span.text(self.text)).iter().any(|word| alone.contains(word.as_bytes())) =>
+                    {
+                        (stmt.span, UNNAMED)
                     }
                     _ => return,
                 },
