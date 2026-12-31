@@ -924,6 +924,9 @@ pub fn ffi_files(name: &str, header: &str, threads: bool, shared: &[Shared], che
             let what = if e.c == "ffi" { "the FFI layer's instance type" } else { "a function of the FFI layer" };
             return error(format!("the export {} has the name of {what} ({n}_{})", e.c, e.c));
         }
+        if typedefs.iter().any(|typedef| typedef.ends_with(&format!(" {n}_{};\n", e.c))) {
+            return error(format!("the export {} has the name of the C type of a brand ({n}_{})", e.c, e.c));
+        }
     }
     let declarations: Vec<String> = signatures.iter().map(|signature| format!("{upper}_FFI_API {signature};")).collect();
     let declarations = typedefs.concat() + &declarations.join("\n");
@@ -1287,6 +1290,9 @@ mod tests {
             " * the memory a pointer points to, since either may write it.\n *   m_a0x2A0x2Fb (export \"a*\\2Fb\"): a0 (i) in 0..2 (u32#3), kept by the caller\n */\n"
         ));
         assert!(files.h.contains("\ntypedef uint32_t m_Id;\nM_FFI_API uint32_t m_a0x2A0x2Fb(m_ffi* p, m_Id a0);\n"));
+        // (C has one name for a type and a function)
+        let same = ffi_files("m", &header.replace("a0x2A0x2Fb(", "Id("), true, std::slice::from_ref(&export), false);
+        assert_eq!(same.err(), Some(LibError("the export Id has the name of the C type of a brand (m_Id)".to_string())));
 
         let wasm2c = Wasm2c { bin: "".into(), version: "".into(), runtime: Vec::new() };
         let readme = |export: &Shared| {
