@@ -5,7 +5,8 @@
 //
 // An answer has the syntax error, or the errors with their places, and for a
 // program with none its wasm, what its tests do in a test build, and what
-// each exported function of no parameters gives. `run: false` asks for no
+// each exported function of no parameters gives, and what each does that the
+// program says the host calls (`fuzz/hostgen.rs`). `run: false` asks for no
 // running: the Rust side found that the program does not end.
 //
 // The TypeScript compiler is scaffolding, not truth (devlog/rewrite-rules.md).
@@ -38,6 +39,37 @@ const shown = (value: unknown): string => {
   return new BigUint64Array(new Float64Array([n]).buffer)[0].toString(16)
 }
 
+// The calls that the comments of a program say the host makes, each on an
+// instance of its own: what each gives and the memory it leaves, or `trap`
+// (`execute::host` in Rust, whose words these are).
+const hostCalls = (source: string, module: WebAssembly.Module): [string, string][] => {
+  const calls: [string, string][] = []
+  for (const line of source.split('\n')) {
+    const [, call, name, list] = /^\/\/ host: (([^(]+)\((.*)\))$/.exec(line) ?? []
+    if (!call) continue
+    const instance = new WebAssembly.Instance(module, {})
+    const f = instance.exports[name] as ((...args: unknown[]) => unknown) | undefined
+    const args = list.split(', ').filter(Boolean).map((arg) => (arg.endsWith('n') ? BigInt(arg.slice(0, -1)) : Number(arg)))
+    if (typeof f !== 'function' || f.length !== args.length) continue
+    try {
+      const gave = f(...args)
+      const memory = instance.exports.memory as WebAssembly.Memory | undefined
+      let left = 0
+      if (memory) {
+        left = 0x811c9dc5
+        const size = Math.min(memory.buffer.byteLength, 65536)
+        if (size > 32768) for (const word of new Uint32Array(memory.buffer, 32768, (size - 32768) / 4)) left = Math.imul(left ^ word, 0x01000193)
+      }
+      calls.push([call, `${gave === undefined ? '' : shown(gave)}; ${(left >>> 0).toString(16)}`])
+    } catch (e) {
+      // (an argument of another type: the function was made smaller)
+      if (e instanceof TypeError) continue
+      calls.push([call, 'trap'])
+    }
+  }
+  return calls
+}
+
 async function answer(ask: Ask): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = { id: ask.id }
   const source = ask.content
@@ -55,7 +87,8 @@ async function answer(ask: Ask): Promise<Record<string, unknown>> {
       // (a module that has no test is checked the same without them)
       const plain = hasTests ? typecheck(parsed.module as never, { includeTests: false }) : check
       if (plain.errors.length > 0) throw new Error(`without its tests: ${plain.errors[0].message}`)
-      const wat = moduleToWat(parsed.module as never, plain)
+      const checkHost = source.split('\n').includes('// host: --check-host')
+      const wat = moduleToWat(parsed.module as never, plain, { checkHost })
       if (ask.wat) out.wat = wat
       bytes = await wasmOfWat(wat, 'fuzz.wat')
       out.wasm = Buffer.from(bytes).toString('hex')
@@ -78,7 +111,7 @@ async function answer(ask: Ask): Promise<Record<string, unknown>> {
           calls.push([name, 'trap'])
         }
       }
-      out.calls = calls
+      out.calls = [...calls, ...hostCalls(source, module)]
     } catch (e) {
       out.callsFailed = first(e)
     }

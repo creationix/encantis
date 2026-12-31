@@ -11,6 +11,7 @@
 
 pub mod edgegen;
 pub mod gen;
+pub mod hostgen;
 pub mod memgen;
 pub mod mutate;
 pub mod oncegen;
@@ -253,17 +254,18 @@ fn line_shape(source: &str, line: u32) -> String {
 /// is built here where some of the indexes and ranges that the program
 /// tests, and that are proven here, are tested all the same. (So nothing
 /// else differs: it is the same module, byte for byte, or the one with
-/// slices read whole, `Options::whole_slices`.)
+/// more in it than is needed, `Options::as_released`.)
 fn but_for_tests(source: &str, wasm: &str) -> bool {
     encantis_cli::with_stack(|| {
-        let proven = compile(source, Options::default()).untested;
+        let options = hostgen::options(source);
+        let proven = compile(source, options).untested;
         // (all of them where there are too many to try each choice)
         let choices = if proven.len() > 7 { 1..2 } else { 1..1 << proven.len() };
         choices.into_iter().any(|choice: u32| {
             let all = proven.len() > 7;
             let tested: Vec<u32> = proven.iter().enumerate().filter(|(i, _)| all || choice >> i & 1 == 1).map(|(_, &at)| at).collect();
-            [false, true].into_iter().any(|whole_slices| {
-                let module = compile_testing(source, Options { whole_slices, ..Options::default() }, &tested).module;
+            [false, true].into_iter().any(|as_released| {
+                let module = compile_testing(source, Options { as_released, ..options }, &tested).module;
                 module.is_some_and(|module| hex(&emit(&module)) == wasm)
             })
         })
@@ -882,14 +884,15 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         let other_results = ran.starts_with("the exports give other");
         // A part of a slice that nothing takes is not loaded, and none of a
         // view is computed (a decision): the other compiler loads the
-        // length and drops it (issue 952). The rest of the module is
-        // compared with it as it writes them
-        let whole = compile(source, Options { whole_slices: true, ..Options::default() }).module.map(|module| hex(&emit(&module)));
-        if whole.is_some() && whole != ours.wasm && !other_results {
-            if whole == theirs.wasm {
-                return Verdict::Skip("on purpose: a part of a slice that nothing takes is not loaded (#952)");
+        // length and drops it (issue 952). And a slice from the host has one
+        // check (issue 946). The rest of the module is compared with it as
+        // it writes them
+        let more = compile(source, Options { as_released: true, ..hostgen::options(source) }).module.map(|module| hex(&emit(&module)));
+        if more.is_some() && more != ours.wasm && !other_results {
+            if more == theirs.wasm {
+                return Verdict::Skip("on purpose: less is loaded of a slice (#952), or it has one check where it comes in (#946)");
             }
-            return compare(source, &Answer { wasm: whole, ..ours.clone() }, theirs);
+            return compare(source, &Answer { wasm: more, ..ours.clone() }, theirs);
         }
         let (a, b) = (printed(ours.wasm.as_deref()), printed(theirs.wasm.as_deref()));
         if counts_bool(source) && !other_results {
@@ -1075,11 +1078,13 @@ pub struct Mix {
     pub sets: u32,
     /// Of memory (`memgen`)
     pub memory: u32,
+    /// And of all of them, those whose functions the host calls (`hostgen`)
+    pub host: u32,
 }
 
 impl Default for Mix {
     fn default() -> Mix {
-        Mix { mutants: 25, proofs: 0, paths: 0, once: 0, sets: 0, memory: 30 }
+        Mix { mutants: 25, proofs: 0, paths: 0, once: 0, sets: 0, memory: 30, host: 20 }
     }
 }
 
@@ -1123,6 +1128,14 @@ pub fn program(seed: u64, index: u64, mix: Mix, cases: &[String]) -> (String, St
     } else {
         (gen::program(&mut rng), "")
     };
+    if mix.host > 0 && rng.chance(mix.host) {
+        // (a program that the compiler does not end well on is found where
+        // it is compared)
+        let called = std::panic::AssertUnwindSafe(|| encantis_cli::with_stack(|| hostgen::called(&source, &mut rng)));
+        if let Ok(called) = std::panic::catch_unwind(called) {
+            return (called, format!("seed {seed} program {index}{of}, called by the host"));
+        }
+    }
     (source, format!("seed {seed} program {index}{of}"))
 }
 

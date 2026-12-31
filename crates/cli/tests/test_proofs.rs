@@ -23,7 +23,7 @@ fn run_lowered(source: &str, change: impl Fn(&mut Program), written: impl Fn(&mu
     assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
     change(&mut checked.program);
     claims::claim(&mut checked.program);
-    let mut module = lower(&checked.program, &Build { tests: true, proofs: true, whole_slices: false }).expect("a module");
+    let mut module = lower(&checked.program, &Build { tests: true, proofs: true, ..Build::default() }).expect("a module");
     written(&mut module);
     let bytes = emit(&module);
     encantis_cli::validate(&bytes).expect("a valid module");

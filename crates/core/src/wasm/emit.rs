@@ -311,6 +311,7 @@ fn write<'a>(w: &mut Writer<'_, 'a>, instr: &'a Instr) {
             write(w, cond);
             w.out.instruction(&I::BrIf(depth(w.labels, label)));
         }
+        Instr::MemorySize => drop(w.out.instruction(&I::MemorySize(0))),
         Instr::Return => drop(w.out.instruction(&I::Return)),
         Instr::Unreachable => drop(w.out.instruction(&I::Unreachable)),
     }

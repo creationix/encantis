@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 
 use encantis_core::lower::{ASSERT_FAIL, CLAIM_FALSE};
 
+use crate::fuzz::hostgen;
 use crate::fuzz::rng::Rng;
 
 /// What a call of an export may use before it is taken not to end.
@@ -116,6 +117,60 @@ pub fn run(bytes: &[u8], which: Which) -> Result<Ran, String> {
         }
     }
     Ok(ran)
+}
+
+/// Calls a module's exports as the comments of its program say that the
+/// host does (`fuzz::hostgen`), each on an instance of its own: what each
+/// gives, with the memory it leaves, or `trap`.
+pub fn host(bytes: &[u8], source: &str) -> Result<Ran, String> {
+    use wasmtime::{Module, Store, Val, ValType};
+    let mut ran = Ran::default();
+    let mut calls = hostgen::calls(source).peekable();
+    if calls.peek().is_none() {
+        return Ok(ran);
+    }
+    let module = Module::new(engine(), bytes).map_err(|e| format!("the engine refuses the module: {e}"))?;
+    let linker = linker()?;
+    for (call, name, args) in calls {
+        let mut store: Store<Said> = Store::new(engine(), None);
+        store.set_fuel(FUEL).map_err(|e| e.to_string())?;
+        let instance = linker.instantiate(&mut store, &module).map_err(|e| format!("cannot instantiate: {e}"))?;
+        // (a program that was made smaller may have lost the function, or
+        // a parameter of it)
+        let Some(func) = instance.get_func(&mut store, name) else { continue };
+        let ty = func.ty(&store);
+        let given = ty.params().zip(&args).map(|(ty, arg)| match (ty, arg.strip_suffix('n')) {
+            (ValType::I64, Some(n)) => n.parse::<u64>().ok().map(|n| Val::I64(n as i64)),
+            (ValType::I32, None) => arg.parse::<u32>().ok().map(|n| Val::I32(n as i32)),
+            (ValType::F32, None) => arg.parse::<f32>().ok().map(|n| Val::F32(n.to_bits())),
+            (ValType::F64, None) => arg.parse::<f64>().ok().map(|n| Val::F64(n.to_bits())),
+            _ => None,
+        });
+        let Some(given) = given.collect::<Option<Vec<Val>>>().filter(|_| ty.params().len() == args.len()) else { continue };
+        let mut results = vec![Val::I32(0); ty.results().len()];
+        let gave = match func.call(&mut store, &given, &mut results) {
+            Ok(()) => {
+                let each: Vec<String> = results.iter().map(|value| shown(Some(value))).collect();
+                let left = instance.get_memory(&mut store, "memory").map_or(0, |memory| free_memory(memory.data(&store)));
+                format!("{}; {left:x}", each.join(","))
+            }
+            Err(trap) => {
+                let said = format!("{trap:#}");
+                ran.endless |= said.contains("fuel") || said.contains("call stack exhausted");
+                "trap".into()
+            }
+        };
+        ran.calls.push((call.to_string(), gave));
+    }
+    Ok(ran)
+}
+
+/// What is in the first page of a memory past where a program has its data
+/// (which two compilers may lay out in another order), as one number.
+fn free_memory(bytes: &[u8]) -> u32 {
+    let free = bytes.get(hostgen::FREE as usize..65536).unwrap_or_default();
+    let words = free.as_chunks::<4>().0.iter().map(|&word| u32::from_le_bytes(word));
+    words.fold(0x811c_9dc5, |sum, word| (sum ^ word).wrapping_mul(0x0100_0193))
 }
 
 /// A register of an argument that is made up for a function.

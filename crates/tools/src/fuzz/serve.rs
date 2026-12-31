@@ -15,7 +15,8 @@ use encantis_core::wasm::emit::emit;
 use encantis_core::{compile, Options};
 use serde_json::{json, Value};
 
-use crate::execute::{run, Which};
+use super::hostgen;
+use crate::execute::{host, run, Which};
 use crate::proofs;
 
 pub(super) fn hex(bytes: &[u8]) -> String {
@@ -31,7 +32,8 @@ pub fn answer(source: &str, run_it: bool, with_wat: bool) -> Value {
         return Value::Object(out);
     }
     out.insert("parse".into(), Value::Null);
-    let compiled = compile(source, Options { tests: true, ..Options::default() });
+    let options = hostgen::options(source);
+    let compiled = compile(source, Options { tests: true, ..options });
     let index = LineIndex::new(source);
     let place = |d: &encantis_core::diag::Diagnostic| {
         let (line, col) = index.line_col(source, d.span.start);
@@ -46,7 +48,7 @@ pub fn answer(source: &str, run_it: bool, with_wat: bool) -> Value {
         return Value::Object(out);
     }
     // The module as `ents wasm` builds it, without its tests
-    let plain = compile(source, Options { tests: false, ..Options::default() });
+    let plain = compile(source, options);
     let Some(module) = &plain.module else {
         let why =
             plain.diagnostics.iter().find(|d| d.severity != Severity::Warning).map_or("no module and no error", |d| d.message.as_str());
@@ -67,8 +69,15 @@ pub fn answer(source: &str, run_it: bool, with_wat: bool) -> Value {
     }
     let mut endless = false;
     match run(&bytes, Which::Exports) {
-        Ok(ran) => {
+        Ok(mut ran) => {
             endless |= ran.endless;
+            match host(&bytes, source) {
+                Ok(host) => {
+                    endless |= host.endless;
+                    ran.calls.extend(host.calls);
+                }
+                Err(e) => drop(out.insert("callsFailed".into(), json!(e))),
+            }
             out.insert("calls".into(), json!(ran.calls));
         }
         Err(e) => {

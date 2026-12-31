@@ -1329,10 +1329,8 @@ impl<'a> Checker<'a> {
             }
             let result = self.result_type(&f.sig, &params);
             self.signature = None;
-            // An exported function is given its addresses by the host,
-            // which may give any number: they are checked where it is entered
-            if export.is_some() && params.iter().any(|&param| self.types().holds_address(param)) {
-                self.unsupported(decl.span, "the host contract: an exported function that takes an address");
+            if export.is_some() {
+                self.many_pointer_params(&f.sig, &params);
             }
             let several = self.several_results(&f.sig);
             let written: Vec<String> = f
@@ -2549,6 +2547,21 @@ impl<'a> Checker<'a> {
         match sig.result.map(|ty| &self.ast.ty(ty).kind) {
             Some(TypeKind::Composite(fields)) if fields.iter().all(|f| f.name.is_some()) => fields.iter().collect(),
             _ => Vec::new(),
+        }
+    }
+
+    /// An exported function that takes a `[*]T` is given an address by the
+    /// host and no length, which nothing can check (reference 7.2).
+    fn many_pointer_params(&mut self, sig: &ast::FuncSig, params: &[TyId]) {
+        for (param, &ty) in sig.params.iter().zip(params) {
+            let ParamKind::Value { name: Some(name), .. } = &param.kind else { continue };
+            if let super::types::TyKind::Many { mutable, to } = *self.types().held(ty) {
+                let (name, of, writes) = (&name.text, self.show(to), if mutable { "mut " } else { "" });
+                self.warn(
+                    param.span.start,
+                    format!("exported function parameter '{name}' uses [*] many-pointer — consider []{writes}{of} slice for a safe API"),
+                );
+            }
         }
     }
 
