@@ -3723,7 +3723,7 @@ impl<'a> Checker<'a> {
         self.loop_starts(Again::Count(iter));
         let said = self.diagnostics.len();
         let count = self.infer(iter);
-        let count = self.read_through(count);
+        let count = self.decided(count);
         // (what was refused here, and not where it was declared)
         let told = self.diagnostics.len() != said;
         // (a literal is shown as written)

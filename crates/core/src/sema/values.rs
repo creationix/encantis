@@ -1155,7 +1155,7 @@ impl<'a> Checker<'a> {
     /// `value.name`: a field of a struct, or what an array has.
     #[inline(never)]
     pub fn field(&mut self, value: Expr, name: &ast::Name, span: Span) -> Expr {
-        let value = self.read_through(value);
+        let value = self.decided(value);
         if value.is_error() {
             return Expr::error(span);
         }
@@ -1290,7 +1290,7 @@ impl<'a> Checker<'a> {
     /// `value.0`: a part of a tuple or a struct, by its position.
     #[inline(never)]
     pub fn tuple_index(&mut self, value: Expr, index: &ast::Name, span: Span) -> Expr {
-        let mut value = self.read_through(value);
+        let mut value = self.decided(value);
         if value.is_error() {
             return Expr::error(span);
         }
@@ -1433,7 +1433,7 @@ impl<'a> Checker<'a> {
     /// `value[k]`: an element of an array held by value, by a constant.
     #[inline(never)]
     pub fn index(&mut self, value: Expr, index: ExprId, span: Span) -> Expr {
-        let value = self.read_through(value);
+        let value = self.decided(value);
         if value.is_error() {
             self.infer(index);
             return Expr::error(span);
@@ -2478,7 +2478,7 @@ impl<'a> Checker<'a> {
         // its members and the type has no name: its fields are still held
         // to the names a layout gives them, part by part
         let first = members[0].0;
-        if members.iter().all(|&(ty, _)| !types.untyped(ty) && types.same(ty, first)) {
+        if members.iter().all(|&(ty, _)| !types.undecided(ty) && types.same(ty, first)) {
             let named = matches!(types.written(first), TyKind::Named { .. });
             let in_place = members.iter().any(|&(_, site)| site.is_some_and(Self::open));
             if named || !in_place || !self.is_compound(first) {
@@ -2587,7 +2587,7 @@ impl<'a> Checker<'a> {
             return Err(());
         }
         // (a literal of no type yet takes its type from the others)
-        if !members.iter().all(|&(ty, _)| types.untyped(ty)) {
+        if !members.iter().all(|&(ty, _)| types.undecided(ty)) {
             open.iter().flatten().flatten().for_each(|open| self.joins(open));
         }
         let types = self.types();
@@ -2667,7 +2667,7 @@ impl<'a> Checker<'a> {
     fn agree_fields(&mut self, members: &[Member], mut shapes: Vec<Fields>, set: Set, layout: Option<TyId>) -> Result<TyId, ()> {
         let literals: Vec<Option<bool>> = members.iter().map(|&(_, site)| self.tuple_literals(site)).collect();
         let by_name: Vec<bool> = literals.iter().map(|l| *l == Some(true)).collect();
-        let concrete: Vec<bool> = members.iter().map(|&(ty, _)| !self.types().untyped(ty)).collect();
+        let concrete: Vec<bool> = members.iter().map(|&(ty, _)| !self.types().undecided(ty)).collect();
         let written: Option<Fields> = layout.and_then(|ty| self.types().fields(ty).cloned());
         let has_names = |fields: &[Field]| fields.iter().any(|f| f.name.is_some());
         let written_struct = written.as_ref().filter(|fields| has_names(fields));
@@ -2812,7 +2812,7 @@ impl<'a> Checker<'a> {
         // set is written as the argument: each is laid out there, and is
         // what an error names)
         let types = self.types();
-        let untyped = |member: &Expr| matches!(member.ty, Ty::Is(ty) if types.holds_unlaid(ty) && types.untyped(ty));
+        let untyped = |member: &Expr| matches!(member.ty, Ty::Is(ty) if types.holds_unlaid(ty) && types.undecided(ty));
         let open = layout.is_some_and(|ty| types.holds_address(ty)) && written.iter().any(untyped);
         if alone.is_some() && !open {
             return alone;
@@ -2864,7 +2864,7 @@ impl<'a> Checker<'a> {
                 // (branches of one type agree by themselves, and meet the
                 // place after; where the place decides, what a branch lays
                 // out waits, as a member of a set does)
-                let untyped = members.iter().any(|member| matches!(member.ty, Ty::Is(ty) if self.types().untyped(ty)));
+                let untyped = members.iter().any(|member| matches!(member.ty, Ty::Is(ty) if self.types().undecided(ty)));
                 let alone = !untyped && members.windows(2).all(|pair| pair[0].ty == pair[1].ty);
                 for open in members.iter().flat_map(|member| self.open_literals(member)).flatten().collect::<Vec<_>>() {
                     self.joins(&open);

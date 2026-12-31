@@ -255,7 +255,7 @@ impl<'a> Checker<'a> {
     /// `value.*` (`deref`).
     #[inline(never)]
     fn deref_of(&mut self, value: Expr, operand: ExprId, span: Span) -> Expr {
-        let value = self.read_through(value);
+        let value = self.decided(value);
         if value.is_error() {
             return Expr::error(span);
         }
@@ -412,7 +412,7 @@ impl<'a> Checker<'a> {
                     let (text, shown) = (ast.expr(operand).span.text(self.source), self.show_ty(&literal.ty));
                     self.error(span.start, format!("'{text}' is already a pointer (*{shown}): drop the &"));
                     let address = self.infer(operand);
-                    self.read_through(address);
+                    self.decided(address);
                     return Expr::error(span);
                 }
             }
@@ -1875,7 +1875,7 @@ impl<'a> Checker<'a> {
         // (with no type given it is laid out where its function ends. One
         // of no type yet, by itself or through an address it holds, takes
         // the type it has by default here, and has its turn here)
-        if self.types().untyped(ty) {
+        if self.types().undecided(ty) {
             if self.in_fresh.insert(id) {
                 self.fresh.push(id);
             }
@@ -1891,7 +1891,7 @@ impl<'a> Checker<'a> {
 
     /// A value that something reads through: the address of a literal has
     /// met no type, and none comes, so the literal has its default type.
-    pub(super) fn read_through(&mut self, value: Expr) -> Expr {
+    pub(super) fn decided(&mut self, value: Expr) -> Expr {
         match value.ty {
             Ty::Is(ty) if self.types().is_unlaid(ty) => self.defaulted(value, Taken::Nothing),
             _ => value,
@@ -2082,7 +2082,7 @@ impl<'a> Checker<'a> {
         if own == want {
             let ranged = self.default_of(open_ty);
             self.laid_ranged = (self.types().base(ranged) != ranged).then_some(ranged);
-            if self.read_untyped(id) {
+            if self.read_undecided(id) {
                 self.by_default.insert(id);
             }
         }
@@ -2200,7 +2200,7 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Data(id) if self.types().is_unlaid(have) => {
                 let id = *id;
-                let waits = waits.unwrap_or(!self.types().untyped(want));
+                let waits = waits.unwrap_or(!self.types().undecided(want));
                 let (own, agreed) = (self.default_of(have), self.default_of(want));
                 if waits && !self.same_layout(own, agreed) {
                     self.wait(id);
@@ -2524,7 +2524,7 @@ impl<'a> Checker<'a> {
                 let mut named = Vec::new();
                 self.program.data[id.0 as usize].bytes.named(&mut named);
                 let with_it = self.by_default.contains(&id);
-                named.retain(|&inner| (with_it && self.read_untyped(inner)) != ready);
+                named.retain(|&inner| (with_it && self.read_undecided(inner)) != ready);
                 if ready {
                     left.remove(&id);
                     self.takes_turn(id);
@@ -2540,9 +2540,9 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether a literal was of no type yet where it was read.
-    fn read_untyped(&self, id: DataId) -> bool {
+    fn read_undecided(&self, id: DataId) -> bool {
         self.open_literals.get(&id).is_some_and(|open| match open.value.ty {
-            Ty::Is(ty) => self.types().untyped(ty),
+            Ty::Is(ty) => self.types().undecided(ty),
             Ty::Lit(_) => true,
         })
     }
@@ -2586,7 +2586,7 @@ impl<'a> Checker<'a> {
         if self.agreeing_behind {
             return;
         }
-        if !self.read_untyped(open.id) {
+        if !self.read_undecided(open.id) {
             return;
         }
         self.wait(open.id);
@@ -2599,16 +2599,16 @@ impl<'a> Checker<'a> {
 
     /// Whether a value is, or holds, a set that decides what the literals
     /// in it are: they are of no type yet, or not of one type.
-    pub(super) fn decides(&self, value: &Expr) -> bool {
+    pub(super) fn set_decides(&self, value: &Expr) -> bool {
         let of_one_type = |open: &[Rc<Open>]| open.windows(2).all(|pair| pair[0].value.ty == pair[1].value.ty);
         match (&value.kind, self.open_literals(value)) {
             (ExprKind::Data(_), _) => false,
-            (_, Some(open)) => open.iter().any(|open| self.read_untyped(open.id)) || !of_one_type(&open),
+            (_, Some(open)) => open.iter().any(|open| self.read_undecided(open.id)) || !of_one_type(&open),
             (ExprKind::Tuple { parts, literal: Some(_), .. }, None) => {
                 let open: Vec<_> = parts.iter().filter_map(|part| self.open_literals(part)).flatten().collect();
-                parts.iter().any(|part| self.decides(part)) || (self.types().is_array(value.ty()) && !of_one_type(&open))
+                parts.iter().any(|part| self.set_decides(part)) || (self.types().is_array(value.ty()) && !of_one_type(&open))
             }
-            (ExprKind::Repeat(of, _) | ExprKind::Part { of, .. }, None) => self.decides(of),
+            (ExprKind::Repeat(of, _) | ExprKind::Part { of, .. }, None) => self.set_decides(of),
             _ => false,
         }
     }
@@ -3721,7 +3721,7 @@ impl<'a> Checker<'a> {
         // (what a range is of may be a range, as deep as ranges go: the
         // work on it is a function of its own)
         let value = self.infer(of);
-        let value = self.read_through(value);
+        let value = self.decided(value);
         self.range_of(value, from, to, span)
     }
 
@@ -3951,7 +3951,7 @@ impl<'a> Checker<'a> {
     /// nothing proves would read: `??` checks it, and anything else
     /// refuses it.
     pub fn indexed(&mut self, value: Expr, index: ExprId, span: Span) -> Result<Indexed, Expr> {
-        let value = self.read_through(value);
+        let value = self.decided(value);
         let ty = value.ty();
         let types = self.types();
         let (elem, len, shown_of) = match *types.kind(ty) {
@@ -4509,7 +4509,7 @@ impl<'a> Checker<'a> {
             },
             false => (a, b),
         };
-        let (a, b) = (self.read_through(a), self.read_through(b));
+        let (a, b) = (self.decided(a), self.decided(b));
         if a.is_error() || b.is_error() {
             return Ok(Expr::error(span));
         }

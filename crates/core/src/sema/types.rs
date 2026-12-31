@@ -674,7 +674,7 @@ impl Types {
 
     /// Whether a number of no type yet is among its parts, also behind the
     /// address of a literal.
-    pub fn untyped(&self, ty: TyId) -> bool {
+    pub fn undecided(&self, ty: TyId) -> bool {
         self.facts[ty.0 as usize].literal
     }
 

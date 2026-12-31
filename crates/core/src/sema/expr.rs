@@ -2875,7 +2875,7 @@ impl<'a> Checker<'a> {
                 }
                 // (what a set lays out waits for its function's end, as a
                 // member of a set does, though it meets the parameter)
-                let set = self.decides(&receiver) as u32;
+                let set = self.set_decides(&receiver) as u32;
                 self.agreeing += set;
                 // (each branch of an `if` that is an address is held to it)
                 let branches = matches!(receiver.kind, ExprKind::If { .. }) && self.types().is_pointer(param);
