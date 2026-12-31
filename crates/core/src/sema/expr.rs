@@ -967,6 +967,11 @@ impl<'a> Checker<'a> {
                 if to == ty {
                     return value;
                 }
+                // (what is refused has no parts, and is of a type all the same)
+                if value.refused() {
+                    value.ty = is(to);
+                    return value;
+                }
                 // (each literal in it says which type to write, as one alone does)
                 let around = (std::mem::replace(&mut self.taking, taken), std::mem::replace(&mut self.no_place, true));
                 let followed = self.follow(value, to, "");
@@ -1827,16 +1832,13 @@ impl<'a> Checker<'a> {
             }
             shown.push(ty);
         }
-        if matches!(op, BinOp::And | BinOp::Or) {
-            return Expr { kind: ExprKind::Error, ty: is(TyId::BOOL), span };
-        }
-        if let ([left, right], false, Some(name)) = (shown.as_slice(), refused, name) {
+        if let ([left, right], false, Some(name), false) = (shown.as_slice(), refused, name, matches!(op, BinOp::And | BinOp::Or)) {
             self.error(
                 span.start,
                 format!("'{text}' cannot be applied to {left} and {right}: '{name}' is a function, which has no run-time value yet"),
             );
         }
-        Expr::error(span)
+        refused_operator(op, span)
     }
 
     #[inline(never)]
@@ -2335,6 +2337,14 @@ impl<'a> Checker<'a> {
     }
 
     fn binary_of(&mut self, op: BinOp, a: Expr, b: Expr, span: Span) -> Expr {
+        let value = self.binary_operator(op, a, b, span);
+        if value.is_error() {
+            return refused_operator(op, span);
+        }
+        value
+    }
+
+    fn binary_operator(&mut self, op: BinOp, a: Expr, b: Expr, span: Span) -> Expr {
         if matches!(op, BinOp::And | BinOp::Or) {
             // Each operand is a bool, which is said of each that is not;
             // the whole is one whatever they are
@@ -2349,7 +2359,7 @@ impl<'a> Checker<'a> {
                 }
             }
             if refused {
-                return Expr { kind: ExprKind::Error, ty: is(TyId::BOOL), span };
+                return Expr::error(span);
             }
             let kind = if op == BinOp::And { ExprKind::And(Box::new(a), Box::new(b)) } else { ExprKind::Or(Box::new(a), Box::new(b)) };
             return Expr { kind, ty: is(TyId::BOOL), span };
@@ -2371,7 +2381,7 @@ impl<'a> Checker<'a> {
         if has(&|ty| self.types().signature(ty).is_some()) && !has(&|ty| self.types().is_address(ty)) {
             let (left, right) = (self.show_ty(&a.ty), self.show_ty(&b.ty));
             self.error(span.start, format!("'{}' cannot be applied to {left} and {right}", op.text()));
-            return if op.is_comparison() { Expr { kind: ExprKind::Error, ty: is(TyId::BOOL), span } } else { Expr::error(span) };
+            return Expr::error(span);
         }
         match op {
             BinOp::And | BinOp::Or => unreachable!("taken above"),
@@ -2401,7 +2411,7 @@ impl<'a> Checker<'a> {
             let hint =
                 if one_enum && matches!(op, BinOp::Eq | BinOp::Ne) { ": an enum with a payload is compared with if let" } else { "" };
             self.error(span.start, format!("'{text}' cannot be applied to {left} and {right}{hint}"));
-            return if comparison { Expr { kind: ExprKind::Error, ty: is(TyId::BOOL), span } } else { Expr::error(span) };
+            return Expr::error(span);
         }
         // A struct, a tuple or an array has no operators (what is written
         // with a plain pointer says more)
@@ -2423,15 +2433,13 @@ impl<'a> Checker<'a> {
             self.fold(&mut value);
             return value;
         }
-        // A comparison is a bool whatever it compares: refused, it is one still
-        let refused = |span: Span| if comparison { Expr { kind: ExprKind::Error, ty: is(TyId::BOOL), span } } else { Expr::error(span) };
         // What an operand may be
         for side in [&a, &b] {
             if let Ty::Is(ty) = &side.ty {
                 if *ty == TyId::UNIT {
                     let (left, right) = (self.show_ty(&a.ty), self.show_ty(&b.ty));
                     self.error(span.start, format!("'{text}' cannot be applied to {left} and {right}"));
-                    return refused(span);
+                    return Expr::error(span);
                 }
                 if !self.types().is_number(*ty) && !self.types().is_bool(*ty) {
                     self.unsupported(side.span, "an operator on this type");
@@ -2441,14 +2449,14 @@ impl<'a> Checker<'a> {
         }
         if let Some(problem) = self.operand_problem(op, &a.ty).or_else(|| self.operand_problem(op, &b.ty)) {
             self.error(span.start, problem);
-            return refused(span);
+            return Expr::error(span);
         }
         // A bool agrees with a bool alone
         if self.is_bool(&a.ty) || self.is_bool(&b.ty) {
             let mut shown = [self.show_ty(&a.ty), self.show_ty(&b.ty)];
             shown.sort();
             self.error(span.start, format!("mismatched operands for '{text}': {} and {} (cast one side explicitly)", shown[0], shown[1]));
-            return refused(span);
+            return Expr::error(span);
         }
         // A literal divisor is tested for zero
         if matches!(op, BinOp::Div | BinOp::Rem) && self.zero_divisor(text, &b, None) {
@@ -2465,7 +2473,7 @@ impl<'a> Checker<'a> {
                     // Two literal types default before they are compared
                     let (a, b) = (self.defaulted(a, Taken::Nothing), self.defaulted(b, Taken::Nothing));
                     if a.is_error() || b.is_error() {
-                        return refused(span);
+                        return Expr::error(span);
                     }
                     return Expr { kind: ExprKind::Compare(op, Box::new(a), Box::new(b)), ty: is(TyId::BOOL), span };
                 }
@@ -2493,14 +2501,14 @@ impl<'a> Checker<'a> {
                         self.error(int.span.start, message);
                         // The float's type is what the operator computes in
                         // all the same: the next operand is held to it
-                        return if comparison { refused(span) } else { Expr { kind: ExprKind::AtFloat, ty: is(float), span } };
+                        return if comparison { Expr::error(span) } else { Expr { kind: ExprKind::AtFloat, ty: is(float), span } };
                     }
                     let mut shown = [self.show(ta), self.show(tb)];
                     shown.sort();
                     let fix =
                         self.untyped_let(&a, bb).or_else(|| self.untyped_let(&b, ba)).unwrap_or("write a cast, as in x as T".to_string());
                     self.error(span.start, format!("mismatched operands for '{text}': {} and {} ({fix})", shown[0], shown[1]));
-                    return refused(span);
+                    return Expr::error(span);
                 };
                 let operands = (self.operand(&a), self.operand(&b));
                 let (a, b) = (self.agreed(a, ty), self.agreed(b, ty));
@@ -2521,7 +2529,7 @@ impl<'a> Checker<'a> {
                     );
                     // (said at the integer, whichever side it is written on)
                     self.error(other.span.start, message);
-                    return if comparison { refused(span) } else { Expr::error(span) };
+                    return Expr::error(span);
                 }
                 // A literal that is no value of the type is refused, and
                 // the operator computes in the type all the same
@@ -3207,9 +3215,11 @@ impl<'a> Checker<'a> {
             },
             Some(Symbol::Def(_)) => self.call_of_value(name, args, span),
             None if is_primitive(&name.text) => {
+                // (a primitive that is no type yet converts nothing)
+                let how = self.conversion_to(Types::primitive(&name.text).unwrap_or(TyId::ERROR), args);
                 self.error(
                     span.start,
-                    format!("{0} is a primitive type, which has no constructor: to convert a value write x to {0}", name.text),
+                    format!("{0} is a primitive type, which has no constructor: to convert a value write x {how} {0}", name.text),
                 );
                 Expr::error(span)
             }
@@ -3966,7 +3976,8 @@ impl<'a> Checker<'a> {
                 }
             }
             if members.iter().any(|m| m.is_error()) {
-                return Expr::error(span);
+                let ty = self.others_agree(members, Set::Branches, layout).unwrap_or(TyId::ERROR);
+                return Expr { kind: ExprKind::Error, ty: is(ty), span };
             }
             if inner && arrives != Arrives::Nothing {
                 // (the `if` this one is a branch of holds them to a type)
@@ -4342,6 +4353,14 @@ pub(super) fn ungrouped_span(source: &str, span: Span) -> Span {
 /// Where that is.
 pub(super) fn ungrouped(source: &str, span: Span) -> u32 {
     ungrouped_span(source, span).start
+}
+
+/// An operator that is refused. One that gives a bool gives one all the
+/// same: what is wrong with its operands says nothing of the place it is
+/// given to.
+fn refused_operator(op: BinOp, span: Span) -> Expr {
+    let ty = if op.is_test() { TyId::BOOL } else { TyId::ERROR };
+    Expr { kind: ExprKind::Error, ty: is(ty), span }
 }
 
 /// Whether an expression is literals and operations on them alone: nothing

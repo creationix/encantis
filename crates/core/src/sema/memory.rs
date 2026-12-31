@@ -519,14 +519,15 @@ impl<'a> Checker<'a> {
         if refused && !self.cast_precedence(operand).is_empty() {
             return Expr::error(span);
         }
+        // (what has a type whatever it is of, a cast, a test, a size, or an
+        // `if` by its other branches, is refused as the value it would be)
+        let typed = match &ast.expr(self.ungrouped(operand)).kind {
+            ast::ExprKind::Cast { .. } | ast::ExprKind::Sizeof(_) => true,
+            ast::ExprKind::Binary { op, .. } => op.is_test(),
+            ast::ExprKind::If { .. } => !value.is_error(),
+            _ => false,
+        };
         if value.is_error() {
-            // (what has a type whatever it is of, a cast, a comparison, a
-            // size, is refused as the value it would have been)
-            let typed = match &ast.expr(self.ungrouped(operand)).kind {
-                ast::ExprKind::Cast { .. } | ast::ExprKind::Sizeof(_) => true,
-                ast::ExprKind::Binary { op, .. } => op.is_comparison(),
-                _ => false,
-            };
             if typed {
                 self.error(span.start, "& requires a literal, a value in memory, or an element of an array, slice or many-pointer");
             }
@@ -627,8 +628,7 @@ impl<'a> Checker<'a> {
             }
             return cell;
         }
-        // (a cast that is refused has its type all the same, `typed` above)
-        if value.refused() && !matches!(ast.expr(self.ungrouped(operand)).kind, ast::ExprKind::Cast { .. }) {
+        if value.refused() && !typed {
             return Expr::error(span);
         }
         // A variable is held in registers, and so is a field of one
