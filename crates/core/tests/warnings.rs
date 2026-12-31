@@ -87,6 +87,18 @@ fn either_thing_it_says_to_write_ends_the_warning() {
     }
 }
 
+/// The value of a def is computed where the def is used, and stands before or
+/// after that.
+#[test]
+fn a_def_is_computed_in_another_place() {
+    let used = "export func f(a: u8) -> u32 => a * (k)\nexport func g() -> f64 => half\n";
+    let defs = "def k = 2:u8 + 3\ndef half = (2.5:f32 * 0.1) to f64\n";
+    for source in [format!("{used}{defs}"), format!("{defs}{used}")] {
+        let said = "a * (k) is computed as u8 and can wrap before it widens to u32: write (a as u32) * (k), or (a * (k)) as u8 if the wrap is meant";
+        assert_eq!(warned(&source, true), [(said.to_string(), "a * (k)\nexpo".to_string())]);
+    }
+}
+
 /// What only a test uses is used, whether or not the tests are checked.
 #[test]
 fn what_nothing_uses() {

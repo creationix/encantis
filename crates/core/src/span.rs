@@ -21,6 +21,13 @@ impl Span {
     pub fn text(self, source: &str) -> &str {
         &source[self.start as usize..self.end as usize]
     }
+
+    /// The text of this after a part of it. None where the other is no part of
+    /// it, as the value of a def is none of the name that stands for it.
+    pub fn after(self, part: Span, source: &str) -> Option<&str> {
+        let nested = self.start <= part.start && part.end <= self.end;
+        nested.then(|| Span::new(part.end, self.end).text(source))
+    }
 }
 
 /// Where each line of a text starts, to turn an offset into a line and a

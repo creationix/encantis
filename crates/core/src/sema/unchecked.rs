@@ -59,9 +59,8 @@ impl Checker<'_> {
         } else {
             (!types.widens(from, to)).then_some(Unchecked::Pointee)
         };
-        if let Some(what) = what {
-            let after = &self.source[self.ast.expr(operand).span.end as usize..span.end as usize];
-            self.takes_at_word(span.end - after.trim_start().len() as u32, what);
+        if let Some((what, at)) = what.zip(self.conversion_word(self.ast.expr(operand).span, span)) {
+            self.takes_at_word(at, what);
         }
     }
 

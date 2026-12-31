@@ -76,8 +76,14 @@ fn no_text_panics() {
         if chars.is_empty() {
             continue;
         }
-        // The source cut short, and with a part taken out or doubled
+        // The declarations the other way round, as a name may stand before
+        // its declaration; and the source cut short, and with a part taken
+        // out or doubled
         let mut texts = vec![source.clone()];
+        texts.extend(encantis_core::syntax::parse(source).ok().map(|ast| {
+            let decls = ast.decls.iter().rev().map(|decl| decl.span.text(source));
+            decls.collect::<Vec<_>>().join("\n")
+        }));
         for _ in 0..6 {
             let (a, b) = ((next() as usize) % chars.len(), (next() as usize) % chars.len());
             let (a, b) = (a.min(b), a.max(b));

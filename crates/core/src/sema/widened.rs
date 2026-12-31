@@ -61,8 +61,7 @@ impl Checker<'_> {
             let ExprKind::Convert(Conversion::Widen, value) = &e.kind else { return };
             let (&Ty::Is(to), &Ty::Is(from)) = (&e.ty, &value.ty) else { return };
             // (a cast that is written, `(a * a) as u32`, is meant)
-            let written = self.source[value.span.end as usize..e.span.end as usize].trim_start();
-            if written.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            if self.conversion_word(value.span, e.span).is_some() {
                 return;
             }
             let (from, to) = (self.types().base(from), self.types().base(to));

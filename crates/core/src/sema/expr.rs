@@ -28,6 +28,7 @@ use super::worked::{Promise, Worked};
 use crate::order::sort;
 use crate::span::Span;
 use crate::syntax::ast::{self, BinOp, ExprId, UnOp};
+use crate::syntax::lexer::lex;
 use crate::syntax::parser::is_primitive;
 
 fn is(ty: TyId) -> Ty {
@@ -2993,6 +2994,15 @@ impl<'a> Checker<'a> {
         cast
     }
 
+    /// Where the `as` or `to` stands that a cast writes after its operand.
+    /// None where it writes neither, and where the operand is not in it: a
+    /// name that stands for a def has the value of that.
+    pub(super) fn conversion_word(&self, operand: Span, cast: Span) -> Option<u32> {
+        let after = cast.after(operand, self.source)?;
+        let first = lex(after).first()?.span;
+        matches!(first.text(after), "as" | "to").then_some(operand.end + first.start)
+    }
+
     /// A value cast to a type: what a range or an address asks of the
     /// value, and the conversion (`cast_value`). `written`: the operand,
     /// the conversion and the type as the cast writes them.
@@ -3002,7 +3012,7 @@ impl<'a> Checker<'a> {
         // takes and gives the same value, which it says is in the range
         if let Some(below) = self.types().bound(to) {
             let name = Some(value.span.text(self.source)).filter(|text| text.len() <= 40 && !text.contains('\n')).map(str::to_string);
-            let (shown_from, operand_end) = (self.show(value.ty()), value.span.end);
+            let shown_from = self.show(value.ty());
             let base = self.program.types.base(to);
             // No instruction saturates to a range: the type with none, then
             // `min`, whose value has the range
@@ -3048,8 +3058,7 @@ impl<'a> Checker<'a> {
                 }
             }
             // (the check of a test build fails where `as` or `to` is written)
-            let after = &self.source[operand_end as usize..span.end as usize];
-            let at = span.end - after.trim_start().len() as u32;
+            let at = self.conversion_word(self.ast.expr(operand).span, span).unwrap_or(span.start);
             let mut cast = cast;
             cast.ty = is(to);
             return self.promised(cast, Some(below.laid()), at);
