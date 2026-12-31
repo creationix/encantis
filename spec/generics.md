@@ -5240,6 +5240,156 @@ data d = mut [0:u64; 536870912]
 array [536870912]u64 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses
 ```
 
+### Where a number decides between two ways to go on
+
+A generic's declaration is checked for all its numbers at once, so where one number would make the check go on in one way and another number in another, it takes the way on which more is known. That refuses no right program, as each such way accepts all that the other does. Here that is shown by pairs written by hand for two numbers: every line that the second module accepts, the first accepts too.
+
+A loop has a pass, or none.
+
+```ents
+func total(p: *[3]u8) -> (t: u32) {
+  t = 0
+  for i in 3 { t += p[i] }
+  for i in 3 { t += p[i] ?? 9 }
+  for i in 3 { if let x = p[i] { t += x } }
+}
+test "three passes" { assert total(&[1, 2, 3]) == 18 }
+```
+
+```ents
+func total(p: *[0]u8) -> (t: u32) {
+  t = 0
+  for i in 0 { t += p[i] }
+  for i in 0 { t += p[i] ?? 9 }
+  for i in 0 { if let x = p[i] { t += x } }
+}
+```
+
+```errors
+runtime index on *[0]u8 requires 'if let' or '??'
+```
+
+An index is proven, or it may be past the end. A fallback for one that is proven is accepted, and so is asking whether there is one.
+
+```ents
+func at(p: *[3]u8, i: u32#3) -> u32 {
+  let x = p[i] ?? 9
+  let there = &p[i] != none
+  let rest = p[i..] ?? p[..]
+  let y = p[i]
+  return x + (there as u32) + rest.len + y
+}
+test "one that is proven" { assert at(&[1, 2, 3], 1) == 7 }
+```
+
+```ents
+func at(p: *[3]u8, i: u32#4) -> u32 {
+  let x = p[i] ?? 9
+  let there = &p[i] != none
+  let rest = p[i..] ?? p[..]
+  let y = p[i]
+  return x + (there as u32) + rest.len + y
+}
+```
+
+```errors
+index type u32#4 may exceed *[3]u8 bounds (max index 3 >= 3)
+```
+
+So with what a comparison says of a length, a step on a range, and the range that two branches have together.
+
+```ents
+func below(p: *[4]u8, s: []u8) -> (t: u32) {
+  t = 0
+  if s.len > 4 { return }
+  for i in s.len { t += p[i] ?? 0 }
+  for i in s.len { t += p[i] }
+}
+func next(p: *[4]u8, i: u32#3) -> u32 => (p[i + 1] ?? 0) + p[i + 1]
+func either(c: bool, p: *[4]u8, a: u32#2, b: u32#4) -> u32 {
+  let i = if c { a } else { b }
+  return (p[i] ?? 0) + p[i]
+}
+data four = [1:u8, 2, 3, 4]
+test "each is proven" {
+  assert below(four, "abc") == 12
+  assert next(four, 2) == 8
+  assert either(false, four, 0, 3) == 8
+}
+```
+
+```ents
+func below(p: *[4]u8, s: []u8) -> (t: u32) {
+  t = 0
+  if s.len > 5 { return }
+  for i in s.len { t += p[i] ?? 0 }
+  for i in s.len { t += p[i] }
+}
+func next(p: *[4]u8, i: u32#4) -> u32 => (p[i + 1] ?? 0) + p[i + 1]
+func either(c: bool, p: *[4]u8, a: u32#2, b: u32#5) -> u32 {
+  let i = if c { a } else { b }
+  return (p[i] ?? 0) + p[i]
+}
+```
+
+```errors
+index type u32#5 may exceed *[4]u8 bounds (max index 4 >= 4)
+index type u32#5 may exceed *[4]u8 bounds (max index 4 >= 4)
+index type u32#5 may exceed *[4]u8 bounds (max index 4 >= 4)
+```
+
+Two lengths are one, or two. Where they are one, an array is one value for each row of a range, and else it is nothing that the range takes.
+
+```ents
+func rows(m: *mut [2][2]u8, v: [2]u8) { m[..] = v }
+func pick(c: bool, a: [2]u8, b: [2]u8) -> u8 {
+  let r = if c { a } else { b }
+  return r[1]
+}
+data m = mut [[0:u8, 0], [0, 0]]
+test "one length" {
+  rows(m, [1, 2])
+  assert m[1][0] == 1
+  assert pick(false, [1, 2], [3, 4]) == 4
+}
+```
+
+```ents
+func rows(m: *mut [2][3]u8, v: [2]u8) { m[..] = v }
+func pick(c: bool, a: [2]u8, b: [3]u8) -> u8 {
+  let r = if c { a } else { b }
+  return r[1]
+}
+```
+
+```errors
+cannot assign [2]u8 to [2][3]u8
+branches have different types: [2]u8 and [3]u8
+```
+
+A range fits a narrower type, or its values may lose bits there.
+
+```ents
+func small(x: u32#256) -> u8 {
+  let z = x as u8
+  let y: u8 = x
+  return if x < 256 { x } else { y + z }
+}
+test "a range of a byte" { assert small(255) == 255 }
+```
+
+```ents
+func small(x: u32#257) -> u8 {
+  let z = x as u8
+  let y: u8 = x
+  return if x < 256 { x } else { y + z }
+}
+```
+
+```errors
+cannot assign u32#257 to u8
+```
+
 ## Imported generics
 
 A block here is checked on its own, as the editor checks a file it cannot read the imports of: a generic function imported from a source module is then known by the signature the import writes. Its calls are checked against that signature with the types filled in. What its body requires of them is found out when the program is checked, which the fixtures under `packages/compiler/tests/fixtures/generics` and `loader.test.ts` do. A block with a source import is never compiled.
