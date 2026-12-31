@@ -294,26 +294,31 @@ impl<'a> Checker<'a> {
             let (_, symbol, at) = self.symbols[i];
             self.symbol_typed(at, symbol);
         }
-        let Naming { mut all, mut declared, mut types, mut values, data, mut in_instances, mut calls } = std::mem::take(&mut self.naming);
-        all.reverse();
-        sort_by_key(&mut all, |name| (name.at.start, name.label));
-        all.dedup_by_key(|name| (name.at.start, name.label));
+        let Naming { mut all, declared, mut types, mut values, data, mut in_instances, mut calls } = std::mem::take(&mut self.naming);
+        last_of_each(&mut all, |name| (name.at.start, name.label));
         // (a literal that no type is given declares the fields it names)
         let own = all.iter().filter(|name| name.label && name.thing == Thing::Declared(name.at.start));
         let own = own.map(|name| Declared { at: name.at, kind: Kind::Field });
-        declared.reverse();
-        declared.extend(own);
-        sort_by_key(&mut declared, |declared| declared.at.start);
-        declared.dedup_by_key(|declared| declared.at.start);
-        types.reverse();
-        sort_by_key(&mut types, |(at, _)| *at);
-        types.dedup_by_key(|(at, _)| *at);
+        let mut declared: Vec<Declared> = own.chain(declared).collect();
+        last_of_each(&mut declared, |declared| declared.at.start);
+        last_of_each(&mut types, |(at, _)| *at);
         sort_by_key(&mut values, |(at, _)| *at);
-        in_instances.reverse();
-        sort_by_key(&mut in_instances, |&(at, instance, _)| (at, instance));
-        in_instances.dedup_by_key(|&mut (at, instance, _)| (at, instance));
+        last_of_each(&mut in_instances, |&(at, instance, _)| (at, instance));
         sort(&mut calls);
         calls.dedup();
         Names { all, declared, types, values, data, instances: self.instance_labels(), in_instances, calls }
     }
+}
+
+/// Puts what was found in the order of its places, and keeps the last of
+/// those at one place.
+fn last_of_each<T, K: Ord>(found: &mut Vec<T>, place: impl Fn(&T) -> K) {
+    sort_by_key(found, &place);
+    found.dedup_by(|next, kept| {
+        let same = place(next) == place(kept);
+        if same {
+            std::mem::swap(next, kept);
+        }
+        same
+    });
 }
