@@ -5265,6 +5265,39 @@ index 304 out of bounds for *[4]u8, in cast(n = 4)
 index 4 out of bounds for *[4]u8, in size(T = u32)
 ```
 
+An element that a number picks of an array written out is one of those written: it takes the type of its place as one that a constant picks does, and is told as one is.
+
+```ents
+def one = 1
+func pick(comptime n: u32) -> i32 { let v: (x: i32, y: i32) = [(x: 1, y: 2), (y: 3, x: 4)][n]  return v.x * 10 + v.y }
+func small(comptime n: u32) -> u8 => [1, 2][n] + [[1, 2], [3, 4]][n][one] + [7; 4][n]
+func none_of(comptime n: u32) -> ?*u8 => [none, &7][n]
+func beside(comptime n: u32, p: *(u8, u8)) -> u8 { let v = [[&(1, 2), &(3, 4)][n], p]  return v[0].0 }
+func same(comptime n: u32, p: *(u8, u8)) -> bool => [&(1, 2), &(3, 4)][n] == p
+func x(p: *(x: i32, y: i32)) -> i32 => p.x
+func called(comptime n: u32) -> i32 => [&(1, 2), &(3, 4)][n].x()
+func first(comptime T: type, rows: []*[]T, x: T) -> T { if let r = rows[0] { return r.*[0] ?? x } else { return x } }
+func rows(comptime n: u8, x: u8) -> u8 => first(&[&"ef", &[3, n]], x)
+func branches(comptime n: u8, c: bool) -> []*[]u8 => if c { &[&"ef", &[3, n]] } else { &[&[n]] }
+test "each is the one picked" {
+  assert pick(0) == 12 && pick(1) == 43 && small(0) == 10 && small(1) == 13
+  assert none_of(0) == none && none_of(1) != none
+  assert beside(1, &(9, 9)) == 3 && !same(0, &(9, 9)) && called(1) == 3
+  assert rows(1, 9) == 'e' && branches(8, false).len == 1
+}
+```
+
+```ents
+func wide(comptime n: u32) -> u8 => [1, 300][n]
+func x(p: *(x: i32, y: i32)) -> i32 => p.x
+func called(comptime n: u32) -> i32 => [&(x: 1, y: 2), &(x: 3, y: 4)][n].x()
+```
+
+```errors
+cannot assign int(1|300) to u8
+cannot call non-function type: i32 ('x' is a field here, and a field wins over the function 'x': write x(...))
+```
+
 What a call gives is no constant for any `n`: it needs its proof where it is written.
 
 ```ents

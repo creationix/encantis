@@ -10872,6 +10872,19 @@ export func h() -> u32 => m([&("d", 3), &("ef", 4)])
 export func k(c: bool) -> u32 { let v = if c { &(("a", 1:u8), 3:u8) } else { &(("b", 2:u8), 4) }  return v.0.0.len }
 ```
 
+The address of a string, beside literals whose place gives them their type.
+
+```ents
+func rows(c: bool) -> []*[]u8 => if c { &[&[1]] } else { &[&"ef", &[3, 4]] }
+func typed(c: bool) -> []*[]u8 => if c { &[&"ef", &[3, 1:u8]] } else { &[&[1:u8]] }
+test "each row has its own length" {
+  let (a, b) = (rows(true), rows(false))
+  assert a.len == 1 && b.len == 2
+  if let row = b[0] { assert (row.*[1] ?? 0) == 'f' }
+  if let row = typed(true)[1] { assert (row.*[1] ?? 0) == 1 && row.*.len == 2 }
+}
+```
+
 ## Literals that agree only on the type of their place
 
 The elements of an array written out agree by themselves, and where they do not, on the type that their place gives them (reference 3.3: a written struct type fixes the order of the fields). So it is for the literal after an `&` that is a method's receiver, and for an array of which an element is taken: the place says what the element is.

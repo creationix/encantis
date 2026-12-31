@@ -372,7 +372,7 @@ impl Gen<'_> {
 
     fn value(&mut self, depth: usize) -> String {
         let below = depth.saturating_sub(1);
-        match self.rng.below(if depth == 0 { 4 } else { 17 }) {
+        match self.rng.below(if depth == 0 { 4 } else { 18 }) {
             0..=2 => {
                 let locals = self.locals.clone();
                 self.rng.pick(&locals).clone()
@@ -393,10 +393,26 @@ impl Gen<'_> {
                 3 => "p.u8.len".into(),
                 _ => format!("inner({})", self.value(below)),
             },
+            13 => {
+                let (a, b, at) = (self.element(below), self.element(below), self.known(1));
+                match self.rng.below(3) {
+                    0 => format!("[({a}, 1), ({b}, 2)][({at}) % 2].0"),
+                    _ => format!("[{a}, {b}][({at}) % 2]"),
+                }
+            }
             _ => {
                 let op = *self.rng.pick(&["+", "-", "*", "/", "%", "&", ">>", "<<"]);
                 format!("({} {op} {})", self.value(below), self.value(below))
             }
+        }
+    }
+
+    /// An element of an array written out, which takes its type from the
+    /// others or from its place where it is a literal.
+    fn element(&mut self, depth: usize) -> String {
+        match self.rng.below(3) {
+            0 => self.value(depth),
+            _ => self.rng.pick(&["1", "3", "4", "300"]).to_string(),
         }
     }
 
@@ -422,16 +438,17 @@ impl Gen<'_> {
     /// One of the rows of an array, which are slices where they are not as
     /// long as each other.
     fn row(&mut self) -> String {
-        match self.rng.below(5) {
+        match self.rng.below(6) {
             0 | 1 => "q".into(),
             2 => "&[1:u8, 2]".into(),
+            4 => "&[3, 4, 5]".into(),
             3 => format!("&[1:u8; {}]", self.known(1)),
             _ => "s".into(),
         }
     }
 
     fn statement(&mut self, depth: usize) -> String {
-        match self.rng.below(if depth > 0 { 22 } else { 16 }) {
+        match self.rng.below(if depth > 0 { 23 } else { 17 }) {
             0 | 1 => {
                 let (given, x) = (self.value(2), self.name("x"));
                 self.locals.push(x.clone());
@@ -489,13 +506,25 @@ impl Gen<'_> {
                 self.locals.push(format!("{x}[0]"));
                 format!("let {x} = [{a} as u32, {b} as u32]")
             }
-            16 | 17 => format!("if {} {{\n{}\n}}", self.condition(), self.block(depth, None)),
-            18 => {
+            16 => {
+                let (a, b, at) = (self.row(), self.row(), self.known(1));
+                let (from, x) = (format!("[{a}, {b}][({at}) % 2]"), self.name("x"));
+                let given = match self.rng.below(5) {
+                    0 => format!("{x}: (u32, u8) = [({}, 2), (3, {})][({at}) % 2]", self.element(1), self.element(1)),
+                    1 => format!("{x} = {from}"),
+                    2 => format!("{x}: *[{}]u8 = {from}", self.known(1)),
+                    _ => format!("{x}: []u8 = {from}"),
+                };
+                self.locals.push(if given.contains("(u32, u8)") { format!("{x}.0") } else { format!("{x}.len") });
+                format!("let {given}")
+            }
+            17 | 18 => format!("if {} {{\n{}\n}}", self.condition(), self.block(depth, None)),
+            19 => {
                 let (asked, read, x) = (self.known(1), self.known(1), self.name("x"));
                 let block = self.block(depth, None);
                 format!("let {x}: [2]?[]u8 = [s, none]\nif {x}[({asked}) % 2] != none {{\nlet {x}s: []u8 = {x}[({read}) % 2]\n{block}\n}}")
             }
-            19 => {
+            20 => {
                 let over = match self.rng.below(4) {
                     0 => self.known(1),
                     1 => self.value(1),

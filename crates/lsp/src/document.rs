@@ -56,6 +56,8 @@ impl Document {
         if found.iter().any(unsupported) {
             found.retain(unsupported);
         }
+        // (the warnings after the errors, as `ents check` prints them)
+        found.sort_by_key(|diagnostic| diagnostic.severity == Severity::Warning);
         found.iter().map(|diagnostic| self.diagnostic(diagnostic)).collect()
     }
 

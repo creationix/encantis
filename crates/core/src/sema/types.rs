@@ -1191,6 +1191,11 @@ impl Types {
                 return one;
             }
         }
+        // (the address of a literal that is not laid out yet is no address
+        // that exists, whatever numbers are in what it points to)
+        if matches!(asked, Asked::Same | Asked::Exact) && self.is_unlaid(from) != self.is_unlaid(to) {
+            return false;
+        }
         match (asked, self.kind(from), self.kind(to)) {
             // One type, written apart (`apart`)
             (Asked::Same | Asked::Exact, from, to) => match (from, to) {

@@ -2262,13 +2262,17 @@ impl<'a> Checker<'a> {
         if !waits {
             strings.iter().for_each(|&string| self.string_met(string));
         }
-        if own == want {
+        let ranged = if own == want {
             let ranged = self.default_of(open_ty);
-            self.laid_ranged = (self.types().base(ranged) != ranged).then_some(ranged);
-        }
+            (self.types().base(ranged) != ranged).then_some(ranged)
+        } else {
+            self.laid_ranged
+        };
         let around = (self.laid_in.replace(want), std::mem::replace(&mut self.within, true));
         let laid = self.laid_as_elements(literal, to, want, prefix);
         (self.laid_in, self.within) = around;
+        // (its own, and not that of a literal in it)
+        self.laid_ranged = ranged;
         if laid.is_error() {
             return Ok(Expr::error(span));
         }
@@ -2816,7 +2820,10 @@ impl<'a> Checker<'a> {
         let mut next = out.len();
         self.held_literals(value, out);
         while let Some(open) = out.get(next).cloned() {
-            self.held_literals(&open.value, out);
+            // (a string is its bytes, which hold no address)
+            if !self.strings.contains_key(&open.id) {
+                self.held_literals(&open.value, out);
+            }
             next += 1;
         }
     }

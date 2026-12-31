@@ -3380,13 +3380,19 @@ impl<'a> Checker<'a> {
                         given = had;
                         Some(value)
                     }
-                    (None, Some(value)) => {
+                    (None, Some(written)) => {
                         self.laid_ranged = None;
-                        let value = self.infer(*value);
+                        let value = self.infer(*written);
                         if let Ty::Lit(set) = &value.ty {
                             constant = Some((value.span, set.clone()));
                         }
-                        Some(self.declared_as(value))
+                        let value = self.declared_as(value);
+                        // (one of several literals has not the type to write)
+                        let own = &self.ast.expr(self.ungrouped(*written)).kind;
+                        if !matches!(own, ast::ExprKind::Unary { op: ast::UnOp::Ref, .. }) {
+                            self.laid_ranged = None;
+                        }
+                        Some(value)
                     }
                     (Some(_), None) => None,
                     (None, None) => {

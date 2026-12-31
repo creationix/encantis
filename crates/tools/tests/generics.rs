@@ -61,6 +61,9 @@ fn a_number_that_is_known_is_shown_as_it_is() {
         let error = format!("runtime index on *[{shown}]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] {{ ... }})");
         assert_eq!(said(&source), [error]);
     }
+    let source = "func f(comptime n: u32, p: *[4]u8, i: u32#4, j: u32#9) -> u8 => p[[i, j][n]]";
+    let error = "index type u32#9 may exceed *[4]u8 bounds (max index 8 >= 4) \u{2014} narrow the index range to fit, or use '??'";
+    assert_eq!(said(source), [error]);
 }
 
 /// A type of a function or of a type made a parameter of it changes nothing,

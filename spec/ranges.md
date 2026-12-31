@@ -2050,6 +2050,20 @@ func f(x: u32) -> u8 {
 runtime index on *[16]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }): 'p' has the plain type of its value; to keep the range, write its type, p: *[2]u32#16
 ```
 
+Not so where the variable holds one of several literals, or the literal is in another: the type of one is not the type to write.
+
+```ents
+func a(c: bool, p: *[2]u8) -> u8 { let v = if c { &[5:u8] } else { &[1:u8] }  return p[v[0]] }
+func b(p: *[2]u8) -> u8 { let v = &[&[1:u8], &[1:u8]]  return p[v[0][0]] }
+func d(p: *[2]u8) -> u8 { let v = &[1:u8, 1]  return p[v[0]] }
+```
+
+```errors
+runtime index on *[2]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[2]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+'v' has the plain type of its value; to keep the range, write its type, v: *[2]u8#2
+```
+
 ```ents
 func letter(u: u32) -> u8 { let x = u % 36  return 0x41 + x - 10 }
 ```

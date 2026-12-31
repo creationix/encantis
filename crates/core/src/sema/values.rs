@@ -23,7 +23,7 @@ use super::check::{Checker, Symbol, TypeSource, TypeState};
 use super::consts::{Const, LitSet};
 use super::count::{Answer, Count};
 use super::expr::{edit_distance, Taken};
-use super::hir::{Block, Conversion, Expr, ExprKind, Place, Stmt, Taker, Target, Ty};
+use super::hir::{Arrives, Block, Conversion, Expr, ExprKind, Place, Stmt, Taker, Target, Ty};
 use super::memory::Open;
 use super::types::{Field, Fields, TyId, TyKind, Variant, MAX_PARTS};
 use super::worked::Worked;
@@ -1889,10 +1889,22 @@ impl<'a> Checker<'a> {
 
     /// An element of an array held by value that a number picks which each
     /// instance has otherwise: a variable of its own, and what is asked of it
-    /// is so for some number (`any_value`).
-    fn any_element(&mut self, array: TyId, span: Span) -> Expr {
+    /// is so for some number (`any_value`). Of an array written out whose
+    /// elements have no type yet it is one of them, as what an `if` gives is
+    /// one of its branches: it is the type it meets that they take.
+    fn any_element(&mut self, value: &Expr, array: TyId, span: Span) -> Expr {
         let TyKind::Array { elem, .. } = *self.types().kind(array) else { return Expr::error(span) };
-        self.any_value(elem, span)
+        let mut sites = Vec::new();
+        self.element_sites(Some(value), &mut sites);
+        let elements: Option<Vec<Expr>> = sites.into_iter().map(|site| site.cloned()).collect();
+        let Some((last, others)) = elements.as_deref().and_then(|elements| elements.split_last()) else {
+            return self.any_value(elem, span);
+        };
+        let ty = self.ty_of(elem);
+        let block = |element: &Expr| Block { stmts: Vec::new(), value: Some(Box::new(element.clone())) };
+        let otherwise = Some(block(last));
+        let branches = others.iter().map(|element| (self.any_value(TyId::BOOL, span), block(element))).collect();
+        Expr { kind: ExprKind::If { branches, otherwise, arrives: Arrives::Value }, ty, span }
     }
 
     /// A value of a type which each instance has otherwise.
@@ -2064,7 +2076,7 @@ impl<'a> Checker<'a> {
         let hint = self.address_hint(&value, None, false);
         match self.constant_index(ty, index, hint) {
             Ok(Picked::At(index)) => self.part(value, index, span),
-            Ok(Picked::Any) => self.any_element(ty, span),
+            Ok(Picked::Any) => self.any_element(&value, ty, span),
             // (the element has its type, whichever it is, but in an array
             // written out: a struct written there is of no type yet)
             Err(typed) => match *self.types().kind(ty) {
