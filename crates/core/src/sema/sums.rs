@@ -552,8 +552,9 @@ impl<'a> Checker<'a> {
             // (data that is a slice: its address and its length)
             ExprKind::Tuple { parts, literal: None, .. } => parts.get(1).and_then(|len| self.sum(len)),
             // The length of a range is its end less its start, which it
-            // is proven to be at most
-            ExprKind::Range { of, start, end, len, tested: false, .. } => {
+            // is proven to be at most (one that is tested is an optional,
+            // and has no length to ask for)
+            ExprKind::Range { of, start, end, len, .. } => {
                 let end = match (end, len) {
                     (Some(end), _) => self.sum(end)?,
                     (None, Some(len)) => Sum::number(*len),

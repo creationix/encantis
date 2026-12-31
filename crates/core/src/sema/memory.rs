@@ -4494,8 +4494,10 @@ impl<'a> Checker<'a> {
             let here = self.state.clone();
             self.join(before, here)
         };
+        // (one that is refused gives no bound: it has its error)
         if refused || fallback.is_error() || left.refused() {
-            return Expr { kind: ExprKind::Error, ty: is(given), span };
+            let ty = if self.types().is_pointer(given) { given } else { elem };
+            return Expr { kind: ExprKind::Error, ty: is(ty), span };
         }
         // (what is always there needs no fallback)
         let optional = self.types().present(left.ty()).is_some();
@@ -4505,11 +4507,8 @@ impl<'a> Checker<'a> {
         // An element of several registers that lies in memory either way is
         // read once, from the place it is in (a fallback that was refused
         // is no place)
-        let place = !optional
-            && self.diagnostics.len() == said
-            && self.types().count(elem) > 1
-            && matches!(fallback.kind, ExprKind::At { .. })
-            && self.types().same(fallback.ty(), elem);
+        let place =
+            !optional && self.diagnostics.len() == said && self.types().count(elem) > 1 && matches!(fallback.kind, ExprKind::At { .. });
         if !place {
             let kind = ExprKind::Coalesce { of: Box::new(left), fallback: Box::new(fallback), place };
             return Expr { kind, ty: is(ty), span };

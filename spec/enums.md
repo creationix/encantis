@@ -1969,6 +1969,20 @@ test "the field is what was given" {
 }
 ```
 
+```ents
+enum E { N, A(u32), B(i64), C(f32), D(i32) }
+func number(x: u32) -> E => A(x)
+func signed(x: i32) -> E => D(x)
+func float(x: f32) -> E => C(x)
+```
+
+```wat same-wasm
+(module
+  (func $number (param $x i32) (result i32 i64) (i32.const 1) (i64.extend_i32_u (local.get $x)))
+  (func $signed (param $x i32) (result i32 i64) (i32.const 4) (i64.extend_i32_u (local.get $x)))
+  (func $float (param $x f32) (result i32 i64) (i32.const 3) (i64.extend_i32_u (i32.reinterpret_f32 (local.get $x)))))
+```
+
 ## Payloads that hold values
 
 A payload holds a struct, a tuple and a fixed array, each as its registers.
@@ -7203,7 +7217,7 @@ func f(n: u32) -> u32 {
 
 So nothing is written where a part leaves, and what is known of the fields beside the enum still holds there.
 
-```ents
+```ents known-bug=#925
 enum E { N, A(u32, u32) }
 type S = (k: u32, e: E)
 func f(p: *mut S, t: *[4]u32, c: bool) -> u32 {

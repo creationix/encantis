@@ -1325,8 +1325,11 @@ impl<'a> Checker<'a> {
             }
             // A field of what a pointer points to is read through it
             if let TyKind::Pointer { to, .. } = *self.types().kind(ty) {
-                if let Some(index) = self.slice_part(to, &name.text) {
+                // (an optional slice there is resolved first, as one that a
+                // variable holds)
+                if let Some(index) = self.slice_part(self.types().there(to), &name.text) {
                     let place = self.place_at(value, to, span);
+                    let place = self.read_through(place, &name.text, span);
                     return self.part(place, index, span);
                 }
                 if let (TyKind::Array { len, .. }, "len") = (self.types().kind(to), name.text.as_str()) {

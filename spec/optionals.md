@@ -929,6 +929,55 @@ cannot use .value on ?*Node: it may be none — resolve it with 'if let' or '??'
 cannot use .value on ?*Node: it may be none — resolve it with 'if let' or '??' first. A comparison with none doesn't resolve head, a global, since a call could change it: copy it to a local before the comparison, and compare that
 ```
 
+A comparison is of the variable that it names, and of no other that holds the same. So a struct or an array that has an optional keeps its type where it is read whole, and the optional in a copy of it is compared by itself, whichever of the two was compared before.
+
+```ents
+type Row = (id: u32, name: ?[]u8)
+func original(row: Row) -> u32 {
+  let copy = row
+  if copy.name != none { return row.name.len }
+  return 0
+}
+func copied(row: Row) -> u32 {
+  if row.name == none { return 0 }
+  let copy = row
+  return copy.name.len
+}
+func elements(all: [2]?*u8) -> u8 {
+  let copy = all
+  if all[1] != none { return copy[1].* }
+  return 0
+}
+func read_twice(at: *Row) -> u32 {
+  let (first, second) = (at.*, at.*)
+  if first.name != none { return second.name.len }
+  return 0
+}
+func given(a: Row, b: Row) -> u32 {
+  a = b
+  if a.name != none { return b.name.len }
+  return 0
+}
+```
+
+```errors
+cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+cannot dereference ?*u8: it may be none — resolve it with 'if let' or '??' first
+cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+```
+
+```ents
+type Row = (id: u32, name: ?[]u8)
+func both(row: Row) -> u32 {
+  let copy = row
+  if copy.name != none && row.name != none { return copy.name.len + row.name.len }
+  return copy.id
+}
+test "each is compared" { assert both((1, "abc")) == 6 && both((7, none)) == 7 }
+```
+
 The body of a `while let` that always leaves the loop runs once, so what it writes is written after all that comes before it there.
 
 ```ents
@@ -1442,6 +1491,57 @@ cannot use '+=' on ?*u8: it may be none — resolve it with 'if let' or '??' fir
 '+=' cannot be applied to ?*u8 and int(1): only a many-pointer moves (cast it, as [*]u8)
 cannot use '+=' on ?[]u8: it may be none — resolve it with 'if let' or '??' first
 '+=' cannot be applied to ?[]u8 and int(1)
+```
+
+A part of an optional slice is not written either before it is known that there is one. A comparison says so of a variable, and of a part of one, as where it is read.
+
+```ents
+func shorter(s: ?[]u8) -> u32 {
+  if s == none { return 99 }
+  s.len -= 1
+  return s.len
+}
+
+func moved(row: (id: u32, name: ?[]u8)) -> u8 {
+  if row.name != none {
+    row.name.ptr = "xyz"
+    if let name = row.name { return name[2] ?? 0 }
+  }
+  return 1
+}
+
+test "a part of a slice that is there" {
+  assert shorter("abc") == 2 && shorter(none) == 99
+  assert moved((1, "abc")) == 'z' && moved((1, none)) == 1
+}
+```
+
+```ents
+global kept: ?[]u8 = none
+
+func f(s: ?[]u8, r: ?[]u8, row: (id: u32, name: ?[]u8), at: *mut ?[]u8) {
+  s.len = 2
+  row.name.ptr = "xyz"
+  kept.len = 2
+  at.*.len = 2
+  if s != none {
+    s = r
+    s.len += 1
+  }
+  if r != none {
+    r.ptr = "xyz"
+    r.len = 3
+  }
+}
+```
+
+```errors
+cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+cannot use .ptr on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first. 's' was compared with none, but 's' is assigned on line 9: compare it again before this
+cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first. 'r' was compared with none, but 'r.ptr' is assigned on line 13: compare it again before this
 ```
 
 ## None as data

@@ -528,7 +528,14 @@ impl<'a> Checker<'a> {
             (None, true) => format!("the loop on line {line} may write what is in memory"),
             (None, false) => format!("what is on line {line} may write what is in memory"),
             (Some((local, register)), true) => format!("the loop on line {line} assigns '{}'", self.register_path(local, register)),
-            (Some((local, register)), false) => format!("'{}' is assigned on line {line}", self.register_path(local, register)),
+            (Some((local, register)), false) => {
+                let mut path = self.register_path(local, register);
+                // (the address of a slice, assigned by itself)
+                if self.source[at as usize..].strip_prefix(&path).is_some_and(|rest| rest.starts_with(".ptr")) {
+                    path.push_str(".ptr");
+                }
+                format!("'{path}' is assigned on line {line}")
+            }
         })
     }
 
