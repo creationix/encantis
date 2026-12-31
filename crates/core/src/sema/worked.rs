@@ -172,6 +172,8 @@ impl<'a> Checker<'a> {
                 Some(Worked::Pick(*builtin == Builtin::Min, of(&operands[0])?, of(&operands[1])?))
             }
             ExprKind::Builtin(Builtin::Abs, operands) => Some(Worked::Abs(of(&operands[0])?, held)),
+            // (a test build tests a cast to a range where it runs)
+            ExprKind::Convert(..) if self.tests && !self.constant && self.types().bound(ty).is_some() => None,
             // (a float has no integer of every type)
             ExprKind::Convert(Conversion::Widen | Conversion::Convert, a) => {
                 let from = match a.ty {

@@ -514,7 +514,7 @@ fn float_operations(text: &str) -> usize {
 }
 
 /// How many 64-bit constants a module cuts to 32 bits where it runs: a
-/// literal that took its type from a ranged value of 64 bits.
+/// literal that took its type from a value of 64 bits.
 fn narrowed(text: &str) -> usize {
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     lines.windows(2).filter(|w| w[0].starts_with("i64.const ") && w[1].starts_with("i32.wrap_i64")).count()
@@ -701,12 +701,11 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if promoted(&b) > promoted(&a) && !other_results {
             return Verdict::Skip("on purpose: a constant converted to another type is one constant (a literal typed by a set)");
         }
-        // (and a literal beside a ranged value of 64 bits, given a type of
-        // 32 bits that the range fits, which the TypeScript compiler cuts
-        // where the program runs)
-        let ranged = source.contains("u64#") || source.contains("i64#");
-        if ranged && narrowed(&b) > narrowed(&a) && !other_results {
-            return Verdict::Skip("on purpose: a constant converted to another type is one constant (a literal beside a ranged value)");
+        // (and a literal that took 64 bits from what it stands beside, a
+        // ranged value or another branch, and is given a type of 32 bits,
+        // which the TypeScript compiler cuts where the program runs)
+        if narrowed(&b) > narrowed(&a) && !other_results {
+            return Verdict::Skip("on purpose: a constant converted to another type is one constant (a literal of 64 bits given 32)");
         }
         // A def is the number its value comes to (a decision): the
         // TypeScript compiler writes a float operation out where a builtin
@@ -719,6 +718,13 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         // deferred call's by a local it then leaves out
         if source.contains("defer") && source.contains("inline") && renumbered(&a, &b) && !other_results {
             return Verdict::Skip("on purpose: the locals of a deferred call put in are numbered where it is written out");
+        }
+        // The local that holds the lengths of slices stored in a literal
+        // stands where the first literal needs it (a decision): the
+        // TypeScript compiler declares it at an earlier array of addresses,
+        // which holds nothing in it
+        if source.contains("&[") && renumbered(&a, &b) && !other_results {
+            return Verdict::Skip("on purpose: the local for the lengths of slices stands where the first literal needs it");
         }
         // A bool is 0 or 1 (a decision): given an `i8` it is one as it
         // stands, where the TypeScript compiler extends what `&`, `|` and
@@ -737,8 +743,9 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
             return Verdict::Skip("on purpose: a fill's value is not cut to its type");
         }
         // What reads the low bits of a value alone takes a narrow rotation
-        // as it is (a decision), as it takes a shift
-        if (source.contains("<<<") || source.contains(">>>")) && plain_a == plain_b && cuts_b > cuts_a && !other_results {
+        // as it is (a decision), as it takes a shift; and what is computed
+        // from one is cut once, where that is read
+        if (source.contains("<<<") || source.contains(">>>")) && plain_a == plain_b && cuts_b >= cuts_a && !other_results {
             return Verdict::Skip("on purpose: a rotation is cut to its type only where that is read");
         }
         let (kind, shown) = first_difference(&a, &b);

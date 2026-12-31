@@ -1,6 +1,6 @@
 //! Writes a program of memory from a stream of random numbers (reference
 //! 2.2, 2.5, 3.2, 4.6 to 4.8, 9.6): data of numbers, of a struct and of a
-//! slice, functions that take pointers and slices to it, and in them
+//! slice, data and globals worked out from the address of data, functions that take pointers and slices to it, and in them
 //! loads, stores, checked and proven indexes, ranges, loops over elements,
 //! addresses of parts and moves of a many-pointer; nested functions that
 //! take the function's variables, write them and call themselves, deferred
@@ -36,6 +36,8 @@ const INTS: [(&str, u32, bool); 8] = [
     ("i64", 64, true),
 ];
 
+const U32: usize = 4;
+
 /// Data that is an array of integers.
 struct Array {
     name: String,
@@ -61,6 +63,9 @@ struct Gen<'r> {
     texts: Option<u32>,
     /// Data that a zero ends: the type of its elements
     ended: Option<usize>,
+    /// Globals whose value is worked out from the address of data, each as
+    /// the `u64` it is read as
+    worked: Vec<String>,
     /// The mistake still to be made
     fault: Option<usize>,
 }
@@ -91,6 +96,7 @@ pub fn program(rng: &mut Rng) -> String {
         pairs: None,
         texts: None,
         ended: None,
+        worked: Vec::new(),
         fault,
     };
     gen.module();
@@ -231,6 +237,25 @@ impl Gen<'_> {
             self.out.push_str(&format!("data ze: *[!]{} = [{}]\n", self.ty(elem), numbers.join(", ")));
             self.ended = Some(elem);
         }
+        if self.rng.chance(40) {
+            // (numbers that are known once the data is laid out)
+            let len = self.rng.range(1, 4) as u32;
+            let parts: Vec<String> = (0..len).map(|_| self.worked_out()).collect();
+            self.out.push_str(&format!("data at = [{}]\n", parts.join(", ")));
+            self.arrays.push(Array { name: "at".to_string(), elem: U32, len, writable: false });
+            for i in 0..self.rng.range(1, 3) {
+                let from = self.worked_out();
+                let (ty, value, read) = match self.rng.below(5) {
+                    0 => ("u32", from, format!("ga{i} as u64")),
+                    1 => ("u64", format!("({from} as u64) * {}", self.rng.range(1, 1 << 40)), format!("ga{i}")),
+                    2 => ("u8", format!("{from} as u8"), format!("ga{i} as u64")),
+                    3 => ("i64", format!("({from} as i32) as i64"), format!("ga{i} as u64")),
+                    _ => ("f64", format!("{from} to f64"), format!("(ga{i} to u64)")),
+                };
+                self.out.push_str(&format!("global ga{i}: {ty} = {value}\n"));
+                self.worked.push(read);
+            }
+        }
         self.out.push('\n');
         let funcs = self.rng.range(1, 3) as usize;
         let fault_in = self.rng.below(funcs);
@@ -249,6 +274,35 @@ impl Gen<'_> {
             self.out.push_str(&format!("  let r{f} = run{f}({x})\n  assert r{f} == r{f}\n"));
         }
         self.out.push_str("}\n");
+    }
+
+    /// A `u32` worked out from the address of an array, with the operators
+    /// that have a result for every address.
+    fn worked_out(&mut self) -> String {
+        let mut out = self.address();
+        for _ in 0..self.rng.range(0, 3) {
+            let n = self.rng.range(2, 60);
+            out = match self.rng.below(9) {
+                0 => format!("(~{out})"),
+                1 => format!("min({out}, {})", n * 100),
+                2 => format!("max({out}, {n})"),
+                3 => format!("({out} {} {})", self.rng.pick(&["<<", ">>"]), n % 32),
+                4 => format!("({out} {} {})", self.rng.pick(&["+", "-", "^"]), self.address()),
+                _ => format!("({out} {} {n})", self.rng.pick(&["+", "-", "*", "/", "%", "&", "|", "^"])),
+            };
+        }
+        out
+    }
+
+    fn address(&mut self) -> String {
+        let of = self.rng.below(self.arrays.len());
+        let i = self.index(self.arrays[of].len);
+        let name = &self.arrays[of].name;
+        match self.rng.below(3) {
+            0 => format!("((&{name}[{i}]) as u32)"),
+            1 => format!("({name}[{i}..].ptr as u32)"),
+            _ => format!("({name} as u32)"),
+        }
     }
 
     /// A function over a pointer that reads, one that writes and a slice.
@@ -322,7 +376,7 @@ impl Gen<'_> {
         let (pi, qi) = (self.index(p.1), self.index(q.1));
         let (pm, qm) = (Self::mask(p.1), Self::mask(q.1));
         let op = *self.rng.pick(&["+=", "^=", "|=", "-="]);
-        let text = match self.rng.below(73) {
+        let text = match self.rng.below(75) {
             0 => format!("acc {op} {}", self.wide(&format!("p[{pi}]"), p.0)),
             1 => format!("acc {op} {}", self.wide(&format!("p[x & {pm}]"), p.0)),
             2 => format!("for i in p.len {{ acc {op} {} }}", self.wide("p[i]", p.0)),
@@ -383,6 +437,7 @@ impl Gen<'_> {
                     ),
                 }
             }
+            73 | 74 if !self.worked.is_empty() => format!("acc {op} {}", self.rng.pick(&self.worked)),
             21 if self.floats => format!("if fl[{}] < fl[{}] {{ acc {op} 1 }}", self.rng.below(3), self.rng.below(3)),
             22 => format!("for i in q.len {{ q[i] = {} }}", self.of_u32("(i + x)", q.0)),
             23 if pt == qt => format!("q[{qi}] = p[{pi}]"),

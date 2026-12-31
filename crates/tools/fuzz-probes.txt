@@ -7676,3 +7676,15 @@ func f(v: *mut [4]u8) {
   let p: *[4]Nope = v
   p[..] = v
 }
+--- captured-twice-a-sum
+data buf = mut [0:u8; 12]
+type Cursor = (at: u32)
+func f(x: u32, y: u32, p: *mut Cursor) -> u8 {
+  let t: u8 = 0
+  x = p.at + y
+  return 0 when x + x >= 12
+  func g() { t += buf[x + x] }
+  let v = p.at & 7
+  g()
+  return t + v as u8
+}

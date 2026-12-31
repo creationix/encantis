@@ -3429,7 +3429,12 @@ impl<'a> Checker<'a> {
                 _ => Expr { kind: ExprKind::Data(data), ty: is(ty), span },
             },
             DataState::Pending => self.data_below(id, span),
-            DataState::Looked | DataState::Refused => Expr::error(span),
+            DataState::Looked => Expr::error(span),
+            DataState::Refused => {
+                // (data that is refused says why; its address is a constant)
+                self.refused_parts.push(span);
+                Expr::error(span)
+            }
         }
     }
 
