@@ -811,9 +811,9 @@ A name is added where the checker looks one up. The checker never reads the list
 - **Definition, references and highlights** are the names of one thing. Which of them write it is told by the syntax, the target of an assignment. At `break`, `continue` and a loop they are the loop and all that goes to it.
 - **Rename** makes the edits, and then compiles the text that comes out. It is refused where that has an error the text had not, or where a name means another thing in it than before, so no rule about what may shadow what is written twice. An `x:` for a field and a variable is written out, as one of the two keeps its name. An `export func f` keeps the name it is exported by: `export "f" func g`. An import that is called by the name in its quotes gets one of its own, `"now" func time() -> f64`, as the other is the host's.
 - **Hover** shows a name as it is declared, and what the checker adds: the type at this place, a `def`'s value, where a `data` lies, what a nested function captures, what a generic is in each instance and which one a call calls. Then what the comment above says. What has no name is shown with its type where it is a literal or is read of memory: `3: u8`, `s[i]: u32` at the brackets, and a string, an array or a tuple as its type alone. A literal has the type it took of its place. One that takes none, the number of a `def`, shows none. What starts at a place goes before a word that ends there.
-- **Signature help** goes by the words before the cursor, as the call it is about seldom parses: the `(` that is open, the name before it, and the commas since. That name is found among the names of the text.
+- **Signature help** goes by the words before the cursor, as the call it is about seldom parses: the `(` that is open, the name before it, and the commas since. That name is found among the names of the text. Of a generic it shows what the call writes: its types where the first of them is written, and the functions it is given but for one that the type of an argument names (`Ast::left_out`, which the checker asks too).
 - **Inlay hints** are the types of variables and data that the source leaves out, and before a literal the name of the parameter it is for.
-- **Calls** are the checker's, `Names::calls`: a method call and one of a comptime function parameter are there with the function they reach. Each belongs to the innermost function or test around it.
+- **Calls** are the names that are called, a method call's too. A comptime function parameter that is called is each function that it is given (`Names::given`). Each call belongs to the innermost function or test around it.
 - **Completion** puts a name in the place of the word at the cursor, so that a line half written reads. After a dot the checker is asked what it takes there (`crates/core/src/sema/offered.rs`): the fields, `*`, the views, and each function or generic whose first parameter takes the value before the dot. It tries each, so what is offered is what compiles. Elsewhere the names are those that are seen at this place, the innermost first, then the builtins, the types and the keywords.
 - **Code actions** are the fixes a warning has (`Diagnostic::fixes`). Its message is made from the same edits, so what is said and what is done are one.
 
@@ -825,6 +825,7 @@ A name is added where the checker looks one up. The checker never reads the list
 - **A comment behind the code of the line above** belongs to that line and not to the declaration under it.
 - **The parentheses of `func f(` are no call** of `f`, so there is no signature help in them.
 - **A name is offered where it is seen**: the variables of a test in that test, a function in a function in that one alone, and no variable in its own value. So it is after a dot, where a function in a function is offered and one that a variable hides is not.
+- **What calls a function that a generic is given is the generic**, and not the function that gives it.
 
 What is refused:
 

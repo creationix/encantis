@@ -1393,22 +1393,6 @@ impl<'a> Checker<'a> {
 
     // ------------------------------- a function that an argument's type names
 
-    /// The application in a parameter's type that is given a comptime
-    /// function parameter of the same function.
-    pub(super) fn application_given(&self, ty: ast::TypeId, func: &str) -> Option<ast::TypeId> {
-        match &self.ast.ty(ty).kind {
-            TypeKind::Apply { args, .. } => args.iter().any(|arg| self.names_ident(arg, func)).then_some(ty),
-            TypeKind::Pointer { to, .. } | TypeKind::ManyPointer { to, .. } => self.application_given(*to, func),
-            TypeKind::Optional(of) | TypeKind::Slice { of, .. } | TypeKind::Array { of, .. } => self.application_given(*of, func),
-            TypeKind::Composite(fields) => fields.iter().find_map(|field| self.application_given(field.ty, func)),
-            _ => None,
-        }
-    }
-
-    fn names_ident(&self, arg: &TypeArg, func: &str) -> bool {
-        matches!(arg, TypeArg::Value(e) if matches!(&self.ast.expr(*e).kind, ast::ExprKind::Ident(name) if name.text == func))
-    }
-
     /// The function that the type of an argument was made with, where the
     /// parameter's type writes this comptime function parameter.
     pub(super) fn function_in(&self, pattern: ast::TypeId, actual: TyId, func: &str) -> Option<FuncId> {
@@ -1429,7 +1413,7 @@ impl<'a> Checker<'a> {
             TypeKind::Composite(fields) => match (fields.as_slice(), types.kind(actual)) {
                 ([ast::Field { name: None, ty }], _) => self.function_in(*ty, actual, func),
                 (fields, TyKind::Tuple(held)) => {
-                    let gives = |field: &ast::Field| self.application_given(field.ty, func).is_some();
+                    let gives = |field: &ast::Field| self.ast.application_given(field.ty, func).is_some();
                     fields
                         .iter()
                         .zip(held.iter())
@@ -1440,7 +1424,7 @@ impl<'a> Checker<'a> {
             },
             TypeKind::Apply { name, args } => {
                 let Some(Symbol::TypeFunc(id)) = self.module_symbol(&name.text) else { return None };
-                let at = args.iter().position(|arg| self.names_ident(arg, func))?;
+                let at = args.iter().position(|arg| self.ast.names_ident(arg, func))?;
                 let params = &self.type_funcs[id].params;
                 let nth = params.get(..at)?.iter().filter(|param| matches!(param, TypeParam::Func(_))).count();
                 types.functions_of(actual)?.get(nth).map(|&(id, _)| id)

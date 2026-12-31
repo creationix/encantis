@@ -1,9 +1,12 @@
 //! What calls what: the signature of the function whose arguments a place is
 //! in, and the calls to a function and from it.
 
+use std::collections::HashMap;
+
+use encantis_core::order::sort_by_key;
 use encantis_core::sema::names::{Kind, Thing};
 use encantis_core::span::Span;
-use encantis_core::syntax::ast::{Decl, DeclKind, FuncDecl, FuncSig, ImportItem, ImportKind};
+use encantis_core::syntax::ast::{Ast, Decl, DeclKind, Expr, ExprKind, FuncDecl, FuncSig, ImportItem, ImportKind, Param};
 use encantis_core::syntax::lexer::{lex, Kw, Tok, Token, P};
 use encantis_core::syntax::parser::is_primitive;
 use encantis_core::syntax::walk::Part;
@@ -14,26 +17,27 @@ use crate::outline::{self, outline, Outline, Symbol};
 use crate::scope;
 use crate::words::BUILTINS;
 
-/// What the function that a name stands for is declared with.
-pub fn declared(document: &Document, at: u32) -> Option<&FuncSig> {
-    let name = document.names().all.iter().find(|name| name.at.start == at && !name.label)?;
-    let Thing::Declared(at) = name.thing else { return None };
-    signature(document, at)
-}
-
-fn signature(document: &Document, declared: u32) -> Option<&FuncSig> {
-    let mut found = None;
+/// What the functions of a text are declared with, by where their names are.
+pub fn signatures(document: &Document) -> HashMap<u32, &FuncSig> {
+    let mut found = HashMap::new();
     document.reading().ast.every(&mut |part| {
-        let (at, sig) = match part {
-            Part::Decl(Decl { kind: DeclKind::Func(FuncDecl { name: Some(name), sig, .. }), .. }) => (name.span.start, sig),
-            Part::Import(item @ ImportItem { kind: ImportKind::Func { name, sig }, .. }) => (item.called(name).span.start, sig),
+        let (name, sig) = match part {
+            Part::Decl(Decl { kind: DeclKind::Func(FuncDecl { name: Some(name), sig, .. }), .. }) => (name.span, sig),
+            Part::Import(item @ ImportItem { kind: ImportKind::Func { name, sig }, .. }) => (item.called(name).span, sig),
             _ => return,
         };
-        if at == declared {
-            found = Some(sig);
-        }
+        found.insert(name.start, sig);
     });
     found
+}
+
+/// The parameters that the arguments of a call are for, all of them or those
+/// that are not left out of it, and which of these the receiver of a method
+/// call is for: the first that takes a value.
+pub fn taking<'a>(ast: &Ast, sig: &'a FuncSig, all: bool) -> (Vec<&'a Param>, usize) {
+    let taking: Vec<&Param> = sig.params.iter().filter(|param| all || !ast.left_out(sig, param)).collect();
+    let receiver = taking.iter().position(|param| !param.comptime).unwrap_or(0);
+    (taking, receiver)
 }
 
 /// The call that a place is in the arguments of, by the brackets before it,
@@ -70,20 +74,20 @@ fn help(document: &Document, params: &Value) -> Option<Value> {
     let name = word(called);
     let method = called > 0 && tokens[called - 1].kind == Tok::P(P::Dot);
     let scopes = scope::scopes(ast, source.len() as u32);
-    let sig = scope::seen(&scopes, name, tokens[called].span.start).and_then(|seen| signature(document, seen.name.span.start));
-    let (params, result) = match sig {
+    let seen = scope::seen(&scopes, name, tokens[called].span.start);
+    let (params, receiver, result) = match seen.and_then(|seen| signatures(document).remove(&seen.name.span.start)) {
         Some(sig) => {
             // The types a generic is given are written or left out
             let first = tokens.get(called + 2).is_some_and(|token| token.kind == Tok::TypeIdent || is_primitive(token.span.text(source)));
             let written = first && tokens.get(called + 3).is_some_and(|token| token.kind == Tok::P(P::Comma));
             let outline = Outline { ast, source };
-            let shown = sig.params.iter().filter(|param| written || !param.comptime);
-            (shown.map(|param| outline.param(param)).collect(), sig.result.map(|result| outline.ty(result)))
+            let (params, receiver) = taking(ast, sig, written);
+            (params.into_iter().map(|param| outline.param(param)).collect(), receiver, sig.result.map(|result| outline.ty(result)))
         }
         None => {
             let (_, signature, _) = BUILTINS.iter().find(|(builtin, ..)| *builtin == name)?;
             let (params, result) = signature.trim_start_matches('(').split_once(") -> ")?;
-            (params.split(", ").map(String::from).collect::<Vec<_>>(), Some(result.to_string()))
+            (params.split(", ").map(String::from).collect::<Vec<_>>(), 0, Some(result.to_string()))
         }
     };
     let result = result.filter(|result| result != "()").map_or(String::new(), |result| format!(" -> {result}"));
@@ -94,8 +98,8 @@ fn help(document: &Document, params: &Value) -> Option<Value> {
         json!({ "label": [from, from + param.len()] })
     };
     let places: Vec<Value> = params.iter().map(place).collect();
-    // (of a method call the receiver is the first argument)
-    let active = (before + usize::from(method)).min(params.len().saturating_sub(1));
+    // (the receiver of a method call is an argument of it)
+    let active = (before + usize::from(method && before >= receiver)).min(params.len().saturating_sub(1));
     let signature = json!({ "label": format!("{name}({}){result}", params.join(", ")), "parameters": places });
     Some(json!({ "signatures": [signature], "activeSignature": 0, "activeParameter": active }))
 }
@@ -118,21 +122,33 @@ fn holder(symbols: &[Symbol], at: u32) -> Option<&Symbol> {
     holder(&symbol.inside, at).or(Some(symbol).filter(|symbol| !matches!(symbol.kind, EnumMember | Field | Module)))
 }
 
-/// Every place that names a function, but for where it is declared, with
-/// where that is.
-fn calls(document: &Document) -> impl Iterator<Item = (Span, u32)> + '_ {
-    let names = document.names();
-    names.all.iter().filter_map(|name| {
-        let Thing::Declared(declared) = name.thing else { return None };
-        (declared != name.at.start && names.kind(declared) == Some(Kind::Func)).then_some((name.at, declared))
-    })
+/// Every place where a function is called, in order, with where that is
+/// declared: a comptime function parameter is each function it is given.
+fn calls(document: &Document) -> Vec<(Span, u32)> {
+    let (ast, names) = (&document.reading().ast, document.names());
+    let mut found = Vec::new();
+    ast.every(&mut |part| {
+        let Part::Expr(Expr { kind: ExprKind::Call { callee, .. }, .. }) = part else { return };
+        let (ExprKind::Ident(name) | ExprKind::Field { name, .. }) = &ast.expr(*callee).kind else { return };
+        let Some(Thing::Declared(declared)) = names.thing(name.span.start) else { return };
+        if names.kind(declared) == Some(Kind::Func) {
+            found.push((name.span, declared));
+        }
+        let given = names.given.iter().filter(|(param, _)| *param == declared);
+        found.extend(given.map(|(_, func)| (name.span, *func)));
+    });
+    sort_by_key(&mut found, |(name, _)| name.start);
+    found
 }
 
 /// The function, or the test, whose name is at a place.
 pub fn prepare(document: &Document, params: &Value) -> Value {
     let Some(at) = document.place(params) else { return Value::Null };
-    let symbols = outline(document);
-    let called = calls(document).find(|(name, _)| name.start <= at && at <= name.end).map(|(_, declared)| declared);
+    let (symbols, names) = (outline(document), document.names());
+    let called = names.all.iter().filter(|name| name.at.start <= at && at <= name.at.end).find_map(|name| match name.thing {
+        Thing::Declared(declared) if names.kind(declared) == Some(Kind::Func) => Some(declared),
+        _ => None,
+    });
     let Some(symbol) = holder(&symbols, called.unwrap_or(at)) else { return Value::Null };
     let callable = matches!(symbol.kind, outline::Kind::Function | outline::Kind::Namespace);
     let named = called.is_some() || symbol.at.start <= at && at <= symbol.at.end;

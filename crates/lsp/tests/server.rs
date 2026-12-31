@@ -667,6 +667,12 @@ fn the_signature_of_the_call_that_is_written() {
     let text = "func most(comptime T: ord, xs: []T) -> T => xs[0]\nfunc f(xs: []u8) -> u8 => most(";
     assert_eq!(help(&format!("{text}$xs)\n")), "most(xs: []T) -> T [xs: []T]");
     assert_eq!(help(&format!("{text}u8, $xs)\n")), "most(comptime T: ord, xs: []T) -> T [xs: []T]");
+    // A function that it is given is written, but where a type says it
+    let text = "func sort(comptime T: type, comptime less: (T, T) -> bool, xs: []T) {}\nfunc f(xs: []u8) { ";
+    assert_eq!(help(&format!("{text}sort($ }}\n")), "sort(comptime less: (T, T) -> bool, xs: []T) [comptime less: (T, T) -> bool]");
+    assert_eq!(help(&format!("{text}xs.sort($ }}\n")), "sort(comptime less: (T, T) -> bool, xs: []T) [comptime less: (T, T) -> bool]");
+    let text = "func Set(comptime K: type, comptime hash: (K) -> u32) -> type => (k: K)\nfunc has(comptime K: type, comptime hash: (K) -> u32, s: *Set(K, hash), k: K) -> bool => hash(k) == 0\n";
+    assert_eq!(help(&format!("{text}func f() {{ has($ }}\n")), "has(s: *Set(K, hash), k: K) -> bool [s: *Set(K, hash)]");
 }
 
 #[test]
@@ -681,6 +687,23 @@ fn what_is_known_is_written_beside_the_source() {
         |hint: &Value| format!("{}:{} {}", hint["position"]["line"], hint["position"]["character"], hint["label"].as_str().unwrap());
     let hints: Vec<String> = hints.as_array().unwrap().iter().map(shown).collect();
     assert_eq!(hints, ["0:10 : *[2]u32", "3:9 u8", "3:15 : u8", "4:7 : u32#2", "4:10 : u32", "4:26 at:", "6:9 x:"]);
+    // Of a generic that finds its type and is given a function
+    let text = "func inc(x: u32) -> u32 => x + 1\nfunc apply(comptime T: type, comptime f: (T) -> T, x: T) -> T => f(x)\nfunc g(y: u32) { let _ = apply(inc, 1) + 2.apply(inc) + apply(u32, inc, 3) }\n";
+    let range = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 3, "character": 0 } });
+    let found = asked(&format!("${text}"), "inlayHint", json!({ "range": range })).unwrap();
+    assert_eq!(found.as_array().unwrap().iter().map(shown).collect::<Vec<_>>(), ["2:36 x:", "2:72 x:"]);
+}
+
+/// The calls that are asked for of what is at a place, each with the name of
+/// its other end.
+fn calls(client: &mut Client, method: &str, end: &str, item: &Value) -> Vec<String> {
+    let mut said = client.request(&format!("callHierarchy/{method}"), json!({ "item": item }));
+    let found = said[0]["result"].take();
+    let shown = |call: &Value| {
+        let at: Vec<String> = call["fromRanges"].as_array().unwrap().iter().map(place).collect();
+        format!("{} {}", call[end]["name"].as_str().unwrap(), at.join(" "))
+    };
+    found.as_array().unwrap().iter().map(shown).collect()
 }
 
 #[test]
@@ -690,19 +713,25 @@ fn who_calls_whom() {
     let params = json!({ "textDocument": { "uri": URI }, "position": { "line": 2, "character": 27 } });
     let item = client.request("textDocument/prepareCallHierarchy", params)[0]["result"][0].take();
     assert_eq!((item["name"].as_str(), place(&item["selectionRange"])), (Some("leaf"), "0:5-0:9".to_string()));
-    let mut calls = |method: &str, end: &str, item: &Value| -> Vec<String> {
-        let mut said = client.request(&format!("callHierarchy/{method}"), json!({ "item": item }));
-        let found = said[0]["result"].take();
-        let shown = |call: &Value| {
-            let at: Vec<String> = call["fromRanges"].as_array().unwrap().iter().map(place).collect();
-            format!("{} {}", call[end]["name"].as_str().unwrap(), at.join(" "))
-        };
-        found.as_array().unwrap().iter().map(shown).collect()
-    };
-    assert_eq!(calls("incomingCalls", "from", &item), ["inner 2:25-2:29", "one 3:19-3:23", "test \"both\" 5:29-5:33 5:38-5:42"]);
+    let from = calls(&mut client, "incomingCalls", "from", &item);
+    assert_eq!(from, ["inner 2:25-2:29", "one 3:19-3:23", "test \"both\" 5:29-5:33 5:38-5:42"]);
     let one = json!({ "uri": URI, "selectionRange": { "start": { "line": 1, "character": 5 } } });
     // (what `inner` calls is its own)
-    assert_eq!(calls("outgoingCalls", "to", &one), ["inner 3:9-3:14", "leaf 3:19-3:23"]);
+    assert_eq!(calls(&mut client, "outgoingCalls", "to", &one), ["inner 3:9-3:14", "leaf 3:19-3:23"]);
+}
+
+/// A function that a generic is given is called where the generic calls it.
+#[test]
+fn a_comptime_function_is_called_where_it_is_given() {
+    let text = "func inc(x: u32) -> u32 => x + 1\nfunc dec(x: u32) -> u32 => x - 1\nfunc apply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)\nfunc twice(comptime g: (u32) -> u32, x: u32) -> u32 => apply(g, g(x))\nfunc h() -> u32 => twice(inc, 1) + apply(dec, 1)\n";
+    let mut client = Client::with(text);
+    let mut of = |method: &str, end: &str, line: u32| {
+        calls(&mut client, method, end, &json!({ "uri": URI, "selectionRange": { "start": { "line": line, "character": 5 } } }))
+    };
+    assert_eq!(of("incomingCalls", "from", 0), ["apply 2:55-2:56", "twice 3:64-3:65"]);
+    assert_eq!(of("incomingCalls", "from", 1), ["apply 2:55-2:56"]);
+    assert_eq!(of("outgoingCalls", "to", 2), ["inc 2:55-2:56", "dec 2:55-2:56"]);
+    assert_eq!(of("outgoingCalls", "to", 4), ["twice 4:19-4:24", "apply 4:35-4:40"]);
 }
 
 #[test]
@@ -746,6 +775,11 @@ fn what_can_follow_a_dot() {
     assert!(of("o.$").is_empty());
     assert!(of("1.$").is_empty());
     assert_eq!(offered(&text("xs.$")).iter().filter(|name| name.as_str() == "u32").count(), 1);
+    // A function in the function is one of them, and one that a variable or a
+    // parameter hides is none
+    let text = "func twice(n: u32) -> u32 => n * 2\nfunc half(n: u32) -> u32 => n / 2\nfunc f(comptime inc: (u32) -> u32, n: u32, half: u32) -> u32 {\n  func add(m: u32) -> u32 => m + n\n  let twice = n.$add() + n.inc()\n  return n.$\n}\n";
+    assert_eq!(offered(&text.replacen("n.$\n", "n\n", 1)), ["add", "f", "inc", "twice"]);
+    assert_eq!(offered(&text.replacen("$add", "add", 1)), ["add", "f", "inc"]);
 }
 
 #[test]
@@ -763,12 +797,7 @@ fn what_can_be_written_where_a_name_starts() {
     // In a comment and in a string there are no names
     assert!(of("// $").is_empty() && of("let s = \"a $ b\"").is_empty());
     assert!(!of("$").contains(&"match".to_string()));
-}
-    // A function in the function is one of them, and one that a variable or a
-    // parameter hides is none
-    let text = "func twice(n: u32) -> u32 => n * 2\nfunc half(n: u32) -> u32 => n / 2\nfunc f(comptime inc: (u32) -> u32, n: u32, half: u32) -> u32 {\n  func add(m: u32) -> u32 => m + n\n  let twice = n.$add() + n.inc()\n  return n.$\n}\n";
-    assert_eq!(offered(&text.replacen("n.$\n", "n\n", 1)), ["add", "f", "inc", "twice"]);
-    assert_eq!(offered(&text.replacen("$add", "add", 1)), ["add", "f", "inc"]);
     // A named result is a variable of a body that is a block
     assert!(offered("func f() -> (answer: u32) { $ }\n").contains(&"answer".to_string()));
     assert!(!offered("func f() -> (answer: u32) => $\n").contains(&"answer".to_string()));
+}

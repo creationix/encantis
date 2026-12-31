@@ -172,6 +172,14 @@ fn known(text: &str, ask: &Value, ours: &Value, theirs: &Value) -> Option<&'stat
     }
     let places = |answer: &Value| answer.as_array().into_iter().flatten().map(|one| one["range"].to_string()).collect::<BTreeSet<_>>();
     let help = |answer: &Value| answer["signatures"][0]["label"].as_str().unwrap_or_default().to_string();
+    // (the parameters that a value is given for)
+    let values = |answer: &Value| -> Vec<String> {
+        let params = answer["signatures"][0]["parameters"].as_array().cloned().unwrap_or_default();
+        let place = |param: &Value, end: usize| param["label"][end].as_u64().unwrap_or_default() as usize;
+        let label = help(answer);
+        let shown = params.iter().filter_map(|param| label.get(place(param, 0)..place(param, 1)));
+        shown.filter(|param| !param.starts_with("comptime ")).map(String::from).collect()
+    };
     match method {
         "hover" if unnamed(text).iter().any(|&at| position(text, at as usize) == ask["params"]["position"]) => known_unnamed(ours, theirs),
         "hover" => known_hover(ours, theirs),
@@ -184,6 +192,10 @@ fn known(text: &str, ask: &Value, ours: &Value, theirs: &Value) -> Option<&'stat
             Some("a rename that is refused names the first of several errors")
         }
         "signatureHelp" if ours.is_null() => Some("the parentheses after `func f` are no call (#993, 15)"),
+        "signatureHelp" if help(ours).contains("(comptime ") || help(ours).contains(", comptime ") => {
+            let said = "a type or a function that a call writes is in the signature of a generic";
+            (values(ours) == values(theirs)).then_some(said)
+        }
         "signatureHelp" if help(ours).ends_with("-> T") || help(ours).contains(": T") => Some("a builtin is shown for any type"),
         "signatureHelp" if help(ours).split('(').next() == help(theirs).split('(').next() => {
             Some("a declaration is shown as it is written")
@@ -195,6 +207,7 @@ fn known(text: &str, ask: &Value, ours: &Value, theirs: &Value) -> Option<&'stat
             Some("the name of an exported global is none there, where it is declared (#993, 3)")
         }
         _ if theirs.is_null() && text.contains("; ") => Some("a name in how often a fill repeats is none there (#993, 4)"),
+        "incomingCalls" | "outgoingCalls" if generic => known_calls(text, ours, theirs),
         _ if quoted => Some("a name in the quotes of an import starts at the quote there"),
         _ if taken && renames => Some("a global that a test imports is no name there"),
         _ if text.contains("brand (") => Some(BRANDS_BESIDE_LITERALS),
@@ -204,6 +217,21 @@ fn known(text: &str, ask: &Value, ours: &Value, theirs: &Value) -> Option<&'stat
         ),
         _ => None,
     }
+}
+
+/// The same of who calls whom, where a generic is given a function: that is
+/// no call, and the generic calls it.
+fn known_calls(text: &str, ours: &Value, theirs: &Value) -> Option<&'static str> {
+    let places = |answer: &Value| -> BTreeSet<_> {
+        let ranges = answer.as_array().into_iter().flatten().flat_map(|call| call["fromRanges"].as_array().into_iter().flatten());
+        ranges.map(|range| (range["start"]["line"].as_u64(), range["start"]["character"].as_u64())).collect()
+    };
+    let tokens = lex(text);
+    let called = tokens.windows(2).filter(|pair| pair[1].kind == Tok::P(P::LParen));
+    let called =
+        json!([{ "fromRanges": called.map(|pair| json!({ "start": position(text, pair[0].span.start as usize) })).collect::<Vec<_>>() }]);
+    let given = places(theirs).difference(&places(ours)).all(|at| !places(&called).contains(at));
+    given.then_some("a function that a generic is given is called where the generic calls it")
 }
 
 /// The same of the names that could stand at a place.
@@ -270,7 +298,7 @@ fn known_hints(ours: &Value, theirs: &Value) -> Option<&'static str> {
     Some(if of(&left, 2).is_empty() {
         "a parameter of a function in a function has its name hinted too (#993, 17)"
     } else {
-        "a cast or a sum that starts with a literal is none, and gets no hint (#993, 17)"
+        "a literal that starts a cast or a sum gets no hint (#993, 17), nor one for a function that a generic is given"
     })
 }
 

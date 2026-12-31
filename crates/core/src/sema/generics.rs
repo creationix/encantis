@@ -412,10 +412,7 @@ impl<'a> Checker<'a> {
                     } else {
                         unsupported.get_or_insert(param.span);
                     }
-                    let mut others = f.sig.params.iter().filter(|p| !p.comptime);
-                    let from_type = matches!(kind, Kind::Func(_))
-                        && others
-                            .any(|p| matches!(&p.kind, ParamKind::Value { ty, .. } if self.application_given(*ty, &name.text).is_some()));
+                    let from_type = matches!(kind, Kind::Func(_)) && self.ast.left_out(&f.sig, param);
                     params.push(Param { name: name.text.clone(), at: name.span.start, kind, from_type });
                 }
                 ParamKind::Value { name, .. } => {
@@ -1104,7 +1101,7 @@ impl<'a> Checker<'a> {
             let mut func = None;
             for (arg, of) in pairs.iter().zip(read) {
                 let ParamKind::Value { ty, .. } = &self.generics[g].f.sig.params[arg.param].kind else { continue };
-                let Some(given) = self.application_given(*ty, name).filter(|_| !matches!(of, Read::Func(_))) else { continue };
+                let Some(given) = self.ast.application_given(*ty, name).filter(|_| !matches!(of, Read::Func(_))) else { continue };
                 applied.get_or_insert(given);
                 let (Read::Value(value) | Read::Met(value)) = of else { continue };
                 let Ty::Is(actual) = value.ty else { continue };
@@ -1258,7 +1255,7 @@ impl<'a> Checker<'a> {
         let decides = |checker: &Self, i: usize| {
             let ParamKind::Value { ty, .. } = &checker.generics[g].f.sig.params[pairs[i].param].kind else { return false };
             let mut from_types = checker.generics[g].params.iter().filter(|p| p.from_type);
-            wants[i].1 || from_types.any(|p| checker.application_given(*ty, &p.name).is_some())
+            wants[i].1 || from_types.any(|p| checker.ast.application_given(*ty, &p.name).is_some())
         };
         let first_wrong = (0..read.len()).find(|&i| wrong(&said[i], &read[i]) && decides(self, i));
         if let Some(i) = first_wrong {
@@ -1927,6 +1924,26 @@ impl<'a> Checker<'a> {
 
     pub(super) fn instance_labels(&self) -> Vec<String> {
         self.instances.all.iter().map(|instance| instance.label.clone()).collect()
+    }
+
+    /// The functions that the comptime function parameters are in the
+    /// instances, by where the two are declared.
+    pub(super) fn functions_given(&self) -> Vec<(u32, u32)> {
+        let declared = |func: FuncId| {
+            let known = self.by_name.get(&self.funcs[func.0 as usize].name).map(|&i| &self.symbols[i]);
+            known.filter(|(_, symbol, _)| matches!(symbol, Symbol::Func(id) if *id == func)).map(|(.., at)| *at)
+        };
+        let mut found = Vec::new();
+        for instance in &self.instances.all {
+            let params = self.generics[instance.generic].params.iter().filter(|p| !matches!(p.kind, Kind::Value(..)));
+            found.extend(params.zip(&instance.args).filter_map(|(param, given)| match *given {
+                Given::Func(func) => Some((param.at, declared(func)?)),
+                Given::Type(_) => None,
+            }));
+        }
+        sort(&mut found);
+        found.dedup();
+        found
     }
 
     /// The calls that led to an instance, by where each is written.

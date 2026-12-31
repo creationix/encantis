@@ -37,11 +37,12 @@ pub struct Names {
     pub in_instances: Vec<(u32, u32, TyId)>,
     /// The instance that a call calls, by the place of the name called
     pub calls: Vec<(u32, u32)>,
+    /// Each comptime function parameter with a function that it is in an
+    /// instance, by where the two are declared
+    pub given: Vec<(u32, u32)>,
 }
 
 impl Names {
-    pub fn kind(&self, declared: u32) -> Option<Kind> {
-        self.declaration(declared).map(|declared| declared.kind)
     /// What the name that starts here stands for.
     pub fn thing(&self, at: u32) -> Option<Thing> {
         let found = self.all.binary_search_by_key(&(at, false), |name| (name.at.start, name.label)).ok()?;
@@ -54,6 +55,8 @@ impl Names {
         Some(&self.declared[found])
     }
 
+    pub fn kind(&self, declared: u32) -> Option<Kind> {
+        self.declaration(declared).map(|declared| declared.kind)
     }
 
     pub fn type_at(&self, at: u32) -> Option<TyId> {
@@ -403,7 +406,8 @@ impl<'a> Checker<'a> {
         last_of_each(&mut in_instances, |&(at, instance, _)| (at, instance));
         sort(&mut calls);
         calls.dedup();
-        Names { all, declared, types, values, data, instances: self.instance_labels(), in_instances, calls }
+        let (instances, given) = (self.instance_labels(), self.functions_given());
+        Names { all, declared, types, values, data, instances, in_instances, calls, given }
     }
 }
 
