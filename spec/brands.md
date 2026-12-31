@@ -2919,6 +2919,29 @@ func table(t: *mut [I]u8) -> *mut [J]u8 => t
 test "one brand" { assert named(3 as Ix(Pair)) as u32 == 3 }
 ```
 
+A type may have a brand of itself, in a field or behind an address. It is the same brand there as it is outside.
+
+```ents known-bug=#971
+func Ix(comptime T: type) -> type => brand u32
+type Own = (i: Ix(Own), v: u32)
+func at(o: Own) -> Ix(Own) => o.i
+func same(o: Own, i: Ix(Own)) -> bool => o.i == i
+func put(i: Ix(Own)) -> Own => (i: i, v: 1)
+test "one brand" {
+  let o: Own = (i: 4 as Ix(Own), v: 1)
+  assert at(o) == 4 as Ix(Own)
+  assert same(o, 4 as Ix(Own))
+  assert !same(put(5 as Ix(Own)), o.i)
+}
+```
+
+```ents known-bug=#971
+func Id(comptime T: type) -> type => brand T
+type Own = (i: ?*Id(Own), v: u32)
+func at(o: *Own) -> ?*Id(Own) => o.i
+test "one brand" { assert at(&(i: none, v: 1)) == none }
+```
+
 A type of other fields, and a brand of the same number that another type is given to, is another.
 
 ```ents

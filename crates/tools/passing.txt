@@ -824,6 +824,7 @@ spec/brands.md 941a52cd487bdadd
 spec/brands.md 9674410e17bb4b41
 spec/brands.md 9794d263675fa87d
 spec/brands.md 9986731e1aa4d6fe
+spec/brands.md 9cad3d30f35e61fa
 spec/brands.md 9ed19f150be250ac
 spec/brands.md a03ab224e61a94a5
 spec/brands.md a2e14ac43f4619ea
@@ -832,6 +833,7 @@ spec/brands.md a764081218f28571
 spec/brands.md a9b25560189f005b
 spec/brands.md abb81ea323a396d4
 spec/brands.md ac25db93fef0fe35
+spec/brands.md b0628341d49ba09c
 spec/brands.md b0d6eaabca104170
 spec/brands.md b105915b8abdd805
 spec/brands.md b71393c796edf20b
