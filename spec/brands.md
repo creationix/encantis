@@ -1275,6 +1275,46 @@ cannot cast (k: u32, v: u32) to Id
 cannot cast (u32, u32) to (u32#4, u32)
 ```
 
+## A view names its type
+
+`view(T, p)` names what memory is read as, as `as` names a type, so it reads bytes as a brand and a brand as numbers. `p.u32` of brands would read them as numbers and name neither, and is refused, also where the brand is a part of what lies there.
+
+```ents
+type Id = brand u32
+type Name = brand []u8
+type Cell = brand *u32
+func ids(bytes: []u8) -> []Id => view(Id, bytes)
+func number(p: *Id) -> u32 => view(u32, p)[0]
+func bytes(p: *[4]Id) -> *[16]u8 => view(u8, p)
+func pairs(s: Name) -> []u16 => s.u16
+func byte(c: Cell) -> u8 => c.u8[1]
+```
+
+```ents
+type Id = brand u32
+type Row = (id: Id, n: u32)
+type Pt = brand (x: u32, y: u32)
+func a(p: *Id) -> u8 => p.u8[0]
+func b(p: *[4]Id) -> u32 => p.u32[1]
+func c(p: [*]Id) -> u8 => p.u8[0]
+func d(s: []Row) -> u32 => s.u8.len
+func e(p: *Pt) -> u32 => p.u32[0]
+func f(s: [][2]Id) -> u32 => (s).u32.len
+func g(p: *[!]Id) -> u32 => p.u8.len
+func h(s: []Id) -> bool => s.bool.len == 0
+```
+
+```errors
+.u8 of *Id is no view: it reads Id as numbers, naming neither; view(u8, p) names them
+.u32 of *[4]Id is no view: it reads Id as numbers, naming neither; view(u32, p) names them
+.u8 of [*]Id is no view: it reads Id as numbers, naming neither; view(u8, p) names them
+.u8 of []Row is no view: it reads Row as numbers, naming neither; view(u8, s) names them
+.u32 of *Pt is no view: it reads Pt as numbers, naming neither; view(u32, p) names them
+.u32 of [][2]Id is no view: it reads [2]Id as numbers, naming neither; view(u32, s) names them
+.u8 of *[!]Id is no view: it reads Id as numbers, naming neither; view(u8, p) names them
+.bool of []Id is no view: it reads Id as numbers, naming neither; view(bool, s) names them
+```
+
 ## A name for a number has no constructor
 
 `Count(n)` is no cast, for a name and for a brand: a conversion is written `as` or `to`, and the message says which one takes the argument.
