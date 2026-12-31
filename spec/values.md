@@ -8258,6 +8258,21 @@ func h(c: bool) -> i32 {
 4294967295 doesn't fit i32
 ```
 
+A part of a tuple written out that nothing takes is a number all the same, also where a constant is asked for.
+
+```ents
+def n = (1, 2147483648).0
+data d = [2; (1, 2147483649).0]
+func f(p: *[(1, 2147483650).0]u8) -> i32 => [2; (1, 2147483651).0][0]
+```
+
+```errors
+2147483648 doesn't fit i32
+2147483649 doesn't fit i32
+2147483650 doesn't fit i32
+2147483651 doesn't fit i32
+```
+
 ```ents
 type P = (x: i32, y: i32)
 func k(p: P) -> i32 => p.x

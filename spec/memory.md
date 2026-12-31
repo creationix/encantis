@@ -11679,6 +11679,37 @@ cannot convert *E to *P: they point to structs laid out apart in memory
 cannot convert *E to *P: they point to structs laid out apart in memory
 ```
 
+A struct of a generic type is one as any other.
+
+```ents
+type E = extern (a: u8, b: u32)
+func Pair(comptime T: type) -> type => (a: u8, b: T)
+func take(p: *E) -> u32 => 7
+func f() -> u32 => take(&Pair(u32)(1, 42))
+func g() -> u8 {
+  let p: *E = &Pair(u32)(1, 42)
+  return p.a
+}
+data cell: *mut E = mut Pair(u32)(1, 2)
+data both: *[2]*E = [&Pair(u32)(1, 2), &(1, 2)]
+```
+
+```errors
+cannot convert *Pair(u32) to *mut E: they point to structs laid out apart in memory
+cannot convert *Pair(u32) to *E: they point to structs laid out apart in memory
+argument 1: cannot convert *Pair(u32) to *E: they point to structs laid out apart in memory
+cannot convert *Pair(u32) to *E: they point to structs laid out apart in memory
+```
+
+A literal that names no struct is one of its place.
+
+```ents
+type E = extern (a: u8, b: u32)
+func take(p: *E) -> u32 => p.b
+func f() -> u32 => take(&(1, 42)) + take(&(b: 42, a: 1)) + take(&E(1, 42))
+test "each is an E" { assert f() == 126 }
+```
+
 What a field may be is a number up to 64 bits, a bool, an address, a slice, or an extern struct or a fixed array of these.
 
 ```ents

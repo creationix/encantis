@@ -5268,6 +5268,18 @@ func c() -> u8 => 1
 unknown identifier 'x' — did you mean 'c'?
 ```
 
+A comptime function parameter is one also where its type has a name.
+
+```ents
+def less = 3
+type Cmp = (u32, u32) -> bool
+func pick(comptime less: Cmp, a: u32) -> u32 => a
+```
+
+```errors
+'less' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+```
+
 ```ents
 def b = 1
 func h(b: u8, b: u8) -> u8 => g

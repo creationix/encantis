@@ -1417,14 +1417,14 @@ impl Types {
     }
 
     /// Whether a type holds an address that is no slice's: no value of it
-    /// can be written without one.
+    /// can be written without one. (An array of no elements holds none.)
     pub fn needs_address(&self, ty: TyId) -> bool {
         let mut todo = vec![ty];
         while let Some(ty) = todo.pop() {
             match self.kind(ty) {
                 TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } => return true,
                 TyKind::Tuple(fields) => todo.extend(fields.iter().map(|f| f.ty)),
-                TyKind::Array { elem, .. } => todo.push(*elem),
+                TyKind::Array { elem, len } if !len.any().no() => todo.push(*elem),
                 TyKind::Enum(variants) if variants.iter().all(|v| v.payload.is_some_and(|payload| self.needs_address(payload))) => {
                     return true;
                 }

@@ -937,14 +937,14 @@ impl<'a> Checker<'a> {
         let e = self.ungrouped(written);
         let said = self.diagnostics.len();
         let (made, name) = match &ast.expr(e).kind {
-            ast::ExprKind::Annotation { ty, .. } => (self.resolve_type(*ty), ast.ty(*ty).span.text(self.source)),
-            ast::ExprKind::Call { callee, .. } => match &ast.expr(*callee).kind {
-                ast::ExprKind::TypeName(name) | ast::ExprKind::Ident(name)
-                    if matches!(self.visible_symbol(&name.text), Some(super::check::Symbol::Type(_))) =>
-                {
-                    (self.named_type(name), name.text.as_str())
-                }
-                _ => return false,
+            ast::ExprKind::Annotation { ty, .. } => (self.resolve_type(*ty), ast.ty(*ty).span.text(self.source).to_string()),
+            ast::ExprKind::Call { callee, .. } if self.constructs(*callee) => match &ast.expr(*callee).kind {
+                ast::ExprKind::TypeName(name) | ast::ExprKind::Ident(name) => (self.named_type(name), name.text.clone()),
+                // (an application of a generic type, `Pair(u32)(1, 2)`)
+                _ => match self.type_given(*callee) {
+                    Some(ty) => (ty, self.show(ty)),
+                    None => return false,
+                },
             },
             _ => return false,
         };

@@ -865,7 +865,7 @@ impl<'a> Checker<'a> {
         for param in &sig.params {
             let ParamKind::Value { name: Some(name), ty } = &param.kind else { continue };
             let first = names.insert(name.text.as_str());
-            if param.comptime && !matches!(self.ast.ty(*ty).kind, ast::TypeKind::Func { .. }) {
+            if param.comptime && !self.leads_to_func(*ty) {
                 continue;
             }
             if first {

@@ -1618,18 +1618,30 @@ impl<'a> Checker<'a> {
             return part;
         }
         // A part of a tuple literal that is constants alone is that part,
-        // as the number it comes to: the others do nothing
-        if matches!(self.types().kind(of.ty()), TyKind::Tuple(_)) && self.numbers_alone(&of) && self.others_default(&of, index) {
-            if let ExprKind::Tuple { mut parts, order, .. } = of.kind {
-                let at = order.map_or(index, |order| order[index] as usize);
-                let mut picked = parts.swap_remove(at);
+        // as the number it comes to: the others do nothing. (Each of them is
+        // a number of its default type all the same, which has to hold it)
+        if matches!(self.types().kind(of.ty()), TyKind::Tuple(_)) && self.numbers_alone(&of) {
+            let ExprKind::Tuple { parts, order, .. } = &of.kind else { unreachable!("a tuple literal") };
+            let at = order.as_ref().map_or(index, |order| order[index] as usize);
+            let others = || parts.iter().enumerate().filter(|&(i, _)| i != at).map(|(_, part)| part);
+            if others().all(|part| !matches!(part.ty, Ty::Is(ty) if self.types().literal(ty))) {
+                let refused: Vec<(u32, String)> = others()
+                    .filter_map(|part| match &part.ty {
+                        Ty::Lit(set @ LitSet::Ints(_)) => self.literal_problem(part, set, TyId::I32, Taken::Nothing),
+                        _ => None,
+                    })
+                    .collect();
+                if !refused.is_empty() {
+                    refused.into_iter().for_each(|(at, message)| self.error(at, message));
+                    return Expr::error(span);
+                }
+                let mut picked = parts[at].clone();
                 picked.span = span;
                 if let Some(number) = self.constant_value(&picked) {
                     picked.kind = ExprKind::Const(number);
                 }
                 return picked;
             }
-            unreachable!("a tuple literal");
         }
         // A part that has its type of a literal that has not: the other
         // parts are computed too, as their defaults
@@ -1688,21 +1700,6 @@ impl<'a> Checker<'a> {
             }
         }
         self.diagnostics.len() > said
-    }
-
-    /// Whether the parts of a tuple literal other than field `index` have
-    /// nothing to say where they take their default types.
-    fn others_default(&self, value: &Expr, index: usize) -> bool {
-        let ExprKind::Tuple { parts, order, .. } = &value.kind else { return false };
-        let at = order.as_ref().map_or(index, |order| order[index] as usize);
-        parts.iter().enumerate().all(|(i, part)| {
-            i == at
-                || match &part.ty {
-                    Ty::Lit(set @ LitSet::Ints(_)) => self.literal_problem(part, set, TyId::I32, Taken::Nothing).is_none(),
-                    Ty::Lit(_) => true,
-                    Ty::Is(ty) => !self.types().literal(*ty),
-                }
-        })
     }
 
     /// Whether a value is a tuple literal of constant numbers, and of
