@@ -111,7 +111,7 @@ impl<'a> Checker<'a> {
                 self.unsupported(span, "an optional generic type");
                 TyId::ERROR
             }
-            _ => self.resolve_type(of),
+            _ => self.type_part(of),
         };
         if resolved == TyId::ERROR {
             return TyId::ERROR;
@@ -213,14 +213,48 @@ impl<'a> Checker<'a> {
     /// An expression that is read with no type and meets one after: so does
     /// what each `&` in it lays out, with the nones there.
     pub(super) fn infer_open(&mut self, e: ExprId) -> Expr {
-        let mut open = Vec::new();
-        self.addressed_in(e, &mut open);
-        open.retain(|&operand| self.nones_open.insert(operand));
+        let open = self.nones_wait(e);
+        // (what is no literal, an operator, meets nothing in its operands)
+        let around = std::mem::replace(&mut self.meets_after, !open.is_empty());
         let value = self.infer(e);
+        self.meets_after = around;
         for operand in open {
             self.nones_open.remove(&operand);
         }
         value
+    }
+
+    /// What each `&` in a literal lays out may hold nones, from here to
+    /// `nones_met`. (In a set that is one of these already nothing is new.)
+    pub(super) fn nones_wait(&mut self, e: ExprId) -> Vec<ExprId> {
+        let mut open = Vec::new();
+        self.addressed_in(e, &mut open);
+        open.retain(|&operand| self.nones_open.insert(operand));
+        open
+    }
+
+    /// The members of a set have agreed: a none that none of them gave a
+    /// type has one only where the set is to meet it.
+    pub(super) fn nones_met(&mut self, open: Vec<ExprId>, value: Expr) -> Expr {
+        for operand in &open {
+            self.nones_open.remove(operand);
+        }
+        if !open.is_empty() && !self.meets_after && matches!(value.ty, Ty::Is(ty) if self.holds_none(ty)) {
+            return self.nones_alone(&value);
+        }
+        value
+    }
+
+    /// The two sides of a comparison, each with literals that may hold nones
+    /// (`nones_wait`): these are what the other side has there.
+    #[inline(never)]
+    pub(super) fn nones_beside(&mut self, nones: (Vec<ExprId>, Vec<ExprId>), a: Expr, b: Expr) -> (Expr, Expr) {
+        let held = |this: &Self, side: &Expr| matches!(side.ty, Ty::Is(ty) if this.holds_none(ty));
+        let (a, b) = if held(self, &a) || held(self, &b) { self.beside(a, b) } else { (a, b) };
+        let around = std::mem::replace(&mut self.meets_after, false);
+        let sides = (self.nones_met(nones.0, a), self.nones_met(nones.1, b));
+        self.meets_after = around;
+        sides
     }
 
     /// What each `&` in a literal lays out: the literal's own, and those of
@@ -236,6 +270,12 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Tuple(args) => args.iter().filter_map(|arg| arg.value).for_each(|part| self.addressed_in(part, out)),
             ast::ExprKind::Array(elements) => elements.iter().for_each(|&element| self.addressed_in(element, out)),
             ast::ExprKind::Repeat { value, .. } => self.addressed_in(*value, out),
+            // (an element of an array written out)
+            ast::ExprKind::Index { expr, .. }
+                if matches!(ast.expr(self.ungrouped(*expr)).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. }) =>
+            {
+                self.addressed_in(*expr, out)
+            }
             ast::ExprKind::If { branches, else_block } => {
                 for block in branches.iter().map(|branch| branch.block).chain(*else_block) {
                     if let Some(ast::StmtKind::Expr(value)) = ast.block(block).stmts.last().map(|&stmt| &ast.stmt(stmt).kind) {
@@ -270,12 +310,19 @@ impl<'a> Checker<'a> {
     /// The value of a set of nones where nothing gives them a type: each is
     /// told where it is written.
     pub fn nones_alone(&mut self, value: &Expr) -> Expr {
-        let mut nones = Vec::new();
-        value.each(&mut |e| {
-            if matches!(e.kind, ExprKind::None) && e.ty == Ty::Is(TyId::NONE) {
-                nones.push(e.span);
-            }
-        });
+        let (mut nones, mut todo, mut met) = (Vec::new(), vec![value.clone()], HashSet::new());
+        while let Some(value) = todo.pop() {
+            value.each(&mut |e| match &e.kind {
+                ExprKind::None if e.ty == Ty::Is(TyId::NONE) => nones.push(e.span),
+                // (in what a literal lays out apart)
+                ExprKind::Data(id) | ExprKind::Cell { data: id, .. } if met.insert(*id) => {
+                    todo.extend(self.open_literals.get(id).map(|open| open.value.clone()));
+                }
+                _ => {}
+            });
+        }
+        nones.sort_by_key(|span| span.start);
+        nones.dedup();
         for span in nones {
             self.none_alone(ungrouped(self.source, span), span);
         }

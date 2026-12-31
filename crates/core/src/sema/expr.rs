@@ -353,6 +353,20 @@ impl<'a> Checker<'a> {
                 if self.noting_own {
                     self.note_own(&value, have, want);
                 }
+                // The address of a literal is as wanted where the literal is
+                // laid out so, and what holds one is where each is: asked
+                // before the types are compared, as the type that a value
+                // has does not say it
+                if self.laid_otherwise(&value, want) {
+                    self.took += 1;
+                    if self.is_compound(want) {
+                        return self.coerce_compound(value, have, want, prefix);
+                    }
+                    value = match self.laid_again(value, want, prefix) {
+                        Ok(laid) => return laid,
+                        Err(value) => value,
+                    };
+                }
                 if have == want {
                     if self.noting_own {
                         self.note_parts(&value);
@@ -412,6 +426,10 @@ impl<'a> Checker<'a> {
                 if let Some(cell) = self.written_mut.get(&span).filter(|_| self.types().takes_pointer(want)) {
                     return self.laid_for(*cell, want, want, prefix);
                 }
+                value = match self.laid_with(value, want, prefix) {
+                    Ok(laid) => return laid,
+                    Err(value) => value,
+                };
                 if self.is_compound(have) || self.is_compound(want) {
                     return self.coerce_compound(value, have, want, prefix);
                 }
@@ -436,10 +454,6 @@ impl<'a> Checker<'a> {
                     if let Some(string) = self.terminated_string(&value, want, prefix) {
                         return string;
                     }
-                    value = match self.laid_again(value, want, prefix) {
-                        Ok(laid) => return laid,
-                        Err(value) => value,
-                    };
                     let (from, to) = (self.shown_type(&value), self.show(want));
                     // A string of another length than the bytes asked for
                     if let (ExprKind::Data(id), TyKind::Pointer { to: array, .. }) = (&value.kind, self.types().kind(there).clone()) {
@@ -452,9 +466,10 @@ impl<'a> Checker<'a> {
                         }
                     }
                     // (inside its parentheses, where it is written in some)
+                    let first = self.first_of(&value).span;
                     let at = match self.coerced {
-                        Some(written) if self.ast.expr(written).span == span => self.ast.expr(self.ungrouped(written)).span.start,
-                        _ => span.start,
+                        Some(written) if self.ast.expr(written).span == first => self.ast.expr(self.ungrouped(written)).span.start,
+                        _ => first.start,
                     };
                     // (a number known to be 0 is no plain pointer)
                     let zero = self.types().is_address(want)
@@ -1599,6 +1614,9 @@ impl<'a> Checker<'a> {
     /// the other side writes is not in it.
     #[inline(never)]
     fn infer_comparison(&mut self, id: ExprId, op: BinOp, lhs: ExprId, rhs: ExprId, span: Span) -> Expr {
+        // (a literal on one side is laid out as the other has it, with the
+        // nones it holds)
+        let nones = (self.nones_wait(lhs), self.nones_wait(rhs));
         self.operand = true;
         let a = self.infer(lhs);
         let of_a = self.compared_side(&a);
@@ -1606,6 +1624,7 @@ impl<'a> Checker<'a> {
         self.operand = true;
         let b = self.infer(rhs);
         let of_b = self.compared_side(&b);
+        let (a, b) = if nones.0.is_empty() && nones.1.is_empty() { (a, b) } else { self.nones_beside(nones, a, b) };
         self.comparing = of_a.zip(of_b);
         self.hints.since = since;
         self.hints.comparing(id);
@@ -1704,10 +1723,18 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Index { expr, index } => self.infer_index(*expr, *index, span),
             ast::ExprKind::Range { expr, from, to } => self.range(*expr, *from, *to, span),
             ast::ExprKind::Tuple(args) => self.tuple_literal(args, span, None),
-            ast::ExprKind::Array(elements) => self.array_literal(elements, span, None),
+            ast::ExprKind::Array(elements) => {
+                let nones = self.nones_wait(id);
+                let value = self.array_literal(elements, span, None);
+                self.nones_met(nones, value)
+            }
             ast::ExprKind::Repeat { value, count } => self.repeat(*value, *count, span, None),
             ast::ExprKind::Sizeof(ty) => self.sizeof(*ty, span),
-            ast::ExprKind::If { branches, else_block } => self.if_value(branches, *else_block, span, None),
+            ast::ExprKind::If { branches, else_block } => {
+                let nones = self.nones_wait(id);
+                let value = self.if_value(branches, *else_block, span, None);
+                self.nones_met(nones, value)
+            }
             // `()`: the one value of its type, which is no register (a
             // tuple literal of no parts, each of them a constant)
             ast::ExprKind::Unit => {
@@ -3129,9 +3156,9 @@ impl<'a> Checker<'a> {
 
     /// A call of the one function of a name. `receiver`: the call is
     /// written `x.f(a)`, and `x`, which is its first argument, is checked.
-    fn call_func(&mut self, id: hir::FuncId, name: &ast::Name, receiver: Option<Expr>, args: &[ast::Arg], span: Span) -> Expr {
+    fn call_func(&mut self, id: hir::FuncId, name: &ast::Name, receiver: Option<(ExprId, Expr)>, args: &[ast::Arg], span: Span) -> Expr {
         // (a method call is where its receiver starts)
-        let starts = receiver.as_ref().map_or(span.start, |receiver| receiver.span.start);
+        let starts = receiver.as_ref().map_or(span.start, |(_, receiver)| receiver.span.start);
         if !args.iter().all(|a| a.name.is_none() && a.value.is_some()) {
             self.error(span.start, format!("'{}' takes positional arguments", name.text));
             self.arguments_alone(args);
@@ -3154,13 +3181,26 @@ impl<'a> Checker<'a> {
         // where their number is wrong; the call has its result's type then too
         let mut values = Vec::new();
         let mut rest = params.iter();
-        if let Some(receiver) = receiver {
+        if let Some((written, receiver)) = receiver {
             if let Some(&param) = rest.next() {
                 if self.receiver_in_registers(&receiver, param, name) {
                     self.arguments_alone(args);
                     return Expr::error(span);
                 }
-                values.push(self.coerce(receiver, param, "receiver: "));
+                // (what a set lays out waits for its function's end, as a
+                // member of a set does, though it meets the parameter)
+                let set = matches!(
+                    receiver.kind,
+                    ExprKind::If { .. } | ExprKind::Tuple { literal: Some(_), .. } | ExprKind::Repeat(..) | ExprKind::Part { .. }
+                ) as u32;
+                self.agreeing += set;
+                // (each branch of an `if` that is an address is held to it)
+                let branches = matches!(receiver.kind, ExprKind::If { .. }) && self.types().takes_pointer(param);
+                values.push(match branches {
+                    true => self.branches_to(receiver, param, "receiver: "),
+                    false => self.meet_place(written, receiver, param, "receiver: "),
+                });
+                self.agreeing -= set;
             }
         }
         for (i, (arg, &param)) in args.iter().zip(rest).enumerate() {
@@ -3236,7 +3276,7 @@ impl<'a> Checker<'a> {
             && match value.ty {
                 // (a literal by position has the names of the first
                 // parameter's fields, which are not its own)
-                Ty::Is(ty) if first.is_some() && matches!(self.types().kind(ty), TyKind::Tuple(_)) => self.owns_field(&value, &name.text),
+                Ty::Is(_) if first.is_some() => self.owns_field(&value, &name.text),
                 Ty::Is(ty) => self.types().has_member(ty, &name.text),
                 Ty::Lit(_) => false,
             };
@@ -3289,7 +3329,7 @@ impl<'a> Checker<'a> {
         // calls of a chain all start where the chain does
         let written = Span::new(at, span.end);
         let mut call = match func {
-            Some(id) => self.call_func(id, name, Some(value), args, written),
+            Some(id) => self.call_func(id, name, Some((receiver, value)), args, written),
             None => {
                 if !args.iter().all(|a| a.name.is_none() && a.value.is_some()) {
                     self.error(at, format!("'{}' takes positional arguments", name.text));
@@ -3303,12 +3343,25 @@ impl<'a> Checker<'a> {
         call
     }
 
+    /// The value that a refused one is said at: of an element of an array
+    /// written out, the first, as all of them are of its type.
+    fn first_of<'e>(&self, value: &'e Expr) -> &'e Expr {
+        match &value.kind {
+            ExprKind::Part { of, .. } => match &of.kind {
+                ExprKind::Tuple { parts, literal: Some(_), .. } if self.types().is_array(of.ty()) => self.first_of(&parts[0]),
+                _ => value,
+            },
+            _ => value,
+        }
+    }
+
     /// Whether a value has a field of a name by itself: one written in a
-    /// literal, in every branch of an `if`, or one of the type of anything
-    /// else.
+    /// literal, or one of the type of anything else. The branches of an
+    /// `if` agree, and so do the elements of an array one is taken of: the
+    /// ones that have names give them to the others.
     fn owns_field(&self, value: &Expr, name: &str) -> bool {
         match &value.kind {
-            ExprKind::Tuple { literal: Some(names), .. } => {
+            ExprKind::Tuple { literal: Some(names), .. } if matches!(value.ty, Ty::Is(ty) if self.types().fields(ty).is_some()) => {
                 names.iter().any(|written| matches!(written, Some((written, _)) if written == name))
             }
             ExprKind::If { branches, otherwise, .. } => branches
@@ -3316,11 +3369,15 @@ impl<'a> Checker<'a> {
                 .map(|(_, block)| block)
                 .chain(otherwise.iter())
                 .filter_map(|block| block.value.as_deref())
-                .all(|v| self.owns_field(v, name)),
-            _ => match value.ty {
-                Ty::Is(ty) => self.types().fields(ty).is_some_and(|fields| fields.iter().any(|f| f.name.as_deref() == Some(name))),
-                Ty::Lit(_) => false,
-            },
+                .any(|v| self.owns_field(v, name)),
+            ExprKind::Part { of, .. } if matches!(&of.kind, ExprKind::Tuple { literal: Some(_), .. }) && self.types().is_array(of.ty()) => {
+                let ExprKind::Tuple { parts, .. } = &of.kind else { unreachable!() };
+                parts.iter().any(|part| self.owns_field(part, name))
+            }
+            ExprKind::Data(id) | ExprKind::Cell { data: id, .. } if self.open_literals.contains_key(id) => {
+                self.owns_field(&self.open_literals[id].value, name)
+            }
+            _ => matches!(value.ty, Ty::Is(ty) if self.types().has_member(ty, name)),
         }
     }
 
@@ -3696,6 +3753,10 @@ impl<'a> Checker<'a> {
         let none = |value: &Expr| value.is_nothing() && !written(value);
         let unit = out.iter().any(|(_, block, ends)| *ends == Arrives::Value && block.value.as_deref().is_none_or(none));
         let ty = if unit {
+            // (where a condition is refused that is what is wrong with it)
+            if out[..out.len() - 1].iter().any(|(cond, ..)| cond.is_error()) {
+                return Expr::error(span);
+            }
             for (_, block, _) in out.iter_mut() {
                 if let Some(value) = block.value.take() {
                     let value = self.dropped(*value);

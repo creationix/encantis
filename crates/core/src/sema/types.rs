@@ -494,24 +494,24 @@ impl Types {
             }
             TyKind::Rec(_) => Facts { knotted: true, open: true, ..scalar(0, 0) },
             TyKind::Pointer { mutable, to } => {
-                let (plain, literal, knotted) = self.pointee(*to);
+                let (plain, below) = self.pointee(*to);
                 let plain = if plain == *to { id } else { self.intern(TyKind::Pointer { mutable: *mutable, to: plain }) };
-                Facts { plain, literal, knotted, address: true, ..scalar(1, 4) }
+                Facts { plain, ..below }
             }
             TyKind::Many { mutable, to } => {
-                let (plain, literal, knotted) = self.pointee(*to);
+                let (plain, below) = self.pointee(*to);
                 let plain = if plain == *to { id } else { self.intern(TyKind::Many { mutable: *mutable, to: plain }) };
-                Facts { plain, literal, knotted, address: true, ..scalar(1, 4) }
+                Facts { plain, ..below }
             }
             TyKind::Terminated { elem } => {
-                let (plain, literal, knotted) = self.pointee(*elem);
+                let (plain, below) = self.pointee(*elem);
                 let plain = if plain == *elem { id } else { self.intern(TyKind::Terminated { elem: plain }) };
-                Facts { plain, literal, knotted, address: true, ..scalar(1, 4) }
+                Facts { plain, ..below }
             }
             TyKind::Slice { mutable, of } => {
-                let (plain, literal, knotted) = self.pointee(*of);
+                let (plain, below) = self.pointee(*of);
                 let plain = if plain == *of { id } else { self.intern(TyKind::Slice { mutable: *mutable, of: plain }) };
-                Facts { plain, literal, knotted, address: true, align: 4, ..scalar(2, 8) }
+                Facts { plain, registers: 2, size: 8, ..below }
             }
             TyKind::Optional(of) => {
                 let facts = self.facts[of.0 as usize];
@@ -616,12 +616,36 @@ impl Types {
         }
     }
 
-    /// What a pointer to `to` points to with every name taken out, and
-    /// whether a literal type is in it. A declared type that names itself
-    /// is its own stand-in there, however it is written.
-    fn pointee(&self, to: TyId) -> (TyId, bool, bool) {
-        let facts = &self.facts[to.0 as usize];
-        (self.folded.get(&facts.plain).copied().unwrap_or(facts.plain), facts.literal, facts.knotted)
+    /// What a pointer to `to` points to with every name taken out, and what
+    /// an address of it is by what is behind it: it counts one more than
+    /// that, which lies in memory however the address is held. A declared
+    /// type that names itself is its own stand-in there, however it is
+    /// written.
+    fn pointee(&self, to: TyId) -> (TyId, Facts) {
+        let of = self.facts[to.0 as usize];
+        let parts = of.parts.saturating_add(1);
+        // (only what a count, a literal type and a stand-in say goes through
+        // an address)
+        let address = Facts {
+            bare: SELF,
+            plain: SELF,
+            unranged: SELF,
+            unbranded: SELF,
+            registers: 1,
+            size: 4,
+            align: 4,
+            parts,
+            held: parts,
+            literal: of.literal,
+            knotted: of.knotted,
+            address: true,
+            enums: false,
+            brand: None,
+            untyped: false,
+            present: None,
+            open: false,
+        };
+        (self.folded.get(&of.plain).copied().unwrap_or(of.plain), address)
     }
 
     /// The stand-in of a declared type that names itself, while it is
@@ -1612,6 +1636,18 @@ impl Types {
     /// slice, which is that address and the length N.
     pub fn converts(&self, from: TyId, to: TyId) -> bool {
         self.widens(from, to) || self.slices(from, to).is_some()
+    }
+
+    /// Whether the address of what is laid out as `laid` is, as it is, one
+    /// of the type `ty`: a pointer to it, or to the elements of an array.
+    pub fn laid_for(&self, laid: TyId, ty: TyId) -> bool {
+        match *self.held(ty) {
+            TyKind::Pointer { mutable, to } => self.reads_as(laid, to, mutable),
+            TyKind::Many { mutable, to: of } | TyKind::Slice { mutable, of } => {
+                matches!(*self.kind(laid), TyKind::Array { elem, .. } if self.reads_as(elem, of, mutable))
+            }
+            _ => false,
+        }
     }
 
     /// Of a `*[N]T` given for a slice: N. A slice that only reads may read
