@@ -1387,7 +1387,7 @@ func h(x: u32) { }
 ";
         let checked = || {
             let ast = crate::syntax::parser::parse(source).expect("it reads");
-            let checked = crate::sema::check::check(&ast, source, &crate::sema::check::Options { tests: false, tested: &[] });
+            let checked = crate::sema::check::check(&ast, source, &crate::sema::check::Options { tests: false, tested: &[], asked: None });
             assert!(checked.diagnostics.iter().all(|d| d.severity == crate::diag::Severity::Warning), "{:?}", checked.diagnostics);
             checked.program
         };

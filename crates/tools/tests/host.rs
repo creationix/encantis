@@ -298,7 +298,7 @@ fn picks(edges: &[Vec<u64>]) -> Vec<Vec<u64>> {
 
 fn checked(source: &str) -> (Types, sema::types::TyId) {
     let ast = syntax::parse(source).unwrap_or_else(|e| panic!("{}\n{source}", e.message));
-    let checked = sema::check(&ast, source, &sema::Options { tests: false, tested: &[] });
+    let checked = sema::check(&ast, source, &sema::Options { tests: false, tested: &[], asked: None });
     let ty = checked.program.funcs[0].locals[1].ty;
     (checked.program.types, ty)
 }

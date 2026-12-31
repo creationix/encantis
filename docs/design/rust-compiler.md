@@ -762,14 +762,16 @@ A name is added where the checker looks one up. The checker never reads the list
 - **Signature help** goes by the words before the cursor, as the call it is about seldom parses: the `(` that is open, the name before it, and the commas since. That name is found among the names of the text.
 - **Inlay hints** are the types of variables and data that the source leaves out, and before a literal the name of the parameter it is for.
 - **Calls** are the checker's, `Names::calls`: a method call and one of a comptime function parameter are there with the function they reach. Each belongs to the innermost function or test around it.
+- **Completion** puts a name in the place of the word at the cursor, so that a line half written reads. After a dot the checker is asked what it takes there (`crates/core/src/sema/offered.rs`): the fields, `*`, the views, and each function or generic whose first parameter takes the value before the dot. It tries each, so what is offered is what compiles. Elsewhere the names are those that are seen at this place, the innermost first, then the builtins, the types and the keywords.
 - **Code actions** are the fixes a warning has (`Diagnostic::fixes`). Its message is made from the same edits, so what is said and what is done are one.
 
-`spec --ask-cases | bun crates/tools/ask-oracle.ts > answers.jsonl` asks the released server about 24 names of every program, the arguments of 8 of its calls, its hints and its fixes, and `spec --ask answers.jsonl` compares what is answered here. On purpose:
+`spec --ask-cases | bun crates/tools/ask-oracle.ts > answers.jsonl` asks the released server about 24 names of every program, what could stand in the place of 4 of them, the arguments of 8 of its calls, its hints and its fixes, and `spec --ask answers.jsonl` compares what is answered here. On purpose:
 
 - **A declaration is shown as it is written**: `enum One { Only }` and `func Cell(comptime T: type) -> type => (...)`, where the released server makes a `type One = enum` of both. A member is shown by its name, `room: i32`, and not by the way to it, `spot.room: i32`. A builtin is shown for any type `T`.
 - **What is known is shown**: the range of a number, a field that a literal or a pattern names, and a parameter of a generic in the types beside it. A type that is the same in every instance is not listed for each.
 - **A comment behind the code of the line above** belongs to that line and not to the declaration under it.
 - **The parentheses of `func f(` are no call** of `f`, so there is no signature help in them.
+- **A name is offered where it is seen**: the variables of a test in that test, a function in a function in that one alone, and no variable in its own value.
 
 What is refused:
 

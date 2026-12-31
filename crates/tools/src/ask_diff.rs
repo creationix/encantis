@@ -20,6 +20,8 @@ use crate::spec::repo_root;
 
 /// The most names of one program that are asked about.
 const PLACES: usize = 24;
+/// How many of them are asked what else could stand there.
+const COMPLETED: usize = 4;
 /// And the most places in the arguments of calls.
 const CALLS: usize = 8;
 
@@ -62,6 +64,10 @@ pub fn cases(args: &[String]) {
                 ask("rename", json!({ "newName": rng.pick(&names).span.text(text) }));
             }
         }
+        // Before some of the names, and behind the dot of a member
+        for token in names.iter().take(COMPLETED) {
+            asks.push(json!({ "method": "completion", "params": { "position": position(text, token.span.start as usize) } }));
+        }
         // In the arguments of calls, and once of the whole text
         let mut opened: Vec<_> = lex(text).into_iter().filter(|token| matches!(token.kind, Tok::P(P::LParen | P::Comma))).collect();
         while opened.len() > CALLS {
@@ -78,12 +84,15 @@ pub fn cases(args: &[String]) {
 
 /// An answer with what no client looks at taken out, the order of a list of
 /// places and how the edits of a document are named, and what is said of a
-/// function in the call hierarchy, which is what the outline says of it.
+/// function in the call hierarchy and of a name to complete, which is what
+/// the outline and the hover say of it.
 fn plain(answer: &Value) -> Value {
     fn undetailed(answer: &mut Value) {
         answer.as_array_mut().into_iter().flatten().for_each(undetailed);
         if let Some(fields) = answer.as_object_mut() {
-            fields.remove("detail");
+            for told in ["detail", "documentation", "sortText"] {
+                fields.remove(told);
+            }
             fields.values_mut().filter(|field| field.is_object()).for_each(undetailed);
         }
     }
@@ -93,6 +102,8 @@ fn plain(answer: &Value) -> Value {
         answer = changes.as_object().and_then(|changes| changes.values().next()).cloned().unwrap_or(json!([]));
     }
     if let Some(all) = answer.as_array_mut() {
+        // (`nullable(p)` was removed, and is still offered there)
+        all.retain(|one| one["label"] != "nullable");
         // (whatever order an object has its fields in)
         all.sort_by_key(|one| match one {
             Value::Object(fields) => format!("{:?}", fields.iter().collect::<BTreeMap<_, _>>()),
@@ -133,6 +144,7 @@ fn known(text: &str, method: &str, ours: &Value, theirs: &Value) -> Option<&'sta
     let help = |answer: &Value| answer["signatures"][0]["label"].as_str().unwrap_or_default().to_string();
     match method {
         "hover" => known_hover(ours, theirs),
+        "completion" => known_completion(ours, theirs),
         "inlayHint" => known_hints(ours, theirs),
         "signatureHelp" if ours.is_null() => Some("the parentheses after `func f` are no call"),
         "signatureHelp" if help(ours).ends_with("-> T") || help(ours).contains(": T") => Some("a builtin is shown for any type"),
@@ -151,6 +163,32 @@ fn known(text: &str, method: &str, ours: &Value, theirs: &Value) -> Option<&'sta
         }
         _ => None,
     }
+}
+
+/// The same of the names that could stand at a place.
+fn known_completion(ours: &Value, theirs: &Value) -> Option<&'static str> {
+    let names = |answer: &Value| -> BTreeMap<String, u64> {
+        let named = |item: &Value| Some((item["label"].as_str()?.to_string(), item["kind"].as_u64()?));
+        answer.as_array().into_iter().flatten().filter_map(named).collect()
+    };
+    let (ours, theirs) = (names(ours), names(theirs));
+    if theirs.is_empty() {
+        return Some("the value before a dot may be any, also a call");
+    }
+    // (variables, and the types that a generic is given)
+    let more = ours.iter().filter(|(name, _)| !theirs.contains_key(*name)).map(|(_, kind)| *kind).collect::<Vec<_>>();
+    if more.iter().any(|kind| ![6, 25].contains(kind)) {
+        return None;
+    }
+    let left = theirs.iter().filter(|(name, _)| !ours.contains_key(*name));
+    Some(match left.map(|(name, kind)| (name, kind)).next() {
+        None if more.contains(&6) => "the variables of a test are seen in it",
+        None => "a type that a generic is given is seen in all of its signature",
+        Some((name, _)) if ["u128", "u256", "u512"].contains(&name.as_str()) => "not supported by the new compiler yet",
+        Some((_, 3 | 21)) => "what is declared in a function or a test is seen in that one alone",
+        Some((_, 6)) => "a variable is not seen in its own value",
+        Some(_) => return None,
+    })
 }
 
 /// The same of the hints of a text.

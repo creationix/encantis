@@ -22,7 +22,7 @@ fn ours(source: &str) -> Option<Places> {
     if ast.decls.iter().any(|decl| matches!(decl.kind, DeclKind::Import(_))) {
         return None;
     }
-    let checked = check(&ast, source, &Options { tests: true, tested: &[] });
+    let checked = check(&ast, source, &Options { tests: true, tested: &[], asked: None });
     if checked.diagnostics.iter().any(|one| one.severity != Severity::Warning) {
         return None;
     }

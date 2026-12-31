@@ -129,14 +129,18 @@ impl<'a> Checker<'a> {
     #[inline(never)]
     pub(super) fn type_view(&mut self, of: ExprId, name: &ast::Name, span: Span) -> Expr {
         let value = self.infer(of);
+        self.view_of(value, of, &name.text, span)
+    }
+
+    /// The same of a value that is checked: `of` is where it is written.
+    pub(super) fn view_of(&mut self, value: Expr, of: ExprId, view: &str, span: Span) -> Expr {
         if value.is_error() {
             return Expr::error(span);
         }
-        let Some(to) = Types::primitive(&name.text) else {
-            self.unsupported(span, &format!("the type {}", name.text));
+        let Some(to) = Types::primitive(view) else {
+            self.unsupported(span, &format!("the type {view}"));
             return Expr::error(span);
         };
-        let view = &name.text;
         // (`view(u32, ids)` names the type that brands are read as, as `as`
         // does: reference 2.13)
         let types = self.types();

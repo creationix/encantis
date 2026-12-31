@@ -17,6 +17,7 @@ type Ask = { method: string; params: object }
 // The requests, by the methods they come with
 const names: Record<string, string> = {
   codeAction: 'onCodeAction',
+  completion: 'onCompletion',
   definition: 'onDefinition',
   documentHighlight: 'onDocumentHighlight',
   hover: 'onHover',

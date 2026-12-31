@@ -58,7 +58,7 @@ pub fn called(source: &str, rng: &mut Rng) -> String {
     let options = options(&out);
     let Some(module) = compile(&out, options).module else { return out };
     let Ok(ast) = syntax::parse(&out) else { return out };
-    let program = sema::check(&ast, &out, &sema::Options { tests: false, tested: &[] }).program;
+    let program = sema::check(&ast, &out, &sema::Options { tests: false, tested: &[], asked: None }).program;
     let end = module.memory.map_or(0, |memory| u64::from(memory.pages) << 16);
     let mut calls = String::new();
     for func in program.funcs.iter().filter(|func| func.params > 0) {

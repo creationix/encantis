@@ -3669,6 +3669,10 @@ impl<'a> Checker<'a> {
                 if self.part_of_function(*of) {
                     return None;
                 }
+                if self.asked == Some(name.span.start) {
+                    let value = self.silently(|checker| checker.infer(*of));
+                    self.offer(&value, *of, name);
+                }
                 let (target, ty) = self.target_or_type(*of)?;
                 let ty = self.target_there(target, ty, at, &format!("use .{} on", name.text));
                 self.member_used(&Ty::Is(ty), name);

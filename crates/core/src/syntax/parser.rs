@@ -684,7 +684,7 @@ impl<'a> Defs<'a> {
     }
 }
 
-const PRIMITIVES: &[&str] = &["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "u128", "u256", "u512", "f32", "f64", "bool"];
+pub const PRIMITIVES: &[&str] = &["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "u128", "u256", "u512", "f32", "f64", "bool"];
 const UNSIGNED: &[&str] = &["u8", "u16", "u32", "u64", "u128", "u256", "u512"];
 const CLASSES: &[&str] = &["int", "float", "eq", "ord"];
 

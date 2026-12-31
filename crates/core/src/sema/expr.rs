@@ -1720,6 +1720,7 @@ impl<'a> Checker<'a> {
         // constant (any other literal is computed, then dropped)
         let fill = name.text == "len" && matches!(self.ast.expr(self.ungrouped(expr)).kind, ast::ExprKind::Repeat { .. });
         let around = std::mem::replace(&mut self.measuring, fill);
+        self.offer(&value, expr, name);
         let value = self.field(value, name, span);
         self.measuring = around;
         if fill && matches!(value.kind, ExprKind::Const(_)) {
@@ -3449,6 +3450,7 @@ impl<'a> Checker<'a> {
         let met_layout = std::mem::replace(&mut self.met_layout, around.1);
         self.alone_first = around.0;
         self.shallower(1);
+        self.offer(&value, receiver, name);
         let hidden = match (local, symbol) {
             (Some((local, param)), _) => Some((if param { "parameter" } else { "variable" }, self.show(self.locals[local.0 as usize].ty))),
             (None, Some(Symbol::Global(id))) => Some(("global", self.show(self.globals[id.0 as usize].ty))),
@@ -3559,7 +3561,7 @@ impl<'a> Checker<'a> {
 
     /// What is wrong with a receiver that is a value where the function
     /// takes the address of such a one.
-    fn receiver_by_value(&mut self, name: &str, receiver: &Expr, first: TyId) -> Option<String> {
+    pub(super) fn receiver_by_value(&mut self, name: &str, receiver: &Expr, first: TyId) -> Option<String> {
         let types = self.types();
         let TyKind::Pointer { to, .. } = *types.kind(types.there(first)) else { return None };
         let taken = match &receiver.ty {

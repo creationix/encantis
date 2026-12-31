@@ -17,6 +17,7 @@ mod memory;
 pub mod names;
 mod nested;
 mod noted;
+pub mod offered;
 mod optionals;
 mod params;
 mod proof;

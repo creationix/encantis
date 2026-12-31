@@ -638,3 +638,50 @@ fn a_warning_is_mended() {
     assert_eq!(actions[1], ("Keep the wrap, as u8".to_string(), "0:31-0:31 \"(\", 0:36-0:36 \") as u8\"".to_string()));
     assert_eq!(asked("$export func f(a: u8) -> u8 => a * a\n", "codeAction", more), Ok(json!([])));
 }
+
+/// The names that are offered at the `$` of a text, by their `sortText`.
+fn offered(text: &str) -> Vec<String> {
+    let found = asked(text, "completion", json!({})).unwrap();
+    let mut names: Vec<&Value> = found.as_array().unwrap().iter().collect();
+    names.sort_by_key(|item| item["sortText"].as_str().unwrap().to_string());
+    names.iter().map(|item| item["label"].as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn what_can_follow_a_dot() {
+    let text = |line: &str| {
+        format!(
+            "type P = (x: i32, y: u8)\nfunc length(p: P) -> u32 => 1\nfunc move_by(p: *mut P, by: i32) {{}}\nfunc biggest(comptime T: ord, xs: []T) -> T => xs[0]\nfunc made() -> P => (1, 2)\nfunc f(p: P, q: *P, m: *mut P, xs: []u8, o: ?*P) {{\n  {line}\n  let after = p\n}}\n"
+        )
+    };
+    let of = |line: &str| offered(&text(line)).into_iter().filter(|name| !name.starts_with(['f', 'i', 'u'])).collect::<Vec<_>>();
+    // The line need not read, and what is half written is no matter
+    assert_eq!(of("p.$"), ["x", "y", "length"]);
+    assert_eq!(of("let a = made().$"), ["x", "y", "length"]);
+    assert_eq!(of("if p.le$ > 3 { }"), ["x", "y", "length"]);
+    // What writes takes no pointer that only reads
+    assert_eq!(of("q.$"), ["x", "y", "*"]);
+    assert_eq!(of("m.$x = 5"), ["x", "y", "*", "move_by"]);
+    assert_eq!(of("xs.$"), ["len", "ptr", "biggest"]);
+    // Of what may be none nothing is read
+    assert!(of("o.$").is_empty());
+    assert!(of("1.$").is_empty());
+    assert_eq!(offered(&text("xs.$")).iter().filter(|name| name.as_str() == "u32").count(), 1);
+}
+
+#[test]
+fn what_can_be_written_where_a_name_starts() {
+    let text = |line: &str| {
+        format!("def wide = 5\nfunc g(z: u32) {{}}\nfunc f(p: u32) {{\n  let early = 1:u32\n  if p > 1 {{ let inside = 2:u32 }}\n  loop out {{\n    {line}\n  }}\n  let late = 3:u32\n}}\n")
+    };
+    let of = |line: &str| offered(&text(line));
+    let names = |line: &str| of(line).into_iter().take_while(|name| name != "abs").collect::<Vec<_>>();
+    assert_eq!(names("$"), ["early", "p", "f", "g", "wide"]);
+    assert_eq!(names("let a = ear$"), ["early", "p", "f", "g", "wide"]);
+    assert_eq!(names("break $"), ["early", "out", "p", "f", "g", "wide"]);
+    // After a value come the words that convert it
+    assert_eq!(names("p = p $"), ["as", "asbits", "early", "p", "to", "within", "f", "g", "wide"]);
+    // In a comment and in a string there are no names
+    assert!(of("// $").is_empty() && of("let s = \"a $ b\"").is_empty());
+    assert!(!of("$").contains(&"match".to_string()));
+}

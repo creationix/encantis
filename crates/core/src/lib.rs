@@ -36,6 +36,8 @@ pub struct Compiled {
     pub untested: Vec<u32>,
     /// What each name in the source is, for an editor
     pub names: sema::names::Names,
+    /// What could stand at the place that `Options::asked` names
+    pub offered: Option<sema::offered::Offered>,
     /// The program as it is checked, as far as it is
     pub program: sema::hir::Program,
 }
@@ -68,6 +70,9 @@ pub struct Options {
     /// 4 GiB too (issue 946). For telling these differences from any other,
     /// never what is shipped
     pub as_released: bool,
+    /// Where a name stands after a dot, for an editor that completes it
+    /// (`Compiled::offered`)
+    pub asked: Option<u32>,
 }
 
 /// Compiles one module that imports no other source.
@@ -94,7 +99,7 @@ pub fn compile_tree(ast: &syntax::ast::Ast, source: &str, options: Options) -> C
 
 fn build(ast: &syntax::ast::Ast, source: &str, options: Options, tested: &[u32]) -> Compiled {
     let tests = options.tests || options.test_proofs;
-    let mut checked = sema::check(ast, source, &sema::Options { tests, tested });
+    let mut checked = sema::check(ast, source, &sema::Options { tests, tested, asked: options.asked });
     let mut diagnostics = checked.diagnostics;
     let stop = diagnostics.iter().any(|d| d.severity != Severity::Warning);
     let module = if stop {
@@ -112,5 +117,5 @@ fn build(ast: &syntax::ast::Ast, source: &str, options: Options, tested: &[u32])
             }
         }
     };
-    Compiled { diagnostics, module, untested: checked.untested, names: checked.names, program: checked.program }
+    Compiled { diagnostics, module, untested: checked.untested, names: checked.names, offered: checked.offered, program: checked.program }
 }

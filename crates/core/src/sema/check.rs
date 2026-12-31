@@ -17,6 +17,7 @@ use super::hints::{Cause, Hints, Made, Shown};
 use super::names::{Kind, Names, Naming, Thing};
 use super::nested::{own_names, test_names, FuncCx, Outer};
 use super::noted::{Noted, Notes};
+use super::offered::Offered;
 use super::sums::{Compares, Side, Sums};
 use super::values::{given_over, Need};
 use super::warnings::Watched;
@@ -71,6 +72,9 @@ pub struct Options<'a> {
     /// Where an index or a range that the program tests is taken for one
     /// that nothing proves (`compile_testing`)
     pub tested: &'a [u32],
+    /// Where a name stands after a dot of which `offered` says what it could
+    /// be
+    pub asked: Option<u32>,
 }
 
 pub struct Checked {
@@ -80,12 +84,15 @@ pub struct Checked {
     pub untested: Vec<u32>,
     /// What each name in the source is
     pub names: Names,
+    /// What could stand at `Options::asked`
+    pub offered: Option<Offered>,
 }
 
 pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
     let mut checker = Checker::new(ast, source);
     checker.tests = options.tests;
     checker.left_tested = options.tested.to_vec();
+    checker.asked = options.asked;
     checker.module(options);
     // (what is told once the whole module is checked)
     let mut cells = std::mem::take(&mut checker.cells_outside);
@@ -128,7 +135,7 @@ pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
         };
         said.insert((d.span.start, message))
     });
-    Checked { program: checker.program, diagnostics, untested: checker.untested, names }
+    Checked { program: checker.program, diagnostics, untested: checker.untested, names, offered: checker.offered }
 }
 
 #[derive(Clone, Copy)]
@@ -798,6 +805,9 @@ pub(super) struct Checker<'a> {
     /// same (`Options::tested`)
     pub untested: Vec<u32>,
     pub left_tested: Vec<u32>,
+    /// The place of `Options::asked`, until it is answered
+    pub(super) asked: Option<u32>,
+    pub(super) offered: Option<Offered>,
     /// The turns among the data that are taken, each with which took it:
     /// one that has another turn since is not laid out in this one
     pub turns: Vec<hir::DataId>,
@@ -936,6 +946,8 @@ impl<'a> Checker<'a> {
             testing: Vec::new(),
             untested: Vec::new(),
             left_tested: Vec::new(),
+            asked: None,
+            offered: None,
             turns: Vec::new(),
             fresh: Vec::new(),
             in_fresh: HashSet::new(),

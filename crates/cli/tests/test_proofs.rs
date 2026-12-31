@@ -19,7 +19,7 @@ fn run(source: &str, change: impl Fn(&mut Program)) -> Vec<String> {
 /// The same where `written` changes what the tree compiled to.
 fn run_lowered(source: &str, change: impl Fn(&mut Program), written: impl Fn(&mut Module)) -> Vec<String> {
     let ast = syntax::parse(source).expect("it parses");
-    let mut checked = sema::check(&ast, source, &sema::Options { tests: true, tested: Default::default() });
+    let mut checked = sema::check(&ast, source, &sema::Options { tests: true, tested: Default::default(), asked: None });
     assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
     change(&mut checked.program);
     claims::claim(&mut checked.program);

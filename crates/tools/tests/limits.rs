@@ -1036,7 +1036,7 @@ fn no_data_holds_its_own_address() {
     ] {
         for tests in [false, true] {
             let ast = encantis_core::syntax::parse(source).expect("it parses");
-            let checked = encantis_core::sema::check(&ast, source, &encantis_core::sema::Options { tests, tested: &[] });
+            let checked = encantis_core::sema::check(&ast, source, &encantis_core::sema::Options { tests, tested: &[], asked: None });
             for (id, datum) in checked.program.data.iter().enumerate() {
                 assert!(!datum.bytes.names(encantis_core::sema::hir::DataId(id as u32)), "{source}");
             }

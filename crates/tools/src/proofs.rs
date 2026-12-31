@@ -83,7 +83,7 @@ fn shown(source: &str, index: &LineIndex, module: &Module, name: &str, (at, with
 fn try_functions(source: &str, index: &LineIndex, proofs: &mut Proofs) -> Result<(), String> {
     const MEMORY: &str = "proof:memory";
     let Ok(ast) = syntax::parse(source) else { return Ok(()) };
-    let checked = || sema::check(&ast, source, &sema::Options { tests: true, tested: &[] }).program;
+    let checked = || sema::check(&ast, source, &sema::Options { tests: true, tested: &[], asked: None }).program;
     let mut program = checked();
     let half = half_assigned(&program);
     let mut funcs = Vec::new();

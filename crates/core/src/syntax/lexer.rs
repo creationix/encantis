@@ -32,6 +32,8 @@ macro_rules! keywords {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Kw { $($name),* }
         impl Kw {
+            pub const ALL: &[Kw] = &[$(Kw::$name),*];
+
             pub fn of(text: &str) -> Option<Kw> {
                 match text { $($text => Some(Kw::$name),)* _ => None }
             }

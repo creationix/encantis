@@ -929,14 +929,10 @@ impl<'a> Checker<'a> {
     /// decides, as it would behind an address. Without a receiver it is the
     /// type of any first value, as far as the call says it by itself.
     pub(super) fn receiver_type(&mut self, g: usize, receiver: Option<&Expr>, args: &'a [ast::Arg]) -> Option<TyId> {
-        let generic = &self.generics[g];
-        let (count, f) = (generic.params.len(), generic.f);
-        let slot = generic.params.iter().position(|p| matches!(p.kind, Kind::Value(..))).filter(|_| generic.valid)?;
-        let Kind::Value(want, sees) = generic.params[slot].kind else { return None };
+        let (count, (slot, want, sees)) = (self.generics[g].params.len(), self.first_value(g)?);
         if !sees || (receiver.is_some() && !matches!(self.types().kind(want), TyKind::Pointer { .. })) {
             return Some(want);
         }
-        let own = self.own_types(g);
         let types: Vec<Option<TyId>> = if args.len() + 1 == count {
             let kinds = self.generics[g].params.iter().map(|p| matches!(p.kind, Kind::Type(..)));
             let others = kinds.enumerate().filter(|&(i, _)| i != slot).map(|(_, is_type)| is_type);
@@ -945,11 +941,52 @@ impl<'a> Checker<'a> {
         } else {
             let Ty::Is(have) = receiver?.ty else { return None };
             let address = self.program.types.pointer(false, have);
-            let none = Cells::new();
-            let mut found = Found { decided: vec![None; own.len()], operands: vec![Vec::new(); own.len()], order: Vec::new() };
-            self.lay_over(&own, want, address, None, &none, &mut found);
-            found.decided
+            self.decided_by(g, want, address)
         };
+        self.first_with(g, slot, want, types)
+    }
+
+    /// The first value that a generic takes: which of its parameters it is,
+    /// its type, and whether that has a type parameter in it.
+    fn first_value(&self, g: usize) -> Option<(usize, TyId, bool)> {
+        let generic = &self.generics[g];
+        let slot = generic.params.iter().position(|p| matches!(p.kind, Kind::Value(..))).filter(|_| generic.valid)?;
+        let Kind::Value(want, sees) = generic.params[slot].kind else { return None };
+        Some((slot, want, sees))
+    }
+
+    /// The type parameters that a value of type `have` decides where `want`
+    /// is what is taken.
+    fn decided_by(&self, g: usize, want: TyId, have: TyId) -> Vec<Option<TyId>> {
+        let (own, none) = (self.own_types(g), Cells::new());
+        let mut found = Found { decided: vec![None; own.len()], operands: vec![Vec::new(); own.len()], order: Vec::new() };
+        self.lay_over(&own, want, have, None, &none, &mut found);
+        found.decided
+    }
+
+    /// The type of the first value that a generic takes in the call of a
+    /// method of a value of this type, where that decides it and each type is
+    /// of the class that the generic asks for.
+    pub(super) fn method_type(&mut self, g: usize, have: TyId) -> Option<TyId> {
+        let (slot, want, sees) = self.first_value(g)?;
+        if !sees {
+            return Some(want);
+        }
+        let types = self.decided_by(g, want, have);
+        let classes = self.generics[g].params.iter().filter_map(|p| match p.kind {
+            Kind::Type(class, _) => Some(class),
+            Kind::Func(_) | Kind::Value(..) => None,
+        });
+        let is_in = |class: Option<Class>, ty: Option<TyId>| class.is_none_or(|class| ty.is_none_or(|ty| self.types().in_class(ty, class)));
+        if !classes.zip(&types).all(|(class, &ty)| is_in(class, ty)) {
+            return None;
+        }
+        self.first_with(g, slot, want, types)
+    }
+
+    /// The type of the first value with these types given for the generic's.
+    fn first_with(&mut self, g: usize, slot: usize, want: TyId, types: Vec<Option<TyId>>) -> Option<TyId> {
+        let (own, f) = (self.own_types(g), self.generics[g].f);
         if own.iter().zip(&types).any(|(&param, found)| found.is_none() && self.mentions(want, Some(param))) {
             return None;
         }

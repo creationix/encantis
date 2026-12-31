@@ -10,6 +10,7 @@
 
 mod branches;
 mod calls;
+mod complete;
 mod document;
 mod folding;
 mod hints;
@@ -228,6 +229,7 @@ impl Server {
                 "textDocumentSync": { "openClose": true, "change": 2 },
                 "callHierarchyProvider": true,
                 "codeActionProvider": { "codeActionKinds": ["quickfix"] },
+                "completionProvider": { "triggerCharacters": ["."] },
                 "definitionProvider": true,
                 "documentFormattingProvider": true,
                 "documentHighlightProvider": true,
@@ -354,6 +356,7 @@ impl Server {
             "callHierarchy/incomingCalls" => |document, params| Ok(calls::incoming(document, params)),
             "callHierarchy/outgoingCalls" => |document, params| Ok(calls::outgoing(document, params)),
             "textDocument/codeAction" => |document, params| Ok(document.code_actions(params)),
+            "textDocument/completion" => |document, params| Ok(complete::completion(document, params)),
             "textDocument/definition" => |document, params| Ok(names::definition(document, params)),
             "textDocument/documentHighlight" => |document, params| Ok(names::highlights(document, params)),
             "textDocument/documentLink" => |document, _| Ok(links::links(document)),
