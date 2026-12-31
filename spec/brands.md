@@ -2066,7 +2066,7 @@ data bytes = [1:u8, 2, 3]
 data a: *Pair = (1, 2)
 data b = (440:u16) as Hz
 data c = [bytes[1..] as Name, "ab" as Name]
-func f() -> *[2]Pair => &[(1:u8, 2:u16) as Pair, (3, 4)]
+func f() -> *[2]Pair => &[(1:u8, 2:u16) as Pair, (3:u8, 4:u16) as Pair]
 
 test "a brand in data" {
   let p = a.* as (a: u8, b: u16)

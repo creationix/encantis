@@ -10259,12 +10259,13 @@ In a comparison the literal lies where no other value does, so the two are never
 ```ents
 func a(p: *[2]i64) -> bool => p == &[1, 2] || &[1, 2] == p
 func b(p: *u16) -> bool => p != &1
-func c(s: []i64, i: u32#2) -> bool => s == [&[1], &[2, 3]][0]
+func c(s: []bool, b: bool) -> bool => s == (if b { &[true] } else { &[false, true] })
 func d(p: *[2]i64, c: bool) -> bool => p == (if c { &[1, 2] } else { &[3, 4] })
 func e(p: *(u8, u16)) -> bool => p == &(1, 2)
 data near = mut [1:i64, 2]
 data other: *mut (u8, u16) = mut (1, 2)
-test "apart" { assert !a(near) && !c(near, 0) && !d(near, true) && !d(near, false) && !e(other) && b(near as *u16) }
+data flags = [true]
+test "apart" { assert !a(near) && !c(flags, true) && !d(near, true) && !d(near, false) && !e(other) && b(near as *u16) }
 ```
 
 ```ents
