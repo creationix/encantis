@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader};
 
 use encantis_core::diag::Severity;
+use encantis_core::sema::hir::Builtin;
 use encantis_core::syntax::ast::DeclKind;
 use encantis_core::syntax::lexer::{lex, Tok, P};
 use encantis_core::syntax::parse;
@@ -16,7 +17,7 @@ use serde_json::{json, Value};
 use crate::format_diff::programs;
 use crate::fuzz::rng::Rng;
 use crate::lsp_diff::{position, Opened};
-use crate::spec::repo_root;
+use crate::spec::{hash, repo_root};
 
 /// The most names of one program that are asked about.
 const PLACES: usize = 24;
@@ -31,8 +32,9 @@ pub fn cases(args: &[String]) {
     let at = args.iter().position(|arg| arg == "--seed");
     let seed = at.and_then(|at| args.get(at + 1)?.parse().ok()).unwrap_or(1);
     let root = repo_root();
-    for (i, program) in programs(&root).into_iter().enumerate() {
-        let mut rng = Rng::of(seed, i as u64);
+    for program in programs(&root) {
+        // (a program keeps its places, whatever is written before it)
+        let mut rng = Rng::of(seed, hash(program.source.bytes()));
         let text = &program.source;
         let file = program.id.split(':').next().unwrap_or_default();
         let uri = format!("file://{}/{file}", root.display());
@@ -114,6 +116,8 @@ fn plain(answer: &Value) -> Value {
     answer
 }
 
+const BRANDS_IN_ARRAYS: &str = "an array of a brand and a literal, or of brands in arrays, is of an i32 there";
+
 /// Why the two answers about a text may differ, where that is known.
 fn known(text: &str, method: &str, ours: &Value, theirs: &Value) -> Option<&'static str> {
     let Ok(ast) = parse(text) else { return Some("a text that does not parse") };
@@ -137,8 +141,9 @@ fn known(text: &str, method: &str, ours: &Value, theirs: &Value) -> Option<&'sta
         return Some("a program with an error");
     }
     let refused = |what: &str| theirs.as_str().is_some_and(|said| said.contains(what));
-    if refused("'assert' is a keyword") || refused("'test' is a keyword") {
-        return ours.is_array().then_some("test and assert are names where they start no statement");
+    let renames = ["prepareRename", "rename"].contains(&method);
+    if refused("'assert' is a keyword") || refused("'test' is a keyword") || (renames && theirs.is_null() && text.contains("(test: ")) {
+        return Some("test and assert are names where they start no statement");
     }
     let places = |answer: &Value| answer.as_array().into_iter().flatten().map(|one| one["range"].to_string()).collect::<BTreeSet<_>>();
     let help = |answer: &Value| answer["signatures"][0]["label"].as_str().unwrap_or_default().to_string();
@@ -146,6 +151,9 @@ fn known(text: &str, method: &str, ours: &Value, theirs: &Value) -> Option<&'sta
         "hover" => known_hover(ours, theirs),
         "completion" => known_completion(ours, theirs),
         "inlayHint" => known_hints(ours, theirs),
+        "prepareRename" if ours.is_null() && theirs["placeholder"].as_str().is_some_and(|name| Builtin::named(name).is_some()) => {
+            Some("a builtin has no other name, also beside a variable of its name")
+        }
         "signatureHelp" if ours.is_null() => Some("the parentheses after `func f` are no call"),
         "signatureHelp" if help(ours).ends_with("-> T") || help(ours).contains(": T") => Some("a builtin is shown for any type"),
         "signatureHelp" if help(ours).split('(').next() == help(theirs).split('(').next() => {
@@ -154,10 +162,12 @@ fn known(text: &str, method: &str, ours: &Value, theirs: &Value) -> Option<&'sta
         "documentHighlight" if test && places(ours) == places(theirs) => {
             Some("a name that a tuple assignment in a test writes is shown as read there")
         }
-        _ if theirs.is_null() && text.contains("export global") => {
+        _ if theirs.is_null() && text.contains("export") && text.contains(" global ") => {
             Some("the name of an exported global is none there, where it is declared")
         }
         _ if theirs.is_null() && text.contains("; ") => Some("a name in how often a fill repeats is none there"),
+        _ if text.contains("brand (") => Some(BRANDS_IN_ARRAYS),
+        _ if text.contains("= *(") => Some("a type that is the address of a struct with itself in it has no fields there"),
         _ if generic => {
             Some("a name in the parameters of a generic, or a field of a generic type that nothing applies, is left out there (#972)")
         }
@@ -177,11 +187,18 @@ fn known_completion(ours: &Value, theirs: &Value) -> Option<&'static str> {
     }
     // (variables, and the types that a generic is given)
     let more = ours.iter().filter(|(name, _)| !theirs.contains_key(*name)).map(|(_, kind)| *kind).collect::<Vec<_>>();
+    // (functions)
+    let called = |all: &BTreeMap<String, u64>, others: &BTreeMap<String, u64>| {
+        all.iter().any(|(name, kind)| *kind == 2 && !others.contains_key(name))
+    };
+    if called(&ours, &theirs) || called(&theirs, &ours) {
+        return Some("a function is offered where a call of it checks");
+    }
     if more.iter().any(|kind| ![6, 25].contains(kind)) {
         return None;
     }
-    let left = theirs.iter().filter(|(name, _)| !ours.contains_key(*name));
-    Some(match left.map(|(name, kind)| (name, kind)).next() {
+    let left = theirs.iter().find(|(name, _)| !ours.contains_key(*name));
+    Some(match left {
         None if more.contains(&6) => "the variables of a test are seen in it",
         None => "a type that a generic is given is seen in all of its signature",
         Some((name, _)) if ["u128", "u256", "u512"].contains(&name.as_str()) => "not supported by the new compiler yet",
@@ -200,7 +217,10 @@ fn known_hints(ours: &Value, theirs: &Value) -> Option<&'static str> {
     };
     let (more, left) = (beside(ours, theirs), beside(theirs, ours));
     let of = |hints: &[Value], kind: u32| hints.iter().filter(|hint| hint["kind"] == kind).cloned().collect::<Vec<_>>();
-    let places = |hints: Vec<Value>| hints.iter().map(|hint| hint["position"].clone()).collect::<Vec<_>>();
+    let places = |hints: Vec<Value>| hints.iter().map(|hint| hint["position"].to_string()).collect::<BTreeSet<_>>();
+    if of(&left, 1).iter().any(|hint| hint["label"] == ": [2]i32") && places(of(&left, 1)).is_subset(&places(of(&more, 1))) {
+        return Some(BRANDS_IN_ARRAYS);
+    }
     // (types at the same places, and other names of parameters)
     if of(&left, 1).is_empty() && !of(&more, 1).is_empty() {
         return Some("a fill that a name says the length of has a type");
@@ -229,14 +249,18 @@ fn known_hover(ours: &Value, theirs: &Value) -> Option<&'static str> {
     // (a message writes a function's type as `func(x: u32)`)
     let shown = |answer: &Value| answer["contents"]["value"].as_str().map(|said| said.replace("`func (", "`func("));
     let Some(theirs) = shown(theirs) else { return Some("a field that a literal or a pattern names is shown with its type") };
-    let ours = shown(ours)?;
+    let Some(ours) = shown(ours) else {
+        return theirs.contains("\n(").then_some("a constant that a literal names has no type yet");
+    };
     let parts = |said: &str| {
         let mut lines = said.lines().skip(1).filter(|line| !line.is_empty() && *line != "```").map(String::from);
         (lines.next().unwrap_or_default(), lines.collect::<Vec<_>>())
     };
     let ((one, notes), (other, more)) = (parts(&ours), parts(&theirs));
     // (their lines of what a generic is in each instance, and of a call)
-    let instance = |line: &String| ["- in ", "- and ", "calls ", "the call "].iter().any(|start| line.starts_with(start));
+    let instance = |line: &String| {
+        ["- in ", "- and ", "calls ", "the call ", "nested in ", "captured from "].iter().any(|start| line.starts_with(start))
+    };
     if one == other {
         return Some(if notes == more {
             "a member is marked alone, and not what it is of"
@@ -251,6 +275,13 @@ fn known_hover(ours: &Value, theirs: &Value) -> Option<&'static str> {
     let words = |line: &str| lex(line).iter().map(|token| token.span.text(line).to_string()).collect::<Vec<_>>();
     let (own, their) = (words(&one), words(&other));
     let same_name = own.get(1) == their.get(1);
+    if other.starts_with('"') && own[0] == "builtin" {
+        return Some("a cast is shown at the name that it starts with");
+    }
+    // (`[0; v.len]`: `v: u32`)
+    if own.get(1) == their.first() && other.ends_with(": u32") && ["data", "global", "input"].contains(&own[0].as_str()) {
+        return Some("a name in how often a fill repeats is none there");
+    }
     Some(match own.first()?.as_str() {
         "data" if same_name => "data is shown with its address, and not its size",
         "def" if same_name => "a def is shown with its value, and a type where it has one",
@@ -259,8 +290,9 @@ fn known_hover(ours: &Value, theirs: &Value) -> Option<&'static str> {
         "let" | "input" if same_name && one.contains('#') => "a variable is shown with the range that is known of it",
         "let" | "input" if same_name && more.iter().any(instance) => "a declaration is shown as it is written",
         // (a path to it, and a value: `a[0].len: u32 = 3`)
-        "global" => "a name in how often a fill repeats is none there",
-        name if their.iter().any(|word| word.trim_matches('"').rsplit('.').next() == Some(name)) => "a member is shown by its name",
+        name if other.contains("...") || their.iter().any(|word| word.trim_matches('"').rsplit('.').next() == Some(name)) => {
+            "a member is shown by its name"
+        }
         _ => return None,
     })
 }

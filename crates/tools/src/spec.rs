@@ -50,6 +50,11 @@ pub struct Case {
     pub expectations: Vec<Block>,
 }
 
+/// FNV-1a: a number for a text, the same on every machine.
+pub fn hash(bytes: impl Iterator<Item = u8>) -> u64 {
+    bytes.fold(0xcbf29ce484222325, |hash, b| (hash ^ b as u64).wrapping_mul(0x100000001b3))
+}
+
 impl Case {
     pub fn id(&self) -> String {
         format!("{}:{}", self.file, self.block.line)
@@ -58,12 +63,7 @@ impl Case {
     /// A name for the case that an edit elsewhere in its file does not
     /// change: the file and a hash of the source.
     pub fn key(&self) -> String {
-        // FNV-1a
-        let mut hash: u64 = 0xcbf29ce484222325;
-        for b in self.block.meta.bytes().chain([0]).chain(self.block.content.bytes()) {
-            hash ^= b as u64;
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
+        let hash = hash(self.block.meta.bytes().chain([0]).chain(self.block.content.bytes()));
         format!("{} {hash:016x}", self.file)
     }
 

@@ -56,7 +56,11 @@ pub fn line(document: &Document, text: &str, at: u32, declared: u32) -> Option<S
     let names = document.names();
     let ty = names.type_at(at).or_else(|| names.type_at(declared));
     let ty = ty.map_or(String::new(), |ty| format!(": {}", document.compiled().program.types.show(ty)));
+    // (`f().n`, of a result n)
+    let before = document.source()[..at as usize].trim_end();
+    let member = before.ends_with('.') && !before.ends_with("..");
     Some(match names.kind(declared)? {
+        Kind::Variable if member => format!("{text}{ty}"),
         Kind::Variable => format!("let {text}{ty}"),
         Kind::Global => format!("global {text}{ty}"),
         Kind::Data => format!("data {text}{ty}{}", laid_out(document, declared)),
@@ -150,7 +154,11 @@ fn written(document: &Document, declared: u32) -> Option<String> {
 fn nested(document: &Document, at: u32, declared: u32) -> Option<String> {
     let funcs = &document.compiled().program.funcs;
     let of = |id: FuncId| funcs.iter().find(|func| func.id == id);
-    let shown = |func: &Func| func.title.as_ref().map_or(func.name.clone(), |title| format!("test \"{title}\""));
+    // (one in an instance of a generic, `later<u32>`, is in the generic)
+    let shown = |func: &Func| match &func.title {
+        Some(title) => format!("test \"{title}\""),
+        None => func.name.split('<').next().unwrap_or_default().to_string(),
+    };
     // The innermost function that a place is in, and the one around it
     let around = |place: u32| {
         let here = funcs.iter().filter(|func| func.span.start <= place && place < func.span.end);

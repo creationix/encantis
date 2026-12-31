@@ -13,7 +13,7 @@
 use super::check::Checker;
 use super::expr::cast_rule;
 use super::hir::{Builtin, Expr, ExprKind, Ty};
-use super::names::Kind;
+use super::names::{Kind, Thing};
 use super::types::{Field, Fields, TyId, TyKind, Types};
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId};
@@ -271,13 +271,13 @@ impl<'a> Checker<'a> {
         match &written.kind {
             ast::ExprKind::Type(ty) => Some(self.resolve_type(*ty)),
             ast::ExprKind::TypeName(name) => Some(self.named_type(name)),
-            ast::ExprKind::Ident(name) if is_primitive(&name.text) => Some(match Types::primitive(&name.text) {
-                Some(ty) => ty,
-                None => {
+            ast::ExprKind::Ident(name) if is_primitive(&name.text) => {
+                self.name_of(name, Thing::Builtin);
+                Some(Types::primitive(&name.text).unwrap_or_else(|| {
                     self.unsupported(written.span, &format!("the type {}", name.text));
                     TyId::ERROR
-                }
-            }),
+                }))
+            }
             ast::ExprKind::Paren(inner) => match &ast.expr(*inner).kind {
                 // (`(at: Pt)`, the struct of that one field)
                 ast::ExprKind::Annotation { expr, ty } => {

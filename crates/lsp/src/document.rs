@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use encantis_core::diag::{Diagnostic, Severity};
 use encantis_core::sema::hir::Builtin;
-use encantis_core::sema::names::{Declared, Named, Names, Thing};
+use encantis_core::sema::names::{Declared, Kind, Named, Names, Thing};
 use encantis_core::span::Span;
 use encantis_core::syntax::ast::{Expr, ExprKind, Name, TypeExpr, TypeKind};
 use encantis_core::syntax::parser::is_primitive;
@@ -83,8 +83,10 @@ impl Document {
                     Part::Type(TypeExpr { kind: TypeKind::Named(name) | TypeKind::Apply { name, .. }, .. }) => used(name),
                     Part::Expr(Expr { kind: ExprKind::Tuple(args) | ExprKind::Call { args, .. }, .. }) => {
                         args.iter().filter(|arg| arg.value.is_none()).filter_map(|arg| arg.name.as_ref()).for_each(&mut used);
-                        let labels =
-                            args.iter().filter_map(|arg| arg.name.as_ref()).filter(|name| !known.contains(&(name.span.start, true)));
+                        // (`(x: u32)` may be a type, which declares it)
+                        let field = |name: &&Name| self.compiled().names.kind(name.span.start) == Some(Kind::Field);
+                        let labels = args.iter().filter_map(|arg| arg.name.as_ref());
+                        let labels = labels.filter(|name| !known.contains(&(name.span.start, true)) && !field(name));
                         names.all.extend(labels.map(|name| Named { at: name.span, thing: Thing::Unknown, label: true }));
                     }
                     _ => {}

@@ -961,7 +961,8 @@ impl<'a> Checker<'a> {
         let (own, none) = (self.own_types(g), Cells::new());
         let mut found = Found { decided: vec![None; own.len()], operands: vec![Vec::new(); own.len()], order: Vec::new() };
         self.lay_over(&own, want, have, None, &none, &mut found);
-        found.decided
+        let by_value = found.operands.iter().map(|operands| operands.first().map(|&(ty, _)| ty));
+        found.decided.into_iter().zip(by_value).map(|(decided, by_value)| decided.or(by_value)).collect()
     }
 
     /// The type of the first value that a generic takes in the call of a
@@ -971,6 +972,10 @@ impl<'a> Checker<'a> {
         let (slot, want, sees) = self.first_value(g)?;
         if !sees {
             return Some(want);
+        }
+        // (what takes a value of any type is no method of one)
+        if self.types().param(want).is_some() {
+            return None;
         }
         let types = self.decided_by(g, want, have);
         let classes = self.generics[g].params.iter().filter_map(|p| match p.kind {

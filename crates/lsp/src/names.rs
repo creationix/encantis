@@ -8,7 +8,7 @@ use encantis_core::diag::{Diagnostic, Severity};
 use encantis_core::sema::hir::Builtin;
 use encantis_core::sema::names::{Kind, Named, Thing};
 use encantis_core::span::Span;
-use encantis_core::syntax::ast::{DeclKind, ExprKind, Pattern, PatternElem, PatternKind, StmtKind};
+use encantis_core::syntax::ast::{Decl, DeclKind, ExprKind, Pattern, PatternElem, PatternKind, Stmt, StmtKind};
 use encantis_core::syntax::lexer::{lex, Tok, Token, P};
 use encantis_core::syntax::parser::is_primitive;
 use encantis_core::syntax::walk::Part;
@@ -57,6 +57,13 @@ impl Known {
         let (source, text) = (document.source(), self.name.text(document.source()));
         let field = document.names().kind(self.declared) == Some(Kind::Field);
         let tokens = lex(source);
+        // (`test` and `assert` are names but where they start something)
+        let mut starts = BTreeSet::new();
+        document.reading().ast.every(&mut |part| {
+            if let Part::Decl(Decl { kind: DeclKind::Test(_), span }) | Part::Stmt(Stmt { kind: StmtKind::Assert(_), span }) = part {
+                starts.insert(span.start);
+            }
+        });
         let is = |i: Option<usize>, p: P| i.and_then(|i| tokens.get(i)).is_some_and(|token| token.kind == Tok::P(p));
         let unsure = |(i, token): (usize, &Token)| {
             let (member, called) = (is(i.checked_sub(1), P::Dot), is(Some(i + 1), P::LParen));
@@ -66,9 +73,10 @@ impl Known {
                 return false;
             }
             let mut here = document.names().all.iter().filter(|name| name.at.start == token.span.start).peekable();
-            here.peek().is_none() || part && here.any(|name| name.thing == Thing::Unknown)
+            here.peek().is_none() && !is_primitive(text) || part && here.any(|name| name.thing == Thing::Unknown)
         };
-        tokens.iter().enumerate().filter(|(_, token)| token.span.text(source) == text).any(unsure)
+        let written = |(_, token): &(usize, &Token)| token.span.text(source) == text && !starts.contains(&token.span.start);
+        tokens.iter().enumerate().filter(written).any(unsure)
     }
 }
 
@@ -114,7 +122,7 @@ fn written(document: &Document) -> BTreeSet<u32> {
                     out.insert(name.span.start);
                 }
                 Part::Pattern(Pattern { kind: PatternKind::Tuple(elems), .. }) => out.extend(elems.iter().filter_map(|elem| match elem {
-                    PatternElem::Named { field, binding } => Some(binding.as_ref().unwrap_or(field).span.start),
+                    PatternElem::Named { binding, .. } => Some(binding.as_ref()?.span.start),
                     PatternElem::Positional(_) => None,
                 })),
                 _ => {}

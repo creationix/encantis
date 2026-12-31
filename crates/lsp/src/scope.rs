@@ -85,8 +85,8 @@ impl<'a> Scopes<'a> {
             PatternKind::Name(name) => self.all.push(Seen { name, kind, within, typed }),
             PatternKind::Discard => {}
             PatternKind::Tuple(elems) => elems.iter().for_each(|elem| match elem {
-                PatternElem::Named { field, binding } => {
-                    self.all.push(Seen { name: binding.as_ref().unwrap_or(field), kind, within, typed });
+                PatternElem::Named { binding, .. } => {
+                    self.all.extend(binding.iter().map(|name| Seen { name, kind, within, typed }));
                 }
                 PatternElem::Positional(inner) => self.pattern(inner, kind, within, typed),
             }),
@@ -105,8 +105,9 @@ impl<'a> Scopes<'a> {
         let within = self.ast.block(block).span;
         match &pattern.kind {
             LetPatternKind::Constructor { elems, .. } => elems.iter().for_each(|elem| match elem {
-                LetPatternElem::Named { field, binding } => self.add(binding.as_ref().unwrap_or(field), Kind::Variable, within),
-                LetPatternElem::Positional(name) => name.iter().for_each(|name| self.add(name, Kind::Variable, within)),
+                LetPatternElem::Named { binding: name, .. } | LetPatternElem::Positional(name) => {
+                    name.iter().for_each(|name| self.add(name, Kind::Variable, within))
+                }
             }),
             LetPatternKind::Binding(name) => name.iter().for_each(|name| self.add(name, Kind::Variable, within)),
             LetPatternKind::Variant(_) => {}

@@ -505,6 +505,12 @@ fn a_name_is_followed_where_the_text_does_not_parse() {
     let text = "func a(n: u32) -> u32 {\n  let m = $n + 1\n  let = n.\n  return m\n}\n";
     assert_eq!(asked(text, "references", json!({})), Ok(Value::Null));
     assert_eq!(renamed(text, "k"), Err("'n' is also written where the text does not parse yet, or is refused".to_string()));
+    // (the word that starts a test is no name, and a pattern's field is none
+    // that it declares)
+    let text = "func pick($test: u32) -> u32 => test\ntest \"a\" { assert pick(1) == 1 }\n";
+    assert_eq!(renamed(text, "k").unwrap(), ["0:10-0:14 \"k\"", "0:31-0:35 \"k\""]);
+    let text = "type P = (x: u32, y: u32)\nfunc f(p: P) -> u32 {\n  let (x: a, y: b) = p\n  return a + b + p.$y\n}\n";
+    assert_eq!(renamed(text, "z").unwrap(), ["0:18-0:19 \"z\"", "2:13-2:14 \"z\"", "3:19-3:20 \"z\""]);
 }
 
 #[test]
@@ -565,6 +571,10 @@ fn what_a_name_is_shown_as() {
     assert_eq!(at("k\n"), "def k = 6");
     assert_eq!(at("g() ->"), "func g() -> u32 / nested in `f`");
     assert_eq!(at("u32 {"), "32-bit unsigned integer");
+    // A result is a variable where the function computes it, and a part of
+    // what a call gives
+    assert_eq!(hover("func f(x: u8) -> (n: u8) { $n = x }\n"), "let n: u8");
+    assert_eq!(hover("func f(x: u8) -> (n: u8, m: u8) => (x, x)\nfunc g() -> u8 => f(1).$n\n"), "n: u8");
 }
 
 #[test]
