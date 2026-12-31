@@ -139,16 +139,17 @@ fn run() {
             }
             // (whether a `T` that meets another type is refused as it has to
             // be is what the released compiler says)
-            let otherwise = against_released(&tally.opaque, 2);
+            let (otherwise, partial) = against_released(&tally.opaque, 2);
             for line in tally.wrong.iter().chain(&otherwise) {
                 println!("WRONG {line}\n");
             }
             println!(
-                "made generic: {} functions accepted, {} refused as a type of the class makes them wrong, {} as it meets another type (the TypeScript compiler says something else of {}), {} types; not supported yet {}; wrong {}; {:.1} s",
+                "made generic: {} functions accepted, {} refused as a type of the class makes them wrong, {} as it meets another type (the TypeScript compiler says something else of {}, and cannot tell of {}), {} types; not supported yet {}; wrong {}; {:.1} s",
                 tally.accepted,
                 tally.refused,
                 tally.opaque.len(),
                 otherwise.len(),
+                partial,
                 tally.types,
                 tally.unsupported,
                 tally.wrong.len(),

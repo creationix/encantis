@@ -461,9 +461,10 @@ fn try_function(
 /// Those of the programs that the TypeScript compiler says something else
 /// of: where they are refused as a `T` meets another type, the first error
 /// has to be the same, at the same place. (What else is said of a program
-/// that is refused may differ.)
-pub fn against_released(programs: &[(String, String)], workers: usize) -> Vec<String> {
-    let (next, wrong) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+/// that is refused may differ.) With them how many it cannot answer, which
+/// import a name from another file.
+pub fn against_released(programs: &[(String, String)], workers: usize) -> (Vec<String>, usize) {
+    let (next, wrong, partial) = (AtomicUsize::new(0), Mutex::new(Vec::new()), AtomicUsize::new(0));
     let rust = crate::fuzz::shared_rust();
     std::thread::scope(|scope| {
         for _ in 0..workers {
@@ -471,7 +472,9 @@ pub fn against_released(programs: &[(String, String)], workers: usize) -> Vec<St
                 let mut pair = crate::fuzz::Pair::beside(rust.clone());
                 while let Some((what, program)) = programs.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let (ours, theirs) = pair.answers(program, false);
-                    if ours.errors.first() != theirs.errors.first() {
+                    if theirs.partial {
+                        partial.fetch_add(1, Ordering::Relaxed);
+                    } else if ours.errors.first() != theirs.errors.first() {
                         let said = |errors: &[(String, u32, u32)]| {
                             errors.iter().map(|(message, line, col)| format!("  {line}:{col} {message}\n")).collect::<String>()
                         };
@@ -482,7 +485,7 @@ pub fn against_released(programs: &[(String, String)], workers: usize) -> Vec<St
             });
         }
     });
-    wrong.into_inner().unwrap()
+    (wrong.into_inner().unwrap(), partial.into_inner())
 }
 
 /// Whether an error is that a value of the type parameter meets one of

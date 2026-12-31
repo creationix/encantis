@@ -78,6 +78,8 @@ async function answer(ask: Ask): Promise<Record<string, unknown>> {
     out.parse = parsed.errors.length > 0 ? parsed.errors[0].message : null
     if (parsed.errors.length > 0 || !parsed.module) return out
     const check = typecheck(parsed.module as never, { source })
+    // (it cannot tell, without the file that a name is imported from)
+    out.partial = check.partial
     const hasTests = /\btest\b/.test(source)
     out.errors = check.errors.map((e: { message: string; offset: number }) => ({ message: e.message, ...lineCol(source, e.offset) }))
     if (check.errors.length > 0) return out
