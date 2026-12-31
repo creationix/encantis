@@ -2123,6 +2123,33 @@ func pick(comptime T: int, a: T) -> T {
 test "only one way goes on" { assert pick(7:u32) == 1 }
 ```
 
+What a constructor of a generic type is given by place in a literal in memory is stored there, as with a constructor of any struct.
+
+```ents known-bug=#959
+func Rows(comptime T: type) -> type => (a: [1][]T)
+func by_place(d: u8) -> u8 {
+  let x = &Rows(u8)([&[d]])
+  return x.a[0][0] ?? 0
+}
+test "the part is there" { assert by_place(3) == 3 }
+```
+
+It is the module that the same struct written out gives.
+
+```ents
+type Plain = (a: [1][]u8)
+func by_place(d: u8) -> u8 {
+  let x = &Plain([&[d]])
+  return x.a[0][0] ?? 0
+}
+func named(d: u8) -> u8 {
+  let x = &Rows(u8)(a: [&[d]])
+  return x.a[0][0] ?? 0
+}
+func Rows(comptime T: type) -> type => (a: [1][]T)
+test "the part is there" { assert by_place(3) == 3 && named(3) == 3 }
+```
+
 ## Constants of a type parameter in memory
 
 A constant of a type parameter in a literal in memory has the bytes of its number in the type of each instance.

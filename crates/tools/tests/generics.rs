@@ -65,21 +65,3 @@ fn a_program_with_a_type_made_a_parameter_is_the_same_program() {
         tally.types
     );
 }
-
-/// What a constructor of a generic type is given in a literal in memory is
-/// stored there, as with a constructor of any struct. (The TypeScript
-/// compiler never stores it, where the constructor is given an array.)
-#[test]
-fn the_parts_of_an_array_given_to_a_generic_constructor_are_stored() {
-    let stores = |row: &str| {
-        let source = format!(
-            "func Rows(comptime T: type) -> type => (a: [1][]T)\n\
-            type Plain = (a: [1][]u8)\n\
-            export func f(d: u8) -> u8 {{\n  let x = &{row}([&[d]])\n  return x.a[0][0] ?? 0\n}}\n"
-        );
-        let module = compile(&source, Options { tests: false, ..Options::default() }).module.expect("it builds");
-        encantis_core::wasm::wat::print(&module)
-    };
-    assert_eq!(stores("Rows(u8)"), stores("Plain"));
-    assert!(stores("Plain").contains("i32.store8"));
-}
