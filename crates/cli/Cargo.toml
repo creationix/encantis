@@ -1,6 +1,6 @@
 [package]
 name = "encantis-cli"
-description = "The Encantis command line, in Rust: check, compile, wasm and test. Its binary is `ents` until it takes the place of the TypeScript one."
+description = "The Encantis command line, in Rust. Its binary is `ents` until it takes the place of the TypeScript one."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,7 +10,21 @@ repository.workspace = true
 name = "ents"
 path = "src/main.rs"
 
+[features]
+# The optimizer of `wasm -O` and `--release`: binaryen, built from its source
+# (crates/binaryen) and linked in. Without it those flags say that it is
+# not there.
+binaryen = ["dep:encantis-binaryen"]
+
 [dependencies]
 encantis-core = { path = "../core" }
+encantis-binaryen = { path = "../binaryen", optional = true }
+brotli = { version = "8", default-features = false, features = ["std"] }
+lexopt = "0.3"
+miniz_oxide = "0.8"
+serde_json = { version = "1", features = ["preserve_order"] }
 wasmparser = "0.264"
 wasmtime = { version = "52", default-features = false, features = ["cranelift", "runtime", "std"] }
+
+[dev-dependencies]
+wat = "1.264"

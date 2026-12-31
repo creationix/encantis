@@ -1,0 +1,720 @@
+//! The command: what the released `encantis` command does, for the commands
+//! and flags that do not wait for more of the language. What it prints, and
+//! where, and how it ends are the released command's
+//! (docs/design/rust-compiler.md, "Commands", lists each and what differs).
+
+use std::path::Path;
+use std::process::ExitCode;
+
+use encantis_core::diag::Severity;
+use encantis_core::span::LineIndex;
+use encantis_core::syntax::ast::{Ast, Decl, DeclKind, StmtKind};
+use encantis_core::wasm::{emit::emit, wat};
+use encantis_core::{compile, syntax, Options};
+use serde_json::json;
+
+use crate::args::{edit_distance, Args};
+use crate::clib::{self, Build, LibOptions};
+use crate::optimize::{binaryen_version, optimize_by_plan, Mode};
+use crate::sizes::{brotli_size, change, gzip_size};
+use crate::{COMMAND, VERSION};
+
+/// The commands of the released command that this one does not have yet.
+const WAITING: [&str; 9] = ["ast", "meta", "lsp", "definition", "hover", "references", "symbols", "signature", "rename"];
+
+fn usage() -> String {
+    format!(
+        "Encantis Compiler
+
+Usage: {COMMAND} <command> [options]
+
+Commands:
+  check <file>                    Parse and check file for errors
+  compile <file> [-o out]         Compile file to WAT
+  wasm <file> [-o out] [-O]       Compile file to WASM binary (-O optimizes)
+  wasm <file> --release [--size]  Compile to the smallest WASM binary, or fail
+  lib <file> [-o dir] [--checks auto|guard|bounds|none] [--debug]
+                                  Compile the release build to a C library with wabt's wasm2c
+                                  (installed separately)
+  run <file> [args...]            Compile and run with WASI (the args after the file are the program's)
+  test <file|dir> [--only <name>]      Run inline tests, all of them or those of one name
+  fmt <file...>                   Format source files in place
+  fmt <file> -o <out|->           Write one file formatted to out (- for stdout)
+  fmt --check <file...>           Check formatting without changing
+
+Options:
+  -o <file>       Output file (default: stdout; for a.ents, wasm writes a.wasm and lib
+                  the directory a-lib, both next to the source)
+  -O, --optimize  Optimize with binaryen (-Oz); if it can't, warn and write unoptimized
+  --release       Optimize for size, harder than -O; if it can't, exit 1, write nothing
+  --strict-opt    With -O: if it can't optimize, exit 1 and write nothing
+  --size          With wasm: print unoptimized, optimized, gzip and brotli sizes;
+                  without -o, only measure and write no file
+  --json          Output as JSON (for check, test and --size)
+  --checks <mode> With lib: how memory accesses are checked (default auto: guard pages
+                  on 64-bit, else bounds checks; none checks no load or store)
+  --only <name>   With test: run only the test of this name, as the report prints it, or the
+                  tests of the group of this name ('rectangles > one row', 'rectangles')
+  --test-proofs   With test: also test, where the program runs, what the compiler proved
+                  and wrote no check for: that an index is in range, that a value is of
+                  its type. A test that fails with 'wrong proof' found a bug of the compiler
+  --name <name>   With lib: the module's C name (default: the file's name)
+  --debug         With lib: translate the unoptimized module, not the release build
+  --wasm2c <path>, --wasm2c-runtime <dir>
+                  With lib: wasm2c and its runtime (default: wasm2c on PATH, and its runtime beside it)
+  --help          Show this help
+  --version       Show the compiler version and the binaryen it optimizes with
+
+Not in this compiler yet: {}; --check-host, --source-map, --functions,
+--compare, --expect, --unchecked, -s
+",
+        WAITING.join(", ")
+    )
+}
+
+fn version() -> String {
+    match binaryen_version() {
+        Some(binaryen) => format!("{COMMAND} {VERSION} (binaryen {binaryen})"),
+        None => format!("{COMMAND} {VERSION} (built without binaryen)"),
+    }
+}
+
+/// An error that ends the command: the sentence, and the status 1.
+fn fail(message: impl AsRef<str>) -> ExitCode {
+    eprintln!("Error: {}", message.as_ref());
+    ExitCode::FAILURE
+}
+
+fn not_yet(what: &str) -> ExitCode {
+    fail(format!("{what} is not supported by the new compiler yet"))
+}
+
+/// Runs the command of the arguments after the program's name.
+pub fn main(args: Vec<String>) -> ExitCode {
+    if matches!(args.first().map(String::as_str), Some("--version" | "version")) {
+        println!("{}", version());
+        return ExitCode::SUCCESS;
+    }
+    let none = args.is_empty();
+    let mut args = match crate::args::parse(args) {
+        Ok(args) => args,
+        Err(message) => return fail(message),
+    };
+    // For run, a --help after the file is the program's, as all that follows it is
+    if none || args.command == "--help" || args.help {
+        print!("{}", usage());
+        println!();
+        return ExitCode::SUCCESS;
+    }
+    let command = args.command.clone();
+    if WAITING.contains(&command.as_str()) {
+        return not_yet(&command);
+    }
+    if !args.only.is_empty() && command != "test" {
+        return fail("--only is for test");
+    }
+    // --strict-opt is a request to optimize; a release build is always strict.
+    if args.strict_opt {
+        args.optimize.get_or_insert(Mode::Optimize);
+    }
+    // lib translates the release build, unless told otherwise.
+    if args.debug {
+        if command != "lib" {
+            return fail("--debug is for lib (the other commands do not optimize unless asked)");
+        }
+        if args.optimize.is_some() {
+            return fail("--debug translates the unoptimized module: it does not go with -O, --release or --strict-opt");
+        }
+    } else if command == "lib" {
+        args.optimize.get_or_insert(Mode::Release);
+    }
+    if args.optimize == Some(Mode::Release) {
+        args.strict_opt = true;
+    }
+    if let Some(flag) = args.waits {
+        return not_yet(flag);
+    }
+    let Some(input) = args.input.clone() else {
+        eprintln!("Error: Missing file argument");
+        print!("{}", usage());
+        println!();
+        return ExitCode::FAILURE;
+    };
+    match command.as_str() {
+        "check" => check(&input, args.json),
+        "compile" | "wasm" | "lib" => build(&input, &args),
+        "run" => run(&input, &args),
+        "test" => test(&args),
+        "fmt" => fmt(&args),
+        _ => {
+            if let Err(ended) = Source::read(&input) {
+                return ended;
+            }
+            eprintln!("Error: Unknown command: {command}");
+            print!("{}", usage());
+            println!();
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// A path made whole from the directory the command runs in, as text: the
+/// released command names a file so in what it says of it.
+fn resolve(path: &str) -> String {
+    let whole = if Path::new(path).is_absolute() {
+        path.to_string()
+    } else {
+        let here = std::env::current_dir().map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default();
+        format!("{here}/{path}")
+    };
+    if cfg!(windows) {
+        return std::path::absolute(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or(whole);
+    }
+    clib::join(&[&whole])
+}
+
+/// A source file: its path, whole, and its text.
+struct Source {
+    path: String,
+    text: String,
+}
+
+impl Source {
+    /// The file's text, or the error that there is no such file.
+    fn read(input: &str) -> Result<Source, ExitCode> {
+        if !Path::new(input).is_file() {
+            return Err(fail(format!("File not found: {input}")));
+        }
+        match std::fs::read(input) {
+            Ok(bytes) => Ok(Source { path: resolve(input), text: String::from_utf8_lossy(&bytes).into_owned() }),
+            Err(e) => Err(fail(format!("couldn't read {input}: {e}"))),
+        }
+    }
+}
+
+/// What is said of a program at a place: its line and column, and the
+/// message.
+type Said = (u32, u32, String);
+
+/// What the compiler makes of a source.
+enum Checked {
+    /// A syntax error, which stops the program at its file: the first one
+    /// only, with its place and the source line
+    Syntax(String),
+    /// Its errors, and what the new compiler does not support yet, in the
+    /// order found
+    Errors(Vec<Said>),
+    /// The module, and its warnings in the order of the source
+    Module(encantis_core::wasm::Module, Vec<Said>),
+}
+
+fn checked(source: &Source, options: Options) -> Checked {
+    if let Err(e) = syntax::parse(&source.text) {
+        return Checked::Syntax(e.render(&source.text));
+    }
+    let compiled = compile(&source.text, options);
+    let index = LineIndex::new(&source.text);
+    let said = |warnings: bool| -> Vec<Said> {
+        let mut found: Vec<_> = compiled.diagnostics.iter().filter(|d| (d.severity == Severity::Warning) == warnings).collect();
+        if warnings {
+            found.sort_by_key(|d| d.span.start);
+        }
+        found
+            .iter()
+            .map(|d| {
+                let (line, col) = index.line_col(&source.text, d.span.start);
+                (line, col, d.message.clone())
+            })
+            .collect()
+    };
+    let errors = said(false);
+    match compiled.module {
+        Some(module) if errors.is_empty() => Checked::Module(module, said(true)),
+        _ => Checked::Errors(errors),
+    }
+}
+
+/// The module of a source, with its errors or its warnings printed to
+/// standard error: `file:line:col: message`. Warnings never fail the
+/// command, and are left out where there are errors.
+fn module_of(source: &Source, options: Options) -> Option<encantis_core::wasm::Module> {
+    match checked(source, options) {
+        Checked::Syntax(message) => eprintln!("{}: {message}", source.path),
+        Checked::Errors(errors) => {
+            for (line, col, message) in errors {
+                eprintln!("{}:{line}:{col}: {message}", source.path);
+            }
+        }
+        Checked::Module(module, warnings) => {
+            for (line, col, message) in warnings {
+                eprintln!("{}:{line}:{col}: warning: {message}", source.path);
+            }
+            return Some(module);
+        }
+    }
+    None
+}
+
+fn check(input: &str, as_json: bool) -> ExitCode {
+    let source = match Source::read(input) {
+        Ok(source) => source,
+        Err(ended) => return ended,
+    };
+    let tests = Options { tests: true, ..Options::default() };
+    let places = |said: Vec<Said>| -> Vec<serde_json::Value> {
+        said.into_iter().map(|(line, col, message)| json!({ "file": source.path, "line": line, "col": col, "message": message })).collect()
+    };
+    let warnings = match checked(&source, tests) {
+        Checked::Module(_, warnings) => warnings,
+        Checked::Syntax(message) if as_json => {
+            println!("{}", json!([{ "file": source.path, "message": message }]));
+            return ExitCode::FAILURE;
+        }
+        Checked::Errors(errors) if as_json => {
+            println!("{}", json!(places(errors)));
+            return ExitCode::FAILURE;
+        }
+        _ => {
+            module_of(&source, tests);
+            return ExitCode::FAILURE;
+        }
+    };
+    let declarations = syntax::parse(&source.text).map_or(0, |ast| ast.decls.len());
+    if as_json {
+        println!("{}", json!({ "ok": true, "modules": 1, "declarations": declarations, "warnings": places(warnings) }));
+    } else {
+        for (line, col, message) in warnings {
+            eprintln!("{}:{line}:{col}: warning: {message}", source.path);
+        }
+        println!("OK: {declarations} declarations across 1 module");
+    }
+    ExitCode::SUCCESS
+}
+
+/// Writes a file the user asked for, in a directory that is made where there
+/// is none, or says why not.
+fn write(path: &str, content: &[u8]) -> Result<(), ExitCode> {
+    let made = Path::new(path).parent().map_or(Ok(()), std::fs::create_dir_all);
+    made.and_then(|()| std::fs::write(path, content)).map_err(|e| fail(format!("couldn't write {path}: {e}")))
+}
+
+/// A file's name with `.ents` replaced by an ending, which is added where
+/// the name has no `.ents`: the source is never what is written.
+fn beside(input: &str, ending: &str) -> String {
+    format!("{}{ending}", input.strip_suffix(".ents").unwrap_or(input))
+}
+
+/// `compile`, `wasm` and `lib`: the program's text, its binary module, and
+/// the C library of that module.
+fn build(input: &str, args: &Args) -> ExitCode {
+    let command = args.command.as_str();
+    // lib needs wasm2c: find it before the program is compiled, so that a
+    // missing one is told at once.
+    let wasm2c = match command {
+        "lib" => match clib::find_wasm2c(args.wasm2c.as_deref(), args.wasm2c_runtime.as_deref()) {
+            Ok(wasm2c) => Some(wasm2c),
+            Err(e) => return fail(e.to_string()),
+        },
+        _ => None,
+    };
+    let source = match Source::read(input) {
+        Ok(source) => source,
+        Err(ended) => return ended,
+    };
+    // (ENTS_TESTS: the test build, to read what a test compiles to, and with
+    // `proofs` the one that tests its proofs. This command's own, for the
+    // work on the compiler.)
+    let shown = std::env::var_os("ENTS_TESTS");
+    let test_proofs = shown.as_ref().is_some_and(|which| which == "proofs");
+    let options = Options { tests: shown.is_some(), test_proofs, ..Options::default() };
+    let Some(module) = module_of(&source, options) else {
+        return ExitCode::FAILURE;
+    };
+    if command == "compile" {
+        let text = wat::print(&module);
+        return match &args.output {
+            Some(path) => write(path, text.as_bytes()).map_or_else(|ended| ended, |_| ExitCode::SUCCESS),
+            None => {
+                println!("{text}");
+                ExitCode::SUCCESS
+            }
+        };
+    }
+
+    let unoptimized = emit(&module);
+    let mut wasm = unoptimized.clone();
+    let mut optimized = None;
+    // A report without -o writes nothing, and only measures the module
+    let measured = command == "wasm" && args.size && args.output.is_none();
+    if let Some(mode) = args.optimize {
+        match optimize_by_plan(&unoptimized, mode) {
+            Ok((made, _plan)) => {
+                let how = if mode == Mode::Release { " for release" } else { "" };
+                eprintln!("Optimized{how}: {} → {} bytes ({})", unoptimized.len(), made.len(), change(unoptimized.len(), made.len()));
+                wasm = made;
+                optimized = Some(mode);
+            }
+            Err(e) if args.strict_opt => {
+                eprintln!("Error: {e}");
+                let flag = if mode == Mode::Release { "--release" } else { "--strict-opt" };
+                eprintln!("Nothing written: {flag} does not fall back to the unoptimized module");
+                return ExitCode::FAILURE;
+            }
+            Err(e) => {
+                let doing = if measured { "measuring" } else { "writing" };
+                eprintln!("Warning: {e}; {doing} the unoptimized module (--strict-opt makes this an error)");
+            }
+        }
+    }
+
+    if let Some(wasm2c) = wasm2c {
+        let file = input.rsplit(['/', '\\']).next().unwrap_or(input);
+        let name = clib::lib_name(args.name.as_deref().unwrap_or(file.strip_suffix(".ents").unwrap_or(file)));
+        let out_dir = args.output.clone().unwrap_or_else(|| beside(input, "-lib"));
+        // (-O that could not optimize translated the unoptimized module)
+        let build = match optimized {
+            Some(Mode::Release) => Build::Release,
+            Some(Mode::Optimize) => Build::Optimize,
+            None => Build::Debug,
+        };
+        let lib = LibOptions { name: &name, out_dir: &out_dir, checks: args.checks, wasm2c: &wasm2c, version: VERSION, build };
+        let written = clib::write_lib(&wasm, &lib).and_then(|files| Ok((files, lib.sources_written()?)));
+        return match written {
+            Ok((files, sources)) => {
+                eprintln!("Wrote {} files to {out_dir} (C name {name}, checks {}): {}", files.len(), args.checks.name(), files.join(", "));
+                let readme = clib::join(&[&out_dir, "README.md"]);
+                eprintln!("Compile {} with the program; {readme} says how to call it", sources.join(" "));
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(e.to_string()),
+        };
+    }
+
+    let out_path = match &args.output {
+        Some(path) => Some(path.clone()),
+        None if args.size => None,
+        None => Some(beside(input, ".wasm")),
+    };
+    if let Some(path) = &out_path {
+        if let Err(ended) = write(path, &wasm) {
+            return ended;
+        }
+        eprintln!("Wrote {} bytes to {path}", wasm.len());
+    }
+    if args.size {
+        let (gzip, brotli) = (gzip_size(&wasm), brotli_size(&wasm));
+        if args.json {
+            let mut said = serde_json::Map::new();
+            if let Some(path) = &out_path {
+                said.insert("file".to_string(), json!(path));
+            }
+            said.insert("unoptimized".to_string(), json!(unoptimized.len()));
+            said.insert("optimized".to_string(), json!(optimized.map(|_| wasm.len())));
+            said.insert("gzip".to_string(), json!(gzip));
+            said.insert("brotli".to_string(), json!(brotli));
+            println!("{}", serde_json::Value::Object(said));
+        } else {
+            println!("unoptimized  {}", unoptimized.len());
+            if optimized.is_some() {
+                println!("optimized    {}  {}", wasm.len(), change(unoptimized.len(), wasm.len()));
+            }
+            println!("gzip         {gzip}");
+            println!("brotli       {brotli}");
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// `run`: a WASI program, compiled or taken as the `.wasm` it is, run with
+/// the arguments after the file as its own.
+fn run(input: &str, args: &Args) -> ExitCode {
+    let bytes = if input.ends_with(".wasm") {
+        if !Path::new(input).is_file() {
+            return fail(format!("File not found: {input}"));
+        }
+        match std::fs::read(input) {
+            Ok(bytes) => bytes,
+            Err(e) => return fail(format!("couldn't read {input}: {e}")),
+        }
+    } else {
+        let source = match Source::read(input) {
+            Ok(source) => source,
+            Err(ended) => return ended,
+        };
+        match module_of(&source, Options::default()) {
+            Some(module) => emit(&module),
+            None => return ExitCode::FAILURE,
+        }
+    };
+    let own: Vec<String> = std::iter::once(input.to_string()).chain(args.rest.iter().cloned()).collect();
+    match crate::wasi::run(&bytes, input, &own) {
+        Ok(status) => ExitCode::from(status as u8),
+        Err(message) => fail(message),
+    }
+}
+
+/// `fmt`: each file formatted in place, or with `--check` named where it
+/// would change, and with `-o` one file's text written somewhere else.
+fn fmt(args: &Args) -> ExitCode {
+    let aside = args.output.as_deref().filter(|_| !args.check);
+    if aside.is_some() && args.files.len() != 1 {
+        fail("fmt -o formats one file");
+        return ExitCode::from(2);
+    }
+    let mut found = false;
+    for file in &args.files {
+        if !Path::new(file).is_file() {
+            fail(format!("File not found: {file}"));
+            return ExitCode::from(2);
+        }
+        let source = match std::fs::read(file).map(String::from_utf8) {
+            Ok(Ok(source)) => source,
+            // (what it cannot read it cannot write back)
+            Ok(Err(_)) => return fail(format!("{file} is not UTF-8 text")),
+            Err(e) => return fail(format!("couldn't read {file}: {e}")),
+        };
+        let formatted = syntax::format::format(&source);
+        let written = match aside {
+            Some("-") => {
+                print!("{formatted}");
+                Ok(())
+            }
+            Some(out) => write(out, formatted.as_bytes()),
+            // (a byte order mark alone is no reason to write a file)
+            None if source.strip_prefix('\u{feff}').unwrap_or(&source) == formatted => Ok(()),
+            None => {
+                found = true;
+                let written = if args.check { Ok(()) } else { write(file, formatted.as_bytes()) };
+                written.map(|()| println!("{}: {file}", if args.check { "needs formatting" } else { "formatted" }))
+            }
+        };
+        if let Err(ended) = written {
+            return ended;
+        }
+    }
+    if found && args.check {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// The names of a module's tests as the report prints them, a group's name
+/// before its tests' (`rectangles > one row`), in the order they run.
+fn titles(ast: &Ast) -> Vec<String> {
+    fn walk(ast: &Ast, decl: &Decl, group: &str, out: &mut Vec<String>) {
+        let DeclKind::Test(test) = &decl.kind else { return };
+        let written = String::from_utf8_lossy(&test.name.bytes);
+        let title = if group.is_empty() { written.into_owned() } else { format!("{group} > {written}") };
+        let nested: Vec<&Decl> = test
+            .items
+            .iter()
+            .filter_map(|&item| match &ast.stmt(item).kind {
+                StmtKind::Item(inner) if matches!(inner.kind, DeclKind::Test(_)) => Some(&**inner),
+                _ => None,
+            })
+            .collect();
+        if nested.is_empty() {
+            out.push(title);
+            return;
+        }
+        for inner in nested {
+            walk(ast, inner, &title, out);
+        }
+    }
+    let mut out = Vec::new();
+    for decl in &ast.decls {
+        walk(ast, decl, "", &mut out);
+    }
+    out
+}
+
+/// Whether the test of a title is the one a name is given for, or in the
+/// group it is given for.
+fn is_named(title: &str, name: &str) -> bool {
+    title == name || title.strip_prefix(name).is_some_and(|rest| rest.starts_with(" > "))
+}
+
+/// The tests and groups with a name near one there is none of, nearest
+/// first.
+fn near_titles(name: &str, titles: &[String]) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    for title in titles {
+        let parts: Vec<&str> = title.split(" > ").collect();
+        for i in 1..=parts.len() {
+            let group = parts[..i].join(" > ");
+            if !all.contains(&group) {
+                all.push(group);
+            }
+        }
+    }
+    let asked = name.to_lowercase();
+    let far = |title: &str| -> usize {
+        let whole = title.to_lowercase();
+        if !asked.is_empty() && whole.contains(&asked) {
+            return 0;
+        }
+        let last = whole.rsplit(" > ").next().unwrap_or(&whole);
+        edit_distance(&asked, &whole).min(edit_distance(&asked, last))
+    };
+    let limit = (asked.encode_utf16().count() as f64 / 3.0).max(2.0);
+    let mut near: Vec<(usize, String)> =
+        all.into_iter().map(|title| (far(&title), title)).filter(|(far, _)| *far as f64 <= limit).collect();
+    near.sort_by_key(|(far, _)| *far);
+    near.into_iter().take(5).map(|(_, title)| title).collect()
+}
+
+/// Every `.ents` file under a directory, each by its whole path: a
+/// directory's own files by name, then those of its directories.
+fn files_under(dir: &Path, out: &mut Vec<String>) -> std::io::Result<()> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    let (dirs, files): (Vec<_>, Vec<_>) = entries.into_iter().map(|entry| entry.path()).partition(|path| path.is_dir());
+    out.extend(files.iter().filter(|path| path.extension().is_some_and(|ext| ext == "ents")).map(|path| resolve(&path.to_string_lossy())));
+    dirs.iter().try_for_each(|dir| files_under(dir, out))
+}
+
+/// `test`: the `test` blocks of each file, on one instance of its module,
+/// in the order they are written (reference 12.5).
+fn test(args: &Args) -> ExitCode {
+    // A directory is every .ents file under it
+    let mut files: Vec<String> = Vec::new();
+    for arg in &args.files {
+        let mut under = Vec::new();
+        if Path::new(arg).is_file() || files_under(Path::new(arg), &mut under).is_err() {
+            // (a name that is neither fails as a file that is not there)
+            files.push(arg.clone());
+        } else {
+            files.extend(under);
+        }
+    }
+
+    // With --only, the files that have a test of a name given, and those
+    // that do not parse: what they have is not known, and they fail as ever
+    let only = &args.only;
+    let asked = |title: &str| only.is_empty() || only.iter().any(|name| is_named(title, name));
+    let mut unfound: Vec<&String> = Vec::new();
+    let mut all_titles: Vec<String> = Vec::new();
+    if !only.is_empty() {
+        files.retain(|file| {
+            let own =
+                std::fs::read(file).ok().and_then(|bytes| syntax::parse(&String::from_utf8_lossy(&bytes)).ok()).map(|ast| titles(&ast));
+            let having = own.as_ref().is_none_or(|own| own.iter().any(|title| asked(title)));
+            all_titles.extend(own.unwrap_or_default());
+            having
+        });
+        for name in only {
+            if !all_titles.iter().any(|title| is_named(title, name)) && !unfound.contains(&name) {
+                unfound.push(name);
+            }
+        }
+    }
+
+    let options = Options { tests: true, test_proofs: args.test_proofs, ..Options::default() };
+    let (mut passed, mut failed) = (0usize, 0usize);
+    let mut results: Vec<serde_json::Value> = Vec::new();
+    for file in &files {
+        let path = resolve(file);
+        let source = match std::fs::read(file) {
+            Ok(bytes) => Source { path, text: String::from_utf8_lossy(&bytes).into_owned() },
+            Err(_) => {
+                eprintln!("{path}: Module not found: {path}");
+                failed += 1;
+                continue;
+            }
+        };
+        // A file that does not check prints its errors and counts as one failure
+        let Some(module) = module_of(&source, options) else {
+            failed += 1;
+            continue;
+        };
+        let build = &module.report;
+        if build.tests.is_empty() {
+            continue;
+        }
+        let bytes = emit(&module);
+        let ran = crate::validate(&bytes).and_then(|_| {
+            crate::run_tests_each(&bytes, None, &mut |export| asked(build.title(export)), &mut |export, failure| {
+                println!("{}", crate::report(export, failure.as_ref(), file, &source.text, build));
+                let name = build.title(export);
+                results.push(match failure {
+                    None => {
+                        passed += 1;
+                        json!({ "file": file, "name": name, "pass": true })
+                    }
+                    Some(failure) => {
+                        failed += 1;
+                        json!({ "file": file, "name": name, "pass": false, "error": failure.error(build) })
+                    }
+                });
+            })
+        });
+        // A module that does not start runs none of its tests
+        if let Err(why) = ran {
+            eprintln!("{file}: the module did not start: {why}");
+            for (_, name) in build.tests.iter().filter(|(_, name)| asked(name)) {
+                failed += 1;
+                results.push(json!({ "file": file, "name": name, "pass": false, "error": format!("the module did not start: {why}") }));
+            }
+        }
+    }
+
+    for name in &unfound {
+        let near = near_titles(name, &all_titles);
+        if near.is_empty() {
+            eprintln!("Error: no test is named '{name}': without --only, every test is run and listed");
+        } else {
+            eprintln!(
+                "Error: no test is named '{name}'. Near it:\n{}",
+                near.iter().map(|title| format!("  {title}")).collect::<Vec<_>>().join("\n")
+            );
+        }
+    }
+    if !unfound.is_empty() && passed + failed == 0 {
+        return ExitCode::FAILURE;
+    }
+    if passed + failed == 0 {
+        println!("No tests found");
+    } else {
+        println!("\n{passed} passed, {failed} failed");
+    }
+    if args.json {
+        println!("{}", json!({ "passed": passed, "failed": failed, "results": results }));
+    }
+    if failed > 0 || !unfound.is_empty() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tests_of_a_module_are_named_with_their_groups() {
+        let source =
+            "test \"a\" { assert true }\ntest \"g\" {\n  test \"one\" { assert true }\n  test \"h\" { test \"two\" { assert true } }\n}\n";
+        let ast = syntax::parse(source).unwrap();
+        assert_eq!(titles(&ast), ["a", "g > one", "g > h > two"]);
+        assert!(is_named("g > one", "g") && is_named("g > one", "g > one") && !is_named("g > one", "g > o") && !is_named("go", "g"));
+    }
+
+    #[test]
+    fn the_names_near_one_there_is_no_test_of() {
+        let all: Vec<String> =
+            ["group > fact", "group > wrong", "adds", "rectangles > one row", "rectangles > no rows"].map(String::from).to_vec();
+        assert_eq!(near_titles("grup", &all), ["group"]);
+        assert_eq!(near_titles("one rows", &all), ["rectangles > one row", "rectangles > no rows"]);
+        assert_eq!(near_titles("ROW", &all), ["rectangles > one row", "rectangles > no rows"]);
+        assert!(near_titles("zzzzzz", &all).is_empty());
+    }
+
+    #[test]
+    fn what_is_written_is_beside_the_source() {
+        assert_eq!(beside("dir/a.ents", ".wasm"), "dir/a.wasm");
+        assert_eq!(beside("dir/a.ents", "-lib"), "dir/a-lib");
+        assert_eq!(beside("a.txt", ".wasm"), "a.txt.wasm");
+    }
+}

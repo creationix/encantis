@@ -6,8 +6,16 @@
 //!   spec --diff ORACLE      compare with the TypeScript compiler's answers
 //!   spec --proofs           run every case that passes with each of its
 //!                           proofs tested, and list the claims that are false
+//!   spec --release ORACLE   compare the optimized modules and their compressed
+//!                           sizes with the released command's (an oracle
+//!                           written with --release, or programs.ts's rows)
 //!   spec --cases            the cases as JSON lines, for oracle.ts
 //!   spec --parse            which sources the parser reads
+//!   spec --format-cases     every program as JSON lines, for
+//!                           format-oracle.ts; with --seed S --count N,
+//!                           N programs made from them
+//!   spec --format ORACLE    compare the formatter with the released one;
+//!                           with --known, what is known to differ too
 
 use std::collections::BTreeMap;
 
@@ -106,6 +114,53 @@ fn run() {
                 std::process::exit(1);
             }
         }
+        Some("--release") => {
+            use encantis_cli::optimize::{binaryen_version, Mode};
+            let Some(path) = args.get(1) else {
+                eprintln!("usage: spec --release oracle.jsonl (written with oracle.ts --release)");
+                std::process::exit(2);
+            };
+            if binaryen_version().is_none() {
+                eprintln!("spec --release needs binaryen: build with --features binaryen");
+                std::process::exit(2);
+            }
+            let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
+                eprintln!("{path}: {e}");
+                std::process::exit(1);
+            });
+            let oracle = read_oracle(&text);
+            let mut differ = 0;
+            for (mode, flag) in [(Mode::Optimize, "-O"), (Mode::Release, "--release")] {
+                let tally = encantis_tools::diff::diff_release(&cases, &oracle, mode);
+                for line in &tally.lines {
+                    println!("{line}");
+                }
+                println!(
+                    "{flag}: of {} modules the released compiler builds, the same bytes {}, other bytes {}; of the {} this compiler builds to the same module ({} with their tests), the same bytes {}; {} bytes made {}, {} kept as they came",
+                    tally.modules,
+                    tally.same,
+                    tally.other,
+                    tally.built_alike,
+                    tally.built_alike_tested,
+                    tally.built_alike_same,
+                    tally.before,
+                    tally.after,
+                    tally.kept
+                );
+                for (name, sizes) in [("gzip", &tally.gzip), ("brotli", &tally.brotli)] {
+                    println!(
+                        "{flag} --size, {name}: of {} sizes, the same {}; {} bytes here, {} there, the most one differs by {}",
+                        sizes.compared, sizes.same, sizes.ours, sizes.theirs, sizes.most
+                    );
+                }
+                differ += tally.other;
+            }
+            if differ > 0 {
+                std::process::exit(1);
+            }
+        }
+        Some("--format-cases") => encantis_tools::format_diff::cases(&args[1..]),
+        Some("--format") => encantis_tools::format_diff::main(&args[1..]),
         Some("--syntax") => encantis_tools::syntax_diff::main(&cases, &args[1..]),
         None | Some("--list") | Some("--update") => {
             let list = args.first().is_some_and(|a| a == "--list");
@@ -156,7 +211,7 @@ fn run() {
             }
         }
         _ => {
-            eprintln!("usage: spec [--list | --update | --proofs | --diff oracle.jsonl | --cases | --parse]");
+            eprintln!("usage: spec [--list | --update | --proofs | --diff oracle.jsonl | --release oracle.jsonl | --syntax oracle.jsonl | --cases | --parse | --format-cases | --format oracle.jsonl]");
             std::process::exit(2);
         }
     }
