@@ -6,6 +6,7 @@ pub mod diff;
 pub mod disturb;
 pub mod format_diff;
 pub mod fuzz;
+pub mod lsp_diff;
 pub mod run;
 pub mod spec;
 pub mod syntax_diff;

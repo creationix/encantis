@@ -1492,12 +1492,9 @@ impl<'a> Parser<'a> {
         }
         let start = self.span();
         let ty = self.base_type()?;
+        let span = self.since(start);
         let result = self.result()?;
-        Ok(FuncSig {
-            params: vec![Param { comptime: false, kind: ParamKind::Value { name: None, ty }, span: self.since(start) }],
-            plain: true,
-            result,
-        })
+        Ok(FuncSig { params: vec![Param { comptime: false, kind: ParamKind::Value { name: None, ty }, span }], plain: true, result })
     }
 
     fn signature_after_params(&mut self) -> PResult<FuncSig> {

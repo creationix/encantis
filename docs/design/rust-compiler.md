@@ -16,7 +16,7 @@ Programs of numbers and booleans go all the way: functions, nested functions wit
 | `crates/lsp` | The language server ([The language server](#the-language-server)): a message in, messages out. No files, threads or clock either. |
 | `crates/cli` | `ents`, the command line ([Commands](#commands)): `check`, `compile`, `wasm`, `lib`, `run`, `test`, `fmt` and `lsp`, with the test runner and a small WASI on `wasmtime`. The binary is named `encantis` at the flip. |
 | `crates/binaryen` | binaryen 129, built from its source and linked in, behind the cargo feature `binaryen` of `crates/cli`: the optimizer of `wasm -O` and `--release`. No part of a default build. |
-| `crates/tools` | The spec runner, the ratchet, the comparisons with the TypeScript compiler and its formatter, the no-panic test. |
+| `crates/tools` | The spec runner, the ratchet, the comparisons with the TypeScript compiler, its formatter and its language server, the no-panic test. |
 
 Still to come: `crates/web` (the wasm shell for the editor).
 
@@ -71,6 +71,7 @@ Bytes are compared with the TypeScript compiler's, so the order of locals is par
 - **Limits.** `crates/tools/tests/limits.rs` holds each limit the compiler sets at its edge, and the programs of issue 864 to an error given at once.
 - **The fuzzer.** `fuzz --seed S --count N` (`crates/tools/src/fuzz/`) writes N programs from a seed and gives each to both compilers. Three in four are written by a generator that knows the types: functions, globals, defs and tests of the scalar surface, with every operator, cast, builtin and statement the Rust compiler takes, nested as deep as the seed says, and with one mistake on purpose in a third of them (a literal that does not fit, an operand of another type, a name nothing declares, a variable with no value, and sixteen more). The fourth is a case of the spec with a type, an operator, a number, a name or a word swapped for another, two lines swapped, or a line taken out or written twice. Both compilers have to say the same errors at the same places in the same order; where both build, the modules are the same bytes, every test passes or fails alike, and every export called with the same arguments gives the same result or traps alike. A panic, a module that does not validate and a compiler that does not answer (the Rust one in 20 seconds, the TypeScript one in 40) are findings by themselves. A program the Rust compiler does not support yet is not compared, and neither is one of the differences that are decisions (below), that wait for range proofs, or that are a bug of the TypeScript compiler the fuzzer knows (a variable refused its name is assigned all the same); the run says how many of each there were. Each compiler answers in one process that stays up, so a run is sixty to ninety programs a second on six workers, nearly all of it the TypeScript compiler's time. A difference is made small by taking parts of the program away while both still say the same pair of things, and listed once for that pair, with the seed and the number of a program that shows it (`fuzz --show S I`). `fuzz --probes FILE` compares hand-written programs the same way: `crates/tools/fuzz-probes.txt` holds the programs the findings were made small to, and the few of them that still differ are what is left to decide. It is run by hand on the build machine and is no step of CI yet; what it found is in `spec/scalars.md`, from "Operands that are no bool" on.
 - **The formatter.** `spec --format` compares it with the released one, on the repository's programs and on ones made from them ([The formatter](#the-formatter)).
+- **The language server.** `spec --lsp` opens and edits the repository's programs in it and in the released one, and compares what they answer ([The language server](#the-language-server)).
 - **The released command.** `crates/cli/tests/parity.rs` runs `ents` and the released command on the same files, command line by command line: the same output, the same status, and for `lib` the same files ([Commands](#commands)). It runs where `ENTS_PARITY` is set, as CI sets it. `spec --release` compares the optimized modules ([The optimizer](#the-optimizer)).
 
 Heavy runs (a full build, the tests, the comparison) are made on a build machine, not on a laptop: the first build compiles `wasmtime`.
@@ -207,6 +208,48 @@ While a line is written the text does not parse, and an editor still needs the r
 So the parser has a second way to read, `syntax::read`, which always gives a tree. Where the text parses it is the tree `parse` gives. Where it doesn't, each declaration is read as it is first, and one that does not read is read again with its blocks taken as far as they go. One rule says where the parser goes on: **what does not read ends before the next line that is indented no deeper than the line it starts on.** A line as deep that starts with a closing bracket, `elif` or `else` still belongs to it. So a statement is lost alone, and a declaration only where what is before its body is wrong; and a block that is not closed ends by the same rule, before a line as far out as the statement that holds it. That line is looked for in the text and not among the tokens, and the text is read afresh from there, so a quote or a `/*` that is not closed ends with its line and does not turn everything below inside out. (A comment that starts its line is left whole: it is a block somebody commented out.) What was lost is a list of places in the tree's block (`Block::broken`), and the outline lists one by the words it starts with, `func area`, so that it stays while its head is written.
 
 The rule is of the layout, since the brackets are what is wrong: counting them, one `(` moves everything below it. A text that parses is never read by it, however it is laid out. The released server's way is another (`recover.ts`): it takes text out, a line, then a declaration, until a parser that knows nothing of it is content, and so loses a whole function for one statement and tries many texts. Error nodes in the tree, or a placeholder for each thing missing, would give the checker and every later pass a case to know; a list beside the statements gives them none.
+
+### What it answers, and what differs
+
+- **Diagnostics** are what `ents check` says: the first syntax error alone, or everything the compiler finds. Where that is something this compiler doesn't have yet, it is all that is said, as information, since an error beside it may only follow from it.
+- **The outline** and the search of the workspace's symbols: each declaration with what is inside of it.
+- **Semantic tokens** for what the syntax says: the names that are declared, the types that stand where a type does, the variants a pattern asks for. The names an expression uses keep the colour of the editor's grammar until the checker says what they are; a guess would change colour later.
+- **Folds**: a pair of brackets, a comment, a run of line comments and a string, each where it goes over lines. The released server has none, and an editor that is given folds uses no others, so these are all there are.
+- **Links** from an import to its file, and **formatting**, one edit of the whole text.
+
+The released server is the measure, and `spec --lsp` counts each difference by its reason. On purpose:
+
+- **A diagnostic covers the word it is at**, a syntax error too, where the released server underlines one character. What the parser generator lists after `expected` is not said, as in `ents check`.
+- **A type is shown as it is written**: `u32#size`, where the released outline has `u32#8`. The value of a `def`, and the type of a `data` or a `global` that writes none, are not shown until the checker gives them. The type of an exported global is, which the released one leaves out.
+- **A name that is imported alone** (`import "./lib" ("stone")`) shows no type and is no token: the other file says what it is, and importing waits for milestone 7.
+- **A text that does not parse** keeps the signatures, what is nested, the links and the tokens of all that reads, where the released server often has the names alone, and tokens that may be of an older text.
+- **A place is the thing's own**: a variant ends before its comma, an exported `def` starts at its `export`, and what is selected for a test or an import is the name in its quotes. `_` is no name, and a declaration that has no name yet is not listed.
+- **A client may count in UTF-8 or UTF-32**, and diagnostics say the version of the text they are of.
+- **A file is known by its URI.** The released server follows links to the real path, so a file opened by a link is one with the file it leads to; here the search lists it twice. It matters for imports and is solved with them.
+- **The files of the workspace are listed at each search**, where the released server keeps a list for five seconds: there is no clock, and the search takes less than the list is worth.
+- **`ents lsp` ends when its input does**, and does not ask whether the client's process still runs.
+
+There are no warnings yet, since the compiler gives none.
+
+### How it is held to the released one
+
+`spec --lsp-cases | bun crates/tools/lsp-oracle.ts > answers.jsonl` opens every program of the repository, the files and the fences of its Markdown, in the released server, and edits each three times: a token or a line taken out, a bracket, a quote or a comment written somewhere, the rest cut off, an edit undone (`--seed`, `--edits`). `spec --lsp answers.jsonl` makes the same edits here and compares the diagnostics, the outline, the tokens, the links and the edit that formats, after each. A difference that is none of the known ones is printed and fails the run, as it fails CI. It asks two things of this server alone: that it says what the compiler says, and that an edited document answers in everything as one opened with that text. Of the 10144 texts of the first seed, 5264 do not parse. CI runs that seed; 136944 texts of six others were compared by hand. `crates/lsp/tests` has the protocol and what the released server doesn't do, `crates/cli/tests/lsp.rs` the pipes and the disk.
+
+### Speed
+
+From the keystroke to its diagnostics over the pipes, on the build machine while it was busy, the median of 100 edits (of 20 for the large program):
+
+| | here | the released server |
+|---|---|---|
+| `examples/browser/lantern.ents`, 27 KB, the largest program: an edit | 3.7 ms | 249 ms |
+| the same, where the text does not parse after it | 2.0 ms | 306 ms |
+| its outline after the edit | 1.7 ms | 12 ms |
+| 1100 functions of nine lines, 242 KB: an edit | 22 ms | 1690 ms |
+| the same, where the text does not parse after it | 12 ms | 3136 ms |
+| its outline after the edit | 8 ms | 388 ms |
+| `workspace/symbol` over the 171 files of the repository | 45 ms | 3.7 s |
+
+`lantern.ents` is not checked whole yet, as most of its functions use memory; the 1100 functions are, down to the module's bytes. So each edit is checked from the start, with nothing kept from the last check.
 
 ## Decisions
 
