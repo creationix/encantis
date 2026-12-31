@@ -1004,7 +1004,7 @@ impl<'a> Checker<'a> {
     /// A type with the range that each register of a value of it has, given
     /// what each is at most. A type with a name is what its name says, and
     /// the elements of an array have one range, the largest of theirs.
-    fn with_most(&mut self, ty: TyId, most: &mut impl Iterator<Item = Option<Count>>) -> TyId {
+    pub(super) fn with_most(&mut self, ty: TyId, most: &mut impl Iterator<Item = Option<Count>>) -> TyId {
         let count = self.types().count(ty) as usize;
         if self.is_named(ty) {
             most.take(count).for_each(drop);
@@ -1045,7 +1045,7 @@ impl<'a> Checker<'a> {
 
     /// The most that each of the `count` registers of a value of a type
     /// is, where the type says it.
-    fn registers_most(&self, ty: TyId, count: usize) -> Vec<Option<Count>> {
+    pub(super) fn registers_most(&self, ty: TyId, count: usize) -> Vec<Option<Count>> {
         let mut bounds = Vec::new();
         self.register_bounds(ty, &mut bounds);
         bounds.resize(count, None);

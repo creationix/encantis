@@ -4449,6 +4449,79 @@ func b(x: u32) -> u8 {
 test "read where it runs, and before" { assert b(3) == 1 && seen == 8 }
 ```
 
+## A compound assignment proves what its plain form does
+
+The value on the right has the range that it has by itself, and a variable the one it is known to have. What is in memory is read before the value is computed, so what was compared with it holds.
+
+```ents
+type R = (n: u32#10, m: u32)
+func scaled(j: u32#2) -> u32#10 {
+  let i: u32#10 = 3
+  i *= j
+  return i
+}
+func summed(x: u32, y: u32) -> u32 {
+  let a: u32#16 = y % 4
+  a += x % 4
+  return a
+}
+func after(i: u32#10, j: u32#2) -> u32#10 {
+  assert i < 5
+  i += j
+  return i
+}
+func drain(p: *mut R) -> u32 {
+  let n = 0:u32
+  while p.n > 0 {
+    p.n -= 1
+    n += 1
+  }
+  return n
+}
+func less(p: *mut R, k: u32) { if k <= p.n { p.n -= k } }
+func each(xs: *mut [4]u32#10, i: u32#4) { if xs[i] > 0 { xs[i] -= 1 } }
+data r = mut R(7, 0)
+data xs: *mut [4]u32#10 = mut [1, 0, 9, 3]
+test "each stays in its range" {
+  assert scaled(1) == 3 && summed(7, 6) == 5 && after(4, 1) == 5
+  less(r, 9)
+  less(r, 3)
+  assert r.n == 4 && drain(r) == 4 && r.n == 0
+  each(xs, 0)
+  each(xs, 0)
+  each(xs, 2)
+  assert xs[0] == 0 && xs[2] == 8
+}
+```
+
+What the value itself writes to that place comes after it was read, and what was compared with it before is not known of what is there then.
+
+```ents
+type R = (n: u32#10, m: u32)
+func more(j: u32#5) {
+  let i: u32#10 = 3
+  i *= j
+}
+func twice(p: *mut R) {
+  if p.n > 0 {
+    p.n -= 1
+    p.n -= 1
+  }
+}
+func between(p: *mut R, q: *mut R) {
+  if p.n > 0 {
+    q.n = 0
+    p.n -= 1
+  }
+}
+```
+
+```errors
+cannot assign u32#37 to u32#10 (the result of '*=')
+cannot assign u32 to u32#10 (the result of '-=')
+cannot assign u32 to u32#10 (the result of '-=')
+```
+
 ## A difference, and a number below zero
 
 A difference is at most what is above it less what it takes away, where what it takes away is known to be the smaller: by a comparison, or by what each side is at least and at most.
@@ -5837,3 +5910,44 @@ func past(p: []u16) -> u16 { p = &[5, 7]  return if 2 < p.len { p.ptr[2] } else 
 ```
 
 <!-- spec:end -->
+
+A fallback of another integer type whose range the element's type holds is one of the element's type, in each part of it, and the value has the larger range of the two in that type.
+
+```ents
+data t: *[9]u32 = [0, 10, 20, 30, 40, 50, 60, 70, 80]
+type R = (a: u32#9, n: u8)
+data ks: []u32#9 = [1, 2]
+data rs: []R = [(1, 2)]
+data rows: [][2]u32#9 = [[1, 2]]
+func one(i: u32, p: u64#9) -> u32 => t[ks[i] ?? p]
+func least(i: u32, p: u64#9, x: u32) -> u32 => t[ks[i] ?? min(p, x)]
+func small(i: u32, p: u8#5) -> u32 => t[ks[i] ?? p]
+func same(i: u32, p: u64#5) -> R => rs[i] ?? (p, 3)
+func part(i: u32, p: u64#5) -> u32 {
+  let row = rows[i] ?? [p, p]
+  return t[row[0]] + t[row[1]]
+}
+test "each index is one of the table" {
+  assert one(1, 8) == 20 && one(7, 8) == 80 && least(7, 8, 3) == 30 && small(7, 4) == 40
+  assert same(0, 4).a == 1 && same(3, 4).a == 4 && part(0, 4) == 30 && part(2, 4) == 80
+}
+```
+
+```ents
+data t: *[9]u32 = [0, 10, 20, 30, 40, 50, 60, 70, 80]
+type R = (a: u32#9, n: u8)
+data ks: []u32#9 = [1, 2]
+data rs: []R = [(1, 2)]
+func one(i: u32, p: u64#10) -> u32 => t[ks[i] ?? p]
+func past(i: u32, p: u64#10) -> R => rs[i] ?? (p, 3)
+func field(i: u32, p: u64#10) -> u32 {
+  let r = rs[i] ?? (p, 3)
+  return t[r.a]
+}
+```
+
+```errors
+index type u32#10 may exceed *[9]u32 bounds (max index 9 >= 9) — narrow the index range to fit, or use '??'
+cannot assign (a: u32#10, n: u8) to R
+index type u32#10 may exceed *[9]u32 bounds (max index 9 >= 9) — narrow the index range to fit, or use '??'
+```

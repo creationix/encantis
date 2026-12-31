@@ -4963,9 +4963,24 @@ impl<'a> Checker<'a> {
         self.diagnostics.truncate(said);
         let types = self.types();
         let unranged = |ty: TyId| types.base(types.plain(ty));
+        let each = |from: TyId, to: TyId| {
+            let (from, to) = (types.leaves(from), types.leaves(to));
+            from.len() == to.len() && from.iter().zip(&to).all(|((_, from), (_, to))| types.widens(*from, *to))
+        };
+        let met = |from: TyId, to: TyId| types.widens(from, to) || (Self::open(fallback) && each(from, to));
         match agreed {
             Ok(agreed) if types.same(agreed, elem) => (given, elem),
             Ok(agreed) if types.same(unranged(agreed), unranged(elem)) => (agreed, agreed),
+            // (a number of another type is one of the element's, in the range
+            // that the two agree on, a `u64#9` beside a `u32#5`, and so is
+            // each number of a literal)
+            Ok(agreed) if met(agreed, unranged(elem)) => {
+                let (ty, count) = (unranged(elem), types.count(agreed) as usize);
+                let most = self.registers_most(agreed, count);
+                let ty = self.with_most(ty, &mut most.into_iter());
+                let ty = if self.types().same(ty, elem) { elem } else { ty };
+                (ty, ty)
+            }
             // (what follows is refused, where the fallback is given: a
             // part that agrees on more than the type has, or on nothing)
             Ok(_) if self.is_compound(own) && !types.same(unranged(elem), elem) => (unranged(elem), unranged(elem)),
