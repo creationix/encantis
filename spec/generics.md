@@ -1205,6 +1205,33 @@ func f(a: i32, b: u64) -> u64 => max(a, b)
 cannot infer T for 'max': its arguments are i32 and u64
 ```
 
+So must literals with names and without, as the elements of an array must. Where the type is written each is one of it.
+
+```ents
+func second(comptime T: type, x: T, y: T) -> T => y
+
+func numbers() -> i64 => second((a: 1:i64, b: 2), (3, 4)).0
+func addresses() -> i64 => second((3, &4), (a: 1:i64, b: &2)).0
+```
+
+```errors
+cannot infer T for 'second': its arguments are (a: i64, b: int(2)) and (int(3), int(4)) (cast one side explicitly)
+cannot infer T for 'second': its arguments are (a: i64, b: *int(2)) and (int(3), *int(4)) (cast one side explicitly)
+```
+
+```ents
+type Pair = (a: i64, b: *i32)
+func second(comptime T: type, x: T, y: T) -> T => y
+
+func written() -> i64 => second(Pair, (a: 1:i64, b: &2), (3, &4)).a
+func beside(p: *i32) -> i64 => second((a: 1:i64, b: p), (5, &4)).a
+
+test "a literal without names beside one with a type for each part" {
+  assert written() == 3
+  assert beside(&7) == 5
+}
+```
+
 A generic function used as a value.
 
 ```ents

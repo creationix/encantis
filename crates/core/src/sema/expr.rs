@@ -3898,12 +3898,10 @@ impl<'a> Checker<'a> {
     /// (Every branch is named, a literal too, where the first is.)
     pub(super) fn branches_differ(&mut self, at: u32, types: &[TyId], shown: Vec<String>) {
         let bases: Vec<TyId> = types.iter().map(|&ty| self.program.types.base(ty)).collect();
-        let all = self.types();
-        let number = |ty: TyId| all.is_number(ty) || matches!(all.written(ty), TyKind::Lit(_));
         let what = if types.iter().any(|&ty| self.uncast(ty)) {
             let shown = super::values::type_names(shown);
             format!("{shown}: give the value its type, as in let v: T = ..., and each branch is checked against T")
-        } else if bases.iter().all(|&ty| number(ty)) {
+        } else if bases.iter().all(|&ty| self.types().is_number_or_literal(ty)) {
             format!("{} (write a cast, as in x as T)", listed(shown))
         } else {
             format!("{} (cast one explicitly)", listed(shown))

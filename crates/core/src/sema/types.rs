@@ -1580,6 +1580,9 @@ impl Types {
     pub fn is_number(&self, ty: TyId) -> bool {
         self.is_int(ty) || self.is_float(ty)
     }
+    pub fn is_number_or_literal(&self, ty: TyId) -> bool {
+        self.is_number(ty) || matches!(self.written(ty), TyKind::Lit(_))
+    }
 
     /// (bits, signed) of an integer type.
     pub fn int(&self, ty: TyId) -> Option<(u16, bool)> {

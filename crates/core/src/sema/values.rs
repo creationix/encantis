@@ -1899,6 +1899,18 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The type of a member of a set that does not agree: of the address of
+    /// a literal, the type it is written with (in a set it has no range).
+    pub(super) fn shown_member(&self, value: &Expr, ty: TyId) -> String {
+        match self.types().is_pointer(ty) {
+            true => match self.literal_type(value) {
+                Some(&Ty::Is(ty)) => format!("*{}", self.show(self.types().base(ty))),
+                _ => self.shown_type(value),
+            },
+            false => self.shown_alone(value, ty),
+        }
+    }
+
     /// The type of a member of a set that does not agree, as the member
     /// is by itself: a literal has the names written in it, and not those
     /// of the fields a type around it lays it out for.
@@ -2946,7 +2958,9 @@ impl<'a> Checker<'a> {
     fn agree_fields(&mut self, members: &[Member], mut shapes: Vec<Fields>, set: Set, layout: Option<TyId>) -> Result<TyId, ()> {
         let literals: Vec<Option<bool>> = members.iter().map(|&(_, site)| self.tuple_literals(site)).collect();
         let by_name: Vec<bool> = literals.iter().map(|l| *l == Some(true)).collect();
-        let concrete: Vec<bool> = members.iter().map(|&(ty, _)| !self.types().literal(ty)).collect();
+        // (the address of a literal of no type yet is no concrete part)
+        let untyped = |site: Option<&Expr>| site.is_some_and(|site| self.gives_untyped_cell(site));
+        let concrete: Vec<bool> = members.iter().map(|&(ty, site)| !self.types().literal(ty) && !untyped(site)).collect();
         let written: Option<Fields> = layout.and_then(|ty| self.types().fields(ty).cloned());
         let has_names = |fields: &[Field]| fields.iter().any(|f| f.name.is_some());
         let written_struct = written.as_ref().filter(|fields| has_names(fields));
@@ -3213,16 +3227,8 @@ impl<'a> Checker<'a> {
                 agreed
             }
             Err(()) => {
-                let shown = types.iter().zip(members.iter()).map(|(&ty, member)| match self.types().is_pointer(ty) {
-                    // (in a set it has no range)
-                    true => match self.literal_type(member) {
-                        Some(&Ty::Is(ty)) => format!("*{}", self.show(self.types().base(ty))),
-                        _ => self.shown_type(member),
-                    },
-                    false => self.shown_alone(member, ty),
-                });
-                let shown: Vec<String> = shown.collect();
-                let numbers = types.iter().all(|&ty| self.types().is_number(ty) || matches!(self.types().written(ty), TyKind::Lit(_)));
+                let shown: Vec<String> = types.iter().zip(members.iter()).map(|(&ty, member)| self.shown_member(member, ty)).collect();
+                let numbers = types.iter().all(|&ty| self.types().is_number_or_literal(ty));
                 let at = members[0].span.start;
                 match set {
                     Set::Branches => {

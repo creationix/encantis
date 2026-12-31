@@ -11733,6 +11733,72 @@ func f(c: bool) { let v = [(9, w: 8), (x: 1, w: 2)] }
 elements have different types: (int(9), w: int(8)) and (x: int(1), w: int(2)) (give the array its type)
 ```
 
+A literal with names gives the fields of a set their order only where each of its parts has a concrete type. The address of a literal that has no type yet is no such part.
+
+```ents
+func f() { let v = [(a: 1, b: 2), (3, 4)] }
+```
+
+```errors
+elements have different types: (a: int(1), b: int(2)) and (int(3), int(4)) (give the array its type)
+```
+
+```ents
+func f() { let v = [(a: 1:i64, b: 2), (3, 4)] }
+```
+
+```errors
+elements have different types: (a: i64, b: int(2)) and (int(3), int(4)) (give the array its type)
+```
+
+```ents
+func f(c: bool) { let v = if c { (3, 4) } else { (a: 1:i64, b: 2) } }
+```
+
+```errors
+branches have different types: (a: i64, b: int(2)) and (int(3), int(4)): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+func f() { let v = [(a: 1:i64, b: &2), (3, &4)] }
+```
+
+```errors
+elements have different types: (a: i64, b: *int(2)) and (int(3), *int(4)) (give the array its type)
+```
+
+```ents
+func f() { let v = [(a: 1:i64, b: &2), (3:i64, &(4:u32))] }
+```
+
+```errors
+elements have different types: (a: i64, b: *int(2)) and (i64, *u32) (give the array its type)
+```
+
+```ents
+func f(c: bool) { let v = if c { (a: 1:i64, b: &2) } else { (3, &4) } }
+```
+
+```errors
+branches have different types: (a: i64, b: *int(2)) and (int(3), *int(4)): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+func numbers() -> i64 {
+  let v = [(a: 1:i64, b: 2:u32), (3, 4)]
+  return v[1].a
+}
+func bytes() -> i64 {
+  let v = [(3, &4), (a: 1:i64, b: &(2:u8))]
+  return v[0].a + v[0].b.*
+}
+
+test "a literal whose every part has a type orders the fields" {
+  assert numbers() == 3
+  assert bytes() == 7
+}
+```
+
 ```ents
 func f(c: bool) { let v: [2](x: u8, w: u8) = [(9, w: 8), (1, 2)] }
 ```

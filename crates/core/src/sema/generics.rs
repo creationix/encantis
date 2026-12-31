@@ -938,12 +938,15 @@ impl<'a> Checker<'a> {
                     found.decided[p] = Some(self.program.types.base(ty));
                 }
                 Err(()) => {
-                    let shown = type_names(members.iter().map(|&(ty, _)| self.show(ty)).collect());
+                    let shown = members.iter().map(|&(ty, site)| match site {
+                        Some(site) => self.shown_member(site, ty),
+                        None => self.show(ty),
+                    });
+                    let shown = type_names(shown.collect());
+                    let numbers = members.iter().all(|&(ty, _)| self.types().is_number_or_literal(ty));
+                    let fix = if numbers { "write a cast, as in x as T" } else { "cast one side explicitly" };
                     let param = self.show(own[p]);
-                    self.error(
-                        span.start,
-                        format!("cannot infer {param} for '{name}': its arguments are {shown} (write a cast, as in x as T)"),
-                    );
+                    self.error(span.start, format!("cannot infer {param} for '{name}': its arguments are {shown} ({fix})"));
                     return None;
                 }
             }
