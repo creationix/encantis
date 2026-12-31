@@ -4,7 +4,7 @@
 use encantis_core::wasm::emit::emit;
 use encantis_core::{compile, Options};
 
-/// The lines `ents test` prints for a file.
+/// The lines `ents test` prints for the tests of a file.
 fn run(source: &str) -> Vec<String> {
     run_with(source, Options { tests: true, ..Options::default() })
 }
@@ -16,7 +16,9 @@ fn run_with(source: &str, options: Options) -> Vec<String> {
     let bytes = emit(module);
     encantis_cli::validate(&bytes).expect("a valid module");
     let (ran, failed) = encantis_cli::run_tests(&bytes).expect("the tests run");
-    encantis_cli::report("t.ents", source, &module.report, &ran, &failed)
+    let failure = |name: &String| failed.iter().find(|failure| &failure.test == name);
+    let printed = ran.iter().map(|name| encantis_cli::report(name, failure(name), "t.ents", source, &module.report));
+    printed.collect::<Vec<_>>().join("\n").lines().map(String::from).collect()
 }
 
 /// The text of a plain build.
@@ -36,10 +38,7 @@ fn a_false_assert_of_a_test_says_its_line() {
         "  }\n",
         "}\n",
     ));
-    assert_eq!(
-        lines,
-        ["  pass: a square", "  FAIL: rectangles > no rows", "         t.ents:5: assert strip(0) == 1", "", "1 passed, 1 failed"]
-    );
+    assert_eq!(lines, ["  pass: a square", "  FAIL: rectangles > no rows", "         t.ents:5: assert strip(0) == 1"]);
 }
 
 #[test]
@@ -57,8 +56,8 @@ fn an_assert_of_a_function_is_a_trap() {
         "test \"in a body put in\" { assert first(0) == 0 }\n",
     ));
     assert_eq!(lines[0], "  FAIL: in a function");
-    assert!(lines[1].contains("unreachable"), "{}", lines[1]);
-    assert_eq!(lines[2..], ["  FAIL: in a body put in", "         t.ents:6: assert x > 1", "", "0 passed, 2 failed"]);
+    assert_eq!(lines[1], "         RuntimeError: Unreachable code should not be executed");
+    assert_eq!(lines[2..], ["  FAIL: in a body put in", "         t.ents:6: assert x > 1"]);
 }
 
 #[test]
@@ -80,8 +79,6 @@ fn a_number_0_cast_to_a_plain_pointer_fails_at_the_cast() {
             "  FAIL: the low bits are 0",
             "         t.ents:2: the cast to [*]u32 is not true: the value is 0: func wide(x: u64) -> [*]u32 => x to [*]u32",
             "  pass: a constant",
-            "",
-            "2 passed, 2 failed",
         ]
     );
     // (a build that is no test build takes the program at its word)
@@ -134,8 +131,6 @@ fn a_read_of_a_global_that_is_not_set_fails_at_the_read() {
             "         t.ents:19: 'ends[1]' is read before it is set: test \"an element\" { assert ends[1].state == 1 }",
             "  pass: an assignment reads nothing",
             "  pass: what a test sets stays set",
-            "",
-            "3 passed, 4 failed",
         ]
     );
     let text = plain(source);
@@ -172,8 +167,6 @@ fn a_cast_to_a_range_inside_a_literal_is_checked() {
             "  pass: a cast that is true",
             "  FAIL: a literal that is stored",
             "         t.ents:4: the cast to u32#4 is not true: the value is 4 or more: func stored(p: *mut [1]u32, x: u32) { p.* = [x as u32#4] }",
-            "",
-            "1 passed, 2 failed",
         ]
     );
     for tests in [false, true] {
@@ -549,8 +542,6 @@ fn what_is_proven_here_alone_runs_right() {
             "  pass: a way out from inside a value",
             "  pass: a value read whole",
             "  pass: a signed number of a width that is known",
-            "",
-            "36 passed, 0 failed",
         ]
     );
 }

@@ -33,6 +33,13 @@ pub struct Report {
     pub sites: Vec<Site>,
 }
 
+impl Report {
+    /// The name of the test that is exported so, as it is written.
+    pub fn title<'a>(&'a self, export: &'a str) -> &'a str {
+        self.tests.iter().find(|(name, _)| name == export).map_or(export, |(_, title)| title)
+    }
+}
+
 /// A place where a test build checks what the program is trusted with.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Site {

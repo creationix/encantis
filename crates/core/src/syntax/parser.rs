@@ -14,13 +14,20 @@
 //! What reads as the grammar has it and is refused all the same (`12a`, `''`,
 //! `[3]mut u8`, `mut x`) is reported once the whole source has been read: a
 //! syntax error anywhere in it comes first.
+//!
+//! An editor asks for what does read of such a text too: `recover`.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use super::advice::{self, Tried};
 use super::ast::*;
 use super::lexer::{codepoint_value, is_ident_char, lex, string_bytes, Kw, Tok, Token, P};
 use crate::span::{LineIndex, Span};
+
+mod recover;
+
+pub use recover::{read, Reading};
 
 /// Brackets and prefixes nest at most this deep (reference 2.12).
 pub const MAX_NESTING: u32 = 128;
@@ -101,22 +108,24 @@ pub fn parse_rule(source: &str, rule: Rule) -> Result<Ast, SyntaxError> {
     if source.len() >= u32::MAX as usize {
         return Err(SyntaxError { span: Span::default(), message: "a source file is less than 4 GiB".into() });
     }
-    // The line of a shebang is no part of the program: it is read as blanks,
-    // so that every place after it stays where it is.
-    let blanked;
-    let source = if source.starts_with("#!") {
-        let line = source.find('\n').unwrap_or(source.len());
-        blanked = format!("{}{}", " ".repeat(line), &source[line..]);
-        blanked.as_str()
-    } else {
-        source
-    };
+    let source = without_shebang(source);
+    let source = &*source;
     // Deeper than the limit is an error before anything is parsed.
     if let Some(at) = advice::too_deep(source) {
         let message = format!("nested more than {MAX_NESTING} deep: {NESTING_LIMIT}");
         return Err(SyntaxError { span: Span::new(at as u32, at as u32), message });
     }
     parse_words(source, rule, &[]).map_err(|failure| failure.error)
+}
+
+/// The line of a shebang is no part of the program: it is read as blanks, so
+/// that every place after it stays where it is.
+fn without_shebang(source: &str) -> Cow<'_, str> {
+    if !source.starts_with("#!") {
+        return Cow::Borrowed(source);
+    }
+    let line = source.find('\n').unwrap_or(source.len());
+    Cow::Owned(format!("{}{}", " ".repeat(line), &source[line..]))
 }
 
 /// A source that does not parse: the error, the place the parser came to,
@@ -273,6 +282,11 @@ struct Parser<'a> {
     unread: HashSet<u32>,
     expr_memo: HashMap<usize, Option<(ExprId, usize, Vec<Refusal>)>>,
     type_memo: HashMap<usize, Option<(TypeId, usize, Vec<Refusal>)>>,
+    /// Whether blocks are read as far as they do (`recover`), and for that
+    /// how far the line is indented where the declaration or the statement
+    /// starts that is being read
+    lenient: bool,
+    margin: usize,
 }
 
 /// What the parser read and the language refuses.
@@ -692,19 +706,22 @@ pub fn is_primitive(name: &str) -> bool {
 }
 
 impl<'a> Parser<'a> {
-    /// Reads the word that a place is inside of as two: what stands before
-    /// the place, and the rest. All from that word on is read again, each
-    /// part between two cuts by itself: what starts at a cut may go on in
-    /// what follows it, as the x of x".." does.
+    /// Reads the word or the comment that a place is inside of as two: what
+    /// stands before the place, and the rest. All from that word on is read
+    /// again, each part between two cuts by itself: what starts at a cut may
+    /// go on in what follows it, as the x of x".." does.
     fn cut(&mut self, at: usize) {
         // (a source cut that often is wrong anyway, and reading it again costs)
         if self.cuts.contains(&at) || self.cuts.len() >= 64 {
             return;
         }
-        let inside = |t: &Token| (t.span.start as usize) < at && at < t.span.end as usize;
-        let Some(index) = self.tokens.iter().position(inside) else { return };
+        let Some(index) = self.tokens.iter().position(|t| at < t.span.end as usize) else { return };
         let whole = self.tokens[index].clone();
         let mut from = whole.span.start as usize;
+        if at <= from {
+            // (in a comment, from where the word before it ends)
+            from = index.checked_sub(1).map_or(0, |before| self.tokens[before].span.end as usize);
+        }
         self.cuts.push(at);
         self.cuts.sort_unstable();
         let ends: Vec<usize> = self.cuts.iter().copied().filter(|&cut| cut > from).chain([self.source.len()]).collect();
@@ -766,6 +783,8 @@ impl<'a> Parser<'a> {
             unread: HashSet::new(),
             expr_memo: HashMap::new(),
             type_memo: HashMap::new(),
+            lenient: false,
+            margin: 0,
         }
     }
 
@@ -1088,10 +1107,10 @@ impl<'a> Parser<'a> {
         self.stmt_heights.push(height);
         id
     }
-    fn new_block(&mut self, stmts: Vec<StmtId>, span: Span) -> BlockId {
+    fn new_block(&mut self, stmts: Vec<StmtId>, broken: Vec<Span>, span: Span) -> BlockId {
         let inside = stmts.iter().map(|s| self.stmt_heights[s.index()]).max().unwrap_or(0);
         let id = BlockId(self.ast.blocks.len() as u32);
-        self.ast.blocks.push(Block { stmts, span });
+        self.ast.blocks.push(Block { stmts, broken, span });
         let height = self.deeper(inside, span);
         self.block_heights.push(height);
         id
@@ -1473,12 +1492,9 @@ impl<'a> Parser<'a> {
         }
         let start = self.span();
         let ty = self.base_type()?;
+        let span = self.since(start);
         let result = self.result()?;
-        Ok(FuncSig {
-            params: vec![Param { comptime: false, kind: ParamKind::Value { name: None, ty }, span: self.since(start) }],
-            plain: true,
-            result,
-        })
+        Ok(FuncSig { params: vec![Param { comptime: false, kind: ParamKind::Value { name: None, ty }, span }], plain: true, result })
     }
 
     fn signature_after_params(&mut self) -> PResult<FuncSig> {
@@ -1733,19 +1749,8 @@ impl<'a> Parser<'a> {
         self.bump();
         let name = self.string()?;
         self.expect(P::LBrace)?;
-        let items = self.nested(|p| {
-            let mut items = Vec::new();
-            while !p.at(P::RBrace) {
-                p.miss("\"}\"");
-                if p.kind() == Tok::Eof {
-                    return Err(Fail);
-                }
-                items.push(p.test_item()?);
-            }
-            p.bump();
-            Ok(items)
-        })?;
-        Ok(TestDecl { name, items })
+        let (items, broken) = self.nested(|p| p.items(Self::test_item))?;
+        Ok(TestDecl { name, items, broken })
     }
 
     fn test_item(&mut self) -> PResult<StmtId> {
@@ -1991,18 +1996,28 @@ impl<'a> Parser<'a> {
     fn block(&mut self) -> PResult<BlockId> {
         let start = self.expect(P::LBrace)?;
         self.nested(|p| {
-            let mut stmts = Vec::new();
-            while !p.at(P::RBrace) {
-                p.miss("\"}\"");
-                if p.kind() == Tok::Eof {
-                    return Err(Fail);
-                }
-                stmts.push(p.stmt()?);
-            }
-            p.bump();
+            let (stmts, broken) = p.items(Self::stmt)?;
             let span = p.since(start);
-            Ok(p.new_block(stmts, span))
+            Ok(p.new_block(stmts, broken, span))
         })
+    }
+
+    /// What stands in a block or a test, up to its `}`, and what of it does
+    /// not read.
+    fn items(&mut self, item: fn(&mut Self) -> PResult<StmtId>) -> PResult<(Vec<StmtId>, Vec<Span>)> {
+        if self.lenient {
+            return Ok(self.items_that_read(item));
+        }
+        let mut items = Vec::new();
+        while !self.at(P::RBrace) {
+            self.miss("\"}\"");
+            if self.kind() == Tok::Eof {
+                return Err(Fail);
+            }
+            items.push(item(self)?);
+        }
+        self.bump();
+        Ok((items, Vec::new()))
     }
 
     fn when(&mut self) -> PResult<Option<ExprId>> {

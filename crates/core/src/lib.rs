@@ -76,15 +76,20 @@ pub fn compile(source: &str, options: Options) -> Compiled {
 /// compiler that proves less: where its module is this one, the two differ
 /// in those tests and in nothing else.
 pub fn compile_testing(source: &str, options: Options, tested: &[u32]) -> Compiled {
-    let ast = match syntax::parse(source) {
-        Ok(ast) => ast,
-        Err(e) => {
-            let diagnostics = vec![Diagnostic::error(e.span, e.message)];
-            return Compiled { diagnostics, module: None, untested: Vec::new() };
-        }
-    };
+    match syntax::parse(source) {
+        Ok(ast) => build(&ast, source, options, tested),
+        Err(e) => Compiled { diagnostics: vec![Diagnostic::error(e.span, e.message)], module: None, untested: Vec::new() },
+    }
+}
+
+/// Compiles a source text that is parsed already.
+pub fn compile_tree(ast: &syntax::ast::Ast, source: &str, options: Options) -> Compiled {
+    build(ast, source, options, &[])
+}
+
+fn build(ast: &syntax::ast::Ast, source: &str, options: Options, tested: &[u32]) -> Compiled {
     let tests = options.tests || options.test_proofs;
-    let mut checked = sema::check(&ast, source, &sema::Options { tests, tested });
+    let mut checked = sema::check(ast, source, &sema::Options { tests, tested });
     let mut diagnostics = checked.diagnostics;
     let stop = diagnostics.iter().any(|d| d.severity != Severity::Warning);
     let module = if stop {

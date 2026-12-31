@@ -4,8 +4,11 @@
 //! programs of its own (`fuzz`).
 
 pub mod diff;
+pub mod disturb;
 pub mod execute;
+pub mod format_diff;
 pub mod fuzz;
+pub mod lsp_diff;
 pub mod made_generic;
 pub mod proofs;
 pub mod run;

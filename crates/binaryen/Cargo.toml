@@ -1,0 +1,13 @@
+[package]
+name = "encantis-binaryen"
+description = "binaryen, at the one version the Encantis command line optimizes with: its C API, built from source and linked in."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+build = "build.rs"
+links = "binaryen"
+
+[build-dependencies]
+cmake = "0.1"
