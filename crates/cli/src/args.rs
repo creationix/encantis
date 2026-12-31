@@ -35,6 +35,7 @@ pub struct Args {
     pub help: bool,
     /// `fmt --check`
     pub check: bool,
+    pub unchecked: bool,
     /// The first flag given that this compiler does not have yet
     pub waits: Option<&'static str>,
 }
@@ -146,6 +147,7 @@ pub fn parse(args: Vec<String>) -> Result<Args, String> {
             Arg::Long("check-host") => out.check_host = true,
             Arg::Long("strict-opt") => out.strict_opt = true,
             Arg::Long("size") => out.size = true,
+            Arg::Long("unchecked") => out.unchecked = true,
             Arg::Long("help") => out.help = true,
             Arg::Long("checks") => {
                 let mode = value(&mut parser, "--checks")?;
@@ -164,7 +166,6 @@ pub fn parse(args: Vec<String>) -> Result<Args, String> {
             // What the released command has and this one waits for: each is
             // read as it is there, and refused once all are read
             Arg::Long("functions") => out.waits = out.waits.or(Some("--functions")),
-            Arg::Long("unchecked") => out.waits = out.waits.or(Some("--unchecked")),
             Arg::Long("source-map") => out.waits = out.waits.or(Some("--source-map")),
             Arg::Long(flag @ ("compare" | "expect")) => {
                 let flag = if flag == "compare" { "--compare" } else { "--expect" };

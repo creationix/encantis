@@ -23,9 +23,10 @@ use super::hir::{Claim, DataId, Datum, Expr, ExprKind, Lay, LocalId, Ty, Within}
 use super::optionals::NONE_OF_OPTIONALS;
 use super::sums::Side;
 use super::types::{Class, TyId, TyKind, Types};
+use super::unchecked::Unchecked;
 use super::values::{Need, Set};
-use crate::span::Span;
 use crate::order::sort_by_key;
+use crate::span::Span;
 use crate::syntax::ast::{self, ExprId, TypeKind, UnOp};
 
 /// Whether slices are checked yet.
@@ -1921,6 +1922,7 @@ impl<'a> Checker<'a> {
             _ => None,
         };
         let Some(swapped) = order else { return Err(value) };
+        self.takes_at_word(span.start, Unchecked::Length);
         let ExprKind::Tuple { mut parts, .. } = value.kind else { unreachable!() };
         let second = parts.pop().unwrap();
         let first = parts.pop().unwrap();
@@ -4028,10 +4030,11 @@ impl<'a> Checker<'a> {
         let (elem, mutable, len) = match *self.types().kind(ty) {
             TyKind::Slice { mutable, of } => (of, mutable, None),
             TyKind::Many { mutable, to: elem } => {
-                if to.is_none() {
+                let Some(to) = to else {
                     self.error(span.start, "a range on a many-pointer needs an end: it has no length");
                     return Expr::error(span);
-                }
+                };
+                self.takes_at_word(self.ast.expr(to).span.start, Unchecked::Length);
                 (elem, mutable, None)
             }
             TyKind::Terminated { .. } => {
@@ -4318,7 +4321,10 @@ impl<'a> Checker<'a> {
                     return Ok(Indexed::Element(self.place_at(value, to, span)));
                 }
             },
-            TyKind::Many { to, .. } => (to, None, ty),
+            TyKind::Many { to, .. } => {
+                self.takes_at_word(self.ast.expr(index).span.start, Unchecked::Index);
+                (to, None, ty)
+            }
             TyKind::Slice { of, .. } => {
                 // (its length where it has just been computed: what the
                 // index writes is not in it)

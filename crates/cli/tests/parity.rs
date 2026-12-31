@@ -70,6 +70,12 @@ const LINES: &[&[&str]] = &[
     &["check", "a.ents", "--frob"],
     &["check", "a.ents", "--chekcs"],
     &["check", "a.ents", "--size"],
+    &["check", "a.ents", "--unchecked"],
+    &["check", "word.ents", "--unchecked"],
+    &["check", "./sub/../word.ents", "--unchecked"],
+    &["check", "word.ents", "--unchecked", "--json"],
+    &["check", "err.ents", "--unchecked"],
+    &["wasm", "word.ents", "--unchecked"],
     &["check", "err.ents"],
     &["check", "err.ents", "--json"],
     &["compile", "err.ents"],
@@ -155,6 +161,8 @@ fn files(dir: &Path) {
     std::fs::create_dir_all(dir.join("sub/deep")).unwrap();
     std::fs::write(dir.join("a.ents"), AREA).unwrap();
     std::fs::write(dir.join("trusted.ents"), TRUSTED).unwrap();
+    let word = "export memory\nexport func at(p: [*]u32, i: u32) -> u32 {\n  return p[i]\n}\nexport func cell(n: u32) -> *u8 => n as *u8\n";
+    std::fs::write(dir.join("word.ents"), word).unwrap();
     std::fs::write(dir.join("err.ents"), "func f(a: i32) -> i64 => a + nope\n\nfunc g() -> i32 => 1.5\n").unwrap();
     std::fs::write(dir.join("none.ents"), "export func g(a: i32) -> i32 => a\n").unwrap();
     // Two to format, one that ends where it is being typed

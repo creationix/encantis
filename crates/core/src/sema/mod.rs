@@ -25,6 +25,7 @@ mod reads;
 mod size;
 mod sums;
 pub mod types;
+pub mod unchecked;
 mod values;
 mod views;
 mod warnings;

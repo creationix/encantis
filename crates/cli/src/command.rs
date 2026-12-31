@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use encantis_core::diag::Severity;
 use encantis_core::span::LineIndex;
 use encantis_core::syntax::ast::{Ast, Decl, DeclKind, StmtKind};
-use encantis_core::wasm::{emit::emit, wat};
+use encantis_core::wasm::{emit::emit, wat, Module};
 use encantis_core::{compile, syntax, Options};
 use serde_json::json;
 
@@ -30,6 +30,7 @@ Usage: {COMMAND} <command> [options]
 
 Commands:
   check <file>                    Parse and check file for errors
+  check <file> --unchecked        List the places where the program is taken at its word
   compile <file> [-o out]         Compile file to WAT
   wasm <file> [-o out] [-O]       Compile file to WASM binary (-O optimizes)
   wasm <file> --release [--size]  Compile to the smallest WASM binary, or fail
@@ -56,7 +57,10 @@ Options:
                   the host is trusted
   --size          With wasm: print unoptimized, optimized, gzip and brotli sizes;
                   without -o, only measure and write no file
-  --json          Output as JSON (for check, test and --size)
+  --unchecked     With check: list each place of the program that nothing checks, in any
+                  build: an index of a many-pointer, a length stated for a slice, a
+                  pointer made from a number or to another type, and a cast to a range
+  --json          Output as JSON (for check, --unchecked, test and --size)
   --checks <mode> With lib: how memory accesses are checked (default auto: guard pages
                   on 64-bit, else bounds checks; none checks no load or store)
   --only <name>   With test: run only the test of this name, as the report prints it, or the
@@ -71,8 +75,7 @@ Options:
   --help          Show this help
   --version       Show the compiler version and the binaryen it optimizes with
 
-Not in this compiler yet: {}; --source-map, --functions, --compare, --expect,
---unchecked, -s
+Not in this compiler yet: {}; --source-map, --functions, --compare, --expect, -s
 ",
         WAITING.join(", ")
     )
@@ -122,6 +125,9 @@ pub fn main(args: Vec<String>) -> ExitCode {
     if !args.only.is_empty() && command != "test" {
         return fail("--only is for test");
     }
+    if args.unchecked && command != "check" {
+        return fail("--unchecked is for check");
+    }
     // --strict-opt is a request to optimize; a release build is always strict.
     if args.strict_opt {
         args.optimize.get_or_insert(Mode::Optimize);
@@ -150,7 +156,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
         return ExitCode::FAILURE;
     };
     match command.as_str() {
-        "check" => check(&input, args.json),
+        "check" => check(&input, &args),
         "compile" | "wasm" | "lib" => build(&input, &args),
         "run" => run(&input, &args),
         "test" => test(&args),
@@ -205,89 +211,128 @@ impl Source {
 /// message.
 type Said = (u32, u32, String);
 
-/// What the compiler makes of a source.
-enum Checked {
+/// What is said of a source that is no program.
+enum Refused {
     /// A syntax error, which stops the program at its file: the first one
     /// only, with its place and the source line
     Syntax(String),
     /// Its errors, and what the new compiler does not support yet, in the
     /// order found
     Errors(Vec<Said>),
-    /// The module, and its warnings in the order of the source
-    Module(encantis_core::wasm::Module, Vec<Said>),
 }
 
-fn checked(source: &Source, options: Options) -> Checked {
+/// What a program with no error gives.
+struct Built {
+    module: Module,
+    /// In the order of the source its warnings, and where it is taken at
+    /// its word
+    warnings: Vec<Said>,
+    unchecked: Vec<Said>,
+}
+
+fn checked(source: &Source, options: Options) -> Result<Built, Refused> {
     if let Err(e) = syntax::parse(&source.text) {
-        return Checked::Syntax(e.render(&source.text));
+        return Err(Refused::Syntax(e.render(&source.text)));
     }
     let compiled = compile(&source.text, options);
     let index = LineIndex::new(&source.text);
+    let place = |at: u32, message: String| {
+        let (line, col) = index.line_col(&source.text, at);
+        (line, col, message)
+    };
     let said = |warnings: bool| -> Vec<Said> {
         let mut found: Vec<_> = compiled.diagnostics.iter().filter(|d| (d.severity == Severity::Warning) == warnings).collect();
         if warnings {
             found.sort_by_key(|d| d.span.start);
         }
-        found
-            .iter()
-            .map(|d| {
-                let (line, col) = index.line_col(&source.text, d.span.start);
-                (line, col, d.message.clone())
-            })
-            .collect()
+        found.iter().map(|d| place(d.span.start, d.message.clone())).collect()
     };
     let errors = said(false);
     match compiled.module {
-        Some(module) if errors.is_empty() => Checked::Module(module, said(true)),
-        _ => Checked::Errors(errors),
+        Some(module) if errors.is_empty() => {
+            let unchecked = compiled.unchecked.iter().map(|(at, what)| place(*at, what.text().to_string())).collect();
+            Ok(Built { module, warnings: said(true), unchecked })
+        }
+        _ => Err(Refused::Errors(errors)),
     }
 }
 
-/// The module of a source, with its errors or its warnings printed to
+/// What a source gives, with its errors or its warnings printed to
 /// standard error: `file:line:col: message`. Warnings never fail the
 /// command, and are left out where there are errors.
-fn module_of(source: &Source, options: Options) -> Option<encantis_core::wasm::Module> {
+fn built(source: &Source, options: Options) -> Option<Built> {
     match checked(source, options) {
-        Checked::Syntax(message) => eprintln!("{}: {message}", source.path),
-        Checked::Errors(errors) => {
+        Err(Refused::Syntax(message)) => eprintln!("{}: {message}", source.path),
+        Err(Refused::Errors(errors)) => {
             for (line, col, message) in errors {
                 eprintln!("{}:{line}:{col}: {message}", source.path);
             }
         }
-        Checked::Module(module, warnings) => {
-            for (line, col, message) in warnings {
+        Ok(built) => {
+            for (line, col, message) in &built.warnings {
                 eprintln!("{}:{line}:{col}: warning: {message}", source.path);
             }
-            return Some(module);
+            return Some(built);
         }
     }
     None
 }
 
-fn check(input: &str, as_json: bool) -> ExitCode {
+/// A whole path as it is from the directory the command runs in.
+fn relative(path: &str) -> String {
+    let here = resolve(".");
+    let (here, path): (Vec<&str>, Vec<&str>) = (here.split('/').collect(), path.split('/').collect());
+    let shared = here.iter().zip(&path).take_while(|(a, b)| a == b).count();
+    let up = here[shared..].iter().map(|_| "..");
+    up.chain(path[shared..].iter().copied()).collect::<Vec<_>>().join("/")
+}
+
+fn check(input: &str, args: &Args) -> ExitCode {
+    let as_json = args.json;
     let source = match Source::read(input) {
         Ok(source) => source,
         Err(ended) => return ended,
     };
-    let tests = Options { tests: true, ..Options::default() };
+    // (what a program is taken at its word for is the program's, without its
+    // tests)
+    let options = Options { tests: !args.unchecked, ..Options::default() };
     let places = |said: Vec<Said>| -> Vec<serde_json::Value> {
         said.into_iter().map(|(line, col, message)| json!({ "file": source.path, "line": line, "col": col, "message": message })).collect()
     };
-    let warnings = match checked(&source, tests) {
-        Checked::Module(_, warnings) => warnings,
-        Checked::Syntax(message) if as_json => {
+    let (warnings, unchecked) = match checked(&source, options) {
+        Ok(Built { warnings, unchecked, .. }) => (warnings, unchecked),
+        Err(Refused::Syntax(message)) if as_json => {
             println!("{}", json!([{ "file": source.path, "message": message }]));
             return ExitCode::FAILURE;
         }
-        Checked::Errors(errors) if as_json => {
+        Err(Refused::Errors(errors)) if as_json => {
             println!("{}", json!(places(errors)));
             return ExitCode::FAILURE;
         }
         _ => {
-            module_of(&source, tests);
+            built(&source, options);
             return ExitCode::FAILURE;
         }
     };
+    if args.unchecked {
+        let lines: Vec<&str> = source.text.split('\n').collect();
+        let text = |line: u32| lines[line as usize - 1].trim();
+        if as_json {
+            let place =
+                |(line, col, what): &Said| json!({ "file": source.path, "line": line, "col": col, "what": what, "text": text(*line) });
+            println!("{}", json!(unchecked.iter().map(place).collect::<Vec<_>>()));
+            return ExitCode::SUCCESS;
+        }
+        for (line, col, what) in &unchecked {
+            println!("{}:{line}:{col}: {what}: {}", relative(&source.path), text(*line));
+        }
+        match unchecked.len() {
+            0 => println!("Nothing is unchecked"),
+            1 => println!("1 unchecked place in 1 file"),
+            n => println!("{n} unchecked places in 1 file"),
+        }
+        return ExitCode::SUCCESS;
+    }
     let declarations = syntax::parse(&source.text).map_or(0, |ast| ast.decls.len());
     if as_json {
         println!("{}", json!({ "ok": true, "modules": 1, "declarations": declarations, "warnings": places(warnings) }));
@@ -336,7 +381,7 @@ fn build(input: &str, args: &Args) -> ExitCode {
     let shown = std::env::var_os("ENTS_TESTS");
     let test_proofs = shown.as_ref().is_some_and(|which| which == "proofs");
     let options = Options { tests: shown.is_some(), test_proofs, check_host: args.check_host, ..Options::default() };
-    let Some(module) = module_of(&source, options) else {
+    let Some(Built { module, .. }) = built(&source, options) else {
         return ExitCode::FAILURE;
     };
     if command == "compile" {
@@ -462,8 +507,8 @@ fn run(input: &str, args: &Args) -> ExitCode {
             Ok(source) => source,
             Err(ended) => return ended,
         };
-        match module_of(&source, Options { check_host: args.check_host, ..Options::default() }) {
-            Some(module) => emit(&module),
+        match built(&source, Options { check_host: args.check_host, ..Options::default() }) {
+            Some(built) => emit(&built.module),
             None => return ExitCode::FAILURE,
         }
     };
@@ -645,7 +690,7 @@ fn test(args: &Args) -> ExitCode {
             }
         };
         // A file that does not check prints its errors and counts as one failure
-        let Some(module) = module_of(&source, options) else {
+        let Some(Built { module, .. }) = built(&source, options) else {
             failed += 1;
             continue;
         };

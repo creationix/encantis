@@ -93,7 +93,7 @@ fn help_and_the_version() {
     let help = ents(&dir, &["--help"]);
     assert_eq!((help.code, help.err.as_str()), (0, ""));
     assert!(help.out.starts_with("Encantis Compiler\n\nUsage: ents <command> [options]\n\nCommands:\n  check <file> "));
-    assert!(help.out.ends_with("--unchecked, -s\n\n"));
+    assert!(help.out.ends_with("--expect, -s\n\n"));
     for args in [&[][..], &["wasm", "a.ents", "--help"], &["--help", "--json"]] {
         let ran = ents(&dir, args);
         assert_eq!((ran.code, ran.out.as_str(), ran.err.as_str()), (0, help.out.as_str(), ""), "{args:?}");
@@ -118,6 +118,7 @@ fn what_is_wrong_with_the_arguments() {
         (1, "Error: --checks is one of auto, guard, bounds, none, not foo\n".to_string())
     );
     assert_eq!(said(&["compile", "a.ents", "--only", "x"]), (1, "Error: --only is for test\n".to_string()));
+    assert_eq!(said(&["wasm", "a.ents", "--unchecked"]), (1, "Error: --unchecked is for check\n".to_string()));
     assert_eq!(
         said(&["wasm", "a.ents", "--debug"]),
         (1, "Error: --debug is for lib (the other commands do not optimize unless asked)\n".to_string())

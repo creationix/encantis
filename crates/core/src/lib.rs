@@ -8,8 +8,8 @@ pub mod data;
 pub mod diag;
 pub mod host;
 pub mod lower;
-pub mod sema;
 pub mod order;
+pub mod sema;
 pub mod span;
 pub mod syntax;
 pub mod wasm;
@@ -35,6 +35,8 @@ pub struct Compiled {
     /// Where the source tests an index or a range that is known to fit,
     /// and is not tested where the program runs (`compile_testing`).
     pub untested: Vec<u32>,
+    /// Where the program is taken at its word (`check --unchecked`)
+    pub unchecked: Vec<(u32, sema::unchecked::Unchecked)>,
     /// What each name in the source is, for an editor
     pub names: sema::names::Names,
     /// What could stand at the place that `Options::asked` names
@@ -118,5 +120,13 @@ fn build(ast: &syntax::ast::Ast, source: &str, options: Options, tested: &[u32])
             }
         }
     };
-    Compiled { diagnostics, module, untested: checked.untested, names: checked.names, offered: checked.offered, program: checked.program }
+    Compiled {
+        diagnostics,
+        module,
+        untested: checked.untested,
+        unchecked: checked.unchecked,
+        names: checked.names,
+        offered: checked.offered,
+        program: checked.program,
+    }
 }

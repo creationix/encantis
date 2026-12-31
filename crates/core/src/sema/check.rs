@@ -27,9 +27,10 @@ use super::consts::{Const, LitSet};
 use super::count::Count;
 use super::hir::{self, FuncId, GlobalId, LocalId, Place, Program, Stmt, Ty};
 use super::types::{Field, Fields, TyId, Types};
+use super::unchecked::Unchecked;
 use crate::diag::Diagnostic;
+use crate::order::{sort, sort_by_key};
 use crate::span::{LineIndex, Span};
-use crate::order::sort_by_key;
 use crate::syntax::ast::{self, AssignOp, Ast, Body, Cond, Decl, DeclKind, ExprId, ParamKind, PatternKind, StmtId, StmtKind, TypeKind};
 use crate::syntax::parser::{is_primitive, MAX_DEPTH};
 
@@ -83,6 +84,8 @@ pub struct Checked {
     pub diagnostics: Vec<Diagnostic>,
     /// Where the program tests an index or a range that is proven
     pub untested: Vec<u32>,
+    /// Where the program is taken at its word, in the order written
+    pub unchecked: Vec<(u32, Unchecked)>,
     /// What each name in the source is
     pub names: Names,
     /// What could stand at `Options::asked`
@@ -136,7 +139,10 @@ pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
         };
         said.insert((d.span.start, message))
     });
-    Checked { program: checker.program, diagnostics, untested: checker.untested, names, offered: checker.offered }
+    let mut unchecked = checker.unchecked;
+    sort(&mut unchecked);
+    unchecked.dedup();
+    Checked { program: checker.program, diagnostics, untested: checker.untested, unchecked, names, offered: checker.offered }
 }
 
 #[derive(Clone, Copy)]
@@ -802,6 +808,8 @@ pub(super) struct Checker<'a> {
     /// same (`Options::tested`)
     pub untested: Vec<u32>,
     pub left_tested: Vec<u32>,
+    /// Where the program is taken at its word
+    pub unchecked: Vec<(u32, Unchecked)>,
     /// The place of `Options::asked`, until it is answered
     pub(super) asked: Option<u32>,
     pub(super) offered: Option<Offered>,
@@ -941,6 +949,7 @@ impl<'a> Checker<'a> {
             writing: Vec::new(),
             testing: Vec::new(),
             untested: Vec::new(),
+            unchecked: Vec::new(),
             left_tested: Vec::new(),
             asked: None,
             offered: None,
@@ -3407,6 +3416,7 @@ impl<'a> Checker<'a> {
                         self.value_of_refused(*op, *value, place.span, stmt.span);
                         return;
                     }
+                    self.part_at_word(*target);
                     let ty = place.ty();
                     let written = *value;
                     self.setting_starts(at, Vec::new(), self.types().set_by_parts(ty));
@@ -3449,6 +3459,7 @@ impl<'a> Checker<'a> {
                     self.value_of_refused(*op, *value, target_expr.span, stmt.span);
                     return;
                 };
+                self.part_at_word(*target);
                 // (a variable assigned whole is no copy any more)
                 if let (Place::Local(local), false) = (place.root, part) {
                     self.copies.remove(&local);
