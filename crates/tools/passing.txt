@@ -22,6 +22,7 @@ devlog/0.8.md 0b9c2b9ab2f72ba2
 devlog/0.8.md b6d446a35a742652
 devlog/0.8.md dd830964a7156d3a
 devlog/0.9.1.md 3b1721ad791dfc00
+devlog/0.9.1.md 3be90638c5609f3a
 devlog/0.9.1.md 40c4455be2e3608a
 devlog/0.9.1.md e1e60b85ae4126cf
 devlog/0.9.2.md 2a98d0fd49c82770
@@ -53,6 +54,7 @@ docs/encantis.md 04a34ca518f0d7d7
 docs/encantis.md 05a415f8bf41d8fd
 docs/encantis.md 060e8cce3be9bd6b
 docs/encantis.md 066fbaed03dad8e4
+docs/encantis.md 074d9e5d74bfae14
 docs/encantis.md 089c26f4e6116406
 docs/encantis.md 09b9f9be0341ae6b
 docs/encantis.md 0a493b58da61fa7f
@@ -147,6 +149,7 @@ docs/encantis.md 3c8f204694f3116f
 docs/encantis.md 3fe956df6213cda5
 docs/encantis.md 401cfbfe38741f0a
 docs/encantis.md 41aa1ce5d9320f86
+docs/encantis.md 42ff558a3670c927
 docs/encantis.md 436d0b2fa0194176
 docs/encantis.md 441438e5f169c487
 docs/encantis.md 4454b47c0544ed15
@@ -155,6 +158,7 @@ docs/encantis.md 46766d56a16de6af
 docs/encantis.md 4695ab8ba7d04693
 docs/encantis.md 4697ff0ea3f14952
 docs/encantis.md 4735faa3baa5b079
+docs/encantis.md 48091355c2b820c3
 docs/encantis.md 484636dbea390d8d
 docs/encantis.md 489ff05274ef6361
 docs/encantis.md 492ee2529e4c11f2
@@ -250,6 +254,7 @@ docs/encantis.md 7fdd47a07b2e1d14
 docs/encantis.md 806666a0a3d1bb34
 docs/encantis.md 81f0a3aeeeaf118b
 docs/encantis.md 826fce126376fe36
+docs/encantis.md 8419e62fa9739ad4
 docs/encantis.md 858fab3b73825717
 docs/encantis.md 85cd8535957ab6c2
 docs/encantis.md 865e27c110f402a0
@@ -426,6 +431,7 @@ docs/encantis.md fa5bcb4b06b7b7f0
 docs/encantis.md fa9f2aa746b8d3c1
 docs/encantis.md fb502ca15bc006ce
 docs/encantis.md fb59a01d84c147f7
+docs/encantis.md fbbc0bc6e650fb89
 docs/encantis.md fc119f3f42c06583
 docs/encantis.md fd008b38280fb543
 docs/encantis.md fd1ab83d1fc13ada
@@ -582,6 +588,7 @@ spec/checks.md 807c72535261ce33
 spec/checks.md 8084f65c1a0a5e7f
 spec/checks.md 8155a93bca2563cc
 spec/checks.md 815ff141bf582c6a
+spec/checks.md 8175722139b39c36
 spec/checks.md 8178ffe423cecb1d
 spec/checks.md 82b2b94e263999e4
 spec/checks.md 833106f6c79ef5c0
@@ -777,6 +784,7 @@ spec/memory.md 0e1c9df9abc051f3
 spec/memory.md 0e72f205104b1ba8
 spec/memory.md 0ee03c6f66fe7819
 spec/memory.md 0f2316a2bcec79f4
+spec/memory.md 0f8b6211e1dcd994
 spec/memory.md 10402f65345c75e2
 spec/memory.md 11455448c24041ae
 spec/memory.md 11a491127ac60771
@@ -928,6 +936,7 @@ spec/memory.md 328dfad6ab566021
 spec/memory.md 32c310810766aacc
 spec/memory.md 3329553adbdb822f
 spec/memory.md 332dea53ecd17097
+spec/memory.md 33f06d90468c72bc
 spec/memory.md 33fda6f7d5ec2c44
 spec/memory.md 3415fda2eb74c7b7
 spec/memory.md 349764b756fa29b6
@@ -1007,6 +1016,7 @@ spec/memory.md 43e32634a1d769f2
 spec/memory.md 43eb4895816c4ac3
 spec/memory.md 43f498f43ee11c51
 spec/memory.md 43fda70dd3de5bc8
+spec/memory.md 441360b073d66083
 spec/memory.md 442352f2b5fa1406
 spec/memory.md 4472120c05227cc7
 spec/memory.md 44c4445e0cd7a060
@@ -1014,6 +1024,7 @@ spec/memory.md 44d00ab18b65dbd1
 spec/memory.md 44d4f8262b25e8da
 spec/memory.md 44e3039556e89085
 spec/memory.md 44e5fe680e50838f
+spec/memory.md 459efd0616da3dda
 spec/memory.md 46152e031acab352
 spec/memory.md 46b5ba08a06f781b
 spec/memory.md 471ed955cab78cac
@@ -1031,6 +1042,7 @@ spec/memory.md 49792771a94981bb
 spec/memory.md 4984299f7d5f1263
 spec/memory.md 49b2bd0502e200d1
 spec/memory.md 49b7fb830541cffb
+spec/memory.md 49d5af209a4a557f
 spec/memory.md 49ec3bf981287410
 spec/memory.md 4a00001c5feda56d
 spec/memory.md 4a0fc295423c4a7e
@@ -1222,6 +1234,7 @@ spec/memory.md 7b7e149c3ee2f0b8
 spec/memory.md 7b895230d5e0a226
 spec/memory.md 7ba7d96857d89a06
 spec/memory.md 7cc19c0512dd26e1
+spec/memory.md 7d23dccea333df13
 spec/memory.md 7d68e6532ccc821b
 spec/memory.md 7e367e822655da25
 spec/memory.md 7e65d7658e8b138f
@@ -1291,6 +1304,7 @@ spec/memory.md 8ecc7d0c8e17e650
 spec/memory.md 8f3e7c6021572792
 spec/memory.md 8f6ac31daccbdb9b
 spec/memory.md 8f90d81530774697
+spec/memory.md 8fb709e8a4ece8bc
 spec/memory.md 8fc96834feb167fe
 spec/memory.md 8fce2063660644ac
 spec/memory.md 9023582dc7cc28b4
@@ -1386,6 +1400,7 @@ spec/memory.md a65a25628fca47eb
 spec/memory.md a682db9d2d10d434
 spec/memory.md a6b4d9e126ab4123
 spec/memory.md a6ed40b20359b592
+spec/memory.md a719d097394247e4
 spec/memory.md a766bf79b2b46711
 spec/memory.md a79f070349bef1c3
 spec/memory.md a7ae90bc9f2e4a43
@@ -1432,6 +1447,7 @@ spec/memory.md b3cf9b81c6e7373b
 spec/memory.md b3d4d28af9f815ea
 spec/memory.md b4200d12af3ce37a
 spec/memory.md b45444f89e4a311e
+spec/memory.md b45d839f1a10af13
 spec/memory.md b47ef4d4a82bbddc
 spec/memory.md b4815cc50e49c9e7
 spec/memory.md b49e27702dd4591a
@@ -1459,6 +1475,7 @@ spec/memory.md b9b5fa1ca2f12707
 spec/memory.md ba0e364f349ce805
 spec/memory.md ba70adbf11469993
 spec/memory.md ba721f17b58f0f85
+spec/memory.md bab2ff70aa0ab723
 spec/memory.md bacb60ea95968e26
 spec/memory.md bb03162fe95ed365
 spec/memory.md bb1976f8c0f1d4f1
@@ -1611,6 +1628,7 @@ spec/memory.md dd5f38260232a72d
 spec/memory.md dd647566e822fc52
 spec/memory.md ddffa319f1582926
 spec/memory.md de03d87603a666c5
+spec/memory.md de1f42efff40f5a9
 spec/memory.md de2a2b2d27ae29dd
 spec/memory.md de3287c91697099d
 spec/memory.md de3294eebe7da69d
@@ -1666,6 +1684,7 @@ spec/memory.md e90c61fc5380e2c5
 spec/memory.md e91ce743dae86ae3
 spec/memory.md e9693993545f643d
 spec/memory.md e9801dd68f6a0c6a
+spec/memory.md ea0315b97e074ed8
 spec/memory.md ea6745f7e9a7c70c
 spec/memory.md eb9c335cbd0f2e51
 spec/memory.md ebdfcf8225b420b1
@@ -1707,6 +1726,7 @@ spec/memory.md f3ca8acc20e5c187
 spec/memory.md f3e508321dfa4702
 spec/memory.md f3ea8e4e2ac91df0
 spec/memory.md f41a5ff5ea36035e
+spec/memory.md f4706af50f9aa9d9
 spec/memory.md f49337a519a1c3ce
 spec/memory.md f4aac57c81c42770
 spec/memory.md f4bab259e9a40b66
@@ -1735,6 +1755,7 @@ spec/memory.md fbb7e4b3ab45db05
 spec/memory.md fbca3e52f02f85e2
 spec/memory.md fbddf034f9e7ba00
 spec/memory.md fc60a29346db13da
+spec/memory.md fc7a211f4b7bfbb4
 spec/memory.md fc8b06342d705ee2
 spec/memory.md fce7d590ca24c736
 spec/memory.md fcff457b73a82c6c
@@ -2895,6 +2916,7 @@ spec/slices.md 0ece21a52c5b4546
 spec/slices.md 187260a093f39d62
 spec/slices.md 1964fc15c6ccce8a
 spec/slices.md 1a48cba123053ee5
+spec/slices.md 1cdaf2265545ea74
 spec/slices.md 1d06499d7d400918
 spec/slices.md 204d6b37a688f251
 spec/slices.md 216727b3d2b2c5a5
@@ -2920,6 +2942,7 @@ spec/slices.md 3ba0c97867179acb
 spec/slices.md 3c91864392866a0a
 spec/slices.md 3eb790db16f343fa
 spec/slices.md 448af179f36796b9
+spec/slices.md 471c95e778049f15
 spec/slices.md 4972d160842c440b
 spec/slices.md 4ab3b9013dd7c13a
 spec/slices.md 4cf05a73456ed847
@@ -2957,6 +2980,7 @@ spec/slices.md 90aab7253ce88281
 spec/slices.md 917128e499e30b44
 spec/slices.md 94d1ec5a31d3db95
 spec/slices.md 95a823652bdbc321
+spec/slices.md 95cd0d8d5a1b4c98
 spec/slices.md 9934ef60659cc1e5
 spec/slices.md 9ef283cfa4d23042
 spec/slices.md a085c148be9404d7
@@ -2966,6 +2990,7 @@ spec/slices.md a8b4a3eff4d30a4a
 spec/slices.md aa82fd07fe8683eb
 spec/slices.md ac7150091886975a
 spec/slices.md ac7d630788d8fd5f
+spec/slices.md ad78a0cd5eda6f7f
 spec/slices.md b5bccb82bb5241d3
 spec/slices.md b637253db7fae1dc
 spec/slices.md b789912bed169bad
