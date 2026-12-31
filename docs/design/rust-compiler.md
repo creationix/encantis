@@ -553,11 +553,11 @@ Every command ends with 0 where it did what was asked and with 1 where it did no
 | `--test-proofs` | With `test`: a build that also tests what the compiler proved ([Range proofs](#range-proofs)). | here, and in no released command |
 | `test --json` | A last line: `{"passed":2,"failed":2,"results":[...]}`, each result with `file`, `name`, `pass` and `error`. | here |
 | `ast <file> [-o out]`, `-s <rule>` | The TypeScript parser's tree as JSON. | waits: the tree is another here, and whether the command stays is decided with the language server |
-| `meta <file> [-o out]` | What the editor is told of a file, as JSON. | waits for the language server (milestone 9) |
-| `definition`, `hover`, `references`, `symbols`, `signature`, `rename` | An editor's questions, at `file:line:col`. | wait for the language server (milestone 9) |
+| `meta <file> [-o out]` | What the editor is told of a file, as JSON. | waits: the server answers it now, the command is not written yet |
+| `definition`, `hover`, `references`, `symbols`, `signature`, `rename` | An editor's questions, at `file:line:col`. | wait: the server answers them, the commands are not written yet |
 | `fmt <file...>` | Formats source files in place ([The formatter](#the-formatter)). `formatted: a.ents` on standard output for each that changes, and nothing for one that is formatted already. | here |
 | `fmt --check <file...>`, `fmt <file> -o <out\|->` | `needs formatting: a.ents` for each that would change, and 1 where there is one; and one file's text written to `out` or to standard output. Neither changes a file that is formatted. | here |
-| `lsp` | The language server on standard input and output ([The language server](#the-language-server)). Ends with 0 at the client's `exit` after a `shutdown`, and with 1 at one without it or where the client is gone. | here, as far as the syntax and the diagnostics go |
+| `lsp` | The language server on standard input and output ([The language server](#the-language-server)). Ends with 0 at the client's `exit` after a `shutdown`, and with 1 at one without it or where the client is gone. | here |
 
 A command or a flag that waits is known and refused: `Error: ast is not supported by the new compiler yet`, and 1. A flag there is none of names the nearest, as in the released command: `Error: there is no flag --chekcs: did you mean --checks?`.
 
@@ -638,7 +638,7 @@ What differs, on purpose:
 
 ## The language server
 
-`crates/lsp` is the server as a value: `Server::receive` takes a message and gives the messages that go back, and `Server::idle` gives the diagnostics of a document that changed. It has no file, no thread and no clock, so it is one server in a browser's worker and in `ents lsp`, which is that value, two pipes and a disk (`crates/cli/src/lsp.rs`). This is its first part: all that needs only the syntax, the compiler's diagnostics and the formatter.
+`crates/lsp` is the server as a value: `Server::receive` takes a message and gives the messages that go back, and `Server::idle` gives the diagnostics of a document that changed. It has no file, no thread and no clock, so it is one server in a browser's worker and in `ents lsp`, which is that value, two pipes and a disk (`crates/cli/src/lsp.rs`). What needs only the syntax, the compiler's diagnostics and the formatter comes first here, and then what is asked about a name ([The second part](#the-second-part-what-a-name-is)).
 
 - **What it needs of the outside it asks for by messages**: the workspace's files (`encantis/findFiles`, which the extension answers today) and the text of a file that is not open (`encantis/readFile`). A request that lacks one is kept, and is answered again from its start when the answers are there, so nothing is half done, a file is read once for each request, and a cancelled request is only dropped. A trait with a function that reads a file is the alternative: it has to answer at once, which an editor's window cannot, and in the command a listing of a large folder would hold up a keystroke. `ents lsp` answers the two from a thread that reads the disk.
 - **Every answer is a function of the text as it is now.** An open document is its text; what of it reads is worked out once for each text, when it is first asked for. So an edited document answers as one freshly opened, and no answer is of an older text.
@@ -844,5 +844,5 @@ Every check makes the list. It takes less than can be measured of `lantern.ents`
 6. Generics and generic types, checked once.
 7. Modules, imports with what is checked of their results, `export def`. (What an exported function is given is checked since milestone 5.)
 8. Command parity: `wasm -O`, `--release`, sizes, source maps, `fmt`, `lib`; the corpus games build and pass. What does not wait for the language is done ([Commands](#commands)): the flags, the optimizer, `--size`, `lib`, `run`, `test` and `fmt`.
-9. The language server and the extension, desktop and web, on the wasm core. What the syntax, the diagnostics and the formatter answer is done, and the module for the web worker ([The language server](#the-language-server)); what needs the checker is next.
+9. The language server and the extension, desktop and web, on the wasm core. The server is done for a program of one file, in `ents lsp` and as the module for the web worker ([The language server](#the-language-server)). What a name of another file is comes with milestone 7, and the extension is next.
 10. The flip: release from Rust, repin goldens and `wat` blocks, freeze the TypeScript compiler as an oracle.
