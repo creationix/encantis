@@ -92,6 +92,25 @@ export "a|b`c" func tick(x: u64#3) -> u32 => 1
 export func opt(x: ?*Size) -> u32 => 1
 "##;
 
+/// The same of what the program takes of the host.
+const TAKEN: &str = r##"type Size = (w: u32#100, h: u32#100)
+type Id = brand u32#7
+import "env" (
+  "put" func put(i: u32#6, s: Size, p: *mut [4]u32#9) -> u32#3
+  "a|b" func two(u32) -> (n: u8#5, id: Id)
+  "one" func one() -> (n: u32#6)
+  "limit" global limit: u32#8
+  "size" global size: Size
+  "none" func none(x: u32) -> u32
+)
+import "`m`" "é" func other(xs: []u8#6) -> (u32#6, bool)
+memory 1
+export func f(i: u32#4) -> u32 {
+  let (n, _) = two(put(i, size, 16 as *mut [4]u32#9))
+  return n + limit + one() + none(1) + other([1, 2]).0
+}
+"##;
+
 /// The command lines both commands answer alike.
 const LINES: &[&[&str]] = &[
     &["check"],
@@ -149,6 +168,8 @@ const LINES: &[&[&str]] = &[
     &["lib", "a.ents", "--debug", "--check-host", "-o", "host"],
     &["lib", "told.ents", "--debug", "-o", "told"],
     &["lib", "told.ents", "--debug", "--check-host", "-o", "told-host"],
+    &["lib", "taken.ents", "--debug", "-o", "taken"],
+    &["lib", "taken.ents", "--debug", "--check-host", "-o", "taken-host"],
     &["test", "sub"],
     &["test", "sub", "--only", "adds"],
     &["wasm", "a.ents", "-o", "new/a.wasm"],
@@ -196,6 +217,7 @@ fn files(dir: &Path) {
     std::fs::write(dir.join("a.ents"), AREA).unwrap();
     std::fs::write(dir.join("trusted.ents"), TRUSTED).unwrap();
     std::fs::write(dir.join("told.ents"), TOLD).unwrap();
+    std::fs::write(dir.join("taken.ents"), TAKEN).unwrap();
     let word = "export memory\nexport func at(p: [*]u32, i: u32) -> u32 {\n  return p[i]\n}\nexport func cell(n: u32) -> *u8 => n as *u8\n";
     std::fs::write(dir.join("word.ents"), word).unwrap();
     std::fs::write(dir.join("err.ents"), "func f(a: i32) -> i64 => a + nope\n\nfunc g() -> i32 => 1.5\n").unwrap();

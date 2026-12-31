@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use super::check::{Checker, Copied};
 use super::count::Count;
 use super::hir::Builtin;
+use super::imports::known_as;
 use super::names::{Names, Thing};
 use crate::diag::Severity;
 use crate::span::Span;
-use crate::syntax::ast::{self, DeclKind, PatternKind};
+use crate::syntax::ast::{self, DeclKind, ImportKind, PatternKind};
 use crate::syntax::lexer::{lex, Tok, P};
 
 /// What is looked at while the module is checked, to be told once every use
@@ -61,7 +62,7 @@ impl<'a> Checker<'a> {
         self.watched.copies.remove(&at);
     }
 
-    pub(super) fn part_written(&mut self, root: &ast::Name) {
+    pub(super) fn part_assigned(&mut self, root: &ast::Name) {
         self.watched.parts.insert(root.span.start);
     }
 
@@ -76,18 +77,24 @@ impl<'a> Checker<'a> {
         // (one is where it is declared)
         let uses = |at: u32| uses.get(&at).into_iter().flatten().copied().filter(move |&place| place != at);
         let mut unused = Vec::new();
-        // (an exported one is in an `export`, and is used outside)
-        for decl in &self.ast.decls {
-            let (name, at) = match &decl.kind {
-                DeclKind::Func(ast::FuncDecl { name: Some(name), .. }) | DeclKind::Def { name, .. } => (name, decl.span.start),
-                DeclKind::Data(data) => (&data.name, decl.span.start),
-                DeclKind::Global { pattern: ast::Pattern { kind: PatternKind::Name(name), .. }, .. } => (name, name.span.start),
-                _ => continue,
-            };
+        let mut declared = |name: &ast::Name, at: u32| {
             // (a name that is declared again is the first one's)
             let own = self.by_name.get(&name.text).is_some_and(|&first| self.symbols[first].2 == name.span.start);
             if own && uses(name.span.start).next().is_none() {
                 unused.push((at, name.text.clone()));
+            }
+        };
+        // (an exported one is in an `export`, and is used outside)
+        for decl in &self.ast.decls {
+            match &decl.kind {
+                DeclKind::Func(ast::FuncDecl { name: Some(name), .. }) | DeclKind::Def { name, .. } => declared(name, decl.span.start),
+                DeclKind::Data(data) => declared(&data.name, decl.span.start),
+                DeclKind::Global { pattern: ast::Pattern { kind: PatternKind::Name(name), .. }, .. } => declared(name, name.span.start),
+                DeclKind::Import(import) => {
+                    let taken = |item: &&ast::ImportItem| matches!(item.kind, ImportKind::Func { .. } | ImportKind::Global { .. });
+                    import.items.iter().filter(taken).for_each(|item| declared(&known_as(item), item.at));
+                }
+                _ => {}
             }
         }
         for (&at, name) in &self.watched.nested {
@@ -99,7 +106,7 @@ impl<'a> Checker<'a> {
             let written = self.written_unseen(names);
             for (at, name) in unused {
                 if !written.contains(name.as_str()) {
-                    self.warn(at, format!("'{name}' is never used"));
+                    self.warn(at, format!("'{}' is never used", name.trim_start_matches('%')));
                 }
             }
         }

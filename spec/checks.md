@@ -1437,6 +1437,26 @@ cannot take .ptr of [2]i32: a fixed array held by value has no address (where it
 cannot cast [2]i32 to [*]i32: take the array's address first, (&p.cells) as [*]i32
 ```
 
+Its address is also what a number is made of, and where it is read through a pointer, that is the address:
+
+```ents
+type Row = (cells: [2]i32, n: i32)
+
+func a(p: *Row) -> u32 => p.cells as u32
+func b(p: *[2]u8) -> u32 => p.* as u32
+func c(p: *[2]u8) -> *u8 => p.* as *u8
+func d(p: *Row) -> f32 => p.cells as f32
+func e(x: i32) -> u32 => [x, 2] as u32
+```
+
+```errors
+cannot cast [2]i32 to u32: take the array's address first, (&p.cells) as u32
+cannot cast [2]u8 to u32: take the array's address first, (p) as u32
+cannot cast [2]u8 to *u8: take the array's address first, (p) as *u8
+cannot cast [2]i32 to f32
+cannot cast [2]i32 to u32
+```
+
 An array literal indexed where it is written is its elements, held in registers: a constant index picks one, and any other is an error, as for a fixed array in a variable:
 
 ```ents

@@ -32,3 +32,46 @@ fn a_refused_member_has_no_type() {
         ]
     );
 }
+
+/// What is read of a value whose type is refused where it is written has
+/// nothing of its own to say.
+#[test]
+fn what_a_refused_type_is_of_says_no_more() {
+    let program = |line: &str| said(&format!("data w = [nope, no]\nfunc is(p: *u8) -> bool => p.* == 1\nfunc f() {{ {line} }}\n"));
+    for line in ["let a = w[0]", "let b = &w[1]", "let c = w.u8[0]", "if is(&w[0]) { }"] {
+        assert_eq!(program(line), ["unknown identifier 'nope'", "unknown identifier 'no'"], "{line}");
+    }
+    let program =
+        |line: &str| said(&format!("func Vec(comptime T: type) -> type => (ptr: [*]mut U, len: T)\nfunc f(p: [*]mut u8) {{ {line} }}\n"));
+    for line in ["let a = sizeof(Vec(u32))", "let b = Vec(u32)(p, 0)", "let c = p as *Vec(u32)", "let d = (p, 0):Vec(u32)"] {
+        assert_eq!(program(line), ["unknown type 'U'"], "{line}");
+    }
+}
+
+/// A none in a literal that is refused is shown as what it is, where the
+/// TypeScript compiler shows the type it made up for one, `i32`; and it is
+/// said of each none, in its place, that nothing gives it a type.
+#[test]
+fn a_refused_literal_shows_its_nones() {
+    let untyped = "none takes its type from where it is used: give it one, as in let p: ?*u8 = none";
+    let node = |body: &str| said(&format!("type Node = (a: u8, next: ?*Node)\nfunc b(x: u8) -> u8 => {body}\n"));
+    assert_eq!(
+        node("(&(a: x, next: &(a: 1, next: none))).b()"),
+        ["receiver: cannot assign *(a: u8, next: *(a: int(1), next: none)) to u8", untyped]
+    );
+    assert_eq!(node("b((a: x, next: none))"), ["argument 1: cannot assign (a: u8, next: none) to u8", untyped]);
+    assert_eq!(said("func f() -> u8 { let v: u8 = [none, none]  return v }\n"), ["cannot assign [2]none to u8", untyped, untyped]);
+    assert_eq!(
+        said("func f() -> u8 { let v: *(u8, u8) = &((none, 2), 1)  let w: u8 = true  return v.0 }\n"),
+        ["cannot assign (none, int(2)) to u8", untyped, "cannot assign bool to u8"]
+    );
+}
+
+/// A row of numbers with no type fits beside one that does not: each element
+/// of the refused row is a mistake, where the TypeScript compiler says one of
+/// each element of both.
+#[test]
+fn a_row_of_numbers_fits_beside_a_refused_one() {
+    let one = "cannot assign i32 to u8";
+    assert_eq!(said("func f(x: i32) -> *[2][2]u8 => &[[x, 1], [2, 3]]\n"), [one, one]);
+}

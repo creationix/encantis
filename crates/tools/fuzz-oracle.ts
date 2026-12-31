@@ -6,7 +6,8 @@
 // An answer has the syntax error, or the errors with their places, and for a
 // program with none its wasm, what its tests do in a test build, and what
 // each exported function of no parameters gives, and what each does that the
-// program says the host calls (`fuzz/hostgen.rs`). `run: false` asks for no
+// program says the host calls, with what it says the host gives
+// (`fuzz/hostgen.rs`). `run: false` asks for no
 // running: the Rust side found that the program does not end.
 //
 // The TypeScript compiler is scaffolding, not truth (devlog/rewrite-rules.md).
@@ -39,17 +40,50 @@ const shown = (value: unknown): string => {
   return new BigUint64Array(new Float64Array([n]).buffer)[0].toString(16)
 }
 
+// Registers as a comment of a program says them (`fuzz/hostgen.rs`).
+const registers = (list: string) =>
+  list
+    .split(', ')
+    .filter(Boolean)
+    .map((said) => (said.endsWith('n') ? BigInt(said.slice(0, -1)) : Number(said)))
+
+// What the host gives a module: for each import that a comment of the
+// program names, `// host gives f: (5, 7n) (1, 2n)`, those answers, one each
+// time that the program calls the host, and the stand-in of a test for the
+// rest. `asked` gets the first of those calls.
+const hostOf = (source: string, module: WebAssembly.Module, bytes: Uint8Array, asked: string[]) => {
+  const { imports } = createTestHost(module, () => {}, () => {}, bytes)
+  let times = 0
+  for (const { module: from, name, kind } of WebAssembly.Module.imports(module)) {
+    const start = `// host gives ${name}: (`
+    const line = source.split('\n').find((line) => line.startsWith(start))
+    if (!line || from === 'test') continue
+    const answers = line.slice(start.length, -1).split(') (').map(registers)
+    if (kind === 'global') {
+      imports[from][name] = answers[0][0] as never
+      continue
+    }
+    imports[from][name] = (...args: unknown[]) => {
+      const answer = answers[times++ % answers.length]
+      if (asked.length < 24) asked.push(`; ${name}(${args.map(shown).join(', ')})`)
+      return answer.length > 1 ? answer : answer[0]
+    }
+  }
+  return imports as never
+}
+
 // The calls that the comments of a program say the host makes, each on an
-// instance of its own: what each gives and the memory it leaves, or `trap`
-// (`execute::host` in Rust, whose words these are).
-const hostCalls = (source: string, module: WebAssembly.Module): [string, string][] => {
+// instance of its own: what each gives and the memory it leaves, or `trap`,
+// and how it called the host (`execute::host` in Rust, whose words these are).
+const hostCalls = (source: string, module: WebAssembly.Module, bytes: Uint8Array): [string, string][] => {
   const calls: [string, string][] = []
   for (const line of source.split('\n')) {
     const [, call, name, list] = /^\/\/ host: (([^(]+)\((.*)\))$/.exec(line) ?? []
     if (!call) continue
-    const instance = new WebAssembly.Instance(module, {})
+    const asked: string[] = []
+    const instance = new WebAssembly.Instance(module, hostOf(source, module, bytes, asked))
     const f = instance.exports[name] as ((...args: unknown[]) => unknown) | undefined
-    const args = list.split(', ').filter(Boolean).map((arg) => (arg.endsWith('n') ? BigInt(arg.slice(0, -1)) : Number(arg)))
+    const args = registers(list)
     if (typeof f !== 'function' || f.length !== args.length) continue
     try {
       const gave = f(...args)
@@ -60,11 +94,11 @@ const hostCalls = (source: string, module: WebAssembly.Module): [string, string]
         const size = Math.min(memory.buffer.byteLength, 65536)
         if (size > 32768) for (const word of new Uint32Array(memory.buffer, 32768, (size - 32768) / 4)) left = Math.imul(left ^ word, 0x01000193)
       }
-      calls.push([call, `${gave === undefined ? '' : shown(gave)}; ${(left >>> 0).toString(16)}`])
+      calls.push([call, `${gave === undefined ? '' : shown(gave)}; ${(left >>> 0).toString(16)}${asked.join('')}`])
     } catch (e) {
       // (an argument of another type: the function was made smaller)
       if (e instanceof TypeError) continue
-      calls.push([call, 'trap'])
+      calls.push([call, `trap${asked.join('')}`])
     }
   }
   return calls
@@ -101,7 +135,7 @@ async function answer(ask: Ask): Promise<Record<string, unknown>> {
     if (!ask.run) return out
     try {
       const module = new WebAssembly.Module(bytes)
-      const instance = new WebAssembly.Instance(module, {})
+      const instance = new WebAssembly.Instance(module, hostOf('', module, bytes, []))
       const calls: [string, string][] = []
       for (const { name, kind } of WebAssembly.Module.exports(module)) {
         if (kind !== 'function') continue
@@ -113,7 +147,7 @@ async function answer(ask: Ask): Promise<Record<string, unknown>> {
           calls.push([name, 'trap'])
         }
       }
-      out.calls = [...calls, ...hostCalls(source, module)]
+      out.calls = [...calls, ...hostCalls(source, module, bytes)]
     } catch (e) {
       out.callsFailed = first(e)
     }
@@ -129,7 +163,7 @@ async function answer(ask: Ask): Promise<Record<string, unknown>> {
       const { wat, testExports } = programToWatWithTests(load.modules, program.results, path, undefined, {})
       const built = await wasmOfWat(wat, 'fuzz-tests.wat')
       const module = new WebAssembly.Module(built)
-      const host = createTestHost(module, () => {}, undefined, built)
+      const host = createTestHost(module, () => {}, () => {}, built)
       const instance = new WebAssembly.Instance(module, host.imports as never)
       host.attach(instance)
       const failed: string[] = []

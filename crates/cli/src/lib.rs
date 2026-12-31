@@ -152,11 +152,8 @@ pub fn run_tests(bytes: &[u8]) -> Result<(Vec<String>, Vec<Failure>), String> {
 /// Runs the `test:` exports of a test build that `wanted` picks, by the name
 /// of the export, and tells `each` how the test went as soon as it ends. An error where the module does not start.
 ///
-/// Tests run without the program's host (reference 12.6). `fd_write` of
-/// WASI writes to this process's standard output and error and `fd_read`
-/// reads nothing, `proc_exit` fails the test, and every other function of
-/// WASI answers that there is none (52). Any other imported function fails
-/// the test that calls it, and an imported global is the zero of its type.
+/// Tests run without the program's host (`given`): what one writes with
+/// WASI goes to this process's standard output and error.
 ///
 /// `fuel` bounds how long the start and each test may run. With none a test
 /// takes as long as it takes: the reference sets no bound.
@@ -166,57 +163,30 @@ pub fn run_tests_each(
     wanted: &mut dyn FnMut(&str) -> bool,
     each: &mut dyn FnMut(&str, Option<Failure>),
 ) -> Result<(), String> {
-    use wasmtime::{Config, Engine, Extern, ExternType, Global, Linker, Module, Store, Val};
+    use wasmtime::{Caller, Config, Engine, Extern, Instance, Linker, Module, Store};
     let mut config = Config::new();
     config.consume_fuel(fuel.is_some());
     let engine = Engine::new(&config).map_err(|e| e.to_string())?;
     let module = Module::new(&engine, bytes).map_err(|e| format!("the engine refuses the module: {e}"))?;
     let tests: Vec<String> = module.exports().filter(|e| e.name().starts_with("test:")).map(|e| e.name().to_string()).collect();
-    let memory: Option<String> = module.exports().find(|e| matches!(e.ty(), ExternType::Memory(_))).map(|e| e.name().to_string());
     let mut store: Store<TestState> = Store::new(&engine, TestState::default());
     if let Some(fuel) = fuel {
         store.set_fuel(fuel).map_err(|e| e.to_string())?;
     }
     let mut linker: Linker<TestState> = Linker::new(&engine);
-    for import in module.imports() {
-        let (from, name) = (import.module(), import.name());
-        let defined = match import.ty() {
-            ExternType::Func(_) if from == "test" && name == ASSERT_FAIL => linker
-                .func_wrap(from, name, |mut caller: wasmtime::Caller<'_, TestState>, at: i32| {
-                    caller.data_mut().failed = Some((at, (0, 0)));
-                })
-                .map(|_| ()),
-            ExternType::Func(_) if from == "test" && name == CLAIM_FALSE => linker
-                .func_wrap(from, name, |mut caller: wasmtime::Caller<'_, TestState>, at: i32, value: i64, bound: i64| {
-                    caller.data_mut().failed = Some((at, (value, bound)));
-                })
-                .map(|_| ()),
-            ExternType::Func(ty) if from == wasi::MODULE => {
-                let (name, memory) = (name.to_string(), memory.clone());
-                linker
-                    .func_new(from, &name.clone(), ty, move |mut caller, params, results| {
-                        let code = wasi::test_call(&mut caller, memory.as_deref(), &name, params)?;
-                        if let Some(result) = results.first_mut() {
-                            *result = Val::I32(code);
-                        }
-                        Ok(())
-                    })
-                    .map(|_| ())
-            }
-            ExternType::Func(ty) => {
-                let said = format!("host import {from}.{name} isn't available in tests");
-                linker.func_new(from, name, ty, move |_, _, _| Err(wasi::HostError(said.clone()).into())).map(|_| ())
-            }
-            ExternType::Global(ty) => match Val::default_for_ty(ty.content()) {
-                Some(zero) => Global::new(&mut store, ty, zero).and_then(|global| linker.define(&store, from, name, global).map(|_| ())),
-                None => Ok(()),
-            },
-            // (a memory or a table the host gives is not given here: the module does not start)
-            _ => Ok(()),
-        };
-        defined.map_err(|e| e.to_string())?;
-    }
-    let instance = linker.instantiate(&mut store, &module).map_err(|e| format!("{e:#}").lines().last().unwrap_or("").trim().to_string())?;
+    linker
+        .func_wrap("test", ASSERT_FAIL, |mut caller: Caller<'_, TestState>, at: i32| {
+            caller.data_mut().failed = Some((at, (0, 0)));
+        })
+        .map_err(|e| e.to_string())?;
+    linker
+        .func_wrap("test", CLAIM_FALSE, |mut caller: Caller<'_, TestState>, at: i32, value: i64, bound: i64| {
+            caller.data_mut().failed = Some((at, (value, bound)));
+        })
+        .map_err(|e| e.to_string())?;
+    let given = given(&mut store, &module, &linker, wasi::to_streams)?;
+    let instance =
+        Instance::new(&mut store, &module, &given).map_err(|e| format!("{e:#}").lines().last().unwrap_or("").trim().to_string())?;
     for name in &tests {
         if !wanted(name) {
             continue;
@@ -233,4 +203,53 @@ pub fn run_tests_each(
         each(name, failure);
     }
     Ok(())
+}
+
+/// What a module is given for each of its imports where the program's host
+/// is not there (reference 12.6): what `own` has, and else a stand-in.
+/// `fd_write` of WASI gives what it is given to `write`, `fd_read` reads
+/// nothing, `proc_exit` fails, and every other function of WASI answers that
+/// there is none (52). Any other function fails where it is called, and a
+/// global is the zero of its type.
+///
+/// (By the import's place, as two of one name may have two types.)
+pub fn given<T: 'static>(
+    store: &mut wasmtime::Store<T>,
+    module: &wasmtime::Module,
+    own: &wasmtime::Linker<T>,
+    write: wasi::Out,
+) -> Result<Vec<wasmtime::Extern>, String> {
+    use wasmtime::{ExternType, Func, Global, Val};
+    let memory: Option<String> = module.exports().find(|e| matches!(e.ty(), ExternType::Memory(_))).map(|e| e.name().to_string());
+    let mut given = Vec::new();
+    for import in module.imports() {
+        let (from, name) = (import.module(), import.name().to_string());
+        if let Ok(own) = own.get(&mut *store, from, &name) {
+            given.push(own);
+            continue;
+        }
+        given.push(match import.ty() {
+            ExternType::Func(ty) if from == wasi::MODULE => {
+                let memory = memory.clone();
+                let call = move |mut caller: wasmtime::Caller<'_, T>, params: &[Val], results: &mut [Val]| {
+                    let code = wasi::test_call(&mut caller, memory.as_deref(), &name, params, write)?;
+                    if let Some(result) = results.first_mut() {
+                        *result = Val::I32(code);
+                    }
+                    Ok(())
+                };
+                Func::new(&mut *store, ty, call).into()
+            }
+            ExternType::Func(ty) => {
+                let said = format!("host import {from}.{name} isn't available in tests");
+                Func::new(&mut *store, ty, move |_, _, _| Err(wasi::HostError(said.clone()).into())).into()
+            }
+            ExternType::Global(ty) => {
+                let zero = Val::default_for_ty(ty.content()).ok_or("a global with no zero")?;
+                Global::new(&mut *store, ty, zero).map_err(|e| e.to_string())?.into()
+            }
+            _ => return Err(format!("the module imports {from}.{name}, which is no function and no global")),
+        });
+    }
+    Ok(given)
 }

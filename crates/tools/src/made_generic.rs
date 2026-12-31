@@ -19,7 +19,7 @@ use std::sync::Mutex;
 use encantis_core::diag::Severity;
 use encantis_core::span::Span;
 use encantis_core::syntax::ast::{
-    ArrayLen, Ast, Decl, DeclKind, ExprKind, FuncDecl, Param, ParamKind, TypeDecl, TypeExpr, TypeId, TypeKind,
+    ArrayLen, Ast, Decl, DeclKind, ExprKind, FuncDecl, Param, ParamKind, Stmt, StmtKind, TypeDecl, TypeExpr, TypeId, TypeKind,
 };
 use encantis_core::wasm::emit::emit;
 use encantis_core::{compile, syntax, Options};
@@ -458,6 +458,26 @@ fn try_function(
     }
 }
 
+/// A program without its tests that import another file: the TypeScript
+/// compiler is given the text alone and would find none. What is after them
+/// stays on its line.
+fn by_itself(source: &str) -> String {
+    let Ok(ast) = syntax::parse(source) else { return source.to_string() };
+    let of_file = |item: &Stmt| {
+        let StmtKind::Item(item) = &item.kind else { return false };
+        let DeclKind::Import(import) = &item.kind else { return false };
+        [&b"./"[..], b"../", b"/"].iter().any(|start| import.module.bytes.starts_with(start))
+    };
+    let mut without = Rewrite::default();
+    for decl in &ast.decls {
+        let DeclKind::Test(test) = &decl.kind else { continue };
+        if test.items.iter().any(|&item| of_file(ast.stmt(item))) {
+            without.put(decl.span, "\n".repeat(text(source, decl.span).matches('\n').count()));
+        }
+    }
+    without.whole(source)
+}
+
 /// Those of the programs that the TypeScript compiler says something else
 /// of: where they are refused as a `T` meets another type, the first error
 /// has to be the same, at the same place. (What else is said of a program
@@ -471,6 +491,7 @@ pub fn against_released(programs: &[(String, String)], workers: usize) -> (Vec<S
             scope.spawn(|| {
                 let mut pair = crate::fuzz::Pair::beside(rust.clone());
                 while let Some((what, program)) = programs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let program = &by_itself(program);
                     let (ours, theirs) = pair.answers(program, false);
                     if theirs.partial {
                         partial.fetch_add(1, Ordering::Relaxed);

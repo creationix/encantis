@@ -714,9 +714,11 @@ type P{i} = brand (a: B{i}, b: u32)
             n - 1
         )
     };
-    // (each names another one that is declared below it, round and round)
+    // (each names the one that is declared below it, and the last the
+    // first. One link each: what lies behind an address counts too, so
+    // with two of them the types are too large)
     let trees = |n: usize| {
-        let list = (0..n).map(|i| format!("enum T{i} {{ A{i}, B{i}(a: *T{}, b: [I]T{}) }}\n", (i + 1) % n, (i * 7 + 3) % n));
+        let list = (0..n).map(|i| format!("enum T{i} {{ A{i}, B{i}(a: *T{}, b: [I]u8) }}\n", (i + 1) % n));
         format!("type I = brand u32\n{}func f(p: *mut T0, q: *T0) {{ let a = q.*  p.* = a }}\n", list.collect::<String>())
     };
     let in_memory = |n: usize| {

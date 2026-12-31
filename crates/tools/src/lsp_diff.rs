@@ -160,7 +160,7 @@ const FOLLOWS: &[(&str, &[&str], &str)] = &[
     ("rows of different lengths", &["cannot assign ["], "rows of different lengths are no array"),
     (
         "elements have different types",
-        &["cannot assign ", " fields, got ", "' not found in ", "out of bounds for "],
+        &["cannot assign ", " fields, got ", "' not found in ", "out of bounds for ", " doesn't fit "],
         "elements of different types are no array",
     ),
     ("' is given twice", &["branches have different types"], "a literal with two fields of one name has no type"),
@@ -170,7 +170,7 @@ const FOLLOWS: &[(&str, &[&str], &str)] = &[
     (", none)", &["none takes its type from where it is used"], "a none in what does not fit is shown as none"),
     (
         "no function '",
-        &["none takes its type from where it is used", "is a function, which has no"],
+        &["none takes its type from where it is used", "is a function, which has no", " doesn't fit "],
         "what no function takes is shown as itself",
     ),
     ("?? requires an optional", &[" to [0]i32"], EMPTY_INDEX),
@@ -538,13 +538,15 @@ impl Answers<'_> {
         };
         let ranged = message.starts_with("unknown identifier ") && self.text[..at].ends_with("] = ") && !ours.is_empty();
         let ranged = ranged.then_some("what is given to a range of what is unknown is not read");
+        let widened = message.starts_with("runtime index on ") && self.text.contains(": u32 = ");
+        let widened = widened.then_some("a u32 that is given a u8 is below 256 (#964)");
         let place = ours.iter().any(|(there, _)| *there == at).then_some("where a mistake is said nothing more is");
         // (`cannot assign *[2]E to`, of an unknown type E)
         let of = |(_, own): &(usize, &str)| {
             own.starts_with("unknown type '") && own.split('\'').nth(1).is_some_and(|name| words(message).contains(&name))
         };
         let of = ours.iter().any(of).then_some("of what is unknown nothing more is asked");
-        FOLLOWS.iter().find(follows).map(|(_, _, why)| *why).or(ranged).or(place).or(of)
+        FOLLOWS.iter().find(follows).map(|(_, _, why)| *why).or(ranged).or(widened).or(place).or(of)
     }
 
     fn symbols(&self) -> Vec<Difference> {

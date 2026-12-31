@@ -9,7 +9,7 @@ use encantis_core::order::sort_by_key;
 use encantis_core::sema::hir::Builtin;
 use encantis_core::sema::names::{Kind, Named, Thing};
 use encantis_core::span::Span;
-use encantis_core::syntax::ast::{Decl, DeclKind, ExprKind, Pattern, PatternElem, PatternKind, Stmt, StmtKind};
+use encantis_core::syntax::ast::{Decl, DeclKind, ExprKind, ImportItem, ImportKind, Pattern, PatternElem, PatternKind, Stmt, StmtKind};
 use encantis_core::syntax::lexer::{lex, Tok, Token, P};
 use encantis_core::syntax::parser::is_primitive;
 use encantis_core::syntax::walk::Part;
@@ -191,7 +191,16 @@ fn edits(document: &Document, known: &Known, new: &str) -> Vec<(Span, String)> {
     let (source, name) = (document.source(), known.name.text(document.source()));
     let names = &document.names().all;
     let mut edits: Vec<(Span, String)> = Vec::new();
-    for at in known.places() {
+    // (an import with no name of its own gets one, after its `func`: the
+    // one in the quotes is the host's)
+    let mut quoted = None;
+    document.reading().ast.every(&mut |part| {
+        if let Part::Import(item @ ImportItem { kind: ImportKind::Func { name: None, .. }, .. }) = part {
+            quoted = quoted.or((item.quoted().span.start == known.declared).then_some(item.at + 4));
+        }
+    });
+    edits.extend(quoted.map(|at| (Span::new(at, at), format!(" {new}"))));
+    for at in known.places().into_iter().filter(|&at| quoted.is_none() || at != known.declared) {
         let here: Vec<&Named> = names.iter().filter(|other| other.at.start == at).collect();
         let ours: Vec<&Named> = known.all.iter().filter(|other| other.at.start == at).collect();
         let at = known.span(at);

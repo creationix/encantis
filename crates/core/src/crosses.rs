@@ -5,13 +5,16 @@
 //! it beside the C library.
 
 use crate::order::sort_by_key;
-use crate::sema::hir::{Func, Global, Program};
+use crate::sema::hir::{Global, Imported, Program};
 use crate::sema::types::{Brand, Field, TyId, TyKind, Types};
 
-/// An exported function or global.
+/// A function or global that the host and the program share.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Exported {
+pub struct Shared {
+    /// The name the host knows it by
     pub name: String,
+    /// The module of the host that an import is of. None for an export
+    pub from: Option<String>,
     pub held: Held,
     pub ranges: Vec<Range>,
 }
@@ -26,7 +29,8 @@ pub enum Held {
     Global(Vec<String>),
 }
 
-/// A number of a ranged type in what an export takes, gives or holds.
+/// A number of a ranged type in what a function takes or gives, or a global
+/// holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Range {
     /// Where it is, as the source names it: `i`, `p.x`, `v[*]` for each
@@ -51,30 +55,38 @@ pub enum Side {
     Global,
 }
 
-/// The exports of a program, in the order of the module's.
-pub fn exported(program: &Program) -> Vec<Exported> {
+/// The imports of a program and then its exports, each in the order of the
+/// module's.
+pub fn shared(program: &Program) -> Vec<Shared> {
     let types = &program.types;
-    let funcs = program.funcs.iter().filter_map(|func| Some((func.span.start, exported_func(types, func, func.export.as_ref()?))));
-    let globals = program.globals.iter().filter_map(|global| Some((global.at, exported_global(types, global, global.export.as_ref()?))));
-    let mut all: Vec<(u32, Exported)> = funcs.chain(globals).collect();
-    sort_by_key(&mut all, |(at, _)| *at);
-    all.into_iter().map(|(_, export)| export).collect()
+    let imports = program.imports.iter().map(|import| {
+        let shared = match &import.what {
+            Imported::Func(func) => shared_func(types, func.ty, &import.name),
+            Imported::Global(id) => shared_global(types, &program.globals[id.0 as usize], &import.name),
+        };
+        Shared { from: Some(import.module.clone()), ..shared }
+    });
+    let funcs = program.funcs.iter().filter_map(|func| Some((func.span.start, shared_func(types, func.ty, func.export.as_ref()?))));
+    let globals = program.globals.iter().filter_map(|global| Some((global.at, shared_global(types, global, global.export.as_ref()?))));
+    let mut exports: Vec<(u32, Shared)> = funcs.chain(globals).collect();
+    sort_by_key(&mut exports, |(at, _)| *at);
+    imports.chain(exports.into_iter().map(|(_, export)| export)).collect()
 }
 
-fn exported_func(types: &Types, func: &Func, name: &str) -> Exported {
-    let (params, results) = types.signature(func.ty).expect("a function of the module has its type");
+fn shared_func(types: &Types, ty: TyId, name: &str) -> Shared {
+    let (params, results) = types.signature(ty).expect("a function has its type");
     let mut found = Found { types, side: Side::Taken, seen: Vec::new(), ranges: Vec::new() };
     let takes = found.parts(params, |name| name);
     found.side = Side::Given;
     let alone = results.len() == 1 && results[0].name.is_none();
     let gives = found.parts(results, |name| if alone { "result".to_string() } else { format!("result.{name}") });
-    Exported { name: name.to_string(), held: Held::Func { takes, gives }, ranges: found.ranges }
+    Shared { name: name.to_string(), from: None, held: Held::Func { takes, gives }, ranges: found.ranges }
 }
 
-fn exported_global(types: &Types, global: &Global, name: &str) -> Exported {
+fn shared_global(types: &Types, global: &Global, name: &str) -> Shared {
     let mut found = Found { types, side: Side::Global, seen: Vec::new(), ranges: Vec::new() };
     found.value(global.ty, name, 0, false);
-    Exported { name: name.to_string(), held: Held::Global(types.global_names(global.ty, name)), ranges: found.ranges }
+    Shared { name: name.to_string(), from: None, held: Held::Global(types.global_names(global.ty, name)), ranges: found.ranges }
 }
 
 /// For each wasm value of a type the name of the brand it is a number of. (A
@@ -92,7 +104,7 @@ fn brands(types: &Types, ty: TyId) -> Vec<Option<String>> {
 struct Found<'a> {
     types: &'a Types,
     side: Side,
-    /// The types with parts that an address of this export has reached.
+    /// The types with parts that an address has reached.
     /// Each is gone through once, by the first path to it: types that
     /// point to each other would list every path through them.
     seen: Vec<TyId>,

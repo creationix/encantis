@@ -719,6 +719,7 @@ impl<'a> Checker<'a> {
     pub(super) fn applied_type(&mut self, name: &'a ast::Name, args: &[Written], span: Span) -> TyId {
         let ty = self.type_applied(name, args, span);
         self.say_declared();
+        self.refused_there(ty);
         ty
     }
 
@@ -1209,7 +1210,7 @@ impl<'a> Checker<'a> {
             let named = self.params_named(of, &types);
             let around = std::mem::replace(&mut self.given, named);
             let body = self.type_funcs[of].f.body;
-            let ty = self.in_module(None, |checker| checker.resolve_type(body));
+            let ty = self.in_module(None, |checker| checker.type_part(body));
             self.given = around;
             let attempt = self.applied.attempt.take().expect("a body is being resolved");
             let asked = match &mut self.look {

@@ -1362,9 +1362,11 @@ impl<'a> Parser<'a> {
                     Name { text: String::new(), span: name.span }
                 }
             };
-            return Ok(ImportItem { name, kind: ImportKind::Name(ident), span: self.since(start) });
+            let at = name.span.start;
+            return Ok(ImportItem { name, at, kind: ImportKind::Name(ident), span: self.since(start) });
         }
         let name = self.name_string("the name an import gives")?;
+        let at = self.span().start;
         let kind = match self.kind() {
             Tok::Kw(Kw::Func) => {
                 self.bump();
@@ -1400,7 +1402,7 @@ impl<'a> Parser<'a> {
             Tok::Kw(Kw::Type) => ImportKind::Type(self.type_decl()?),
             _ => return self.fail("\"func\", \"global\", \"def\" or \"type\""),
         };
-        Ok(ImportItem { name, kind, span: self.since(start) })
+        Ok(ImportItem { name, at, kind, span: self.since(start) })
     }
 
     fn export(&mut self) -> PResult<DeclKind> {

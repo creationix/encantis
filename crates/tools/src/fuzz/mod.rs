@@ -9,6 +9,7 @@
 //! TypeScript one. So no start is waited for, and a compiler that panics,
 //! dies or does not end is a finding and not the end of the run.
 
+pub mod cellgen;
 pub mod edgegen;
 pub mod gen;
 pub mod genericgen;
@@ -523,6 +524,26 @@ fn without_extensions(text: &str) -> (String, usize) {
     (kept.join("\n"), lines.count() - kept.len())
 }
 
+/// A module as text without the blocks in it, and how many those are. What
+/// a branch to one names is left as it is: with one, the texts differ.
+fn without_blocks(text: &str) -> (String, usize) {
+    let mut left = String::new();
+    let (mut inside, mut blocks) = (Vec::new(), 0);
+    for line in text.lines().map(|line| line.split(";;").next().unwrap_or(line).trim()) {
+        let first = line.split_whitespace().next().unwrap_or("");
+        let block = first == "block";
+        blocks += block as usize;
+        if matches!(first, "block" | "loop" | "if") {
+            inside.push(block);
+        }
+        if !(block || (first.starts_with("end") && inside.pop() == Some(true))) {
+            left.push_str(line);
+            left.push('\n');
+        }
+    }
+    (left, blocks)
+}
+
 /// A module without the instructions that cut a value to 8 or 16 bits, and
 /// how many it has.
 fn without_cuts(text: &str) -> (String, usize) {
@@ -985,6 +1006,12 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if fills && plain_a == plain_b && cuts_b > cuts_a && !other_results {
             return Verdict::Skip("on purpose: a fill's value is not cut to its type");
         }
+        // What a variable is given of an array written out has no block
+        // around it (a decision), as the TypeScript compiler's has
+        let ((flat_a, blocks_a), (flat_b, blocks_b)) = (without_blocks(&a), without_blocks(&b));
+        if flat_a == flat_b && blocks_b > blocks_a && !other_results {
+            return Verdict::Skip("on purpose: what a variable is given of an array has no block around it");
+        }
         if variant_left(source) {
             return Verdict::Skip(VARIANT_LEFT);
         }
@@ -1115,6 +1142,8 @@ pub struct Mix {
     pub once: u32,
     /// Of literals whose parts decide each other's type (`setgen`)
     pub sets: u32,
+    /// Of literals behind addresses (`cellgen`)
+    pub cells: u32,
     /// Of generics (`genericgen`)
     pub generics: u32,
     /// Of memory (`memgen`)
@@ -1125,7 +1154,7 @@ pub struct Mix {
 
 impl Default for Mix {
     fn default() -> Mix {
-        Mix { mutants: 25, proofs: 0, paths: 0, once: 0, sets: 0, generics: 25, memory: 30, host: 20 }
+        Mix { mutants: 25, proofs: 0, paths: 0, once: 0, sets: 0, cells: 0, generics: 25, memory: 30, host: 20 }
     }
 }
 
@@ -1164,6 +1193,8 @@ pub fn program(seed: u64, index: u64, mix: Mix, cases: &[String]) -> (String, St
         (oncegen::program(&mut rng), ", of what is read once")
     } else if mix.sets > 0 && rng.chance(mix.sets) {
         (setgen::program(&mut rng), ", of literals")
+    } else if mix.cells > 0 && rng.chance(mix.cells) {
+        (cellgen::program(&mut rng), ", of literals behind addresses")
     } else if rng.chance(mix.generics) {
         (genericgen::program(&mut rng), ", of generics")
     } else if rng.chance(mix.memory) {
@@ -1310,6 +1341,15 @@ mod tests {
         assert!(variant_left("loop { e = Pick(if c { break } else { f(1) }, 2)  break }"));
         assert!(!variant_left("loop { e = Pick(if c { f(1) } else { 1 }, 2)  break }"));
         assert!(!variant_left("loop { p = (1, if c { break } else { 2 }) }"));
+    }
+
+    #[test]
+    fn a_block_is_all_that_is_left_out() {
+        let flat = "local.get 0\nif  ;; label = @1\n  nop\nelse\n  drop\nend\nlocal.set 1\n";
+        let block = "block  ;; label = @1\n  local.get 0\n  if  ;; label = @2\n    nop\n  else\n    drop\n  end\nend\nlocal.set 1\n";
+        assert_eq!(without_blocks(flat).0, without_blocks(block).0);
+        assert_eq!((without_blocks(flat).1, without_blocks(block).1), (0, 1));
+        assert_ne!(without_blocks(flat).0, without_blocks(&block.replace("nop", "drop")).0);
     }
 
     const UNPROVEN: &str = "runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })";

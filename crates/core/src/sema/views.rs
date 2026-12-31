@@ -68,12 +68,14 @@ impl<'a> Checker<'a> {
 
     /// What `value` reaches, seen as elements of `to`. Err: there is no
     /// memory to view.
-    fn viewed(&mut self, mut value: Expr, to: TyId, span: Span) -> Result<Expr, Expr> {
+    fn viewed(&mut self, value: Expr, to: TyId, span: Span) -> Result<Expr, Expr> {
+        let mut value = self.decided(value);
         let held = match *self.types().kind(value.ty()) {
             TyKind::Slice { of: held, .. } | TyKind::Many { to: held, .. } | TyKind::Pointer { to: held, .. } => held,
             _ => return Err(value),
         };
         if self.types().holds_refused(held) {
+            self.heard.1 += 1;
             return Ok(Expr::error(span));
         }
         if self.types().open(held) {
@@ -92,6 +94,7 @@ impl<'a> Checker<'a> {
             }
         }
         let Some(ty) = self.view_type(value.ty(), to) else { return Err(value) };
+        self.seen_as(&value);
         if matches!(self.types().kind(ty), TyKind::Slice { .. }) {
             let (from, to) = (self.types().laid(held) as u32, self.types().laid(to) as u32);
             return Ok(Expr { kind: ExprKind::View { of: Box::new(value), from, to }, ty: is(ty), span });
@@ -220,6 +223,7 @@ impl<'a> Checker<'a> {
         };
         let value = self.infer(of);
         if self.types().holds_refused(to) || value.is_error() {
+            self.heard.1 += 1;
             return Expr::error(span);
         }
         let value = self.in_place(value);
@@ -325,7 +329,7 @@ impl<'a> Checker<'a> {
     /// that C has a layout for. (One of a single field with no name is a
     /// struct all the same.)
     pub(super) fn extern_type(&mut self, written: &[ast::Field], span: Span) -> TyId {
-        let fields: Vec<_> = written.iter().map(|field| (field.name.as_ref(), self.resolve_type(field.ty))).collect();
+        let fields: Vec<_> = written.iter().map(|field| (field.name.as_ref(), self.type_part(field.ty))).collect();
         let made = self.struct_fields(&fields);
         for (i, (field, &(name, ty))) in written.iter().zip(&fields).enumerate() {
             let at = name.map_or(self.ast.ty(field.ty).span.start, |name| name.span.start);

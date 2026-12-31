@@ -1,43 +1,97 @@
-//! The functions the host enters (reference 7.2, What the host sees): what
-//! is checked of the arguments (`crate::host`), as wasm. An exported
-//! function that has something to check is exported through one of these,
-//! `f%entry`; a call from inside the module goes to `f` and checks nothing.
+//! The functions that stand between the program and the host (reference 7.2,
+//! What the host sees): what is checked where a value crosses
+//! (`crate::host`), as wasm. An exported function that has something to
+//! check is exported through one of these, `f%entry`; a call from inside
+//! the module goes to `f` and checks nothing. An imported function that has
+//! something to check is imported as `f%host`, and every call goes to the
+//! `f` that calls it.
 
 use super::*;
-use crate::host::{from_host, named, Check, Wrong};
+use crate::host::{from_host, named, to_host, Check, Wrong};
 use crate::sema::types::Types;
 
 /// The function through which the host enters an exported one, whose number
 /// is `number`, or none where the host may call the function itself.
 pub(super) fn entry(types: &Types, func: &hir::Func, number: u32, build: &Build) -> Option<Func> {
-    let mut params = Vec::new();
-    let mut before = Vec::new();
-    for param in &func.locals[..func.params] {
-        let first = params.len() as u32;
-        let registers = types.val_types(param.ty);
+    let given = func.locals[..func.params].iter().map(|param| param.ty);
+    let (params, before) = of_params(types, given, build, |ty| from_host(types, ty, build.check_host));
+    crossing(format!("{}%entry", func.name), number, params, types.val_types(func.result), before, Vec::new())
+}
+
+/// The function through which the program calls an imported one, whose
+/// number is `number`, or none where it may call the import itself.
+pub(super) fn imported(types: &Types, func: &hir::HostFunc, number: u32, build: &Build) -> Option<Func> {
+    let given = func.params.iter().map(|(_, ty)| *ty);
+    let (params, before) = of_params(types, given, build, |ty| to_host(types, ty));
+    let results = types.val_types(func.result);
+    let mut checked = Checked { registers: &results, first: params.len() as u32, as_released: build.as_released, made: HashMap::new() };
+    let after = checked.list(&from_host(types, func.result, build.check_host));
+    crossing(func.name.clone(), number, params, results, before, after)
+}
+
+/// The registers of the parameters of a function that stands there, and
+/// what it checks of them.
+fn of_params(
+    types: &Types,
+    params: impl Iterator<Item = TyId>,
+    build: &Build,
+    asked: impl Fn(TyId) -> Vec<Check>,
+) -> (Vec<ValType>, Vec<Instr>) {
+    let mut all = Vec::new();
+    let mut checks = Vec::new();
+    for ty in params {
+        let registers = types.val_types(ty);
+        let first = all.len() as u32;
         let mut checked = Checked { registers: &registers, first, as_released: build.as_released, made: HashMap::new() };
-        before.extend(checked.list(&from_host(types, param.ty, build.check_host)));
-        params.extend(registers);
+        checks.extend(checked.list(&asked(ty)));
+        all.extend(registers);
     }
-    crossing(format!("{}%entry", func.name), number, params, types.val_types(func.result), before)
+    (all, checks)
 }
 
 /// A function that stands between the host and another: it does what is
 /// asked before the call, calls the function `callee` with what it is given
-/// itself, and gives back what that gives. None where nothing is asked. (No
+/// itself, does what is asked of the results, which lie in the locals after
+/// its parameters, and gives them back. None where nothing is asked. (No
 /// other name holds a `%`.)
-///
-/// An import is called through one too, when there are imports: `before` are
-/// then the alignments that the host is promised (reference 9.6), and what
-/// comes back is checked after the call by the list that arguments are.
-fn crossing(name: String, callee: u32, params: Vec<ValType>, results: Vec<ValType>, before: Vec<Instr>) -> Option<Func> {
-    if before.is_empty() {
+fn crossing(
+    name: String,
+    callee: u32,
+    params: Vec<ValType>,
+    results: Vec<ValType>,
+    before: Vec<Instr>,
+    mut after: Vec<Instr>,
+) -> Option<Func> {
+    if before.is_empty() && after.is_empty() {
         return None;
     }
+    let given = params.len() as u32;
+    let mut call = Some(Instr::Call(callee, (0..given).map(Instr::LocalGet).collect()));
     let mut body = before;
-    body.push(Instr::Call(callee, (0..params.len() as u32).map(Instr::LocalGet).collect()));
+    let mut locals = Vec::new();
+    if !after.is_empty() {
+        let kept = given..given + results.len() as u32;
+        // (the first check to read the one result there is keeps it)
+        if results.len() == 1 {
+            let first = |code: &mut Instr| {
+                if matches!(code, Instr::LocalGet(n) if *n == given) {
+                    if let Some(call) = call.take() {
+                        *code = Instr::LocalTee(given, Box::new(call));
+                    }
+                }
+            };
+            after[0].walk_mut(&mut { first });
+        } else {
+            body.extend(call.take());
+            body.extend(kept.clone().rev().map(Instr::LocalTake));
+        }
+        body.extend(after);
+        body.extend(kept.map(Instr::LocalGet));
+        locals = results.iter().map(|&ty| (String::new(), ty)).collect();
+    }
+    body.extend(call);
     let params = params.into_iter().map(|ty| (String::new(), ty)).collect();
-    Some(Func { name, params, results, locals: Vec::new(), body })
+    Some(Func { name, params, results, locals, body })
 }
 
 /// The checks of one value, which is in the locals from `first` on.
@@ -74,9 +128,13 @@ impl Checked<'_> {
                         _ => check,
                     });
                 }
-                Check::There(address, there) => {
+                Check::There(register, there) => {
+                    let length = matches!(there[..], [Check::Refused(ref wrong)] if matches!(wrong[..], [Wrong::Misaligned { .. }]));
                     let there = self.list(there);
-                    out.push(only_if(self.narrow(*address), there));
+                    let some = self.narrow(*register);
+                    // (that a length is not 0 is the length, as a test)
+                    let some = if length && self.as_released { Instr::op2(Op::I32Ne, some, Instr::I32Const(0)) } else { some };
+                    out.push(only_if(some, there));
                 }
                 Check::Holds { tag, known, each } => {
                     let key = std::rc::Rc::as_ptr(each);
@@ -141,6 +199,7 @@ impl Checked<'_> {
                 let extend = if bits == 8 { Op::I32Extend8S } else { Op::I32Extend16S };
                 Instr::op2(Op::I32Ne, self.narrow(register), Instr::op1(extend, self.narrow(register)))
             }
+            Wrong::Misaligned { address, align } => Instr::op2(Op::I32And, self.narrow(address), Instr::I32Const(align as i32 - 1)),
             Wrong::NoVariant { tag, variants: 1 } => self.narrow(tag),
             Wrong::NoVariant { tag, variants } => Instr::op2(Op::I32GeU, self.narrow(tag), Instr::I32Const(variants as i32)),
         }

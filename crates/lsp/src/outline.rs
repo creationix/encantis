@@ -272,13 +272,8 @@ impl Outline<'_> {
     fn import(&self, import: &ImportDecl, span: Span) -> Symbol {
         let item = |item: &ImportItem| {
             let own = |name: &Name, kind: Kind, detail: String| (name.text.clone(), name.span, kind, detail);
-            let inside_quotes = Span::new(item.name.span.start + 1, item.name.span.end - 1);
             let (name, at, kind, detail) = match &item.kind {
-                ImportKind::Func { name, sig } => {
-                    let name =
-                        name.clone().unwrap_or_else(|| Name { text: inside_quotes.text(self.source).to_string(), span: inside_quotes });
-                    own(&name, Kind::Function, self.signature(sig))
-                }
+                ImportKind::Func { name, sig } => own(&item.called(name), Kind::Function, self.signature(sig)),
                 ImportKind::TypeFunc { name, params } => own(name, Kind::Struct, format!("{} -> type", self.params(params))),
                 ImportKind::Global { name, ty } => own(name, Kind::Variable, self.ty(*ty)),
                 ImportKind::Def { name } => own(name, Kind::Constant, String::new()),

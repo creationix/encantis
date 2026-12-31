@@ -19,7 +19,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use encantis_core::crosses::{Exported, Held, Range, Side};
+use encantis_core::crosses::{Held, Range, Shared, Side};
 
 use crate::COMMAND;
 
@@ -351,8 +351,8 @@ pub struct LibOptions<'a> {
     pub wasm2c: &'a Wasm2c,
     pub version: &'a str,
     pub build: Build,
-    /// What the program exports, for what the host is told of it
-    pub exports: &'a [Exported],
+    /// What the program and the host share, for what the host is told of it
+    pub shared: &'a [Shared],
     /// Built with `--check-host`: the module checks the values the host gives
     pub check_host: bool,
 }
@@ -459,7 +459,7 @@ pub fn write_lib(wasm: &[u8], o: &LibOptions) -> Result<Vec<String>, LibError> {
 
     // The FFI layer, for a module that takes no imports
     let header = read(&out.join(format!("{}.h", o.name)))?;
-    let ffi = ffi_files(o.name, &header, threads, o.exports, o.check_host)?;
+    let ffi = ffi_files(o.name, &header, threads, o.shared, o.check_host)?;
     for (ext, text) in [("h", ffi.as_ref().map(|f| &f.h)), ("c", ffi.as_ref().map(|f| &f.c))] {
         let file = format!("{}-ffi.{ext}", o.name);
         match text {
@@ -499,9 +499,9 @@ fn readme_text(o: &LibOptions, ffi: bool) -> Result<String, LibError> {
         .replace("@rows@", &readme_rows(o)))
 }
 
-/// The README's section on the ranges of the exports.
+/// The README's section on the ranges of the exports and imports.
 fn readme_ranges(o: &LibOptions) -> String {
-    if o.exports.iter().all(|export| export.ranges.is_empty()) {
+    if o.shared.iter().all(|item| item.ranges.is_empty()) {
         return String::new();
     }
     let (checks, trust, given) = if o.check_host {
@@ -517,19 +517,21 @@ fn readme_ranges(o: &LibOptions) -> String {
 }
 
 fn readme_rows(o: &LibOptions) -> String {
-    let row = |export: &Exported, range: &Range| {
+    let row = |item: &Shared, range: &Range| {
+        let way = if item.from.is_some() { "import" } else { "export" };
         let kind = if range.side == Side::Global { "global " } else { "" };
-        let at = crossing(export, range, "argument ");
-        let kept = kept_by(range, "the host", o.check_host);
+        let from = item.from.as_ref().map_or(String::new(), |module| format!(" from {}", code(module)));
+        let at = crossing(item, range, "argument ");
+        let kept = kept_by(item, range, "the host", o.check_host);
         format!(
-            "| export {kind}{} | {} | {at} | 0..{} ({}) | {kept} |\n",
-            code(&export.name),
+            "| {way} {kind}{}{from} | {} | {at} | 0..{} ({}) | {kept} |\n",
+            code(&item.name),
             code(&range.path),
             range.most,
             code(&range.ty)
         )
     };
-    o.exports.iter().flat_map(|export| export.ranges.iter().map(move |range| row(export, range))).collect()
+    o.shared.iter().flat_map(|item| item.ranges.iter().map(move |range| row(item, range))).collect()
 }
 
 /// A text as code in a cell of a Markdown table, where a `|` is escaped.
@@ -543,8 +545,8 @@ fn code(text: &str) -> String {
 
 /// Where a range crosses, with what a wasm argument is called before its
 /// number: `argument 0`, `memory at a0`, `result`, `global g_x`.
-fn crossing(export: &Exported, range: &Range, argument: &str) -> String {
-    let at = |i: &u32| match (&export.held, range.side) {
+fn crossing(item: &Shared, range: &Range, argument: &str) -> String {
+    let at = |i: &u32| match (&item.held, range.side) {
         (Held::Global(names), _) => format!("global {}", names[*i as usize]),
         (Held::Func { .. }, Side::Taken) => format!("{argument}{i}"),
         (Held::Func { gives, .. }, _) if gives.len() == 1 => "result".to_string(),
@@ -557,11 +559,13 @@ fn crossing(export: &Exported, range: &Range, argument: &str) -> String {
 /// Who keeps a number in its range: the side that gives it, `host` being
 /// what the other side is called, and both where either may write it.
 /// `--check-host` checks what comes in through an argument.
-fn kept_by(range: &Range, host: &str, check_host: bool) -> String {
+fn kept_by(item: &Shared, range: &Range, host: &str, check_host: bool) -> String {
+    let import = item.from.is_some();
     match range.side {
-        Side::Taken if !range.memory => format!("{host}{}", if check_host { ", checked" } else { "" }),
-        Side::Given if !range.memory => "the program".to_string(),
-        _ => "both".to_string(),
+        _ if range.memory => "both".to_string(),
+        Side::Global => if import { host } else { "both" }.to_string(),
+        side if (side == Side::Taken) == import => "the program".to_string(),
+        _ => format!("{host}{}", if check_host { ", checked" } else { "" }),
     }
 }
 
@@ -865,9 +869,9 @@ pub struct FfiFiles {
 /// The FFI layer of a module, from the header `wasm2c` wrote for it, or
 /// `None` for a module that takes imports. `threads`: whether the runtime
 /// sets up a thread of its own; an older one is set up on the first thread
-/// only. `exports`: what the program exports. `check_host`: whether the
-/// module checks what its exports are given.
-pub fn ffi_files(name: &str, header: &str, threads: bool, exports: &[Exported], check_host: bool) -> Result<Option<FfiFiles>, LibError> {
+/// only. `shared`: what the program and the host share. `check_host`:
+/// whether the module checks what its exports are given.
+pub fn ffi_files(name: &str, header: &str, threads: bool, shared: &[Shared], check_host: bool) -> Result<Option<FfiFiles>, LibError> {
     let ffi = ffi_exports(name, header);
     if ffi.imports {
         return Ok(None);
@@ -875,7 +879,7 @@ pub fn ffi_files(name: &str, header: &str, threads: bool, exports: &[Exported], 
     let n = name;
     let upper = n.to_ascii_uppercase();
     let c_type = |t: &str| ffi_type(t).unwrap_or("void");
-    let funcs: Vec<&Exported> = exports.iter().filter(|export| matches!(export.held, Held::Func { .. })).collect();
+    let funcs: Vec<&Shared> = shared.iter().filter(|item| matches!(item.held, Held::Func { .. })).collect();
     // A number of a brand is a C type of its own name (reference 2.13), a
     // typedef of the type it is of, which nothing checks.
     let mut typedefs: Vec<String> = Vec::new();
@@ -906,7 +910,7 @@ pub fn ffi_files(name: &str, header: &str, threads: bool, exports: &[Exported], 
         for range in &func.ranges {
             let at = crossing(func, range, "a");
             let path = if at == range.path { String::new() } else { format!(" ({})", range.path) };
-            let kept = kept_by(range, "the caller", check_host);
+            let kept = kept_by(func, range, "the caller", check_host);
             ranges += &format!("\n *   {n}_{}{own}: {at}{path} in 0..{} ({}), kept by {kept}", e.c, range.most, range.ty);
         }
     }
@@ -1272,8 +1276,12 @@ mod tests {
     fn a_name_ends_no_comment_and_a_brand_alone_is_no_range() {
         let header = "void wasm2c_m_instantiate(w2c_m*);\n\n/* export: 'a*\\2Fb' */\nu32 w2c_m_a0x2A0x2Fb(w2c_m*, u32);\n";
         let ranged = Range { path: "i".into(), ty: "u32#3".into(), most: 2, side: Side::Taken, at: vec![0], memory: false };
-        let export =
-            Exported { name: "a*/b".into(), held: Held::Func { takes: vec![Some("Id".into())], gives: vec![None] }, ranges: vec![ranged] };
+        let export = Shared {
+            name: "a*/b".into(),
+            from: None,
+            held: Held::Func { takes: vec![Some("Id".into())], gives: vec![None] },
+            ranges: vec![ranged],
+        };
         let files = ffi_files("m", header, true, std::slice::from_ref(&export), false).unwrap().unwrap();
         assert!(files.h.contains(
             " * the memory a pointer points to, since either may write it.\n *   m_a0x2A0x2Fb (export \"a*\\2Fb\"): a0 (i) in 0..2 (u32#3), kept by the caller\n */\n"
@@ -1281,7 +1289,7 @@ mod tests {
         assert!(files.h.contains("\ntypedef uint32_t m_Id;\nM_FFI_API uint32_t m_a0x2A0x2Fb(m_ffi* p, m_Id a0);\n"));
 
         let wasm2c = Wasm2c { bin: "".into(), version: "".into(), runtime: Vec::new() };
-        let readme = |export: &Exported| {
+        let readme = |export: &Shared| {
             let o = LibOptions {
                 name: "m",
                 out_dir: "",
@@ -1289,13 +1297,13 @@ mod tests {
                 wasm2c: &wasm2c,
                 version: "",
                 build: Build::Debug,
-                exports: std::slice::from_ref(export),
+                shared: std::slice::from_ref(export),
                 check_host: false,
             };
             readme_text(&o, true).unwrap()
         };
         assert!(readme(&export)
             .contains("|---|---|---|---|---|\n| export `a*/b` | `i` | argument 0 | 0..2 (`u32#3`) | the host |\n\n## From C\n"));
-        assert!(!readme(&Exported { ranges: Vec::new(), ..export }).contains("## Ranges"));
+        assert!(!readme(&Shared { ranges: Vec::new(), ..export }).contains("## Ranges"));
     }
 }

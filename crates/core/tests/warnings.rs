@@ -128,4 +128,17 @@ test \"outer\" {
     for tests in [true, false] {
         assert_eq!(warned(source, tests), expected, "with the tests: {tests}");
     }
+    // (an import is told at its declaration, by the name it is known by)
+    let source = "import \"env\" (
+  \"used\" func() -> u32
+  \"a.b\" func() -> u32
+  \"now\" func(at: u32) -> f64
+  \"log\" func own(at: u32)
+  \"size\" global size: u32
+)
+export func f() -> u32 => used()
+";
+    let expected = [("a.b", "func() -> u3"), ("now", "func(at: u32"), ("own", "func own(at:"), ("size", "global size:")];
+    let expected: Vec<(String, String)> = expected.map(|(name, at)| (format!("'{name}' is never used"), at.to_string())).into();
+    assert_eq!(warned(source, true), expected);
 }

@@ -87,7 +87,7 @@ fn ranges(data: &[u8], iovs: u32, count: u32) -> Result<Vec<(u32, u32)>, wasmtim
 
 /// `fd_write` to the standard output (1) or error (2): each buffer written,
 /// and their bytes counted in the cell the last argument points to.
-fn fd_write<T>(caller: &mut Caller<'_, T>, memory: Option<&str>, params: &[Val]) -> Result<i32, wasmtime::Error> {
+fn fd_write<T>(caller: &mut Caller<'_, T>, memory: Option<&str>, params: &[Val], write: Out) -> Result<i32, wasmtime::Error> {
     let fd = arg(params, 0);
     if fd != 1 && fd != 2 {
         return Ok(EBADF);
@@ -100,22 +100,36 @@ fn fd_write<T>(caller: &mut Caller<'_, T>, memory: Option<&str>, params: &[Val])
         written.extend_from_slice(bytes_at(data, at, len)?);
         total = total.wrapping_add(len);
     }
-    // (a stream that is closed takes nothing, and the program goes on)
-    let _ = if fd == 1 {
-        let mut out = std::io::stdout().lock();
-        out.write_all(&written).and_then(|_| out.flush())
-    } else {
-        std::io::stderr().lock().write_all(&written)
-    };
+    write(fd, &written);
     put(data, arg(params, 3), &total.to_le_bytes())?;
     Ok(0)
 }
 
+/// Where a program's output goes: 1 is standard output, 2 standard error.
+pub type Out = fn(u32, &[u8]);
+
+/// To this process's own. A stream that is closed takes nothing, and the
+/// program goes on.
+pub fn to_streams(fd: u32, bytes: &[u8]) {
+    let _ = if fd == 1 {
+        let mut out = std::io::stdout().lock();
+        out.write_all(bytes).and_then(|_| out.flush())
+    } else {
+        std::io::stderr().lock().write_all(bytes)
+    };
+}
+
 /// What `test` gives a module for a function of WASI (reference 12.6): the
 /// code it returns, or what fails the test.
-pub fn test_call<T>(caller: &mut Caller<'_, T>, memory: Option<&str>, name: &str, params: &[Val]) -> Result<i32, wasmtime::Error> {
+pub fn test_call<T>(
+    caller: &mut Caller<'_, T>,
+    memory: Option<&str>,
+    name: &str,
+    params: &[Val],
+    write: Out,
+) -> Result<i32, wasmtime::Error> {
     match name {
-        "fd_write" => fd_write(caller, memory, params),
+        "fd_write" => fd_write(caller, memory, params, write),
         "fd_read" => {
             if arg(params, 0) != 0 {
                 return Ok(EBADF);
@@ -160,7 +174,7 @@ fn run_call(caller: &mut Caller<'_, Program>, name: &str, params: &[Val]) -> Res
     const NAME: Option<&str> = Some("memory");
     let fd = arg(params, 0);
     match name {
-        "fd_write" => return fd_write(caller, NAME, params),
+        "fd_write" => return fd_write(caller, NAME, params, to_streams),
         "proc_exit" => return Err(Exit(fd as i32).into()),
         "sched_yield" => return Ok(0),
         "fd_close" => return Ok(if fd <= 2 { 0 } else { EBADF }),

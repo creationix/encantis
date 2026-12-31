@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader};
 use encantis_core::diag::Severity;
 use encantis_core::sema::hir::Builtin;
 use encantis_core::sema::names::{is_literal, is_read};
-use encantis_core::syntax::ast::DeclKind;
+use encantis_core::syntax::ast::{DeclKind, ImportItem, ImportKind, Stmt, StmtKind};
 use encantis_core::syntax::lexer::{lex, Tok, P};
 use encantis_core::syntax::parse;
 use encantis_core::syntax::walk::Part;
@@ -90,7 +90,7 @@ pub fn cases(args: &[String]) {
         let range = json!({ "start": position(text, 0), "end": position(text, text.len()) });
         asks.push(json!({ "method": "inlayHint", "params": { "range": range } }));
         asks.push(json!({ "method": "codeAction", "params": { "range": range, "context": { "diagnostics": [] } } }));
-        println!("{}", json!({ "id": program.id, "uri": uri, "text": text, "asks": asks }));
+        println!("{}", json!({ "id": program.id, "uri": uri, "text": text, "known_bug": program.known_bug, "asks": asks }));
     }
 }
 
@@ -147,18 +147,17 @@ const BRANDS_BESIDE_LITERALS: &str = "a brand of a struct or an array beside a l
 fn known(text: &str, ask: &Value, ours: &Value, theirs: &Value) -> Option<&'static str> {
     let method = ask["method"].as_str().unwrap_or_default();
     let Ok(ast) = parse(text) else { return Some("a text that does not parse") };
-    let (mut imports, mut test, mut generic) = (false, false, false);
+    let (mut test, mut generic, mut quoted, mut taken) = (false, false, false, false);
     ast.every(&mut |part| match part {
-        Part::Decl(decl) => {
-            imports |= matches!(decl.kind, DeclKind::Import(_));
-            test |= matches!(decl.kind, DeclKind::Test(_));
-        }
+        Part::Decl(decl) => test |= matches!(decl.kind, DeclKind::Test(_)),
         Part::Param(param) => generic |= param.comptime,
+        Part::Import(item) => quoted |= matches!(item.kind, ImportKind::Func { name: None, .. }),
+        Part::Stmt(Stmt { kind: StmtKind::Item(decl), .. }) => {
+            let global = |item: &ImportItem| matches!(item.kind, ImportKind::Global { .. });
+            taken |= matches!(&decl.kind, DeclKind::Import(import) if import.items.iter().any(global));
+        }
         _ => {}
     });
-    if imports {
-        return Some("imports are not supported by the new compiler yet");
-    }
     let said = compile(text, Options { tests: true, ..Options::default() }).diagnostics;
     if said.iter().any(|one| one.severity == Severity::Unsupported) {
         return Some("not supported by the new compiler yet");
@@ -181,6 +180,9 @@ fn known(text: &str, ask: &Value, ours: &Value, theirs: &Value) -> Option<&'stat
         "prepareRename" if ours.is_null() && theirs["placeholder"].as_str().is_some_and(|name| Builtin::named(name).is_some()) => {
             Some("a builtin has no other name, also beside a variable of its name (#993, 1)")
         }
+        "rename" if [ours, theirs].iter().all(|said| said.as_str().is_some_and(|said| said.contains("would not check: "))) => {
+            Some("a rename that is refused names the first of several errors")
+        }
         "signatureHelp" if ours.is_null() => Some("the parentheses after `func f` are no call (#993, 15)"),
         "signatureHelp" if help(ours).ends_with("-> T") || help(ours).contains(": T") => Some("a builtin is shown for any type"),
         "signatureHelp" if help(ours).split('(').next() == help(theirs).split('(').next() => {
@@ -193,6 +195,8 @@ fn known(text: &str, ask: &Value, ours: &Value, theirs: &Value) -> Option<&'stat
             Some("the name of an exported global is none there, where it is declared (#993, 3)")
         }
         _ if theirs.is_null() && text.contains("; ") => Some("a name in how often a fill repeats is none there (#993, 4)"),
+        _ if quoted => Some("a name in the quotes of an import starts at the quote there"),
+        _ if taken && renames => Some("a global that a test imports is no name there"),
         _ if text.contains("brand (") => Some(BRANDS_BESIDE_LITERALS),
         _ if text.contains("= *(") => Some("a type that is the address of a struct with itself in it has no fields there"),
         _ if generic => Some(
@@ -302,13 +306,13 @@ fn known_unnamed(ours: &Value, theirs: &Value) -> Option<&'static str> {
     let numbers = theirs.rsplit("] ").next().is_some_and(|numbers| numbers.split(" | ").all(|one| one.parse::<f64>().is_ok()));
     let last = |ty: &str| ty.split(|c: char| !c.is_alphanumeric()).rfind(|word| !word.is_empty()).map(String::from);
     let array = ours.starts_with('[') && theirs.contains('[') && last(&ours) == last(&theirs);
+    let number = |ty: &str| Some((ty.chars().next()?, ty.get(1..)?.parse::<u32>().ok()?));
+    let widened = matches!((number(&theirs), number(&ours)), (Some((one, narrow)), Some((other, wide))) if one == other && narrow < wide);
     if ours == theirs || numbers || around || (array && !elements(&theirs, &ours)) || theirs == "i32" && ours.starts_with('[') {
         Some(LITERAL_WRITTEN)
     } else if elements(&theirs, &ours) {
         Some("the literal of an array is shown as the array, and not as the address it is laid out at")
-    } else if ours.contains(char::is_uppercase)
-        || [("u8", "u16"), ("u16", "u32"), ("u32", "u64"), ("f32", "f64")].contains(&(&theirs, &ours))
-    {
+    } else if ours.contains(char::is_uppercase) || widened {
         Some("a literal is shown with the type of its place, by the name that has")
     } else {
         None
@@ -403,7 +407,7 @@ pub fn main(args: &[String]) {
                 count[1] += 1;
                 continue;
             }
-            let why = known(text("text"), ask, &ours, &theirs);
+            let why = known(text("text"), ask, &ours, &theirs).or(row["known_bug"].is_string().then_some("a program of a known bug"));
             match why {
                 Some(why) => *reasons.entry(why).or_default() += 1,
                 None => count[2] += 1,

@@ -549,6 +549,22 @@ fn a_rename_leaves_the_program_as_it_was() {
 }
 
 #[test]
+fn an_import_with_no_name_of_its_own_is_named_in_its_quotes() {
+    let text = "import \"env\" (\n  // The time\n  \"now\" func() -> f64\n)\nfunc late() -> bool => now() > 1.0\n";
+    let at = |from: &str| text.replacen(from, &format!("${from}"), 1);
+    for from in ["now", "now()"] {
+        assert_eq!(hover(&at(from)), "func now() -> f64 / The time");
+        let found = asked(&at(from), "documentHighlight", json!({})).unwrap();
+        assert_eq!(places(&found), ["2:3-2:6 3", "4:23-4:26 2"]);
+        // (the name in the quotes is the host's, and stays)
+        assert_eq!(renamed(&at(from), "time").unwrap(), ["2:12-2:12 \" time\"", "4:23-4:26 \"time\""]);
+    }
+    assert!(offered(&text.replacen("now()", "$now()", 1)).contains(&"now".to_string()));
+    let help = asked(&text.replacen("now()", "now($)", 1), "signatureHelp", json!({})).unwrap();
+    assert_eq!(help["signatures"][0]["label"], "now() -> f64");
+}
+
+#[test]
 fn what_a_name_is_shown_as() {
     let text = "// The larger\nfunc larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }\nfunc f(x: u8, y: f64) -> u8 { let z = larger(y, 1)  return larger(x, 2) }\n";
     let at = |from: &str| hover(&text.replacen(from, &format!("${from}"), 1));

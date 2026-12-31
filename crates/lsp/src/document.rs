@@ -63,14 +63,14 @@ impl Document {
             let ast = &self.reading().ast;
             let known: HashSet<(u32, bool)> = names.all.iter().map(|name| (name.at.start, name.label)).collect();
             let scopes = scope::scopes(ast, self.source().len() as u32);
-            let left = |name: &&Name| !known.contains(&(name.span.start, false));
+            let left = |name: &Name| !known.contains(&(name.span.start, false));
             for scope::Seen { name, kind, .. } in scopes.iter().filter(|seen| left(&seen.name)) {
                 names.all.push(Named { at: name.span, thing: Thing::Declared(name.span.start), label: false });
                 names.declared.push(Declared { at: name.span, kind: *kind });
             }
             ast.every(&mut |part| {
                 let mut used = |name: &Name| {
-                    if left(&name) {
+                    if left(name) {
                         let thing = match scope::seen(&scopes, &name.text, name.span.start) {
                             Some(seen) => Thing::Declared(seen.name.span.start),
                             None if is_primitive(&name.text) || Builtin::named(&name.text).is_some() => Thing::Builtin,

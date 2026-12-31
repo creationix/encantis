@@ -71,3 +71,7 @@ examples/types/host-strings.ents 76829363d71797ea	the reference (9.0): every arr
 spec/warnings.md 07929409cb3adadf	a decision (docs/design/rust-compiler.md): of a slice in memory, and of a view, the part that nothing takes is not loaded or computed (#952)
 spec/warnings.md 0724b4bc1b7555a5	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
 docs/encantis.md 151ae51605208085	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+spec/memory.md 7ff2e8c433f4160c	the reference (2.11, Assigning): a `u32` that is given a `u8` is below 256, so no mask cuts it to a `u8` again (#964)
+spec/memory.md 38757bb3348da923	the reference (2.11, Assigning): a `u32` that is given a `u8` is below 256, so no check is written where the program runs, and no mask (#964)
+lib/wasi.ents 35ea9d508240efb5	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+spec/memory.md 92e9bf5325f215fa	a decision (docs/design/rust-compiler.md): what a variable is given of an array, another element of which is dropped, has no block around it

@@ -20,6 +20,8 @@ use crate::syntax::ast::BinOp;
 pub struct Program {
     pub types: Types,
     pub memory: Option<Memory>,
+    /// In the order written, those of the tests after the program's own
+    pub imports: Vec<Import>,
     pub globals: Vec<Global>,
     /// In source order, the tests among them where they were asked for.
     pub funcs: Vec<Func>,
@@ -49,14 +51,44 @@ impl Program {
     /// Where the first value is that is an error, or has no type: of a
     /// global, a variable, a function's result or an expression.
     pub(super) fn refused(&self) -> Option<u32> {
-        let global = |global: &&Global| global.ty == TyId::ERROR || global.value.len() as u64 != self.types.count(global.ty);
+        let global = |global: &&Global| {
+            let values = if global.from_host { 0 } else { self.types.count(global.ty) };
+            global.ty == TyId::ERROR || global.value.len() as u64 != values
+        };
         let globals = self.globals.iter().find(global).map(|global| global.at);
-        globals.or_else(|| self.funcs.iter().find_map(|func| func.refused()))
+        globals.or_else(|| self.funcs.iter().find_map(|func| func.refused())).or_else(|| self.unlaid())
+    }
+
+    /// Where the first literal is written that the program reaches and that
+    /// is laid out as nothing: its address met no type, and took none by
+    /// default.
+    fn unlaid(&self) -> Option<u32> {
+        let mut todo: Vec<DataId> = Vec::new();
+        for func in &self.funcs {
+            each_expr(&func.body, &mut |e| match e.kind {
+                ExprKind::Data(id) | ExprKind::Cell { data: id, .. } => todo.push(id),
+                _ => {}
+            });
+        }
+        todo.extend((0..self.data.len() as u32).map(DataId).filter(|id| self.data[id.0 as usize].name.is_some()));
+        let mut seen = vec![false; self.data.len()];
+        while let Some(id) = todo.pop() {
+            let datum = &self.data[id.0 as usize];
+            if self.types.literal(datum.ty) {
+                return Some(datum.span.start);
+            }
+            if !std::mem::replace(&mut seen[id.0 as usize], true) {
+                datum.bytes.named(&mut todo);
+                datum.bytes.copied(&mut todo);
+            }
+        }
+        None
     }
 }
 
 impl Func {
-    fn refused(&self) -> Option<u32> {
+    /// Where the first value in it that is an error is.
+    pub fn refused(&self) -> Option<u32> {
         if self.result == TyId::ERROR {
             return Some(self.span.start);
         }
@@ -95,6 +127,12 @@ pub struct DataId(pub u32);
 #[derive(Clone, Debug)]
 pub struct Datum {
     pub bytes: Lay,
+    /// What the bytes are laid out as. Of a literal that has met no type
+    /// yet, and is not laid out, the type of its address (`TyKind::Unlaid`)
+    pub ty: TyId,
+    /// The program reads it as another type than it is laid out as, by a
+    /// cast of its address or a view
+    pub viewed: bool,
     /// A multiple of this is where it starts
     pub align: u8,
     /// Its bytes are its own: it is written when the program runs
@@ -238,8 +276,11 @@ pub enum Init {
 pub struct Global {
     pub name: String,
     pub ty: TyId,
-    /// A constant for each register of its type, in their order
+    /// A constant for each register of its type, in their order: of one
+    /// that the host gives there are none
     pub value: Vec<Init>,
+    /// It is imported, one of `Program::imports`
+    pub from_host: bool,
     pub export: Option<String>,
     /// Where it is declared: the exports are in the order they are written
     pub at: u32,
@@ -269,6 +310,42 @@ pub struct Capture {
     pub outer: LocalId,
     pub local: LocalId,
     pub written: bool,
+}
+
+/// What the program takes from the host (reference 7.1): one import of the
+/// module for each register of a global, and one for a function.
+#[derive(Debug)]
+pub struct Import {
+    pub module: String,
+    pub name: String,
+    pub what: Imported,
+}
+
+impl Import {
+    pub fn func(&self) -> Option<&HostFunc> {
+        match &self.what {
+            Imported::Func(func) => Some(func),
+            Imported::Global(_) => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Imported {
+    Func(HostFunc),
+    /// One of `Program::globals`, `Global::from_host`
+    Global(GlobalId),
+}
+
+#[derive(Debug)]
+pub struct HostFunc {
+    /// What a call names it by
+    pub id: FuncId,
+    pub name: String,
+    pub ty: TyId,
+    /// Each by the name it has in the source, or by none
+    pub params: Vec<(String, TyId)>,
+    pub result: TyId,
 }
 
 #[derive(Debug)]
@@ -925,6 +1002,20 @@ pub enum Claim {
     /// The value is a `cstr` or a `cstr_len`, which counts up to the first
     /// element that is zero
     Ended,
+    /// The data that the value is or holds the address of is laid out as it
+    /// is read, and holds what is stored into it. That is seen when the
+    /// program is compiled, so where this is claimed it is false.
+    Laid(Mislaid),
+}
+
+/// Data that is not laid out as it is used: `laid` in so many bytes, and
+/// used as a `ty`, which is a pointer to it, or what is `stored` there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mislaid {
+    pub ty: TyId,
+    pub laid: TyId,
+    pub bytes: u64,
+    pub stored: bool,
 }
 
 /// Whose word a claim is that turns out to be false.

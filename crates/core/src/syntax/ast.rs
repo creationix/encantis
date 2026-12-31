@@ -108,9 +108,24 @@ pub struct ImportDecl {
 
 #[derive(Clone, Debug)]
 pub struct ImportItem {
+    /// Where its declaration starts, after the name
+    pub at: u32,
     pub name: StrLit,
     pub kind: ImportKind,
     pub span: Span,
+}
+
+impl ImportItem {
+    /// What is in its quotes, as a name.
+    pub fn quoted(&self) -> Name {
+        let (text, span) = (String::from_utf8_lossy(&self.name.bytes).into_owned(), self.name.span);
+        Name { text, span: Span::new(span.start + 1, span.end - 1) }
+    }
+
+    /// The name of a function, which may have none of its own.
+    pub fn called(&self, own: &Option<Name>) -> Name {
+        own.clone().unwrap_or_else(|| self.quoted())
+    }
 }
 
 #[derive(Clone, Debug)]

@@ -3,7 +3,7 @@
 
 use encantis_core::sema::names::{Kind, Thing};
 use encantis_core::span::Span;
-use encantis_core::syntax::ast::{Decl, DeclKind, FuncDecl, FuncSig};
+use encantis_core::syntax::ast::{Decl, DeclKind, FuncDecl, FuncSig, ImportItem, ImportKind};
 use encantis_core::syntax::lexer::{lex, Kw, Tok, Token, P};
 use encantis_core::syntax::parser::is_primitive;
 use encantis_core::syntax::walk::Part;
@@ -24,10 +24,13 @@ pub fn declared(document: &Document, at: u32) -> Option<&FuncSig> {
 fn signature(document: &Document, declared: u32) -> Option<&FuncSig> {
     let mut found = None;
     document.reading().ast.every(&mut |part| {
-        if let Part::Decl(Decl { kind: DeclKind::Func(FuncDecl { name: Some(name), sig, .. }), .. }) = part {
-            if name.span.start == declared {
-                found = Some(sig);
-            }
+        let (at, sig) = match part {
+            Part::Decl(Decl { kind: DeclKind::Func(FuncDecl { name: Some(name), sig, .. }), .. }) => (name.span.start, sig),
+            Part::Import(item @ ImportItem { kind: ImportKind::Func { name, sig }, .. }) => (item.called(name).span.start, sig),
+            _ => return,
+        };
+        if at == declared {
+            found = Some(sig);
         }
     });
     found

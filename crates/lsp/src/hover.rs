@@ -5,7 +5,7 @@ use encantis_core::data::lay_out;
 use encantis_core::sema::hir::{Capture, Func, FuncId};
 use encantis_core::sema::names::{is_literal, Kind, Thing};
 use encantis_core::span::Span;
-use encantis_core::syntax::ast::{DeclKind, ExprId, ExprKind, Field, FuncDecl, Name, TypeDecl, TypeFuncDecl};
+use encantis_core::syntax::ast::{DeclKind, ExprId, ExprKind, Field, FuncDecl, FuncSig, ImportKind, Name, TypeDecl, TypeFuncDecl};
 use encantis_core::syntax::lexer::lex;
 use encantis_core::syntax::walk::Part;
 use serde_json::{json, Value};
@@ -34,7 +34,9 @@ fn code(line: &str) -> String {
 
 fn name(document: &Document, token: Span) -> Option<(Span, String)> {
     let names = document.names();
-    let name = names.all.iter().find(|name| name.at.start <= token.start && token.end <= name.at.end)?;
+    // (an import may have its name in the quotes)
+    let here = |at: Span| at.start <= token.start && token.end <= at.end || at == Span::new(token.start + 1, token.end - 1);
+    let name = names.all.iter().find(|name| here(name.at))?;
     let text = name.at.text(document.source());
     let typed = |at: u32| names.type_at(at).map(|ty| document.compiled().program.types.show(ty));
     let Thing::Declared(declared) = name.thing else {
@@ -117,13 +119,14 @@ fn written(document: &Document, declared: u32) -> Option<String> {
     let ast = &document.reading().ast;
     let outline = Outline { ast, source: document.source() };
     let is = |name: &Name| name.span.start == declared;
+    let func = |name: &Name, sig: &FuncSig| format!("func {}{}", name.text, outline.signature(sig).trim_end_matches(" -> ()"));
     let mut found = None;
     ast.every(&mut |part| {
         let said = match part {
             Part::Decl(decl) => match &decl.kind {
                 DeclKind::Func(FuncDecl { name: Some(name), inline, sig, .. }) if is(name) => {
                     let inline = if *inline { "inline " } else { "" };
-                    format!("{inline}func {}{}", name.text, outline.signature(sig).trim_end_matches(" -> ()"))
+                    format!("{inline}{}", func(name, sig))
                 }
                 DeclKind::TypeFunc(TypeFuncDecl { name, .. }) | DeclKind::Type(TypeDecl { name, .. }) if is(name) => {
                     outline.text(decl.span)
@@ -139,6 +142,10 @@ fn written(document: &Document, declared: u32) -> Option<String> {
                     let made = if fields.is_empty() { of.name.text.clone() } else { format!("{fields} -> {}", of.name.text) };
                     format!("variant {}: {made} = {tag}", variant.name.text)
                 }
+                _ => return,
+            },
+            Part::Import(item) => match &item.kind {
+                ImportKind::Func { name, sig } if is(&item.called(name)) => func(&item.called(name), sig),
                 _ => return,
             },
             Part::Param(param) if param.comptime && param.name().is_some_and(is) => outline.text(param.span),

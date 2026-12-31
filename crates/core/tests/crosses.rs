@@ -1,7 +1,7 @@
 //! What the host is told of each export (`crosses`). What `ents lib` makes
 //! of it is held to the released command by `crates/cli/tests/parity.rs`.
 
-use encantis_core::crosses::{exported, Exported, Held, Range, Side};
+use encantis_core::crosses::{shared, Held, Range, Shared, Side};
 use encantis_core::{compile, Options};
 
 #[test]
@@ -32,14 +32,15 @@ test "none of these" { assert own(1) == 1 }
     };
     let func = |name: &str, takes: &[Option<&str>], gives: &[Option<&str>], ranges: Vec<Range>| {
         let names = |all: &[Option<&str>]| all.iter().map(|name| name.map(String::from)).collect();
-        Exported { name: name.to_string(), held: Held::Func { takes: names(takes), gives: names(gives) }, ranges }
+        Shared { name: name.to_string(), from: None, held: Held::Func { takes: names(takes), gives: names(gives) }, ranges }
     };
     let id = Some("Id");
     assert_eq!(
-        exported(&compiled.program),
+        shared(&compiled.program),
         [
-            Exported {
+            Shared {
                 name: "g".to_string(),
+                from: None,
                 held: Held::Global(vec!["g_w".to_string(), "g_h".to_string()]),
                 ranges: vec![
                     range("g.w", "u32#100", 99, Side::Global, &[0], false),
