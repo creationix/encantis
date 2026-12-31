@@ -41,7 +41,7 @@ use std::rc::Rc;
 
 use super::check::{Checker, Named, Symbol};
 use super::count::Count;
-use super::flow::{Held, Value};
+use super::flow::{Facts, Held, Value};
 use super::hints::Cause;
 use super::hir::{Builtin, LocalId, Place, Target};
 use super::sums::Sum;
@@ -1389,9 +1389,14 @@ impl<'a> Checker<'a> {
     }
 
     /// The most that a sum is known to be since the nested function
-    /// started: what was known of it where the function was declared, a
-    /// sum there of what its values started as.
+    /// started.
     pub(super) fn most_at_start(&self, id: Value) -> Option<Count> {
+        self.known_at_start(id, Facts::most)
+    }
+
+    /// What was known of a sum where the nested function was declared, as
+    /// a sum there of what its values started as.
+    pub(super) fn known_at_start(&self, id: Value, known: impl Fn(&Facts, Value) -> Option<Count>) -> Option<Count> {
         let (capturing, outer) = (self.capturing.as_ref()?, self.outer.last()?);
         let sum = self.sums.sum_of(id);
         let (values, constant) = sum.parts();
@@ -1399,7 +1404,7 @@ impl<'a> Checker<'a> {
         for (value, times) in values {
             there = there.add(capturing.starts.get(value)?, *times)?;
         }
-        outer.state.as_ref()?.facts.most(outer.sums.id(&there)?)
+        known(&outer.state.as_ref()?.facts, outer.sums.id(&there)?)
     }
 
     /// A deferred call starts: it reads each variable as it is where the

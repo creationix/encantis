@@ -1575,6 +1575,17 @@ impl Types {
         self.facts[ty.0 as usize].brand
     }
 
+    /// Whether a value of the type is of a brand, or is a struct or an
+    /// array with one in it.
+    pub fn holds_brand(&self, ty: TyId) -> bool {
+        self.brand(ty).is_some()
+            || match self.kind(ty) {
+                TyKind::Tuple(fields) => fields.iter().any(|field| self.holds_brand(field.ty)),
+                TyKind::Array { elem, .. } => self.holds_brand(*elem),
+                _ => false,
+            }
+    }
+
     /// The type a brand is a brand of, as its declaration writes it.
     pub fn brand_of(&self, ty: TyId) -> Option<TyId> {
         match self.written(self.brand(ty)?) {

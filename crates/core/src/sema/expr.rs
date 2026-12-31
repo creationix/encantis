@@ -511,19 +511,11 @@ impl<'a> Checker<'a> {
                         value.ty = is(want);
                         return value;
                     }
-                    let (from, to) = (self.show(have), self.show(want));
+                    let (from, to) = (self.shown_by_itself(&value, have), self.show(want));
                     self.error(span.start, format!("{prefix}cannot assign {from} to {to}: {n} does not fit"));
                     return Expr::error(span);
                 }
-                // (a constant in a set, which gave it the range of its
-                // numbers, is of the type it has by itself)
-                let from = match self.notes.body.own_types.get(&span) {
-                    Some(&own) if value.constant().is_some() && self.types().same(self.types().base(own), self.types().base(have)) => {
-                        self.show(own)
-                    }
-                    _ => self.show(have),
-                };
-                let to = self.show(want);
+                let (from, to) = (self.shown_by_itself(&value, have), self.show(want));
                 let types = self.types();
                 if types.is_int(have) && types.is_float(want) {
                     let written = self.cast_operand(span);
@@ -938,6 +930,14 @@ impl<'a> Checker<'a> {
             return Expr::error(value.span);
         }
         self.defaulted(value, Taken::Any)
+    }
+
+    /// The type of a value, for a message. A constant in a set, which gave
+    /// it the range of its numbers, is of the type it has by itself.
+    fn shown_by_itself(&self, value: &Expr, have: TyId) -> String {
+        let types = self.types();
+        let own = self.notes.body.own_types.get(&value.span).filter(|_| value.constant().is_some());
+        self.show(own.copied().filter(|&own| types.same(types.base(own), types.base(have))).unwrap_or(have))
     }
 
     /// An expression whose type nothing else decides: a literal takes its

@@ -1545,6 +1545,23 @@ cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' fi
 cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first. 'r' was compared with none, but 'r.ptr' is assigned on line 13: compare it again before this
 ```
 
+Through a pointer to it, it is the same place: `p.len` is the length of what `p` points to, which may be none. It is neither read nor written without a check.
+
+```ents known-bug=#953
+type Row = (name: ?[]u8)
+func size(p: *?[]u8) -> u32 => p.len
+func grow(p: *mut ?[]u8) { p.len = 3 }
+func moved(p: *mut ?[]u8, to_: [*]u8) { p.ptr = to_ }
+func named(r: *Row) -> *u8 => r.name.ptr as *u8
+```
+
+```errors
+cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+cannot use .ptr on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+cannot use .ptr on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+```
+
 ## None as data
 
 `none` is the value of data that is an optional, as of any place of one, and what is worked out from the address of data is one too (9.0). `none` by itself is no value laid out, and has no address.

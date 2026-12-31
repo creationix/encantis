@@ -350,6 +350,74 @@ runtime index on *mut [16]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if 
 runtime index on *mut [16]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }): a comparison doesn't narrow 'i', of type i32: only an unsigned number has a range: cast it to a u32 before the comparison (let at = i as u32), and compare that with a u32
 ```
 
+A signed variable has no range of its own, and no comparison of signed numbers gives it one. But a number is the same number in a signed type, so what is known of an unsigned one is known of the signed variable that is given it, and of a cast of it: its range, what the width of its type says, and what a comparison said. A negative number read as a `u32` is above every length, so a comparison of `i as u32` proves `i`.
+
+```ents
+type Row = (n: u8)
+global g: u8 = 5
+func cast(q: *[65536]u8, w: u16) -> u8 => q[w as i32]
+func given(q: *[65536]u8, w: u16) -> u8 { let i: i32 = w  return q[i] }
+func narrow(q: *[256]u8, w: u8) -> u8 { let i: i16 = w  return q[i] }
+func assigned(q: *[256]u8, w: u8) -> u8 { let i = 3:i32  i = w  return q[i] }
+func ranged(q: *[200]u8, w: u32#200) -> u8 { let i: i32 = w  return q[i] }
+func compared(q: *[200]u8, w: u32) -> u8 { let i = w as i32  return if w < 200 { q[i] } else { 0 } }
+func unsigned(q: *[10]u8, i: i32) -> u8 => if i as u32 < 10 { q[i] } else { 0 }
+func moved(q: *[10]u8, i: i32) -> u8 => if (i - 5) as u32 < 10 { q[i - 5] } else { 0 }
+func below(q: []u8, w: u8) -> u8 { let i: i32 = w  return if w < q.len { q[i] } else { 0 } }
+func length(q: []u8, w: u8) -> u8 { let i: i32 = w  return if q.len >= 256 { q[i] } else { 0 } }
+func field(q: *[256]u8, p: *Row) -> u8 => q[p.n as i32]
+func whole(q: *[256]u8) -> u8 => q[g as i32]
+func inside(q: *[256]u8, w: u8) -> u8 { let i: i32 = w  func at() -> u8 { return q[i] }  return at() }
+```
+
+```ents same-wasm
+type Row = (n: u8)
+global g: u8 = 5
+func cast(q: *[65536]u8, w: u16) -> u8 => q.ptr[w as i32]
+func given(q: *[65536]u8, w: u16) -> u8 { let i: i32 = w  return q.ptr[i] }
+func narrow(q: *[256]u8, w: u8) -> u8 { let i: i16 = w  return q.ptr[i] }
+func assigned(q: *[256]u8, w: u8) -> u8 { let i = 3:i32  i = w  return q.ptr[i] }
+func ranged(q: *[200]u8, w: u32#200) -> u8 { let i: i32 = w  return q.ptr[i] }
+func compared(q: *[200]u8, w: u32) -> u8 { let i = w as i32  return if w < 200 { q.ptr[i] } else { 0 } }
+func unsigned(q: *[10]u8, i: i32) -> u8 => if i as u32 < 10 { q.ptr[i] } else { 0 }
+func moved(q: *[10]u8, i: i32) -> u8 => if (i - 5) as u32 < 10 { q.ptr[i - 5] } else { 0 }
+func below(q: []u8, w: u8) -> u8 { let i: i32 = w  return if w < q.len { q.ptr[i] } else { 0 } }
+func length(q: []u8, w: u8) -> u8 { let i: i32 = w  return if q.len >= 256 { q.ptr[i] } else { 0 } }
+func field(q: *[256]u8, p: *Row) -> u8 => q.ptr[p.n as i32]
+func whole(q: *[256]u8) -> u8 => q.ptr[g as i32]
+func inside(q: *[256]u8, w: u8) -> u8 { let i: i32 = w  func at() -> u8 { return q.ptr[i] }  return at() }
+```
+
+```ents
+func from(q: []u8, w: u32) -> []u8 { let i = w as i32  return if w <= q.len { q[i..] } else { q } }
+func upto(q: []u8, w: u8) -> []u8 { let i: i32 = w  return if q.len >= 255 { q[..i] } else { q } }
+test "a signed bound" {
+  let s: []u8 = "abcdef"
+  assert from(s, 2).len == 4 && from(s, 7).len == 6 && upto(s, 3).len == 6
+}
+```
+
+```ents
+func less(q: *[199]u8, w: u32#200) -> u8 => q[w as i32]
+func more(q: *[256]u8, w: u8) -> u8 { let i: i32 = w  return q[i + 1] }
+func after(q: *[10]u8, i: i32) -> u8 {
+  let k = i as u32
+  return 0 when k >= 10
+  i = i + 1
+  return q[i]
+}
+func other(q: *[256]u8, w: u8, v: i32) -> u8 { let i: i32 = w  i = v  return q[i] }
+func small(q: *[10]u8, i: i8) -> u8 => if i as u32 < 10 { q[i] } else { 0 }
+```
+
+```errors
+runtime index on *[199]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[10]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'k' and '10' were compared, but 'i' is assigned on line 6: compare them again before this index
+runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[10]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
 ## A comparison narrows a variable
 
 Where a comparison of an unsigned variable with a number holds, the variable is below what the comparison says: in the branch of an `if`, after an `assert`, after a branch that leaves. The comparison may be written either way round.
@@ -2142,6 +2210,57 @@ func g(n: u8) -> u32 {
 }
 ```
 
+A signed place says so wherever it lies, by the name it was compared by, and offers the `let` where it is sure to fit.
+
+```ents
+data buf = mut [0:u8; 12]
+type P = (at: i32)
+global g: (u32, i32) = (1, 2)
+func h() => ()
+func field(p: *P) -> u8 {
+  assert p.at < 12
+  return buf[p.at]
+}
+func after(p: *P) -> u8 {
+  assert p.at < 12
+  h()
+  return buf[p.at]
+}
+func written(p: *mut P) -> u8 {
+  assert p.at < 12
+  p.at = 4
+  return buf[p.at]
+}
+func part(x: (i32, u32)) -> u8 {
+  assert (x.0) < 12
+  return buf[x.0]
+}
+func whole() -> u8 {
+  assert g.0 < 12 && g.1 < 12
+  return buf[g.1] + buf[g.0]
+}
+func grouped(i: i32) -> u8 {
+  assert i < 12
+  return buf[(i)]
+}
+func other(i: i32, j: i32) -> u8 {
+  i = j
+  assert j < 12
+  return buf[i]
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }): a comparison doesn't narrow p.at, of type i32: only an unsigned number has a range: cast it to a u32 before the comparison (let at = p.at as u32), and compare that with a u32
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }): a comparison doesn't narrow p.at, of type i32: only an unsigned number has a range: cast it to a u32 before the comparison, and compare that with a u32
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }): a comparison doesn't narrow x.0, of type i32: only an unsigned number has a range: cast it to a u32 before the comparison (let i = x.0 as u32), and compare that with a u32
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }): a comparison doesn't narrow g.1, of type i32: only an unsigned number has a range: cast it to a u32 before the comparison (let i = g.1 as u32), and compare that with a u32
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }): a comparison doesn't narrow g.0, part of a global, since a call could change it: copy it to a local before the comparison (let i = g.0), and compare that
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }): a comparison doesn't narrow 'i', of type i32: only an unsigned number has a range: cast it to a u32 before the comparison (let at = i as u32), and compare that with a u32
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
 ## Two errors on one expression
 
 An index nothing proves is reported, and the expression keeps its type, so that what else is wrong with it is said too. The value of a `??` is a value in registers: its array has no element that is picked where the program runs.
@@ -2218,6 +2337,19 @@ func c(rows: *[4]Row, i: u32) -> i32 { return (rows[i] ?? rows[0]).v[2] }
 func d(rows: *[4]Row, i: u32) -> u8 { return (rows[i] ?? rows[0]).tag }
 func e(rows: *[4]Row, i: u32) -> [3]i32 { return (rows[i] ?? rows[0]).v }
 func f(rows: *[4]Row, i: u32) -> u32 { return (rows[i] ?? rows[0]).v.len }
+```
+
+An index whose cast is refused has no number: it says what is wrong with the cast, and nothing of where the index would lie.
+
+```ents known-bug=#955
+data t: *[4]u32 = [1, 2, 3, 4]
+func f() -> u32 => t[9 as u32#4]
+func g(a: [4]u32) -> u32 => a[9 as u32#4]
+```
+
+```errors
+cannot cast 9 to u32#4: it is 9, not below 4
+cannot cast 9 to u32#4: it is 9, not below 4
 ```
 
 ## A range given to a variable, and its elements
