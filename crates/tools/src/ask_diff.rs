@@ -116,7 +116,7 @@ fn plain(answer: &Value) -> Value {
     answer
 }
 
-const BRANDS_IN_ARRAYS: &str = "an array of a brand and a literal, or of brands in arrays, is of an i32 there";
+const BRANDS_BESIDE_LITERALS: &str = "a brand of a struct or an array beside a literal is refused there (#906)";
 
 /// Why the two answers about a text may differ, where that is known.
 fn known(text: &str, method: &str, ours: &Value, theirs: &Value) -> Option<&'static str> {
@@ -166,7 +166,7 @@ fn known(text: &str, method: &str, ours: &Value, theirs: &Value) -> Option<&'sta
             Some("the name of an exported global is none there, where it is declared")
         }
         _ if theirs.is_null() && text.contains("; ") => Some("a name in how often a fill repeats is none there"),
-        _ if text.contains("brand (") => Some(BRANDS_IN_ARRAYS),
+        _ if text.contains("brand (") => Some(BRANDS_BESIDE_LITERALS),
         _ if text.contains("= *(") => Some("a type that is the address of a struct with itself in it has no fields there"),
         _ if generic => {
             Some("a name in the parameters of a generic, or a field of a generic type that nothing applies, is left out there (#972)")
@@ -219,7 +219,7 @@ fn known_hints(ours: &Value, theirs: &Value) -> Option<&'static str> {
     let of = |hints: &[Value], kind: u32| hints.iter().filter(|hint| hint["kind"] == kind).cloned().collect::<Vec<_>>();
     let places = |hints: Vec<Value>| hints.iter().map(|hint| hint["position"].to_string()).collect::<BTreeSet<_>>();
     if of(&left, 1).iter().any(|hint| hint["label"] == ": [2]i32") && places(of(&left, 1)).is_subset(&places(of(&more, 1))) {
-        return Some(BRANDS_IN_ARRAYS);
+        return Some(BRANDS_BESIDE_LITERALS);
     }
     // (types at the same places, and other names of parameters)
     if of(&left, 1).is_empty() && !of(&more, 1).is_empty() {

@@ -2843,7 +2843,7 @@ impl<'a> Checker<'a> {
     pub(super) fn function(&mut self, id: FuncId, decl: &'a Decl, export: Option<String>, span: Span) -> hir::Func {
         let DeclKind::Func(f) = &decl.kind else { unreachable!() };
         let info = &self.funcs[id.0 as usize];
-        let (name, result) = (info.name.clone(), info.result);
+        let (name, result, ty) = (info.name.clone(), info.result, info.ty);
         let types = info.params.clone();
         self.begin_function(result, decl.span);
         self.cx = FuncCx { id, path: name.clone(), own: own_names(self.ast, f, decl.span), inline: f.inline, ..FuncCx::default() };
@@ -2865,6 +2865,7 @@ impl<'a> Checker<'a> {
             nested_in: None,
             name,
             params,
+            ty,
             locals: std::mem::take(&mut self.locals),
             result,
             body,
@@ -2908,6 +2909,7 @@ impl<'a> Checker<'a> {
             nested_in: None,
             name: name.to_string(),
             params: 0,
+            ty: TyId::ERROR,
             locals,
             result: TyId::UNIT,
             body,

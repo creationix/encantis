@@ -1267,7 +1267,7 @@ mod tests {
         );
     }
 
-    /// Two mistakes of the released command.
+    /// Two mistakes of the released command (#986, #987).
     #[test]
     fn a_name_ends_no_comment_and_a_brand_alone_is_no_range() {
         let header = "void wasm2c_m_instantiate(w2c_m*);\n\n/* export: 'a*\\2Fb' */\nu32 w2c_m_a0x2A0x2Fb(w2c_m*, u32);\n";

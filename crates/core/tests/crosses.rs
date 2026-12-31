@@ -73,7 +73,7 @@ test "none of these" { assert own(1) == 1 }
                 ],
             ),
             func("plain", &[None], &[None], vec![]),
-            func("one", &[], &[None], vec![range("result", "u32#6", 5, Side::Given, &[0], false)]),
+            func("one", &[], &[None], vec![range("result.n", "u32#6", 5, Side::Given, &[0], false)]),
         ]
     );
 }

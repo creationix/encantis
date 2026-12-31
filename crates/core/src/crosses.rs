@@ -6,7 +6,7 @@
 
 use crate::order::sort_by_key;
 use crate::sema::hir::{Func, Global, Program};
-use crate::sema::types::{Brand, TyId, TyKind, Types};
+use crate::sema::types::{Brand, Field, TyId, TyKind, Types};
 
 /// An exported function or global.
 #[derive(Debug, PartialEq, Eq)]
@@ -31,7 +31,7 @@ pub enum Held {
 pub struct Range {
     /// Where it is, as the source names it: `i`, `p.x`, `v[*]` for each
     /// element, `p.*` for what a pointer points to, `s.Circle.r` for the
-    /// payload of a variant, and `result` or `result.1`
+    /// payload of a variant, and `result`, `result.1` or `result.n`
     pub path: String,
     pub ty: String,
     /// Its greatest number
@@ -62,19 +62,12 @@ pub fn exported(program: &Program) -> Vec<Exported> {
 }
 
 fn exported_func(types: &Types, func: &Func, name: &str) -> Exported {
+    let (params, results) = types.signature(func.ty).expect("a function of the module has its type");
     let mut found = Found { types, side: Side::Taken, seen: Vec::new(), ranges: Vec::new() };
-    let mut takes = Vec::new();
-    for param in &func.locals[..func.params] {
-        found.value(param.ty, &param.name, takes.len() as u32, false);
-        takes.extend(brands(types, param.ty));
-    }
+    let takes = found.parts(params, |name| name);
     found.side = Side::Given;
-    found.value(func.result, "result", 0, false);
-    // (results that are written out are each a value of its own)
-    let gives = match types.written(func.result) {
-        TyKind::Tuple(results) => results.iter().flat_map(|result| brands(types, result.ty)).collect(),
-        _ => brands(types, func.result),
-    };
+    let alone = results.len() == 1 && results[0].name.is_none();
+    let gives = found.parts(results, |name| if alone { "result".to_string() } else { format!("result.{name}") });
     Exported { name: name.to_string(), held: Held::Func { takes, gives }, ranges: found.ranges }
 }
 
@@ -107,6 +100,18 @@ struct Found<'a> {
 }
 
 impl Found<'_> {
+    /// The ranges in what a function takes or gives, each under its name or
+    /// its number as `path` writes it, and the brands of the wasm values.
+    fn parts(&mut self, parts: &[Field], path: impl Fn(String) -> String) -> Vec<Option<String>> {
+        let mut out = Vec::new();
+        for (i, part) in parts.iter().enumerate() {
+            let name = part.name.clone().unwrap_or_else(|| i.to_string());
+            self.value(part.ty, &path(name), out.len() as u32, false);
+            out.extend(brands(self.types, part.ty));
+        }
+        out
+    }
+
     /// The ranges in a value whose first register is `at`, or that lies in
     /// the memory reached through the address there.
     fn value(&mut self, ty: TyId, path: &str, at: u32, memory: bool) {

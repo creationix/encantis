@@ -279,6 +279,8 @@ pub struct Func {
     pub name: String,
     /// The first `params` locals are the parameters.
     pub params: usize,
+    /// Of a function of the module: its type, with the names it writes
+    pub ty: TyId,
     pub locals: Vec<Local>,
     pub result: TyId,
     pub body: Vec<Stmt>,

@@ -850,6 +850,7 @@ impl<'a> Checker<'a> {
             stmts: hir::in_source_order(cx.stmts),
             name: path,
             params: count,
+            ty: TyId::ERROR,
             locals,
             result,
             body,
