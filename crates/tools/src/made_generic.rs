@@ -18,7 +18,9 @@ use std::sync::Mutex;
 
 use encantis_core::diag::Severity;
 use encantis_core::span::Span;
-use encantis_core::syntax::ast::{ArrayLen, Ast, Decl, DeclKind, ExprKind, FuncDecl, ParamKind, TypeDecl, TypeExpr, TypeId, TypeKind};
+use encantis_core::syntax::ast::{
+    ArrayLen, Ast, Decl, DeclKind, ExprKind, FuncDecl, Param, ParamKind, TypeDecl, TypeExpr, TypeId, TypeKind,
+};
 use encantis_core::wasm::emit::emit;
 use encantis_core::{compile, syntax, Options};
 
@@ -165,8 +167,9 @@ fn written(ast: &Ast, source: &str, of: Span, ty: &str) -> Vec<Span> {
 }
 
 /// The types written in a part of the program, each once. Not the brand that
-/// a table is indexed by, which a type parameter is not, nor the results and
-/// the parameters that are written as the fields of a struct.
+/// a table is indexed by, which a type parameter is not, nor `[!]T`, which is
+/// a type only behind its `*`, nor the results and the parameters that are
+/// written as the fields of a struct.
 fn types_in(ast: &Ast, source: &str, of: Span) -> Vec<String> {
     let indexed = |ty: &TypeExpr| match ty.kind {
         TypeKind::Array { len: ArrayLen::Expr(len), .. } => Some(text(source, ast.expr(len).span)),
@@ -180,7 +183,7 @@ fn types_in(ast: &Ast, source: &str, of: Span) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     for ty in ast.types.iter().filter(|ty| inside(ty.span, of)) {
         let ty = text(source, ty.span);
-        if !found.iter().any(|other| other == ty) && !not.contains(&ty) {
+        if !found.iter().any(|other| other == ty) && !not.contains(&ty) && !ty.starts_with("[!]") {
             found.push(ty.to_string());
         }
     }
@@ -318,6 +321,11 @@ fn try_function(
         }
     }
     if f.sig.plain {
+        return;
+    }
+    // (in a function with a parameter of its name a call names that)
+    let hides = |param: &Param| matches!(&param.kind, ParamKind::Value { name: Some(hides), .. } if hides.text == name.text);
+    if ast.decls.iter().filter_map(function).any(|(_, _, other)| other.sig.params.iter().any(hides)) {
         return;
     }
     // The calls of it, by where their arguments begin. (One that is given as
