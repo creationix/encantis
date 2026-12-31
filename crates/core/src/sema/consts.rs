@@ -18,18 +18,19 @@ pub enum Const {
 }
 
 impl Const {
-    /// The bytes it takes in memory, so many. None for a float of a size
-    /// that none has.
-    pub fn bytes(&self, size: usize) -> Option<Vec<u8>> {
-        Some(match self {
+    /// The bytes it takes in memory, so many.
+    pub fn bytes(&self, size: usize) -> Vec<u8> {
+        match self {
             Const::Bool(b) => vec![*b as u8],
             Const::Int(v) => low_bits(v).to_le_bytes()[..size.min(8)].to_vec(),
             Const::Float(f) => match size {
                 4 => f.to_f32().to_bits().to_le_bytes().to_vec(),
                 8 => f.value.to_bits().to_le_bytes().to_vec(),
-                _ => return None,
+                // (of a type parameter, whose size is its instances': the
+                // look at a declaration lays nothing out)
+                _ => vec![0; size],
             },
-        })
+        }
     }
 }
 

@@ -206,16 +206,19 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether a value is a tuple or an array written out, of any parts.
-    fn written(value: &Expr) -> bool {
+    pub(super) fn written(value: &Expr) -> bool {
         matches!(&value.kind, ExprKind::Tuple { literal: Some(_), .. } | ExprKind::Repeat(..))
     }
 
     /// Whether members of a set are of two brands: such values agree on
-    /// nothing, whatever the brands are of, which the set says.
+    /// nothing, whatever the brands are of, which the set says. Nor do types
+    /// that were made with other functions.
     pub fn brands_apart(&self, members: &[(TyId, Option<&Expr>)]) -> bool {
         let types = self.types();
         let mut brands = members.iter().map(|&(ty, _)| ty).filter(|&ty| types.brand(ty).is_some());
+        let mut made = members.iter().map(|&(ty, _)| ty).filter(|&ty| types.made_with(ty).is_some());
         brands.next().is_some_and(|first| brands.any(|ty| !types.same(ty, first)))
+            || made.next().is_some_and(|first| made.any(|ty| types.made_apart(ty, first)))
     }
 
     /// The brand the members of a set agree on: the one brand that the
@@ -540,35 +543,38 @@ impl<'a> Checker<'a> {
 
     /// `Pair(a, b)` of a brand of a struct: a brand has no constructor,
     /// and `as` makes one of the tuple written out.
-    pub fn brand_constructor(&mut self, name: &ast::Name, args: &'a [ast::Arg], span: Span) -> Expr {
-        let written = span.text(self.source);
-        let tuple = written.get(name.text.len()..).unwrap_or("").trim();
-        self.error(span.start, format!("{0} is a brand, which has no constructor: it is made with as, {tuple} as {0}", name.text));
+    pub fn brand_constructor(&mut self, name: &str, callee: Span, args: &'a [ast::Arg], span: Span) -> Expr {
+        let tuple = Span::new(callee.end, span.end).text(self.source).trim();
+        self.error(span.start, format!("{name} is a brand, which has no constructor: it is made with as, {tuple} as {name}"));
         self.infer_args(args);
         Expr::error(span)
     }
 
     /// `Count(n)` of a name for a number or a `bool`, a brand or not: it
     /// has no constructor, and a conversion is written `as` or `to`.
-    pub fn number_constructor(&mut self, name: &ast::Name, ty: TyId, args: &'a [ast::Arg], span: Span) -> Expr {
-        // (which conversion: the one that takes the argument, where there is one)
-        let mut how = "as";
-        for (i, arg) in args.iter().enumerate() {
-            let Some(value) = arg.value else { continue };
-            let value = self.infer(value);
-            if i == 0 && args.len() == 1 {
-                if let Ty::Is(from) = value.ty {
-                    let types = self.types();
-                    let number = types.is_number(from) || types.is_bool(from);
-                    let bare = types.bare(ty);
-                    if number && cast_rule(types, types.bare(from), bare, bare, ast::Conversion::As, "").is_err() {
-                        how = "to";
-                    }
-                }
-            }
-        }
+    pub fn number_constructor(&mut self, name: &str, ty: TyId, args: &'a [ast::Arg], span: Span) -> Expr {
+        let how = self.conversion_to(ty, args);
         let shown = self.show(self.types().base(self.types().bare(ty)));
-        self.error(span.start, format!("{0} is {shown}, which has no constructor: to convert a number write x {how} {0}", name.text));
+        self.error(span.start, format!("{name} is {shown}, which has no constructor: to convert a number write x {how} {name}"));
         Expr::error(span)
+    }
+
+    /// Which cast makes one of the type of the one argument written: `to`
+    /// where only that one takes it, as the type it has by itself.
+    pub(super) fn conversion_to(&mut self, ty: TyId, args: &'a [ast::Arg]) -> &'static str {
+        let values: Vec<Expr> = args.iter().filter_map(|arg| arg.value).map(|value| self.infer(value)).collect();
+        let ([_], [value]) = (args, values.as_slice()) else { return "as" };
+        let from = match &value.ty {
+            Ty::Lit(set) if set.is_int() => TyId::I32,
+            Ty::Lit(_) => TyId::F64,
+            Ty::Is(from) => self.default_of(*from),
+        };
+        let types = self.types();
+        let (from, to) = (types.bare(from), types.bare(ty));
+        let takes = |how| cast_rule(types, from, to, to, how, "").is_ok();
+        match !takes(ast::Conversion::As) && takes(ast::Conversion::To) {
+            true => "to",
+            false => "as",
+        }
     }
 }

@@ -22,6 +22,7 @@ use num_traits::Zero;
 
 use super::check::{Checker, Named, Symbol, TypeSource, TypeState};
 use super::consts::Const;
+use super::count::Count;
 use super::expr::{ungrouped, Taken};
 use super::flow::{Flow, Value};
 use super::hir::{Expr, ExprKind, GlobalId, LocalId, Place, Target, Ty};
@@ -61,7 +62,7 @@ impl Presence {
     /// Whether a value was compared on every path to a place, and is there.
     fn known(&self, value: Value, state: Option<&Flow>) -> bool {
         let stands = self.of.get(&value);
-        stands.zip(state).is_some_and(|(stands, state)| state.facts.least(*stands) > 0)
+        stands.zip(state).is_some_and(|(stands, state)| state.facts.least(*stands).any().may())
     }
 }
 
@@ -102,14 +103,22 @@ impl<'a> Checker<'a> {
                 let named = if names == Some(false) { TyId::ERROR } else { self.named_type(name) };
                 // (a name that names no type says that, and no more)
                 if names == Some(false) || (names.is_none() && named != TyId::ERROR && !self.types().takes_pointer(named)) {
-                    self.error(span.start, format!("cannot make {} optional: only a pointer or a slice has a none", name.text));
+                    let shown = self.given_type(&name.text).map_or(name.text.clone(), |given| self.show(given));
+                    self.error(span.start, no_none(&shown));
                     return TyId::ERROR;
                 }
                 named
             }
             ast::TypeKind::Apply { .. } => {
-                self.unsupported(span, "an optional generic type");
-                TyId::ERROR
+                let applied = self.resolve_type(of);
+                // (one that is being resolved is what its generic type writes)
+                let open = self.types().open(applied) && self.leads_to_address(of) == Some(true);
+                if applied != TyId::ERROR && !open && !self.types().takes_pointer(applied) {
+                    let shown = self.show(applied);
+                    self.error(span.start, no_none(&shown));
+                    return TyId::ERROR;
+                }
+                applied
             }
             _ => self.type_part(of),
         };
@@ -146,6 +155,7 @@ impl<'a> Checker<'a> {
                         let slice = matches!(&self.ast.expr(*len).kind, ast::ExprKind::TypeName(brand) if self.names_a_slice(brand));
                         return if slice { Some(true) } else { undone };
                     }
+                    ast::TypeKind::Apply { .. } => return Some(self.leads_to_address(ty) == Some(true)),
                     _ => return undone,
                 }
             };
@@ -322,7 +332,7 @@ impl<'a> Checker<'a> {
         let text = super::expr::ungrouped_span(self.source, optional.span).text(self.source).to_string();
         self.sums.present.asked.push(Asked { text, place, there: stands });
         let (Some(mut present), Some(none)) = (self.state.clone(), self.state.clone()) else { return };
-        present.facts.at_least(stands, 1);
+        present.facts.at_least(stands, Count::Known(1));
         self.said = Some(if there { (Some(present), Some(none)) } else { (Some(none), Some(present)) });
     }
 
@@ -401,7 +411,7 @@ impl<'a> Checker<'a> {
         let written = &self.source[at as usize..];
         let begins =
             |text: &str| written.strip_prefix(text).is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'));
-        let known = self.sums.present.asked.iter().filter(|asked| state.facts.least(asked.there) > 0 && begins(&asked.text));
+        let known = self.sums.present.asked.iter().filter(|asked| state.facts.least(asked.there).any().may() && begins(&asked.text));
         let Some(Asked { text, place, .. }) = known.max_by_key(|asked| asked.text.len()) else { return String::new() };
         let copied = "could change it: copy it to a local before the comparison, and compare that";
         match place {
@@ -639,4 +649,8 @@ impl<'a> Checker<'a> {
             format!("{what} has nothing to check here: {shown} has no length, so its index is never checked — index it directly"),
         );
     }
+}
+
+fn no_none(name: &str) -> String {
+    format!("cannot make {name} optional: only a pointer or a slice has a none")
 }

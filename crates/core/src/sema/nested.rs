@@ -283,9 +283,9 @@ fn declared_as(symbol: Symbol) -> Option<&'static str> {
     match symbol {
         Symbol::Global(_) => Some("a global"),
         Symbol::Def(_) => Some("a def"),
-        Symbol::Func(_) => Some("a function of the module"),
+        Symbol::Func(_) | Symbol::Generic(_) => Some("a function of the module"),
         Symbol::Data(_) => Some("a data block"),
-        Symbol::Type(_) | Symbol::Variant(..) | Symbol::Other => None,
+        Symbol::Type(_) | Symbol::TypeFunc(_) | Symbol::Given | Symbol::Variant(..) | Symbol::Other => None,
     }
 }
 
@@ -454,6 +454,15 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Of a nested function in scope: whether a test declares it, and not a
+    /// function.
+    pub fn nested_in_test(&self, name: &str) -> bool {
+        match self.scoped(name) {
+            Some((_, level, _)) if level > 0 => self.outer[self.outer.len() - level].cx.test.is_some(),
+            _ => self.cx.test.is_some(),
+        }
+    }
+
     /// Whether a `do` or a `loop` of a function around this one has the
     /// name: a nested function's `break` and `continue` stay in it.
     pub fn names_outside(&self, label: &str) -> bool {
@@ -546,7 +555,7 @@ impl<'a> Checker<'a> {
     /// declaration of the name in the function.
     pub fn nested_named_before(&self, name: &str, at: u32) -> Option<u32> {
         let own = self.cx.own.get(name)?;
-        if !own.iter().any(|own| own.func && own.at < at && !self.refused_nested.contains_key(&own.at)) {
+        if !own.iter().any(|own| own.func && own.at < at && !self.notes.body.refused_nested.contains_key(&own.at)) {
             return None;
         }
         own.iter().filter(|own| own.at < at).map(|own| own.at).min()
@@ -567,7 +576,7 @@ impl<'a> Checker<'a> {
         match self.scoped(name) {
             // (one whose name was taken: what had it has it first)
             Some((Named::Func(_), _, at)) => {
-                let had = self.refused_nested.get(&at).copied().flatten();
+                let had = self.notes.body.refused_nested.get(&at).copied().flatten();
                 return had.or(Some(("a nested function in scope", Some(at))));
             }
             Some((Named::Own(symbol), _, at)) => return declared_as(symbol).map(|kind| (kind, Some(at))),
@@ -592,6 +601,9 @@ impl<'a> Checker<'a> {
                 return Some((kind, Some(at)));
             }
             None => {}
+        }
+        if self.given_func(name).is_some() {
+            return Some(("a parameter", self.given_at(name)));
         }
         let at = self.by_name.get(name).map(|&i| self.symbols[i].2);
         declared_as(self.lookup_symbol(name)?).map(|kind| (kind, at))
@@ -652,15 +664,15 @@ impl<'a> Checker<'a> {
             let own_first = self.cx.own.get(&name.text).into_iter().flatten().filter(|own| own.at < name_at).map(|own| own.at).min();
             if let Some((kind, first)) = taken {
                 let shown = self.kind_declared(kind, first);
-                self.refused_nested.insert(name_at, taken);
                 let first = first.map_or(String::new(), |first| format!(" (first declared at {})", self.line_col(first)));
                 self.error(name_at, format!("'{}' is already declared: {what} cannot reuse the name of {shown}{first}", name.text));
+                self.notes.body.refused_nested.insert(name_at, taken);
                 // The name stays what had it, unless that is a function
                 bound = kind == "a function of the module";
             } else if let Some(first) = own_first {
                 let message = self.own_name_error(&name.text, first);
                 self.error(name_at, message);
-                self.refused_nested.insert(name_at, None);
+                self.notes.body.refused_nested.insert(name_at, None);
             } else if is_primitive(&name.text) {
                 self.error(name_at, format!("'{}' is a primitive type's name: a function cannot take it", name.text));
             }
@@ -679,17 +691,11 @@ impl<'a> Checker<'a> {
         let path = format!("{}.{}", self.cx.path, name.text);
         let home = self.outer.len();
         self.funcs.push(FuncInfo {
-            name: path.clone(),
-            params: params.clone(),
-            result,
             several,
             captures: (!deeper).then(Vec::new),
-            writes: None,
-            kept: Default::default(),
             home,
-            inline: false,
-            takes: Takes::default(),
-            taken: None,
+            instance: self.instance_checked(),
+            ..FuncInfo::new(path.clone(), params.clone(), result)
         });
         // (one in an inline function would be a function of each call's)
         if self.cx.inline {
@@ -850,11 +856,17 @@ impl<'a> Checker<'a> {
     /// told of each that is.
     pub(super) fn param_names(&mut self, sig: &'a ast::FuncSig, mut once: impl FnMut(&mut Self, &'a ast::Name)) {
         let mut names = HashSet::new();
+        // (the parameters of a generic have rules of their own: `generics`)
+        let generic = sig.params.iter().any(|p| p.comptime || matches!(p.kind, ParamKind::Type { .. }));
         for param in &sig.params {
-            let ParamKind::Value { name: Some(name), .. } = &param.kind else { continue };
-            if names.insert(name.text.as_str()) {
+            let ParamKind::Value { name: Some(name), ty } = &param.kind else { continue };
+            let first = names.insert(name.text.as_str());
+            if param.comptime && !matches!(self.ast.ty(*ty).kind, ast::TypeKind::Func { .. }) {
+                continue;
+            }
+            if first {
                 once(self, name);
-            } else {
+            } else if !generic {
                 self.error(name.span.start, format!("parameter '{}' is declared twice", name.text));
             }
         }
@@ -905,7 +917,8 @@ impl<'a> Checker<'a> {
     /// A function's parameters as its first variables, and its body.
     pub fn signature_and_body(&mut self, f: &'a ast::FuncDecl, types: &[TyId], result: TyId, span: Span) -> (usize, Vec<Stmt>) {
         let mut n = 0;
-        for param in &f.sig.params {
+        // (what is given where the program is compiled is no variable)
+        for param in f.sig.params.iter().filter(|param| !param.comptime) {
             let ParamKind::Value { name, ty: _ } = &param.kind else { continue };
             let ty = types[n];
             n += 1;

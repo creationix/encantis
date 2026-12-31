@@ -6,6 +6,9 @@
 //!   spec --diff ORACLE      compare with the TypeScript compiler's answers
 //!   spec --proofs           run every case that passes with each of its
 //!                           proofs tested, and list the claims that are false
+//!   spec --made-generic     every function and every type of the programs that
+//!                           compile, with a type of it made a type parameter
+//!                           (asks the TypeScript compiler of some)
 //!   spec --release ORACLE   compare the optimized modules and their compressed
 //!                           sizes with the released command's (an oracle
 //!                           written with --release, or programs.ts's rows)
@@ -26,6 +29,7 @@ use std::collections::BTreeMap;
 
 use encantis_core::syntax::{parse_rule, Rule};
 use encantis_tools::diff::{diff, read_oracle};
+use encantis_tools::made_generic::{against_released, programs, try_all};
 use encantis_tools::run::{run_case, Outcome};
 use encantis_tools::spec::{all_cases, passing_path, repo_root};
 use serde_json::json;
@@ -116,6 +120,34 @@ fn run() {
                 started.elapsed().as_secs_f64()
             );
             if tally.wrong.len() + tally.changed.len() > 0 {
+                std::process::exit(1);
+            }
+        }
+        Some("--made-generic") => {
+            let started = std::time::Instant::now();
+            let sources = programs(&repo_root(), &cases);
+            let tally = try_all(&sources, 5);
+            for (kind, (count, program)) in &tally.late {
+                println!("late: {kind} ({count} times), as in {program}\n");
+            }
+            // (whether a `T` that meets another type is refused as it has to
+            // be is what the released compiler says)
+            let otherwise = against_released(&tally.opaque, 2);
+            for line in tally.wrong.iter().chain(&otherwise) {
+                println!("WRONG {line}\n");
+            }
+            println!(
+                "made generic: {} functions accepted, {} refused as a type of the class makes them wrong, {} as it meets another type (the TypeScript compiler says something else of {}), {} types; not supported yet {}; wrong {}; {:.1} s",
+                tally.accepted,
+                tally.refused,
+                tally.opaque.len(),
+                otherwise.len(),
+                tally.types,
+                tally.unsupported,
+                tally.wrong.len(),
+                started.elapsed().as_secs_f64()
+            );
+            if !tally.wrong.is_empty() || !otherwise.is_empty() {
                 std::process::exit(1);
             }
         }

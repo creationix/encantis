@@ -61,7 +61,7 @@ impl FuncLower<'_> {
     /// each lies in memory from the enum's start.
     fn payloads(&self, ty: TyId) -> Vec<(usize, Vec<(u32, TyId)>)> {
         let types = &self.program.types;
-        let tag = types.size(types.tag(ty)) as u32;
+        let tag = types.size(types.tag(ty)).number() as u32;
         let variants = types.variants(ty).unwrap_or_default();
         let with = variants.iter().enumerate().filter_map(|(index, variant)| Some((index, variant.payload?)));
         with.map(|(index, payload)| {
@@ -69,7 +69,7 @@ impl FuncLower<'_> {
             let fields = types.fields(payload).unwrap_or_default().iter();
             let placed = fields.map(|field| {
                 let here = at;
-                at += types.size(field.ty) as u32;
+                at += types.size(field.ty).number() as u32;
                 (here, field.ty)
             });
             (index, placed.collect())
@@ -83,13 +83,13 @@ impl FuncLower<'_> {
         let types = &self.program.types;
         let of = match types.kind(ty) {
             TyKind::Tuple(fields) => fields.iter().map(|field| field.ty).collect(),
-            TyKind::Array { len, elem } => vec![*elem; *len as usize],
+            TyKind::Array { len, elem } => vec![*elem; len.number() as usize],
             _ => return None,
         };
         let mut at = 0;
         let placed = of.into_iter().map(|ty| {
             let here = at;
-            at += types.size(ty) as u32;
+            at += types.size(ty).number() as u32;
             (here, ty)
         });
         Some(placed.collect())
@@ -105,7 +105,7 @@ impl FuncLower<'_> {
                 1 + variants.iter().filter_map(|variant| variant.payload).map(|payload| self.address_uses(payload)).sum::<usize>()
             }
             TyKind::Tuple(fields) => fields.iter().map(|field| self.address_uses(field.ty)).sum(),
-            TyKind::Array { len, elem } => *len as usize * self.address_uses(*elem),
+            TyKind::Array { len, elem } => len.number() as usize * self.address_uses(*elem),
             _ => types.count(ty) as usize,
         }
     }

@@ -24,12 +24,14 @@ fn is(ty: TyId) -> Ty {
 
 impl<'a> Checker<'a> {
     /// Whether every bit pattern is a value of a type: a number with no
-    /// range, or what is made of such alone.
+    /// range, or what is made of such alone. A type parameter is one where
+    /// its class has only numbers.
     fn viewable(&self, ty: TyId) -> bool {
         let types = self.types();
         match types.kind(ty) {
             TyKind::Tuple(fields) => fields.iter().all(|field| self.viewable(field.ty)),
             TyKind::Array { elem, .. } => self.viewable(*elem),
+            TyKind::Param { class, .. } => class.is_some_and(|class| class.numbers().is_some()),
             _ => types.is_number(ty) && types.bound(ty).is_none(),
         }
     }
@@ -44,16 +46,20 @@ impl<'a> Checker<'a> {
             TyKind::Many { mutable, to } | TyKind::Pointer { mutable, to } => (mutable, to),
             _ => return None,
         };
+        // (a function has no size)
+        if self.types().func_in(held).is_some() {
+            return None;
+        }
         let mutable = mutable && self.viewable(held);
         let (from, width) = (self.types().size(held), self.types().size(to));
         let types = &mut self.program.types;
         Some(match types.kind(ty) {
             TyKind::Pointer { .. } => {
-                let array = types.array((from / width) as u32, to);
+                let array = types.array(from.over(width), to);
                 types.pointer(mutable, array)
             }
             // (elements with no size have no addresses)
-            _ if from == 0 => return None,
+            _ if from.any().no() => return None,
             TyKind::Many { .. } => types.many(mutable, to),
             _ => types.slice(mutable, to),
         })
@@ -71,10 +77,21 @@ impl<'a> Checker<'a> {
             self.unsupported(span, "a type that names itself, read where it is declared");
             return Ok(Expr::error(span));
         }
+        if self.look.is_some() && (self.types().size(held).known().is_none() || self.types().size(to).known().is_none()) {
+            // (one that may be a function has none)
+            if self.may_be_function(held).is_some() {
+                return Err(value);
+            }
+            self.size_unknown();
+            if matches!(self.types().kind(value.ty()), TyKind::Pointer { .. }) {
+                self.unsupported(span, "a view of as many elements as the size of a type parameter gives");
+                return Ok(Expr::error(span));
+            }
+        }
         let Some(ty) = self.view_type(value.ty(), to) else { return Err(value) };
         self.seen_as(&value);
         if matches!(self.types().kind(ty), TyKind::Slice { .. }) {
-            let (from, to) = (self.types().size(held) as u32, self.types().size(to) as u32);
+            let (from, to) = (self.types().laid(held) as u32, self.types().laid(to) as u32);
             return Ok(Expr { kind: ExprKind::View { of: Box::new(value), from, to }, ty: is(ty), span });
         }
         value.ty = is(ty);
@@ -160,7 +177,10 @@ impl<'a> Checker<'a> {
             TyKind::Terminated { .. } => {
                 format!("cannot view {shown}: a terminated array has no length to view; make it a slice first, cstr(z)")
             }
-            TyKind::Slice { .. } | TyKind::Many { .. } => format!("cannot view {shown}: its elements have no size in memory"),
+            TyKind::Slice { of: held, .. } | TyKind::Many { to: held, .. } | TyKind::Pointer { to: held, .. } => {
+                let why = self.may_be_function(*held);
+                format!("cannot view {shown}: {}", why.unwrap_or_else(|| "its elements have no size in memory".to_string()))
+            }
             kind => {
                 let text = self.expr_text(of, 0).unwrap_or_else(|| "it".to_string());
                 let held = if matches!(kind, TyKind::Array { .. }) { "held by value" } else { "held in a register" };
@@ -198,7 +218,7 @@ impl<'a> Checker<'a> {
         }
         let value = self.in_place(value);
         let seen = self.show(to);
-        if !self.viewable(to) || self.types().size(to) == 0 {
+        if !self.viewable(to) || self.types().size(to).any().no() {
             let at = self.ast.expr(first).span.start;
             self.error(
                 at,
@@ -214,9 +234,11 @@ impl<'a> Checker<'a> {
             Err(value) => value,
         };
         let why = match self.types().kind(value.ty()) {
-            TyKind::Terminated { .. } => ": a terminated array has no length to view; make it a slice first, cstr(z)",
-            TyKind::Slice { .. } | TyKind::Many { .. } => "",
-            _ => ": view reads memory through a pointer or a slice",
+            TyKind::Terminated { .. } => ": a terminated array has no length to view; make it a slice first, cstr(z)".to_string(),
+            TyKind::Slice { of: held, .. } | TyKind::Many { to: held, .. } | TyKind::Pointer { to: held, .. } => {
+                self.may_be_function(*held).map_or(String::new(), |why| format!(": {why}"))
+            }
+            _ => ": view reads memory through a pointer or a slice".to_string(),
         };
         let at = self.ast.expr(of).span.start;
         self.error(at, format!("cannot view {shown} as {seen}{why}"));
@@ -262,6 +284,10 @@ impl<'a> Checker<'a> {
                 }
                 _ => self.type_given(*inner),
             },
+            // (`(*T)`, a type in parentheses)
+            ast::ExprKind::Tuple(args) if matches!(args.as_slice(), [ast::Arg { name: None, .. }]) => {
+                args[0].value.and_then(|only| self.type_given(only))
+            }
             ast::ExprKind::Tuple(args) if self.reads_as_type(e) => {
                 let mut fields = Vec::with_capacity(args.len());
                 for arg in args {
@@ -269,13 +295,9 @@ impl<'a> Checker<'a> {
                 }
                 Some(self.struct_of(&fields, written.span))
             }
-            ast::ExprKind::Call { callee, args } if !args.is_empty() => {
-                let applied = matches!(ast.expr(*callee).kind, ast::ExprKind::TypeName(_));
-                if !applied || !args.iter().all(|arg| arg.name.is_none() && arg.value.is_some_and(|value| self.reads_as_type(value))) {
-                    return None;
-                }
-                self.unsupported(written.span, "a generic type");
-                Some(TyId::ERROR)
+            ast::ExprKind::Call { .. } => {
+                let (name, args) = self.application(e)?;
+                Some(self.applied_type(name, &args, written.span))
             }
             _ => None,
         }

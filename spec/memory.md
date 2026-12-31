@@ -5468,6 +5468,60 @@ test "the turns of literals given no type" {
 }
 ```
 
+Of the literals that one holds the address of, those that take their type from it lie before it, in the order written, and one that has the type by itself has nothing to take: it waits for the end of the function, though the one that holds it brings it along. An array is laid out before what its elements hold the address of, so that lies in the order written, whatever takes its type.
+
+```ents
+export func one(x: u32) -> *(a: *(u32, u32), b: *u32) => &(a: &(5:u32, 7:u32), b: &6)
+export func two(x: u32) -> *[1]*(a: *(u32, u32), b: *u32) => &[&(a: &(5:u32, 7:u32), b: &6)]
+export func three(x: u32) -> *[2]*(a: *[1]u32, b: *u32) => &[&(a: &[x], b: &6), &(a: &[x], b: &8)]
+```
+
+```ents
+func one(x: u32) -> u32 { let v = [&(a: &(7:i16), b: &6), &(a: &5, b: &(8:u8))]  let w = &3  return 1 }
+func two(x: u32, c: bool) -> u32 { let v = if c { &(a: &(7:i16), b: &6) } else { &(a: &5, b: &(8:u8)) }  let w = &3  return 1 }
+func three(x: u32) -> u32 { let v: *[2]*(a: *i16, b: *u8) = &[&(a: &(7:i16), b: &6), &(a: &5, b: &8)]  let w = &3  return 1 }
+```
+
+A number with a type has the range of its value, and an array keeps it (`&[7:u32]` is a `*[1]u32#8`), so where the elements of a place are plain ones the array takes its type from it.
+
+```ents
+func one(x: u32) -> u32 { let v: (*[1]u32, *u32) = (&[7:u32], &6)  return 1 }
+func two(x: u32) -> u32 { let v: (*u32, *u32) = (&(7:u32), &6)  return 1 }
+func three(x: u32) -> u32 { let v = (&[7:u32], &6)  let w = &3  return 1 }
+func four(x: u32) -> u32 { let v: (*[1]i32, *u32) = (&[7:i32], &6)  return 1 }
+```
+
+A `data` with no type written is given the type it has by default as one that is declared is. What an array of it holds the address of lies in the order written. In a tuple with a number of no type in it each part takes its type in turn, a string as a slice too, and what takes none lies with the tuple. With no such number nothing in a tuple takes a type.
+
+```ents
+data one = [("a", &1), ("b", &2)]
+data two = [(&1, "c"), (&2, "de")]
+data three = [["f", "gh"], ["i", "j"]]
+data four = ("k", ["l", "mn"])
+data five = ("o", ["p", "qr"], 7)
+data six = (["s", "tu"], &3, 7)
+data seven = (&3, [&(1:u8), &2], "v", ["w", "xy"])
+data eight = (&(3:i32), [&(1:u8), &(2:u8)], "z", ["A", "BC"])
+data nine = ("D", [("E", 1:u8), ("FG", 2:u8)])
+data ten = ("H", &(["I", "JK"], "L"), ["M", "NO"], 1)
+
+func first(s: []u8) -> u8 => s[0] ?? 0
+export func at(i: u32) -> u8 {
+  return one[i & 1].0[0] + first(two[i & 1].1) + first(three[i & 1][0]) + first(four.1[i & 1]) + first(five.1[i & 1])
+    + first(six.0[i & 1]) + first(seven.3[i & 1]) + first(eight.3[i & 1]) + first(nine.1[i & 1].0) + first(ten.1.0[i & 1])
+}
+```
+
+A variable that writes no type gives a literal the type it has by default. One that has a type already takes nothing, and lies where the function ends.
+
+```ents
+func one() -> i32 { let b = &2  let c = &(3:i32)  let d: []i32 = &[4]  return b.* + c.* + d[0] }
+func two() -> i32 { let b = &[&2, &(3:i32)]  let d: []i32 = &[4]  return b[0].* + d[0] }
+func three(c: bool) -> i32 { let b = if c { &2 } else { &3 }  let d: []i32 = &[4]  return b.* + d[0] }
+
+test "each is what it is" { assert one() == 9 && two() == 6 && three(false) == 7 }
+```
+
 A `def` stands for its value as it is written, after `&` too: `&three` is `&3`, and a literal of defs is a literal of their values.
 
 ```ents
@@ -12139,6 +12193,10 @@ func f(x: u8, k: bool) -> ?*Node {
   let (p, n): (?*Node, u32) = (&(a: 1, next: &(a: x, next: none)), 1)
   return if n > 1 { p } else { t.0 }
 }
+func g(comptime T: type, n: *T) -> u32 => sizeof(T)
+func Box(comptime T: type) -> type => (a: T, next: ?*Box(T))
+func h(comptime T: type, n: Box(T)) -> u32 => sizeof(T)
+func i() -> u32 => g(Node, &(a: 1, next: none)) + h(u8, (a: 1, next: &(a: 1, next: none))) + h((a: 1:u16, next: &(a: 1, next: none)))
 func j(x: u8, k: bool) -> Many => if k { (n: &[(a: 1, next: none), (a: 2, next: &(a: 3, next: none))], m: [&(a: 4, next: none), &(a: 5, next: &(a: 6, next: none))], o: &[none, none]) } else { (n: &[], m: [none, none], o: &[none; 2]) }
 func l(x: u8, k: bool) -> [2]?*Node => if k { [&(a: 4, next: none), &(a: 5, next: &(a: 6, next: none))] } else { [&(a: x, next: &(a: 5, next: none)), none] }
 ```
@@ -12225,3 +12283,106 @@ test "each slice is there" {
 ```
 
 <!-- spec:end -->
+
+## An array among other parts that does not fit
+
+An array after `&` that is a part of a literal, or written as one for a place that points to it, is one part: where its elements agree on a type that the place does not take, that is one mistake, said once at the array. So is one that lies in a struct in place, at the element that does not fit.
+
+```ents
+func a(x: i32) -> *(*[2]u8, u8) => &(&[x, 1], 2)
+func b(x: i32) -> (*[2]u8, u8) => (&[x, 1], 2)
+func c(x: i32) -> *(u8, *[2]u8) => &(1, [x, 1])
+func d(x: i32) -> *(u8, [2]u8) => &(1, [1, x])
+func e(x: u64) -> *[2]*[1]u32 => &[&[x], &[1]]
+```
+
+```errors
+cannot assign i32 to u8
+cannot assign i32 to u8
+cannot assign i32 to u8
+cannot assign i32 to u8
+cannot assign u64 to u32
+```
+
+## Addresses in the branches of an if, for what is no address
+
+The branches agree first, on an address with the numbers of both, and that is what is refused, once, at the `if`.
+
+```ents
+func a(c: bool) -> u8 { let v: u8 = if c { &2 } else { &3 }  return v }
+func b(c: bool) -> u8 { let v: u8 = (if c { &2 } else { &(3:u8) })  return v }
+func d(x: u8, c: bool) -> u8 { let v: (u8, u8) = (if c { &(2, 3) } else { &(x, 4) }, 1)  return v.0 }
+```
+
+```errors
+cannot assign *int(2|3) to u8
+cannot assign *u8 to u8
+cannot assign *(u8, int(3|4)) to u8
+```
+
+## The address of a string among others
+
+`&"ab"` is the string where its bytes are wanted, and a cell that holds it where a pointer to a slice or to an address is, in an `if`, an array and a tuple as by itself.
+
+```ents
+func total(p: *[]u8) -> u32 => p.*.len
+func both(p: [2]*[]u8) -> u32 => p[0].*.len * 10 + p[1].*.len
+func pick(c: bool) -> u32 => total(if c { &"ab" } else { &"cde" })
+func part(c: bool) -> (*[]u8, u8) => if c { (&"abcd", 1) } else { (&"abcde", 2) }
+func held(c: bool) -> **[2]u8 => if c { &"ab" } else { &"cd" }
+func maybe(c: bool) -> u32 { if let p = (if c { &"ab" } else { none }):?*[]u8 { return p.*.len }  return 0 }
+test "cells" {
+  assert pick(true) == 2 && pick(false) == 3 && both([&"ab", &"cde"]) == 23
+  assert part(true).0.*.len == 4 && part(false).0.*.len == 5
+  assert held(false).*[1] == 'd' && maybe(true) == 2 && maybe(false) == 0
+}
+```
+
+The array that a literal is for a pointer to a slice lies right before the cell that holds the slice, in the order written.
+
+```ents
+func rows(p: []*[]u8) -> u32 => p.len
+func named(p: [](*[]u8, u8)) -> u32 => p.len
+func deep(p: []*[][]u8) -> u32 => p.len
+func total(p: *[]u8) -> u32 => p.*.len
+export func a() -> u32 => rows(&[&"ef", &[3, 1], &"gh", &[4, 5]]) + deep(&[&[&[3, 1]], &[&[4, 5], &[6]]])
+export func b(c: bool) -> u32 => rows(if c { &[&[3, 1], &[4, 5]] } else { &[&[6], &[7, 8]] }) + total(if c { &[1, 2] } else { &[3] })
+export func d() -> u32 => named(&[(&[3, 1], 1), (&[4, 5], 2)])
+```
+
+```ents
+func f(p: *[]u16) -> u32 => p.*.len
+func g(p: *[]mut u8) -> u32 => p.*.len
+func h(p: *[]u8) -> u32 => p.*.len
+func k(p: **[2]u8) -> u32 => p.*[0]
+func a(c: bool) -> u32 => f(if c { &"ab" } else { &[1, 2] })
+func b(c: bool) -> u32 => g(if c { &"ab" } else { &"cd" })
+func d(c: bool) -> u32 => h(if c { "ab" } else { &"cd" })
+func e(c: bool) -> u32 => k(if c { &"ab" } else { &"cde" })
+```
+
+```errors
+cannot assign a string literal to []u16
+a literal is constant, and a []mut u8 is writable
+a literal is constant, and a []mut u8 is writable
+cannot assign *[2]u8 to *[]u8
+cannot assign a string of 3 bytes to *[2]u8
+```
+
+## A number wanted where parentheses stand
+
+What is wrong with a value that is given to a number is said where it begins, its parentheses with it, and of an address or a struct inside them.
+
+```ents
+func a(x: u8) -> u8 { let v: u8 = (&[x, 1])  return v }
+func b(p: *u8) -> u8 { let v: u8 = (p)  return v }
+func c() -> u8 { let v: u8 = ("ab")  return v }
+func d(p: *u16) -> *u8 => (p)
+```
+
+```errors
+cannot assign *[2]u8 to u8
+cannot assign *u8 to u8
+cannot assign *[2]u8 to u8
+cannot assign *u16 to *u8
+```

@@ -520,6 +520,42 @@ u32 is a primitive type, which has no constructor: to convert a value write x to
 f64 is a primitive type, which has no constructor: to convert a value write x to f64
 ```
 
+The cast it names is the one that takes the argument, as the type the argument has by itself: `to` only where `as` does not.
+
+```ents
+type M = u32
+func a(x: u32, f: f32, b: bool, p: *u8) {
+  let c0 = u8(300)
+  let c1 = u8(1.5)
+  let c2 = f32(1)
+  let c3 = f32(x)
+  let c4 = u8(true)
+  let c5 = u64(x)
+  let c6 = u8(f)
+  let c7 = u32(p)
+  let c8 = u32(x, x)
+  let c9 = M(f)
+  let d0 = M(b)
+  let d1 = u8(nope)
+}
+```
+
+```errors
+u8 is a primitive type, which has no constructor: to convert a value write x as u8
+u8 is a primitive type, which has no constructor: to convert a value write x to u8
+f32 is a primitive type, which has no constructor: to convert a value write x to f32
+f32 is a primitive type, which has no constructor: to convert a value write x to f32
+u8 is a primitive type, which has no constructor: to convert a value write x as u8
+u64 is a primitive type, which has no constructor: to convert a value write x as u64
+u8 is a primitive type, which has no constructor: to convert a value write x to u8
+u32 is a primitive type, which has no constructor: to convert a value write x as u32
+u32 is a primitive type, which has no constructor: to convert a value write x as u32
+M is u32, which has no constructor: to convert a number write x to M
+M is u32, which has no constructor: to convert a number write x as M
+unknown identifier 'nope'
+u8 is a primitive type, which has no constructor: to convert a value write x as u8
+```
+
 Nor is a function named after a primitive type, which `u32(x)` would seem to call (#92).
 
 ```ents
@@ -1399,6 +1435,26 @@ func e(p: *Row) -> [*]i32 => (&p.cells) as [*]i32
 cannot take .ptr of [2]i32: a fixed array held by value has no address
 cannot take .ptr of [2]i32: a fixed array held by value has no address (where it lies in memory, (&p.cells).ptr is its address)
 cannot cast [2]i32 to [*]i32: take the array's address first, (&p.cells) as [*]i32
+```
+
+Its address is also what a number is made of, and where it is read through a pointer, that is the address:
+
+```ents
+type Row = (cells: [2]i32, n: i32)
+
+func a(p: *Row) -> u32 => p.cells as u32
+func b(p: *[2]u8) -> u32 => p.* as u32
+func c(p: *[2]u8) -> *u8 => p.* as *u8
+func d(p: *Row) -> f32 => p.cells as f32
+func e(x: i32) -> u32 => [x, 2] as u32
+```
+
+```errors
+cannot cast [2]i32 to u32: take the array's address first, (&p.cells) as u32
+cannot cast [2]u8 to u32: take the array's address first, (p) as u32
+cannot cast [2]u8 to *u8: take the array's address first, (p) as *u8
+cannot cast [2]i32 to f32
+cannot cast [2]i32 to u32
 ```
 
 An array literal indexed where it is written is its elements, held in registers: a constant index picks one, and any other is an error, as for a fixed array in a variable:
@@ -3512,6 +3568,41 @@ func apply(f: (u32) -> u32, x: f64) -> u32 => f(x)
 ```errors
 calling a function value is not supported yet
 argument 1: cannot assign f64 to u32
+```
+
+It is the same whatever names the type. The released compiler says of a type with a name that it is no function type (#948).
+
+```ents known-bug=#948
+type F = (u32) -> u32
+type Handler = (run: F, n: u32)
+func named(f: F, x: u32) -> u32 => f(x)
+func grouped(f: F, x: u32) -> u32 => (f)(x)
+func element(fs: *[2]F, x: u32) -> u32 => fs[0](x)
+func field(h: Handler, x: u32) -> u32 => h.run(x)
+```
+
+```errors
+calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
+calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
+calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
+calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
+```
+
+No operator takes a value of a function type: it is no number, and nothing compares two of them. The released compiler takes them as numbers (#948). A cast says what number one is.
+
+```ents known-bug=#948
+type F = (u32) -> u32
+func same(f: F, g: F) -> bool => f == g
+func before(f: F, g: F) -> bool => f < g
+func nothing(f: F) -> bool => f == 0
+func next(f: F) -> u32 => f + 1
+```
+
+```errors
+'==' cannot be applied to F and F
+'<' cannot be applied to F and F
+'==' cannot be applied to F and int(0)
+'+' cannot be applied to F and int(1)
 ```
 
 ## Types in parentheses

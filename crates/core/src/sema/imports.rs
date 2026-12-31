@@ -7,7 +7,7 @@
 //! what is wrong with it is said where it stands. One in a test has them all
 //! there, and is the test's own.
 
-use super::check::{Checker, FuncInfo, GlobalInfo, Symbol, Takes, TypeState};
+use super::check::{Checker, FuncInfo, GlobalInfo, Symbol, TypeState};
 use super::hir::{self, FuncId, GlobalId};
 use super::types::{TyId, TyKind};
 use crate::diag::Diagnostic;
@@ -189,19 +189,7 @@ impl<'a> Checker<'a> {
     }
 
     fn host_func(&mut self, name: String) {
-        self.funcs.push(FuncInfo {
-            name,
-            params: Vec::new(),
-            result: TyId::ERROR,
-            several: false,
-            captures: None,
-            writes: None,
-            kept: Default::default(),
-            home: 0,
-            inline: false,
-            takes: Takes::default(),
-            taken: None,
-        });
+        self.funcs.push(FuncInfo::new(name, Vec::new(), TyId::ERROR));
     }
 
     /// The types of what an import takes, and what is wrong with them.

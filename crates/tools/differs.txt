@@ -32,6 +32,7 @@ spec/scalars.md 312ec1f6c26b7710	the reference (4.1): a NaN that the compiler co
 spec/scalars.md ac3a099518fdbbf8	the reference (4.1): a NaN that the compiler computes is the canonical one, whatever its operands hold (#938)
 docs/encantis.md 3fdb933c62adb92e	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)
 docs/encantis.md 63f9661cb8ec2582	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)
+docs/encantis.md b15fc7fc7bb7dab2	a decision (docs/design/rust-compiler.md): a slice in an array that a literal gives has the length that its literal has, so an index below it is not checked
 spec/scalars.md 986e3efac651eff5	a decision (docs/design/rust-compiler.md): a rotation of a narrow integer is cut to its width only where the high bits are read
 spec/checks.md 8f1556b259fbd2db	a decision (docs/design/rust-compiler.md): of a slice in memory, and of a view, the part that nothing takes is not loaded or computed (#952)
 spec/checks.md ba607957ad3e74c5	a decision (docs/design/rust-compiler.md): of a slice in memory, and of a view, the part that nothing takes is not loaded or computed (#952)
@@ -62,3 +63,12 @@ spec/memory.md 7ff2e8c433f4160c	the reference (2.11, Assigning): a `u32` that is
 spec/memory.md 38757bb3348da923	the reference (2.11, Assigning): a `u32` that is given a `u8` is below 256, so no check is written where the program runs, and no mask (#964)
 lib/wasi.ents 35ea9d508240efb5	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
 spec/memory.md 92e9bf5325f215fa	a decision (docs/design/rust-compiler.md): what a variable is given of an array, another element of which is dropped, has no block around it
+spec/generics.md d69148b3dd2b436b	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+spec/generics.md 98877c673ec296ed	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+spec/generics.md 2a41f433613b8f47	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+spec/generics.md af9ffafb64c1f85c	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+docs/encantis.md d5ff9b4988300ad1	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+docs/encantis.md 666bc2b29cde88a7	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+docs/encantis.md 8bdd6e1d879ed6e3	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+examples/generics/slices.ents 684825a1a1521b21	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+examples/generics/sort.ents 4a7ec3c2d7ab2300	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)

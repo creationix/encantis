@@ -203,8 +203,12 @@ impl Answers<'_> {
             let same = ours[0]["range"]["start"] == theirs[0]["range"]["start"];
             let listed = theirs[0]["message"].as_str().is_some_and(|message| message.starts_with("Line "));
             let second = ours[0]["message"].as_str().is_some_and(|message| message.starts_with("mut goes before"));
+            // (`t.1  9`: the grammar's `digit+` skips what is blank)
+            let apart = theirs[0]["message"] == "invalid tuple index";
             let why = if second {
                 Some("a mut before no literal, which the released parser takes (#879)")
+            } else if apart {
+                Some("an index of a tuple with a space in it, which the released parser takes")
             } else {
                 (same && listed).then_some("the parser generator's list of what it expected")
             };

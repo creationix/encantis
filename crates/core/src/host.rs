@@ -155,9 +155,11 @@ impl Edge<'_> {
         }
         // (an address says that it is none, or that something lies there)
         let (null, outside) = match *types.held(ty) {
-            TyKind::Pointer { to, .. } => (Wrong::Null(at), Some(Wrong::PastEnd { address: at, bytes: types.size(to) })),
+            TyKind::Pointer { to, .. } => (Wrong::Null(at), Some(Wrong::PastEnd { address: at, bytes: types.size(to).number() })),
             TyKind::Many { .. } | TyKind::Terminated { .. } => (Wrong::Null(at), None),
-            TyKind::Slice { of, .. } => (Wrong::NullWithElements(at), Some(Wrong::ElementsPastEnd { address: at, each: types.size(of) })),
+            TyKind::Slice { of, .. } => {
+                (Wrong::NullWithElements(at), Some(Wrong::ElementsPastEnd { address: at, each: types.size(of).number() }))
+            }
             _ => return self.refuse(out, self.number(ty, at).into_iter().collect()),
         };
         if types.present(ty).is_none() {
@@ -204,7 +206,7 @@ impl Edge<'_> {
             return (bits < 32).then_some(Wrong::NotExtended { register: at, bits });
         }
         let all = u64::MAX >> (64 - bits);
-        let most = self.types.bound(ty).map_or(all, |bound| bound - 1);
+        let most = self.types.bound(ty).map_or(all, |bound| bound.number() - 1);
         let wide = bits > 32;
         let held = if wide { u64::MAX } else { u32::MAX.into() };
         (most < held).then_some(Wrong::Above { register: at, most, wide })

@@ -40,6 +40,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use super::check::{Checker, Named, Symbol};
+use super::count::Count;
 use super::flow::{Facts, Held, Value};
 use super::hints::Cause;
 use super::hir::{Builtin, LocalId, Place, Target};
@@ -972,7 +973,7 @@ impl<'c, 'a> Scan<'c, 'a> {
         let checker = self.checker;
         let name = match &checker.ast.expr(callee).kind {
             ExprKind::Ident(name) | ExprKind::TypeName(name) => name,
-            _ => return false,
+            _ => return checker.reads_as_type(callee),
         };
         let declares = |cx: &super::nested::FuncCx| cx.own.contains_key(&name.text);
         if self.declared.contains_key(name.text.as_str())
@@ -983,7 +984,7 @@ impl<'c, 'a> Scan<'c, 'a> {
             return false;
         }
         match checker.lookup_symbol(&name.text) {
-            Some(Symbol::Type(_) | Symbol::Variant(..)) => true,
+            Some(Symbol::Type(_) | Symbol::TypeFunc(_) | Symbol::Given | Symbol::Variant(..)) => true,
             Some(_) => false,
             None => Builtin::named(&name.text).is_some(),
         }
@@ -1389,13 +1390,13 @@ impl<'a> Checker<'a> {
 
     /// The most that a sum is known to be since the nested function
     /// started.
-    pub(super) fn most_at_start(&self, id: Value) -> Option<u64> {
+    pub(super) fn most_at_start(&self, id: Value) -> Option<Count> {
         self.known_at_start(id, Facts::most)
     }
 
     /// What was known of a sum where the nested function was declared, as
     /// a sum there of what its values started as.
-    pub(super) fn known_at_start(&self, id: Value, known: impl Fn(&Facts, Value) -> Option<u64>) -> Option<u64> {
+    pub(super) fn known_at_start(&self, id: Value, known: impl Fn(&Facts, Value) -> Option<Count>) -> Option<Count> {
         let (capturing, outer) = (self.capturing.as_ref()?, self.outer.last()?);
         let sum = self.sums.sum_of(id);
         let (values, constant) = sum.parts();
@@ -1522,7 +1523,7 @@ impl<'a> Checker<'a> {
                     Step::Element(at) => {
                         let each = types.count(*elem);
                         match at {
-                            Some(at) if counted && at < u64::from(*len) => first += (at * each) as u32,
+                            Some(at) if counted && len.known().is_some_and(|len| at < len) => first += (at * each) as u32,
                             _ => any = any.or(Some((first, types.count(ty) as u32))),
                         }
                         ty = *elem;

@@ -4,7 +4,7 @@
 //! thing it names, and a constant is its number. Nothing here is looked up
 //! by a source offset.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use num_bigint::BigInt;
 
@@ -86,7 +86,8 @@ impl Program {
 }
 
 impl Func {
-    fn refused(&self) -> Option<u32> {
+    /// Where the first value in it that is an error is.
+    pub fn refused(&self) -> Option<u32> {
         if self.result == TyId::ERROR {
             return Some(self.span.start);
         }
@@ -1152,6 +1153,23 @@ pub struct Taker {
     pub widen: Option<(TyId, TyId)>,
 }
 
+/// Of each function of a program, whether all that it calls is among them.
+/// An inline function that nothing takes in is not in the module, and may
+/// call an instance that is left out of it.
+pub fn calls_among(funcs: &[Func]) -> Vec<bool> {
+    let there: HashSet<FuncId> = funcs.iter().map(|func| func.id).collect();
+    let whole = |func: &Func| {
+        let mut whole = true;
+        each_expr(&func.body, &mut |e| {
+            if let ExprKind::Call(callee, _) = &e.kind {
+                whole &= there.contains(callee);
+            }
+        });
+        whole
+    };
+    funcs.iter().map(whole).collect()
+}
+
 /// Every expression of statements, those of the statements in them and of
 /// the blocks of an `if` that is a value too.
 pub fn each_expr<'e>(stmts: &'e [Stmt], visit: &mut dyn FnMut(&'e Expr)) {
@@ -1395,7 +1413,7 @@ pub fn literal_byte(types: &Types, value: &Expr) -> Option<u8> {
         ExprKind::Repeat(element, n, _) if *n > 0 => literal_byte(types, element),
         ExprKind::Convert(_, inner) if compound => literal_byte(types, inner),
         ExprKind::Const(c) => {
-            let size = types.size(ty);
+            let size = types.laid(ty);
             if size == 0 {
                 return None;
             }

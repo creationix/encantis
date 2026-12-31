@@ -19,6 +19,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::check::Checker;
+use super::count::Count;
 use super::expr::ungrouped_span;
 use super::flow::{Facts, Flow, Stand, Value};
 use super::hir::{Expr, ExprKind, GlobalId, LocalId, Ty};
@@ -78,7 +79,7 @@ impl Shown {
 /// A comparison of what is narrowed.
 struct Compared {
     /// What it said that the value is at most, or at least
-    number: u64,
+    number: Count,
     low: Shown,
     high: Shown,
     /// The last value made before its first side was read
@@ -107,7 +108,7 @@ struct PartWrite {
 
 /// The ranges that a `let` with no type gave the registers of its variable.
 struct Initial {
-    most: Vec<Option<u64>>,
+    most: Vec<Option<Count>>,
     writes: Vec<PartWrite>,
 }
 
@@ -163,7 +164,7 @@ pub struct Hints {
 
 impl Hints {
     /// A comparison said a fact, with the number it said of a value.
-    pub fn said(&mut self, fact: Fact, number: u64, low: Shown, high: Shown) {
+    pub fn said(&mut self, fact: Fact, number: Count, low: Shown, high: Shown) {
         self.compared.entry(fact).or_default().push(Compared { number, low, high, since: self.since });
     }
 
@@ -171,11 +172,11 @@ impl Hints {
     /// one before the write (a later one is of another variable, which
     /// holds the same value still) that said enough and is known where the
     /// error is, and of several the one that said most.
-    fn ended_by(&self, fact: Fact, write: Value, enough: impl Fn(u64) -> bool) -> Option<&Compared> {
+    fn ended_by(&self, fact: Fact, write: Value, enough: impl Fn(Count) -> bool) -> Option<&Compared> {
         let said = self.compared.get(&fact)?.iter().filter(|said| said.since < write && enough(said.number));
         match fact {
-            Fact::Most(_) => said.rev().min_by_key(|said| said.number),
-            Fact::Least(_) => said.rev().min_by_key(|said| std::cmp::Reverse(said.number)),
+            Fact::Most(_) => said.rev().min_by_key(|said| said.number.known()),
+            Fact::Least(_) => said.rev().min_by_key(|said| std::cmp::Reverse(said.number.known())),
             Fact::Order(_) | Fact::Filled(_) => said.last(),
         }
     }
@@ -207,7 +208,7 @@ impl Hints {
     }
 
     /// A `let` with no type gave its variable these ranges.
-    pub fn let_ranges(&mut self, local: LocalId, most: Vec<Option<u64>>) {
+    pub fn let_ranges(&mut self, local: LocalId, most: Vec<Option<Count>>) {
         if most.iter().any(Option::is_some) {
             self.initial.insert(local, Initial { most, writes: Vec::new() });
         }
@@ -379,7 +380,7 @@ impl<'a> Checker<'a> {
             }
             (Some(a), None) => {
                 let n = high.number?;
-                let below = |most: Option<u64>| most.is_some_and(|most| most < n || (!strict && most == n));
+                let below = |most: Option<Count>| most.is_some_and(|most| most.ordered(n, strict).may());
                 if below(facts.most(a)) {
                     return Some(Fact::Most(a));
                 }
@@ -387,7 +388,7 @@ impl<'a> Checker<'a> {
             }
             (None, Some(b)) => {
                 let (least, n) = (facts.least(b), low.number?);
-                (n < least || (!strict && n == least && least > 0)).then_some(Fact::Least(b))
+                (n.ordered(least, strict).may() && least.any().may()).then_some(Fact::Least(b))
             }
             (None, None) => None,
         }
@@ -503,11 +504,15 @@ impl<'a> Checker<'a> {
             let Some(fact) = self.said_of(&state.facts, &low, &high, strict) else { continue };
             let Some(&write) = writes.iter().min() else { continue };
             // (what is said by a comparison in a branch is not known after it)
-            let enough = |number: u64| match fact {
+            let less = u64::from(strict);
+            let enough = |number: Count| match fact {
                 Fact::Most(a) => {
-                    state.facts.most(a).is_some_and(|most| most <= number) && high.number.is_some_and(|n| number + u64::from(strict) <= n)
+                    state.facts.most(a).is_some_and(|most| most.at_most(number).may())
+                        && high.number.is_some_and(|n| number.plus(less).at_most(n).may())
                 }
-                Fact::Least(b) => state.facts.least(b) >= number && low.number.is_some_and(|n| n + u64::from(strict) <= number),
+                Fact::Least(b) => {
+                    number.at_most(state.facts.least(b)).may() && low.number.is_some_and(|n| n.plus(less).at_most(number).may())
+                }
                 Fact::Order(_) | Fact::Filled(_) => true,
             };
             let Some(&Compared { low: a, high: b, .. }) = self.hints.ended_by(fact, write, enough) else { continue };
@@ -667,13 +672,13 @@ impl<'a> Checker<'a> {
         match low {
             Compares::Value(low) => {
                 if let Some(id) = low.id {
-                    flow.facts.at_most(id, most.saturating_sub(less));
+                    flow.facts.at_most(id, most.less(less));
                 }
             }
             Compares::Place(stand, _) => {
-                flow.facts.compared_at_most(*stand, most.saturating_sub(less));
+                flow.facts.compared_at_most(*stand, most.less(less));
                 // (nothing is below 0)
-                if most >= less {
+                if Count::Known(less).at_most(most).may() {
                     self.place_bounded(shown.0);
                 }
             }
@@ -754,7 +759,7 @@ impl<'a> Checker<'a> {
     /// Why a comparison before it did not make a value one below `needed`:
     /// it is a place that no comparison narrows. Empty where there was no
     /// such comparison, or the place may have been written since.
-    fn compared_hint(&mut self, value: &Expr, needed: u64) -> String {
+    fn compared_hint(&mut self, value: &Expr, needed: Count) -> String {
         let Ty::Is(ty) = value.ty else { return String::new() };
         let Some((bits, signed)) = self.types().int(ty) else { return String::new() };
         let text = self.place_text(value.span);
@@ -773,7 +778,7 @@ impl<'a> Checker<'a> {
         } else {
             None
         };
-        if !said.is_some_and(|most| most < needed) {
+        if !said.is_some_and(|most| most.below(needed).may()) {
             return String::new();
         }
         let named = is_path(&text) && !text.contains('.');
@@ -802,7 +807,7 @@ impl<'a> Checker<'a> {
     /// What a comparison said that a value read from memory is at most, or
     /// what was read there before the calls since: that a call could change
     /// it is what the error says.
-    fn most_read(&self, read: Value, most: impl Fn(&Facts, Value) -> Option<u64>) -> Option<u64> {
+    fn most_read(&self, read: Value, most: impl Fn(&Facts, Value) -> Option<Count>) -> Option<Count> {
         let facts = &self.state.as_ref()?.facts;
         if let Some(most) = most(facts, read) {
             return Some(most);
@@ -916,9 +921,9 @@ impl<'a> Checker<'a> {
     }
 
     /// A place whose value had the range, and whose type was not written.
-    fn place_hint(&mut self, value: &Expr, needed: u64) -> String {
+    fn place_hint(&mut self, value: &Expr, needed: Count) -> String {
         let Some((local, part)) = self.ranged_part(value) else { return String::new() };
-        if !self.types().bound(part).is_some_and(|bound| bound <= needed) {
+        if !self.types().bound(part).is_some_and(|bound| bound.at_most(needed).may()) {
             return String::new();
         }
         let ranged = self.hints.ranged[&local];
@@ -933,7 +938,7 @@ impl<'a> Checker<'a> {
 
     /// Why a value isn't known to be below `needed`, where the source
     /// nearly says it is, and what to write instead.
-    pub(super) fn range_hint(&mut self, value: &Expr, needed: u64) -> String {
+    pub(super) fn range_hint(&mut self, value: &Expr, needed: Count) -> String {
         let compared = self.compared_hint(value, needed);
         if compared.is_empty() {
             self.place_hint(value, needed)
@@ -948,19 +953,19 @@ impl<'a> Checker<'a> {
     /// not have had: where the value is a variable that its `let` gave
     /// such a range, what ended the range is said once every write of the
     /// variable is known.
-    pub(super) fn range_ended(&mut self, value: &Expr, needed: u64) {
+    pub(super) fn range_ended(&mut self, value: &Expr, needed: Count) {
         let Some((local, register)) = self.register_read(value) else { return };
         let Some(initial) = self.hints.initial.get(&local) else { return };
         let Some(Some(most)) = initial.most.get(register as usize) else { return };
         let Some(error) = self.diagnostics.len().checked_sub(1) else { return };
-        if *most < needed {
+        if most.below(needed).may() {
             let said = self.diagnostics[error].message.len();
             self.hints.pending.push(Pending { error, said, local, register, text: value.span });
         }
     }
 
     /// The type of a variable with one of its registers given a range.
-    fn with_range(&mut self, ty: TyId, register: u32, bound: u64) -> Option<TyId> {
+    fn with_range(&mut self, ty: TyId, register: u32, bound: Count) -> Option<TyId> {
         match self.types().kind(ty).clone() {
             TyKind::Tuple(mut fields) => {
                 let index = (0..fields.len()).find(|&i| {
@@ -978,7 +983,8 @@ impl<'a> Checker<'a> {
             }
             _ => {
                 self.width(ty)?;
-                Some(self.below(ty, Some(u128::from(bound))))
+                let base = self.types().base(ty);
+                Some(self.program.types.ranged(base, bound))
             }
         }
     }
@@ -1010,14 +1016,14 @@ impl<'a> Checker<'a> {
         have.len() == want.len()
             && have.iter().zip(&want).all(|(have, want)| match (have, want) {
                 (_, None) => true,
-                (Some(have), Some(want)) => have <= want,
+                (Some(have), Some(want)) => have.at_most(*want).may(),
                 (None, Some(_)) => false,
             })
     }
 
     /// The most each register of a value of a type can be, where its type
     /// says so.
-    fn register_mosts(&self, ty: TyId, out: &mut Vec<Option<u64>>) {
+    fn register_mosts(&self, ty: TyId, out: &mut Vec<Option<Count>>) {
         match self.types().kind(ty) {
             TyKind::Tuple(fields) => {
                 for field in fields {
@@ -1025,7 +1031,7 @@ impl<'a> Checker<'a> {
                 }
             }
             TyKind::Array { len, elem } => {
-                for _ in 0..*len {
+                for _ in 0..len.laid() {
                     self.register_mosts(*elem, out);
                 }
             }
@@ -1052,7 +1058,7 @@ impl<'a> Checker<'a> {
             let writes: Vec<(u32, u32, Span, Option<TyId>)> = initial.writes.iter().map(|w| (w.first, w.count, w.text, w.ty)).collect();
             let declared = self.locals[local.0 as usize].ty;
             let name = self.locals[local.0 as usize].name.clone();
-            let Some(ranged) = self.with_range(declared, register, most + 1) else { continue };
+            let Some(ranged) = self.with_range(declared, register, most.plus(1u64)) else { continue };
             let fits = writes.iter().all(|&(first, count, _, ty)| {
                 let part = self.registers_type(ranged, first, count);
                 matches!((part, ty), (Some(part), Some(ty)) if self.fits_registers(ty, part))
@@ -1104,7 +1110,8 @@ impl<'a> Checker<'a> {
     /// value from above only, so the subtraction drops it, and the
     /// constant part written first keeps it.
     pub(super) fn constant_first_hint(&mut self, value: &Expr, want: TyId) -> Option<String> {
-        let limit = self.most_of_type(want).or_else(|| self.width(want).map(|width| (width - 1) as u64))?;
+        // (the numbers it works out are known ones)
+        let limit = self.most_of_type(want).map_or_else(|| self.width(want).map(|width| (width - 1) as u64), Count::known)?;
         let ExprKind::Binary(ast::BinOp::Sub, sum, taken) = &value.kind else { return None };
         let k2 = self.side_number(taken)?;
         let ExprKind::Binary(ast::BinOp::Add, a, b) = &sum.kind else { return None };
@@ -1113,8 +1120,8 @@ impl<'a> Checker<'a> {
             let Ty::Is(ty) = operand.ty else { continue };
             // (the range of the other operand: its type's, or what is
             // known of the value it reads)
-            let known = self.side(operand).and_then(|side| self.most(&side)).map(|most| most + 1);
-            let Some(bound) = self.types().bound(ty).into_iter().chain(known).min() else { continue };
+            let known = self.side(operand).and_then(|side| self.most(&side)).map(|most| most.plus(1u64));
+            let Some(bound) = Count::least(self.types().bound(ty).into_iter().chain(known)).and_then(Count::known) else { continue };
             if u128::from(bound) >= self.width(ty).unwrap_or(0) {
                 continue;
             }

@@ -9910,7 +9910,7 @@ func f37() -> u32 { let v = &[nothing()]  return v.len }
 func f38() -> u32 { let v = &nothing()  return 1 }
 func f39() -> u32 { let v = [nothing(); 2]  return v.len }
 func f40() -> u32 { let v = &(nothing(), nothing())  return 1 }
---- leaves-as-a-tuple on purpose: `()` is the tuple of no fields, also as the value of what always leaves
+--- leaves-as-a-tuple
 type P = (a: u32, b: u64)
 func f4(x: u32) -> u32 { let v: [2]P = [(if x == 0 { return 1 } else { return 0 }), (1, 2)]  return v[0].a }
 func f33(x: u32) -> u32 { let (a, b) = (if x == 0 { return 1 } else { return 0 })  return a }
@@ -10326,9 +10326,9 @@ export func f(c: bool, k: u32) -> f64 {
   let v: *[2](f64, u64) = &[(0.1:f32, k), (if c { 0.1 } else { 0.3 }, if c { 3 } else { 5 })]
   return v[1].0
 }
---- literal-order-1
+--- literal-order-1: the strings of a set of literals lie in the order written, before the cells that hold them
 func f() -> u32 { let d = [&("a", 3), &("bc", 4)]  return 1 }
---- literal-order-2 on purpose: the strings of a data's value lie in the order written
+--- literal-order-2: the strings of a data's value lie in the order written
 data d = ("ab", (["x", &[4, 5]], 7))
 --- literal-typed-string on purpose: a type written on a string among bytes changes nothing
 func f() -> u32 { let s: []u8 = &["ab":[]u8, "q"]  return s.len }
@@ -10365,7 +10365,7 @@ global a: [*]u8 = "abc"
 global b: *[2]u8 = "de"
 data c = "fg"
 func f() -> *[1]u8 => "h"
---- many-pointer-order-2 on purpose: the literals of a function lie in the order written, also one for a many-pointer (#943)
+--- many-pointer-order-2: the literals of a function lie in the order written, also one for a many-pointer (#943)
 func f() -> u32 { let y: [*]u32 = &[9]  let x: *[2]u8 = "de"  return (x as u32) - (y as u32) }
 --- order-of-a-branch on purpose: what is wrong with a branch is said where it stands among the errors, not at the end of the function
 type E = extern (a: u8, b: u16)

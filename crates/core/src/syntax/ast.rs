@@ -626,4 +626,9 @@ impl BinOp {
     pub fn is_comparison(self) -> bool {
         matches!(self, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
     }
+
+    /// Whether what it gives is a bool, whatever it is of.
+    pub fn is_test(self) -> bool {
+        self.is_comparison() || matches!(self, BinOp::And | BinOp::Or)
+    }
 }

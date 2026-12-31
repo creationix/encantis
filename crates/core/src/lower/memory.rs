@@ -394,7 +394,7 @@ impl FuncLower<'_> {
         let types = &self.program.types;
         match types.held(ty) {
             TyKind::Slice { .. } => 2,
-            TyKind::Array { len, elem } => most.min(self.parts_up_to(*elem, most).saturating_mul(*len as u64)),
+            TyKind::Array { len, elem } => most.min(self.parts_up_to(*elem, most).saturating_mul(len.number())),
             TyKind::Tuple(fields) => {
                 let mut n = 0u64;
                 for field in fields {
@@ -434,7 +434,7 @@ impl FuncLower<'_> {
     /// compiler's own with the first load.
     #[inline(never)]
     pub(super) fn load(&mut self, ty: TyId, ptr: Instr, offset: u32) -> Vec<Instr> {
-        if self.program.types.holds_enum(ty) && self.program.types.size(ty) > 0 {
+        if self.program.types.holds_enum(ty) && self.program.types.size(ty).number() > 0 {
             return self.load_holding(ty, ptr, offset);
         }
         let accesses = self.accesses(ty);
@@ -789,7 +789,7 @@ impl FuncLower<'_> {
     /// The size of the elements of an array that a zero ends.
     pub(super) fn ends_at(&self, ty: TyId) -> u32 {
         match self.program.types.kind(ty) {
-            TyKind::Terminated { elem } => self.program.types.size(*elem) as u32,
+            TyKind::Terminated { elem } => self.program.types.size(*elem).number() as u32,
             _ => unreachable!("a scan is of an array that a zero ends"),
         }
     }
@@ -839,11 +839,11 @@ impl FuncLower<'_> {
         let Stmt::Each { var, index, of, of_continues, elem, address, body, breaks, at: named, body_at: at, .. } = stmt else { return };
         let (var, index, elem, address, breaks, named, at) = (*var, *index, *elem, *address, *breaks, *named, *at);
         let types = &self.program.types;
-        let stride = types.size(elem) as u32;
+        let stride = types.size(elem).number() as u32;
         let (slice, terminated, len) = match types.kind(of.ty()) {
             TyKind::Slice { .. } => (true, false, None),
             TyKind::Terminated { .. } => (false, true, None),
-            _ => (false, false, types.pointed_len(of.ty())),
+            _ => (false, false, types.pointed_len(of.ty()).map(|len| len.number() as u32)),
         };
         let value: Vec<u32> = var.map_or(Vec::new(), |var| self.locals[var.0 as usize].clone());
         let counter = index.map(|index| self.locals[index.0 as usize][0]);
@@ -1181,7 +1181,7 @@ impl FuncLower<'_> {
     /// (reference 11.4). `base` gives the address where it is asked for.
     pub(super) fn store_value(&mut self, ty: TyId, base: impl FnOnce(&mut Self) -> Instr, offset: u32, value: &Expr, out: &mut Vec<Instr>) {
         let types = &self.program.types;
-        let size = types.size(ty);
+        let size = types.size(ty).number();
         // A number that `to` cut from 64 bits is stored from there
         if let (ExprKind::Convert(Conversion::Convert, inner), Some((bits, _))) = (&value.kind, types.int(ty)) {
             let from_wide = types.int(inner.ty()).is_some_and(|(from, _)| from == 64);
@@ -1261,7 +1261,7 @@ impl FuncLower<'_> {
     /// another: by loads and stores as wide as they can be, or by one
     /// `memory.copy`, where it has more parts than are moved so.
     pub(super) fn copy_bytes(&mut self, ty: TyId, to: (Instr, u32), from: (Instr, u32), out: &mut Vec<Instr>) {
-        let size = self.program.types.size(ty);
+        let size = self.program.types.size(ty).number();
         if self.parts_up_to(ty, MOST_MOVED + 1) > MOST_MOVED && wide_count(size) > 1 {
             out.push(Instr::Bulk(BulkOp::Copy, vec![address_of(to.0, to.1), address_of(from.0, from.1), Instr::I32Const(size as i32)]));
             return;
@@ -1273,7 +1273,7 @@ impl FuncLower<'_> {
 
     /// The registers of a value of a type written to its place.
     pub(super) fn store_registers(&mut self, ty: TyId, to: Instr, values: Vec<Instr>, out: &mut Vec<Instr>) {
-        if self.program.types.holds_enum(ty) && self.program.types.size(ty) > 0 {
+        if self.program.types.holds_enum(ty) && self.program.types.size(ty).number() > 0 {
             return self.store_computed(ty, (to, 0), values, out);
         }
         let accesses = self.accesses(ty);
