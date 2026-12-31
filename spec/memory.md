@@ -10034,6 +10034,29 @@ test "what is written is one's own" {
 }
 ```
 
+The data and the globals of a module lie in the order they are written (9.0), whatever address each of them is: also a many-pointer, of rows or of numbers.
+
+```ents
+data a: [*][2]i32 = [[10, 11], [12, 13]]
+data b: *[2]i32 = [1, 2]
+test "rows" { assert (a as u32) < (b as u32) && a[1][0] == 12 && b[1] == 2 }
+```
+
+```ents known-bug=#943
+data a: [*]i32 = [10, 11, 12, 13]
+data b: *[2]i32 = [1, 2]
+global c: [*]u8 = "abc"
+data d: [*]mut u16 = mut [5, 6]
+global e: *[2]u8 = "de"
+data f: [*]u8 = "fgh"
+data g = [7:i32]
+test "numbers and strings" {
+  assert (a as u32) < (b as u32) && (b as u32) < (c as u32) && (c as u32) < (d as u32)
+  assert (d as u32) < (e as u32) && (e as u32) < (f as u32) && (f as u32) < (g as u32)
+  assert a[3] == 13 && c[1] == 'b' && d[1] == 6 && f[2] == 'h'
+}
+```
+
 An address in data is moved both ways, and a struct's fields lie in the order of its type, however the literal gives them.
 
 ```ents

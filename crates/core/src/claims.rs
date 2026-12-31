@@ -40,8 +40,8 @@ use std::collections::HashMap;
 use num_traits::ToPrimitive;
 
 use crate::sema::consts::Const;
+use crate::sema::hir::{calls_among, Conversion, Func, Taker, When};
 use crate::sema::hir::{Blame, Block, Builtin, Bulk, Claim, Expr, ExprKind, LocalId, Place, Program, Stmt, Target, Test, Ty, Within};
-use crate::sema::hir::{Conversion, Func, Taker, When};
 use crate::sema::types::{Field, Fields, TyId, TyKind, Types, ValType};
 
 /// The least and the most a value of a scalar type is: none for what is
@@ -144,7 +144,8 @@ pub fn claim(program: &mut Program) {
     let globals = program.globals.iter().map(|global| (global.ty, global.export.is_some())).collect();
     let mut claims =
         Claims { types: &mut program.types, signatures, globals, locals: Vec::new(), result: TyId::UNIT, asked: HashMap::new() };
-    for func in &mut funcs {
+    let whole = calls_among(&funcs);
+    for (func, _) in funcs.iter_mut().zip(whole).filter(|(_, whole)| *whole) {
         claims.func(func);
     }
     program.funcs = funcs;

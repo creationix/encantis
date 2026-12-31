@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use encantis_core::diag::Severity;
-use encantis_core::sema::hir::{each_expr, Blame, ExprKind, Program, Stmt, Ty};
+use encantis_core::sema::hir::{calls_among, each_expr, Blame, ExprKind, Program, Stmt, Ty};
 use encantis_core::sema::types::{TyId, TyKind, Types};
 use encantis_core::span::LineIndex;
 use encantis_core::wasm::{emit::emit, ExportKind, Fault, Module, ValType};
@@ -87,8 +87,9 @@ fn try_functions(source: &str, index: &LineIndex, proofs: &mut Proofs) -> Result
     let mut program = checked();
     let half = half_assigned(&program);
     let mut funcs = Vec::new();
+    let whole = calls_among(&program.funcs);
     for (i, func) in program.funcs.iter_mut().enumerate() {
-        let of_module = func.test.is_none() && !func.of_test && func.nested_in.is_none();
+        let of_module = func.test.is_none() && !func.of_test && func.nested_in.is_none() && whole[i];
         let made: Option<Vec<Made>> = func.locals[..func.params]
             .iter()
             .map(|param| made_for(&program.types, param.ty))

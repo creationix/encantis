@@ -460,12 +460,15 @@ impl<'a> Checker<'a> {
             self.error(span.start, message);
             return Expr::error(span);
         }
-        // A number is known where it is the same for every type it is cast to
+        // A number is known where it is the same for every type it is cast
+        // from and to
         let known = self.constant_value(&value).filter(|number| !matches!(number, Const::Bool(_)));
-        let number = known.zip(of_to.flatten()).and_then(|(number, targets)| {
-            let mut all = targets.iter().map(|&target| {
-                let conversion = cast_rule(self.types(), from, target, target, how, "").ok().flatten()?;
-                self.convert_const(conversion, &number, from, target)
+        let each = |ty: TyId, numbers: Option<Option<&'static [TyId]>>| numbers.flatten().map_or(vec![ty], <[TyId]>::to_vec);
+        let number = known.and_then(|number| {
+            let pairs = each(from, of_from).into_iter().flat_map(|a| each(to, of_to).into_iter().map(move |b| (a, b)));
+            let mut all = pairs.map(|(a, b)| {
+                let conversion = cast_rule(self.types(), a, b, b, how, "").ok().flatten()?;
+                self.convert_const(conversion, &number, a, b)
             });
             let first = all.next()??;
             all.all(|other| other.as_ref() == Some(&first)).then_some(first)

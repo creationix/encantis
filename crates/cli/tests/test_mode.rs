@@ -195,6 +195,7 @@ fn what_is_proven_here_alone_runs_right() {
     let source = concat!(
         "data buf = mut [1:u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]\n",
         "data one = mut [9:u8]\n",
+        "data wide = mut [0:u8; 256]\n",
         "data cell = mut (at: 3:u32)\n",
         "func cast(x: u32) -> u8 {\n",
         "  let j = x as u32#12\n",
@@ -265,6 +266,15 @@ fn what_is_proven_here_alone_runs_right() {
         "  q.at = 40\n",
         "  return buf[y]\n",
         "}\n",
+        "func signed(b: u8, c: u8, k: bool) -> u8 {\n",
+        "  let i: i32 = b\n",
+        "  let t = (i, 1)\n",
+        "  if k { i = c }\n",
+        "  b = 0\n",
+        "  c = 0\n",
+        "  return wide[i] + wide[t.0]\n",
+        "}\n",
+        "func narrower(b: u8) -> u8 => wide[b as i16] + wide[b as u16]\n",
         "type P = (a: u32, b: u32)\n",
         "func taken(x: u32) -> u8 {\n",
         "  let p = P(x & 3, x)\n",
@@ -491,6 +501,11 @@ fn what_is_proven_here_alone_runs_right() {
         "  assert whole(q) == 4 && whole(far) == 0 && before(q, 2) == 4 + 99 && before(far, 0) == 0\n",
         "  assert inner(both_of, three) == 14\n",
         "}\n",
+        "test \"a signed number of a width that is known\" {\n",
+        "  wide[200] = 7\n",
+        "  wide[30] = 5\n",
+        "  assert signed(200, 30, true) == 12 && signed(200, 30, false) == 14 && narrower(200) == 14\n",
+        "}\n",
     );
     let said = run(source);
     // (and so with each proof tested where it runs)
@@ -533,8 +548,9 @@ fn what_is_proven_here_alone_runs_right() {
             "  pass: a way out that stays in the value",
             "  pass: a way out from inside a value",
             "  pass: a value read whole",
+            "  pass: a signed number of a width that is known",
             "",
-            "35 passed, 0 failed",
+            "36 passed, 0 failed",
         ]
     );
 }

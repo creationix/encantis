@@ -145,7 +145,12 @@ fn run() {
             let mut passing = Vec::new();
             for case in &cases {
                 let outcome = run_case(case);
-                let counts = by_file.entry(case.file.as_str()).or_default();
+                // (the programs of a folder are one line)
+                let line = match case.file.split_once('/') {
+                    Some((folder, name)) if name.ends_with(".ents") => folder,
+                    _ => case.file.as_str(),
+                };
+                let counts = by_file.entry(line).or_default();
                 match &outcome {
                     Outcome::Pass => {
                         counts[0] += 1;

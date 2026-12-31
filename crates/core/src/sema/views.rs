@@ -129,6 +129,26 @@ impl<'a> Checker<'a> {
             return Expr::error(span);
         };
         let view = &name.text;
+        // (`view(u32, ids)` names the type that brands are read as, as `as`
+        // does: reference 2.13)
+        let types = self.types();
+        let held = match *types.kind(value.ty()) {
+            TyKind::Slice { of: held, .. } | TyKind::Many { to: held, .. } | TyKind::Terminated { elem: held } => Some(held),
+            TyKind::Pointer { to, .. } => match *types.kind(to) {
+                TyKind::Array { elem, .. } => Some(elem),
+                _ => Some(to),
+            },
+            _ => None,
+        };
+        if let Some(held) = held.filter(|&held| types.holds_brand(held)) {
+            let (shown, held) = (self.show(value.ty()), self.show(held));
+            let text = self.ast.expr(self.ungrouped(of)).span.text(self.source);
+            self.error(
+                span.start,
+                format!(".{view} of {shown} is no view: it reads {held} as numbers, naming neither; view({view}, {text}) names them"),
+            );
+            return Expr::error(span);
+        }
         if !self.viewable(to) {
             self.error(
                 span.start,

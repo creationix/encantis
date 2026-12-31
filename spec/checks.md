@@ -520,6 +520,42 @@ u32 is a primitive type, which has no constructor: to convert a value write x to
 f64 is a primitive type, which has no constructor: to convert a value write x to f64
 ```
 
+The cast it names is the one that takes the argument, as the type the argument has by itself: `to` only where `as` does not.
+
+```ents
+type M = u32
+func a(x: u32, f: f32, b: bool, p: *u8) {
+  let c0 = u8(300)
+  let c1 = u8(1.5)
+  let c2 = f32(1)
+  let c3 = f32(x)
+  let c4 = u8(true)
+  let c5 = u64(x)
+  let c6 = u8(f)
+  let c7 = u32(p)
+  let c8 = u32(x, x)
+  let c9 = M(f)
+  let d0 = M(b)
+  let d1 = u8(nope)
+}
+```
+
+```errors
+u8 is a primitive type, which has no constructor: to convert a value write x as u8
+u8 is a primitive type, which has no constructor: to convert a value write x to u8
+f32 is a primitive type, which has no constructor: to convert a value write x to f32
+f32 is a primitive type, which has no constructor: to convert a value write x to f32
+u8 is a primitive type, which has no constructor: to convert a value write x as u8
+u64 is a primitive type, which has no constructor: to convert a value write x as u64
+u8 is a primitive type, which has no constructor: to convert a value write x to u8
+u32 is a primitive type, which has no constructor: to convert a value write x as u32
+u32 is a primitive type, which has no constructor: to convert a value write x as u32
+M is u32, which has no constructor: to convert a number write x to M
+M is u32, which has no constructor: to convert a number write x as M
+unknown identifier 'nope'
+u8 is a primitive type, which has no constructor: to convert a value write x as u8
+```
+
 Nor is a function named after a primitive type, which `u32(x)` would seem to call (#92).
 
 ```ents

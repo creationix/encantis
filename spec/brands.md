@@ -1275,6 +1275,46 @@ cannot cast (k: u32, v: u32) to Id
 cannot cast (u32, u32) to (u32#4, u32)
 ```
 
+## A view names its type
+
+`view(T, p)` names what memory is read as, as `as` names a type, so it reads bytes as a brand and a brand as numbers. `p.u32` of brands would read them as numbers and name neither, and is refused, also where the brand is a part of what lies there.
+
+```ents
+type Id = brand u32
+type Name = brand []u8
+type Cell = brand *u32
+func ids(bytes: []u8) -> []Id => view(Id, bytes)
+func number(p: *Id) -> u32 => view(u32, p)[0]
+func bytes(p: *[4]Id) -> *[16]u8 => view(u8, p)
+func pairs(s: Name) -> []u16 => s.u16
+func byte(c: Cell) -> u8 => c.u8[1]
+```
+
+```ents
+type Id = brand u32
+type Row = (id: Id, n: u32)
+type Pt = brand (x: u32, y: u32)
+func a(p: *Id) -> u8 => p.u8[0]
+func b(p: *[4]Id) -> u32 => p.u32[1]
+func c(p: [*]Id) -> u8 => p.u8[0]
+func d(s: []Row) -> u32 => s.u8.len
+func e(p: *Pt) -> u32 => p.u32[0]
+func f(s: [][2]Id) -> u32 => (s).u32.len
+func g(p: *[!]Id) -> u32 => p.u8.len
+func h(s: []Id) -> bool => s.bool.len == 0
+```
+
+```errors
+.u8 of *Id is no view: it reads Id as numbers, naming neither; view(u8, p) names them
+.u32 of *[4]Id is no view: it reads Id as numbers, naming neither; view(u32, p) names them
+.u8 of [*]Id is no view: it reads Id as numbers, naming neither; view(u8, p) names them
+.u8 of []Row is no view: it reads Row as numbers, naming neither; view(u8, s) names them
+.u32 of *Pt is no view: it reads Pt as numbers, naming neither; view(u32, p) names them
+.u32 of [][2]Id is no view: it reads [2]Id as numbers, naming neither; view(u32, s) names them
+.u8 of *[!]Id is no view: it reads Id as numbers, naming neither; view(u8, p) names them
+.bool of []Id is no view: it reads Id as numbers, naming neither; view(bool, s) names them
+```
+
 ## A name for a number has no constructor
 
 `Count(n)` is no cast, for a name and for a brand: a conversion is written `as` or `to`, and the message says which one takes the argument.
@@ -2859,3 +2899,116 @@ test "a tree in a table" {
 ```
 
 <!-- spec:end -->
+
+## A brand that a generic type makes
+
+It is one brand for each list of arguments, as each of them is the type that it is: a field's name, or another name for a type that names itself, makes no other brand.
+
+```ents
+func Ix(comptime T: type) -> type => brand u32#4
+type Pair = (a: u8, b: u8)
+type Node = (next: ?*Node, v: u32)
+type Link = (next: ?*Link, v: u32)
+type I = Ix(Node)
+type J = Ix(Link)
+func named(i: Ix(Pair)) -> Ix((a: u8, b: u8)) => i
+func round(i: I) -> J => i
+func deeper(i: Ix(Ix(*Node))) -> Ix(Ix(*Link)) => i
+func at(t: *[I]u8, j: J) -> u8 => t[j]
+func table(t: *mut [I]u8) -> *mut [J]u8 => t
+test "one brand" { assert named(3 as Ix(Pair)) as u32 == 3 }
+```
+
+A number it is given tells it apart too, as the number that it is: one below 0 is no other's, and nor is the most that a type holds.
+
+```ents
+func Ix(comptime n: i32) -> type => brand u32
+func Wide(comptime n: u64) -> type => brand u32
+type A = Ix(-4)
+func again(x: Ix(2 - 6)) -> A => x
+func other(x: A) -> Ix(4) => x
+func near(x: Ix(-5)) -> A => x
+func most(x: Wide(18446744073709551615)) -> Wide(0) => x
+func next(x: Wide(18446744073709551615)) -> Wide(18446744073709551614) => x
+```
+
+```errors
+cannot assign A to Ix(4)
+cannot assign Ix(-5) to A
+cannot assign Wide(18446744073709551615) to Wide(0)
+cannot assign Wide(18446744073709551615) to Wide(18446744073709551614)
+```
+
+A type may have a brand of itself, in a field or behind an address. It is the same brand there as it is outside.
+
+```ents known-bug=#971
+func Ix(comptime T: type) -> type => brand u32
+type Own = (i: Ix(Own), v: u32)
+func at(o: Own) -> Ix(Own) => o.i
+func same(o: Own, i: Ix(Own)) -> bool => o.i == i
+func put(i: Ix(Own)) -> Own => (i: i, v: 1)
+test "one brand" {
+  let o: Own = (i: 4 as Ix(Own), v: 1)
+  assert at(o) == 4 as Ix(Own)
+  assert same(o, 4 as Ix(Own))
+  assert !same(put(5 as Ix(Own)), o.i)
+}
+```
+
+```ents known-bug=#971
+func Id(comptime T: type) -> type => brand T
+type Own = (i: ?*Id(Own), v: u32)
+func at(o: *Own) -> ?*Id(Own) => o.i
+test "one brand" { assert at(&(i: none, v: 1)) == none }
+```
+
+A type of other fields, and a brand of the same number that another type is given to, is another.
+
+```ents
+func Ix(comptime T: type) -> type => brand u32#4
+type Node = (next: ?*Node, v: u32)
+type Wide = (next: ?*Wide, v: u64)
+func round(i: Ix(Node)) -> Ix(Wide) => i
+func deeper(i: Ix(Ix(Node))) -> Ix(Ix(Wide)) => i
+```
+
+```errors
+cannot assign Ix(Node) to Ix(Wide)
+cannot assign Ix(Ix(Node)) to Ix(Ix(Wide))
+```
+
+A type made with functions is a type for each of them (reference 8.5), and so is a brand that is given it. The plain struct is of none, and gives a brand of its own.
+
+```ents
+func one(x: u32) -> u32 => x
+func two(x: u32) -> u32 => x + 1
+func Set(comptime K: type, comptime h: (K) -> u32) -> type => (n: u32, k: ?*K)
+func Ix(comptime T: type) -> type => brand u32#4
+type S1 = Set(u32, one)
+type S2 = Set(u32, two)
+type Plain = (n: u32, k: ?*u32)
+type I1 = Ix(S1)
+type I2 = Ix(S2)
+type Again = Ix(Set(u32, one))
+func other(i: I1) -> I2 => i
+func plain(i: I1) -> Ix(Plain) => i
+func made(i: Ix(Plain)) -> I1 => i
+func behind(i: Ix(*S1)) -> Ix(*S2) => i
+func table(t: *[I1]u32) -> *[I2]u32 => t
+func at(t: *[I2]u32, i: I1) -> u32 => t[i]
+func either(a: I1, b: I2, c: bool) -> I1 => if c { a } else { b }
+func same(a: I1, b: I2) -> bool => a == b
+func again(t: *[I1]u32, i: Again) -> u32 => t[i]
+func either_again(a: I1, b: Again, c: bool) -> I1 => if c { a } else { b }
+```
+
+```errors
+cannot assign I1 to I2
+cannot assign I1 to Ix(Plain)
+cannot assign Ix(Plain) to I1
+cannot assign Ix(*S1) to Ix(*S2)
+cannot assign *[I1]u32 to *[I2]u32
+[I2]u32 is indexed by I2, not I1
+branches have different types: I1 and I2
+'==' cannot be applied to I1 and I2
+```

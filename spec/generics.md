@@ -936,6 +936,149 @@ func d(x: i8) -> u32 => two(h(&[x, 1]), &[x, 2:i8]).len + two(&[x, 2, 1], h(&[1,
 func e(x: i8) -> u32 => three(&[&[1:i8], h(&[8])], &[h(&[4:i8]), &[6]], g(&[&[7:i8], h(&[9, x])])).len
 ```
 
+A value brings its type without its range. What lies behind an address brings all of its type, and `T` is one with a range where `T`'s class has such types and what is given before the address is known to be in it: from its type, a constant or a test.
+
+```ents
+data few: *[2]u32#4 = [1, 2]
+func last(comptime T: type, x: T, xs: []T) -> T => x
+func sum(comptime T: int, xs: []T) -> T { let s: T = 0  for x in xs { s += x }  return s }
+func masked(n: u32) -> u32#4 => last(n & 3, few)
+func tested(n: u32) -> u32#4 { return 0 when n >= 4  return last(n, few) }
+func constant() -> u32#4 => last(3, few)
+func narrow(n: u8#3) -> u32#4 => last(n, few)
+func any(n: u32) -> u32 => last(n, few)
+test "a range where it may be" { assert sum(few) == 3 && tested(3) == 3 && any(9) == 9 }
+```
+
+A field of a parameter's tuple is found in the argument by its name.
+
+```ents
+func pick(comptime A: type, comptime B: type, p: (a: A, b: B)) -> A => p.a
+export func named(x: i64, y: u8) -> i64 => pick((b: y, a: x))
+test "by name" { assert named(5, 6) == 5 }
+```
+
+```ents same-wasm
+func pick(p: (a: i64, b: u8)) -> i64 => p.a
+export func named(x: i64, y: u8) -> i64 => pick((b: y, a: x))
+```
+
+## What an instance is
+
+A generic is compiled once for each set of types it is given, and a type is known by what it is: a name for a struct, a field's place in it and a range under a name say nothing of which instance a call is of.
+
+```ents
+type R = (a: u32#4, b: u32)
+func last(comptime T: type, xs: []T, d: T) -> T {
+  let r = d
+  for x in xs { r = x }
+  return r
+}
+data xs: *[3]R = [(1, 7), (2, 7), (3, 7)]
+func named(d: u32) -> u32 => last(R, xs, (d & 3, 5)).a
+func written(d: u32) -> u32 => last((a: u32#4, b: u32), xs, (d & 3, 5)).a
+test "one instance for both" { assert named(9) == 3 && written(9) == 3 }
+```
+
+Two types that name themselves are one where nothing on the way round tells them apart, and have one instance.
+
+```ents
+func List(comptime T: type) -> type => (next: ?*List(T), v: T)
+type Bytes = (next: ?*Bytes, v: u8)
+func size(comptime T: type, x: *T) -> u32 => sizeof(T)
+func both(a: *List(u8), b: *Bytes) -> u32 => size(a) + size(b)
+```
+
+```ents same-wasm
+type Bytes = (next: ?*Bytes, v: u8)
+func size(x: *Bytes) -> u32 => sizeof(Bytes)
+func both(a: *Bytes, b: *Bytes) -> u32 => size(a) + size(b)
+```
+
+A type that holds one made with functions has an instance for each of them, and one of its own where it is made with none.
+
+```ents
+func one(x: u32) -> u32 => 1
+func two(x: u32) -> u32 => 2
+func Set(comptime K: type, comptime hash: (K) -> u32) -> type => (n: u32, k: ?*K)
+type A = (next: ?*A, s: Set(u32, one))
+type B = (next: ?*B, s: Set(u32, two))
+type C = (next: ?*C, s: Set(u32, one))
+type D = (next: ?*D, s: (n: u32, k: ?*u32))
+func size(comptime T: type, x: *T) -> u32 => sizeof(T)
+func all(a: *A, b: *B, c: *C, d: *D) -> u32 => size(a) + size(b) + size(c) + size(d)
+```
+
+```ents same-wasm
+func one(x: u32) -> u32 => 1
+func two(x: u32) -> u32 => 2
+type D = (next: ?*D, s: (n: u32, k: ?*u32))
+func size_plain(x: *D) -> u32 => sizeof(D)
+func size_one(x: *D) -> u32 => sizeof(D)
+func size_two(x: *D) -> u32 => sizeof(D)
+func all(a: *D, b: *D, c: *D, d: *D) -> u32 => size_one(a) + size_two(b) + size_one(c) + size_plain(d)
+```
+
+An instance that only an inline function asks for, which nothing calls, is not in the module, and neither is one that only a test asks for, nor what it lays out in memory.
+
+```ents
+func first(comptime T: type, x: T) -> u32 { let p = &[sizeof(T), 77]  return p[0] }
+inline func unused(x: u8) -> u32 => first(x) + first((x, x))
+func own(i: u32) -> u32 { let p = &[5:u32, 6]  return p[i & 1] }
+export func used(i: u32) -> u32 => first(1:u64) + own(i)
+test "of a type that nothing else asks for" { assert first(1:u16) == 2 }
+```
+
+```ents same-wasm
+func first(x: u64) -> u32 { let p = &[8:u32, 77]  return p[0] }
+func own(i: u32) -> u32 { let p = &[5:u32, 6]  return p[i & 1] }
+export func used(i: u32) -> u32 => first(1:u64) + own(i)
+```
+
+What an instance that a test alone asks for lays out comes after the program's data, which lies where it does in a build with no tests.
+
+```ents
+func first(comptime T: type, x: T) -> u32 { let p = &[sizeof(T), 77]  return p[0] }
+func place() -> u32 { let p = &[5:u32, 6]  return p as u32 }
+test "the program's literal is the first" { assert first(1:u8) == 1 && place() == 8 }
+```
+
+The literals of an argument lie in memory where a plain function of the types found has them: in the order of the arguments, each before what its type is not known from.
+
+```ents
+func second(comptime T: type, a: *[2]T, b: *[2]u8, x: T) -> T => a[1]
+export func f(x: i64) -> i64 => second(&[1, 2], &[3:u8, 4], x)
+```
+
+```ents same-wasm
+func second(a: *[2]i64, b: *[2]u8, x: i64) -> i64 => a[1]
+export func f(x: i64) -> i64 => second(&[1, 2], &[3:u8, 4], x)
+```
+
+What the check of a declaration laid out is no part of the module: a generic that nothing instantiates leaves nothing, and changes nothing of the functions after it.
+
+```ents
+func texts(comptime T: type, x: T) -> u32 { let p = "zzzz"  return p.len }
+func arrays(comptime T: type, x: T) -> u32 { for i in 3 { let p = &[i, 2]  let q = &("ab", p) }  return 1 }
+func length(x: []u8) -> u32 => x.len
+export func bytes() -> u32 => length(&[1, 2, 3])
+export func held(n: u32) -> u32 { let p = &[n, 2, 3]  let q = &("ab", p)  return q.1[1] }
+```
+
+```ents same-wasm
+func length(x: []u8) -> u32 => x.len
+export func bytes() -> u32 => length(&[1, 2, 3])
+export func held(n: u32) -> u32 { let p = &[n, 2, 3]  let q = &("ab", p)  return q.1[1] }
+```
+
+Nor is an address that it holds a value of the program, which may have a memory of no pages where it has none.
+
+```ents
+memory 0
+func size(comptime T: type, p: *T) -> u32 { let q = p  return sizeof(T) }
+export func f() -> u32 => 1
+```
+
 ## Rejected at the declaration
 
 Each of these is one mistake and one error.
@@ -1359,6 +1502,32 @@ none takes its type from where it is used: give it one, as in let p: ?*u8 = none
 none takes its type from where it is used: give it one, as in let p: ?*u8 = none
 none takes its type from where it is used: give it one, as in let p: ?*u8 = none
 cannot assign none to *u8: only an optional (?*T, ?[]T) has a none
+```
+
+What a value brings is `T` without its range, also in a struct: what comes back of it is any number.
+
+```ents
+func keep(comptime T: type, x: T) -> T => x
+func at(t: *[8]u32, e: (a: u32#8, b: u32)) -> u32 => t[keep(e).a]
+```
+
+```errors
+runtime index on *[8]u32 requires 'if let' or '??'
+```
+
+An argument is what is known of it where it is read. What a later one shows is known after that one, as in the call of a plain function.
+
+```ents
+data rows: *[2](u32#4, u32) = [(1, 2), (2, 3)]
+func first(comptime T: type, x: T, xs: []T) -> T => x
+func second(comptime T: type, xs: []T, x: T) -> T => x
+func early(n: u32) -> u32 { let i = (n, 5:u32)  return first(i, if i.0 < 4 { rows[0..1] } else { return 77 }).0 }
+func method(n: u32) -> u32 { let i = (n, 5:u32)  return i.first(if i.0 < 4 { rows[0..1] } else { return 77 }).0 }
+```
+
+```errors
+argument 1: cannot assign (u32, u32) to (u32#4, u32)
+receiver: cannot assign (u32, u32) to (u32#4, u32)
 ```
 
 ## Rejected where it is declared
@@ -2386,6 +2555,18 @@ func f(a: u32, b: u32) -> u32 {
 function 'f' needs more than 50000 registers
 ```
 
+An error names the types of an instance as what they are: another name that a number has is left out.
+
+```ents
+type Metre = u32
+func many(comptime T: type, x: T) -> u32 { let a = [x; 40000]  return 1 }
+func f(x: Metre) -> u32 => many((a: x, b: x))
+```
+
+```errors
+, in many(T = (a: u32, b: u32))
+```
+
 ## Generic types
 
 A generic type is declared like a function whose result is `type` and whose body is a type. It is a declaration of its own kind, with its parameters and its body.
@@ -3142,6 +3323,34 @@ func at(r: Row, i: I) -> Row => r[i] ?? r
 func n(l: Line, k: I) -> u32 => if let x = l[k] { x.n } else { 0 }
 ```
 
+A type may name itself behind an address by way of a generic type that holds it, wherever each of them is declared.
+
+```ents
+func Entry(comptime K: type) -> type => (node: Node, key: K)
+data leaf: *mut Entry(u32) = mut ((none, 7), 5)
+type Node = (kids: ?*Entry(u32), v: u32)
+func deep(n: *Node) -> u32 => if let e = n.kids { e.node.v + e.key } else { n.v }
+data top: *mut Node = mut (none, 3)
+test "a tree" { top.kids = leaf  assert deep(top) == 12 }
+```
+
+```ents
+func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
+func Pair(comptime K: type) -> type => (twig: Twig, key: K)
+type Twig = (kids: Vec(Pair(u32)), v: u32)
+func kids(n: *Twig) -> u32 => n.kids.len
+```
+
+An application is the struct that it is, also of another generic type: an optional in it is matched with an optional.
+
+```ents
+func A(comptime T: type) -> type => (n: u32, x: ?*T)
+func B(comptime T: type) -> type => (n: u32, x: ?*T)
+func size(comptime T: type, a: A(T)) -> u32 => a.n + sizeof(T)
+func f(a: B(u16)) -> u32 => size(a)
+test "a struct is known by its fields" { assert f((3, none)) == 5 }
+```
+
 ### Rejected where it is declared
 
 Each of these is one mistake and one error.
@@ -3275,6 +3484,18 @@ test "t" {
 
 ```errors
 a generic type is declared at module level, not inside a test
+```
+
+A type that contains itself is the one error, wherever a generic type holds it.
+
+```ents
+type A = (a: A, b: u32)
+func G(comptime T: type) -> type => (kids: []G(T), pairs: [][2]G(T), a: A)
+func f(x: *G(u32)) -> u32 => 1
+```
+
+```errors
+type 'A' contains itself
 ```
 
 ### Rejected where it is applied
@@ -3606,6 +3827,15 @@ import "env" "before" func before(a: i32, b: i32) -> bool
 func first(comptime cmp: (i32, i32) -> bool, a: i32, b: i32) -> i32 => if cmp(a, b) { a } else { b }
 
 export func f(a: i32, b: i32) -> i32 => first(before, a, b)
+```
+
+A type made with functions is one with the plain struct that it is, and is compared as it.
+
+```ents
+func hash(x: u32) -> u32 => x
+func Set(comptime K: type, comptime h: (K) -> u32) -> type => (n: u32, k: ?*K)
+type Plain = (n: u32, k: ?*u32)
+func same(a: *Set(u32, hash), b: *Plain) -> bool => a == b
 ```
 
 ### Rejected
@@ -5238,6 +5468,13 @@ data d = mut [0:u64; 536870912]
 
 ```errors
 array [536870912]u64 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses
+```
+
+An array of the addresses of literals of two lengths is an array of slices, whether an element is a constant or a comptime parameter.
+
+```ents known-bug=#954
+func c(comptime n: i32, s: []i64) -> bool => s == [&[1], &[n, 3]][0]
+test "one is picked" { assert c(2, &[1]) && !c(2, &[1, 2]) }
 ```
 
 ### Where a number decides between two ways to go on

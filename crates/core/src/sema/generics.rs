@@ -21,7 +21,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use super::amount::{Amount, Side};
-use super::check::{Checker, FuncInfo, Symbol, Take, Use};
+use super::check::{Assigned, Checker, FuncInfo, Symbol, Take, Use};
 use super::count::Count;
 use super::expr::Taken;
 use super::hir::{self, DataId, Expr, ExprKind, FuncId, Ty};
@@ -190,9 +190,6 @@ struct Mark {
     turns: usize,
     funcs: usize,
     nested: usize,
-    untested: usize,
-    late: usize,
-    unstored: usize,
     addressed: bool,
 }
 
@@ -770,9 +767,6 @@ impl<'a> Checker<'a> {
             turns: self.turns.len(),
             funcs: self.funcs.len(),
             nested: self.nested_done.len(),
-            untested: self.untested.len(),
-            late: self.late_errors.len(),
-            unstored: self.unstored.len(),
             addressed: self.addressed,
         }
     }
@@ -789,23 +783,15 @@ impl<'a> Checker<'a> {
             self.open_literals.remove(&id);
             self.met.remove(&id);
         }
-        if self.program.data.len() > mark.data {
-            // (a def's value has its literals once for the module)
-            self.notes.module.cells.retain(|_, id| (id.0 as usize) < mark.data);
-        }
         self.program.data.truncate(mark.data);
         self.turns.truncate(mark.turns);
         self.funcs.truncate(mark.funcs);
-        self.untested.truncate(mark.untested);
-        self.late_errors.truncate(mark.late);
-        self.unstored.truncate(mark.unstored);
         self.addressed = mark.addressed;
         self.fresh.clear();
         self.with_cell.clear();
         self.in_fresh.clear();
         self.waiting.clear();
         self.unplaced.clear();
-        self.group_uses.clear();
     }
 
     /// A function for a generic with the types of a signature.
@@ -1241,6 +1227,8 @@ impl<'a> Checker<'a> {
         };
         let mut given = funcs.iter();
         let mut read: Vec<Read> = Vec::new();
+        // (what was known where each was read)
+        let mut known: Vec<Assigned> = Vec::new();
         let mut laid: Vec<Range<usize>> = Vec::new();
         let mut said: Vec<Vec<Diagnostic>> = Vec::new();
         let mut wants: Vec<(TyId, bool)> = Vec::new();
@@ -1264,6 +1252,7 @@ impl<'a> Checker<'a> {
                 },
             };
             read.push(of);
+            known.push(self.state.clone());
             said.push(self.diagnostics.split_off(from));
             laid.push(data..self.program.data.len());
             wants.push((want, sees));
@@ -1317,6 +1306,9 @@ impl<'a> Checker<'a> {
             let want = *params.next().expect("a type for each value");
             self.diagnostics.append(&mut said[i]);
             let prefix = format!("{}: ", pairs[i].place);
+            // (an argument is what it was where it was read: what a later
+            // one has shown since is not known of it)
+            let after = std::mem::replace(&mut self.state, known[i].take());
             let value = match (of, pairs[i].written) {
                 (Read::Func(_), _) => unreachable!("a function is no value"),
                 (Read::Met(value), _) => value,
@@ -1325,6 +1317,7 @@ impl<'a> Checker<'a> {
                 (Read::Value(value), Some(written)) => self.meet_place(written, value, want, &prefix),
                 (Read::Value(value), None) => self.coerce(value, want, &prefix),
             };
+            self.state = after;
             // (the literals of an argument have their turn where it meets its
             // type, after those of the arguments before it)
             self.turns_again(&value, &laid[i]);
@@ -1857,9 +1850,9 @@ impl<'a> Checker<'a> {
         let signature = self.signature_given(g, given.clone());
         let own = self.diagnostics.split_off(said);
         self.functions_fit(g, &signature, funcs)?;
-        // A look asks for no instance, and a constant for none either, as a
-        // call is no constant: the call is one of a function of these types
-        if self.look || self.constant {
+        // A look asks for no instance: the call is one of a function of these
+        // types
+        if self.look {
             self.diagnostics.extend(own);
             let id = self.func_for(g, name, &signature);
             return Some((id, signature));
@@ -1938,12 +1931,10 @@ impl<'a> Checker<'a> {
         if let Some(&known) = self.generics[g].known.get(&plain) {
             return Some(known);
         }
-        // (types that name themselves may be one type and written apart. One
-        // that is made with functions is one with the same type made with
-        // none, and has an instance of its own all the same)
+        // (types that name themselves may be one type and written apart)
         if plain.iter().any(|given| matches!(given, Given::Type(ty) if self.types().knotted(*ty))) {
             let alike = |a: &Given, b: &Given| match (a, b) {
-                (&Given::Type(a), &Given::Type(b)) => !self.types().holds_made(a) && !self.types().holds_made(b) && self.types().same(a, b),
+                (&Given::Type(a), &Given::Type(b)) => self.types().exactly(a, b),
                 _ => a == b,
             };
             let same = |&&i: &&usize| self.instances.all[i].args.iter().zip(&given).all(|(a, b)| alike(a, b));
@@ -2169,21 +2160,12 @@ impl<'a> Checker<'a> {
             }
             let (g, id, given) = (instance.generic, instance.id, instance.args.clone());
             let decl = self.generics[g].decl;
-            let (turns, data, said, late) = (self.turns.len(), self.program.data.len(), self.diagnostics.len(), self.late_errors.len());
+            let (turns, data, said) = (self.turns.len(), self.program.data.len(), self.diagnostics.len());
             (self.instances.current, self.instances.said) = (Some(i), said);
             let func = self.with_given(g, &given, |checker| checker.function(id, decl, None, decl.span));
             self.settle_data();
             self.said_in_instance(i, said);
             self.instances.current = None;
-            // (what is told once the module is checked)
-            if self.late_errors.len() > late {
-                let label = self.instances.all[i].label.clone();
-                for (at, message) in self.late_errors.split_off(late) {
-                    if !self.said_by_declaration(g, at) {
-                        self.late_errors.push((at, format!("{message}, in {label}")));
-                    }
-                }
-            }
             let mut funcs = vec![func];
             funcs.append(&mut self.nested_done);
             let (turns, data) = (turns..self.turns.len(), data..self.program.data.len());
@@ -2275,19 +2257,10 @@ impl<'a> Checker<'a> {
             }
         }
         turns.sort_unstable();
-        let mut orders = Vec::new();
+        // (a datum that has had another turn since has that one)
         for (order, (_, _, turn)) in turns.into_iter().enumerate() {
             let id = self.turns[turn as usize].0 as usize;
-            // (one that has had another turn since has that one; what is
-            // laid out last stays so)
-            let was = self.program.data[id].order;
-            let last = was / (u32::MAX / 2) * (u32::MAX / 2);
-            if was - last == turn + 1 {
-                orders.push((id, last + order as u32 + 1));
-            }
-        }
-        for (id, order) in orders {
-            self.program.data[id].order = order;
+            self.program.data[id].order = order as u32 + 1;
         }
     }
 }
@@ -2319,5 +2292,25 @@ mod tests {
         let said: Vec<&str> = over.diagnostics.iter().map(|d| d.message.as_str()).collect();
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].starts_with("the program has more than 2000 wasm functions, the most a wasm module has"), "{said:?}");
+    }
+
+    /// Types are written into the names of instances up to a length, which
+    /// names reach where each names two others: two instances may have one
+    /// name, and are told apart.
+    #[test]
+    fn two_instances_have_two_names() {
+        let mut source = String::from("type T0 = (x: u8, y: u8)\n");
+        for level in 1..18 {
+            let of = level - 1;
+            source += &format!("type T{level} = (x: *T{of}, y: *T{of})\n");
+        }
+        source += "func f(comptime T: type, p: *T) -> u32 => sizeof(T)\n\
+            func g(a: *(x: *T17, y: u8), b: *(x: *T17, y: u64)) -> u32 => f(a) + f(b)\n";
+        let compiled = crate::compile(&source, crate::Options::default());
+        assert!(compiled.diagnostics.is_empty(), "{:?}", compiled.diagnostics.first());
+        let module = compiled.module.expect("it is accepted");
+        let names: Vec<&str> = module.funcs.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names.len(), 3, "{names:?}");
+        assert!(names[0] != names[1] && names[1] == format!("{}~2>", &names[0][..names[0].len() - 1]), "{names:?}");
     }
 }

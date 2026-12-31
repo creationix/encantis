@@ -1,6 +1,8 @@
 //! Reads the spec: the Markdown files of `spec/`, and the marked regions of
 //! the reference, the guides and the devlog. This is the reader of
 //! `spec/spec.test.ts`, rule for rule, so both runners see the same cases.
+//! After them come the programs of `examples/` and `lib/`, each a case by
+//! itself: they are what people copy.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -267,14 +269,37 @@ pub fn spec_files(root: &Path) -> Vec<(String, bool)> {
     files
 }
 
-/// Every case of the spec, in the order of its files, or the first file
-/// whose markers are wrong.
+/// The programs of `examples/` and `lib/`, as the repository names them.
+fn programs(root: &Path) -> Vec<String> {
+    let mut programs = Vec::new();
+    let mut folders = vec!["examples".to_string(), "lib".to_string()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(root.join(&folder)).into_iter().flatten().filter_map(Result::ok) {
+            let name = format!("{folder}/{}", entry.file_name().to_string_lossy());
+            if entry.path().is_dir() {
+                folders.push(name);
+            } else if name.ends_with(".ents") {
+                programs.push(name);
+            }
+        }
+    }
+    programs.sort();
+    programs
+}
+
+/// Every case of the spec, in the order of its files, and every program of
+/// the repository; or the first file whose markers are wrong.
 pub fn all_cases(root: &Path) -> Result<Vec<Case>, String> {
     let mut cases = Vec::new();
     for (file, regions_only) in spec_files(root) {
         let md = fs::read_to_string(root.join(&file)).map_err(|e| format!("{file}: {e}"))?;
         let sections = read_spec(&md, regions_only).map_err(|e| format!("{file}, {e}"))?;
         cases.extend(cases_of(&file, &sections));
+    }
+    for file in programs(root) {
+        let content = fs::read_to_string(root.join(&file)).map_err(|e| format!("{file}: {e}"))?;
+        let block = Block { lang: "ents".into(), meta: String::new(), content, line: 1, compile: true, known_bug: None, check_host: false };
+        cases.push(Case { file, section: String::new(), block, expectations: Vec::new() });
     }
     Ok(cases)
 }

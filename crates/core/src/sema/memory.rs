@@ -192,7 +192,8 @@ impl<'a> Checker<'a> {
 
     pub fn sequence_check(&mut self, at: u32, written: &str, elem: TyId, terminated: bool) {
         let types = self.types();
-        if types.open(elem) {
+        // (one that was refused said all there is to say)
+        if types.open(elem) || types.holds_refused(elem) {
             return;
         }
         if terminated {
@@ -514,14 +515,15 @@ impl<'a> Checker<'a> {
         if refused && !self.cast_precedence(operand).is_empty() {
             return Expr::error(span);
         }
+        // (what has a type whatever it is of, a cast, a test, a size, or an
+        // `if` by its other branches, is refused as the value it would be)
+        let typed = match &ast.expr(self.ungrouped(operand)).kind {
+            ast::ExprKind::Cast { .. } | ast::ExprKind::Sizeof(_) => true,
+            ast::ExprKind::Binary { op, .. } => op.is_test(),
+            ast::ExprKind::If { .. } => !value.is_error(),
+            _ => false,
+        };
         if value.is_error() {
-            // (what has a type whatever it is of, a cast, a comparison, a
-            // size, is refused as the value it would have been)
-            let typed = match &ast.expr(self.ungrouped(operand)).kind {
-                ast::ExprKind::Cast { .. } | ast::ExprKind::Sizeof(_) => true,
-                ast::ExprKind::Binary { op, .. } => op.is_comparison(),
-                _ => false,
-            };
             if typed {
                 self.error(span.start, "& requires a literal, a value in memory, or an element of an array, slice or many-pointer");
             }
@@ -622,8 +624,7 @@ impl<'a> Checker<'a> {
             }
             return cell;
         }
-        // (a cast that is refused has its type all the same, `typed` above)
-        if value.refused() && !matches!(ast.expr(self.ungrouped(operand)).kind, ast::ExprKind::Cast { .. }) {
+        if value.refused() && !typed {
             return Expr::error(span);
         }
         // A variable is held in registers, and so is a field of one
@@ -3594,7 +3595,6 @@ impl<'a> Checker<'a> {
             datum.name = Some(d.name.text.clone());
             datum.own |= mutable;
             self.datas[id] = DataState::Done(named.unwrap_or(ty), data);
-            self.many_last(declared.unwrap_or(ty), data);
             self.place_data(id, place, &d.name.text, TyId::U8);
             return;
         }
@@ -3652,7 +3652,6 @@ impl<'a> Checker<'a> {
         });
         let pointer = named.unwrap_or_else(|| self.program.types.pointer(mutable, ty));
         self.datas[id] = DataState::Done(pointer, data);
-        self.many_last(pointer, data);
         let element = match *self.types().kind(ty) {
             TyKind::Array { elem, .. } => elem,
             _ => ty,
@@ -3706,16 +3705,6 @@ impl<'a> Checker<'a> {
         }
         self.error(at.start, format!("cannot assign {from} to {shown}{hint}"));
         Expr::error(at)
-    }
-
-    /// Data declared as a many-pointer is laid out where other data
-    /// names it first, and else after all that the module lays out.
-    fn many_last(&mut self, declared: TyId, data: DataId) {
-        if matches!(self.types().kind(declared), TyKind::Many { .. }) {
-            self.takes_turn(data);
-            let datum = &mut self.program.data[data.0 as usize];
-            datum.order = datum.order.saturating_add(u32::MAX / 2);
-        }
     }
 
     /// A `data` whose value is refused: the name is declared all the same,
@@ -4693,7 +4682,7 @@ impl<'a> Checker<'a> {
         let unranged = |ty: TyId| types.base(types.plain(ty));
         match agreed {
             Ok(agreed) if types.same(agreed, elem) => (given, elem),
-            Ok(agreed) if types.same(unranged(agreed), unranged(elem)) => (types.base(agreed), agreed),
+            Ok(agreed) if types.same(unranged(agreed), unranged(elem)) => (agreed, agreed),
             // (what follows is refused, where the fallback is given: a
             // part that agrees on more than the type has, or on nothing)
             Ok(_) if self.is_compound(own) && !types.same(unranged(elem), elem) => (unranged(elem), unranged(elem)),

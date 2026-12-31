@@ -9910,7 +9910,7 @@ func f37() -> u32 { let v = &[nothing()]  return v.len }
 func f38() -> u32 { let v = &nothing()  return 1 }
 func f39() -> u32 { let v = [nothing(); 2]  return v.len }
 func f40() -> u32 { let v = &(nothing(), nothing())  return 1 }
---- leaves-as-a-tuple on purpose: `()` is the tuple of no fields, also as the value of what always leaves
+--- leaves-as-a-tuple
 type P = (a: u32, b: u64)
 func f4(x: u32) -> u32 { let v: [2]P = [(if x == 0 { return 1 } else { return 0 }), (1, 2)]  return v[0].a }
 func f33(x: u32) -> u32 { let (a, b) = (if x == 0 { return 1 } else { return 0 })  return a }
