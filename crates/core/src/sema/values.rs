@@ -2295,8 +2295,8 @@ impl<'a> Checker<'a> {
             }
             // The address of data, and what is worked out from one, is
             // known once the data is laid out
-            _ if self.static_address(e).is_some() => {
-                let Some((id, more)) = self.static_address(e) else { return false };
+            _ if matches!(self.static_address(e), Some((Some(_), _))) => {
+                let Some((Some(id), more)) = self.static_address(e) else { return false };
                 out.push(super::hir::Init::Address(id, more));
                 true
             }
@@ -2309,8 +2309,10 @@ impl<'a> Checker<'a> {
             // (and so is a range of data)
             ExprKind::Range { .. } | ExprKind::View { .. } => match self.static_slice(e) {
                 Some(((id, more), len)) => {
-                    out.push(super::hir::Init::Address(id, more));
-                    out.push(super::hir::Init::Const(Const::Int(num_bigint::BigInt::from(len))));
+                    use super::hir::Init;
+                    let number = |n: u32| Init::Const(Const::Int(num_bigint::BigInt::from(n)));
+                    out.push(id.map_or_else(|| number(more), |id| Init::Address(id, more)));
+                    out.push(number(len));
                     true
                 }
                 None => false,

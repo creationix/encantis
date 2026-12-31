@@ -171,11 +171,13 @@ impl<'a> Checker<'a> {
         let Ty::Is(ty) = value.ty else { return None };
         let held = self.held_as(ty)?;
         if let Some((id, more)) = self.static_address(value) {
-            let address = Worked::Address(id, more);
-            return Some(match held {
+            let address = id.map_or_else(|| Worked::Number(Const::Int(more.into())), |id| Worked::Address(id, more));
+            let address = match held {
                 Held::Int { signed: true, .. } => Worked::Convert(Box::new(address), held),
                 _ => address,
-            });
+            };
+            // (one that is a number is that number here)
+            return Some(if id.is_none() { Worked::Number(address.number(&|_| 0)) } else { address });
         }
         let of = |e: &Expr| self.worked(e).map(Box::new);
         match &value.kind {
@@ -211,6 +213,7 @@ impl<'a> Checker<'a> {
                 (!whole).then_some(Worked::Convert(of(a)?, held))
             }
             ExprKind::Promised { value, .. } => self.worked(value),
+            ExprKind::Part { .. } => self.worked(value.part_alone()?),
             _ => None,
         }
     }

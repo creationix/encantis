@@ -11962,6 +11962,85 @@ data parts: []*u8 = [&t[1], t[2..].ptr, t.ptr as *u8]
 test "addresses" { assert parts[0].* == 2 && parts[1].* == 3 && parts[2].* == 1 }
 ```
 
+A number that is cast to an address is one that the compiler knows, and so is what is worked out from it.
+
+```ents
+type Pt = (x: u8, y: u32)
+global next = (8 as [*]u32) + 1
+global back = (32 as [*]u8) - 4
+global third = &(8 as [*]u32)[2]
+global field = &(8 as *Pt).y
+global some = (8 as [*]u16)[1..3]
+global seen = (8 as [*]u16)[2..6].u32
+global fixed = (8 as *[4]u8)[1..3]
+global number: u64 = ((8 as [*]u32) + 1) as u32
+data all: *(p: [*]u8, s: []u8, n: u32) = ((8 as [*]u8) + 1, (16 as [*]u8)[1..3], ((8 as [*]u8) + 1) as u32)
+test "each is that number" {
+  assert (next as u32) == 12 && (back as u32) == 28 && (third as u32) == 16 && (field as u32) == 9
+  assert (some.ptr as u32) == 10 && some.len == 2
+  assert (seen.ptr as u32) == 12 && seen.len == 2
+  assert (fixed.ptr as u32) == 9 && fixed.len == 2 && number == 12
+  assert (all.p as u32) == 9 && (all.s.ptr as u32) == 17 && all.s.len == 2 && all.n == 9
+}
+```
+
+A range of a many-pointer is as long as it is written and is not tested, so one that ends before it starts has the length that it has where the program runs.
+
+```ents
+global less = (8 as [*]u16)[1..0]
+func same() -> []u16 => (8 as [*]u16)[1..0]
+test "as it is computed" {
+  assert less.len == 0xffffffff && same().len == less.len && less.ptr == same().ptr
+}
+```
+
+A length is a constant where nothing has to run for what it is the length of: a part of data at a constant place, a range of one, and literals of constants.
+
+```ents
+type Pt = (x: u8, y: u32)
+type Board = (count: u32, seats: [4]u16, rows: [2][3]u16)
+data board: *mut Board = mut (3, [1, 2, 3, 4], [[0; 3], [0; 3]])
+data points: []Pt = [(1, 2), (3, 4), (5, 6)]
+def two = board.seats[2..].len
+def none_of = points[..0].len
+def many = (8 as [*]u32)[1..3].len to u8
+def pairs = [(1, 2), (3, 4)].len
+type Row = [points[1..].len + 2]u8
+data counts = [board.seats[..3].len, (8 as *[4]u8).len]
+global sum = (board.seats[1..].len * 10) as i64
+test "each is its number" {
+  assert two == 2 && none_of == 0 && many == 2 && pairs == 2 && sizeof(Row) == 4
+  assert counts[0] == 3 && counts[1] == 4 && sum == 30
+}
+```
+
+A part of a tuple written out is what it is by itself, where nothing has to run for the others.
+
+```ents
+data table = [1:u8, 2]
+global first = (table, 5).0
+global at: u32 = (table, 5).0 as u32
+global second = ((table, 5), 6).1
+test "each is the part" { assert first == table && at == (table as u32) && second == 6 }
+```
+
+What reads memory is no constant, and neither is what a call gives.
+
+```ents
+type Pt = (x: u8, y: u32)
+data points: []Pt = [(1, 2), (3, 4), (5, 6)]
+func give() -> []Pt => points
+global a = (8 as *Pt).x
+global b = (points, give()).0
+def c = give().len
+```
+
+```errors
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+def value must be a compile-time constant
+```
+
 ## What is worked out from an address, with the operators a def takes
 
 An address of data is a number that the compiler knows, and so is what is worked out from it with no load (3.3).

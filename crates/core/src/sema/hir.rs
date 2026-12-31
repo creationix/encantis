@@ -601,11 +601,8 @@ impl Expr {
             ExprKind::Const(c) => Some((c.clone(), true)),
             ExprKind::Size(n) => Some((n.clone().into(), true)),
             ExprKind::Known { number, idle, .. } => Some((number.clone(), *idle)),
-            // (the length of what is computed first; an address of data is
-            // known as it stands, so nothing runs for its length)
-            ExprKind::After(first, second) => {
-                second.known().map(|(number, idle)| (number, idle && matches!(first.kind, ExprKind::Data(_))))
-            }
+            // (the length of what is computed first)
+            ExprKind::After(first, second) => second.known().map(|(number, idle)| (number, idle && first.settled())),
             ExprKind::Part { of, index: 1 } => of.known_length(),
             ExprKind::Error
             | ExprKind::AtFloat
@@ -651,15 +648,23 @@ impl Expr {
     /// The length of a slice, as `known` gives a number.
     fn known_length(&self) -> Option<(Const, bool)> {
         match &self.kind {
-            // A range of constant bounds: its end minus its start, with
-            // nothing to run where it is a range of data
+            // A range of constant bounds: its end minus its start
             ExprKind::Range { of, start, end, len, .. } => {
                 let bound = |bound: &Option<Box<Expr>>, unwritten: Option<Count>| match bound {
                     Some(bound) => bound.number()?.count(),
                     None => unwritten,
                 };
-                let (start, end) = (bound(start, Some(Count::from(0u32)))?, bound(end, len.clone())?);
-                start.at_most(&end).may().then(|| (end.less(start).into(), matches!(of.kind, ExprKind::Data(_))))
+                let whole = || len.clone().or_else(|| of.known_length()?.0.count());
+                let start = bound(start, Some(Count::from(0u32)))?;
+                let end = if end.is_some() { bound(end, None)? } else { whole()? };
+                let length = match (start.at_most(&end).may(), start.known(), end.known()) {
+                    (true, ..) => end.less(start).into(),
+                    // (only one of a many-pointer has no test: its length is
+                    // what is written, wrapped)
+                    (false, Some(start), Some(end)) => Const::Int((end as u32).wrapping_sub(start as u32).into()),
+                    _ => return None,
+                };
+                Some((length, of.settled()))
             }
             // Data that is a slice: the address of the data with its
             // number of elements
@@ -671,6 +676,38 @@ impl Expr {
                 Some((viewed_length(&len.count()?, from, to)?.into(), idle))
             }
             _ => None,
+        }
+    }
+
+    /// The part that is taken of a tuple written out, where nothing has to
+    /// run for the others: `(table, 5).1`.
+    pub(super) fn part_alone(&self) -> Option<&Expr> {
+        let ExprKind::Part { of, index } = &self.kind else { return None };
+        let mut of = &**of;
+        while let ExprKind::Convert(Conversion::Widen, inner) = &of.kind {
+            of = inner;
+        }
+        let ExprKind::Tuple { parts, order, .. } = &of.kind else { return None };
+        let at = order.as_ref().map_or(*index, |order| order[*index as usize]) as usize;
+        parts.iter().enumerate().all(|(i, part)| i == at || part.settled()).then(|| &parts[at])
+    }
+
+    /// Whether nothing has to run for a value: constants, the address of
+    /// data, an address that a number is, and what is a constant number of
+    /// bytes on from one.
+    fn settled(&self) -> bool {
+        let bound = |bound: &Option<Box<Expr>>| bound.as_ref().is_none_or(|bound| bound.number().is_some());
+        match &self.kind {
+            ExprKind::Data(_) => true,
+            ExprKind::Offset { base, .. } => base.settled(),
+            ExprKind::Move { base, index, .. } => index.number().is_some() && base.settled(),
+            ExprKind::Element { of, index, loads: false, .. } => index.number().is_some() && of.settled(),
+            ExprKind::Convert(Conversion::Widen | Conversion::Convert, of) => of.settled(),
+            ExprKind::Part { of, .. } | ExprKind::View { of, .. } => of.settled(),
+            ExprKind::Range { of, start, end, .. } => of.settled() && bound(start) && bound(end),
+            ExprKind::Tuple { parts, .. } => parts.iter().all(Expr::settled),
+            ExprKind::Repeat(element, ..) => element.settled(),
+            _ => self.number().is_some(),
         }
     }
 
@@ -1477,6 +1514,19 @@ pub fn in_source_order(mut stmts: Vec<(u32, u32, u32)>) -> Vec<(u32, u32, u32)> 
 /// (`FuncLower::view_values`).
 pub fn viewed_length(len: &Count, from: &Count, to: &Count) -> Option<Count> {
     Some(len.times(from).over(to)).filter(|len| len.at_most(u32::MAX).may())
+}
+
+/// The same, wrapped as the program computes it where it runs: a length that
+/// a range of a many-pointer states may be any number of 32 bits.
+pub fn viewed_wrapping(len: u32, from: u32, to: u32) -> u32 {
+    let both = {
+        let (mut a, mut b) = (from, to);
+        while b > 0 {
+            (a, b) = (b, a % b);
+        }
+        a.max(1)
+    };
+    len.wrapping_mul(from / both).checked_div(to / both).unwrap_or(0)
 }
 
 #[cfg(test)]

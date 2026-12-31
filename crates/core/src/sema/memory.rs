@@ -69,6 +69,10 @@ pub struct Open {
     pub written: ExprId,
 }
 
+/// An address that is known once the data is laid out: one of the data, or
+/// none where it is a number, and the bytes on from there.
+pub type Fixed = (Option<DataId>, u32);
+
 /// What is said of a pair as the value of a `data`: nothing is laid out for
 /// the slice that it is.
 const PAIR_IS_SLICE: &str = "data value must be a literal to lay out: a (ptr, len) pair is a slice already";
@@ -2919,7 +2923,7 @@ impl<'a> Checker<'a> {
         }
         // An address worked out from other data, and a range of data, are
         // known once the data is laid out
-        if let Some((id, more)) = self.static_address(&value) {
+        if let Some((Some(id), more)) = self.static_address(&value) {
             return Some(Lay::Address(id, more));
         }
         // (a none is zeros, also one that is the range of data or the
@@ -2929,7 +2933,8 @@ impl<'a> Checker<'a> {
         }
         if matches!(value.kind, ExprKind::Range { .. } | ExprKind::View { .. }) {
             if let Some(((id, more), len)) = self.static_slice(&value) {
-                return Some(Lay::Seq(vec![Lay::Address(id, more), Lay::Bytes(len.to_le_bytes().to_vec())]));
+                let start = id.map_or_else(|| Lay::Bytes(more.to_le_bytes().to_vec()), |id| Lay::Address(id, more));
+                return Some(Lay::Seq(vec![start, Lay::Bytes(len.to_le_bytes().to_vec())]));
             }
         }
         match value.kind {
@@ -3100,13 +3105,14 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The address a value is where it is worked out from other data: the
-    /// address of one of the data and a constant number of bytes on from
-    /// it (`&a[1]`, `a as u32`, `(a as [*]u32) + 1`, `(a as u32) + 12`).
-    /// It is known once the data is laid out, so a `data` and a global
-    /// hold it as a constant (reference 9.0). One function says what is
-    /// one: the bytes of a literal and a global's value both ask it.
-    pub fn static_address(&self, value: &Expr) -> Option<(DataId, u32)> {
+    /// The address a value is where the compiler can tell: the address of
+    /// one of the data and a constant number of bytes on from it (`&a[1]`,
+    /// `a as u32`, `(a as [*]u32) + 1`, `(a as u32) + 12`), or, with no
+    /// data, a number that is one (`(8 as [*]u32) + 1`). It is known once
+    /// the data is laid out, so a `data` and a global hold it as a constant
+    /// (reference 9.0). One function says what is one: the bytes of a
+    /// literal and a global's value both ask it.
+    pub fn static_address(&self, value: &Expr) -> Option<Fixed> {
         let types = self.types();
         // (an address, or the 32 bits of one)
         let word = |ty: &Ty| match ty {
@@ -3123,16 +3129,13 @@ impl<'a> Checker<'a> {
             return None;
         }
         match &value.kind {
-            ExprKind::Data(id) => Some((*id, 0)),
+            ExprKind::Data(id) => Some((Some(*id), 0)),
             // (the address of a slice that is known: of data that is one, or
             // of a range of data)
-            ExprKind::Part { of, index: 0 } => match &of.kind {
-                ExprKind::Tuple { parts, order: None, .. } if parts.len() == 2 && of.is_slice_pair(self.types()) => {
-                    self.static_address(&parts[0])
-                }
-                ExprKind::Range { .. } | ExprKind::View { .. } => self.static_slice(of).map(|(at, _)| at),
-                _ => None,
-            },
+            ExprKind::Part { of, index: 0 } if matches!(of.kind, ExprKind::Range { .. } | ExprKind::View { .. }) => {
+                self.static_slice(of).map(|(at, _)| at)
+            }
+            ExprKind::Part { .. } => self.static_address(value.part_alone()?),
             ExprKind::Offset { base, offset } => {
                 let (id, more) = self.static_address(base)?;
                 Some((id, more.wrapping_add(*offset)))
@@ -3142,32 +3145,41 @@ impl<'a> Checker<'a> {
                 let by = bytes(index)?.wrapping_mul(*size);
                 Some((id, if *back { more.wrapping_sub(by) } else { more.wrapping_add(by) }))
             }
-            ExprKind::Convert(_, inner) => self.static_address(inner),
+            // (a number of more bits, or of fewer, is one of 32 here)
+            ExprKind::Convert(_, inner) if word(&inner.ty) => self.static_address(inner),
             // (an element that is there)
             ExprKind::Element { of, index, len, size, loads: false } => {
                 let ((id, more), whole) = self.static_elements(of, len.as_ref())?;
                 bytes(index).filter(|&index| index < whole).map(|index| (id, more.wrapping_add(index.wrapping_mul(*size))))
             }
-            ExprKind::Binary(ast::BinOp::Add, a, b) => match (self.static_address(a), self.static_address(b)) {
-                (Some((id, more)), None) => Some((id, more.wrapping_add(bytes(b)?))),
-                (None, Some((id, more))) => Some((id, more.wrapping_add(bytes(a)?))),
+            ExprKind::Binary(ast::BinOp::Add, a, b) => match (self.static_address(a)?, self.static_address(b)?) {
+                ((id, more), (None, by)) | ((None, by), (id, more)) => Some((id, more.wrapping_add(by))),
                 _ => None,
             },
-            ExprKind::Binary(ast::BinOp::Sub, a, b) => {
-                let (id, more) = self.static_address(a)?;
-                Some((id, more.wrapping_sub(bytes(b)?)))
-            }
-            _ => None,
+            ExprKind::Binary(ast::BinOp::Sub, a, b) => match (self.static_address(a)?, self.static_address(b)?) {
+                ((id, more), (None, by)) => Some((id, more.wrapping_sub(by))),
+                _ => None,
+            },
+            _ => bytes(value).map(|number| (None, number)),
         }
     }
 
-    /// A range of data whose bounds are constants: where it starts and
-    /// how many elements it has, known once the data is laid out.
-    pub fn static_slice(&self, value: &Expr) -> Option<((DataId, u32), u32)> {
+    /// A range whose bounds are constants, of data or at an address that is
+    /// a number: where it starts and how many elements it has, known once
+    /// the data is laid out.
+    pub fn static_slice(&self, value: &Expr) -> Option<(Fixed, u32)> {
         match &value.kind {
             ExprKind::View { of, from, to } => {
                 let (at, len) = self.static_slice(of)?;
-                Some((at, super::hir::viewed_length(&len.into(), from, to)?.known()? as u32))
+                Some((at, super::hir::viewed_wrapping(len, from.known()? as u32, to.known()? as u32)))
+            }
+            // (one of a many-pointer is as long as it is written, and is
+            // not tested)
+            ExprKind::Range { of, start, end, size, .. } if matches!(self.types().held(of.ty()), TyKind::Many { .. }) => {
+                let (id, more) = self.static_address(of)?;
+                let start = start.as_ref().map_or(Some(0), |start| self.static_number(start))?;
+                let end = self.static_number(end.as_ref()?)?;
+                Some(((id, more.wrapping_add(start.wrapping_mul(*size))), end.wrapping_sub(start)))
             }
             ExprKind::Range { size, .. } => {
                 let ((id, more), start, end, whole) = self.static_range(value)?;
@@ -3189,18 +3201,18 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The elements that an index or a range is of, where they are data:
+    /// The elements that an index or a range is of, where they are known:
     /// an array of `len` at an address, or a slice that is known itself.
-    fn static_elements(&self, of: &Expr, len: Option<&Count>) -> Option<((DataId, u32), u32)> {
+    fn static_elements(&self, of: &Expr, len: Option<&Count>) -> Option<(Fixed, u32)> {
         match len {
             Some(len) => Some((self.static_address(of)?, len.known()? as u32)),
             None => self.static_slice(of),
         }
     }
 
-    /// Of a range of data with constant bounds: where the data is, the
-    /// bounds, and how many elements the data has.
-    fn static_range(&self, value: &Expr) -> Option<((DataId, u32), u32, u32, u32)> {
+    /// Of a range with constant bounds of what has a known length: where
+    /// that is, the bounds, and how many elements it has.
+    fn static_range(&self, value: &Expr) -> Option<(Fixed, u32, u32, u32)> {
         let ExprKind::Range { of, start, end, len, .. } = &value.kind else { return None };
         let (at, whole) = self.static_elements(of, len.as_ref())?;
         let start = start.as_ref().map_or(Some(0), |start| self.static_number(start))?;
@@ -3260,9 +3272,11 @@ impl<'a> Checker<'a> {
     fn placed_parts(&mut self, value: Expr) -> Expr {
         let Expr { kind, ty, span } = value;
         // (as the element of the data that is so many bytes on: one constant)
-        let placed = |(id, more): (DataId, u32), ty: Ty| {
+        let placed = |(id, more): Fixed, ty: Ty| {
+            let number = |ty: Ty| Expr { kind: ExprKind::Const(Const::Int(more.into())), ty, span };
+            let Some(id) = id else { return number(ty) };
             let base = Box::new(Expr { kind: ExprKind::Data(id), ty: ty.clone(), span });
-            let index = Box::new(Expr { kind: ExprKind::Const(Const::Int(more.into())), ty: is(TyId::U32), span });
+            let index = Box::new(number(is(TyId::U32)));
             Expr { kind: ExprKind::Move { base, index, size: 1, back: false, picked: true, within: None }, ty, span }
         };
         let value = Expr { kind, ty: ty.clone(), span };
@@ -3270,7 +3284,8 @@ impl<'a> Checker<'a> {
             return value;
         }
         if let Some(address) = self.static_address(&value) {
-            return placed(address, ty);
+            // (a number is one constant as it is)
+            return if self.constant_value(&value).is_some() { value } else { placed(address, ty) };
         }
         if self.static_none(&value) {
             return Expr { kind: ExprKind::None, ty, span };
