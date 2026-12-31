@@ -736,12 +736,12 @@ From the keystroke to its diagnostics over the pipes, on the build machine, the 
 
 | | here | the released server |
 |---|---|---|
-| `examples/browser/lantern.ents`, 27 KB, the largest program: an edit | 3.2 ms | 136 ms |
-| the same, where the text does not parse after it | 1.2 ms | 205 ms |
-| its outline after the edit | 1.0 ms | 6.3 ms |
-| 1100 functions of nine lines, 242 KB: an edit | 45 ms | 1465 ms |
-| the same, where the text does not parse after it | 11 ms | 2145 ms |
-| its outline after the edit | 7.7 ms | 308 ms |
+| `examples/browser/lantern.ents`, 27 KB, the largest program: an edit | 3.8 ms | 134 ms |
+| the same, where the text does not parse after it | 1.3 ms | 209 ms |
+| its outline after the edit | 1.1 ms | 7.3 ms |
+| 1100 functions of nine lines, 242 KB: an edit | 53 ms | 1494 ms |
+| the same, where the text does not parse after it | 16 ms | 2311 ms |
+| its outline after the edit | 7.7 ms | 307 ms |
 | `workspace/symbol` over the files of the repository | 34 ms | 2.2 s |
 
 Both programs are checked whole, down to the module that is not written out. So each edit is checked from the start, with nothing kept from the last check.
@@ -758,16 +758,16 @@ Nothing ends a check that takes long yet. The server is at one thing at a time, 
 
 | | the module and its script | the released `dist/web/server.js` |
 |---|---|---|
-| raw | 2441 KB | 1139 KB |
-| gzip | 912 KB | 313 KB |
-| brotli | 696 KB | 262 KB |
+| raw | 2513 KB | 1139 KB |
+| gzip | 940 KB | 313 KB |
+| brotli | 717 KB | 262 KB |
 | in Chrome: started | 12 ms | 35 ms |
 | `lantern.ents` opened, to its diagnostics | 35 ms | 198 ms |
 | an edit in it, to its diagnostics | 5.8 ms | 126 ms |
 
-**The budget is 765 KB in brotli**, the module and its script as they are and a tenth more. `crates/web/test.mjs` fails past it, and so CI does: then it is time to look at what grew, not to raise the number.
+**The budget is 765 KB in brotli**, a tenth more than the module and its script were when it was set, 696 KB. `crates/web/test.mjs` fails past it, and so CI does: then it is time to look at what grew, not to raise the number.
 
-Of the module, 2297 KB is code and the rest data, most of it messages. The compiler's core is nine tenths of the code, with the parts of Rust's library made for it. No wasm is encoded in it, since nothing asks for the bytes. So the module is as large as the checker, and it is sent as two and a half times the released server. It is built for size (`opt-level = "s"`): for speed (`3`) it is half as large again and an edit takes a tenth less, and with `z` it is a fifth smaller and takes a third more time. `wasm-opt` takes a tenth off the module and less than one percent off what is sent, so there is no such step.
+Of the module, 2370 KB is code and the rest data, most of it messages. The compiler's core is nine tenths of the code, with the parts of Rust's library made for it. No wasm is encoded in it, since nothing asks for the bytes. So the module is as large as the checker, and it is sent as two and a half times the released server. It is built for size (`opt-level = "s"`): for speed (`3`) it is half as large again and an edit takes a tenth less, and with `z` it is a fifth smaller and takes a third more time. `wasm-opt` takes a tenth off the module and less than one percent off what is sent, so there is no such step.
 
 What is generic in Rust's library is written out for each type it is used with. Its sort was 188 KB, 8% of the code, from the 41 places that sorted. So the core has one sort (`order.rs`), a function that is not generic and orders places alone, and 14 KB for all of them. The hash tables are the next: 135 KB, 102 KB of it how each of 64 kinds of table grows. That is inside the library's table, and to have it once would take a table of our own, which is not worth it yet.
 
