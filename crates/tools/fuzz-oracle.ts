@@ -47,12 +47,14 @@ const registers = (list: string) =>
     .filter(Boolean)
     .map((said) => (said.endsWith('n') ? BigInt(said.slice(0, -1)) : Number(said)))
 
-// What the host gives a module: for each import that a comment of the
-// program names, `// host gives f: (5, 7n) (1, 2n)`, those answers, one each
-// time that the program calls the host, and the stand-in of a test for the
-// rest. `asked` gets the first of those calls.
-const hostOf = (source: string, module: WebAssembly.Module, bytes: Uint8Array, asked: string[]) => {
-  const { imports } = createTestHost(module, () => {}, () => {}, bytes)
+// An instance of a module, and what the host gives it: for each import that
+// a comment of the program names, `// host gives f: (5, 7n) (1, 2n)`, those
+// answers, one each time that the program calls the host, and the stand-in of
+// a test for the rest, which reads the instance's memory. `asked` gets the
+// first of those calls.
+const instanceOf = (source: string, module: WebAssembly.Module, bytes: Uint8Array, asked: string[]) => {
+  const host = createTestHost(module, () => {}, () => {}, bytes)
+  const { imports } = host
   let times = 0
   for (const { module: from, name, kind } of WebAssembly.Module.imports(module)) {
     const start = `// host gives ${name}: (`
@@ -69,7 +71,9 @@ const hostOf = (source: string, module: WebAssembly.Module, bytes: Uint8Array, a
       return answer.length > 1 ? answer : answer[0]
     }
   }
-  return imports as never
+  const instance = new WebAssembly.Instance(module, imports as never)
+  host.attach(instance)
+  return instance
 }
 
 // The calls that the comments of a program say the host makes, each on an
@@ -81,7 +85,7 @@ const hostCalls = (source: string, module: WebAssembly.Module, bytes: Uint8Array
     const [, call, name, list] = /^\/\/ host: (([^(]+)\((.*)\))$/.exec(line) ?? []
     if (!call) continue
     const asked: string[] = []
-    const instance = new WebAssembly.Instance(module, hostOf(source, module, bytes, asked))
+    const instance = instanceOf(source, module, bytes, asked)
     const f = instance.exports[name] as ((...args: unknown[]) => unknown) | undefined
     const args = registers(list)
     if (typeof f !== 'function' || f.length !== args.length) continue
@@ -133,7 +137,7 @@ async function answer(ask: Ask): Promise<Record<string, unknown>> {
     if (!ask.run) return out
     try {
       const module = new WebAssembly.Module(bytes)
-      const instance = new WebAssembly.Instance(module, hostOf('', module, bytes, []))
+      const instance = instanceOf('', module, bytes, [])
       const calls: [string, string][] = []
       for (const { name, kind } of WebAssembly.Module.exports(module)) {
         if (kind !== 'function') continue

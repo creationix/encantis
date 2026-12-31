@@ -641,8 +641,8 @@ impl<'a> Checker<'a> {
         // (a def's name is its value written out: what the value is decides)
         let mut written = self.ast.exprs.iter().find(|e| e.span == span).map(|e| &e.kind);
         if let Some(ast::ExprKind::Ident(name)) = written {
-            let local = matches!(self.scoped(&name.text), Some((super::check::Named::Local { .. }, ..)));
-            if let (false, Some(Symbol::Def(id))) = (local, self.visible_symbol(&name.text)) {
+            let local = matches!(self.scoped(name), Some((super::check::Named::Local { .. }, ..)));
+            if let (false, Some(Symbol::Def(id))) = (local, self.visible_symbol(name)) {
                 if !self.def_named.get(&id).copied().unwrap_or(true) {
                     written = self.def_exprs.get(id).map(|&value| &self.ast.expr(value).kind);
                 }
@@ -1067,7 +1067,7 @@ impl<'a> Checker<'a> {
             return true;
         }
         let name = text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !text.is_empty();
-        match (name, self.visible_symbol(text)) {
+        match (name, self.visible_symbol((text, span.start))) {
             (true, Some(Symbol::Def(id))) => {
                 self.def_exprs.get(id).is_some_and(|&value| self.written_literal_at(self.ast.expr(value).span))
             }
@@ -1519,18 +1519,23 @@ impl<'a> Checker<'a> {
     /// A capitalised name where a value is written: a variant of an enum
     /// is a value, and a type is none.
     fn capitalised(&mut self, name: &ast::Name, span: Span) -> Expr {
-        match self.visible_symbol(&name.text) {
+        match self.visible_symbol(name) {
             Some(Symbol::Type(_)) => return self.type_as_value(name, span),
             Some(Symbol::Variant(of, index)) => return self.variant_value(of, index, span),
-            _ => {}
-        }
-        if self.lookup_symbol(&name.text).is_none() {
-            // (a variant of an enum that is left out: that is its one error)
-            if self.left_out.contains(name.text.as_str()) {
+            // (what is wrong with it is said where it is imported)
+            Some(Symbol::Other) => {
                 self.heard.1 += 1;
                 return Expr::error(span);
             }
-            if self.lookup_nested(&name.text).is_none() {
+            _ => {}
+        }
+        if self.lookup_symbol(name).is_none() {
+            // (a variant of an enum that is left out: that is its one error)
+            if self.module_at(name.span.start).left_out.contains(name.text.as_str()) {
+                self.heard.1 += 1;
+                return Expr::error(span);
+            }
+            if self.lookup_nested(name).is_none() {
                 let message = self.unknown_identifier(&name.text, span.start);
                 self.error(span.start, message);
                 return Expr::error(span);
@@ -1714,8 +1719,8 @@ impl<'a> Checker<'a> {
     fn calls_view(&self, callee: ExprId) -> bool {
         let ast::ExprKind::Ident(name) = &self.ast.expr(callee).kind else { return false };
         Builtin::named(&name.text) == Some(Builtin::View)
-            && self.lookup_nested(&name.text).is_none()
-            && !matches!(self.visible_symbol(&name.text), Some(Symbol::Func(_) | Symbol::Other))
+            && self.lookup_nested(name).is_none()
+            && !matches!(self.visible_symbol(name), Some(Symbol::Func(_) | Symbol::Other))
     }
 
     /// `value.name`.
@@ -1788,10 +1793,10 @@ impl<'a> Checker<'a> {
         }
         let ast::ExprKind::Ident(name) = &e.kind else { return None };
         // (a variable or a nested function of the name is what it names)
-        if self.scoped(&name.text).is_some() {
+        if self.scoped(name).is_some() {
             return None;
         }
-        match self.visible_symbol(&name.text) {
+        match self.visible_symbol(name) {
             Some(Symbol::Func(id)) => Some(id),
             _ => None,
         }
@@ -1844,13 +1849,13 @@ impl<'a> Checker<'a> {
     #[inline(never)]
     pub(super) fn name(&mut self, name: &ast::Name) -> Expr {
         let span = name.span;
-        if self.lookup_nested(&name.text).is_some() && !self.bound_here(&name.text) {
+        if self.lookup_nested(name).is_some() && !self.bound_here(name) {
             self.error(span.start, format!("'{}' is a nested function: it can only be called", name.text));
             return Expr::error(span);
         }
         // In a signature, a parameter of it has no value to read: what
         // names one is no constant, which the type that reads it says
-        if self.signature_param(&name.text).is_some() {
+        if self.signature_param(name).is_some() {
             self.unsaid = true;
             return Expr::error(span);
         }
@@ -1858,7 +1863,7 @@ impl<'a> Checker<'a> {
             let ty = self.locals[local.0 as usize].ty;
             return self.read_place(Place::Local(local), ty, span);
         }
-        if let Some(binding) = self.lookup_local(&name.text, span.start) {
+        if let Some(binding) = self.lookup_local(name) {
             let local = binding.local;
             let ty = self.locals[local.0 as usize].ty;
             return self.read_place(Place::Local(local), ty, span);
@@ -1866,9 +1871,9 @@ impl<'a> Checker<'a> {
         // A def whose value names something is not written out where it
         // is used: it stays its name, and a variable that was refused the
         // name is what the name reads
-        if let Some(Symbol::Def(id)) = self.visible_symbol(&name.text) {
+        if let Some(Symbol::Def(id)) = self.visible_symbol(name) {
             if self.def_named.get(&id).copied().unwrap_or(true) {
-                if let Some((local, _)) = self.behind(&name.text, span.start) {
+                if let Some((local, _)) = self.behind(name) {
                     // (a def whose value is refused is refused where it is
                     // named, as its value put in would be)
                     self.def_value(id);
@@ -1880,7 +1885,7 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        match self.visible_symbol(&name.text) {
+        match self.visible_symbol(name) {
             // A length is a constant, which neither a global nor a
             // function is: the type that reads it says so. (In a body a
             // global has its type, and the length of an array it holds is
@@ -1929,7 +1934,7 @@ impl<'a> Checker<'a> {
             None => {
                 // (a global that a constant does not see is unknown there,
                 // and no other name is meant)
-                let message = match self.lookup_symbol(&name.text) {
+                let message = match self.lookup_symbol(name) {
                     Some(Symbol::Global(_)) => format!("unknown identifier '{}'", name.text),
                     _ => self.unknown_identifier(&name.text, span.start),
                 };
@@ -1994,9 +1999,12 @@ impl<'a> Checker<'a> {
         }
         for scope in self.scopes.iter().rev() {
             if let Some((_, at)) = scope.ended.iter().find(|(n, _)| n == name) {
-                let (line, col) = self.lines.line_col(self.source, *at);
+                let (line, col) = self.sources.line_col(*at);
                 return format!("unknown identifier '{name}': the let at {line}:{col} is seen to the end of its block only");
             }
+        }
+        if let Some(of) = self.variant_not_imported(name, at).filter(|_| self.length_at.is_none()) {
+            return format!("unknown identifier '{name}': {of}");
         }
         let capital = |n: &str| n.starts_with(|c: char| c.is_ascii_uppercase());
         let mut best: Option<&str> = None;
@@ -2036,10 +2044,11 @@ impl<'a> Checker<'a> {
             _ => true,
         };
         let module = self
-            .symbols
+            .module_at(at)
+            .names
             .iter()
-            .filter(|(n, symbol, declared)| self.offered_symbol(n).is_some() && seen(symbol, *declared))
-            .map(|(n, _, _)| n.as_str());
+            .filter(|n| self.offered_symbol((n.name.as_str(), at)).is_some() && seen(&n.symbol, n.at))
+            .map(|n| n.name.as_str());
         for candidate in locals.chain(module) {
             if capital(candidate) != capital(name) {
                 continue;
@@ -3069,21 +3078,26 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Ident(name) => name,
             ast::ExprKind::TypeName(name) => {
                 // (a nested function refused a type's name: nothing more is said of its calls)
-                if self.lookup_nested(&name.text).is_some() {
+                if self.lookup_nested(name).is_some() {
                     self.heard.1 += 1;
                     return Expr::error(span);
                 }
-                if let Some(Symbol::Variant(of, index)) = self.lookup_symbol(&name.text) {
+                if let Some(Symbol::Variant(of, index)) = self.lookup_symbol(name) {
                     return self.variant_call(name, of, index, args, span);
                 }
-                if !matches!(self.lookup_symbol(&name.text), Some(Symbol::Type(_))) {
-                    // (a variant of an enum that is left out: that is its one error)
-                    if self.lookup_symbol(&name.text).is_none() && self.left_out.contains(name.text.as_str()) {
+                if !matches!(self.lookup_symbol(name), Some(Symbol::Type(_))) {
+                    // (a variant of an enum that is left out, or a name whose
+                    // import is refused: that is its one error)
+                    let refused = match self.lookup_symbol(name) {
+                        None => self.module_at(name.span.start).left_out.contains(name.text.as_str()),
+                        Some(symbol) => matches!(symbol, Symbol::Other),
+                    };
+                    if refused {
                         self.infer_args(args);
                         self.heard.1 += 1;
                         return Expr::error(span);
                     }
-                    if self.lookup_symbol(&name.text).is_none() && !is_primitive(&name.text) {
+                    if self.lookup_symbol(name).is_none() && !is_primitive(&name.text) {
                         let message = self.unknown_identifier(&name.text, name.span.start);
                         self.error(name.span.start, message);
                     } else {
@@ -3108,7 +3122,7 @@ impl<'a> Checker<'a> {
                 return Expr::error(span);
             }
         };
-        match self.lookup_nested(&name.text) {
+        match self.lookup_nested(name) {
             Some(Some(id)) => return self.call_func(id, name, None, args, span),
             // (one refused where it is declared: nothing more is said of its calls)
             Some(None) => {
@@ -3118,14 +3132,14 @@ impl<'a> Checker<'a> {
             None => {}
         }
         let positional = args.iter().all(|a| a.name.is_none() && a.value.is_some());
-        if self.lookup_local(&name.text, name.span.start).is_some() {
+        if self.lookup_local(name).is_some() {
             // A variable hides a function of its name, and no builtin
             match Builtin::named(&name.text) {
                 Some(builtin) if positional => return self.builtin(builtin, None, args, span),
                 _ => return self.call_of_value(name, span),
             }
         }
-        match self.visible_symbol(&name.text) {
+        match self.visible_symbol(name) {
             // (no function has its signature yet: the call is no constant,
             // which the length says)
             Some(Symbol::Func(_)) if self.declaring && self.length_at.is_some() => {
@@ -3293,13 +3307,13 @@ impl<'a> Checker<'a> {
         let at = name.span.start;
         // The function, or what has its name in its place: a variable hides
         // a function, and nothing hides a builtin
-        let nested = self.lookup_nested(&name.text);
-        let local = if nested.is_some() { None } else { self.lookup_local(&name.text, at).map(|b| (b.local, b.param)) };
+        let nested = self.lookup_nested(name);
+        let local = if nested.is_some() { None } else { self.lookup_local(name).map(|b| (b.local, b.param)) };
         let symbol = match nested {
             Some(Some(id)) => Some(Symbol::Func(id)),
             Some(None) => Some(Symbol::Other),
             None if local.is_some() => None,
-            None => self.visible_symbol(&name.text),
+            None => self.visible_symbol(name),
         };
         // A member wins, so the receiver is first what it is by itself. A
         // set that is nothing by itself (an array written out, the

@@ -233,7 +233,7 @@ impl<'a> Checker<'a> {
     /// kept of its type. None for any other expression.
     pub(super) fn unresolved_address(&self, e: ExprId) -> Option<bool> {
         let ast::ExprKind::Ident(name) = &self.ast.expr(self.ungrouped(e)).kind else { return None };
-        let Some((Named::Local { local, param: true, .. }, 0, _)) = self.scoped(&name.text) else { return None };
+        let Some((Named::Local { local, param: true, .. }, 0, _)) = self.scoped(name) else { return None };
         let local = &self.locals[local.0 as usize];
         let written = self.source.get(local.at as usize + local.name.len()..).unwrap_or_default();
         let written = written.trim_start().strip_prefix(':').unwrap_or_default().trim_start();

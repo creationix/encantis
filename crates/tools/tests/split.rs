@@ -1,0 +1,31 @@
+//! Every program of the spec, written as a program of two files, is the same
+//! program: the same errors, and the same module but for names and order.
+//! `SPLITS=20` splits each in 20 ways.
+
+use std::collections::BTreeMap;
+
+use encantis_tools::fuzz::rng::Rng;
+use encantis_tools::spec::{all_cases, repo_root};
+use encantis_tools::split::{split, Held};
+
+#[test]
+fn a_program_of_two_files_is_the_program_of_one() {
+    encantis_cli::with_stack(|| {
+        let ways = std::env::var("SPLITS").ok().and_then(|n| n.parse().ok()).unwrap_or(2);
+        let cases = all_cases(&repo_root()).expect("the spec reads");
+        let mut held: BTreeMap<Held, usize> = BTreeMap::new();
+        let mut wrong = Vec::new();
+        for (i, case) in cases.iter().enumerate().filter(|(_, case)| case.rule() == "Module" && case.files.is_empty()) {
+            for way in 0..ways {
+                let Some(split) = split(&case.block.content, &mut Rng::of(way, i as u64)) else { continue };
+                match split.check() {
+                    Ok(how) => *held.entry(how).or_default() += 1,
+                    Err(why) => wrong.push(format!("{}: {why}\n// main.ents\n{}// lib.ents\n{}", case.id(), split.main, split.lib)),
+                }
+            }
+        }
+        eprintln!("{held:?}");
+        assert!(wrong.is_empty(), "{} programs are not the same in two files:\n{}", wrong.len(), wrong.join("\n---\n"));
+        assert!(held.get(&Held::Bytes).is_some_and(|&n| n > 1000), "{held:?}");
+    });
+}

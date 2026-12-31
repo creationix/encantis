@@ -23,6 +23,7 @@ use super::consts::{Const, LitSet};
 use super::expr::{edit_distance, Taken};
 use super::hir::{Block, Conversion, Expr, ExprKind, Place, Stmt, Taker, Target, Ty};
 use super::memory::Open;
+use super::modules::Declared;
 use super::types::{Field, Fields, TyId, TyKind, Variant, MAX_PARTS};
 use super::worked::Worked;
 use super::writes::Again;
@@ -298,13 +299,14 @@ impl<'a> Checker<'a> {
                 TyId::ERROR
             } else {
                 let name = &decl.name().text;
-                let named = if brand { self.program.types.branded(name, of) } else { self.program.types.named(name, of) };
+                let named = if brand { self.program.types.branded(name, of, top as u32) } else { self.program.types.named(name, of) };
+                let is = if self.imported_types.contains_key(&top) { self.imported_type(top, named) } else { named };
                 // What stood in for it while it was resolved is it from here on
                 let rec = self.recs.get(&top).copied();
                 if let Some(rec) = rec {
-                    self.program.types.close(rec, named);
+                    self.program.types.close(rec, if is == TyId::ERROR { named } else { is });
                 }
-                named
+                is
             };
             self.type_decls[top] = TypeState::Done(ty);
         }
@@ -326,7 +328,7 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        let declared = |(name, behind): (&str, bool)| match self.by_name.get(name).map(|&i| self.symbols[i].1) {
+        let declared = |(name, behind): (&ast::Name, bool)| match self.module_at(name.span.start).symbol(&name.text) {
             Some(Symbol::Type(id)) => Some((id, behind)),
             _ => None,
         };
@@ -360,13 +362,13 @@ impl<'a> Checker<'a> {
 
     /// The names of types a type expression holds, and whether each is
     /// behind a pointer there.
-    fn names_in_type(&self, ty: ast::TypeId, behind: bool, out: &mut Vec<(&'a str, bool)>) {
+    fn names_in_type(&self, ty: ast::TypeId, behind: bool, out: &mut Vec<(&'a ast::Name, bool)>) {
         let ast = self.ast;
         // (as deep as the type is written, which the parser bounds)
         let mut todo = vec![(ty, behind)];
         while let Some((ty, behind)) = todo.pop() {
             match &ast.ty(ty).kind {
-                TypeKind::Named(name) => out.push((&name.text, behind)),
+                TypeKind::Named(name) => out.push((name, behind)),
                 TypeKind::Composite(fields) => todo.extend(fields.iter().rev().map(|field| (field.ty, behind))),
                 TypeKind::Array { len, of, .. } => {
                     let table = match len {
@@ -378,7 +380,7 @@ impl<'a> Checker<'a> {
                     };
                     // (a table is of the brand it names, which is resolved
                     // before it, and one of a plain `u32` is a slice)
-                    out.extend(table.map(|name| (name.text.as_str(), true)));
+                    out.extend(table.map(|name| (name, true)));
                     todo.push((*of, behind || table.is_some_and(|name| self.names_a_slice(name))));
                 }
                 // (an optional of what is no address is no type, and says so)
@@ -398,7 +400,7 @@ impl<'a> Checker<'a> {
     pub(super) fn names_a_slice(&self, brand: &ast::Name) -> bool {
         let (mut name, mut met) = (brand, HashSet::new());
         loop {
-            let Some(Symbol::Type(id)) = self.lookup_symbol(&name.text) else { return false };
+            let Some(Symbol::Type(id)) = self.lookup_symbol(name) else { return false };
             let mut ty = match &self.type_decls[id] {
                 TypeState::Done(ty) => return self.types().bound(*ty).is_none(),
                 TypeState::Pending(TypeSource::Type(decl), _) | TypeState::Busy(TypeSource::Type(decl), _) if met.insert(id) => decl.ty,
@@ -426,12 +428,12 @@ impl<'a> Checker<'a> {
     }
 
     fn written_name(&mut self, name: &ast::Name) -> TyId {
-        match self.by_name.get(&name.text).map(|&i| self.symbols[i].1) {
+        match self.module_at(name.span.start).symbol(&name.text) {
             Some(Symbol::Type(id)) => match self.type_decls[id] {
                 TypeState::Done(ty) => ty,
                 TypeState::Pending(..) => self.type_decl(id),
                 TypeState::Busy(..) if self.behind_pointer => {
-                    let rec = self.program.types.rec(&name.text);
+                    let rec = self.program.types.rec(&name.text, id as u32);
                     self.recs.insert(id, rec);
                     rec
                 }
@@ -455,7 +457,7 @@ impl<'a> Checker<'a> {
             _ => {
                 let mut best: Option<&str> = None;
                 let mut best_distance = 3;
-                for (candidate, symbol, _) in &self.symbols {
+                for Declared { name: candidate, symbol, .. } in &self.module_at(name.span.start).names {
                     if !matches!(symbol, Symbol::Type(_) | Symbol::Other) {
                         continue;
                     }
@@ -486,7 +488,7 @@ impl<'a> Checker<'a> {
     fn table_type(&mut self, name: &ast::Name, mutable: bool, of: ast::TypeId, span: Span) -> TyId {
         // (a type that is being declared is no brand yet: what it is of
         // may not name a table of it)
-        let declaring = match self.lookup_symbol(&name.text) {
+        let declaring = match self.lookup_symbol(name) {
             Some(Symbol::Type(id)) => matches!(self.type_decls[id], TypeState::Busy(..)),
             _ => false,
         };
@@ -555,7 +557,7 @@ impl<'a> Checker<'a> {
         let at = self.ast.expr(written).span.start;
         // A type between the brackets indexes a table, where it is a brand
         let table = match &self.ast.expr(written).kind {
-            ast::ExprKind::TypeName(name) if matches!(self.lookup_symbol(&name.text), Some(Symbol::Type(_))) => Some(name),
+            ast::ExprKind::TypeName(name) if matches!(self.lookup_symbol(name), Some(Symbol::Type(_))) => Some(name),
             _ => None,
         };
         if let Some(name) = table {
@@ -693,8 +695,8 @@ impl<'a> Checker<'a> {
     }
 
     /// The parameter of the signature being resolved that has a name.
-    pub fn signature_param(&self, name: &str) -> Option<&'a ast::Param> {
-        self.signature?.params.iter().find(|p| matches!(&p.kind, ast::ParamKind::Value { name: Some(n), .. } if n.text == name))
+    pub fn signature_param(&self, name: &ast::Name) -> Option<&'a ast::Param> {
+        self.signature?.params.iter().find(|p| matches!(&p.kind, ast::ParamKind::Value { name: Some(n), .. } if n.text == name.text))
     }
 
     /// For a length that is a parameter's name alone: how the parameter is
@@ -705,9 +707,9 @@ impl<'a> Checker<'a> {
     }
 
     fn parameter_named_hint(&mut self, name: &ast::Name) -> String {
-        let ty = match self.signature_param(&name.text).map(|param| &param.kind) {
+        let ty = match self.signature_param(name).map(|param| &param.kind) {
             Some(ast::ParamKind::Value { ty, .. }) => self.ast.ty(*ty).span.text(self.source).to_string(),
-            _ => match self.lookup_local(&name.text, name.span.start) {
+            _ => match self.lookup_local(name) {
                 Some(found) if found.param => self.show(self.locals[found.local.0 as usize].ty),
                 _ => return String::new(),
             },
@@ -1668,8 +1670,8 @@ impl<'a> Checker<'a> {
     /// as where it is read.
     fn part_of_function(&mut self, of: ExprId) -> bool {
         let ast::ExprKind::Ident(name) = &self.ast.expr(of).kind else { return false };
-        let local = matches!(self.scoped(&name.text), Some((super::check::Named::Local { .. }, ..)));
-        if local || self.lookup_nested(&name.text).is_some() || !matches!(self.lookup_symbol(&name.text), Some(Symbol::Func(_))) {
+        let local = matches!(self.scoped(name), Some((super::check::Named::Local { .. }, ..)));
+        if local || self.lookup_nested(name).is_some() || !matches!(self.lookup_symbol(name), Some(Symbol::Func(_))) {
             return false;
         }
         self.infer(of);
@@ -1680,8 +1682,8 @@ impl<'a> Checker<'a> {
     /// the value of a def, which is put in where the def is named.
     fn def_written(&self, e: ExprId) -> Option<ExprId> {
         let ast::ExprKind::Ident(name) = &self.ast.expr(e).kind else { return None };
-        let local = matches!(self.scoped(&name.text), Some((super::check::Named::Local { .. }, ..)));
-        match (local, self.visible_symbol(&name.text)) {
+        let local = matches!(self.scoped(name), Some((super::check::Named::Local { .. }, ..)));
+        match (local, self.visible_symbol(name)) {
             (false, Some(super::check::Symbol::Def(id))) => self.def_exprs.get(id).copied(),
             _ => None,
         }
@@ -3782,7 +3784,7 @@ impl<'a> Checker<'a> {
                     return None;
                 };
                 let hint = match &self.ast.expr(self.ungrouped(*of)).kind {
-                    ast::ExprKind::Ident(name) => match self.scoped(&name.text) {
+                    ast::ExprKind::Ident(name) => match self.scoped(name) {
                         Some((super::check::Named::Local { local, .. }, 0, _)) => self.copy_hint(local),
                         _ => None,
                     },
@@ -3974,7 +3976,7 @@ impl<'a> Checker<'a> {
 
     /// What a name that a pattern without `let` assigns is, looked up with
     /// nothing said of it.
-    fn set_target(&self, name: &str) -> Option<Target> {
+    fn set_target(&self, name: &ast::Name) -> Option<Target> {
         if let Some(local) = self.variable_named(name) {
             return Some(self.whole(Place::Local(local), self.locals[local.0 as usize].ty));
         }
@@ -4024,10 +4026,10 @@ impl<'a> Checker<'a> {
             if name.text == "_" {
                 return None;
             }
-            if let Some(found) = checker.lookup_local(&name.text, name.span.start) {
+            if let Some(found) = checker.lookup_local(name) {
                 return Some(checker.locals[found.local.0 as usize].ty);
             }
-            match checker.lookup_symbol(&name.text) {
+            match checker.lookup_symbol(name) {
                 Some(Symbol::Global(id)) => Some(checker.globals[id.0 as usize].ty),
                 _ => None,
             }
@@ -4087,7 +4089,7 @@ impl<'a> Checker<'a> {
             }
         }
         let before = self.diagnostics.len();
-        let targets = names.iter().filter_map(|name| self.set_target(&name.text)).collect();
+        let targets = names.iter().filter_map(|name| self.set_target(name)).collect();
         self.setting_starts(at, targets, false);
         let mut value = self.infer(value);
         self.setting_ends();
@@ -4132,7 +4134,7 @@ impl<'a> Checker<'a> {
         if name.text == "_" {
             return None;
         }
-        let known = self.lookup_local(&name.text, name.span.start).is_some() || self.lookup_symbol(&name.text).is_some();
+        let known = self.lookup_local(name).is_some() || self.lookup_symbol(name).is_some();
         if !known {
             let fix = if named { "" } else { " (use 'let' to create a new binding)" };
             let at = if named { pattern_at } else { name.span.start };

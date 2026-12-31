@@ -22,6 +22,7 @@
 //! of its own.
 
 use encantis_core::host::named;
+use encantis_core::load::Sources;
 use encantis_core::sema::hir::Imported;
 use encantis_core::sema::types::{TyId, TyKind, Types};
 use encantis_core::syntax::ast::{Ast, Body, Decl, DeclKind, ParamKind, PatternKind};
@@ -141,8 +142,8 @@ pub fn called(source: &str, rng: &mut Rng) -> String {
     // (one that is refused is compared for its errors)
     let options = options(&out);
     let Some(module) = compile(&out, options).module else { return out };
-    let Ok(ast) = syntax::parse(&out) else { return out };
-    let program = sema::check(&ast, &out, &sema::Options { tests: false, tested: &[] }).program;
+    let Ok(sources) = Sources::of("main.ents", &out) else { return out };
+    let program = sema::check(&sources, &sema::Options { tests: false, tested: &[] }).program;
     let types = &program.types;
     let end = module.memory.map_or(0, |memory| u64::from(memory.pages) << 16);
     let mut value = |ty: TyId, edges: bool| -> Vec<String> {

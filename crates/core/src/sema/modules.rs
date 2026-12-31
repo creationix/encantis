@@ -1,0 +1,580 @@
+//! The modules of a program, each a file of it (reference 7.1, Source
+//! modules): what the names of each mean, what it gives those that import
+//! it, and what its own imports of other files are.
+//!
+//! The program is one: a function, a global, a type or a def of another
+//! module is known by the number it has there, and an import puts that under
+//! a name here. All the texts lie in one, so a name says by its place which
+//! module it is of, and means there what that module's names mean: also
+//! where the value of a def is read again as it is written, in another
+//! module than the one that declares it.
+
+use std::collections::{HashMap, HashSet};
+
+use super::check::{Checker, DefState, Named, Symbol, TypeOfImport, TypeState};
+use super::hir::{Func, FuncId, GlobalId, Import};
+use super::imports::{known_as, text, Imported, What};
+use super::memory::DataState;
+use super::types::{Brand, TyId, TyKind};
+use crate::load::name_of;
+use crate::syntax::ast::{self, ImportKind};
+
+/// A name as it is written: its text, and where.
+#[derive(Clone, Copy)]
+pub struct Called<'n> {
+    pub text: &'n str,
+    pub at: u32,
+}
+
+impl<'n> From<&'n ast::Name> for Called<'n> {
+    fn from(name: &'n ast::Name) -> Self {
+        Called { text: &name.text, at: name.span.start }
+    }
+}
+
+impl<'n> From<&&'n ast::Name> for Called<'n> {
+    fn from(name: &&'n ast::Name) -> Self {
+        (*name).into()
+    }
+}
+
+impl<'n> From<(&'n str, u32)> for Called<'n> {
+    fn from((text, at): (&'n str, u32)) -> Self {
+        Called { text, at }
+    }
+}
+
+/// A name of a module.
+pub(super) struct Declared<'a> {
+    pub name: String,
+    pub symbol: Symbol,
+    /// Where it is written
+    pub at: u32,
+    /// Of an import of another file, where that is, and the import: a
+    /// constant above it does not see it
+    pub imported: Option<(u32, &'a ast::ImportDecl)>,
+}
+
+#[derive(Default)]
+pub(super) struct Module<'a> {
+    /// Its names, in the order declared
+    pub names: Vec<Declared<'a>>,
+    by_name: HashMap<String, usize>,
+    /// What it gives those that import it, by the name it is exported by
+    exports: HashMap<String, Symbol>,
+    /// The names of the variants of the enums that are left out, their
+    /// name being another declaration's: a use of one says nothing more
+    pub left_out: HashSet<&'a str>,
+    /// The names of those enums
+    pub left_out_enums: HashSet<&'a str>,
+    /// What its functions, globals and data are called after in the wasm
+    /// module, `util$`: nothing for the entry's
+    pub prefix: String,
+    /// Only tests import it: it is in a test build alone, and its data lies
+    /// after the program's
+    pub late: bool,
+}
+
+impl<'a> Module<'a> {
+    pub fn declared(&self, name: &str) -> Option<&Declared<'a>> {
+        self.by_name.get(name).map(|&i| &self.names[i])
+    }
+
+    pub fn symbol(&self, name: &str) -> Option<Symbol> {
+        self.declared(name).map(|declared| declared.symbol)
+    }
+}
+
+/// A file's name as the first part of a name: without its folders and its
+/// `.ents`, and with a `_` for all but ASCII letters and digits.
+fn tag(path: &str) -> String {
+    let name = name_of(path);
+    let name = name.strip_suffix(".ents").unwrap_or(name);
+    name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
+}
+
+impl<'a> Checker<'a> {
+    /// Checks the modules of the program, each after those it imports: the
+    /// entry last.
+    pub(super) fn all_modules(&mut self, tests: bool) {
+        let sources = self.sources;
+        let (program, order) = (sources.in_order(false), sources.in_order(tests));
+        // (the build with tests calls the program's as the one without does)
+        let late = order.iter().filter(|file| !program.contains(file));
+        let mut numbers: HashMap<String, u32> = HashMap::new();
+        for &file in program.iter().chain(late) {
+            let tag = tag(&sources.files[file].path);
+            let number = numbers.entry(tag.clone()).or_insert(0);
+            *number += 1;
+            let module = &mut self.modules[file];
+            module.late = !program.contains(&file);
+            if file != 0 {
+                module.prefix = if *number == 1 { format!("{tag}$") } else { format!("{tag}~{number}$") };
+            }
+        }
+        // What is written of each, in the order that the files are loaded
+        let mut written: Vec<(Vec<Func>, Vec<Import>)> = sources.files.iter().map(|_| Default::default()).collect();
+        for file in order {
+            self.current = file;
+            self.module(tests && file == 0);
+            self.export_names();
+            written[file] = (std::mem::take(&mut self.program.funcs), std::mem::take(&mut self.program.imports));
+        }
+        let (funcs, imports): (Vec<_>, Vec<_>) = written.into_iter().unzip();
+        self.program.imports = imports.into_iter().flatten().collect();
+        // A function's number is its place among the functions declared,
+        // which a test between them must not move: tests come after.
+        let (tests, funcs): (Vec<_>, Vec<_>) = funcs.into_iter().flatten().partition(|func| func.of_test);
+        self.program.funcs = funcs;
+        self.program.funcs.extend(tests);
+        // (what only tests import has its data after that of the tests)
+        let turns = self.turns.len() as u32;
+        for datum in &mut self.program.data {
+            if self.modules[sources.file_at(datum.span.start)].late {
+                datum.order += turns;
+            }
+        }
+        self.put_in();
+        self.wasm_limits();
+    }
+
+    /// What is wrong with the program, by its files: those a file imports
+    /// before it, with what the tests import where they do.
+    pub(super) fn by_file(&mut self) {
+        let mut rank = vec![0; self.sources.files.len()];
+        for (i, file) in self.sources.in_order(true).into_iter().enumerate() {
+            rank[file] = i;
+        }
+        self.diagnostics.sort_by_key(|said| rank[self.sources.file_at(said.span.start)]);
+    }
+
+    /// The module being checked.
+    pub fn names(&self) -> &Module<'a> {
+        &self.modules[self.current]
+    }
+
+    pub fn names_mut(&mut self) -> &mut Module<'a> {
+        &mut self.modules[self.current]
+    }
+
+    /// Whether a place is in the module being checked. In another one no
+    /// variable is seen, and all of its names are.
+    pub fn is_here(&self, at: u32) -> bool {
+        let span = self.sources.files[self.current].span;
+        span.start <= at && at <= span.end
+    }
+
+    /// A name that is made here, or taken from what is known of the
+    /// function being checked: it is one of the module being checked.
+    pub fn here<'n>(&self, text: &'n str) -> Called<'n> {
+        Called { text, at: self.sources.files[self.current].span.start }
+    }
+
+    /// The module that a place is in.
+    pub fn module_at(&self, at: u32) -> &Module<'a> {
+        if self.is_here(at) {
+            self.names()
+        } else {
+            &self.modules[self.sources.file_at(at)]
+        }
+    }
+
+    /// A place as a message says it: with its file where that is another
+    /// than the one being checked.
+    pub fn line_col(&self, at: u32) -> String {
+        let (line, col) = self.sources.line_col(at);
+        if self.is_here(at) {
+            format!("{line}:{col}")
+        } else {
+            format!("{}:{line}:{col}", self.sources.shown(self.sources.file_at(at)))
+        }
+    }
+
+    /// The module's symbol of a name, as the code being checked sees it: a
+    /// constant sees no def or data declared below it, and a def's value does not
+    /// see the def, which a type in it could name.
+    pub fn visible_symbol<'n>(&self, name: impl Into<Called<'n>>) -> Option<Symbol> {
+        self.symbol_seen(name.into(), self.below_seen)
+    }
+
+    /// The symbol to propose for a name that nothing declares: a type's
+    /// length is offered what the constant around it sees.
+    pub fn offered_symbol<'n>(&self, name: impl Into<Called<'n>>) -> Option<Symbol> {
+        self.symbol_seen(name.into(), false)
+    }
+
+    fn symbol_seen(&self, name: Called, below: bool) -> Option<Symbol> {
+        let all = !self.constant || below || !self.is_here(name.at);
+        if let Some(symbol) = self.own_of_test(name) {
+            return Some(symbol);
+        }
+        let declared = self.module_at(name.at).declared(name.text)?;
+        let seen = match declared.imported {
+            Some((at, _)) => all || at < self.data_before,
+            None => match declared.symbol {
+                Symbol::Def(id) => (all || id < self.defs_above) && !matches!(self.defs[id].state, DefState::Busy),
+                // (nor a global declared below it; one above is no constant)
+                Symbol::Global(id) => all || id.0 < self.globals_above,
+                Symbol::Func(id) => all || id.0 < self.funcs_above,
+                Symbol::Data(id) => {
+                    let pending = matches!(self.datas[id], DataState::Pending);
+                    all || !pending || self.data_decls[id].1.start < self.data_before
+                }
+                _ => true,
+            },
+        };
+        seen.then_some(declared.symbol)
+    }
+
+    pub fn lookup_symbol<'n>(&self, name: impl Into<Called<'n>>) -> Option<Symbol> {
+        let name = name.into();
+        // (a test's own is before the module's name)
+        self.own_of_test(name).or_else(|| self.module_at(name.at).symbol(name.text))
+    }
+
+    /// What to write for a name that nothing declares, where it is a variant
+    /// of an enum that is imported without it.
+    pub fn variant_not_imported(&self, name: &str, at: u32) -> Option<String> {
+        self.module_at(at).names.iter().find_map(|declared| {
+            let (_, import) = declared.imported?;
+            let Symbol::Type(id) = declared.symbol else { return None };
+            let TypeState::Done(ty) = self.type_decls[id] else { return None };
+            let of = self.declared_name(ty).filter(|_| self.types().variants(ty).is_some_and(|all| all.iter().any(|v| v.name == name)))?;
+            let module = text(&import.module);
+            Some(format!("it is a variant of {of}, and a variant is imported by its name too, as in import \"{module}\" (\"{name}\")"))
+        })
+    }
+
+    fn own_of_test(&self, name: Called) -> Option<Symbol> {
+        match self.scoped(name) {
+            Some((Named::Own(symbol), ..)) => Some(symbol),
+            _ => None,
+        }
+    }
+
+    /// Declares a name of the module. Gives what has the name already, if
+    /// something does, having said so.
+    pub(super) fn declare(&mut self, name: &ast::Name, symbol: Symbol, at: u32) -> Option<Symbol> {
+        self.declare_as(name, symbol, at, None)
+    }
+
+    fn declare_as(&mut self, name: &ast::Name, symbol: Symbol, at: u32, imported: Option<(u32, &'a ast::ImportDecl)>) -> Option<Symbol> {
+        let declared = Declared { name: name.text.clone(), symbol, at: name.span.start, imported };
+        let module = self.names_mut();
+        let Some(&first) = module.by_name.get(&name.text) else {
+            module.by_name.insert(name.text.clone(), module.names.len());
+            module.names.push(declared);
+            return None;
+        };
+        // (a function that was refused a type's name does not hold it)
+        let capital = name.text.starts_with(|c: char| c.is_ascii_uppercase());
+        let held = module.names[first].symbol;
+        if capital && matches!(held, Symbol::Func(_)) && !matches!(symbol, Symbol::Func(_)) {
+            module.names[first] = declared;
+            return None;
+        }
+        // Two functions, or two of the capitalised names (types, enums
+        // and their variants, and an import of none that there is): the
+        // second says where the first is
+        let capitalised =
+            |symbol: Symbol| matches!(symbol, Symbol::Type(_) | Symbol::Variant(..)) || capital && matches!(symbol, Symbol::Other);
+        let alike = match (held, symbol) {
+            (Symbol::Func(_), Symbol::Func(_)) => true,
+            (a, b) => capitalised(a) && capitalised(b),
+        };
+        let whence = if alike { format!(" (first declared at {})", self.line_col(self.names().names[first].at)) } else { String::new() };
+        // (one that cannot be called is known with a % first)
+        self.error(at, format!("'{}' is already declared{whence}", name.text.trim_start_matches('%')));
+        Some(held)
+    }
+
+    /// The function `from` that a name of the module is called by is `to`.
+    pub(super) fn rebind(&mut self, name: &ast::Name, from: FuncId, to: FuncId) {
+        let module = self.names_mut();
+        let Some(&i) = module.by_name.get(&name.text) else { return };
+        if same(module.names[i].symbol, Symbol::Func(from)) {
+            module.names[i].symbol = Symbol::Func(to);
+        }
+    }
+
+    /// What the module gives those that import it: what it declares, and of
+    /// an enum its variants too, each by its own name.
+    fn export_names(&mut self) {
+        let mut exports: HashMap<String, Symbol> = HashMap::new();
+        for decl in self.sources.decls(self.current) {
+            let ast::DeclKind::Export { name: written, item } = &decl.kind else { continue };
+            let own = match &item.kind {
+                ast::DeclKind::Func(func) => func.name.as_ref(),
+                ast::DeclKind::TypeFunc(func) => Some(&func.name),
+                ast::DeclKind::Def { name, .. } => Some(name),
+                ast::DeclKind::Global { pattern: ast::Pattern { kind: ast::PatternKind::Name(name), .. }, .. } => Some(name),
+                ast::DeclKind::Type(decl) => Some(&decl.name),
+                ast::DeclKind::Enum(decl) => {
+                    for name in decl.variants.iter().map(|variant| &variant.name) {
+                        if let Some(symbol @ Symbol::Variant(..)) = self.names().symbol(&name.text) {
+                            exports.entry(name.text.clone()).or_insert(symbol);
+                        }
+                    }
+                    Some(&decl.name)
+                }
+                _ => None,
+            };
+            let Some(own) = own else { continue };
+            // (where an export name is used twice, which is an error here,
+            // the first keeps it: an importer is told of no second mistake)
+            if let Some(symbol) = self.names().symbol(&own.text) {
+                let by = written.as_ref().map_or_else(|| own.text.clone(), text);
+                exports.entry(by).or_insert(symbol);
+            }
+        }
+        self.names_mut().exports = exports;
+    }
+
+    /// What an item of an import of another file is there: none for what is
+    /// refused where it is declared, or is no part of this compiler yet. Or
+    /// what is wrong with it.
+    fn exported(&self, import: &ast::ImportDecl, item: &ast::ImportItem, file: usize) -> Result<Option<Symbol>, String> {
+        let (by, module) = (text(&item.name), text(&import.module));
+        let Some(&symbol) = self.modules[file].exports.get(&by) else {
+            return Err(format!("'{by}' is not exported from '{module}'"));
+        };
+        let (asked, is) = match (&item.kind, symbol) {
+            (_, Symbol::Other) => return Ok(None),
+            (ImportKind::Name(_), _) => return self.misnamed(&by, &module, symbol).map_or(Ok(Some(symbol)), Err),
+            (ImportKind::Func { .. }, _) => ("a function", matches!(symbol, Symbol::Func(_))),
+            (ImportKind::Global { .. }, _) => ("a global", matches!(symbol, Symbol::Global(_))),
+            (ImportKind::Def { .. }, _) => ("a def", matches!(symbol, Symbol::Def(_))),
+            (ImportKind::TypeFunc { .. }, _) => ("a generic type", false),
+            (ImportKind::Type(written), _) if written.brand => ("a brand", matches!(symbol, Symbol::Type(_))),
+            (ImportKind::Type(_), _) => ("a type", matches!(symbol, Symbol::Type(_))),
+        };
+        if is {
+            Ok(Some(symbol))
+        } else {
+            Err(format!("'{by}' in '{module}' is not {asked}"))
+        }
+    }
+
+    /// The name that an item of an import of another file declares, for what
+    /// that file exports. What is wrong with a type is said with the types.
+    pub(super) fn name_of_file(
+        &mut self,
+        import: &'a ast::ImportDecl,
+        item: &'a ast::ImportItem,
+        name: ast::Name,
+        file: usize,
+    ) -> Option<Imported<'a>> {
+        if matches!(item.kind, ImportKind::Type(_)) {
+            return None;
+        }
+        let at = item.span.start;
+        let exported = self.exported(import, item, file);
+        let first = self.names().declared(&name.text).map(|first| (first.symbol, first.imported.is_some()));
+        // The same function or global of a file again is that one, and what
+        // is written of it is compared all the same. (So it is of another
+        // function: that its name is taken is said where its declaration is.)
+        let again = matches!((first, &exported), (Some((first, true)), Ok(Some(theirs))) if same(first, *theirs));
+        let func = matches!((first, &exported), (Some((Symbol::Func(_), _)), Ok(Some(Symbol::Func(_)))));
+        // (a capitalised name and a second function stand where they are
+        // written, and any other where the import's item begins)
+        let place = if func || name.text.starts_with(char::is_uppercase) { item.at } else { at };
+        if first.is_some() && !again && !func {
+            self.declare(&name, Symbol::Other, place);
+            return None;
+        }
+        let symbol = match exported {
+            Ok(symbol) => symbol,
+            Err(problem) => {
+                self.error(at, problem);
+                // (a function and a global are unknown then; the uses of any
+                // other say nothing more)
+                if matches!(item.kind, ImportKind::Func { .. } | ImportKind::Global { .. }) {
+                    return None;
+                }
+                None
+            }
+        };
+        if !again {
+            self.declare_as(&name, symbol.unwrap_or(Symbol::Other), place, Some((at, import)));
+        }
+        self.written_of(import, item, symbol?)
+    }
+
+    /// What an import writes of a function or a global, for `import_types`.
+    fn written_of(&self, import: &ast::ImportDecl, item: &'a ast::ImportItem, symbol: Symbol) -> Option<Imported<'a>> {
+        let what = match (symbol, &item.kind) {
+            (Symbol::Func(id), ImportKind::Func { sig, .. }) => What::TheirFunc(id, sig),
+            (Symbol::Global(id), ImportKind::Global { ty, .. }) => What::TheirGlobal(id, *ty),
+            _ => return None,
+        };
+        Some(Imported { module: text(&import.module), item, what })
+    }
+
+    /// An item of an import of another file in a test: what it takes has a
+    /// name that is new there. The one that the module imports by this name
+    /// is that one again.
+    pub(super) fn in_test_of_file(&mut self, import: &'a ast::ImportDecl, item: &'a ast::ImportItem, file: usize) {
+        let (at, name) = (item.span.start, known_as(item));
+        let exported = self.exported(import, item, file);
+        let no = match (&item.kind, &exported) {
+            (ImportKind::Type(_), _) | (_, Ok(Some(Symbol::Type(_)))) => Some("type"),
+            (_, Ok(Some(Symbol::Variant(..)))) => Some("variant"),
+            _ => None,
+        };
+        if let Some(no) = no {
+            let by = text(&item.name);
+            return self.error(at, format!("a test imports no {no}: import {by} at the top of the module"));
+        }
+        let first = self.names().declared(&name.text).filter(|first| first.imported.is_some()).map(|first| first.symbol);
+        let again = matches!((first, &exported), (Some(first), Ok(Some(theirs))) if same(first, *theirs))
+            && !matches!(self.scoped(&name), Some((Named::Local { .. } | Named::Func(_), ..)));
+        if !again && self.taken_in_test(&name, at) {
+            return;
+        }
+        let symbol = match exported {
+            Ok(symbol) => symbol,
+            Err(problem) => {
+                self.error(at, problem);
+                if matches!(item.kind, ImportKind::Func { .. } | ImportKind::Global { .. }) {
+                    return;
+                }
+                None
+            }
+        };
+        self.imported_at.insert(name.span.start);
+        let mut symbol = symbol.unwrap_or(Symbol::Other);
+        if let Some(imported) = self.written_of(import, item, symbol) {
+            match imported.what {
+                What::TheirFunc(id, sig) => symbol = Symbol::Func(self.func_as_exported(&imported, id, sig)),
+                What::TheirGlobal(id, ty) => self.global_as_exported(&imported, id, ty),
+                What::Func(..) | What::Global(..) => {}
+            }
+        }
+        if !again {
+            self.bind_own(&name, symbol);
+        }
+    }
+
+    /// A function of another file is what that file exports. Where the
+    /// import writes another signature the two are said, and what is called
+    /// here is held to the one that is written here: a function of its own.
+    pub(super) fn func_as_exported(&mut self, imported: &Imported<'a>, id: FuncId, sig: &'a ast::FuncSig) -> FuncId {
+        let said = self.diagnostics.len();
+        let (params, result) = self.signature_types(sig);
+        if self.diagnostics.len() > said {
+            return id;
+        }
+        let theirs = &self.funcs[id.0 as usize];
+        let types = self.types();
+        // (the names of parameters and of results are not compared)
+        let results = |ty: TyId| match types.written(ty) {
+            TyKind::Tuple(fields) => fields.iter().map(|field| field.ty).collect(),
+            _ => vec![ty],
+        };
+        let alike = |a: &[TyId], b: &[TyId]| a.len() == b.len() && a.iter().zip(b).all(|(&a, &b)| types.same(a, b));
+        if theirs.result == TyId::ERROR || theirs.params.contains(&TyId::ERROR) {
+            return id;
+        }
+        if alike(&params, &theirs.params) && alike(&results(result), &results(theirs.result)) {
+            return id;
+        }
+        let mine = FuncId(self.funcs.len() as u32);
+        let name = theirs.name.clone();
+        self.host_func(name);
+        self.declared_as_func(mine, sig, params, result);
+        let shown = |id: FuncId| self.func_shown.get(&id.0).cloned().unwrap_or_default();
+        self.not_as_exported(imported, shown(mine), shown(id));
+        mine
+    }
+
+    /// A global of another file has the type it has there, whatever the
+    /// import writes.
+    pub(super) fn global_as_exported(&mut self, imported: &Imported<'a>, id: GlobalId, ty: ast::TypeId) {
+        let said = self.diagnostics.len();
+        let mine = self.resolve_type(ty);
+        let mine = self.held(mine, self.ast.ty(ty).span.start);
+        let theirs = self.globals[id.0 as usize].ty;
+        if self.diagnostics.len() == said && mine != TyId::ERROR && theirs != TyId::ERROR && !self.types().same(mine, theirs) {
+            self.not_as_exported(imported, self.show(mine), self.show(theirs));
+        }
+    }
+
+    fn not_as_exported(&mut self, imported: &Imported<'a>, mine: String, theirs: String) {
+        let (name, module) = (text(&imported.item.name), &imported.module);
+        self.error(imported.item.span.start, format!("import '{name}' of '{module}' writes {mine}, but the module exports {theirs}"));
+    }
+
+    /// What is wrong with a name imported alone, which it has here too: a
+    /// type's is written otherwise than any other.
+    fn misnamed(&self, name: &str, module: &str, symbol: Symbol) -> Option<String> {
+        let capital = name.starts_with(char::is_uppercase);
+        let (what, wanted) = match symbol {
+            Symbol::Type(_) => ("a type", "an upper"),
+            Symbol::Global(_) => ("a global", "a lower"),
+            Symbol::Def(_) => ("a def", "a lower"),
+            Symbol::Func(_) => ("a function", "a lower"),
+            _ => return None,
+        };
+        (capital != (wanted == "an upper")).then(|| {
+            format!("'{name}' in '{module}' is {what}, whose name starts with {wanted} case letter: give it one here, with its declaration after \"{name}\"")
+        })
+    }
+
+    /// The type that a file exports for an import that writes it as `mine`.
+    pub(super) fn type_of_file(&mut self, id: usize, mine: TyId, file: usize) -> TyId {
+        let TypeOfImport { import, item, written, .. } = self.imported_types[&id];
+        let theirs = match self.exported(import, item, file) {
+            Ok(Some(Symbol::Type(theirs))) => match self.type_decls[theirs] {
+                TypeState::Done(ty) => ty,
+                _ => TyId::ERROR,
+            },
+            Ok(_) => TyId::ERROR,
+            Err(problem) => {
+                self.error(item.span.start, problem);
+                // (nothing more is said of what has a brand of no one)
+                return if written.brand { TyId::ERROR } else { mine };
+            }
+        };
+        if theirs == TyId::ERROR {
+            return TyId::ERROR;
+        }
+        if written.brand && !self.is_a_brand(theirs) {
+            self.error(item.span.start, format!("'{}' in '{}' is not a brand", text(&item.name), text(&import.module)));
+            return TyId::ERROR;
+        }
+        if let Some(import) = self.imported_types.get_mut(&id) {
+            import.both = Some((mine, theirs));
+        }
+        self.program.types.renamed(theirs, &written.name.text)
+    }
+
+    /// An import that writes a type that is not the one the file exports, as
+    /// what is wrong with it: asked when each type is known, those that they
+    /// name too.
+    pub(super) fn unlike_exported(&self, id: usize) -> Option<(u32, String)> {
+        let TypeOfImport { import, item, written, both } = self.imported_types[&id];
+        let (mine, theirs) = both?;
+        let (mine, is, brand) = (self.under(mine), self.under(theirs), self.is_a_brand(theirs));
+        if written.brand == brand && self.types().same(mine, is) {
+            return None;
+        }
+        let word = if written.brand { "brand " } else { "" };
+        let shown = if brand { format!("a brand of {}", self.show(is)) } else { self.show(is) };
+        let (by, module, name, mine) = (text(&item.name), text(&import.module), &written.name.text, self.show(mine));
+        let said = format!("import '{by}' of '{module}' writes type {name} = {word}{mine}, but the module exports {shown}");
+        Some((item.span.start, said))
+    }
+
+    fn is_a_brand(&self, ty: TyId) -> bool {
+        matches!(self.types().written(ty), TyKind::Named { brand: Brand::Declared(_), .. })
+    }
+}
+
+/// Whether two are one function or one global.
+fn same(a: Symbol, b: Symbol) -> bool {
+    match (a, b) {
+        (Symbol::Func(a), Symbol::Func(b)) => a == b,
+        (Symbol::Global(a), Symbol::Global(b)) => a == b,
+        _ => false,
+    }
+}

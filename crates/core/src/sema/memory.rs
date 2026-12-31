@@ -590,7 +590,7 @@ impl<'a> Checker<'a> {
             root = self.ungrouped(*expr);
         }
         let variable = match &ast.expr(root).kind {
-            ast::ExprKind::Ident(name) if self.variable_type(&name.text).is_some() => Some(name.text.as_str()),
+            ast::ExprKind::Ident(name) if self.variable_type(name).is_some() => Some(name.text.as_str()),
             _ => None,
         };
         match variable {
@@ -661,7 +661,7 @@ impl<'a> Checker<'a> {
         // for a program that is refused for one that does)
         for _ in 0..64 {
             let ast::ExprKind::Ident(name) = &self.ast.expr(e).kind else { break };
-            let Some(Symbol::Def(def)) = self.lookup_symbol(&name.text) else { break };
+            let Some(Symbol::Def(def)) = self.lookup_symbol(name) else { break };
             let Some(&value) = self.def_exprs.get(def) else { break };
             e = self.ungrouped(value);
         }
@@ -914,7 +914,7 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Annotation { ty, .. } => (self.resolve_type(*ty), ast.ty(*ty).span.text(self.source)),
             ast::ExprKind::Call { callee, .. } => match &ast.expr(*callee).kind {
                 ast::ExprKind::TypeName(name) | ast::ExprKind::Ident(name)
-                    if matches!(self.visible_symbol(&name.text), Some(super::check::Symbol::Type(_))) =>
+                    if matches!(self.visible_symbol(name), Some(super::check::Symbol::Type(_))) =>
                 {
                     (self.named_type(name), name.text.as_str())
                 }
@@ -1975,7 +1975,7 @@ impl<'a> Checker<'a> {
             align: 1,
             own: true,
             first: false,
-            late: self.cx.test.is_some(),
+            late: self.cx.test.is_some() || self.names().late,
             at: None,
             name: None,
             span: literal.span,
@@ -2492,7 +2492,7 @@ impl<'a> Checker<'a> {
             align: self.types().align(ty) as u8,
             own,
             first: false,
-            late: self.cx.test.is_some(),
+            late: self.cx.test.is_some() || self.names().late,
             at: None,
             name: None,
             span: written,
@@ -3346,7 +3346,7 @@ impl<'a> Checker<'a> {
             align: 1,
             own: false,
             first: false,
-            late: self.cx.test.is_some(),
+            late: self.cx.test.is_some() || self.names().late,
             at: None,
             name: None,
             span,
@@ -3369,7 +3369,7 @@ impl<'a> Checker<'a> {
             align: 1,
             own: true,
             first: false,
-            late: self.cx.test.is_some(),
+            late: self.cx.test.is_some() || self.names().late,
             at: None,
             name: None,
             span,
@@ -3576,7 +3576,7 @@ impl<'a> Checker<'a> {
             align: self.types().align(elem) as u8,
             own: false,
             first: true,
-            late: self.cx.test.is_some(),
+            late: self.cx.test.is_some() || self.names().late,
             at: None,
             name: None,
             span: value.span,
@@ -3705,7 +3705,8 @@ impl<'a> Checker<'a> {
             _ if !listed && !written_string && !form && !fills => {
                 let value = self.infer(written);
                 let value = self.defaulted(value, Taken::Any);
-                if self.diagnostics.len() == said {
+                // (a def that is refused has said why)
+                if self.diagnostics.len() == said && value.ty() != TyId::ERROR {
                     self.error(span.start, "data value must be a literal (array, string, tuple, or scalar)");
                 }
                 // (`mut` before a call that makes no struct)
@@ -3879,7 +3880,7 @@ impl<'a> Checker<'a> {
             align,
             own: mutable,
             first: terminated,
-            late: self.cx.test.is_some(),
+            late: self.cx.test.is_some() || self.names().late,
             at: None,
             name: Some(d.name.text.clone()),
             // (where its literal is written: what is too large is said there)
@@ -3963,7 +3964,7 @@ impl<'a> Checker<'a> {
             align: 1,
             own: true,
             first: false,
-            late: self.cx.test.is_some(),
+            late: self.cx.test.is_some() || self.names().late,
             at: None,
             name: Some(d.name.text.clone()),
             span: Span::new(at, at),
@@ -4029,7 +4030,7 @@ impl<'a> Checker<'a> {
     /// (reference 2.9).
     fn makes_a_struct(&self, callee: ExprId) -> bool {
         match &self.ast.expr(callee).kind {
-            ast::ExprKind::TypeName(name) => !matches!(self.visible_symbol(&name.text), Some(Symbol::Variant(..))),
+            ast::ExprKind::TypeName(name) => !matches!(self.visible_symbol(name), Some(Symbol::Variant(..))),
             _ => false,
         }
     }
@@ -4116,14 +4117,20 @@ impl<'a> Checker<'a> {
             let before = self.placed.range(..start).next_back().filter(|(_, (to, ..))| *to > start);
             let other = match size {
                 0 => None,
-                _ => before.into_iter().chain(self.placed.range(start..end)).min_by_key(|(_, (_, turn, _))| *turn),
+                _ => before.into_iter().chain(self.placed.range(start..end)).min_by_key(|(_, (_, turn, ..))| *turn),
             };
-            if let Some((at, (to, _, other))) = other {
-                self.late_errors.push((offset, format!("cannot place {name} at {address}: it overlaps {other}, at {at} to {to}")));
+            if let Some((at, (to, _, other, written))) = other {
+                let said = format!("cannot place {name} at {address}: it overlaps {other}, at {at} to {to}");
+                if self.is_here(*written) {
+                    self.late_errors.push((offset, said));
+                } else {
+                    let file = self.sources.shown(self.sources.file_at(*written));
+                    self.shared_errors.push((offset, format!("{said}, in {file}")));
+                }
             } else {
                 if size > 0 {
                     let turn = self.placed.len() as u32;
-                    self.placed.insert(start, (end, turn, name.to_string()));
+                    self.placed.insert(start, (end, turn, name.to_string(), offset));
                 }
                 self.program.data[data.0 as usize].at = Some(start as u32);
             }
@@ -5592,7 +5599,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The type of a variable of a name, asked with nothing said.
-    fn variable_type(&self, name: &str) -> Option<TyId> {
+    fn variable_type(&self, name: &ast::Name) -> Option<TyId> {
         if let Some((named, level, _)) = self.scoped(name) {
             let Named::Local { local, .. } = named else { return None };
             let locals = if level == 0 { &self.locals } else { &self.outer[self.outer.len() - level].locals };
@@ -5606,11 +5613,11 @@ impl<'a> Checker<'a> {
 
     /// Whether a name is a variable that holds an address.
     fn name_is_pointer(&mut self, name: &ast::Name) -> bool {
-        let declared = self.scoped(&name.text).is_some_and(|(named, ..)| !matches!(named, super::check::Named::Own(_)));
-        if !declared && matches!(self.visible_symbol(&name.text), Some(Symbol::Data(_))) {
+        let declared = self.scoped(name).is_some_and(|(named, ..)| !matches!(named, super::check::Named::Own(_)));
+        if !declared && matches!(self.visible_symbol(name), Some(Symbol::Data(_))) {
             return true;
         }
-        self.variable_type(&name.text).is_some_and(|ty| self.types().takes_pointer(ty))
+        self.variable_type(name).is_some_and(|ty| self.types().takes_pointer(ty))
     }
 
     /// Whether a part of a variable, `a.b.c`, is an address held there.
@@ -5623,7 +5630,7 @@ impl<'a> Checker<'a> {
         let ast = self.ast;
         match &ast.expr(e).kind {
             ast::ExprKind::Paren(inner) => self.part_type(*inner),
-            ast::ExprKind::Ident(name) => self.variable_type(&name.text),
+            ast::ExprKind::Ident(name) => self.variable_type(name),
             ast::ExprKind::Pun { expr, prim } => {
                 let (of, to) = (self.part_type(*expr)?, Types::primitive(&prim.text)?);
                 self.view_type(of, to)

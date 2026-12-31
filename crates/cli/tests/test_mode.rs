@@ -1,8 +1,9 @@
 //! What a test build checks that no other build does (reference 12.5), and
 //! what the runner says of a test that fails: the reference's own lines.
 
+use encantis_core::load::Sources;
 use encantis_core::wasm::emit::emit;
-use encantis_core::{compile, Options};
+use encantis_core::{compile, compile_sources, Options};
 
 /// The lines `ents test` prints for the tests of a file.
 fn run(source: &str) -> Vec<String> {
@@ -10,14 +11,16 @@ fn run(source: &str) -> Vec<String> {
 }
 
 fn run_with(source: &str, options: Options) -> Vec<String> {
-    let compiled = compile(source, options);
+    let sources = Sources::of("t.ents", source).expect("it parses");
+    let compiled = compile_sources(&sources, options);
     let said: Vec<&str> = compiled.diagnostics.iter().map(|d| d.message.as_str()).collect();
     let module = compiled.module.as_ref().unwrap_or_else(|| panic!("no module: {said:?}"));
     let bytes = emit(module);
     encantis_cli::validate(&bytes).expect("a valid module");
     let (ran, failed) = encantis_cli::run_tests(&bytes).expect("the tests run");
+    let named = |_: usize| "t.ents".to_string();
     let failure = |name: &String| failed.iter().find(|failure| &failure.test == name);
-    let printed = ran.iter().map(|name| encantis_cli::report(name, failure(name), "t.ents", source, &module.report));
+    let printed = ran.iter().map(|name| encantis_cli::report(name, failure(name), &sources, &named, &module.report));
     printed.collect::<Vec<_>>().join("\n").lines().map(String::from).collect()
 }
 

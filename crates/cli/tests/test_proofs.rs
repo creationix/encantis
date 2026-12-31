@@ -3,12 +3,13 @@
 //! stay one, so a proof is made wrong here: the program is checked, and what
 //! its tree claims is changed before the claims are written out.
 
+use encantis_core::load::Sources;
 use encantis_core::lower::{lower, Build};
 use encantis_core::sema::consts::Const;
 use encantis_core::sema::hir::{Expr, ExprKind, Lay, Program, Stmt, Test, Within};
 use encantis_core::sema::{self, types::TyId};
 use encantis_core::wasm::{emit::emit, Instr, MemOp, Module};
-use encantis_core::{claims, compile, syntax, Options};
+use encantis_core::{claims, compile, Options};
 
 /// What `ents test --test-proofs` prints for a source whose tree `change`
 /// changed, but for the names of the tests that pass.
@@ -18,8 +19,8 @@ fn run(source: &str, change: impl Fn(&mut Program)) -> Vec<String> {
 
 /// The same where `written` changes what the tree compiled to.
 fn run_lowered(source: &str, change: impl Fn(&mut Program), written: impl Fn(&mut Module)) -> Vec<String> {
-    let ast = syntax::parse(source).expect("it parses");
-    let mut checked = sema::check(&ast, source, &sema::Options { tests: true, tested: Default::default() });
+    let sources = Sources::of("main.ents", source).expect("it parses");
+    let mut checked = sema::check(&sources, &sema::Options { tests: true, tested: Default::default() });
     assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
     change(&mut checked.program);
     claims::claim(&mut checked.program);
@@ -28,7 +29,9 @@ fn run_lowered(source: &str, change: impl Fn(&mut Program), written: impl Fn(&mu
     let bytes = emit(&module);
     encantis_cli::validate(&bytes).expect("a valid module");
     let (_, failed) = encantis_cli::run_tests(&bytes).expect("the tests run");
-    let printed = failed.iter().map(|failure| encantis_cli::report(&failure.test, Some(failure), "t.ents", source, &module.report));
+    let printed = failed
+        .iter()
+        .map(|failure| encantis_cli::report(&failure.test, Some(failure), &sources, &|_| "t.ents".to_string(), &module.report));
     printed.map(|lines| lines.lines().skip(1).map(str::trim).collect()).collect()
 }
 

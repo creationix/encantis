@@ -62,3 +62,11 @@ spec/memory.md 7ff2e8c433f4160c	the reference (2.11, Assigning): a `u32` that is
 spec/memory.md 38757bb3348da923	the reference (2.11, Assigning): a `u32` that is given a `u8` is below 256, so no check is written where the program runs, and no mask (#964)
 lib/wasi.ents 35ea9d508240efb5	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
 spec/memory.md 92e9bf5325f215fa	a decision (docs/design/rust-compiler.md): what a variable is given of an array, another element of which is dropped, has no block around it
+docs/encantis.md 58f4d81f0d87c07d	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+examples/aoc/day1.ents 81c8d5dad35d1d8f	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+examples/wasi/tee/tee.ents 4ca4cd8d72001b60	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+lib/io.ents 4ca1624a58c701a3	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+docs/encantis.md 1c7fe8f821c2843d	the reference (7.3): a program in which a value holds a slice has a memory, also where only the variable of a pattern has one
+devlog/0.9.5.md 41165fa72d2300e5	the reference (7.3): a program in which a value holds a slice has a memory, also where only the variable of a pattern has one
+docs/encantis.md 05904860acd9f07d	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+devlog/0.9.5.md 12a0a769dc3a0584	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)

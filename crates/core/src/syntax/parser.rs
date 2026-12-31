@@ -1361,8 +1361,7 @@ impl<'a> Parser<'a> {
                     Name { text: String::new(), span: name.span }
                 }
             };
-            let at = name.span.start;
-            return Ok(ImportItem { name, at, kind: ImportKind::Name(ident), span: self.since(start) });
+            return Ok(ImportItem { name, at: ident.span.start, kind: ImportKind::Name(ident), span: self.since(start) });
         }
         let name = self.name_string("the name an import gives")?;
         let at = self.span().start;

@@ -134,11 +134,11 @@ impl<'a> Checker<'a> {
         };
         // (a def's name is its value, written out where it is used)
         let def = match &self.ast.expr(id).kind {
-            ast::ExprKind::Ident(name) if self.lookup_nested(&name.text).is_none() => {
-                let named = match self.scoped(&name.text) {
+            ast::ExprKind::Ident(name) if self.lookup_nested(name).is_none() => {
+                let named = match self.scoped(name) {
                     Some((super::check::Named::Own(super::check::Symbol::Def(id)), ..)) => Some(id),
                     Some(_) => None,
-                    None => match self.visible_symbol(&name.text) {
+                    None => match self.visible_symbol(name) {
                         Some(super::check::Symbol::Def(id)) => Some(id),
                         _ => None,
                     },
@@ -536,7 +536,7 @@ impl<'a> Counter<'_, 'a> {
                 let callee = ast.expr(self.inner(*callee).0);
                 let constructor = match &callee.kind {
                     ast::ExprKind::TypeName(name) | ast::ExprKind::Ident(name) => {
-                        matches!(self.checker.lookup_symbol(&name.text), Some(super::check::Symbol::Type(_)))
+                        matches!(self.checker.lookup_symbol(name), Some(super::check::Symbol::Type(_)))
                     }
                     _ => false,
                 };

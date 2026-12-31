@@ -12,6 +12,7 @@ mod hints;
 pub mod hir;
 mod imports;
 mod memory;
+mod modules;
 mod nested;
 mod optionals;
 mod proof;

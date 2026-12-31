@@ -6,11 +6,11 @@
 
 import { describe, expect, test } from 'bun:test'
 import { readdir, readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { parse } from '@encantis/compiler/parser'
-import { typecheck } from '@encantis/compiler/checker'
-import { isSourceImport } from '@encantis/compiler/loader'
-import { runTestsOfSource, wasmOfWat, watOfSource } from '@encantis/compiler/test-utils'
+import { typecheck, typecheckProgram } from '@encantis/compiler/checker'
+import { isSourceImport, loadModule } from '@encantis/compiler/loader'
+import { runTestsOfProgram, runTestsOfSource, wasmOfWat, watOfProgram, watOfSource } from '@encantis/compiler/test-utils'
 import type * as AST from '@encantis/compiler/ast'
 
 // compile: the block is in a region whose accepted modules are also compiled.
@@ -139,9 +139,31 @@ function stripSpans(node: unknown): unknown {
   return node
 }
 
-// Whether a module names another source file, which a block can't provide.
-function hasSourceImport(module: AST.Module): boolean {
-  return module.decls.some(d => d.kind === 'ImportDecl' && isSourceImport(d.module))
+// Whether a module, or a test of it, names another source file.
+function hasSourceImport(decls: readonly (AST.Declaration | AST.TestItem)[]): boolean {
+  return decls.some(d => (d.kind === 'ImportDecl' && isSourceImport(d.module)) || (d.kind === 'TestDecl' && hasSourceImport(d.children)))
+}
+
+// The file that a source's first line names: `// stats.ents`
+const fileNamed = (content: string) => /^\/\/ ([\w./-]+\.ents)$/.exec(content.split('\n', 1)[0])?.[1]
+
+// The program of a source that imports other files, each a source above it
+// under its heading, the last one of that name, or one of the repository, by
+// its path from the page. Null where one that the source itself imports is
+// not there: the source is checked alone then.
+async function programOf(page: string, above: Block[], content: string, includeTests: boolean) {
+  const texts = new Map<string, string>()
+  const put = (text: string, name: string) => texts.set(join(dirname(page), name), text)
+  for (const block of above) if (isSource(block)) put(block.content, fileNamed(block.content) ?? '')
+  const name = fileNamed(content) ?? 'example.ents'
+  put(content, name)
+  const path = join(dirname(page), name)
+  const load = await loadModule(path, {
+    includeTests,
+    readFile: async file => texts.get(file) ?? (await readText(file).catch(() => null)),
+    realPath: file => file,
+  })
+  return load.errors.some(e => e.message.startsWith('Module not found') && e.importedFrom === path) ? null : { load, path }
 }
 
 const update = !!process.env.UPDATE_SPEC
@@ -194,24 +216,30 @@ type Rewrite = { start: number; end: number; text: string }
 // does not do yet: the case passes while the example fails, and fails once it
 // passes, so that the marker is taken away with the fix. Another
 // implementation runs it as any example.
-async function runCase(file: string, block: Block, expectations: Block[], rewrites: Rewrite[]): Promise<Uint8Array | null> {
-  if (!block.knownBug) return runExample(file, block, expectations, rewrites)
+async function runCase(file: string, page: string, above: Block[], block: Block, expectations: Block[], rewrites: Rewrite[]): Promise<Uint8Array | null> {
+  if (!block.knownBug) return runExample(file, page, above, block, expectations, rewrites)
   // The WAT of an example that fails says nothing: a stale block would pass.
   if (expectations.some(e => e.lang === 'wat' && e.meta !== 'same-wasm')) throw new Error(`${file}:${block.line}: a known bug's example has no wat block`)
   try {
-    await runExample(file, block, expectations, [])
+    await runExample(file, page, above, block, expectations, [])
   } catch {
     return null
   }
   throw new Error(`${file}:${block.line}: known bug ${block.knownBug} is fixed: remove the marker`)
 }
 
-async function runExample(file: string, block: Block, expectations: Block[], rewrites: Rewrite[]): Promise<Uint8Array | null> {
+async function runExample(file: string, page: string, above: Block[], block: Block, expectations: Block[], rewrites: Rewrite[]): Promise<Uint8Array | null> {
   const rule = block.meta || 'Module'
   const parsed = parse(block.content, { startRule: rule })
   const parseErrors = parsed.errors.map(e => e.message)
   let errors = parseErrors
-  if (parseErrors.length === 0 && rule === 'Module') {
+  const isModule = parseErrors.length === 0 && rule === 'Module'
+  const imports = isModule && hasSourceImport((parsed.module as AST.Module).decls)
+  const program = imports ? await programOf(page, above, block.content, true) : null
+  if (program) {
+    const { load, path } = program
+    errors = (load.errors.length > 0 ? load.errors : typecheckProgram(load.modules, path, { includeTests: true }).errors).map(e => e.message)
+  } else if (isModule) {
     // With its text, as the command line checks a file: a message that says
     // where something is says it as line:column of the example.
     errors = typecheck(parsed.module as AST.Module, { source: block.content }).errors.map(e => e.message)
@@ -242,19 +270,23 @@ async function runExample(file: string, block: Block, expectations: Block[], rew
   const twin = expectations.find(e => (e.lang === 'ents' || e.lang === 'wat') && e.meta === 'same-wasm')
   // A plain wat block shows part of the module; a wat same-wasm block is all of it
   const shown = expectations.filter(e => e.lang === 'wat' && e.meta !== 'same-wasm')
-  const compiles = rule === 'Module' && !errorBlock && !hasSourceImport(parsed.module as AST.Module)
+  const compiles = rule === 'Module' && !errorBlock && (!imports || program)
   if (!twin && shown.length === 0 && !(block.compile && compiles)) return null
   const options = { checkHost: !!block.checkHost }
-  const wat = watOfSource(block.content, options)
+  const watOf = async (content: string, options: { checkHost: boolean }) => {
+    const plain = program && (await programOf(page, above, content, false))
+    return plain ? watOfProgram(plain.load, plain.path, options) : watOfSource(content, options)
+  }
+  const wat = await watOf(block.content, options)
   const wasm = await wasmOfWat(wat, `${file}:${block.line}`)
   for (const exp of shown) expectWat(wat, exp.content, `${file}:${exp.line}`)
   if (block.compile && (parsed.module as AST.Module).decls.some(d => d.kind === 'TestDecl')) {
-    const { ran, failed } = await runTestsOfSource(block.content, {}, options)
+    const { ran, failed } = program ? await runTestsOfProgram(program.load, program.path, options) : await runTestsOfSource(block.content, {}, options)
     expect(ran).not.toEqual([])
     expect(failed).toEqual([])
   }
   if (twin) {
-    const twinWat = twin.lang === 'wat' ? twin.content : watOfSource(twin.content, { checkHost: !!twin.checkHost })
+    const twinWat = twin.lang === 'wat' ? twin.content : await watOf(twin.content, { checkHost: !!twin.checkHost })
     const twinWasm = await wasmOfWat(twinWat, `${file}:${twin.line}`)
     if (!Buffer.from(wasm).equals(Buffer.from(twinWasm))) {
       throw new Error(
@@ -435,7 +467,8 @@ for (const { name: file, path, regionsOnly } of specs) {
           const firstLine = block.content.trim().split('\n')[0]
           const bug = block.knownBug ? ` (known bug ${block.knownBug})` : ''
           test(`${file}:${block.line} ${block.meta || 'Module'}${bug}: ${firstLine}`, async () => {
-            await runCase(file, block, expectations, rewrites)
+            const above = section.blocks.slice(0, section.blocks.indexOf(block))
+            await runCase(file, path, above, block, expectations, rewrites)
           })
         }
       })
@@ -460,7 +493,7 @@ describe('the spec runner', () => {
   const doc = (...parts: string[]) => parts.join('\n\n')
   const module = (source: string, meta = '') => `${fence}ents${meta ? ` ${meta}` : ''}\n${source}\n${fence}`
   const cases = (md: string, regionsOnly = true) => readSpec(md, regionsOnly).flatMap(casesOf)
-  const run = (md: string) => Promise.all(cases(md).map(c => runCase('test.md', c.block, c.expectations, [])))
+  const run = (md: string) => Promise.all(cases(md).map((c, i, all) => runCase('test.md', join(dir, 'test.md'), all.slice(0, i).map(c => c.block), c.block, c.expectations, [])))
   const ONE = 'export func f() -> i32 => 1'
   const TWO = 'export func f() -> i32 => 2'
 

@@ -1458,8 +1458,8 @@ func f(c: bool, x: u32) -> u32 {
 func h(x: u32) { }
 ";
         let checked = || {
-            let ast = crate::syntax::parser::parse(source).expect("it reads");
-            let checked = crate::sema::check::check(&ast, source, &crate::sema::check::Options { tests: false, tested: &[] });
+            let sources = crate::load::Sources::of("main.ents", source).expect("it reads");
+            let checked = crate::sema::check::check(&sources, &crate::sema::check::Options { tests: false, tested: &[] });
             assert!(checked.diagnostics.iter().all(|d| d.severity == crate::diag::Severity::Warning), "{:?}", checked.diagnostics);
             checked.program
         };

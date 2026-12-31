@@ -529,7 +529,7 @@ impl<'a> Checker<'a> {
             Cause::Loop(at) => (at, true),
             Cause::Nothing | Cause::Part => return None,
         };
-        let (line, _) = self.lines.line_col(self.source, at);
+        let (line, _) = self.sources.line_col(at);
         Some(match (place, looped) {
             (None, true) => format!("the loop on line {line} may write what is in memory"),
             (None, false) => format!("what is on line {line} may write what is in memory"),
@@ -841,8 +841,12 @@ impl<'a> Checker<'a> {
             return String::new();
         }
         let names = self.names_written();
-        let free =
-            |name: &str| !names.contains(name) && self.scoped(name).is_none() && self.lookup_symbol(name).is_none() && !is_builtin(name);
+        let free = |name: &str| {
+            !names.contains(name)
+                && self.scoped(self.here(name)).is_none()
+                && self.lookup_symbol(self.here(name)).is_none()
+                && !is_builtin(name)
+        };
         let field = match &value.kind {
             ExprKind::At { .. } | ExprKind::Part { .. } => key.rsplit_once('.').map(|(_, field)| field).filter(|field| is_name(field)),
             _ => None,

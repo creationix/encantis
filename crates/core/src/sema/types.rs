@@ -21,8 +21,10 @@ pub struct TyId(u32);
 pub enum Brand {
     /// The type is the one it names
     No,
-    /// `type Name = brand T`
-    Declared,
+    /// `type Name = brand T`: the number of the declaration, which tells
+    /// the brands of one name of two modules apart. Another module may have
+    /// a name of its own for it.
+    Declared(u32),
     /// `[Name]T`: the brand is what indexes the table
     Table(TyId),
 }
@@ -100,8 +102,9 @@ pub enum TyKind {
     /// A declared type that is named inside itself, behind a pointer or a
     /// slice: `type Node = (next: *Node)`. It is the type the declaration
     /// names once that is resolved (`Types::close`), and nothing asks what
-    /// it holds before.
-    Rec(String),
+    /// it holds before. (With the number of the declaration: two modules
+    /// may each have one of the name.)
+    Rec(String, u32),
 }
 
 /// A variant of an enum. Its tag is its place among them.
@@ -313,6 +316,8 @@ pub struct Types {
     /// For the plain form of a declared type that names itself: the name's
     /// own stand-in (`TyKind::Rec`), which a pointer to that form points to
     folded: HashMap<TyId, TyId>,
+    /// The name each brand is declared by, by the number of its declaration
+    brands: HashMap<u32, String>,
     /// The types that are open, in the order they are made: each is of
     /// types made before it
     waiting: Vec<TyId>,
@@ -343,6 +348,7 @@ impl Default for Types {
             ids: HashMap::new(),
             wide: HashMap::new(),
             enums: HashMap::new(),
+            brands: HashMap::new(),
             folded: HashMap::new(),
             waiting: Vec::new(),
         };
@@ -490,18 +496,19 @@ impl Types {
             TyKind::F64 => scalar(1, 8),
             TyKind::Lit(_) => Facts { literal: true, untyped: true, ..scalar(1, 0) },
             TyKind::None => Facts { literal: true, untyped: true, ..scalar(1, 4) },
-            TyKind::Named { name, of, brand: brand @ (Brand::Declared | Brand::Table(_)) } => {
+            TyKind::Named { name, of, brand: brand @ (Brand::Declared(_) | Brand::Table(_)) } => {
                 let facts = self.facts[of.0 as usize];
-                // A brand keeps its name where names are taken out, and
-                // its range where a variable holds it: it is the brand of
-                // the plain type it is of
-                let plain =
-                    if facts.plain == *of { id } else { self.intern(TyKind::Named { name: name.clone(), of: facts.plain, brand: *brand }) };
+                // A brand keeps its name where names are taken out, the one
+                // it is declared by, and its range where a variable holds
+                // it: it is the brand of the plain type it is of
+                let (declared, as_declared) = self.as_declared(name, *brand);
+                let plain = TyKind::Named { name: declared, of: facts.plain, brand: as_declared };
+                let plain = if plain == *kind { id } else { self.intern(plain) };
                 // (a brand of an optional is there as that brand of what is there)
                 let present = facts.present.map(|of| self.intern(TyKind::Named { name: name.clone(), of, brand: *brand }));
                 Facts { plain, unranged: id, brand: Some(id), unbranded: facts.unbranded, untyped: false, present, ..facts }
             }
-            TyKind::Rec(_) => Facts { knotted: true, open: true, ..scalar(0, 0) },
+            TyKind::Rec(..) => Facts { knotted: true, open: true, ..scalar(0, 0) },
             TyKind::Unlaid(of) => {
                 let facts = self.facts[of.0 as usize];
                 let plain = if facts.plain == *of { id } else { self.intern(TyKind::Unlaid(facts.plain)) };
@@ -667,8 +674,9 @@ impl Types {
 
     /// The stand-in of a declared type that names itself, while it is
     /// resolved.
-    pub fn rec(&mut self, name: &str) -> TyId {
-        self.intern(TyKind::Rec(name.to_string()))
+    /// `declared`: the number of the declaration, among those of types.
+    pub fn rec(&mut self, name: &str, declared: u32) -> TyId {
+        self.intern(TyKind::Rec(name.to_string(), declared))
     }
 
     /// The declaration that names itself is resolved: its stand-in is the
@@ -1256,8 +1264,35 @@ impl Types {
         self.intern(TyKind::Named { name: name.to_string(), of, brand: Brand::No })
     }
     /// `type Name = brand T`: a type of its own, held as `of` is.
-    pub fn branded(&mut self, name: &str, of: TyId) -> TyId {
-        self.intern(TyKind::Named { name: name.to_string(), of, brand: Brand::Declared })
+    /// `declared`: the number of the declaration, among those of types.
+    pub fn branded(&mut self, name: &str, of: TyId, declared: u32) -> TyId {
+        self.brands.insert(declared, name.to_string());
+        self.intern(TyKind::Named { name: name.to_string(), of, brand: Brand::Declared(declared) })
+    }
+    /// A declared type under another name, which another module has for it.
+    pub fn renamed(&mut self, ty: TyId, name: &str) -> TyId {
+        let (of, brand) = match *self.written(ty) {
+            TyKind::Named { of, brand, .. } => (of, brand),
+            _ => (ty, Brand::No),
+        };
+        self.intern(TyKind::Named { name: name.to_string(), of, brand })
+    }
+    /// The name of a brand as its declaration has it, whatever name it has
+    /// where it is written, and of a table by the brand it claims.
+    fn as_declared(&mut self, name: &str, brand: Brand) -> (String, Brand) {
+        match brand {
+            Brand::No => (name.to_string(), brand),
+            Brand::Declared(id) => (self.brands[&id].clone(), brand),
+            Brand::Table(index) => {
+                let TyKind::Named { name: here, of, brand: claimed } = self.written(index).clone() else {
+                    return (name.to_string(), brand);
+                };
+                let (there, claimed) = self.as_declared(&here, claimed);
+                let elem = name.strip_prefix(&format!("[{here}]")).unwrap_or_default().to_string();
+                let index = self.intern(TyKind::Named { name: there.clone(), of, brand: claimed });
+                (format!("[{there}]{elem}"), Brand::Table(index))
+            }
+        }
     }
     /// `[Name]T`, the table that the brand `index` indexes: a brand too, of
     /// the slice or the array `of`.
@@ -1762,7 +1797,7 @@ impl Types {
                     }
                 }
                 TyKind::Lit(set) => out.push_str(&set.show()),
-                TyKind::Named { name, .. } | TyKind::Rec(name) => out.push_str(name),
+                TyKind::Named { name, .. } | TyKind::Rec(name, _) => out.push_str(name),
                 TyKind::Unlaid(of) => todo.push(Piece::Type(*of)),
                 TyKind::Pointer { mutable, to } => {
                     out.push_str(if *mutable { "*mut " } else { "*" });

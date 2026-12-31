@@ -4,9 +4,10 @@
 //! pass, with the bytes of its `same-wasm` twin.
 
 use encantis_core::diag::Severity;
+use encantis_core::load::Sources;
 use encantis_core::syntax::{parse_rule, Rule};
 use encantis_core::wasm::emit::emit;
-use encantis_core::{compile, Compiled, Options};
+use encantis_core::{compile_sources, Compiled, Options};
 
 use crate::spec::Case;
 
@@ -33,16 +34,14 @@ pub fn messages(compiled: &Compiled) -> Result<Vec<String>, String> {
     Ok(compiled.errors().map(|d| d.message.clone()).collect())
 }
 
-/// A source's errors, as the spec compares them: a syntax error is one
-/// message, with its place and the line it is on.
-pub fn errors_of(source: &str, rule: Rule, check_host: bool) -> Result<Vec<String>, String> {
-    if rule != Rule::Module {
-        return Ok(parse_rule(source, rule).err().map(|e| e.render(source)).into_iter().collect());
+/// The errors of a source of a case, as the spec compares them: a syntax
+/// error is one message, with its place and the line it is on. A file that
+/// it imports has its errors before it.
+pub fn errors_of(case: &Case, source: &str, check_host: bool) -> Result<Vec<String>, String> {
+    match case.sources(source, true) {
+        Ok(sources) => messages(&compile_sources(&sources, Options { tests: true, check_host, ..Options::default() })),
+        Err(errors) => Ok(errors.into_iter().map(|error| error.message).collect()),
     }
-    if let Err(e) = parse_rule(source, rule) {
-        return Ok(vec![e.render(source)]);
-    }
-    messages(&compile(source, Options { tests: true, check_host, ..Options::default() }))
 }
 
 pub fn run_case(case: &Case) -> Outcome {
@@ -51,9 +50,13 @@ pub fn run_case(case: &Case) -> Outcome {
     };
     let source = &case.block.content;
     let host = case.block.check_host;
-    let errors = match errors_of(source, rule, host) {
-        Ok(errors) => errors,
-        Err(what) => return Outcome::Unsupported(what),
+    let errors = if rule == Rule::Module {
+        match errors_of(case, source, host) {
+            Ok(errors) => errors,
+            Err(what) => return Outcome::Unsupported(what),
+        }
+    } else {
+        parse_rule(source, rule).err().map(|e| e.render(source)).into_iter().collect()
     };
     if let Some(wanted) = case.errors() {
         if errors.len() != wanted.len() {
@@ -73,16 +76,20 @@ pub fn run_case(case: &Case) -> Outcome {
         return Outcome::Pass;
     }
     // A compile region: a valid module, the bytes of its twin, tests that pass
-    let plain = match bytes_of(source, false, host) {
+    let built = |source: &str, tests: bool, check_host: bool| {
+        let sources = case.sources(source, tests).map_err(|errors| errors[0].message.clone())?;
+        bytes_of_program(&sources, Options { tests, check_host, ..Options::default() })
+    };
+    let plain = match built(source, false, host) {
         Ok(bytes) => bytes,
         Err(why) => return Outcome::Fail(why),
     };
     if let Some(twin) = case.twin() {
         let twin_bytes = if twin.lang == "ents" {
-            match errors_of(&twin.content, Rule::Module, twin.check_host) {
+            match errors_of(case, &twin.content, twin.check_host) {
                 Err(what) => return Outcome::Unsupported(format!("in the same-wasm twin: {what}")),
                 Ok(errors) if !errors.is_empty() => return Outcome::Fail(format!("the same-wasm twin has errors: {errors:?}")),
-                Ok(_) => bytes_of(&twin.content, false, twin.check_host),
+                Ok(_) => built(&twin.content, false, twin.check_host),
             }
         } else {
             // (the assembler adds a section of names, which is no part of the module)
@@ -96,7 +103,7 @@ pub fn run_case(case: &Case) -> Outcome {
             Err(why) => return Outcome::Fail(why),
         }
     }
-    match bytes_of(source, true, host).and_then(|bytes| run_tests(&bytes)) {
+    match built(source, true, host).and_then(|bytes| run_tests(&bytes)) {
         Ok(_) => Outcome::Pass,
         Err(why) => Outcome::Fail(why),
     }
@@ -130,7 +137,13 @@ pub fn without_custom_sections(bytes: &[u8]) -> Vec<u8> {
 
 /// A source's wasm, validated.
 pub fn bytes_of(source: &str, tests: bool, check_host: bool) -> Result<Vec<u8>, String> {
-    let compiled = compile(source, Options { tests, check_host, ..Options::default() });
+    let sources = Sources::of("main.ents", source).map_err(|e| format!("no module: {}", e.message))?;
+    bytes_of_program(&sources, Options { tests, check_host, ..Options::default() })
+}
+
+/// A program's wasm, validated.
+pub fn bytes_of_program(sources: &Sources, options: Options) -> Result<Vec<u8>, String> {
+    let compiled = compile_sources(sources, options);
     let Some(module) = &compiled.module else {
         let first = compiled.diagnostics.iter().find(|d| d.severity != Severity::Warning);
         return Err(format!("no module: {}", first.map_or("", |d| d.message.as_str())));
