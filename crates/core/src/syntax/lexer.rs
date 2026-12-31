@@ -62,7 +62,7 @@ macro_rules! punctuation {
             }
         }
         /// Longest first, so the first that matches is the token.
-        const PUNCTUATION: &[(&str, P)] = &[$(($text, P::$name)),*];
+        pub(super) const PUNCTUATION: &[(&str, P)] = &[$(($text, P::$name)),*];
     };
 }
 
@@ -89,7 +89,8 @@ pub struct Token {
     pub joined: bool,
     /// For an `Error` token: the place where reading it went wrong, the
     /// character after a backslash that starts no escape, or the end of the
-    /// source for a string that is not closed.
+    /// source for a string that is not closed. The token goes on to the
+    /// string's end.
     pub fails_at: u32,
     /// For a literal the language refuses: why.
     pub refused: Option<String>,
@@ -101,6 +102,13 @@ pub fn is_ident_char(b: u8) -> bool {
 
 /// The tokens of a source text, ending with `Eof`.
 pub fn lex(source: &str) -> Vec<Token> {
+    lex_noting(source, |_| {})
+}
+
+/// The tokens of a source text, and to `comment` the place of each comment
+/// as it is passed, in order, and of a shebang line before them: what the
+/// formatter keeps and the parser has no use for.
+pub fn lex_noting(source: &str, mut comment: impl FnMut(Span)) -> Vec<Token> {
     let bytes = source.as_bytes();
     let mut tokens: Vec<Token> = Vec::new();
     let mut i = 0usize;
@@ -109,12 +117,17 @@ pub fn lex(source: &str) -> Vec<Token> {
         i = 3;
     }
     if bytes[i..].starts_with(b"#!") {
+        let start = i;
         while i < bytes.len() && bytes[i] != b'\n' {
             i += 1;
         }
+        comment(Span::new(start as u32, i as u32));
     }
     let mut newline = false;
     let mut trivia_start = i;
+    // Whether a comment that opens may close: where one does not, none after
+    // it does, and the source is looked through for that once
+    let mut closes = true;
     loop {
         // Whitespace and comments
         while i < bytes.len() {
@@ -125,18 +138,24 @@ pub fn lex(source: &str) -> Vec<Token> {
                 }
                 b' ' | b'\t' => i += 1,
                 b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                    let start = i;
                     while i < bytes.len() && bytes[i] != b'\n' {
                         i += 1;
                     }
+                    comment(Span::new(start as u32, i as u32));
                 }
-                b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                b'/' if closes && bytes.get(i + 1) == Some(&b'*') => {
                     // A comment that never ends is no comment: its / and *
                     // are read as the operators they are
-                    let Some(length) = source[i + 2..].find("*/") else { break };
+                    let Some(length) = source[i + 2..].find("*/") else {
+                        closes = false;
+                        break;
+                    };
                     let end = i + 2 + length + 2;
                     if bytes[i..end].iter().any(|b| matches!(b, b'\n' | b'\r')) {
                         newline = true;
                     }
+                    comment(Span::new(i as u32, end as u32));
                     i = end;
                 }
                 _ => break,
@@ -166,7 +185,7 @@ pub fn lex(source: &str) -> Vec<Token> {
                     }
                 }
                 Err(at) => {
-                    i = bytes.len();
+                    i = past_quote(bytes, start + 1);
                     push(Tok::Error, start, i, at, None, &mut newline);
                 }
             }
@@ -199,7 +218,7 @@ pub fn lex(source: &str) -> Vec<Token> {
                     push(Tok::Str, start, i, i, None, &mut newline);
                 }
                 Err(at) => {
-                    i = bytes.len();
+                    i = past_quote(bytes, start);
                     push(Tok::Error, start, i, at, None, &mut newline);
                 }
             }
@@ -210,7 +229,7 @@ pub fn lex(source: &str) -> Vec<Token> {
                     push(Tok::Codepoint, start, i, i, refused, &mut newline);
                 }
                 Err(at) => {
-                    i = bytes.len();
+                    i = past_quote(bytes, start);
                     push(Tok::Error, start, i, at, None, &mut newline);
                 }
             }
@@ -369,6 +388,21 @@ fn scan_string(bytes: &[u8], quote: usize) -> Result<usize, usize> {
     }
 }
 
+/// Where a literal that does not read ends, whose opening quote is at
+/// `quote`: past the next such quote no backslash stands before, or at the
+/// end of the source. What follows it is read, for the formatter.
+fn past_quote(bytes: &[u8], quote: usize) -> usize {
+    let mut i = quote + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b if b == bytes[quote] => return i + 1,
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
 /// Why a string with a letter before its quote is refused: only `x"..."`
 /// that holds pairs of hex digits, with nothing but blanks between pairs, is
 /// one.
@@ -509,6 +543,27 @@ mod tests {
         );
         assert_eq!(why("2x3"), "2x3 is no number: a number is digits, and a name cannot start with one");
         assert_eq!(kinds("0x1e-5"), [Tok::Int, Tok::P(P::Minus), Tok::Int, Tok::Eof]);
+    }
+
+    #[test]
+    fn comments_are_told_of_and_are_no_tokens() {
+        let source = "#!/bin/ents\ndef a = 1 // one\n/* two\n */ b /* open /* c";
+        let mut comments = Vec::new();
+        let tokens = lex_noting(source, |span| comments.push(span.text(source).to_string()));
+        assert_eq!(comments, ["#!/bin/ents", "// one", "/* two\n */"]);
+        assert_eq!(tokens.iter().map(|t| t.kind).collect::<Vec<_>>(), kinds(source));
+        assert_eq!(kinds("a /* b"), [Tok::Ident, Tok::P(P::Slash), Tok::P(P::Star), Tok::Ident, Tok::Eof]);
+    }
+
+    #[test]
+    fn a_string_that_does_not_read_ends_at_its_quote() {
+        for bad in [r#""\q\"""#, r#"x"\q\"""#, r"'\q'"] {
+            let tokens = lex(&format!("{bad} b"));
+            assert_eq!(tokens.iter().map(|t| t.kind).collect::<Vec<_>>(), [Tok::Error, Tok::Ident, Tok::Eof], "{bad}");
+            assert_eq!(tokens[0].span.end as usize, bad.len(), "{bad}");
+        }
+        let open = lex("\"a b");
+        assert_eq!((open.len(), open[0].kind, open[0].span.end, open[0].fails_at), (2, Tok::Error, 4, 4));
     }
 
     #[test]

@@ -9954,6 +9954,25 @@ func f(s: u8, k: f64, c: bool) -> f64 {
 test "the number that it is" { assert f(7, 0.5, true) == 8.5 }
 ```
 
+So is what is computed in them:
+
+```ents known-bug=#983
+func f(s: u32, b: u64) -> u64 { let v = &[[b], [(s + 1)]]  return v[1][0] }
+func g(s: u32, b: u64) -> u64 { let v = &[[b], [(s)]]  return v[1][0] }
+test "the sum" { assert f(4, 9) == 5 && f(0xffffffff, 9) == 0 && g(4, 9) == 4 }
+```
+
+```ents known-bug=#983
+func f(s: f32, b: f64) -> f64 { let v = &[[b, 1.0], [(s + 0.5), 2.0]]  return v[1][0] }
+test "the sum" { assert f(4.0, 9.0) == 4.5 }
+```
+
+```ents
+func f(s: u32, b: u64) -> u64 { let v = &[[b], [s + 1]]  return v[1][0] }
+func g(s: f32, b: f64) -> f64 { let v = [[b], [(s + 0.5)]]  return v[1][0] }
+test "the sum" { assert f(4, 9) == 5 && g(4.0, 9.0) == 4.5 }
+```
+
 ## An address is the one that was computed
 
 A store computes its address first and its value after. What the value changes of the variables, the globals and the memory that the address was computed from changes nothing of the address.

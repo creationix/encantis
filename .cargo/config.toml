@@ -1,0 +1,5 @@
+# With Microsoft's compiler the command links the static C runtime, so that
+# it runs where no Visual C++ runtime is installed, and because binaryen's
+# own build links it (crates/binaryen): a program has one C runtime.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

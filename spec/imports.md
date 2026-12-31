@@ -127,6 +127,49 @@ cannot assign to 'w': a global imported from the host is read-only (its value is
 cannot assign to 'w': a global imported from the host is read-only (its value is the host's, given once)
 ```
 
+So is an element that is named by its place, of a tuple too:
+
+```ents known-bug=#982
+import "env" "g" global g: (i32, i32)
+func f() { g.0 = 1 }
+```
+
+```errors
+cannot assign to 'g': a global imported from the host is read-only (its value is the host's, given once)
+```
+
+```ents known-bug=#982
+import "env" "g" global g: (i32, i32)
+func f() { g.0 += 1 }
+```
+
+```errors
+cannot assign to 'g': a global imported from the host is read-only (its value is the host's, given once)
+```
+
+```ents known-bug=#982
+import "env" "g" global g: (x: i32, y: (i32, i32))
+func f() { g.y.1 = 1 }
+```
+
+```errors
+cannot assign to 'g': a global imported from the host is read-only (its value is the host's, given once)
+```
+
+```ents
+import "env" (
+  "g" global g: (x: i32, y: (i32, i32))
+  "h" global h: [2]i32
+)
+func f() { g.x = 1 }
+func k() { h[0] = 1 }
+```
+
+```errors
+cannot assign to 'g': a global imported from the host is read-only (its value is the host's, given once)
+cannot assign to 'h': a global imported from the host is read-only (its value is the host's, given once)
+```
+
 ```ents
 import "env" "w" global w: u32
 data t = [1, 2, 3, w]

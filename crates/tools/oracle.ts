@@ -5,6 +5,12 @@
 //
 //   cargo run -q -p encantis-tools --bin spec -- --cases | bun crates/tools/oracle.ts > oracle.jsonl
 //
+// With --release each module also comes as the released command optimizes it,
+// with -O (`optimized`) and with --release (`release`), and with the sizes
+// `--size` prints of the module and of its release build (`sizes`: gzip,
+// then brotli), for `spec --release`. That is slow, and no part of the
+// default run.
+//
 // The TypeScript compiler is scaffolding, not truth (devlog/rewrite-rules.md):
 // a difference is a bug of the Rust compiler or a change made on purpose,
 // and this file only says where they differ.
@@ -12,6 +18,9 @@
 import { typecheck } from '@encantis/compiler/checker'
 import { parse } from '@encantis/compiler/parser'
 import { runTestsOfSource, wasmOfWat, watOfSource } from '@encantis/compiler/test-utils'
+import { brotliSize, gzipSize, optimizeWasm } from '../../packages/cli/src/wasm'
+
+const release = process.argv.includes('--release')
 
 type Case = { id: string; rule: string; content: string; compile: boolean; checkHost: boolean; twin: { content: string; checkHost: boolean } | null }
 
@@ -35,7 +44,20 @@ for (const row of input.split('\n').filter(Boolean)) {
         try {
           const wat = watOfSource(c.content, { checkHost: c.checkHost })
           out.wat = wat
-          out.wasm = Buffer.from(await wasmOfWat(wat, c.id)).toString('hex')
+          const wasm = await wasmOfWat(wat, c.id)
+          out.wasm = Buffer.from(wasm).toString('hex')
+          if (release) {
+            out.sizes = { wasm: [gzipSize(wasm), brotliSize(wasm)] }
+            for (const [key, mode] of [['optimized', 'optimize'], ['release', 'release']] as const) {
+              try {
+                const made = await optimizeWasm(wasm, mode)
+                out[key] = Buffer.from(made).toString('hex')
+                ;(out.sizes as Record<string, number[]>)[key] = [gzipSize(made), brotliSize(made)]
+              } catch (e) {
+                out[key] = { failed: String((e as Error).message).split('\n')[0] }
+              }
+            }
+          }
           const tests = await runTestsOfSource(c.content, {}, { checkHost: c.checkHost })
           out.ran = tests.ran
           out.failed = tests.failed
