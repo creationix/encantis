@@ -9,6 +9,9 @@ use crate::fuzz::rng::Rng;
 
 /// What a call of an export may use before it is taken not to end.
 const FUEL: u64 = 3_000_000;
+/// And what a test has: one of a program of `examples/` may compute a whole
+/// picture
+const TEST_FUEL: u64 = 100_000_000;
 
 fn engine() -> &'static wasmtime::Engine {
     static ENGINE: OnceLock<wasmtime::Engine> = OnceLock::new();
@@ -94,7 +97,7 @@ pub fn run(bytes: &[u8], which: Which) -> Result<Ran, String> {
                 continue;
             }
             let mut results = vec![Val::I32(0); ty.results().len()];
-            store.set_fuel(FUEL).map_err(|e| e.to_string())?;
+            store.set_fuel(if tests { TEST_FUEL } else { FUEL }).map_err(|e| e.to_string())?;
             *store.data_mut() = None;
             match func.call(&mut store, &[], &mut results) {
                 // (a value of several registers is each of them, in order)

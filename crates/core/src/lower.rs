@@ -3027,7 +3027,14 @@ impl<'a> FuncLower<'a> {
 
     /// The bit count of a 64-bit value, left in its 64-bit register.
     fn wide_count(&mut self, e: &Expr) -> Option<Instr> {
-        let e = written(e);
+        let mut e = written(e);
+        // (`abs` of an unsigned number is that number)
+        while let ExprKind::Builtin(Builtin::Abs, args) = &e.kind {
+            if !matches!(self.program.types.int(args[0].ty()), Some((_, false))) {
+                return None;
+            }
+            e = written(&args[0]);
+        }
         let ExprKind::Builtin(builtin @ (Builtin::Clz | Builtin::Ctz | Builtin::Popcnt), args) = &e.kind else { return None };
         if self.val_type(args[0].ty()) != Some(ValType::I64) {
             return None;

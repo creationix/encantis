@@ -19,6 +19,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::check::Checker;
+use super::expr::ungrouped_span;
 use super::flow::{Facts, Flow, Stand, Value};
 use super::hir::{Expr, ExprKind, GlobalId, LocalId, Ty};
 use super::sums::{Compares, Side, Sum};
@@ -125,7 +126,7 @@ struct Pending {
 pub struct Hints {
     /// The comparisons that said a fact, in the order checked
     compared: HashMap<Fact, Vec<Compared>>,
-    /// What stands for a signed variable, by the value it holds
+    /// What stands for a signed place, by the value it holds
     signed: HashMap<Value, Stand>,
     /// And for a global or a part of one, by its text
     globals: HashMap<(GlobalId, String), Stand>,
@@ -223,6 +224,11 @@ impl Hints {
 /// Whether a text is one operand as it is: a name, or a path of names.
 fn is_path(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+}
+
+/// Whether a text is a name: a part of a tuple has a number and none.
+fn is_name(text: &str) -> bool {
+    is_path(text) && !text.starts_with(|c: char| c.is_ascii_digit())
 }
 
 /// A text as an operand: in parentheses where it is more than a path.
@@ -597,23 +603,37 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A place as it is written, without the parentheses around it.
+    fn place_text(&self, span: Span) -> String {
+        ungrouped_span(self.source, span).text(self.source).to_string()
+    }
+
     /// What stands for a place that a comparison does not narrow: a signed
-    /// variable, or a global. None for any other value.
+    /// one, or a global. None for any other value.
     fn stand_in(&mut self, value: &Expr) -> Option<Stand> {
         let Ty::Is(ty) = value.ty else { return None };
         let (_, signed) = self.types().int(ty)?;
         let next = Stand::nth(self.hints.stands);
         let stand = if let Some(global) = Self::global_read(value) {
-            let text = value.span.text(self.source).to_string();
+            let text = self.place_text(value.span);
             *self.hints.globals.entry((global, text)).or_insert(next)
         } else if signed {
-            let held = self.value_read(value)?;
+            let held = self.signed_read(value)?;
             *self.hints.signed.entry(held).or_insert(next)
         } else {
             return None;
         };
         self.hints.stands += usize::from(stand == next);
         Some(stand)
+    }
+
+    /// The value read from a signed place: a variable, a part of one, or
+    /// a place in memory.
+    fn signed_read(&mut self, value: &Expr) -> Option<Value> {
+        match value.kind {
+            ExprKind::At { .. } => self.sum(value)?.one_value().map(|(held, _)| held),
+            _ => self.value_read(value),
+        }
     }
 
     /// A side of a comparison: the sum it is, or a place that the
@@ -672,7 +692,7 @@ impl<'a> Checker<'a> {
     /// is one of those the function makes of the place.
     fn place_bounded(&mut self, shown: Shown) {
         let Some(comparison) = self.hints.comparison else { return };
-        let text = shown.span.text(self.source).to_string();
+        let text = self.place_text(shown.span);
         let stated = self.hints.stated.get(&comparison).copied();
         let calls = self.hints.calls;
         let places = self.hints.places.entry(text).or_default();
@@ -737,13 +757,17 @@ impl<'a> Checker<'a> {
     fn compared_hint(&mut self, value: &Expr, needed: u64) -> String {
         let Ty::Is(ty) = value.ty else { return String::new() };
         let Some((bits, signed)) = self.types().int(ty) else { return String::new() };
-        let text = value.span.text(self.source).to_string();
+        let text = self.place_text(value.span);
         let global = Self::global_read(value);
+        // (a place that was compared by another name is not named)
+        if !self.hints.places.contains_key(&text) {
+            return String::new();
+        }
         let said = if matches!(value.kind, ExprKind::At { .. }) {
-            // (a place that was compared by another name is not named)
-            let id = self.side(value).and_then(|side| side.id).filter(|_| self.hints.places.contains_key(&text));
-            id.and_then(|id| self.most_read(id))
-        } else if global.is_some() || (signed && self.register_read(value).is_some()) {
+            let id = if signed { self.signed_read(value) } else { self.side(value).and_then(|side| side.id) };
+            let signed_most = |facts: &Facts, read| facts.compared(*self.hints.signed.get(&read)?);
+            id.and_then(|id| if signed { self.most_read(id, signed_most) } else { self.most_read(id, Facts::most) })
+        } else if global.is_some() || signed {
             let stand = self.stand_in(value);
             stand.and_then(|stand| self.state.as_ref()?.facts.compared(stand))
         } else {
@@ -756,7 +780,8 @@ impl<'a> Checker<'a> {
         let shown = if named { format!("'{text}'") } else { text.clone() };
         if signed {
             let to = format!("u{bits}");
-            let copy = self.copy_of_place(value, &text, &format!("{text} as {to}"), false);
+            let copy =
+                self.copy_of_place(value, &text, &format!("{text} as {to}"), matches!(value.kind, ExprKind::At { .. }) || global.is_some());
             let of = self.show(ty);
             return format!(
                 ": a comparison doesn't narrow {shown}, of type {of}: only an unsigned number has a range: cast it to a {to} before the comparison{copy}, and compare that with a {to}"
@@ -777,9 +802,9 @@ impl<'a> Checker<'a> {
     /// What a comparison said that a value read from memory is at most, or
     /// what was read there before the calls since: that a call could change
     /// it is what the error says.
-    fn most_read(&self, read: Value) -> Option<u64> {
+    fn most_read(&self, read: Value, most: impl Fn(&Facts, Value) -> Option<u64>) -> Option<u64> {
         let facts = &self.state.as_ref()?.facts;
-        if let Some(most) = facts.most(read) {
+        if let Some(most) = most(facts, read) {
             return Some(most);
         }
         let (address, memory) = self.sums.read_from(read)?;
@@ -787,7 +812,7 @@ impl<'a> Checker<'a> {
         let mut seen = HashSet::from([memory]);
         let mut todo = vec![memory];
         while let Some(memory) = todo.pop() {
-            if let Some(most) = self.sums.read_as(read, address, memory).and_then(|read| facts.most(read)) {
+            if let Some(most) = self.sums.read_as(read, address, memory).and_then(|read| most(facts, read)) {
                 return Some(most);
             }
             match history.get(&memory) {
@@ -819,7 +844,7 @@ impl<'a> Checker<'a> {
         let free =
             |name: &str| !names.contains(name) && self.scoped(name).is_none() && self.lookup_symbol(name).is_none() && !is_builtin(name);
         let field = match &value.kind {
-            ExprKind::At { .. } | ExprKind::Part { .. } => key.rsplit_once('.').map(|(_, field)| field).filter(|field| is_path(field)),
+            ExprKind::At { .. } | ExprKind::Part { .. } => key.rsplit_once('.').map(|(_, field)| field).filter(|field| is_name(field)),
             _ => None,
         };
         let mut local =

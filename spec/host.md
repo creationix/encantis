@@ -181,6 +181,38 @@ func is_none(e: E) -> bool => if let None = e { true } else { false }
   (export "f" (func $f%entry)))
 ```
 
+So a tag that no variant has comes in, unless the module is built to check it (below), and is stored as its low bits: of a tag of 256 the payload is neither checked nor stored, and what is stored is the first variant, with the bytes that lay there. Whether the host is held to a tag that fits its place is a question for the language ([#957](https://github.com/creationix/encantis/issues/957)); until it is answered this is what the released compiler does.
+
+```ents
+memory 1
+enum E { A(s: []u8), B(n: u32), C }
+data cell = mut [B(70000)]
+export func put(e: E) { cell[0] = e }
+```
+
+```wat same-wasm
+(module
+  (memory 1)
+  (func $put (param i32 i32 i32)
+    (i32.store8 (i32.const 8) (local.get 0))
+    (if (i32.eq (local.get 0) (i32.const 0))
+      (then
+        (i32.store offset=1 (i32.const 8) (local.get 1))
+        (i32.store offset=5 (i32.const 8) (local.get 2)))
+      (else (if (i32.eq (local.get 0) (i32.const 1))
+        (then (i32.store offset=1 (i32.const 8) (local.get 1)))))))
+  (func $put%entry (param i32 i32 i32)
+    (if (i32.eq (local.get 0) (i32.const 0))
+      (then (if (i32.or
+                  (i32.and (i32.eqz (local.get 1)) (i32.ne (local.get 2) (i32.const 0)))
+                  (i64.gt_u (i64.add (i64.extend_i32_u (local.get 1)) (i64.extend_i32_u (local.get 2)))
+                            (i64.shl (i64.extend_i32_u (memory.size)) (i64.const 16))))
+              (then (unreachable)))))
+    (call $put (local.get 0) (local.get 1) (local.get 2)))
+  (export "put" (func $put%entry))
+  (data (i32.const 8) "\01p\11\01"))
+```
+
 The tag of an enum of two is read as a bool ([Variant Patterns](../docs/encantis.md#variant-patterns)), so any but 0 is the second's, and what the second holds is checked under each of them.
 
 ```ents

@@ -7217,7 +7217,7 @@ func f(n: u32) -> u32 {
 
 So nothing is written where a part leaves, and what is known of the fields beside the enum still holds there.
 
-```ents known-bug=#925
+```ents known-bug=#955
 enum E { N, A(u32, u32) }
 type S = (k: u32, e: E)
 func f(p: *mut S, t: *[4]u32, c: bool) -> u32 {

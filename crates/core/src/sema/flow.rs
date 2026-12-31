@@ -242,6 +242,10 @@ pub struct Facts {
     /// elements ran, which tests that or was proven it: what a proof may
     /// use, and no range of a variable
     filled: Trie<u64>,
+    /// The most a value is by the width of the unsigned type it was read
+    /// with, where a signed variable was given it: no type of its own says
+    /// so there (`Checker::most_by_width`)
+    wide: Trie<u64>,
     /// The bytes of the elements of a slice that the sum is the length of,
     /// the widest such: as many elements are in memory
     lengths: Trie<u64>,
@@ -441,6 +445,18 @@ impl Facts {
         self.filled.set(sum, Some(most));
     }
 
+    /// The most a value is by the width it was read with.
+    pub fn wide(&self, value: Value) -> Option<u64> {
+        self.wide.get(value).copied()
+    }
+
+    /// A signed variable was given the value, of a width that holds at
+    /// most `most`.
+    pub fn read_as_wide(&mut self, value: Value, most: u64) {
+        let most = self.wide(value).map_or(most, |known| known.min(most));
+        self.wide.set(value, Some(most));
+    }
+
     /// The bytes of each element of a slice that has so many: 0 where the
     /// sum is no slice's length.
     pub fn length_of(&self, sum: Value) -> u64 {
@@ -483,7 +499,8 @@ impl Facts {
     /// What comparisons said is what they had said at an earlier place:
     /// the registers hold what they hold here, and memory is what it is.
     /// What was said since is said no more, and neither is what a fill
-    /// tested. (A slice's length is one whatever was compared.)
+    /// tested. (A slice's length is one whatever was compared, and so is
+    /// the width that a value was read with.)
     pub fn known_as(&mut self, earlier: &Facts) {
         self.most = earlier.most.clone();
         self.least = earlier.least.clone();
@@ -519,6 +536,7 @@ impl Facts {
             let there = if ours { other.most(sum) } else { self.most(sum) };
             there.map(|there| there.max(*most))
         });
+        let mut wide = self.wide.meet(&other.wide, &mut |a, b| Some(*a.max(b)), &mut |_, _, _| None);
         let mut lengths = self.lengths.meet(&other.lengths, &mut |a, b| Some(*a.min(b)), &mut |_, _, _| None);
         let compared = self.compared.meet(&other.compared, &mut |a, b| Some(*a.max(b)), &mut |_, _, _| None);
         // And the new value of a register is what both of its values are
@@ -533,6 +551,9 @@ impl Facts {
             if let (Some(a), Some(b)) = (self.most_proven(a), other.most_proven(b)) {
                 filled.set(value, Some(a.max(b)));
             }
+            if let (Some(a), Some(b)) = (self.wide(a), other.wide(b)) {
+                wide.set(value, Some(a.max(b)));
+            }
             let width = self.length_of(a).min(other.length_of(b));
             if width > 0 {
                 lengths.set(value, Some(width));
@@ -540,7 +561,7 @@ impl Facts {
         }
         let memory = if self.memory == other.memory { self.memory } else { made(self.memory, other.memory) };
         let globals = if self.globals == other.globals { self.globals } else { made(self.globals, other.globals) };
-        Facts { values, most, least, order, filled, lengths, compared, memory, globals }
+        Facts { values, most, least, order, filled, wide, lengths, compared, memory, globals }
     }
 }
 
