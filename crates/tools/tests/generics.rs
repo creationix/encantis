@@ -61,8 +61,10 @@ fn a_program_with_a_type_made_a_parameter_is_the_same_program() {
     let programs: Vec<_> = programs(&repo_root(), &cases).into_iter().step_by(every).collect();
     let tally = try_all(&programs, 5);
     assert!(tally.wrong.is_empty(), "{}", tally.wrong.join("\n\n"));
+    // (it did try some: a debug build has a tenth of them)
+    let types = if cfg!(debug_assertions) { 3 } else { 30 };
     assert!(
-        tally.accepted > 50 && tally.refused > 200 && tally.types > 10,
+        tally.accepted > 50 && tally.refused > 200 && tally.types > types,
         "{} accepted, {} refused, {} types",
         tally.accepted,
         tally.refused,
