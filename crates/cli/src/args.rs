@@ -179,7 +179,7 @@ pub fn parse(args: Vec<String>) -> Result<Args, String> {
             Arg::Long("check") if command == "fmt" => out.check = true,
             Arg::Long("test-proofs") if command == "test" => out.test_proofs = true,
             // (an editor gives lsp flags of its own, such as --stdio)
-            Arg::Long(_) | Arg::Short(_) if command == "lsp" => {}
+            Arg::Long(_) | Arg::Short(_) if command == "lsp" => drop(parser.optional_value()),
             Arg::Long(flag) => {
                 let flag = flag.to_string();
                 let flag = match parser.optional_value() {

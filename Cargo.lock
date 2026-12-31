@@ -360,6 +360,7 @@ dependencies = [
  "brotli",
  "encantis-binaryen",
  "encantis-core",
+ "encantis-lsp",
  "lexopt",
  "miniz_oxide",
  "serde_json",
@@ -378,15 +379,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "encantis-lsp"
+version = "0.0.0"
+dependencies = [
+ "encantis-core",
+ "serde_json",
+]
+
+[[package]]
 name = "encantis-tools"
 version = "0.0.0"
 dependencies = [
  "encantis-cli",
  "encantis-core",
+ "encantis-lsp",
  "serde_json",
  "wasmprinter",
  "wasmtime",
  "wat",
+]
+
+[[package]]
+name = "encantis-web"
+version = "0.0.0"
+dependencies = [
+ "encantis-lsp",
+ "serde_json",
 ]
 
 [[package]]

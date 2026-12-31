@@ -20,7 +20,7 @@ use crate::sizes::{brotli_size, change, gzip_size};
 use crate::{COMMAND, VERSION};
 
 /// The commands of the released command that this one does not have yet.
-const WAITING: [&str; 9] = ["ast", "meta", "lsp", "definition", "hover", "references", "symbols", "signature", "rename"];
+const WAITING: [&str; 8] = ["ast", "meta", "definition", "hover", "references", "symbols", "signature", "rename"];
 
 fn usage() -> String {
     format!(
@@ -41,6 +41,7 @@ Commands:
   fmt <file...>                   Format source files in place
   fmt <file> -o <out|->           Write one file formatted to out (- for stdout)
   fmt --check <file...>           Check formatting without changing
+  lsp                             Run the language server on stdin and stdout
 
 Options:
   -o <file>       Output file (default: stdout; for a.ents, wasm writes a.wasm and lib
@@ -109,6 +110,9 @@ pub fn main(args: Vec<String>) -> ExitCode {
     let command = args.command.clone();
     if WAITING.contains(&command.as_str()) {
         return not_yet(&command);
+    }
+    if command == "lsp" {
+        return crate::lsp::serve();
     }
     if !args.only.is_empty() && command != "test" {
         return fail("--only is for test");

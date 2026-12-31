@@ -1,0 +1,14 @@
+[package]
+name = "encantis-web"
+description = "The Encantis language server as a wasm module, for the web worker of an editor."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+encantis-lsp = { path = "../lsp" }
+serde_json = { version = "1", features = ["preserve_order"] }

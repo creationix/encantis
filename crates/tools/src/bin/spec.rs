@@ -16,6 +16,11 @@
 //!                           N programs made from them
 //!   spec --format ORACLE    compare the formatter with the released one;
 //!                           with --known, what is known to differ too
+//!   spec --lsp-cases        every program as a document that is opened and
+//!                           edited, as JSON lines for lsp-oracle.ts, with
+//!                           --seed S and --edits N
+//!   spec --lsp ORACLE       compare the language server with the released
+//!                           one; --known as with --format
 
 use std::collections::BTreeMap;
 
@@ -159,6 +164,8 @@ fn run() {
                 std::process::exit(1);
             }
         }
+        Some("--lsp-cases") => encantis_tools::lsp_diff::cases(&args[1..]),
+        Some("--lsp") => encantis_tools::lsp_diff::main(&args[1..]),
         Some("--format-cases") => encantis_tools::format_diff::cases(&args[1..]),
         Some("--format") => encantis_tools::format_diff::main(&args[1..]),
         Some("--syntax") => encantis_tools::syntax_diff::main(&cases, &args[1..]),

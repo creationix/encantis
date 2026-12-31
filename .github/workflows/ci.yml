@@ -58,14 +58,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --release
 
-  # The same compiler, looked at once: formatting, lints, the core built for
-  # wasm32 (the editor runs it there), how much of the spec it passes (in the
-  # job's summary), and every case compared with the TypeScript compiler:
-  # errors, their places and the module's bytes, and what each parser says
-  # of a syntax error. A difference that crates/tools/differs.txt does not
-  # list fails the job. So does a program the two formatters lay out in two
-  # ways for no known reason. Last the command itself beside the released one:
-  # what each prints and writes for the same command lines.
+  # The same compiler, looked at once: formatting, lints, the core and the
+  # language server built for wasm32 (the editor runs them there), how much of
+  # the spec it passes (in the job's summary), and every case compared with the
+  # TypeScript compiler: errors, their places and the module's bytes, and what
+  # each parser says of a syntax error. A difference that
+  # crates/tools/differs.txt does not list fails the job. So does a program the
+  # two formatters lay out in two ways, or a document the two language servers
+  # answer for in two ways, for no known reason, and one the web worker answers
+  # for in another way than the command. Last the command itself beside
+  # the released one: what each prints and writes for the same command lines.
   rust-checks:
     name: Rust compiler (lints, wasm32, comparison)
     runs-on: ubuntu-latest
@@ -79,7 +81,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: cargo fmt --check
       - run: cargo clippy --release --all-targets -- -D warnings
-      - run: cargo check -p encantis-core --target wasm32-unknown-unknown
+      - run: cargo check -p encantis-core -p encantis-lsp --target wasm32-unknown-unknown
       - run: cargo build --release -p encantis-tools
       - name: How much of the spec passes
         shell: bash   # with pipefail
@@ -102,6 +104,18 @@ jobs:
           ./target/release/spec --format-cases | bun crates/tools/format-oracle.ts > "$RUNNER_TEMP/format.jsonl"
           ./target/release/spec --format-cases --seed 1 --count 5000 | bun crates/tools/format-oracle.ts >> "$RUNNER_TEMP/format.jsonl"
           ./target/release/spec --format "$RUNNER_TEMP/format.jsonl" | tail -n 40 | tee -a "$GITHUB_STEP_SUMMARY"
+      # Every program of the repository, opened and then edited
+      - name: Compare the language server with the released one
+        shell: bash   # with pipefail
+        run: |
+          ./target/release/spec --lsp-cases | bun crates/tools/lsp-oracle.ts > "$RUNNER_TEMP/lsp.jsonl"
+          ./target/release/spec --lsp "$RUNNER_TEMP/lsp.jsonl" | tail -n 40 | tee -a "$GITHUB_STEP_SUMMARY"
+      # The same documents in the module an editor's web worker loads
+      - name: Compare the web worker with the command
+        run: |
+          cargo build --release -p encantis-cli
+          cargo build -p encantis-web --profile web --target wasm32-unknown-unknown
+          node crates/web/test.mjs target/wasm32-unknown-unknown/web/encantis_web.wasm target/release/ents "$RUNNER_TEMP/lsp.jsonl"
       - name: Install wabt (its wasm2c writes the C library)
         run: sudo apt-get update -q && sudo apt-get install -y -q wabt
       - name: Compare the command with the released one

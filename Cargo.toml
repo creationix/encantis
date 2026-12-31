@@ -2,10 +2,10 @@
 # compiler under packages/ is the one released until the flip.
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/cli", "crates/tools", "crates/binaryen"]
+members = ["crates/core", "crates/lsp", "crates/cli", "crates/tools", "crates/binaryen", "crates/web"]
 # (crates/binaryen builds binaryen from its source, some minutes of C++: it is
 # built only where the optimizer is asked for, `--features binaryen`)
-default-members = ["crates/core", "crates/cli", "crates/tools"]
+default-members = ["crates/core", "crates/lsp", "crates/cli", "crates/tools", "crates/web"]
 
 [workspace.package]
 version = "0.0.0"
@@ -23,6 +23,16 @@ debug = false
 
 [profile.release]
 debug = false
+
+# The module an editor's web worker loads (crates/web): "s" is a quarter less
+# than 3 for a quarter more time, and "z" a sixth less again for twice the time
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
 
 # The tools compute what they write and compare, and are not what is timed: a
 # count that wraps ends the run (one that did made the fuzzer write a row
