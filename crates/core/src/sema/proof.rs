@@ -750,7 +750,7 @@ impl<'a> Checker<'a> {
     /// elements' type. With it goes the range that a `let` is told
     /// (`registers_held`).
     pub(super) fn parts_of(&mut self, literal: Span, types: Vec<Option<TyId>>) {
-        self.part_types.insert((literal.start, literal.end), types);
+        self.notes.body.part_types.insert((literal.start, literal.end), types);
     }
 
     /// What each register of a value holds, and the most its type says it
@@ -779,7 +779,7 @@ impl<'a> Checker<'a> {
         }
         match &value.kind {
             ExprKind::Tuple { parts, order, .. } if matches!(self.types().kind(ty), TyKind::Tuple(_) | TyKind::Array { .. }) => {
-                let types = self.part_types.get(&(value.span.start, value.span.end)).filter(|types| types.len() == parts.len()).cloned();
+                let types = self.notes.body.part_types.get(&(value.span.start, value.span.end)).filter(|types| types.len() == parts.len()).cloned();
                 for field in 0..parts.len() {
                     let part = order.as_ref().map_or(field, |order| order[field] as usize);
                     let from = out.len();

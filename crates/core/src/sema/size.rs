@@ -149,9 +149,7 @@ impl<'a> Checker<'a> {
             }
             _ => None,
         };
-        if let Some(seen) = self.seen.get_mut(id.0 as usize) {
-            *seen = Some(Seen { ty, registers, literal, def, typed: false });
-        }
+        self.notes.see(id, Seen { ty, registers, literal, def, typed: false });
     }
 
     /// Says where a function goes over what a wasm function holds, and
@@ -239,7 +237,7 @@ impl<'a> Checker<'a> {
                 Shown::Nothing => None,
                 Shown::Variable(name, ty) => Some(format!("{name}: {} is {}", self.show(ty), u.n)),
                 Shown::Value(spans, standing, seen, copies, untyped) => {
-                    let laid = || spans.iter().rev().find_map(|span| self.laid_types.get(span).copied());
+                    let laid = || spans.iter().rev().find_map(|span| self.noted(|notes| notes.laid_types.get(span).copied()));
                     let last = finals.ty(&spans).or_else(|| finals.ty(&standing)).or_else(laid).unwrap_or(seen);
                     // (a constant is of the type it was written with, and
                     // a number with none of the type the literal it is an
@@ -247,7 +245,7 @@ impl<'a> Checker<'a> {
                     // a wider range gives them no other name)
                     let constant = finals.at(&spans).is_some_and(|(_, constant)| constant);
                     let own = match (untyped, constant) {
-                        (true, _) => spans.iter().rev().find_map(|span| self.met_first.get(span).copied()),
+                        (true, _) => spans.iter().rev().find_map(|span| self.noted(|notes| notes.met_first.get(span).copied())),
                         (false, true) => Some(seen),
                         (false, false) => None,
                     };
@@ -281,13 +279,7 @@ impl<'a> Checker<'a> {
 
 impl<'a> Counter<'_, 'a> {
     fn seen(&self, id: ExprId) -> Seen {
-        self.checker.seen.get(id.0 as usize).copied().flatten().unwrap_or(Seen {
-            ty: TyId::ERROR,
-            registers: 1,
-            literal: false,
-            def: None,
-            typed: false,
-        })
+        self.checker.notes.seen(id).unwrap_or(Seen { ty: TyId::ERROR, registers: 1, literal: false, def: None, typed: false })
     }
 
     /// `(x)` and `x: T` are `x`. Gives the spans passed, the outermost first.
@@ -347,7 +339,7 @@ impl<'a> Counter<'_, 'a> {
                 | ast::ExprKind::Str(_)
         );
         // (or a constant of a type, which is bytes of the data as well)
-        if literal || self.one(id, &spans) || self.checker.laid_types.contains_key(&e.span) {
+        if literal || self.one(id, &spans) || self.checker.noted(|notes| notes.laid_types.get(&e.span).copied()).is_some() {
             return;
         }
         match &e.kind {
@@ -570,7 +562,7 @@ impl<'a> Counter<'_, 'a> {
                 // what is computed with it folds: the tree then has
                 // nothing where the length stands)
                 let folded = matches!(&e.kind, ast::ExprKind::Field { name, .. } if name.text == "len") && self.finals.idle(&spans);
-                if !one && !constant && !folded && !self.checker.measured.contains(&id.0) {
+                if !one && !constant && !folded && self.checker.noted(|notes| notes.measured.get(&id).copied()).is_none() {
                     self.value(*expr, n, true, false);
                 }
             }
@@ -640,7 +632,7 @@ impl<'a> Counter<'_, 'a> {
                         self.site = arg.span.start;
                     }
                     if !held {
-                        let ty = self.checker.shorthand.get(&arg.span.start).copied().unwrap_or(TyId::ERROR);
+                        let ty = self.checker.noted(|notes| notes.shorthand.get(&arg.span.start).copied()).unwrap_or(TyId::ERROR);
                         let registers = if ty == TyId::ERROR { 1 } else { self.checker.types().count(ty) };
                         self.count(&[arg.span], Seen { ty, registers, literal: false, def: None, typed: false }, n);
                     }
@@ -651,8 +643,8 @@ impl<'a> Counter<'_, 'a> {
 
     /// How many times `[v; count]` writes `v` out.
     fn repeats(&self, id: ExprId, count: ExprId) -> u64 {
-        if let Some(times) = self.checker.repeat_times.get(&count) {
-            return *times as u64;
+        if let Some(times) = self.checker.noted(|notes| notes.repeat_times.get(&count).copied()) {
+            return times as u64;
         }
         match self.checker.types().kind(self.seen(id).ty) {
             TyKind::Array { len, .. } => *len as u64,
@@ -816,7 +808,7 @@ impl<'a> Counter<'_, 'a> {
                     // What is written to memory as bytes is never held in
                     // registers: a fill of one byte is nothing computed,
                     // and of a copy only what finds its source is
-                    match self.checker.stores.get(value) {
+                    match self.checker.notes.body.stores.get(value) {
                         Some(super::check::Stored::Fill) => {}
                         Some(super::check::Stored::Bytes) => self.value(*value, n, true, false),
                         None => self.value(*value, n, false, false),

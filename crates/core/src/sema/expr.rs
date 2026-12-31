@@ -252,7 +252,7 @@ impl<'a> Checker<'a> {
         if let (ExprKind::Data(id), 0) = (&value.kind, self.placing) {
             self.string_met(*id);
         }
-        if !self.own_types.is_empty() {
+        if !self.notes.body.own_types.is_empty() {
             value = self.as_it_was(value, want);
         }
         // The empty literal, given for a slice, is the empty slice
@@ -1290,9 +1290,9 @@ impl<'a> Checker<'a> {
         self.alone_first = alone_first;
         self.shallower(1);
         self.took = took;
-        if !self.own_types.is_empty() {
+        if !self.notes.body.own_types.is_empty() {
             // (looked at again, it has the type it is found to have now)
-            self.own_types.remove(&value.span);
+            self.notes.body.own_types.remove(&value.span);
         }
         self.saw(id, &value);
         if let Ty::Is(ty) = value.ty {
@@ -1616,7 +1616,7 @@ impl<'a> Checker<'a> {
         let value = self.field(value, name, span);
         self.measuring = around;
         if fill && matches!(value.kind, ExprKind::Const(_)) {
-            self.measured.insert(id.0);
+            self.notes.body.measured.insert(id);
         }
         value
     }

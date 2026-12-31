@@ -155,7 +155,7 @@ impl<'a> Checker<'a> {
                 // (a part of a value in memory is copied from where it
                 // lies, and never held in registers)
                 if matches!(value_of.kind, ExprKind::At { .. }) {
-                    self.stores.insert(value, Stored::Bytes);
+                    self.notes.body.stores.insert(value, Stored::Bytes);
                 }
                 (value_of, true)
             }

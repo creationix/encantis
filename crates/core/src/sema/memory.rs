@@ -1094,7 +1094,7 @@ impl<'a> Checker<'a> {
                 }
             }
             ast::ExprKind::Repeat { value, count: times } => {
-                let Some(n) = self.repeat_times.get(times).copied().or_else(|| self.repeat_count(*times)) else {
+                let Some(n) = self.noted(|notes| notes.repeat_times.get(times).copied()).or_else(|| self.repeat_count(*times)) else {
                     self.infer(*value);
                     return Expr::error(span);
                 };
@@ -1732,7 +1732,8 @@ impl<'a> Checker<'a> {
         // its own address, so the data name each other in one direction,
         // the later the earlier, and a walk of them ends)
         let mut key = (datum.span.start, datum.span.end, datum.first, 0);
-        while let Some(&id) = self.cells.get(&key) {
+        let written = datum.span;
+        while let Some(&id) = self.notes.cells(written).get(&key) {
             if !datum.bytes.names(id) {
                 self.program.data[id.0 as usize] = datum;
                 self.takes_turn(id);
@@ -1743,7 +1744,7 @@ impl<'a> Checker<'a> {
         let id = DataId(self.program.data.len() as u32);
         self.program.data.push(datum);
         self.takes_turn(id);
-        self.cells.insert(key, id);
+        self.notes.cells(written).insert(key, id);
         if let Some(met) = &mut self.meeting {
             met.push(id);
         }
@@ -2068,7 +2069,7 @@ impl<'a> Checker<'a> {
                     if let Some(c) = self.constant_value(&value) {
                         // (a function's count shows it with this type)
                         if !self.constant {
-                            self.laid_types.insert(value_span, ty);
+                            self.notes.body.laid_types.insert(value_span, ty);
                         }
                         return Some(Lay::Bytes(self.const_bytes(&c, ty)?));
                     }
@@ -4224,7 +4225,7 @@ impl<'a> Checker<'a> {
         // address is where it lies: neither is stored, so neither is a
         // place (a slice's are its two parts, which are)
         if let ast::ExprKind::Field { expr: of, name } = &self.ast.expr(self.ungrouped(target)).kind {
-            let of = self.seen.get(of.0 as usize).copied().flatten().map(|seen| seen.ty);
+            let of = self.notes.seen(*of).map(|seen| seen.ty);
             let held = of.map(|of| match *self.types().held(of) {
                 TyKind::Pointer { to, .. } => to,
                 _ => of,
@@ -4265,7 +4266,7 @@ impl<'a> Checker<'a> {
             // (an element that no constant picks of a fixed array is reached
             // through the array's address)
             let picked = element.is_some_and(|(of, index)| {
-                let constant = self.seen.get(index.0 as usize).copied().flatten().is_some_and(|seen| seen.literal || seen.typed);
+                let constant = self.notes.seen(index).is_some_and(|seen| seen.literal || seen.typed);
                 !constant && self.seen_type(of).is_some_and(|of| self.types().is_array(of))
             });
             let through = if picked { None } else { self.written_through(target) };
@@ -4313,7 +4314,7 @@ impl<'a> Checker<'a> {
 
     /// The type an expression was seen to have, or the one its form says.
     pub(super) fn seen_type(&mut self, e: ExprId) -> Option<TyId> {
-        match self.seen.get(e.0 as usize).copied().flatten() {
+        match self.notes.seen(e) {
             Some(seen) => Some(seen.ty),
             None => self.part_type(e),
         }

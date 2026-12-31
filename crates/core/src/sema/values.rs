@@ -872,7 +872,7 @@ impl<'a> Checker<'a> {
                 (None, Some(name)) => {
                     let mut value = self.name(name);
                     if let Ty::Is(ty) = value.ty {
-                        self.shorthand.insert(arg.span.start, ty);
+                        self.notes.body.shorthand.insert(arg.span.start, ty);
                     }
                     // (it is written `x:`)
                     value.span = arg.span;
@@ -1057,7 +1057,7 @@ impl<'a> Checker<'a> {
             // range the literal has: what names it later names that)
             if let Some(elem) = elem.filter(|&elem| self.types().bound(elem).is_some()) {
                 for (part, _) in parts.iter().zip(untyped).filter(|(part, untyped)| *untyped && part.constant().is_some()) {
-                    self.met_first.entry(part.span).or_insert(elem);
+                    self.notes.body.met_first.entry(part.span).or_insert(elem);
                 }
             }
             elem
@@ -1157,7 +1157,7 @@ impl<'a> Checker<'a> {
             return None;
         };
         // (a function's count writes the value out as many times)
-        self.repeat_times.insert(count, n);
+        self.notes.body.repeat_times.insert(count, n);
         Some(n)
     }
 
@@ -1726,7 +1726,7 @@ impl<'a> Checker<'a> {
                             let value = self.name(name);
                             let had = own_type(&value);
                             if let Some(ty) = had {
-                                self.shorthand.insert(arg.at, ty);
+                                self.notes.body.shorthand.insert(arg.at, ty);
                             }
                             (self.coerce(value, to, &place), had)
                         }
@@ -2138,7 +2138,7 @@ impl<'a> Checker<'a> {
     /// is, and the one refused is the one that does not fit. (A number that
     /// does not fit is of the type agreed on.)
     pub(super) fn as_it_was(&self, value: Expr, want: TyId) -> Expr {
-        match self.own_types.get(&value.span) {
+        match self.notes.body.own_types.get(&value.span) {
             Some(&own) if self.is_compound(own) || self.types().widens(own, want) => self.with_own(value, own),
             _ => value,
         }
@@ -2179,7 +2179,7 @@ impl<'a> Checker<'a> {
     /// its parts has.
     pub(super) fn note_own(&mut self, value: &Expr, own: TyId, want: TyId) {
         if self.types().is_number(own) || (self.is_compound(own) && !Self::open(value)) {
-            self.own_types.entry(value.span).or_insert(own);
+            self.notes.body.own_types.entry(value.span).or_insert(own);
             self.noted_other |= !self.types().same(self.types().base(own), self.types().base(want));
         }
     }
@@ -2204,7 +2204,7 @@ impl<'a> Checker<'a> {
     /// has that again, and a number written with none has none.
     fn as_written(&mut self, value: &Expr) -> Expr {
         let span = value.span;
-        let own = self.own_types.get(&span).copied();
+        let own = self.notes.body.own_types.get(&span).copied();
         let Ty::Is(ty) = value.ty else { return value.clone() };
         match (&value.kind, own) {
             // (the bytes of a string have the type of their place)
@@ -3013,7 +3013,7 @@ impl<'a> Checker<'a> {
                 if set == Set::Branches {
                     for (&ty, member) in types.iter().zip(members.iter()) {
                         if !matches!(member.kind, ExprKind::If { .. }) {
-                            self.branch_types.insert(member.span, ty);
+                            self.notes.body.branch_types.insert(member.span, ty);
                         }
                     }
                 }
@@ -3039,7 +3039,7 @@ impl<'a> Checker<'a> {
                         }
                         let shown: Vec<String> = leaves
                             .iter()
-                            .map(|leaf| match (self.branch_types.get(&leaf.span).copied(), &leaf.ty) {
+                            .map(|leaf| match (self.notes.body.branch_types.get(&leaf.span).copied(), &leaf.ty) {
                                 (Some(ty), _) | (None, &Ty::Is(ty)) => {
                                     let ty = self.type_read(ty, Some(leaf));
                                     self.shown_alone(leaf, ty)
@@ -3166,7 +3166,7 @@ impl<'a> Checker<'a> {
                 }
                 if to != agreed {
                     value.ty = is(agreed);
-                    self.own_types.remove(&span);
+                    self.notes.body.own_types.remove(&span);
                 }
                 if let (Some(own), None) = (own, value.known()) {
                     value.ty = is(own);

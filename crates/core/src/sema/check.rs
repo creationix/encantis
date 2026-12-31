@@ -14,6 +14,7 @@ use super::expr::Taken;
 use super::flow::{Facts, Flow, Moments, Registers, Value, When, FIRST_MADE};
 use super::hints::{Cause, Hints, Made, Shown};
 use super::nested::{own_names, test_names, FuncCx, Outer};
+use super::noted::Notes;
 use super::sums::{Compares, Side, Sums};
 use super::values::MAX_REGISTERS;
 use super::writes::{Again, BlockAt, Capturing, Frozen, Run, Setting, Start};
@@ -434,10 +435,6 @@ pub(super) struct Checker<'a> {
     /// operator, which holds a refused meeting of a float and an integer
     /// to the float's type (`hir::ExprKind::AtFloat`)
     pub operand: bool,
-    /// The type each branch of an `if` had before the branches agreed,
-    /// by where it is: said where an `if` among the branches of another
-    /// does not agree with them
-    pub branch_types: HashMap<Span, TyId>,
     /// The `if` that is about to be read as the value of a branch of
     /// another, by where it is
     pub branch_if: Option<Span>,
@@ -449,11 +446,9 @@ pub(super) struct Checker<'a> {
     pub defs: Vec<Def>,
     /// The value each def is written with
     pub def_exprs: Vec<ExprId>,
-    /// What each expression was inferred to be, for the count of a
-    /// function's registers (`size`)
-    pub seen: Vec<Option<super::size::Seen>>,
-    /// The type of the variable each `x:` of a literal names, by where it is
-    pub shorthand: HashMap<u32, TyId>,
+    /// What is noted of the expressions of the body being checked, and of
+    /// those of the module's constants
+    pub notes: Notes,
     pub type_decls: Vec<TypeState<'a>>,
     /// The name of each of them
     pub type_names: Vec<&'a str>,
@@ -530,31 +525,15 @@ pub(super) struct Checker<'a> {
     /// a loop gave them: an error that refuses the copy says how to have
     /// its address
     pub copies: HashMap<LocalId, Copied>,
-    /// The values of assignments that are written to memory as bytes
-    pub stores: HashMap<ExprId, Stored>,
     /// The literals in memory of the function being checked whose stores
     /// were more than a function computes, and were not written out
     pub unstored: Vec<Span>,
     /// Where a `data` is declared whose value was refused
     pub refused_data: Option<u32>,
-    /// How many times each `[v; count]` repeats, by its count
-    pub repeat_times: HashMap<ExprId, u32>,
-    /// The types of the constants of the literals a function lays out in
-    /// memory, which are bytes of its data and no part of its typed tree
-    pub laid_types: HashMap<Span, TyId>,
-    /// The ranged type an array literal gave an element that is a number
-    /// with no type, by where the number is
-    pub met_first: HashMap<Span, TyId>,
-    /// The type of its own that a member of a set had, or a part of one,
-    /// before it was given the one that the set agreed on, by where it is
-    pub own_types: HashMap<Span, TyId>,
     /// Whether what is given a type is given it by a set
     pub noting_own: bool,
     /// Whether one of those was given another type than its own
     pub noted_other: bool,
-    /// The lengths read of a fill of a constant number, which is not
-    /// written: the fill counts for nothing
-    pub measured: HashSet<u32>,
     /// The length being read is of a fill, as it is written
     pub measuring: bool,
     /// An assignment writes a part of its variable
@@ -582,9 +561,6 @@ pub(super) struct Checker<'a> {
     pub blocks: Vec<BlockAt<'a>>,
     /// The assignments whose values are being checked, the innermost last
     pub settings: Vec<Setting>,
-    /// The type that each part of a literal had before it was given to its
-    /// place in the literal, by where the literal is
-    pub part_types: HashMap<(u32, u32), Vec<Option<TyId>>>,
     /// What was held at each moment that something was read, in the
     /// statement being checked
     pub moments: Moments,
@@ -650,8 +626,6 @@ pub(super) struct Checker<'a> {
     pub recs: HashMap<usize, TyId>,
     /// The `data` declarations, in the order written
     pub datas: Vec<super::memory::DataState>,
-    /// The literal laid out for each expression, by where it is written
-    pub cells: HashMap<(u32, u32, bool, u32), hir::DataId>,
     /// The bytes of each string laid out
     pub strings: HashMap<hir::DataId, Vec<u8>>,
     /// The literals laid out with the type they have by default: a place
@@ -765,15 +739,13 @@ impl<'a> Checker<'a> {
             given_as: String::new(),
             float_to: None,
             operand: false,
-            branch_types: HashMap::new(),
             branch_if: None,
             branch_ifs: Vec::new(),
             funcs: Vec::new(),
             globals: Vec::new(),
             defs: Vec::new(),
             def_exprs: Vec::new(),
-            seen: vec![None; ast.exprs.len()],
-            shorthand: HashMap::new(),
+            notes: Notes::new(ast.exprs.len()),
             type_decls: Vec::new(),
             type_names: Vec::new(),
             payload_refused: HashMap::new(),
@@ -801,11 +773,8 @@ impl<'a> Checker<'a> {
             func_shown: HashMap::new(),
             let_values: HashMap::new(),
             copies: HashMap::new(),
-            stores: HashMap::new(),
             unstored: Vec::new(),
             refused_data: None,
-            repeat_times: HashMap::new(),
-            laid_types: HashMap::new(),
             writing_part: false,
             sequence_checks: Some(Vec::new()),
             sized_checks: Vec::new(),
@@ -829,7 +798,6 @@ impl<'a> Checker<'a> {
             behind_pointer: false,
             recs: HashMap::new(),
             datas: Vec::new(),
-            cells: HashMap::new(),
             strings: HashMap::new(),
             open_cells: Default::default(),
             open_shown: HashMap::new(),
@@ -851,7 +819,6 @@ impl<'a> Checker<'a> {
             sums: Sums::default(),
             blocks: Vec::new(),
             settings: Vec::new(),
-            part_types: HashMap::new(),
             moments: Moments::default(),
             capturing: None,
             frozen: None,
@@ -862,11 +829,8 @@ impl<'a> Checker<'a> {
             whole: Span::new(0, 0),
             laid_ranged: None,
             cast_as: None,
-            met_first: HashMap::new(),
-            own_types: HashMap::new(),
             noting_own: false,
             noted_other: false,
-            measured: HashSet::new(),
             measuring: false,
             registers: Registers::default(),
             tests: false,
@@ -1380,6 +1344,7 @@ impl<'a> Checker<'a> {
             }
         }
         self.constant = false;
+        self.notes.constants_end();
         self.defs_above = self.defs.len();
         self.globals_above = u32::MAX;
         self.settle_data();
@@ -1485,7 +1450,7 @@ impl<'a> Checker<'a> {
                         continue;
                     }
                     // (nothing of the function checked before it is around it)
-                    self.begin_function(TyId::UNIT);
+                    self.begin_function(TyId::UNIT, decl.span);
                     self.scopes.clear();
                     self.cx = FuncCx::default();
                     self.test_tree(decl, "", &test_funcs, &mut next_test, options.tests);
@@ -2643,7 +2608,10 @@ impl<'a> Checker<'a> {
 
     // -------------------------------------------------------------- functions
 
-    fn begin_function(&mut self, result: TyId) {
+    /// Nothing of the body checked before is left for the one written at
+    /// `span`.
+    fn begin_function(&mut self, result: TyId, span: Span) {
+        self.notes.begin(span);
         self.outer.clear();
         self.locals.clear();
         self.let_values.clear();
@@ -2656,7 +2624,6 @@ impl<'a> Checker<'a> {
         self.gone = Flow::default();
         self.registers = Registers::default();
         self.made.set(FIRST_MADE);
-        self.part_types.clear();
         self.sums = Sums::default();
         self.history.borrow_mut().clear();
         self.hints = Hints::default();
@@ -2672,7 +2639,7 @@ impl<'a> Checker<'a> {
         let info = &self.funcs[id.0 as usize];
         let (name, result) = (info.name.clone(), info.result);
         let types = info.params.clone();
-        self.begin_function(result);
+        self.begin_function(result, decl.span);
         self.cx = FuncCx { id, path: name.clone(), own: own_names(self.ast, f, decl.span), inline: f.inline, ..FuncCx::default() };
         self.whole = decl.span;
         let (params, body) = self.signature_and_body(f, &types, result, decl.span);
@@ -3255,9 +3222,9 @@ impl<'a> Checker<'a> {
                     if matches!(op, AssignOp::Set) && !value.is_error() {
                         let types = self.types();
                         if types.count(ty) > hir::MOST_MOVED && hir::literal_byte(types, &value).is_some() {
-                            self.stores.insert(written, Stored::Fill);
+                            self.notes.body.stores.insert(written, Stored::Fill);
                         } else if matches!(value.kind, hir::ExprKind::At { .. }) && types.same(value.ty(), ty) {
-                            self.stores.insert(written, Stored::Bytes);
+                            self.notes.body.stores.insert(written, Stored::Bytes);
                         }
                     }
                     out.push(Stmt::Store(place, value));
