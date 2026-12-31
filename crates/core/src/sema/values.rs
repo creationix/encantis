@@ -1387,7 +1387,16 @@ impl<'a> Checker<'a> {
         // (the members of a set: what one lays out waits for what the set
         // is given to, also where the place decides what they agree on)
         self.agreeing += 1;
-        let mut parts = self.each_element(elements, |checker, element| checker.part_with(element, layout));
+        let lie = std::mem::take(&mut self.strings_lie);
+        let mut parts = self.each_element(elements, |checker, element| {
+            checker.strings_lie = lie && checker.array_written_at(element);
+            let part = checker.part_with(element, layout);
+            checker.strings_lie = false;
+            part
+        });
+        if let Some(elem) = layout.filter(|_| lie && !parts.iter().any(Expr::is_error)) {
+            parts = self.strings_among(parts, elem, span);
+        }
         self.parts_of(span, parts.iter().map(own_type).collect());
         let len = parts.len() as u32;
         if parts.iter().any(Expr::is_error) {
@@ -1458,12 +1467,15 @@ impl<'a> Checker<'a> {
             TyKind::Array { elem, .. } => Some(*elem),
             _ => None,
         });
+        let lie = std::mem::take(&mut self.strings_lie);
         let (mut element, n) = self.repeated(
             value,
             |checker| checker.repeat_count(count),
             |checker| {
                 checker.agreeing += 1;
+                checker.strings_lie = lie && checker.array_written_at(value);
                 let element = checker.part_with(value, layout);
+                checker.strings_lie = false;
                 checker.agreeing -= 1;
                 element
             },

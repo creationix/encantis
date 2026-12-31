@@ -6386,4 +6386,30 @@ export func g(x: i64) -> i64 => second(&[1, 2], x)
 export func h(x: u8) -> u8 => second_byte(&"ab", x) + first(&[&"ef", &[3, 1]], x)
 ```
 
+A string after `&` is a literal as any other there: it decides what `T` is together with the arguments beside it, and not before them, as an address that exists does. So does the address of one of several.
+
+```ents
+func at(comptime T: type, p: *T, x: T) -> T => x
+func one(comptime T: type, p: []T, x: T) -> T => p[0] ?? x
+func a(x: [2]u8) -> [2]u8 => at(&"ab", x)
+func b(x: u8#5, c: bool) -> u8 => one(&"ab", x) + one(if c { &"cd" } else { &"ef" }, x)
+test "read" { assert a([1, 2])[1] == 2 && b(3, true) == 196 }
+```
+
+```ents
+func at(comptime T: type, p: *T, x: T) {}
+func one(comptime T: type, p: []T, x: T) {}
+func a(x: u32) { at(&"ab", x) }
+func b(x: u32) { at("ab", x) }
+func d(x: u32) { one(&"ab", x) }
+func e() { at(&"ab", [1, 2, 3]) }
+```
+
+```errors
+cannot infer T for 'at': its arguments are [2]u8 and u32 (cast one side explicitly)
+argument 2: cannot assign u32 to [2]u8
+argument 1: cannot assign a string literal to []u32
+cannot infer T for 'at': its arguments are [2]u8 and [3]int(1|2|3) (cast one side explicitly)
+```
+
 <!-- spec:end -->

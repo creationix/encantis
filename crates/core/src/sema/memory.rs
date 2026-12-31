@@ -488,6 +488,7 @@ impl<'a> Checker<'a> {
                             _ => address,
                         };
                         let around = (std::mem::replace(&mut self.alone_first, true), self.laid_in.replace(address));
+                        self.strings_lie = self.array_written_at(operand);
                         let value = self.infer_with(operand, Some(layout));
                         (self.alone_first, self.laid_in) = around;
                         value
@@ -542,7 +543,8 @@ impl<'a> Checker<'a> {
         // (a string for a cell that holds its address or its slice)
         let value = match held {
             Some(want) if laid && string => {
-                let value = self.coerce(value, want, prefix);
+                let span = super::expr::ungrouped_span(self.source, value.span);
+                let value = self.coerce(Expr { span, ..value }, want, prefix);
                 if value.is_error() {
                     return Expr::error(span);
                 }
@@ -1407,6 +1409,46 @@ impl<'a> Checker<'a> {
         let signed = self.types().int(ty).is_some_and(|(_, signed)| signed);
         let number = if signed { BigInt::from(byte as i8) } else { BigInt::from(byte) };
         Expr { kind: ExprKind::Const(Const::Int(number)), ty: is(ty), span }
+    }
+
+    /// Whether an expression is an array literal or a repeat.
+    pub(super) fn array_written_at(&self, e: ExprId) -> bool {
+        matches!(self.ast.expr(self.ungrouped(e)).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. })
+    }
+
+    /// The elements of an array literal after `&`, whose place says what an
+    /// element is. A string is an address by itself, which agrees with no
+    /// number and no row beside it, so there it is given its place first:
+    /// its bytes are elements, or a row. Strings alone agree as they are.
+    pub(super) fn strings_among(&mut self, parts: Vec<Expr>, elem: TyId, span: Span) -> Vec<Expr> {
+        let strings = parts.iter().filter(|part| self.lies_as(part, elem)).count();
+        if strings == 0 || strings == parts.len() {
+            return parts;
+        }
+        let array = self.program.types.array(parts.len() as u32, elem);
+        let kind = ExprKind::Tuple { literal: Some(vec![None; parts.len()]), parts, order: None, constants: false };
+        match self.strings_spread(Expr { kind, ty: is(array), span }, array).kind {
+            ExprKind::Tuple { parts, .. } => parts,
+            _ => unreachable!("an array literal"),
+        }
+    }
+
+    /// Whether an element is a string that lies as one of a type, or an
+    /// array literal with one in it.
+    fn lies_as(&self, part: &Expr, elem: TyId) -> bool {
+        let types = self.types();
+        if types.takes_pointer(elem) {
+            return false;
+        }
+        if self.written_string(part).is_some() {
+            return true;
+        }
+        let (&TyKind::Array { elem, .. }, Ty::Is(ty)) = (types.kind(elem), &part.ty) else { return false };
+        match &part.kind {
+            ExprKind::Tuple { parts, literal: Some(_), .. } if types.is_array(*ty) => parts.iter().any(|part| self.lies_as(part, elem)),
+            ExprKind::Repeat(part, ..) => self.lies_as(part, elem),
+            _ => false,
+        }
     }
 
     /// A string for a row of integers: its bytes are the row's elements,
@@ -2822,10 +2864,7 @@ impl<'a> Checker<'a> {
         let mut next = out.len();
         self.held_literals(value, out);
         while let Some(open) = out.get(next).cloned() {
-            // (a string is its bytes, which hold no address)
-            if !self.strings.contains_key(&open.id) {
-                self.held_literals(&open.value, out);
-            }
+            self.held_literals(&open.value, out);
             next += 1;
         }
     }
@@ -3341,6 +3380,12 @@ impl<'a> Checker<'a> {
         Some(Expr::error(span))
     }
 
+    /// Where what is wrong with a string is said: at the string, also of
+    /// one that is written after `&`.
+    fn string_span(&self, id: DataId, span: Span) -> Span {
+        super::expr::ungrouped_span(self.source, self.open_literals.get(&id).map_or(span, |open| open.value.span))
+    }
+
     /// A string given to a place of another type than its own `*[N]u8`:
     /// its bytes fill integers (reference 2.5). Behind a pointer to an
     /// array they are the bytes of the elements, all of them, rows and
@@ -3356,7 +3401,11 @@ impl<'a> Checker<'a> {
             return Err(value);
         }
         let Some(bytes) = self.strings.get(&id).cloned() else { return Err(value) };
-        let span = value.span;
+        let written = self.open_literals.get(&id).map(|open| open.written);
+        let span = self.string_span(id, value.span);
+        if let Some(refused) = written.and_then(|written| self.string_as_values(written, want, prefix)) {
+            return Ok(refused);
+        }
         // (the empty string has nothing to write: the empty slice is `[]`)
         if bytes.is_empty() && matches!(self.types().held(want), TyKind::Slice { mutable: true, .. }) {
             let shown = self.show(want);
@@ -3370,10 +3419,19 @@ impl<'a> Checker<'a> {
         let (given, whole) = match *self.types().held(want) {
             TyKind::Pointer { to, .. } if self.types().is_array(to) => (to, Some(self.types().size(to))),
             TyKind::Slice { of, .. } | TyKind::Many { to: of, .. } => (of, None),
-            // (written after `&`: what is wrong is said of the string)
-            TyKind::Pointer { to, mutable: false } if self.types().takes_pointer(to) && self.open_literals.contains_key(&id) => {
-                value.span = self.open_literals[&id].value.span;
-                return Ok(self.string_cell(value, id, to, prefix));
+            // Written after `&`, it is given to what the pointer points to
+            TyKind::Pointer { to, mutable } if written.is_some() => {
+                let Some(written) = written else { return Err(value) };
+                let held = self.types().takes_pointer(to);
+                if mutable {
+                    self.needs_mut(written, want, prefix);
+                }
+                value.span = span;
+                return Ok(match held {
+                    true if mutable => Expr::error(span),
+                    true => self.string_cell(value, id, to, prefix),
+                    false => self.string_as_number(written, to, prefix).unwrap_or_else(|| self.coerce(value, to, prefix)),
+                });
             }
             _ => return Err(value),
         };
@@ -3482,7 +3540,8 @@ impl<'a> Checker<'a> {
         }
         let TyKind::Terminated { elem } = *self.types().held(want) else { return None };
         let bytes = self.strings.get(&id)?.clone();
-        if let Some(refused) = self.string_apart(want, value.span, prefix) {
+        let span = self.string_span(id, value.span);
+        if let Some(refused) = self.string_apart(want, span, prefix) {
             return Some(refused);
         }
         // (its bytes fill integers, and make whole elements)
@@ -3494,10 +3553,10 @@ impl<'a> Checker<'a> {
         if !bytes.len().is_multiple_of(each) {
             let (n, plural, to, elements) = (bytes.len(), if bytes.len() == 1 { "" } else { "s" }, self.show(want), self.show(elem));
             self.error(
-                value.span.start,
+                span.start,
                 format!("{prefix}cannot assign a string of {n} byte{plural} to {to}: it is no whole number of {elements} elements"),
             );
-            return Some(Expr::error(value.span));
+            return Some(Expr::error(span));
         }
         let mut with_zero = bytes;
         with_zero.extend(std::iter::repeat_n(0, each));

@@ -10909,6 +10909,47 @@ cannot call non-function type: u32 ('len' is a field here, and a field wins over
 branches have different types: *[2]u8 and *[3]u8
 ```
 
+A string after `&` is given to what the pointer points to, as any literal there is, and what is wrong is said of the string.
+
+```ents
+func a() { let p: *u32 = &"ab" }
+func b(c: bool) { let p: *(a: u32) = if c { &"ab" } else { &"cd" } }
+func d() { let p: *u8 = &"a" }
+func e() { let p: ?*u32 = &"ab" }
+func f() { let p: *mut u32 = &"ab" }
+func g() { let p: *[2]bool = &"ab" }
+func h() { let p: *[!]u16 = &"abc" }
+```
+
+```errors
+cannot assign *[2]u8 to u32
+cannot assign *[2]u8 to (a: u32)
+cannot assign *[2]u8 to (a: u32)
+cannot assign *[1]u8 to u8
+cannot assign *[2]u8 to u32
+a literal is constant, and a *mut u32 is writable: declare a cell, `data name: *mut u32 = mut "ab"`, and use its name
+cannot assign *[2]u8 to u32
+cannot use a string literal as bools
+cannot assign a string of 3 bytes to *[!]u16: it is no whole number of u16 elements
+```
+
+```ents
+func a() { let p: *[3]u8 = &"ab" }
+func b(p: *[3]u8) {}
+func d() { b(&"ab") }
+func g() { (&"ab").b() }
+func e() { let p: []u32 = &"ab" }
+func f() { let p: *mut [2]u8 = &"ab" }
+```
+
+```errors
+cannot assign a string of 2 bytes to *[3]u8
+argument 1: cannot assign a string of 2 bytes to *[3]u8
+receiver: cannot assign a string of 2 bytes to *[3]u8
+cannot assign a string literal to []u32
+a literal is constant, and a *mut [2]u8 is writable: declare a cell, `data name = mut "ab"`, and use its name
+```
+
 ## Literals that agree only on the type of their place
 
 The elements of an array written out agree by themselves, and where they do not, on the type that their place gives them (reference 3.3: a written struct type fixes the order of the fields). So it is for the literal after an `&` that is a method's receiver, and for an array of which an element is taken: the place says what the element is.
@@ -10924,6 +10965,42 @@ func k() -> i32 { let v: (x: i32, y: i32) = [(x: 1, y: 2), (y: 3, x: 4)][1]  ret
 test "each is laid out as its place says" {
   assert f() == 4 && g() == 5 && h(7) == 7 && k() == 43
 }
+```
+
+A string beside a row, or beside numbers, is no element of theirs by itself, as it is an address. In a literal after `&` the place says what the elements are, and there it is its bytes.
+
+```ents
+func numbers(p: []u8) -> u32 { let n = 0:u32  for x in p { n = n * 3 + x as u32 }  return n }
+func rows(p: *[2][2]u8) -> u32 => numbers(&p[0]) * 1000 + numbers(&p[1])
+func branches(t: bool) -> *[2][2]u8 => if t { &[[7, 9], "gl"] } else { &[[9, 9], "sc"] }
+func stored(t: bool, b: u8) -> *[2][2]u8 => if t { &[[b, 9], "gl"] } else { &["ab", [b, 1]] }
+func elements() -> [2]*[2][2]u8 => [&[[7, 9], "gl"], &["ab", "cd"]]
+func deeper(t: bool) -> *[2][2][2]u8 => if t { &[[[7, 9], "gl"], ["ab", "cd"]] } else { &[["ab", "cd"], [[7, 9], "gl"]] }
+func bytes(t: bool) -> []u8 => if t { &[1, "ab"] } else { &["abc", 5, 6] }
+func parted() -> (*[2][2]u8, u8) => (&[[7, 9], "gl"], 3)
+test "each is what the place says" {
+  let gl = 30417:u32
+  assert rows(branches(true)) == gl && rows(branches(false)) == 36444 && (&[[7, 9], "gl"]).rows() == gl
+  assert rows(stored(true, 7)) == gl && rows(stored(false, 2)) == 389007
+  assert rows(elements()[0]) == gl && rows(elements()[1]) == 389397 && rows(parted().0) == gl
+  assert rows(&deeper(true)[0]) == gl && rows(&deeper(false)[1]) == gl && rows(&deeper(true)[1]) == 389397
+  assert numbers(bytes(true)) == 398 && numbers(bytes(false)) == 11415 && (&[1, "ab"]).numbers() == 398
+}
+```
+
+```ents
+func a(t: bool) { let v = if t { &[[7, 9], "gl"] } else { &[[9, 9], "sc"] } }
+func b(t: bool) -> *[2][2]u8 => if t { &[[7, 9], [7, 300]] } else { &["gl", [1, 2]] }
+func e(t: bool) -> *[2][2]u8 => if t { &[[7, 9], [7, 3]] } else { &["gla", [1, 2]] }
+func d(t: bool) -> bool => &[[7, 9], "gl"] == &["ab", "cd"]
+```
+
+```errors
+elements have different types: *[2]u8 and [2]int(7|9) (cast one explicitly)
+elements have different types: *[2]u8 and [2]int(9) (cast one explicitly)
+cannot assign int(300) to u8
+cannot assign a string of 3 bytes to [2]u8
+elements have different types: *[2]u8 and [2]int(7|9) (cast one explicitly)
 ```
 
 So does the one that is repeated.

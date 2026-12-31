@@ -982,7 +982,7 @@ impl<'a> Checker<'a> {
         } else {
             let Ty::Is(have) = receiver?.ty else { return None };
             let address = self.program.types.pointer(false, have);
-            self.decided_by(&own, want, address, vec![None; own.len()])
+            self.decided_by(&own, want, address, None, vec![None; own.len()])
         };
         self.type_with(g, slot, &found)
     }
@@ -1242,7 +1242,7 @@ impl<'a> Checker<'a> {
         for func in &funcs {
             let Kind::Func(param) = self.generics[g].params[func.param].kind else { continue };
             let (want, ty) = (self.funcs[param.0 as usize].ty, self.funcs[func.id.0 as usize].ty);
-            decided = self.decided_by(&own, want, ty, decided);
+            decided = self.decided_by(&own, want, ty, None, decided);
         }
         // (what was known where each was read)
         let mut known: Vec<Assigned> = Vec::new();
@@ -1275,8 +1275,8 @@ impl<'a> Checker<'a> {
                     Err(met) => (Read::Met(met), want, false),
                 },
             };
-            if let (Read::Value(Expr { ty: Ty::Is(ty), .. }), true) = (&of, sees) {
-                decided = self.decided_by(&own, want, *ty, decided);
+            if let (Read::Value(value @ Expr { ty: Ty::Is(ty), .. }), true) = (&of, sees) {
+                decided = self.decided_by(&own, want, *ty, Some(value), decided);
             }
             read.push(of);
             known.push(self.state.clone());
@@ -1481,19 +1481,29 @@ impl<'a> Checker<'a> {
     /// The types and the numbers that are decided once more is known of what
     /// the arguments are: what an address or a function has is as it is
     /// there.
-    fn decided_by(&self, own: &[Given], pattern: TyId, actual: TyId, decided: Vec<Option<Given>>) -> Vec<Option<Given>> {
+    fn decided_by(
+        &self,
+        own: &[Given],
+        pattern: TyId,
+        actual: TyId,
+        site: Option<&Expr>,
+        decided: Vec<Option<Given>>,
+    ) -> Vec<Option<Given>> {
         if decided.iter().all(Option::is_some) {
             return decided;
         }
-        let none = Cells::new();
+        let mut cells = Cells::new();
+        if let Some(site) = site {
+            self.cells_in(site, &mut cells);
+        }
         let mut found = Found { decided, operands: vec![Vec::new(); own.len()], order: Vec::new() };
-        self.lay_over(own, pattern, actual, None, &none, &mut found);
+        self.lay_over(own, pattern, actual, site, &cells, &mut found);
         found.decided
     }
 
     /// The open literals that a value is or holds the address of, and those
     /// that they do.
-    fn cells_in(&mut self, value: &Expr, cells: &mut Cells) {
+    fn cells_in(&self, value: &Expr, cells: &mut Cells) {
         if self.open_literals.is_empty() {
             return;
         }
@@ -1525,6 +1535,14 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether a value is the address of a string written after `&`, or of
+    /// one of several.
+    fn strings_alone(&self, value: &Expr) -> bool {
+        let written = |maker: &&Expr| matches!(maker.kind, ExprKind::Data(id) if self.open_literals.contains_key(&id));
+        let mut makers = Vec::new();
+        self.types().takes_pointer(value.ty()) && self.makers(value, &mut makers) && makers.iter().all(written)
+    }
+
     /// Lays the type of a parameter over what its argument is, and gives
     /// each type parameter in it what is there, and each number parameter
     /// that is a length by itself the length there. Only where: whether the
@@ -1538,9 +1556,9 @@ impl<'a> Checker<'a> {
             if actual.is_error() || (types.knotted(pattern) && site.is_none() && !met.insert((pattern, actual, by_value))) {
                 continue;
             }
-            // (what a literal that is not laid out yet has is given by
-            // value: nothing is there)
-            let open = types.is_unlaid(actual);
+            // (what a literal written after `&` has is given by value, a
+            // string too: nothing is there that was there before)
+            let open = types.is_unlaid(actual) || site.is_some_and(|site| self.strings_alone(site));
             // (what a brand is made of, `brand T`, is laid over what the
             // argument's is)
             let (actual, site) = match types.brand(pattern).and(types.brand_of(actual)) {

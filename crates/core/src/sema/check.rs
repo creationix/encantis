@@ -600,6 +600,9 @@ pub(super) struct Checker<'a> {
     /// where it is a layout that the sets of the literal after it take only
     /// if they do not agree by themselves
     pub pointed: Option<TyId>,
+    /// The array literal that is read next is the one after such an `&`,
+    /// or an element of it: the strings in it lie as the elements they are
+    pub strings_lie: bool,
     /// The type of a target that was refused, where it has one all the
     /// same (an element at an index that is refused): what is assigned to
     /// it is still checked against it.
@@ -916,6 +919,7 @@ impl<'a> Checker<'a> {
             alone_first: false,
             met_layout: false,
             pointed: None,
+            strings_lie: false,
             refused_target: None,
             tested: None,
             ranged: None,
