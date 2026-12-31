@@ -37,7 +37,33 @@ impl Program {
     pub(super) fn refused(&self) -> Option<u32> {
         let global = |global: &&Global| global.ty == TyId::ERROR || global.value.len() as u64 != self.types.count(global.ty);
         let globals = self.globals.iter().find(global).map(|global| global.at);
-        globals.or_else(|| self.funcs.iter().find_map(|func| func.refused()))
+        globals.or_else(|| self.funcs.iter().find_map(|func| func.refused())).or_else(|| self.unlaid())
+    }
+
+    /// Where the first literal is written that the program reaches and that
+    /// is laid out as nothing: its address met no type, and took none by
+    /// default.
+    fn unlaid(&self) -> Option<u32> {
+        let mut todo: Vec<DataId> = Vec::new();
+        for func in &self.funcs {
+            each_expr(&func.body, &mut |e| match e.kind {
+                ExprKind::Data(id) | ExprKind::Cell { data: id, .. } => todo.push(id),
+                _ => {}
+            });
+        }
+        todo.extend((0..self.data.len() as u32).map(DataId).filter(|id| self.data[id.0 as usize].name.is_some()));
+        let mut seen = vec![false; self.data.len()];
+        while let Some(id) = todo.pop() {
+            let datum = &self.data[id.0 as usize];
+            if self.types.literal(datum.ty) {
+                return Some(datum.span.start);
+            }
+            if !std::mem::replace(&mut seen[id.0 as usize], true) {
+                datum.bytes.named(&mut todo);
+                datum.bytes.copied(&mut todo);
+            }
+        }
+        None
     }
 }
 
@@ -81,9 +107,8 @@ pub struct DataId(pub u32);
 #[derive(Clone, Debug)]
 pub struct Datum {
     pub bytes: Lay,
-    /// What the bytes are laid out as. It is known here and nowhere else:
-    /// a literal given no type is laid out again where it meets one, and
-    /// the type of an expression that names it is the one it was read with
+    /// What the bytes are laid out as. Of a literal that has met no type
+    /// yet, and is not laid out, the type of its address (`TyKind::Unlaid`)
     pub ty: TyId,
     /// The program reads it as another type than it is laid out as, by a
     /// cast of its address or a view

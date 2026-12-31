@@ -10101,7 +10101,7 @@ func b(bag: *Bag) -> u32 { let items = bag.items  let p = &items[1]  return 1 }
 
 ## A literal is laid out as the type it meets last
 
-A literal behind an address that is written with no type is laid out for what it is read as. It may agree with other literals first, where a narrower number among them decides what they are, and meet the type of its place after: as the receiver of a method, as an element that is picked, in a set of sets. Then it is laid out again, however deep it stands, also where the type it had by itself is the one that is wanted.
+A literal behind an address that is written with no type is laid out for what it is read as. It may agree with other literals first, where a narrower number among them decides what they are, and meet the type of its place after: as the receiver of a method, as an element that is picked, in a set of sets. It is laid out as that type, however deep it stands, also where the type it would have by itself is the one that is wanted.
 
 ```ents
 func last(r: [2]*(*i32, u8)) -> i32 => r[0].0.*
@@ -10187,6 +10187,148 @@ test "the type of the cast" {
 }
 ```
 
+## A number behind an address takes its type where it meets one
+
+A literal type keeps every value it may be, and takes a default only where nothing concrete decides (reference 3.3). So does a number inside a literal that is written after `&`, however deep it is: a set of such literals agrees on what is written, and no number is an `i32` before the set has met its place.
+
+```ents
+func first(p: [2]*i64) -> i64 => p[0].*
+test "a number past i32 beside a narrower one" {
+  assert first([&5000000000, &(7:i8)]) == 5000000000
+  assert [&5000000000, &(7:i8)].first() == 5000000000
+  assert [&(7:i8), &5000000000].first() == 7
+  assert [&5000000000, &6].first() == 5000000000
+}
+```
+
+```ents
+func first(p: [2]*(*i64, u8)) -> i64 => p[0].0.*
+func one(p: *(*i64, u8)) -> i64 => p.0.*
+func three(p: *(*(*i64, i8), u8)) -> i64 => p.0.0.* + p.0.1 as i64
+test "behind two addresses, and three" {
+  let q: [2]*(*i64, u8) = [&(&5000000000, 1), &(&(7:i8), 1)]
+  assert first(q) == 5000000000
+  assert first([&(&5000000000, 1), &(&(7:i8), 1)]) == 5000000000
+  assert [&(&5000000000, 1), &(&(7:i8), 1)].first() == 5000000000
+  assert [&(&5000000000, 1), &(&6, 1)].first() == 5000000000
+  assert (&(&5000000000, 1)).one() == 5000000000
+  assert (&(&(&5000000000, 1), 2)).three() == 5000000001
+}
+```
+
+```ents
+func one(p: *i64) -> i64 => p.*
+func pick(c: u32) -> i64 => one(if c == 1 { &5000000000 } else { &(7:i8) })
+func deep(p: *(*i64, u8)) -> i64 => p.0.* + p.1 as i64
+func either(c: u32) -> i64 => (if c == 1 { &(&5000000000, 1) } elif c == 2 { &(&(7:i8), 2) } else { &(&-5000000000, 3) }).deep()
+test "in the branches of an if" {
+  assert pick(1) == 5000000000 && pick(0) == 7
+  assert (&5000000000).one() == 5000000000
+  assert either(1) == 5000000001 && either(2) == 9 && either(3) == -4999999997
+}
+```
+
+```ents
+func first(p: [2]*u64) -> u64 => p[0].*
+func small(p: [2]*u32) -> u32 => p[0].*
+func exact(p: [2]*(*f64, u8)) -> f64 => p[0].0.*
+func rows(p: *[2]*[2]i64) -> i64 => p[1][0] + p[0][1]
+test "past i64, past i32, and a float that an f32 rounds" {
+  assert [&0xffffffffffffffff, &7].first() == 0xffffffffffffffff
+  assert [&4000000000, &(7:u8)].small() == 4000000000
+  assert [&(&0.1, 1), &(&(0.5:f32), 1)].exact() == 0.1
+  assert (&[&[1:i8, 2], &[5000000000, 3]]).rows() == 5000000002
+}
+```
+
+The parts of a literal that are known where it runs are of one type, and what is written beside them still of none.
+
+```ents
+func sum(p: [2]*(*i64, i64)) -> i64 => p[0].0.* + p[0].1 + p[1].1
+func made(x: i64, y: i32) -> i64 => [&(&5000000000, x), &(&(7:i8), y)].sum()
+test "beside a value from a register" {
+  assert made(3, 4) == 5000000007
+}
+```
+
+What a number does not fit is said against the type it meets, where the number is written.
+
+```ents
+func first(p: [2]*u8) -> u8 => p[0].*
+func f() -> u8 => [&300, &7].first()
+func g() -> u8 => first([&7, &300])
+```
+
+```errors
+cannot assign int(300) to u8
+cannot assign int(300) to u8
+```
+
+```ents
+func one(p: *u8) -> u8 => p.*
+func f(c: bool) -> u8 => one(if c { &300 } else { &400 })
+```
+
+```errors
+cannot assign int(300) to u8
+cannot assign int(400) to u8
+```
+
+Where a narrower number stands beside it and no place says more, the set has that number's type, and the other has to fit it.
+
+```ents
+func f() -> i8 { let v = [&300, &(7:i8)]  return v[0].* }
+```
+
+```errors
+cannot assign int(300) to i8
+```
+
+The default is taken where the literal is closed, as nothing more can come: a `let` with no type, an operator, a part of it that is read.
+
+```ents
+func f() -> i32 { let v = [&5000000000, &6]  return v[1].* }
+func g() -> i32 => (&5000000000).* + 1
+func h() -> u32 => (&[5000000000, 1]).len
+```
+
+```errors
+5000000000 doesn't fit i32
+5000000000 doesn't fit i32
+5000000000 doesn't fit i32
+```
+
+And so its data is laid out once. A literal that takes its default, or has a type by itself, lies where it is read; one that takes its type from the others of its set after those.
+
+```ents
+export func f() -> i32 { let v = [&(&5, &(6:u8)), &(&(7:i16), &8)]  let w = &9  return w.* + v[0].1.* as i32 }
+```
+
+```ents
+export func f() -> i32 { let v = [&[2, 3], &[4:u8], &[5, 6, 7]]  let w = &9  return w.* + v[2].len as i32 }
+```
+
+```ents
+func m(v: [2]*(*i64, *u8)) -> i32 => v[0].1.*
+export func f() -> i32 { let v = [&(&5, &6), &(&(7:i8), &8)].m()  let w = &9  return w.* + v }
+```
+
+A receiver whose literals are of one type meets its parameter as an argument does, and the literals lie in the order written; where the parameter decides what they are, they wait as any set does. The strings in a literal go with it.
+
+```ents
+func m(p: [2]*(*i64, u8)) -> i64 => p[0].0.*
+export func f() -> i64 { let r = [&(&(5:u32), 1:u8), &(&(6:u32), 2:u8)].m()  let w = &3  return r + w.* as i64 }
+export func g() -> i64 { let r = [&(&(5:u32), 1:u8), &(&(6:i32), 2:u8)].m()  let w = &3  return r + w.* as i64 }
+```
+
+```ents
+func m(v: [2]*([]u8, i64)) -> u32 => v[0].0.len
+export func f() -> u32 { let v = [&("a", 3), &("bc", 4:u8)]  let w = &5  return v[0].0.len + w.* as u32 }
+export func g() -> u32 => [&("ab", 3:u8), &("c", 4:u8)].m()
+export func h() -> u32 => m([&("d", 3), &("ef", 4)])
+export func k(c: bool) -> u32 { let v = if c { &(("a", 1:u8), 3:u8) } else { &(("b", 2:u8), 4) }  return v.0.0.len }
+```
+
 ## Literals that agree only on the type of their place
 
 The elements of an array written out agree by themselves, and where they do not, on the type that their place gives them (reference 3.3: a written struct type fixes the order of the fields). So it is for the literal after an `&` that is a method's receiver, and for an array of which an element is taken: the place says what the element is.
@@ -10201,6 +10343,15 @@ func h(x: i8) -> i64 => [&(&(x: 1, y: 2), 1), &(&(y: 3, x:), 2)][1].deep()
 func k() -> i32 { let v: (x: i32, y: i32) = [(x: 1, y: 2), (y: 3, x: 4)][1]  return v.x * 10 + v.y }
 test "each is laid out as its place says" {
   assert f() == 4 && g() == 5 && h(7) == 7 && k() == 43
+}
+```
+
+So does the one that is repeated.
+
+```ents
+func sum(r: [2]*[2]*(x: u16, y: i64)) -> i64 => r[1][0].y + r[1][1].x as i64
+test "a repeat that is a receiver" {
+  assert [&[&(x: 1, y: 2), &(y: 85:u8, x: 3)]; 2].sum() == 5
 }
 ```
 

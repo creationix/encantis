@@ -245,9 +245,12 @@ impl<'a> Checker<'a> {
             return Expr::error(value.span);
         }
         let span = value.span;
-        // (a literal that meets a literal type is still one)
-        if matches!(self.types().written(want), TyKind::Lit(_)) {
-            return value;
+        // (a literal that meets a literal type is still one, and so is the
+        // address of one)
+        match self.types().written(want) {
+            TyKind::Lit(_) => return value,
+            TyKind::Unlaid(_) => return self.still_open(value, want),
+            _ => {}
         }
         // (a string in an element of an array laid out waits for the array,
         // and the type it has by itself is no place)
@@ -296,16 +299,11 @@ impl<'a> Checker<'a> {
                 if self.noting_own {
                     self.note_own(&value, have, want);
                 }
-                // The address of a literal is as wanted where the literal is
-                // laid out so, and what holds one is where each is: asked
-                // before the types are compared, as the type that a value
-                // has does not say it
-                if self.laid_otherwise(&value, want) {
+                // The address of a literal that is not laid out yet: it is,
+                // as what is wanted here
+                if self.types().is_unlaid(have) {
                     self.took += 1;
-                    if self.is_compound(want) {
-                        return self.coerce_compound(value, have, want, prefix);
-                    }
-                    value = match self.laid_again(value, want, prefix) {
+                    value = match self.laid_out(value, want, prefix) {
                         Ok(laid) => return laid,
                         Err(value) => value,
                     };
@@ -811,7 +809,7 @@ impl<'a> Checker<'a> {
     /// from there on. The elements of an empty literal have no type then,
     /// also where the value is its address.
     pub(super) fn declared_as(&mut self, value: Expr) -> Expr {
-        if self.gives_empty_cell(&value) {
+        if matches!(value.ty, Ty::Is(ty) if self.empty_array_in(ty, true)) {
             self.error(value.span.start, "cannot infer element type of empty array literal");
             return Expr::error(value.span);
         }
@@ -826,14 +824,17 @@ impl<'a> Checker<'a> {
             Ty::Lit(set) => set,
             // A compound literal: each literal in it takes its default
             Ty::Is(ty) if self.types().literal(ty) => {
-                if self.empty_array_in(ty) {
+                if self.empty_array_in(ty, false) {
                     self.error(span.start, "cannot infer element type of empty array literal");
                     return Expr::error(span);
                 }
                 let to = self.default_of(ty);
                 // (each literal in it says which type to write, as one alone does)
                 let around = (std::mem::replace(&mut self.taking, taken), std::mem::replace(&mut self.no_place, true));
-                let followed = self.follow(value, to, "");
+                let followed = match self.is_compound(ty) {
+                    true => self.follow(value, to, ""),
+                    false => Ok(self.coerce(value, to, "")),
+                };
                 (self.taking, self.no_place) = around;
                 return match followed {
                     Ok(value) => value,
@@ -2874,10 +2875,7 @@ impl<'a> Checker<'a> {
                 }
                 // (what a set lays out waits for its function's end, as a
                 // member of a set does, though it meets the parameter)
-                let set = matches!(
-                    receiver.kind,
-                    ExprKind::If { .. } | ExprKind::Tuple { literal: Some(_), .. } | ExprKind::Repeat(..) | ExprKind::Part { .. }
-                ) as u32;
+                let set = self.decides(&receiver) as u32;
                 self.agreeing += set;
                 // (each branch of an `if` that is an address is held to it)
                 let branches = matches!(receiver.kind, ExprKind::If { .. }) && self.types().is_pointer(param);

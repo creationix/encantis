@@ -636,24 +636,11 @@ pub(super) struct Checker<'a> {
     pub written_mut: HashMap<Span, ExprId>,
     /// The bytes of each string laid out
     pub strings: HashMap<hir::DataId, Vec<u8>>,
-    /// The literals laid out with the type they have by default: a place
-    /// that asks for another type would have given it
-    pub open_cells: std::collections::HashSet<hir::DataId>,
-    /// Of each: the type its literal is written with, for a message
-    pub open_shown: HashMap<hir::DataId, Ty>,
-    /// Those of them whose literal was of no type yet
-    pub untyped_cells: std::collections::HashSet<hir::DataId>,
-    /// Those of them whose literal has no elements, which nothing has given
-    /// a type yet
-    pub empty_cells: HashSet<hir::DataId>,
-    /// The literal of each address written with no type given
+    /// The literal of each address written with no type given, as it was
+    /// read: what it is laid out from, where it meets a type
     pub open_literals: HashMap<hir::DataId, std::rc::Rc<super::memory::Open>>,
-    /// Those of them that a set was just found to agree on a type for that
-    /// they do not have by themselves (`agree_types`)
-    pub agreed_cells: Vec<hir::DataId>,
-    /// And those that are among others with elements, which an empty one
-    /// has the type of
-    pub filled_cells: Vec<hir::DataId>,
+    /// Those of them that had a number of no type, and took a default
+    pub by_default: HashSet<hir::DataId>,
     /// While the elements of a literal laid out are checked: the type a
     /// message says the literal is given to
     pub laid_in: Option<TyId>,
@@ -684,6 +671,9 @@ pub(super) struct Checker<'a> {
     /// value of a repeat) the expression being checked is inside: what
     /// one lays out waits for what the set is given to
     pub agreeing: u32,
+    /// While what the addresses in a set point to agrees: each literal
+    /// there goes with the one that holds its address
+    pub agreeing_behind: bool,
     /// Where the first member of the set that agrees is written: a part of
     /// a member that is no literal has no place of its own
     pub set_at: u32,
@@ -833,14 +823,9 @@ impl<'a> Checker<'a> {
             looking_below: false,
             cells: HashMap::new(),
             strings: HashMap::new(),
-            open_cells: Default::default(),
             written_mut: HashMap::new(),
-            open_shown: HashMap::new(),
-            untyped_cells: Default::default(),
-            empty_cells: HashSet::new(),
             open_literals: HashMap::new(),
-            agreed_cells: Vec::new(),
-            filled_cells: Vec::new(),
+            by_default: HashSet::new(),
             writing: Vec::new(),
             turns: Vec::new(),
             fresh: Vec::new(),
@@ -851,6 +836,7 @@ impl<'a> Checker<'a> {
             unplaced: Vec::new(),
             met: HashSet::new(),
             agreeing: 0,
+            agreeing_behind: false,
             set_at: 0,
             placing: 0,
             meeting: None,
@@ -3737,6 +3723,7 @@ impl<'a> Checker<'a> {
         self.loop_starts(Again::Count(iter));
         let said = self.diagnostics.len();
         let count = self.infer(iter);
+        let count = self.read_through(count);
         // (what was refused here, and not where it was declared)
         let told = self.diagnostics.len() != said;
         // (a literal is shown as written)
