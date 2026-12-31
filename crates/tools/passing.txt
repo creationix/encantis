@@ -737,6 +737,7 @@ lib/stack.ents 9263f2376c854ed7
 spec/brands.md 01e9d330cb7970a1
 spec/brands.md 035c471dd71bfd28
 spec/brands.md 0586e777f162825d
+spec/brands.md 058d673a557047f1
 spec/brands.md 06746a222544b8f0
 spec/brands.md 06a149e1845819d4
 spec/brands.md 092f14da799ced21
@@ -836,6 +837,7 @@ spec/brands.md b105915b8abdd805
 spec/brands.md b71393c796edf20b
 spec/brands.md b9039c4b5ddf1f1f
 spec/brands.md b9a031d07760e222
+spec/brands.md b9fad8281669fc94
 spec/brands.md ba01e34b543b0da1
 spec/brands.md bb90ac3aae17accf
 spec/brands.md bc2c1909cb1efecc
@@ -860,6 +862,7 @@ spec/brands.md d9539206fba8472f
 spec/brands.md d95673c967887b4a
 spec/brands.md db8b8258bf2886aa
 spec/brands.md dbbf2485c688c1cd
+spec/brands.md dd5c3238dce41a8d
 spec/brands.md df2cb3fc231c6c2f
 spec/brands.md df7198080567a00e
 spec/brands.md df9c29e71b5a95e6
@@ -1666,8 +1669,11 @@ spec/generics.md 0da0812f5e485082
 spec/generics.md 114c057bbe4ae1c4
 spec/generics.md 11a2dc964096aa30
 spec/generics.md 11a547cc106e7ff7
+spec/generics.md 1202f403f311ca97
 spec/generics.md 12a688b62c39b9fa
 spec/generics.md 139d342c7d855255
+spec/generics.md 13c43607cc2a5627
+spec/generics.md 144b263bda305b45
 spec/generics.md 1729eeaf36f5b631
 spec/generics.md 1a7e309f133857f1
 spec/generics.md 1ab0231034ae8952
@@ -1679,6 +1685,7 @@ spec/generics.md 21a686f822d98289
 spec/generics.md 21dbd464ce8e1813
 spec/generics.md 23b06977ff8e5295
 spec/generics.md 23b5ea6d0209e240
+spec/generics.md 24376a56dd96bbca
 spec/generics.md 25bea2f3ab778bac
 spec/generics.md 26c9b665d969ed1f
 spec/generics.md 26f6306f6f893d45
@@ -1690,6 +1697,7 @@ spec/generics.md 2bd60471186b967c
 spec/generics.md 2de3594be10d5cc6
 spec/generics.md 2f3370c62dcefa6a
 spec/generics.md 2fa4e12f248135ef
+spec/generics.md 302c7eac8d2a6931
 spec/generics.md 30469375df46421b
 spec/generics.md 30a2c66abc311708
 spec/generics.md 3126819c88634408
@@ -1697,10 +1705,12 @@ spec/generics.md 313ee61f4a44048b
 spec/generics.md 345238d3661b681e
 spec/generics.md 35774480c73a7292
 spec/generics.md 357bd5d10eb7bc43
+spec/generics.md 358d2afd8dd62772
 spec/generics.md 35ff91d7704e8cc0
 spec/generics.md 37018439867a60ff
 spec/generics.md 38cb78b56db4b700
 spec/generics.md 3b065d87cc36dedc
+spec/generics.md 3b14658363e127d5
 spec/generics.md 3b708101c9590f11
 spec/generics.md 3be94f36da9d8306
 spec/generics.md 3ca1cea7eef20cb1
@@ -1718,16 +1728,22 @@ spec/generics.md 4b5941dbceb90993
 spec/generics.md 4b9808109fd5907d
 spec/generics.md 4c221238bffabb58
 spec/generics.md 4c4470bf9b502c90
+spec/generics.md 4c74b458dfdbf1a9
 spec/generics.md 4c83a9e8a37f3bb7
 spec/generics.md 4e70ea24ac084d16
 spec/generics.md 4f574664dd33ea81
 spec/generics.md 4fcd215114ad5db3
 spec/generics.md 4fd43edb9493fb92
 spec/generics.md 50af7b25b592a9ad
+spec/generics.md 512a0b28f3d2a68b
+spec/generics.md 52f714ee908be067
 spec/generics.md 5463b292c95e482a
 spec/generics.md 5467aa793e427d5b
 spec/generics.md 55512ee3f1a754c6
 spec/generics.md 569382bed46e5e30
+spec/generics.md 5d55b1ab065e8e91
+spec/generics.md 5db7c27ed27066ca
+spec/generics.md 5e449297ae6ece31
 spec/generics.md 5e8c5086ab1e7994
 spec/generics.md 5f5d151f5c81884a
 spec/generics.md 604b50ac2da3425d
@@ -1736,6 +1752,7 @@ spec/generics.md 64ec3c76944b17da
 spec/generics.md 6530b52390b675db
 spec/generics.md 671625f3f72f00bb
 spec/generics.md 6a92c29daf21001c
+spec/generics.md 6acf788ff607a9dd
 spec/generics.md 6c079f3fd7203916
 spec/generics.md 6c5e3b83ad2257dc
 spec/generics.md 6d1fd2972006fbff
@@ -1778,6 +1795,7 @@ spec/generics.md 94ebaea5904b1f28
 spec/generics.md 95614be263ac1276
 spec/generics.md 974d33001621cb7a
 spec/generics.md 9755182b494da01f
+spec/generics.md 999b3bd28de40264
 spec/generics.md 9b61a5e5fc2a4448
 spec/generics.md 9b6202c9503bf47b
 spec/generics.md 9db08237a4e631ae
@@ -1812,6 +1830,7 @@ spec/generics.md cc4844c1fde6b903
 spec/generics.md cdbb8eba227c1e71
 spec/generics.md cfe0bba7c33f5706
 spec/generics.md d29073928e673778
+spec/generics.md d38c13b7ef33edbd
 spec/generics.md d3e48bb76dea02cb
 spec/generics.md d50f9a64e1f96902
 spec/generics.md d6a91cf320b10e27
@@ -1828,12 +1847,14 @@ spec/generics.md de0ab6d50533b4f3
 spec/generics.md de7822d4e1a67783
 spec/generics.md e0a071e69b21d9b4
 spec/generics.md e3373cd65ed35cef
+spec/generics.md e36efb82fbeb02e9
 spec/generics.md e44bc9aad39fc2b1
 spec/generics.md e44fa04502d7799d
 spec/generics.md e471aedc7d9ca8cb
 spec/generics.md e4d57bcdd4628f87
 spec/generics.md e7a1ddf20573b1e8
 spec/generics.md e83e15cd011100b0
+spec/generics.md e8e8fd3cbefffa49
 spec/generics.md e96b97048be2e754
 spec/generics.md ebf5e613d3c6d54d
 spec/generics.md f0f11a09ef80e244

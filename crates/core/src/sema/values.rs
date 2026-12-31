@@ -493,7 +493,7 @@ impl<'a> Checker<'a> {
                 TypeState::Pending(..) => self.type_decl(id),
                 // (in a `sizeof` it is its size that is asked for, which says
                 // that it has none yet)
-                TypeState::Busy(..) if self.needs != Need::Whole => {
+                TypeState::Busy(..) if self.need_of_declared() != Need::Whole => {
                     let rec = self.program.types.rec(&name.text, 0);
                     self.recs.insert(id, rec);
                     rec
@@ -620,15 +620,7 @@ impl<'a> Checker<'a> {
         if of == TyId::ERROR {
             return TyId::ERROR;
         }
-        // One table is one type, by whatever names its brand is written
-        let TyKind::Named { name: declared, .. } = self.types().written(brand).clone() else { return TyId::ERROR };
-        let own = shown(self, &declared);
-        let table = self.program.types.table(&own, of, brand);
-        if own == written {
-            table
-        } else {
-            self.program.types.named(&written, table)
-        }
+        self.program.types.table(of, index)
     }
 
     /// `[N]T`: the length is a constant.

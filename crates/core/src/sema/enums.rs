@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 use super::check::{Assigned, Binding, Checker, Named, Scope, Symbol, TypeState};
 use super::consts::Const;
 use super::hir::{Expr, ExprKind, Init, LocalId, Place, Stmt, Ty};
-use super::types::{Field, Fields, TyId, TyKind, Variant};
+use super::types::{Brand, Field, Fields, TyId, TyKind, Variant};
 use super::values::{is_place, spoken, spoken_with, Given, GivenValue};
 use super::worked::Worked;
 use crate::span::Span;
@@ -142,8 +142,11 @@ impl<'a> Checker<'a> {
     /// The name an enum is declared with, whatever names it has since.
     fn declared_name(&self, mut ty: TyId) -> Option<&str> {
         let mut found = None;
-        while let TyKind::Named { name, of, .. } = self.types().written(ty) {
-            found = Some(name.as_str());
+        while let TyKind::Named { name, of, brand } = self.types().written(ty) {
+            // (an application is known by its name with its arguments)
+            if !matches!(brand, Brand::Applied(_)) {
+                found = Some(name.as_str());
+            }
             ty = *of;
         }
         found

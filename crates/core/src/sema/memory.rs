@@ -197,7 +197,8 @@ impl<'a> Checker<'a> {
 
     pub fn sequence_check(&mut self, at: u32, written: &str, elem: TyId, terminated: bool) {
         let types = self.types();
-        if types.open(elem) {
+        // (one that was refused said all there is to say)
+        if types.open(elem) || types.holds_refused(elem) {
             return;
         }
         if terminated {
@@ -4678,7 +4679,7 @@ impl<'a> Checker<'a> {
         let unranged = |ty: TyId| types.base(types.plain(ty));
         match agreed {
             Ok(agreed) if types.same(agreed, elem) => (given, elem),
-            Ok(agreed) if types.same(unranged(agreed), unranged(elem)) => (types.base(agreed), agreed),
+            Ok(agreed) if types.same(unranged(agreed), unranged(elem)) => (agreed, agreed),
             // (what follows is refused, where the fallback is given: a
             // part that agrees on more than the type has, or on nothing)
             Ok(_) if self.is_compound(own) && !types.same(unranged(elem), elem) => (unranged(elem), unranged(elem)),

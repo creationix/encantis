@@ -25,8 +25,18 @@ pub enum Brand {
     No,
     /// `type Name = brand T`
     Declared,
+    /// What a generic type whose body is a brand gives for a list of
+    /// arguments, which the type holds as a tuple. A function given is a
+    /// unit made with it.
+    Applied(TyId),
     /// `[Name]T`: the brand is what indexes the table
     Table(TyId),
+}
+
+/// What a generic type whose body is a brand is given.
+pub enum BrandArg {
+    Type(TyId),
+    Func(FuncId, String),
 }
 
 /// What a type parameter is declared to be (reference 8.3): what every type
@@ -105,7 +115,8 @@ pub enum TyKind {
         elem: TyId,
     },
     /// `type Name = T`: the type `of`, which a message shows by its name.
-    /// A brand is a type of its own that is held as `of` is.
+    /// A brand is a type of its own that is held as `of` is. (That of an
+    /// application has the name of the generic type, and a table none.)
     Named {
         name: String,
         of: TyId,
@@ -338,6 +349,9 @@ struct Facts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Asked {
     Same,
+    /// One type, made with the same functions: what tells one brand of a
+    /// generic type from another
+    Exact,
     Reads,
     Widens,
 }
@@ -581,13 +595,27 @@ impl Types {
             TyKind::F64 => scalar(1, 8),
             TyKind::Lit(_) => Facts { literal: true, untyped: true, ..scalar(1, 0) },
             TyKind::None => Facts { literal: true, untyped: true, ..scalar(1, 4) },
-            TyKind::Named { name, of, brand: brand @ (Brand::Declared | Brand::Table(_)) } => {
-                let facts = self.facts[of.0 as usize];
+            TyKind::Named { name, of, brand } if *brand != Brand::No => {
+                let mut facts = self.facts[of.0 as usize];
+                let (mut named, mut plain_brand) = (None, *brand);
+                if let Brand::Applied(ty) | Brand::Table(ty) = &mut plain_brand {
+                    named = Some(self.facts[ty.0 as usize]);
+                    *ty = self.plain(*ty);
+                }
+                // (it may be one with another where what it is named by may)
+                if let Some(named) = named {
+                    facts.knotted |= named.knotted;
+                    facts.made |= named.made;
+                    facts.unsure |= named.unsure;
+                }
                 // A brand keeps its name where names are taken out, and
                 // its range where a variable holds it: it is the brand of
                 // the plain type it is of
-                let plain =
-                    if facts.plain == *of { id } else { self.intern(TyKind::Named { name: name.clone(), of: facts.plain, brand: *brand }) };
+                let plain = if (facts.plain, plain_brand) == (*of, *brand) {
+                    id
+                } else {
+                    self.intern(TyKind::Named { name: name.clone(), of: facts.plain, brand: plain_brand })
+                };
                 // (a brand of an optional is there as that brand of what is there)
                 let present = facts.present.map(|of| self.intern(TyKind::Named { name: name.clone(), of, brand: *brand }));
                 Facts { plain, unranged: id, brand: Some(id), unbranded: facts.unbranded, untyped: false, present, ..facts }
@@ -817,11 +845,6 @@ impl Types {
         }
     }
 
-    /// Whether a type made with functions is in the type.
-    pub fn holds_made(&self, ty: TyId) -> bool {
-        self.facts[ty.0 as usize].made
-    }
-
     /// The declaration that names itself is resolved: its stand-in is the
     /// type from here on, and what holds it by value is known now.
     pub fn close(&mut self, rec: TyId, named: TyId) {
@@ -992,6 +1015,12 @@ impl Types {
         self.alike(a, b) || (self.apart(a, b) && self.holds(Asked::Same, a, b))
     }
 
+    /// Whether they are one type that is made with the same functions too:
+    /// what tells two brands of a generic type apart, and two instances.
+    pub fn exactly(&self, a: TyId, b: TyId) -> bool {
+        self.alike(a, b) || (self.apart(a, b) && self.holds(Asked::Exact, a, b))
+    }
+
     /// Whether two types may be one that are written apart: both name
     /// themselves, one is made with functions, or a number in one is not
     /// known.
@@ -1022,7 +1051,7 @@ impl Types {
             if f.knotted && t.knotted && !met.get_or_insert_with(Default::default).insert((asked, f.plain, t.plain)) {
                 continue;
             }
-            if (asked == Asked::Same && !self.apart(from, to)) || !self.rule(asked, from, to, &mut todo) {
+            if (matches!(asked, Asked::Same | Asked::Exact) && !self.apart(from, to)) || !self.rule(asked, from, to, &mut todo) {
                 return false;
             }
         }
@@ -1050,7 +1079,8 @@ impl Types {
         // is no value of anything plain (reference 2.5)
         let there = self.present(from);
         if let Some(to) = self.present(to) {
-            return (there.is_some() || asked != Asked::Same) && ask(asked, there.unwrap_or(from), to);
+            let one = matches!(asked, Asked::Same | Asked::Exact);
+            return (there.is_some() || !one) && ask(asked, there.unwrap_or(from), to);
         }
         if there.is_some() {
             return false;
@@ -1059,39 +1089,44 @@ impl Types {
         // others, and from nothing else (reference 8.5)
         let (f, t) = (self.made_with(from), self.made_with(to));
         if f.is_some() || t.is_some() {
-            return !self.made_apart(from, to) && ask(asked, f.map_or(from, |(_, of)| of), t.map_or(to, |(_, of)| of));
+            let apart = if asked == Asked::Exact { f.map(|(with, _)| with) != t.map(|(with, _)| with) } else { self.made_apart(from, to) };
+            return !apart && ask(asked, f.map_or(from, |(_, of)| of), t.map_or(to, |(_, of)| of));
         }
         // A brand is a value of its own brand alone, and nothing else is one
-        // of it: two types of one brand are written alike
-        // (and two tables of one brand convert as what they are)
-        if (self.brand(from).is_some() || self.brand(to).is_some()) && !self.same_brand(from, to) {
-            return false;
+        // of it. (Two tables of one brand convert as what they are.)
+        if self.brand(from).is_some() || self.brand(to).is_some() {
+            let one = self.one_brand(from, to).is_some_and(|named| named.into_iter().all(|(a, b)| ask(Asked::Exact, a, b)));
+            if !one || self.table_of(from).is_none() {
+                return one;
+            }
         }
         match (asked, self.kind(from), self.kind(to)) {
             // One type, written apart (`apart`)
-            (Asked::Same, Pointer { mutable: fm, to: ft }, Pointer { mutable: tm, to: tt })
-            | (Asked::Same, Many { mutable: fm, to: ft }, Many { mutable: tm, to: tt })
-            | (Asked::Same, Slice { mutable: fm, of: ft }, Slice { mutable: tm, of: tt }) => fm == tm && ask(Asked::Same, *ft, *tt),
-            (Asked::Same, Terminated { elem: fe }, Terminated { elem: te }) => ask(Asked::Same, *fe, *te),
-            (Asked::Same, Int { bits: fb, signed: fs, bound: n }, Int { bits: tb, signed: ts, bound: m }) => {
-                fb == tb && fs == ts && values(*fb, *n).zip(values(*tb, *m)).is_some_and(|(n, m)| n.is(m).may())
-            }
-            (Asked::Same, Array { len: fl, elem: fe }, Array { len: tl, elem: te }) => fl.is(*tl).may() && ask(Asked::Same, *fe, *te),
-            (Asked::Same, Tuple(fs), Tuple(ts)) => {
-                fs.laid_as(ts) && fs.iter().zip(ts.iter()).all(|(f, t)| f.name == t.name && ask(Asked::Same, f.ty, t.ty))
-            }
-            (Asked::Same, Func { params: fp, results: fr }, Func { params: tp, results: tr }) => {
-                let parts = fp.iter().chain(fr).zip(tp.iter().chain(tr));
-                fp.len() == tp.len() && fr.len() == tr.len() && parts.into_iter().all(|(f, t)| ask(Asked::Same, f.ty, t.ty))
-            }
-            (Asked::Same, Enum(fs), Enum(ts)) => {
-                let payload = |ask: &mut dyn FnMut(Asked, TyId, TyId) -> bool, f: Option<TyId>, t: Option<TyId>| match (f, t) {
-                    (Some(f), Some(t)) => ask(Asked::Same, f, t),
-                    (f, t) => f == t,
-                };
-                fs.len() == ts.len() && fs.iter().zip(ts).all(|(f, t)| f.name == t.name && payload(&mut ask, f.payload, t.payload))
-            }
-            (Asked::Same, ..) => false,
+            (Asked::Same | Asked::Exact, from, to) => match (from, to) {
+                (Pointer { mutable: fm, to: ft }, Pointer { mutable: tm, to: tt })
+                | (Many { mutable: fm, to: ft }, Many { mutable: tm, to: tt })
+                | (Slice { mutable: fm, of: ft }, Slice { mutable: tm, of: tt }) => fm == tm && ask(asked, *ft, *tt),
+                (Terminated { elem: fe }, Terminated { elem: te }) => ask(asked, *fe, *te),
+                (Int { bits: fb, signed: fs, bound: n }, Int { bits: tb, signed: ts, bound: m }) => {
+                    fb == tb && fs == ts && values(*fb, *n).zip(values(*tb, *m)).is_some_and(|(n, m)| n.is(m).may())
+                }
+                (Array { len: fl, elem: fe }, Array { len: tl, elem: te }) => fl.is(*tl).may() && ask(asked, *fe, *te),
+                (Tuple(fs), Tuple(ts)) => {
+                    fs.laid_as(ts) && fs.iter().zip(ts.iter()).all(|(f, t)| f.name == t.name && ask(asked, f.ty, t.ty))
+                }
+                (Func { params: fp, results: fr }, Func { params: tp, results: tr }) => {
+                    let parts = fp.iter().chain(fr).zip(tp.iter().chain(tr));
+                    fp.len() == tp.len() && fr.len() == tr.len() && parts.into_iter().all(|(f, t)| ask(asked, f.ty, t.ty))
+                }
+                (Enum(fs), Enum(ts)) => {
+                    let payload = |ask: &mut dyn FnMut(Asked, TyId, TyId) -> bool, f: Option<TyId>, t: Option<TyId>| match (f, t) {
+                        (Some(f), Some(t)) => ask(asked, f, t),
+                        (f, t) => f == t,
+                    };
+                    fs.len() == ts.len() && fs.iter().zip(ts).all(|(f, t)| f.name == t.name && payload(&mut ask, f.payload, t.payload))
+                }
+                _ => false,
+            },
 
             // Read alike: the same bytes, and every value of the one a value
             // of the other. A range of a type is read as the type, an
@@ -1533,10 +1568,20 @@ impl Types {
     pub fn branded(&mut self, name: &str, of: TyId) -> TyId {
         self.intern(TyKind::Named { name: name.to_string(), of, brand: Brand::Declared })
     }
+    /// The brand that the generic type `name` gives for these arguments.
+    pub fn applied(&mut self, name: &str, of: TyId, args: Vec<BrandArg>) -> TyId {
+        let args = args.into_iter().map(|arg| match arg {
+            BrandArg::Type(ty) => ty,
+            BrandArg::Func(id, name) => self.made(TyId::UNIT, vec![(id, name)]),
+        });
+        let args = args.map(|ty| Field { name: None, ty }).collect();
+        let args = self.tuple(Fields::packed(args));
+        self.intern(TyKind::Named { name: name.to_string(), of, brand: Brand::Applied(args) })
+    }
     /// `[Name]T`, the table that the brand `index` indexes: a brand too, of
     /// the slice or the array `of`.
-    pub fn table(&mut self, name: &str, of: TyId, index: TyId) -> TyId {
-        self.intern(TyKind::Named { name: name.to_string(), of, brand: Brand::Table(index) })
+    pub fn table(&mut self, of: TyId, index: TyId) -> TyId {
+        self.intern(TyKind::Named { name: String::new(), of, brand: Brand::Table(index) })
     }
 
     /// Whether two types are of one brand, or neither is of any. Two
@@ -1545,16 +1590,23 @@ impl Types {
     /// with other functions are of two brands, and one made with some is of
     /// none beside what is made with none (reference 8.5).
     pub fn same_brand(&self, a: TyId, b: TyId) -> bool {
-        if self.made_apart(a, b) {
-            return false;
-        }
-        let brand = |ty: TyId| {
-            self.brand(ty).map(|brand| match self.written(brand) {
-                TyKind::Named { brand: Brand::Table(index), .. } => (true, self.plain(*index)),
-                _ => (false, self.plain(brand)),
-            })
+        !self.made_apart(a, b) && self.one_brand(a, b).is_some_and(|named| named.into_iter().all(|(a, b)| self.exactly(a, b)))
+    }
+
+    /// What has to be one type for two types to be of one brand, or neither
+    /// of any: what indexes two tables, and what a generic type was given
+    /// for each. None where they are of two whatever is.
+    fn one_brand(&self, a: TyId, b: TyId) -> Option<Vec<(TyId, TyId)>> {
+        let (Some(a), Some(b)) = (self.brand(a), self.brand(b)) else {
+            return (self.brand(a) == self.brand(b)).then(Vec::new);
         };
-        brand(a) == brand(b)
+        match (self.written(a), self.written(b)) {
+            (TyKind::Named { brand: Brand::Table(a), .. }, TyKind::Named { brand: Brand::Table(b), .. }) => Some(vec![(*a, *b)]),
+            (TyKind::Named { name: x, brand: Brand::Applied(a), .. }, TyKind::Named { name: y, brand: Brand::Applied(b), .. }) => {
+                (x == y).then(|| vec![(*a, *b)])
+            }
+            _ => (self.plain(a) == self.plain(b)).then(Vec::new),
+        }
     }
 
     /// The table a type is, or an address of, and the brand that indexes it.
@@ -1584,6 +1636,16 @@ impl Types {
                 TyKind::Array { elem, .. } => self.holds_brand(*elem),
                 _ => false,
             }
+    }
+
+    /// Whether a type that was refused is in it by value.
+    pub fn holds_refused(&self, ty: TyId) -> bool {
+        match self.kind(ty) {
+            TyKind::Error => true,
+            TyKind::Tuple(fields) => fields.iter().any(|field| self.holds_refused(field.ty)),
+            TyKind::Array { elem, .. } => self.holds_refused(*elem),
+            _ => false,
+        }
     }
 
     /// The type a brand is a brand of, as its declaration writes it.
@@ -2073,6 +2135,16 @@ impl Types {
                 TyKind::Lit(set) => out.push_str(&set.show()),
                 TyKind::Param { name, .. } => out.push_str(name),
                 TyKind::Named { name, of, brand } => {
+                    // (neither has a name of its own that what is in it may
+                    // be known by)
+                    if let Brand::Applied(by) | Brand::Table(by) = *brand {
+                        let table = matches!(brand, Brand::Table(_));
+                        todo.push(Piece::Text(if table { "'" } else { "" }.into()));
+                        todo.push(Piece::Type(by, 0));
+                        todo.push(Piece::Text(if table { "~'".into() } else { format!("~:{name}") }));
+                        todo.push(Piece::Type(*of, depth));
+                        continue;
+                    }
                     // (a name for a type of the same name is that one)
                     if matches!((brand, self.written(*of)), (Brand::No, TyKind::Named { name: inner, .. }) if inner == name) {
                         todo.push(Piece::Type(*of, depth));
@@ -2082,14 +2154,8 @@ impl Types {
                         out.push_str(&format!("@{depth}"));
                         continue;
                     }
-                    match brand {
-                        Brand::No => {}
-                        Brand::Table(index) => {
-                            todo.push(Piece::Text("'".into()));
-                            todo.push(Piece::Type(*index, 0));
-                            todo.push(Piece::Text("~'".into()));
-                        }
-                        Brand::Declared => todo.push(Piece::Text(format!("~:{}", in_key(name)))),
+                    if *brand == Brand::Declared {
+                        todo.push(Piece::Text(format!("~:{}", in_key(name))));
                     }
                     todo.push(Piece::Close);
                     todo.push(Piece::Type(*of, depth));
@@ -2241,7 +2307,27 @@ impl Types {
                     }
                 }
                 TyKind::Lit(set) => out.push_str(&set.show()),
+                TyKind::Named { name, brand: Brand::Applied(args), .. } => {
+                    out.push_str(name);
+                    if let TyKind::Tuple(args) = self.written(*args) {
+                        out.push('(');
+                        listed(args, &mut todo);
+                    }
+                }
+                TyKind::Named { of, brand: Brand::Table(index), .. } => {
+                    let writes = matches!(self.kind(*of), TyKind::Slice { mutable: true, .. });
+                    let elem = match self.kind(*of) {
+                        TyKind::Slice { of: elem, .. } | TyKind::Array { elem, .. } => *elem,
+                        _ => *of,
+                    };
+                    out.push('[');
+                    todo.extend([Piece::Type(elem), Piece::Text(if writes { "]mut ".into() } else { "]".into() }), Piece::Type(*index)]);
+                }
                 TyKind::Named { name, .. } | TyKind::Rec { name, .. } | TyKind::Param { name, .. } => out.push_str(name),
+                // (one of a brand's arguments is a function alone)
+                TyKind::Made { of: TyId::UNIT, with } => {
+                    out.push_str(&with.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", "))
+                }
                 TyKind::Made { of, .. } => todo.push(Piece::Type(*of)),
                 TyKind::Pointer { mutable, to } => {
                     out.push_str(if *mutable { "*mut " } else { "*" });
