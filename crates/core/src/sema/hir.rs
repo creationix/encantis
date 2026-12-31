@@ -81,6 +81,13 @@ pub struct DataId(pub u32);
 #[derive(Clone, Debug)]
 pub struct Datum {
     pub bytes: Lay,
+    /// What the bytes are laid out as. It is known here and nowhere else:
+    /// a literal given no type is laid out again where it meets one, and
+    /// the type of an expression that names it is the one it was read with
+    pub ty: TyId,
+    /// The program reads it as another type than it is laid out as, by a
+    /// cast of its address or a view
+    pub viewed: bool,
     /// A multiple of this is where it starts
     pub align: u8,
     /// Its bytes are its own: it is written when the program runs
@@ -787,6 +794,20 @@ pub enum Claim {
     /// The value is a `cstr` or a `cstr_len`, which counts up to the first
     /// element that is zero
     Ended,
+    /// The data that the value is or holds the address of is laid out as it
+    /// is read, and holds what is stored into it. That is seen when the
+    /// program is compiled, so where this is claimed it is false.
+    Laid(Mislaid),
+}
+
+/// Data that is not laid out as it is used: `laid` in so many bytes, and
+/// used as a `ty`, which is a pointer to it, or what is `stored` there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mislaid {
+    pub ty: TyId,
+    pub laid: TyId,
+    pub bytes: u64,
+    pub stored: bool,
 }
 
 /// Whose word a claim is that turns out to be false.

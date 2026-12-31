@@ -236,7 +236,7 @@ impl<'a> Checker<'a> {
             }
             let of = match &self.ast.ty(decl.ty).kind {
                 TypeKind::Composite(fields) if decl.extern_layout => self.extern_type(fields, self.ast.ty(decl.ty).span),
-                _ => self.resolve_type(decl.ty),
+                _ => self.type_part(decl.ty),
             };
             // (said while its type was resolved: it names itself)
             if matches!(self.type_decls[top], TypeState::Done(_)) {
@@ -341,7 +341,7 @@ impl<'a> Checker<'a> {
 
     /// `(A, B)`, `(x: A, y: B)`: a tuple or a struct type.
     pub fn composite_type(&mut self, fields: &[ast::Field], span: Span) -> TyId {
-        let fields: Vec<_> = fields.iter().map(|field| (field.name.as_ref(), self.resolve_type(field.ty))).collect();
+        let fields: Vec<_> = fields.iter().map(|field| (field.name.as_ref(), self.type_part(field.ty))).collect();
         self.struct_of(&fields, span)
     }
 
@@ -350,7 +350,7 @@ impl<'a> Checker<'a> {
         let ast::ArrayLen::Expr(len) = len else {
             return self.terminated_type(of, span);
         };
-        let elem = self.resolve_type(of);
+        let elem = self.type_part(of);
         let written = *len;
         let at = self.ast.expr(written).span.start;
         // A type between the brackets would index a table by a brand,
@@ -529,7 +529,13 @@ impl<'a> Checker<'a> {
     /// The type of a value held by value: a parameter, a result, a variable
     /// or a global. There an array counts each of its elements.
     pub fn held(&mut self, ty: TyId, at: u32) -> TyId {
-        if self.types().parts(ty, true) <= MAX_PARTS {
+        self.held_to_parts(ty, true, at)
+    }
+
+    /// A type written out in full has at most 65536 parts (reference 2.12),
+    /// `held` by value or as it stands.
+    pub(super) fn held_to_parts(&mut self, ty: TyId, held: bool, at: u32) -> TyId {
+        if self.types().parts(ty, held) <= MAX_PARTS {
             return ty;
         }
         let shown = self.show(ty);
@@ -590,7 +596,7 @@ impl<'a> Checker<'a> {
         // address or a slice is laid out with it, and takes its turn
         // there; in a `data`, a part written `mut` is a cell. It may
         // compute parts of its own, as the literal around it does.)
-        if self.types().is_pointer(layout) {
+        if self.types().is_pointer(layout) && !(self.alone_first && self.laying > 0) {
             if let Some(cell) = self.cell_outside(id, Some((layout, ""))) {
                 return cell;
             }
@@ -602,14 +608,15 @@ impl<'a> Checker<'a> {
                 return value;
             }
         }
-        // (a fallback given for the type of the place, and in a literal
-        // that is laid out the literal that `&` lays out for a part that
-        // is an address, are given the layout too)
+        // (a fallback given for the type of the place, the literal that `&`
+        // lays out for a part that is an address, and an array written out
+        // of which an element is taken, are given the layout too)
         let given = match &e.kind {
             ast::ExprKind::Binary { op: ast::BinOp::Coalesce, .. } => self.types().is_pointer(layout),
             ast::ExprKind::Unary { op: ast::UnOp::Ref, .. } => {
-                self.laying > 0 && matches!(self.types().kind(layout), TyKind::Pointer { .. } | TyKind::Slice { .. })
+                matches!(self.types().kind(layout), TyKind::Pointer { .. } | TyKind::Slice { .. })
             }
+            ast::ExprKind::Index { expr, .. } => self.written_set(*expr),
             _ => false,
         };
         if !given
@@ -655,9 +662,30 @@ impl<'a> Checker<'a> {
             }
             // (a fallback is given for the type of the place)
             ast::ExprKind::Binary { op: ast::BinOp::Coalesce, lhs, rhs } => self.coalesce_to(*lhs, *rhs, e.span, Some(layout)),
+            // (an element of an array written out: the array's elements agree
+            // by themselves, or on the type that the one is given)
+            ast::ExprKind::Index { expr, index } => {
+                let around = (std::mem::replace(&mut self.alone_first, true), self.met_layout);
+                let of = self.set_of(layout);
+                let array = self.infer_with(*expr, Some(of));
+                self.alone_first = around.0;
+                self.met_layout = around.1 || (around.0 && self.met_layout);
+                self.index(array, *index, e.span)
+            }
             // (in a literal that is laid out, a literal that `&` lays out
-            // for a part that is an address is of the type the part
-            // points to, and takes its turn there)
+            // for a part that is an address is of the type the part points
+            // to, and takes its turn there. Anywhere else it is read by
+            // itself, and its sets that are nothing alone have the type)
+            ast::ExprKind::Unary { op: ast::UnOp::Ref, .. } if self.alone_first || self.laying == 0 => {
+                self.pointed = Some(layout);
+                let met_layout = self.met_layout;
+                self.shallower(1);
+                let value = self.infer(id);
+                self.deeper(1);
+                self.pointed = None;
+                self.met_layout = met_layout || (self.alone_first && self.met_layout);
+                value
+            }
             ast::ExprKind::Unary { op: ast::UnOp::Ref, .. } => match self.reference_to(id, layout, "") {
                 Some(value) => value,
                 None => {
@@ -1626,7 +1654,7 @@ impl<'a> Checker<'a> {
     /// The type of a member of a set that does not agree, as the member
     /// is by itself: a literal has the names written in it, and not those
     /// of the fields a type around it lays it out for.
-    fn shown_alone(&self, value: &Expr, ty: TyId) -> String {
+    pub(super) fn shown_alone(&self, value: &Expr, ty: TyId) -> String {
         match (&value.kind, self.types().kind(ty)) {
             (ExprKind::Tuple { parts, literal: Some(names), order: None }, TyKind::Tuple(fields)) if parts.len() == fields.len() => {
                 let parts: Vec<String> = parts
@@ -1635,7 +1663,7 @@ impl<'a> Checker<'a> {
                     .zip(names)
                     .map(|((part, field), name)| {
                         let shown = match self.literal_type(part) {
-                            Some(_) => self.shown_type(part),
+                            Some(_) => self.shown_address(part, true),
                             None => self.shown_alone(part, field.ty),
                         };
                         match name {
@@ -1648,9 +1676,15 @@ impl<'a> Checker<'a> {
             }
             // (an array written out of literals alone has its own numbers)
             (ExprKind::Tuple { parts, literal: Some(_), .. }, TyKind::Array { len, .. }) if !parts.is_empty() => {
+                // (or their addresses do)
+                let address = parts.iter().all(|part| self.literal_type(part).is_some());
+                if let ([one], true) = (&parts[..], address) {
+                    return format!("[1]{}", self.shown_address(one, true));
+                }
                 let mut all: Option<LitSet> = None;
                 for part in parts {
-                    let Ty::Lit(set) = &part.ty else { return self.show(ty) };
+                    let own = if address { self.literal_type(part) } else { Some(&part.ty) };
+                    let Some(Ty::Lit(set)) = own else { return self.show(ty) };
                     all = match all {
                         None => Some(set.clone()),
                         Some(sofar) => match sofar.union(set) {
@@ -1660,7 +1694,7 @@ impl<'a> Checker<'a> {
                     };
                 }
                 match all {
-                    Some(set) => format!("[{len}]{}", set.show()),
+                    Some(set) => format!("[{len}]{}{}", if address { "*" } else { "" }, set.show()),
                     None => self.show(ty),
                 }
             }
@@ -2410,6 +2444,14 @@ impl<'a> Checker<'a> {
             self.error(at, format!("integer and float literals do not mix: {fix}"));
             return Ok(TyId::ERROR);
         }
+        // In a literal that is laid out, an array that is written where an
+        // address is wanted is laid out with it, whatever is beside it
+        if let Some(want) = layout.filter(|&want| types.is_pointer(want) && self.laying > 0) {
+            let array = |&(ty, site): &Member| types.is_array(ty) && site.is_some_and(Self::open);
+            if members.iter().any(array) && members.iter().all(|member| types.is_pointer(member.0) || array(member)) {
+                return Ok(want);
+            }
+        }
         // One type has nothing to agree on. Not so where a literal is among
         // its members and the type has no name: its fields are still held
         // to the names a layout gives them, part by part
@@ -2516,6 +2558,7 @@ impl<'a> Checker<'a> {
         let types = self.types();
         if let Some(want) = layout.filter(|&want| types.is_pointer(want)) {
             if members.iter().all(|&(ty, _)| types.is_pointer(ty) || matches!(types.kind(ty), TyKind::Array { .. })) {
+                self.agreed_cells.extend(open.iter().flatten().flatten().map(|open| open.id));
                 return Ok(want);
             }
         }
@@ -2568,8 +2611,10 @@ impl<'a> Checker<'a> {
             return self.agree_types(&exists, set, None);
         }
         let mut column: Vec<Member> = Vec::new();
+        // (what an address in a set points to has no range)
         for literal in open.iter().flatten().flatten() {
-            column.push((self.id_of(&literal.value.ty), Some(&literal.value)));
+            let ty = self.id_of(&literal.value.ty);
+            column.push((self.types().base(ty), Some(&literal.value)));
         }
         let agreed = self.agree_types(&column, set, None)?;
         if agreed == TyId::ERROR {
@@ -2599,7 +2644,9 @@ impl<'a> Checker<'a> {
     fn agree_fields(&mut self, members: &[Member], mut shapes: Vec<Fields>, set: Set, layout: Option<TyId>) -> Result<TyId, ()> {
         let literals: Vec<Option<bool>> = members.iter().map(|&(_, site)| self.tuple_literals(site)).collect();
         let by_name: Vec<bool> = literals.iter().map(|l| *l == Some(true)).collect();
-        let concrete: Vec<bool> = members.iter().map(|&(ty, _)| !self.types().literal(ty)).collect();
+        // (the type of an address says nothing of the literals it is of)
+        let untyped = |site: Option<&Expr>| site.is_some_and(|site| self.gives_untyped_cell(site));
+        let concrete: Vec<bool> = members.iter().map(|&(ty, site)| !self.types().literal(ty) && !untyped(site)).collect();
         let written: Option<Fields> = layout.and_then(|ty| self.types().fields(ty).cloned());
         let has_names = |fields: &[Field]| fields.iter().any(|f| f.name.is_some());
         let written_struct = written.as_ref().filter(|fields| has_names(fields));
@@ -2721,7 +2768,7 @@ impl<'a> Checker<'a> {
             Some(agreed) => Ok(self.with_bounds(agreed, members.iter().copied())),
             None if set == Set::Elements && members.iter().all(|&(ty, _)| types.is_number(ty) || literal(ty).is_some()) => {
                 let shown = type_names(members.iter().map(|&(ty, _)| types.show(ty)).collect());
-                let at = members[0].1.map_or(0, |site| site.span.start);
+                let at = members[0].1.map_or(self.set_at, |site| site.span.start);
                 self.error(at, format!("elements have different types: {shown} (write a cast, as in x as T)"));
                 Ok(TyId::ERROR)
             }
@@ -2745,13 +2792,15 @@ impl<'a> Checker<'a> {
         if alone.is_some() && !open {
             return alone;
         }
+        let nothing = alone.is_none();
         let alone = self.diagnostics.split_off(said);
         for (member, written) in members.iter_mut().zip(written) {
             **member = written;
         }
         let agreed = self.agree_under(members, set, layout);
         match agreed {
-            Some(_) => self.met_layout = true,
+            // (what is something alone has its own members)
+            Some(_) => self.met_layout |= nothing,
             None => {
                 self.diagnostics.truncate(said);
                 self.diagnostics.extend(alone);
@@ -2760,11 +2809,21 @@ impl<'a> Checker<'a> {
         agreed
     }
 
+    /// The layout of an array written out whose elements are given one: how
+    /// many there are is what the literal says, and is asked of no layout.
+    pub(super) fn set_of(&mut self, elem: TyId) -> TyId {
+        self.program.types.array(1, elem)
+    }
+
     /// Whether an expression is written as a set, in parentheses or not:
-    /// an array written out or an `if`.
+    /// an array written out or an `if`, its address, an element of it, or a
+    /// tuple written out that holds one.
     pub fn written_set(&self, e: ExprId) -> bool {
         match &self.ast.expr(e).kind {
             ast::ExprKind::Paren(inner) => self.written_set(*inner),
+            ast::ExprKind::Unary { op: ast::UnOp::Ref, operand } => self.written_set(*operand),
+            ast::ExprKind::Index { expr, .. } => self.written_set(*expr),
+            ast::ExprKind::Tuple(args) => args.iter().any(|arg| arg.value.is_some_and(|value| self.written_set(value))),
             ast::ExprKind::Array(_) | ast::ExprKind::If { .. } => true,
             _ => false,
         }
@@ -2815,6 +2874,7 @@ impl<'a> Checker<'a> {
             .collect();
         self.agreed_cells.clear();
         self.filled_cells.clear();
+        self.set_at = members[0].span.start;
         let agreed = {
             let column: Vec<Member> = types.iter().zip(members.iter()).map(|(&ty, m)| (ty, Some(&**m))).collect();
             self.agree_types(&column, set, layout)
@@ -2835,10 +2895,7 @@ impl<'a> Checker<'a> {
             Err(()) => {
                 let shown = types.iter().zip(members.iter()).map(|(&ty, member)| match self.types().is_pointer(ty) {
                     // (in a set it has no range)
-                    true => match self.literal_type(member) {
-                        Some(&Ty::Is(ty)) => format!("*{}", self.show(self.types().base(ty))),
-                        _ => self.shown_type(member),
-                    },
+                    true => self.shown_address(member, true),
                     false => self.shown_alone(member, ty),
                 });
                 let shown: Vec<String> = shown.collect();

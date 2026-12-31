@@ -21,7 +21,11 @@
 //!   sequence, with the length as it is there;
 //! - the length of a view is tested against the bytes it is of, and what
 //!   `cstr` counts against the elements there;
-//! - a number the compiler has for something that runs is tested to be it.
+//! - a number the compiler has for something that runs is tested to be it;
+//! - the address of data is of the type the data is laid out as, wherever
+//!   the program or other data names it, and what is stored into a literal
+//!   lies inside it. No number that runs is needed to see that, so it is
+//!   seen here, and what is false is said where the address is used.
 //!
 //! A value made of parts (a literal, an `if`) is of its type where its parts
 //! are of theirs, so only the parts are tested, and what a call gives is
@@ -34,7 +38,7 @@ use num_traits::ToPrimitive;
 
 use crate::sema::consts::Const;
 use crate::sema::hir::{Blame, Block, Builtin, Bulk, Claim, Expr, ExprKind, LocalId, Place, Program, Stmt, Target, Test, Ty, Within};
-use crate::sema::hir::{Conversion, Func, Taker, When};
+use crate::sema::hir::{Conversion, DataId, Datum, Func, Global, Init, Lay, Mislaid, Taker, When};
 use crate::sema::types::{Field, Fields, TyId, TyKind, Types, ValType};
 
 /// The least and the most a value of a scalar type is: none for what is
@@ -78,20 +82,164 @@ pub fn claim(program: &mut Program) {
         signatures.insert(func.id.0, (params, func.result));
     }
     let globals = program.globals.iter().map(|global| (global.ty, global.export.is_some())).collect();
-    let mut claims =
-        Claims { types: &mut program.types, signatures, globals, locals: Vec::new(), result: TyId::UNIT, asked: HashMap::new() };
+    let mislaid = Named::of(&program.types, &program.data);
+    let set = program.globals.iter().map(|global| mislaid.in_global(&program.types, &program.data, global)).collect();
+    let mut claims = Claims {
+        types: &mut program.types,
+        data: &program.data,
+        mislaid,
+        signatures,
+        globals,
+        set,
+        locals: Vec::new(),
+        result: TyId::UNIT,
+        asked: HashMap::new(),
+    };
     for func in &mut funcs {
         claims.func(func);
     }
     program.funcs = funcs;
 }
 
+/// Of each of the data: the first address in it, or in what it names, that
+/// is of another type than the data there.
+struct Named(Vec<Option<Mislaid>>);
+
+impl Named {
+    fn of(types: &Types, data: &[Datum]) -> Named {
+        let mut wrong: Vec<Option<Mislaid>> = vec![None; data.len()];
+        let mut named_by: Vec<Vec<usize>> = vec![Vec::new(); data.len()];
+        for (id, datum) in data.iter().enumerate() {
+            let mut addresses = Vec::new();
+            held_by(&datum.bytes, 0, &mut addresses);
+            for (at, named, more) in addresses {
+                named_by[named.0 as usize].push(id);
+                let as_given = address_at(types, datum.ty, at);
+                wrong[id] = wrong[id].or_else(|| as_given.and_then(|ty| given_as(types, data, named, more, ty)));
+            }
+        }
+        let mut todo: Vec<usize> = (0..data.len()).filter(|&id| wrong[id].is_some()).collect();
+        while let Some(id) = todo.pop() {
+            for &holder in &named_by[id] {
+                if wrong[holder].is_none() {
+                    wrong[holder] = wrong[id];
+                    todo.push(holder);
+                }
+            }
+        }
+        Named(wrong)
+    }
+
+    /// The address of data, `more` bytes on, as a value of a type.
+    fn at(&self, types: &Types, data: &[Datum], id: DataId, more: u64, ty: TyId) -> Option<Mislaid> {
+        given_as(types, data, id, more, ty).or(self.0[id.0 as usize])
+    }
+
+    /// The addresses a global starts with.
+    fn in_global(&self, types: &Types, data: &[Datum], global: &Global) -> Option<Mislaid> {
+        types.layout(global.ty).iter().zip(&global.value).find_map(|(&(at, _), init)| match init {
+            Init::Address(id, more) => self.at(types, data, *id, u64::from(*more), address_at(types, global.ty, at)?),
+            _ => None,
+        })
+    }
+}
+
+/// The addresses of data that bytes hold: where each lies, the data, and
+/// how many bytes on from it. (The copies of a repeat are alike.)
+fn held_by(bytes: &Lay, at: u64, out: &mut Vec<(u64, DataId, u64)>) {
+    match bytes {
+        Lay::Address(id, more) | Lay::Copy(id, more) => out.push((at, *id, u64::from(*more))),
+        Lay::Seq(parts) => {
+            parts.iter().fold(at, |at, part| {
+                held_by(part, at, out);
+                at + part.size()
+            });
+        }
+        Lay::Repeat(of, n) if *n > 0 => held_by(of, at, out),
+        Lay::Repeat(..) | Lay::Bytes(_) | Lay::Zeros(_) | Lay::Worked(..) => {}
+    }
+}
+
+/// The field or the element of a type that holds its byte `at`, and which
+/// byte of the part that is.
+fn inward(types: &Types, ty: TyId, at: u64) -> Option<(TyId, u64)> {
+    match types.kind(ty) {
+        TyKind::Array { elem, .. } if types.size(*elem) > 0 => Some((*elem, at % types.size(*elem))),
+        TyKind::Tuple(fields) => {
+            let parts = fields.iter().enumerate().map(|(i, field)| (field.ty, types.offset_of(ty, i)));
+            let mut holding = parts.filter(|&(part, start)| start <= at && at < start + types.size(part));
+            holding.next().map(|(part, start)| (part, at - start))
+        }
+        _ => None,
+    }
+}
+
+/// The pointer or the slice that lies `at` bytes into a type.
+fn address_at(types: &Types, ty: TyId, at: u64) -> Option<TyId> {
+    let mut place = (ty, at);
+    while let Some(inner) = inward(types, place.0, place.1) {
+        place = inner;
+    }
+    (place.1 == 0 && types.is_pointer(place.0)).then_some(place.0)
+}
+
+/// The address of data, `at` bytes on, given as a pointer or a slice: what
+/// is wrong with that, where what it points to does not lie there. (What a
+/// cast or a view reads as another type is the program's word.)
+fn given_as(types: &Types, data: &[Datum], id: DataId, at: u64, ty: TyId) -> Option<Mislaid> {
+    let datum = &data[id.0 as usize];
+    let written = types.writable(ty);
+    let (to, several) = match *types.kind(ty) {
+        TyKind::Pointer { to, .. } => (to, false),
+        TyKind::Many { to: of, .. } | TyKind::Terminated { elem: of } | TyKind::Slice { of, .. } => (of, true),
+        _ => return None,
+    };
+    // An array is also as many of the elements of a longer one
+    let lies = |of: TyId, on: u64| match (types.kind(of), types.kind(to)) {
+        _ if !several && on == 0 && types.reads_as(of, to, written) => true,
+        (TyKind::Array { elem, .. }, _) if types.size(*elem) == 0 || !on.is_multiple_of(types.size(*elem)) => false,
+        (TyKind::Array { elem, .. }, _) if several => types.reads_as(*elem, to, written),
+        (TyKind::Array { elem, .. }, TyKind::Array { elem: read, .. }) => {
+            types.reads_as(*elem, *read, written) && on + types.size(to) <= types.size(of)
+        }
+        _ => false,
+    };
+    let mut place = Some((datum.ty, at));
+    while place.is_some_and(|(of, on)| !lies(of, on)) {
+        place = place.and_then(|(of, on)| inward(types, of, on));
+    }
+    // (nothing is read of what has no bytes)
+    let as_laid = place.is_some() || datum.viewed || types.size(to) == 0;
+    let bytes = datum.bytes.size();
+    (!as_laid || types.size(datum.ty) != bytes).then_some(Mislaid { ty, laid: datum.ty, bytes, stored: false })
+}
+
+/// What is stored into a literal, each part `offset` bytes into it, where
+/// one does not lie inside it on a number of its own size.
+fn stored_out(types: &Types, datum: &Datum, stores: &[(Option<u32>, Expr)]) -> Option<Mislaid> {
+    let places: HashMap<u64, TyId> = types.layout(datum.ty).into_iter().collect();
+    let within = |offset: u32, value: TyId| {
+        let mut registers = types.layout(value).into_iter();
+        registers.all(|(at, own)| {
+            let there = places.get(&(u64::from(offset) + at));
+            there.is_some_and(|&there| types.size(there) == types.size(own) && types.val_type(there) == types.val_type(own))
+        })
+    };
+    let out = stores.iter().find(|(offset, value)| offset.is_some_and(|offset| !within(offset, value.ty())))?;
+    Some(Mislaid { ty: out.1.ty(), laid: datum.ty, bytes: datum.bytes.size(), stored: true })
+}
+
 struct Claims<'a> {
     types: &'a mut Types,
+    data: &'a [Datum],
+    mislaid: Named,
     /// The parameters and the result of each function, by its id
     signatures: HashMap<u32, (Vec<TyId>, TyId)>,
     /// The type of each global, and whether the host can write it
     globals: Vec<(TyId, bool)>,
+    /// An address it starts with that is of another type than the data
+    /// there
+    set: Vec<Option<Mislaid>>,
     /// Of the function gone over: its locals' types, and its result
     locals: Vec<TyId>,
     result: TyId,
@@ -326,6 +474,7 @@ impl Claims<'_> {
                 let blame = self.blame(e);
                 self.needs(ty, blame).then_some(Claim::Holds(ty, blame))
             }
+            ExprKind::Global(global, _) if self.set[global.0 as usize].is_some() => self.set[global.0 as usize].map(Claim::Laid),
             ExprKind::Global(..) | ExprKind::At { .. } | ExprKind::Stored | ExprKind::Checked { place: false, .. } => {
                 let blame = self.blame(e);
                 self.needs(ty, blame).then_some(Claim::Holds(ty, blame))
@@ -375,7 +524,17 @@ impl Claims<'_> {
             ExprKind::If { .. } | ExprKind::Tuple { .. } | ExprKind::Repeat(..) | ExprKind::After(..) => None,
             ExprKind::Not(_) | ExprKind::Compare(..) | ExprKind::And(..) | ExprKind::Or(..) => None,
             ExprKind::Move { within: None, .. } | ExprKind::Checked { place: true, .. } => None,
-            ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Promised { .. } => None,
+            ExprKind::Data(id) => self.mislaid.at(self.types, self.data, *id, 0, ty).map(Claim::Laid),
+            ExprKind::Cell { data, stores } => {
+                let out = stored_out(self.types, &self.data[data.0 as usize], stores);
+                out.or_else(|| self.mislaid.at(self.types, self.data, *data, 0, ty)).map(Claim::Laid)
+            }
+            // (a part of data that has a place: of what it is an address of)
+            ExprKind::Offset { base, offset } => match base.kind {
+                ExprKind::Data(id) => self.mislaid.at(self.types, self.data, id, u64::from(*offset), ty).map(Claim::Laid),
+                _ => None,
+            },
+            ExprKind::Promised { .. } => None,
             ExprKind::Error | ExprKind::AtFloat => None,
         };
         if let Some(claim) = claim {
@@ -494,15 +653,15 @@ impl Claims<'_> {
                     self.expr(bound);
                 }
             }
-            ExprKind::Cell { stores, .. } => {
-                let cell = self.cell(ty);
+            ExprKind::Cell { data, stores } => {
+                let cell = self.types.layout(self.data[data.0 as usize].ty).into_iter().collect();
                 for (offset, value) in stores {
-                    match (offset, &cell) {
-                        (Some(offset), Some(cell)) => {
-                            let place = self.stored(cell, *offset, value.ty());
+                    match offset {
+                        Some(offset) => {
+                            let place = self.stored(&cell, *offset, value.ty());
                             self.given(value, place);
                         }
-                        _ => self.expr(value),
+                        None => self.expr(value),
                     }
                 }
             }
@@ -537,22 +696,11 @@ impl Claims<'_> {
         }
     }
 
-    /// What lies in the cell whose address is of the type: its size, and
-    /// the scalar at each place of it, by bytes from its start.
-    fn cell(&self, address: TyId) -> Option<(u64, HashMap<u64, TyId>)> {
-        let to = match *self.types.kind(address) {
-            TyKind::Pointer { to, .. } | TyKind::Many { to, .. } | TyKind::Terminated { elem: to } => to,
-            _ => return None,
-        };
-        let size = self.types.size(to);
-        (size > 0).then(|| (size, self.types.layout(to).into_iter().collect()))
-    }
-
     /// The type of what a value is stored to, `offset` bytes from the
-    /// start of a cell (of one of its elements, where it is of several).
-    fn stored(&mut self, (size, places): &(u64, HashMap<u64, TyId>), offset: u32, value: TyId) -> TyId {
+    /// start of a cell, by what lies at each byte of that.
+    fn stored(&mut self, places: &HashMap<u64, TyId>, offset: u32, value: TyId) -> TyId {
         let registers = self.types.layout(value);
-        let there = registers.into_iter().map(|(at, own)| places.get(&((u64::from(offset) + at) % size)).copied().unwrap_or(own));
+        let there = registers.into_iter().map(|(at, own)| places.get(&(u64::from(offset) + at)).copied().unwrap_or(own));
         let there = there.collect();
         self.together(there)
     }
