@@ -4,7 +4,7 @@
 
 use wasm_encoder as we;
 
-use super::{BulkOp, ExportKind, Func, Instr, MemOp, Module, ValType};
+use super::{BulkOp, ExportKind, Func, Import, Imported, Instr, MemOp, Module, ValType};
 
 fn val(ty: ValType) -> we::ValType {
     match ty {
@@ -31,7 +31,13 @@ pub fn emit(module: &Module) -> Vec<u8> {
             }
         }
     };
-    let import_types: Vec<u32> = module.imports.iter().map(|i| type_of((i.params.clone(), i.results.clone()))).collect();
+    let imported = |import: &Import| match &import.what {
+        Imported::Func { params, results, .. } => {
+            we::EntityType::Function(type_of((params.iter().map(|p| p.1).collect(), results.clone())))
+        }
+        Imported::Global { ty, .. } => we::GlobalType { val_type: val(*ty), mutable: false, shared: false }.into(),
+    };
+    let import_types: Vec<we::EntityType> = module.imports.iter().map(imported).collect();
     // A function's type, then the types of the blocks in its body that
     // leave several values, in the order the body is written
     let mut func_types = Vec::new();
@@ -51,7 +57,7 @@ pub fn emit(module: &Module) -> Vec<u8> {
     if !module.imports.is_empty() {
         let mut imports = we::ImportSection::new();
         for (import, &ty) in module.imports.iter().zip(&import_types) {
-            imports.import(&import.module, &import.name, we::EntityType::Function(ty));
+            imports.import(&import.module, &import.name, ty);
         }
         out.section(&imports);
     }
@@ -311,6 +317,7 @@ fn write<'a>(w: &mut Writer<'_, 'a>, instr: &'a Instr) {
             write(w, cond);
             w.out.instruction(&I::BrIf(depth(w.labels, label)));
         }
+        Instr::MemorySize => drop(w.out.instruction(&I::MemorySize(0))),
         Instr::Return => drop(w.out.instruction(&I::Return)),
         Instr::Unreachable => drop(w.out.instruction(&I::Unreachable)),
     }

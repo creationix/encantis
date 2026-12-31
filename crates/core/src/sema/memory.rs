@@ -379,7 +379,7 @@ impl<'a> Checker<'a> {
             // (an element that is itself the address of such a literal is
             // laid out as the element is)
             let mut parts = Vec::new();
-            Self::element_sites(Some(&value), &mut parts);
+            self.element_sites(Some(&value), &mut parts);
             let open = types.takes_pointer(from) && parts.into_iter().flatten().any(|part| self.gives_string(part));
             if !open && !types.literal(from) && !self.is_compound(from) && !types.converts(from, elem) {
                 let (from, to) = (self.show(from), self.show(elem));
@@ -407,11 +407,12 @@ impl<'a> Checker<'a> {
             return Expr::error(value.span);
         }
         // (an array has its turn before what its elements hold the address
-        // of: that is laid out with it, in the order written)
-        let array = self.types().is_array(to) as u32;
-        self.placing += array;
-        let value = self.coerce(value, to, prefix);
-        self.placing -= array;
+        // of: that is laid out with it, in the order written. And an element
+        // is for the array, whatever that is for)
+        let array = self.types().is_array(to);
+        self.placing += array as u32;
+        let value = self.coerce(value, to, if array { "" } else { prefix });
+        self.placing -= array as u32;
         value
     }
 
@@ -560,7 +561,7 @@ impl<'a> Checker<'a> {
                 let bytes = Expr { kind: ExprKind::Data(*id), ty: is(to), span: value.span };
                 self.open_literals.insert(*id, Rc::new(Open { id: *id, value: bytes, written }));
             }
-            return value;
+            return Expr { span, ..value };
         }
         // An address that lies nowhere in memory has no address itself
         // (nor has a refused cast to one, which says no more)
@@ -1882,12 +1883,21 @@ impl<'a> Checker<'a> {
             ExprKind::Tuple { parts, literal: Some(names), .. }
                 if parts.len() == 2 && matches!(value.ty, Ty::Is(ty) if matches!(self.types().kind(ty), TyKind::Tuple(_))) =>
             {
-                let name = |i: usize| names[i].as_ref().map(|(name, _)| name.as_str());
-                match (name(0), name(1)) {
-                    (None, None) | (Some("ptr"), Some("len")) => Some(false),
-                    (Some("len"), Some("ptr")) => Some(true),
-                    _ => None,
+                // (a part with no name is the one of its place)
+                let mut order = [0, 1];
+                for (part, name) in order.iter_mut().zip(names) {
+                    let Some((name, at)) = name else { continue };
+                    *part = match name.as_str() {
+                        "ptr" => 0,
+                        "len" => 1,
+                        _ => {
+                            let to = self.show(want);
+                            self.error(*at, format!("{prefix}field '{name}' not found in {to}: a slice's fields are ptr and len"));
+                            return Ok(Expr::error(span));
+                        }
+                    };
                 }
+                (order[0] != order[1]).then_some(order[0] == 1)
             }
             _ => None,
         };
@@ -2096,37 +2106,55 @@ impl<'a> Checker<'a> {
     /// may be anything else, an address that exists already. (A none beside
     /// them is one of whatever they are given for.)
     pub(super) fn open_literals(&self, value: &Expr) -> Option<Vec<Rc<Open>>> {
-        let all = |values: &mut dyn Iterator<Item = &Expr>| {
-            let mut all = Vec::new();
-            for value in values.filter(|value| value.ty != Ty::Is(TyId::NONE)) {
-                all.extend(self.open_literals(value)?);
-            }
-            (!all.is_empty()).then_some(all)
-        };
-        match &value.kind {
-            // (one that is laid out is an address that exists; a string has
-            // its bytes, and fills what it is given for)
+        // (one that is laid out is an address that exists; a string has its
+        // bytes, and fills what it is given for)
+        if !matches!(value.kind, ExprKind::Data(_)) && !self.still_unlaid(value) {
+            return None;
+        }
+        let mut makers = Vec::new();
+        if !self.makers(value, &mut makers) {
+            return None;
+        }
+        let literal = |maker: &Expr| match &maker.kind {
             ExprKind::Data(id) => {
                 let open = self.open_literals.get(id)?;
-                (self.still_unlaid(value) || matches!(open.value.kind, ExprKind::Data(_))).then(|| vec![open.clone()])
+                (self.still_unlaid(maker) || matches!(open.value.kind, ExprKind::Data(_))).then(|| open.clone())
             }
-            _ if !self.still_unlaid(value) => None,
+            _ => None,
+        };
+        let all: Option<Vec<_>> = makers.into_iter().filter(|maker| maker.ty != Ty::Is(TyId::NONE)).map(literal).collect();
+        all.filter(|all| !all.is_empty())
+    }
+
+    /// The expressions that a value is one of: through branches, and
+    /// through what is taken of a literal, in turn. False where something
+    /// else gives it.
+    pub(super) fn makers<'e>(&self, value: &'e Expr, out: &mut Vec<&'e Expr>) -> bool {
+        match &value.kind {
             ExprKind::If { branches, otherwise, .. } => {
                 let blocks = branches.iter().map(|(_, block)| block).chain(otherwise);
-                all(&mut blocks.filter_map(|block| block.value.as_deref()))
+                blocks.filter_map(|block| block.value.as_deref()).all(|value| self.makers(value, out))
             }
-            ExprKind::Part { of, index } => match &of.kind {
-                ExprKind::Tuple { literal: Some(_), parts, order, .. } => {
-                    if self.types().is_array(of.ty()) {
-                        return all(&mut parts.iter());
-                    }
-                    let index = order.as_ref().map_or(*index, |order| order[*index as usize]);
-                    self.open_literals(&parts[index as usize])
-                }
-                ExprKind::Repeat(element, ..) => self.open_literals(element),
-                _ => None,
-            },
-            _ => None,
+            ExprKind::Part { of, index } => {
+                let mut wholes = Vec::new();
+                self.makers(of, &mut wholes)
+                    && wholes.into_iter().all(|whole| match &whole.kind {
+                        // (an index may pick any element)
+                        ExprKind::Tuple { parts, literal: Some(_), .. } if self.types().is_array(whole.ty()) => {
+                            parts.iter().all(|part| self.makers(part, out))
+                        }
+                        ExprKind::Tuple { parts, literal: Some(_), order, .. } => {
+                            let index = order.as_ref().map_or(*index, |order| order[*index as usize]);
+                            self.makers(&parts[index as usize], out)
+                        }
+                        ExprKind::Repeat(element, ..) => self.makers(element, out),
+                        _ => false,
+                    })
+            }
+            _ => {
+                out.push(value);
+                true
+            }
         }
     }
 
@@ -2620,6 +2648,59 @@ impl<'a> Checker<'a> {
         value
     }
 
+    /// The strings that are elements of an array, given to a place that has
+    /// a type, meet it in the order written: also where a branch or a part
+    /// that is taken gives one, which had its type before the array.
+    pub(super) fn strings_met(&mut self, parts: &[Expr]) {
+        let mut given = Vec::new();
+        parts.iter().for_each(|part| self.strings_given(part, &mut given));
+        // (where none has met a type, they all do later)
+        if self.placing == 0 && given.iter().any(|id| self.met.contains(id)) {
+            self.met.extend(&given);
+            self.meeting.iter_mut().for_each(|meeting| meeting.extend(&given));
+        }
+    }
+
+    /// The strings of a part of a tuple that meets its type lie after what
+    /// the parts before it laid out as they met theirs: after `turns`.
+    pub(super) fn strings_after(&mut self, part: &Expr, turns: usize) {
+        if self.turns.len() == turns || self.agreeing > 0 || self.placing > 0 || self.laid_in.is_some() {
+            return;
+        }
+        let mut given = Vec::new();
+        self.strings_given(part, &mut given);
+        given.retain(|id| self.met.contains(id));
+        given.into_iter().for_each(|id| self.takes_turn(id));
+    }
+
+    /// The strings that a part of a literal is, or is one of, and that meet
+    /// the part's type with it. (Branches that are not of one type by
+    /// themselves met it before: the place decides of those.)
+    pub(super) fn strings_given(&self, part: &Expr, out: &mut Vec<DataId>) {
+        let part = self.slice_of_literal(part).unwrap_or(part);
+        match &part.kind {
+            ExprKind::Data(id) if self.strings.contains_key(id) => out.push(*id),
+            ExprKind::Tuple { parts, literal: Some(_), .. } => parts.iter().for_each(|part| self.strings_given(part, out)),
+            ExprKind::Repeat(element, ..) => self.strings_given(element, out),
+            ExprKind::If { .. } | ExprKind::Part { .. } => {
+                let mut makers = Vec::new();
+                if !self.makers(part, &mut makers) {
+                    return;
+                }
+                let mut len = None;
+                let alike = makers.iter().all(|maker| match &self.slice_of_literal(maker).unwrap_or(maker).kind {
+                    ExprKind::Data(id) => self.strings.get(id).is_some_and(|string| *len.get_or_insert(string.len()) == string.len()),
+                    ExprKind::Tuple { literal: Some(_), .. } => true,
+                    _ => false,
+                });
+                if alike {
+                    makers.into_iter().for_each(|maker| self.strings_given(maker, out));
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// One of the data takes the next turn among them.
     fn takes_turn(&mut self, id: DataId) {
         for string in self.with_cell.remove(&id).unwrap_or_default() {
@@ -2729,6 +2810,17 @@ impl<'a> Checker<'a> {
     fn has_turn(&mut self, id: DataId) {
         self.waiting.remove(&id);
         self.in_fresh.remove(&id);
+    }
+
+    /// The literals that a value holds the address of, and the ones that
+    /// those hold in turn.
+    pub(super) fn literals_in(&self, value: &Expr, out: &mut Vec<Rc<Open>>) {
+        let mut next = out.len();
+        self.held_literals(value, out);
+        while let Some(open) = out.get(next).cloned() {
+            self.held_literals(&open.value, out);
+            next += 1;
+        }
     }
 
     /// The literals that a literal holds the address of.
@@ -3265,8 +3357,9 @@ impl<'a> Checker<'a> {
         let (given, whole) = match *self.types().held(want) {
             TyKind::Pointer { to, .. } if self.types().is_array(to) => (to, Some(self.types().size(to))),
             TyKind::Slice { of, .. } | TyKind::Many { to: of, .. } => (of, None),
-            // (written after `&`)
+            // (written after `&`: what is wrong is said of the string)
             TyKind::Pointer { to, mutable: false } if self.types().takes_pointer(to) && self.open_literals.contains_key(&id) => {
+                value.span = self.open_literals[&id].value.span;
                 return Ok(self.string_cell(value, id, to, prefix));
             }
             _ => return Err(value),
@@ -3769,7 +3862,7 @@ impl<'a> Checker<'a> {
     /// A `data` whose value is refused: the name is declared all the same,
     /// so its uses say nothing more.
     fn data_refused(&mut self, d: &ast::DataDecl, declared: Option<TyId>, mutable: bool, ty: Option<TyId>) -> DataState {
-        self.refused_data.get_or_insert(d.name.span.start);
+        self.refused_apart.get_or_insert(d.name.span.start);
         let Some(pointer) = declared.or_else(|| ty.map(|ty| self.program.types.pointer(mutable, ty))) else {
             return DataState::Refused;
         };
@@ -4094,6 +4187,11 @@ impl<'a> Checker<'a> {
                 let hint = self
                     .address_hint(&value, None, false)
                     .unwrap_or_else(|| ": use a slice or a pointer to an array of N elements, *[N]T".to_string());
+                // (what a name is of is what cannot be ranged)
+                let written = match self.types().written(ty) {
+                    TyKind::Named { .. } if self.types().variants(ty).is_none() => self.show(self.types().bare(ty)),
+                    _ => written,
+                };
                 self.error(span.start, format!("cannot take a range of {written}{hint}"));
                 return Expr::error(span);
             }
@@ -4274,7 +4372,7 @@ impl<'a> Checker<'a> {
             // (of elements that are addresses a range is said to be too
             // wide only where one is written)
             Ty::Is(_) if !writing && self.types().takes_pointer(elem) => None,
-            Ty::Is(ty) => self.types().bound(ty).map(|bound| (self.show(ty), bound)),
+            Ty::Is(ty) => self.types().bound(ty).map(|bound| (self.show(self.types().bare(ty)), bound)),
             Ty::Lit(_) => None,
         };
         // (where a constant is asked for, that says what is wrong)
@@ -4437,7 +4535,7 @@ impl<'a> Checker<'a> {
     /// it: `&xs[i]` for `xs[i]`, `p` for `p.*`, and `(&a) ?? (&b)` for
     /// `a ?? b`. With the type of the address. None for any other value,
     /// and no text for one that is long.
-    fn address_written(&mut self, value: &Expr) -> Option<(TyId, Option<String>)> {
+    pub(super) fn address_written(&mut self, value: &Expr) -> Option<(TyId, Option<String>)> {
         let address = match &value.kind {
             ExprKind::At { .. } => self.address_of(value.clone(), value.span).ty(),
             // (an element that `if let` tests the index of)
@@ -4529,15 +4627,11 @@ impl<'a> Checker<'a> {
     /// message that refuses its value. Nothing where the address would
     /// be refused too, as what `want` takes.
     pub fn address_hint(&mut self, value: &Expr, want: Option<TyId>, receiver: bool) -> Option<String> {
-        let Ty::Is(ty) = value.ty else { return None };
-        if !self.types().is_array(ty) {
-            return None;
-        }
         let takes = |types: &Types, address: TyId| {
             want.is_none_or(|want| {
                 types.same(address, want)
                     || types.widens(address, want)
-                    || match (types.kind(address), types.kind(want)) {
+                    || match (types.kind(address), types.written(types.there(want))) {
                         (TyKind::Pointer { mutable: has, to }, TyKind::Slice { mutable, of }) => {
                             (*has || !*mutable) && matches!(types.kind(*to), TyKind::Array { elem, .. } if types.same(*elem, *of))
                         }
@@ -4545,6 +4639,15 @@ impl<'a> Checker<'a> {
                     }
             })
         };
+        self.address_hint_for(value, takes, receiver)
+    }
+
+    /// The same, where `takes` says whether the address would be taken.
+    pub(super) fn address_hint_for(&mut self, value: &Expr, takes: impl Fn(&Types, TyId) -> bool, receiver: bool) -> Option<String> {
+        let Ty::Is(ty) = value.ty else { return None };
+        if !self.types().is_array(ty) {
+            return None;
+        }
         if let ExprKind::Local(local, _) = value.kind {
             if let Some(copy) = self.copies.get(&local) {
                 return if takes(self.types(), copy.address) { self.copy_hint(local) } else { None };
@@ -4683,7 +4786,7 @@ impl<'a> Checker<'a> {
             }
         };
         let (given, ty) = self.with_fallback(elem, &fallback, given);
-        let fallback = self.coerce(fallback, given, "");
+        let fallback = self.meet_place(rhs, fallback, given, "");
         self.state = {
             let here = self.state.clone();
             self.join(before, here)
@@ -4761,7 +4864,7 @@ impl<'a> Checker<'a> {
 
     /// The bytes of a string literal, where the value is one written here,
     /// by its address or as a slice.
-    fn written_string(&self, value: &Expr) -> Option<Vec<u8>> {
+    pub(super) fn written_string(&self, value: &Expr) -> Option<Vec<u8>> {
         match &self.slice_of_literal(value).unwrap_or(value).kind {
             ExprKind::Data(id) if self.program.data[id.0 as usize].name.is_none() => self.strings.get(id).cloned(),
             _ => None,

@@ -2,7 +2,9 @@
 //! of arrays, of tuples and of structs, whose numbers are written with a
 //! type or without one, at any depth. Each is given to every place that a
 //! literal goes to: `data`, a literal after `&` that is made where the
-//! program runs, a variable, a result, a store.
+//! program runs, a variable, a result, a store, the receiver of a method, a
+//! literal of which one part is taken. An optional address among them is
+//! none, or that of another literal.
 //!
 //! What a number is beside another (`0.1` beside a `1.5:f32`, in the same
 //! place of two rows) shows in its bytes, which the two compilers are
@@ -22,6 +24,8 @@ enum Shape {
     Fields(Vec<(Option<&'static str>, Shape)>),
     /// One that a `type` declares
     Named(usize),
+    /// `?*T`
+    Maybe(Box<Shape>),
 }
 
 const NAMES: [&str; 3] = ["x", "y", "z"];
@@ -34,10 +38,12 @@ struct Gen<'r> {
     /// Whether the value is made where the program runs: it can read the
     /// parameters then
     runs: bool,
+    /// How many of a hundred numbers may not fit
+    misfits: u32,
 }
 
 pub fn program(rng: &mut Rng) -> String {
-    let mut g = Gen { rng, types: Vec::new(), runs: false };
+    let mut g = Gen { rng, types: Vec::new(), runs: false, misfits: 2 };
     let mut out = String::from(MARK);
     out.push_str("def third = 0.3\ndef typed = 0.7:f32\n");
     for name in ["P", "Q"].iter().take(g.rng.below(3)) {
@@ -63,8 +69,9 @@ impl Gen<'_> {
             g.reads(&shape, of, &mut reads);
             format!("  return {}\n}}\n", reads.join(" + "))
         };
-        let place = self.rng.below(12);
+        let place = self.rng.below(16);
         self.runs = place > 4;
+        self.misfits = if matches!(place, 12 | 13) { 8 } else { 2 };
         let value = self.value(&shape);
         match place {
             0..=2 => format!("data d{n}: *{ty} = {value}\n{head}{}", sum(self, &format!("d{n}"))),
@@ -84,11 +91,54 @@ impl Gen<'_> {
                 "func made{n}(k: f64, s: f32, n: u32, c: bool) -> {ty} => {value}\n{head}  let v = made{n}(k, s, n, c)\n{}",
                 sum(self, "v")
             ),
+            12 | 13 => {
+                let (star, amp) = if place == 12 { ("*", "&") } else { ("", "") };
+                let more = self.value(&shape);
+                let of = match self.rng.below(4) {
+                    0 => format!("({amp}{value})"),
+                    1 => format!("[{amp}{value}, {amp}{more}][n & 1]"),
+                    _ => format!("(if c {{ {amp}{value} }} else {{ {amp}{more} }})"),
+                };
+                format!("func of{n}(v: {star}{ty}) -> f64 {{\n{}{head}  return {of}.of{n}()\n}}\n", sum(self, "v"))
+            }
+            14 | 15 => {
+                let address = place == 14;
+                let given = self.rng.chance(60);
+                let taken = self.taken(&shape, address, given, 1);
+                let to = if given { format!(": {}{ty}", if address { "*" } else { "" }) } else { String::new() };
+                format!("{head}  let v{to} = {taken}\n{}", sum(self, "v"))
+            }
             _ => {
                 self.runs = false;
                 let first = self.value(&shape);
                 format!("data m{n}: *mut {ty} = mut {first}\n{head}  m{n}.* = {value}\n{}", sum(self, &format!("m{n}")))
             }
+        }
+    }
+
+    /// A literal of which a part is taken: a value of the shape, or its
+    /// address. (The two compilers lay out what is dropped in another order
+    /// where no type is given, so it has no address then.)
+    fn taken(&mut self, shape: &Shape, address: bool, given: bool, depth: usize) -> String {
+        let amp = if address { "&" } else { "" };
+        let one = |g: &mut Self| match depth {
+            1 if g.rng.chance(25) => g.taken(shape, address, given, 0),
+            _ => format!("{amp}{}", g.value(shape)),
+        };
+        let (value, more) = (one(self), one(self));
+        let other = if address && !given {
+            "7".to_string()
+        } else {
+            let other = self.aggregate(1);
+            self.value(&other)
+        };
+        match self.rng.below(8) {
+            0 | 1 => format!("({value}, {other}).0"),
+            2 => format!("({other}, {value}).1"),
+            3 => format!("(x: {value}, y: {other}).x"),
+            4 => format!("[{value}, {more}][{}]", self.rng.below(2)),
+            5 => format!("[{value}, {more}][n & 1]"),
+            _ => format!("(if c {{ ({value}, 1) }} else {{ ({more}, 2) }}).0"),
         }
     }
 
@@ -111,6 +161,9 @@ impl Gen<'_> {
     fn shape(&mut self, depth: usize) -> Shape {
         if depth == 0 || self.rng.chance(35) {
             return self.number();
+        }
+        if self.rng.chance(12) {
+            return Shape::Maybe(Box::new(self.shape(depth - 1)));
         }
         self.aggregate(depth - 1)
     }
@@ -135,6 +188,7 @@ impl Gen<'_> {
             Shape::Array(n, elem) => format!("[{n}]{}", self.text(elem)),
             Shape::Fields(fields) => self.fields_text(fields),
             Shape::Named(id) => ["P", "Q"][*id].to_string(),
+            Shape::Maybe(to) => format!("?*{}", self.text(to)),
         }
     }
 
@@ -150,6 +204,13 @@ impl Gen<'_> {
                 }
             }
             Shape::Named(id) => self.reads(&Shape::Fields(self.types[*id].clone()), at, out),
+            Shape::Maybe(to) => {
+                // (a name of its own in each that is inside another)
+                let name = "q".repeat(1 + at.chars().take_while(|&c| c == 'q').count());
+                let mut inside = Vec::new();
+                self.reads(to, &format!("{name}.*"), &mut inside);
+                out.push(format!("(if let {name} = {at} {{ {} }} else {{ 0.5 }})", inside.join(" + ")));
+            }
         }
     }
 
@@ -171,6 +232,16 @@ impl Gen<'_> {
             Shape::Named(id) => {
                 let made = self.fields_value(&self.types[*id].clone());
                 format!("{}{made}", if self.rng.chance(50) { ["P", "Q"][*id] } else { "" })
+            }
+            Shape::Maybe(_) if self.rng.chance(35) => "none".into(),
+            Shape::Maybe(to) => {
+                let value = self.value(to);
+                let bare = !matches!(**to, Shape::Number(_)) || value.starts_with(|c: char| c.is_ascii_digit() || c == '-');
+                if bare {
+                    format!("&{value}")
+                } else {
+                    format!("&({value})")
+                }
             }
         }
     }
@@ -228,7 +299,7 @@ impl Gen<'_> {
             _ => NUMBERS.len(),
         };
         // (now and then one that does not fit)
-        let among = if self.rng.chance(2) { NUMBERS.len() } else { most };
+        let among = if self.rng.chance(self.misfits) { NUMBERS.len() } else { most };
         let number = NUMBERS[self.rng.below(among)];
         match self.rng.below(12) {
             0 | 1 => format!("{number}:{ty}"),

@@ -1,6 +1,6 @@
 //! The differential fuzzer's command (docs/design/rust-compiler.md).
 //!
-//!   fuzz --seed S --count N [--workers W] [--mutants P] [--proofs P] [--paths P] [--once P] [--sets P] [--cells P] [--generics P] [--memory P] [--out FILE] [--keep]
+//!   fuzz --seed S --count N [--workers W] [--mutants P] [--proofs P] [--paths P] [--once P] [--sets P] [--cells P] [--generics P] [--memory P] [--host P] [--out FILE] [--keep]
 //!                           write N programs from seed S, compare both
 //!                           compilers on each, and list each difference once,
 //!                           with the smallest program that shows it
@@ -39,13 +39,15 @@
 //! operands that are written while what they are of runs (0), `--sets P`: of
 //! literals whose parts decide each other's type (0), and `--cells P`: of
 //! literals behind addresses, read as the type they meet last (0).
+//! `--host P`: in P of a hundred of all of them the host calls the
+//! functions, with registers made up near what is checked (20).
 
 use std::io::Write;
 
 use encantis_tools::fuzz::{self, Config, Mix, Pair, Verdict};
 
 fn usage() -> ! {
-    eprintln!("usage: fuzz --seed S --count N [--workers W] [--mutants P] [--proofs P] [--paths P] [--once P] [--sets P] [--cells P] [--generics P] [--memory P] [--out FILE] [--keep] | --show S I | --file FILE... | --probes FILE [--all] | --reduce FILE [--workers W] | --edges [--of proofs|paths] --seed S --count N [--workers W] | --serve");
+    eprintln!("usage: fuzz --seed S --count N [--workers W] [--mutants P] [--proofs P] [--paths P] [--once P] [--sets P] [--cells P] [--generics P] [--memory P] [--host P] [--out FILE] [--keep] | --show S I | --file FILE... | --probes FILE [--all] | --reduce FILE [--workers W] | --edges [--of proofs|paths] --seed S --count N [--workers W] | --serve");
     std::process::exit(2);
 }
 
@@ -98,6 +100,7 @@ fn run() {
             cells: share("--cells", mix.cells),
             generics: share("--generics", mix.generics),
             memory: share("--memory", mix.memory),
+            host: share("--host", mix.host),
         }
     };
     match args.first().map(String::as_str) {

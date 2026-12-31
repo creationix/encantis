@@ -39,7 +39,7 @@
 //! tested where its function returns it. A plain build and a test build do
 //! not run the pass: the option alone does.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use num_traits::ToPrimitive;
 
@@ -146,7 +146,12 @@ pub fn claim(program: &mut Program) {
         let params = func.locals[..func.params].iter().map(|local| local.ty).collect();
         signatures.insert(func.id.0, (params, func.result));
     }
-    let globals = program.globals.iter().map(|global| (global.ty, global.export.is_some())).collect();
+    let mut hosted = HashSet::new();
+    for func in program.imports.iter().filter_map(|import| import.func()) {
+        signatures.insert(func.id.0, (func.params.iter().map(|(_, ty)| *ty).collect(), func.result));
+        hosted.insert(func.id.0);
+    }
+    let globals = program.globals.iter().map(|global| (global.ty, global.export.is_some() || global.from_host)).collect();
     let mislaid = Named::of(&program.types, &program.data);
     let set = program.globals.iter().map(|global| mislaid.in_global(&program.types, &program.data, global.ty, &global.value)).collect();
     let mut claims = Claims {
@@ -154,6 +159,7 @@ pub fn claim(program: &mut Program) {
         data: &program.data,
         mislaid,
         signatures,
+        hosted,
         globals,
         set,
         locals: Vec::new(),
@@ -206,9 +212,10 @@ impl Named {
     fn in_global(&self, types: &Types, data: &[Datum], ty: TyId, value: &[Init]) -> Option<Mislaid> {
         let mut first = 0;
         types.leaves(ty).into_iter().find_map(|(_, ty)| {
-            let own = &value[first..];
+            // (one of the host has no value here)
+            let own = value.get(first..)?;
             first += types.count(ty) as usize;
-            match (&own[0], types.variants(ty)) {
+            match (own.first()?, types.variants(ty)) {
                 (Init::Address(id, more), None) => self.at(types, data, *id, u64::from(*more), ty),
                 // (in a slot that holds other numbers too)
                 (Init::Worked(Worked::Slot(of, ..)), None) => match **of {
@@ -349,6 +356,8 @@ struct Claims<'a> {
     mislaid: Named,
     /// The parameters and the result of each function, by its id
     signatures: HashMap<u32, (Vec<TyId>, TyId)>,
+    /// The functions among them that the host gives
+    hosted: HashSet<u32>,
     /// The type of each global, and whether the host can write it
     globals: Vec<(TyId, bool)>,
     /// An address it starts with that is of another type than the data
@@ -722,10 +731,15 @@ impl Claims<'_> {
                     _ => None,
                 }
             }
-            // A call gives what its function returns, which is tested there
+            // A call gives what its function returns, which is tested there,
+            // but for one of the host, whose word it is
             ExprKind::Call(func, _) => {
-                let result = self.signatures[&func.0].1;
-                (!self.implied(result, ty)).then_some(Claim::Holds(ty, Blame::Proof))
+                let (result, hosted) = (self.signatures[&func.0].1, self.hosted.contains(&func.0));
+                if !self.implied(result, ty) {
+                    Some(Claim::Holds(ty, Blame::Proof))
+                } else {
+                    (hosted && self.needs(ty, Blame::Host)).then_some(Claim::Holds(ty, Blame::Host))
+                }
             }
             // (its parts are tested, or it is a bool that is made here, an
             // address, or a cast that is tested as the program's word)

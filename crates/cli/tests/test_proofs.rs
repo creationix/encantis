@@ -23,13 +23,13 @@ fn run_lowered(source: &str, change: impl Fn(&mut Program), written: impl Fn(&mu
     assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
     change(&mut checked.program);
     claims::claim(&mut checked.program);
-    let mut module = lower(&checked.program, &Build { tests: true, proofs: true, whole_slices: false }).expect("a module");
+    let mut module = lower(&checked.program, &Build { tests: true, proofs: true, ..Build::default() }).expect("a module");
     written(&mut module);
     let bytes = emit(&module);
     encantis_cli::validate(&bytes).expect("a valid module");
-    let (ran, failed) = encantis_cli::run_tests(&bytes).expect("the tests run");
-    let lines = encantis_cli::report("t.ents", source, &module.report, &ran, &failed);
-    lines.into_iter().filter(|line| line.starts_with("     ")).map(|line| line.trim().to_string()).collect()
+    let (_, failed) = encantis_cli::run_tests(&bytes).expect("the tests run");
+    let printed = failed.iter().map(|failure| encantis_cli::report(&failure.test, Some(failure), "t.ents", source, &module.report));
+    printed.map(|lines| lines.lines().skip(1).map(str::trim).collect()).collect()
 }
 
 /// The value that the first function returns.

@@ -180,6 +180,7 @@ impl<'a> Checker<'a> {
     /// The variant of an enum of the module, where its enum has a type.
     fn variant_of(&mut self, of: usize, index: u32) -> Option<(TyId, Variant)> {
         let ty = self.type_decl(of);
+        self.refused_there(ty);
         let variant = self.types().variants(ty)?.get(index as usize)?.clone();
         Some((ty, variant))
     }

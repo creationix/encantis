@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
 
-use super::check::{Assigned, Checker, FuncInfo, Symbol, Take, Use};
+use super::check::{Assigned, Checker, FuncInfo, Named, Symbol, Take, Use};
 use super::expr::Taken;
 use super::hir::{self, DataId, Expr, ExprKind, FuncId, Ty};
 use super::memory::Open;
@@ -688,8 +688,10 @@ impl<'a> Checker<'a> {
         let id = self.func_for(g, self.generics[g].name.clone(), &signature);
         self.look = Some(Look { sized: None });
         self.instances.said = from;
-        self.with_given(g, &given, |checker| checker.function(id, decl, None, decl.span));
-        self.nested_done.truncate(mark.nested);
+        let func = self.with_given(g, &given, |checker| checker.function(id, decl, None, decl.span));
+        let mut funcs = self.nested_done.split_off(mark.nested);
+        funcs.push(func);
+        self.refused_apart = self.refused_apart.or_else(|| funcs.iter().find_map(hir::Func::refused));
         self.generics[g].calls = {
             let called = |used: &Use| match used.what {
                 Take::Inline(callee) => self.funcs[callee.0 as usize].generic.map(|callee| (callee, used.at)),
@@ -848,6 +850,7 @@ impl<'a> Checker<'a> {
             Expr::error(span)
         };
         if !self.generics[g].valid {
+            self.heard.1 += 1;
             return values(self);
         }
         if args.iter().any(|arg| arg.name.is_some() || arg.value.is_none()) {
@@ -858,6 +861,11 @@ impl<'a> Checker<'a> {
         // alone: every type parameter is written, or none is. (A function is
         // given in both)
         let kinds: Vec<Kind> = self.generics[g].params.iter().map(|p| p.kind).collect();
+        for kind in &kinds {
+            if let Kind::Value(want, _) = *kind {
+                self.refused_there(want);
+            }
+        }
         let all = kinds.len();
         let types = kinds.iter().filter(|kind| matches!(kind, Kind::Type(..))).count();
         let from_type = self.generics[g].params.iter().map(|p| p.from_type).collect::<Vec<_>>();
@@ -979,8 +987,8 @@ impl<'a> Checker<'a> {
     fn names_function(&self, e: ExprId) -> bool {
         let ast::ExprKind::Ident(name) = &self.ast.expr(self.ungrouped(e)).kind else { return false };
         match self.scoped(&name.text) {
+            None | Some((Named::Own(_), ..)) => matches!(self.visible_symbol(&name.text), Some(Symbol::Func(_))),
             Some(_) => self.lookup_nested(&name.text).is_some(),
-            None => matches!(self.visible_symbol(&name.text), Some(Symbol::Func(_))),
         }
     }
 
@@ -1036,7 +1044,9 @@ impl<'a> Checker<'a> {
             if self.lookup_nested(&name.text).is_some() {
                 let within = if self.nested_in_test(&name.text) { "a test" } else { "a function" };
                 must = format!("a function declared at module level: '{}' is declared in {within}", name.text);
-            } else if let (None, Some(Symbol::Func(id))) = (self.scoped(&name.text), self.visible_symbol(&name.text)) {
+            } else if let (None | Some((Named::Own(_), ..)), Some(Symbol::Func(id))) =
+                (self.scoped(&name.text), self.visible_symbol(&name.text))
+            {
                 return Some(id);
             }
         }
@@ -1476,7 +1486,7 @@ impl<'a> Checker<'a> {
                     };
                     for (row, held, by_value) in rows.into_iter().rev() {
                         let mut sites = Vec::new();
-                        Self::element_sites(row, &mut sites);
+                        self.element_sites(row, &mut sites);
                         todo.extend(sites.into_iter().rev().map(|site| (*elem, held, site, by_value)));
                     }
                 }
@@ -1491,7 +1501,7 @@ impl<'a> Checker<'a> {
                         let named = field.name.as_ref().and_then(|name| held.iter().position(|f| f.name.as_ref() == Some(name)));
                         let at = named.unwrap_or(i);
                         let mut sites = Vec::new();
-                        Self::field_sites(site, at, held[at].name.as_deref(), &mut sites);
+                        self.field_sites(site, at, held[at].name.as_deref(), &mut sites);
                         todo.extend(sites.into_iter().rev().map(|site| (field.ty, held[at].ty, site, by_value)));
                     }
                 }
@@ -1666,6 +1676,9 @@ impl<'a> Checker<'a> {
         let said = self.diagnostics.len();
         let signature = self.signature_given(g, given.clone());
         let own = self.diagnostics.split_off(said);
+        signature.params.iter().chain([&signature.result]).for_each(|&ty| {
+            self.refused_there(ty);
+        });
         self.functions_fit(g, &signature, funcs)?;
         // A look asks for no instance: the call is one of a function of these
         // types
@@ -1683,7 +1696,11 @@ impl<'a> Checker<'a> {
             func => func,
         });
         let held = held.collect();
-        let i = self.instance(g, held, at)?;
+        let Some(i) = self.instance(g, held, at) else {
+            // (what goes over a limit is said once)
+            self.heard.1 += 1;
+            return None;
+        };
         self.instances.asks.entry(self.cx.id.0).or_default().push(i);
         let said = self.diagnostics.len();
         self.diagnostics.extend(own);
@@ -1703,8 +1720,9 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let (callee, param) = (self.generics[g].name.clone(), self.generics[g].params[func.param].name.clone());
-            if let Some(problem) = self.func_problem(&func.written, func.id, &callee, &param, want) {
-                self.error(func.at, problem);
+            match self.func_problem(&func.written, func.id, &callee, &param, want) {
+                Some(problem) => self.error(func.at, problem),
+                None => self.heard.1 += 1,
             }
             return None;
         }
@@ -1883,7 +1901,9 @@ impl<'a> Checker<'a> {
     /// Something that a generic needs of the types it is given and that they
     /// do not have is said once in a body.
     pub(super) fn requirement(&mut self, at: u32, message: String) {
-        if !self.in_generic() || !self.diagnostics[self.instances.said..].iter().any(|d| d.message == message) {
+        if self.in_generic() && self.diagnostics[self.instances.said..].iter().any(|d| d.message == message) {
+            self.heard.1 += 1;
+        } else {
             self.error(at, message);
         }
     }
@@ -2074,6 +2094,7 @@ impl<'a> Checker<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::check::{REFUSED, UNSAID};
     use super::MAX_FUNCTIONS;
 
     /// `calls` calls, each of which asks for 511 instances, which is within
@@ -2099,6 +2120,39 @@ mod tests {
         let said: Vec<&str> = over.diagnostics.iter().map(|d| d.message.as_str()).collect();
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].starts_with("the program has more than 2000 wasm functions, the most a wasm module has"), "{said:?}");
+    }
+
+    /// A value in a generic, or in a call of one, that is refused with
+    /// nothing said of it is told all the same, whether or not something else
+    /// in the module is wrong.
+    #[test]
+    fn a_generic_is_never_refused_in_silence() {
+        let said = |source: &str| -> Vec<(u32, String)> {
+            let compiled = crate::compile(source, crate::Options::default());
+            compiled.diagnostics.into_iter().map(|d| (d.span.start, d.message)).collect()
+        };
+        let cases = [
+            ("where it is declared", "func twice(comptime T: type, x: T) -> T => x + x\n", "'+'"),
+            ("in a function in it", "func outer(comptime T: type, x: T) -> T {\n  func add() -> T => x + x\n  return add()\n}\n", "'+'"),
+            ("in an argument", "func same(comptime T: type, x: T) -> T => x\nfunc f() -> u32 => same(u32, true)\n", "cannot assign"),
+            (
+                "in a type that is found",
+                "func two(comptime T: type, x: T, y: T) -> T => x\nfunc f() -> u32 => two(true, 1:u32)\n",
+                "cannot infer",
+            ),
+        ];
+        for (place, source, reason) in cases {
+            let own = said(source);
+            assert!(matches!(&own[..], [(_, message)] if message.contains(reason)), "{place}: {own:?}");
+            for beside in ["", "func beside() -> u8 => -1\n"] {
+                let other = said(beside);
+                UNSAID.set(Some(reason));
+                let mut told = said(&format!("{source}{beside}"));
+                UNSAID.set(None);
+                told.retain(|(_, message)| !other.iter().any(|(_, other)| other == message));
+                assert!(matches!(&told[..], [(at, message)] if message == REFUSED && *at < source.len() as u32), "{place}: {told:?}");
+            }
+        }
     }
 
     /// Types are written into the names of instances up to a length, which
