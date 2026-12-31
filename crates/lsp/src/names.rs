@@ -43,12 +43,12 @@ impl Known {
         Some(Known { name: name.at, declared, all: names.iter().filter(|other| other.thing == name.thing).copied().collect() })
     }
 
-    fn places(&self) -> BTreeSet<u32> {
-        self.all.iter().map(|name| name.at.start).collect()
-    }
-
-    fn span(&self, at: u32) -> Span {
-        Span::new(at, at + self.name.end - self.name.start)
+    /// Where it stands: one in the quotes of an import may be written with
+    /// an escape, and be longer than the others.
+    fn places(&self) -> Vec<Span> {
+        let mut places: Vec<Span> = self.all.iter().map(|name| name.at).collect();
+        places.dedup();
+        places
     }
 
     /// Whether the name is also written where it is not known what it is: in
@@ -83,14 +83,15 @@ impl Known {
 
 pub fn definition(document: &Document, params: &Value) -> Value {
     let Some(known) = Known::at(document, params) else { return Value::Null };
-    json!({ "uri": document.uri, "range": document.text.range(known.span(known.declared)) })
+    let declared = document.names().declaration(known.declared).map_or(known.name, |declared| declared.at);
+    json!({ "uri": document.uri, "range": document.text.range(declared) })
 }
 
 pub fn references(document: &Document, params: &Value) -> Value {
     let Some(known) = Known::at(document, params).filter(|known| !known.is_unsure(document)) else { return Value::Null };
     let declared = params.pointer("/context/includeDeclaration") == Some(&json!(true));
-    let places = known.places().into_iter().filter(|&at| declared || at != known.declared);
-    places.map(|at| json!({ "uri": document.uri, "range": document.text.range(known.span(at)) })).collect()
+    let places = known.places().into_iter().filter(|at| declared || at.start != known.declared);
+    places.map(|at| json!({ "uri": document.uri, "range": document.text.range(at) })).collect()
 }
 
 /// The places of a name in the text, and which of them write it; or a loop
@@ -103,7 +104,7 @@ pub fn highlights(document: &Document, params: &Value) -> Value {
     let Some(known) = Known::at(document, params).filter(|known| !known.is_unsure(document)) else { return Value::Null };
     let written = written(document);
     let kind = |at: u32| if at == known.declared || written.contains(&at) { WRITE } else { READ };
-    known.places().into_iter().map(|at| shown(known.span(at), kind(at))).collect()
+    known.places().into_iter().map(|at| shown(at, kind(at.start))).collect()
 }
 
 /// The names that an assignment writes, by their places.
@@ -200,10 +201,9 @@ fn edits(document: &Document, known: &Known, new: &str) -> Vec<(Span, String)> {
         }
     });
     edits.extend(quoted.map(|at| (Span::new(at, at), format!(" {new}"))));
-    for at in known.places().into_iter().filter(|&at| quoted.is_none() || at != known.declared) {
-        let here: Vec<&Named> = names.iter().filter(|other| other.at.start == at).collect();
-        let ours: Vec<&Named> = known.all.iter().filter(|other| other.at.start == at).collect();
-        let at = known.span(at);
+    for at in known.places().into_iter().filter(|at| quoted.is_none() || at.start != known.declared) {
+        let here: Vec<&Named> = names.iter().filter(|other| other.at.start == at.start).collect();
+        let ours: Vec<&Named> = known.all.iter().filter(|other| other.at.start == at.start).collect();
         if here.len() == ours.len() {
             edits.push((at, new.to_string()));
             continue;

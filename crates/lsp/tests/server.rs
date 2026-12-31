@@ -562,6 +562,10 @@ fn an_import_with_no_name_of_its_own_is_named_in_its_quotes() {
     assert!(offered(&text.replacen("now()", "$now()", 1)).contains(&"now".to_string()));
     let help = asked(&text.replacen("now()", "now($)", 1), "signatureHelp", json!({})).unwrap();
     assert_eq!(help["signatures"][0]["label"], "now() -> f64");
+    // Written with an escape, it is longer there than where it is called
+    let text = "import \"env\" (\"n\\x6fw\" func() -> f64)\nfunc f() -> f64 => now$()\n";
+    assert_eq!(places(&json!([asked(text, "definition", json!({})).unwrap()])), ["0:15-0:21"]);
+    assert_eq!(renamed(text, "time").unwrap(), ["0:27-0:27 \" time\"", "1:19-1:22 \"time\""]);
 }
 
 #[test]
