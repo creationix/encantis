@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader};
 
 use encantis_core::diag::Severity;
 use encantis_core::sema::hir::Builtin;
+use encantis_core::sema::names::{is_literal, is_read};
 use encantis_core::syntax::ast::DeclKind;
 use encantis_core::syntax::lexer::{lex, Tok, P};
 use encantis_core::syntax::parse;
@@ -21,7 +22,9 @@ use crate::spec::{hash, repo_root};
 
 /// The most names of one program that are asked about.
 const PLACES: usize = 24;
-/// How many of them are asked what else could stand there.
+/// The most values that no name stands for.
+const UNNAMED: usize = 1000;
+/// How many of the names are asked what else could stand there.
 const COMPLETED: usize = 4;
 /// And the most places in the arguments of calls.
 const CALLS: usize = 8;
@@ -66,6 +69,13 @@ pub fn cases(args: &[String]) {
                 ask("rename", json!({ "newName": rng.pick(&names).span.text(text) }));
             }
         }
+        // What has a type and no name
+        let mut unnamed = unnamed(text);
+        while unnamed.len() > UNNAMED {
+            unnamed.swap_remove(rng.below(unnamed.len()));
+        }
+        let of_unnamed = unnamed.iter().map(|&at| json!({ "position": position(text, at as usize) }));
+        asks.extend(of_unnamed.map(|params| json!({ "method": "hover", "params": params })));
         // Before some of the names, and behind the dot of a member
         for token in names.iter().take(COMPLETED) {
             asks.push(json!({ "method": "completion", "params": { "position": position(text, token.span.start as usize) } }));
@@ -82,6 +92,20 @@ pub fn cases(args: &[String]) {
         asks.push(json!({ "method": "codeAction", "params": { "range": range, "context": { "diagnostics": [] } } }));
         println!("{}", json!({ "id": program.id, "uri": uri, "text": text, "asks": asks }));
     }
+}
+
+/// Where a text that parses has values that no name stands for: where a
+/// literal starts, and the last of `a[i]` and `p.*`.
+fn unnamed(text: &str) -> Vec<u32> {
+    let mut places = Vec::new();
+    if let Ok(ast) = parse(text) {
+        ast.every(&mut |part| match part {
+            Part::Expr(e) if is_literal(&e.kind) => places.push(e.span.start),
+            Part::Expr(e) if is_read(&e.kind) => places.push(e.span.end - 1),
+            _ => {}
+        });
+    }
+    places
 }
 
 /// An answer with what no client looks at taken out, the order of a list of
@@ -116,10 +140,12 @@ fn plain(answer: &Value) -> Value {
     answer
 }
 
+const LITERAL_WRITTEN: &str = "a literal or an element is shown there in another way, or not (#993, 14)";
 const BRANDS_BESIDE_LITERALS: &str = "a brand of a struct or an array beside a literal is refused there (#906)";
 
 /// Why the two answers about a text may differ, where that is known.
-fn known(text: &str, method: &str, ours: &Value, theirs: &Value) -> Option<&'static str> {
+fn known(text: &str, ask: &Value, ours: &Value, theirs: &Value) -> Option<&'static str> {
+    let method = ask["method"].as_str().unwrap_or_default();
     let Ok(ast) = parse(text) else { return Some("a text that does not parse") };
     let (mut imports, mut test, mut generic) = (false, false, false);
     ast.every(&mut |part| match part {
@@ -148,6 +174,7 @@ fn known(text: &str, method: &str, ours: &Value, theirs: &Value) -> Option<&'sta
     let places = |answer: &Value| answer.as_array().into_iter().flatten().map(|one| one["range"].to_string()).collect::<BTreeSet<_>>();
     let help = |answer: &Value| answer["signatures"][0]["label"].as_str().unwrap_or_default().to_string();
     match method {
+        "hover" if unnamed(text).iter().any(|&at| position(text, at as usize) == ask["params"]["position"]) => known_unnamed(ours, theirs),
         "hover" => known_hover(ours, theirs),
         "completion" => known_completion(ours, theirs),
         "inlayHint" => known_hints(ours, theirs),
@@ -243,6 +270,51 @@ fn known_hints(ours: &Value, theirs: &Value) -> Option<&'static str> {
     })
 }
 
+/// The same of what is shown of a value that no name stands for: `3: u8`,
+/// or a type alone.
+fn known_unnamed(ours: &Value, theirs: &Value) -> Option<&'static str> {
+    let line = |answer: &Value| answer["contents"]["value"].as_str().and_then(|said| said.lines().nth(1)).map(String::from);
+    // (behind the last colon that is in no parentheses, and with no range,
+    // address or number behind it)
+    let ty = |said: String| {
+        let mut depth = 0;
+        let colon = said.char_indices().rev().find(|(_, c)| {
+            depth += [')', ']'].contains(c) as i32 - ['(', '['].contains(c) as i32;
+            *c == ':' && depth <= 0
+        });
+        let ty = colon.map_or(said.as_str(), |(at, _)| said[at + 1..].trim()).split(" = ").next().unwrap_or_default();
+        let mut parts = ty.split('#');
+        let first = parts.next().unwrap_or_default().to_string();
+        parts.fold(first, |ty, part| ty + part.trim_start_matches(|c: char| c.is_ascii_digit()))
+    };
+    let around = ours["range"] != theirs["range"];
+    let Some(ours) = line(ours).map(ty) else {
+        return Some("the number of a def, and a part that nothing reads, has no type");
+    };
+    let Some(theirs) = line(theirs).map(ty) else { return Some(LITERAL_WRITTEN) };
+    let elements = |address: &str, array: &str| {
+        let kinds = ["*mut ", "*[!]", "*", "[]mut ", "[]", "[*]mut ", "[*]", ""];
+        let inner = |ty: &str| ty.split_once(']').map(|(_, elem)| elem.to_string());
+        let address = address.trim_start_matches('?');
+        kinds.iter().filter_map(|kind| address.strip_prefix(kind)).any(|to| to == array || Some(to.to_string()) == inner(array))
+    };
+    // (`[:[2] 1 | 2`, and what is computed from the literal)
+    let numbers = theirs.rsplit("] ").next().is_some_and(|numbers| numbers.split(" | ").all(|one| one.parse::<f64>().is_ok()));
+    let last = |ty: &str| ty.split(|c: char| !c.is_alphanumeric()).rfind(|word| !word.is_empty()).map(String::from);
+    let array = ours.starts_with('[') && theirs.contains('[') && last(&ours) == last(&theirs);
+    if ours == theirs || numbers || around || (array && !elements(&theirs, &ours)) || theirs == "i32" && ours.starts_with('[') {
+        Some(LITERAL_WRITTEN)
+    } else if elements(&theirs, &ours) {
+        Some("the literal of an array is shown as the array, and not as the address it is laid out at")
+    } else if ours.contains(char::is_uppercase)
+        || [("u8", "u16"), ("u16", "u32"), ("u32", "u64"), ("f32", "f64")].contains(&(&theirs, &ours))
+    {
+        Some("a literal is shown with the type of its place, by the name that has")
+    } else {
+        None
+    }
+}
+
 /// The same of what is shown of a word: a line of code, then notes and what
 /// a comment says.
 fn known_hover(ours: &Value, theirs: &Value) -> Option<&'static str> {
@@ -331,7 +403,7 @@ pub fn main(args: &[String]) {
                 count[1] += 1;
                 continue;
             }
-            let why = known(text("text"), method, &ours, &theirs);
+            let why = known(text("text"), ask, &ours, &theirs);
             match why {
                 Some(why) => *reasons.entry(why).or_default() += 1,
                 None => count[2] += 1,

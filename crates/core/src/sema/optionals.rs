@@ -169,6 +169,7 @@ impl<'a> Checker<'a> {
             return self.none_alone(at, span);
         }
         if self.types().present(want).is_some() {
+            self.met_at(span, want);
             return Expr { kind: ExprKind::None, ty: Ty::Is(want), span };
         }
         // (a place of a refused type has said what is wrong with it)
@@ -336,6 +337,8 @@ impl<'a> Checker<'a> {
         if other.is_error() {
             return refused;
         }
+        let optional = self.program.types.optional(other.ty());
+        self.met_at(self.ast.expr(if left.is_some() { lhs } else { rhs }).span, optional);
         let there = op == BinOp::Ne;
         if self.types().present(other.ty()).is_some() {
             self.asked_of(&other, there);

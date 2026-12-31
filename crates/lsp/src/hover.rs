@@ -3,9 +3,9 @@
 
 use encantis_core::data::lay_out;
 use encantis_core::sema::hir::{Capture, Func, FuncId};
-use encantis_core::sema::names::{Kind, Thing};
+use encantis_core::sema::names::{is_literal, Kind, Thing};
 use encantis_core::span::Span;
-use encantis_core::syntax::ast::{DeclKind, Field, FuncDecl, Name, TypeDecl, TypeFuncDecl};
+use encantis_core::syntax::ast::{DeclKind, ExprId, ExprKind, Field, FuncDecl, Name, TypeDecl, TypeFuncDecl};
 use encantis_core::syntax::lexer::lex;
 use encantis_core::syntax::walk::Part;
 use serde_json::{json, Value};
@@ -20,7 +20,8 @@ const MOST_INSTANCES: usize = 8;
 
 pub fn hover(document: &Document, params: &Value) -> Value {
     let Some(at) = document.place(params) else { return Value::Null };
-    let said = branches::goes(document, at).or_else(|| name(document, at)).or_else(|| word(document, at));
+    let what = |token| name(document, token).or_else(|| value(document, token)).or_else(|| word(document, token));
+    let said = branches::goes(document, at).or_else(|| tokens(document.source(), at).find_map(what));
     said.map_or(
         Value::Null,
         |(span, said)| json!({ "contents": { "kind": "markdown", "value": said }, "range": document.text.range(span) }),
@@ -31,9 +32,9 @@ fn code(line: &str) -> String {
     format!("```encantis\n{line}\n```")
 }
 
-fn name(document: &Document, at: u32) -> Option<(Span, String)> {
+fn name(document: &Document, token: Span) -> Option<(Span, String)> {
     let names = document.names();
-    let name = names.all.iter().find(|name| name.at.start <= at && at <= name.at.end)?;
+    let name = names.all.iter().find(|name| name.at.start <= token.start && token.end <= name.at.end)?;
     let text = name.at.text(document.source());
     let typed = |at: u32| names.type_at(at).map(|ty| document.compiled().program.types.show(ty));
     let Thing::Declared(declared) = name.thing else {
@@ -193,14 +194,51 @@ pub fn comment(document: &Document, declared: u32) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+/// The token at a place, and behind it a word, a number or a string that
+/// ends there.
+fn tokens(source: &str, at: u32) -> impl Iterator<Item = Span> + '_ {
+    let word = |token: &Span| token.text(source).ends_with(|c: char| c.is_alphanumeric() || "_\"'".contains(c));
+    let here = move |token: &Span| token.start <= at && (at < token.end || at == token.end && word(token));
+    lex(source).into_iter().map(|token| token.span).filter(here).rev()
+}
+
+/// A value that no name stands for. A literal is told at the token that it
+/// starts or ends with, a number with its type, and a string or one with
+/// parts by the type alone. What `a[i]` and `p.*` read is told at the
+/// brackets and at the `*`.
+fn value(document: &Document, token: Span) -> Option<(Span, String)> {
+    let (ast, source) = (&document.reading().ast, document.source());
+    let mut found = None;
+    ast.every(&mut |part| {
+        let Part::Expr(e) = part else { return };
+        let (starts, ends) = (e.span.start == token.start, e.span.end == token.end);
+        let opens = |of: ExprId| {
+            let before = ast.expr(of).span.end;
+            before <= token.start && token.text(source) == "[" && Span::new(before, token.start).text(source).trim().is_empty()
+        };
+        let at = match e.kind {
+            ExprKind::Index { expr, .. } | ExprKind::Range { expr, .. } if ends || opens(expr) => e.span.end - 1,
+            ExprKind::Deref(_) if ends => e.span.end - 1,
+            _ if is_literal(&e.kind) && (starts || ends) => e.span.start,
+            _ => return,
+        };
+        found = Some((e, at));
+    });
+    let (e, at) = found?;
+    let ty = document.compiled().program.types.show(document.names().type_at(at)?);
+    let said = match e.kind {
+        ExprKind::Str(_) | ExprKind::Unit | ExprKind::Tuple(_) | ExprKind::Array(_) | ExprKind::Repeat { .. } => ty,
+        ExprKind::Codepoint(number) => format!("{}: {ty} = {number}", e.span.text(source)),
+        _ => format!("{}: {ty}", e.span.text(source)),
+    };
+    Some((e.span, [Some(code(&said)), instances(document, at)].into_iter().flatten().collect::<Vec<_>>().join("\n\n")))
+}
+
 /// A word of the language.
-fn word(document: &Document, at: u32) -> Option<(Span, String)> {
-    let source = document.source();
-    // (of two that meet there, the one that starts)
-    let token = lex(source).into_iter().rfind(|token| token.span.start <= at && at <= token.span.end)?;
-    let text = token.span.text(source);
+fn word(document: &Document, token: Span) -> Option<(Span, String)> {
+    let text = token.text(document.source());
     let builtin = BUILTINS.iter().find(|(name, ..)| *name == text);
     let said = builtin.map(|(name, signature, does)| format!("{}\n\n{does}", code(&format!("builtin {name}{signature}"))));
     let said = said.or_else(|| MEANT.iter().find(|(word, _)| *word == text).map(|(_, said)| said.to_string()))?;
-    Some((token.span, said))
+    Some((token, said))
 }

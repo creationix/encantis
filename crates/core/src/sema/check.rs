@@ -2333,7 +2333,9 @@ impl<'a> Checker<'a> {
         let data_before = std::mem::replace(&mut self.data_before, at);
         // (what the value takes in is its own, not the body's that names the def)
         let around = std::mem::take(&mut self.cx.takes);
+        let met = self.all_met();
         let mut expr = self.infer(value);
+        self.def_met(self.ast.expr(value).span, met);
         let takes = std::mem::replace(&mut self.cx.takes, around);
         self.defs[id].written_bool = self.written_bool(&expr);
         self.constant = was;

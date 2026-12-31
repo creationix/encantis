@@ -3,6 +3,8 @@
 //! second part: what a name is"). The checker adds a name where it looks one
 //! up or declares it, and never reads the list.
 
+use std::collections::HashMap;
+
 use super::check::{Checker, DefState, Symbol};
 use super::consts::{written_f64, Const};
 use super::hir::{Builtin, DataId, Expr, ExprKind, LocalId, Ty};
@@ -127,9 +129,87 @@ pub(super) struct Naming {
     data: Vec<(u32, DataId)>,
     in_instances: Vec<(u32, u32, TyId)>,
     calls: Vec<(u32, u32)>,
+    /// The type a value has where it met its place, by its span and the
+    /// instance: of a literal it is the last that is its type
+    met: Vec<(Span, Option<u32>, TyId)>,
+    /// The same of the values of the defs, and where those are
+    met_in_defs: Vec<(Span, Option<u32>, TyId)>,
+    defs: Vec<Span>,
 }
 
 impl<'a> Checker<'a> {
+    /// A value has this type, and keeps it if it is given no other.
+    pub(super) fn met(&mut self, value: &Expr) {
+        if let Ty::Is(ty) = value.ty {
+            self.met_at(value.span, ty);
+        }
+    }
+
+    pub(super) fn met_at(&mut self, span: Span, ty: TyId) {
+        self.naming.met.push((span, self.instance_checked().map(|instance| instance as u32), ty));
+    }
+
+    /// A number that the program is compiled with, a length or a constant
+    /// index: the literals it is computed from are of the type it has.
+    pub(super) fn number_met(&mut self, number: &Expr, ty: TyId) {
+        number.each(&mut |e| {
+            if let Ty::Lit(_) = e.ty {
+                self.met_at(e.span, ty);
+            }
+        });
+    }
+
+    /// The value of a def has the types it has by itself, and none of what
+    /// a use of it meets.
+    pub(super) fn def_met(&mut self, value: Span, before: usize) {
+        let own = self.naming.met.split_off(before);
+        self.naming.met_in_defs.extend(own);
+        self.naming.defs.push(value);
+    }
+
+    pub(super) fn all_met(&self) -> usize {
+        self.naming.met.len()
+    }
+
+    /// The range that the members of a set agree on is known of their
+    /// numbers, and is no type that one of them is written for.
+    pub(super) fn met_in_set(&mut self, before: usize) {
+        for (.., ty) in &mut self.naming.met[before..] {
+            *ty = self.program.types.base(*ty);
+        }
+    }
+
+    /// What values that are looked at again met is taken back.
+    pub(super) fn met_again(&mut self, before: usize) {
+        self.naming.met.truncate(before);
+    }
+
+    /// The types of the literals, each by where it starts. The parentheses
+    /// around one are in the span of its value.
+    fn literals_typed(&mut self) {
+        let mut starts: HashMap<Span, u32> = HashMap::new();
+        for e in &self.ast.exprs {
+            let start = match e.kind {
+                ast::ExprKind::Paren(inner) | ast::ExprKind::Unary { op: ast::UnOp::Neg, operand: inner } => {
+                    starts.get(&self.ast.expr(inner).span).copied()
+                }
+                _ => is_literal(&e.kind).then_some(e.span.start),
+            };
+            starts.extend(start.map(|start| (e.span, start)));
+        }
+        let mut defs = std::mem::take(&mut self.naming.defs);
+        sort_by_key(&mut defs, |def| def.start);
+        let in_def = |at: u32| defs[..defs.partition_point(|def| def.start <= at)].last().is_some_and(|def| at < def.end);
+        let met = std::mem::take(&mut self.naming.met).into_iter().filter(|(span, ..)| !in_def(span.start));
+        for (span, instance, ty) in met.chain(std::mem::take(&mut self.naming.met_in_defs)) {
+            let Some(&at) = starts.get(&span).filter(|_| !self.types().literal(ty)) else { continue };
+            match instance {
+                None => self.naming.types.push((at, ty)),
+                Some(instance) => self.naming.in_instances.push((at, instance, ty)),
+            }
+        }
+    }
+
     /// A name stands here for what it is looked up as. An instance adds
     /// none: its names stand where its generic's do.
     fn name_is(&mut self, at: Span, thing: Thing, label: bool) {
@@ -170,9 +250,14 @@ impl<'a> Checker<'a> {
 
     /// What is named here is a value of this type.
     pub(super) fn name_typed(&mut self, name: &ast::Name, ty: TyId) {
+        self.typed(name.span.start, ty);
+    }
+
+    /// What stands at a place has this type.
+    pub(super) fn typed(&mut self, at: u32, ty: TyId) {
         match self.instance_checked() {
-            None => self.naming.types.push((name.span.start, ty)),
-            Some(instance) => self.instance_typed(name, instance, ty),
+            None => self.naming.types.push((at, ty)),
+            Some(instance) => self.naming.in_instances.push((at, instance as u32, ty)),
         }
     }
 
@@ -294,7 +379,8 @@ impl<'a> Checker<'a> {
             let (_, symbol, at) = self.symbols[i];
             self.symbol_typed(at, symbol);
         }
-        let Naming { mut all, declared, mut types, mut values, data, mut in_instances, mut calls } = std::mem::take(&mut self.naming);
+        self.literals_typed();
+        let Naming { mut all, declared, mut types, mut values, data, mut in_instances, mut calls, .. } = std::mem::take(&mut self.naming);
         last_of_each(&mut all, |name| (name.at.start, name.label));
         // (a literal that no type is given declares the fields it names)
         let own = all.iter().filter(|name| name.label && name.thing == Thing::Declared(name.at.start));
@@ -308,6 +394,18 @@ impl<'a> Checker<'a> {
         calls.dedup();
         Names { all, declared, types, values, data, instances: self.instance_labels(), in_instances, calls }
     }
+}
+
+/// Whether an expression is written as the value it is.
+pub fn is_literal(kind: &ast::ExprKind) -> bool {
+    use ast::ExprKind::*;
+    matches!(kind, Int { .. } | Float(_) | Str(_) | Codepoint(_) | Bool(_) | None | Unit | Tuple(_) | Array(_) | Repeat { .. })
+}
+
+/// Whether an expression reads an element, a part or what a pointer points
+/// to. Its type is found at what it ends with, `]` or `*`.
+pub fn is_read(kind: &ast::ExprKind) -> bool {
+    matches!(kind, ast::ExprKind::Index { .. } | ast::ExprKind::Range { .. } | ast::ExprKind::Deref(_))
 }
 
 /// Puts what was found in the order of its places, and keeps the last of

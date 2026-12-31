@@ -578,6 +578,55 @@ fn what_a_name_is_shown_as() {
 }
 
 #[test]
+fn what_a_value_with_no_name_is_shown_as() {
+    // A literal has the type it took of its place
+    let of = |line: &str| {
+        hover(&format!(
+            "type P = (x: u8, y: u64)\ndef many = 3\nfunc f(a: *mut [4]u16, i: u32, o: ?*u8) -> f64 {{\n  {line}\n  return 0.0\n}}\n"
+        ))
+    };
+    assert_eq!(of("let x: u8 = $3"), "3: u8");
+    assert_eq!(of("let x = $3"), "3: i32");
+    assert_eq!(of("let x: f32 = 2.0 * $1.5"), "1.5: f32");
+    assert_eq!(of("let x: i64 = -$5"), "-5: i64");
+    assert_eq!(of("let x = i + $'c'"), "'c': u32 = 99");
+    assert_eq!(of("let x = (i, $true)"), "true: bool");
+    assert_eq!(of("let x = o == $none"), "none: ?*u8");
+    assert_eq!(of("let x = a[$2]"), "2: i32");
+    assert_eq!(of("let x = [i; $2]"), "2: u32");
+    assert_eq!(of("let x: [$2]u8 = [1, 2]"), "2: u32");
+    // (the range that is known of its number is no type of its place)
+    assert_eq!(of("let x = [1:u8, $2]"), "2: u8");
+    assert_eq!(of("let x: u8#9 = $2"), "2: u8#9");
+    // One with parts, and a string, is its type alone, at both its ends
+    assert_eq!(of("let x: P = $(1, 2)"), "P");
+    assert_eq!(of("let x: P = (1, 2$)"), "P");
+    assert_eq!(of("let x = $[1:u8, 2]"), "[2]u8");
+    assert_eq!(of("let x: []u16 = &$[1, 2]"), "[2]u16");
+    assert_eq!(of("let x = $\"ab\""), "*[2]u8");
+    assert_eq!(of("let x: []u8 = $\"ab\""), "[]u8");
+    // What is read of memory, at the brackets and at the `*`
+    assert_eq!(of("let x = a$[0]"), "a[0]: u16");
+    assert_eq!(of("let x = a[i$] ?? 0"), "a[i]: u16");
+    assert_eq!(of("if let x = &a[i$] { x.* = 0 }"), "a[i]: u16");
+    assert_eq!(of("a[0$] = 1"), "a[0]: u16");
+    assert_eq!(of("let x = a[1..3$]"), "a[1..3]: []mut u16");
+    assert_eq!(of("let x = a.$*"), "a.*: [4]u16");
+    // What starts at a place goes before the word that ends there
+    assert_eq!(of("let x = a[$i] ?? 0"), "input i: u32");
+    assert_eq!(of("let x = f(a, i$, o)"), "input i: u32");
+    assert_eq!(of("let x = f(a, 1$, o)"), "1: u32");
+    assert_eq!(of("let x = $f(a, 1, o)").split(' ').next(), Some("func"));
+    // The number of a def is of no type, and neither is one that nothing reads
+    assert_eq!(hover("def many = $3\nfunc f() -> u8 => many\n"), "");
+    assert_eq!(hover("def many = $3:u8\nfunc f() -> u32 => many\n"), "3: u8");
+    // In a generic it is of the type parameter, and of another type in each
+    // instance
+    let text = "func one(comptime T: int, x: T) -> T => x + $1\nfunc f(x: u8) -> u64 { return one(x, 1) as u64 }\n";
+    assert_eq!(hover(&text.replace("one(x, 1)", "one(x)")), "1: T / - in `one(T = u8)`: `u8`");
+}
+
+#[test]
 fn the_signature_of_the_call_that_is_written() {
     let help = |text: &str| {
         let said = asked(text, "signatureHelp", json!({})).unwrap();

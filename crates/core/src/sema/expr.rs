@@ -194,6 +194,7 @@ impl<'a> Checker<'a> {
     /// The empty slice: no elements, at the first address its elements
     /// could be at.
     pub fn empty_slice(&mut self, want: TyId, span: Span) -> Expr {
+        self.met_at(span, want);
         let TyKind::Slice { mutable, of } = *self.types().held(want) else { return Expr::error(span) };
         let many = self.program.types.many(mutable, of);
         let align = self.types().align(of).max(1);
@@ -294,7 +295,17 @@ impl<'a> Checker<'a> {
     }
 
     /// Rule 3: a value meets the type of the place it is given to.
-    pub fn coerce(&mut self, mut value: Expr, want: TyId, prefix: &str) -> Expr {
+    pub fn coerce(&mut self, value: Expr, want: TyId, prefix: &str) -> Expr {
+        // (a number that has a type is widened, and its literal keeps it)
+        let number = matches!(value.ty, Ty::Is(ty) if self.types().is_number(ty));
+        let value = self.meets(value, want, prefix);
+        if !number {
+            self.met(&value);
+        }
+        value
+    }
+
+    fn meets(&mut self, mut value: Expr, want: TyId, prefix: &str) -> Expr {
         if value.is_error() || want == TyId::ERROR || matches!(value.kind, ExprKind::AtFloat) {
             return Expr::error(value.span);
         }
@@ -916,6 +927,7 @@ impl<'a> Checker<'a> {
             ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored | ExprKind::Promised { .. } => true,
         };
         value.ty = is(ty);
+        self.met(value);
         if !ok {
             return false;
         }
@@ -996,6 +1008,7 @@ impl<'a> Checker<'a> {
                 let around = (std::mem::replace(&mut self.taking, taken), std::mem::replace(&mut self.no_place, true));
                 let followed = self.follow(value, to, "");
                 (self.taking, self.no_place) = around;
+                self.met_at(span, to);
                 return match followed {
                     // (one with a part that is refused has its type)
                     Ok(value) if value.is_error() => Expr { ty: is(to), ..value },

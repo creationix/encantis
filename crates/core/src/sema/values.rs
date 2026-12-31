@@ -689,7 +689,10 @@ impl<'a> Checker<'a> {
                 return TyId::ERROR;
             }
             Some(Const::Int(n)) => match n.to_u32() {
-                Some(n) => n,
+                Some(n) => {
+                    self.number_met(&value, TyId::U32);
+                    n
+                }
                 None => {
                     self.error(span.start, format!("array length {n} is too large: an array has at most 4294967295 elements"));
                     return TyId::ERROR;
@@ -1349,6 +1352,7 @@ impl<'a> Checker<'a> {
             self.error(at, format!("array length {n} is too large: an array has at most 4294967295 elements"));
             return None;
         };
+        self.number_met(&counted, TyId::U32);
         // (a function's count writes the value out as many times)
         self.notes.body.repeat_times.insert(count, n);
         Some(n)
@@ -1702,7 +1706,10 @@ impl<'a> Checker<'a> {
         let shown = self.show(self.types().bare(of));
         match Self::number_of(&value) {
             Some(Const::Int(n)) => match n.to_u32() {
-                Some(i) if Count::from(i).below(len).may() => Ok(i as usize),
+                Some(i) if Count::from(i).below(len).may() => {
+                    self.number_met(&value, TyId::I32);
+                    Ok(i as usize)
+                }
                 _ => {
                     self.error(at, format!("index {n} out of bounds for {shown}"));
                     Err(true)
@@ -2558,7 +2565,10 @@ impl<'a> Checker<'a> {
     pub(super) fn elements_agree(&mut self, parts: &mut [Expr], elem: TyId) -> bool {
         let mut written: Vec<Expr> = parts.iter().map(|part| self.as_written(part)).collect();
         let mut members: Vec<&mut Expr> = written.iter_mut().collect();
-        if self.agree(&mut members, Set::Elements, Some(elem)).is_none() {
+        let met = self.all_met();
+        let agreed = self.agree(&mut members, Set::Elements, Some(elem));
+        self.met_again(met);
+        if agreed.is_none() {
             return false;
         }
         parts.iter_mut().zip(&written).for_each(|(part, agreed)| self.as_agreed(part, agreed));
@@ -2573,6 +2583,7 @@ impl<'a> Checker<'a> {
         match (&mut value.kind, &agreed.kind) {
             (ExprKind::Const(Const::Float(number)), ExprKind::Const(Const::Float(_))) if own == TyId::F32 => {
                 *number = super::consts::Float::exact(super::consts::widen_f32(number.to_f32()));
+                self.met_at(value.span, own);
             }
             // (one with no type of its own agreed on one: it is chosen in
             // that, and widened)
@@ -2716,6 +2727,7 @@ impl<'a> Checker<'a> {
                 };
                 match self.follow(*of, to, prefix) {
                     Ok(of) => {
+                        self.met(&of);
                         let refused = of.is_error();
                         done(ExprKind::Part { of: Box::new(of), index }, refused)
                     }
@@ -3321,6 +3333,13 @@ impl<'a> Checker<'a> {
     /// Rule 2 for a set: its members agree on a type, part by part, and
     /// each meets it. None where they do not, which is said here.
     pub fn agree(&mut self, members: &mut [&mut Expr], set: Set, layout: Option<TyId>) -> Option<Ty> {
+        let met = self.all_met();
+        let agreed = self.agree_first(members, set, layout);
+        self.met_in_set(met);
+        agreed
+    }
+
+    fn agree_first(&mut self, members: &mut [&mut Expr], set: Set, layout: Option<TyId>) -> Option<Ty> {
         if !self.alone_first || layout.is_none() {
             return self.agree_under(members, set, layout);
         }
@@ -3749,6 +3768,7 @@ impl<'a> Checker<'a> {
                     self.refused_target = Some(elem);
                     return None;
                 };
+                self.typed(expr.span.end - 1, elem);
                 self.part_target(target, ty, index)
             }
             _ => {

@@ -950,6 +950,7 @@ impl<'a> Checker<'a> {
         self.laying -= 1;
         // (a function's count asks what each literal was given as)
         self.saw(e, &value);
+        self.met(&value);
         let inner = self.ungrouped(e);
         if inner != e {
             self.saw(inner, &value);
@@ -1423,6 +1424,8 @@ impl<'a> Checker<'a> {
             TyKind::Int { bits: 8, .. } => {
                 let over = |bound: u64| bytes.iter().position(|&byte| byte as u64 >= bound);
                 let Some(i) = self.types().bound(elem).and_then(Count::known).and_then(over) else {
+                    let row = self.program.types.array(bytes.len() as u32, elem);
+                    self.met_at(span, row);
                     return Some(bytes.iter().map(|&byte| self.byte_value(byte, elem, span)).collect());
                 };
                 self.error(span.start, format!("byte {i} value 0x{:x} exceeds {shown} range", bytes[i]));
@@ -3602,7 +3605,9 @@ impl<'a> Checker<'a> {
             let datum = &mut self.program.data[data.0 as usize];
             datum.name = Some(d.name.text.clone());
             datum.own |= mutable;
-            self.datas[id] = DataState::Done(named.unwrap_or(ty), data);
+            let ty = named.unwrap_or(ty);
+            self.met_at(ast.expr(literal).span, ty);
+            self.datas[id] = DataState::Done(ty, data);
             self.place_data(id, place, &d.name.text, TyId::U8);
             return;
         }
@@ -5140,6 +5145,7 @@ impl<'a> Checker<'a> {
             self.laid_ranged = (plain != ty).then_some(ty);
             value.ty = is(plain);
         }
+        self.met(&value);
         value
     }
 

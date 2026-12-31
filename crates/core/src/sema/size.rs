@@ -23,6 +23,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::check::Checker;
 use super::hir::{self, Expr, ExprKind, Stmt, Ty};
+use super::names::{is_literal, is_read};
 use super::types::{TyId, TyKind};
 use super::values::MAX_REGISTERS;
 use crate::order::sort_by_key;
@@ -124,6 +125,19 @@ struct Counter<'c, 'a> {
 impl<'a> Checker<'a> {
     /// Records what an expression was inferred to be.
     pub(super) fn saw(&mut self, id: ExprId, value: &Expr) {
+        let e = self.ast.expr(id);
+        match value.ty {
+            Ty::Is(ty) if is_literal(&e.kind) => self.met_at(value.span, self.types().base(ty)),
+            Ty::Is(ty) if is_read(&e.kind) => {
+                // (an element that `&` tests is there as its address)
+                let read = match (&value.kind, self.types().held(ty)) {
+                    (hir::ExprKind::Element { loads: false, .. }, &TyKind::Pointer { to, .. }) => to,
+                    _ => ty,
+                };
+                self.typed(e.span.end - 1, read);
+            }
+            _ => {}
+        }
         self.saw_type(id, &value.ty)
     }
 
