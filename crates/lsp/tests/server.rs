@@ -760,3 +760,11 @@ fn what_can_be_written_where_a_name_starts() {
     assert!(of("// $").is_empty() && of("let s = \"a $ b\"").is_empty());
     assert!(!of("$").contains(&"match".to_string()));
 }
+    // A function in the function is one of them, and one that a variable or a
+    // parameter hides is none
+    let text = "func twice(n: u32) -> u32 => n * 2\nfunc half(n: u32) -> u32 => n / 2\nfunc f(comptime inc: (u32) -> u32, n: u32, half: u32) -> u32 {\n  func add(m: u32) -> u32 => m + n\n  let twice = n.$add() + n.inc()\n  return n.$\n}\n";
+    assert_eq!(offered(&text.replacen("n.$\n", "n\n", 1)), ["add", "f", "inc", "twice"]);
+    assert_eq!(offered(&text.replacen("$add", "add", 1)), ["add", "f", "inc"]);
+    // A named result is a variable of a body that is a block
+    assert!(offered("func f() -> (answer: u32) { $ }\n").contains(&"answer".to_string()));
+    assert!(!offered("func f() -> (answer: u32) => $\n").contains(&"answer".to_string()));

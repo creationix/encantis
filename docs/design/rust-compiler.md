@@ -824,7 +824,7 @@ A name is added where the checker looks one up. The checker never reads the list
 - **The literal of an array is shown as the array**, `[3]u32`, and not as the address it is laid out at. A literal is shown with the type of its place by the name that has: `0: RopeId`.
 - **A comment behind the code of the line above** belongs to that line and not to the declaration under it.
 - **The parentheses of `func f(` are no call** of `f`, so there is no signature help in them.
-- **A name is offered where it is seen**: the variables of a test in that test, a function in a function in that one alone, and no variable in its own value.
+- **A name is offered where it is seen**: the variables of a test in that test, a function in a function in that one alone, and no variable in its own value. So it is after a dot, where a function in a function is offered and one that a variable hides is not.
 
 What is refused:
 

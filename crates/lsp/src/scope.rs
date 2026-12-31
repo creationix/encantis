@@ -149,8 +149,9 @@ impl<'a> Scopes<'a> {
                             let within = if param.comptime { signature.to(body) } else { body };
                             param.name().into_iter().for_each(|name| self.add(name, Kind::Param, within));
                         }
-                        // (the names of its results are variables of it)
-                        if let Some(TypeKind::Composite(results)) = func.sig.result.map(|result| &ast.ty(result).kind) {
+                        // (the names of its results are variables of a block)
+                        let results = func.sig.result.filter(|_| matches!(func.body, Body::Block(_)));
+                        if let Some(TypeKind::Composite(results)) = results.map(|result| &ast.ty(result).kind) {
                             let names = results.iter().filter_map(|field| field.name.as_ref());
                             names.for_each(|name| self.typed(name, Kind::Variable, body, true));
                         }

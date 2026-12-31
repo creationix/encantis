@@ -3,9 +3,10 @@
 //! it first, as `x.f(a)` is `f(x, a)` (reference 4.9). Each is tried, so
 //! what is offered is what the check takes.
 
-use super::check::{Checker, Symbol};
+use super::check::{Checker, Named, Symbol};
 use super::hir::{Expr, Ty};
 use super::types::{TyId, TyKind};
+use crate::order::sort;
 use crate::syntax::ast::{self, ExprId};
 use crate::syntax::parser::PRIMITIVES;
 
@@ -64,8 +65,7 @@ impl Checker<'_> {
                 }
             }
         }
-        for i in 0..self.symbols.len() {
-            let (called, symbol, at) = self.symbols[i].clone();
+        for (called, symbol, at) in self.called_here() {
             let taken = match symbol {
                 Symbol::Func(id) => self.funcs[id.0 as usize].params.first().copied(),
                 Symbol::Generic(g) => self.method_type(g, ty),
@@ -78,6 +78,27 @@ impl Checker<'_> {
             }
         }
         self.offered = Some(offered);
+    }
+
+    /// The names that are seen here, the innermost of each, and where they are
+    /// declared: a variable or a function in a function hides the module's.
+    fn called_here(&self) -> Vec<(String, Symbol, u32)> {
+        let scopes = self.scopes.iter().chain(self.outer.iter().flat_map(|outer| &outer.scopes));
+        let nested = scopes.flat_map(|scope| &scope.funcs).map(|func| func.name.as_str());
+        let mut names: Vec<&str> =
+            self.symbols.iter().map(|(name, ..)| name.as_str()).chain(self.given_functions()).chain(nested).collect();
+        sort(&mut names);
+        names.dedup();
+        let seen = |name: &str| match self.scoped(name) {
+            Some((Named::Func(id), _, at)) => Some((Symbol::Func(id?), at)),
+            Some((Named::Own(symbol), _, at)) => Some((symbol, at)),
+            Some((Named::Local { .. }, ..)) => None,
+            None => {
+                let at = self.given_at(name).or_else(|| self.by_name.get(name).map(|&i| self.symbols[i].2))?;
+                Some((self.visible_symbol(name)?, at))
+            }
+        };
+        names.into_iter().filter_map(|name| seen(name).map(|(symbol, at)| (name.to_string(), symbol, at))).collect()
     }
 
     /// The type of what `check` gives, where it refuses nothing.
