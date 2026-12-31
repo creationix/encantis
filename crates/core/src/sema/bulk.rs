@@ -19,6 +19,7 @@ use num_traits::Zero;
 
 use super::check::{Checker, Named, Stored};
 use super::consts::{Const, LitSet};
+use super::count::Count;
 use super::hints::{Fact, Shown};
 use super::hir::{Bulk, Expr, ExprKind, Stmt, Test, Tests, Ty};
 use super::sums::Side;
@@ -52,7 +53,7 @@ enum Role {
     /// The value of each element
     Fill,
     /// An array held in registers, or part of a value in memory
-    Array(u32),
+    Array(Count),
     /// The address of the elements to copy, each of the type
     Copy(TyId),
 }
@@ -127,8 +128,8 @@ impl<'a> Checker<'a> {
             if value.is_error() {
                 // (what is wrong with an element is one mistake, and how
                 // many there are another)
-                if let Some(n) = laid {
-                    self.lengths_tested(&ranged, count.as_ref(), Some(u64::from(n)), None, span);
+                if laid.is_some() {
+                    self.lengths_tested(&ranged, count.as_ref(), laid, None, span);
                 }
                 return;
             }
@@ -138,7 +139,7 @@ impl<'a> Checker<'a> {
         // (the count of a range of a slice or an array is one of what lies
         // in memory, and so is that of what is copied, but for a range of a
         // many-pointer, which is as long as it says)
-        let held = |copied: Option<bool>| width <= 1 || !ranged.many || copied == Some(false) || few;
+        let held = |copied: Option<bool>| width.at_most(1u64).may() || !ranged.many || copied == Some(false) || few;
         let (value_of, copies) = match role {
             Role::Scalar | Role::Fill => {
                 if matches!(role, Role::Scalar) && self.scalar_refused(target, value, &value_of, cell) {
@@ -151,7 +152,7 @@ impl<'a> Checker<'a> {
             Role::Array(n) => {
                 let want = self.program.types.array(n, cell);
                 let value_of = self.given_to(value, value_of, want, "");
-                let Some(lengths) = self.lengths_tested(&ranged, count.as_ref(), Some(u64::from(n)), None, span) else { return };
+                let Some(lengths) = self.lengths_tested(&ranged, count.as_ref(), Some(n), None, span) else { return };
                 if value_of.is_error() {
                     return;
                 }
@@ -182,12 +183,12 @@ impl<'a> Checker<'a> {
                         if self.too_many(from.known, cell, at) {
                             return;
                         }
-                        from.known
+                        from.known.map(Count::Known)
                     }
                     None => match *self.types().kind(value_of.ty()) {
                         TyKind::Slice { .. } => None,
                         _ => match self.types().pointed_len(value_of.ty()) {
-                            Some(n) => Some(u64::from(n)),
+                            Some(n) => Some(n),
                             None => {
                                 let shown = self.show(value_of.ty());
                                 let text = self.expr_text(value, 0).unwrap_or_else(|| "p".to_string());
@@ -254,7 +255,9 @@ impl<'a> Checker<'a> {
     /// A range of a constant length is no more bytes than 32 bits count.
     fn too_many(&mut self, known: Option<u64>, cell: TyId, at: Span) -> bool {
         let Some(n) = known else { return false };
-        let bytes = u128::from(n) * u128::from(self.types().size(cell));
+        // (as many of elements whose size is not known may be few enough)
+        let Some(each) = self.types().size(cell).known() else { return false };
+        let bytes = u128::from(n) * u128::from(each);
         if bytes <= u128::from(MOST_BYTES) {
             return false;
         }
@@ -268,10 +271,8 @@ impl<'a> Checker<'a> {
     /// a slice of elements as wide has, or their number is known to be at
     /// most that many, or the end of the range is, which its start is not
     /// past.
-    fn is_few(&mut self, range: &Ranged, count: Option<&Side>, width: u64) -> bool {
-        if width <= 1 {
-            return true;
-        }
+    fn is_few(&mut self, range: &Ranged, count: Option<&Side>, width: Count) -> bool {
+        let Some(width) = width.known().filter(|&width| width > 1) else { return true };
         let limit = Side::of_number(MOST_BYTES / width);
         if let Some(count) = count {
             let length = |id| self.state.as_ref().map_or(0, |state| state.facts.length_of(id));
@@ -285,15 +286,22 @@ impl<'a> Checker<'a> {
     /// Whether the two lengths of a copy are compared where it runs: not
     /// where both are known, nor where they are one sum, whatever that
     /// comes to. None where they are known to differ, which is said.
-    fn lengths_tested(&mut self, to: &Ranged, count: Option<&Side>, known: Option<u64>, of_source: Option<Side>, at: Span) -> Option<bool> {
+    fn lengths_tested(
+        &mut self,
+        to: &Ranged,
+        count: Option<&Side>,
+        known: Option<Count>,
+        of_source: Option<Side>,
+        at: Span,
+    ) -> Option<bool> {
         if let (Some(n), Some(m)) = (to.known, known) {
-            if n != m {
+            if m.is(n).no() {
                 self.error(at.start, format!("cannot copy {m} elements into a range of {n}"));
                 return None;
             }
             return Some(false);
         }
-        let of_source = of_source.or_else(|| known.map(Side::of_number));
+        let of_source = of_source.or_else(|| known.map(|len| self.side_of_len(len)));
         let (Some(count), Some(of_source)) = (count, of_source) else { return Some(true) };
         if count.sum == of_source.sum {
             return Some(false);
@@ -305,13 +313,14 @@ impl<'a> Checker<'a> {
 
     /// A fill or a copy that ran had a count of so many elements at most
     /// that their bytes are a number of 32 bits, as that was known or
-    /// tested.
-    fn count_filled(&mut self, count: Option<Side>, width: u64, target: Span) {
-        let (Some(Side { number: None, id: Some(id), .. }), true) = (count, width > 1) else { return };
+    /// tested. Where the size of an element is not known nothing is said of
+    /// it: a type parameter may be of one byte.
+    fn count_filled(&mut self, count: Option<Side>, width: Count, target: Span) {
+        let (Some(Side { number: None, id: Some(id), .. }), Some(width @ 2..)) = (count, width.known()) else { return };
         let Some(state) = &mut self.state else { return };
-        state.facts.filled(id, MOST_BYTES / width);
+        state.facts.filled(id, Count::Known(MOST_BYTES / width));
         self.hints.since = self.made.get();
-        self.hints.said(Fact::Filled(id), 0, Shown::of(target), Shown::of(target));
+        self.hints.said(Fact::Filled(id), Count::Known(0), Shown::of(target), Shown::of(target));
     }
 
     /// What a value is to a range of elements of a type, by its own type,
@@ -368,7 +377,7 @@ impl<'a> Checker<'a> {
     pub(super) fn is_element(&self, have: TyId, cell: TyId) -> bool {
         let types = self.types();
         match (types.written(have), types.kind(cell)) {
-            (TyKind::Array { len: a, elem: from }, TyKind::Array { len: b, elem: to }) => a == b && self.is_element(*from, *to),
+            (TyKind::Array { len: a, elem: from }, TyKind::Array { len: b, elem: to }) => a.is(*b).may() && self.is_element(*from, *to),
             (TyKind::Lit(set), _) if types.is_number(cell) => {
                 let probe = Expr { kind: ExprKind::Error, ty: Ty::Lit(set.clone()), span: Span::new(0, 0) };
                 self.literal_problem(&probe, set, cell, super::expr::Taken::Nothing).is_none()
@@ -386,7 +395,7 @@ impl<'a> Checker<'a> {
     /// the type. A literal whose form says which it is takes its type from
     /// the element where it is read; any other value is read as it is by
     /// itself. With how many elements a literal has that is refused.
-    fn assigned_to_elements(&mut self, value: ExprId, cell: TyId) -> (Role, Expr, Option<u32>) {
+    fn assigned_to_elements(&mut self, value: ExprId, cell: TyId) -> (Role, Expr, Option<Count>) {
         let ast = self.ast;
         match &ast.expr(self.ungrouped(value)).kind {
             // (a none takes its type from the element)
@@ -394,7 +403,7 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. } if !self.types().is_array(cell) => {
                 if let Some(n) = self.elements_written(value) {
                     let want = self.program.types.array(n, cell);
-                    return (Role::Array(n), self.check_to(value, want, ""), Some(n));
+                    return (Role::Array(n.into()), self.check_to(value, want, ""), Some(n.into()));
                 }
             }
             _ => {}

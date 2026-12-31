@@ -21,6 +21,7 @@ use num_traits::{One, Signed, ToPrimitive};
 use super::applied::{no_constructor, Lead};
 use super::check::{Checker, Symbol, TypeSource, TypeState};
 use super::consts::{Const, LitSet};
+use super::count::Count;
 use super::expr::{edit_distance, Taken};
 use super::hir::{Block, Conversion, DataId, Expr, ExprKind, Place, Stmt, Taker, Target, Ty};
 use super::memory::Open;
@@ -79,6 +80,15 @@ pub enum GivenValue<'a> {
     Written(Option<ExprId>, Option<&'a ast::Name>),
     /// A part of a literal, inferred already
     Part(Box<Expr>),
+}
+
+/// Whether two addresses are of different lengths, as far as is known, or
+/// only one of them has one.
+fn other_len(a: Option<Count>, b: Option<Count>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.is(b).no(),
+        (a, b) => a.is_some() != b.is_some(),
+    }
 }
 
 fn is(ty: TyId) -> Ty {
@@ -225,7 +235,7 @@ impl<'a> Checker<'a> {
                 let parts: Option<Vec<String>> = fields.iter().map(|f| self.empty_text(f.ty)).collect();
                 format!("({})", parts?.join(", "))
             }
-            TyKind::Array { len: 0, .. } => "[]".to_string(),
+            TyKind::Array { len, .. } if len.any().no() => "[]".to_string(),
             TyKind::Array { len, elem } => format!("[{}; {len}]", self.empty_text(*elem)?),
             // (a unit variant where there is one, else the first variant
             // that can be written without an address)
@@ -251,7 +261,7 @@ impl<'a> Checker<'a> {
         match self.types().written(ty) {
             TyKind::Tuple(fields) => fields.iter().any(|f| self.empty_array_in(f.ty)),
             TyKind::Array { len, elem } => {
-                (*len == 0 && matches!(self.types().written(*elem), TyKind::Lit(LitSet::Ints(values)) if values.is_empty()))
+                (len.any().no() && matches!(self.types().written(*elem), TyKind::Lit(LitSet::Ints(values)) if values.is_empty()))
                     || self.empty_array_in(*elem)
             }
             _ => false,
@@ -599,13 +609,13 @@ impl<'a> Checker<'a> {
             );
             return TyId::ERROR;
         }
-        let of = match bound.map(u32::try_from) {
+        let of = match bound {
             None => self.program.types.slice(mutable, elem),
-            Some(Ok(bound)) => {
+            Some(bound) if bound.at_most(u32::MAX).may() => {
                 let array = self.program.types.array(bound, elem);
                 self.sized(array, span)
             }
-            Some(Err(_)) => TyId::ERROR,
+            Some(_) => TyId::ERROR,
         };
         if of == TyId::ERROR {
             return TyId::ERROR;
@@ -802,7 +812,7 @@ impl<'a> Checker<'a> {
             return ty;
         }
         let bytes = self.types().size(ty);
-        if bytes <= u32::MAX as u64 {
+        if bytes.at_most(u32::MAX).may() {
             return ty;
         }
         let shown = self.show(ty);
@@ -1365,11 +1375,10 @@ impl<'a> Checker<'a> {
             self.error(span.start, format!("cannot take sizeof of {}: {why} has no run-time value yet", self.show(ty)));
             return Expr::error(span);
         }
-        if self.look.is_some() && self.types().sizeless(ty) {
-            return self.size_of_param(span);
+        match self.types().size(ty) {
+            Count::Known(size) => Expr { kind: ExprKind::Size(size as u32), ty: is(TyId::U32), span },
+            Count::Open => self.unknown_number(span),
         }
-        let size = self.types().size(ty);
-        Expr { kind: ExprKind::Size(size as u32), ty: is(TyId::U32), span }
     }
 
     /// The field of a name, of a struct or of a slice: `ptr` and `len`.
@@ -1578,7 +1587,8 @@ impl<'a> Checker<'a> {
     /// of one, is not read for it, and neither is a place in memory, whose
     /// address is computed for what that does; anything else is computed
     /// first (reference 2.4).
-    fn length(&mut self, value: Expr, len: u32, span: Span) -> Expr {
+    fn length(&mut self, value: Expr, len: Count, span: Span) -> Expr {
+        let Some(len) = len.known().map(|len| len as u32) else { return self.unknown_number(span) };
         // Of a place it is a constant wherever one is asked for; of a
         // global and of a part, in registers or in memory, it is written
         // out as it stands where none is (the bytes of the TypeScript
@@ -1686,7 +1696,7 @@ impl<'a> Checker<'a> {
         let shown = self.show(self.types().bare(of));
         match Self::number_of(&value) {
             Some(Const::Int(n)) => match n.to_u32() {
-                Some(i) if i < len => Ok(i as usize),
+                Some(i) if Count::from(i).below(len).may() => Ok(i as usize),
                 _ => {
                     self.error(at, format!("index {n} out of bounds for {shown}"));
                     Err(true)
@@ -2172,7 +2182,7 @@ impl<'a> Checker<'a> {
                         pairs.push((f.ty, t.ty));
                     }
                 }
-                (TyKind::Array { len: a, elem: from }, TyKind::Array { len: b, elem: to }) if a == b => pairs.push((*from, *to)),
+                (TyKind::Array { len: a, elem: from }, TyKind::Array { len: b, elem: to }) if a.is(*b).may() => pairs.push((*from, *to)),
                 _ => return false,
             }
         }
@@ -2210,7 +2220,7 @@ impl<'a> Checker<'a> {
                         pairs.push((f.ty, t.ty));
                     }
                 }
-                (TyKind::Array { len: a, elem: from }, TyKind::Array { len: b, elem: to }) if a == b => pairs.push((*from, *to)),
+                (TyKind::Array { len: a, elem: from }, TyKind::Array { len: b, elem: to }) if a.is(*b).may() => pairs.push((*from, *to)),
                 (TyKind::Tuple(_) | TyKind::Array { .. }, _) | (_, TyKind::Tuple(_) | TyKind::Array { .. }) => return false,
                 // (a pointer to an array is a slice of its length)
                 (TyKind::Pointer { mutable: writes, to }, TyKind::Slice { mutable, of }) => match self.types().kind(*to) {
@@ -2243,7 +2253,7 @@ impl<'a> Checker<'a> {
         let branded = other && !self.brand_takes(&value, have, want);
         // Whether the two have the same parts, met one by one
         let by_parts = match (self.types().kind(have), self.types().kind(want)) {
-            (TyKind::Array { len: a, .. }, TyKind::Array { len: b, .. }) => a == b,
+            (TyKind::Array { len: a, .. }, TyKind::Array { len: b, .. }) => a.is(*b).may(),
             (TyKind::Tuple(from), TyKind::Tuple(to)) => from.len() == to.len() || self.named_literal(&value),
             _ => false,
         };
@@ -2791,7 +2801,7 @@ impl<'a> Checker<'a> {
                 }
                 true
             }
-            (TyKind::Array { len: a, elem: from }, TyKind::Array { len: b, elem: to }) if a == b => {
+            (TyKind::Array { len: a, elem: from }, TyKind::Array { len: b, elem: to }) if a.is(b).may() => {
                 let mut elements = Vec::new();
                 for site in sites {
                     Self::element_sites(Some(site), &mut elements);
@@ -2999,7 +3009,7 @@ impl<'a> Checker<'a> {
         // lengths among the parts of a literal. Any other addresses agree on
         // the type of one of them, which the others convert to
         if members.iter().all(|&(ty, _)| types.takes_pointer(ty)) {
-            let rows: Option<Vec<(bool, TyId, u32)>> = members
+            let rows: Option<Vec<(bool, TyId, Count)>> = members
                 .iter()
                 .map(|&(ty, _)| match *types.held(ty) {
                     TyKind::Pointer { mutable, to } => match *types.kind(to) {
@@ -3009,7 +3019,7 @@ impl<'a> Checker<'a> {
                     _ => None,
                 })
                 .collect();
-            if let Some(rows) = rows.filter(|rows| set != Set::Branches && rows.iter().any(|row| row.2 != rows[0].2)) {
+            if let Some(rows) = rows.filter(|rows| set != Set::Branches && rows.iter().any(|row| row.2.is(rows[0].2).no())) {
                 let elem = rows[0].1;
                 if rows.iter().all(|&(_, other, _)| types.same(other, elem)) {
                     let mutable = rows.iter().all(|&(mutable, ..)| mutable);
@@ -3022,7 +3032,7 @@ impl<'a> Checker<'a> {
             return members.iter().map(|&(ty, _)| ty).find(|&ty| all(ty)).ok_or(());
         }
         // Arrays of one length agree element by element
-        let rows: Option<Vec<(u32, TyId)>> = members
+        let rows: Option<Vec<(Count, TyId)>> = members
             .iter()
             .map(|&(ty, _)| match *types.kind(ty) {
                 TyKind::Array { len, elem } => Some((len, elem)),
@@ -3030,7 +3040,7 @@ impl<'a> Checker<'a> {
             })
             .collect();
         if let Some(rows) = rows {
-            if rows.iter().any(|&(len, _)| len != rows[0].0) {
+            if rows.iter().any(|&(len, _)| len.is(rows[0].0).no()) {
                 return Err(());
             }
             let mut column: Vec<Member> = Vec::new();
@@ -3091,12 +3101,12 @@ impl<'a> Checker<'a> {
         let types = self.types();
         let is_slice = |ty: TyId| types.is_slice(types.there(ty));
         let exists: Vec<Member> = members.iter().zip(open).filter(|(_, open)| open.is_none()).map(|(&member, _)| member).collect();
-        let rows: Option<Vec<(TyId, Option<u32>)>> = members.iter().map(|&(ty, _)| self.row_of(ty)).collect();
+        let rows: Option<Vec<(TyId, Option<Count>)>> = members.iter().map(|&(ty, _)| self.row_of(ty)).collect();
         if let Some(rows) = rows {
             let sliced = members.iter().any(|&(ty, _)| is_slice(ty));
             let plain = exists.iter().all(|&(ty, _)| types.present(ty).is_none());
             let beside = exists.is_empty() || (plain && exists.iter().any(|&(ty, _)| !is_slice(ty)));
-            let apart = if sliced { beside } else { set != Set::Branches && rows.iter().any(|row| row.1 != rows[0].1) };
+            let apart = if sliced { beside } else { set != Set::Branches && rows.iter().any(|row| other_len(row.1, rows[0].1)) };
             if apart {
                 let fixed: Vec<TyId> = rows.iter().zip(open).filter(|(_, open)| open.is_none()).map(|(row, _)| row.0).collect();
                 let elem = match fixed.first() {
@@ -3452,7 +3462,7 @@ impl<'a> Checker<'a> {
                         self.branches_differ(at, &types, shown);
                     }
                     Set::Elements | Set::Part => {
-                        let lengths: Option<Vec<u32>> = types
+                        let lengths: Option<Vec<Count>> = types
                             .iter()
                             .map(|&ty| match self.types().kind(ty) {
                                 TyKind::Array { len, .. } => Some(*len),
@@ -3460,7 +3470,8 @@ impl<'a> Checker<'a> {
                             })
                             .collect();
                         let tuples = types.iter().all(|&ty| self.types().fields(ty).is_some());
-                        match lengths.as_ref().and_then(|lengths| lengths.iter().position(|&n| n != lengths[0]).map(|i| (i, lengths))) {
+                        match lengths.as_ref().and_then(|lengths| lengths.iter().position(|&n| n.is(lengths[0]).no()).map(|i| (i, lengths)))
+                        {
                             Some((i, lengths)) => {
                                 // (what they are as the elements of a data)
                                 let elem = match self.types().kind(types[0]) {

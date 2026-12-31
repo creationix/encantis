@@ -40,6 +40,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use super::check::{Checker, Named, Symbol};
+use super::count::Count;
 use super::flow::{Held, Value};
 use super::hints::Cause;
 use super::hir::{Builtin, LocalId, Place, Target};
@@ -1390,7 +1391,7 @@ impl<'a> Checker<'a> {
     /// The most that a sum is known to be since the nested function
     /// started: what was known of it where the function was declared, a
     /// sum there of what its values started as.
-    pub(super) fn most_at_start(&self, id: Value) -> Option<u64> {
+    pub(super) fn most_at_start(&self, id: Value) -> Option<Count> {
         let (capturing, outer) = (self.capturing.as_ref()?, self.outer.last()?);
         let sum = self.sums.sum_of(id);
         let (values, constant) = sum.parts();
@@ -1517,7 +1518,7 @@ impl<'a> Checker<'a> {
                     Step::Element(at) => {
                         let each = types.count(*elem);
                         match at {
-                            Some(at) if counted && at < u64::from(*len) => first += (at * each) as u32,
+                            Some(at) if counted && len.known().is_some_and(|len| at < len) => first += (at * each) as u32,
                             _ => any = any.or(Some((first, types.count(ty) as u32))),
                         }
                         ty = *elem;

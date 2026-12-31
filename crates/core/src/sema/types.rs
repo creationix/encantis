@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 
 use super::consts::LitSet;
+use super::count::{Answer, Count};
 use super::hir::FuncId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -92,7 +93,7 @@ pub enum TyKind {
     Int {
         bits: u16,
         signed: bool,
-        bound: Option<u64>,
+        bound: Option<Count>,
     },
     F32,
     F64,
@@ -100,7 +101,7 @@ pub enum TyKind {
     Tuple(Fields),
     /// `[N]T`, held by value
     Array {
-        len: u32,
+        len: Count,
         elem: TyId,
     },
     /// `type Name = T`: the type `of`, which a message shows by its name.
@@ -286,8 +287,12 @@ struct Facts {
     unranged: TyId,
     /// The wasm values a value of it is held in
     registers: u64,
-    /// Its bytes in memory
-    size: u64,
+    /// Its bytes in memory: each instance's own where a type parameter is
+    /// in it by value
+    size: Count,
+    /// The same with one byte for each such parameter, for what tells the
+    /// parts of a value apart by where they lie (`Types::laid`)
+    laid: u64,
     /// What an address of it is a multiple of where the compiler places it
     /// (reference 9.6): 1, 2, 4 or 8
     align: u8,
@@ -314,6 +319,9 @@ struct Facts {
     /// A type made with functions is in it, behind a pointer or a slice or
     /// not: it is one type with what has none in that place
     made: bool,
+    /// A length or a bound in it is not known, behind a pointer or a slice
+    /// or not: it may be one type with another of another number
+    unsure: bool,
     /// A value of it is an address or a slice, or holds one in a part
     address: bool,
     /// Of an optional: the pointer or slice it is where it is not none
@@ -321,8 +329,6 @@ struct Facts {
     /// A stand-in that is not resolved yet is in it by value: nothing is
     /// known of its size
     open: bool,
-    /// A type parameter is in it by value: its size is each instance's own
-    sizeless: bool,
 }
 
 /// What is asked of two types (reference 2.10): whether they are one type,
@@ -546,7 +552,8 @@ impl Types {
             plain: id,
             unranged: id,
             registers,
-            size,
+            size: Count::Known(size),
+            laid: size,
             align: size.clamp(1, 8) as u8,
             parts: 1,
             held: 1,
@@ -557,17 +564,17 @@ impl Types {
             untyped: false,
             knotted: false,
             made: false,
+            unsure: false,
             address: false,
             present: None,
             open: false,
-            sizeless: false,
         };
         match kind {
             TyKind::Error => scalar(0, 0),
             TyKind::Bool => scalar(1, 1),
-            TyKind::Int { bits, signed, bound: Some(_) } => {
+            TyKind::Int { bits, signed, bound: Some(bound) } => {
                 let unranged = self.intern(TyKind::Int { bits: *bits, signed: *signed, bound: None });
-                Facts { unranged, ..scalar(1, *bits as u64 / 8) }
+                Facts { unranged, unsure: bound.known().is_none(), ..scalar(1, *bits as u64 / 8) }
             }
             TyKind::Int { bits, .. } => scalar(1, *bits as u64 / 8),
             TyKind::F32 => scalar(1, 4),
@@ -595,7 +602,7 @@ impl Types {
             }
             // (one register and one byte, for what counts them: nothing is
             // laid out or written where a parameter is a type)
-            TyKind::Param { .. } => Facts { sizeless: true, ..scalar(1, 1) },
+            TyKind::Param { .. } => Facts { size: Count::Open, ..scalar(1, 1) },
             TyKind::Pointer { mutable, to } => {
                 let (plain, behind) = self.pointee(*to, scalar(1, 4));
                 let plain = if plain == *to { id } else { self.intern(TyKind::Pointer { mutable: *mutable, to: plain }) };
@@ -623,6 +630,7 @@ impl Types {
                     facts.parts = facts.parts.saturating_add(of.held);
                     facts.knotted |= of.knotted;
                     facts.made |= of.made;
+                    facts.unsure |= of.unsure;
                 }
                 facts.held = facts.parts;
                 // (its parts end a type that names itself, as an address does)
@@ -649,7 +657,7 @@ impl Types {
             }
             TyKind::Array { len, elem } => {
                 let of = self.facts[elem.0 as usize];
-                let n = *len as u64;
+                let n = len.laid();
                 let plain = if of.plain == *elem { id } else { self.intern(TyKind::Array { len: *len, elem: of.plain }) };
                 let unranged = if of.unranged == *elem { id } else { self.intern(TyKind::Array { len: *len, elem: of.unranged }) };
                 Facts {
@@ -657,7 +665,8 @@ impl Types {
                     plain,
                     unranged,
                     registers: of.registers.saturating_mul(n),
-                    size: of.size.saturating_mul(n),
+                    size: of.size.times(*len),
+                    laid: of.laid.saturating_mul(n),
                     align: of.align,
                     parts: of.parts.saturating_add(1),
                     held: of.held.saturating_mul(n.max(1)).saturating_add(1),
@@ -668,10 +677,10 @@ impl Types {
                     untyped: of.untyped,
                     knotted: of.knotted,
                     made: of.made,
+                    unsure: of.unsure || len.known().is_none(),
                     address: of.address,
                     present: None,
                     open: of.open,
-                    sizeless: of.sizeless,
                 }
             }
             TyKind::Enum(variants) => {
@@ -679,7 +688,7 @@ impl Types {
                 // counts: a payload is a struct, which counts 1 and its fields
                 let mut facts = Facts { enums: true, ..scalar(1, 0) };
                 let mut plain = Vec::with_capacity(variants.len());
-                let (mut widest, mut largest) = (0u64, 0u64);
+                let (mut widest, mut largest, mut laid) = (0u64, Count::Known(0), 0u64);
                 // The tag is the smallest unsigned integer that counts the variants
                 let tag = match variants.len() {
                     0..=256 => 1,
@@ -690,19 +699,21 @@ impl Types {
                 for variant in variants {
                     let of = variant.payload.map(|payload| self.facts[payload.0 as usize]);
                     widest = widest.max(of.map_or(0, |of| of.registers));
-                    largest = largest.max(of.map_or(0, |of| of.size));
+                    largest = largest.max(of.map_or(Count::Known(0), |of| of.size));
+                    laid = laid.max(of.map_or(0, |of| of.laid));
                     facts.align = facts.align.max(of.map_or(1, |of| of.align));
                     facts.parts = facts.parts.saturating_add(of.map_or(1, |of| of.parts));
                     facts.held = facts.held.saturating_add(of.map_or(1, |of| of.held));
                     facts.knotted |= of.is_some_and(|of| of.knotted);
                     facts.made |= of.is_some_and(|of| of.made);
+                    facts.unsure |= of.is_some_and(|of| of.unsure);
                     facts.address |= of.is_some_and(|of| of.address);
                     facts.open |= of.is_some_and(|of| of.open);
-                    facts.sizeless |= of.is_some_and(|of| of.sizeless);
                     plain.push(Variant { name: variant.name.clone(), payload: of.map(|of| of.plain) });
                 }
                 facts.registers = widest.saturating_add(1);
-                facts.size = largest.saturating_add(tag);
+                facts.size = largest.plus(tag);
+                facts.laid = laid.saturating_add(tag);
                 if plain != *variants {
                     facts.plain = self.intern(TyKind::Enum(plain));
                 }
@@ -711,10 +722,12 @@ impl Types {
             TyKind::Tuple(fields) => {
                 // (`()` is a tuple of no parts, none of them typed)
                 let mut facts = Facts { align: 1, untyped: true, ..scalar(0, 0) };
+                let mut known = true;
                 for field in fields.iter() {
                     let of = self.facts[field.ty.0 as usize];
                     facts.registers = facts.registers.saturating_add(of.registers);
-                    facts.size = fields.next(facts.size, of.align).saturating_add(of.size);
+                    facts.laid = fields.next(facts.laid, of.align).saturating_add(of.laid);
+                    known &= of.size.known().is_some();
                     facts.align = facts.align.max(of.align);
                     facts.parts = facts.parts.saturating_add(of.parts);
                     facts.held = facts.held.saturating_add(of.held);
@@ -723,12 +736,13 @@ impl Types {
                     facts.untyped &= of.untyped;
                     facts.knotted |= of.knotted;
                     facts.made |= of.made;
+                    facts.unsure |= of.unsure;
                     facts.address |= of.address;
                     facts.open |= of.open;
-                    facts.sizeless |= of.sizeless;
                 }
                 // (each element of an array of it is aligned too)
-                facts.size = fields.next(facts.size, facts.align);
+                facts.laid = fields.next(facts.laid, facts.align);
+                facts.size = if known { Count::Known(facts.laid) } else { Count::Open };
                 let plain = fields.with(|f| self.facts[f.ty.0 as usize].plain);
                 let unranged = fields.with(|f| self.facts[f.ty.0 as usize].unranged);
                 if plain != *fields {
@@ -747,7 +761,7 @@ impl Types {
     /// behind its address.
     fn pointee(&self, to: TyId, scalar: Facts) -> (TyId, Facts) {
         let of = &self.facts[to.0 as usize];
-        (self.behind(to), Facts { literal: of.literal, knotted: of.knotted, made: of.made, address: true, ..scalar })
+        (self.behind(to), Facts { literal: of.literal, knotted: of.knotted, made: of.made, unsure: of.unsure, address: true, ..scalar })
     }
 
     /// A type behind an address with every name taken out. A declared type
@@ -852,12 +866,6 @@ impl Types {
             TyKind::Param { name, class, .. } => Some((name, *class)),
             _ => None,
         }
-    }
-
-    /// Whether the size of the type is each instance's own: a type parameter
-    /// is in it by value.
-    pub fn sizeless(&self, ty: TyId) -> bool {
-        self.facts[ty.0 as usize].sizeless
     }
 
     /// Whether a type is of a class, by what the operators of the class do
@@ -985,10 +993,11 @@ impl Types {
     }
 
     /// Whether two types may be one that are written apart: both name
-    /// themselves, or one is made with functions.
+    /// themselves, one is made with functions, or a number in one is not
+    /// known.
     fn apart(&self, a: TyId, b: TyId) -> bool {
         let (a, b) = (&self.facts[a.0 as usize], &self.facts[b.0 as usize]);
-        (a.knotted && b.knotted) || a.made || b.made
+        (a.knotted && b.knotted) || a.made || b.made || a.unsure || b.unsure
     }
 
     /// Two types that are written alike, names taken out.
@@ -1033,6 +1042,9 @@ impl Types {
         // type it is read as, so it is that type; what is only read may be
         // any type that is read alike
         let target = |writes: bool| if writes { Asked::Same } else { Asked::Reads };
+        // How many values an unsigned type or a range of it has: none where
+        // those of 64 bits and more are not counted
+        let values = |bits: u16, bound: Option<Count>| bound.or((bits < 64).then(|| Count::Known(1 << bits)));
         // What is there is a value of its optional, with the same bits, and
         // converts on the way as it does alone; an optional that may be none
         // is no value of anything plain (reference 2.5)
@@ -1061,7 +1073,10 @@ impl Types {
             | (Asked::Same, Many { mutable: fm, to: ft }, Many { mutable: tm, to: tt })
             | (Asked::Same, Slice { mutable: fm, of: ft }, Slice { mutable: tm, of: tt }) => fm == tm && ask(Asked::Same, *ft, *tt),
             (Asked::Same, Terminated { elem: fe }, Terminated { elem: te }) => ask(Asked::Same, *fe, *te),
-            (Asked::Same, Array { len: fl, elem: fe }, Array { len: tl, elem: te }) => fl == tl && ask(Asked::Same, *fe, *te),
+            (Asked::Same, Int { bits: fb, signed: fs, bound: n }, Int { bits: tb, signed: ts, bound: m }) => {
+                fb == tb && fs == ts && values(*fb, *n).zip(values(*tb, *m)).is_some_and(|(n, m)| n.is(m).may())
+            }
+            (Asked::Same, Array { len: fl, elem: fe }, Array { len: tl, elem: te }) => fl.is(*tl).may() && ask(Asked::Same, *fe, *te),
             (Asked::Same, Tuple(fs), Tuple(ts)) => {
                 fs.laid_as(ts) && fs.iter().zip(ts.iter()).all(|(f, t)| f.name == t.name && ask(Asked::Same, f.ty, t.ty))
             }
@@ -1082,12 +1097,12 @@ impl Types {
             // of the other. A range of a type is read as the type, an
             // address as any address it converts to, and an array or a
             // struct part by part
-            (Asked::Reads, Int { bits: fb, signed: fs, bound: Some(n) }, Int { bits: tb, signed: ts, bound }) => {
-                fb == tb && fs == ts && bound.is_none_or(|m| *n <= m)
+            (Asked::Reads, Int { bits: fb, signed: fs, bound: n }, Int { bits: tb, signed: ts, bound: m }) => {
+                fb == tb && fs == ts && (m.is_none() || values(*fb, *n).zip(*m).is_some_and(|(n, m)| n.at_most(m).may()))
             }
             (Asked::Reads, Pointer { .. } | Many { .. } | Terminated { .. }, Pointer { .. } | Many { .. } | Terminated { .. })
             | (Asked::Reads, Slice { .. }, Slice { .. }) => ask(Asked::Widens, from, to),
-            (Asked::Reads, Array { len: fl, elem: fe }, Array { len: tl, elem: te }) => fl == tl && ask(Asked::Reads, *fe, *te),
+            (Asked::Reads, Array { len: fl, elem: fe }, Array { len: tl, elem: te }) => fl.is(*tl).may() && ask(Asked::Reads, *fe, *te),
             (Asked::Reads, Tuple(fs), Tuple(ts)) => {
                 fs.laid_as(ts) && fs.iter().zip(ts.iter()).all(|(f, t)| f.name == t.name && ask(Asked::Reads, f.ty, t.ty))
             }
@@ -1098,13 +1113,12 @@ impl Types {
             (Asked::Widens, Int { bits: fb, signed: fs, bound: fbound }, Int { bits: tb, signed: ts, bound: tbound }) => {
                 // A range fits any integer type that holds all of it
                 if let Some(n) = fbound {
-                    let most = *n as i128 - 1;
-                    let (_, to_most) = self.int_range(to).unwrap();
-                    return most <= to_most;
+                    let most = tbound.map_or_else(|| Count::Known(self.int_range(to).unwrap().1 as u64), |to| to.less(1u64));
+                    return n.less(1u64).at_most(most).may();
                 }
                 // And a plain unsigned type a range that holds all of it
                 if let Some(n) = tbound {
-                    return !*fs && *fb < 64 && 1u64 << *fb <= *n;
+                    return !*fs && *fb < 64 && Count::Known(1 << *fb).at_most(*n).may();
                 }
                 match (fs, ts) {
                     (false, false) | (true, true) => fb <= tb,
@@ -1382,7 +1396,7 @@ impl Types {
     }
 
     /// Of a `*[N]T`, or an optional of one: N.
-    pub fn pointed_len(&self, ty: TyId) -> Option<u32> {
+    pub fn pointed_len(&self, ty: TyId) -> Option<Count> {
         match self.held(ty) {
             TyKind::Pointer { to, .. } => match self.kind(*to) {
                 TyKind::Array { len, .. } => Some(*len),
@@ -1397,7 +1411,7 @@ impl Types {
     pub fn offset_of(&self, ty: TyId, index: usize) -> u64 {
         match self.held(ty) {
             TyKind::Tuple(fields) => self.offsets(fields).nth(index).unwrap_or(0),
-            TyKind::Array { elem, .. } => self.size(*elem).saturating_mul(index as u64),
+            TyKind::Array { elem, .. } => self.laid(*elem).saturating_mul(index as u64),
             // (a slice is its address, then its length)
             TyKind::Slice { .. } => 4 * index as u64,
             _ => 0,
@@ -1411,7 +1425,7 @@ impl Types {
         let mut end = 0;
         fields.iter().map(move |field| {
             let at = fields.next(end, self.facts[field.ty.0 as usize].align);
-            end = at + self.size(field.ty);
+            end = at + self.laid(field.ty);
             at
         })
     }
@@ -1423,8 +1437,8 @@ impl Types {
         if !fields.aligned {
             return None;
         }
-        let starts = self.offsets(fields).skip(1).chain([self.size(ty)]);
-        let ends = self.offsets(fields).zip(fields).map(|(at, field)| at + self.size(field.ty));
+        let starts = self.offsets(fields).skip(1).chain([self.laid(ty)]);
+        let ends = self.offsets(fields).zip(fields).map(|(at, field)| at + self.laid(field.ty));
         Some(ends.zip(starts).map(|(end, next)| next - end).collect())
     }
 
@@ -1438,7 +1452,7 @@ impl Types {
             if self.same(a, b) {
                 continue;
             }
-            if self.size(a) != self.size(b) {
+            if self.size(a).is(self.size(b)).no() {
                 return false;
             }
             match (self.kind(a), self.kind(b)) {
@@ -1448,7 +1462,7 @@ impl Types {
                     }
                     todo.extend(from.iter().zip(to).map(|(f, t)| (f.ty, t.ty)));
                 }
-                (TyKind::Array { len, elem }, TyKind::Array { len: other, elem: to }) if len == other => todo.push((*elem, *to)),
+                (TyKind::Array { len, elem }, TyKind::Array { len: other, elem: to }) if len.is(*other).may() => todo.push((*elem, *to)),
                 (TyKind::Tuple(_) | TyKind::Array { .. }, _) | (_, TyKind::Tuple(_) | TyKind::Array { .. }) => return false,
                 _ => {
                     if self.is_float(a) != self.is_float(b) {
@@ -1474,9 +1488,9 @@ impl Types {
                     todo[start..].reverse();
                 }
                 TyKind::Array { len, elem } => {
-                    let each = self.size(*elem);
+                    let each = self.laid(*elem);
                     if self.count(*elem) > 0 {
-                        todo.extend((0..*len as u64).rev().map(|i| (*elem, at + i * each)));
+                        todo.extend((0..len.laid()).rev().map(|i| (*elem, at + i * each)));
                     }
                 }
                 TyKind::Error => {}
@@ -1509,8 +1523,8 @@ impl Types {
     pub fn tuple(&mut self, fields: Fields) -> TyId {
         self.intern(TyKind::Tuple(fields))
     }
-    pub fn array(&mut self, len: u32, elem: TyId) -> TyId {
-        self.intern(TyKind::Array { len, elem })
+    pub fn array(&mut self, len: impl Into<Count>, elem: TyId) -> TyId {
+        self.intern(TyKind::Array { len: len.into(), elem })
     }
     pub fn named(&mut self, name: &str, of: TyId) -> TyId {
         self.intern(TyKind::Named { name: name.to_string(), of, brand: Brand::No })
@@ -1682,8 +1696,16 @@ impl Types {
     }
 
     /// Its bytes in memory (reference 10.4).
-    pub fn size(&self, ty: TyId) -> u64 {
+    pub fn size(&self, ty: TyId) -> Count {
         self.facts[ty.0 as usize].size
+    }
+
+    /// How many bytes a value of the type takes where it is laid out: its
+    /// size, with one byte for each type parameter. In the check of a
+    /// generic's declaration it tells the parts of a value apart by where
+    /// they lie, and nothing that is said may rest on it.
+    pub fn laid(&self, ty: TyId) -> u64 {
+        self.facts[ty.0 as usize].laid
     }
 
     /// Whether C has a layout for a type too, so that it may be a field of
@@ -1692,7 +1714,7 @@ impl Types {
         match self.kind(ty) {
             TyKind::Array { elem, .. } => self.has_c_layout(*elem),
             TyKind::Tuple(fields) => fields.aligned,
-            TyKind::Bool | TyKind::Int { .. } | TyKind::F32 | TyKind::F64 => self.size(ty) <= 8,
+            TyKind::Bool | TyKind::Int { .. } | TyKind::F32 | TyKind::F64 => self.laid(ty) <= 8,
             TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } | TyKind::Slice { .. } | TyKind::Optional(_) => true,
             // (one that names itself is behind an address)
             _ => false,
@@ -1784,7 +1806,7 @@ impl Types {
                     }
                 }
                 TyKind::Array { len, elem } => {
-                    for i in (0..*len).rev() {
+                    for i in (0..len.laid()).rev() {
                         todo.push((*elem, named(i.to_string()), true));
                     }
                 }
@@ -1829,7 +1851,7 @@ impl Types {
                 TyKind::Tuple(fields) => todo.extend(fields.iter().rev().map(|f| f.ty)),
                 TyKind::Array { len, elem } => {
                     if self.count(*elem) > 0 {
-                        todo.extend((0..*len).map(|_| *elem));
+                        todo.extend((0..len.laid()).map(|_| *elem));
                     }
                 }
                 // The tag, then the slots
@@ -1883,7 +1905,7 @@ impl Types {
         }
     }
 
-    pub fn bound(&self, ty: TyId) -> Option<u64> {
+    pub fn bound(&self, ty: TyId) -> Option<Count> {
         match self.kind(ty) {
             TyKind::Int { bound, .. } => *bound,
             _ => None,
@@ -1899,23 +1921,25 @@ impl Types {
     /// `base#bound`, or the base where the bound is all of it. A brand is
     /// its own type whatever is known of a value of it: it has the range
     /// its declaration writes.
-    pub fn ranged(&mut self, base: TyId, bound: u64) -> TyId {
+    pub fn ranged(&mut self, base: TyId, bound: impl Into<Count>) -> TyId {
         if self.brand(base).is_some() {
             return base;
         }
         match *self.kind(base) {
             TyKind::Int { bits, signed: false, .. } => {
-                let all = bits < 64 && bound >= 1u64 << bits;
+                let bound = bound.into();
+                let all = bits < 64 && Count::Known(1 << bits).at_most(bound) == Answer::Yes;
                 self.intern(TyKind::Int { bits, signed: false, bound: if all { None } else { Some(bound) } })
             }
             _ => base,
         }
     }
 
-    /// The least and the most an integer type holds.
+    /// The least and the most an integer type holds: of a range whose bound
+    /// is not known, the most that it may hold for some bound.
     pub fn int_range(&self, ty: TyId) -> Option<(i128, i128)> {
         match *self.kind(ty) {
-            TyKind::Int { bound: Some(n), .. } => Some((0, n as i128 - 1)),
+            TyKind::Int { bound: Some(Count::Known(n)), .. } => Some((0, n as i128 - 1)),
             TyKind::Int { bits, signed: true, .. } => Some((-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)),
             TyKind::Int { bits, signed: false, .. } => Some((0, (1i128 << bits) - 1)),
             _ => None,
@@ -1938,7 +1962,7 @@ impl Types {
     /// Of a `*[N]T` given for a slice: N. A slice that only reads may read
     /// each element as a type it is read as. An optional of one is given
     /// for an optional of the other: none stays none, as its address is 0.
-    pub fn slices(&self, from: TyId, to: TyId) -> Option<u32> {
+    pub fn slices(&self, from: TyId, to: TyId) -> Option<Count> {
         let from = match (self.present(from), self.present(to)) {
             (Some(_), None) => return None,
             (of, _) => of.unwrap_or(from),

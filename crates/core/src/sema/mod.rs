@@ -6,6 +6,7 @@ mod brands;
 mod bulk;
 pub mod check;
 pub mod consts;
+pub mod count;
 mod enums;
 mod expr;
 mod flow;

@@ -1306,7 +1306,7 @@ pub fn literal_byte(types: &Types, value: &Expr) -> Option<u8> {
         ExprKind::Repeat(element, n, _) if *n > 0 => literal_byte(types, element),
         ExprKind::Convert(_, inner) if compound => literal_byte(types, inner),
         ExprKind::Const(c) => {
-            let size = types.size(ty);
+            let size = types.laid(ty);
             if size == 0 {
                 return None;
             }

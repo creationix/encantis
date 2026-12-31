@@ -22,6 +22,7 @@ use num_traits::Zero;
 
 use super::check::{Checker, Named, Symbol, TypeSource, TypeState};
 use super::consts::Const;
+use super::count::Count;
 use super::expr::{ungrouped, Taken};
 use super::flow::{Flow, Value};
 use super::hir::{Expr, ExprKind, GlobalId, LocalId, Place, Target, Ty};
@@ -61,7 +62,7 @@ impl Presence {
     /// Whether a value was compared on every path to a place, and is there.
     fn known(&self, value: Value, state: Option<&Flow>) -> bool {
         let stands = self.of.get(&value);
-        stands.zip(state).is_some_and(|(stands, state)| state.facts.least(*stands) > 0)
+        stands.zip(state).is_some_and(|(stands, state)| state.facts.least(*stands).any().may())
     }
 }
 
@@ -369,7 +370,7 @@ impl<'a> Checker<'a> {
         let text = super::expr::ungrouped_span(self.source, optional.span).text(self.source).to_string();
         self.sums.present.asked.push(Asked { text, place, there: stands });
         let (Some(mut present), Some(none)) = (self.state.clone(), self.state.clone()) else { return };
-        present.facts.at_least(stands, 1);
+        present.facts.at_least(stands, Count::Known(1));
         self.said = Some(if there { (Some(present), Some(none)) } else { (Some(none), Some(present)) });
     }
 
@@ -448,7 +449,7 @@ impl<'a> Checker<'a> {
         let written = &self.source[at as usize..];
         let begins =
             |text: &str| written.strip_prefix(text).is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'));
-        let known = self.sums.present.asked.iter().filter(|asked| state.facts.least(asked.there) > 0 && begins(&asked.text));
+        let known = self.sums.present.asked.iter().filter(|asked| state.facts.least(asked.there).any().may() && begins(&asked.text));
         let Some(Asked { text, place, .. }) = known.max_by_key(|asked| asked.text.len()) else { return String::new() };
         let copied = "could change it: copy it to a local before the comparison, and compare that";
         match place {

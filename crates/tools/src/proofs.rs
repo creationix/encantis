@@ -242,7 +242,7 @@ fn made_for(types: &Types, ty: TyId) -> Option<Vec<Made>> {
         }
         TyKind::Array { len, elem } => {
             let of = made_for(types, *elem)?;
-            (0..*len).for_each(|_| made.extend(of.iter().cloned()));
+            (0..len.number()).for_each(|_| made.extend(of.iter().cloned()));
         }
         TyKind::Slice { .. } => made.extend([Made::Address, Made::Length]),
         TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } => made.push(Made::Address),

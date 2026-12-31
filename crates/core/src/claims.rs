@@ -504,7 +504,7 @@ impl Claims<'_> {
             // (the sizes are asked of the two types here, whatever lowering
             // counts with. Seen as elements of one size a slice is itself.)
             ExprKind::View { of, .. } => {
-                let size = |ty: TyId| self.types.element(ty).map(|elem| self.types.size(elem));
+                let size = |ty: TyId| self.types.element(ty).map(|elem| self.types.size(elem).number());
                 match (size(of.ty()), size(ty)) {
                     (Some(from), Some(to)) if from != to => Some(Claim::Viewed { from, to }),
                     _ => None,
@@ -743,7 +743,7 @@ impl Claims<'_> {
             TyKind::Pointer { to, .. } | TyKind::Many { to, .. } | TyKind::Terminated { elem: to } => to,
             _ => return None,
         };
-        let size = self.types.size(to);
+        let size = self.types.size(to).number();
         (size > 0).then(|| (size, self.types.layout(to).into_iter().collect()))
     }
 

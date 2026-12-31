@@ -645,7 +645,7 @@ impl<'a> Counter<'_, 'a> {
             return times as u64;
         }
         match self.checker.types().kind(self.seen(id).ty) {
-            TyKind::Array { len, .. } => *len as u64,
+            TyKind::Array { len, .. } => len.laid(),
             _ => 1,
         }
     }

@@ -147,7 +147,7 @@ fn a_value_is_held_to_its_type_and_to_its_place() {
     // An expression that is said to be below less than it may be
     let source = "func f(x: u32) -> u32 => x & 7\ntest \"in it\" { assert f(4) == 4 }\ntest \"past it\" { assert f(6) == 6 }\n";
     let narrower = |program: &mut Program| {
-        let less = program.types.ranged(TyId::U32, 5);
+        let less = program.types.ranged(TyId::U32, 5u32);
         returned(program).ty = sema::hir::Ty::Is(less);
     };
     assert_eq!(run(source, narrower), ["t.ents:1: wrong proof: the value 6 is no u32#5: func f(x: u32) -> u32 => x & 7"]);

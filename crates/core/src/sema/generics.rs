@@ -728,9 +728,10 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The size of a type with a type parameter in it, asked for by a look:
-    /// a number that nothing is known of.
-    pub(super) fn size_of_param(&mut self, span: Span) -> Expr {
+    /// A number that each instance has otherwise, as a value a look reads:
+    /// the size of a type with a type parameter in it. Nothing is known of
+    /// it.
+    pub(super) fn unknown_number(&mut self, span: Span) -> Expr {
         self.size_unknown();
         let size = self.new_local("", TyId::U32, span.start);
         self.assign(size);

@@ -21,6 +21,7 @@ use super::values::{given_over, Need};
 use super::writes::{Again, BlockAt, Capturing, Frozen, Run, Setting, Start};
 
 use super::consts::{Const, LitSet};
+use super::count::Count;
 use super::hir::{self, FuncId, GlobalId, LocalId, Place, Program, Stmt, Ty};
 use super::types::{Field, Fields, TyId, Types};
 use crate::diag::Diagnostic;
@@ -2520,7 +2521,7 @@ impl<'a> Checker<'a> {
                 }
             }
             TyKind::Array { len, elem } if self.types().count(elem) > 0 => {
-                for i in 0..len {
+                for i in 0..len.laid() {
                     self.unset_parts(elem, format!("{path}[{i}]"), tags, out);
                 }
             }
@@ -4073,12 +4074,12 @@ impl<'a> Checker<'a> {
         }
         // The variable is below the count: a constant's, or its range's
         let below = match count.known() {
-            Some((Const::Int(n), _)) => u64::try_from(n).ok(),
-            _ => self.types().bound(ty).map(|b| b - 1),
+            Some((Const::Int(n), _)) => u64::try_from(n).ok().map(Count::Known),
+            _ => self.types().bound(ty).map(|b| b.less(1u64)),
         };
         let var_ty = match (var_ty, below) {
             (Some(ty), _) => ty,
-            (None, Some(n)) if n > 0 => self.program.types.ranged(TyId::U32, n),
+            (None, Some(n)) if n.any().may() => self.program.types.ranged(TyId::U32, n),
             _ => TyId::U32,
         };
         self.scopes.push(Scope::default());
@@ -4109,7 +4110,7 @@ impl<'a> Checker<'a> {
         // below the count, as that was where the loop started)
         // (a count that is 0 runs no body, and says nothing: no number is
         // below 0)
-        if let Some(count) = of_count.as_ref().filter(|count| self.most(count) != Some(0)) {
+        if let Some(count) = of_count.as_ref().filter(|count| self.may_run(count)) {
             self.counts_below(Some(var), count, (Shown::of(value.span), Shown::of(shown_count)));
         }
         let body = self.block(body);
@@ -4124,6 +4125,11 @@ impl<'a> Checker<'a> {
 }
 
 impl<'a> Checker<'a> {
+    /// Whether a loop over so many has a pass, for all that is known.
+    fn may_run(&self, count: &Side) -> bool {
+        self.most(count).is_none_or(|most| most.any().may())
+    }
+
     /// `for x in xs` over a sequence in memory of `elem`s: `len` of them
     /// behind a pointer to an array. `claimed`: the brand that indexes it,
     /// where it is a table. `left`: how the loop was left, or started
@@ -4132,7 +4138,7 @@ impl<'a> Checker<'a> {
         &mut self,
         (index, value): (Option<&ast::ForName>, &ast::ForName),
         (of, left): (hir::Expr, Frame),
-        (elem, mutable, len, claimed): (TyId, bool, Option<u32>, Option<TyId>),
+        (elem, mutable, len, claimed): (TyId, bool, Option<Count>, Option<TyId>),
         body: ast::BlockId,
         at: u32,
         out: &mut Vec<Stmt>,
@@ -4140,11 +4146,11 @@ impl<'a> Checker<'a> {
         if self.types().open(elem) {
             self.unsupported(of.span, "a type that names itself, read where it is declared");
         }
-        let of_len = self.length_side(&of).or(len.map(|len| Side::of_number(u64::from(len))));
+        let of_len = self.length_side(&of).or_else(|| len.map(|len| self.side_of_len(len)));
         let shown_of = of.span;
         // (a range that has a start is walked from its start to its end,
         // by the size of an element)
-        if matches!(of.kind, hir::ExprKind::Range { start: Some(_), .. }) && self.types().size(elem) == 0 {
+        if matches!(of.kind, hir::ExprKind::Range { start: Some(_), .. }) && self.types().size(elem).any().no() {
             self.unsupported(of.span, "a loop over a range that has a start, of elements of no size");
         }
         self.opens(FrameKind::Loop, None);
@@ -4154,7 +4160,7 @@ impl<'a> Checker<'a> {
         // is the brand it claims
         let index_ty = match len {
             _ if claimed.is_some() => claimed.unwrap_or(TyId::U32),
-            Some(n) if n > 0 => self.program.types.ranged(TyId::U32, n as u64),
+            Some(n) if n.any().may() => self.program.types.ranged(TyId::U32, n),
             _ => TyId::U32,
         };
         self.scopes.push(Scope::default());
@@ -4189,7 +4195,7 @@ impl<'a> Checker<'a> {
         // (the loop compares as it counts: in its body the index is below
         // the length the sequence had where the loop started)
         // (of a sequence of no elements nothing is said, as of a count of 0)
-        if let Some(len) = of_len.as_ref().filter(|len| self.most(len) != Some(0)) {
+        if let Some(len) = of_len.as_ref().filter(|len| self.may_run(len)) {
             let shown = Shown::of(index.map_or(value.span, |index| index.span));
             self.counts_below(counter, len, (shown, Shown { span: shown_of, len: true }));
         }

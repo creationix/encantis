@@ -18,6 +18,7 @@ use num_traits::{FromPrimitive, One, Signed, ToPrimitive, Zero};
 
 use super::check::{Assigned, Checker, Symbol, Take};
 use super::consts::{self, Const, Float, LitSet, Refused, MAX_VALUES};
+use super::count::Count;
 use super::generics::Receiver;
 use super::hir::{self, Arrives, Builtin, Conversion, Expr, ExprKind, Place, Stmt, Ty};
 use super::types::{Class, TyId, TyKind, Types};
@@ -196,7 +197,7 @@ impl<'a> Checker<'a> {
         let align = self.types().align(of).max(1);
         let start = BigInt::from(crate::data::DATA_START.div_ceil(align) * align);
         let ptr = Expr { kind: ExprKind::Const(Const::Int(start)), ty: is(many), span };
-        self.slice_of(ptr, 0, want, span)
+        self.slice_of(ptr, Count::Known(0), want, span)
     }
 
     /// A string of one character, or of one byte, given to an integer: it
@@ -322,7 +323,9 @@ impl<'a> Checker<'a> {
         // The empty literal, given for a slice, is the empty slice
         if let (TyKind::Slice { .. }, ExprKind::Tuple { parts, literal: Some(_), .. }) = (self.types().kind(there), &value.kind) {
             let empty = match value.ty {
-                Ty::Is(have) => matches!(self.types().kind(have), TyKind::Array { len: 0, .. }) && self.types().literal(have),
+                Ty::Is(have) => {
+                    matches!(self.types().kind(have), TyKind::Array { len, .. } if len.any().no()) && self.types().literal(have)
+                }
                 Ty::Lit(_) => false,
             };
             if parts.is_empty() && empty {
@@ -2890,7 +2893,7 @@ impl<'a> Checker<'a> {
                 // (a bound that is a name or in parentheses is written again)
                 let bound =
                     target.split_once('#').map(|(_, bound)| bound).filter(|b| b.starts_with(|c: char| c == '(' || c.is_ascii_lowercase()));
-                let most = bound.map_or_else(|| (below - 1).to_string(), |bound| format!("{bound} - 1"));
+                let most = bound.map_or_else(|| below.less(1u64).to_string(), |bound| format!("{bound} - 1"));
                 let narrow = if bits < 32 { format!(" as {target}") } else { String::new() };
                 let message = format!(
                     "{written} within {shown} on {a_from} has no wasm instruction: saturate to {wide}, then to {shown}'s range, min({written} within {wide}, {most}){narrow}"
@@ -2910,7 +2913,8 @@ impl<'a> Checker<'a> {
                 Some((number, _)) => Some(Worked::Number(number)),
                 None => self.worked(&cast),
             };
-            if let Some(number) = known {
+            // (one that is not below every bound may be below this one)
+            if let (Some(number), Some(below)) = (known, below.known()) {
                 let promise = Promise { written: format!("{} to {}", name.unwrap_or(shown_from), self.show(to)), number, below, span };
                 match &promise.number {
                     Worked::Number(number) => {
@@ -2927,7 +2931,7 @@ impl<'a> Checker<'a> {
             let at = span.end - after.trim_start().len() as u32;
             let mut cast = cast;
             cast.ty = is(to);
-            return self.promised(cast, Some(below), at);
+            return self.promised(cast, Some(below.laid()), at);
         }
         // A plain pointer is never 0: a cast of a constant that gives the
         // address 0 is refused, whatever the constant's type, where the
@@ -3727,20 +3731,17 @@ impl<'a> Checker<'a> {
             }
         }
         // What a `min` is at most: the least of what its operands are
-        let mut least: Option<BigInt> = None;
+        let mut least: Option<Count> = None;
         for value in &values {
             let bound = match (&value.ty, value.known()) {
-                (_, Some((Const::Int(n), _))) if !n.is_negative() => Some(n + BigInt::one()),
-                (Ty::Is(ty), _) => self.types().bound(*ty).map(BigInt::from),
-                (Ty::Lit(LitSet::Ints(all)), _) => all.iter().max().filter(|n| !n.is_negative()).map(|n| n + BigInt::one()),
+                (_, Some((Const::Int(n), _))) if !n.is_negative() => (n + BigInt::one()).to_u64().map(Count::Known),
+                (Ty::Is(ty), _) => self.types().bound(*ty),
+                (Ty::Lit(LitSet::Ints(all)), _) => {
+                    all.iter().max().filter(|n| !n.is_negative()).and_then(|n| (n + BigInt::one()).to_u64()).map(Count::Known)
+                }
                 _ => None,
             };
-            if let Some(bound) = bound {
-                least = Some(match least {
-                    Some(sofar) if sofar < bound => sofar,
-                    _ => bound,
-                });
-            }
+            least = Count::least(least.into_iter().chain(bound));
         }
         // What a `max` is at most: the most of what its operands are. So is
         // the `abs` of a number that has no sign, which is the number
@@ -3765,7 +3766,7 @@ impl<'a> Checker<'a> {
             return Expr::error(span);
         }
         if builtin == Builtin::Min && matches!(self.types().int(common), Some((_, false))) {
-            if let Some(bound) = least.and_then(|n| n.to_u64()) {
+            if let Some(bound) = least {
                 value.ty = is(self.program.types.ranged(common, bound));
             }
         }

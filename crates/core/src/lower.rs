@@ -654,8 +654,8 @@ fn narrow(program: &Program, ty: TyId) -> Option<(u16, bool)> {
 fn holds_range(program: &Program, to: TyId, from: TyId) -> bool {
     let types = &program.types;
     let (Some(bound), Some((bits, signed))) = (types.bound(from), types.int(to)) else { return false };
-    let most = types.bound(to).map_or(1u128 << (bits - u16::from(signed)), u128::from);
-    u128::from(bound) <= most
+    let most = types.bound(to).map_or(1u128 << (bits - u16::from(signed)), |bound| bound.number().into());
+    u128::from(bound.number()) <= most
 }
 
 impl<'a> FuncLower<'a> {
@@ -1862,7 +1862,7 @@ impl<'a> FuncLower<'a> {
                                 if let (Some(len), TyKind::Slice { .. }) =
                                     (self.program.types.pointed_len(from), self.program.types.held(to))
                                 {
-                                    out.push(Instr::I32Const(len as i32));
+                                    out.push(Instr::I32Const(len.number() as i32));
                                 }
                             }
                         }

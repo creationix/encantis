@@ -24,6 +24,7 @@ use num_traits::ToPrimitive;
 
 use super::check::Checker;
 use super::consts::Const;
+use super::count::Count;
 use super::flow::{Stand, Value, When};
 use super::hir::{Conversion, DataId, Expr, ExprKind, GlobalId, Ty};
 use super::types::{TyId, TyKind};
@@ -281,12 +282,12 @@ impl Sums {
 #[derive(Clone, Debug)]
 pub struct Side {
     /// The number it is, where it is one
-    pub number: Option<u64>,
+    pub number: Option<Count>,
     pub sum: Sum,
     /// The number of the sum: none for a number
     pub id: Option<Value>,
     /// What it is at most by the type it has where it is read
-    pub typed: Option<u64>,
+    pub typed: Option<Count>,
 }
 
 /// One side of a comparison that the source writes.
@@ -294,12 +295,12 @@ pub struct Side {
 pub enum Compares {
     Value(Side),
     /// A place that no comparison narrows, and the most its type lets it be
-    Place(Stand, Option<u64>),
+    Place(Stand, Option<Count>),
 }
 
 impl Side {
     pub fn of_number(n: u64) -> Side {
-        Side { number: Some(n), sum: Sum::number(n as u32), id: None, typed: None }
+        Side { number: Some(Count::Known(n)), sum: Sum::number(n as u32), id: None, typed: None }
     }
 }
 
@@ -345,26 +346,26 @@ impl<'a> Checker<'a> {
 
     /// What a type says a value of it is at most: its range, or all that
     /// a type narrower than 32 bits holds.
-    pub(super) fn most_of_type(&self, ty: TyId) -> Option<u64> {
+    pub(super) fn most_of_type(&self, ty: TyId) -> Option<Count> {
         let width = self.width(ty)?;
         match self.types().bound(ty) {
-            Some(bound) => Some(bound - 1),
-            None => (width < 1 << 32).then(|| width as u64 - 1),
+            Some(bound) => Some(bound.less(1u64)),
+            None => (width < 1 << 32).then(|| Count::Known(width as u64 - 1)),
         }
     }
 
     /// The most a value of an unsigned type is by the range the type
     /// writes: none for a plain type, however narrow.
-    pub(super) fn most_written(&self, ty: TyId) -> Option<u64> {
+    pub(super) fn most_written(&self, ty: TyId) -> Option<Count> {
         self.width(ty)?;
-        self.types().bound(ty).map(|bound| bound - 1)
+        self.types().bound(ty).map(|bound| bound.less(1u64))
     }
 
     /// A value is at most `most` on the path being checked, by the type
     /// of the place it was just read from: no comparison said so.
-    pub(super) fn holds_at_most(&mut self, value: Value, most: u64) {
+    pub(super) fn holds_at_most(&mut self, value: Value, most: Count) {
         let Some(state) = &mut self.state else { return };
-        if state.facts.most(value).is_none_or(|known| known > most) {
+        if state.facts.most(value).is_none_or(|known| most.below(known).may()) {
             state.facts.at_most(value, most);
         }
     }
@@ -406,10 +407,7 @@ impl<'a> Checker<'a> {
         if self.state.is_none() || self.types().open(elem) {
             return;
         }
-        let width = self.types().size(elem);
-        if width <= 1 {
-            return;
-        }
+        let Some(width) = self.types().size(elem).known().filter(|&width| width > 1) else { return };
         let Some(sum) = self.sum(len).filter(|sum| sum.as_number().is_none()) else { return };
         let id = self.sum_id(&sum);
         if let Some(state) = &mut self.state {
@@ -554,11 +552,13 @@ impl<'a> Checker<'a> {
             // The length of a range is its end less its start, which it
             // is proven to be at most (one that is tested is an optional,
             // and has no length to ask for)
-            ExprKind::Range { of, start, end, len, .. } => {
-                let end = match (end, len) {
-                    (Some(end), _) => self.sum(end)?,
-                    (None, Some(len)) => Sum::number(*len),
-                    (None, None) => self.length_sum(of)?,
+            ExprKind::Range { of, start, end, .. } => {
+                let end = match end {
+                    Some(end) => self.sum(end)?,
+                    None => match self.types().pointed_len(of.ty()) {
+                        Some(len) => self.side_of_len(len).sum,
+                        None => self.length_sum(of)?,
+                    },
                 };
                 match start {
                     Some(start) => end.add(&self.sum(start)?, u32::MAX),
@@ -649,6 +649,18 @@ impl<'a> Checker<'a> {
         }
         let id = self.sum_id(&sum);
         Some(Side { number: None, sum, id: Some(id), typed: self.most_of_type(ty) })
+    }
+
+    /// The length of an array as a side. One that is not known is a value
+    /// of its own that is some number.
+    pub(super) fn side_of_len(&mut self, len: Count) -> Side {
+        match len {
+            Count::Known(n) => Side::of_number(n),
+            Count::Open => {
+                let value = self.make();
+                Side { number: Some(len), sum: Sum::value(value), id: Some(value), typed: None }
+            }
+        }
     }
 
     /// A sum as a side, with the number it has: none where nothing has

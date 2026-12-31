@@ -55,11 +55,11 @@ impl<'a> Checker<'a> {
         let types = &mut self.program.types;
         Some(match types.kind(ty) {
             TyKind::Pointer { .. } => {
-                let array = types.array((from / width) as u32, to);
+                let array = types.array(from.over(width), to);
                 types.pointer(mutable, array)
             }
             // (elements with no size have no addresses)
-            _ if from == 0 => return None,
+            _ if from.any().no() => return None,
             TyKind::Many { .. } => types.many(mutable, to),
             _ => types.slice(mutable, to),
         })
@@ -76,7 +76,7 @@ impl<'a> Checker<'a> {
             self.unsupported(span, "a type that names itself, read where it is declared");
             return Ok(Expr::error(span));
         }
-        if self.look.is_some() && (self.types().sizeless(held) || self.types().sizeless(to)) {
+        if self.look.is_some() && (self.types().size(held).known().is_none() || self.types().size(to).known().is_none()) {
             // (one that may be a function has none)
             if self.may_be_function(held).is_some() {
                 return Err(value);
@@ -89,7 +89,7 @@ impl<'a> Checker<'a> {
         }
         let Some(ty) = self.view_type(value.ty(), to) else { return Err(value) };
         if matches!(self.types().kind(ty), TyKind::Slice { .. }) {
-            let (from, to) = (self.types().size(held) as u32, self.types().size(to) as u32);
+            let (from, to) = (self.types().laid(held) as u32, self.types().laid(to) as u32);
             return Ok(Expr { kind: ExprKind::View { of: Box::new(value), from, to }, ty: is(ty), span });
         }
         value.ty = is(ty);
@@ -196,7 +196,7 @@ impl<'a> Checker<'a> {
         }
         let value = self.in_place(value);
         let seen = self.show(to);
-        if !self.viewable(to) || self.types().size(to) == 0 {
+        if !self.viewable(to) || self.types().size(to).any().no() {
             let at = self.ast.expr(first).span.start;
             self.error(
                 at,
