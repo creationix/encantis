@@ -196,11 +196,14 @@ fn the_released_command_and_this_one_answer_alike() {
         return;
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let (theirs, ours) = (tmp.join("parity-released"), tmp.join("parity-ents"));
+    // (a folder of this run's own, which is there after it only where it fails)
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("parity-{}", std::process::id()));
+    let (theirs, ours) = (tmp.join("released"), tmp.join("ents"));
     files(&theirs);
     files(&ours);
     let mut differ = Vec::new();
+    // (a file is there for each line after the one that wrote it)
+    let mut unlike = std::collections::HashSet::new();
     for line in LINES.iter().chain(OPTIMIZED) {
         let released = Command::new("bun")
             .arg(root.join("packages/cli/src/cli.ts"))
@@ -211,10 +214,12 @@ fn the_released_command_and_this_one_answer_alike() {
         let here = Command::new(env!("CARGO_BIN_EXE_ents")).args(*line).current_dir(&ours).output().unwrap();
         let mut said = |what: &str, a: String, b: String| {
             if a != b {
-                differ.push(format!("{line:?} {what}\n--- released\n{a}\n--- ents\n{b}"));
+                let shown = |said: &str| if said.is_empty() { "(nothing)".to_string() } else { said.to_string() };
+                differ.push(format!("{line:?} {what}\n--- released\n{}\n--- ents\n{}", shown(&a), shown(&b)));
             }
         };
-        said("status", format!("{:?}", released.status.code()), format!("{:?}", here.status.code()));
+        // (which names the signal, where one ended the command)
+        said("status", released.status.to_string(), here.status.to_string());
         // (the usage lists what each command has)
         if !matches!(line, [_]) {
             said("standard output", named(&released.stdout, &theirs), named(&here.stdout, &ours));
@@ -232,10 +237,18 @@ fn the_released_command_and_this_one_answer_alike() {
         for ((name, a), (_, b)) in a.iter().zip(&b) {
             let text = name.ends_with(".c") || name.ends_with(".h") || name.ends_with(".md") || name.ends_with(".inc");
             let same = if text { named(a, &theirs) == named(b, &ours) } else { a == b };
-            if !same {
+            if !same && unlike.insert(name.clone()) {
                 differ.push(format!("{line:?} wrote another {name}"));
             }
         }
     }
-    assert!(differ.is_empty(), "{} of {} command lines differ:\n{}", differ.len(), LINES.len() + OPTIMIZED.len(), differ.join("\n\n"));
+    let lines = LINES.len() + OPTIMIZED.len();
+    assert!(
+        differ.is_empty(),
+        "{} differences in {lines} command lines, whose files are in {}:\n{}",
+        differ.len(),
+        tmp.display(),
+        differ.join("\n\n")
+    );
+    std::fs::remove_dir_all(&tmp).unwrap();
 }
