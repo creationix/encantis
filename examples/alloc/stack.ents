@@ -40,17 +40,16 @@ func note(n: u32) {
 export func sum_scratch(n: u32) -> (total: u32) {
   let m = mark()
   defer reset(m)
-  return 0 when n == 0
   return 0 when n > space.len / sizeof(u32)
   let p = alloc(n * sizeof(u32))
   return 0 when p == no_room
-  let a = p as [*]mut u32
-  for i in n {
-    a[i] = i
+  let numbers = (p as [*]mut u32)[..n]
+  for i, &x in numbers {
+    x.* = i
   }
   total = 0
-  for i in n {
-    total += a[i]
+  for x in numbers {
+    total += x
   }
 }
 
@@ -80,9 +79,9 @@ export func order(x: u32) -> u32 {
 // Whether the notes since traced was set to 0 are these, in this order (at
 // most trace.len of them).
 func traced_is(expected: []u32) -> bool {
-  return false when traced != expected.len || traced > trace.len
-  for i, n in expected {
-    return false when (trace[i] ?? 0) != n
+  return false when traced != expected.len || expected.len > trace.len
+  for i in expected.len {
+    return false when trace[i] != expected[i]
   }
   return true
 }

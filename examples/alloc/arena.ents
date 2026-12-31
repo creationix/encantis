@@ -2,10 +2,7 @@
 // hands out pieces of it by bumping a cursor. arena_reset frees every piece at
 // once; arena_free gives the chunk back to the heap.
 
-import "./heap" ("malloc" "free" "heap_used")
-
-// What malloc and arena_alloc give when the bytes asked for do not fit.
-def no_room = 0xFFFFFFFF:u32
+import "./heap" ("no_room" "malloc" "free" "heap_used")
 
 global chunk_ptr: u32 = 0         // the chunk's offset into the heap, 0 for none
 global chunk_size: u32 = 0
@@ -21,9 +18,10 @@ export func arena_init(size: u32) {
   chunk_size = size
 }
 
-// size bytes of the arena: their offset into the heap, or no_room when they do
-// not fit in what is left of the chunk. cursor is never past chunk_size, so
-// chunk_size - cursor does not wrap, where cursor + size can.
+// size bytes of the arena: their offset into the heap, or no_room, as malloc
+// gives, when they do not fit in what is left of the chunk. cursor is never
+// past chunk_size, so chunk_size - cursor does not wrap, where cursor + size
+// can.
 export func arena_alloc(size: u32) -> u32 {
   return no_room when size > chunk_size - cursor
   let ptr = chunk_ptr + cursor

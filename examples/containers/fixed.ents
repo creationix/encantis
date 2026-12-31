@@ -68,7 +68,7 @@ export func walk(steps: u32) -> u32 {
   visited[..] = 0
   let path = vec(Cell, 4)
   for i in steps {
-    let c = Cell(((i * 7) % side) as i32, ((i * 3) % side) as i32)
+    let c = Cell((i * 7) % side, (i * 3) % side)
     path.push(c)
     visited.set_bit(c.bit())
   }

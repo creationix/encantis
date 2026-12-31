@@ -31,7 +31,7 @@
 // would make it more than half full, so make the set with bits enough that
 // 2^bits is twice the keys it will hold.
 
-import "./stack" ("checks_on" "mark" "reset" "alloc_one" "zeroed")
+import "./stack" ("checks_on" "mark" "reset" "alloc_one" "zeroed_n")
 
 func Slot(comptime K: type) -> type => (used: bool, hash: u32, key: K)
 export func Set(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> type => (slots: [*]mut Slot(K), mask: u32, count: u32)
@@ -39,8 +39,8 @@ export func Set(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K)
 // Gives s an empty table of size slots (a power of two). Traps when the
 // table's bytes are more than a u32 counts.
 func table(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, s: *mut Set(K, hash, eq), size: u32) {
-  assert size != 0 && size <= 0xFFFFFFFF / sizeof(Slot(K))
-  s.slots = zeroed(size * sizeof(Slot(K))) as [*]mut Slot(K)
+  assert size != 0
+  s.slots = zeroed_n(Slot(K), size).ptr
   s.mask = size - 1
   s.count = 0
 }
@@ -91,10 +91,9 @@ export func add(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K)
 
 // hash and eq for the common key types
 
-export func hash_u32(k: u32) -> u32 {
-  let h = (k ^ (k >> 16)) * 0x45d9f3b
-  h ^= h >> 16
-  return h
+export func hash_u32(k: u32) -> (hash: u32) {
+  hash = (k ^ (k >> 16)) * 0x45d9f3b
+  hash ^= hash >> 16
 }
 export func eq_u32(a: u32, b: u32) -> bool => a == b
 
@@ -111,7 +110,7 @@ export func eq_i64(a: i64, b: i64) -> bool => a == b
 export func hash_bytes(k: []u8) -> (hash: u32) {
   hash = 0x811c9dc5
   for c in k {
-    hash = (hash ^ (c as u32)) * 0x01000193
+    hash = (hash ^ c) * 0x01000193
   }
 }
 export func eq_bytes(a: []u8, b: []u8) -> bool {

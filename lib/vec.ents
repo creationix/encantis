@@ -24,7 +24,7 @@
 // Vec([3]i32) is a [*]mut [3]i32, rows of 12 bytes one after another, and
 // so is it for a struct with an array field, Vec((cells: [3]i32)).
 
-import "./stack" ("mark" "checks_on" "reset" "alloc" "alloc_one" "extend")
+import "./stack" ("mark" "checks_on" "reset" "alloc" "alloc_one" "alloc_n" "extend")
 
 export func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
 
@@ -32,9 +32,8 @@ export func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
 // bytes are more than a u32 counts.
 export func vec(comptime T: type, cap: u32) -> *mut Vec(T) {
   let room = max(cap, 1)
-  assert room <= 0xFFFFFFFF / max(1, sizeof(T))
   let v = alloc_one(Vec(T))
-  v.* = Vec(T)(alloc(room * sizeof(T)) as [*]mut T, 0, room)
+  v.* = Vec(T)(alloc_n(T, room).ptr, 0, room)
   return v
 }
 
@@ -185,8 +184,8 @@ test "a Vec that is not at the top is copied when it grows" {
   let ys = b.items()
   assert xs.len == 3
   assert ys.len == 2
-  assert xs.ptr[0] + xs.ptr[1] + xs.ptr[2] == 6
-  assert ys.ptr[0] + ys.ptr[1] == 30
+  assert xs[0] + xs[1] + xs[2] == 6
+  assert ys[0] + ys[1] == 30
 }
 
 test "structs" {
