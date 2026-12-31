@@ -162,7 +162,11 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
             tally.other_wasm += 1;
             let wat = encantis_core::wasm::wat::print(module);
             let their_wat = theirs.get("wat").and_then(Value::as_str).unwrap_or("");
-            tally.lines.push(format!("{} wasm differs (key {})\n--- rust\n{wat}--- ts\n{their_wat}\n", case.id(), case.key()));
+            // (whether that is all there is to it, for who lists it)
+            let options = Options { check_host: case.block.check_host, as_released: true, ..Options::default() };
+            let known = compile(source, options).module.is_some_and(|module| hex(&emit(&module)) == their_wasm);
+            let known = if known { ", and is the same as_released (#946, #952)" } else { "" };
+            tally.lines.push(format!("{} wasm differs (key {}){known}\n--- rust\n{wat}--- ts\n{their_wat}\n", case.id(), case.key()));
         }
     }
     tally

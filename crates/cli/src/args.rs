@@ -23,6 +23,9 @@ pub struct Args {
     pub optimize: Option<Mode>,
     pub strict_opt: bool,
     pub debug: bool,
+    pub check_host: bool,
+    /// `test --test-proofs`: this command's own
+    pub test_proofs: bool,
     pub size: bool,
     pub checks: Checks,
     pub name: Option<String>,
@@ -30,8 +33,6 @@ pub struct Args {
     pub wasm2c: Option<String>,
     pub wasm2c_runtime: Option<String>,
     pub help: bool,
-    /// `test --test-proofs`: this command's own
-    pub test_proofs: bool,
     /// `fmt --check`
     pub check: bool,
     /// The first flag given that this compiler does not have yet
@@ -142,6 +143,7 @@ pub fn parse(args: Vec<String>) -> Result<Args, String> {
             Arg::Short('O') | Arg::Long("optimize") => out.optimize = out.optimize.or(Some(Mode::Optimize)),
             Arg::Long("release") => out.optimize = Some(Mode::Release),
             Arg::Long("debug") => out.debug = true,
+            Arg::Long("check-host") => out.check_host = true,
             Arg::Long("strict-opt") => out.strict_opt = true,
             Arg::Long("size") => out.size = true,
             Arg::Long("help") => out.help = true,
@@ -163,7 +165,6 @@ pub fn parse(args: Vec<String>) -> Result<Args, String> {
             // read as it is there, and refused once all are read
             Arg::Long("functions") => out.waits = out.waits.or(Some("--functions")),
             Arg::Long("unchecked") => out.waits = out.waits.or(Some("--unchecked")),
-            Arg::Long("check-host") => out.waits = out.waits.or(Some("--check-host")),
             Arg::Long("source-map") => out.waits = out.waits.or(Some("--source-map")),
             Arg::Long(flag @ ("compare" | "expect")) => {
                 let flag = if flag == "compare" { "--compare" } else { "--expect" };

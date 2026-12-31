@@ -36,7 +36,7 @@ pub(super) struct StoredPart {
 
 /// The test that a tag is variant `index`'s. That of an enum of two
 /// variants is tested as a bool.
-fn tag_is(tag: Instr, index: usize, variants: usize) -> Instr {
+pub(super) fn tag_is(tag: Instr, index: usize, variants: usize) -> Instr {
     match (variants, index) {
         (2, 0) => Instr::op1(Op::I32Eqz, tag),
         (2, _) => tag,

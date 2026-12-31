@@ -36,7 +36,8 @@ Commands:
   lib <file> [-o dir] [--checks auto|guard|bounds|none] [--debug]
                                   Compile the release build to a C library with wabt's wasm2c
                                   (installed separately)
-  run <file> [args...]            Compile and run with WASI (the args after the file are the program's)
+  run [--check-host] <file> [args...]
+                                  Compile and run with WASI (the args after the file are the program's)
   test <file|dir> [--only <name>]      Run inline tests, all of them or those of one name
   fmt <file...>                   Format source files in place
   fmt <file> -o <out|->           Write one file formatted to out (- for stdout)
@@ -49,6 +50,10 @@ Options:
   -O, --optimize  Optimize with binaryen (-Oz); if it can't, warn and write unoptimized
   --release       Optimize for size, harder than -O; if it can't, exit 1, write nothing
   --strict-opt    With -O: if it can't optimize, exit 1 and write nothing
+  --check-host    With compile, wasm, lib, run and test: check that every value the host
+                  gives is of its type, and trap where it isn't: a u8 above 255, a bool
+                  not 0 or 1, a u32#N at N or above, an enum's tag no variant has. Off,
+                  the host is trusted
   --size          With wasm: print unoptimized, optimized, gzip and brotli sizes;
                   without -o, only measure and write no file
   --json          Output as JSON (for check, test and --size)
@@ -66,8 +71,8 @@ Options:
   --help          Show this help
   --version       Show the compiler version and the binaryen it optimizes with
 
-Not in this compiler yet: {}; --check-host, --source-map, --functions,
---compare, --expect, --unchecked, -s
+Not in this compiler yet: {}; --source-map, --functions, --compare, --expect,
+--unchecked, -s
 ",
         WAITING.join(", ")
     )
@@ -330,7 +335,7 @@ fn build(input: &str, args: &Args) -> ExitCode {
     // work on the compiler.)
     let shown = std::env::var_os("ENTS_TESTS");
     let test_proofs = shown.as_ref().is_some_and(|which| which == "proofs");
-    let options = Options { tests: shown.is_some(), test_proofs, ..Options::default() };
+    let options = Options { tests: shown.is_some(), test_proofs, check_host: args.check_host, ..Options::default() };
     let Some(module) = module_of(&source, options) else {
         return ExitCode::FAILURE;
     };
@@ -381,7 +386,15 @@ fn build(input: &str, args: &Args) -> ExitCode {
             Some(Mode::Optimize) => Build::Optimize,
             None => Build::Debug,
         };
-        let lib = LibOptions { name: &name, out_dir: &out_dir, checks: args.checks, wasm2c: &wasm2c, version: VERSION, build };
+        let lib = LibOptions {
+            name: &name,
+            out_dir: &out_dir,
+            checks: args.checks,
+            wasm2c: &wasm2c,
+            version: VERSION,
+            build,
+            check_host: args.check_host,
+        };
         let written = clib::write_lib(&wasm, &lib).and_then(|files| Ok((files, lib.sources_written()?)));
         return match written {
             Ok((files, sources)) => {
@@ -433,6 +446,10 @@ fn build(input: &str, args: &Args) -> ExitCode {
 /// the arguments after the file as its own.
 fn run(input: &str, args: &Args) -> ExitCode {
     let bytes = if input.ends_with(".wasm") {
+        if args.check_host {
+            fail("--check-host is for a module built from .ents, not a .wasm");
+            return ExitCode::from(2);
+        }
         if !Path::new(input).is_file() {
             return fail(format!("File not found: {input}"));
         }
@@ -445,7 +462,7 @@ fn run(input: &str, args: &Args) -> ExitCode {
             Ok(source) => source,
             Err(ended) => return ended,
         };
-        match module_of(&source, Options::default()) {
+        match module_of(&source, Options { check_host: args.check_host, ..Options::default() }) {
             Some(module) => emit(&module),
             None => return ExitCode::FAILURE,
         }
@@ -614,7 +631,7 @@ fn test(args: &Args) -> ExitCode {
         }
     }
 
-    let options = Options { tests: true, test_proofs: args.test_proofs, ..Options::default() };
+    let options = Options { tests: true, test_proofs: args.test_proofs, check_host: args.check_host, ..Options::default() };
     let (mut passed, mut failed) = (0usize, 0usize);
     let mut results: Vec<serde_json::Value> = Vec::new();
     for file in &files {

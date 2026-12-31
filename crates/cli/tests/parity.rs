@@ -40,6 +40,26 @@ test "traps" {
 }
 "#;
 
+/// What a test build checks and says the place of (reference 12.5), and an
+/// export with something to check of what the host gives.
+const TRUSTED: &str = r#"export func low(n: u8) -> u8 => n
+
+global here: *mut [2]u8
+
+func at(x: u32) -> *u8 => x as *u8
+
+func small(x: u32) -> u32#4 => x as u32#4
+
+test "not set" { assert here[0] == 0 }
+
+test "null" { assert (at(0) as u32) == 0 }
+
+test "out of range" {
+  let n: u32 = small(9)
+  assert n == 9
+}
+"#;
+
 /// The command lines both commands answer alike.
 const LINES: &[&[&str]] = &[
     &["check"],
@@ -84,6 +104,11 @@ const LINES: &[&[&str]] = &[
     &["test", "err.ents", "a.ents"],
     &["test", "none.ents"],
     &["test", "none.ents", "--json"],
+    &["test", "trusted.ents"],
+    &["test", "trusted.ents", "--json"],
+    &["test", "--check-host", "trusted.ents", "--only", "null"],
+    &["wasm", "trusted.ents", "--check-host"],
+    &["lib", "a.ents", "--debug", "--check-host", "-o", "host"],
     &["test", "sub"],
     &["test", "sub", "--only", "adds"],
     &["wasm", "a.ents", "-o", "new/a.wasm"],
@@ -91,6 +116,8 @@ const LINES: &[&[&str]] = &[
     &["run", "missing.ents"],
     &["run", "missing.wasm"],
     &["run", "b.wasm"],
+    &["run", "--check-host", "b.wasm"],
+    &["run", "--check-host", "a.ents"],
     &["fmt"],
     &["fmt", "missing.ents"],
     &["fmt", "a.ents", "--frob"],
@@ -127,6 +154,7 @@ fn files(dir: &Path) {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir.join("sub/deep")).unwrap();
     std::fs::write(dir.join("a.ents"), AREA).unwrap();
+    std::fs::write(dir.join("trusted.ents"), TRUSTED).unwrap();
     std::fs::write(dir.join("err.ents"), "func f(a: i32) -> i64 => a + nope\n\nfunc g() -> i32 => 1.5\n").unwrap();
     std::fs::write(dir.join("none.ents"), "export func g(a: i32) -> i32 => a\n").unwrap();
     // Two to format, one that ends where it is being typed

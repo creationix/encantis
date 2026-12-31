@@ -347,6 +347,8 @@ pub struct LibOptions<'a> {
     pub wasm2c: &'a Wasm2c,
     pub version: &'a str,
     pub build: Build,
+    /// Built with `--check-host`: the module checks the values the host gives
+    pub check_host: bool,
 }
 
 impl LibOptions<'_> {
@@ -357,7 +359,8 @@ impl LibOptions<'_> {
             Build::Optimize => " -O",
             Build::Debug => " --debug",
         };
-        format!("{COMMAND} lib --checks {}{flag}", self.checks.name())
+        let host = if self.check_host { " --check-host" } else { "" };
+        format!("{COMMAND} lib --checks {}{flag}{host}", self.checks.name())
     }
 
     /// The module translated, in words.
@@ -450,7 +453,7 @@ pub fn write_lib(wasm: &[u8], o: &LibOptions) -> Result<Vec<String>, LibError> {
 
     // The FFI layer, for a module that takes no imports
     let header = read(&out.join(format!("{}.h", o.name)))?;
-    let ffi = ffi_files(o.name, &header, threads)?;
+    let ffi = ffi_files(o.name, &header, threads, o.check_host)?;
     for (ext, text) in [("h", ffi.as_ref().map(|f| &f.h)), ("c", ffi.as_ref().map(|f| &f.c))] {
         let file = format!("{}-ffi.{ext}", o.name);
         match text {
@@ -751,8 +754,8 @@ pub struct FfiFiles {
 /// The FFI layer of a module, from the header `wasm2c` wrote for it, or
 /// `None` for a module that takes imports. `threads`: whether the runtime
 /// sets up a thread of its own; an older one is set up on the first thread
-/// only.
-pub fn ffi_files(name: &str, header: &str, threads: bool) -> Result<Option<FfiFiles>, LibError> {
+/// only. `check_host`: whether the module checks what its exports are given.
+pub fn ffi_files(name: &str, header: &str, threads: bool, check_host: bool) -> Result<Option<FfiFiles>, LibError> {
     let ffi = ffi_exports(name, header);
     if ffi.imports {
         return Ok(None);
@@ -823,12 +826,18 @@ pub fn ffi_files(name: &str, header: &str, threads: bool) -> Result<Option<FfiFi
             .replace("@held@", &held)
             .replace("@calls@", &calls)
             .replace("@command@", COMMAND)
+            .replace("@check-host@", if check_host { FFI_H_CHECK_HOST } else { "" })
             .replace("@w@", &ffi.prefix)
             .replace("@N@", &upper)
             .replace("@n@", n)
     };
     Ok(Some(FfiFiles { h: fill(FFI_H), c: fill(FFI_C) }))
 }
+
+const FFI_H_CHECK_HOST: &str = " --check-host:
+ * each value an export is given is checked to be of its type (a u8 at
+ * most 255, a bool 0 or 1, a u32#6 below 6), and a call given one that is
+ * not traps";
 
 const FFI_H_MEMORY: &str = r#"/* The program's memory: pointers and slices it gives are offsets into it.
  * The address can change when the memory grows. */
@@ -837,7 +846,7 @@ const FFI_H_MEMORY: &str = r#"/* The program's memory: pointers and slices it gi
 "#;
 
 const FFI_H: &str = r#"/* @n@-ffi.h: the program's exports as plain C functions, for an FFI
- * (dart:ffi, JNI, Swift, ctypes) or C. Written by @command@ lib.
+ * (dart:ffi, JNI, Swift, ctypes) or C. Written by @command@ lib@check-host@.
  *
  * @n@_ffi_new() makes an instance (NULL if that fails); each export is a
  * function of the instance and the export's own arguments. A call that traps
@@ -1068,12 +1077,12 @@ mod tests {
         );
         let imports = HEADER.replace("instantiate(w2c_my__lib*)", "instantiate(w2c_my__lib*, struct w2c_env*)");
         assert!(ffi_exports("my_lib", &imports).imports);
-        assert!(ffi_files("my_lib", &imports, true).unwrap().is_none());
+        assert!(ffi_files("my_lib", &imports, true, false).unwrap().is_none());
     }
 
     #[test]
     fn the_ffi_layer_wraps_each_export() {
-        let files = ffi_files("my_lib", HEADER, true).unwrap().unwrap();
+        let files = ffi_files("my_lib", HEADER, true, false).unwrap().unwrap();
         assert!(files.h.contains(
             "MY_LIB_FFI_API uint32_t my_lib_add(my_lib_ffi* p, uint32_t a0, uint64_t a1);\nMY_LIB_FFI_API void my_lib_go(my_lib_ffi* p);\n"
         ));
@@ -1086,11 +1095,11 @@ mod tests {
         assert!(files.c.ends_with(
             "\nvoid my_lib_go(my_lib_ffi* p) {\n  ready();\n  if (p->trap != WASM_RT_TRAP_NONE) return; /* trapped before: it stays so */\n  p->trap = (int32_t)wasm_rt_impl_try();\n  if (p->trap == WASM_RT_TRAP_NONE) w2c_my__lib_go(&p->m);\n}\n"
         ));
-        let old = ffi_files("my_lib", HEADER, false).unwrap().unwrap();
+        let old = ffi_files("my_lib", HEADER, false, false).unwrap().unwrap();
         assert!(old.c.contains("#endif\n  thread_ready = 1;\n}\n"));
         let own = HEADER.replace("w2c_my__lib_go(", "w2c_my__lib_ffi_new(");
         assert_eq!(
-            ffi_files("my_lib", &own, true).err(),
+            ffi_files("my_lib", &own, true, false).err(),
             Some(LibError("the export ffi_new has the name of a function of the FFI layer (my_lib_ffi_new)".to_string()))
         );
     }

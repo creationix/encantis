@@ -108,6 +108,8 @@ pub struct ImportDecl {
 
 #[derive(Clone, Debug)]
 pub struct ImportItem {
+    /// Where its declaration starts, after the name
+    pub at: u32,
     pub name: StrLit,
     pub kind: ImportKind,
     pub span: Span,

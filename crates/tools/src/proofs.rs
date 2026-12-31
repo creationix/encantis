@@ -111,7 +111,7 @@ fn try_functions(source: &str, index: &LineIndex, proofs: &mut Proofs) -> Result
         if tested {
             claims::claim(&mut program);
         }
-        let mut module = lower::lower(&program, &lower::Build { tests: true, proofs: tested, whole_slices: false })
+        let mut module = lower::lower(&program, &lower::Build { tests: true, proofs: tested, ..Default::default() })
             .map_err(|_| "no module where its functions are exported".to_string())?;
         // (a memory that no declaration wrote is exported by its place)
         if let (Some(memory), None) = (&mut module.memory, &program.memory) {
@@ -130,7 +130,7 @@ fn try_functions(source: &str, index: &LineIndex, proofs: &mut Proofs) -> Result
     let plain = emit(&exported(checked(), false)?);
     let funcs: Vec<(String, Vec<Made>)> = funcs.into_iter().map(|(_, name, made)| (name, made)).collect();
     let near = numbers_near(source);
-    let (tested, plain) = (try_out(&bytes, MEMORY, &near, &funcs)?, try_out(&plain, MEMORY, &near, &funcs)?);
+    let (tested, plain) = (try_out(&bytes, source, MEMORY, &near, &funcs)?, try_out(&plain, source, MEMORY, &near, &funcs)?);
     if let Some((tested, plain)) = tested.calls.iter().zip(&plain.calls).find(|(tested, plain)| tested != plain).filter(|_| !half) {
         proofs.changed = Some(if tested.gave == plain.gave {
             format!("{} leaves something else in memory where its proofs are tested", tested.call)
