@@ -4,6 +4,9 @@
 //! what the compiler makes of it is the same: the same errors, and the same
 //! module but for names and the order of what it holds. This needs no other
 //! compiler to say what is right.
+//!
+//! A generic is not imported yet, so one goes where all that names it does,
+//! or each file has one of its own, which are two of one name.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -27,9 +30,9 @@ pub struct Split {
     pub main: String,
     /// `lib.ents`, which `main` imports
     pub lib: String,
-    /// The import writes a declaration: what is wrong with a type in it is
-    /// said of both
-    writes: bool,
+    /// Something is written in both, by the import or as a generic of each:
+    /// what is wrong with it is said of both
+    twice: bool,
 }
 
 /// A declaration of a program.
@@ -45,15 +48,38 @@ struct Part<'a> {
 }
 
 impl Part<'_> {
-    /// Whether a module can give another what it declares.
+    /// Whether a module can give another what it declares. (A generic it
+    /// cannot yet.)
     fn is_given(&self) -> bool {
         match &self.inner.kind {
-            DeclKind::Func(func) => func.name.is_some(),
+            DeclKind::Func(func) => func.name.is_some() && !is_generic(func),
             DeclKind::Global { pattern, .. } => matches!(pattern.kind, PatternKind::Name(_)),
-            DeclKind::Def { .. } | DeclKind::Type(_) | DeclKind::Enum(_) | DeclKind::TypeFunc(_) => true,
+            DeclKind::Def { .. } | DeclKind::Type(_) | DeclKind::Enum(_) => true,
             _ => false,
         }
     }
+
+    /// Whether each file may have what it declares as its own and it is
+    /// what it was: a generic, but for a brand, which would be two.
+    fn may_be_two(&self) -> bool {
+        match &self.inner.kind {
+            DeclKind::Func(func) => func.name.is_some() && is_generic(func),
+            DeclKind::TypeFunc(func) => !func.brand,
+            _ => false,
+        }
+    }
+}
+
+fn is_generic(func: &FuncDecl) -> bool {
+    func.sig.params.iter().any(|param| param.comptime)
+}
+
+/// Where a declaration of a program goes.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Goes {
+    Lib,
+    Both,
+    Main,
 }
 
 /// The names written in a part of a source.
@@ -202,30 +228,46 @@ pub fn split(source: &str, rng: &mut Rng) -> Option<Split> {
     }
     // What stays: the tests, some of the others (more of the exports, which
     // the host sees of the entry alone), and then whatever names one that
-    // stays, or has its name too, or cannot be given to one
+    // stays, or has its name too, or cannot be given to one. A generic that
+    // both files name is written in both, in some of the programs.
     let mut left = |part: &Part| {
         let is_exported = matches!(part.decl.kind, DeclKind::Export { .. });
-        matches!(part.inner.kind, DeclKind::Test(_)) || rng.chance(if is_exported { 50 } else { 15 })
+        let stays = matches!(part.inner.kind, DeclKind::Test(_)) || rng.chance(if is_exported { 50 } else { 15 });
+        if stays {
+            Goes::Main
+        } else {
+            Goes::Lib
+        }
     };
-    let mut stays: Vec<bool> = parts.iter().map(&mut left).collect();
-    let mut todo: Vec<usize> = (0..parts.len()).filter(|&i| stays[i]).collect();
+    let mut goes: Vec<Goes> = parts.iter().map(&mut left).collect();
+    let in_both = rng.chance(60);
+    let mut todo: Vec<usize> = (0..parts.len()).filter(|&i| goes[i] == Goes::Main).collect();
     while let Some(i) = todo.pop() {
         for (j, part) in parts.iter().enumerate() {
             let names_it = parts[i].names.iter().any(|name| part.uses.contains(name.as_str()) || part.names.contains(name));
             let named_by_it = !part.is_given() && part.names.iter().any(|name| parts[i].uses.contains(name.as_str()));
-            if !stays[j] && (names_it || named_by_it) {
-                stays[j] = true;
+            let to = if goes[i] == Goes::Main && names_it {
+                Goes::Main
+            } else if !named_by_it {
+                continue;
+            } else if in_both && part.may_be_two() && declares[part.names[0].as_str()].len() == 1 {
+                Goes::Both
+            } else {
+                Goes::Main
+            };
+            if to > goes[j] {
+                goes[j] = to;
                 todo.push(j);
             }
         }
     }
 
-    let moved = |name: &str| declares.get(name).is_some_and(|by| by.iter().any(|&i| !stays[i]));
+    let moved = |name: &str| declares.get(name).is_some_and(|by| by.iter().any(|&i| goes[i] == Goes::Lib));
     // What the import gives, by its names here, in the order that they are
     // written. An import written with its declaration names more.
     let mut wanted: BTreeMap<String, Option<String>> = BTreeMap::new();
     let mut found: Vec<String> = Vec::new();
-    for (part, _) in parts.iter().zip(&stays).filter(|(_, stays)| **stays) {
+    for (part, _) in parts.iter().zip(&goes).filter(|(_, goes)| **goes != Goes::Lib) {
         found.extend(part.uses.iter().filter(|name| moved(name)).map(|name| name.to_string()));
     }
     found.sort();
@@ -235,7 +277,7 @@ pub fn split(source: &str, rng: &mut Rng) -> Option<Split> {
             continue;
         }
         // (of an enum of a name that is declared already, nothing is)
-        let &i = declares[name.as_str()].iter().find(|&&i| !stays[i] && declares[parts[i].names[0].as_str()][0] == i)?;
+        let &i = declares[name.as_str()].iter().find(|&&i| goes[i] == Goes::Lib && declares[parts[i].names[0].as_str()][0] == i)?;
         let mut written = None;
         if rng.chance(30) {
             let given = |name: &String| !moved(name) || declares[name.as_str()].iter().all(|&i| parts[i].is_given());
@@ -263,7 +305,7 @@ pub fn split(source: &str, rng: &mut Rng) -> Option<Split> {
     let mut one: String = source.lines().filter(comment).map(|line| format!("{line}\n")).collect();
     let items: Vec<String> = wanted.into_iter().map(|(name, written)| written.unwrap_or_else(|| format!("\"{name}\""))).collect();
     let mut main = format!("{one}import \"./lib\" ({})\n", items.join("\n  "));
-    for (i, part) in parts.iter().enumerate().filter(|(i, _)| !stays[*i]) {
+    for (i, part) in parts.iter().enumerate().filter(|(i, _)| goes[*i] != Goes::Main) {
         let text = part.inner.span.text(source);
         one.push_str(&format!("{text}\n"));
         let export = match (exported.get(&i), &part.inner.kind) {
@@ -279,20 +321,22 @@ pub fn split(source: &str, rng: &mut Rng) -> Option<Split> {
             one.push_str(&format!("{export}{text}\n"));
         }
     }
-    for (part, _) in parts.iter().zip(&stays).filter(|(_, stays)| **stays) {
+    for (part, goes) in parts.iter().zip(&goes).filter(|(_, goes)| **goes != Goes::Lib) {
         let text = part.decl.span.text(source);
-        one.push_str(&format!("{text}\n"));
+        if *goes == Goes::Main {
+            one.push_str(&format!("{text}\n"));
+        }
         main.push_str(&format!("{text}\n"));
     }
-    let writes = items.iter().any(|item| !item.ends_with('"'));
-    Some(Split { one, main, lib, writes })
+    let twice = goes.contains(&Goes::Both) || items.iter().any(|item| !item.ends_with('"'));
+    Some(Split { one, main, lib, twice })
 }
 
 /// The declaration of an import written out, and the names that are in it:
 /// none for what has none that is written so.
 fn declaration(source: &str, ast: &Ast, decl: &Decl) -> Option<(Vec<String>, String)> {
     let text = match &decl.kind {
-        DeclKind::Func(func) if !func.sig.params.iter().any(|param| param.comptime) => without_body(source, ast, func)?,
+        DeclKind::Func(func) if !is_generic(func) => without_body(source, ast, func)?,
         DeclKind::Global { ty: Some(ty), pattern, .. } => {
             format!("global {}: {}", pattern.span.text(source), ast.ty(*ty).span.text(source))
         }
@@ -319,7 +363,7 @@ impl Split {
             return Ok(Held::Unsupported);
         }
         let (mut alone, mut apart) = (errors_of(&single), errors_of(&double));
-        if self.writes {
+        if self.twice {
             alone.dedup();
             apart.dedup();
         }
@@ -392,11 +436,12 @@ fn errors_of(compiled: &Compiled) -> Vec<String> {
 }
 
 /// What is said, in no order: without the places in it and what a name is
-/// there, an import or what it imports, and without a name that is
-/// proposed, as a file sees fewer.
+/// there, an import or what it imports, without the file of a function that
+/// a generic is given, and without a name that is proposed, as a file sees
+/// fewer.
 fn said<'d>(diagnostics: impl Iterator<Item = &'d Diagnostic>) -> Vec<String> {
     let plain = |message: &str| {
-        let message = message.split(" — did you mean '").next().unwrap_or(message).replace("lib.ents:", "");
+        let message = message.split(" — did you mean '").next().unwrap_or(message).replace("lib.ents:", "").replace(" (lib.ents)", "");
         let mut out = String::new();
         let mut rest = message.as_str();
         // (`3:14`, and `on line 3`)
@@ -421,10 +466,11 @@ fn said<'d>(diagnostics: impl Iterator<Item = &'d Diagnostic>) -> Vec<String> {
     said
 }
 
-/// The forms of a module's text, in no order, by the names that one file
-/// has. `moved`: with no number that may be an address, and no data.
+/// The forms of a module's text, in no order and each once, by the names
+/// that one file has: an instance that a generic of each file makes is one.
+/// `moved`: with no number that may be an address, and no data.
 fn forms_of(module: &encantis_core::wasm::Module, moved: bool) -> Vec<String> {
-    let text = wat::print(module).replace("lib$", "");
+    let text = wat::print(module).replace("lib$", "").replace("@lib", "").replace("~lib.ents:", "~:").replace("~main.ents:", "~:");
     let mut forms: Vec<String> = Vec::new();
     for line in text.lines().skip(1).filter(|line| *line != ")") {
         match forms.last_mut() {
@@ -453,6 +499,7 @@ fn forms_of(module: &encantis_core::wasm::Module, moved: bool) -> Vec<String> {
     }
     let mut forms: Vec<String> = forms.iter().map(|form| without_offsets(form)).collect();
     forms.sort();
+    forms.dedup();
     forms
 }
 
@@ -492,13 +539,34 @@ mod tests {
                       test \"one\" { assert go(Go((1, 2))) == 7 && turns == 1 && go(Stay) == 0 }\n";
         let mut ways = HashSet::new();
         let mut written = 0;
-        for seed in 0..60 {
+        for seed in 0..200 {
             let Some(split) = split(source, &mut Rng::of(seed, 0)) else { continue };
             assert_eq!(split.check(), Ok(Held::Bytes), "{}\n// lib.ents\n{}", split.main, split.lib);
             written += usize::from(split.main.contains(" func step(at: At) -> u32"));
             ways.insert(split.lib);
         }
         assert!(ways.len() > 5 && written > 0, "{} ways, {written} written out", ways.len());
+    }
+
+    #[test]
+    fn a_generic_is_in_the_file_that_names_it() {
+        let source = "func pick(comptime T: type, a: T, b: T, c: bool) -> T => if c { a } else { b }\n\
+                      func Set(comptime K: type, comptime h: (K) -> u32) -> type => (k: K, n: u32)\n\
+                      type Id = brand u32\nfunc hash(k: Id) -> u32 => k as u32 * 31\n\
+                      func add(comptime K: type, comptime h: (K) -> u32, k: K) -> Set(K, h) => (k, h(k))\n\
+                      export func small(a: u8, b: u8) -> u8 => pick(a, b, a < b)\n\
+                      export func go(a: u32, b: u32) -> u32 => pick(a, b, a < b) + add(Id, hash, a as Id).n\n\
+                      test \"both\" { assert small(3, 2) == 2 && go(1, 2) == 32 && add(Id, hash, 2 as Id).n == 62 }\n";
+        let (mut moved, mut twice) = (0, 0);
+        for seed in 0..60 {
+            let Some(split) = split(source, &mut Rng::of(seed, 0)) else { continue };
+            assert_eq!(split.check(), Ok(Held::Bytes), "{}\n// lib.ents\n{}", split.main, split.lib);
+            for generic in ["func pick(", "func Set(", "func add("] {
+                moved += usize::from(split.lib.contains(generic));
+                twice += usize::from(split.lib.contains(generic) && split.main.contains(generic));
+            }
+        }
+        assert!(twice > 5 && moved > twice, "{moved} in the library, {twice} in both");
     }
 
     #[test]

@@ -320,6 +320,304 @@ func f(i: Id) -> u32 => 0
 import 'RopeId' of './ropes' writes type Id = u32, but the module exports a brand of u32
 ```
 
+A table that a brand indexes is written with the brand, by the name it has here.
+
+```ents
+// tables.ents
+export type Row = brand u32#2
+export type Grid = [Row][2]u32
+export func at(g: *Grid, r: Row, i: u32#2) -> u32 => g[r][i]
+```
+
+```ents
+import "./tables" ("Row" type R = brand u32#2  "Grid" type Grid = [R][2]u32  "at")
+data grid: *Grid = [[1, 2], [3, 4]]
+test "by its brand" { assert at(grid, 1 as R, 0) == 3 }
+```
+
+```ents
+import "./tables" ("Row"  "Grid" type A = [2][2]u32  "Grid" type B = [Own][2]u32  "Grid" type C = brand [2][2]u32)
+type Own = brand u32#2
+```
+
+```errors
+'Grid' in './tables' is not a brand
+import 'Grid' of './tables' writes type A = [2][2]u32, but the module exports [2][2]u32
+import 'Grid' of './tables' writes type B = [Own][2]u32, but the module exports [2][2]u32
+```
+
+## Generics
+
+A generic function and a generic type are their file's own, which may use them in what it gives others. Those of one name in two files are two.
+
+```ents
+// picks.ents
+func pick(comptime T: type, a: T, b: T, c: bool) -> T => if c { a } else { b }
+func Two(comptime T: type) -> type => (l: T, r: T)
+func sum(t: Two(u32)) -> u32 => t.l + t.r
+func least(comptime T: ord, s: []T, most: T) -> (found: T) {
+  found = most
+  for x in s { if x < found { found = x } }
+}
+data words = [9:u32, 4, 7]
+export func either(c: bool) -> u32 => pick(3:u32, 4, c) + (pick(1:u8, 2, c) as u32)
+export func both(a: u32) -> u32 => sum(pick(Two(u32)(a, 1), (2, 3), a > 5))
+export func smallest() -> u32 => least(words, 10)
+export inline func first(a: u32, b: u32) -> u32 => pick(a, b, true)
+```
+
+```ents
+import "./picks" ("either" "both" "smallest" "first")
+data marks = [8:u8, 5, 6]
+func pick(comptime T: type, a: T, b: T, c: bool) -> T => if c { b } else { a }
+func Two(comptime T: type) -> type => (r: T, l: T)
+func swap(comptime T: type, t: Two(T)) -> Two(T) => (r: t.l, l: t.r)
+export func go(c: bool) -> u32 => pick(either(c), both(9), c) + swap((r: 1:u32, l: 2)).r
+test "each file its own" {
+  assert either(true) == 4 && either(false) == 6
+  assert both(9) == 10 && both(1) == 5 && smallest() == 4 && first(1, 2) == 1
+  assert pick(marks[0], marks[1], true) == 5
+  assert go(true) == 12 && go(false) == 8
+}
+```
+
+A generic is given a type or a function of another file as it is given one of its own, and makes one instance for it, whatever name an import gives it.
+
+```ents
+// orders.ents
+export func up(a: u32, b: u32) -> bool => a < b
+export func down(a: u32, b: u32) -> bool => a > b
+export func hash(k: u32) -> u32 => k * 31
+export type Point = (x: u32, y: u32)
+export enum Maybe { No, Yes(u32) }
+export func same(a: Point, b: Point) -> bool => a.x == b.x && a.y == b.y
+export func flat(k: Point) -> u32 => k.x * 100 + k.y
+```
+
+```ents
+import "./orders" ("up" "down" "hash" "Point" "Maybe" "No" "Yes" "same" "flat" "up" func rising(a: u32, b: u32) -> bool)
+func above(a: u32, b: u32) -> bool => a > b
+func first(comptime T: type, comptime before: (T, T) -> bool, a: T, b: T) -> T => if before(a, b) { a } else { b }
+func pick(comptime T: type, a: T, b: T, c: bool) -> T => if c { a } else { b }
+func Cell(comptime K: type, comptime h: (K) -> u32) -> type => (key: K, n: u32)
+func fill(comptime K: type, comptime h: (K) -> u32, c: *mut Cell(K, h), k: K) {
+  c.key = k
+  c.n = h(k)
+}
+func index(comptime K: type, comptime eq: (K, K) -> bool, s: []K, k: K) -> u32 {
+  for i in s.len { if eq(s[i], k) { return i } }
+  return s.len
+}
+data points = [Point(1, 2), (3, 4), (5, 6)]
+data held: *mut Cell(Point, flat) = mut ((0, 0), 0)
+export func go(a: u32, b: u32) -> u32 =>
+  first(u32, up, a, b) * 1000 + first(u32, down, a, b) * 100 + first(u32, above, a, b) * 10 + first(u32, rising, a, b)
+export func fills(c: *mut Cell(u32, hash), k: u32) { c.fill(k) }
+export func number(m: Maybe) -> u32 => if let Yes(n) = pick(m, No, true) { n } else { 0 }
+export func at(x: u32, y: u32) -> u32 => index(Point, same, points, (x, y))
+test "given another file's" {
+  assert go(1, 2) == 1221
+  assert held.*.n == 0
+  fill(Point, flat, held, (3, 4))
+  assert held.*.n == 304 && held.*.key.y == 4
+  assert number(Yes(4)) == 4 && number(No) == 0
+  assert at(3, 4) == 1 && at(4, 3) == 3
+}
+```
+
+An instance that is given a function of another file is the function written by hand with it, also in what is known of that function: it writes no memory here, so the address stays where it is while it runs.
+
+```ents
+import "./orders" ("hash")
+type Cell = (key: u32, n: u32)
+func fill(comptime h: (u32) -> u32, c: *mut Cell, k: u32) { c.* = (k, h(k)) }
+export func go(c: *mut Cell, k: u32) { fill(hash, c, k) }
+export func by_hand(c: *mut Cell, k: u32) { c.* = (k, hash(k)) }
+```
+
+A type that a generic type makes is exported as what it is. An import may write it out, or as a brand where it is one, and tells what it is there where it is another.
+
+```ents
+// makes.ents
+func Two(comptime T: type) -> type => (l: T, r: T)
+func Handle(comptime T: type) -> type => brand T
+func Tally(comptime K: type, comptime h: (K) -> u32) -> type => (k: K, n: u32)
+export func hash(k: u32) -> u32 => k * 31
+export type Pair = Two(u32)
+export type Id = Handle(u8)
+export type Held = Tally(u32, hash)
+export def size = sizeof(Two(u32))
+export func swapped(p: Pair) -> Pair => (l: p.r, r: p.l)
+export func held(k: u32) -> Held => (k, hash(k))
+```
+
+```ents
+import "./makes" ("Pair" type Both = (l: u32, r: u32)  "Id" type Id = brand u8  "Held"  "size"  "swapped"  "held"  "hash")
+func Two(comptime T: type) -> type => (l: T, r: T, both: T)
+func Tally(comptime K: type, comptime h: (K) -> u32) -> type => (k: K, n: u32)
+func doubled(comptime K: type, comptime h: (K) -> u32, t: Tally(K, h)) -> u32 => t.n * 2
+func same(comptime T: eq, a: T, b: T) -> bool => a == b
+test "what each is" {
+  let (l:, r:) = swapped((1, 2))
+  assert l == 2 && r == 1 && Both(l: 3, r: 4).r == 4
+  assert same(3 as Id, 3 as Id) && doubled(held(2)) == 124
+  assert size == 8 && sizeof(Two(u32)) == 12
+}
+```
+
+```ents
+import "./makes" ("Pair" type A = u8  "Id" type B = u8  "Id" type C = brand u32  "Held" type D = Tally(u32, hash)  "Pair" type E = brand (l: u32, r: u32))
+func hash(k: u32) -> u32 => k * 31
+func Tally(comptime K: type, comptime h: (K) -> u32) -> type => (k: K, n: u32)
+```
+
+```errors
+'Pair' in './makes' is not a brand
+import 'Pair' of './makes' writes type A = u8, but the module exports (l: u32, r: u32)
+import 'Id' of './makes' writes type B = u8, but the module exports a brand of u8
+import 'Id' of './makes' writes type C = brand u32, but the module exports a brand of u8
+import 'Held' of './makes' writes type D = Tally(u32, hash), but the module exports (k: u32, n: u32)
+```
+
+Two brands of one name, or two functions, are apart by their files, and so are the types that a generic type makes of them.
+
+```ents
+// ones.ents
+export type Id = brand u32
+export func small(n: u8) -> bool => n < 3
+```
+
+```ents
+// twos.ents
+export type Id = brand u32
+export func small(n: u8) -> bool => n < 4
+```
+
+```ents
+import "./ones" ("Id" type One = brand u32  "small" func small1(n: u8) -> bool)
+import "./twos" ("Id" type Two = brand u32  "small" func small2(n: u8) -> bool)
+type Id = brand u32
+func small(n: u8) -> bool => n < 5
+func is(comptime f: (u8) -> bool, n: u8) -> bool => f(n)
+func size(comptime T: type, s: []T) -> u32 => s.len * sizeof(T)
+func Handle(comptime T: type) -> type => brand u32
+func Bag(comptime T: type, comptime f: (T) -> bool) -> type => (k: T)
+func fits(comptime T: type, comptime f: (T) -> bool, b: *Bag(T, f)) -> bool => f(b.k)
+export func counts(n: u8) -> u32 {
+  let c: u32 = 0
+  if is(small1, n) { c += 1 }
+  if is(small2, n) { c += 1 }
+  if is(small, n) { c += 1 }
+  return c
+}
+func sizes(a: []One, b: []Two, c: []Id) -> u32 => size(a) + size(b) * 10 + size(c) * 100
+func handles(a: []Handle(One), b: []Handle(Two), c: []Handle(Id)) -> u32 => size(a) + size(b) * 10 + size(c) * 100
+func bags(a: *Bag(u8, small1), b: *Bag(u8, small2), c: *Bag(u8, small)) -> bool => a.fits() || b.fits() || c.fits()
+test "three of each" {
+  assert counts(2) == 3 && counts(3) == 2 && counts(4) == 1
+  assert sizes(&[1 as One], &[2 as Two, 3 as Two], &[]) == 84
+  assert handles(&[], &[], &[1 as Handle(Id)]) == 400
+  assert !bags(&(k: 4), &(k: 4), &(k: 5)) && bags(&(k: 4), &(k: 3), &(k: 5))
+}
+```
+
+```ents
+import "./ones" ("Id" type One = brand u32  "small")
+import "./twos" ("Id" type Two = brand u32  "small" func small2(n: u8) -> bool)
+func Handle(comptime T: type) -> type => brand u32
+func Bag(comptime T: type, comptime f: (T) -> bool) -> type => (k: T)
+func is(comptime K: type, comptime f: (K) -> bool, n: K) -> bool => f(n) && small(n)
+func a(p: *One) -> *Two => p
+func b(p: Handle(One)) -> Handle(Two) => p
+func c(p: *Bag(u8, small)) -> *Bag(u8, small2) => p
+func d(n: u32) -> bool => is(u8, small2, 3)
+func e(comptime T: type, comptime f: (u8) -> bool, n: T) -> u32 { let s: u8 = sizeof(T) * 100  return s }
+func g(p: [4]u32) -> u32 => e([4]u32, small, p) + e([4]u32, small2, p)
+```
+
+```errors
+no function 'small' accepts (K)
+cannot assign *One to *Two
+cannot assign Handle(One) to Handle(Two)
+cannot assign *Bag(u8, small) to *Bag(u8, small)
+cannot assign u32 to u8: 1600 does not fit, in e(T = [4]u32, f = small (ones.ents))
+cannot assign u32 to u8: 1600 does not fit, in e(T = [4]u32, f = small (twos.ents))
+```
+
+Data that a signature measures is laid out once, in each file.
+
+```ents
+// measured.ents
+data row = mut [0:u8; 12]
+export func at(i: u32#(row.len)) -> *mut u8 => &row[i]
+```
+
+```ents
+import "./measured" ("at")
+data cells = mut [0:u16; 5]
+func cell(i: u32#(cells.len)) -> *mut u16 => &cells[i]
+export func put(i: u32#5) -> u32 {
+  let (own, other) = (cell(i), at(i))
+  own.* = 7
+  other.* = 8
+  return at(i) as u32
+}
+test "in each file" { assert put(2) == at(0) as u32 + 2 && cells[2] == 7 }
+```
+
+What a def of another file names is that file's, also where a type parameter has the name.
+
+```ents
+// sized.ents
+type T = (a: u32, b: u32)
+export def size = sizeof(T)
+export def large = 300 as u32
+```
+
+```ents
+import "./sized" ("size" "large")
+func of(comptime T: type, x: T) -> u32 => sizeof(T) + size * 10 + large
+test "the type there" { assert of(1:u8) == 381 && of(1:u64) == 388 }
+```
+
+An error in an instance is said where it is written, with the call that asked for it, in the file of both.
+
+```ents
+// asks.ents
+func many(comptime T: type, x: T) -> T => [x; 40000][1]
+func twice(comptime T: type, x: T) -> T => many(x)
+export func ask(p: (u32, u32)) -> u32 => twice(p).0
+export func fine(x: u32) -> u32 => twice(x)
+```
+
+```errors
+function 'many' needs more than 50000 registers, the most a wasm function has (here (u32, u32), written out 40000 times, is 80000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0), in many(T = (u32, u32))
+```
+
+```ents
+import "./asks" ("ask" "fine")
+export func go() -> u32 => ask((1, 2)) + fine(1)
+```
+
+```errors
+function 'many' needs more than 50000 registers, the most a wasm function has (here (u32, u32), written out 40000 times, is 80000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0), in many(T = (u32, u32))
+```
+
+A generic is imported as a function is, and a generic type as a type. Each is made in its own file, once for all that give it the same.
+
+```ents
+// shared.ents
+export func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+export func Pair(comptime T: type) -> type => (l: T, r: T)
+export func three() -> u32 => larger(2:u32, 3)
+```
+
+```ents
+import "./shared" ("larger" "Pair" "three")
+func sum(p: Pair(u32)) -> u32 => p.l + p.r
+test "of another file" { assert larger(1:u32, 2) == 2 && larger(1.0:f32, 0.5) == 1.0 && sum((1, 2)) == three() }
+```
+
 ## What an import gets wrong
 
 ```ents

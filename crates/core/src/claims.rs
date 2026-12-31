@@ -44,8 +44,8 @@ use std::collections::{HashMap, HashSet};
 use num_traits::ToPrimitive;
 
 use crate::sema::consts::Const;
+use crate::sema::hir::{calls_among, Conversion, DataId, Datum, Func, Init, Lay, Mislaid, Taker, When};
 use crate::sema::hir::{Blame, Block, Builtin, Bulk, Claim, Expr, ExprKind, LocalId, Place, Program, Stmt, Target, Test, Ty, Within};
-use crate::sema::hir::{Conversion, DataId, Datum, Func, Init, Lay, Mislaid, Taker, When};
 use crate::sema::types::{Field, Fields, TyId, TyKind, Types, ValType};
 use crate::sema::worked::Worked;
 
@@ -166,7 +166,8 @@ pub fn claim(program: &mut Program) {
         result: TyId::UNIT,
         asked: HashMap::new(),
     };
-    for func in &mut funcs {
+    let whole = calls_among(&funcs);
+    for (func, _) in funcs.iter_mut().zip(whole).filter(|(_, whole)| *whole) {
         claims.func(func);
     }
     program.funcs = funcs;
@@ -276,17 +277,17 @@ type Part = (TyId, u64);
 fn inward(types: &Types, bytes: &Lay, (ty, start): Part, at: u64) -> Option<Part> {
     let fields = |ty: TyId, start: u64| {
         let fields = types.fields(ty)?.iter().enumerate().map(|(i, field)| (field.ty, start + types.offset_of(ty, i)));
-        let mut holding = fields.filter(|&(part, start)| start <= at && at < start + types.size(part));
+        let mut holding = fields.filter(|&(part, start)| start <= at && at < start + types.size(part).number());
         holding.next()
     };
     match types.kind(ty) {
         TyKind::Array { elem, .. } => {
-            let each = types.size(*elem);
+            let each = types.size(*elem).number();
             (each > 0).then(|| (*elem, at - (at - start) % each))
         }
         TyKind::Tuple(_) => fields(ty, start),
         TyKind::Enum(variants) => {
-            let size = types.size(types.tag(ty));
+            let size = types.size(types.tag(ty)).number();
             let payload = variants.get(number_at(bytes, start, size)? as usize)?.payload?;
             fields(payload, start + size)
         }
@@ -317,10 +318,10 @@ fn given_as(types: &Types, data: &[Datum], id: DataId, at: u64, ty: TyId) -> Opt
     // An array is also as many of the elements of a longer one
     let lies = |of: TyId, on: u64| match (types.kind(of), types.kind(to)) {
         _ if !several && on == 0 && types.reads_as(of, to, written) => true,
-        (TyKind::Array { elem, .. }, _) if types.size(*elem) == 0 || !on.is_multiple_of(types.size(*elem)) => false,
+        (TyKind::Array { elem, .. }, _) if types.size(*elem).number() == 0 || !on.is_multiple_of(types.size(*elem).number()) => false,
         (TyKind::Array { elem, .. }, _) if several => types.reads_as(*elem, to, written),
         (TyKind::Array { elem, .. }, TyKind::Array { elem: read, .. }) => {
-            types.reads_as(*elem, *read, written) && on + types.size(to) <= types.size(of)
+            types.reads_as(*elem, *read, written) && on + types.size(to).number() <= types.size(of).number()
         }
         _ => false,
     };
@@ -329,9 +330,9 @@ fn given_as(types: &Types, data: &[Datum], id: DataId, at: u64, ty: TyId) -> Opt
         place = place.and_then(|place| inward(types, &datum.bytes, place, at));
     }
     // (nothing is read of what has no bytes)
-    let as_laid = place.is_some() || datum.viewed || types.size(to) == 0;
+    let as_laid = place.is_some() || datum.viewed || types.size(to).number() == 0;
     let bytes = datum.bytes.size();
-    (!as_laid || types.size(datum.ty) != bytes).then_some(Mislaid { ty, laid: datum.ty, bytes, stored: false })
+    (!as_laid || types.size(datum.ty).number() != bytes).then_some(Mislaid { ty, laid: datum.ty, bytes, stored: false })
 }
 
 /// What is stored into a literal, each part `offset` bytes into it, where
@@ -711,7 +712,7 @@ impl Claims<'_> {
             // (the sizes are asked of the two types here, whatever lowering
             // counts with. Seen as elements of one size a slice is itself.)
             ExprKind::View { of, .. } => {
-                let size = |ty: TyId| self.types.element(ty).map(|elem| self.types.size(elem));
+                let size = |ty: TyId| self.types.element(ty).map(|elem| self.types.size(elem).number());
                 match (size(of.ty()), size(ty)) {
                     (Some(from), Some(to)) if from != to => Some(Claim::Viewed { from, to }),
                     _ => None,

@@ -32,6 +32,7 @@ spec/scalars.md 312ec1f6c26b7710	the reference (4.1): a NaN that the compiler co
 spec/scalars.md ac3a099518fdbbf8	the reference (4.1): a NaN that the compiler computes is the canonical one, whatever its operands hold (#938)
 docs/encantis.md 3fdb933c62adb92e	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)
 docs/encantis.md 63f9661cb8ec2582	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)
+docs/encantis.md b15fc7fc7bb7dab2	a decision (docs/design/rust-compiler.md): a slice in an array that a literal gives has the length that its literal has, so an index below it is not checked
 spec/scalars.md 986e3efac651eff5	a decision (docs/design/rust-compiler.md): a rotation of a narrow integer is cut to its width only where the high bits are read
 spec/checks.md 8f1556b259fbd2db	a decision (docs/design/rust-compiler.md): of a slice in memory, and of a view, the part that nothing takes is not loaded or computed (#952)
 spec/checks.md ba607957ad3e74c5	a decision (docs/design/rust-compiler.md): of a slice in memory, and of a view, the part that nothing takes is not loaded or computed (#952)
@@ -70,3 +71,14 @@ docs/encantis.md 1c7fe8f821c2843d	the reference (7.3): a program in which a valu
 devlog/0.9.5.md 41165fa72d2300e5	the reference (7.3): a program in which a value holds a slice has a memory, also where only the variable of a pattern has one
 docs/encantis.md 05904860acd9f07d	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
 devlog/0.9.5.md 12a0a769dc3a0584	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+spec/generics.md d69148b3dd2b436b	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+spec/generics.md 98877c673ec296ed	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+spec/generics.md 2a41f433613b8f47	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+spec/generics.md af9ffafb64c1f85c	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+docs/encantis.md d5ff9b4988300ad1	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+docs/encantis.md 666bc2b29cde88a7	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+docs/encantis.md 8bdd6e1d879ed6e3	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+examples/generics/slices.ents 684825a1a1521b21	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+examples/generics/sort.ents 4a7ec3c2d7ab2300	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+spec/modules.md 3c656f43d6181487	the reference (8.4): an instance is the function written by hand; the released compiler does not see that a function of another file which one is given writes no memory, and keeps its value in a local
+devlog/0.9.5.md 7ccf3c468b5d6a42	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)

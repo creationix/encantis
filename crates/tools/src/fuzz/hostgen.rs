@@ -234,8 +234,8 @@ impl Host<'_, '_> {
         }
         let none = types.present(ty).is_some() && self.rng.chance(25);
         let extent = match *types.held(ty) {
-            TyKind::Pointer { to, .. } => types.size(to),
-            TyKind::Slice { of, .. } => types.size(of),
+            TyKind::Pointer { to, .. } => types.size(to).number(),
+            TyKind::Slice { of, .. } => types.size(of).number(),
             TyKind::Many { .. } | TyKind::Terminated { .. } => 1,
             TyKind::F32 => return vec![(self.rng.pick(&[0f32, 1.5, -2.0, 100.25]).to_bits().into(), ValType::F32)],
             TyKind::F64 => return vec![(self.rng.pick(&[0f64, 1.5, -2.0, 100.25]).to_bits(), ValType::F64)],
@@ -273,7 +273,7 @@ impl Host<'_, '_> {
             let near = [half, half + 1, all, !half, !half - 1];
             return vec![(if edge { *self.rng.pick(&near) } else { small.min(half) }, register)];
         }
-        let most = types.bound(ty).map_or(all, |bound| bound - 1);
+        let most = types.bound(ty).map_or(all, |bound| bound.number() - 1);
         let near = [most, most.wrapping_add(1), most.wrapping_add(256), u64::MAX];
         vec![(if edge { *self.rng.pick(&near) } else { small.min(most) }, register)]
     }

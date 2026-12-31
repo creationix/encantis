@@ -46,8 +46,15 @@ The spec README says a plain `wat` block is "this compiler's text: another imple
 
 Error messages that say "the 7000 that wasm text tools read" name the accident itself. When 1 lands, the wording says what is left: the guard, if there is one, and nothing more.
 
+## 8. An instance is a copy at offsets of its own — goes, decided at generics
+
+Section 8.4 gives a module fewer than 2^24 (16777216) instances, and has a generic declared within the first 2^28 bytes (256 MiB) of its file. Both are the arithmetic of the TypeScript compiler, which copies the declaration for each instance and places copy `i` at `i * 2^28` in a source that is not there. The Rust compiler copies nothing, so neither number means anything in it.
+
+What stays is the language's: 64 levels of instances, 1000 from one call, and type arguments that grow without end, each an error that shows the chain. What replaces the two numbers is the engine's limit of 1000000 functions in a module, which belongs with those of item 3. The reference describes the released compiler, so its sentence changes when the compiler does.
+
 ## Decided
 
 Decisions are appended here as they land, one line each: the item, the decision, the commit.
 
 - **1 and 7, the nesting limits and their wording.** The Rust compiler writes the binary itself, so the weights, the 7000, the flat form of a long `if` chain and the function written again to nest less are gone from it. An `elif` is always an `if` in the `else`; the chain is one node of the compiler's own tree, written in a loop, so its length costs no stack. What is left is one guard: a function's `if`s, `block`s and `loop`s nest at most 10000 deep (wabt's own binary reader, which `lib` goes through, stops between 10000 and 20000). Measured on a chain of `elif`s: 2000 nested arms pass `wasm-validate`, `wasm2c`, gcc and clang; 10000 pass all but clang. The reference (2.12, 11.3) states the new rule and keeps the released command line's beside it until the flip. Landed with the Rust compiler's first lowering, in the pull request of milestones 1 and 2.
+- **8, the limits of instances.** The Rust compiler has neither. A module has at most 1000000 functions, declared, nested and instances together, and the call that asks for one more is refused. The reference's sentence stays until the released compiler is the Rust one.

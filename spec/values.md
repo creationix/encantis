@@ -8836,6 +8836,100 @@ array elements must agree (widen 6:u16 or give this element a type): cannot assi
 array elements must agree (widen 6:u16 or give this element a type): cannot assign int(70000) to u16
 ```
 
+## What stands beside a mistake
+
+A branch or an element that is refused has said why, and has no say in what the others are. The `if` or the array is one of the others' type all the same, which its place may refuse too.
+
+```ents
+func branch(b: u64, c: bool) -> i64 => if c { b } else { nope }
+func first(b: u64, c: bool) -> i64 => if c { nope } else { b }
+func fits(b: u64, c: bool) -> u64 => if c { nope } else { b }
+func among(b: u64, x: u32) -> i64 => if x == 1 { nope } elif x == 2 { b } else { 1 }
+func element(b: u64) -> i64 => [b, nope][0]
+func whole(b: u64) -> u32 => [b, nope]
+```
+
+```errors
+unknown identifier 'nope'
+cannot assign u64 to i64
+unknown identifier 'nope'
+cannot assign u64 to i64
+unknown identifier 'nope'
+unknown identifier 'nope'
+cannot assign u64 to i64
+unknown identifier 'nope'
+cannot assign u64 to i64
+unknown identifier 'nope'
+cannot assign [2]u64 to u32
+```
+
+Where the others don't agree, that is a mistake of its own.
+
+```ents
+func f(b: u64, x: u32) { let v = if x == 1 { nope } elif x == 2 { b } else { 1.5 } }
+func g(b: u64) { let v = [b, nope, 1.5] }
+```
+
+```errors
+unknown identifier 'nope'
+float literal 1.5 meets u64: write b to f64
+unknown identifier 'nope'
+float literal 1.5 meets u64: write b to f64
+```
+
+Constants alone are of no type yet, and a none is of none, which is said at the none.
+
+```ents
+func constants(c: bool) -> i64 => if c { 1.5 } else { nope }
+func nothing(c: bool) -> i64 => if c { none } else { nope }
+```
+
+```errors
+unknown identifier 'nope'
+unknown identifier 'nope'
+none takes its type from where it is used
+```
+
+A struct's literal in parentheses is what has too few values, and not the parentheses.
+
+```ents
+type P = (a: u32, b: u32)
+func f() -> P => ((c: 9))
+func g() -> P => (( (c: 9) ))
+```
+
+```errors
+P expects 2 fields, got 1: no value for a and b
+field 'c' not found in P, whose fields are a and b
+P expects 2 fields, got 1: no value for a and b
+field 'c' not found in P, whose fields are a and b
+```
+
+A function with no result gives nothing, which has no parts to take. A `()` is a tuple of none.
+
+```ents
+func nothing() {}
+func a() { let (x, y) = nothing() }
+func b() { let (lo:, hi:) = nothing() }
+func c(u: ()) { let (x, y) = u }
+func d() {
+  let x: u32 = 0
+  let y: u32 = 0
+  (x, y) = nothing()
+}
+func e() { let v = [nothing(), (1, 2)] }
+func f(u: ()) { let v = [u, (1, 2)] }
+```
+
+```errors
+cannot destructure non-tuple type: ()
+cannot destructure non-tuple type: ()
+tuple has 0 fields, but pattern has 2
+cannot take apart a value of a type that is no tuple or struct: ()
+elements have different types: () and (int(1), int(2)) (cast one explicitly)
+elements have different types: () and (int(1), int(2)) (give the array its type)
+```
+
 ## Two mistakes in one statement
 
 A statement that is refused still checks the parts of it that are something by themselves. The value assigned to a target that is refused is checked, against the target's type where it has one all the same (an element at an index that is refused, a part of it), and where it has none for what holds of every type: the count of a shift is an integer, and a constant count is not negative. What a defer holds that is no call is checked for its own errors, a name alone excepted. The arguments of a call that is refused for naming them are each checked. A break or continue says where it goes before what its condition is, and a cast what is wrong in its operand before what is wrong in its type. A literal with a part that is refused is refused whole, and each other part is still held to the field or element it is for where a type lays the literal out; a pattern by position is held to the number of parts written. A float literal, a bool and `()` are no loop counts.
@@ -11731,6 +11825,72 @@ func f(c: bool) { let v = [(9, w: 8), (x: 1, w: 2)] }
 
 ```errors
 elements have different types: (int(9), w: int(8)) and (x: int(1), w: int(2)) (give the array its type)
+```
+
+A literal with names gives the fields of a set their order only where each of its parts has a concrete type. The address of a literal that has no type yet is no such part.
+
+```ents
+func f() { let v = [(a: 1, b: 2), (3, 4)] }
+```
+
+```errors
+elements have different types: (a: int(1), b: int(2)) and (int(3), int(4)) (give the array its type)
+```
+
+```ents
+func f() { let v = [(a: 1:i64, b: 2), (3, 4)] }
+```
+
+```errors
+elements have different types: (a: i64, b: int(2)) and (int(3), int(4)) (give the array its type)
+```
+
+```ents
+func f(c: bool) { let v = if c { (3, 4) } else { (a: 1:i64, b: 2) } }
+```
+
+```errors
+branches have different types: (a: i64, b: int(2)) and (int(3), int(4)): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+func f() { let v = [(a: 1:i64, b: &2), (3, &4)] }
+```
+
+```errors
+elements have different types: (a: i64, b: *int(2)) and (int(3), *int(4)) (give the array its type)
+```
+
+```ents
+func f() { let v = [(a: 1:i64, b: &2), (3:i64, &(4:u32))] }
+```
+
+```errors
+elements have different types: (a: i64, b: *int(2)) and (i64, *u32) (give the array its type)
+```
+
+```ents
+func f(c: bool) { let v = if c { (a: 1:i64, b: &2) } else { (3, &4) } }
+```
+
+```errors
+branches have different types: (a: i64, b: *int(2)) and (int(3), *int(4)): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+func numbers() -> i64 {
+  let v = [(a: 1:i64, b: 2:u32), (3, 4)]
+  return v[1].a
+}
+func bytes() -> i64 {
+  let v = [(3, &4), (a: 1:i64, b: &(2:u8))]
+  return v[0].a + v[0].b.*
+}
+
+test "a literal whose every part has a type orders the fields" {
+  assert numbers() == 3
+  assert bytes() == 7
+}
 ```
 
 ```ents
@@ -14826,6 +14986,27 @@ func inside(xs: *[4]u8, k: u32) -> (n: u32) {
 ```errors
 runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+A constant in an array is said to be of the type it is written with, whatever number it is.
+
+```ents
+def twelve = 12:u32
+func a() -> u32 { let v: [1](u32, bool) = [(1, 12:u32)]  return 1 }
+func b() -> u32 { let v: [1](u32, bool) = [(1, twelve + 1)]  return 1 }
+func c(comptime T: int) -> u32 { let v: [4](h: i32, lo: T) = [(-8:i32, lo: twelve); 4]  return 1 }
+func d(x: u32#20) -> u32 { let v: [1](u32, bool) = [(1, x)]  return 1 }
+func e() -> u32 { let v: [2](u32, bool) = [(1, 12:u32), (3, 14:u32)]  return 1 }
+func f() -> u32 { let v: [1](u32, bool) = [(1, 3:u32 & 1)]  return 1 }
+```
+
+```errors
+cannot assign u32 to bool
+cannot assign u32 to bool
+cannot assign u32 to T
+cannot assign u32#20 to bool
+cannot assign u32 to bool
+cannot assign u32#2 to bool
 ```
 
 <!-- spec:end -->

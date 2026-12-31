@@ -12,11 +12,12 @@
 use std::collections::{HashMap, HashSet};
 
 use super::check::{Checker, DefState, Named, Symbol, TypeOfImport, TypeState};
+use super::generics::{is_generic, Given};
 use super::hir::{Func, FuncId, GlobalId, Import};
 use super::imports::{known_as, text, Imported, What};
 use super::memory::DataState;
-use super::types::{Brand, TyId, TyKind};
-use crate::load::name_of;
+use super::types::{Brand, Home, TyId, TyKind};
+use crate::load::{name_of, path_from};
 use crate::syntax::ast::{self, ImportKind};
 
 /// A name as it is written: its text, and where.
@@ -67,6 +68,15 @@ pub(super) struct Module<'a> {
     pub left_out: HashSet<&'a str>,
     /// The names of those enums
     pub left_out_enums: HashSet<&'a str>,
+    /// The names that two types have: a use of one says nothing more
+    pub contested_types: HashSet<String>,
+    /// Its file's name in a name, `util`, with a number where another module
+    /// of the program has that too
+    tag: String,
+    /// Where it is, from the folder that the program is in: what tells a
+    /// brand of its own from another's of the name, in the names of
+    /// instances. Nothing in a program of one file.
+    home: String,
     /// What its functions, globals and data are called after in the wasm
     /// module, `util$`: nothing for the entry's
     pub prefix: String,
@@ -85,6 +95,14 @@ impl<'a> Module<'a> {
     }
 }
 
+/// A module that is checked, with how many functions and types there were
+/// before it: its own come from there on, up to those of the next.
+pub(super) struct Begun {
+    file: usize,
+    funcs: usize,
+    types: usize,
+}
+
 /// A file's name as the first part of a name: without its folders and its
 /// `.ents`, and with a `_` for all but ASCII letters and digits.
 fn tag(path: &str) -> String {
@@ -101,6 +119,7 @@ impl<'a> Checker<'a> {
         let (program, order) = (sources.in_order(false), sources.in_order(tests));
         // (the build with tests calls the program's as the one without does)
         let late = order.iter().filter(|file| !program.contains(file));
+        let folder = sources.folder_of(&program);
         let mut numbers: HashMap<String, u32> = HashMap::new();
         for &file in program.iter().chain(late) {
             let tag = tag(&sources.files[file].path);
@@ -108,20 +127,27 @@ impl<'a> Checker<'a> {
             *number += 1;
             let module = &mut self.modules[file];
             module.late = !program.contains(&file);
+            module.tag = if *number == 1 { tag } else { format!("{tag}~{number}") };
             if file != 0 {
-                module.prefix = if *number == 1 { format!("{tag}$") } else { format!("{tag}~{number}$") };
+                module.prefix = format!("{}$", module.tag);
+            }
+            if file != 0 || program.len() > 1 {
+                module.home = path_from(&folder, &sources.files[file].path);
             }
         }
         // What is written of each, in the order that the files are loaded
         let mut written: Vec<(Vec<Func>, Vec<Import>)> = sources.files.iter().map(|_| Default::default()).collect();
         for file in order {
             self.current = file;
+            self.begun.push(Begun { file, funcs: self.funcs.len(), types: self.type_decls.len() });
             self.module(tests && file == 0);
             self.export_names();
             written[file] = (std::mem::take(&mut self.program.funcs), std::mem::take(&mut self.program.imports));
         }
-        let (funcs, imports): (Vec<_>, Vec<_>) = written.into_iter().unzip();
+        self.put_in();
+        let (mut funcs, imports): (Vec<_>, Vec<_>) = written.into_iter().unzip();
         self.program.imports = imports.into_iter().flatten().collect();
+        self.place_instances(&mut funcs);
         // A function's number is its place among the functions declared,
         // which a test between them must not move: tests come after.
         let (tests, funcs): (Vec<_>, Vec<_>) = funcs.into_iter().flatten().partition(|func| func.of_test);
@@ -134,7 +160,6 @@ impl<'a> Checker<'a> {
                 datum.order += turns;
             }
         }
-        self.put_in();
         self.wasm_limits();
     }
 
@@ -179,6 +204,48 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The module that a function is declared in, or an instance made in.
+    pub fn module_of(&self, func: FuncId) -> usize {
+        self.last_begun(|module| module.funcs <= func.0 as usize)
+    }
+
+    /// The last module that had this many functions and types before it.
+    fn last_begun(&self, before: impl Fn(&Begun) -> bool) -> usize {
+        self.begun[self.begun.partition_point(before) - 1].file
+    }
+
+    /// A function in the name of an instance that it is given to: with the
+    /// module that it is another's of.
+    pub fn name_given(&self, func: FuncId) -> String {
+        let (name, file) = (&self.funcs[func.0 as usize].name, self.module_of(func));
+        if file == self.current {
+            name.clone()
+        } else {
+            format!("{name}@{}", self.modules[file].tag)
+        }
+    }
+
+    /// The same, as a message shows that instance.
+    pub fn shown_given(&self, func: FuncId) -> String {
+        let (name, file) = (&self.funcs[func.0 as usize].name, self.module_of(func));
+        if file == self.current {
+            name.clone()
+        } else {
+            format!("{name} ({})", self.sources.shown(file))
+        }
+    }
+
+    /// Where what a type is known by is declared, for its name in the name
+    /// of an instance.
+    pub fn home(&self, of: Home) -> &str {
+        let file = match of {
+            Home::Declared(id) => self.last_begun(|module| module.types <= id as usize),
+            Home::Applied(id) => self.sources.file_at(self.type_funcs[id as usize].declared_at()),
+            Home::Func(id) => self.module_of(id),
+        };
+        &self.modules[file].home
+    }
+
     /// A place as a message says it: with its file where that is another
     /// than the one being checked.
     pub fn line_col(&self, at: u32) -> String {
@@ -205,7 +272,7 @@ impl<'a> Checker<'a> {
 
     fn symbol_seen(&self, name: Called, below: bool) -> Option<Symbol> {
         let all = !self.constant || below || !self.is_here(name.at);
-        if let Some(symbol) = self.own_of_test(name) {
+        if let Some(symbol) = self.own_symbol(name) {
             return Some(symbol);
         }
         let declared = self.module_at(name.at).declared(name.text)?;
@@ -216,6 +283,7 @@ impl<'a> Checker<'a> {
                 // (nor a global declared below it; one above is no constant)
                 Symbol::Global(id) => all || id.0 < self.globals_above,
                 Symbol::Func(id) => all || id.0 < self.funcs_above,
+                Symbol::Generic(number) => all || number < self.generics_above,
                 Symbol::Data(id) => {
                     let pending = matches!(self.datas[id], DataState::Pending);
                     all || !pending || self.data_decls[id].1.start < self.data_before
@@ -228,8 +296,14 @@ impl<'a> Checker<'a> {
 
     pub fn lookup_symbol<'n>(&self, name: impl Into<Called<'n>>) -> Option<Symbol> {
         let name = name.into();
-        // (a test's own is before the module's name)
-        self.own_of_test(name).or_else(|| self.module_at(name.at).symbol(name.text))
+        self.own_symbol(name).or_else(|| self.module_symbol(name))
+    }
+
+    /// The symbol a name has in its module, whatever is around the code that
+    /// is checked.
+    pub fn module_symbol<'n>(&self, name: impl Into<Called<'n>>) -> Option<Symbol> {
+        let name = name.into();
+        self.module_at(name.at).symbol(name.text)
     }
 
     /// What to write for a name that nothing declares, where it is a variant
@@ -245,11 +319,16 @@ impl<'a> Checker<'a> {
         })
     }
 
-    fn own_of_test(&self, name: Called) -> Option<Symbol> {
-        match self.scoped(name) {
-            Some((Named::Own(symbol), ..)) => Some(symbol),
-            _ => None,
+    /// What a name is before it is the module's: a test's own, and in a
+    /// generic what the check is made for.
+    fn own_symbol(&self, name: Called) -> Option<Symbol> {
+        if let Some((Named::Own(symbol), ..)) = self.scoped(name) {
+            return Some(symbol);
         }
+        self.given(name).map(|given| match given {
+            Given::Type(_) => Symbol::Given,
+            Given::Func(id) => Symbol::Func(id),
+        })
     }
 
     /// Declares a name of the module. Gives what has the name already, if
@@ -266,9 +345,16 @@ impl<'a> Checker<'a> {
             module.names.push(declared);
             return None;
         };
+        let held = module.names[first].symbol;
+        // A generic's name is its alone: what else declares it is no
+        // second one of anything, and its uses are left alone
+        if let Symbol::Generic(number) = held {
+            self.generics[number].contested = true;
+            self.error(at, format!("'{}' is already declared: a generic function's name is unique in its module", name.text));
+            return Some(held);
+        }
         // (a function that was refused a type's name does not hold it)
         let capital = name.text.starts_with(|c: char| c.is_ascii_uppercase());
-        let held = module.names[first].symbol;
         if capital && matches!(held, Symbol::Func(_)) && !matches!(symbol, Symbol::Func(_)) {
             module.names[first] = declared;
             return None;
@@ -276,12 +362,14 @@ impl<'a> Checker<'a> {
         // Two functions, or two of the capitalised names (types, enums
         // and their variants, and an import of none that there is): the
         // second says where the first is
-        let capitalised =
-            |symbol: Symbol| matches!(symbol, Symbol::Type(_) | Symbol::Variant(..)) || capital && matches!(symbol, Symbol::Other);
-        let alike = match (held, symbol) {
-            (Symbol::Func(_), Symbol::Func(_)) => true,
-            (a, b) => capitalised(a) && capitalised(b),
+        let capitalised = |symbol: Symbol| {
+            matches!(symbol, Symbol::Type(_) | Symbol::TypeFunc(_) | Symbol::Variant(..)) || capital && matches!(symbol, Symbol::Other)
         };
+        let types = capitalised(held) && capitalised(symbol);
+        if types {
+            module.contested_types.insert(name.text.clone());
+        }
+        let alike = types || matches!((held, symbol), (Symbol::Func(_), Symbol::Func(_)));
         let whence = if alike { format!(" (first declared at {})", self.line_col(self.names().names[first].at)) } else { String::new() };
         // (one that cannot be called is known with a % first)
         self.error(at, format!("'{}' is already declared{whence}", name.text.trim_start_matches('%')));
@@ -333,13 +421,26 @@ impl<'a> Checker<'a> {
     /// What an item of an import of another file is there: none for what is
     /// refused where it is declared, or is no part of this compiler yet. Or
     /// what is wrong with it.
-    fn exported(&self, import: &ast::ImportDecl, item: &ast::ImportItem, file: usize) -> Result<Option<Symbol>, String> {
+    fn exported(&mut self, import: &ast::ImportDecl, item: &ast::ImportItem, file: usize) -> Result<Option<Symbol>, String> {
         let (by, module) = (text(&item.name), text(&import.module));
         let Some(&symbol) = self.modules[file].exports.get(&by) else {
             return Err(format!("'{by}' is not exported from '{module}'"));
         };
         let (asked, is) = match (&item.kind, symbol) {
             (_, Symbol::Other) => return Ok(None),
+            // (one written as a generic that is none is told so with them)
+            (ImportKind::Func { sig, .. }, Symbol::Func(_)) if is_generic(sig) => {
+                self.unsupported(item.span, "a generic function of another file");
+                return Ok(None);
+            }
+            (_, Symbol::Generic(_)) => {
+                self.unsupported(item.span, "a generic function of another file");
+                return Ok(None);
+            }
+            (_, Symbol::TypeFunc(_)) => {
+                self.unsupported(item.span, "a generic type of another file");
+                return Ok(None);
+            }
             (ImportKind::Name(_), _) => return self.misnamed(&by, &module, symbol).map_or(Ok(Some(symbol)), Err),
             (ImportKind::Func { .. }, _) => ("a function", matches!(symbol, Symbol::Func(_))),
             (ImportKind::Global { .. }, _) => ("a global", matches!(symbol, Symbol::Global(_))),
@@ -386,9 +487,7 @@ impl<'a> Checker<'a> {
             Ok(symbol) => symbol,
             Err(problem) => {
                 self.error(at, problem);
-                // (a function and a global are unknown then; the uses of any
-                // other say nothing more)
-                if matches!(item.kind, ImportKind::Func { .. } | ImportKind::Global { .. }) {
+                if unknown_then(&item.kind) {
                     return None;
                 }
                 None
@@ -435,7 +534,7 @@ impl<'a> Checker<'a> {
             Ok(symbol) => symbol,
             Err(problem) => {
                 self.error(at, problem);
-                if matches!(item.kind, ImportKind::Func { .. } | ImportKind::Global { .. }) {
+                if unknown_then(&item.kind) {
                     return;
                 }
                 None
@@ -465,24 +564,19 @@ impl<'a> Checker<'a> {
             return id;
         }
         let theirs = &self.funcs[id.0 as usize];
-        let types = self.types();
-        // (the names of parameters and of results are not compared)
-        let results = |ty: TyId| match types.written(ty) {
-            TyKind::Tuple(fields) => fields.iter().map(|field| field.ty).collect(),
-            _ => vec![ty],
-        };
-        let alike = |a: &[TyId], b: &[TyId]| a.len() == b.len() && a.iter().zip(b).all(|(&a, &b)| types.same(a, b));
         if theirs.result == TyId::ERROR || theirs.params.contains(&TyId::ERROR) {
             return id;
         }
-        if alike(&params, &theirs.params) && alike(&results(result), &results(theirs.result)) {
+        let there = theirs.ty;
+        let written = self.type_of_func(sig, &params, result);
+        if self.same_signature(written, there) {
             return id;
         }
         let mine = FuncId(self.funcs.len() as u32);
-        let name = theirs.name.clone();
+        let name = self.funcs[id.0 as usize].name.clone();
         self.host_func(name);
         self.declared_as_func(mine, sig, params, result);
-        let shown = |id: FuncId| self.func_shown.get(&id.0).cloned().unwrap_or_default();
+        let shown = |id: FuncId| self.show(self.funcs[id.0 as usize].ty);
         self.not_as_exported(imported, shown(mine), shown(id));
         mine
     }
@@ -538,14 +632,14 @@ impl<'a> Checker<'a> {
         if theirs == TyId::ERROR {
             return TyId::ERROR;
         }
-        if written.brand && !self.is_a_brand(theirs) {
+        if written.brand && self.brand_of_file(theirs).is_none() {
             self.error(item.span.start, format!("'{}' in '{}' is not a brand", text(&item.name), text(&import.module)));
             return TyId::ERROR;
         }
         if let Some(import) = self.imported_types.get_mut(&id) {
             import.both = Some((mine, theirs));
         }
-        self.program.types.renamed(theirs, &written.name.text)
+        self.program.types.known_as(theirs, &written.name.text)
     }
 
     /// An import that writes a type that is not the one the file exports, as
@@ -554,19 +648,39 @@ impl<'a> Checker<'a> {
     pub(super) fn unlike_exported(&self, id: usize) -> Option<(u32, String)> {
         let TypeOfImport { import, item, written, both } = self.imported_types[&id];
         let (mine, theirs) = both?;
-        let (mine, is, brand) = (self.under(mine), self.under(theirs), self.is_a_brand(theirs));
-        if written.brand == brand && self.types().same(mine, is) {
+        let (mine, brand) = (self.under(mine), self.brand_of_file(theirs));
+        // (what a type that is no brand is, whatever it is made by there. A
+        // table is told apart by the brand that indexes it too.)
+        let bare = self.types().bare(theirs);
+        let is = brand.or(self.types().brand(theirs)).unwrap_or(bare);
+        if written.brand == brand.is_some() && self.types().same(mine, is) && !self.types().made_apart(mine, theirs) {
             return None;
         }
         let word = if written.brand { "brand " } else { "" };
-        let shown = if brand { format!("a brand of {}", self.show(is)) } else { self.show(is) };
+        let shown = brand.map_or_else(|| self.show(bare), |of| format!("a brand of {}", self.show(of)));
         let (by, module, name, mine) = (text(&item.name), text(&import.module), &written.name.text, self.show(mine));
         let said = format!("import '{by}' of '{module}' writes type {name} = {word}{mine}, but the module exports {shown}");
         Some((item.span.start, said))
     }
 
-    fn is_a_brand(&self, ty: TyId) -> bool {
-        matches!(self.types().written(ty), TyKind::Named { brand: Brand::Declared(_), .. })
+    /// What a type that a file exports is a brand of, where it is one that
+    /// an import may write as such: declared there, or made by a generic
+    /// type.
+    fn brand_of_file(&self, ty: TyId) -> Option<TyId> {
+        match *self.types().written(self.types().brand(ty)?) {
+            TyKind::Named { of, brand: Brand::Declared(_) | Brand::Applied(..), .. } => Some(of),
+            _ => None,
+        }
+    }
+}
+
+/// Whether the name of an import that is refused is one that nothing
+/// declares: a function's and a global's are. The uses of any other, and of
+/// a generic, say nothing more.
+fn unknown_then(kind: &ImportKind) -> bool {
+    match kind {
+        ImportKind::Func { sig, .. } => !is_generic(sig),
+        kind => matches!(kind, ImportKind::Global { .. }),
     }
 }
 

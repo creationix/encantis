@@ -603,3 +603,22 @@ fn what_is_not_proven_traps() {
         );
     }
 }
+
+#[test]
+fn an_error_in_an_instance_names_the_calls_it_was_required_from() {
+    let source = concat!(
+        "func many(comptime T: type, x: T) -> T => [x; 40000][1]\n",
+        "func twice(comptime T: type, x: T) -> T => many(x)\n",
+        "func f(p: (u32, u32)) -> u32 => twice(p).0\n",
+    );
+    let compiled = compile(source, Options::default());
+    let index = encantis_core::span::LineIndex::new(source);
+    let place = |at: u32| index.line_col(source, at);
+    let [said] = &compiled.diagnostics[..] else { panic!("{:?}", compiled.diagnostics) };
+    assert!(said.message.starts_with("function 'many' needs more than 50000 registers"), "{}", said.message);
+    assert!(said.message.ends_with(", in many(T = (u32, u32))"), "{}", said.message);
+    assert_eq!(
+        (place(said.span.start), &said.required_from.iter().map(|&at| place(at)).collect::<Vec<_>>()[..]),
+        ((1, 44), &[(2, 44), (3, 33)][..])
+    );
+}

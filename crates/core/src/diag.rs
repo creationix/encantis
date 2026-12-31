@@ -2,7 +2,7 @@
 //! warnings, which don't. A diagnostic is data; the command line and the
 //! editor each print it their way.
 
-use crate::span::{LineIndex, Span};
+use crate::span::Span;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
@@ -18,26 +18,25 @@ pub struct Diagnostic {
     pub severity: Severity,
     pub span: Span,
     pub message: String,
+    /// Of an error in an instance of a generic: the calls it was required
+    /// from, by where each is written, the one that asked for it first
+    pub required_from: Vec<u32>,
+    /// It says already what it is an error of, or is one of a declaration
+    /// that an instance only came to: no instance adds its name
+    pub whole: bool,
 }
 
 impl Diagnostic {
     pub fn error(span: Span, message: impl Into<String>) -> Diagnostic {
-        Diagnostic { severity: Severity::Error, span, message: message.into() }
+        Diagnostic { severity: Severity::Error, span, message: message.into(), required_from: Vec::new(), whole: false }
     }
 
     pub fn warning(span: Span, message: impl Into<String>) -> Diagnostic {
-        Diagnostic { severity: Severity::Warning, span, message: message.into() }
+        Diagnostic { severity: Severity::Warning, span, message: message.into(), required_from: Vec::new(), whole: false }
     }
 
     pub fn unsupported(span: Span, what: impl AsRef<str>) -> Diagnostic {
         let message = format!("{} is not supported by the new compiler yet", what.as_ref());
-        Diagnostic { severity: Severity::Unsupported, span, message }
-    }
-
-    /// `file:line:col: message`, as the command line prints it.
-    pub fn render(&self, file: &str, source: &str, index: &LineIndex) -> String {
-        let (line, col) = index.line_col(source, self.span.start);
-        let kind = if self.severity == Severity::Warning { "warning: " } else { "" };
-        format!("{file}:{line}:{col}: {kind}{}", self.message)
+        Diagnostic { severity: Severity::Unsupported, span, message, required_from: Vec::new(), whole: false }
     }
 }

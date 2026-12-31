@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 use super::check::{Assigned, Binding, Checker, Named, Scope, Symbol, TypeState};
 use super::consts::Const;
 use super::hir::{Expr, ExprKind, Init, LocalId, Place, Stmt, Ty};
-use super::types::{Field, Fields, TyId, TyKind, Variant};
+use super::types::{Brand, Field, Fields, TyId, TyKind, Variant};
 use super::values::{is_place, spoken, spoken_with, Given, GivenValue};
 use super::worked::Worked;
 use crate::span::Span;
@@ -97,6 +97,7 @@ impl<'a> Checker<'a> {
             for field in &variant.fields {
                 let ty = self.type_part(field.ty);
                 refused |= ty == TyId::ERROR;
+                self.payload_checks.push((ty, self.begins(field.name.as_ref(), field.ty), &variant.name.text));
                 fields.push(Field { name: field.name.as_ref().map(|n| n.text.clone()), ty });
             }
             let payload = if fields.is_empty() || refused { None } else { Some(self.program.types.tuple(Fields::packed(fields))) };
@@ -130,11 +131,22 @@ impl<'a> Checker<'a> {
         self.program.types.enumeration(variants)
     }
 
+    /// A payload holds no function, itself or in a part of it: no value of
+    /// it could be made.
+    pub fn payload_check(&mut self, ty: TyId, at: u32, variant: &str) {
+        let Some((params, results)) = self.types().func_in(ty).and_then(|func| self.types().signature(func)) else { return };
+        let shown = self.types().show_signature(params, results);
+        self.error(at, format!("an enum payload cannot hold a function yet: {shown}, in {variant}"));
+    }
+
     /// The name an enum is declared with, whatever names it has since.
     pub(super) fn declared_name(&self, mut ty: TyId) -> Option<&str> {
         let mut found = None;
-        while let TyKind::Named { name, of, .. } = self.types().written(ty) {
-            found = Some(name.as_str());
+        while let TyKind::Named { name, of, brand } = self.types().written(ty) {
+            // (an application is known by its name with its arguments)
+            if !matches!(brand, Brand::Applied(..)) {
+                found = Some(name.as_str());
+            }
             ty = *of;
         }
         found

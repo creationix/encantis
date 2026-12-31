@@ -113,6 +113,18 @@ impl Sources {
         path_from(entry.rsplit_once(['/', '\\']).map_or("", |(folder, _)| folder), path)
     }
 
+    /// The innermost folder that all of these files are in.
+    pub fn folder_of(&self, files: &[usize]) -> String {
+        let parts = |file: usize| self.files[file].path.split(['/', '\\']);
+        let mut folder: Vec<&str> = parts(files[0]).collect();
+        folder.pop();
+        for &file in files {
+            let same = folder.iter().zip(parts(file)).take_while(|(a, b)| *a == b).count();
+            folder.truncate(same);
+        }
+        folder.join("/")
+    }
+
     /// The file that a place is in.
     pub fn file_at(&self, place: u32) -> usize {
         self.files.partition_point(|file| file.span.start <= place).max(1) - 1
@@ -446,6 +458,19 @@ mod tests {
         let first = shown(false);
         assert_eq!(first, shown(true), "the order of the answers changes the program");
         first
+    }
+
+    #[test]
+    fn a_program_is_in_the_folder_of_all_its_files() {
+        let of = |paths: &[&str]| {
+            let files = paths.iter().map(|path| File { path: path.to_string(), span: Span::new(0, 0), decls: 0..0 }).collect();
+            let sources = Sources { lines: LineIndex::new(""), text: String::new(), ast: Ast::default(), files, links: HashMap::new() };
+            sources.folder_of(&(0..paths.len()).collect::<Vec<_>>())
+        };
+        assert_eq!(of(&["/app/src/main.ents"]), "/app/src");
+        assert_eq!(of(&["/app/src/main.ents", "/app/srcs/a.ents", "/app/src/b/c.ents"]), "/app");
+        assert_eq!(of(&["/main.ents", "/lib.ents"]), "");
+        assert_eq!(of(&["C:\\app\\main.ents", "C:\\app\\lib\\a.ents"]), "C:/app");
     }
 
     #[test]

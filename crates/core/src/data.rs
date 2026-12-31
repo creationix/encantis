@@ -822,7 +822,6 @@ impl<'a> Laying<'a> {
     fn frame(&mut self, target: Target, id: DataId, fresh: bool) -> Frame<'a> {
         let program = self.program;
         let datum = &program.data[id.0 as usize];
-        self.holder = datum.order;
         // (within the limits: what is over one alone is refused before)
         let mut bytes = vec![0; datum.bytes.used() as usize];
         let steps = self.steps(&datum.bytes, 0, fresh, &mut bytes);
@@ -837,6 +836,7 @@ impl<'a> Laying<'a> {
             return;
         }
         self.done[id.0 as usize] = true;
+        self.holder = self.turn(id);
         let mut frames = vec![self.frame(Target::Datum(id), id, false)];
         while let Some(frame) = frames.last_mut() {
             let Some(step) = frame.steps.pop() else {
@@ -894,9 +894,7 @@ impl<'a> Laying<'a> {
                 }
                 Step::Worked(of, size, at) => {
                     let number = of.number(&|id| self.addresses.get(id.0 as usize).copied().unwrap_or_default());
-                    if let Some(bytes) = number.bytes(size as usize) {
-                        put(&mut frame.bytes, at, &bytes);
-                    }
+                    put(&mut frame.bytes, at, &number.bytes(size as usize));
                 }
                 Step::Copy(id, more, at) => {
                     if (id.0 as usize) < self.done.len() {

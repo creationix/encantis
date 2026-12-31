@@ -10326,9 +10326,9 @@ export func f(c: bool, k: u32) -> f64 {
   let v: *[2](f64, u64) = &[(0.1:f32, k), (if c { 0.1 } else { 0.3 }, if c { 3 } else { 5 })]
   return v[1].0
 }
---- literal-order-1
+--- literal-order-1: the strings of a set of literals lie in the order written, before the cells that hold them
 func f() -> u32 { let d = [&("a", 3), &("bc", 4)]  return 1 }
---- literal-order-2 on purpose: the strings of a data's value lie in the order written
+--- literal-order-2: the strings of a data's value lie in the order written
 data d = ("ab", (["x", &[4, 5]], 7))
 --- literal-typed-string on purpose: a type written on a string among bytes changes nothing
 func f() -> u32 { let s: []u8 = &["ab":[]u8, "q"]  return s.len }
@@ -10365,7 +10365,7 @@ global a: [*]u8 = "abc"
 global b: *[2]u8 = "de"
 data c = "fg"
 func f() -> *[1]u8 => "h"
---- many-pointer-order-2 on purpose: the literals of a function lie in the order written, also one for a many-pointer (#943)
+--- many-pointer-order-2: the literals of a function lie in the order written, also one for a many-pointer (#943)
 func f() -> u32 { let y: [*]u32 = &[9]  let x: *[2]u8 = "de"  return (x as u32) - (y as u32) }
 --- order-of-a-branch on purpose: what is wrong with a branch is said where it stands among the errors, not at the end of the function
 type E = extern (a: u8, b: u16)
@@ -10485,7 +10485,7 @@ func three(a: f64, c: u8) -> [3]u16 => [c, nope, a]
 func f() -> [3]u32 => [0x1:u8, 1.0, 4294967295]
 --- settled-refused-cast on purpose: a cast that is refused says nothing of its type
 func a(p: *[4]u64) { let x: u8 = &p[1] as u32 }
---- settled-refused-comparison on purpose: an expression with a part that is refused is refused whole
+--- settled-refused-comparison
 func p() -> i8 => p < q
 --- settled-literal-of-a-refused-branch on purpose: a set does not have to agree where one of its members is refused
 func f(d: bool) -> ([1]u32, f64) => if d { ([0:u16], 1.0) } else { ([4294967295], 1) }

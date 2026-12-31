@@ -196,22 +196,35 @@ struct Said {
     file: String,
     place: Option<(u32, u32)>,
     message: String,
+    /// Of an error in an instance of a generic, the calls it was required
+    /// from: the file, the line and the column of each
+    from: Vec<(String, (u32, u32))>,
 }
 
 impl Said {
-    /// As a line of the report, with what the message begins with.
+    /// As a line of the report, with what the message begins with, and a
+    /// line for each call that it was required from.
     fn print(&self, kind: &str) {
         match self.place {
             Some((line, col)) => eprintln!("{}:{line}:{col}: {kind}{}", self.file, self.message),
             None => eprintln!("{}: {kind}{}", self.file, self.message),
         }
+        for (file, (line, col)) in &self.from {
+            eprintln!("  required from {file}:{line}:{col}");
+        }
     }
 
     fn json(&self) -> serde_json::Value {
-        match self.place {
+        let mut said = match self.place {
             Some((line, col)) => json!({ "file": self.file, "line": line, "col": col, "message": self.message }),
             None => json!({ "file": self.file, "message": self.message }),
+        };
+        if !self.from.is_empty() {
+            let call =
+                |(file, (line, col)): &(String, (u32, u32))| json!({ "file": file, "line": line, "col": col, "message": "required from" });
+            said["notes"] = self.from.iter().map(call).collect();
         }
+        said
     }
 }
 
@@ -228,8 +241,9 @@ struct Built {
 /// its files; and where they can all be read its errors, and what the new
 /// compiler does not support yet, in the order found.
 fn checked(entry: &str, options: Options) -> Result<Built, Vec<Said>> {
-    let sources = crate::program::load(&resolve(entry), options.tests || options.test_proofs)
-        .map_err(|errors| errors.into_iter().map(|e| Said { file: e.path, place: None, message: e.message }).collect::<Vec<_>>())?;
+    let sources = crate::program::load(&resolve(entry), options.tests || options.test_proofs).map_err(|errors| {
+        errors.into_iter().map(|e| Said { file: e.path, place: None, message: e.message, from: Vec::new() }).collect::<Vec<_>>()
+    })?;
     let compiled = compile_sources(&sources, options);
     let said = |warnings: bool| -> Vec<Said> {
         let mut found: Vec<_> = compiled.diagnostics.iter().filter(|d| (d.severity == Severity::Warning) == warnings).collect();
@@ -238,12 +252,13 @@ fn checked(entry: &str, options: Options) -> Result<Built, Vec<Said>> {
                 of_file.sort_by_key(|d| d.span.start);
             }
         }
-        let place = |d: &encantis_core::diag::Diagnostic| Said {
-            file: sources.files[sources.file_at(d.span.start)].path.clone(),
-            place: Some(sources.line_col(d.span.start)),
-            message: d.message.clone(),
-        };
-        found.into_iter().map(place).collect()
+        let place = |at: u32| (sources.files[sources.file_at(at)].path.clone(), sources.line_col(at));
+        let found = found.into_iter().map(|d| {
+            let (file, at) = place(d.span.start);
+            let from = d.required_from.iter().map(|&at| place(at)).collect();
+            Said { file, place: Some(at), message: d.message.clone(), from }
+        });
+        found.collect()
     };
     let (errors, warnings) = (said(false), said(true));
     match compiled.module {

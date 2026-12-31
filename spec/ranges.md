@@ -650,6 +650,18 @@ runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if 
 runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
+A constant with its type written is a value of that type, and one with a range among the elements of an array: the variable holds what the elements agree on.
+
+```ents
+func whole() -> bool { let d = [1:u32, 1:u32]  return d }
+func element() -> bool { let d = [1:u32, 5:u32]  return d[0] }
+```
+
+```errors
+cannot assign [2]u32#2 to bool
+cannot assign u32#6 to bool
+```
+
 ## After an `if`
 
 After an `if`, what every branch that ends knows is known: the wider of their ranges. What was said inside a block ends with the block.

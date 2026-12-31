@@ -14,18 +14,28 @@ fn a_program_of_two_files_is_the_program_of_one() {
         let ways = std::env::var("SPLITS").ok().and_then(|n| n.parse().ok()).unwrap_or(2);
         let cases = all_cases(&repo_root()).expect("the spec reads");
         let mut held: BTreeMap<Held, usize> = BTreeMap::new();
+        // How many have a generic in the file that is imported, and in both
+        let (mut generic, mut generic_twice) = (0, 0);
         let mut wrong = Vec::new();
         for (i, case) in cases.iter().enumerate().filter(|(_, case)| case.rule() == "Module" && case.files.is_empty()) {
             for way in 0..ways {
                 let Some(split) = split(&case.block.content, &mut Rng::of(way, i as u64)) else { continue };
                 match split.check() {
-                    Ok(how) => *held.entry(how).or_default() += 1,
+                    Ok(how) => {
+                        *held.entry(how).or_default() += 1;
+                        let in_lib = matches!(how, Held::Bytes | Held::Addresses) && split.lib.contains("(comptime ");
+                        generic += usize::from(in_lib);
+                        generic_twice += usize::from(in_lib && split.main.contains("(comptime "));
+                    }
                     Err(why) => wrong.push(format!("{}: {why}\n// main.ents\n{}// lib.ents\n{}", case.id(), split.main, split.lib)),
                 }
             }
         }
-        eprintln!("{held:?}");
+        eprintln!("{held:?}, {generic} with a generic in the library, {generic_twice} in both");
         assert!(wrong.is_empty(), "{} programs are not the same in two files:\n{}", wrong.len(), wrong.join("\n---\n"));
-        assert!(held.get(&Held::Bytes).is_some_and(|&n| n > 1000), "{held:?}");
+        assert!(
+            held.get(&Held::Bytes).is_some_and(|&n| n > 1000) && generic_twice > 10 * ways as usize,
+            "{held:?}, {generic}, {generic_twice}"
+        );
     });
 }

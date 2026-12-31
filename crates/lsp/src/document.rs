@@ -75,6 +75,11 @@ impl Document {
         if found.message.contains("is never used") {
             said["tags"] = json!([1]);
         }
+        if !found.required_from.is_empty() {
+            let range = |at: u32| self.text.range(self.shown(Span::new(at, at)));
+            let call = |&at: &u32| json!({ "location": { "uri": self.uri, "range": range(at) }, "message": "required from" });
+            said["relatedInformation"] = found.required_from.iter().map(call).collect();
+        }
         said
     }
 

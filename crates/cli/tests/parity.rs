@@ -82,6 +82,8 @@ const SEVERAL: &[(&str, &str)] = &[
     ("lost.ents", "import \"./lib/nowhere\" (\"f\")\n\nfunc g() -> bool => f()\n"),
     ("round.ents", "import \"./back\" (\"b\")\nexport def a = 1\n"),
     ("back.ents", "import \"./round\" (\"a\")\nexport def b = 2\n"),
+    ("lib/many.ents", "func many(comptime T: type, x: T) -> T => [x; 40000][1]\nfunc twice(comptime T: type, x: T) -> T => many(x)\nexport func pair(p: (u32, u32)) -> u32 => twice(p).0\n"),
+    ("asks.ents", "import \"./lib/many\" (\"pair\")\nfunc many(comptime T: type, x: T) -> T => [x; 30000][1]\nexport func go(p: (u32, u32)) -> u32 => pair(p) + many(p).1\n"),
 ];
 
 /// The command lines both commands answer alike.
@@ -163,6 +165,8 @@ const LINES: &[&[&str]] = &[
     &["check", "several/main.ents", "--json"],
     &["check", "several/wrong.ents"],
     &["check", "several/lost.ents"],
+    &["check", "several/asks.ents"],
+    &["check", "several/asks.ents", "--json"],
     &["check", "several/round.ents", "--json"],
     &["wasm", "several/main.ents", "-o", "several.wasm", "--size"],
     &["wasm", "several/wrong.ents"],

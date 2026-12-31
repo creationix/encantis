@@ -203,10 +203,10 @@ impl FuncLower<'_> {
         let (array, slice, len) = (types.is_array(ty), self.is_slice(ty), types.pointed_len(ty));
         match &value.kind {
             ExprKind::Range { .. } => Source::Range(Box::new(self.range_parts(value, Until::Read))),
-            ExprKind::At { address, offset, .. } if array && types.size(ty) > 0 => Source::Lies(self.address(address), *offset),
+            ExprKind::At { address, offset, .. } if array && types.size(ty).number() > 0 => Source::Lies(self.address(address), *offset),
             _ if array => Source::Registers(self.values(value)),
             _ if slice => Source::Slice(self.values(value)),
-            _ => Source::Array(self.address(value), len.unwrap_or(0)),
+            _ => Source::Array(self.address(value), len.map_or(0, |len| len.number() as u32)),
         }
     }
 
@@ -268,7 +268,7 @@ impl FuncLower<'_> {
             // An array is as many elements as its type says
             Source::Lies(address, offset) => {
                 let TyKind::Array { len, .. } = *self.program.types.kind(ty) else { return };
-                self.as_many(tested.lengths, (to.count(), Instr::I32Const(len as i32)), uid, &mut tests);
+                self.as_many(tested.lengths, (to.count(), Instr::I32Const(len.number() as i32)), uid, &mut tests);
                 to.set(out);
                 let address = if tests.is_empty() { address } else { self.waits(address, out) };
                 tests.trap(out);
@@ -276,7 +276,7 @@ impl FuncLower<'_> {
             }
             Source::Registers(values) => {
                 let TyKind::Array { len, .. } = *self.program.types.kind(ty) else { return };
-                self.as_many(tested.lengths, (to.count(), Instr::I32Const(len as i32)), uid, &mut tests);
+                self.as_many(tested.lengths, (to.count(), Instr::I32Const(len.number() as i32)), uid, &mut tests);
                 to.set(out);
                 let values = if tests.is_empty() {
                     values
