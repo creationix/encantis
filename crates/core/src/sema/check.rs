@@ -532,6 +532,9 @@ pub(super) struct Checker<'a> {
     pub refused_data: Option<u32>,
     /// Whether what is given a type is given it by a set
     pub noting_own: bool,
+    /// Whether what is given a type is given it by no place: by a set
+    /// that nothing has said the type of, or by default
+    pub no_place: bool,
     /// Whether one of those was given another type than its own
     pub noted_other: bool,
     /// The length being read is of a fill, as it is written
@@ -632,9 +635,20 @@ pub(super) struct Checker<'a> {
     /// that asks for another type would have given it
     pub open_cells: std::collections::HashSet<hir::DataId>,
     /// Of each: the type its literal is written with, for a message
-    pub open_shown: HashMap<hir::DataId, String>,
+    pub open_shown: HashMap<hir::DataId, Ty>,
     /// Those of them whose literal was of no type yet
     pub untyped_cells: std::collections::HashSet<hir::DataId>,
+    /// Those of them whose literal has no elements, which nothing has given
+    /// a type yet
+    pub empty_cells: HashSet<hir::DataId>,
+    /// The literal of each address written with no type given
+    pub open_literals: HashMap<hir::DataId, std::rc::Rc<super::memory::Open>>,
+    /// Those of them that a set was just found to agree on a type for that
+    /// they do not have by themselves (`agree_types`)
+    pub agreed_cells: Vec<hir::DataId>,
+    /// And those that are among others with elements, which an empty one
+    /// has the type of
+    pub filled_cells: Vec<hir::DataId>,
     /// While the elements of a literal laid out are checked: the type a
     /// message says the literal is given to
     pub laid_in: Option<TyId>,
@@ -701,6 +715,14 @@ pub(super) struct Checker<'a> {
     /// The addresses of literals given no type, in the function being
     /// checked, and its strings: laid out where it ends (`settle_data`)
     pub fresh: Vec<hir::DataId>,
+    /// Whether a data that writes no type is being laid out: once it is
+    /// all read, in the order written
+    pub in_order: bool,
+    /// The strings that wait with an array literal they are elements of
+    pub with_cell: HashMap<hir::DataId, Vec<hir::DataId>>,
+    /// The literals that have a place in `fresh`: one that is given its
+    /// type later waits at the place where it is written
+    pub in_fresh: HashSet<hir::DataId>,
     /// Those of `fresh` that still wait (one that met a type since has
     /// had its turn)
     pub waiting: HashSet<hir::DataId>,
@@ -802,13 +824,20 @@ impl<'a> Checker<'a> {
             open_cells: Default::default(),
             open_shown: HashMap::new(),
             untyped_cells: Default::default(),
+            empty_cells: HashSet::new(),
+            open_literals: HashMap::new(),
+            agreed_cells: Vec::new(),
+            filled_cells: Vec::new(),
             writing: Vec::new(),
             testing: Vec::new(),
             untested: Vec::new(),
             left_tested: Vec::new(),
             turns: Vec::new(),
             fresh: Vec::new(),
+            in_fresh: HashSet::new(),
+            with_cell: HashMap::new(),
             waiting: HashSet::new(),
+            in_order: false,
             unplaced: Vec::new(),
             met: HashSet::new(),
             agreeing: 0,
@@ -830,6 +859,7 @@ impl<'a> Checker<'a> {
             laid_ranged: None,
             cast_as: None,
             noting_own: false,
+            no_place: false,
             noted_other: false,
             measuring: false,
             registers: Registers::default(),
@@ -2252,7 +2282,7 @@ impl<'a> Checker<'a> {
             }
             (None, _) => {
                 let expr = self.infer(value);
-                let expr = self.defaulted(expr, Taken::Any);
+                let expr = self.declared_as(expr);
                 self.unranged(expr)
             }
         };
@@ -2449,7 +2479,7 @@ impl<'a> Checker<'a> {
                 let ast::ExprKind::TypeName(name) = name else { return false };
                 let first = self.types().variants(ty).and_then(<[_]>::first);
                 let fields = first.and_then(|first| first.payload).and_then(|payload| self.types().fields(payload));
-                matches!(self.visible_symbol(&name.text), Some(Symbol::Variant(_, 0))) && parts(args, fields.unwrap_or(&[]))
+                matches!(self.visible_symbol(&name.text), Some(Symbol::Variant(_, 0))) && parts(args, fields.unwrap_or_default())
             }
             _ => self.zeros.get(&e.0) == Some(&true),
         }
@@ -3060,7 +3090,7 @@ impl<'a> Checker<'a> {
                             Some(ty) => self.check_to(*value, ty, ""),
                             None => {
                                 let value = self.infer(*value);
-                                self.defaulted(value, Taken::Any)
+                                self.declared_as(value)
                             }
                         };
                         // (a `let` holds its value, whoever wrote the type,
@@ -3104,7 +3134,7 @@ impl<'a> Checker<'a> {
                         if let Ty::Lit(set) = &value.ty {
                             constant = Some((value.span, set.clone()));
                         }
-                        Some(self.defaulted(value, Taken::Any))
+                        Some(self.declared_as(value))
                     }
                     (Some(_), None) => None,
                     (None, None) => {

@@ -274,7 +274,7 @@ impl<'a> Checker<'a> {
         if refused {
             return TyId::ERROR;
         }
-        let fields = fields.iter().map(|(name, ty)| Field { name: name.map(|name| name.text.clone()), ty: *ty }).collect();
+        let fields: Vec<_> = fields.iter().map(|(name, ty)| Field { name: name.map(|name| name.text.clone()), ty: *ty }).collect();
         let ty = self.program.types.tuple(fields);
         self.sized(ty, span)
     }

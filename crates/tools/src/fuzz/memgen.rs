@@ -14,10 +14,13 @@
 //! and a range that nothing proves, tested by an `if let`, a `while let`,
 //! a `??` or a chain of them, the address of such an element, optional
 //! pointers and slices that are compared with `none`, given by an `if`
-//! and held in a struct in memory, a list of them. In half of them enums
-//! lie in memory as well (`memgen/enums.rs`), and in a third tables and
-//! brands of addresses (`memgen/tables.rs`). One in twenty-five is a module
-//! of types that name each other instead (`memgen/types.rs`).
+//! and held in a struct in memory, a list of them. Literals after `&`
+//! that take their type from an address beside them, in an array, in the
+//! branches of an `if` and in a comparison, with slices compared too. In
+//! half of them enums lie in memory as well (`memgen/enums.rs`), and in a
+//! third tables and brands of addresses (`memgen/tables.rs`). One in
+//! twenty-five is a module of types that name each other instead
+//! (`memgen/types.rs`).
 //!
 //! What a function computes goes into one `u64`, so that every program is
 //! of types that agree, and an exported function with a number for its
@@ -85,6 +88,11 @@ struct Params {
 
 const FAULTS: usize = 18;
 
+/// No row that is written has more elements. One that would is a mistake
+/// in what is computed here, and ends the run: a count that wrapped once
+/// wrote a row until the machine had no memory left.
+const LONGEST: u32 = 64;
+
 pub fn program(rng: &mut Rng) -> String {
     if rng.chance(4) {
         return types::program(rng);
@@ -150,6 +158,7 @@ impl Gen<'_> {
     }
 
     fn numbers(&mut self, elem: usize, len: u32) -> String {
+        assert!(len <= LONGEST, "a row of {len} elements");
         let first = self.number(elem);
         let mut out = format!("{first}:{}", self.ty(elem));
         for _ in 1..len {
@@ -338,7 +347,7 @@ impl Gen<'_> {
             self.line(&text);
             return;
         }
-        let text = match self.rng.below(91) {
+        let text = match self.rng.below(98) {
             0 => format!("acc {op} {}", self.wide(&format!("p[{pi}]"), p.0)),
             1 => format!("acc {op} {}", self.wide(&format!("p[x & {pm}]"), p.0)),
             2 => format!("for i in p.len {{ acc {op} {} }}", self.wide("p[i]", p.0)),
@@ -545,9 +554,129 @@ impl Gen<'_> {
             65..=74 => self.range_assigned(params, n),
             75..=77 if self.pairs.is_some() => self.elements_assigned(n),
             78..=88 => self.viewed(params, n),
+            91..=97 => self.beside(params, n),
             _ => format!("acc {op} (p.len + q.len) as u64 + sizeof({pt}) as u64"),
         };
         self.line(&text);
+    }
+
+    /// A literal after `&` of a few numbers with no type, to be laid out as
+    /// the type of an address it stands beside. Its elements are numbers,
+    /// now and then one with a type, one that is computed, or, among bytes,
+    /// a string.
+    fn untyped(&mut self, elem: usize, len: u32) -> String {
+        let ty = self.ty(elem);
+        if self.rng.chance(12) {
+            return format!("&[{}; {len}]", self.number(elem));
+        }
+        assert!(len <= LONGEST, "a row of {len} elements");
+        let mut parts = Vec::new();
+        let mut left = len;
+        while left > 0 {
+            let number = self.number(elem);
+            let (part, takes) = match self.rng.below(12) {
+                0 => (format!("({number}:{ty})"), 1),
+                1 => (self.of_u32("x", elem), 1),
+                2 if ty == "u8" => {
+                    let takes = self.rng.range(1, left.min(26) as i64) as u32;
+                    (format!("\"{}\"", &"abcdefghijklmnopqrstuvwxyz"[..takes as usize]), takes)
+                }
+                3 if ty == "u8" => ("'q'".to_string(), 1),
+                _ => (number.to_string(), 1),
+            };
+            parts.push(part);
+            left = left.checked_sub(takes).expect("a part has no more elements than are left");
+        }
+        format!("&[{}]", parts.join(", "))
+    }
+
+    /// The address of a literal that is given no type, beside another
+    /// address or another such literal; and slices that are compared.
+    fn beside(&mut self, params: &Params, n: usize) -> String {
+        let (p, q, s) = (params.read, params.write, params.slice);
+        let op = *self.rng.pick(&["+=", "^="]);
+        let other = self.rng.range(0, 5) as u32;
+        match self.rng.below(11) {
+            // Strings among the elements, and what is laid out after them
+            9 | 10 => {
+                let mut names = Vec::new();
+                for _ in 0..self.rng.range(1, 3) {
+                    let from = self.rng.below(20);
+                    let to = self.rng.range(from as i64, 26) as usize;
+                    names.push(format!("\"{}\"", &"abcdefghijklmnopqrstuvwxyz"[from..to]));
+                }
+                if self.ty(s) == "u8" && self.rng.chance(30) {
+                    names.push("s".to_string());
+                }
+                let (at, names) = (self.rng.below(names.len()), names.join(", "));
+                match self.rng.below(4) {
+                    0 => format!("let ns{n} = &[{names}]\n  for v in ns{n}[{at}] {{ acc {op} v as u64 }}"),
+                    1 => {
+                        format!("let ns{n} = [&[{names}], &[{names}, \"q\"]]\n  for v in ns{n}[1] {{ for w in v {{ acc {op} w as u64 }} }}")
+                    }
+                    2 => format!("for v in &[{names}] {{ for w in v {{ acc {op} w as u64 }} }}"),
+                    _ => format!("let ns{n}: []u8 = \"after{n}\"\n  acc {op} (ns{n}.ptr as u32) as u64 + ns{n}.len as u64"),
+                }
+            }
+            // Rows of one length, or of several, which are slices
+            0..=3 => {
+                let (elem, len, exists) = match self.rng.below(4) {
+                    0 => (s, other, "s".to_string()),
+                    1 => (q.0, q.1, "q".to_string()),
+                    2 => (p.0, p.1, format!("p[{}..]", self.index(p.1))),
+                    _ => (p.0, p.1, "p".to_string()),
+                };
+                let mut rows = vec![exists];
+                for _ in 0..self.rng.range(1, 4) {
+                    let len = if self.rng.chance(55) { len } else { self.rng.range(0, 5) as u32 };
+                    let row = self.untyped(elem, len.min(9));
+                    rows.insert(self.rng.below(rows.len() + 1), row);
+                }
+                // (sometimes of literals alone)
+                if self.rng.chance(15) {
+                    rows.retain(|row| row.starts_with('&'));
+                }
+                let at = self.rng.below(rows.len());
+                let rows = rows.join(", ");
+                let v = self.wide("v", elem);
+                match self.rng.below(3) {
+                    0 => format!("for r{n} in &[{rows}] {{ for v in r{n} {{ acc {op} {v} }} }}"),
+                    1 => format!("let bs{n} = [({at}:u32, {}), (1, {})]\n  acc {op} bs{n}[1].1.len as u64", "s", self.untyped(s, other)),
+                    _ => format!("let bs{n} = [{rows}]\n  for v in bs{n}[{at}] {{ acc {op} {v} }}\n  acc {op} bs{n}[0].len as u64"),
+                }
+            }
+            // Branches
+            4 | 5 => {
+                let (elem, len, exists) = match self.rng.below(3) {
+                    0 => (s, other, "s"),
+                    1 => (q.0, q.1, "q"),
+                    _ => (p.0, p.1, "p"),
+                };
+                let (literal, v) = (self.untyped(elem, len), self.wide("v", elem));
+                let (one, two) = if self.rng.chance(50) { (exists.to_string(), literal) } else { (literal, exists.to_string()) };
+                let more = if self.rng.chance(30) { format!(" elif x == 2 {{ {} }}", self.untyped(elem, len)) } else { String::new() };
+                format!(
+                    "let bb{n} = if x > {} {{ {one} }}{more} else {{ {two} }}\n  for v in bb{n} {{ acc {op} {v} }}\n  acc {op} bb{n}.len as u64",
+                    self.rng.range(0, 40)
+                )
+            }
+            // Compared
+            6 => {
+                let (literal, is) = (self.untyped(p.0, p.1), *self.rng.pick(&["==", "!="]));
+                let (a, b) = if self.rng.chance(50) { ("p".to_string(), literal) } else { (literal, "p".to_string()) };
+                format!("if {a} {is} {b} {{ acc {op} {} }}", self.rng.range(1, 99))
+            }
+            _ => {
+                let (from, is) = (self.rng.range(0, p.1 as i64), *self.rng.pick(&["==", "!="]));
+                let (a, b) = match self.rng.below(4) {
+                    0 => ("s".to_string(), "s[..]".to_string()),
+                    1 => (format!("p[{from}..]"), format!("p[x & {}..]", Self::mask(p.1))),
+                    2 if p.0 == s => ("s".to_string(), format!("p[{from}..]")),
+                    _ => (format!("p[{from}..]"), format!("p[..{from}]")),
+                };
+                format!("if {a} {is} {b} {{ acc {op} {} }}", self.rng.range(1, 99))
+            }
+        }
     }
 
     /// How many elements of a type lie in so many of another.

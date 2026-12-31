@@ -45,6 +45,9 @@ pub(super) struct Noted {
     pub measured: HashSet<ExprId>,
     /// The literal laid out for each expression, by where it is written
     pub cells: HashMap<(u32, u32, bool, u32), DataId>,
+    /// The arrays written `mut` inside the value of a data, each by where
+    /// what follows the `mut` is: a cell of its own beside an address
+    pub written_mut: HashMap<Span, ExprId>,
 }
 
 /// The notes of the module's constants, among those of its bodies.
