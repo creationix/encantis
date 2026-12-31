@@ -1,11 +1,14 @@
 //! What is shown of the word at a place: a name as it is declared, with its
 //! type there, and what the comment above its declaration says.
 
-use encantis_core::data::lay_out;
+use std::collections::HashMap;
+
 use encantis_core::sema::hir::{Capture, Func, FuncId};
 use encantis_core::sema::names::{is_literal, Kind, Thing};
 use encantis_core::span::Span;
-use encantis_core::syntax::ast::{DeclKind, ExprId, ExprKind, Field, FuncDecl, FuncSig, ImportKind, Name, TypeDecl, TypeFuncDecl};
+use encantis_core::syntax::ast::{
+    DeclKind, ExprId, ExprKind, Field, FuncDecl, FuncSig, ImportItem, ImportKind, Name, TypeDecl, TypeFuncDecl,
+};
 use encantis_core::syntax::lexer::lex;
 use encantis_core::syntax::walk::Part;
 use serde_json::{json, Value};
@@ -62,6 +65,7 @@ pub fn line(document: &Document, text: &str, at: u32, declared: u32) -> Option<S
     // (`f().n`, of a result n)
     let before = document.source()[..at as usize].trim_end();
     let member = before.ends_with('.') && !before.ends_with("..");
+    let written = || document.written().get(&declared).cloned();
     Some(match names.kind(declared)? {
         Kind::Variable if member => format!("{text}{ty}"),
         Kind::Variable => format!("let {text}{ty}"),
@@ -72,8 +76,8 @@ pub fn line(document: &Document, text: &str, at: u32, declared: u32) -> Option<S
             format!("def {text}{ty}{}", value.map_or(String::new(), |(_, value)| format!(" = {value}")))
         }
         Kind::Field if !ty.is_empty() => format!("{text}{ty}"),
-        Kind::Param => written(document, declared).unwrap_or_else(|| format!("input {text}{ty}")),
-        Kind::Func | Kind::Type | Kind::Variant | Kind::Field => written(document, declared)?,
+        Kind::Param => written().unwrap_or_else(|| format!("input {text}{ty}")),
+        Kind::Func | Kind::Type | Kind::Variant | Kind::Field => written()?,
         Kind::Label => return None,
     })
 }
@@ -81,7 +85,7 @@ pub fn line(document: &Document, text: &str, at: u32, declared: u32) -> Option<S
 /// Where a `data` lies in memory.
 fn laid_out(document: &Document, declared: u32) -> String {
     let data = document.names().data.iter().find(|(at, _)| *at == declared);
-    let address = data.and_then(|(_, id)| lay_out(&document.compiled().program, true).ok()?.addresses.get(id.0 as usize).copied());
+    let address = data.and_then(|(_, id)| document.addresses().get(id.0 as usize));
     address.map_or(String::new(), |address| format!(" = {address:#x}"))
 }
 
@@ -113,46 +117,46 @@ fn instances(document: &Document, at: u32) -> Option<String> {
     Some(lines.chain(more).collect::<Vec<_>>().join("\n"))
 }
 
-/// The declaration of what says itself what it is, as it is written: a
-/// function, a type, a part of one, or what a generic is given.
-fn written(document: &Document, declared: u32) -> Option<String> {
+/// The declarations of what says itself what it is, as each is written, by
+/// where its name is: a function, a type, a part of one, or what a generic is
+/// given.
+pub fn written(document: &Document) -> HashMap<u32, String> {
     let ast = &document.reading().ast;
     let outline = Outline { ast, source: document.source() };
-    let is = |name: &Name| name.span.start == declared;
     let func = |name: &Name, sig: &FuncSig| format!("func {}{}", name.text, outline.signature(sig).trim_end_matches(" -> ()"));
-    let mut found = None;
+    let mut found = HashMap::new();
     ast.every(&mut |part| {
-        let said = match part {
+        let mut said = |name: &Name, line: String| {
+            found.insert(name.span.start, line);
+        };
+        match part {
             Part::Decl(decl) => match &decl.kind {
-                DeclKind::Func(FuncDecl { name: Some(name), inline, sig, .. }) if is(name) => {
+                DeclKind::Func(FuncDecl { name: Some(name), inline, sig, .. }) => {
                     let inline = if *inline { "inline " } else { "" };
-                    format!("{inline}{}", func(name, sig))
+                    said(name, format!("{inline}{}", func(name, sig)));
                 }
-                DeclKind::TypeFunc(TypeFuncDecl { name, .. }) | DeclKind::Type(TypeDecl { name, .. }) if is(name) => {
-                    outline.text(decl.span)
-                }
-                DeclKind::Enum(of) if is(&of.name) => {
-                    let variants: Vec<String> = of.variants.iter().map(|variant| outline.text(variant.span)).collect();
-                    format!("enum {} {{ {} }}", of.name.text, variants.join(", "))
+                DeclKind::TypeFunc(TypeFuncDecl { name, .. }) | DeclKind::Type(TypeDecl { name, .. }) => {
+                    said(name, outline.text(decl.span));
                 }
                 DeclKind::Enum(of) => {
-                    let Some(tag) = of.variants.iter().position(|variant| is(&variant.name)) else { return };
-                    let variant = &of.variants[tag];
-                    let fields = outline.text(Span::new(variant.name.span.end, variant.span.end));
-                    let made = if fields.is_empty() { of.name.text.clone() } else { format!("{fields} -> {}", of.name.text) };
-                    format!("variant {}: {made} = {tag}", variant.name.text)
+                    let variants: Vec<String> = of.variants.iter().map(|variant| outline.text(variant.span)).collect();
+                    said(&of.name, format!("enum {} {{ {} }}", of.name.text, variants.join(", ")));
+                    for (tag, variant) in of.variants.iter().enumerate() {
+                        let fields = outline.text(Span::new(variant.name.span.end, variant.span.end));
+                        let made = if fields.is_empty() { of.name.text.clone() } else { format!("{fields} -> {}", of.name.text) };
+                        said(&variant.name, format!("variant {}: {made} = {tag}", variant.name.text));
+                    }
                 }
-                _ => return,
+                _ => {}
             },
-            Part::Import(item) => match &item.kind {
-                ImportKind::Func { name, sig } if is(&item.called(name)) => func(&item.called(name), sig),
-                _ => return,
-            },
-            Part::Param(param) if param.comptime && param.name().is_some_and(is) => outline.text(param.span),
-            Part::Field(Field { name: Some(name), ty }) if is(name) => format!("{}: {}", name.text, outline.ty(*ty)),
-            _ => return,
-        };
-        found = Some(said);
+            Part::Import(item @ ImportItem { kind: ImportKind::Func { name, sig }, .. }) => {
+                let name = item.called(name);
+                said(&name, func(&name, sig));
+            }
+            Part::Param(param) if param.comptime => param.name().into_iter().for_each(|name| said(name, outline.text(param.span))),
+            Part::Field(Field { name: Some(name), ty }) => said(name, format!("{}: {}", name.text, outline.ty(*ty))),
+            _ => {}
+        }
     });
     found
 }

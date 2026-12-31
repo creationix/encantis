@@ -41,8 +41,19 @@ pub struct Names {
 
 impl Names {
     pub fn kind(&self, declared: u32) -> Option<Kind> {
-        let at = self.declared.binary_search_by_key(&declared, |declared| declared.at.start).ok()?;
-        Some(self.declared[at].kind)
+        self.declaration(declared).map(|declared| declared.kind)
+    /// What the name that starts here stands for.
+    pub fn thing(&self, at: u32) -> Option<Thing> {
+        let found = self.all.binary_search_by_key(&(at, false), |name| (name.at.start, name.label)).ok()?;
+        Some(self.all[found].thing)
+    }
+
+    /// The name that is declared here.
+    pub fn declaration(&self, at: u32) -> Option<&Declared> {
+        let found = self.declared.binary_search_by_key(&at, |declared| declared.at.start).ok()?;
+        Some(&self.declared[found])
+    }
+
     }
 
     pub fn type_at(&self, at: u32) -> Option<TyId> {

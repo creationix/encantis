@@ -102,8 +102,7 @@ fn members(document: &Document, text: &str, at: u32) -> Option<Items> {
     // after the name that is written: they are asked for in that text
     let read = document.with(text.to_string());
     for &declared in &offered.methods {
-        let name = read.names().declared.iter().find(|name| name.at.start == declared).map(|name| name.at.text(text));
-        if let Some(name) = name {
+        if let Some(name) = read.names().declaration(declared).map(|name| name.at.text(text)) {
             items.add(2, name, Shown::Method, line(&read, name, declared, declared), comment(&read, declared));
         }
     }

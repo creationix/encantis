@@ -2,8 +2,9 @@
 //! what the compiler says of it.
 
 use std::cell::OnceCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
+use encantis_core::data::lay_out;
 use encantis_core::diag::{Diagnostic, Severity};
 use encantis_core::order::sort_by_key;
 use encantis_core::sema::hir::Builtin;
@@ -16,6 +17,7 @@ use encantis_core::syntax::{format::format, read, Reading};
 use encantis_core::{compile_tree, Compiled, Options};
 use serde_json::{json, Value};
 
+use crate::hover;
 use crate::scope;
 use crate::text::{Encoding, Text};
 
@@ -26,12 +28,23 @@ pub struct Document {
     reading: OnceCell<Reading>,
     compiled: OnceCell<Compiled>,
     names: OnceCell<Names>,
+    written: OnceCell<HashMap<u32, String>>,
+    addresses: OnceCell<Vec<u32>>,
 }
 
 impl Document {
     pub fn new(uri: &str, text: String, encoding: Encoding) -> Document {
         let text = Text::new(text, encoding);
-        Document { uri: uri.to_string(), text, encoding, reading: OnceCell::new(), compiled: OnceCell::new(), names: OnceCell::new() }
+        Document {
+            uri: uri.to_string(),
+            text,
+            encoding,
+            reading: OnceCell::new(),
+            compiled: OnceCell::new(),
+            names: OnceCell::new(),
+            written: OnceCell::new(),
+            addresses: OnceCell::new(),
+        }
     }
 
     /// The document with another text.
@@ -99,6 +112,17 @@ impl Document {
         })
     }
 
+    /// The declarations as hover shows them, by where their names are.
+    pub fn written(&self) -> &HashMap<u32, String> {
+        self.written.get_or_init(|| hover::written(self))
+    }
+
+    /// Where each `data` lies in memory, by its number: nothing where they
+    /// have no room in it.
+    pub fn addresses(&self) -> &[u32] {
+        self.addresses.get_or_init(|| lay_out(&self.compiled().program, true).map_or(Vec::new(), |laid| laid.addresses))
+    }
+
     /// The place that a request is about.
     pub fn place(&self, params: &Value) -> Option<u32> {
         let (at, _) = self.text.offset(params.get("position")?)?;
@@ -115,6 +139,8 @@ impl Document {
         self.reading = OnceCell::new();
         self.compiled = OnceCell::new();
         self.names = OnceCell::new();
+        self.written = OnceCell::new();
+        self.addresses = OnceCell::new();
     }
 
     /// What `ents check` says of the text: the first syntax error alone, or
