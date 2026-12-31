@@ -10407,3 +10407,45 @@ func read0(r: *(u16, u16)) -> u16 => r.1
 export func f(c: bool) -> u16 => [&(1, 1), &(1, 0), &(1, 3)][1].read0() + (if c { &(4, 5) } else { &(6, 7) }).read0()
 --- literal-names-behind-addresses: an address of a number written out gives no order of fields
 func f(n: u32) -> u32 { let v = (&[&(y: &[63, 84], x: 60), &(x: 84, y: &[(26:u16), (2:u8)])])[n]  return 1 }
+--- two-files
+import "./lib" (
+  "count" global seen: u32
+  "bump"
+  "Step" "Go" "Stay"
+)
+export func go(n: u32) -> u32 => bump(if n > 2 { Go(n) } else { Stay })
+export func left() -> u32 => seen + twice(2)
+func twice(n: u32) -> u32 => n * 2
+test "both" { assert go(3) == 3 && go(1) == 3 && seen == 3 }
+test "wrong" { assert go(3) == 3 }
+//// lib.ents
+export global count: u32 = 0
+export enum Step { Stay, Go(n: u32) }
+func twice(n: u32) -> u32 => n
+export func bump(s: Step) -> u32 {
+  if let Go(n) = s { count += twice(n) }
+  return count
+}
+--- two-files-called-by-the-host
+// host: go(3, 4)
+// host: go(65532, 9)
+import "./lib" ("sum")
+export func go(p: *[2]u32, n: u32) -> u32 => sum(p) + n
+//// lib.ents
+data more = [5:u32, 6]
+export func sum(p: *[2]u32) -> u32 => p[0] + p[1] + more[1]
+--- two-files-with-errors
+import "./lib" ("one" "two")
+func f() -> bool => one()
+func g() -> u32 => 1.5
+//// lib.ents
+export func one() -> u32 => 1
+
+func h() -> bool => 3
+--- two-files-one-does-not-parse
+import "./lib" ("one")
+func f() -> u32 => one()
+//// lib.ents
+export func one() -> u32 => 1
+
+func h( -> bool => 3

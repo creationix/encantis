@@ -7,11 +7,12 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use encantis_core::diag::Diagnostic;
 use encantis_core::load::{Given, Loader, Sources};
 use encantis_core::span::Span;
-use encantis_core::syntax::ast::{Ast, Body, Decl, DeclKind, ImportKind, PatternKind, StmtKind, StrLit};
+use encantis_core::syntax::ast::{Ast, Body, Decl, DeclKind, FuncDecl, ImportKind, PatternKind, StmtKind, StrLit};
 use encantis_core::syntax::lexer::{lex, Tok};
-use encantis_core::syntax::parse;
+use encantis_core::syntax::{parse, SyntaxError};
 use encantis_core::wasm::{emit::emit, wat};
 use encantis_core::{compile_sources, Compiled, Options};
 
@@ -61,7 +62,8 @@ fn names_in(source: &str) -> HashSet<&str> {
     tokens.iter().filter(|token| matches!(token.kind, Tok::Ident | Tok::TypeIdent)).map(|token| token.span.text(source)).collect()
 }
 
-fn declared(decl: &Decl) -> Vec<String> {
+/// The names that a declaration gives something.
+pub fn declared(decl: &Decl) -> Vec<String> {
     let text = |name: &StrLit| String::from_utf8_lossy(&name.bytes).into_owned();
     match &decl.kind {
         DeclKind::Func(func) => func.name.iter().map(|name| name.text.clone()).collect(),
@@ -116,6 +118,65 @@ fn imports_a_file(ast: &Ast) -> bool {
     false
 }
 
+/// The line between the two files of a program that is written as one text,
+/// as the fuzzer hands one over (`fuzz-oracle.ts` reads it too). It is a
+/// comment, so the text is still one that parses, and is made small as any.
+const BETWEEN: &str = "//// lib.ents\n";
+
+const MAIN: &str = "/main.ents";
+const LIB: &str = "/lib.ents";
+
+/// The files of a program that is one text: each its path, its text and
+/// where that begins.
+pub fn files_in(text: &str) -> Vec<(&'static str, &str, u32)> {
+    match text.split_once(BETWEEN).filter(|(main, _)| main.ends_with('\n')) {
+        Some((main, lib)) => vec![(MAIN, main, 0), (LIB, lib, (main.len() + BETWEEN.len()) as u32)],
+        None => vec![(MAIN, text, 0)],
+    }
+}
+
+/// The program that a text is (`files_in`). An error's place is one of the
+/// text.
+pub fn sources_in(text: &str, tests: bool) -> Result<Sources, SyntaxError> {
+    let files = files_in(text);
+    if files.len() == 1 {
+        return Sources::of(MAIN, text);
+    }
+    let mut loader = Loader::new(MAIN, tests);
+    while !loader.wanted().is_empty() {
+        for path in loader.wanted().to_vec() {
+            let file = files.iter().find(|(of, ..)| *of == path);
+            loader.give(&path, file.map(|(_, text, _)| Given { text: text.to_string(), is: path.clone() }));
+        }
+    }
+    loader.finish().map_err(|errors| {
+        let unread = files.iter().find_map(|(_, text, from)| parse(text).err().map(|e| (e, *from)));
+        match unread {
+            Some((e, from)) => SyntaxError { span: Span::new(e.span.start + from, e.span.end + from), ..e },
+            None => SyntaxError { span: Span::new(0, 0), message: errors[0].message.clone() },
+        }
+    })
+}
+
+/// Where a place in a program is in the text that it was given as.
+pub fn place_in(text: &str, sources: &Sources, at: u32) -> u32 {
+    let file = sources.file_at(at);
+    let (path, from) = (&sources.files[file].path, sources.files[file].span.start);
+    let start = files_in(text).iter().find(|(of, ..)| of == path).map_or(0, |(.., start)| *start);
+    at - from + start
+}
+
+/// A function's declaration without its body, as an import writes it.
+pub fn without_body(source: &str, ast: &Ast, func: &FuncDecl) -> Option<String> {
+    let start = func.name.as_ref()?.span.start;
+    let end = match func.body {
+        Body::Block(block) => ast.block(block).span.start,
+        Body::Arrow(value) => ast.expr(value).span.start,
+    };
+    let head = Span::new(start, end).text(source).trim_end();
+    Some(format!("func {}", head.strip_suffix("=>").unwrap_or(head).trim_end()))
+}
+
 /// Splits a program. The library needs nothing of the rest, as files do not
 /// import each other in a circle: what a declaration left behind names goes
 /// where it can. None where nothing can move, or the source does not parse
@@ -139,9 +200,14 @@ pub fn split(source: &str, rng: &mut Rng) -> Option<Split> {
             declares.entry(name).or_default().push(i);
         }
     }
-    // What stays: the tests, some of the others, and then whatever names
-    // one that stays, or has its name too, or cannot be given to one
-    let mut stays: Vec<bool> = parts.iter().map(|part| matches!(part.inner.kind, DeclKind::Test(_)) || rng.chance(15)).collect();
+    // What stays: the tests, some of the others (more of the exports, which
+    // the host sees of the entry alone), and then whatever names one that
+    // stays, or has its name too, or cannot be given to one
+    let mut left = |part: &Part| {
+        let is_exported = matches!(part.decl.kind, DeclKind::Export { .. });
+        matches!(part.inner.kind, DeclKind::Test(_)) || rng.chance(if is_exported { 50 } else { 15 })
+    };
+    let mut stays: Vec<bool> = parts.iter().map(&mut left).collect();
     let mut todo: Vec<usize> = (0..parts.len()).filter(|&i| stays[i]).collect();
     while let Some(i) = todo.pop() {
         for (j, part) in parts.iter().enumerate() {
@@ -177,6 +243,9 @@ pub fn split(source: &str, rng: &mut Rng) -> Option<Split> {
                 // (a type is exported by its own name)
                 let by = match &parts[i].inner.kind {
                     DeclKind::Type(_) => None,
+                    // (one with a space makes a module of the TypeScript
+                    // compiler that no engine reads)
+                    DeclKind::Global { .. } => rng.chance(50).then(|| format!("the_{name}")),
                     _ => rng.chance(50).then(|| format!("the {name}")),
                 };
                 written = Some(format!("\"{}\" {text}", by.as_deref().unwrap_or(&name)));
@@ -192,9 +261,9 @@ pub fn split(source: &str, rng: &mut Rng) -> Option<Split> {
     }
 
     let mut lib = String::new();
-    // (a comment for the fuzzer is for the whole program)
-    let host = |line: &&str| line.starts_with("// host");
-    let mut one: String = source.lines().filter(host).map(|line| format!("{line}\n")).collect();
+    // (what a comment tells the fuzzer is of the whole program)
+    let comment = |line: &&str| line.starts_with("// ");
+    let mut one: String = source.lines().filter(comment).map(|line| format!("{line}\n")).collect();
     let items: Vec<String> = wanted.into_iter().map(|(name, written)| written.unwrap_or_else(|| format!("\"{name}\""))).collect();
     let mut main = format!("{one}import \"./lib\" ({})\n", items.join("\n  "));
     for (i, part) in parts.iter().enumerate().filter(|(i, _)| !stays[*i]) {
@@ -226,15 +295,7 @@ pub fn split(source: &str, rng: &mut Rng) -> Option<Split> {
 /// none for what has none that is written so.
 fn declaration(source: &str, ast: &Ast, decl: &Decl) -> Option<(Vec<String>, String)> {
     let text = match &decl.kind {
-        DeclKind::Func(func) if !func.sig.params.iter().any(|param| param.comptime) => {
-            let start = func.name.as_ref()?.span.start;
-            let end = match func.body {
-                Body::Block(block) => ast.block(block).span.start,
-                Body::Arrow(value) => ast.expr(value).span.start,
-            };
-            let sig = Span::new(start, end).text(source).trim_end();
-            format!("func {}", sig.strip_suffix("=>").unwrap_or(sig).trim_end())
-        }
+        DeclKind::Func(func) if !func.sig.params.iter().any(|param| param.comptime) => without_body(source, ast, func)?,
         DeclKind::Global { ty: Some(ty), pattern, .. } => {
             format!("global {}: {}", pattern.span.text(source), ast.ty(*ty).span.text(source))
         }
@@ -247,29 +308,15 @@ fn declaration(source: &str, ast: &Ast, decl: &Decl) -> Option<(Vec<String>, Str
 }
 
 impl Split {
-    /// The files as the compiler has them.
-    pub fn sources(&self, tests: bool) -> Result<Sources, String> {
-        let mut loader = Loader::new("/main.ents", tests);
-        loop {
-            let wanted = loader.wanted().to_vec();
-            if wanted.is_empty() {
-                return loader.finish().map_err(|errors| errors[0].message.clone());
-            }
-            for path in wanted {
-                let text = match path.as_str() {
-                    "/main.ents" => Some(&self.main),
-                    "/lib.ents" => Some(&self.lib),
-                    _ => None,
-                };
-                loader.give(&path, text.map(|text| Given { text: text.clone(), is: path.clone() }));
-            }
-        }
+    /// The two files as one text (`files_in`).
+    pub fn text(&self) -> String {
+        format!("{}{BETWEEN}{}", self.main, self.lib)
     }
 
     /// Holds the program of two files to the one of one file.
     pub fn check(&self) -> Result<Held, String> {
-        let one = |tests: bool| Sources::of("/main.ents", &self.one).map_err(|e| e.message).map(|one| built(&one, tests));
-        let two = |tests: bool| self.sources(tests).map(|two| built(&two, tests));
+        let made = |text: &str, tests: bool| sources_in(text, tests).map_err(|e| e.message).map(|sources| built(&sources, tests));
+        let (one, two) = (|tests: bool| made(&self.one, tests), |tests: bool| made(&self.text(), tests));
         let (single, double) = (one(true)?, two(true)?);
         if single.unsupported().next().is_some() {
             return Ok(Held::Unsupported);
@@ -281,6 +328,18 @@ impl Split {
         }
         if alone != apart {
             return Err(format!("the errors differ\n  one file:  {alone:?}\n  two files: {apart:?}"));
+        }
+        // What is wrong with the library is what is wrong with it alone: a
+        // mistake of the rest is said of the rest. (Not so of its memory,
+        // which is the program's: the rest may write it, or need more.)
+        let own = |d: &&Diagnostic| !d.message.contains("page of memory");
+        let lib = made(&self.lib, false)?;
+        let of_lib = said(lib.errors().chain(lib.unsupported()).filter(own));
+        let sources = sources_in(&self.text(), true).map_err(|e| e.message)?;
+        let there = |d: &&Diagnostic| sources.file_at(d.span.start) > 0;
+        let in_both = said(double.errors().chain(double.unsupported()).filter(own).filter(there));
+        if of_lib != in_both {
+            return Err(format!("the library has other errors\n  alone:   {of_lib:?}\n  in both: {in_both:?}"));
         }
         let (Some(with), Some(with_two)) = (&single.module, &double.module) else {
             return if alone.is_empty() { Err("no module, and no error".to_string()) } else { Ok(Held::Errors) };
@@ -331,10 +390,14 @@ fn built(sources: &Sources, tests: bool) -> Compiled {
     compile_sources(sources, Options { tests, ..Options::default() })
 }
 
-/// What is said of a program, in no order: without the places in it and
-/// what a name is there, an import or what it imports, and without a name
-/// that is proposed, as a file sees fewer.
 fn errors_of(compiled: &Compiled) -> Vec<String> {
+    said(compiled.errors().chain(compiled.unsupported()))
+}
+
+/// What is said, in no order: without the places in it and what a name is
+/// there, an import or what it imports, and without a name that is
+/// proposed, as a file sees fewer.
+fn said<'d>(diagnostics: impl Iterator<Item = &'d Diagnostic>) -> Vec<String> {
     let plain = |message: &str| {
         let message = message.split(" — did you mean '").next().unwrap_or(message).replace("lib.ents:", "");
         let mut out = String::new();
@@ -356,7 +419,7 @@ fn errors_of(compiled: &Compiled) -> Vec<String> {
             None => out,
         }
     };
-    let mut said: Vec<String> = compiled.errors().chain(compiled.unsupported()).map(|d| plain(&d.message)).collect();
+    let mut said: Vec<String> = diagnostics.map(|d| plain(&d.message)).collect();
     said.sort();
     said
 }

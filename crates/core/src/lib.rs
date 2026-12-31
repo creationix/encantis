@@ -69,17 +69,8 @@ pub struct Options {
 
 /// Compiles one module that imports no other source.
 pub fn compile(source: &str, options: Options) -> Compiled {
-    compile_testing(source, options, &[])
-}
-
-/// As `compile`, and an index or a range that the source tests at one of
-/// the places `tested` (of `Compiled::untested`) is tested where the
-/// program runs, though it is known to fit. For a comparison with a
-/// compiler that proves less: where its module is this one, the two differ
-/// in those tests and in nothing else.
-pub fn compile_testing(source: &str, options: Options, tested: &[u32]) -> Compiled {
     match Sources::of(ENTRY, source) {
-        Ok(sources) => build(&sources, options, tested),
+        Ok(sources) => compile_sources(&sources, options),
         Err(e) => Compiled { diagnostics: vec![Diagnostic::error(e.span, e.message)], module: None, untested: Vec::new() },
     }
 }
@@ -90,10 +81,15 @@ const ENTRY: &str = "main.ents";
 /// Compiles the files of a program (`load`). The places of what is said are
 /// in their one text: `Sources::file_at` and `Sources::line_col` say where.
 pub fn compile_sources(sources: &Sources, options: Options) -> Compiled {
-    build(sources, options, &[])
+    compile_testing(sources, options, &[])
 }
 
-fn build(sources: &Sources, options: Options, tested: &[u32]) -> Compiled {
+/// As `compile_sources`, and an index or a range that the program tests at
+/// one of the places `tested` (of `Compiled::untested`) is tested where the
+/// program runs, though it is known to fit. For a comparison with a
+/// compiler that proves less: where its module is this one, the two differ
+/// in those tests and in nothing else.
+pub fn compile_testing(sources: &Sources, options: Options, tested: &[u32]) -> Compiled {
     let tests = options.tests || options.test_proofs;
     let mut checked = sema::check(sources, &sema::Options { tests, tested });
     let mut diagnostics = checked.diagnostics;

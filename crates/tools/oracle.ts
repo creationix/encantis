@@ -61,7 +61,7 @@ const ofFiles = async (c: Case, out: Record<string, unknown>) => {
   try {
     const { modules } = await loaded(false)
     const plain = typecheckProgram(modules, c.path, { includeTests: false })
-    const wat = programToWat(modules, plain.results, c.path, undefined, { checkHost: c.checkHost })
+    const wat = programToWat(modules, plain.results, c.path, { checkHost: c.checkHost })
     out.wat = wat
     out.wasm = Buffer.from(await wasmOfWat(wat, c.id)).toString('hex')
   } catch (e) {

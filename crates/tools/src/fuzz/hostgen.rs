@@ -25,12 +25,13 @@ use encantis_core::host::named;
 use encantis_core::load::Sources;
 use encantis_core::sema::hir::Imported;
 use encantis_core::sema::types::{TyId, TyKind, Types};
-use encantis_core::syntax::ast::{Ast, Body, Decl, DeclKind, ParamKind, PatternKind};
+use encantis_core::syntax::ast::{Ast, Decl, DeclKind, ParamKind, PatternKind};
 use encantis_core::wasm::ValType;
 use encantis_core::{compile, sema, syntax, Options};
 
 use super::rng::Rng;
 use super::{oncegen, pathgen, proofgen};
+use crate::split::without_body;
 
 /// What a call is written after.
 pub const CALL: &str = "// host: ";
@@ -61,12 +62,7 @@ fn as_import(source: &str, ast: &Ast, decl: &Decl, rng: &mut Rng) -> Option<(usi
             if func.sig.params.iter().any(|param| param.comptime || !typed(&param.kind)) {
                 return None;
             }
-            let body = match func.body {
-                Body::Block(id) => ast.block(id).span.start,
-                Body::Arrow(id) => ast.expr(id).span.start,
-            };
-            let head = source.get(item.span.start as usize..body as usize)?.trim_end();
-            (func.name.as_ref()?, head.strip_suffix("=>").unwrap_or(head).trim_end().to_string())
+            (func.name.as_ref()?, without_body(source, ast, func)?)
         }
         DeclKind::Global { pattern, ty: Some(ty), .. } => {
             let PatternKind::Name(name) = &pattern.kind else { return None };

@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use crate::execute::{run, try_out, Claimed, Made, Ran, Which};
 use crate::fuzz::{plain, rng::Rng};
 use crate::spec::{passing_path, Case};
+use crate::split::sources_in;
 
 /// How many programs are run at a time.
 const THREADS: usize = 5;
@@ -268,7 +269,8 @@ fn made_for(types: &Types, ty: TyId) -> Option<Vec<Made>> {
 
 /// What the fuzzer is told: the wrong proofs, or that there is no run.
 pub fn report(source: &str) -> Value {
-    match test(source, false) {
+    let tested = sources_in(source, false).map_err(|e| e.message).and_then(|sources| test_program(&sources, false));
+    match tested {
         Ok(proofs) => {
             json!({ "calls": proofs.ran.calls, "wrong": proofs.wrong, "broken": proofs.broken, "changed": proofs.changed, "endless": proofs.ran.endless })
         }

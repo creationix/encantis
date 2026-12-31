@@ -13,7 +13,7 @@
 // The TypeScript compiler is scaffolding, not truth (devlog/rewrite-rules.md).
 
 import { typecheck, typecheckProgram } from '@encantis/compiler/checker'
-import { moduleToWat, programToWatWithTests } from '@encantis/compiler/codegen'
+import { moduleToWat, programToWat, programToWatWithTests } from '@encantis/compiler/codegen'
 import { parse } from '@encantis/compiler/parser'
 import { createTestHost } from '@encantis/compiler/test-host'
 import { loadFiles, wasmOfWat } from '@encantis/compiler/test-utils'
@@ -108,25 +108,65 @@ const hostCalls = (source: string, module: WebAssembly.Module, bytes: Uint8Array
   return calls
 }
 
+// The line between the files of a program that is written as one text
+// (`split.rs`): what is after it is the file that the rest imports.
+const BETWEEN = '\n//// lib.ents\n'
+
+const filesOf = (source: string): Record<string, string> => {
+  const [main, lib] = source.split(BETWEEN)
+  return lib === undefined ? { 'main.ents': source } : { 'main.ents': `${main}\n`, 'lib.ents': lib }
+}
+
+// What the errors of a program of two files are, by their places in the one
+// text, and its module without its tests. Null where a file does not parse,
+// which is said of the text.
+const ofTwo = async (source: string, out: Record<string, unknown>) => {
+  const files = filesOf(source)
+  const start = (file: string) => (file.endsWith('lib.ents') ? source.indexOf(BETWEEN) + BETWEEN.length : 0)
+  for (const [name, text] of Object.entries(files)) {
+    const { errors } = parse(text)
+    if (errors.length === 0) continue
+    const above = source.slice(0, start(name)).split('\n').length - 1
+    out.parse = errors[0].message.replace(/^Line (\d+)/, (_, line) => `Line ${Number(line) + above}`)
+    return null
+  }
+  out.parse = null
+  const { load, path } = await loadFiles(files, { includeTests: true })
+  const { results } = typecheckProgram(load.modules, path, { includeTests: true })
+  out.errors = [...results].flatMap(([file, { errors }]) => errors.map((e) => ({ message: e.message, ...lineCol(source, e.offset + start(file)) })))
+  return async (checkHost: boolean) => {
+    const { load, path } = await loadFiles(files, { includeTests: false })
+    const check = typecheckProgram(load.modules, path, { includeTests: false })
+    if (check.errors.length > 0) throw new Error(`without its tests: ${check.errors[0].message}`)
+    return programToWat(load.modules, check.results, path, { checkHost })
+  }
+}
+
+const ofOne = async (source: string, out: Record<string, unknown>) => {
+  const parsed = parse(source)
+  out.parse = parsed.errors.length > 0 ? parsed.errors[0].message : null
+  if (parsed.errors.length > 0 || !parsed.module) return null
+  const check = typecheck(parsed.module as never, { source })
+  out.errors = check.errors.map((e: { message: string; offset: number }) => ({ message: e.message, ...lineCol(source, e.offset) }))
+  return async (checkHost: boolean) => {
+    // (a module that has no test is checked the same without them)
+    const plain = /\btest\b/.test(source) ? typecheck(parsed.module as never, { includeTests: false }) : check
+    if (plain.errors.length > 0) throw new Error(`without its tests: ${plain.errors[0].message}`)
+    return moduleToWat(parsed.module as never, plain, { checkHost })
+  }
+}
+
 async function answer(ask: Ask): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = { id: ask.id }
   const source = ask.content
   try {
-    const parsed = parse(source)
-    out.parse = parsed.errors.length > 0 ? parsed.errors[0].message : null
-    if (parsed.errors.length > 0 || !parsed.module) return out
-    const check = typecheck(parsed.module as never, { source })
+    const written = await (source.includes(BETWEEN) ? ofTwo : ofOne)(source, out)
+    if (!written || (out.errors as unknown[]).length > 0) return out
     const hasTests = /\btest\b/.test(source)
-    out.errors = check.errors.map((e: { message: string; offset: number }) => ({ message: e.message, ...lineCol(source, e.offset) }))
-    if (check.errors.length > 0) return out
     // The module as `encantis compile` builds it, without its tests
     let bytes: Uint8Array
     try {
-      // (a module that has no test is checked the same without them)
-      const plain = hasTests ? typecheck(parsed.module as never, { includeTests: false }) : check
-      if (plain.errors.length > 0) throw new Error(`without its tests: ${plain.errors[0].message}`)
-      const checkHost = source.split('\n').includes('// host: --check-host')
-      const wat = moduleToWat(parsed.module as never, plain, { checkHost })
+      const wat = await written(source.split('\n').includes('// host: --check-host'))
       if (ask.wat) out.wat = wat
       bytes = await wasmOfWat(wat, 'fuzz.wat')
       out.wasm = Buffer.from(bytes).toString('hex')
@@ -159,7 +199,7 @@ async function answer(ask: Ask): Promise<Record<string, unknown>> {
       return out
     }
     try {
-      const { load, path } = await loadFiles({ 'module.ents': source }, { includeTests: true }, 'module.ents')
+      const { load, path } = await loadFiles(filesOf(source), { includeTests: true })
       const program = typecheckProgram(load.modules, path, { includeTests: true })
       if (program.errors.length > 0) throw new Error(`as a program: ${program.errors[0].message}`)
       const { wat, testExports } = programToWatWithTests(load.modules, program.results, path, undefined, {})

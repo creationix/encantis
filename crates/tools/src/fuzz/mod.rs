@@ -32,11 +32,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use encantis_core::wasm::emit::emit;
-use encantis_core::{compile, compile_testing, Options};
+use encantis_core::{compile_sources, compile_testing, Options};
 use serde_json::{json, Value};
 
 use self::serve::hex;
 use crate::spec::repo_root;
+use crate::split::{sources_in, split};
 use crate::syntax_diff::their_error;
 
 /// One compiler, answering in its own process.
@@ -259,14 +260,15 @@ fn line_shape(source: &str, line: u32) -> String {
 fn but_for_tests(source: &str, wasm: &str) -> bool {
     encantis_cli::with_stack(|| {
         let options = hostgen::options(source);
-        let proven = compile(source, options).untested;
+        let Ok(sources) = sources_in(source, false) else { return false };
+        let proven = compile_sources(&sources, options).untested;
         // (all of them where there are too many to try each choice)
         let choices = if proven.len() > 7 { 1..2 } else { 1..1 << proven.len() };
         choices.into_iter().any(|choice: u32| {
             let all = proven.len() > 7;
             let tested: Vec<u32> = proven.iter().enumerate().filter(|(i, _)| all || choice >> i & 1 == 1).map(|(_, &at)| at).collect();
             [false, true].into_iter().any(|as_released| {
-                let module = compile_testing(source, Options { as_released, ..options }, &tested).module;
+                let module = compile_testing(&sources, Options { as_released, ..options }, &tested).module;
                 module.is_some_and(|module| hex(&emit(&module)) == wasm)
             })
         })
@@ -908,7 +910,8 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         // length and drops it (issue 952). And a slice from the host has one
         // check (issue 946). The rest of the module is compared with it as
         // it writes them
-        let more = compile(source, Options { as_released: true, ..hostgen::options(source) }).module.map(|module| hex(&emit(&module)));
+        let released = |sources| compile_sources(&sources, Options { as_released: true, ..hostgen::options(source) }).module;
+        let more = sources_in(source, false).ok().and_then(released).map(|module| hex(&emit(&module)));
         if more.is_some() && more != ours.wasm && !other_results {
             if more == theirs.wasm {
                 return Verdict::Skip("on purpose: less is loaded of a slice (#952), or it has one check where it comes in (#946)");
@@ -1109,11 +1112,13 @@ pub struct Mix {
     pub memory: u32,
     /// And of all of them, those whose functions the host calls (`hostgen`)
     pub host: u32,
+    /// And those that are written as two files (`crate::split`)
+    pub split: u32,
 }
 
 impl Default for Mix {
     fn default() -> Mix {
-        Mix { mutants: 25, proofs: 0, paths: 0, once: 0, sets: 0, cells: 0, memory: 30, host: 20 }
+        Mix { mutants: 25, proofs: 0, paths: 0, once: 0, sets: 0, cells: 0, memory: 30, host: 20, split: 10 }
     }
 }
 
@@ -1159,15 +1164,22 @@ pub fn program(seed: u64, index: u64, mix: Mix, cases: &[String]) -> (String, St
     } else {
         (gen::program(&mut rng), "")
     };
+    let (mut source, mut from) = (source, format!("seed {seed} program {index}{of}"));
     if mix.host > 0 && rng.chance(mix.host) {
         // (a program that the compiler does not end well on is found where
         // it is compared)
         let called = std::panic::AssertUnwindSafe(|| encantis_cli::with_stack(|| hostgen::called(&source, &mut rng)));
         if let Ok(called) = std::panic::catch_unwind(called) {
-            return (called, format!("seed {seed} program {index}{of}, called by the host"));
+            (source, from) = (called, from + ", called by the host");
         }
     }
-    (source, format!("seed {seed} program {index}{of}"))
+    // (one of proofs says where its data lies, which two files change)
+    if mix.split > 0 && rng.chance(mix.split) && !of_proofs(&source) {
+        if let Some(split) = split(&source, &mut rng) {
+            (source, from) = (split.text(), from + ", in two files");
+        }
+    }
+    (source, from)
 }
 
 pub fn run(config: &Config) -> Report {
@@ -1346,10 +1358,11 @@ mod tests {
         };
         let (source, other) = (read("4"), read("5"));
         let options = Options::default();
-        let proven = compile(&source, options).untested;
+        let program = |source: &str| sources_in(source, false).unwrap();
+        let proven = compile_sources(&program(&source), options).untested;
         assert_eq!(proven, [source.find("i] {").unwrap() as u32]);
         let built = |source: &str, tested: &[u32]| {
-            let module = compile_testing(source, options, tested).module.unwrap();
+            let module = compile_testing(&program(source), options, tested).module.unwrap();
             Answer { wasm: Some(serve::hex(&emit(&module))), tests: Some((vec![], vec![])), ..Answer::default() }
         };
         let ours = built(&source, &[]);

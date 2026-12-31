@@ -2,12 +2,12 @@
 //! repository, opened and then edited (`spec --lsp-cases`,
 //! `spec --lsp ORACLE.jsonl`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, BufReader};
 
 use encantis_core::diag::{Diagnostic, Severity};
 use encantis_core::span::{LineIndex, Span};
-use encantis_core::syntax::ast::DeclKind;
+use encantis_core::syntax::ast::{DeclKind, ImportKind};
 use encantis_core::syntax::lexer::{lex, lex_noting, Tok};
 use encantis_core::syntax::walk::Part;
 use encantis_core::syntax::{parse, read};
@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use crate::format_diff::programs;
 use crate::fuzz::rng::Rng;
 use crate::spec::repo_root;
+use crate::split::declared;
 
 /// What is written into a text at a place, as somebody who writes would, or
 /// as somebody who is not done.
@@ -203,8 +204,12 @@ impl Answers<'_> {
             let same = ours[0]["range"]["start"] == theirs[0]["range"]["start"];
             let listed = theirs[0]["message"].as_str().is_some_and(|message| message.starts_with("Line "));
             let second = ours[0]["message"].as_str().is_some_and(|message| message.starts_with("mut goes before"));
+            // (`t.0 1`, which it reads as the number `0 1`)
+            let parts = theirs[0]["message"] == "invalid tuple index";
             let why = if second {
                 Some("a mut before no literal, which the released parser takes (#879)")
+            } else if parts {
+                Some("an index of a tuple written in parts, which the released parser takes (#861)")
             } else {
                 (same && listed).then_some("the parser generator's list of what it expected")
             };
@@ -390,10 +395,20 @@ impl Answers<'_> {
             (7, 0) => Some("a variant of an enum of another file"),
             _ => None,
         };
-        parse(self.text).ok()?.every(&mut |part| {
+        let ast = parse(self.text).ok()?;
+        let mut alone = HashSet::new();
+        ast.every(&mut |part| match part {
+            Part::Import(item) if matches!(item.kind, ImportKind::Name(_)) => drop(alone.insert(item.name.bytes.clone())),
+            _ => {}
+        });
+        ast.every(&mut |part| {
             let (span, said) = match part {
                 Part::Import(item) => (item.span, "the names in what an import declares"),
                 Part::Decl(decl) => match &decl.kind {
+                    DeclKind::Import(_) => return,
+                    _ if declared(decl).iter().any(|name| alone.contains(name.as_bytes())) => {
+                        (decl.span, "a declaration whose name is imported alone too")
+                    }
                     DeclKind::Func(func) if func.sig.params.iter().any(|param| param.comptime) => {
                         (decl.span, "the variables of a generic function that nothing calls")
                     }
