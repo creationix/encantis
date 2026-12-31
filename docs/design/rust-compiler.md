@@ -199,7 +199,7 @@ Lowering (`lower/bulk.rs`) writes one `memory.fill` for a value of one byte and 
 
 For a proof the length of a view is a value of its own, the one of that length and those sizes (`Sums::views`), so two views of one slice agree and a view of what was written since does not. It is not said to be the length of the slice even where the sizes are the same, as the reference has it.
 
-**What of memory is left.** A range or an index that nothing proves, which is an optional; a slice that is computed among the elements of a literal; a cast of a parameter whose elements did not resolve (`q as u32` where `q` is a `[]Nope`, which is refused as it is); and an exported function that takes an address, which is the host contract's.
+**What of memory is left.** A range or an index that nothing proves, which is an optional; a cast of a parameter whose elements did not resolve (`q as u32` where `q` is a `[]Nope`, which is refused as it is); and an exported function that takes an address, which is the host contract's.
 
 **Copies.** A variable that a `let` or a loop gives a struct or an array out of memory holds a copy, and the checker remembers what of (`Copied`). An error that refuses the copy where an address was meant says how to write the address: `q is a copy of p[1]; for its address, write let q = &p[1]`.
 
