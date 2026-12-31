@@ -8062,6 +8062,51 @@ cannot cast u8 to bool: compare it instead (a != 0)
 & requires a literal, a value in memory, or an element of an array, slice or many-pointer
 ```
 
+An array in memory whose element is given to `&` is the pointer to it that it is there, also where the index is refused.
+
+```ents
+type T = (a: [4]u8, m: [2][3]u8)
+func f(p: *T, q: *mut T) {
+  let a = &p.a[9]
+  let b = &q.m[1][9]
+  let c = p.a[9]
+}
+```
+
+```errors
+index 9 out of bounds for *[4]u8
+index 9 out of bounds for *mut [3]u8
+index 9 out of bounds for [4]u8
+```
+
+## The length and the address in a slice have no address
+
+They are parts of one value, wherever the slice lies. A field of a struct that has one of these names is a field.
+
+```ents
+type T = (n: u32, s: []mut u8)
+type L = (len: u32, ptr: u32)
+func f(w: *mut [2]T, p: *[]u8, o: *[2]*[3]u8, l: *mut L) {
+  let a = &w[1].s.len
+  let b = &w[1].s.ptr
+  let c = &p.*.len
+  let d = &p.*.ptr
+  let e = &o[0].len
+  let g = &o[0].ptr
+  let h = &l.len
+  h.* = l.ptr
+}
+```
+
+```errors
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+'w[1].s.ptr' is already a pointer ([*]mut u8): drop the &
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+'p.*.ptr' is already a pointer ([*]u8): drop the &
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+'o[0].ptr' is already a pointer ([*]u8): drop the &
+```
+
 ## What a pointer compares with
 
 A pointer compares with a pointer of its own type alone, by its address: `==` and `!=` for any, and the order of the addresses for two many-pointers. One that writes compares with one that does not. Two of other types, and a pointer with a number, compare as numbers, which the message shows how to write. Only a many-pointer is ordered: `<` on two plain pointers, two pointers to arrays or two terminated arrays is refused, even of one type. A slice compares with `==` and `!=` only, with a slice of its type, and a pointer is no slice.

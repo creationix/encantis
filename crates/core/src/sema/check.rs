@@ -682,6 +682,9 @@ pub(super) struct Checker<'a> {
     /// The cast written right after the `&` being checked, by where it
     /// starts
     pub under_address: Option<u32>,
+    /// The indexes of the elements that `&` takes the address of, and
+    /// whether the element is read (`&` reads none)
+    pub testing: Vec<(ExprId, bool)>,
 
     /// The index of the element an assignment writes, while its place is read
     pub writing: Vec<ExprId>,
@@ -848,6 +851,7 @@ impl<'a> Checker<'a> {
             compounding: false,
             cast_place: None,
             under_address: None,
+            testing: Vec::new(),
 
             in_data: false,
             laid_in: None,

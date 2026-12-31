@@ -426,7 +426,15 @@ impl<'a> Checker<'a> {
                 // (what is inside a literal that is laid out is laid out
                 // with it)
                 self.laying += laid as u32;
+                let index = match &ast.expr(self.ungrouped(operand)).kind {
+                    ast::ExprKind::Index { index, .. } => Some(*index),
+                    _ => None,
+                };
+                self.testing.extend(index.map(|index| (index, false)));
                 let value = self.infer(operand);
+                if index.is_some() {
+                    self.testing.pop();
+                }
                 self.laying -= laid as u32;
                 // (a literal given no type has the one it has by default,
                 // and a message shows the one it is written with)
@@ -472,8 +480,10 @@ impl<'a> Checker<'a> {
             }
             return Expr::error(span);
         }
-        if let ExprKind::At { .. } = value.kind {
-            return self.address_of(value, span);
+        let place = self.written_place(operand);
+        match value.kind {
+            ExprKind::At { .. } if place => return self.address_of(value, span),
+            _ => {}
         }
         // (a string for a cell that holds its address or its slice)
         let value = match held {
@@ -745,6 +755,42 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Annotation { expr, .. } => self.ungrouped(*expr),
             _ => inner,
         }
+    }
+
+    /// Whether what is read from memory is written as the place it is read
+    /// from. A cast, a type written on it, a `??` and an `if` give a value,
+    /// and so does the `.len` or the `.ptr` of a slice.
+    fn written_place(&mut self, e: ExprId) -> bool {
+        let e = self.ungrouped(e);
+        if self.is_member(e) {
+            return false;
+        }
+        let of = match &self.ast.expr(e).kind {
+            ast::ExprKind::Field { expr, .. } | ast::ExprKind::TupleIndex { expr, .. } | ast::ExprKind::Index { expr, .. } => *expr,
+            kind => {
+                return !matches!(
+                    kind,
+                    ast::ExprKind::Cast { .. }
+                        | ast::ExprKind::Annotation { .. }
+                        | ast::ExprKind::Binary { op: ast::BinOp::Coalesce, .. }
+                        | ast::ExprKind::If { .. }
+                )
+            }
+        };
+        let through = self.seen_type(of).is_some_and(|of| self.types().is_pointer(of));
+        through || self.written_place(of)
+    }
+
+    /// Whether `x.name` is the length or the address of a slice or an
+    /// array, and no field of a struct: `x`, or what it points to, has no
+    /// fields.
+    fn is_member(&mut self, e: ExprId) -> bool {
+        let ast::ExprKind::Field { expr, .. } = &self.ast.expr(e).kind else { return false };
+        let Some(mut of) = self.seen_type(*expr) else { return false };
+        while let TyKind::Pointer { to, .. } = *self.types().kind(of) {
+            of = to;
+        }
+        self.types().fields(of).is_none()
     }
 
     /// A literal given to a place in memory (reference 1.5, 3.2). One walk
@@ -3312,7 +3358,18 @@ impl<'a> Checker<'a> {
             TyKind::Array { .. } if matches!(&value.kind, ExprKind::At { address, .. } if matches!(address.kind, ExprKind::Checked { .. })) => {
                 return Err(value)
             }
-            TyKind::Array { len, elem } if matches!(value.kind, ExprKind::At { .. }) => (elem, Some(len), types.bare(ty)),
+            TyKind::Array { len, elem } if matches!(value.kind, ExprKind::At { .. }) => {
+                // (given to `&` it is the pointer to it that it is there)
+                let addressed = self.testing.iter().any(|&(tested, loads)| tested == index && !loads);
+                let shown = match &value.kind {
+                    ExprKind::At { address, .. } if addressed => {
+                        let mutable = types.writable(address.ty());
+                        self.program.types.pointer(mutable, ty)
+                    }
+                    _ => types.bare(ty),
+                };
+                (elem, Some(len), shown)
+            }
             TyKind::Pointer { to, .. } => match *types.kind(to) {
                 TyKind::Array { len, elem } => (elem, Some(len), ty),
                 // What a pointer points to is its one element
