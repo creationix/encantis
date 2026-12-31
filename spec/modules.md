@@ -348,6 +348,25 @@ import "./util" (
 'counter' in './util' is not a def
 ```
 
+A def is a number that has to do where it is named. One that does not is wrong there, and nothing is wrong with the file that declares it:
+
+```ents
+// parts.ents
+export def part = -2 / 8
+export def small = part * 2
+```
+
+```ents
+import "./parts" ("part" "small")
+func f(n: u64) -> u64 => n + part
+func g() -> u64 { return 1 + small }
+```
+
+```errors
+cannot assign int(-2) to u64
+cannot assign int(-2) to u64
+```
+
 A name that is imported is the module's, and nothing else has it:
 
 ```ents

@@ -473,6 +473,20 @@ impl Expr {
         }
     }
 
+    /// Puts a constant at a place, with all that it is computed from.
+    pub fn place(&mut self, at: Span) {
+        self.span = at;
+        match &mut self.kind {
+            ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Convert(_, a) | ExprKind::Known { of: a, .. } => a.place(at),
+            ExprKind::Binary(_, a, b) | ExprKind::ShrExact(a, b) | ExprKind::After(a, b) => {
+                a.place(at);
+                b.place(at);
+            }
+            ExprKind::Builtin(_, args) => args.iter_mut().for_each(|arg| arg.place(at)),
+            _ => {}
+        }
+    }
+
     /// The expression and every expression it is computed from, the
     /// values of the blocks of an `if` among them.
     pub fn each<'e>(&'e self, visit: &mut dyn FnMut(&'e Expr)) {

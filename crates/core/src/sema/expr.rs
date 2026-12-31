@@ -1910,7 +1910,13 @@ impl<'a> Checker<'a> {
                 }
                 match self.def_value(id) {
                     Some(mut value) => {
-                        value.span = span;
+                        // (nothing is wrong with another module where its
+                        // number does not do here: it is said here)
+                        if self.is_here(self.ast.expr(self.def_exprs[id]).span.start) {
+                            value.span = span;
+                        } else {
+                            value.place(span);
+                        }
                         value
                     }
                     None => Expr::error(span),

@@ -411,6 +411,9 @@ impl<'a> Checker<'a> {
             self.error(span.start, "none has no address: & takes a literal laid out in memory, a value in memory or an element");
             return Expr::error(span);
         }
+        if let Some(literal) = self.cell_written(operand) {
+            return self.address_of_cell(operand, literal, span, want, prefix);
+        }
         // `& &literal`: the address of a literal is an address already,
         // which is said before what the literal says of itself
         if let ast::ExprKind::Unary { op: UnOp::Ref, operand: inner } = &ast.expr(self.ungrouped(operand)).kind {
@@ -1599,6 +1602,36 @@ impl<'a> Checker<'a> {
         Some(self.cell_declared(own, text, want))
     }
 
+    /// The literal of `mut literal`. None for anything else.
+    fn cell_written(&self, e: ExprId) -> Option<ExprId> {
+        let ast::ExprKind::Unary { op: UnOp::Mut, operand } = self.ast.expr(self.ungrouped(e)).kind else { return None };
+        self.literal_form(operand).then_some(operand)
+    }
+
+    /// `&mut literal`, which is no way to write anything: `mut` before a
+    /// literal is its writable cell already (reference 1.5). Outside a
+    /// `data` that is what is wrong with it.
+    fn address_of_cell(&mut self, cell: ExprId, literal: ExprId, span: Span, want: Option<TyId>, prefix: &str) -> Expr {
+        if self.cell_outside(cell, None).is_some() {
+            return Expr::error(span);
+        }
+        let value = self.infer(literal);
+        if value.is_error() {
+            return Expr::error(span);
+        }
+        let listed = matches!(self.ast.expr(self.addressed(literal)).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. });
+        let held = want.unwrap_or_else(|| self.defaulted(value, Taken::Nothing).ty());
+        let how = if listed || self.types().takes_pointer(held) {
+            " already: drop the &".to_string()
+        } else {
+            let to = self.program.types.pointer(true, held);
+            format!(" where a {} is wanted: drop the & and give the value that type", self.show(to))
+        };
+        let text = self.ast.expr(self.ungrouped(cell)).span.text(self.source);
+        self.error(span.start, format!("{prefix}`{text}` is a writable cell of its own{how}"));
+        Expr::error(span)
+    }
+
     /// The declaration of a cell whose literal has the type `own` by
     /// itself: it writes the type that is wanted where that is another.
     fn cell_declared(&self, own: Option<TyId>, text: &str, want: Option<TyId>) -> String {
@@ -1616,7 +1649,11 @@ impl<'a> Checker<'a> {
     /// None for anything else.
     pub fn cell_outside(&mut self, e: ExprId, want: Option<(TyId, &str)>) -> Option<Expr> {
         let ast = self.ast;
-        let inner = self.ungrouped(e);
+        let inner = match ast.expr(self.ungrouped(e)).kind {
+            // (with a `&` before it, it is that cell)
+            ast::ExprKind::Unary { op: UnOp::Ref, operand } if self.cell_written(operand).is_some() => self.ungrouped(operand),
+            _ => self.ungrouped(e),
+        };
         let ast::ExprKind::Unary { op: UnOp::Mut, operand } = ast.expr(inner).kind else { return None };
         if self.in_data {
             return None;

@@ -11834,6 +11834,38 @@ data s = mut (mut "abc")
 mut goes before a literal (an array, a string or a tuple), not before (mut "abc")
 ```
 
+A `&` before one makes nothing else of it: `mut` before a literal is its cell already (1.5). Said once, of the cell where only `data` declares it, and of the `&` in a `data`:
+
+```ents
+def three = 3
+func g(a: *mut u32) {}
+func f() {
+  let a = &mut 3
+  let b: *u8 = &mut three
+  let c: []mut u8 = &mut [1, 2]
+  g(&(mut three))
+}
+```
+
+```errors
+`mut 3` would be a writable cell, which only `data` declares: declare `data name = mut 3` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut three` would be a writable cell, which only `data` declares: declare `data name: *mut u8 = mut three` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut [1, 2]` would be a writable cell, which only `data` declares: declare `data name: []mut u8 = mut [1, 2]` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut three` would be a writable cell, which only `data` declares: declare `data name: *mut u32 = mut three` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+```
+
+```ents
+data a = &mut 3
+data b: []mut u8 = &mut [1, 2]
+data c = (&mut 3, 1)
+```
+
+```errors
+`mut 3` is a writable cell of its own where a *mut i32 is wanted: drop the & and give the value that type
+`mut [1, 2]` is a writable cell of its own already: drop the &
+`mut 3` is a writable cell of its own where a *mut i32 is wanted: drop the & and give the value that type
+```
+
 ## A struct or an array where its address is wanted
 
 A struct written out where a pointer to one is wanted is told how to lay it out: `&` for one that is read, a cell for one that is written.
