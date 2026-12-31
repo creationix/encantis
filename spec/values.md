@@ -14284,6 +14284,422 @@ array length must be a compile-time constant
 array length must be a compile-time constant
 ```
 
+## The length of a global in a tuple of constants
+
+The length of a global is a constant in a function, so a part picked of a tuple written out with one is a number, and what is computed with it is too: it is folded, and does not wrap. The released compiler computes it where the program runs (#884).
+
+```ents known-bug=#884
+global g = (1, (2, [1:u8, 2]))
+export func f() -> u32 {
+  let v = [10:u32, 20, 30, 40]
+  return v[(g.1.1.len, 6).0 | 1]
+}
+test "element 3" { assert f() == 40 }
+```
+
+```ents known-bug=#884
+global g = [1:u8, 2]
+func f() -> u8 => (g.len, 8:u8).1 * 255
+```
+
+```errors
+2040 does not fit u8: a constant does not wrap. To wrap, write 248:u8
+```
+
+## A choice whose branches all leave
+
+An `if` whose branches all leave gives no value and never ends, so it stands wherever a value of any type is wanted. One that can end with no value is a `()`, which no place takes.
+
+```ents
+type P = (a: u32, b: u64)
+global writes: u32 = 0
+func one(x: u32) -> u32 {
+  let v: u32 = (if x == 0 { return 1 } else { return 2 })
+  return v
+}
+func two(x: u32) -> u32 {
+  let v: P = (a: (if x == 0 { return 1 } else { if x == 1 { return 2 } else { unreachable } }), b: 2)
+  return v.a
+}
+func three(x: u32) -> u32 {
+  let total: u32 = 0
+  while total < 3 {
+    total += 1
+    let v: f64 = (if x == total { break } else { continue })
+    writes += 1
+  }
+  return total
+}
+test "nothing follows it" {
+  assert one(0) == 1 && one(5) == 2
+  assert two(0) == 1 && two(1) == 2
+  assert three(2) == 2 && three(9) == 3 && writes == 0
+}
+```
+
+```ents
+func nothing() {}
+func a(x: u32) -> u32 {
+  let v: f64 = (if x == 0 { return 1 })
+  return 1
+}
+func b(x: u32) -> u32 {
+  let v: f64 = (if x == 0 { return 1 } else { nothing() })
+  return 1
+}
+func c(x: u32) -> u32 => -(if x == 0 { return 1 } else { return 2 })
+func d(x: u32) { for i in (if x == 0 { return } else { return }) {} }
+```
+
+```errors
+cannot assign () to f64
+cannot assign () to f64
+'-' needs a number, not ()
+cannot iterate over (): use a count, a slice, or a pointer to a fixed-size array
+```
+
+The place may be in memory, and what is written to it is then never written. A value whose type is asked for (an index, the bound of a range, an element, what `&` takes) has none here.
+
+```ents
+type P = (a: u32, b: u32)
+data buf = mut [1:u8, 2, 3, 4]
+data pts = mut [P(1, 2), P(3, 4)]
+global s: []u8 = buf[..]
+func a(x: u32) -> u32 { let v: []u8 = if x > 1 { return 1 } else { return 2 }  return v.len }
+func b(x: u32) -> u32 { let v: *P = if x > 1 { return 1 } else { return 2 }  return v.a }
+func c(x: u32) -> u32 { let v: [*]mut u8 = if x > 1 { return 1 } else { unreachable }  return v[0] }
+func d(x: u32) -> u32 { pts[1] = if x > 1 { return 1 } else { return 2 }  return 3 }
+func e(x: u32) -> u32 { pts[1].b = if x > 1 { return 1 } else { return 2 }  return 3 }
+func f(x: u32) -> u32 { buf[1..3] = if x > 1 { return 1 } else { return 2 }  return 3 }
+func g(x: u32) -> u32 { buf[1..3] = [if x > 1 { return 1 } else { return 2 }; 2]  return 3 }
+func h(x: u32) -> u32 { s = if x > 1 { return 1 } else { return 2 }  return 3 }
+func i(x: u32) -> u32 { let v: [4]u8 = if x > 1 { return 1 } else { return 2 }  return v[0] }
+func j(x: u32) -> u32 { buf[1] += if x > 1 { return 1 } else { return 2 }  return 3 }
+test "nothing is written" {
+  assert a(0) == 2 && a(5) == 1 && b(0) == 2 && b(5) == 1 && c(5) == 1
+  assert d(0) == 2 && e(5) == 1 && f(0) == 2 && g(5) == 1 && h(0) == 2 && i(5) == 1 && j(0) == 2
+  assert pts[1].a == 3 && pts[1].b == 4 && buf[1] == 2 && buf[2] == 3 && s.len == 4
+}
+```
+
+```ents
+data buf = mut [1:u8, 2, 3, 4]
+func j(x: u32) -> u32 { return buf[if x > 1 { return 1 } else { return 2 }] }
+func k(x: u32) -> u32 { return buf[..if x > 1 { return 1 } else { return 2 }].len }
+func l(x: u32) -> u32 { let v = &[if x > 1 { return 1 } else { return 2 }, 3:u8]  return 3 }
+func m(x: u32) -> u32 { let v = &(if x > 1 { return 1 } else { return 2 }:u8)  return 3 }
+```
+
+```errors
+an index must be an integer of at most 32 bits, not ()
+a range bound must be an integer of at most 32 bits, not ()
+elements have different types: () and u8 (cast one explicitly)
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+```
+
+The statement `unreachable` leaves its branch as a `return` does. Another trap does not: the branch goes on to its end, which gives a value or a `()`. Where that end is itself an `if` that nothing comes out of, the trap stands in for the value of the branch it is in.
+
+```ents
+func a(c: bool) -> u32 { let y: u32 = if c { unreachable } else { return 5 }  return y }
+func b(c: bool) -> u32 { let y: u32 = if c { unreachable } else { unreachable }  return y }
+func d(c: bool) -> u32 { let y: u32 = if c { return 1 } else { if c { return 2 } else { unreachable } }  return y }
+func e(c: bool) -> u32 { let y: u32 = if c { if c { unreachable } else { return 1 } } else { 5 }  return y }
+func f(c: bool) -> u32 { let y: u32 = if c { if c { assert false } else { return 1 } } else { 5 }  return y }
+func g(c: bool) -> u32 { let y: u32 = if c { assert false  if c { return 3 } else { return 5 } } else { 5 }  return y }
+func h(c: bool) -> u32 => if c { 1 } else { unreachable }
+test "the other branch" { assert e(false) == 5 && f(false) == 5 && g(false) == 5 && h(true) == 1 }
+```
+
+```ents
+func u(x: u32) {}
+func a(c: bool) -> u32 { let y: u32 = if c { assert false } else { assert false }  return y }
+func b(c: bool) -> u32 { let y: u32 = if c { return 1 } else { if c { return 2 } else { assert false } }  return y }
+func d(c: bool, x: u32) -> u32 { let y: u32 = if c { u(x / (0:u32)) } else { 5 }  return y }
+func e(c: bool, x: u32) -> u32 { let y: u32 = if c { if c { u(x) assert false } } else { 5 }  return y }
+func f(c: bool, x: u32) -> u32 { let y: u32 = if c { unreachable  u(x) } else { 5 }  return y }
+func g(c: bool) -> u32 { let y: u32 = if c { do { assert false } } else { return 5 }  return y }
+```
+
+```errors
+cannot assign () to u32
+cannot assign () to u32
+cannot assign () to u32
+cannot assign () to u32
+cannot assign () to u32
+```
+
+## A returned choice of literals
+
+A choice of literals has one set of values for each part, and a function's results take it as a variable does: what does not fit is said of the choice.
+
+```ents
+func a(c: bool) -> (u32, f64) => if c { (1, 2) } else { (3, 4) }
+func b(c: bool) -> (a: u32, b: f64) => if c { (b: 2, a: 1) } else { (a: 3, b: 4) }
+func d(c: bool) -> (a: u32, b: u8) => if c { (1, 256) } else { (a: 3, b: 4) }
+func e(c: bool) -> (a: u32, b: u8) => if c { (1, 256) } elif c { (1, 300) } else { (1, 4) }
+func f(c: bool) -> (a: i32, b: (i32, f64)) { return if c { (1, (256, 1)) } elif c { (1, (256, 1)) } else { (1, (4, 4)) } }
+func g(c: bool, d: bool) -> (u32, f64) => if c { if d { (3, 4) } else { return (1, 2.0) } } else { (3, 5) }
+```
+
+```errors
+integer literal at f64: write the literals it is made of as floats
+integer literal at f64: write the literals it is made of as floats
+cannot assign int(256|4) to u8
+cannot assign int(256|300|4) to u8
+integer literal at f64: write the literals it is made of as floats
+integer literal at f64: write the literals it is made of as floats
+```
+
+```ents
+func a(c: bool) -> (a: u32, b: f64) => if c { (b: 2.5, a: 1) } else { (a: 3, b: 4.5) }
+func b(c: bool) -> (a: u32, b: f64) => if c { (1, 2.5) } else { (a: 3, b: 4.5) }
+test "by name, or in order" { assert a(true).a == 1 && a(false).b == 4.5 && b(true).b == 2.5 && b(false).a == 3 }
+```
+
+## A member wins, through a pointer too
+
+A field of the struct a pointer points to is a field of the pointer, and so are the address and the length of what has elements: a call of one is a call of what it holds, which is no function, also where a function of the name would take the receiver. A call of any other value says what it calls.
+
+```ents
+type P = (a: u32, b: u32)
+data z: *[!]u8 = "abc"
+func a(p: *P, x: u32) -> u32 => p.b + x
+func len(s: []u8) -> u32 => s.len
+func ptr(s: []u8) -> u32 => s.len
+func c(p: *P) -> u32 => p.a(1)
+func d(q: *(p: *P)) -> u32 => q.p.a(1)
+func e(s: []u8) -> u32 => s.len()
+func f(s: [*]u8) -> u32 => s.ptr(1)
+func g() -> u32 => z.ptr(1)
+func h(p: *[4]u8) -> u32 => p.len()
+func i(p: *[]u8) -> u32 => p.ptr()
+func j(x: u32) -> u32 => a(&(1, 2), x)(x)
+func k(p: *[4]u8, x: u32) -> u32 => p[0](x) + p.u8(nope)
+func l(x: u32) -> u32 => 5(x) + (x)(x)
+func m(x: (u32, u32)) -> u32 => x.0(1) + (1, 2)(3)
+func n(x: u32) -> u32 => (nope)(x)
+```
+
+```errors
+cannot call non-function type: u32 ('a' is a field here, and a field wins over the function 'a': write a(...))
+cannot call non-function type: u32 ('a' is a field here, and a field wins over the function 'a': write a(...))
+cannot call non-function type: u32 ('len' is a field here, and a field wins over the function 'len': write len(...))
+cannot call non-function type: [*]u8 ('ptr' is a field here, and a field wins over the function 'ptr': write ptr(...))
+cannot call non-function type: [*]u8 ('ptr' is a field here, and a field wins over the function 'ptr': write ptr(...))
+cannot call non-function type: u32 ('len' is a field here, and a field wins over the function 'len': write len(...))
+cannot call non-function type: [*]u8 ('ptr' is a field here, and a field wins over the function 'ptr': write ptr(...))
+cannot call non-function type: u32
+cannot call non-function type: u8
+cannot call non-function type: *[4]u8
+cannot call non-function type: int(5)
+cannot call non-function type: u32
+cannot call non-function type: u32
+cannot call non-function type: (int(1), int(2))
+unknown identifier 'nope'
+```
+
+## `()` is a value
+
+`()` written as an expression is the one value of its type, the empty tuple, and takes no register (2.1).
+
+```ents
+global nil: () = ()
+global again = ()
+type P = (a: (), b: u32)
+func nothing() => ()
+func early(c: bool) { if c { return () } }
+func takes(x: (), y: u32) -> u32 => y
+func part() -> u32 { let x = ((), 1:u32)  let y = ()  let z = y  return x.1 }
+func field(c: bool) -> u32 { let p: P = ((), 2)  let q = if c { () } else { () }  return p.b + P((), 3).b }
+func many() { let a = [(), ()]  let b = [(); 3] }
+test "it takes nothing" {
+  nothing()
+  early(true)
+  assert takes((), 2) == 2 && part() == 1 && field(true) == 5 && sizeof(()) == 0
+}
+```
+
+No operator takes it, it converts to nothing, and it is no value of another type.
+
+```ents
+func a(x: u32) -> u32 => x + ()
+func b() -> bool => () == ()
+func c(x: u32) -> bool => x == ()
+func d() -> u32 => ()
+func e() -> (u32, u32) => ()
+func f(x: u32) { x = () }
+func g() { let x = () as u32 }
+func h() { let x = !() }
+func i() { let x = ().len }
+func j() { let x = ()[0] }
+func k() { let (a, b) = () }
+func l() { for i in () { } }
+func m() { defer () }
+func n(xs: *mut [3]u8) { xs[()] = 1 }
+```
+
+```errors
+'+' cannot be applied to u32 and ()
+'==' cannot be applied to () and ()
+'==' cannot be applied to u32 and ()
+cannot assign () to u32
+cannot assign () to (u32, u32)
+cannot assign () to u32
+cannot cast () to u32
+operand of '!' must be bool, not ()
+no field 'len' on type ()
+cannot index type () — indexing requires an array, slice, or pointer type
+tuple has 0 fields, but pattern has 2
+cannot iterate over (): use a count, a slice, or a pointer to a fixed-size array
+defer takes a call: defer f(x)
+an index must be an integer of at most 32 bits, not ()
+```
+
+The branches of an `if` agree with it as with any value.
+
+```ents
+func a(c: bool) -> u32 => if c { 1 } else { () }
+func b(c: bool) { let x = if c { 1 } else { () } }
+func c(c: bool, x: u32) -> u32 => if c { x } else { () }
+```
+
+```errors
+branches have different types: () and int(1): give the value its type, as in let v: T = ..., and each branch is checked against T
+branches have different types: () and int(1): give the value its type, as in let v: T = ..., and each branch is checked against T
+branches have different types: () and u32: give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+It has no size, so it lies nowhere (9.6).
+
+```ents
+data d = [(), ()]
+```
+
+```errors
+[2]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own
+```
+
+```ents
+func f() { let x = &() }
+```
+
+```errors
+[1]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own
+```
+
+## A def whose value is no number
+
+A `def` is one number or bool (3.1). What is a tuple, an array, a string or an address has its own error, and a use of the name says nothing more.
+
+```ents
+type P = (x: u8, y: u8)
+data t = "ab"
+def a = (1, 2)
+def b = ()
+def c = [1, 2]
+def d = "abc"
+def e = [1:u8; 3]
+def f = ("abc")
+def g = &5
+def h = t
+def i = t as u32
+def j = t[..]
+def k = t[1]
+def l = P(1, 2)
+def m = c
+func use() -> u32 => c
+```
+
+```errors
+def cannot hold a tuple: a def is one number or bool — write a def for each part
+def cannot hold a tuple: a def is one number or bool — write a def for each part
+def cannot contain array/string literals — use 'data c = ...' instead
+def cannot contain array/string literals — use 'data d = ...' instead
+def cannot contain array/string literals — use 'data e = ...' instead
+def cannot contain array/string literals — use 'data f = ...' instead
+def value must be a compile-time constant
+def value must be a compile-time constant
+def value must be a compile-time constant
+def value must be a compile-time constant
+def value must be a compile-time constant
+def value must be a compile-time constant
+```
+
+A wrong name in such a value is said first.
+
+```ents
+def a = (nope, 1)
+def b = [1, nope]
+```
+
+```errors
+unknown identifier 'nope'
+def cannot hold a tuple: a def is one number or bool — write a def for each part
+unknown identifier 'nope'
+def cannot contain array/string literals — use 'data b = ...' instead
+```
+
+The value a type measures is found before its turn, and seen by what stands below the def all the same (3).
+
+```ents
+type R = [w]u8
+def w = 2
+def v = w + 1
+data t = [w:u8, v]
+global g: u32 = w
+func f(p: *R) -> u8 => p[1]
+test "seen below" { assert f(t) == 3 && g == 2 }
+```
+
+## What a loop is over leaves the loop
+
+What a `for` is over is written inside the loop: `break` and `continue` in it leave the loop and go on with it (5.2).
+
+```ents
+data bytes = [1:u8, 2, 3, 4]
+func slice(xs: []u8, skip: bool) -> (n: u32) { n = 0  for x in if skip { break } else { xs } { n += x } }
+func array(xs: *[4]u8, skip: bool) -> (n: u32) { n = 0  for i, x in if skip { break } else { xs } { n += x * i } }
+func ended(xs: *[!]u8, skip: bool) -> (n: u32) { n = 0  for x in if skip { break } else { xs } { n += x } }
+func again(xs: []u8, k: u32) -> (n: u32) { n = 0  for x in if n < k { n += 1  continue } else { xs } { n += 1 } }
+func both(xs: *[4]u8, k: u32) -> (n: u32) {
+  n = 0
+  for i, x in if n < k { n += 1  continue } elif k == 7 { break } else { xs } { n += x + i }
+}
+func inner(xs: *[4]u8, k: u32) -> (n: u32) {
+  n = 0
+  for x in if k > 3 { break } else { xs } { if x == 3 { continue }  n += x }
+}
+test "it leaves, or starts again" {
+  assert slice(bytes, true) == 0 && slice(bytes, false) == 10
+  assert array(bytes, true) == 0 && array(bytes, false) == 20
+  assert ended("abc", true) == 0 && ended("\x01\x02", false) == 3
+  assert again(bytes, 3) == 7 && again(bytes, 0) == 4
+  assert both(bytes, 7) == 7 && both(bytes, 2) == 18
+  assert inner(bytes, 4) == 0 && inner(bytes, 3) == 7
+}
+```
+
+What is compared on the way out that breaks says nothing after the loop.
+
+```ents
+func after(xs: *[4]u8, k: u32) -> (n: u32) {
+  n = 0
+  let i = 2:u32
+  for x in if k < 3 { i = 9  break } else { xs } { n += x }
+  n += xs[i]
+}
+func inside(xs: *[4]u8, k: u32) -> (n: u32) {
+  n = 0
+  let i = 2:u32
+  for x in if n < 3 { i = 9  n += 1  continue } else { xs } { n += xs[i] }
+}
+```
+
+```errors
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
 <!-- spec:end -->
 
 ## A value of several registers that never arrives, and one after a trap

@@ -7,16 +7,21 @@
 //! What this compiler does not do yet is said as such (`Severity::Unsupported`)
 //! and stops the build: it never gives a wrong answer for it.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use super::expr::Taken;
-use super::nested::{own_names, FuncCx, Outer};
+use super::flow::{Facts, Flow, Moments, Registers, Value, When, FIRST_MADE};
+use super::hints::{Cause, Hints, Made, Shown};
+use super::nested::{own_names, test_names, FuncCx, Outer};
+use super::sums::{Compares, Side, Sums};
 use super::values::MAX_REGISTERS;
+use super::writes::{Again, BlockAt, Capturing, Frozen, Run, Setting, Start};
 
 use super::consts::{Const, LitSet};
 use super::hir::{self, FuncId, GlobalId, LocalId, Place, Program, Stmt, Ty};
 use super::types::{TyId, Types};
-use crate::diag::{Diagnostic, Severity};
+use crate::diag::Diagnostic;
 use crate::span::{LineIndex, Span};
 use crate::syntax::ast::{self, AssignOp, Ast, Body, Cond, Decl, DeclKind, ExprId, ParamKind, PatternKind, StmtId, StmtKind, TypeKind};
 use crate::syntax::parser::{is_primitive, MAX_DEPTH};
@@ -32,6 +37,29 @@ pub const MAX_TAKEN_IN: u32 = 10000;
 /// compilers knows a program over one by this.
 pub const PUT_IN: &str = "inline bodies and def values";
 
+/// A value that is an error, in a program with no error.
+const REFUSED: &str = "the compiler refuses this value and does not know why: a mistake of the compiler's, not of the program";
+
+/// How a value is written to a place in memory, where it is written as
+/// bytes and never held in registers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stored {
+    /// One `memory.fill`, or the stores of its constant
+    Fill,
+    /// From where it lies in memory: a copy
+    Bytes,
+}
+
+/// A variable that holds a copy of a value in memory.
+pub struct Copied {
+    /// What it is a copy of, as written
+    pub of: String,
+    /// The address the variable would hold with a `&` written there
+    pub address: TyId,
+    /// How to write that
+    pub write: String,
+}
+
 pub struct Options {
     /// Whether the `test` blocks are functions of the program.
     pub tests: bool,
@@ -44,7 +72,33 @@ pub struct Checked {
 
 pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
     let mut checker = Checker::new(ast, source);
+    checker.tests = options.tests;
     checker.module(options);
+    // (what is told once the whole module is checked)
+    let mut cells = std::mem::take(&mut checker.cells_outside);
+    cells.sort_by_key(|(at, _)| *at);
+    for (at, message) in std::mem::take(&mut checker.late_errors).into_iter().chain(cells) {
+        checker.error(at, message);
+    }
+    // Address 0 is null, and lies in the first page: a memory of no pages
+    // holds no pointer and no slice (reference 2.5, 7.3)
+    if let Some(hir::Memory { pages: 0, given: true, at, .. }) = checker.program.memory {
+        if checker.addressed {
+            checker.error(at, "pointers and slices need at least 1 page of memory, where address 0, null, is: write `memory 1`");
+        }
+    }
+    // (one that no function's count looked at)
+    if let Some(&at) = checker.unstored.first() {
+        checker.unsupported(at, "this literal in memory");
+    }
+    // (The same net for a value that was refused with nothing said: no
+    // program should come to this. A value that is an error is no value to
+    // lower or to lay out.)
+    if checker.diagnostics.iter().all(|d| d.severity == crate::diag::Severity::Warning) {
+        if let Some(at) = checker.refused_data.or_else(|| checker.program.refused()) {
+            checker.error(at, REFUSED);
+        }
+    }
     // One error for one mistake: what is said at a place is said there once,
     // also where a name like the unknown one is declared by then
     let mut said: HashSet<(u32, String)> = HashSet::new();
@@ -69,6 +123,8 @@ pub(super) enum Symbol {
     Def(usize),
     /// A `type`: its number among them
     Type(usize),
+    /// A `data`: its number among them
+    Data(usize),
     /// A declaration of a kind this compiler does not do yet
     Other,
 }
@@ -90,6 +146,12 @@ pub(super) struct FuncInfo {
     /// Of a nested function: the variables of the function around it that
     /// it uses, and whether it assigns each. Known once its body is checked.
     pub captures: Option<Vec<(LocalId, bool)>>,
+    /// Of a nested function: what its body was seen to write, by its
+    /// syntax (`Capturing::own`). Known with `captures`.
+    pub writes: Option<std::rc::Rc<super::writes::Written>>,
+    /// Of a nested function: the registers of which it took what was
+    /// known, as they were where it is declared
+    pub(super) kept: std::rc::Rc<super::writes::Kept>,
     /// Of a nested function: how many functions and groups are around the
     /// one that declares it
     pub home: usize,
@@ -168,6 +230,8 @@ pub(super) struct Def {
 
 pub(super) struct GlobalInfo {
     pub ty: TyId,
+    /// The name of one that has no value until the program sets it
+    pub unset: Option<String>,
 }
 
 pub(super) enum DefState {
@@ -185,8 +249,9 @@ pub(super) struct Binding {
     pub at: u32,
     pub loop_var: bool,
     pub param: bool,
-    /// A `def` of a test, which is no variable: `local` is none of its own
-    pub def: Option<usize>,
+    /// A `def` or `data` of a test, which is no variable: `local` is none
+    /// of its own
+    pub own: Option<Symbol>,
     /// Of a name declared again, which is refused: what had the name
     /// first, and where
     pub first: Option<(&'static str, Option<u32>)>,
@@ -194,13 +259,14 @@ pub(super) struct Binding {
 
 /// What a name declared in a body is, where it is seen.
 #[derive(Clone, Copy)]
-pub enum Named {
+pub(super) enum Named {
     Local {
         local: LocalId,
         loop_var: bool,
         param: bool,
     },
-    Def(usize),
+    /// A test's own def or data
+    Own(Symbol),
     /// A nested function: none where it was refused and is a name alone
     Func(Option<FuncId>),
 }
@@ -218,8 +284,13 @@ pub(super) struct Scope {
     pub ended: Vec<(String, u32)>,
     /// The nested functions declared in the block so far
     pub funcs: Vec<NestedName>,
-    /// The block's deferred calls, which run at every way out of it
+    /// The block's deferred calls, which run at every way out of it, in the
+    /// order declared
     pub deferred: Vec<DeferredCall>,
+    /// What comparisons had said where the block began
+    pub known: Option<Facts>,
+    /// Whether control does not reach where it began
+    unreached: bool,
     /// The block's deferred calls that take something in
     pub defers: Vec<Deferred>,
 }
@@ -244,6 +315,8 @@ pub struct DeferredCall {
     reads: Vec<(LocalId, u32)>,
     /// It traps wherever it runs
     traps: bool,
+    /// What it was assumed to find, and what it writes
+    run: Option<Run>,
 }
 
 /// A nested function's name in the block that declares it. One refused as
@@ -254,41 +327,9 @@ pub struct NestedName {
     pub at: u32,
 }
 
-/// What is so on every path to a place in a body.
-#[derive(Clone, Debug, Default)]
-pub struct Flow {
-    /// Which locals have a value.
-    assigned: Vec<bool>,
-    /// Something before it traps wherever it runs: an integer divided by a
-    /// constant zero, `assert false`. Nothing runs from there on, so no
-    /// variable is asked for a value and a join takes the other path. It is
-    /// no way out of a block all the same, as a `return` is: what stands
-    /// there has its type, and is a branch's value (reference 4.2).
-    pub trapped: bool,
-}
-
-impl Flow {
-    /// With a value for each of `n` locals.
-    pub fn assigned_all(n: usize) -> Flow {
-        Flow { assigned: vec![true; n], trapped: false }
-    }
-
-    pub fn assign(&mut self, local: LocalId) {
-        let i = local.0 as usize;
-        if self.assigned.len() <= i {
-            self.assigned.resize(i + 1, false);
-        }
-        self.assigned[i] = true;
-    }
-
-    /// Whether the local has a value wherever this runs.
-    pub fn has(&self, local: LocalId) -> bool {
-        self.trapped || self.assigned.get(local.0 as usize).copied().unwrap_or(false)
-    }
-}
-
-/// Which locals are assigned at a place in a body; `None` where control
-/// does not reach it, past a `return`, a `break` or a `continue`.
+/// Which locals are assigned at a place in a body, and what is known of
+/// their values there; `None` where control does not reach it, past a
+/// `return`, a `break` or a `continue`.
 pub type Assigned = Option<Flow>;
 
 /// A `test` block that holds no other: a function of a test build.
@@ -317,6 +358,10 @@ pub struct Frame {
     /// How many blocks were open where it starts: a `break` or a
     /// `continue` leaves the ones opened since
     scopes: usize,
+    /// Whether control does not reach it
+    unreached: bool,
+    /// Of a loop: what is there wherever a `continue` goes back to
+    start: Option<Start>,
 }
 
 pub(super) struct Checker<'a> {
@@ -389,6 +434,9 @@ pub(super) struct Checker<'a> {
     pub constant: bool,
     /// There too: how many of the defs are declared above it.
     pub defs_above: usize,
+    /// Of the data that has not been laid out yet, what stands before here
+    /// is seen: by the value of a def that is asked for before its turn.
+    pub data_before: u32,
     /// In the length of a type: what is declared below is seen as what is
     /// above, also in a constant.
     pub below_seen: bool,
@@ -403,19 +451,42 @@ pub(super) struct Checker<'a> {
     /// Whether the literal being given a type is one an operation is
     /// computed from
     pub exact: bool,
+    /// In a literal that is stored into its cell where the program runs:
+    /// each part of it is, where it has been computed (`part_computed`)
+    pub storing: bool,
     /// The variable a compound assignment is to, and where its name is
     /// written: the name is read as that variable
     pub assigned_root: Option<(u32, LocalId)>,
     /// Whether the layout an expression is given is only for a set that
     /// does not agree by itself: the receiver of a method call is what it
     /// is alone, and where it is nothing alone, what the function's first
-    /// parameter makes of it (`agree`). `met`: a set took the layout.
+    /// parameter makes of it (`agree`), and so is an array written out of
+    /// which one element is taken. `met`: a set took the layout.
     pub alone_first: bool,
     pub met_layout: bool,
+    /// The type of the address that the `&` that is read next is given to,
+    /// where it is a layout that the sets of the literal after it take only
+    /// if they do not agree by themselves
+    pub pointed: Option<TyId>,
     /// The type of a target that was refused, where it has one all the
     /// same (an element at an index that is refused): what is assigned to
     /// it is still checked against it.
     pub refused_target: Option<TyId>,
+    /// The last range whose bounds were refused, and the type of what it
+    /// is a range of: a loop over it still has its elements
+    /// (`refused_elements`).
+    pub refused_range: Option<(Span, TyId)>,
+    /// The range that an assignment writes or copies, while it is read:
+    /// where it is. Its bounds are tested where it runs, and need no
+    /// proof; what is known of them is in `ranged` once it is read.
+    pub tested: Option<Span>,
+    pub ranged: Option<super::bulk::Ranged>,
+    /// In an assignment to a range: a global is one value in it while
+    /// nothing assigns or calls (`Sums::globals`)
+    pub global_sums: bool,
+    /// What the literal being laid out is given to, as a message begins
+    /// with it (`argument 1: `): a string among its elements says it too.
+    pub string_prefix: String,
     /// The uses of a group's variables in the function being checked, each
     /// with the error that says so: they are said first (`nested_function`).
     pub group_uses: Vec<(LocalId, usize)>,
@@ -427,6 +498,49 @@ pub(super) struct Checker<'a> {
     pub func_shown: HashMap<u32, String>,
     /// The value a `let` with no type was given, for a message about its type
     pub let_values: HashMap<LocalId, (Span, LitSet)>,
+    /// The variables that hold a copy of a value in memory, as a `let` or
+    /// a loop gave them: an error that refuses the copy says how to have
+    /// its address
+    pub copies: HashMap<LocalId, Copied>,
+    /// The values of assignments that are written to memory as bytes
+    pub stores: HashMap<ExprId, Stored>,
+    /// The literals in memory of the function being checked whose stores
+    /// were more than a function computes, and were not written out
+    pub unstored: Vec<Span>,
+    /// Where a `data` is declared whose value was refused
+    pub refused_data: Option<u32>,
+    /// How many times each `[v; count]` repeats, by its count
+    pub repeat_times: HashMap<ExprId, u32>,
+    /// The types of the constants of the literals a function lays out in
+    /// memory, which are bytes of its data and no part of its typed tree
+    pub laid_types: HashMap<Span, TyId>,
+    /// The ranged type an array literal gave an element that is a number
+    /// with no type, by where the number is
+    pub met_first: HashMap<Span, TyId>,
+    /// The type of its own that a member of a set had, or a part of one,
+    /// before it was given the one that the set agreed on, by where it is
+    pub own_types: HashMap<Span, TyId>,
+    /// Whether what is given a type is given it by a set
+    pub noting_own: bool,
+    /// Whether what is given a type is given it by no place: by a set
+    /// that nothing has said the type of, or by default
+    pub no_place: bool,
+    /// Whether one of those was given another type than its own
+    pub noted_other: bool,
+    /// The lengths read of a fill of a constant number, which is not
+    /// written: the fill counts for nothing
+    pub measured: HashSet<u32>,
+    /// The length being read is of a fill, as it is written
+    pub measuring: bool,
+    /// An assignment writes a part of its variable
+    pub writing_part: bool,
+    /// While the types are declared: the sequences in memory to look at
+    /// once they all are (where, as written, of what, whether a zero
+    /// ends it)
+    pub sequence_checks: Option<Vec<(u32, String, TyId, bool)>>,
+    /// The fields of extern structs, each with its name and its place, which
+    /// are looked at after them
+    pub extern_fields: Option<Vec<(String, TyId, u32)>>,
     // The function being checked
     pub locals: Vec<hir::Local>,
     pub scopes: Vec<Scope>,
@@ -437,6 +551,49 @@ pub(super) struct Checker<'a> {
     /// Which locals have a value on every path to here; None where control
     /// does not reach.
     pub state: Assigned,
+    /// What there was where control last went elsewhere (`leaves`)
+    pub gone: Flow,
+    /// The blocks whose statements are being checked, the innermost last
+    pub blocks: Vec<BlockAt<'a>>,
+    /// The assignments whose values are being checked, the innermost last
+    pub settings: Vec<Setting>,
+    /// The type that each part of a literal had before it was given to its
+    /// place in the literal, by where the literal is
+    pub part_types: HashMap<(u32, u32), Vec<Option<TyId>>>,
+    /// What was held at each moment that something was read, in the
+    /// statement being checked
+    pub moments: Moments,
+    /// In a nested function: what can have written what it takes
+    pub capturing: Option<Capturing>,
+    /// In a deferred call: what it reads where its block is left
+    pub frozen: Option<Frozen>,
+    /// What the comparison just made says where it holds, and where it
+    /// does not
+    pub said: Option<(Assigned, Assigned)>,
+    /// The operands of the comparison being checked, each as the sum it
+    /// was where it was computed
+    pub comparing: Option<(Compares, Compares)>,
+    /// The sums of the function being checked
+    pub sums: Sums,
+    /// The number of the last value a write or a meeting of paths made
+    pub made: Cell<Value>,
+    /// How each value that took the place of another was made, for an
+    /// error to say what ended a proof
+    pub history: RefCell<HashMap<Value, Made>>,
+    /// The statement being checked, and whether what is written now is
+    /// what a loop writes in a later pass: what a write is put down to
+    pub cause: Cause,
+    pub hints: Hints,
+    /// The whole of the function being checked that is no nested one
+    pub whole: Span,
+    /// The type with its ranges of the literal last laid out that took
+    /// the plain type
+    pub laid_ranged: Option<TyId>,
+    /// The ranged type a cast is written to, while the cast to its plain
+    /// type is checked: what refuses that one names the type as written
+    pub cast_as: Option<TyId>,
+    /// The numbers of the registers that facts are about
+    pub registers: Registers,
     /// What each body being checked has found unassigned (`flow_error`),
     /// the innermost last
     pub flow: Vec<Vec<Diagnostic>>,
@@ -454,13 +611,129 @@ pub(super) struct Checker<'a> {
     /// What is known of the function being checked, and the functions
     /// around it where it is a nested one
     pub cx: FuncCx,
-    pub outer: Vec<Outer>,
+    pub outer: Vec<Outer<'a>>,
     /// The nested functions checked, of the module function being checked
     pub nested_done: Vec<hir::Func>,
     /// The nested functions refused their names, by where each name is
     pub refused_nested: std::collections::HashSet<u32>,
     /// The names the tests and their groups have in the test build
     test_paths: std::collections::HashSet<String>,
+    /// While the type behind a pointer is resolved: a declared type that
+    /// is being resolved may be named there
+    pub behind_pointer: bool,
+    /// The stand-in handed out for each declared type that names itself
+    pub recs: HashMap<usize, TyId>,
+    /// The `data` declarations, in the order written
+    pub datas: Vec<super::memory::DataState>,
+    /// Their declarations, for one that is looked at before its turn
+    pub data_decls: Vec<(&'a ast::DataDecl, Span)>,
+    /// Whether data is looked at before its turn (`Checker::data_below`)
+    pub looking_below: bool,
+    /// The literal laid out for each expression, by where it is written
+    pub cells: HashMap<(u32, u32, bool, u32), hir::DataId>,
+    /// The arrays written `mut` inside the value of a data, each by where
+    /// what follows the `mut` is: a cell of its own beside an address
+    pub written_mut: HashMap<Span, ExprId>,
+    /// The bytes of each string laid out
+    pub strings: HashMap<hir::DataId, Vec<u8>>,
+    /// The literal of each address written with no type given, as it was
+    /// read: what it is laid out from, where it meets a type
+    pub open_literals: HashMap<hir::DataId, std::rc::Rc<super::memory::Open>>,
+    /// Those of them that had a number of no type, and took a default
+    pub by_default: HashSet<hir::DataId>,
+    /// While the elements of a literal laid out are checked: the type a
+    /// message says the literal is given to
+    pub laid_in: Option<TyId>,
+    /// The expression whose value meets the type of its place
+    pub coerced: Option<ExprId>,
+    /// How many literals being laid out the expression checked is in
+    pub laying: u32,
+    /// How many literals written `mut`, or given for a place that writes
+    /// through them, the one being checked is inside: what a literal lays
+    /// out apart is written with it, and needs no `mut` of its own
+    pub covering: u32,
+    /// While the value of a `data` is checked: a `mut` in it is no error
+    pub in_data: bool,
+    /// What `@` placed, by where it starts: where it ends, its turn among
+    /// them, and its name. No two overlap, so what a new one overlaps is
+    /// found beside where it would lie.
+    pub placed: std::collections::BTreeMap<u64, (u64, u32, String)>,
+    /// What is told once the module is checked, with where
+    pub late_errors: Vec<(u32, String)>,
+    /// The writable cells that no `data` declares, told after those in the
+    /// order written
+    pub cells_outside: Vec<(u32, String)>,
+    /// A value of the program is an address or a slice, or holds one: its
+    /// memory has the page that address 0, null, is in
+    pub addressed: bool,
+    /// Where the last cast of a place in memory is written: `p[1] as u32`
+    /// How many members of a set (the elements of an array literal, the
+    /// value of a repeat) the expression being checked is inside: what
+    /// one lays out waits for what the set is given to
+    pub agreeing: u32,
+    /// While what the addresses in a set point to agrees: each literal
+    /// there goes with the one that holds its address
+    pub agreeing_behind: bool,
+    /// Where the first member of the set that agrees is written: a part of
+    /// a member that is no literal has no place of its own
+    pub set_at: u32,
+    /// A test build: its typed tree marks what the program is trusted with
+    /// and the build checks (reference 12.5)
+    pub tests: bool,
+    /// What the parts of the literal being checked laid out so far, where
+    /// it is one given a type: each has its turn when the literal is read
+    pub meeting: Option<Vec<hir::DataId>>,
+    /// How many elements of array literals laid out in memory the
+    /// expression being checked is inside
+    pub placing: u32,
+    /// How many times a value took something from the place it is given
+    /// to (a literal its type, a value a conversion), outside of what is
+    /// inferred by itself
+    pub took: u32,
+    /// Where the part of a tuple literal being given its place starts
+    pub part_at: Option<u32>,
+    /// While the operator of a compound assignment is checked: a message
+    /// shows it as it is written, `+=`
+    pub compounding: bool,
+    pub cast_place: Option<u32>,
+    /// The cast written right after the `&` being checked, by where it
+    /// starts
+    pub under_address: Option<u32>,
+    /// The indexes of the elements that `&` takes the address of, and
+    /// whether the element is read (`&` reads none)
+    pub testing: Vec<(ExprId, bool)>,
+
+    /// The index of the element an assignment writes, while its place is read
+    pub writing: Vec<ExprId>,
+    /// The turns among the data that are taken, each with which took it:
+    /// one that has another turn since is not laid out in this one
+    pub turns: Vec<hir::DataId>,
+    /// The addresses of literals given no type, in the function being
+    /// checked, and its strings: laid out where it ends (`settle_data`)
+    pub fresh: Vec<hir::DataId>,
+    /// Whether a data that writes no type is being laid out: once it is
+    /// all read, in the order written
+    pub in_order: bool,
+    /// The strings that wait with an array literal they are elements of
+    pub with_cell: HashMap<hir::DataId, Vec<hir::DataId>>,
+    /// The literals that have a place in `fresh`: one that is given its
+    /// type later waits at the place where it is written
+    pub in_fresh: HashSet<hir::DataId>,
+    /// Those of `fresh` that still wait (one that met a type since has
+    /// had its turn)
+    pub waiting: HashSet<hir::DataId>,
+    pub unplaced: Vec<hir::DataId>,
+    /// The strings that have met the type of their place
+    pub met: HashSet<hir::DataId>,
+    /// The global whose value is being checked: its name and its type as written
+    pub global_value: Option<(String, Option<String>)>,
+    /// While a global's value is checked: the expressions known to be 0
+    /// (true), or to be the address 0 only, as a `0x100000000:u64` is
+    pub zeros: HashMap<u32, bool>,
+    /// While a global's value is checked: the casts refused for the
+    /// address 0, each with its error's place among the diagnostics, the
+    /// cast's span, the pointer type and what is cast as it is shown
+    pub nulls: Vec<(usize, Span, TyId, String)>,
 }
 
 impl<'a> Checker<'a> {
@@ -496,24 +769,42 @@ impl<'a> Checker<'a> {
             type_decls: Vec::new(),
             constant: false,
             defs_above: 0,
+            data_before: 0,
             below_seen: false,
             globals_above: 0,
             funcs_above: u32::MAX,
             refused_parts: Vec::new(),
             exact: false,
+            storing: false,
             assigned_root: None,
             alone_first: false,
             met_layout: false,
+            pointed: None,
             refused_target: None,
+            refused_range: None,
+            tested: None,
+            ranged: None,
+            global_sums: false,
+            string_prefix: String::new(),
             group_uses: Vec::new(),
             part_of_literal: false,
             func_shown: HashMap::new(),
             let_values: HashMap::new(),
+            copies: HashMap::new(),
+            stores: HashMap::new(),
+            unstored: Vec::new(),
+            refused_data: None,
+            repeat_times: HashMap::new(),
+            laid_types: HashMap::new(),
+            writing_part: false,
+            sequence_checks: Some(Vec::new()),
+            extern_fields: Some(Vec::new()),
             locals: Vec::new(),
             scopes: Vec::new(),
             frames: Vec::new(),
             deferring: None,
             state: Some(Flow::default()),
+            gone: Flow::default(),
             branches: None,
             pending: None,
             result: TyId::UNIT,
@@ -525,6 +816,74 @@ impl<'a> Checker<'a> {
             def_refused: Default::default(),
             refused_nested: Default::default(),
             test_paths: Default::default(),
+            behind_pointer: false,
+            recs: HashMap::new(),
+            datas: Vec::new(),
+            data_decls: Vec::new(),
+            looking_below: false,
+            cells: HashMap::new(),
+            strings: HashMap::new(),
+            written_mut: HashMap::new(),
+            open_literals: HashMap::new(),
+            by_default: HashSet::new(),
+            writing: Vec::new(),
+            turns: Vec::new(),
+            fresh: Vec::new(),
+            in_fresh: HashSet::new(),
+            with_cell: HashMap::new(),
+            waiting: HashSet::new(),
+            in_order: false,
+            unplaced: Vec::new(),
+            met: HashSet::new(),
+            agreeing: 0,
+            agreeing_behind: false,
+            set_at: 0,
+            placing: 0,
+            meeting: None,
+            said: None,
+            comparing: None,
+            sums: Sums::default(),
+            blocks: Vec::new(),
+            settings: Vec::new(),
+            part_types: HashMap::new(),
+            moments: Moments::default(),
+            capturing: None,
+            frozen: None,
+            made: Cell::new(FIRST_MADE),
+            history: RefCell::new(HashMap::new()),
+            cause: Cause::Nothing,
+            hints: Hints::default(),
+            whole: Span::new(0, 0),
+            laid_ranged: None,
+            cast_as: None,
+            met_first: HashMap::new(),
+            own_types: HashMap::new(),
+            noting_own: false,
+            no_place: false,
+            noted_other: false,
+            measured: HashSet::new(),
+            measuring: false,
+            registers: Registers::default(),
+            tests: false,
+            took: 0,
+            part_at: None,
+            compounding: false,
+            cast_place: None,
+            under_address: None,
+            testing: Vec::new(),
+
+            in_data: false,
+            laid_in: None,
+            coerced: None,
+            laying: 0,
+            covering: 0,
+            placed: Default::default(),
+            late_errors: Vec::new(),
+            cells_outside: Vec::new(),
+            addressed: false,
+            global_value: None,
+            zeros: HashMap::new(),
+            nulls: Vec::new(),
         }
     }
 
@@ -585,15 +944,6 @@ impl<'a> Checker<'a> {
         self.diagnostics.push(Diagnostic::unsupported(span, what));
     }
 
-    /// A refusal that range proofs may lift: until this compiler has them,
-    /// it cannot tell that the error is right, and says so.
-    pub fn range_error(&mut self, at: u32, message: impl Into<String>) {
-        self.error(at, message);
-        if !self.diagnostics.iter().any(|d| d.severity == Severity::Unsupported && d.message.starts_with("range proofs")) {
-            self.unsupported(Span::new(at, at), "range proofs: an integer that may be proven to fit a narrower type");
-        }
-    }
-
     pub fn types(&self) -> &Types {
         &self.program.types
     }
@@ -625,6 +975,7 @@ impl<'a> Checker<'a> {
         let mut defs: Vec<(&'a Decl, usize)> = Vec::new();
         let mut memory: Option<u32> = None;
         let mut exports: Vec<(String, u32, &'a Decl)> = Vec::new();
+        let mut datas: Vec<(usize, &'a Decl)> = Vec::new();
         // What is wrong with a declaration's name is said in its turn,
         // with what else is wrong with it
         let mut said_from: Vec<usize> = Vec::new();
@@ -693,6 +1044,8 @@ impl<'a> Checker<'a> {
                         result: TyId::ERROR,
                         several: false,
                         captures: None,
+                        writes: None,
+                        kept: Default::default(),
                         home: 0,
                         inline: f.inline,
                         takes: Takes::default(),
@@ -727,7 +1080,7 @@ impl<'a> Checker<'a> {
                     if self.declare(name, Symbol::Global(id), decl.span.start).is_some() {
                         continue;
                     }
-                    self.globals.push(GlobalInfo { ty: TyId::ERROR });
+                    self.globals.push(GlobalInfo { ty: TyId::ERROR, unset: None });
                     globals.push((id, decl, export, at));
                 }
                 DeclKind::Def { name, value } => {
@@ -751,6 +1104,7 @@ impl<'a> Checker<'a> {
                         continue;
                     }
                     memory = Some(at);
+                    let given = pages.is_some();
                     let pages = match pages {
                         // What the data needs, which is 1 page while a program has no data
                         None => 1,
@@ -758,21 +1112,23 @@ impl<'a> Checker<'a> {
                             ast::ExprKind::Int { negative, radix, digits } => {
                                 let size = num_bigint::BigInt::parse_bytes(digits.as_bytes(), *radix).unwrap_or_default();
                                 if *negative && size.sign() != num_bigint::Sign::NoSign {
+                                    // (a size that is refused is no size of 0:
+                                    // nothing more is said of it)
                                     self.error(at, format!("memory size -{size} is negative: a size is a number of pages"));
-                                    0
+                                    1
                                 } else if size > num_bigint::BigInt::from(65536) {
                                     self.error(
                                         at,
                                         format!("memory size {size} is more than 65536 pages, the 4 GiB a 32-bit memory addresses"),
                                     );
-                                    0
+                                    1
                                 } else {
                                     num_traits::ToPrimitive::to_u32(&size).unwrap_or(0)
                                 }
                             }
                             _ => {
                                 self.unsupported(decl.span, "a memory size that is not a number");
-                                0
+                                1
                             }
                         },
                     };
@@ -780,7 +1136,7 @@ impl<'a> Checker<'a> {
                     if let Some(export) = &export {
                         exports.push((export.clone(), at, decl));
                     }
-                    self.program.memory = Some(hir::Memory { pages, export });
+                    self.program.memory = Some(hir::Memory { pages, given, export, at });
                 }
                 DeclKind::Test(_) => {
                     if export.is_some() {
@@ -797,8 +1153,8 @@ impl<'a> Checker<'a> {
                     if export.is_some() {
                         self.unsupported(decl.span, "an exported type");
                     }
-                    if t.brand || t.extern_layout {
-                        self.unsupported(decl.span, if t.brand { "a brand" } else { "an extern struct" });
+                    if t.brand {
+                        self.unsupported(decl.span, "a brand");
                         self.declare(&t.name, Symbol::Other, at);
                         continue;
                     }
@@ -817,8 +1173,18 @@ impl<'a> Checker<'a> {
                     self.declare(&e.name, Symbol::Other, at);
                 }
                 DeclKind::Data(d) => {
-                    self.unsupported(decl.span, "data");
-                    self.declare(&d.name, Symbol::Other, at);
+                    if export.is_some() {
+                        self.unsupported(decl.span, "exported data");
+                    }
+                    let id = self.datas.len();
+                    // (what is wrong with its name is said in its turn,
+                    // after what the first of the name says of its value)
+                    if self.declare(&d.name, Symbol::Data(id), decl.span.start).is_some() {
+                        continue;
+                    }
+                    self.datas.push(super::memory::DataState::Pending);
+                    self.data_decls.push((d, decl.span));
+                    datas.push((id, decl));
                 }
                 DeclKind::Export { .. } => self.unsupported(decl.span, "an export of an export"),
             }
@@ -842,11 +1208,19 @@ impl<'a> Checker<'a> {
         for id in 0..self.type_decls.len() {
             self.type_decl(id);
         }
+        // (what a sequence in memory is of is looked at now that each is known)
+        for (at, written, elem, terminated) in self.sequence_checks.take().unwrap_or_default() {
+            self.sequence_check(at, &written, elem, terminated);
+        }
+
+        for (name, ty, at) in self.extern_fields.take().unwrap_or_default() {
+            self.extern_field(&name, ty, at);
+        }
 
         // 2. Signatures: a constant's value may call a function, which is
         // then no constant, and says so
         let mut said_of: HashMap<*const Decl, Vec<Diagnostic>> = HashMap::new();
-        for (id, decl, _) in &funcs {
+        for (id, decl, export) in &funcs {
             let DeclKind::Func(f) = &decl.kind else { continue };
             let said = self.diagnostics.len();
             self.function_name(f);
@@ -860,6 +1234,11 @@ impl<'a> Checker<'a> {
             }
             let result = self.result_type(&f.sig, &params);
             self.signature = None;
+            // An exported function is given its addresses by the host,
+            // which may give any number: they are checked where it is entered
+            if export.is_some() && params.iter().any(|&param| self.types().holds_address(param)) {
+                self.unsupported(decl.span, "the host contract: an exported function that takes an address");
+            }
             let several = self.several_results(&f.sig);
             let written: Vec<String> = f
                 .sig
@@ -898,6 +1277,7 @@ impl<'a> Checker<'a> {
         self.constant = true;
         self.funcs_above = 0;
         let mut global_at = 0;
+        let mut data_at = 0;
         for (outer, first) in ast.decls.iter().zip(&mut said_first) {
             let decl = match &outer.kind {
                 DeclKind::Export { item, .. } => &**item,
@@ -918,11 +1298,9 @@ impl<'a> Checker<'a> {
             match &decl.kind {
                 DeclKind::Def { .. } => {
                     if let Some(&id) = def_of.get(&(decl as *const Decl)) {
-                        if matches!(self.defs[id].state, DefState::Pending(..)) {
-                            self.defs_above = id;
-                            self.def_value(id);
-                            self.defs_above = id + 1;
-                        }
+                        self.defs_above = id;
+                        self.def_value(id);
+                        self.defs_above = id + 1;
                     }
                 }
                 DeclKind::Global { pattern, ty, value } => {
@@ -933,8 +1311,20 @@ impl<'a> Checker<'a> {
                     global_at += 1;
                     let PatternKind::Name(name) = &pattern.kind else { continue };
                     self.globals_above = id.0;
-                    self.global(*id, name, *ty, *value, decl.span, export.clone(), *at);
+                    self.global(*id, name, *ty, *value, export.clone(), *at);
                     self.globals_above = id.0 + 1;
+                    self.settle_data();
+                }
+                DeclKind::Data(d) => {
+                    let Some((id, of)) = datas.get(data_at) else { continue };
+                    if !std::ptr::eq(*of, decl) {
+                        continue;
+                    }
+                    data_at += 1;
+                    self.globals_above = global_at as u32;
+                    self.data(*id, d, decl.span);
+                    self.globals_above = u32::MAX;
+                    self.settle_data();
                 }
                 _ => {}
             }
@@ -942,6 +1332,7 @@ impl<'a> Checker<'a> {
         self.constant = false;
         self.defs_above = self.defs.len();
         self.globals_above = u32::MAX;
+        self.settle_data();
         self.funcs_above = u32::MAX;
 
         // Two exports of one name would be one name for two things. A
@@ -1033,6 +1424,7 @@ impl<'a> Checker<'a> {
                     }
                     next_func += 1;
                     let func = self.function(*id, decl, export.clone(), outer.span);
+                    self.settle_data();
                     self.program.funcs.push(func);
                     // Its nested functions follow it, in the order written
                     self.program.funcs.append(&mut self.nested_done);
@@ -1130,7 +1522,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The module's symbol of a name, as the code being checked sees it: a
-    /// constant sees no def declared below it, and a def's value does not
+    /// constant sees no def or data declared below it, and a def's value does not
     /// see the def, which a type in it could name.
     pub fn visible_symbol(&self, name: &str) -> Option<Symbol> {
         self.symbol_seen(name, self.below_seen)
@@ -1149,14 +1541,18 @@ impl<'a> Checker<'a> {
             // (nor a global declared below it; one above is no constant)
             Symbol::Global(id) => all || id.0 < self.globals_above,
             Symbol::Func(id) => all || id.0 < self.funcs_above,
+            Symbol::Data(id) => {
+                let pending = matches!(self.datas[*id], super::memory::DataState::Pending);
+                all || !pending || self.data_decls[*id].1.start < self.data_before
+            }
             _ => true,
         })
     }
 
     pub fn lookup_symbol(&self, name: &str) -> Option<Symbol> {
-        // (a test's own def is before the module's name)
-        if let Some((Named::Def(id), ..)) = self.scoped(name) {
-            return Some(Symbol::Def(id));
+        // (a test's own is before the module's name)
+        if let Some((Named::Own(symbol), ..)) = self.scoped(name) {
+            return Some(symbol);
         }
         self.by_name.get(name).map(|&i| self.symbols[i].1)
     }
@@ -1530,17 +1926,38 @@ impl<'a> Checker<'a> {
         None
     }
 
+    /// The value of a `data`: it takes in the defs it names, as a global's
+    /// does.
+    pub(super) fn data(&mut self, id: usize, d: &'a ast::DataDecl, span: Span) {
+        let around = std::mem::take(&mut self.cx.takes);
+        self.data_decl(id, d, span);
+        let takes = std::mem::replace(&mut self.cx.takes, around);
+        let name = &d.name.text;
+        if self.taken_in(&takes, &|_| format!("data '{name}'")).is_none() {
+            self.datas[id] = super::memory::DataState::Refused;
+        }
+    }
+
+    /// A test's own def or data, seen from here to the end of the test. It
+    /// takes any name, and is the name from here on.
+    fn bind_own(&mut self, name: &ast::Name, own: Symbol) {
+        let local = LocalId(u32::MAX);
+        let binding =
+            Binding { name: name.text.clone(), local, at: name.span.start, loop_var: false, param: false, own: Some(own), first: None };
+        self.scopes.last_mut().expect("a block to declare it in").bind(binding);
+    }
+
     /// What a name declared in a body means here, how many functions out
     /// it is declared (0: in this one), and where. The innermost block's
     /// is the name's, and in one block the one declared last.
-    pub fn scoped(&self, name: &str) -> Option<(Named, usize, u32)> {
+    pub(super) fn scoped(&self, name: &str) -> Option<(Named, usize, u32)> {
         let levels = std::iter::once(&self.scopes).chain(self.outer.iter().rev().map(|outer| &outer.scopes));
         for (level, scopes) in levels.enumerate() {
             for scope in scopes.iter().rev() {
                 let variable = scope.named(name);
                 let func = scope.funcs.iter().rev().find(|f| f.name == name);
-                let of = |b: &Binding| match b.def {
-                    Some(def) => Named::Def(def),
+                let of = |b: &Binding| match b.own {
+                    Some(symbol) => Named::Own(symbol),
                     None => Named::Local { local: b.local, loop_var: b.loop_var, param: b.param },
                 };
                 match (variable, func) {
@@ -1564,7 +1981,9 @@ impl<'a> Checker<'a> {
         if !test.items.iter().any(|&s| is_test(s)) {
             let Some(leaf) = tests.get(*next) else { return };
             *next += 1;
-            let func = self.test(&leaf.export, written, leaf.test, leaf.span);
+            let mut func = self.test(&leaf.export, written, leaf.test, leaf.span);
+            func.title = Some(leaf.shown.clone());
+            self.settle_data();
             let mut nested = std::mem::take(&mut self.nested_done);
             if keep {
                 self.program.funcs.push(func);
@@ -1588,13 +2007,14 @@ impl<'a> Checker<'a> {
             result: TyId::UNIT,
             several: false,
             captures: None,
+            writes: None,
+            kept: Default::default(),
             home: 0,
             inline: false,
             takes: Takes::default(),
             taken: None,
         });
-        let cx =
-            FuncCx { id, path, own: own_names(ast, None, &test.items, decl.span), test: Some(written), group: true, ..FuncCx::default() };
+        let cx = FuncCx { id, path, own: test_names(ast, &test.items, decl.span), test: Some(written), group: true, ..FuncCx::default() };
         self.enter(cx, TyId::UNIT);
         let mut said = false;
         let mut out = Vec::new();
@@ -1655,6 +2075,18 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// What is said of a value that is no constant where it reads a global
+    /// that was declared with none.
+    pub(super) fn unset_hint(&self, value: &hir::Expr) -> String {
+        let mut read = None;
+        value.each(&mut |e| {
+            if let hir::ExprKind::Global(id, _) = e.kind {
+                read = read.or(self.globals[id.0 as usize].unset.as_deref());
+            }
+        });
+        read.map_or(String::new(), |name| format!(": '{name}' has no value until the program sets it"))
+    }
+
     /// The value of a `def`, checked where it is first asked for.
     pub fn def_value(&mut self, id: usize) -> Option<hir::Expr> {
         match &self.defs[id].state {
@@ -1668,17 +2100,24 @@ impl<'a> Checker<'a> {
         while let ast::ExprKind::Paren(inner) | ast::ExprKind::Annotation { expr: inner, .. } = &self.ast.expr(written).kind {
             written = *inner;
         }
-        if matches!(self.ast.expr(written).kind, ast::ExprKind::Tuple(_)) {
-            self.error(at, "def cannot hold a tuple: a def is one number or bool — write a def for each part");
-            self.defs[id].state = DefState::Done(None);
-            return None;
-        }
+        // (nor is what lies in memory)
+        let ast = self.ast;
+        let no_number = match &ast.expr(written).kind {
+            ast::ExprKind::Tuple(_) | ast::ExprKind::Unit => {
+                Some("def cannot hold a tuple: a def is one number or bool — write a def for each part".to_string())
+            }
+            ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. } | ast::ExprKind::Str(_) => {
+                Some(format!("def cannot contain array/string literals — use 'data {} = ...' instead", self.defs[id].name))
+            }
+            _ => None,
+        };
         let was = std::mem::replace(&mut self.constant, true);
         // (it sees the defs above it, wherever its value is first asked
         // for: a signature that names it is read before any def is)
         let above = std::mem::replace(&mut self.defs_above, id);
         // (also where a type's length names it, which sees what is below)
         let below = std::mem::replace(&mut self.below_seen, false);
+        let data_before = std::mem::replace(&mut self.data_before, at);
         // (what the value takes in is its own, not the body's that names the def)
         let around = std::mem::take(&mut self.cx.takes);
         let mut expr = self.infer(value);
@@ -1686,6 +2125,13 @@ impl<'a> Checker<'a> {
         self.constant = was;
         self.defs_above = above;
         self.below_seen = below;
+        self.data_before = data_before;
+        // (what is wrong in it is said first)
+        if let Some(problem) = no_number {
+            self.error(at, problem);
+            self.defs[id].state = DefState::Done(None);
+            return None;
+        }
         // The defs it names are above it, so what they take in is known
         let said = self.diagnostics.len();
         let taken = self.taken_in(&takes, &|checker| format!("def '{}'", checker.defs[id].name));
@@ -1700,20 +2146,22 @@ impl<'a> Checker<'a> {
         if let (true, Ty::Is(_), Some(number)) = (named, &expr.ty, self.constant_value(&expr)) {
             expr.kind = hir::ExprKind::Const(number);
         }
+        // A def that reads the length of a literal in memory is the
+        // number: the literal is looked at for it, and is not laid out
+        let mut names_data = false;
+        expr.each(&mut |e| names_data |= matches!(e.kind, hir::ExprKind::Data(_) | hir::ExprKind::Cell { .. }));
+        let expr = match expr.number().filter(|_| names_data && matches!(expr.ty, Ty::Is(_))) {
+            Some(number) => hir::Expr { kind: hir::ExprKind::Const(number), ty: expr.ty, span: expr.span },
+            None => expr,
+        };
         let value = if over || expr.is_error() || self.holds_refused(expr.span) {
             None
         } else if self.is_constant(&expr) {
             Some(expr)
-        } else if matches!(expr.ty, Ty::Lit(_)) || self.types().is_number(expr.ty()) || self.types().is_bool(expr.ty()) {
-            // (a number that is computed where the program runs)
-            self.error(at, "def value must be a compile-time constant");
-            None
-        } else if self.is_compound(expr.ty()) && !Self::open(&expr) {
-            // (a struct made by its constructor is computed)
-            self.error(at, "def value must be a compile-time constant");
-            None
         } else {
-            self.unsupported(expr.span, "a def whose value is not a number");
+            // (what is computed where the program runs, or is no number)
+            let hint = self.unset_hint(&expr);
+            self.error(at, format!("def value must be a compile-time constant{hint}"));
             None
         };
         self.defs[id].taken = taken.filter(|_| value.is_some());
@@ -1722,16 +2170,7 @@ impl<'a> Checker<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn global(
-        &mut self,
-        id: GlobalId,
-        name: &ast::Name,
-        ty: Option<ast::TypeId>,
-        value: Option<ExprId>,
-        span: Span,
-        export: Option<String>,
-        at: u32,
-    ) {
+    fn global(&mut self, id: GlobalId, name: &ast::Name, ty: Option<ast::TypeId>, value: Option<ExprId>, export: Option<String>, at: u32) {
         let name_at = name.span.start;
         let name = name.text.as_str();
         let declared = ty.map(|ty| {
@@ -1740,6 +2179,30 @@ impl<'a> Checker<'a> {
         });
         let Some(value) = value else {
             match (ty, declared) {
+                // A global that holds an address may have no value: it is
+                // 0 until the program sets it
+                (Some(_), Some(declared)) if declared != TyId::ERROR && self.types().needs_address(declared) => {
+                    self.globals[id.0 as usize].ty = declared;
+                    let zeros = self
+                        .types()
+                        .layout(declared)
+                        .into_iter()
+                        .map(|(_, scalar)| {
+                            use super::consts::Const;
+                            use super::types::TyKind;
+                            hir::Init::Const(match self.types().kind(scalar) {
+                                TyKind::F32 | TyKind::F64 => Const::Float(super::consts::Float::computed(0.0)),
+                                TyKind::Bool => Const::Bool(false),
+                                _ => Const::Int(num_bigint::BigInt::from(0)),
+                            })
+                        })
+                        .collect();
+                    self.addressed |= self.program.types.holds_address(declared);
+                    let mut unset = Vec::new();
+                    self.unset_parts(declared, name.to_string(), &mut unset);
+                    self.globals[id.0 as usize].unset = (!unset.is_empty()).then(|| name.to_string());
+                    self.program.globals.push(hir::Global { name: name.to_string(), ty: declared, value: zeros, export, at, unset });
+                }
                 (Some(written), Some(declared)) if declared != TyId::ERROR => {
                     let zero = self.empty_text(declared);
                     let written = self.ast.ty(written).span.text(self.source);
@@ -1753,11 +2216,23 @@ impl<'a> Checker<'a> {
             }
             return;
         };
+        self.global_value = Some((name.to_string(), ty.map(|ty| self.ast.ty(ty).span.text(self.source).to_string())));
         // (a value of a type of its own that is computed where the program
         // runs is no constant, whether or not the global's type takes it)
         let mut runs = false;
         let around = std::mem::take(&mut self.cx.takes);
         let expr = match declared {
+            // (an address or a slice takes a literal that is laid out for it)
+            Some(ty) if self.types().is_pointer(ty) => self.check_to(value, ty, ""),
+            Some(ty) if self.string_bytes(value).is_some() && self.types().int(ty).is_some() => {
+                match self.string_as_number(value, ty, "") {
+                    Some(refused) => hir::Expr::error(refused.span),
+                    None => {
+                        let value = self.infer(value);
+                        self.coerce(value, ty, "")
+                    }
+                }
+            }
             Some(ty) => {
                 // (a struct type written gives the literals of a set their layout)
                 let layout = self.is_compound(ty).then_some(ty);
@@ -1765,15 +2240,36 @@ impl<'a> Checker<'a> {
                 let float_to = std::mem::replace(&mut self.float_to, float);
                 let value = self.infer_with(value, layout);
                 self.float_to = float_to;
-                runs = !value.is_error() && matches!(value.ty, Ty::Is(_)) && !self.constants_alone(&value);
+                // (an address that is known where the program is compiled
+                // is a constant too)
+                runs = !value.is_error()
+                    && matches!(value.ty, Ty::Is(_))
+                    && !self.constants_alone(&value)
+                    && !self.initial_values(&value, &mut Vec::new());
                 self.coerce(value, ty, "")
             }
             None => {
                 let expr = self.infer(value);
-                self.defaulted(expr, Taken::Any)
+                let expr = self.declared_as(expr);
+                self.unranged(expr)
             }
         };
         let takes = std::mem::replace(&mut self.cx.takes, around);
+        self.global_value = None;
+        // A cast of 0 where the whole value is what the global has with no
+        // value written says to declare it with none
+        for (said, cast, to, shown) in std::mem::take(&mut self.nulls) {
+            let whole = self.ast.expr(self.ungrouped(value)).span == cast;
+            let held = declared.or(whole.then_some(to));
+            if held.is_some_and(|held| self.types().needs_address(held) && self.is_unset_value(value, held)) {
+                let written = ty.map_or_else(|| self.show(to), |ty| self.ast.ty(ty).span.text(self.source).to_string());
+                self.diagnostics[said].message = format!(
+                    "cannot cast {shown} to {}: a plain pointer is never 0: declare the global with no value, global {name}: {written}, and set it before it is read",
+                    self.show(to)
+                );
+            }
+        }
+        self.zeros.clear();
         let ty = expr.ty();
         // (a global with no type written is of its value's type without a
         // range: it is assigned any value of that type)
@@ -1792,22 +2288,90 @@ impl<'a> Checker<'a> {
             // A value of another type than the global's is still asked to
             // be a constant, and so is one that is refused and calls a function
             if runs || !matches!(expr.kind, hir::ExprKind::Error) || self.calls_function(value) {
-                self.error(expr.span.start, "global initializer must be a compile-time constant");
+                let hint = self.unset_hint(&expr);
+                self.error(expr.span.start, format!("global initializer must be a compile-time constant{hint}"));
             }
             return;
         }
         let mut values = Vec::new();
-        if self.constant_values(&expr, &mut values) {
+        if self.initial_values(&expr, &mut values) {
             let ty = self.globals[id.0 as usize].ty;
-            if values.is_empty() {
-                self.unsupported(span, "a global with no value");
-                return;
+            self.addressed |= self.program.types.holds_address(ty);
+            self.program.globals.push(hir::Global { name: name.to_string(), ty, value: values, export, at, unset: Vec::new() });
+        } else if !(expr.refused() && (self.is_compound(ty) || self.types().is_pointer(ty))) || self.calls_function(value) {
+            // (a struct, an array or an address that is refused says
+            // nothing more, unless it calls a function)
+            let hint = self.unset_hint(&expr);
+            self.error(expr.span.start, format!("global initializer must be a compile-time constant{hint}"));
+        }
+    }
+
+    /// The plain pointers of a global declared with no value, for each
+    /// register of its type: how a report names the one that is read
+    /// before it is set (`gen`, `heap.items`, `ends[1]`).
+    fn unset_parts(&self, ty: TyId, path: String, out: &mut Vec<Option<String>>) {
+        use super::types::TyKind;
+        match self.types().kind(ty).clone() {
+            TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } => out.push(Some(path)),
+            TyKind::Tuple(fields) => {
+                for (i, field) in fields.iter().enumerate() {
+                    let part = match &field.name {
+                        Some(name) => format!("{path}.{name}"),
+                        None => format!("{path}.{i}"),
+                    };
+                    self.unset_parts(field.ty, part, out);
+                }
             }
-            self.program.globals.push(hir::Global { name: name.to_string(), ty, value: values, export, at });
-        } else if !(expr.refused() && self.is_compound(ty)) || self.calls_function(value) {
-            // (a struct or an array that is refused says nothing more,
-            // unless it calls a function)
-            self.error(expr.span.start, "global initializer must be a compile-time constant");
+            TyKind::Array { len, elem } if self.types().count(elem) > 0 => {
+                for i in 0..len {
+                    self.unset_parts(elem, format!("{path}[{i}]"), out);
+                }
+            }
+            _ => out.extend((0..self.types().count(ty)).map(|_| None)),
+        }
+    }
+
+    /// Whether a value written for a global is what it has when it is
+    /// declared with none: the zeros of its type, a refused 0 for a plain
+    /// pointer among them. Only one that is plainly so.
+    fn is_unset_value(&self, e: ExprId, ty: TyId) -> bool {
+        use super::types::TyKind;
+        let ast = self.ast;
+        let e = self.ungrouped(e);
+        if let ast::ExprKind::Annotation { expr, .. } = &ast.expr(e).kind {
+            return self.is_unset_value(*expr, ty);
+        }
+        let parts = |args: &[ast::Arg], fields: &[super::types::Field]| {
+            args.len() == fields.len()
+                && args.iter().enumerate().all(|(i, arg)| {
+                    let field = match &arg.name {
+                        None => fields.get(i),
+                        Some(name) => fields.iter().find(|f| f.name.as_deref() == Some(name.text.as_str())),
+                    };
+                    matches!((arg.value, field), (Some(value), Some(field)) if self.is_unset_value(value, field.ty))
+                })
+        };
+        match (self.types().kind(ty), &ast.expr(e).kind) {
+            (TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. }, kind) => {
+                let cast = match kind {
+                    ast::ExprKind::Cast { expr, .. } => self.ungrouped(*expr),
+                    _ => e,
+                };
+                self.zeros.contains_key(&cast.0)
+            }
+            (TyKind::Slice { .. }, ast::ExprKind::Unary { op: ast::UnOp::Ref, operand }) => {
+                matches!(&ast.expr(*operand).kind, ast::ExprKind::Array(elements) if elements.is_empty())
+            }
+            (TyKind::Slice { .. }, _) => false,
+            (TyKind::Tuple(fields), ast::ExprKind::Tuple(args)) => parts(args, fields),
+            (TyKind::Tuple(fields), ast::ExprKind::Call { callee, args }) => {
+                matches!(ast.expr(*callee).kind, ast::ExprKind::TypeName(_)) && parts(args, fields)
+            }
+            (TyKind::Tuple(_), _) => false,
+            (TyKind::Array { elem, .. }, ast::ExprKind::Repeat { value, .. }) => self.is_unset_value(*value, *elem),
+            (TyKind::Array { elem, .. }, ast::ExprKind::Array(elements)) => elements.iter().all(|&part| self.is_unset_value(part, *elem)),
+            (TyKind::Array { .. }, _) => false,
+            _ => self.zeros.get(&e.0) == Some(&true),
         }
     }
 
@@ -1833,8 +2397,6 @@ impl<'a> Checker<'a> {
         };
         let at = self.ast.ty(written).span.start;
         let mut over = at;
-        // (each named result is a variable of its own)
-        let mut named = false;
         let ty = match &self.ast.ty(written).kind {
             TypeKind::Composite(fields) if !fields.is_empty() && (fields.len() > 1 || fields[0].name.is_some()) => {
                 let mut refused = false;
@@ -1854,12 +2416,10 @@ impl<'a> Checker<'a> {
                 }
                 let mut out = Vec::with_capacity(fields.len());
                 let mut registers = 0;
-                named = fields.iter().all(|f| f.name.is_some());
+                // (each result is held by itself, as a variable where it is named)
                 for field in fields {
-                    let mut ty = self.resolve_type(field.ty);
-                    if named {
-                        ty = self.held(ty, self.ast.ty(field.ty).span.start);
-                    }
+                    let ty = self.resolve_type(field.ty);
+                    let ty = self.held(ty, self.ast.ty(field.ty).span.start);
                     refused |= ty == TyId::ERROR;
                     // (the result that goes over is where it is said)
                     let before = registers;
@@ -1874,13 +2434,15 @@ impl<'a> Checker<'a> {
                 } else if let [one] = out.as_slice() {
                     one.ty
                 } else {
-                    self.program.types.tuple(out)
+                    self.program.types.tuple(super::types::Fields::packed(out))
                 }
             }
-            _ => self.resolve_type(written),
+            _ => {
+                let ty = self.resolve_type(written);
+                self.held(ty, at)
+            }
         };
         self.registers_of_params(params, sig);
-        let ty = if named { ty } else { self.held(ty, at) };
         let registers = self.types().count(ty);
         if registers > MAX_REGISTERS {
             self.error(
@@ -1906,7 +2468,7 @@ impl<'a> Checker<'a> {
             if !assigned {
                 self.unassigned(local, at, "returning");
             }
-            parts.push(hir::Expr { kind: hir::ExprKind::Local(local), ty: Ty::Is(ty), span });
+            parts.push(hir::Expr { kind: hir::ExprKind::Local(local, When::default()), ty: Ty::Is(ty), span });
         }
         let result = self.result;
         if self.types().is_unit(result) {
@@ -1918,8 +2480,16 @@ impl<'a> Checker<'a> {
         Some(hir::Expr { kind: hir::ExprKind::Tuple { parts, order: None, literal: None }, ty: Ty::Is(result), span })
     }
 
-    /// The type a type expression writes.
+    /// The type a type expression writes, in a signature, a cast or after a
+    /// colon: as a whole it is held to the size that a declared type is.
     pub fn resolve_type(&mut self, ty: ast::TypeId) -> TyId {
+        let resolved = self.type_part(ty);
+        self.held_to_parts(resolved, false, self.ast.ty(ty).span.start)
+    }
+
+    /// The type that a part of a type is written as, or a declared one's
+    /// body, which is held to its size where it is declared.
+    pub fn type_part(&mut self, ty: ast::TypeId) -> TyId {
         let written = self.ast.ty(ty);
         match &written.kind {
             TypeKind::Prim { name, bound } => {
@@ -1929,51 +2499,31 @@ impl<'a> Checker<'a> {
                 };
                 match bound {
                     None => prim,
-                    Some(ast::Bound::Number(n)) => match &self.ast.expr(*n).kind {
-                        ast::ExprKind::Int { negative: false, radix, digits } => {
-                            match (u128::from_str_radix(digits, *radix), self.types().int(prim)) {
-                                // (a type has no more values than its bits hold;
-                                // with all of them it is the type)
-                                (Ok(n), Some((bits, false))) if n > 1u128 << bits => {
-                                    let message =
-                                        format!("range bound {n} is too large for {}, which has {} values", name.text, 1u128 << bits);
-                                    self.error(written.span.start, message);
-                                    TyId::ERROR
-                                }
-                                (Ok(n), Some((bits, false))) if n == 1u128 << bits => prim,
-                                (Ok(n), Some((_, false))) if n > 0 => self.program.types.ranged(prim, n as u64),
-                                _ => {
-                                    self.unsupported(written.span, "this ranged integer");
-                                    TyId::ERROR
-                                }
-                            }
-                        }
-                        _ => {
-                            self.unsupported(written.span, "this ranged integer");
-                            TyId::ERROR
-                        }
-                    },
-                    Some(_) => {
-                        self.unsupported(written.span, "a ranged integer whose bound is a name or an expression");
-                        TyId::ERROR
-                    }
+                    Some(bound) => self.ranged_type(prim, &name.text, bound, written.span),
                 }
             }
             TypeKind::Composite(fields) => match fields.as_slice() {
                 [] => TyId::UNIT,
-                [one] if one.name.is_none() => self.resolve_type(one.ty),
+                [one] if one.name.is_none() => self.type_part(one.ty),
                 _ => self.composite_type(fields, written.span),
             },
             TypeKind::Named(name) => self.named_type(name),
-            TypeKind::Array { len, mut_after: _, of } => self.array_type(len, *of, written.span),
+            TypeKind::Array { len, mut_after: false, of } => self.array_type(len, *of, written.span),
+            TypeKind::Pointer { mutable, to } => self.pointer_type(*mutable, *to, written.span),
+            TypeKind::ManyPointer { mutable, to } => self.many_type(*mutable, *to, written.span),
+            TypeKind::Slice { mutable, of } => self.slice_type(*mutable, *of, written.span),
             other => {
                 let what = match other {
                     TypeKind::Apply { .. } => "a generic type",
                     TypeKind::Optional(_) => "an optional type",
-                    TypeKind::Pointer { .. } | TypeKind::ManyPointer { .. } => "a pointer type",
-                    TypeKind::Slice { .. } => "a slice type",
+                    TypeKind::Array { .. } => "an array type with mut in it",
                     TypeKind::Func { .. } => "a function type",
-                    TypeKind::Prim { .. } | TypeKind::Composite(_) | TypeKind::Named(_) | TypeKind::Array { .. } => unreachable!(),
+                    TypeKind::Prim { .. }
+                    | TypeKind::Composite(_)
+                    | TypeKind::Named(_)
+                    | TypeKind::Pointer { .. }
+                    | TypeKind::ManyPointer { .. }
+                    | TypeKind::Slice { .. } => unreachable!(),
                 };
                 self.unsupported(written.span, what);
                 TyId::ERROR
@@ -1987,11 +2537,23 @@ impl<'a> Checker<'a> {
         self.outer.clear();
         self.locals.clear();
         self.let_values.clear();
+        self.copies.clear();
         self.scopes.clear();
         self.scopes.push(Scope::default());
         self.frames.clear();
         self.deferring = None;
         self.state = Some(Flow::default());
+        self.gone = Flow::default();
+        self.registers = Registers::default();
+        self.made.set(FIRST_MADE);
+        self.part_types.clear();
+        self.sums = Sums::default();
+        self.history.borrow_mut().clear();
+        self.hints = Hints::default();
+        self.cause = Cause::Nothing;
+        self.blocks.clear();
+        self.capturing = None;
+        self.frozen = None;
         self.result = result;
     }
 
@@ -2001,18 +2563,10 @@ impl<'a> Checker<'a> {
         let (name, result) = (info.name.clone(), info.result);
         let types = info.params.clone();
         self.begin_function(result);
-        let stmts: &[StmtId] = match &f.body {
-            Body::Block(block) => &self.ast.block(*block).stmts,
-            Body::Arrow(_) => &[],
-        };
-        self.cx = FuncCx {
-            id,
-            path: name.clone(),
-            own: own_names(self.ast, Some(&f.sig), stmts, decl.span),
-            inline: f.inline,
-            ..FuncCx::default()
-        };
+        self.cx = FuncCx { id, path: name.clone(), own: own_names(self.ast, f, decl.span), inline: f.inline, ..FuncCx::default() };
+        self.whole = decl.span;
         let (params, body) = self.signature_and_body(f, &types, result, decl.span);
+        self.finish_range_hints();
         let owner = format!("function '{}'", f.name.as_ref().map_or("anonymous", |n| n.text.as_str()));
         self.check_size(&owner, decl.span, self.counted(&f.body), &body, matches!(f.body, Body::Block(_)));
         self.funcs[id.0 as usize].takes = std::mem::take(&mut self.cx.takes);
@@ -2031,6 +2585,7 @@ impl<'a> Checker<'a> {
             ends: self.reached(),
             export,
             test: None,
+            title: None,
             span,
         }
     }
@@ -2044,24 +2599,25 @@ impl<'a> Checker<'a> {
             result: TyId::UNIT,
             several: false,
             captures: None,
+            writes: None,
+            kept: Default::default(),
             home: 0,
             inline: false,
             takes: Takes::default(),
             taken: None,
         });
-        let cx = FuncCx {
-            id,
-            path: name.to_string(),
-            own: own_names(self.ast, None, &test.items, span),
-            test: Some(written),
-            ..FuncCx::default()
-        };
+        let cx =
+            FuncCx { id, path: name.to_string(), own: test_names(self.ast, &test.items, span), test: Some(written), ..FuncCx::default() };
         // The groups around it are set aside: it sees what they declare
         self.enter(cx, TyId::UNIT);
         self.scopes.push(Scope::default());
+        self.block_begins();
+        self.whole = span;
         self.flow.push(Vec::new());
         let body = self.statements(&test.items);
         self.falls_off(&body);
+        self.finish_range_hints();
+        self.block_ends();
         self.end_scope();
         self.flow_said();
         let ends = self.reached();
@@ -2083,13 +2639,24 @@ impl<'a> Checker<'a> {
             ends,
             export: None,
             test: Some(name.to_string()),
+            title: None,
             span,
         }
     }
 
     pub fn new_local(&mut self, name: &str, ty: TyId, at: u32) -> LocalId {
         let id = LocalId(self.locals.len() as u32);
-        self.locals.push(hir::Local { name: name.to_string(), ty, at, temp: false, result: false, plain_if_one: false, alone: false });
+        self.addressed |= self.program.types.holds_address(ty);
+        self.locals.push(hir::Local {
+            name: name.to_string(),
+            ty,
+            at,
+            temp: false,
+            result: false,
+            plain_if_one: false,
+            alone: false,
+            reads: hir::Reads::All,
+        });
         id
     }
 
@@ -2103,11 +2670,13 @@ impl<'a> Checker<'a> {
                 state.assign(local);
             }
         }
+        // (what it held, it holds no more)
+        self.sets(&self.whole(Place::Local(local), self.locals[local.0 as usize].ty));
     }
 
     /// Whether control goes on from here.
     pub fn reached(&self) -> bool {
-        self.state.as_ref().is_some_and(|state| !state.trapped)
+        self.state.as_ref().is_some_and(Flow::reached)
     }
 
     /// What was just checked traps wherever it runs.
@@ -2127,16 +2696,130 @@ impl<'a> Checker<'a> {
     }
 
     /// What is assigned where either path may have been taken.
-    pub(super) fn join(a: Assigned, b: Assigned) -> Assigned {
+    pub(super) fn join(&self, a: Assigned, b: Assigned) -> Assigned {
         match (a, b) {
             (None, other) | (other, None) => other,
-            // (nothing comes from a path that traps)
-            (Some(trap), other) | (other, Some(trap)) if trap.trapped => other,
-            (Some(a), Some(b)) => {
-                let assigned = a.assigned.iter().zip(&b.assigned).map(|(a, b)| *a && *b).collect();
-                Some(Flow { assigned, trapped: false })
-            }
+            (Some(a), Some(b)) => Some(a.meet(b, &|a, b| self.joined_value(a, b))),
         }
+    }
+
+    /// What holds where a condition is either of two that hold, or
+    /// not both of two: `||` narrows only where it is false, and `&&`
+    /// where it is true (reference, Ranged Integers), so what was said
+    /// is what had been said `before` the condition.
+    pub(super) fn either(&self, a: Assigned, b: Assigned, before: &Option<Facts>) -> Assigned {
+        let mut met = self.join(a, b);
+        if let (Some(met), Some(before)) = (&mut met, before) {
+            met.facts.known_as(before);
+        }
+        met
+    }
+
+    /// A block begins: what comparisons say in it is known to its end
+    /// (reference, Ranged Integers: Where a comparison holds).
+    pub(super) fn block_begins(&mut self) {
+        self.goes_on();
+        let unreached = self.unreached();
+        let known = self.state.as_ref().map(|state| state.facts.clone());
+        if let Some(scope) = self.scopes.last_mut() {
+            (scope.known, scope.unreached) = (known, unreached);
+        }
+    }
+
+    /// A block ends: what was said in it is said no more, and its
+    /// deferred calls run.
+    pub(super) fn block_ends(&mut self) {
+        let innermost = self.scopes.len() - 1;
+        let state = self.state.take();
+        self.state = self.left(innermost, state);
+        // (what is not reached in it is not gone on from)
+        if self.unreached() && !self.scopes[innermost].unreached {
+            self.leaves();
+        }
+    }
+
+    /// Control goes elsewhere from here: what is next is not reached.
+    pub(super) fn leaves(&mut self) {
+        if let Some(state) = self.state.take() {
+            self.gone = state;
+        }
+    }
+
+    /// Something is next that control may not reach. That is read as if
+    /// what is before it had gone on, to the end of the block, so that code
+    /// after a `return` that is there for a while is right where it was;
+    /// and nothing that is said or written there counts for code that runs
+    /// (`Flow::meet`, `block_ends`).
+    pub(super) fn goes_on(&mut self) {
+        if self.state.is_none() {
+            self.state = Some(self.gone.clone().gone());
+        }
+    }
+
+    /// Whether control does not reach here.
+    pub(super) fn unreached(&self) -> bool {
+        self.state.as_ref().is_none_or(Flow::unreached)
+    }
+
+    /// A loop or a `do` starts here.
+    fn opens(&mut self, kind: FrameKind, label: Option<String>) {
+        let (scopes, unreached) = (self.scopes.len(), self.unreached());
+        self.frames.push(Frame { kind, label, breaks: Vec::new(), broke: false, continued: false, scopes, unreached, start: None });
+    }
+
+    /// What is known where the blocks from the `from`th open one are left
+    /// for, from `state` where the way out is: what was said in them is
+    /// said no more, what an assignment that is left was setting is
+    /// written, and their deferred calls have run, the last declared first. Each finds what it was assumed to find, reads its variables
+    /// as they are there, and writes what it writes; one that traps is the
+    /// last thing that runs.
+    fn left(&mut self, from: usize, state: Assigned) -> Assigned {
+        let mut state = state?;
+        if let Some(known) = self.scopes[from..].iter().find_map(|scope| scope.known.as_ref()) {
+            state.facts.known_as(known);
+        }
+        let here = self.state.replace(state);
+        let mut unassigned = Vec::new();
+        let mut settings = self.settings.len();
+        for scope in (from..self.scopes.len()).rev() {
+            while settings > 0 && self.settings[settings - 1].inside(scope) {
+                settings -= 1;
+                self.set_in_part(settings);
+            }
+            let mut calls = std::mem::take(&mut self.scopes[scope].deferred);
+            for call in calls.iter_mut().rev() {
+                self.runs(&call.run);
+                let Some(state) = &mut self.state else { continue };
+                call.reads.retain(|&(local, at)| {
+                    let assigned = state.has(local);
+                    if !assigned {
+                        unassigned.push((local, at));
+                    }
+                    assigned
+                });
+                state.trapped |= call.traps;
+            }
+            self.scopes[scope].deferred = calls;
+        }
+        let state = std::mem::replace(&mut self.state, here);
+        unassigned.sort_by_key(|&(_, at)| at);
+        for (local, at) in unassigned {
+            self.unassigned(local, at, "reading it");
+        }
+        state
+    }
+
+    /// The number of a new value: no number is given twice.
+    pub(super) fn make(&self) -> Value {
+        self.make_run(1)
+    }
+
+    /// The first of the numbers of `count` new values, one after another.
+    pub(super) fn make_run(&self, count: u32) -> Value {
+        let first = self.made.get().checked_add(1);
+        let last = first.and_then(|first| first.checked_add(count.saturating_sub(1)));
+        self.made.set(last.expect("fewer values than numbers for them"));
+        first.unwrap_or_default()
     }
 
     // ------------------------------------------------------------- statements
@@ -2146,40 +2829,17 @@ impl<'a> Checker<'a> {
         let ast = self.ast;
         self.deeper(1);
         self.scopes.push(Scope::default());
+        self.block_begins();
         let stmts = self.statements(&ast.block(block).stmts);
         self.falls_off(&stmts);
+        self.block_ends();
         self.end_scope();
         self.shallower(1);
         stmts
     }
 
-    /// The blocks from the `from`th open one are left where `state` is
-    /// what is assigned: their deferred calls run there, the last first,
-    /// and read their variables as they are there. One that traps is the
-    /// last thing that runs.
-    fn leave(&mut self, from: usize, state: &mut Assigned) {
-        let Some(state) = state else { return };
-        let mut unassigned = Vec::new();
-        for call in self.scopes[from..].iter_mut().rev().flat_map(|scope| scope.deferred.iter_mut().rev()) {
-            call.reads.retain(|&(local, at)| {
-                let assigned = state.has(local);
-                if !assigned {
-                    unassigned.push((local, at));
-                }
-                assigned
-            });
-            state.trapped |= call.traps;
-        }
-        unassigned.sort_by_key(|&(_, at)| at);
-        for (local, at) in unassigned {
-            self.unassigned(local, at, "reading it");
-        }
-    }
-
+    /// A block's scope ends, whose end was said (`block_ends`).
     pub fn end_scope(&mut self) {
-        let mut state = self.state.take();
-        self.leave(self.scopes.len() - 1, &mut state);
-        self.state = state;
         let scope = self.scopes.pop().expect("a scope to end");
         // What its deferred calls take in, as often and as deep as written out
         for deferred in scope.defers {
@@ -2190,20 +2850,9 @@ impl<'a> Checker<'a> {
         }
         if let Some(parent) = self.scopes.last_mut() {
             // (the variables of its lets: a loop's variable is none)
-            parent.ended.extend(scope.names.into_iter().filter(|b| !b.loop_var && !b.param && b.def.is_none()).map(|b| (b.name, b.at)));
+            parent.ended.extend(scope.names.into_iter().filter(|b| !b.loop_var && !b.param && b.own.is_none()).map(|b| (b.name, b.at)));
             parent.ended.extend(scope.ended);
         }
-    }
-
-    pub fn statements(&mut self, stmts: &[StmtId]) -> Vec<Stmt> {
-        let mut out = Vec::new();
-        for &stmt in stmts {
-            // (a statement in a receiver is no part of the receiver)
-            let alone_first = std::mem::take(&mut self.alone_first);
-            self.statement(stmt, &mut out);
-            self.alone_first = alone_first;
-        }
-        out
     }
 
     /// A condition, with what is assigned where it is true and where it is
@@ -2214,7 +2863,7 @@ impl<'a> Checker<'a> {
             Cond::Expr(e) => {
                 // (a condition is given to no place of a float type)
                 let around = self.float_to.take();
-                let condition = self.bool_condition(*e);
+                let condition = self.by_itself(|checker| checker.bool_condition(*e));
                 self.float_to = around;
                 condition
             }
@@ -2236,10 +2885,36 @@ impl<'a> Checker<'a> {
         (hir::Expr::error(cond.span), when_true, when_false)
     }
 
-    fn statement(&mut self, id: StmtId, out: &mut Vec<Stmt>) {
+    pub(super) fn statement(&mut self, id: StmtId, out: &mut Vec<Stmt>) {
         self.deeper(1);
+        // (it is no part of an expression that it is in)
+        let (in_range, storing) = (std::mem::take(&mut self.global_sums), std::mem::take(&mut self.storing));
+        // (nothing is asked of its expressions after it)
+        let kept = self.moments.kept();
         self.statement_at(id, out);
+        self.moments.keep(kept);
+        (self.global_sums, self.storing) = (in_range, storing);
         self.shallower(1);
+    }
+
+    /// The value given to a target that is refused: the target is one
+    /// mistake, and the value another, so it is checked for what it is by
+    /// itself, against the target's type where it has one all the same
+    /// (`refused_target`).
+    fn value_of_refused(&mut self, op: AssignOp, value: ExprId, target: Span, stmt: Span) {
+        let known = self.refused_target.take();
+        match (op, known) {
+            (AssignOp::Op(op), _) => {
+                let read = hir::Expr { kind: hir::ExprKind::Error, ty: Ty::Is(known.unwrap_or(TyId::ERROR)), span: target };
+                self.compound(op, read, known.unwrap_or(TyId::ERROR), value, stmt);
+            }
+            (AssignOp::Set, Some(ty)) => {
+                self.check_to(value, ty, "");
+            }
+            (AssignOp::Set, None) => {
+                self.infer(value);
+            }
+        }
     }
 
     fn statement_at(&mut self, id: StmtId, out: &mut Vec<Stmt>) {
@@ -2248,30 +2923,31 @@ impl<'a> Checker<'a> {
         let at = stmt.span.start;
         let declares = if matches!(stmt.kind, StmtKind::Let { .. }) { stmt.span.end } else { at };
         self.cx.stmts.push((at, stmt.span.end, declares));
+        // (what the statement writes is put down to it, and its
+        // comparisons are the ones a `let` before it can hold a side of)
+        self.cause = Cause::Stmt(at);
+        self.statement_states(&stmt.kind);
         match &stmt.kind {
             StmtKind::Item(decl) => match &decl.kind {
                 DeclKind::Test(_) => {}
                 DeclKind::Func(f) => self.nested_function(decl, f),
                 DeclKind::Def { name, value } if self.cx.test.is_some() => {
-                    // A test's own def, from here to the end of the test.
-                    // It takes any name, and is the name from here on.
                     let id = self.defs.len();
                     self.defs.push(Def { name: name.text.clone(), state: DefState::Pending(*value, decl.span.start), taken: None });
                     self.def_exprs.push(*value);
                     self.defs_above = id;
                     self.def_value(id);
                     self.defs_above = self.defs.len();
-                    let local = LocalId(u32::MAX);
-                    let binding = Binding {
-                        name: name.text.clone(),
-                        local,
-                        at: name.span.start,
-                        loop_var: false,
-                        param: false,
-                        def: Some(id),
-                        first: None,
-                    };
-                    self.scopes.last_mut().unwrap().bind(binding);
+                    self.bind_own(name, Symbol::Def(id));
+                }
+                DeclKind::Data(d) if self.cx.test.is_some() => {
+                    let id = self.datas.len();
+                    self.datas.push(super::memory::DataState::Pending);
+                    self.data_decls.push((d, decl.span));
+                    let was = std::mem::replace(&mut self.constant, true);
+                    self.data(id, d, decl.span);
+                    self.constant = was;
+                    self.bind_own(&d.name, Symbol::Data(id));
                 }
                 DeclKind::Import(_) => self.unsupported(decl.span, "an import"),
                 DeclKind::Data(_) => self.unsupported(decl.span, "data"),
@@ -2303,32 +2979,48 @@ impl<'a> Checker<'a> {
                             Some(ty) => self.check_to(*value, ty, ""),
                             None => {
                                 let value = self.infer(*value);
-                                self.defaulted(value, Taken::Any)
+                                self.declared_as(value)
                             }
                         };
                         // (a `let` holds its value, whoever wrote the type)
                         let ty = match declared {
                             _ if value.is_error() => self.refused_shape(written, pattern),
                             Some(_) => value.ty(),
-                            None => self.held(value.ty(), pattern.span.start),
+                            None => {
+                                let ty = if value.is_error() { TyId::ERROR } else { self.with_ranges(&value) };
+                                let ty = self.held(ty, pattern.span.start);
+                                self.program.types.base(ty)
+                            }
                         };
                         let mut takers = Vec::new();
                         self.let_pattern(pattern, ty, &mut takers);
                         if !value.is_error() {
+                            // (each variable is at most what its part
+                            // of the value is)
+                            self.pattern_holds(&takers, &value, declared.is_some());
                             out.push(Stmt::Unpack(takers, value));
                         }
                         return;
                     }
                 };
                 let mut constant = None;
+                let mut given = None;
                 let value = match (declared, value) {
-                    (Some(ty), Some(value)) => Some(self.check_to(*value, ty, "")),
+                    (Some(ty), Some(value)) => {
+                        self.laid_ranged = None;
+                        // (a plain type written takes the value's range as
+                        // one with no type does: a ranged one has its own)
+                        let (value, had) = self.check_given(*value, ty, "");
+                        given = had;
+                        Some(value)
+                    }
                     (None, Some(value)) => {
+                        self.laid_ranged = None;
                         let value = self.infer(*value);
                         if let Ty::Lit(set) = &value.ty {
                             constant = Some((value.span, set.clone()));
                         }
-                        Some(self.defaulted(value, Taken::Any))
+                        Some(self.declared_as(value))
                     }
                     (Some(_), None) => None,
                     (None, None) => {
@@ -2341,10 +3033,13 @@ impl<'a> Checker<'a> {
                 let ty = match declared {
                     Some(ty) => ty,
                     None => {
-                        let ty = value.as_ref().map_or(TyId::ERROR, hir::Expr::ty);
-                        let ty = self.program.types.base(ty);
-                        // (a `let` holds its value, whoever wrote the type)
-                        self.held(ty, pattern.span.start)
+                        // (a `let` holds its value, whoever wrote the type:
+                        // one too large is said with the ranges it has)
+                        let ty = value
+                            .as_ref()
+                            .map_or(TyId::ERROR, |value| if value.is_error() { TyId::ERROR } else { self.with_ranges(value) });
+                        let ty = self.held(ty, pattern.span.start);
+                        self.program.types.base(ty)
                     }
                 };
                 // `_` is no variable: its value is computed for what it does
@@ -2369,14 +3064,32 @@ impl<'a> Checker<'a> {
                     }
                     return;
                 };
+                let copy = value.as_ref().and_then(|value| self.copy_of(value, ty, &name.text));
                 let local = self.new_local(&name.text, ty, name.span.start);
                 self.locals[local.0 as usize].plain_if_one = true;
                 self.bind(name, local, false);
+                if let Some(copy) = copy {
+                    self.copies.insert(local, copy);
+                }
                 if let Some(constant) = constant {
                     self.let_values.insert(local, constant);
                 }
                 if let Some(mut value) = value {
                     self.assign(local);
+                    // (the variable has the plain type, and holds what it
+                    // is given up to its first assignment)
+                    if !value.is_error() {
+                        let most = self.let_holds(local, &value, given);
+                        // (a `let` that wrote no type: what ends a range
+                        // it gave is said where the range is missed, and
+                        // so is the type that a literal it holds had)
+                        if declared.is_none() {
+                            self.hints.let_ranges(local, most);
+                            if let Some(ranged) = self.laid_ranged.take() {
+                                self.hints.holds_ranged(local, ranged);
+                            }
+                        }
+                    }
                     if value.ty() != ty && !value.is_error() {
                         if self.is_compound(ty) || self.types().same(value.ty(), ty) {
                             value.ty = Ty::Is(ty);
@@ -2388,33 +3101,68 @@ impl<'a> Checker<'a> {
                             };
                         }
                     }
-                    out.push(Stmt::Set(self.whole(Place::Local(local), ty), value));
+                    // (a range: whether anything after reads it whole)
+                    if matches!(value.kind, hir::ExprKind::Range { .. }) {
+                        self.locals[local.0 as usize].reads = self.reads_after(&name.text);
+                    }
+                    out.push(Stmt::Let(self.whole(Place::Local(local), ty), value));
                 }
             }
+            StmtKind::Assign { target, op, value } if matches!(ungrouped(ast, *target), ast::ExprKind::Range { .. }) => {
+                self.range_assigned(*target, *op, *value, at, out);
+            }
             StmtKind::Assign { target, op, value } => {
-                let target_expr = ast.expr(*target);
                 self.refused_target = None;
-                let Some((place, ty)) = self.target(*target) else {
+                if let Some(place) = self.memory_target(*target) {
+                    if place.is_error() {
+                        self.value_of_refused(*op, *value, place.span, stmt.span);
+                        return;
+                    }
+                    let ty = place.ty();
+                    let written = *value;
+                    self.setting_starts(at, Vec::new(), self.types().count(ty) > 1);
+                    let value = match op {
+                        AssignOp::Set => self.check_to(*value, ty, ""),
+                        AssignOp::Op(op) => {
+                            let read = hir::Expr { kind: hir::ExprKind::Stored, ty: Ty::Is(ty), span: place.span };
+                            self.compound(*op, read, ty, *value, stmt.span)
+                        }
+                    };
+                    self.setting_ends();
+                    // What is stored as bytes: a literal that is one byte
+                    // over and over, of more parts than are stored one by
+                    // one, and a value that lies in memory as the place
+                    // holds it (reference 11.4)
+                    if matches!(op, AssignOp::Set) && !value.is_error() {
+                        let types = self.types();
+                        if types.count(ty) > hir::MOST_MOVED && hir::literal_byte(types, &value).is_some() {
+                            self.stores.insert(written, Stored::Fill);
+                        } else if matches!(value.kind, hir::ExprKind::At { .. }) && types.same(value.ty(), ty) {
+                            self.stores.insert(written, Stored::Bytes);
+                        }
+                    }
+                    out.push(Stmt::Store(place, value));
+                    // (what is read from memory after it is another value)
+                    self.stored();
+                    return;
+                }
+                let target_expr = ast.expr(*target);
+                let part = !matches!(ungrouped(ast, *target), ast::ExprKind::Ident(_));
+                self.writing_part = part;
+                self.refused_target = None;
+                let found = self.target(*target);
+                self.writing_part = false;
+                let Some((place, ty)) = found else {
                     // The target is one mistake, and the value another: it
                     // is checked for what it is by itself, against the
                     // target's type where it has one all the same
-                    let known = self.refused_target.take();
-                    match (op, known) {
-                        (AssignOp::Op(op), _) => {
-                            let read =
-                                hir::Expr { kind: hir::ExprKind::Error, ty: Ty::Is(known.unwrap_or(TyId::ERROR)), span: target_expr.span };
-                            self.compound(*op, read, *value, stmt.span);
-                        }
-                        (AssignOp::Set, Some(ty)) => {
-                            self.check_to(*value, ty, "");
-                        }
-                        (AssignOp::Set, None) => {
-                            self.infer(*value);
-                        }
-                    }
+                    self.value_of_refused(*op, *value, target_expr.span, stmt.span);
                     return;
                 };
-                let part = !matches!(ungrouped(ast, *target), ast::ExprKind::Ident(_));
+                // (a variable assigned whole is no copy any more)
+                if let (Place::Local(local), false) = (place.root, part) {
+                    self.copies.remove(&local);
+                }
                 // A part is written to a variable that has a value
                 if let (Place::Local(local), true) = (place.root, part) {
                     if !self.assigned(local) {
@@ -2431,10 +3179,20 @@ impl<'a> Checker<'a> {
                         self.assign(local);
                     }
                 }
+                let set = place;
+                self.setting_starts(at, vec![set], false);
+                // (what a whole variable is given: its value, as a `let`
+                // gives one)
+                let (mut gives, mut given) = (None, None);
                 match op {
                     AssignOp::Set => {
-                        let value = self.check_to(*value, ty, "");
+                        let written = *value;
+                        let value;
+                        (value, given) = self.check_given(written, ty, "");
                         if let (Place::Local(local), false) = (place.root, part) {
+                            // (asked before the variable is written:
+                            // what it held says whether it was given it)
+                            gives = self.assignment_holds(local, written, &value);
                             self.assign(local);
                         }
                         out.push(Stmt::Set(place, value));
@@ -2456,8 +3214,21 @@ impl<'a> Checker<'a> {
                         };
                         let read = self.infer(*target);
                         self.assigned_root = around;
-                        let value = self.compound(*op, read, *value, stmt.span);
+                        let value = self.compound(*op, read, ty, *value, stmt.span);
+                        // (what an operator gives is of no type that a
+                        // range written for the variable is known to take)
                         out.push(Stmt::Set(place, value));
+                    }
+                }
+                // (what the assignment computes is read before it: from its
+                // end on, what was known of the registers it writes is not)
+                self.setting_ends();
+                self.cause = Cause::Stmt(at);
+                self.sets(&set);
+                if let Place::Local(local) = set.root {
+                    self.hints.assigned(local, set.first, set.count, target_expr.span, given);
+                    if let Some(held) = gives {
+                        self.assignment_gives(local, held);
                     }
                 }
             }
@@ -2478,6 +3249,13 @@ impl<'a> Checker<'a> {
                         self.shallower(levels);
                         out.push(stmt);
                     }
+                    // The name alone traps, unless something declares it. It
+                    // is a way out of the block, as a `return` is, where
+                    // another trap is none (reference, How long it lasts)
+                    _ if self.is_unreachable(*e) => {
+                        out.push(Stmt::Unreachable);
+                        self.leaves();
+                    }
                     _ => {
                         let value = self.infer(*e);
                         let value = self.defaulted(value, Taken::Nothing);
@@ -2487,56 +3265,39 @@ impl<'a> Checker<'a> {
             }
             StmtKind::While { cond, body } => {
                 // A loop owns its condition: a break there leaves the loop
-                self.frames.push(Frame {
-                    kind: FrameKind::Loop,
-                    label: None,
-                    breaks: Vec::new(),
-                    broke: false,
-                    continued: false,
-                    scopes: self.scopes.len(),
-                });
+                self.opens(FrameKind::Loop, None);
+                self.loop_starts(Again::While(cond, *body));
                 let (cond, when_true, when_false) = self.condition(cond);
                 self.state = when_true;
                 let body = self.block(*body);
-                let frame = self.frames.pop().unwrap();
+                let frame = self.loop_ends();
                 // The loop is left where the condition is false, or by a break
-                self.state = frame.breaks.into_iter().fold(when_false, |state, at_break| Self::join(state, Some(at_break)));
+                self.state = frame.breaks.into_iter().fold(when_false, |state, at_break| self.join(state, Some(at_break)));
                 out.push(Stmt::While { cond, body });
             }
             StmtKind::Loop { label, body } => {
                 self.label_is_new(label);
+                let named = label.as_ref().map(|l| l.text.as_str());
                 let label = label.as_ref().map(|l| l.text.clone());
-                self.frames.push(Frame {
-                    kind: FrameKind::Loop,
-                    label: label.clone(),
-                    breaks: Vec::new(),
-                    broke: false,
-                    continued: false,
-                    scopes: self.scopes.len(),
-                });
+                self.opens(FrameKind::Loop, label.clone());
+                self.loop_starts(Again::Body(named, *body));
                 let body = self.block(*body);
-                let frame = self.frames.pop().unwrap();
-                self.state = frame.breaks.into_iter().fold(None, |state, at_break| Self::join(state, Some(at_break)));
+                let frame = self.loop_ends();
+                self.leaves();
+                self.state = frame.breaks.into_iter().fold(None, |state, at_break| self.join(state, Some(at_break)));
                 out.push(Stmt::Loop { label, body });
             }
             StmtKind::Do { label, body } => {
                 self.label_is_new(label);
                 let label = label.as_ref().map(|l| l.text.clone());
-                self.frames.push(Frame {
-                    kind: FrameKind::Do,
-                    label: label.clone(),
-                    breaks: Vec::new(),
-                    broke: false,
-                    continued: false,
-                    scopes: self.scopes.len(),
-                });
+                self.opens(FrameKind::Do, label.clone());
                 let body = self.block(*body);
                 let frame = self.frames.pop().unwrap();
                 let end = self.state.take();
-                self.state = frame.breaks.into_iter().fold(end, |state, at_break| Self::join(state, Some(at_break)));
+                self.state = frame.breaks.into_iter().fold(end, |state, at_break| self.join(state, Some(at_break)));
                 out.push(Stmt::Do { label, body });
             }
-            StmtKind::For { index, value, iter, body } => self.for_loop(index.as_ref(), value, *iter, *body, out),
+            StmtKind::For { index, value, iter, body } => self.for_loop(index.as_ref(), value, *iter, *body, at, out),
             StmtKind::Return { value, when } => {
                 if self.deferring.is_some() {
                     self.error(at, "cannot return from inside a deferred expression");
@@ -2560,19 +3321,23 @@ impl<'a> Checker<'a> {
                         None
                     }
                 };
-                let mut at_return = self.state.clone();
+                let at_return = self.state.clone();
                 // A bare return gives the named result back, as it is there
                 let value = match (value, named) {
                     (None, true) => self.read_result(&at_return, at),
                     (value, _) => value,
                 };
-                self.leave(0, &mut at_return);
+                self.left(0, at_return);
                 self.written_deferred(0, self.cx.takes.depth);
                 let (when, after) = match guard {
                     Some((cond, _, when_false)) => (Some(cond), when_false),
                     None => (None, None),
                 };
-                self.state = after;
+                if when.is_some() {
+                    self.state = after;
+                } else {
+                    self.leaves();
+                }
                 out.push(Stmt::Return { value, when });
             }
             StmtKind::Break { label, when } => {
@@ -2599,23 +3364,23 @@ impl<'a> Checker<'a> {
                 let Some(frame) = frame else {
                     // (refused, it is no way on from here all the same)
                     if when.is_none() {
-                        self.state = None;
+                        self.leaves();
                     }
                     return;
                 };
                 // What is assigned where it breaks: where its condition is true
-                let mut at_break = match &when {
+                let at_break = match &when {
                     Some((_, when_true)) => when_true.clone(),
                     None => self.state.clone(),
                 };
-                self.leave(self.frames[frame].scopes, &mut at_break);
+                let at_break = self.left(self.frames[frame].scopes, at_break);
                 self.written_deferred(self.frames[frame].scopes, self.cx.takes.depth);
-                if let Some(state) = at_break {
-                    self.frames[frame].breaks.push(state);
-                }
-                self.frames[frame].broke = true;
+                // (what is not reached in the loop does not leave it)
+                let left = &mut self.frames[frame];
+                left.breaks.extend(at_break.filter(|state| left.unreached || !state.unreached()));
+                left.broke = true;
                 if when.is_none() {
-                    self.state = None;
+                    self.leaves();
                 }
                 out.push(Stmt::Break { frame: (self.frames.len() - 1 - frame) as u32, when: when.map(|(cond, _)| cond) });
             }
@@ -2658,27 +3423,28 @@ impl<'a> Checker<'a> {
                 let when = when.map(|c| self.when(c));
                 let Some(frame) = frame else {
                     if when.is_none() {
-                        self.state = None;
+                        self.leaves();
                     }
                     return;
                 };
-                let mut at_continue = match &when {
+                let at_continue = match &when {
                     Some((_, when_true)) => when_true.clone(),
                     None => self.state.clone(),
                 };
-                self.leave(self.frames[frame].scopes, &mut at_continue);
+                let at_continue = self.left(self.frames[frame].scopes, at_continue);
                 self.written_deferred(self.frames[frame].scopes, self.cx.takes.depth);
+                self.goes_back(at_continue, frame);
                 self.frames[frame].continued = true;
                 if when.is_none() {
-                    self.state = None;
+                    self.leaves();
                 }
                 out.push(Stmt::Continue { frame: (self.frames.len() - 1 - frame) as u32, when: when.map(|(cond, _)| cond) });
             }
             StmtKind::Assert(cond) => {
                 // Past an assert its condition is true
                 let (cond, when_true, _) = self.bool_condition(*cond);
-                // (and past one that is false as it is written, nothing runs)
-                let never = matches!(cond.kind, hir::ExprKind::Const(Const::Bool(false)));
+                // (one that is never true is a trap: nothing is past it)
+                let never = matches!(cond.known(), Some((Const::Bool(false), _)));
                 self.state = when_true;
                 if never {
                     self.traps();
@@ -2708,15 +3474,20 @@ impl<'a> Checker<'a> {
                 // (and nothing in it leaves it: no return, and no break or
                 // continue of a loop around the defer)
                 let was = self.deferring.replace(self.frames.len());
+                let around = self.freeze();
                 // (and what it takes in, it takes in where it is written out)
                 let takes = &mut self.cx.takes;
                 let (from, least, deepest) = (takes.uses.len(), takes.least, std::mem::replace(&mut takes.deepest, takes.depth));
+                // (what it writes is written where the block is left)
+                let written = self.expr_writes(*e);
                 let value = self.infer(*e);
                 self.deferred_takes(from, least, deepest);
                 let value = self.defaulted(value, Taken::Nothing);
                 self.deferring = was;
                 let reads = std::mem::replace(&mut self.pending, outer).unwrap_or_default();
-                let traps = std::mem::replace(&mut self.state, before).is_some_and(|state| state.trapped);
+                let traps = self.state.as_ref().is_some_and(|state| state.trapped);
+                self.cause = Cause::Stmt(at);
+                let run = self.defers(&written, around, before);
                 if !is_call {
                     return;
                 }
@@ -2736,12 +3507,49 @@ impl<'a> Checker<'a> {
                     }
                 }
                 if let Some(scope) = self.scopes.last_mut() {
-                    scope.deferred.push(DeferredCall { reads, traps });
+                    scope.deferred.push(DeferredCall { reads, traps, run });
                 }
                 out.push(Stmt::Defer(value));
             }
-            StmtKind::PatternAssign { pattern, value } => self.pattern_assign(pattern, *value, out),
+            StmtKind::PatternAssign { pattern, value } => self.pattern_assign(pattern, *value, at, out),
         }
+    }
+
+    /// Whether an expression that is a statement is the trap `unreachable`:
+    /// the name alone, where no declaration gives it another meaning.
+    pub(super) fn is_unreachable(&self, e: ExprId) -> bool {
+        match &self.ast.expr(e).kind {
+            ast::ExprKind::Ident(name) => {
+                name.text == "unreachable" && self.scoped("unreachable").is_none() && self.lookup_symbol("unreachable").is_none()
+            }
+            _ => false,
+        }
+    }
+
+    /// A part of the innermost loop that runs again after itself starts
+    /// here: its body, or the count of a `for`.
+    fn loop_starts(&mut self, again: Again<'a>) {
+        let start = self.starts(again);
+        if let Some(frame) = self.frames.last_mut() {
+            frame.start = start;
+        }
+    }
+
+    /// The body of the innermost loop ends here, and goes back to its start.
+    fn loop_ends(&mut self) -> Frame {
+        let end = self.state.clone();
+        self.goes_back(end, self.frames.len() - 1);
+        self.frames.pop().expect("a loop to end")
+    }
+
+    /// Control goes back from a place in a loop to its start, with what
+    /// `state` says is there.
+    fn goes_back(&mut self, state: Assigned, frame: usize) {
+        let here = std::mem::replace(&mut self.state, state);
+        let start = self.frames[frame].start.take();
+        self.confirms_start(&start);
+        self.frames[frame].start = start;
+        self.state = here;
     }
 
     /// The condition of a `when`: the statement is left where it is true,
@@ -2786,7 +3594,7 @@ impl<'a> Checker<'a> {
             // is assigned, it is the variable)
             if kind == "a def" {
                 let binding =
-                    Binding { name: name.text.clone(), local, at: name.span.start, loop_var, param: false, def: None, first: None };
+                    Binding { name: name.text.clone(), local, at: name.span.start, loop_var, param: false, own: None, first: None };
                 self.scopes.last_mut().unwrap().behind.push(binding);
                 return;
             }
@@ -2808,7 +3616,7 @@ impl<'a> Checker<'a> {
             at: name.span.start,
             loop_var,
             param: false,
-            def: None,
+            own: None,
             first: redeclares,
         });
     }
@@ -2838,13 +3646,16 @@ impl<'a> Checker<'a> {
         };
         if let Some((local, loop_var)) = found {
             if loop_var {
-                self.error(
-                    name.span.start,
-                    format!("cannot assign to '{}': a loop variable is read-only: copy it into a let to change it", name.text),
-                );
+                // (a part of a copy of an element that can be written says how)
+                let copy = self.copies.get(&local).filter(|copy| self.writing_part && self.types().writes(copy.address));
+                let why = match copy {
+                    Some(copy) => format!("a loop variable is a copy of the element: to change it in memory, {}", copy.write),
+                    None => "a loop variable is read-only: copy it into a let to change it".to_string(),
+                };
+                self.error(name.span.start, format!("cannot assign to '{}': {why}", name.text));
                 return None;
             }
-            self.wrote(local);
+            self.gives_back(local);
             // A named result is declared where it is first assigned
             if self.cx.results.contains(&local) && !self.cx.results_claimed.contains(&local) {
                 self.cx.results_claimed.push(local);
@@ -2859,7 +3670,7 @@ impl<'a> Checker<'a> {
         }
         match self.lookup_symbol(&name.text) {
             Some(Symbol::Global(id)) => Some((Place::Global(id), self.globals[id.0 as usize].ty)),
-            Some(Symbol::Def(_) | Symbol::Func(_) | Symbol::Type(_)) => {
+            Some(Symbol::Def(_) | Symbol::Func(_) | Symbol::Type(_) | Symbol::Data(_)) => {
                 self.error(name.span.start, format!("cannot assign to '{}': it is not a variable", name.text));
                 None
             }
@@ -2879,7 +3690,10 @@ impl<'a> Checker<'a> {
             let (cond, when_true, when_false) = self.condition(&branch.cond);
             self.state = when_true;
             let body = self.block(branch.block);
-            after = Self::join(after, self.state.take());
+            after = {
+                let here = self.state.take();
+                self.join(after, here)
+            };
             self.state = when_false;
             out.push((cond, body));
         }
@@ -2887,67 +3701,120 @@ impl<'a> Checker<'a> {
             Some(block) => self.block(block),
             None => Vec::new(),
         };
-        self.state = Self::join(after, self.state.take());
+        self.state = {
+            let here = self.state.take();
+            self.join(after, here)
+        };
         Stmt::If { branches: out, otherwise }
     }
 
-    fn for_loop(&mut self, index: Option<&ast::ForName>, value: &ast::ForName, iter: ExprId, body: ast::BlockId, out: &mut Vec<Stmt>) {
+    fn for_loop(
+        &mut self,
+        index: Option<&ast::ForName>,
+        value: &ast::ForName,
+        iter: ExprId,
+        body: ast::BlockId,
+        at: u32,
+        out: &mut Vec<Stmt>,
+    ) {
         // A loop owns its count: a break there leaves the loop, and a
         // continue computes the count again
-        self.frames.push(Frame {
-            kind: FrameKind::Loop,
-            label: None,
-            breaks: Vec::new(),
-            broke: false,
-            continued: false,
-            scopes: self.scopes.len(),
-        });
-        let mut count = self.infer(iter);
-        // (a float literal is no count, and takes no type to say so)
-        if matches!(&count.ty, Ty::Lit(set) if !set.is_int()) && !count.is_error() {
-            let shown = self.show_ty(&count.ty);
-            self.error(count.span.start, format!("cannot iterate over {shown}: use a count, a slice, or a pointer to a fixed-size array"));
-            count = hir::Expr::error(count.span);
-        }
-        let count = self.defaulted(count, Taken::Bits32);
+        self.opens(FrameKind::Loop, None);
+        self.loop_starts(Again::Count(iter));
+        let said = self.diagnostics.len();
+        let count = self.infer(iter);
+        let count = self.decided(count);
+        // (what was refused here, and not where it was declared)
+        let told = self.diagnostics.len() != said;
+        // (a literal is shown as written)
+        let written = {
+            let mut shown = Vec::new();
+            self.branches_shown(&count, &mut shown);
+            shown.pop().unwrap_or_default()
+        };
+        let float = matches!(&count.ty, Ty::Lit(set) if !set.is_int());
+        // (the empty literal has no elements to loop over, of any type)
+        let empty = matches!(&self.ast.expr(self.ungrouped(iter)).kind, ast::ExprKind::Array(elements) if elements.is_empty());
+        let count = if empty && !count.is_error() {
+            self.error(
+                count.span.start,
+                format!("cannot iterate over {written}: use a count, a slice, or a pointer to a fixed-size array"),
+            );
+            hir::Expr::error(count.span)
+        } else {
+            self.defaulted(count, Taken::Bits32)
+        };
         let frame = self.frames.last_mut().unwrap();
         let (count_breaks, count_continues) = (frame.broke, frame.continued);
         frame.broke = false;
+        // A sequence in memory is looped over element by element: a fixed
+        // array that lies there as the `*[N]T` it is there
+        let (count, elements) = self.sequence(count);
         let ty = count.ty();
-        if ty != TyId::ERROR {
-            match self.types().int(ty) {
-                Some((bits, _)) if bits <= 32 => {}
-                _ if self.types().is_number(ty) || self.types().is_bool(ty) => {
-                    let shown = self.show(ty);
-                    self.error(count.span.start, format!("a loop count must be an integer of at most 32 bits, not {shown}"));
-                }
-                _ if self.types().is_unit(ty) => {
-                    self.error(count.span.start, "cannot iterate over (): use a count, a slice, or a pointer to a fixed-size array");
-                }
-                _ => self.unsupported(count.span, "a loop over elements"),
-            }
+        if let Some((elem, mutable, len)) = elements {
+            let mut frame = self.frames.pop().expect("a loop to end");
+            (frame.broke, frame.continued) = (count_breaks, count_continues);
+            return self.each_loop((index, value), (count, frame), (elem, mutable, len), body, at, out);
         }
-        if let Some(index) = index {
-            if ty != TyId::ERROR {
-                let name = value.name.as_ref().map_or("_", |n| n.text.as_str());
+        // (a count of a narrow type is below no number by its width alone:
+        // the loop's variable has the range that the count's type writes)
+        let of_count = self.side(&count).map(|mut side| {
+            if side.number.is_none() {
+                side.typed = self.most_written(ty);
+            }
+            side
+        });
+        let shown_count = count.span;
+        let name = value.name.as_ref().map_or("_", |n| n.text.as_str());
+        // A count is a number, or a bool, which is none
+        let counts = !float && (self.types().is_number(ty) || ty == TyId::BOOL);
+        let mut var_ty = None;
+        // (a range that is refused is still of its elements, and what else
+        // is refused counts, as far as the loop's variables go)
+        let of_refused = if ty == TyId::ERROR { self.refused_elements(iter) } else { None };
+        if let Some((elem, mutable)) = of_refused {
+            var_ty = Some(if value.by_ref { self.program.types.pointer(mutable, elem) } else { elem });
+        } else if ty == TyId::ERROR && !told {
+            // (refused where it was declared: nothing is said of it here)
+        } else if counts || ty == TyId::ERROR {
+            if let Some(index) = index {
                 self.error(
                     index.span.start,
                     format!(
                         "a count loop has one variable: for {name} in n counts, and an index is for an element loop over an array or slice"
                     ),
                 );
+            } else if value.by_ref {
+                self.error(value.span.start, format!("a count loop has no elements to take the address of: for {name} in n counts"));
             }
-        }
-        if value.by_ref {
-            self.unsupported(value.span, "a loop variable by reference");
+            if ty != TyId::ERROR && !self.types().int(ty).is_some_and(|(bits, _)| bits <= 32) {
+                let shown = self.show(ty);
+                self.error(count.span.start, format!("a loop count must be an integer of at most 32 bits, not {shown}"));
+            }
+        } else {
+            // An array held in registers, in a variable or written out
+            // where it is looped over: its body says nothing more of it
+            if value.by_ref && self.types().is_array(ty) {
+                self.error(
+                    count.span.start,
+                    format!("for &{name} takes the address of each element: {written} is held in registers, which have no addresses"),
+                );
+            } else {
+                let hint = self
+                    .address_hint(&count, None, false)
+                    .unwrap_or_else(|| ": use a count, a slice, or a pointer to a fixed-size array".to_string());
+                self.error(count.span.start, format!("cannot iterate over {written}{hint}"));
+            }
+            var_ty = Some(TyId::ERROR);
         }
         // The variable is below the count: a constant's, or its range's
         let below = match count.known() {
             Some((Const::Int(n), _)) => u64::try_from(n).ok(),
             _ => self.types().bound(ty).map(|b| b - 1),
         };
-        let var_ty = match below {
-            Some(n) if n > 0 => self.program.types.ranged(TyId::U32, n),
+        let var_ty = match (var_ty, below) {
+            (Some(ty), _) => ty,
+            (None, Some(n)) if n > 0 => self.program.types.ranged(TyId::U32, n),
             _ => TyId::U32,
         };
         self.scopes.push(Scope::default());
@@ -2963,12 +3830,108 @@ impl<'a> Checker<'a> {
             // declared while this one counts
             None => self.locals[var.0 as usize].alone = true,
         }
+        // (an index a loop has no use for is declared all the same, as the
+        // number it would be)
+        if let Some(ast::ForName { name: Some(name), .. }) = index {
+            let local = self.new_local(&name.text, TyId::U32, self.ast.block(body).span.start);
+            self.assign(local);
+            self.bind(name, local, true);
+        }
+        let since = self.made.get();
+        self.loop_starts(Again::Body(None, body));
+        self.hints.since = since;
         let entry = self.state.clone();
+        // (the loop compares as it counts: in its body the variable is
+        // below the count, as that was where the loop started)
+        // (a count that is 0 runs no body, and says nothing: no number is
+        // below 0)
+        if let Some(count) = of_count.as_ref().filter(|count| self.most(count) != Some(0)) {
+            self.counts_below(Some(var), count, (Shown::of(value.span), Shown::of(shown_count)));
+        }
         let body = self.block(body);
-        let frame = self.frames.pop().unwrap();
+        let frame = self.loop_ends();
         self.end_scope();
-        self.state = frame.breaks.into_iter().fold(entry, |state, at_break| Self::join(state, Some(at_break)));
+        self.state = frame.breaks.into_iter().fold(entry, |state, at_break| self.join(state, Some(at_break)));
+        if var_ty == TyId::ERROR || of_refused.is_some() {
+            return;
+        }
         out.push(Stmt::For { var, count, body, breaks: frame.broke, count_breaks, count_continues });
+    }
+}
+
+impl<'a> Checker<'a> {
+    /// `for x in xs` over a sequence in memory of `elem`s: `len` of them
+    /// behind a pointer to an array. `left`: how the loop was left, or
+    /// started again, while the sequence was computed.
+    fn each_loop(
+        &mut self,
+        (index, value): (Option<&ast::ForName>, &ast::ForName),
+        (of, left): (hir::Expr, Frame),
+        (elem, mutable, len): (TyId, bool, Option<u32>),
+        body: ast::BlockId,
+        at: u32,
+        out: &mut Vec<Stmt>,
+    ) {
+        if self.types().open(elem) {
+            self.unsupported(of.span, "a type that names itself, read where it is declared");
+        }
+        let of_len = self.length_side(&of).or(len.map(|len| Side::of_number(u64::from(len))));
+        let shown_of = of.span;
+        // (a range that has a start is walked from its start to its end,
+        // by the size of an element)
+        if matches!(of.kind, hir::ExprKind::Range { start: Some(_), .. }) && self.types().size(elem) == 0 {
+            self.unsupported(of.span, "a loop over a range that has a start, of elements of no size");
+        }
+        self.opens(FrameKind::Loop, None);
+        // The element by value, or its address, as writable as the sequence
+        let var_ty = if value.by_ref { self.program.types.pointer(mutable, elem) } else { elem };
+        // The index is below the length of a `*[N]T`
+        let index_ty = match len {
+            Some(n) if n > 0 => self.program.types.ranged(TyId::U32, n as u64),
+            _ => TyId::U32,
+        };
+        self.scopes.push(Scope::default());
+        let body_at = self.ast.block(body).span.start;
+        // (an element that is `_` is not loaded, and has no variable)
+        let var = value.name.as_ref().map(|name| self.new_local(&name.text, var_ty, body_at));
+        let counter = index.map(|index| self.new_local(index.name.as_ref().map_or("_", |n| n.text.as_str()), index_ty, body_at));
+        for (local, name) in [(counter, index.and_then(|index| index.name.as_ref())), (var, value.name.as_ref())] {
+            let Some(local) = local else { continue };
+            self.assign(local);
+            if let Some(name) = name {
+                self.cx.loop_vars.push((local, name.span.start));
+                self.bind(name, local, true);
+            }
+        }
+        // The variable holds a copy of its element
+        if let (Some(var), Some(name), false) = (var, &value.name, value.by_ref) {
+            if self.types().is_array(elem) || self.types().fields(elem).is_some() {
+                let address = self.program.types.pointer(mutable, elem);
+                let with_index = index.and_then(|index| index.name.as_ref()).map_or(String::new(), |index| format!("{}, ", index.text));
+                let with_index = if index.is_some() && with_index.is_empty() { "_, ".to_string() } else { with_index };
+                self.copies.insert(
+                    var,
+                    Copied { of: "the element".to_string(), address, write: format!("loop with for {with_index}&{}", name.text) },
+                );
+            }
+        }
+        let since = self.made.get();
+        self.loop_starts(Again::Body(None, body));
+        self.hints.since = since;
+        let entry = self.state.clone();
+        // (the loop compares as it counts: in its body the index is below
+        // the length the sequence had where the loop started)
+        // (of a sequence of no elements nothing is said, as of a count of 0)
+        if let Some(len) = of_len.as_ref().filter(|len| self.most(len) != Some(0)) {
+            let shown = Shown::of(index.map_or(value.span, |index| index.span));
+            self.counts_below(counter, len, (shown, Shown { span: shown_of, len: true }));
+        }
+        let body = self.block(body);
+        let frame = self.loop_ends();
+        self.end_scope();
+        self.state = left.breaks.into_iter().chain(frame.breaks).fold(entry, |state, at_break| self.join(state, Some(at_break)));
+        let (address, breaks, of_breaks, of_continues) = (value.by_ref, frame.broke, left.broke, left.continued);
+        out.push(Stmt::Each { var, index: counter, of, of_breaks, of_continues, elem, address, body, breaks, at, body_at });
     }
 }
 

@@ -3270,6 +3270,18 @@ popcnt requires an integer of at most 64 bits, got u128
 ctz requires an integer type, got f64
 ```
 
+A count of a 64-bit value that goes to 64 bits stays in its register, also through `abs`, which leaves an unsigned number as it is.
+
+```ents
+export func leading(x: u64) -> u64 => abs(clz(x))
+export func shifted(x: u64) -> u64 => x << abs(ctz(x))
+```
+
+```ents same-wasm
+export func leading(x: u64) -> u64 => clz(x)
+export func shifted(x: u64) -> u64 => x << ctz(x)
+```
+
 `min` and `max` return one of their operands, so the result is in a range when every operand is, a constant's being its value plus one.
 
 ```ents

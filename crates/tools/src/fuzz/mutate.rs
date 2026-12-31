@@ -22,7 +22,7 @@ pub fn cases() -> Vec<String> {
         if source.len() > 1500 || !seen.insert(source.clone()) {
             continue;
         }
-        let compiled = compile(source, Options { tests: true });
+        let compiled = compile(source, Options { tests: true, ..Options::default() });
         if compiled.unsupported().next().is_none() {
             out.push(source.clone());
         }

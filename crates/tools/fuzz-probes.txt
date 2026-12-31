@@ -1237,7 +1237,7 @@ func e7() -> u64 {
 func f5() {
   0b100 * (-2147483649 * 1:i32)
 }
---- p-nan-payload
+--- p-nan-payload on purpose: a NaN that the compiler computes is the canonical one (#938)
 func f10() -> i16 {
   if 1.0 > max((-11:i64) asbits f64, 1.0) { }
   return 1
@@ -1290,11 +1290,11 @@ func f(a: i8, b: i8) -> i32 => ((a * b) as i8) as i32
 func f(a: u8, b: u8) -> u8 => ((a + b) to u8) / 2
 --- p-same-cast-ranged
 func f(a: u8, b: u8) -> u8 => ((a + b) as u8#200) / 2
---- p-nan-min
+--- p-nan-min on purpose: a NaN that the compiler computes is the canonical one (#938)
 func f() -> f64 => min(1.0, (-11:i64) asbits f64)
---- p-nan-both
+--- p-nan-both on purpose: a NaN that the compiler computes is the canonical one (#938)
 func f() -> f64 => max((-11:i64) asbits f64, (-12:i64) asbits f64)
---- p-nan-f32
+--- p-nan-f32 on purpose: a NaN that the compiler computes is the canonical one (#938)
 func f() -> f32 => max((-11:i32) asbits f32, 1.0)
 --- p-within-const-1
 func f() -> u8 => (300.5:f64) within u8
@@ -6081,3 +6081,1607 @@ func f(v: i64) -> i64 {
   g9 >>>= g12.len as i64
   return v << [3:u8, 4][1] + v >> (7:i32, 1).0
 }
+--- bulk-big-1
+func f(d: [*]mut u8) { d[..60000] = [1; 60000] }
+--- bulk-big-2
+func f(d: [*]mut u8, p: *[60000]u8) { d[..60000] = p.* }
+--- bulk-big-3
+func f(d: *mut [3][60000]u8) { d[..] = [0; 60000] }
+--- bulk-big-4
+func f(d: *mut [3][60000]u8) { d[..] = [1; 60000] }
+--- bulk-big-5
+func f(d: *mut [3][60000]u8, p: *[60000]u8) { d[..] = p.* }
+--- bulk-big-6
+type S = (a: u32, b: [60000]u8)
+func f(d: *mut [3]S, p: *S) { d[1].b[..] = p.b }
+--- bulk-big-7
+type S = (a: u32, b: [60000]u8)
+func f(d: *mut [3]S, p: *S) { d[1].b[1..] = p.b }
+--- bulk-big-8
+type S = (a: u32, b: [60000]u8)
+func f(d: *mut [3]S, p: *S) { d[1..] = p.* }
+--- bulk-big-9
+func f(d: [*]mut u8) { d[..60000] = &[1; 60000] }
+--- bulk-big-10
+func f(d: [*]mut u8, x: u8) { d[..60000] = &[x; 60000] }
+--- bulk-big-11
+func f(d: [*]mut u8, x: u8) { d[..40000] = [x; 40000]  d[..9990] = [x; 9990] }
+--- bulk-big-12
+func f(d: [*]mut u8, x: u8) { d[..40000] = [x; 40000]  d[..9999] = [x; 9999] }
+--- bulk-big-13
+func f(d: *mut [60000]u8, x: u8) { d[..] = [0; 60000] }
+--- bulk-big-14
+func f(d: *mut [60000]u8, x: u8) { d.*[..] = [0; 60000] }
+--- bulk-big-15
+func g() -> *mut [60000]u8 { loop { } }
+func f(x: u32) { let d = g() d[x..x + 4] = 1  d[..x] = d.ptr[..x] }
+--- bulk-big-16
+func f(d: *mut [3][100]u8, p: *[3][100]u8, n: u32) { d[..n] = p[0]  d[..n] = p[..n] d[..] = p.* }
+--- bulk-big-17
+func f(d: *mut [3][5]u8, p: *[3][5]u8, n: u32) { d[..n] = p[0]  d[..n] = p[..n] d[..] = p.* d[0..2] = [p[0], p[1]] d[..n] = p.* }
+--- bulk-big-18
+func f(d: *mut [3][8]u8, p: *[3][8]u8, n: u32) { d[..n] = p[0]  d[..n] = p[..n] d[..] = p.* d[0..2] = [p[0], p[1]] d[..n] = p.* }
+--- bulk-zst
+func f(d: *mut [3][0]u8, p: *[3][0]u8, n: u32) { d[..] = p[0] }
+--- bulk-zst-2
+func f(d: *mut [3][0]u8, p: *[3][0]u8, n: u32) { d[..] = p }
+--- bulk-zst-3
+func f(d: *mut [3][0]u8, p: *[3][0]u8, n: u32) { d[..n] = [] }
+--- bulk-zst-4
+func f(d: *mut [0]u8, p: *[0]u8, n: u32) { d[..] = p d[..] = 0 d[..n] = 0 d[..] = p.* d[..0] = [] }
+--- bulk-one-struct
+type W = (v: u8)
+func f(d: *mut [3]W, p: *[3]W, n: u32, w: W) { d[..n] = w  d[..n] = (v: 1) d[..n] = (v: n as u8) d[..] = p d[..] = [w, w, w] }
+--- bulk-one-struct-2
+type W = (v: u32)
+func f(d: *mut [3]W, p: *[3]W, n: u32, w: W) { d[..n] = w  d[..n] = (v: 1) d[..n] = (v: n) d[..] = p d[..] = [w, w, w] d[..] = (v: 0) d[..] = (v: 0xffffffff) }
+--- bulk-term
+func f(d: [*]mut u8, z: *[!]u8, n: u32) { d[..n] = z[..n] }
+--- bulk-term-2
+func f(d: [*]mut u8, z: *[!]u8, n: u32) { d[..n] = z }
+--- bulk-bool
+func f(d: *mut [4]bool, s: []bool, n: u32, c: bool) { d[..] = c d[..n] = s d[..n] = n < 3 d[..2] = [true, c] }
+--- bulk-float
+func f(d: *mut [4]f32, s: []f32, n: u32, c: f32) { d[..] = c d[..n] = s d[..n] = 1 d[..2] = [1, 2] d[..2] = [c, 2] d[..] = 0 d[..] = c + 1 }
+--- bulk-wide-float
+func f(d: *mut [4]f64, s: []f32, n: u32, c: f32) { d[..] = c d[..2] = [1, c] d[..n] = s[0] }
+--- bulk-widen
+func f(d: *mut [4]u64, n: u32, c: u8) { d[..] = n d[..2] = [n, c] d[..n] = c }
+--- bulk-widen-2
+func f(d: *mut [4]i16, n: u32, c: u8, e: i8) { d[..] = c d[..2] = [e, c] d[..n] = e }
+--- bulk-method
+func f(d: []mut u8, n: u32) { d[..n.min(4)] = 0 d[..min(n, d.len)] = 0 d[min(n, d.len)..] = 0 }
+--- bulk-nested-range
+func f(d: []mut u8, n: u32) { d[..][..] = 0 d[..][..n] = 0 (d[..])[..n] = 0 }
+--- bulk-in-tuple
+func f(t: (d: []mut u8, n: u32), u: (*mut [4]u8, u32)) { t.d[..t.n] = 0 u.0[..u.1] = 0 t.d[..] = u.0 }
+--- bulk-through
+type H = (d: []mut u8, p: *mut [4]u8, m: [*]mut u16, n: u32)
+func f(h: *H) { h.d[..h.n] = 0 h.p[..h.n] = 1 h.m[..h.n] = 0 h.d[..] = h.p h.m[..h.n] = 7 }
+--- bulk-captured
+func f(d: []mut u8, n: u32) {
+  func g(k: u32) { d[..k] = 0  n = 2  d[n..k] = 1 }
+  g(3)
+  d[..n] = 0
+}
+--- bulk-deferred
+func f(d: []mut u8, n: u32) {
+  defer d[..n] = 0
+}
+--- bulk-deferred-2
+func f(d: []mut u8, n: u32) {
+  func g() { d[..n] = 0 }
+  defer g()
+  return when n == 3
+  n = 4
+}
+--- bulk-inline
+inline func wipe(d: []mut u8, n: u32) { d[..n] = 0 }
+inline func fill(d: [*]mut u32, n: u32, v: u32) { d[..n] = v * 3 }
+func f(d: []mut u8, w: [*]mut u32, n: u32) { wipe(d, n)  wipe(d, n + 1)  fill(w, n, 2) fill(w, n, n) fill(w, 4, n) fill(w, 0, n) }
+--- bulk-after-return
+func f(d: []mut u8, n: u32) { return
+  d[..n] = 0 }
+--- bulk-let-block
+func f(d: []mut u8, n: u32) -> u32 { let x = if n == 2 { d[..n] = 0
+   1 } else { 2 }
+   return x }
+--- bulk-loop
+func f(d: [*]mut u32, n: u32) { loop { d[..n] = 0  break when n == 4  n += 1 } }
+--- bulk-const-fold
+def size = 4
+func f(d: *mut [8]u8, n: u32) { d[size..size * 2] = 0 d[size..] = 1 d[..size] = [1, 2, 3, 4] d[..size] = d[size..] d[size - 4..n] = 0 }
+--- bulk-signed
+func f(d: *mut [8]u8, n: i32, m: u8, l: i8) { d[..n as u32] = 0 d[..m] = 0 d[m..m + 4] = 0 }
+--- bulk-signed-2
+func f(d: *mut [8]u8, n: i32) { d[..n] = 0 }
+--- bulk-wide-bound
+func f(d: *mut [8]u8, n: u64) { d[..n] = 0 }
+--- bulk-float-bound
+func f(d: *mut [8]u8, n: f32) { d[..n] = 0 }
+--- bulk-said-codepoint-index
+func f(s: []u8) -> u8 { return s['a'] }
+--- bulk-said-codepoint-index-2
+data d = "abc"
+func f() -> u8 { return d['a'] }
+--- bulk-said-codepoint-index-3
+func f(x: (u8, u8)) -> *u8 { return &x[0]['a'] }
+--- bulk-said-cells
+data cells: *mut [2]*[4]u8 = mut ["abcd", "efgh"]
+func f() { cells[..] = 'a' }
+--- bulk-said-negative
+data cells: *mut [2]*[4]u8 = mut ["abcd", "efgh"]
+func f() { cells[..] = -5 }
+--- bulk-said-negative-2
+data cells: *mut [2]*[4]u8 = mut ["abcd", "efgh"]
+func f() { cells[..] = 1 + 1 }
+--- bulk-said-negative-3
+data cells: *mut [2]*[4]u8 = mut ["abcd", "efgh"]
+def five = 5
+func f() { cells[..] = five }
+--- bulk-said-rows-text
+type R = (rows: *mut [2][3]i32, n: u32)
+func f(r: *R, i: u32) { r.rows[..] = 0 }
+--- bulk-said-rows-text-2
+data g = mut [[[1:i32, 2], [3, 4]], [[5, 6], [7, 8]]]
+func f() { for i in 2 { g[i][..] = 0 } }
+--- bulk-said-rows-text-3
+func h(p: *mut [2][3]i32) -> *mut [2][3]i32 { return p }
+func f(p: *mut [2][3]i32) { h(p)[..] = 0 }
+--- bulk-said-hint
+func f(d: [*]mut u32, s: []u32, n: u32) -> u32 {
+  assert n <= s.len
+  d[..n] = 0
+  return s[n]
+}
+--- bulk-said-hint-2
+func f(d: *mut [8]u32, n: u32) -> u32 {
+  d[..n] = 0
+  n += 1
+  return d[n]
+}
+--- bulk-said-hint-3
+func f(d: *mut [8]u32, w: [*]mut u32, n: u32) -> u32 {
+  w[..n] = 0
+  n += 1
+  return d[n]
+}
+--- bulk-said-hint-4
+func f(d: *mut [1073741823]u32, w: [*]mut u32, n: u32) -> u32 {
+  w[..n] = 0
+  return d[n]
+}
+--- bulk-said-hint-5
+func f(d: *mut [1073741824]u8, w: [*]mut u32, n: u32) -> u8 {
+  w[..n] = 0
+  return d[n]
+}
+--- bulk-said-hint-6
+func f(d: *mut [1073741824]u8, w: [*]mut u32, n: u32) -> u8 {
+  w[..n] = 0
+  n += 1
+  return d[n]
+}
+--- bulk-said-hint-7
+func f(d: *mut [1073741824]u8, w: [*]mut u32, n: u32) -> u8 {
+  if n > 3 { w[..n] = 0 }
+  return d[n]
+}
+--- bulk-said-hint-8
+func f(d: *mut [1073741824]u8, w: [*]mut u32, n: u32) -> []u8 {
+  w[..n] = 0
+  n = 5
+  let z = d[..n]
+  return z
+}
+--- bulk-said-hint-9
+func f(d: *mut [1073741824]u8, w: [*]mut u32, n: u32) {
+  w[..n] = 0
+  let z: u32#1073741824 = n
+}
+--- bulk-said-hint-10
+func f(d: *mut [1073741824]u8, w: [*]mut u32, n: u32) {
+  assert n < 1073741824
+  let z: u32#1073741824 = n
+}
+--- bulk-said-hint-11
+func f(d: *mut [1073741824]u8, w: [*]mut u32, n: u32) -> u8 {
+  w[..n] = 0
+  for i in 3 { let x = d[n]  n += 1 }
+  return 0
+}
+--- bulk-literal-a
+data buf = mut [0:u8; 8]
+func f(n: u32) { buf[0..2] = &[n, 1] }
+--- bulk-literal-b
+data buf = mut [0:u8; 8]
+func f(n: u32) { buf[0..2] = &[n, n] }
+--- bulk-literal-c
+data w = mut [0:u32; 8]
+func f(h: u16) { w[0..2] = &[h, 1] }
+--- bulk-literal-d
+data w = mut [0:u32; 8]
+func f(h: u16) { w[0..2] = &[h, h] }
+--- bulk-literal-e
+data w = mut [0:u32; 8]
+func f(h: u16) { w[0..2] = &[1:u16, 2] }
+--- bulk-literal-g
+data w = mut [0:u32; 8]
+func f(h: u16) { w[0..2] = &[1:u16, 2:u16] }
+--- bulk-literal-h
+data w = mut [0:u32; 8]
+func f(h: u16) { w[0..2] = [h, 1] }
+--- bulk-literal-i
+data w = mut [0:u32; 8]
+func f(h: u16) { let x: *[2]u32 = &[h, 1] }
+--- bulk-literal-j
+data w = mut [0:u32; 8]
+func f(h: u16) { let x: *[2]u32 = &[h, h] }
+--- bulk-literal-k
+data w = mut [0:u32; 8]
+func f(h: u32) { w[0..2] = &[h, 1]  let a = &[h, 2]  let b = &[1, 2]  w[0..2] = &[h, h]  let e = &[h, 2] w[0..2] = &[h + 1, 3] }
+--- bulk-literal-l
+type P = (a: u8, b: u32)
+data w = mut [P(1, 2), P(3, 4)]
+func f(h: u16) { w[..] = &[(1, 2), (h as u8, 3)] }
+--- bulk-literal-m
+type P = (a: u8, b: u32)
+data w = mut [P(1, 2), P(3, 4)]
+func f(h: u16) { w[..] = &[(1, h), (h as u8, 3)] }
+--- bulk-literal-n
+type P = (a: u8, b: u32)
+data w = mut [P(1, 2), P(3, 4)]
+func f(h: u16) { w[..] = &[P(1, 2), (h as u8, 3)] }
+--- bulk-literal-o
+type P = (a: u8, b: u32)
+data w = mut [P(1, 2), P(3, 4)]
+func f(h: u16) { w[..] = &[(h as u8, h as u32), (h as u8, h as u32)]  let a = &[h, h] }
+--- bulk-literal-p
+data w = mut [0:u32; 8]
+func f(h: u32) { w[0..2] = &[h; 2]  let a = &[h, 2]  let b = &[1, 2]  w[0..2] = &[h, h]  let e = &[h, 2] w[0..2] = &[3:u32; 2] }
+--- bulk-literal-q
+data w = mut [0:u32; 8]
+func f(h: u32) { w[0..2] = &[3:u32, 4]  let a = &[h, 2]  let b = &[1, 2]  w[0..2] = &[3:u32, 5:u32]  let e = &[h, 2]  w[0..2] = &[3, 6] }
+--- bulk-low-bits
+data hs = mut [1:u16, 2, 3]
+func one() -> u32 { return 1 }
+func f(n: u32) { hs[..n] = one() as u16 }
+--- bulk-low-bits-2
+func f(d: [*]mut u8, n: u32) { d[..n] = n as u8 }
+--- bulk-one-or-many on purpose: a literal that can be given to one element fills the range
+data names = mut ["a":[]u8, "bc", "def"]
+func f() { names[..] = &[1, 2] }
+--- bulk-length on purpose: the length of a range is what it was where the range is computed
+func f(d: [*]mut u8, q: [*]u8, a: u32) {
+  d[a..a + 2] = (if a == 1 { a = 4
+    q } else { q })[..2]
+}
+--- set-1
+global g: [4]u8 = [4:u8, 1, 1, 1:i32]
+--- set-2
+func f() -> u32 {
+  let g: [4]u8 = [4:u8, 1, 1, 1:i32]
+  let h: [4]u8 = [4:u8, 1, 1:i32, 1]
+  let h2: [4]u8 = [4:u8, 1:u8, 1:i32, 1]
+  let h3: [4]u8 = [1, 4:u8, 1:u8, 1:i32]
+  let h4: [2]u8 = [4:u8, 1:i32]
+  let h5: [2]u8 = [1:i32, 4:u8]
+  let h6: [3]u8 = [1:i32, 4:u8, 7]
+  return 0
+}
+--- set-3
+func f(a: u8, b: i32, c: u16) -> u32 {
+  let g: [4]u8 = [a, 1, 1, b]
+  let h: [4]u8 = [b, a, 1, 1]
+  let h2: [3]u8 = [a, a, b]
+  let h3: [3]u8 = [a, 1, c]
+  let h4: [3]u8 = [a, c, 1]
+  let h5: [3]u8 = [1, a, c]
+  let h6: [2](u8, u8) = [(a, 1), (b, 1)]
+  let h7: [2](u8, u8) = [(a, 1), (1, b)]
+  return 0
+}
+--- set-4
+func t(a: [3]u8) -> u8 => a[0]
+func f(a: u8, b: i32, c: u16) -> u8 => t([a, 1, c])
+--- set-5
+func f(a: u8, b: i32, c: u16) -> u32 {
+  let g: *[4]u8 = &[4:u8, 1, 1, 1:i32]
+  return 0
+}
+--- set-6
+data g: *[4]u8 = [4:u8, 1, 1, 1:i32]
+--- set-7
+func f(a: u8, b: i32, c: u16) -> u32 {
+  let g: *[2]u8 = &[1, b]
+  let g: *[2]u8 = &[b, 1]
+  let g: *[2]u8 = &[a, b]
+  let g: *[2]u8 = &[4:u8, 1:i32]
+  let g: *[2]u8 = &[1:i32, 4:u8]
+  let g: *[2]u8 = &[1:i32, 4:i32]
+  let g: *[2]u8 = &[1, 4:i32]
+  let g: *[2]u8 = &[4:u8, 1, c]
+  let g: *[2]u8 = &[4:u8, 1, 1:u16]
+  let g: *[3]u8 = &[4:u8, 1, 1:u16]
+  let g: *[3]u8 = &[4:u8, 1, 1:i32]
+  let g: *[3]u8 = &[4:u8, 1, b]
+  let g: *[2](u8, u8) = &[(a, 1), (b, 1)]
+  let g: []u8 = &[4:u8, 1, 1:i32]
+  let g: []u8 = &[4:u8, 1, b]
+  let g: []u8 = &[4:u8, b]
+  return 0
+}
+--- set-8
+data g: *[2]u8 = [4:u8, 1:i32]
+--- set-9
+data g: *[2]u8 = [1, 1:i32]
+--- set-10
+data g: *[2]u8 = [1:i32, 1]
+--- set-11
+data g: *[2]u8 = [1:i32, 1:i32]
+--- set-12
+data g: *[3]u8 = [4:u8, 1, 1:i32]
+--- set-13
+data g: *[3]u8 = [4:u8, 4:u8, 1:i32]
+--- set-14
+data g: []u8 = [4:u8, 1, 1:i32]
+--- set-15
+data g: *[2]u8 = [4:u8, 300]
+--- set-16
+func f(a: u8, b: i32, c: bool) -> u32 {
+  let x: u8 = if c { a } else { b }
+  let x: u8 = if c { a } elif b > 1 { 1 } else { b }
+  let x: u8 = if c { 1 } elif b > 1 { a } else { b }
+  let x: u8 = if c { b } elif b > 1 { a } else { 1 }
+  let x: u8 = if c { 4:u8 } elif b > 1 { 1 } else { 1:i32 }
+  let x: (u8, u8) = if c { (a, 1) } else { (b, 1) }
+  let x: (u8, u8) = if c { (a, 1) } else { (1, b) }
+  let x: (u8, u8) = if c { (a, a) } elif b > 1 { (b, a) } else { (1, b) }
+  let x: [2]u8 = if c { [a, 1] } else { [b, 1] }
+  let x: [2]u8 = if c { [a, a] } else { [a, b] }
+  return 0
+}
+--- set-17
+func f(j: u32, c: u32, a: u32#4, k: u32#5000) -> u32 {
+  let v: (u16, u32) = if c == 1 { (a, 1) } elif c == 2 { (a, a) } else { (j, 1) }
+  let v: u16 = if c == 1 { a } else { j }
+  let v: u16 = if c == 1 { a } elif c == 2 { k } else { j }
+  let v: u16 = if c == 1 { a } elif c == 2 { 5 } else { j }
+  let v: u16 = if c == 1 { a } elif c == 2 { k } else { 5 }
+  let v: [2]u16 = [a, j]
+  let v: [3]u16 = [a, 5, j]
+  let v: [3]u16 = [a, k, j]
+  let v: (u8, u32) = if c == 1 { (a, 1) } elif c == 2 { (k, a) } else { (3, 1) }
+  let v: (u16, u32) = if c == 1 { (5, 1) } elif c == 2 { (a, a) } else { (j, 1) }
+  return 0
+}
+--- set-18
+func a(x: u32) -> u32 {
+  let a = 2:u32 % 7
+  a = 9
+  let a2: bool = a
+  return 0
+}
+--- set-19
+func a(x: u32) -> u32 {
+  let d = [1:u32, 1:u32]
+  d[0] = 9
+  let d2: bool = d[0]
+  let d3: bool = d
+  return 0
+}
+--- set-20
+func a(x: u32) -> u32 {
+  let d = [1:u32, 1:u32]
+  let d2: bool = d[0]
+  let d3: bool = d
+  return 0
+}
+--- set-21
+func a(x: u32) -> u32 {
+  let d = [x % 3, 1]
+  d[0] = 9
+  let d3: bool = d
+  return 0
+}
+--- set-22
+func a(x: u32) -> u32 {
+  let d = (x % 3, 1:u32 % 3)
+  let d2: bool = d.0
+  let d3: bool = d.1
+  let d4: bool = d
+  d.0 = 9
+  d.1 = 9
+  let d3: bool = d
+  return 0
+}
+--- set-23
+func a(x: u32) -> u32 {
+  let a: bool = [1:u32, 5:u32][1]
+  let b: bool = [1:u32, 5:u32]
+  let c: bool = [7:u32; 3]
+  let d: bool = [(1:u32, 2), (3:u32, 4)]
+  let e: bool = [[1:u32, 2], [3, 4]]
+  let f: bool = [[1:u32, 2:u32], [3:u32, 4:u32]]
+  let g: bool = [1:u32, 2, x]
+  let h: bool = [1:u32, 2, x % 3]
+  let i: bool = [-1:i32, 2:i32]
+  let j: bool = [true, false]
+  let k: bool = [1:u8, 255:u8]
+  let l: bool = [1:u8, 2:u16]
+  let m: bool = [1.5:f32, 2:f32]
+  return 0
+}
+--- set-24
+type Len = u32
+type B = u32#12
+func a(x: u32, y: Len, z: B) -> u32 {
+  let a: bool = [1:Len, 5:Len][1]
+  let b: bool = [y, 5:u32]
+  let c: bool = [z, z]
+  let d: bool = [z, 40]
+  let e: bool = [3:B, 4:B]
+  return 0
+}
+--- set-25
+func a(x: u32) -> u32 {
+  let a: bool = &[1:u32, 5:u32]
+  let b: bool = &[1:u32, 5]
+  let c: bool = &[7:u32; 3]
+  let d: bool = &[1:u32 % 3, 5]
+  let e: bool = &(1:u32 % 3, 5)
+  let f: bool = &[x % 3, 5]
+  return 0
+}
+--- set-26
+data a = [1:u32, 5:u32]
+data b = [1:u32 % 3, 5]
+data c = mut [1:u32 % 3, 5]
+data d = mut (1:u32 % 3, 5)
+data e = [7:u32 % 9; 3]
+global g = 5:u32 % 9
+global h = [5:u32 % 9, 1]
+def D = 5:u32 % 9
+func f() -> u32 {
+  let x: bool = a
+  let x: bool = b
+  let x: bool = c
+  let x: bool = d
+  let x: bool = e
+  let x: bool = g
+  let x: bool = h
+  let x: bool = D
+  return 0
+}
+--- set-27
+func a(x: u32) -> u32 {
+  let a: bool = (200:u32).max(3)
+  let b: bool = (200:u32).max(3:u32)
+  let c: bool = (200:u32).min(3:u32)
+  let d: bool = x.min(3:u32).max(5)
+  let e: bool = if x == 1 { 1:u32 } else { 2:u32 }
+  let f: bool = if x == 1 { 1:u32 } else { 2 }
+  let g: bool = if x == 1 { 1:u32 } else { x % 3 }
+  let h: bool = if x == 1 { (1:u32, 2:u32) } else { (3:u32, 4:u32) }
+  let i: bool = if x == 1 { [1:u32, 2:u32] } else { [3:u32, 4:u32] }
+  return 0
+}
+--- set-28
+func a(x: u32) -> u32 {
+  let a: bool = (2:u32 % 7) as u64
+  let b: bool = (2:u32 % 7) to u8
+  let c: bool = (2:u32 % 7) to i32
+  let d: bool = x % 7 to u8
+  let e: bool = (x % 7) to u8
+  let f: bool = (x % 7) as u64
+  return 0
+}
+--- set-29
+type Len = u32
+type B = u32#12
+func a(x: u32, y: Len, z: B) -> u32 {
+  let a: bool = [1:Len, 5:Len][1]
+  let b: bool = [y, 5:u32]
+  let c: bool = [z, z]
+  let d: bool = [z, 40]
+  let e: bool = [3:B, 4:B]
+  let f: bool = [3:B; 4]
+  let g: bool = [3:Len; 4]
+  let h: bool = [y; 4]
+  let i: bool = (if x == 1 { 3:Len } else { 5:Len })
+  let j: bool = (if x == 1 { z } else { z })
+  let k: bool = (if x == 1 { z } else { 5 })
+  let l: bool = z
+  let m: bool = y
+  let n: bool = (z, y)
+  let o: bool = z.min(z)
+  let p: bool = y.min(y)
+  let q: bool = z.max(z)
+  let r: bool = y + 1
+  let s: bool = z + 1
+  let t: bool = 3:Len % 2
+  let u: bool = 3:B % 2
+  let v: bool = [z; 3]
+  let w: bool = [z, 3:B]
+  return 0
+}
+--- set-30
+type Len = u32
+type B = u32#12
+func a(x: u32, y: Len, z: B) -> u32 {
+  let a = z
+  let b = [z, z]
+  let c = 3:B
+  let d = 3:Len
+  let e = [3:Len, 4:Len]
+  let v: bool = a
+  let v: bool = b
+  let v: bool = b[0]
+  let v: bool = c
+  let v: bool = d
+  let v: bool = e
+  let v: bool = e[1]
+  return 0
+}
+--- set-31
+func a(x: u32) -> u32 {
+  let d = [1:u32, 1:u32]
+  let d2: bool = d[0]
+  let d3: bool = d
+  return 0
+}
+--- set-32
+func a(x: u32) -> u32 {
+  let d = (x % 3, 1:u32 % 3)
+  let d2: bool = d.0
+  let d3: bool = d.1
+  let d4: bool = d
+  d.0 = 9
+  let d4: bool = d
+  d.1 = 9
+  let d4: bool = d
+  return 0
+}
+--- set-33
+func a(x: u32) -> u32 {
+  let d = (x % 3, 1:u32 % 3)
+  let e = d
+  let f: (u32#3, u32#2) = e
+  let g: (u32#2, u32#2) = e
+  let h: bool = e
+  let i = (e, 1:u8)
+  let h: bool = i
+  let h: bool = i.0
+  return 0
+}
+--- set-34
+func a(x: (a: u32, b: u32)) -> u32 {
+  return 0 when x.a >= 12
+  let h: bool = x
+  let h: bool = x.a
+  let y = x
+  let h: bool = y
+  return 0
+}
+--- set-35
+type P = (a: u32, b: u32)
+func a(x: u32) -> u32 {
+  let d = P(x % 3, 5)
+  let h: bool = d
+  let h: bool = d.a
+  let e: P = (x % 3, 5)
+  let h: bool = e
+  let h: bool = e.a
+  let f = (a: x % 3, b: 5:u32)
+  let h: bool = f
+  return 0
+}
+--- set-36
+func a(d: (u32#3, u32), e: [2]u32#4) -> u32 {
+  let h: bool = d
+  let h: bool = e
+  d.0 = 2
+  let h: bool = d
+  return 0
+}
+--- set-37
+global g = (5:u32 % 9, 3:u32)
+func a() -> u32 {
+  let h: bool = g
+  let h: bool = g.0
+  return 0
+}
+--- set-38
+func c() -> (u32, u32) => (1:u32, 2)
+func a() -> u32 {
+  let h: bool = c()
+  let d = c()
+  let h: bool = d
+  return 0
+}
+--- set-39
+func a(x: u32) -> u32 {
+  let d = (x % 3, 1:u32 % 3)
+  for i in 3 {
+    let h: bool = d
+    d.0 += 1
+  }
+  let h: bool = d
+  return 0
+}
+--- set-40
+type P = (a: u32, b: u32)
+data buf = mut [1:u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+func take(p: (u32#3, u32)) -> u8 => buf[p.0]
+func pair(p: [2]u32#4) -> u8 => buf[p[0]] + buf[p[1]]
+func a(x: u32) -> u8 {
+  let d = (x % 3, x)
+  let e = d
+  return take(e) + take(d)
+}
+func b(x: u32, y: u32) -> u8 {
+  let d = [x & 3, y & 1]
+  return pair(d)
+}
+func c(x: u32, y: u32) -> u8 {
+  let d = (x, y)
+  return 0 when d.0 >= 3
+  return take(d)
+}
+func e(x: u32, y: u32) -> u8 {
+  let d = ((x % 3, y), 1:u8)
+  return take(d.0)
+}
+test "a" { assert a(5) == 6 && b(7, 3) == 6 && c(2, 1) == 3 && c(3, 1) == 0 && e(4, 9) == 2 }
+--- set-41
+func take(p: (u32#3, u32)) -> u32 => p.0
+func c(x: u32, y: u32) -> u32 {
+  let d = (x, y)
+  let e = take(d)
+  return 0 when d.0 >= 3
+  d.0 += 1
+  return take(d) + e
+}
+--- set-42
+type B = u32#12
+func a(z: B, y: B) -> u32 {
+  if z < 5 { let a: bool = z }
+  if z < 12 { let a: bool = z }
+  if z < 14 { let a: bool = z }
+  z = 3
+  let a: bool = z
+  z = y
+  let b: bool = z
+  let c: bool = (z, y)
+  return 0
+}
+--- set-43
+type P = (a: u32#12, b: u32)
+type B = u32#12
+func a(p: P, q: (a: B, b: u32)) -> u32 {
+  let a: bool = p
+  let b: bool = p.a
+  let c: bool = q
+  let d: bool = q.a
+  let f = q
+  let g: bool = f
+  let h: bool = f.a
+  return 0
+}
+--- set-44
+type Len = u32
+type B = u32#12
+func a(x: u32, y: Len, z: B) -> u32 {
+  let a: bool = [z, 5]
+  let a: bool = [5, z]
+  let a: bool = [5, z, 12]
+  let a: bool = [y, 5]
+  let a: bool = [5, y]
+  let a: bool = [5:u32, y]
+  let a: bool = [5:u32, z]
+  let a: bool = [z, 5:u32]
+  let a: bool = [z, y]
+  let a: bool = [y, z]
+  let a: bool = (if x == 1 { 5 } else { z })
+  let a: bool = (if x == 1 { 5 } else { y })
+  let a: bool = (if x == 1 { 5:u32 } else { y })
+  let a: bool = (if x == 1 { 5:u32 } else { z })
+  let a: bool = (if x == 1 { 12 } else { z })
+  let a: bool = (if x == 1 { z } else { y })
+  let a: bool = (if x == 1 { y } else { x })
+  let a: bool = z.max(5)
+  let a: bool = z.max(15)
+  let a: bool = y.max(5)
+  let a: bool = z.max(y)
+  let a: bool = 5:Len
+  let a: bool = 5:Len + 1
+  let a: bool = y.max(5:Len)
+  let a: bool = [3:Len, 5]
+  let a: bool = [3:B, 5]
+  let a: bool = [3:B, 50]
+  let a: bool = -(3:i32)
+  let a: bool = [[z, 5], [z, z]]
+  let a: bool = [(z, 5), (z, 6)]
+  let a: bool = [(z, 5), (3, z)]
+  return 0
+}
+--- set-45
+type S = u8
+type T = u16#300
+func a(x: u32, y: S, z: T, b: u8, i: i8) -> u32 {
+  let a: bool = [y, z]
+  let a: bool = [z, y]
+  let a: bool = [b, z]
+  let a: bool = [z, b]
+  let a: bool = [y, b]
+  let a: bool = [b, y]
+  let a: bool = [y, 5:u16]
+  let a: bool = [y, 500:u16]
+  let a: bool = [y, 5:u32, z]
+  let a: bool = [b, i as i16]
+  let a: bool = [b % 3, z]
+  let a: bool = [b % 3, x % 1000]
+  let a: bool = (if x == 1 { b } else { z })
+  let a: bool = (if x == 1 { y } else { x })
+  let a: bool = b.max(z)
+  let a: bool = b.max(5:u32)
+  let a: bool = [y, i as i16, 3]
+  return 0
+}
+--- set-46 on purpose: a second error that follows from the first is not said
+func a(w: u16, b: u8, s: i32, x: u32, c: bool) -> u32 {
+  for i in 5 {
+    let a: bool = [w, i]
+    let a: bool = [i, w]
+    let a: bool = [b, i, w]
+    let a: bool = [i, i]
+    let a: bool = [x, i]
+    let a: bool = [i, x]
+    let a: bool = [s, i]
+    let a: bool = [i, s]
+    let a: bool = (if c { w } else { i })
+    let a: bool = (if c { i } else { w })
+    let a: bool = (if c { s } else { i })
+    let a: bool = w.max(i)
+    let a: bool = i.max(w)
+    let a: bool = w.min(i)
+    let a: bool = i.min(w)
+    let a: bool = w + i
+    let a: bool = i + w
+    let a: bool = i * b
+    let a: bool = s + i
+    let a: bool = abs(i)
+    let a: bool = abs(w)
+    let a: bool = abs(b % 3)
+    let a: bool = (i, 0:i8).0
+    let a: bool = (i, 0:i8)
+    let a: bool = [(w, 1), (i, 2)]
+    let a: bool = (if c { (w, 1) } else { (i, 2) })
+    let a: bool = [w, x % 3]
+    let a: bool = [x % 3, w]
+    let a: bool = [w, x % 300, b]
+    let a: bool = [b, x % 300]
+    let a: bool = [b, x % 300, w]
+    let a: bool = [b % 3, x % 100000]
+    let a: bool = [w, 3:u32]
+    let a: bool = [3:u32, w]
+    let a: bool = [w, 70000:u32]
+    let a: bool = (if c { w } else { 3:u32 })
+    let a: bool = w.max(3:u32)
+    let a: bool = w + 3:u32
+    let a: bool = [s, 3:u32]
+    let a: bool = [s, w]
+  }
+  return 0
+}
+--- set-47
+global g5: (lo: u16, hi: i32) = (1, 2)
+global seen: u32 = 0
+func f(n: u32) -> u16 {
+  for i in n {
+    break when i >= 4
+    g5 = if false { g5 } else { ((i, 0:i8).0, hi: 0:i32) }
+    let v: u16 = abs(i)
+    seen += v as u32
+  }
+  return g5.lo
+}
+test "a" { assert f(3) == 2 && seen == 3 }
+--- set-48
+type P1 = (lo: u16, hi: u16)
+func f(c: bool, w: u16) -> u32 {
+  for i in 4 {
+    let v: P1 = if c { P1(w, w) } else { (lo: i, hi: 1) }
+    if v.lo > 7 { return 1 }
+  }
+  let d = (lo: w % 3, hi: w)
+  let e: P1 = d
+  let k: P1 = if c { d } else { e }
+  let l: P1 = if c { d } else { (lo: 1, hi: w) }
+  return e.lo as u32 + k.lo as u32 + l.lo as u32
+}
+test "a" { assert f(true, 5) == 6 }
+--- set-49
+type P1 = (lo: u16, hi: u16)
+func f(c: bool, w: u16) -> u32 {
+  for i in 4 {
+    let v = if c { P1(w, w) } else { (lo: i, hi: 1) }
+    if v.lo > 7 { return 1 }
+  }
+  return 0
+}
+test "a" { assert f(true, 5) == 0 }
+--- set-50
+type P1 = (lo: u16, hi: u16)
+func f(c: bool, w: u16) -> u32 {
+  for i in 4 {
+    let v: P1 = if c { P1(w, w) } else { (lo: i, hi: 1) }
+    if v.lo > 7 { return 1 }
+  }
+  return 0
+}
+test "a" { assert f(true, 5) == 0 }
+--- set-51
+type P1 = (lo: u16, hi: u16)
+func f(c: bool, w: u16) -> u32 {
+  for i in 4 {
+    let v: (lo: u32, hi: u16) = if c { P1(w, w) } else { (lo: i, hi: 1) }
+    if v.lo > 7 { return 1 }
+  }
+  return 0
+}
+test "a" { assert f(true, 5) == 0 }
+--- set-52
+type P1 = (lo: u16, hi: u16)
+func f(c: bool, w: u16, x: u32) -> u32 {
+  let v: P1 = if c { P1(w, w) } else { (lo: x, hi: 1) }
+  return v.lo as u32
+}
+test "a" { assert f(true, 5, 1) == 5 }
+--- set-53
+type P1 = (lo: u16, hi: u16)
+func f(c: bool, w: u16) -> u32 {
+  for i in 4 {
+    let v: P1 = if c { (lo: i, hi: 1) } else { P1(w, w) }
+    if v.lo > 7 { return 1 }
+  }
+  return 0
+}
+test "a" { assert f(true, 5) == 0 }
+--- set-54
+type P1 = (lo: u16, hi: u16)
+func p(w: u16) -> P1 => (w, w)
+func f(c: bool, w: u16) -> u32 {
+  for i in 4 {
+    let v: P1 = if c { p(w) } else { (lo: i, hi: 1) }
+    if v.lo > 7 { return 1 }
+  }
+  return 0
+}
+test "a" { assert f(true, 5) == 0 }
+--- set-55
+func p(w: u16) -> [2]u16 => [w, w]
+func f(c: bool, w: u16) -> u32 {
+  for i in 4 {
+    let v: [2]u16 = if c { p(w) } else { [i, 1] }
+    if v[0] > 7 { return 1 }
+  }
+  return 0
+}
+test "a" { assert f(true, 5) == 0 }
+--- set-56
+type P1 = (lo: u16, hi: u16)
+func f(c: bool, w: u16) -> u32 {
+  let d = (lo: w % 3, hi: w)
+  let e: P1 = d
+  return e.lo as u32
+}
+test "a" { assert f(true, 5) == 2 }
+--- set-57
+type P1 = (lo: u16, hi: u16)
+func f(c: bool, w: u16) -> u32 {
+  let d = (lo: w % 3, hi: w)
+  let e = P1(w, w)
+  let k: P1 = if c { d } else { e }
+  let l: P1 = if c { d } else { (lo: 1, hi: w) }
+  let m = if c { d } else { e }
+  let n = if c { d } else { (lo: 1, hi: w) }
+  let o = if c { d } else { (lo: w, hi: w) }
+  return k.lo as u32 + l.lo as u32 + m.lo as u32 + n.lo as u32 + o.lo as u32
+}
+test "a" { assert f(true, 5) == 10 }
+--- set-58
+type P1 = (lo: u16, hi: u16)
+func f(c: bool, w: u16) -> u32 {
+  let d = (lo: w % 3, hi: w)
+  let e = P1(w, w)
+  let k: [2]P1 = [d, e]
+  let l: [2]P1 = [d, (lo: 1, hi: w)]
+  let m = [d, e]
+  let n = [d, (lo: 1, hi: w)]
+  let o = [e, (lo: 1, hi: 2)]
+  return k[0].lo as u32 + l[0].lo as u32 + m[0].lo as u32 + n[0].lo as u32 + o[0].lo as u32
+}
+test "a" { assert f(true, 5) == 13 }
+--- set-59
+type P1 = (lo: u16, hi: u16)
+func f(c: bool, w: u16) -> u32 {
+  for i in 4 {
+    let k: [2]P1 = [P1(w, w), (lo: i, hi: 1)]
+    if k[1].lo > 5 { return 1 }
+  }
+  return 0
+}
+test "a" { assert f(true, 5) == 0 }
+--- set-60
+type P1 = (lo: u16, hi: u16)
+func f(c: bool, w: u16) -> u32 {
+  for i in 4 {
+    let k = [P1(w, w), (lo: i, hi: 1)]
+    if k[1].lo > 5 { return 1 }
+  }
+  return 0
+}
+test "a" { assert f(true, 5) == 0 }
+--- set-61
+data d1: *[2]u8 = [4:u8, 300]
+data d2: *[2]u16 = [4:u8, 300]
+data d3: *[2]u16 = [300, 4:u8]
+data d4: *[2](u16, u8) = [(4:u8, 1), (300, 2)]
+data d5: *[2][2]u16 = [[4:u8, 1], [300, 2]]
+data d6: *[2]u16 = [4:u8, 3:u16]
+data d7: *[2]i64 = [4:u8, 3:u16]
+data d8: *[2]i64 = [4:u8, 3:i16]
+data d9: *[2]i64 = [4:u16, 3:i16]
+func f(a: u8, b: i16, c: u16) -> u32 {
+  let e1: *[2]u8 = &[a, 300]
+  let e2: *[2]u16 = &[a, 300]
+  let e3: *[2]u16 = &[300, a]
+  let e4: *[2](u16, u8) = &[(a, 1), (300, 2)]
+  let e5: *[2][2]u16 = &[[a, 1], [300, 2]]
+  let e6: *[2]u16 = &[a, 3:u16]
+  let e7: *[2]i64 = &[c, b]
+  let e8: *[2]u16 = &[4:u8, 300]
+  let e9: []u16 = &[a, 300]
+  let f1: []u8 = &[a, 300]
+  let r2: [2]u16 = [a, 300]
+  let r3: [2]u16 = [300, a]
+  let r4: [2](u16, u8) = [(a, 1), (300, 2)]
+  let r5: [2]i64 = [c, b]
+  let r6: [2]i64 = [a, b]
+  let r7: [2]u8 = [a, 300]
+  return 0
+}
+--- set-62
+type P1 = (lo: u16, hi: u16)
+func p(w: u16) -> P1 => (w, w)
+func q(w: u16) -> (u16, u16) => (w, w)
+func r(w: u32#3, x: u32) -> (u32#3, u32) => (w, x)
+func ar(w: u16) -> [2]u16 => [w, w]
+func f(c: bool, w: u16, x: u32, b: u8) -> u32 {
+  let d = (lo: w % 3, hi: w)
+  let e = P1(w, w)
+  let g = q(w)
+  for i in 4 {
+    let v: bool = (if c { P1(w, w) } else { (lo: i, hi: 1) })
+    let v: bool = (if c { (lo: i, hi: 1) } else { P1(w, w) })
+    let v: bool = (if c { q(w) } else { (i, 1) })
+    let v: bool = (if c { q(w) } else { (x % 9, 1) })
+    let v: bool = (if c { g } else { (i, 1) })
+    let v: bool = (if c { d } else { (lo: i, hi: 1) })
+    let v: bool = (if c { d } else { e })
+    let v: bool = (if c { e } else { d })
+    let v: bool = (if c { d } else { (lo: 1, hi: w) })
+    let v: bool = (if c { d } else { (lo: b, hi: w) })
+    let v: bool = (if c { ar(w) } else { [i, 1] })
+    let v: bool = (if c { [i, 1] } else { ar(w) })
+    let v: bool = (if c { r(i % 3, x) } else { (1, 2) })
+    let v: bool = (if c { r(i % 3, x) } else { (i, i) })
+    let v: bool = (if c { r(i % 3, x) } else { (5, 2) })
+    let v: bool = (if c { r(i % 3, x) } else { (x, 2) })
+    let v: bool = (if c { r(i % 3, x) } else { (w, 2) })
+    let v: bool = [d, e]
+    let v: bool = [e, d]
+    let v: bool = [d, (lo: 1, hi: w)]
+    let v: bool = [e, (lo: i, hi: w)]
+    let v: bool = [(lo: i, hi: w), e]
+    let v: bool = [q(w), (i, i)]
+    let v: bool = [ar(w), [i, i]]
+    let v: bool = [[i, i], ar(w)]
+    let v: bool = [r(i % 3, x), (i, i)]
+    let v: bool = [r(i % 3, x), (x, i)]
+  }
+  return 0
+}
+--- set-63
+def k = 5:i32
+func f(a: i32, b: u32, c: u32, i: i32) {
+  let x1 = (if c == 1 { a } elif c == 2 { b } else { 3 })
+  let x2 = (if c == 1 { k } elif c == 2 { b } else { 3 })
+  let x3 = (if c == 1 { a } elif c == 2 { b % 291 } else { 3 })
+  let x4 = (if c == 1 { a } elif c == 2 { b % 291 } else { 3 }) as u8
+  let x5 = ((if c == 1 { a } elif c == 2 { b % 291 } else { 3 }) | 7) as u8
+  let x6 = ((if c == 1 { a } elif c == 2 { b } else { 3 }) | 7)
+  let x7: u8 = (if c == 1 { a } elif c == 2 { b } else { 3 } | 7)
+  let x8 = [a, b, 3]
+  let x9: u8 = if c == 1 { a } elif c == 2 { b } else { 3 }
+  let y1 = if c == 1 { a } elif c == 2 { b } else { 3 } | 7
+  let y2 = if c == 1 { 1 } elif c == 2 { true } else { 3 }
+  let y3 = (if c == 1 { 1 } elif c == 2 { true } else { a }) | 3
+  let y4 = (if c == 1 { 1 } elif c == 2 { true } else { a })
+}
+func g(a: i32, b: u32, c: u32, p: *[2]u8, q: *u32) {
+  let z1 = (if c == 1 { 3 } elif c == 2 { b } else { a })
+  let z2 = (if c == 1 { 3 } elif c == 2 { p } else { q })
+  let z3 = (if c == 1 { 3 } elif c == 2 { p } else { a })
+  let z4 = (if c == 1 { q } elif c == 2 { p } else { 3 })
+}
+func h(a: i32, b: u32, c: u32, p: *[2]u8, q: *u32, r: [*]u8) {
+  let z1 = (if c == 1 { 3 } elif c == 2 { q } else { q })
+  let z2 = (if c == 1 { q } else { r })
+  let z3 = (if c == 1 { true } else { r })
+  let z4 = (if c == 1 { 3 } elif c == 2 { true } else { p })
+  let z5 = (if c == 1 { true } else { p })
+}
+--- set-size on purpose: a number that is known to fit is not cut
+export "f" func f() -> u8 => sizeof(u32) as u64 + 1
+--- repeat-zero-1
+func f(x: u32) -> u32 {
+  let total: u32 = 0
+  for i in 3 {
+    total += 1
+    let v = [(if x == 0 { return total } else { return total }); 0]
+  }
+  return 100 + total
+}
+export func ff(x: u32) -> u32 => f(x)
+--- repeat-zero-2
+def none = 0
+data buf = mut [0:u8; 12]
+export func f(x: u32) -> u32 {
+  let total: u32 = 0
+  while total < 5 {
+    total += 1
+    let v = &[(if x == 0 { break } else { continue }); none]
+    buf[total] = 1
+  }
+  return 100 + total
+}
+--- leaves-always
+type P = (a: u32, b: u64)
+data buf = mut [0:u8; 12]
+func nothing() {}
+func f1(x: u32) -> u32 { let v: P = (if x == 0 { return 1 } else { return 0 })  return v.a }
+func f2(x: u32) -> u32 { let v: []u8 = (if x == 0 { return 1 } else { return 0 })  return v.len }
+func f3(x: u32) -> u32 { let v: *P = (if x == 0 { return 1 } else { return 0 })  return v.a }
+func f5(x: u32) -> u32 { let v: P = ((if x == 0 { return 1 } else { return 0 }), 2)  return v.a }
+func f6(x: u32) -> u32 { let v: f64 = (if x == 0 { return 1 } else { if x == 1 { return 0 } else { return 5 } })  return 1 }
+func f7(x: u32) -> u32 { let v: f64 = (if x == 0 { unreachable } else { return 1 })  return 1 }
+func f9(x: u32) -> u32 { let v: f64 = (if x == 0 { return 1 })  return 1 }
+func f10(x: u32) -> u32 { let v: f64 = (if x == 0 { return 1 } else { nothing() })  return 1 }
+func f11(x: u32) -> u32 { let v: f64 = (if x == 0 { return 1 } else { x = 1 })  return 1 }
+func f12(x: u32) -> u32 { return 2  let v: f64 = (if x == 0 { x = 1 } else { x = 1 })  return 1 }
+func f13(x: u32) -> u32 { return 2  let v: f64 = (if x == 0 { return 1 } else { return 2 })  return 1 }
+func f14(x: u32) -> u32 { return (if x == 0 { return 1 } else { return 2 }) }
+func f15(x: u32) -> u32 => (if x == 0 { return 1 } else { return 2 })
+func f16(x: u32) -> u32 { return f15((if x == 0 { return 1 } else { return 2 })) }
+func f17(x: u32) -> u32 { buf[0] = (if x == 0 { return 1 } else { return 2 })  return 1 }
+func f18(x: u32) -> u32 { x = (if x == 0 { return 1 } else { return 2 })  return 1 }
+func f19(x: u32) -> u32 { x += (if x == 0 { return 1 } else { return 2 })  return 1 }
+func f20(x: u32) -> u32 { buf[(if x == 0 { return 1 } else { return 2 })] = 1  return 1 }
+func f21(x: u32) -> u32 { return (if x == 0 { return 1 } else { return 2 }): u32 }
+func f22(x: u32) -> u32 { return (if x == 0 { return 1 } else { return 2 }) as u32 }
+func f23(x: u32) -> u32 { return -(if x == 0 { return 1 } else { return 2 }) }
+func f24(x: u32) -> u32 { return if x == 1 { 5 } else { if x == 0 { return 1 } else { return 2 } } }
+func f25(x: u32) -> u32 { return if x == 1 { 5 } else { (if x == 0 { return 1 } else { return 2 }) } }
+func f26(x: u32) -> u32 { return if x == 1 { 5 } else { (if x == 0 { return 1 } else { return 2 }): u32 } }
+func f27(x: u32) -> u32 { buf[1..] = (if x == 0 { return 1 } else { return 2 })  return 1 }
+func f28(x: u32) -> u32 { for i in (if x == 0 { return 1 } else { return 2 }) { }  return 1 }
+func f29(x: u32) -> u32 { return 1 when (if x == 0 { return 1 } else { return 2 })  return 1 }
+func f30(x: u32) -> u32 { if (if x == 0 { return 1 } else { return 2 }) { return 1 }  return 1 }
+func f31(x: u32) -> u32 { let v: P = (a: (if x == 0 { return 1 } else { return 0 }), b: 2)  return v.a }
+func f32(x: u32) -> u32 { let (a, b): P = (if x == 0 { return 1 } else { return 0 })  return a }
+func f34(x: u32) -> u32 { return min(x, (if x == 0 { return 1 } else { return 0 })) }
+func f35() -> u32 { let v = &[nothing(); 0]  return v.len }
+func f36() -> u32 { let v = &[nothing(); 2]  return v.len }
+func f37() -> u32 { let v = &[nothing()]  return v.len }
+func f38() -> u32 { let v = &nothing()  return 1 }
+func f39() -> u32 { let v = [nothing(); 2]  return v.len }
+func f40() -> u32 { let v = &(nothing(), nothing())  return 1 }
+--- leaves-as-a-tuple on purpose: `()` is the tuple of no fields, also as the value of what always leaves
+type P = (a: u32, b: u64)
+func f4(x: u32) -> u32 { let v: [2]P = [(if x == 0 { return 1 } else { return 0 }), (1, 2)]  return v[0].a }
+func f33(x: u32) -> u32 { let (a, b) = (if x == 0 { return 1 } else { return 0 })  return a }
+--- view-errors
+type Pt = (x: i32, y: i32)
+type Flag = (on: bool, n: u8)
+type Row = (cells: [4]u8, n: u32, b: bool)
+data buf = mut [1:u8, 2, 3, 4, 5, 6, 7, 8]
+data sl: []mut u8 = mut [1, 2, 3, 4, 5, 6, 7]
+data z: *[!]u8 = "ada"
+data bl = mut [true, false]
+global g: u32 = 4
+func e1(p: *[8]u8) -> u32 => view(u32).len
+func e2(p: *[8]u8) -> u32 => view(p, p).len
+func e3(p: *[8]u8) -> u32 => p.view(u32).len
+func e4(p: *[8]u8) -> u32 => view(u32, 5).len
+func e5(p: *[8]u8, x: u32) -> u32 => view(u32, x).len
+func e6(x: u32) -> u8 => (x + 1).u8
+func e7(x: u64) -> u8 => x.u8
+func e8(x: u64) -> u32 => x.f32
+func e9(x: f32) -> u32 => x.f32
+func e10(x: bool) -> u32 => x.u8
+func e11(x: (u32, u32)) -> u32 => x.u8
+func e12(x: [4]u8) -> u32 => x.u32
+func e13() -> u32 => 5.u8
+func e14(p: *Row) -> u32 => p.n.u8
+func e15(p: *Row) -> u32 => p.cells.u32[0]
+func e16(p: *mut Row) { p.u32[0] = 1 }
+func e17(p: *mut Row) { p.cells.u32[0] = 1 }
+func e18(p: *Row) -> u32 => p.u32[3]
+func e19(p: *Row) -> u32 => p.bool[3]
+func e20() { bl.u8[0] = 1 }
+func e21() -> u32 => view(Row, buf).len
+func e23() -> u32 => view((u32, u8), buf)[1].0
+func e24() -> u32 => view([4]u8, buf)[1][0]
+func e25() -> u32 => view(u32#4, buf)[1]
+func e26() -> u32 => view(*u8, buf)[1]
+func e27() -> u32 => view(Nope, buf)[1]
+func e28() -> u32 => view((), buf).len
+func e29() -> u32 => buf.u8(3)
+func e30() -> u32 => buf.u32
+func e31() -> u32 => cstr_len()
+func e32() -> u32 => cstr_len(buf)
+func e33() -> u32 => cstr_len("abc")
+func e34() -> u32 => cstr_len(sl)
+func e35() -> u32 => cstr(g).len
+func e36() -> u32 => cstr(z)
+func e37() -> u32 => cstr(z)[0]
+func e38() -> u32 => z.cstr().len + z.cstr_len()
+func e39() -> u32 => cstr_len(z: 1)
+func e40() -> u32 => cstr_len(nope)
+func e41() -> u32 => view(u32, nope).len
+func e42() -> u32 => nope.u32.len
+func e43() -> u32 => view(nope, buf).len
+func e44() -> u32 => z.u32.len
+func e45() -> u32 => view(u32, z).len
+func e46() { buf.u32 = 5 }
+func e47() { sl.u32.len = 1 }
+func e49() { sl.u32.ptr = 1 }
+func e50() { buf.u32.len = 1 }
+func e51() { g.u8 = 1 }
+func e52() { sl.u16 += 1 }
+func e53() -> u32 => (&[1, 2]).u8[0]
+func e54() -> u32 => (&[1, 2]).u8[8]
+func e55() -> u32 => "abcd".u32[0]
+func e56() -> u32 => "abcd".u32[1]
+func e57() -> u32 => view(u32, "abcdefgh")[1]
+func e58() -> u32 => [1:u8, 2, 3, 4].u32[0]
+func e59() -> u32 => (&5:u32).u8[4]
+func e60(p: [*]Row) -> u32 => p.u8[400]
+func e61(p: [*]mut bool) { p.u8[400] = 1 }
+func e62(p: [*]mut u16) { p.u8[400] = 1 }
+func e63(s: []u8) -> u32 => s.u32[0]
+func e65(s: []u8) -> u32 { return 0 when s.len < 8  return s.u32[1] }
+func e66(s: []u8, i: u32) -> u32 { return 0 when i >= s.len  return s.u32[i] }
+func e67(s: []u8, i: u32) -> u32 { return 0 when i >= s.u32.len  return s.u32[i] }
+func e68(p: *()) -> u32 => p.u8.len
+func e69(s: []()) -> u32 => s.u8.len
+func e70(s: []*u8) -> u32 => s.u8.len
+func e71(s: []mut *u8) { s.u8[..1] = 0 }
+func e72(s: []mut u32) { s.u8[..1] = 0 }
+func e73(p: *mut [2]u32) { p.u8[..1] = 0 }
+func e74(p: *mut [2]u32) { p.u8[..9] = 0 }
+func e75(p: *mut [2]u32) { p.u8 = 0 }
+func e77(p: *[2]u32) { p.u8[3] = 0 }
+func e78(p: *Row) -> u32 => p.nope.u8
+--- view-forms
+type Pt = (x: i32, y: i32)
+type Row = (cells: [4]u8, n: u32, b: bool)
+type Big = (a: [3]u8, b: u16)
+data buf = mut [1:u8, 2, 3, 4, 5, 6, 7, 8]
+data sl: []mut u8 = mut [1, 2, 3, 4, 5, 6, 7, 8, 9]
+data z: *[!]u8 = "ada"
+data zw: *[!]u16 = [1, 2, 3]
+data zl: *[!]u64 = [1, 2]
+data rows = mut [[1:u8, 2, 3, 4], [5, 6, 7, 8]]
+data pts = mut [Pt(1, 2), Pt(3, 4)]
+global gs: []u8 = buf[..4]
+global gv: []u16 = buf.u16
+global gw: []u32 = view(u32, sl)
+global gn: u32 = sl.u32.len
+global gz: u32 = buf.u16.len
+global ga: u32 = 0
+func inc() -> u32 { ga += 1  return ga }
+func sla() -> []u8 { ga += 1  return buf[..5] }
+func g_1(p: *[8]u8) -> u32 => p.u32[1]
+func g_2(p: *mut [8]u8) { p.u32[1] = 0x01020304 }
+func g_3(p: *mut [8]u8, i: u32) { p.u16[i & 3] += 1 }
+func g_4(s: []u8) -> []u32 => s.u32
+func g_5(s: []u8) -> u32 => s.u32.len
+func g_6(s: []u8) -> u32 => (s.u32.ptr as u32)
+func g_7(s: []u32) -> []u8 => s.u8
+func g_8(s: []Pt) -> []i32 => s.i32
+func g_9(s: []Big) -> []Pt => view(Pt, s)
+func h_1(s: []u8) -> u32 { let v = s.u32  return v.len + v.len }
+func h_2(s: []u8) { gw = s.u32 }
+func h_3(s: []u8) -> (total: u32) { total = 0  for x in s.u32 { total += x } }
+func h_4(s: []u8) -> (total: u32) { total = 0  for i, x in s.u32 { total += x * i } }
+func h_5(s: []u8) -> (total: u32) { total = 0  for i in s.u32.len { total += s.u32[i] } }
+func h_6() -> []u32 => sla().u32
+func h_7() -> u32 => sla().u32.len
+func h_8() -> u32 => view(u16, sla()).len
+func h_9(s: [*]u8) -> [*]u32 => s.u32
+func i_1(s: [*]u8, i: u32) -> u32 => s.u32[i]
+func i_2(s: [*]u8, n: u32) -> []u32 => s.u32[..n]
+func i_3() -> u32 => sl.u32.len
+func i_4() -> u32 => sl[..5].u32.len
+func i_5() -> u32 => sl[1..].u16[3]
+func i_6() -> []u16 => sl[1..].u16
+func i_7() -> u32 => rows[1].u16[1]
+func i_8(i: u32) -> u32 => rows[i & 1].u16[1]
+func i_9(p: *Row) -> u32 => p.cells.u32[0]
+func j_1(p: *mut Row) { p.cells.u32[0] = 7 }
+func j_2(p: *Row) -> u32 => p.cells.u16.len
+func j_3() -> u32 => (&5:u32).u8[1]
+func j_4() -> u32 => "abcd".u32[0]
+func j_5() -> u32 => view(u32, &[1:u8, 2, 3, 4])[0]
+func j_6() -> f32 => pts.f32[1]
+func j_7() -> i32 => view((i32, i32), buf)[0].1
+func j_8() -> i32 => view((at: Pt), buf)[0].at.y
+func j_9() -> u32 => view([2]u16, buf)[1][1]
+func k_1() -> u32 => cstr_len(z)
+func k_2() -> []u8 => cstr(z)
+func k_3() -> u32 => cstr(z).len
+func k_4() -> u32 => cstr_len(zw) + cstr_len(zl)
+func k_5() -> []u64 => cstr(zl)
+func k_6(q: *[!]u8) -> (total: u32) { total = 0  for c in cstr(q) { total += c } }
+func k_7(q: *[!]u8) -> []u8 => q.cstr()
+func k_8(q: *[!]u8) -> u32 => q.cstr_len()
+func k_9() { buf.u32[..] = 0 }
+func l_1() { buf.u32[1..] = 5 }
+func l_2() { buf.u32[..] = &[1, 2] }
+func l_3() { buf[..4] = pts.u8[4..8] }
+func l_4(s: []mut u8) { s.u32[..] = 0 }
+func l_5(s: []mut u8, n: u32) { return when n > s.u32.len  s.u32[..n] = n }
+func l_6(s: []u8) -> u32 => s.view_it()
+func view_it(s: []u8) -> u32 => s.u32.len
+func l_7() -> u32 => buf[2..6].u16.len
+func l_8(p: *[3]u8) -> u32 => p.u16.len
+func l_9(p: *[3]u8) -> u32 => p.u16[0] + p.u8.u16.len
+func m_1(p: *[1]u8) -> u32 => p.u16.len
+func m_2() -> []u8 { let v = cstr(z)  return v }
+func m_3() -> u32 { let v = view(u32, buf)  return v[0] }
+func m_4(s: []u8) -> u32 { let t = (s.u32, 1:u32)  return t.0.len + t.1 }
+func m_5(s: []u8) -> u32 { let (a, b) = (s.u32, 1:u32)  return a.len + b }
+func m_6(c: bool, s: []u8) -> []u32 => if c { s.u32 } else { s[..0].u32 }
+func m_7(c: bool, s: []u8) -> []u32 => if c { s.u32 } else { view(u32, s) }
+func m_8(s: []u8) -> u32 => s.u32[inc()] ?? 0
+func m_9(s: []u8) -> u32 { let k = [s.u32, s.u32]  return k[0].len }
+data vd: [][]u16 = [buf.u16, sl.u16]
+data ve: *(a: []u32, b: u32) = (buf.u32, sl.u32.len)
+func n_1() -> u32 => vd[1].len + ve.a.len
+--- view-proofs
+type Pt = (x: i32, y: i32)
+type Row = (cells: [4]u8, n: u32, b: bool)
+type Count = u32
+type Few = u32#8
+type Node = (v: u32, next: [*]Node)
+type E = ()
+data buf = mut [0:u8; 12]
+data z: *[!]u8 = "ada"
+func t_1() -> u32 => view((u32), buf)[2]
+func t_2() -> u32 => view(((u32)), buf)[3]
+func t_3() -> u32 => view((u32, u32), buf).len
+func t_4() -> u32 => view((a: u32, b: u16), buf)[0].b
+func t_5() -> u32 => view((a: u32, a: u16), buf)[0].a
+func t_6() -> u32 => view([4]u8, buf)[0][5]
+func t_7() -> u32 => view([4](a: u8), buf)[0][3].a
+func t_8() -> u32 => view(Count, buf)[2]
+func t_9() -> u32 => view(Few, buf)[2]
+func u_1() -> u32 => view(Node, buf).len
+func u_2() -> u32 => view(E, buf).len
+func u_3() -> u32 => view([0]u8, buf).len
+func u_4() -> u32 => view([]u8, buf).len
+func u_5() -> u32 => view(*[4]u8, buf).len
+func u_6() -> u32 => view(bool, buf).len
+func u_7() -> u32 => view((u8, bool), buf).len
+func u_8() -> u32 => view((u8, nope), buf).len
+func u_9() -> u32 => view((u8, 5), buf).len
+func v_1() -> u32 => view(5, buf).len
+func v_2() -> u32 => view("u8", buf).len
+func v_3(u: u32) -> u32 => view(u, buf).len
+func v_4() -> u32 => view([u8], buf).len
+func v_5() -> u32 => view([4], buf).len
+func v_6() -> u32 => view(buf, u8).len
+func v_7() -> u32 => view(T: u32, buf).len
+func v_8() -> u32 => view(u32, p: buf).len
+func v_9() -> u32 => view(u32, buf, 3).len
+func w_1() -> u32 => view().len
+func w_2() -> u32 => view(u32, buf[..5]).len
+func w_3() -> u32 => view(u32, buf[..5])[1]
+func w_4() -> u32 => view(u32, buf[..13]).len
+func w_5(p: [*]u8) -> u32 => view(u32, p[..5])[1]
+func w_6(p: [*]u8) -> u32 => view(u32, p[..9])[1]
+func w_7() -> u32 => view(u32, view(u8, view(u64, buf)))[1]
+func w_8() -> u32 => view(u32, view(u8, view(u64, buf)))[2]
+func w_9() -> u32 => buf.u64.u32[2]
+func x_1(p: *Node) -> u32 => p.u32.len
+func x_2(p: []Node) -> u32 => p.u32.len
+func x_3(p: *[]u8) -> u32 => p.u32.len
+func x_4(p: **u32) -> u32 => p.u32.len
+func x_5(p: *mut *u32) { p.u32[0] = 0 }
+func x_6(p: *mut Pt) { p.u32[0] = 0 }
+func x_7(p: *mut Row) { p.u32[0] = 0 }
+func x_8(p: *mut Row) { p.cells.u32[0] = 0 }
+func x_9(p: *mut Row) { p.n.u32[0] = 0 }
+func y_3(p: *mut Row) -> u32 => (&p.b).u8[0]
+func y_5(p: []u32#8) -> u32 => p.u8.len
+func y_6(p: []mut u32#8) { p.u8[..0] = 0 }
+func y_7(n: u32) -> u32 { let v = buf[..n & 7]  return v.u8.len }
+func y_8(n: u32) -> u32 { let k = 8:u32  let v = buf[..k]  return v.u32[1] }
+func y_9(n: u32) -> u32 { let k = 8:u32  let v = buf[..k]  return v.u32[2] }
+func z_1(s: []u8) -> u32 { return 0 when s.len != 8  return s.u32[1] }
+func z_2(s: []u32, i: u32) -> u32 { return 0 when i >= s.len  return s.u8[i] }
+func z_3(s: []u8, i: u32) -> u32 { return 0 when i >= s.len  return s.u8[i] }
+func z_4(s: []u8, i: u32) -> u32 { return 0 when i >= s.len  return s.i8[i] as u32 }
+func z_5(s: []u32, i: u32) -> u32 { return 0 when i >= s.len  return s.i32[i] as u32 }
+func z_6(s: []u8, i: u32) -> u32 { let v = s.u32  return 0 when i >= v.len  return v[i] + s.u32[i] }
+func z_7(s: []u8, i: u32) -> u32 { return 0 when i >= s.u32.len  return s.i32[i] as u32 }
+func z_8(s: []u8, i: u32) -> u32 { return 0 when i >= s.u32.len  return view(u32, s)[i] }
+func z_9(s: []u8, i: u32) -> u32 { return 0 when i >= s.u32.len  return view((u16, u16), s)[i].0 }
+func a_1(s: []mut u8, i: u32) -> u32 { return 0 when i >= s.u32.len  s[..1] = 1  return s.u32[i] }
+func a_2(s: []mut u8, i: u32) -> u32 { return 0 when i >= s.u32.len  s = buf  return s.u32[i] }
+func a_3(s: []mut u8, i: u32) -> u32 { return 0 when i >= s.u32.len  s.len = 3  return s.u32[i] }
+func a_4(s: *mut (v: []u8), i: u32) -> u32 { return 0 when i >= s.v.u32.len  return s.v.u32[i] }
+func a_5(s: *mut (v: []u8), i: u32) -> u32 { return 0 when i >= s.v.u32.len  buf[0] = 1  return s.v.u32[i] }
+func a_6(s: *mut (v: []u8), i: u32) -> u32 { return 0 when i >= s.v.u32.len  s.v = buf  return s.v.u32[i] }
+func a_7(s: []u8) -> u32 { return 0 when s.u32.len == 0  return s.u32[s.u32.len - 1] }
+func a_8(s: []u8, n: u32) -> []u32 { assert n <= s.u32.len  return s.u32[..n] }
+func a_9(s: []u8, n: u32) -> []u32 { assert n <= s.u32.len  return s.u32[n..] }
+func b_1(s: []u8, t: []u8, i: u32) -> u32 { return 0 when s.len != t.len || i >= s.u32.len  return t.u32[i] }
+func b_2(s: []u8, i: u32) -> u32 { return 0 when i >= cstr(z).len  return cstr(z)[i] }
+func b_3(q: *[!]u8, i: u32) -> u32 { let v = cstr(q)  return 0 when i >= v.len  return v[i] }
+func b_4(q: *[!]u8, i: u32) -> u32 { return 0 when i >= cstr_len(q)  return cstr(q)[i] }
+func b_6() -> u32 { let k = [0:u8; buf.u32.len]  return k.len }
+func b_7() -> u32 { let k = [0:u8; view(u64, buf).len]  return k.len }
+func b_8() -> u32#4 => buf.u32.len
+func b_9(i: u32#3) -> u32 => buf.u32[i]
+func c_1(i: u32#4) -> u32 => buf.u32[i]
+func c_2() -> (n: u32) { n = 0  for i in buf.u32.len { n += buf.u32[i] } }
+func c_3() -> (n: u32) { n = 0  let v = buf[..9]  for i in v.u32.len { n += v.u32[i] } }
+--- view-places
+type Pt = (x: i32, y: i32)
+type Row = (cells: [4]u8, n: u32, b: bool)
+data buf = mut [0:u8; 12]
+data z: *[!]u8 = "ada"
+global g: []mut u8 = buf[..4]
+func wr() -> u32 { buf[0] += 1  return buf[0] }
+func a_1(s: []u8, i: u32) -> u32 { return 0 when i >= s.u32.len  for k in 3 { s = buf }  return s.u32[i] }
+func a_2(s: []u8, i: u32) -> u32 { return 0 when i >= s.u32.len  i += 1  return s.u32[i] }
+func a_3(s: []u8, i: u32) -> u32 { return 0 when i >= s.u32.len  for k in 3 { i += s.u32[i]  } return s.u32[i] }
+func a_4(s: *mut (v: []u8), i: u32) -> u32 { return 0 when i >= s.v.u32.len  let n = wr()  return s.v.u32[i] }
+func a_6(s: *mut (v: []u8), i: u32) -> u32 { let v = s.v  return 0 when i >= v.u32.len  let n = wr()  return v.u32[i] }
+func a_7(i: u32) -> u32 { return 0 when i >= g.u32.len  return g.u32[i] }
+func a_8(i: u32) -> u32 { let v = g.u32  return 0 when i >= v.len  g = buf  return v[i] }
+func a_9(s: []u8, i: u32) -> u32 { return 0 when i >= s.u32.len  return s.u32[wr()] }
+func b_1(s: []u8, i: u32) -> u32 { return 0 when i >= s.u32.len  return s.u32[i] + s.u32[(wr(), i).1] }
+func b_2(s: []u8) -> u32 { return 0 when s.u32.len < 3  return s.u32[2] }
+func b_3(s: []u8) -> u32 { return 0 when s.u32.len < 3  return s.u32[3] }
+func b_4(s: []u8) -> u32 { return 0 when s.u32.len < 3  return s.u32[..3].len }
+func b_5(s: []mut u8) { return when s.u32.len < 3  s.u32[..3] = 4 }
+func b_6(s: []mut u8) { return when s.u32.len < 3  s.u32[..3] = buf.u32 }
+func b_7(s: []mut u8) { return when s.u32.len != 3  s.u32[..] = buf.u32 }
+func b_8(s: []mut u8, t: []u8) { return when s.u32.len != t.u32.len  s.u32[..] = t.u32 }
+func b_9(s: []mut u8, t: []u8) { return when s.len != t.len  s.u32[..] = t.u32 }
+func c_1(s: []mut u8, t: []u8) { s.u32[..] = t.u32 }
+func c_2(s: []mut u8, t: []u8) { s.u32[..] = t.u8 }
+func c_3(s: []mut u8, t: []u8) { s[..].u32[..] = 1 }
+func c_4(s: []mut u8, t: [*]u8) { s.u32[..] = t.u32 }
+func c_5(p: *mut [4]u32) { p.u8[..] = 1 }
+func c_6(p: *mut [4]u32) { p.u8[2..6] = 1 }
+func c_7(p: *mut [4]u32) { p.u8[2..6] = p.u8[4..8] }
+func c_8(p: *mut [4]u32, i: u32) { p.u8[i & 7] = 1 }
+func c_9(p: *mut Pt) { p.i32[0] = 1 }
+func d_1(p: *mut Pt) { p.u8[..] = 0 }
+func d_2(p: *Row) -> u32 => p.n.u8
+func d_3(p: *Row) -> u32 => (&p.n).u8[3]
+func d_4(x: u32) -> u32 { let p = &x  return p.u8[1] }
+func d_5(x: u32) -> u32 { let p = &[x, x]  return p.u8[1] + p.u16[1] }
+func d_6(x: u64) -> u32 => (&[x, 1]).u8[9]
+func d_7(p: *u64) -> u64 => p.f64[0] as u64
+func d_8(p: *f64) -> u64 => p.u64[0]
+func d_9(p: *f64) -> u32 => p.u32[1] >> 20
+func e_1(p: *[3]f32) -> (f32, f32, f32) => view((f32, f32, f32), p)[0]
+func e_2(p: *[3]f32) -> f32 => view((x: f32, y: f32, z: f32), p)[0].y
+func e_6(s: []mut f32) { let v = view((x: f32, y: f32, z: f32), s)  return when v.len < 3  v[1].y = 2.0 }
+func e_8(s: []f32) -> (t: f32) { t = 0.0  for p in view((x: f32, y: f32, z: f32), s) { t += p.y } }
+func e_9(s: []f32) -> (t: f32) { t = 0.0  for i, p in view((x: f32, y: f32, z: f32), s) { t += p.y } }
+func f_1(s: []u8, i: u32) -> u32 => s.u32[i] ?? 7
+func f_2(i: u32) -> u32 => buf.u32[i] ?? 7
+func f_3(s: []u8) -> []u32 => s.u32 ?? s.u32
+func f_4(s: []u8, i: u32) -> u32 => (s.u32[i] ?? 7) + (view(u16, s)[i] ?? 7)
+func f_5(p: [*]u8) -> [*]i64 => view(i64, p)
+func f_6(p: [*]u8) -> u32 => p.u32.len
+func f_7(p: [*]mut u8) { p.u32[..5] = 7 }
+func f_8(p: [*]mut u8, n: u32) { p.u32[..n] = 0 }
+func g_2(p: *mut [8]u8) -> u32 { p.f32[0] = 1.5  return p.u32[0] }
+func g_3(p: *mut [8]u8) -> i32 { p.i16[0] = -1  return p.i16[0] + p.i8[1] }
+func g_4(p: *mut [8]u8) -> u32 { p.u8[0] = 300  return 0 }
+func g_5(p: *mut [8]u8) -> u32 { p.u32 += 1  return 0 }
+func g_7(p: *mut [8]u8) -> u32 { p.u32.* = 1  return p.u32.*[0] }
+func g_8(p: *mut [8]u8) -> u32 { let v = p.u32.*  return v[0] + v[1] }
+func g_9(p: *mut [8]u8) -> [2]u32 => p.u32.*
+func h_1(p: *mut [8]u8) -> [*]u32 => p.u32.ptr
+func h_2(p: *mut [8]u8) -> []u32 => p.u32
+func h_3(p: *mut [8]u8) -> *mut [8]i8 => p.i8
+func h_4(p: *mut [8]u8) -> *mut Pt => p.i32 as *mut Pt
+func h_5(p: *mut [8]u8) -> *mut [2]u32 => p.i32
+--- calls-of-values
+type P = (a: u32, b: u32)
+data buf = [1:u8, 2, 3, 4]
+func f(x: u32) -> u32 => x
+func a1(x: u32) -> u32 => (f)(x)
+func a2(x: u32) -> u32 => f(x)(x)
+func a3(x: u32) -> u32 => buf[0](x)
+func a4(x: u32) -> u32 => 5(x)
+func a7(x: u32) -> u32 => buf.u8(nope)
+func a8(x: u32) -> u32 => (x)(x)
+func a9(x: (u32, u32)) -> u32 => x.0(x)
+func b1(x: *u32) -> u32 => x.*(x)
+func b2(x: u32) -> u32 => (-x)(x)
+func b3(x: u32) -> u32 => [1, 2](x)
+func b4(x: u32) -> u32 => (1, 2)(x)
+func b5(x: u32) -> u32 => "ab"(x)
+func b6(x: u32) -> u32 => (nope)(x)
+func b7(x: u32) -> u32 => (x + 1.0)(x)
+func b8(x: u32) { f(x)(x) }
+func b9(x: u32) -> u32 => (min)(x, x)
+func c1(x: u32) -> u32 => buf.u8.len(x)
+func c2(x: u32) -> u32 => (if x > 1 { x } else { 2 })(x)
+func c3(x: u32) -> u32 => 1.5(x)
+func c4(x: u32) -> u32 => buf.len(x)
+--- calls-of-members
+type P = (a: u32, b: u32)
+data ps = [(a: 1:u32, b: 2:u32), (a: 3, b: 4)]
+data z: *[!]u8 = "abc"
+func a(p: P, x: u32) -> u32 => p.b + x
+func b(p: *P, x: u32) -> u32 => p.b + x
+func len(s: []u8) -> u32 => s.len
+func ptr(s: []u8) -> u32 => s.len
+func c1(p: *P) -> u32 => p.a(1)
+func c2(p: *P) -> u32 => p.b(1)
+func c3(s: []u8) -> u32 => s.len()
+func c4(s: []u8) -> u32 => s.ptr(1)
+func c5(s: [*]u8) -> u32 => s.ptr(1)
+func c6(s: [*]u8) -> u32 => s.len(1)
+func c7() -> u32 => z.ptr(1)
+func c9(p: *[4]u8) -> u32 => p.len()
+func d1(p: *[4]u8) -> u32 => p.ptr()
+func d2(p: *[]u8) -> u32 => p.len()
+func d3(p: *[]u8) -> u32 => p.ptr()
+func d4(s: [4]u8) -> u32 => s.len()
+func d5(p: *u32) -> u32 => p.len()
+func d6(p: **P) -> u32 => p.a(1)
+func d7() -> u32 => ps[1].a(1)
+func d8() -> u32 => ps.a(1)
+func d9(q: *(p: *P)) -> u32 => q.p.a(1)
+func e1(q: *P) -> u32 => q.nope(1)
+func e2(p: P) -> u32 => p.a(1)
+--- below-zero
+data buf = mut [0:u8; 12]
+func a1(i: u32) -> u8 { let s2: []u8 = buf[..0]  return 0 when i >= s2.len  return buf[i] }
+func a2(i: u32) -> u8 { let s2: []u8 = buf[..3]  return 0 when i >= s2.u32.len  return buf[i] }
+func a3(i: u32) -> u8 { let n = 0:u32  return 0 when i >= n  return buf[i] }
+func a4(i: u32) -> u8 { return 0 when i >= 0  return buf[i] }
+func a5(i: u32) -> u8 { return 0 when i >= buf[..3].u32.len  return buf[i] }
+func a6(i: u32) -> u8 { let s2: []u8 = buf[..5]  return 0 when i >= s2.u32.len  return buf[i] }
+func a7(i: u32) -> u8 { let s2: []u8 = buf[..5]  let v = s2.u32  return 0 when i >= v.len  return s2[i] }
+func a8(i: u32) -> u8 { let s2: []u8 = buf[..5]  let v = s2.u32  return 0 when i >= s2.u32.len  return s2[i] + v[i] as u8 }
+func a9(i: u32) -> u8 { let s2: []u8 = buf[..0]  let v = buf[..3]  return 0 when i >= s2.len  return v[i] }
+func b1(i: u32) -> u8 { let s2: []u8 = buf[..5]  let v = buf[..3]  return 0 when i >= s2.u32.len  return v[i] }
+--- read-whole on purpose: a value read whole is read in each of its parts
+type Q = (at: u32, n: u32)
+data buf = [0:u8; 12]
+export func f(x: u32) -> u8 {
+  let p = &Q(x, 1)
+  return 0 when p.at >= 12
+  let w = p.*
+  return buf[w.at]
+}
+--- string-measured on purpose: a string of which only the length is asked is not laid out
+export func f(x: u32) -> u32 {
+  let v = &[x, "abc".len]
+  return v[1]
+}
+--- computed-in-an-element on purpose: float arithmetic on constants that have a type runs, wherever it stands
+export func f(s: f32) -> f32 {
+  let v = &[(2.0:f32 + 0.1, s)]
+  return v[0].0
+}
+--- branches-of-an-element: the branches of an `if` agree with the other elements, and are widened once
+export func f(c: bool, k: u32) -> f64 {
+  let v: *[2](f64, u64) = &[(0.1:f32, k), (if c { 0.1 } else { 0.3 }, if c { 3 } else { 5 })]
+  return v[1].0
+}
+--- literal-order-1
+func f() -> u32 { let d = [&("a", 3), &("bc", 4)]  return 1 }
+--- literal-order-2 on purpose: the strings of a data's value lie in the order written
+data d = ("ab", (["x", &[4, 5]], 7))
+--- literal-typed-string on purpose: a type written on a string among bytes changes nothing
+func f() -> u32 { let s: []u8 = &["ab":[]u8, "q"]  return s.len }
+--- literal-typed-array on purpose: a literal with its type written is a literal after & where a pointer is asked for too
+func f(p: *[2]u8) -> bool => p == &([1, 2]:[2]u8)
+--- literal-one-element on purpose: a literal that can be given to one element fills the range
+func f(xs: *mut [4]*[2]u8) { xs[0..2] = &[1, 2] }
+--- literal-element-address on purpose: a second error that follows from the first is not said
+func f(i: u32#2) -> u32 { let p = &[1, 2][i]  return p.* }
+--- literal-data-refused on purpose: a second error that follows from the first is not said
+data e = mut [1:u8, 2]
+data d = [e, mut [3, 4, 5]]
+func f() -> u8 => d
+--- literal-strings-refused on purpose: a second error that follows from the first is not said
+func f(p: *[4]u16) -> bool => p == &["ab"; 2]
+--- literal-row-of-known-length on purpose: the length of an array given as a slice is known
+func f(p: *[4]u8, q: *[2]u8) -> u32 { let z = [q, p]  return z[1][0] }
+--- length-of-an-element: the local that lengths wait in stands with the first literal that is computed, before those of the range it is stored to
+func f(q: *mut [3]i8, x: u32) -> u64 {
+  q[x..3] = [0, -1, x as i8]
+  let r2 = &[q, &[20, x as i8]]
+  return 1
+}
+--- string-order on purpose: the strings of a data's value lie in the order written, each where its elements can
+data a = 1:u8
+data t: *(u8, *[4]u8, *[1]u32) = (1, "abcd", "abcd")
+--- string-of-ranged-numbers on purpose: a string is refused where one of its bytes is no number of a field's range (#942)
+type P = (n: u8#4, m: u8)
+data d: *[1]P = "zz"
+data t: *[4]u8 = [1, 2, 3, 4]
+func f() -> u8 => t[d[0].n]
+--- many-pointer-order-1 on purpose: the data of a module lies in the order written (9.0), also a literal for a many-pointer (#943)
+global a: [*]u8 = "abc"
+global b: *[2]u8 = "de"
+data c = "fg"
+func f() -> *[1]u8 => "h"
+--- many-pointer-order-2 on purpose: the literals of a function lie in the order written, also one for a many-pointer (#943)
+func f() -> u32 { let y: [*]u32 = &[9]  let x: *[2]u8 = "de"  return (x as u32) - (y as u32) }
+--- order-of-a-branch on purpose: what is wrong with a branch is said where it stands among the errors, not at the end of the function
+type E = extern (a: u8, b: u16)
+type P = (a: u8, b: u16)
+func g(c: bool, q: *P) {
+  let r: *P = if c { q } else { &E(1, 2) }
+  let z: u8 = 300
+}
+--- said-of-the-part-alone on purpose: what follows from an error said is not said too
+data t: *[2]u8 = [(), 1]
+data u: *(a: u8, b: *u8, c: u32) = ((nope as u32) as u8, &7, (nope as u32) * 3)
+--- range-of-what-did-not-resolve on purpose: nothing is said of a variable whose type is refused
+func f(v: *mut [4]u8) {
+  let p: *[4]Nope = v
+  p[..] = v
+}
+--- captured-twice-a-sum
+data buf = mut [0:u8; 12]
+type Cursor = (at: u32)
+func f(x: u32, y: u32, p: *mut Cursor) -> u8 {
+  let t: u8 = 0
+  x = p.at + y
+  return 0 when x + x >= 12
+  func g() { t += buf[x + x] }
+  let v = p.at & 7
+  g()
+  return t + v as u8
+}
+--- literal-laid-out-twice: the 9 is an i32 again where the receiver is read
+func last(r: [2]*(*i32, u8)) -> i32 => r[0].0.*
+export func f() -> i32 => [&(&9, 1), &(&(7:i8), 1)].last()
+--- literal-as-its-receiver: a set that is nothing by itself takes the parameter's type under an address and through an index
+func read1(r: *[2]*(*(x: i64, y: i32, z: i32), i32)) -> i64 => r[0].0.x
+func read2(r: *(x: i64, y: i32)) -> i64 => r.x
+export func sum1(i: i32) -> i64 => (&[&(&(y: i, x: 6, z: 1), 1), &(&(z: 6, x: 1, y: 24:i16), 32)]).read1()
+export func sum2(a: i8) -> i64 => [&(x: 1, y: 2), &(y: 3, x: a)][1].read2()
+--- literal-of-a-set-that-waits: what a receiver's set lays out lies after the rest, the last first
+func read0(r: *(u16, u16)) -> u16 => r.1
+export func f(c: bool) -> u16 => [&(1, 1), &(1, 0), &(1, 3)][1].read0() + (if c { &(4, 5) } else { &(6, 7) }).read0()
+--- literal-names-behind-addresses: an address of a number written out gives no order of fields
+func f(n: u32) -> u32 { let v = (&[&(y: &[63, 84], x: 60), &(x: 84, y: &[(26:u16), (2:u8)])])[n]  return 1 }

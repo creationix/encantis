@@ -322,6 +322,30 @@ func f() -> f64 => g + h + i + j
 func f(x: f32) -> f64 => sqrt(x):f64 + nearest(x) + trunc(2.5:f32)
 ```
 
+A NaN that is computed, by an operator, by a conversion between the two float types, or by `min` or `max`, has no sign and no payload that is told, so the compiler gives the canonical one, whatever its operands hold: a program is one module, whichever machine compiles it. Its bits are a number like any other, and that is what is written: nothing is left to run, since another engine may give other bits.
+
+```ents known-bug=#938
+def a = (0x7fc00001:u32) asbits f32
+data sums: *[2]f32 = [a + 1.0, a / 2.0]
+global sum = (a + 1.0) asbits u32
+func added() -> u32 => (a + 1.0) asbits u32
+func turned() -> u32 => (-(a + 1.0)) asbits u32
+func widened() -> u64 => (a to f64) asbits u64
+func least() -> u32 => min(a, 1.0) asbits u32
+test "a NaN that is computed is the canonical one" {
+  assert sums[0] asbits u32 == 0x7fc00000 && sums[1] asbits u32 == 0x7fc00000
+  assert sum == 0x7fc00000 && added() == 0x7fc00000 && turned() == 0xffc00000
+  assert widened() == 0x7ff8000000000000 && least() == 0x7fc00000
+}
+```
+
+```ents known-bug=#938
+def a = (0x7fc00001:u32) asbits f32
+data one = mut [7:u8]
+func f() -> u8 => one[((a + 1.0) asbits u32) & 1]
+test "an index made of the bits is the one that runs" { assert f() == 7 }
+```
+
 ## Exported globals and the memory
 
 Exports are in the order they are written. A memory with no size has what the data needs.
@@ -6195,7 +6219,7 @@ func t25(x: u32#8) -> i32 => x + u
 
 ## Code nothing reaches, a cast to the same type, a NaN under `min` and `max`
 
-The branches of an `if` that nothing reaches are read as elsewhere: one that ends gives its value. A cast to the type a value has is the value as it is, and a bool is an unsigned integer of one bit. `min` and `max` of a NaN are that NaN. A method call of a builtin on constants is computed as the call is.
+The branches of an `if` that nothing reaches are read as elsewhere: one that ends gives its value. A cast to the type a value has is the value as it is, and a bool is an unsigned integer of one bit. `min` and `max` of a NaN are the canonical one. A method call of a builtin on constants is computed as the call is.
 
 ```ents
 func e8() -> i32 {
@@ -7163,6 +7187,20 @@ func f(c: bool, d: bool, x: u8, y: f32) -> bool => if c { x } elif d { c } else 
 branches have different types: bool, float(2.5) and u8 (cast one explicitly)
 ```
 
+## A cast that is written, and widened by its place
+
+A cast to a wider type is written, so its place widens the type it names: the sign is extended for an `i32`, also where the value under the cast has none.
+
+```ents
+func f(a: u8) -> i64 { return a as i32 }
+func g(a: u16) -> i64 => (a as i32) as i64
+func h(a: u8, b: i16, c: bool) -> i64 => if c { a } else { b }
+test "each is the number it was" {
+  assert f(255) == 255 && g(65535) == 65535
+  assert h(255, -1, true) == 255 && h(255, -1, false) == -1
+}
+```
+
 ## A trap ends the path it is on, where it is
 
 A trap ends its path where it stands, as a `return` in a value does: what is computed after it in the same statement is not reached. It ends no other path: the condition of an `elif`, the value of a branch and the right side of `&&` may not run, and what follows is reached by the paths where they do not. Where every path traps, nothing follows. A deferred call that traps ends each way out of its block, where it runs, and not the block it stands in. Unlike a way out of a block, a trap leaves a branch its value: `if c { x / (0:u32) } else { 5 }` is a `u32`; where the branch has none, the trap stands in for it.
@@ -7566,6 +7604,47 @@ func f(c: bool, x: u32) -> u32 {
 
 ```errors
 a block body returns with 'return x'; for a single expression write '=> x'
+```
+
+## What is written after a way out
+
+What follows a way out in a branch is a statement that nothing reaches, and no value of the `if`, also where it is an `if` itself: it takes no type from the others, and gives none.
+
+```ents
+func f(x: u32, y: u32) -> u32 {
+  let z: u32 = if y < 4 { return 1 } else {
+    return 8
+    if y < 7 { 3 } else { y }
+  }
+  return z
+}
+test "each branch leaves" { assert f(5, 5) == 8 && f(5, 1) == 1 }
+```
+
+```ents
+func f(y: u32) -> u8 {
+  let z = if y < 4 { 1:u8 } else {
+    return 8
+    if y < 7 { 3000 } else { 2.5 }
+  }
+  return z
+}
+test "one gives the value" { assert f(5) == 8 && f(1) == 1 }
+```
+
+```ents
+func f(x: u32, y: u32) -> u32 {
+  loop {
+    let z = if y < 4 { break } else {
+      if x < 3 { return 2 } else {
+        return 8
+        (if y < 7 { if x < 4 { 5 } else { 6 } } else { y })
+      }
+    }
+  }
+  return 4
+}
+test "an if in it that leaves" { assert f(1, 5) == 2 && f(5, 5) == 8 && f(5, 1) == 4 }
 ```
 
 ## An if whose every branch leaves, where a value goes
@@ -8385,6 +8464,65 @@ test "a constant bool as a float" {
 ```ents
 export func sum() -> f32 => (true to f32) + 1.0
 export func size() -> f64 => abs(false to f64)
+```
+
+## A narrow value rotated
+
+A `u8`, `i8`, `u16` or `i16` is rotated in its own width: its bits stand side by side through the register, which is rotated as a word (4.5). What it is cut off to is done where its high bits are read.
+
+```ents
+func left(b: u8, n: u32) -> u8 => b <<< n
+func right(b: u8, n: u32) -> u8 => b >>> n
+func signed(b: i8, n: u32) -> i8 => b >>> n
+func wide(b: u16, n: u8) -> u32 => b >>> n
+func sum(b: i16, n: u8) -> i16 => (b + 1) >>> n
+func long(b: i16, n: u64) -> i16 => b <<< n
+func above(b: u8, n: u8) -> bool => b >>> n > 5
+func some(b: u8#16) -> u8 => b <<< 4
+func twice(b: u8, n: u32) -> u8 => b >>> n >>> n
+func grown(b: u8, n: u32) -> u64 => (b >>> n) to u64
+test "in the width of the type" {
+  assert left(0x81, 1) == 3 && left(0x81, 9) == 3 && left(0x12, 4) == 0x21
+  assert right(1, 1) == 0x80 && right(0x81, 8) == 0x81
+  assert signed(1, 1) == -128 && signed(-128, 7) == 1 && signed(-2, 1) == 127
+  assert wide(0x1234, 4) == 0x4123 && wide(1, 17) == 0x8000
+  assert sum(0, 1) == -32768 && sum(-1, 5) == 0
+  assert long(0x4001, 1) == -32766 && long(3, 65) == 6
+  assert !above(5, 0) && above(1, 1) && !above(0x20, 5)
+  assert some(15) == 0xf0 && twice(0x12, 2) == 0x21 && grown(1, 1) == 128
+}
+```
+
+A constant is rotated so too, and an assignment rotates a place.
+
+```ents
+data t = [10:u8, 20, 30, 40]
+func pick(b: u8, n: u32) -> u8 => t[(b >>> n) & 3]
+func kept(b: u8, n: u32) -> u8 { b >>>= n  b <<<= 1  return b }
+func at(p: *mut u8, n: u32) { p.* = p.* >>> n }
+data cell = mut 0x81:u8
+func one() -> u8 => 1:u8 <<< 7
+func low() -> i8 => -127:i8 <<< 1:u32
+test "constants and places" {
+  assert pick(0x20, 5) == 20 && kept(1, 1) == 1
+  at(cell, 4)
+  assert cell.* == 0x18
+  assert one() == 128 && low() == 3
+}
+```
+
+```ents
+func a(b: bool) -> bool => b <<< 1
+func b(b: u8, n: f32) -> u8 => b <<< n
+func c(b: u8) -> u8 => b <<< -1
+func d(b: u8) -> u8 => b <<< 8
+```
+
+```errors
+'<<<' cannot be applied to bool: cast it to an integer first
+'<<<' needs integer operands, not f32
+shift count -1 is negative
+shift count 8 is not below the width of u8, 8 bits
 ```
 
 <!-- spec:end -->

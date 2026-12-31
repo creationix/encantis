@@ -1050,7 +1050,7 @@ impl Gen<'_> {
 
     fn shift(&mut self, t: T, d: u32) -> Ex {
         let x = self.exact(t, d - 1);
-        let rotation = self.rng.chance(20) && t.bits() >= 32 && !self.cx.constant;
+        let rotation = self.rng.chance(20) && !self.cx.constant;
         let op = if rotation { *self.rng.pick(&["<<<", ">>>"]) } else { *self.rng.pick(&["<<", ">>"]) };
         let bits = t.bits() as i128;
         if self.fault(Fault::ShiftCount) {
@@ -1813,9 +1813,6 @@ impl Gen<'_> {
         let bits = v.t.bits() as i128;
         let value = match op {
             "<<=" | ">>=" | "<<<=" | ">>>=" => {
-                if op.len() == 4 && bits < 32 {
-                    return self.stmt_expr(out);
-                }
                 if self.fault(Fault::ShiftCount) {
                     Ex::atom(format!("{}", bits + self.rng.below(3) as i128))
                 } else if self.rng.chance(70) {

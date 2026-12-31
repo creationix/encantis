@@ -1,6 +1,6 @@
 //! The differential fuzzer's command (docs/design/rust-compiler.md).
 //!
-//!   fuzz --seed S --count N [--workers W] [--mutants P] [--out FILE] [--keep]
+//!   fuzz --seed S --count N [--workers W] [--mutants P] [--proofs P] [--paths P] [--once P] [--sets P] [--cells P] [--memory P] [--out FILE] [--keep]
 //!                           write N programs from seed S, compare both
 //!                           compilers on each, and list each difference once,
 //!                           with the smallest program that shows it
@@ -14,18 +14,37 @@
 //!   fuzz --reduce FILE [--workers W]
 //!                           each section of such a file that differs, made
 //!                           small while it shows the same difference
+//!   fuzz --edges [--of proofs|paths] --seed S --count N [--workers W]
+//!                           write N small functions at the edges of the
+//!                           range proofs, and call each that this compiler
+//!                           takes with its proofs tested: no other compiler
+//!                           is asked, so this is fast. `--of`: the programs
+//!                           of `--proofs` or of `--paths` in their place
 //!   fuzz --serve            answer for the Rust compiler, a line a program
 //!
 //! `--mutants P`: P programs in a hundred are a case of the spec, changed
-//! (25 where it is not given). `--keep`: the programs are listed as found,
+//! (25 where it is not given), and `--memory P`: P of a hundred of the
+//! others are of data, pointers and slices (30). `--keep`: the programs are listed as found,
 //! not made small. It needs `bun` and the repository's `node_modules`.
+//!
+//! `--proofs P`: P of a hundred written programs are of range proofs (0),
+//! each with tests that fail where a function reads past its array. One
+//! that a compiler accepts and whose test fails is listed as UNSOUND. One
+//! that one compiler accepts and the other refuses, and whose tests pass,
+//! is no difference to mend by itself: those are counted and listed apart
+//! (`accepted here alone`, `refused here alone`), each kind once.
+//! `--paths P`: P of a hundred of the others are of one proof and the ways
+//! to it, with a way out in every place one can stand (0), `--once P`: of
+//! operands that are written while what they are of runs (0), `--sets P`: of
+//! literals whose parts decide each other's type (0), and `--cells P`: of
+//! literals behind addresses, read as the type they meet last (0).
 
 use std::io::Write;
 
-use encantis_tools::fuzz::{self, Config, Pair, Verdict};
+use encantis_tools::fuzz::{self, Config, Mix, Pair, Verdict};
 
 fn usage() -> ! {
-    eprintln!("usage: fuzz --seed S --count N [--workers W] [--mutants P] [--out FILE] [--keep] | --show S I | --file FILE... | --probes FILE [--all] | --reduce FILE [--workers W] | --serve");
+    eprintln!("usage: fuzz --seed S --count N [--workers W] [--mutants P] [--proofs P] [--paths P] [--once P] [--sets P] [--cells P] [--memory P] [--out FILE] [--keep] | --show S I | --file FILE... | --probes FILE [--all] | --reduce FILE [--workers W] | --edges [--of proofs|paths] --seed S --count N [--workers W] | --serve");
     std::process::exit(2);
 }
 
@@ -56,7 +75,7 @@ fn show(pair: &mut Pair, name: &str, source: &str, verbose: bool) -> bool {
             println!("== {name}: not compared: {why}");
             true
         }
-        Verdict::Differ(kind, detail) => {
+        Verdict::Differ(kind, detail) | Verdict::Alone(kind, detail) => {
             println!("== {name}: {kind}\n{}", detail.trim_end());
             false
         }
@@ -67,15 +86,50 @@ fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     let number = |flag: &str, or: u64| value(flag).map_or(or, |v| v.parse().unwrap_or_else(|_| usage()));
+    let mix = || {
+        let (mix, share) = (Mix::default(), |flag: &str, or: u32| number(flag, or.into()) as u32);
+        Mix {
+            mutants: share("--mutants", mix.mutants),
+            proofs: share("--proofs", mix.proofs),
+            paths: share("--paths", mix.paths),
+            once: share("--once", mix.once),
+            sets: share("--sets", mix.sets),
+            cells: share("--cells", mix.cells),
+            memory: share("--memory", mix.memory),
+        }
+    };
     match args.first().map(String::as_str) {
         Some("--serve") => fuzz::serve::serve(),
+        Some("--edges") => {
+            let edges = encantis_tools::proofs::edges(
+                match value("--of").as_deref() {
+                    None => fuzz::edgegen::program,
+                    Some("proofs") => fuzz::proofgen::program,
+                    Some("paths") => fuzz::pathgen::program,
+                    Some(_) => usage(),
+                },
+                number("--seed", 1),
+                number("--count", 10_000),
+                number("--workers", 4) as usize,
+            );
+            for (kind, (count, source)) in &edges.wrong {
+                println!("== UNSOUND ({count} programs): {kind}\n{source}");
+            }
+            let mut errors: Vec<(&String, &usize)> = edges.errors.iter().collect();
+            errors.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
+            for (error, count) in errors.into_iter().take(12) {
+                println!("{count:>8}  refused: {error}");
+            }
+            println!("edges: {} functions taken, {} refused, {} kinds of false claims", edges.taken, edges.refused, edges.wrong.len());
+            std::process::exit(if edges.wrong.is_empty() { 0 } else { 1 });
+        }
         Some("--show") => {
             let (Some(seed), Some(index)) = (args.get(1).and_then(|a| a.parse().ok()), args.get(2).and_then(|a| a.parse().ok())) else {
                 usage()
             };
-            let mutants = number("--mutants", 25) as u32;
-            let cases = if mutants > 0 { fuzz::mutate::cases() } else { Vec::new() };
-            print!("{}", fuzz::program(seed, index, mutants, &cases).0);
+            let mix = mix();
+            let cases = if mix.mutants > 0 { fuzz::mutate::cases() } else { Vec::new() };
+            print!("{}", fuzz::program(seed, index, mix, &cases).0);
         }
         Some("--file") => {
             let mut pair = Pair::start();
@@ -162,7 +216,7 @@ fn run() {
                 seed: number("--seed", 1),
                 count: number("--count", 1000),
                 workers: number("--workers", 4) as usize,
-                mutants: number("--mutants", 25) as u32,
+                mix: mix(),
                 out: value("--out").map(Into::into),
                 minimize: !args.iter().any(|a| a == "--keep"),
             };
