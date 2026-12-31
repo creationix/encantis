@@ -533,10 +533,9 @@ impl Types {
             let size = match kind {
                 TyKind::Named { of, .. } | TyKind::Made { of, .. } => self.size(*of),
                 TyKind::Array { len, elem } => self.size(*elem).times(len),
-                // (one of no number class may have none)
                 TyKind::Param { name, class, .. } => {
                     let number = matches!(class, Some(Class::Int | Class::Float));
-                    Count::Open(Amount::size(Some(format!("sizeof({name})")), Vec::new(), u32::from(number)))
+                    Count::Open(Amount::size(Some(format!("sizeof({name})")), Vec::new(), number.then(|| 1.into())))
                 }
                 // (it is no sum: what is before a field depends on what the
                 // others are aligned to)
@@ -545,7 +544,8 @@ impl Types {
                         Count::Open(of) => Some(of),
                         Count::Known(_) => None,
                     });
-                    Count::Open(Amount::size(None, of.collect(), fields.iter().map(|field| self.least_size(field.ty)).sum::<BigInt>()))
+                    let least = fields.iter().map(|field| self.size(field.ty).ends().least).sum::<Option<BigInt>>();
+                    Count::Open(Amount::size(None, of.collect(), least))
                 }
                 _ => Count::Open(Amount::other()),
             };
@@ -2447,7 +2447,7 @@ impl Types {
                     if let Some(n) = bound {
                         out.push_str(&match n {
                             Count::Known(n) => format!("#{}", n.get()),
-                            Count::Open(n) => format!("#{}", n.as_bound()),
+                            Count::Open(n) => n.as_bound().map(|n| format!("#{n}")).unwrap_or_default(),
                         });
                     }
                 }

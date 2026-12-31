@@ -18,7 +18,9 @@
 //! are, wrapped or not. That one is less than another is never told from
 //! the sums alone: `sema/proof.rs` has those rules.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use num_traits::ToPrimitive;
 
@@ -179,10 +181,7 @@ pub struct Sums {
     /// the length of a slice so given that is a number. A proof reads it
     /// (`at_most`), and no type does
     given: HashMap<Value, Count>,
-    /// In the check of a generic's declaration: the value that stands in a
-    /// sum for each number that each instance has otherwise
-    amounts: HashMap<Amount, Value>,
-    amount_of: HashMap<Value, Amount>,
+    amounts: Amounts,
     /// The values that are another in each instance and of which nothing is
     /// known, `v[n]` or the length of a view of elements of a type
     /// parameter: a question about one is answered `Some`. Each with the
@@ -196,7 +195,50 @@ pub struct Sums {
     pub(super) present: super::optionals::Presence,
 }
 
+/// In the check of a generic's declaration: the value that stands in a sum
+/// for each number that each instance has otherwise. It is one for a function
+/// and those nested in it, so that what is known of a sum there is found
+/// where a nested function asks.
+#[derive(Clone, Default)]
+struct Amounts(Rc<RefCell<Standing>>);
+
+type Standing = (HashMap<Amount, Value>, HashMap<Value, Amount>);
+
+impl Amounts {
+    fn value(&self, amount: &Amount) -> Option<Value> {
+        self.0.borrow().0.get(amount).copied()
+    }
+
+    fn of(&self, value: Value) -> Option<Amount> {
+        self.0.borrow().1.get(&value).cloned()
+    }
+
+    fn has(&self, value: Value) -> bool {
+        self.0.borrow().1.contains_key(&value)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.borrow().0.is_empty()
+    }
+
+    fn add(&self, amount: &Amount, value: Value) {
+        let mut both = self.0.borrow_mut();
+        both.0.insert(amount.clone(), value);
+        both.1.insert(value, amount.clone());
+    }
+}
+
 impl Sums {
+    /// What a nested function starts with.
+    pub fn nested(&self) -> Sums {
+        Sums { amounts: self.amounts.clone(), ..Sums::default() }
+    }
+
+    /// Whether a value stands for a number that each instance has otherwise.
+    pub fn is_amount(&self, value: Value) -> bool {
+        self.amounts.has(value)
+    }
+
     /// The number of a pair of sums, low then high: none where no
     /// comparison was of it.
     pub fn pair(&self, low: Value, high: Value) -> Option<u32> {
@@ -264,14 +306,15 @@ impl Sums {
     }
 
     /// The number a sum is, where it is one: also one that each instance
-    /// has otherwise, if it is one of 32 bits in all of them.
+    /// has otherwise, if it is one of 32 bits in all of them, or may be any.
     pub fn number_of(&self, sum: &Sum) -> Option<Count> {
         if let Some(n) = sum.as_number() {
             return Some(n.into());
         }
         let number = self.computed(sum)?;
-        let words = Ends { least: Some(0.into()), most: Some(u32::MAX.into()) };
-        number.ends().inside(&words).then(|| number.count()).flatten()
+        let Ends { least, most } = number.ends();
+        let words = !least.is_some_and(|least| least < 0.into()) && !most.is_some_and(|most| most > u32::MAX.into());
+        words.then(|| number.count()).flatten()
     }
 
     /// What a sum of nothing but numbers comes to, before it wraps.
@@ -281,7 +324,7 @@ impl Sums {
         let (terms, constant) = sum.parts();
         let mut number = signed(constant);
         for (value, times) in terms {
-            let of = Number::Open(self.amount_of.get(value)?.clone());
+            let of = Number::Open(self.amounts.of(*value)?);
             number = step(BinOp::Add, step(BinOp::Mul, of, signed(*times)), number);
         }
         Some(number)
@@ -312,7 +355,7 @@ impl Sums {
     /// The values that a sum has beside a number which each instance has
     /// otherwise: `x` of `x + n` and of `x - n - 1`.
     pub fn beside(&self, sum: &Sum) -> Option<Sum> {
-        let own = |(value, _): &(Value, u32)| !self.amount_of.contains_key(value);
+        let own = |(value, _): &(Value, u32)| !self.amounts.has(*value);
         let terms: Vec<(Value, u32)> = sum.terms.iter().copied().filter(own).collect();
         (!terms.is_empty() && terms.len() < sum.terms.len()).then_some(Sum { terms, constant: 0 })
     }
@@ -327,7 +370,7 @@ impl Sums {
             None => {
                 let open: Vec<&Option<Vec<Value>>> = apart.values().filter_map(|value| self.open.get(&value)).collect();
                 let of = |value: Value| open.iter().any(|of| of.as_ref().is_none_or(|of| of.contains(&value)));
-                apart.values().all(|value| self.open.contains_key(&value) || self.amount_of.contains_key(&value) || of(value))
+                apart.values().all(|value| self.open.contains_key(&value) || self.amounts.has(value) || of(value))
             }
         }
     }
@@ -336,7 +379,7 @@ impl Sums {
     /// of: it has a value that is another in each, or is a number that
     /// wraps for some.
     pub fn open(&self, sum: &Sum) -> bool {
-        let numbers = || !self.amount_of.is_empty() && sum.values().all(|value| self.amount_of.contains_key(&value));
+        let numbers = || !self.amounts.is_empty() && sum.values().all(|value| self.amounts.has(value));
         sum.values().any(|value| self.open.contains_key(&value)) || (numbers() && self.number_of(sum).is_none())
     }
 
@@ -364,7 +407,7 @@ impl Sums {
         for value in sum.values() {
             given = match self.given.get(&value) {
                 Some(Count::Known(n)) => given.with_number(value, u32::try_from(n.get()).ok()?)?,
-                Some(Count::Open(amount)) => given.replaced(value, *self.amounts.get(amount)?)?,
+                Some(Count::Open(amount)) => given.replaced(value, self.amounts.value(amount)?)?,
                 None => continue,
             };
             any = true;
@@ -820,12 +863,11 @@ impl<'a> Checker<'a> {
     /// The sum that a number is which each instance has otherwise: the
     /// value that stands for it.
     fn amount_sum(&mut self, amount: &Amount) -> Sum {
-        if let Some(&value) = self.sums.amounts.get(amount) {
+        if let Some(value) = self.sums.amounts.value(amount) {
             return Sum::value(value);
         }
         let value = self.make();
-        self.sums.amounts.insert(amount.clone(), value);
-        self.sums.amount_of.insert(value, amount.clone());
+        self.sums.amounts.add(amount, value);
         Sum::value(value)
     }
 

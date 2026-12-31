@@ -40,6 +40,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use super::check::{Checker, Named, Symbol};
+use super::consts::{int_op, parse_int, Const};
 use super::count::{Answer, Count};
 use super::flow::{Facts, Held, Value};
 use super::hints::Cause;
@@ -882,12 +883,23 @@ impl<'c, 'a> Scan<'c, 'a> {
         computed
     }
 
-    /// The number an index or a count is written as, by its digits or by the
-    /// name of a comptime parameter.
+    /// The number an index or a count is written as, by its digits, by the
+    /// name of a def or of a comptime parameter, or by a sum of such.
     fn written_number(&self, e: ExprId) -> Option<Count> {
-        match &self.checker.ast.expr(self.checker.ungrouped(e)).kind {
-            ExprKind::Int { negative: false, radix, digits } => u64::from_str_radix(digits, *radix).ok().map(Count::from),
-            ExprKind::Ident(name) => self.checker.given_number(&name.text)?.count(),
+        self.written_constant(e, 0)?.count()
+    }
+
+    fn written_constant(&self, e: ExprId, depth: u32) -> Option<Const> {
+        match &self.checker.ast.expr(self.checker.standing(e)).kind {
+            ExprKind::Int { negative, radix, digits } => Some(Const::Int(parse_int(*negative, *radix, digits))),
+            ExprKind::Ident(name) => self.checker.given_number(&name.text),
+            ExprKind::Annotation { expr, .. } if depth < 64 => self.written_constant(*expr, depth + 1),
+            ExprKind::Binary { op, lhs, rhs } if depth < 64 => {
+                match (self.written_constant(*lhs, depth + 1)?, self.written_constant(*rhs, depth + 1)?) {
+                    (Const::Int(a), Const::Int(b)) => int_op(*op, &a, &b).ok().map(Const::Int),
+                    (a, b) => Some(Const::stepped(super::amount::Step::Op(*op), &a, Some(&b))),
+                }
+            }
             _ => None,
         }
     }
@@ -1445,17 +1457,38 @@ impl<'a> Checker<'a> {
         self.known_at_start(id, Facts::most)
     }
 
-    /// What was known of a sum where the nested function was declared, as
-    /// a sum there of what its values started as.
+    /// What was known of a sum where the nested function was declared.
     pub(super) fn known_at_start(&self, id: Value, known: impl Fn(&Facts, Value) -> Option<Count>) -> Option<Count> {
-        let (capturing, outer) = (self.capturing.as_ref()?, self.outer.last()?);
-        let sum = self.sums.sum_of(id);
+        let there = self.at_start(&self.sums.sum_of(id))?;
+        let outer = self.outer.last()?;
+        known(&outer.state.as_ref()?.facts, outer.sums.id(&there)?)
+    }
+
+    /// The most of each sum there that one may be for some number
+    /// (`Sums::alike`).
+    pub(super) fn most_alike_at_start(&self, sum: &Sum) -> Vec<Count> {
+        let alike = || {
+            let (there, outer) = (self.at_start(sum)?, self.outer.last()?);
+            let facts = &outer.state.as_ref()?.facts;
+            Some(outer.sums.alike(&there).iter().filter_map(|sum| facts.most(outer.sums.id(sum)?)).collect())
+        };
+        alike().unwrap_or_default()
+    }
+
+    /// A sum where the nested function was declared: the sum there of what
+    /// its values started as.
+    fn at_start(&self, sum: &Sum) -> Option<Sum> {
+        let capturing = self.capturing.as_ref()?;
         let (values, constant) = sum.parts();
         let mut there = Sum::number(constant);
-        for (value, times) in values {
-            there = there.add(capturing.starts.get(value)?, *times)?;
+        for &(value, times) in values {
+            there = match capturing.starts.get(&value) {
+                Some(start) => there.add(start, times)?,
+                None if self.sums.is_amount(value) => there.add(&Sum::value(value), times)?,
+                None => return None,
+            };
         }
-        known(&outer.state.as_ref()?.facts, outer.sums.id(&there)?)
+        Some(there)
     }
 
     /// A deferred call starts: it reads each variable as it is where the
@@ -1575,7 +1608,12 @@ impl<'a> Checker<'a> {
                         let each = types.count(*elem);
                         match at.as_ref().map(Count::known) {
                             Some(Some(at)) if counted && len.known().is_some_and(|len| at < len) => first += (at * each) as u32,
-                            at => any = any.or(Some(Part { first, count: types.count(ty) as u32, picked: matches!(at, Some(None)) })),
+                            // (one of an array of so many as each instance
+                            // has is any of those too)
+                            at => {
+                                let picked = at.is_some_and(|at| at.is_none() || len.known().is_none());
+                                any = any.or(Some(Part { first, count: types.count(ty) as u32, picked }));
+                            }
                         }
                         ty = *elem;
                     }

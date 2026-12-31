@@ -27,6 +27,7 @@ use super::expr::{ungrouped, Taken};
 use super::flow::{Flow, Value};
 use super::hir::{Expr, ExprKind, GlobalId, LocalId, Place, Target, Ty};
 use super::nested::FuncCx;
+use super::sums::Sum;
 use super::types::{TyId, TyKind};
 use super::writes::Capturing;
 use crate::span::Span;
@@ -63,6 +64,13 @@ impl Presence {
     fn known(&self, value: Value, state: Option<&Flow>) -> bool {
         let stands = self.of.get(&value);
         stands.zip(state).is_some_and(|(stands, state)| state.facts.least(*stands).any().may())
+    }
+
+    /// Whether that is so of a value which this one may be for some number:
+    /// one that each instance has otherwise (`open`) may be any.
+    fn may_be_known(&self, value: Value, state: Option<&Flow>, open: impl Fn(Value) -> bool) -> bool {
+        let any = open(value);
+        self.of.keys().any(|&other| (any || open(other)) && self.known(other, state))
     }
 }
 
@@ -401,6 +409,8 @@ impl<'a> Checker<'a> {
     fn register_there(&self, (local, index): (LocalId, u32), value: Value) -> bool {
         let Some(register) = self.registers.of(local, index) else { return false };
         self.sums.present.known(value, self.state.as_ref())
+            || (self.look
+                && self.sums.present.may_be_known(value, self.state.as_ref(), |value| self.sums.open(&Sum::value(value))))
             // (it holds what it did where the function started)
             || (value == register && self.there_at_start(self.outer.len(), self.capturing.as_ref(), &self.cx, (local, index)))
     }

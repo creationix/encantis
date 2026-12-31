@@ -1562,7 +1562,7 @@ impl<'a> Checker<'a> {
     #[inline(never)]
     pub fn field(&mut self, value: Expr, name: &ast::Name, span: Span) -> Expr {
         if value.is_error() {
-            return Expr::error(span);
+            return Expr::unknown(&[value], span);
         }
         let value = self.read_through(value, &name.text, span);
         if let Ty::Is(ty) = value.ty {
@@ -1684,7 +1684,7 @@ impl<'a> Checker<'a> {
             _ => self.defaulted(value, Taken::Nothing),
         };
         if value.is_error() {
-            return Expr::error(span);
+            return Expr::unknown(&[value], span);
         }
         // A fill of a constant number that is only measured is not
         // written, and counts for nothing (`size.rs`): its length is a
@@ -1708,7 +1708,7 @@ impl<'a> Checker<'a> {
     #[inline(never)]
     pub fn tuple_index(&mut self, value: Expr, index: &ast::Name, span: Span) -> Expr {
         if value.is_error() {
-            return Expr::error(span);
+            return Expr::unknown(&[value], span);
         }
         let mut value = self.read_through(value, &index.text, span);
         // (a part of what a pointer points to is read through it)
@@ -1734,15 +1734,20 @@ impl<'a> Checker<'a> {
 
     /// An element of an array held by value that a number picks which each
     /// instance has otherwise: a variable of its own, and what is asked of it
-    /// is so for some number (`holds_either`).
+    /// is so for some number (`any_value`).
     fn any_element(&mut self, array: TyId, span: Span) -> Expr {
         let TyKind::Array { elem, .. } = *self.types().kind(array) else { return Expr::error(span) };
-        let local = self.new_local("_", elem, span.start);
+        self.any_value(elem, span)
+    }
+
+    /// A value of a type which each instance has otherwise.
+    pub(super) fn any_value(&mut self, ty: TyId, span: Span) -> Expr {
+        let local = self.new_local("_", ty, span.start);
         self.assign(local);
-        let count = self.types().count(elem) as u32;
+        let count = self.types().count(ty) as u32;
         self.holds_either(local, 0, count);
         let when = self.now();
-        self.narrowed(Expr { kind: ExprKind::Local(local, when), ty: is(elem), span })
+        self.narrowed(Expr { kind: ExprKind::Local(local, when), ty: is(ty), span })
     }
 
     /// The constant an index of an array held by value is, or what is
@@ -1774,7 +1779,9 @@ impl<'a> Checker<'a> {
                 self.error(at, format!("index {} out of bounds for {shown}", n.text()));
                 Err(true)
             }
-            Some(Const::Int(n)) => Ok(n.to_usize().map_or(Picked::Any, Picked::At)),
+            // (an array of so many as each instance has is laid out here with
+            // one element, `Count::laid`: another is any)
+            Some(Const::Int(n)) => Ok(n.to_usize().filter(|&n| (n as u64) < len.laid()).map_or(Picked::Any, Picked::At)),
             Some(Const::Open(_)) => Ok(Picked::Any),
             _ => {
                 let hint = hint.unwrap_or_else(|| " — use a pointer or slice for dynamic access".to_string());
@@ -1870,7 +1877,7 @@ impl<'a> Checker<'a> {
     pub fn index(&mut self, value: Expr, index: ExprId, span: Span) -> Expr {
         if value.is_error() {
             self.infer(index);
-            return Expr::error(span);
+            return Expr::unknown(&[value], span);
         }
         let value = match value.ty {
             Ty::Is(_) => match self.index_memory(value, index, span) {

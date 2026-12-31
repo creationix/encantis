@@ -289,7 +289,7 @@ pub struct Tally {
 
 /// Does so many things on some threads, each of which adds to a tally of
 /// its own.
-fn in_threads<T: Default + Send>(count: usize, threads: usize, work: impl Fn(&mut T, usize) + Sync) -> Vec<T> {
+pub(crate) fn in_threads<T: Default + Send>(count: usize, threads: usize, work: impl Fn(&mut T, usize) + Sync) -> Vec<T> {
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         let work = || {

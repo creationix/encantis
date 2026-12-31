@@ -4057,9 +4057,12 @@ impl<'a> Checker<'a> {
         let name = value.name.as_ref().map_or("_", |n| n.text.as_str());
         // A count is a number, or a bool, which is none
         let counts = !float && (self.types().is_number(ty) || ty == TyId::BOOL);
-        let mut var_ty = None;
+        // (where the numbers of a generic decide what is looped over, they
+        // decide what its variables are)
+        let unsure = count.unsure();
+        let mut var_ty = unsure.then_some(TyId::UNSURE);
         // (what is refused counts, as far as the loop's variables go)
-        if ty.is_error() && !told {
+        if unsure || (ty.is_error() && !told) {
             // (refused where it was declared: nothing is said of it here)
         } else if counts || ty.is_error() {
             if let Some(index) = index {
@@ -4121,7 +4124,8 @@ impl<'a> Checker<'a> {
         // (an index a loop has no use for is declared all the same, as the
         // number it would be)
         if let Some(ast::ForName { name: Some(name), .. }) = index {
-            let local = self.new_local(&name.text, claimed.unwrap_or(TyId::U32), self.ast.block(body).span.start);
+            let ty = if unsure { TyId::UNSURE } else { claimed.unwrap_or(TyId::U32) };
+            let local = self.new_local(&name.text, ty, self.ast.block(body).span.start);
             self.assign(local);
             self.bind(name, local, true);
         }

@@ -267,7 +267,7 @@ impl<'a> Checker<'a> {
     fn deref_of(&mut self, value: Expr, operand: ExprId, span: Span) -> Expr {
         let value = self.defaulted(value, Taken::Nothing);
         if value.is_error() {
-            return Expr::error(span);
+            return Expr::unknown(&[value], span);
         }
         let value = self.resolved_first(value, span.start, "dereference");
         let ty = value.ty();
@@ -4013,7 +4013,7 @@ impl<'a> Checker<'a> {
         let end = to.map(|bound| self.index_or_bound(ranged, bound, "a range bound"));
         let of_end = end.iter().flatten().next().map(|bound| self.side_asked(bound));
         if value.is_error() {
-            return Expr::error(span);
+            return Expr::unknown(&[value], span);
         }
         // (a fixed array in memory is ranged where it is there)
         let (value, _) = self.sequence(value);

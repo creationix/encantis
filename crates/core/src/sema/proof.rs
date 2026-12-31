@@ -276,10 +276,31 @@ impl<'a> Checker<'a> {
         if let Some(most) = Count::least_of(declared.into_iter().chain(self.most_at_start(held))) {
             self.holds_at_most(held, most);
         }
-        if let Some(most) = self.state.as_ref().and_then(|state| state.facts.most(held)) {
+        let known = self.state.as_ref().and_then(|state| state.facts.most(held));
+        let some = self.most_for_some(held, known.as_ref());
+        if let Some(most) = Count::least_of(known.into_iter().chain(some)) {
             value.ty = Ty::Is(self.at_most_in(ty, most));
         }
         value
+    }
+
+    /// In the check of a generic's declaration: the most that a value may be
+    /// where some number makes that less than what is known of it. That is at
+    /// least the most of a sum that the value may be one with, `x + n`
+    /// (`Sums::alike`), which a value that each instance has otherwise may be
+    /// with any.
+    fn most_for_some(&self, held: Value, known: Option<&Count>) -> Option<Count> {
+        if !self.look {
+            return None;
+        }
+        let sum = self.sums.sum_of(held);
+        let facts = &self.state.as_ref()?.facts;
+        let any = self.sums.open(&sum).then(|| facts.least_most()).flatten();
+        let alike = self.sums.alike(&sum);
+        let mosts = alike.iter().filter_map(|sum| facts.most(self.sums.id(sum)?));
+        let least = Count::least_of(mosts.chain(self.most_alike_at_start(&sum)).chain(any))?;
+        let less = known.is_none_or(|known| known.at_most(&least) != Answer::Yes);
+        less.then(|| Count::Open(Amount::other()).max(least))
     }
 
     // ------------------------------------------------------ what is known
@@ -401,6 +422,7 @@ impl<'a> Checker<'a> {
         let alike = |side: &Side| self.sums.alike(&side.sum).into_iter().map(|sum| self.side_of(sum));
         let beside = |side: &Side| self.sums.beside(&side.sum).map(|sum| self.side_of(sum));
         alike(a).any(|a| self.at_most_said(&a, b, strict))
+            || self.most_alike_at_start(&a.sum).into_iter().any(|most| most.ordered(self.least_of(b), strict).may())
             || alike(b).any(|b| self.at_most_said(a, &b, strict))
             || beside(a).is_some_and(|a| self.least_said(a.id).any().may() && self.at_most_as_is(&a, b, false))
             || beside(b).is_some_and(|b| self.most_known(b.id, None).is_some() && self.at_most_as_is(a, &b, false))
@@ -504,11 +526,12 @@ impl<'a> Checker<'a> {
         }
         let (of_a, of_b) = (Shown::of(left.span), Shown::of(right.span));
         let (Some(mut holds), Some(mut fails)) = (self.state.clone(), self.state.clone()) else { return };
-        // What is 0 or not: `x != 0` says that `x` is at least 1
+        // What is 0 or not: `x != 0` says that `x` is at least 1, and so
+        // does `x != n` where `n` may be 0
         let differ = |flow: &mut Flow| {
             for (x, n) in [(&a, &b), (&b, &a)] {
                 if let (Compares::Value(Side { id: Some(x), .. }), Compares::Value(Side { number: Some(n), .. })) = (x, n) {
-                    if n.known() == Some(0) {
+                    if n.is(0u32).may() {
                         flow.facts.at_least(*x, Count::from(1u32));
                     }
                 }

@@ -486,7 +486,8 @@ impl Expr {
         Expr { kind: ExprKind::Error, ty: Ty::Is(TyId::ERROR), span }
     }
 
-    /// A literal with a part of which nothing is known.
+    /// A literal with a part of which nothing is known, or what is made of
+    /// such a value.
     pub fn unknown(parts: &[Expr], span: Span) -> Expr {
         let ty = if parts.iter().any(Expr::unsure) { TyId::UNSURE } else { TyId::ERROR };
         Expr { kind: ExprKind::Error, ty: Ty::Is(ty), span }

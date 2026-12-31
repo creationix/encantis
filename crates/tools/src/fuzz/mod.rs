@@ -15,6 +15,7 @@ pub mod genericgen;
 pub mod memgen;
 mod moved;
 pub mod mutate;
+pub mod numbergen;
 pub mod oncegen;
 pub mod pathgen;
 pub mod proofgen;
@@ -23,7 +24,7 @@ pub mod rng;
 pub mod serve;
 pub mod setgen;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -765,6 +766,14 @@ fn first_as_there(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)]) ->
     (ours.1, ours.2) == (theirs.1, theirs.2) && (ours.0 == theirs.0 || alike(&named) || alike(&cast))
 }
 
+/// Whether two programs of numbers are refused at the same places: which of
+/// the errors is the declaration's, and which each call's own, is a
+/// compiler's own (reference 8.7), and the numbers in one are shown so.
+fn said_elsewhere(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)]) -> bool {
+    let places = |errors: &[(String, u32, u32)]| errors.iter().map(|(_, line, col)| (*line, *col)).collect::<BTreeSet<_>>();
+    !ours.is_empty() && places(ours) == places(theirs)
+}
+
 /// Whether the errors differ only by what the TypeScript compiler goes on
 /// to say of a type that this compiler refused whole: a `type` or an
 /// `enum` whose declaration has an error here, of which the TypeScript
@@ -862,6 +871,9 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         }
         if source.starts_with(genericgen::MARK) && first_as_there(&ours.errors, &theirs.errors) {
             return Verdict::Skip("generics: refused by both, with the same first error");
+        }
+        if source.starts_with(numbergen::MARK) && said_elsewhere(&ours.errors, &theirs.errors) {
+            return Verdict::Skip("on purpose: what no number makes right is said at the declaration, and what one may at the call");
         }
         let detail = format!("rust:\n{}ts:\n{}", listed(&ours.errors), listed(&theirs.errors));
         // The first error that is another one, or at another place
@@ -1110,13 +1122,15 @@ pub struct Mix {
     pub sets: u32,
     /// Of generics (`genericgen`)
     pub generics: u32,
+    /// Of generics that are given numbers (`numbergen`)
+    pub numbers: u32,
     /// Of memory (`memgen`)
     pub memory: u32,
 }
 
 impl Default for Mix {
     fn default() -> Mix {
-        Mix { mutants: 25, proofs: 0, paths: 0, once: 0, sets: 0, generics: 25, memory: 30 }
+        Mix { mutants: 25, proofs: 0, paths: 0, once: 0, sets: 0, generics: 25, numbers: 0, memory: 30 }
     }
 }
 
@@ -1157,6 +1171,8 @@ pub fn program(seed: u64, index: u64, mix: Mix, cases: &[String]) -> (String, St
         (setgen::program(&mut rng), ", of literals")
     } else if rng.chance(mix.generics) {
         (genericgen::program(&mut rng), ", of generics")
+    } else if mix.numbers > 0 && rng.chance(mix.numbers) {
+        (numbergen::program(&mut rng), ", of numbers")
     } else if rng.chance(mix.memory) {
         (memgen::program(&mut rng), ", of memory")
     } else {

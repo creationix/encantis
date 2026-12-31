@@ -5032,6 +5032,105 @@ func f(comptime n: u32) -> u32 {
 cannot assign to 'n': it is a comptime value parameter
 ```
 
+What some number may make right is accepted at the declaration, and each instance says whether its own does (reference 8.7). A brand of a number is the one that is given another, where the numbers are the same.
+
+```ents known-bug=#973
+func Ix(comptime n: u32) -> type => brand u32
+func f(comptime n: u32, x: Ix(n)) -> Ix(4) => x
+func g(x: Ix(4)) -> Ix(4) => f(4, x)
+test "one brand" { assert g(3 as Ix(4)) == 3 as Ix(4) }
+```
+
+```ents known-bug=#973
+func Ix(comptime n: u32) -> type => brand u32
+func f(comptime n: u32, x: Ix(n)) -> Ix(4) => x
+func g(x: Ix(5)) -> Ix(4) => f(5, x)
+```
+
+```errors
+cannot assign Ix(5) to Ix(4), in f(n = 5)
+```
+
+A constant cast to a type parameter is another number for each type, and a constant all the same.
+
+```ents known-bug=#973
+func size(comptime T: int, p: *[300 as T]T) -> u32 => p.len
+func zeros(comptime T: int) -> u32 { let v = [0:u8; 300 as T]  return v.len }
+data bytes: *[44]u8 = [0; 44]
+data words: *[300]u16 = [0; 300]
+test "each has its own" {
+  assert size(u8, bytes) == 44 && size(u16, words) == 300
+  assert zeros(u8) == 44 && zeros(i64) == 300
+}
+```
+
+```ents known-bug=#973
+func size(comptime T: int, p: *[300 as T]T) -> u32 => p.len
+func f(p: *[44]u16) -> u32 => size(u16, p)
+```
+
+```errors
+argument 2: cannot assign *[44]u16 to *[300]u16
+```
+
+A bound that a cast widens keeps what its narrow type says, and some `n - 1` is as much.
+
+```ents known-bug=#963
+func first(comptime n: u32, p: *[n - 1]u8, b: u8) -> u32 {
+  let t = p[..b as u32]
+  return t.len
+}
+data bytes: *[255]u8 = [0; 255]
+test "all of them" { assert first(256, bytes, 255) == 255 }
+```
+
+```ents known-bug=#963
+func first(comptime n: u32, p: *[n - 1]u8, b: u8) -> u32 {
+  let t = p[..b as u32]
+  return t.len
+}
+func f(p: *[254]u8, b: u8) -> u32 => first(255, p, b)
+```
+
+```errors
+cannot use .len on ?[]u8: it may be none
+```
+
+`n` and `n / 2` are taken apart, though no `n` is below its half. An element that a number picks may be any of them, and what a cast gives and the size of a `T` that is not a number may be any number, and so may be what is computed from them.
+
+```ents
+func half(comptime n: u32, p: *[n / 2]u8) -> u8 => p[n]
+func picked(comptime n: u32, i: u32#4, j: u32#9, p: *[4]u8) -> u8 { let a = [i, j]  return p[a[n % 2]] }
+func one(comptime n: u32, a: [n]u32, p: *[4]u8) -> u8 { return 0 when a[1] >= 4  return p[a[1]] }
+func cast(comptime n: u32, p: *[4]u8) -> u8 => p[(n as u8) as u32 + 300]
+func length(comptime n: u32, p: *[4]u8) -> *[(n as u8) as u32 + 300]u8 => p
+func rounded(comptime n: u32, p: *[(n to f64) to u32]u8) -> u8 => p[p.len]
+func size(comptime T: type, p: *[sizeof(T)]u8) -> u8 => p[sizeof(T)]
+func more(comptime T: eq, p: *[sizeof(T)]u8) -> *[sizeof(T) + 1]u8 => p
+func with(comptime T: ord, p: *[sizeof((T, u32))]u8) -> *[2]u8 => p
+test "the numbers that are right" {
+  assert picked(2, 3, 8, &[1, 2, 3, 4]) == 4
+  assert one(2, [9, 3], &[1, 2, 3, 4]) == 4
+}
+```
+
+Such an error is each instance's own.
+
+```ents
+func half(comptime n: u32, p: *[n / 2]u8) -> u8 => p[n]
+func picked(comptime n: u32, i: u32#4, j: u32#9, p: *[4]u8) -> u8 { let a = [i, j]  return p[a[n % 2]] }
+func cast(comptime n: u32, p: *[4]u8) -> u8 => p[(n as u8) as u32 + 300]
+func size(comptime T: type, p: *[sizeof(T)]u8) -> u8 => p[sizeof(T)]
+func f(p: *[4]u8, i: u32#4, j: u32#9) -> u8 => half(8, p) + picked(1, i, j, p) + cast(4, p) + size(u32, p)
+```
+
+```errors
+index 8 out of bounds for *[4]u8, in half(n = 8)
+index type u32#9 may exceed *[4]u8 bounds
+index 304 out of bounds for *[4]u8, in cast(n = 4)
+index 4 out of bounds for *[4]u8, in size(T = u32)
+```
+
 ### Rejected at the declaration
 
 Each of these is one mistake and one error.
@@ -5124,6 +5223,86 @@ runtime index on *[4]u8 requires 'if let' or '??'
 runtime index on *[4]u8 requires 'if let' or '??'
 runtime index on *[0]u8 requires 'if let' or '??'
 runtime index on []u8 requires 'if let' or '??'
+```
+
+What a call gives is any number of its type, whatever it is given.
+
+```ents
+func id(x: u32) -> u32 => x
+func f(comptime n: u32, p: *[4]u8) -> u8 => p[id(n)]
+func g(comptime n: u32) -> u32#5 => id(n)
+```
+
+```errors
+runtime index on *[4]u8 requires 'if let' or '??'
+cannot assign u32 to u32#5
+```
+
+A range without a value, whatever the numbers beside it are.
+
+```ents known-bug=#974
+func f(comptime n: u32, x: u32#(2 / 3)) -> u32 => x + n
+```
+
+```errors
+range bound must be at least 1: u32#0 has no values
+```
+
+More registers than a function takes, whatever each holds.
+
+```ents known-bug=#974
+func f(comptime n: u32, x: [1001]u32#n) -> u32 => x[0]
+```
+
+```errors
+the parameters are 1001 registers, more than the 1000 a wasm function takes
+```
+
+`n + 16` is never `n`.
+
+```ents known-bug=#974
+func f(comptime n: u32) -> [n]u32 => [0; n + 16]
+```
+
+```errors
+cannot assign [n + 16]int(0) to [n]u32
+```
+
+An array of `100 - n` has 100 elements at most, and `b` may be 101. (A `b` that is at most 100 is right for an `n` of 0.)
+
+```ents known-bug=#974
+func f(comptime n: u32, q: *[100 - n]u8, b: u32#102) -> []u8 => q[b..]
+```
+
+```errors
+cannot assign ?[]u8 to []u8: it may be none
+```
+
+Nothing says that `x` is in `s`, however many elements are taken. An array of no elements has none, and `i + 8001` is not below 8001.
+
+```ents known-bug=#974
+func f(comptime n: u32, s: []u8, x: u32) -> []u8 => s[x..x + n]
+func g(comptime n: u32, q: *[0]u8, i: u32#n) -> u8 => q[i]
+func h(comptime n: u32, i: u32#n) -> u32#8001 => i + 8001
+```
+
+```errors
+cannot assign ?[]u8 to []u8: it may be none
+index type u32#n may exceed *[0]u8 bounds
+cannot assign u32#(n + 8001) to u32#8001
+```
+
+What is known of `p[n]` says nothing of what lies behind another address.
+
+```ents known-bug=#974
+func f(comptime n: u32, p: *[n + 1]u32, r: *[4]u32, k: *[4]u32) -> u32 {
+  if p[n] < 4 { return r[k[2]] }
+  return 0
+}
+```
+
+```errors
+runtime index on *[4]u32 requires 'if let' or '??'
 ```
 
 A number that the source does not write is shown by the parameters where that is short, and else by what it depends on. The size of a type parameter is such a number.

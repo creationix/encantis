@@ -405,6 +405,13 @@ impl Facts {
         self.most.get(sum).cloned()
     }
 
+    /// The least that any value or sum is known to be at most.
+    pub fn least_most(&self) -> Option<Count> {
+        let mut mosts = Vec::new();
+        self.most.differing(&Trie::default(), &mut |sum| mosts.extend(self.most(sum)));
+        Count::least_of(mosts)
+    }
+
     pub fn least(&self, sum: Value) -> Count {
         self.least.get(sum).cloned().unwrap_or(Count::from(0u32))
     }

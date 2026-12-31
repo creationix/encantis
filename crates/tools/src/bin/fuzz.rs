@@ -1,6 +1,6 @@
 //! The differential fuzzer's command (docs/design/rust-compiler.md).
 //!
-//!   fuzz --seed S --count N [--workers W] [--mutants P] [--proofs P] [--paths P] [--once P] [--sets P] [--generics P] [--memory P] [--out FILE] [--keep]
+//!   fuzz --seed S --count N [--workers W] [--mutants P] [--proofs P] [--paths P] [--once P] [--sets P] [--generics P] [--numbers P] [--memory P] [--out FILE] [--keep]
 //!                           write N programs from seed S, compare both
 //!                           compilers on each, and list each difference once,
 //!                           with the smallest program that shows it
@@ -20,12 +20,19 @@
 //!                           takes with its proofs tested: no other compiler
 //!                           is asked, so this is fast. `--of`: the programs
 //!                           of `--proofs` or of `--paths` in their place
+//!   fuzz --judge --seed S --count N [--workers W]
+//!                           write N functions that are given numbers, and hold
+//!                           what is said where each is declared, and what each
+//!                           compiles to, to the function written out for
+//!                           numbers: no other compiler is asked
 //!   fuzz --serve            answer for the Rust compiler, a line a program
 //!
 //! `--mutants P`: P programs in a hundred are a case of the spec, changed
 //! (25 where it is not given), `--generics P`: P of a hundred of the others
-//! are of generic functions and generic types (25), and `--memory P`: P of a
-//! hundred of the rest are of data, pointers and slices (30). `--keep`: the programs are listed as found,
+//! are of generic functions and generic types (25), `--numbers P`: P of a
+//! hundred of the rest are of functions that are given numbers (0), and
+//! `--memory P`: P of a hundred of those left are of data, pointers and slices
+//! (30). `--keep`: the programs are listed as found,
 //! not made small. It needs `bun` and the repository's `node_modules`.
 //!
 //! `--proofs P`: P of a hundred written programs are of range proofs (0),
@@ -44,7 +51,7 @@ use std::io::Write;
 use encantis_tools::fuzz::{self, Config, Mix, Pair, Verdict};
 
 fn usage() -> ! {
-    eprintln!("usage: fuzz --seed S --count N [--workers W] [--mutants P] [--proofs P] [--paths P] [--once P] [--sets P] [--generics P] [--memory P] [--out FILE] [--keep] | --show S I | --file FILE... | --probes FILE [--all] | --reduce FILE [--workers W] | --edges [--of proofs|paths] --seed S --count N [--workers W] | --serve");
+    eprintln!("usage: fuzz --seed S --count N [--workers W] [--mutants P] [--proofs P] [--paths P] [--once P] [--sets P] [--generics P] [--numbers P] [--memory P] [--out FILE] [--keep] | --show S I | --file FILE... | --probes FILE [--all] | --reduce FILE [--workers W] | --edges [--of proofs|paths] --seed S --count N [--workers W] | --judge --seed S --count N [--workers W] | --serve");
     std::process::exit(2);
 }
 
@@ -95,6 +102,7 @@ fn run() {
             once: share("--once", mix.once),
             sets: share("--sets", mix.sets),
             generics: share("--generics", mix.generics),
+            numbers: share("--numbers", mix.numbers),
             memory: share("--memory", mix.memory),
         }
     };
@@ -122,6 +130,21 @@ fn run() {
             }
             println!("edges: {} functions taken, {} refused, {} kinds of false claims", edges.taken, edges.refused, edges.wrong.len());
             std::process::exit(if edges.wrong.is_empty() { 0 } else { 1 });
+        }
+        Some("--judge") => {
+            let found = fuzz::numbergen::judged(number("--seed", 1), number("--count", 1000) as usize, number("--workers", 4) as usize);
+            for wrong in &found.wrong {
+                println!("== {wrong}");
+            }
+            println!(
+                "judged: {} declarations refused, {} accepted, {} with something unsupported, held to {} numbers; wrong {}",
+                found.refused,
+                found.accepted,
+                found.unsupported,
+                found.held,
+                found.wrong.len()
+            );
+            std::process::exit(if found.wrong.is_empty() { 0 } else { 1 });
         }
         Some("--show") => {
             let (Some(seed), Some(index)) = (args.get(1).and_then(|a| a.parse().ok()), args.get(2).and_then(|a| a.parse().ok())) else {

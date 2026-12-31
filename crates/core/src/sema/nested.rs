@@ -281,6 +281,7 @@ impl<'a> Checker<'a> {
     /// Sets the function being checked aside, for one declared in it.
     pub fn enter(&mut self, cx: FuncCx, result: TyId) {
         use std::mem::{replace, take};
+        let sums = self.sums.nested();
         let outer = Outer {
             locals: take(&mut self.locals),
             let_values: take(&mut self.let_values),
@@ -290,7 +291,7 @@ impl<'a> Checker<'a> {
             state: self.state.replace(Flow::default()),
             gone: take(&mut self.gone),
             registers: take(&mut self.registers),
-            sums: take(&mut self.sums),
+            sums: replace(&mut self.sums, sums),
             hints: take(&mut self.hints),
             cause: self.cause,
             blocks: take(&mut self.blocks),

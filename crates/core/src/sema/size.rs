@@ -518,8 +518,7 @@ impl<'a> Counter<'_, 'a> {
                 }
                 // (a number with no type that is cast is that number, of
                 // the type: one constant where the cast stands)
-                let (inner, _) = self.inner(*operand);
-                if self.seen(inner).literal && self.finals.idle(&spans) {
+                if self.seen(*operand).literal && self.finals.idle(&spans) {
                     return;
                 }
                 self.value(*operand, n, false, false);

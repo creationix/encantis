@@ -167,7 +167,7 @@ impl<'a> Checker<'a> {
             let Used::Value(name) = name else { continue };
             let Some(Const::Open(given)) = self.given_number(&name.text) else { continue };
             text.push_str(&self.source[at as usize..name.span.start as usize]);
-            text.push_str(&given.as_bound());
+            text.push_str(&given.as_bound().unwrap_or("_".into()));
             at = name.span.end;
         }
         text + &self.source[at as usize..span.end as usize]

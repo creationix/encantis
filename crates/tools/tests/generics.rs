@@ -4,6 +4,7 @@
 
 use encantis_core::diag::Severity;
 use encantis_core::{compile, Options};
+use encantis_tools::fuzz::numbergen::judged;
 use encantis_tools::made_generic::{programs, try_all};
 use encantis_tools::spec::{all_cases, repo_root};
 
@@ -47,53 +48,6 @@ fn a_ring_of_sizes_is_one_error() {
     assert_eq!(said(source), ["sizeof: cannot compute size of dynamically sized type"]);
 }
 
-/// What is wrong for every number is said where a generic is declared,
-/// whether or not anything calls it (reference 8.7). The TypeScript compiler
-/// says nothing of these.
-#[test]
-fn what_no_number_makes_right_is_said_at_the_declaration() {
-    let optional = "cannot assign ?[]u8 to []u8: it may be none — resolve it with 'if let' or '??' first";
-    let runtime = "runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })";
-    for (source, error) in [
-        ("func f(comptime n: u32, x: u32#(2 / 3)) {}", "range bound must be at least 1: u32#0 has no values"),
-        (
-            "func f(comptime n: u32, x: [1001]u32#n) {}",
-            "the parameters are 1001 registers, more than the 1000 a wasm function takes — pass a large value by pointer",
-        ),
-        ("func f(comptime n: u32) { let x: [n]u32 = [0:u32; n + 16] }", "cannot assign [n + 16]u32#1 to [n]u32"),
-        ("func f(comptime n: u32, q: *[100 - n]u8, b: u8) -> []u8 => q[b..]", optional),
-        ("func f(comptime n: u32, s: []u8, x: u32) -> []u8 => s[x..x + n]", optional),
-        (
-            "func f(comptime n: u32, q: *[0]u8, i: u32#n) -> u8 => q[i]",
-            "index type u32#n may exceed *[0]u8 bounds — narrow the index range to fit, or use '??'",
-        ),
-        ("func f(comptime n: u32, i: u32#n) -> u32#8001 => i + 8001", "cannot assign u32#(n + 8001) to u32#8001"),
-        // (what is known of one address is not of another)
-        ("func f(comptime n: u32, p: *[9]u32, r: *[9]u32, q: *[4]u8) -> u8 { if p[n] < 4 { return q[r[2]] } return 0 }", runtime),
-    ] {
-        assert_eq!(said(source), [error], "{source}");
-    }
-}
-
-/// `300 as T` is another number in each instance, and so is a length with
-/// it. The TypeScript compiler takes no number that is not the same for
-/// every type of the class.
-#[test]
-fn a_number_cast_to_a_type_parameter_is_each_instances_own() {
-    let source = "func size(comptime T: int, p: *[300 as T]T) -> u32 => p.len\n\
-        func zeros(comptime T: int) -> u32 { let v = [0:u8; 300 as T]  return v.len }\n\
-        test \"each has its own\" {\n\
-          data bytes: *[44]u8 = [0; 44]\n\
-          data words: *[300]u16 = [0; 300]\n\
-          assert size(u8, bytes) == 44 && size(u16, words) == 300 && zeros(u8) == 44 && zeros(i64) == 300\n\
-        }\n";
-    let right = compile(source, Options { tests: true, ..Options::default() });
-    assert!(right.module.is_some(), "{:?}", right.diagnostics);
-    let wrong = "func size(comptime T: int, p: *[300 as T]T) -> u32 => p.len\n\
-        func f(p: *[44]u16) -> u32 => size(u16, p)\n";
-    assert_eq!(said(wrong), ["argument 2: cannot assign *[44]u16 to *[300]u16"]);
-}
-
 /// A number that is known is shown as what it is, in a generic as anywhere.
 /// The TypeScript compiler shows it as it is written there.
 #[test]
@@ -103,19 +57,6 @@ fn a_number_that_is_known_is_shown_as_it_is() {
         let error = format!("runtime index on *[{shown}]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] {{ ... }})");
         assert_eq!(said(&source), [error]);
     }
-}
-
-/// Two brands of a generic type that is given numbers are one where the
-/// numbers are, so whether they may be is asked as of two lengths. The
-/// TypeScript compiler refuses the declaration, where it takes `[n]u8` for
-/// `[4]u8`.
-#[test]
-fn a_brand_given_a_number_may_be_the_one_given_another() {
-    let types = "func Ix(comptime n: u32) -> type => brand u32\nfunc f(comptime n: u32, x: Ix(n)) -> Ix(4) => x\n";
-    let right = compile(&format!("{types}export func g() -> u32 => f(4, 1 as Ix(4)) as u32\n"), Options::default());
-    assert!(right.module.is_some(), "{:?}", right.diagnostics);
-    let wrong = format!("{types}export func g() -> u32 => f(5, 1 as Ix(5)) as u32\n");
-    assert_eq!(said(&wrong), ["cannot assign Ix(5) to Ix(4), in f(n = 5)"]);
 }
 
 /// A type of a function or of a type made a parameter of it changes nothing,
@@ -135,4 +76,38 @@ fn a_program_with_a_type_made_a_parameter_is_the_same_program() {
         tally.refused,
         tally.types
     );
+}
+
+/// What this compiler proves for one number a function can be given, the
+/// declaration does not refuse, and an instance with another number does.
+/// The TypeScript compiler proves none of these, written out either, and
+/// refuses the first three where they are declared.
+#[test]
+fn what_some_number_proves_is_left_to_the_instances() {
+    let program = |apart: u32, times: u32, picked: u32, rows: u32| {
+        format!(
+            "func apart(comptime n: u32, x: u32) -> u32#4 {{ if x + n < 4 {{ return x }} return 0 }}\n\
+            func times(comptime n: u32, x: u32, i: u32#4) -> u32#4 {{ if x * n == i {{ return x }} return 0 }}\n\
+            func picked(comptime n: u32, v: [2](a: u32, b: u32), p: *[4]u32) -> u32 {{\n\
+            let r = v[n]\nif v[0].b < 4 {{ return p[r.b] }}\nreturn 0\n}}\n\
+            func rows(comptime n: u32, q: *[n]u8) -> u8 {{ let a = [&[1:u8, 2], q]\nlet b: []u8 = a[0]\nreturn q[b.len] }}\n\
+            func all(x: u32, i: u32#4, v: [2](a: u32, b: u32), p: *[4]u32, q: *[{rows}]u8) -> u32 {{\n\
+            return apart({apart}, x) + times({times}, x, i) + picked({picked}, v, p) + rows({rows}, q)\n}}\n"
+        )
+    };
+    assert!(compile(&program(0, 1, 0, 3), Options::default()).module.is_some());
+    let errors = said(&program(1, 2, 1, 2));
+    let of = |error: &String| error.rsplit(", in ").next().unwrap_or_default().to_string();
+    assert_eq!(errors.iter().map(of).collect::<Vec<_>>(), ["apart(n = 1)", "times(n = 2)", "picked(n = 1)", "rows(n = 2)"]);
+}
+
+/// A function that is given numbers is refused where it is declared only
+/// where no number makes it right, and accepted it is the function written
+/// out for its numbers. (`fuzz --judge` tries as many as it is asked to.)
+#[test]
+fn a_function_given_numbers_is_judged_as_written_out() {
+    let found = judged(1, 400, 5);
+    assert!(found.wrong.is_empty(), "{} are judged wrong, the first:\n{}", found.wrong.len(), found.wrong[0]);
+    assert!(found.refused > 50 && found.accepted > 50, "{} refused, {} accepted", found.refused, found.accepted);
+    assert!(found.held > 20 * found.refused, "held to {} numbers", found.held);
 }

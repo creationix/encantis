@@ -291,6 +291,11 @@ impl<'a> Checker<'a> {
 
     /// Rule 3: a value meets the type of the place it is given to.
     pub fn coerce(&mut self, mut value: Expr, want: TyId, prefix: &str) -> Expr {
+        // (what is made of a value whose type the numbers of a generic
+        // decide has the type that is wanted, and is any there)
+        if value.unsure() && !want.is_error() && !self.types().literal(want) {
+            return self.any_value(want, value.span);
+        }
         if value.is_error() || want.is_error() || matches!(value.kind, ExprKind::AtFloat) {
             return Expr::error(value.span);
         }
@@ -1724,12 +1729,21 @@ impl<'a> Checker<'a> {
     #[inline(never)]
     fn infer_comparison(&mut self, id: ExprId, op: BinOp, lhs: ExprId, rhs: ExprId, span: Span) -> Expr {
         self.operand = true;
-        let a = self.infer(lhs);
-        let of_a = self.compared_side(&a);
+        let mut a = self.infer(lhs);
+        let mut of_a = self.compared_side(&a);
         let since = self.made.get();
         self.operand = true;
-        let b = self.infer(rhs);
-        let of_b = self.compared_side(&b);
+        let mut b = self.infer(rhs);
+        let mut of_b = self.compared_side(&b);
+        // (a value whose type the numbers of a generic decide may be any
+        // where it is compared: what it is compared with has a range there)
+        let types = (a.ty(), b.ty());
+        for (side, of_side, other) in [(&mut a, &mut of_a, types.1), (&mut b, &mut of_b, types.0)] {
+            if side.unsure() && self.types().is_int(other) {
+                *side = self.any_value(other, side.span);
+                *of_side = self.compared_side(side);
+            }
+        }
         self.comparing = of_a.zip(of_b);
         self.hints.since = since;
         self.hints.comparing(id);
@@ -2200,7 +2214,7 @@ impl<'a> Checker<'a> {
     fn unary(&mut self, op: UnOp, operand: ExprId, span: Span) -> Expr {
         let a = self.infer(operand);
         if a.is_error() {
-            return Expr::error(span);
+            return Expr::unknown(&[a], span);
         }
         // (a brand is compared, never computed with)
         if self.brand_ty(&a.ty).is_some() {
@@ -2427,7 +2441,7 @@ impl<'a> Checker<'a> {
 
     fn binary_of(&mut self, op: BinOp, a: Expr, b: Expr, span: Span) -> Expr {
         let value = self.binary_operator(op, a, b, span);
-        if value.is_error() {
+        if value.is_error() && (op.is_test() || !value.unsure()) {
             return refused_operator(op, span);
         }
         value
@@ -2455,7 +2469,7 @@ impl<'a> Checker<'a> {
         }
         let (a, b) = (self.no_none(a), self.no_none(b));
         if a.is_error() || b.is_error() {
-            return Expr::error(span);
+            return Expr::unknown(&[a, b], span);
         }
         // (a brand is compared, never computed with)
         if self.brand_ty(&a.ty).or(self.brand_ty(&b.ty)).is_some() {

@@ -46,12 +46,47 @@ struct Node {
     asked: Cell<u32>,
     limited: RefCell<Option<BigInt>>,
     /// What was computed from it. (What is computed holds its operands, so
-    /// none of them holds it.)
+    /// none of them holds it, or another that it was computed with.)
     computed: RefCell<HashMap<Computed, Weak<Node>>>,
 }
 
 /// A step on two numbers.
-type Computed = (Step, [Side; 2]);
+type Computed = (Step, [Operand; 2]);
+
+/// A side of a step that was made: an amount by its place in memory, which no
+/// other has while this stands for it.
+#[derive(PartialEq, Eq, Hash)]
+enum Operand {
+    Known(BigInt),
+    Open(Place),
+    None,
+}
+
+struct Place(Weak<Node>);
+
+impl PartialEq for Place {
+    fn eq(&self, other: &Place) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
+impl Eq for Place {}
+
+impl Hash for Place {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.as_ptr().hash(state);
+    }
+}
+
+impl From<&Side> for Operand {
+    fn from(side: &Side) -> Operand {
+        match side {
+            Side::Known(n) => Operand::Known(n.clone()),
+            Side::Open(amount) => Operand::Open(Place(Rc::downgrade(&amount.0))),
+            Side::None => Operand::None,
+        }
+    }
+}
 
 enum What {
     /// What a number parameter is given
@@ -142,9 +177,11 @@ impl Amount {
     }
 
     /// The size of a type, by how it is written or by the sizes it is made
-    /// of: from `least` on, a `u32`.
-    pub fn size(written: Option<String>, of: Vec<Amount>, least: impl Into<BigInt>) -> Amount {
-        Amount::new(written, What::Size(of), Ends { least: Some(least.into()), most: Some(u32::MAX.into()) })
+    /// of: from `least` on, a `u32`. Where that is not known, as of a `T` of
+    /// no number class, it may be any number (reference 8.7).
+    pub fn size(written: Option<String>, of: Vec<Amount>, least: Option<BigInt>) -> Amount {
+        let most = least.is_some().then(|| u32::MAX.into());
+        Amount::new(written, What::Size(of), Ends { least, most })
     }
 
     /// One of which nothing is known.
@@ -174,7 +211,7 @@ impl Amount {
             }
         }
         let shown = step.shown(a, b);
-        Side::Open(of.once((step, sides.clone()), || {
+        Side::Open(of.once(step, sides, |sides| {
             let own = step.ends(&sides[0].ends(), &sides[1].ends());
             let what = match sum {
                 Some(Some(form)) => {
@@ -185,19 +222,24 @@ impl Amount {
                     };
                     What::Sum { form, moved }
                 }
-                sum => What::Step { step, sides, whole: sum.is_some() },
+                // (what a cast gives may be any number, reference 8.7)
+                sum => What::Step { step, sides, whole: sum.is_some() && !matches!(step, Step::Cast(..)) },
             };
             Amount::new(shown, what, own)
         }))
     }
 
-    /// It where a type holds the numbers between these ends and no others.
+    /// It where a type holds the numbers between these ends and no others. An
+    /// end that is not known stays so: what may be any number may be any
+    /// after each step on it.
     pub fn fitting(&self, holds: &Ends) -> Amount {
-        if self.ends().inside(holds) {
+        let ends = self.ends();
+        let holds = Ends { least: ends.least.as_ref().and(holds.least.clone()), most: ends.most.as_ref().and(holds.most.clone()) };
+        if ends.inside(&holds) {
             return self.clone();
         }
         let sides = [&holds.least, &holds.most].map(|end| end.clone().map_or(Side::None, Side::Known));
-        self.once((Step::Within, sides), || Amount::new(self.0.shown.clone(), What::Within(self.clone()), holds.clone()))
+        self.once(Step::Within, sides, |_| Amount::new(self.0.shown.clone(), What::Within(self.clone()), holds))
     }
 
     /// It and a number more, or less: `n + 3` and 2 more is `n + 5`, and 3
@@ -223,11 +265,12 @@ impl Amount {
     }
 
     /// The one amount that is computed from this one so.
-    fn once(&self, by: (Step, [Side; 2]), make: impl FnOnce() -> Amount) -> Amount {
+    fn once(&self, step: Step, sides: [Side; 2], make: impl FnOnce([Side; 2]) -> Amount) -> Amount {
+        let by = (step, sides.each_ref().map(Operand::from));
         if let Some(made) = self.0.computed.borrow().get(&by).and_then(Weak::upgrade) {
             return Amount(made);
         }
-        let made = make();
+        let made = make(sides);
         self.0.computed.borrow_mut().insert(by, Rc::downgrade(&made.0));
         made
     }
@@ -253,6 +296,7 @@ impl Amount {
     /// It as a sum of amounts, where all it is computed from is one number.
     fn form(&self) -> Option<Form> {
         match &self.0.what {
+            What::Size(_) if self.0.own.borrow().least.is_none() => None,
             What::Given | What::Size(_) | What::Step { whole: true, .. } => {
                 Some(Form { terms: vec![(self.clone(), BigInt::one())], constant: BigInt::zero() })
             }
@@ -362,12 +406,14 @@ impl Amount {
         }
     }
 
-    /// It after the `#` of a range: `n`, `(n + 1)`, `min(n, m)`
-    pub fn as_bound(&self) -> String {
+    /// It after the `#` of a range: `n`, `(n + 1)`, `min(n, m)`. None where
+    /// nothing is known of it, not even what it depends on: the range says
+    /// nothing.
+    pub fn as_bound(&self) -> Option<String> {
         match (self.0.written.get(), &self.0.shown) {
-            (Some(written), _) => format!("({written})"),
-            (None, Some(shown)) => shown.clone(),
-            (None, None) => self.unnamed(),
+            (Some(written), _) => Some(format!("({written})")),
+            (None, Some(shown)) => Some(shown.clone()),
+            (None, None) => self.made_of().iter().any(|of| matches!(of.0.what, What::Given | What::Size(_))).then(|| self.unnamed()),
         }
     }
 
@@ -629,6 +675,12 @@ impl Step {
                 Ends { least: both(&a.least, &b.least, |a, b| a * b), most: both(&a.most, &b.most, |a, b| a * b) }
             }
             Step::Op(BinOp::Mul) => of_ends(|a, b| a * b),
+            // (what is divided by 0 traps, and gives no number)
+            Step::Op(BinOp::Div | BinOp::Rem)
+                if b.least.as_ref().is_some_and(Zero::is_zero) && b.most.as_ref().is_none_or(|b| !b.is_zero()) =>
+            {
+                return self.ends(a, &Ends { least: Some(BigInt::one()), most: b.most.clone() });
+            }
             Step::Op(BinOp::Div) if b.least.as_ref().is_none_or(|least| !least.is_positive()) => Ends::default(),
             Step::Op(BinOp::Div) if positive => {
                 Ends { least: both(&a.least, &b.most, |a, b| a / b).or(zero()), most: both(&a.most, &b.least, |a, b| a / b) }
@@ -649,6 +701,10 @@ impl Step {
                 Ends { least, most }
             }
             Step::Op(BinOp::BitAnd) if positive => Ends { least: zero(), most: a.clone().and(b.clone()).most },
+            // (as many bits as the longer of the two has)
+            Step::Op(BinOp::BitOr | BinOp::BitXor) if positive => {
+                Ends { least: zero(), most: both(&a.most, &b.most, |a, b| (BigInt::one() << a.bits().max(b.bits())) - 1) }
+            }
             Step::Min => Ends { least: both(&a.least, &b.least, |a, b| a.min(b).clone()), most: a.clone().and(b.clone()).most },
             Step::Max => Ends { least: a.least.clone().max(b.least.clone()), most: both(&a.most, &b.most, |a, b| a.max(b).clone()) },
             Step::Op(_) | Step::Complement | Step::Cast(..) | Step::Within => Ends::default(),
@@ -765,14 +821,14 @@ mod tests {
         assert_eq!(step(BinOp::Mul, &more, 2), step(BinOp::Mul, &more, 2));
         assert_eq!(more.fitting(&ends(0, 9)), more.fitting(&ends(0, 9)));
         let shown = step(BinOp::Mul, &more, -2);
-        assert_eq!((shown.to_string().as_str(), shown.as_bound().as_str()), ("(n + 1) * (-2)", "((n + 1) * (-2))"));
+        assert_eq!((shown.to_string().as_str(), shown.as_bound().as_deref()), ("(n + 1) * (-2)", Some("((n + 1) * (-2))")));
         // (one that is long is not written out, but where a type writes it)
         let long = (0..5).fold(n, |of, _| step(BinOp::Add, &of, 1000));
-        assert_eq!((long.text(), long.to_string(), long.as_bound()), (None, long.unnamed(), long.unnamed()));
+        assert_eq!((long.text(), long.to_string(), long.as_bound()), (None, long.unnamed(), Some(long.unnamed())));
         let both = step(BinOp::Sub, &long, &Amount::given("m"));
-        assert_eq!(depends(format!("{long} to {}", both.as_bound())), "_ to _ (_ depends on n or m)");
+        assert_eq!(depends(format!("{long} to {}", both.as_bound().unwrap())), "_ to _ (_ depends on n or m)");
         long.write(|| "n + size".to_string());
-        assert_eq!((long.to_string().as_str(), long.as_bound().as_str(), long.text()), ("n + size", "(n + size)", None));
+        assert_eq!((long.to_string().as_str(), long.as_bound().as_deref(), long.text()), ("n + size", Some("(n + size)"), None));
     }
 
     #[test]
@@ -790,13 +846,23 @@ mod tests {
         assert_eq!((half.ends(), more(&step(BinOp::Add, &half, 1), &half), more(&half, &n)), (ends(0, 127), Some(1), Some(-255)));
         // The size of a type is one number, and any number is another each
         // time
-        let (size, other) = (Amount::size(None, Vec::new(), 1), Amount::other());
+        let (size, other) = (Amount::size(None, Vec::new(), Some(1.into())), Amount::other());
         assert_eq!((more(&size, &size), more(&size, 0), more(&other, &other)), (Some(0), Some(1), None));
         // The less of two, where one is whatever they are
         let less = |a: &Amount, b: &Amount| Amount::computed(Step::Min, [a.into(), b.into()]);
         assert_eq!(less(&step(BinOp::Add, &n, 1), &n), Side::from(&n));
         assert_eq!(less(&n, &m), less(&n, &m));
         assert!(less(&n, &m) != Side::from(&n));
+    }
+
+    #[test]
+    fn amounts_computed_from_each_other_hold_no_ring() {
+        let (n, m) = (below("n", 255), below("m", 10));
+        let made = [step(BinOp::Mul, &n, &m), step(BinOp::Mul, &m, &n), step(BinOp::Mul, &n, &n), n.fitting(&ends(0, 5))];
+        assert_eq!(made[0], step(BinOp::Mul, &n, &m));
+        let places = [&n, &m].map(|amount| Rc::downgrade(&amount.0));
+        drop((n, m, made));
+        assert!(places.iter().all(|place| place.upgrade().is_none()));
     }
 
     #[test]
@@ -816,7 +882,8 @@ mod tests {
         ] {
             assert_eq!(step(op, &n, by.clone()).ends(), ends(least, most), "{op:?} {by:?}");
         }
-        assert_eq!(step(BinOp::Div, &n, &m).ends(), Ends::default());
+        assert_eq!(step(BinOp::Div, &n, &m).ends(), ends(0, 255));
+        assert_eq!(step(BinOp::Div, &n, &below("zero", 0)).ends(), Ends::default());
         let less = step(BinOp::Sub, &n, 300);
         assert_eq!(less.fitting(&ends(-100, 5)).ends(), ends(-100, -45));
         assert_eq!(less.ends().outside(&ends(0, 5)).as_deref(), Some("at most -45"));
