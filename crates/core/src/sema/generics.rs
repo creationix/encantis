@@ -1437,7 +1437,9 @@ impl<'a> Checker<'a> {
                 }
                 _ => self.types().same(member, ty) || self.types().widens(member, ty),
             };
-            if !ranged || !found.operands[p].iter().all(|&(member, _)| held(member)) {
+            // (the elements of an array have one type, which is asked once)
+            let members: HashSet<TyId> = found.operands[p].iter().map(|&(member, _)| member).collect();
+            if !ranged || !members.into_iter().all(held) {
                 found.decided[p] = Some(Given::Type(base));
             }
         }

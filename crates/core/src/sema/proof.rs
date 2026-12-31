@@ -1322,7 +1322,12 @@ impl<'a> Checker<'a> {
             return first;
         }
         let mut most = Count::from(0u32);
+        // (the values of a literal type say it for all of its members)
+        let mut met = std::collections::HashSet::new();
         for (ty, site) in members {
+            if own(ty).is_none() && !met.insert(ty) {
+                continue;
+            }
             match self.bound_of(ty, site) {
                 Some(bound) => most = most.max(bound),
                 None => return agreed,

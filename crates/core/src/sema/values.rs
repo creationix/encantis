@@ -242,9 +242,10 @@ impl<'a> Checker<'a> {
         if !self.types().literal(ty) {
             return ty;
         }
+        if let TyKind::Lit(set) = self.types().written(ty) {
+            return if set.is_int() { TyId::I32 } else { TyId::F64 };
+        }
         match self.types().written(ty).clone() {
-            TyKind::Lit(LitSet::Floats(_)) => TyId::F64,
-            TyKind::Lit(LitSet::Ints(_)) => TyId::I32,
             TyKind::Tuple(fields) => {
                 let fields = fields.with(|f| self.default_with(f.ty, ranges));
                 self.program.types.tuple(fields)
@@ -3571,16 +3572,19 @@ impl<'a> Checker<'a> {
     fn agree_numbers(&mut self, members: &[Member], set: Set) -> Result<TyId, ()> {
         let types = &self.program.types;
         let literal = |ty: TyId| match types.written(ty) {
-            TyKind::Lit(set) => Some(set.clone()),
+            TyKind::Lit(set) => Some(set),
             _ => None,
         };
-        let concrete: Vec<TyId> = members.iter().map(|&(ty, _)| ty).filter(|&ty| literal(ty).is_none()).collect();
+        // (the elements of a table have one type, which is asked once)
+        let mut met = HashSet::new();
+        let apart: Vec<TyId> = members.iter().map(|&(ty, _)| ty).filter(|&ty| met.insert(ty)).collect();
+        let concrete: Vec<TyId> = apart.iter().copied().filter(|&ty| literal(ty).is_none()).collect();
         // (values of a type parameter, which each constant meets by itself)
         if let Some(param) = concrete.iter().copied().find(|&ty| types.param(ty).is_some()) {
             return if concrete.iter().all(|&ty| types.same(ty, param)) { Ok(param) } else { Err(()) };
         }
-        let literals: Vec<LitSet> = members.iter().filter_map(|&(ty, _)| literal(ty)).collect();
-        if concrete.len() != members.len() && !concrete.iter().all(|&ty| types.is_number(ty)) {
+        let literals: Vec<&LitSet> = apart.iter().filter_map(|&ty| literal(ty)).collect();
+        if !literals.is_empty() && !concrete.iter().all(|&ty| types.is_number(ty)) {
             return Err(());
         }
         // An integer among floats says how it is written as one
@@ -3597,8 +3601,7 @@ impl<'a> Checker<'a> {
             self.error(site.span.start, message);
             return Ok(TyId::ERROR);
         }
-        let bases: Vec<TyId> = concrete.iter().map(|&ty| self.program.types.base(ty)).collect();
-        let types = &self.program.types;
+        let bases: Vec<TyId> = concrete.iter().map(|&ty| types.base(ty)).collect();
         let holds_all = |candidate: TyId| bases.iter().all(|&ty| types.converts(ty, candidate));
         let fits = |candidate: TyId| {
             literals.iter().all(|set| match set {

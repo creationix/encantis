@@ -283,7 +283,12 @@ impl LitSet {
     }
 
     /// The values of all of several sets, or None for integers with floats.
+    ///
+    /// (the elements of an array have one type, so what is asked of all of
+    /// them gives one set as often as there are elements: it is read once)
     pub fn of_all(sets: &[&LitSet]) -> Option<LitSet> {
+        let mut read = std::collections::HashSet::new();
+        let sets: Vec<&LitSet> = sets.iter().copied().filter(|&set| read.insert(std::ptr::from_ref(set))).collect();
         fn distinct<'s, T: Clone + Eq + std::hash::Hash + 's>(values: impl Iterator<Item = &'s T>) -> Vec<T> {
             let mut seen = std::collections::HashSet::new();
             values.filter(|&value| seen.insert(value)).cloned().collect()
@@ -299,8 +304,8 @@ impl LitSet {
     /// `int(300)`, `int(1|300)`, `float(2.5)`
     pub fn show(&self) -> String {
         match self {
-            LitSet::Ints(v) => format!("int({})", v.iter().map(BigInt::to_string).collect::<Vec<_>>().join("|")),
-            LitSet::Floats(v) => format!("float({})", v.iter().map(Float::show).collect::<Vec<_>>().join("|")),
+            LitSet::Ints(_) => format!("int({})", self.show_values()),
+            LitSet::Floats(_) => format!("float({})", self.show_values()),
         }
     }
 
@@ -308,16 +313,28 @@ impl LitSet {
     pub fn show_written(&self) -> String {
         match self {
             LitSet::Ints(_) => self.show_values(),
-            LitSet::Floats(v) => v.iter().map(|f| written_f64(f.value)).collect::<Vec<_>>().join("|"),
+            LitSet::Floats(v) => listed(v, |f| written_f64(f.value)),
         }
     }
 
     /// The values alone: `300`, `1|300`
     pub fn show_values(&self) -> String {
         match self {
-            LitSet::Ints(v) => v.iter().map(BigInt::to_string).collect::<Vec<_>>().join("|"),
-            LitSet::Floats(v) => v.iter().map(Float::show).collect::<Vec<_>>().join("|"),
+            LitSet::Ints(v) => listed(v, BigInt::to_string),
+            LitSet::Floats(v) => listed(v, Float::show),
         }
+    }
+}
+
+/// The values of a set as a message gives them: all of them while an
+/// operator takes as many (reference 3.3), and of a table's thousands the
+/// first few and how many they are.
+fn listed<T>(values: &[T], show: impl Fn(&T) -> String) -> String {
+    let some = if values.len() > MAX_VALUES { 8 } else { values.len() };
+    let shown = values[..some].iter().map(show).collect::<Vec<_>>().join("|");
+    match values.len() {
+        all if all > some => format!("{shown}|... {all} values"),
+        _ => shown,
     }
 }
 
