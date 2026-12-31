@@ -758,9 +758,9 @@ Nothing ends a check that takes long yet. The server is at one thing at a time, 
 
 | | the module and its script | the released `dist/web/server.js` |
 |---|---|---|
-| raw | 2513 KB | 1139 KB |
-| gzip | 940 KB | 313 KB |
-| brotli | 717 KB | 262 KB |
+| raw | 2517 KB | 1139 KB |
+| gzip | 942 KB | 313 KB |
+| brotli | 719 KB | 262 KB |
 | in Chrome: started | 12 ms | 35 ms |
 | `lantern.ents` opened, to its diagnostics | 35 ms | 198 ms |
 | an edit in it, to its diagnostics | 5.8 ms | 126 ms |
