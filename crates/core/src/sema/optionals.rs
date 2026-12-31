@@ -177,6 +177,10 @@ impl<'a> Checker<'a> {
 
     /// A `none`, or an `if` whose values are nones alone, given for a type.
     pub(super) fn nones_to(&mut self, mut value: Expr, want: TyId, prefix: &str) -> Expr {
+        // (a literal that is yet to meet its type)
+        if want == TyId::NONE {
+            return value;
+        }
         let span = value.span;
         let ExprKind::If { branches, otherwise, .. } = &mut value.kind else {
             return self.none_to(ungrouped(self.source, span), span, want, prefix);
@@ -210,6 +214,63 @@ impl<'a> Checker<'a> {
             TyKind::Tuple(fields) => fields.iter().any(|field| self.nones_in(field.ty)),
             _ => false,
         }
+    }
+
+    /// An expression that is read with no type and meets one after: so does
+    /// what each `&` in it lays out, with the nones there.
+    pub(super) fn infer_open(&mut self, e: ExprId) -> Expr {
+        let mut open = Vec::new();
+        self.addressed_in(e, &mut open);
+        open.retain(|&operand| self.nones_open.insert(operand));
+        let value = self.infer(e);
+        for operand in open {
+            self.nones_open.remove(&operand);
+        }
+        value
+    }
+
+    /// What each `&` in a literal lays out: the literal's own, and those of
+    /// its parts.
+    fn addressed_in(&self, e: ExprId, out: &mut Vec<ExprId>) {
+        let ast = self.ast;
+        match &ast.expr(e).kind {
+            ast::ExprKind::Paren(inner) => self.addressed_in(*inner, out),
+            ast::ExprKind::Unary { op: ast::UnOp::Ref, operand } => {
+                out.push(*operand);
+                self.addressed_in(*operand, out);
+            }
+            ast::ExprKind::Tuple(args) => args.iter().filter_map(|arg| arg.value).for_each(|part| self.addressed_in(part, out)),
+            ast::ExprKind::Array(elements) => elements.iter().for_each(|&element| self.addressed_in(element, out)),
+            ast::ExprKind::Repeat { value, .. } => self.addressed_in(*value, out),
+            ast::ExprKind::If { branches, else_block } => {
+                for block in branches.iter().map(|branch| branch.block).chain(*else_block) {
+                    if let Some(ast::StmtKind::Expr(value)) = ast.block(block).stmts.last().map(|&stmt| &ast.stmt(stmt).kind) {
+                        self.addressed_in(*value, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether a type that was found from literals has a none that nothing
+    /// gave a type, also behind an address.
+    pub(super) fn holds_none(&self, ty: TyId) -> bool {
+        let (mut todo, mut met) = (vec![ty], HashSet::new());
+        while let Some(ty) = todo.pop() {
+            if !met.insert(ty) {
+                continue;
+            }
+            match self.types().written(ty) {
+                TyKind::None => return true,
+                TyKind::Optional(of) | TyKind::Pointer { to: of, .. } | TyKind::Slice { of, .. } | TyKind::Array { elem: of, .. } => {
+                    todo.push(*of)
+                }
+                TyKind::Tuple(fields) => todo.extend(fields.iter().map(|field| field.ty)),
+                _ => {}
+            }
+        }
+        false
     }
 
     /// The value of a set of nones where nothing gives them a type: each is

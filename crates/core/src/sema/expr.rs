@@ -266,8 +266,10 @@ impl<'a> Checker<'a> {
         if matches!(self.types().written(want), TyKind::Lit(_)) {
             return value;
         }
-        // (a `none` beside other values takes what they agree on)
-        if value.ty == is(TyId::NONE) {
+        // (a `none` beside other values takes what they agree on, and what
+        // those meet where they are of no type yet)
+        let open = |ty: TyId| matches!(value.kind, ExprKind::None) && self.types().present(want).is_some() && self.holds_none(ty);
+        if matches!(value.ty, Ty::Is(ty) if ty == TyId::NONE || open(ty)) {
             return self.nones_to(value, want, prefix);
         }
         // (there is one `()`, whatever brand its place is of)
@@ -489,7 +491,15 @@ impl<'a> Checker<'a> {
                     self.error(span.start, format!("{prefix}cannot assign {from} to {to}: {n} does not fit"));
                     return Expr::error(span);
                 }
-                let (from, to) = (self.show(have), self.show(want));
+                // (a constant in a set, which gave it the range of its
+                // numbers, is of the type it has by itself)
+                let from = match self.notes.body.own_types.get(&span) {
+                    Some(&own) if value.constant().is_some() && self.types().same(self.types().base(own), self.types().base(have)) => {
+                        self.show(own)
+                    }
+                    _ => self.show(have),
+                };
+                let to = self.show(want);
                 let types = self.types();
                 if types.is_int(have) && types.is_float(want) {
                     let written = self.cast_operand(span);
@@ -908,12 +918,20 @@ impl<'a> Checker<'a> {
 
     /// An expression whose type nothing else decides: a literal takes its
     /// default.
-    pub fn defaulted(&mut self, mut value: Expr, taken: Taken) -> Expr {
+    pub fn defaulted(&mut self, value: Expr, taken: Taken) -> Expr {
+        // (branches that are none alone, and the parts of a literal)
+        if matches!(value.ty, Ty::Is(ty) if self.nones_in(ty)) {
+            return self.nones_alone(&value);
+        }
+        self.default_taken(value, taken)
+    }
+
+    /// The same of a literal that is yet to meet a type: a none in it has
+    /// that one then.
+    pub(super) fn default_taken(&mut self, mut value: Expr, taken: Taken) -> Expr {
         let span = value.span;
         let set = match value.ty.clone() {
             Ty::Lit(set) => set,
-            // (branches that are none alone, and the parts of a literal)
-            Ty::Is(ty) if ty == TyId::NONE || self.nones_in(ty) => return self.nones_alone(&value),
             // A compound literal: each literal in it takes its default
             Ty::Is(ty) if self.types().literal(ty) => {
                 if self.empty_array_in(ty) {
@@ -921,6 +939,10 @@ impl<'a> Checker<'a> {
                     return Expr::error(span);
                 }
                 let to = self.default_of(ty);
+                // (only a none in it has no type)
+                if to == ty {
+                    return value;
+                }
                 // (each literal in it says which type to write, as one alone does)
                 let around = (std::mem::replace(&mut self.taking, taken), std::mem::replace(&mut self.no_place, true));
                 let followed = self.follow(value, to, "");
@@ -3318,6 +3340,8 @@ impl<'a> Checker<'a> {
                 Some(laid) => laid,
                 None => self.infer_with(receiver, Some(first)),
             },
+            // (it meets the type of the first parameter after)
+            _ if matches!(symbol, Some(Symbol::Func(_) | Symbol::Generic(_))) => self.infer_open(receiver),
             _ => self.infer(receiver),
         };
         let met_layout = std::mem::replace(&mut self.met_layout, around.1);

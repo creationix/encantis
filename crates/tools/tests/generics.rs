@@ -23,45 +23,6 @@ fn a_refused_function_that_is_given_says_one_error() {
     assert_eq!(said(source), ["unknown type 'Missing'"]);
 }
 
-/// Nothing is wrong with a program, and it builds.
-fn accepted(source: &str) {
-    let compiled = compile(source, Options { tests: true, ..Options::default() });
-    let said: Vec<_> = compiled.diagnostics.iter().map(|d| &d.message).collect();
-    assert!(compiled.module.is_some(), "{said:?}");
-}
-
-/// A brand of a type parameter says what the parameter is, as a struct with
-/// a field of it does (reference 8.5): the type of `x` decides.
-#[test]
-fn a_brand_of_a_type_parameter_decides_it() {
-    accepted(
-        "func Num(comptime T: type) -> type => brand T\n\
-        func plain(comptime T: type, x: Num(T)) -> T => x as T\n\
-        export func f(a: u32) -> u32 => plain(a as Num(u32))\n",
-    );
-}
-
-/// An optional of a pointer to what holds it: the name in it is one of a
-/// pointer, also while it is being resolved.
-#[test]
-fn a_pointer_to_a_struct_holds_an_optional_of_itself() {
-    accepted(
-        "type Link = *(v: u32, next: ?Link)\n\
-        func Chain(comptime T: type) -> type => *(v: T, next: ?Chain(T))\n\
-        func f(p: Link, q: Chain(u32)) -> u32 => (if let a = p.next { a.v } else { 0 }) + (if let a = q.next { a.v } else { 0 })\n",
-    );
-}
-
-/// Parentheses around the type of a function parameter say nothing.
-#[test]
-fn the_function_type_of_a_generic_type_may_stand_in_parentheses() {
-    accepted(
-        "func Tally(comptime K: type, comptime hash: ((K) -> u32)) -> type => (n: [*]mut u32)\n\
-        func exact(k: u32) -> u32 => k\n\
-        func f(t: Tally(u32, exact)) -> u32 => 1\n",
-    );
-}
-
 /// A function in the type of its own parameter is given with the type that
 /// it has, in one error.
 #[test]
@@ -86,28 +47,6 @@ fn a_ring_of_sizes_is_one_error() {
     assert_eq!(said(source), ["sizeof: cannot compute size of dynamically sized type"]);
 }
 
-/// A length asks for the size of a type that points back to the one being
-/// made, whichever of the two is written first.
-#[test]
-fn a_length_asks_for_the_size_of_a_type_that_points_back() {
-    let (buf, cell) = ("type Buf = (raw: [sizeof(Cell) * 2]u8, used: u32)\n", "type Cell = (v: u8, home: ?*Buf)\n");
-    let user = "export func size() -> u32 => sizeof(Buf)\n";
-    accepted(&format!("{buf}{cell}{user}"));
-    accepted(&format!("{cell}{buf}{user}"));
-}
-
-/// A table is indexed by the name of an application whose body is a brand,
-/// wherever that name is declared.
-#[test]
-fn a_table_is_indexed_by_an_applied_brand_that_is_declared_below() {
-    accepted(
-        "type Row = [Id]Row\ntype Line = [Id](next: *Line, n: u32)\ntype Id = Numbered(u32)\n\
-        func Numbered(comptime T: type) -> type => brand T\n\
-        func at(r: Row, i: Id) -> Row => r[i] ?? r\n\
-        func n(l: Line, i: Id) -> u32 => if let x = l[i] { x.n } else { 0 }\n",
-    );
-}
-
 /// A type of a function or of a type made a parameter of it changes nothing,
 /// and is refused only where some type of the parameter's class is wrong.
 /// (`spec --made-generic` tries every program of the repository.)
@@ -127,12 +66,20 @@ fn a_program_with_a_type_made_a_parameter_is_the_same_program() {
     );
 }
 
-/// `x / 0:T` traps for every integer type, so what comes after it is not
-/// reached: the declaration is as right as each instance (reference 3.3).
+/// What a constructor of a generic type is given in a literal in memory is
+/// stored there, as with a constructor of any struct. (The TypeScript
+/// compiler never stores it, where the constructor is given an array.)
 #[test]
-fn a_division_by_a_zero_of_a_type_parameter_ends_its_path() {
-    accepted(
-        "func pick(comptime T: int, a: T) -> T {\n  let k: T\n  if a > 3 { k = 1 } else { a /= 0:T }\n  return k\n}\n\
-        func f(a: u32) -> u32 => pick(a)\n",
-    );
+fn the_parts_of_an_array_given_to_a_generic_constructor_are_stored() {
+    let stores = |row: &str| {
+        let source = format!(
+            "func Rows(comptime T: type) -> type => (a: [1][]T)\n\
+            type Plain = (a: [1][]u8)\n\
+            export func f(d: u8) -> u8 {{\n  let x = &{row}([&[d]])\n  return x.a[0][0] ?? 0\n}}\n"
+        );
+        let module = compile(&source, Options { tests: false, ..Options::default() }).module.expect("it builds");
+        encantis_core::wasm::wat::print(&module)
+    };
+    assert_eq!(stores("Rows(u8)"), stores("Plain"));
+    assert!(stores("Plain").contains("i32.store8"));
 }

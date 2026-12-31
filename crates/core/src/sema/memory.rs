@@ -374,6 +374,10 @@ impl<'a> Checker<'a> {
         let numeral = self.literal_number(written);
         let string = matches!(ast.expr(written).kind, ast::ExprKind::Str(_));
         let said = self.diagnostics.len();
+        if self.written_none(operand).is_some() {
+            self.error(span.start, "none has no address: & takes a literal laid out in memory, a value in memory or an element");
+            return Expr::error(span);
+        }
         // `& &literal`: the address of a literal is an address already,
         // which is said before what the literal says of itself
         if let ast::ExprKind::Unary { op: UnOp::Ref, operand: inner } = &ast.expr(self.ungrouped(operand)).kind {
@@ -451,6 +455,8 @@ impl<'a> Checker<'a> {
                             let to = self.default_of(ty);
                             self.coerce(value, to, "")
                         }
+                        // (a none is zeros, whatever address it is none of)
+                        _ if self.nones_open.contains(&operand) => self.default_taken(value, Taken::Nothing),
                         _ => self.defaulted(value, Taken::Nothing),
                     };
                     self.unranged(value)
@@ -2149,7 +2155,9 @@ impl<'a> Checker<'a> {
     /// What a value lays out that was among `laid` has another turn, in the
     /// order written, what it names before itself. What waits for the end
     /// of the function still does, but for the literal that the value itself
-    /// is the address of, which has met its type.
+    /// is the address of, which has met its type. What is laid out for the
+    /// arguments of a call in it has its type there, and goes before what
+    /// takes its type from the value.
     pub(super) fn turns_again(&mut self, value: &Expr, laid: &Range<usize>) {
         if laid.is_empty() {
             return;
@@ -2159,13 +2167,22 @@ impl<'a> Checker<'a> {
                 self.has_turn(id);
             }
         }
-        let mut held = Vec::new();
-        value.each(&mut |part| {
-            if let ExprKind::Data(id) | ExprKind::Cell { data: id, .. } = &part.kind {
-                held.push(*id);
-            }
+        let (mut held, mut given) = (Vec::new(), HashSet::new());
+        value.each(&mut |part| match &part.kind {
+            ExprKind::Data(id) | ExprKind::Cell { data: id, .. } => held.push(*id),
+            ExprKind::Call(_, args) => args.iter().for_each(|arg| {
+                arg.each(&mut |part| {
+                    if let ExprKind::Data(id) | ExprKind::Cell { data: id, .. } = &part.kind {
+                        given.insert(*id);
+                    }
+                })
+            }),
+            _ => {}
         });
-        let mut todo: Vec<(DataId, bool)> = held.into_iter().rev().map(|id| (id, false)).collect();
+        held.retain(|id| !given.contains(id));
+        let mut given: Vec<DataId> = given.into_iter().collect();
+        given.sort_by_key(|id| self.program.data[id.0 as usize].order);
+        let mut todo: Vec<(DataId, bool)> = given.into_iter().chain(held).rev().map(|id| (id, false)).collect();
         while let Some((id, inner)) = todo.pop() {
             if !laid.contains(&(id.0 as usize)) || self.waiting.contains(&id) {
                 continue;
@@ -2393,7 +2410,7 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Tuple { ref parts, .. } if value.is_inner_cell() => {
                 let (ExprKind::Cell { data, .. }, Some(Const::Int(len))) = (&parts[0].kind, parts[1].constant()) else { return None };
-                let lay = Lay::Seq(vec![Lay::Address(*data, 0), Lay::Bytes(self.const_bytes(&Const::Int(len.clone()), TyId::U32)?)]);
+                let lay = Lay::Seq(vec![Lay::Address(*data, 0), Lay::Bytes(self.const_bytes(&Const::Int(len.clone()), TyId::U32))]);
                 stores.push((None, value));
                 Some(lay)
             }
@@ -2452,7 +2469,7 @@ impl<'a> Checker<'a> {
                 let tag = self.types().tag(ty);
                 let whole_at = at;
                 let at = at + self.types().size(tag) as u32;
-                let mut out = vec![Lay::Bytes(self.const_bytes(&Const::Int(index.into()), tag)?)];
+                let mut out = vec![Lay::Bytes(self.const_bytes(&Const::Int(index.into()), tag))];
                 let payload = self.types().variants(ty).and_then(|variants| variants[index as usize].payload);
                 let mut rest = size - self.types().size(tag);
                 if let Some(payload) = payload {
@@ -2518,7 +2535,7 @@ impl<'a> Checker<'a> {
                         if !self.constant {
                             self.notes.body.laid_types.insert(value_span, ty);
                         }
-                        return Some(Lay::Bytes(self.const_bytes(&c, ty)?));
+                        return Some(Lay::Bytes(self.const_bytes(&c, ty)));
                     }
                 }
                 if size == 0 {
@@ -2742,9 +2759,9 @@ impl<'a> Checker<'a> {
     }
 
     /// A constant of a scalar type as its bytes in memory.
-    fn const_bytes(&self, c: &Const, ty: TyId) -> Option<Vec<u8>> {
+    fn const_bytes(&self, c: &Const, ty: TyId) -> Vec<u8> {
         let size = self.types().size(ty) as usize;
-        Some(match c {
+        match c {
             Const::Bool(b) => vec![*b as u8],
             Const::Int(v) => {
                 let bits = super::consts::low_bits(v);
@@ -2753,9 +2770,11 @@ impl<'a> Checker<'a> {
             Const::Float(f) => match size {
                 4 => f.to_f32().to_bits().to_le_bytes().to_vec(),
                 8 => f.value.to_bits().to_le_bytes().to_vec(),
-                _ => return None,
+                // (of a type parameter, whose size is its instances': the
+                // look at a declaration lays nothing out)
+                _ => vec![0; size],
             },
-        })
+        }
     }
 
     /// A string: its bytes laid out, and their address, a `*[N]u8`.

@@ -950,7 +950,7 @@ impl<'a> Checker<'a> {
                     | ast::ExprKind::Repeat { .. }
             )
         {
-            return self.infer(id);
+            return if self.types().takes_pointer(layout) { self.infer_open(id) } else { self.infer(id) };
         }
         // (one level, as any expression is: `infer`)
         self.deeper(1);
@@ -2905,6 +2905,14 @@ impl<'a> Checker<'a> {
         // (a none has no say: it takes the type the others agree on)
         if members.iter().all(|&(ty, _)| ty == TyId::NONE) {
             return Ok(TyId::NONE);
+        }
+        // (in a literal that is yet to meet its type they are optionals of
+        // the address that is beside the none)
+        if !self.nones_open.is_empty() && members.iter().any(|&(ty, _)| ty == TyId::NONE) {
+            let others: Vec<Member> = members.into_iter().filter(|&(ty, _)| ty != TyId::NONE).collect();
+            let agreed = self.agree_types(&others, set, layout)?;
+            let address = self.types().takes_pointer(agreed) && self.types().present(agreed).is_none();
+            return Ok(if address { self.program.types.optional(agreed) } else { agreed });
         }
         let members: Vec<Member> = members.into_iter().filter(|&(ty, _)| ty != TyId::NONE).collect();
         if members.iter().all(|&(ty, _)| empty(self, ty)) {

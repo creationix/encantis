@@ -1173,7 +1173,7 @@ impl<'a> Checker<'a> {
                 (Kind::Value(want, sees), None) => (Read::Value(receiver.take().expect("a receiver is one argument")), want, sees),
                 (Kind::Value(want, true), Some(value)) => match self.written_none(value) {
                     Some(at) => (Read::None(at), want, true),
-                    None => (Read::Value(self.infer(value)), want, true),
+                    None => (Read::Value(self.infer_open(value)), want, true),
                 },
                 (Kind::Value(want, false), Some(value)) => match self.read_for(value, want, &format!("{}: ", arg.place)) {
                     Ok(value) => (Read::Value(value), want, false),
@@ -1345,6 +1345,12 @@ impl<'a> Checker<'a> {
                 found.decided[p] = Some(base);
             }
         }
+        if found.decided.iter().flatten().any(|&ty| self.holds_none(ty)) {
+            let mut open: Vec<_> = cells.values().map(|(open, _)| open.clone()).collect();
+            open.sort_by_key(|open| open.value.span.start);
+            open.iter().for_each(|open| _ = self.nones_alone(&open.value));
+            return None;
+        }
         let missing = found.decided.iter().position(Option::is_none);
         let Some(missing) = missing else { return found.decided.into_iter().collect() };
         self.not_found(g, missing, &found.decided, pairs, read, wants, funcs, span);
@@ -1414,6 +1420,8 @@ impl<'a> Checker<'a> {
                         found.decided[p] = Some(actual);
                     }
                 }
+                // (a none that is written says nothing of what it is none of)
+                TyKind::Optional(_) if site.is_some_and(|site| matches!(site.kind, ExprKind::None)) => {}
                 // (`?T` takes the plain address, and any other type to say
                 // that it has no none)
                 TyKind::Optional(of) => todo.push((*of, types.present(actual).unwrap_or(actual), site, by_value)),

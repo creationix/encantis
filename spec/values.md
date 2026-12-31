@@ -14692,6 +14692,27 @@ cannot call non-function type: (int(1), int(2))
 unknown identifier 'nope'
 ```
 
+A constant in an array is said to be of the type it is written with, whatever number it is.
+
+```ents
+def twelve = 12:u32
+func a() -> u32 { let v: [1](u32, bool) = [(1, 12:u32)]  return 1 }
+func b() -> u32 { let v: [1](u32, bool) = [(1, twelve + 1)]  return 1 }
+func c(comptime T: int) -> u32 { let v: [4](h: i32, lo: T) = [(-8:i32, lo: twelve); 4]  return 1 }
+func d(x: u32#20) -> u32 { let v: [1](u32, bool) = [(1, x)]  return 1 }
+func e() -> u32 { let v: [2](u32, bool) = [(1, 12:u32), (3, 14:u32)]  return 1 }
+func f() -> u32 { let v: [1](u32, bool) = [(1, 3:u32 & 1)]  return 1 }
+```
+
+```errors
+cannot assign u32 to bool
+cannot assign u32 to bool
+cannot assign u32 to T
+cannot assign u32#20 to bool
+cannot assign u32 to bool
+cannot assign u32#2 to bool
+```
+
 <!-- spec:end -->
 
 ## A value of several registers that never arrives, and one after a trap

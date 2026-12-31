@@ -691,6 +691,9 @@ pub(super) struct Checker<'a> {
     pub open_cells: std::collections::HashSet<hir::DataId>,
     /// Of each: the type its literal is written with, for a message
     pub open_shown: HashMap<hir::DataId, Ty>,
+    /// What each `&` lays out by itself in an expression that is read with
+    /// no type and meets one after: a none in it has that type then
+    pub nones_open: HashSet<ExprId>,
     /// Those of them whose literal was of no type yet
     pub untyped_cells: std::collections::HashSet<hir::DataId>,
     /// Those of them whose literal has no elements, which nothing has given
@@ -885,6 +888,7 @@ impl<'a> Checker<'a> {
             strings: HashMap::new(),
             open_cells: Default::default(),
             open_shown: HashMap::new(),
+            nones_open: HashSet::new(),
             untyped_cells: Default::default(),
             empty_cells: HashSet::new(),
             open_literals: HashMap::new(),

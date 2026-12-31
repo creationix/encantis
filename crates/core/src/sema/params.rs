@@ -386,7 +386,7 @@ impl<'a> Checker<'a> {
         let common = if builtin == Builtin::MulHi { TyId::U64 } else { concrete[0] };
         if builtin != Builtin::MulHi && concrete.iter().any(|&ty| !self.types().same(ty, common)) {
             let shown = type_names(concrete.iter().map(|&ty| self.show(ty)).collect());
-            self.error(span.start, format!("{name}: mismatched operands: {shown} (write a cast, as in x as T)"));
+            self.error(span.start, format!("{name}: mismatched operands: {shown} (cast one side explicitly)"));
             return Expr::error(span);
         }
         let prefix = format!("{name}: ");
