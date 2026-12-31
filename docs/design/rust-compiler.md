@@ -13,11 +13,12 @@ Programs of numbers and booleans go all the way: functions, nested functions wit
 | crate | what it is |
 |---|---|
 | `crates/core` | The compiler: source text in, diagnostics and a wasm module out. No files, threads or clock, so it builds for `wasm32-unknown-unknown` and the editor can run it. |
-| `crates/cli` | `ents`, the command line ([Commands](#commands)): `check`, `compile`, `wasm`, `lib`, `run`, `test` and `fmt`, with the test runner and a small WASI on `wasmtime`. The binary is named `encantis` at the flip. |
+| `crates/lsp` | The language server ([The language server](#the-language-server)): a message in, messages out. No files, threads or clock either. |
+| `crates/cli` | `ents`, the command line ([Commands](#commands)): `check`, `compile`, `wasm`, `lib`, `run`, `test`, `fmt` and `lsp`, with the test runner and a small WASI on `wasmtime`. The binary is named `encantis` at the flip. |
 | `crates/binaryen` | binaryen 129, built from its source and linked in, behind the cargo feature `binaryen` of `crates/cli`: the optimizer of `wasm -O` and `--release`. No part of a default build. |
 | `crates/tools` | The spec runner, the ratchet, the comparisons with the TypeScript compiler and its formatter, the no-panic test. |
 
-Still to come: `crates/lsp` (the language server as a value: a message in, messages out) and `crates/web` (the wasm shell for the editor).
+Still to come: `crates/web` (the wasm shell for the editor).
 
 ## The passes
 
@@ -108,7 +109,7 @@ Every command ends with 0 where it did what was asked and with 1 where it did no
 | `definition`, `hover`, `references`, `symbols`, `signature`, `rename` | An editor's questions, at `file:line:col`. | wait for the language server (milestone 9) |
 | `fmt <file...>` | Formats source files in place ([The formatter](#the-formatter)). `formatted: a.ents` on standard output for each that changes, and nothing for one that is formatted already. | here |
 | `fmt --check <file...>`, `fmt <file> -o <out\|->` | `needs formatting: a.ents` for each that would change, and 1 where there is one; and one file's text written to `out` or to standard output. Neither changes a file that is formatted. | here |
-| `lsp` | The language server on standard input and output. | waits (milestone 9) |
+| `lsp` | The language server on standard input and output ([The language server](#the-language-server)). Ends with 0 at the client's `exit` after a `shutdown`, and with 1 at one without it or where the client is gone. | here, as far as the syntax and the diagnostics go |
 
 A command or a flag that waits is known and refused: `Error: ast is not supported by the new compiler yet`, and 1. A flag there is none of names the nearest, as in the released command: `Error: there is no flag --chekcs: did you mean --checks?`.
 
@@ -188,6 +189,17 @@ What differs, on purpose:
 
 ## The language server
 
+`crates/lsp` is the server as a value: `Server::receive` takes a message and gives the messages that go back, and `Server::idle` gives the diagnostics of what changed. It has no file, no thread and no clock, so it is one server in a browser's worker and in `ents lsp`, which is that value, two pipes and a disk (`crates/cli/src/lsp.rs`). This is its first part: all that needs only the syntax, the compiler's diagnostics and the formatter.
+
+- **What it needs of the outside it asks for by messages**: the workspace's files (`encantis/findFiles`, which the extension answers today) and the text of a file that is not open (`encantis/readFile`). A request that lacks one is kept, and is answered again from its start when the answers are there, so nothing is half done, a file is read once for each request, and a cancelled request is only dropped. A trait with a function that reads a file is the alternative: it has to answer at once, which an editor's window cannot, and in the command a listing of a large folder would hold up a keystroke. `ents lsp` answers the two from a thread that reads the disk.
+- **Every answer is a function of the text as it is now.** An open document is its text; what of it reads is worked out once for each text, when it is first asked for. So an edited document answers as one freshly opened, and no answer is of an older text.
+- **Diagnostics are worked out when nothing waits.** A change only marks its document, and whoever runs the server calls `idle` when no message waits: of a queue of keystrokes the last is checked. No timer decides it.
+- **A place is a line and a character**, counted in the first of the client's encodings that is known (UTF-8, UTF-16, UTF-32), or in UTF-16. A place past a line's end is the end of the line.
+- **A document that is not open is an empty one.** An editor asks for one it has just closed; that is no error to show.
+- **A bug in the compiler ends the answer it was met in** and not the server (`guarded`). On wasm, where a panic ends the module, whoever runs it starts it again and opens the documents.
+
+One crate is new to it and was in the workspace: `serde_json`. A message is read as a JSON value and not as one of `lsp-types`' structs: the few fields that are read are named where they are. It makes two URIs, of the file an import names and of a file on disk, which needs no crate either.
+
 ### A text that does not parse
 
 While a line is written the text does not parse, and an editor still needs the rest: the outline that does not empty with each keystroke, the links, the names' colours, and from the second part on what the names of the finished lines are. What it needs of the line itself is less, its first words.
@@ -220,5 +232,5 @@ The rule is of the layout, since the brackets are what is wrong: counting them, 
 6. Generics and generic types, checked once.
 7. Modules, the host contract, `export def`.
 8. Command parity: `wasm -O`, `--release`, sizes, source maps, `fmt`, `lib`; the corpus games build and pass. What does not wait for the language is done ([Commands](#commands)): the flags, the optimizer, `--size`, `lib`, `run`, `test` and `fmt`.
-9. The language server and the extension, desktop and web, on the wasm core.
+9. The language server and the extension, desktop and web, on the wasm core. What the syntax, the diagnostics and the formatter answer is done ([The language server](#the-language-server)); what needs the checker is next.
 10. The flip: release from Rust, repin goldens and `wat` blocks, freeze the TypeScript compiler as an oracle.

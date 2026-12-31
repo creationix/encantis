@@ -18,6 +18,7 @@ binaryen = ["dep:encantis-binaryen"]
 
 [dependencies]
 encantis-core = { path = "../core" }
+encantis-lsp = { path = "../lsp" }
 encantis-binaryen = { path = "../binaryen", optional = true }
 brotli = { version = "8", default-features = false, features = ["std"] }
 lexopt = "0.3"

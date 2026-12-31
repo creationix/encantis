@@ -2,10 +2,10 @@
 # compiler under packages/ is the one released until the flip.
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/cli", "crates/tools", "crates/binaryen"]
+members = ["crates/core", "crates/lsp", "crates/cli", "crates/tools", "crates/binaryen"]
 # (crates/binaryen builds binaryen from its source, some minutes of C++: it is
 # built only where the optimizer is asked for, `--features binaryen`)
-default-members = ["crates/core", "crates/cli", "crates/tools"]
+default-members = ["crates/core", "crates/lsp", "crates/cli", "crates/tools"]
 
 [workspace.package]
 version = "0.0.0"

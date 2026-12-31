@@ -360,6 +360,7 @@ dependencies = [
  "brotli",
  "encantis-binaryen",
  "encantis-core",
+ "encantis-lsp",
  "lexopt",
  "miniz_oxide",
  "serde_json",
@@ -375,6 +376,14 @@ dependencies = [
  "num-bigint",
  "num-traits",
  "wasm-encoder",
+]
+
+[[package]]
+name = "encantis-lsp"
+version = "0.0.0"
+dependencies = [
+ "encantis-core",
+ "serde_json",
 ]
 
 [[package]]

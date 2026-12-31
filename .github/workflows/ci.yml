@@ -58,8 +58,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --release
 
-  # The same compiler, looked at once: formatting, lints, the core built for
-  # wasm32 (the editor runs it there), how much of the spec it passes (in the
+  # The same compiler, looked at once: formatting, lints, the core and the
+  # language server built for wasm32 (the editor runs them there), how much of the spec it passes (in the
   # job's summary), and every case compared with the TypeScript compiler:
   # errors, their places and the module's bytes, and what each parser says
   # of a syntax error. A difference that crates/tools/differs.txt does not
@@ -79,7 +79,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: cargo fmt --check
       - run: cargo clippy --release --all-targets -- -D warnings
-      - run: cargo check -p encantis-core --target wasm32-unknown-unknown
+      - run: cargo check -p encantis-core -p encantis-lsp --target wasm32-unknown-unknown
       - run: cargo build --release -p encantis-tools
       - name: How much of the spec passes
         shell: bash   # with pipefail
