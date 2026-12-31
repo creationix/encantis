@@ -112,11 +112,13 @@ fn inline(out: &mut String, body: &[Instr], func: &Func, module: &Module, names:
     }
 }
 
-fn local_name(func: &Func, index: u32) -> &str {
-    let index = index as usize;
-    match func.params.get(index) {
-        Some((name, _)) => name,
-        None => func.locals.get(index - func.params.len()).map_or("?", |(name, _)| name.as_str()),
+/// A local as an instruction names it: `$x`, or its number where it is a
+/// parameter with no name.
+fn local(func: &Func, index: u32) -> String {
+    let at = index as usize;
+    match func.params.get(at).or_else(|| func.locals.get(at - func.params.len())) {
+        Some((name, _)) if !name.is_empty() => format!("${name}"),
+        _ => index.to_string(),
     }
 }
 
@@ -176,10 +178,10 @@ fn instr(out: &mut String, i: &Instr, func: &Func, module: &Module, names: &[&st
         Instr::I64Const(v) => out.push_str(&format!("(i64.const {v})")),
         Instr::F32Const(v) => out.push_str(&format!("(f32.const {})", float32_text(*v))),
         Instr::F64Const(v) => out.push_str(&format!("(f64.const {})", float_text(*v))),
-        Instr::LocalGet(n) => out.push_str(&format!("(local.get ${})", local_name(func, *n))),
+        Instr::LocalGet(n) => out.push_str(&format!("(local.get {})", local(func, *n))),
         Instr::LocalSet(n, value) | Instr::LocalTee(n, value) => {
             let op = if matches!(i, Instr::LocalSet(..)) { "local.set" } else { "local.tee" };
-            out.push_str(&format!("({op} ${} ", local_name(func, *n)));
+            out.push_str(&format!("({op} {} ", local(func, *n)));
             instr(out, value, func, module, names);
             out.push(')');
         }
@@ -229,7 +231,7 @@ fn instr(out: &mut String, i: &Instr, func: &Func, module: &Module, names: &[&st
         }
         Instr::Drop => out.push_str("(drop)"),
         Instr::GlobalTake(n) => out.push_str(&format!("(global.set ${})", module.globals[*n as usize].name)),
-        Instr::LocalTake(n) => out.push_str(&format!("(local.set ${})", local_name(func, *n))),
+        Instr::LocalTake(n) => out.push_str(&format!("(local.set {})", local(func, *n))),
         Instr::Block { label, result, body } => {
             out.push_str("(block");
             if !label.is_empty() {
@@ -301,6 +303,7 @@ fn instr(out: &mut String, i: &Instr, func: &Func, module: &Module, names: &[&st
             instr(out, cond, func, module, names);
             out.push(')');
         }
+        Instr::MemorySize => out.push_str("(memory.size)"),
         Instr::Return => out.push_str("(return)"),
         Instr::Unreachable => out.push_str("(unreachable)"),
     }

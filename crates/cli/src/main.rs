@@ -5,6 +5,9 @@
 //!   ents compile FILE [-o OUT.wat]   its WebAssembly text
 //!   ents wasm FILE -o OUT.wasm       its WebAssembly binary
 //!   ents test FILE [--test-proofs]   build its tests and run them
+//!
+//! `--check-host`, with the last three: a module that checks every value
+//! the host gives it
 
 use std::process::ExitCode;
 
@@ -15,6 +18,8 @@ use encantis_core::{compile, Options};
 
 const USAGE: &str = "usage: ents check FILE | compile FILE [-o OUT.wat] | wasm FILE -o OUT.wasm | test FILE [--test-proofs]
 
+--check-host, with compile, wasm and test: check that every value the host
+gives is one of its type, and trap where it is not.
 --test-proofs: also test, where the program runs, what the compiler proved
 and wrote no check for: that an index is in range, that a value is of its
 type. A test that fails with 'wrong proof' found a bug of the compiler.";
@@ -29,6 +34,9 @@ fn run() -> ExitCode {
     if test_proofs {
         args.retain(|arg| arg != "--test-proofs");
     }
+    let given = args.len();
+    args.retain(|arg| arg != "--check-host");
+    let check_host = args.len() < given;
     let (Some(command), Some(file)) = (args.first(), args.get(1)) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
@@ -59,7 +67,7 @@ fn run() -> ExitCode {
     let shown = std::env::var_os("ENTS_TESTS");
     let tests = matches!(command.as_str(), "check" | "test") || shown.is_some();
     let test_proofs = test_proofs || shown.is_some_and(|which| which == "proofs");
-    let compiled = compile(&source, Options { tests, test_proofs, ..Options::default() });
+    let compiled = compile(&source, Options { tests, test_proofs, check_host, ..Options::default() });
     let index = LineIndex::new(&source);
     for d in &compiled.diagnostics {
         eprintln!("{}", d.render(file, &source, &index));

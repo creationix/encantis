@@ -493,7 +493,7 @@ impl FuncLower<'_> {
     /// with its length not loaded where the slice lies in memory.
     #[inline(never)]
     pub(super) fn base(&mut self, base: &Expr, of_slice: bool) -> Instr {
-        let (true, ExprKind::At { address, offset, .. }) = (of_slice && self.whole_slices, &base.kind) else {
+        let (true, ExprKind::At { address, offset, .. }) = (of_slice && self.as_released, &base.kind) else {
             return self.address(base);
         };
         let mut accesses = self.accesses(TyId::U32);

@@ -23,6 +23,7 @@ use crate::wasm::{Export, ExportKind, Fault, Func, Global, Import, Instr, Memory
 
 mod bulk;
 mod enums;
+mod host;
 mod memory;
 mod optionals;
 mod tested;
@@ -69,6 +70,7 @@ fn nesting_of(i: &Instr) -> u32 {
         | Instr::LocalTake(_)
         | Instr::GlobalGet(_)
         | Instr::GlobalTake(_)
+        | Instr::MemorySize
         | Instr::Drop
         | Instr::Br(_)
         | Instr::Return
@@ -77,13 +79,16 @@ fn nesting_of(i: &Instr) -> u32 {
 }
 
 /// Which module of a program is written.
+#[derive(Default)]
 pub struct Build {
     /// One with its tests, which says where they fail
     pub tests: bool,
     /// One whose program has claims in it (`claims`): a test build alone
     pub proofs: bool,
-    /// One that reads slices whole (`Options::whole_slices`)
-    pub whole_slices: bool,
+    /// One that checks each number the host gives (`crate::host`)
+    pub check_host: bool,
+    /// One with more in it than is needed (`Options::as_released`)
+    pub as_released: bool,
 }
 
 /// The module of a checked program, or why it cannot be written: a function
@@ -179,16 +184,22 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
         }
     }
     // A call names a function by its id. An inline function is one of the
-    // module only where it is exported: its calls hold its body.
+    // module only where it is exported: its calls hold its body. The host
+    // enters one whose arguments are checked through a function of its own,
+    // which stands after it.
     let mut places = vec![0; program.funcs.iter().map(|f| f.id.0 as usize + 1).max().unwrap_or(0)];
     let mut numbers = vec![u32::MAX; program.funcs.len()];
+    let mut entries: Vec<Option<Func>> = Vec::new();
     let mut written = 0;
     for (i, func) in program.funcs.iter().enumerate() {
         places[func.id.0 as usize] = i;
+        let mut entry = None;
         if !func.inline || func.export.is_some() {
             numbers[i] = imports + written;
-            written += 1;
+            entry = func.export.as_ref().and_then(|_| host::entry(&program.types, func, numbers[i], build));
+            written += 1 + entry.is_some() as u32;
         }
+        entries.push(entry);
     }
     // How many values a call of each function of the module leaves
     let mut gives: HashMap<u32, u32> = HashMap::new();
@@ -238,16 +249,19 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
             ));
         }
         module.funcs.push(lowered);
+        let entered = numbers[i] + entries[i].is_some() as u32;
+        module.funcs.extend(entries[i].take());
         if let (Some(export), Some(title)) = (&func.test, &func.title) {
             module.report.tests.push((export.clone(), title.clone()));
         }
         let export = func.export.as_ref().or(func.test.as_ref());
         if let Some(name) = export {
-            exports.push((func.span.start, Export { name: name.clone(), kind: ExportKind::Func(numbers[i]) }));
+            exports.push((func.span.start, Export { name: name.clone(), kind: ExportKind::Func(entered) }));
         }
     }
     // A program that declares no memory has one where it has data, where a
     // variable holds an address, or where its code reads or writes memory
+    // or asks how much there is
     if module.memory.is_none() {
         let address = |ty: TyId| {
             matches!(
@@ -261,7 +275,7 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
             let mut found = false;
             for func in &module.funcs {
                 for instr in &func.body {
-                    instr.walk(&mut |i| found |= matches!(i, Instr::Mem(..) | Instr::Bulk(..)));
+                    instr.walk(&mut |i| found |= matches!(i, Instr::Mem(..) | Instr::Bulk(..) | Instr::MemorySize));
                 }
             }
             found
@@ -616,8 +630,8 @@ struct FuncLower<'a> {
     imports: u32,
     /// A test build: a read of a global that may not be set is checked
     tests: bool,
-    /// (`Build::whole_slices`)
-    whole_slices: bool,
+    /// (`Build::as_released`)
+    as_released: bool,
     /// And, in a test of it: a false `assert` of the test's own
     /// statements, or of a body put in among them, reports where it is
     asserts: bool,
@@ -741,7 +755,7 @@ impl<'a> FuncLower<'a> {
             replay: None,
             imports,
             tests: build.tests,
-            whole_slices: build.whole_slices,
+            as_released: build.as_released,
             asserts: build.tests && func.test.is_some(),
             stored: None,
             len_at: None,
@@ -1298,7 +1312,7 @@ impl<'a> FuncLower<'a> {
     fn one_value(&self, i: &Instr) -> bool {
         match i {
             Instr::I32Const(_) | Instr::I64Const(_) | Instr::F32Const(_) | Instr::F64Const(_) => true,
-            Instr::LocalGet(_) | Instr::GlobalGet(_) | Instr::LocalTee(..) => true,
+            Instr::LocalGet(_) | Instr::GlobalGet(_) | Instr::LocalTee(..) | Instr::MemorySize => true,
             Instr::Op(_, operands) => !operands.is_empty(),
             Instr::Mem(op, _, operands) => !op.is_store() && !operands.is_empty(),
             Instr::Block { result, .. } | Instr::Loop { result, .. } | Instr::If { result, .. } | Instr::Chain { result, .. } => {
@@ -1375,7 +1389,7 @@ impl<'a> FuncLower<'a> {
                             false
                         }
                         // (memory is no register)
-                        Instr::Mem(..) | Instr::Bulk(..) => false,
+                        Instr::Mem(..) | Instr::Bulk(..) | Instr::MemorySize => false,
                     }
                 });
                 found
@@ -2356,7 +2370,7 @@ impl<'a> FuncLower<'a> {
             }
             // A view has the address of the slice that it is of, and its
             // length, counted in the elements of the view
-            ExprKind::View { of: slice, from, to } if count == 1 && !self.whole_slices => {
+            ExprKind::View { of: slice, from, to } if count == 1 && !self.as_released => {
                 let part = self.registers_from(slice, first, 1, at, len);
                 if first == 0 || from == to {
                     return part;
@@ -3236,6 +3250,7 @@ fn effects_of(value: Instr, out: &mut Vec<Instr>) {
             Instr::Call(..) | Instr::Drop | Instr::Br(_) | Instr::BrIf(..) | Instr::Return | Instr::Unreachable => true,
             Instr::Block { .. } | Instr::Seq(..) | Instr::Loop { .. } | Instr::If { .. } | Instr::Chain { .. } => true,
             Instr::Beside(_) => true,
+            Instr::MemorySize => false,
             // (a load traps past the end of memory, and the others write)
             Instr::Mem(..) | Instr::Bulk(..) => true,
         }
@@ -3435,7 +3450,7 @@ fn changes(code: &Instr, read: &Instr) -> bool {
             Instr::Beside(_) => false,
             Instr::Br(_) | Instr::BrIf(..) | Instr::Return | Instr::Unreachable => false,
             // (memory is no register)
-            Instr::Mem(..) | Instr::Bulk(..) => false,
+            Instr::Mem(..) | Instr::Bulk(..) | Instr::MemorySize => false,
         }
     });
     found

@@ -192,7 +192,7 @@ pub enum ExportKind {
 /// A label's name, as the WAT shows it, without the `$`.
 pub type Label = String;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Instr {
     I32Const(i32),
     I64Const(i64),
@@ -260,6 +260,8 @@ pub enum Instr {
     },
     Br(Label),
     BrIf(Label, Box<Instr>),
+    /// How many pages of 64 KiB the memory has now
+    MemorySize,
     /// Returns what the instructions before it left
     Return,
     Unreachable,
@@ -473,6 +475,7 @@ impl Instr {
             | Instr::LocalTake(_)
             | Instr::GlobalGet(_)
             | Instr::GlobalTake(_)
+            | Instr::MemorySize
             | Instr::Drop
             | Instr::Br(_)
             | Instr::Return
@@ -509,7 +512,7 @@ impl Instr {
                 }
                 Instr::I32Const(_) | Instr::I64Const(_) | Instr::F32Const(_) | Instr::F64Const(_) => false,
                 Instr::LocalGet(_) | Instr::LocalTake(_) | Instr::GlobalGet(_) | Instr::GlobalTake(_) => false,
-                Instr::Drop | Instr::Unreachable => false,
+                Instr::MemorySize | Instr::Drop | Instr::Unreachable => false,
             }
         }
         leaves(self, &mut Vec::new())
@@ -549,6 +552,7 @@ impl Instr {
             | Instr::LocalTake(_)
             | Instr::GlobalGet(_)
             | Instr::GlobalTake(_)
+            | Instr::MemorySize
             | Instr::Drop
             | Instr::Br(_)
             | Instr::Return
