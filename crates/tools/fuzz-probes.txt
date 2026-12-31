@@ -4490,7 +4490,7 @@ func f(a: u32, b: u32) {
 func f() {
   let x: (u8, u8) = (late(), 300, 5)
 }
---- vi-refused-pattern on purpose: what the TypeScript compiler says of a type it made up
+--- vi-refused-pattern
 func f(a: u32) {
   (a, nope) = (1.5, late())
 }
