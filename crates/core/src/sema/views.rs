@@ -278,7 +278,7 @@ impl<'a> Checker<'a> {
             self.unsupported(span, "a type that names itself in a struct behind a pointer");
             return TyId::ERROR;
         }
-        let fields = fields.iter().map(|(name, ty)| Field { name: name.map(|name| name.text.clone()), ty: *ty }).collect();
+        let fields: Vec<_> = fields.iter().map(|(name, ty)| Field { name: name.map(|name| name.text.clone()), ty: *ty }).collect();
         let ty = self.program.types.tuple(fields);
         self.sized(ty, span)
     }

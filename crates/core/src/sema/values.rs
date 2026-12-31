@@ -23,7 +23,7 @@ use super::consts::{Const, LitSet};
 use super::expr::{edit_distance, Taken};
 use super::hir::{Block, Conversion, DataId, Expr, ExprKind, Place, Stmt, Taker, Target, Ty};
 use super::memory::Open;
-use super::types::{Field, TyId, TyKind, MAX_PARTS};
+use super::types::{Field, Fields, TyId, TyKind, MAX_PARTS};
 use super::writes::Again;
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId, PatternElem, PatternKind, TypeKind};
@@ -148,7 +148,7 @@ impl<'a> Checker<'a> {
             TyKind::Lit(LitSet::Floats(_)) => TyId::F64,
             TyKind::Lit(LitSet::Ints(_)) => TyId::I32,
             TyKind::Tuple(fields) => {
-                let fields = fields.into_iter().map(|f| Field { name: f.name, ty: self.default_of(f.ty) }).collect();
+                let fields = fields.with(|f| self.default_of(f.ty));
                 self.program.types.tuple(fields)
             }
             TyKind::Array { len, elem } => {
@@ -678,7 +678,7 @@ impl<'a> Checker<'a> {
     }
 
     fn tuple_written(&mut self, args: &'a [ast::Arg], span: Span, layout: Option<TyId>) -> Expr {
-        let wanted: Option<Vec<Field>> = layout.and_then(|ty| self.types().fields(ty).map(<[Field]>::to_vec));
+        let wanted: Option<Fields> = layout.and_then(|ty| self.types().fields(ty).cloned());
         let mut parts = Vec::with_capacity(args.len());
         let mut fields = Vec::with_capacity(args.len());
         let mut refused = false;
@@ -1248,7 +1248,7 @@ impl<'a> Checker<'a> {
             }
         }
         let count = match value.ty {
-            Ty::Is(ty) => self.types().fields(ty).map(<[Field]>::len),
+            Ty::Is(ty) => self.types().fields(ty).map(|fields| fields.len()),
             _ => None,
         };
         match (count, index.text.parse::<usize>()) {
@@ -1458,7 +1458,7 @@ impl<'a> Checker<'a> {
     /// field of that name, one without for the field at its place. A
     /// constructor's arguments say which field they are checked for.
     fn give_fields(&mut self, given: Vec<Given<'a>>, at: u32, want: TyId, shown: &str, prefix: &str, span: Span) -> Expr {
-        let fields: Vec<Field> = self.types().fields(want).map(<[Field]>::to_vec).unwrap_or_default();
+        let fields: Vec<Field> = self.types().fields(want).map(|fields| fields.to_vec()).unwrap_or_default();
         let before = self.diagnostics.len();
         // (a field is found by its name in a table: a struct of many fields
         // is given as many values)
@@ -1937,13 +1937,13 @@ impl<'a> Checker<'a> {
             (ExprKind::Tuple { parts, order, literal: Some(names) }, _) if self.is_compound(ty) => {
                 let parts: Vec<Expr> = parts.iter().map(|part| self.as_written(part)).collect();
                 let types: Vec<TyId> = parts.iter().map(|part| self.id_of(&part.ty)).collect();
-                let ty = match self.types().fields(ty).map(<[Field]>::to_vec) {
+                let ty = match self.types().fields(ty).cloned() {
                     // (its fields in the order they are written)
                     Some(fields) => {
                         let named = names.iter().any(Option::is_some);
                         let name = |i: usize| if named { names[i].as_ref().map(|(name, _)| name.clone()) } else { fields[i].name.clone() };
-                        let fields = types.into_iter().enumerate().map(|(i, ty)| Field { name: name(i), ty }).collect();
-                        self.program.types.tuple(fields)
+                        let own = types.into_iter().enumerate().map(|(i, ty)| Field { name: name(i), ty }).collect();
+                        self.program.types.tuple(fields.of(own))
                     }
                     None => {
                         let place = match *self.types().kind(ty) {
@@ -2146,11 +2146,8 @@ impl<'a> Checker<'a> {
                 let whole = of.ty();
                 let to = match self.types().kind(whole).clone() {
                     TyKind::Tuple(fields) => {
-                        let fields = fields
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, f)| Field { name: f.name, ty: if i as u32 == index { want } else { self.default_of(f.ty) } })
-                            .collect();
+                        let mut fields = fields.with(|f| self.default_of(f.ty));
+                        fields[index as usize].ty = want;
                         self.program.types.tuple(fields)
                     }
                     TyKind::Array { len, .. } => self.program.types.array(len, want),
@@ -2490,7 +2487,7 @@ impl<'a> Checker<'a> {
             }
             return Ok(self.program.types.array(rows[0].0, inner));
         }
-        let shapes: Option<Vec<Vec<Field>>> = members.iter().map(|&(ty, _)| types.fields(ty).map(<[Field]>::to_vec)).collect();
+        let shapes: Option<Vec<Fields>> = members.iter().map(|&(ty, _)| types.fields(ty).cloned()).collect();
         if let Some(shapes) = shapes {
             return self.agree_fields(&members, shapes, set, layout);
         }
@@ -2586,11 +2583,11 @@ impl<'a> Checker<'a> {
     /// member that is a struct value gives the order of the fields, and a
     /// literal gives them by position or by name; with no such layout the
     /// names agree at each place.
-    fn agree_fields(&mut self, members: &[Member], mut shapes: Vec<Vec<Field>>, set: Set, layout: Option<TyId>) -> Result<TyId, ()> {
+    fn agree_fields(&mut self, members: &[Member], mut shapes: Vec<Fields>, set: Set, layout: Option<TyId>) -> Result<TyId, ()> {
         let literals: Vec<Option<bool>> = members.iter().map(|&(_, site)| self.tuple_literals(site)).collect();
         let by_name: Vec<bool> = literals.iter().map(|l| *l == Some(true)).collect();
         let concrete: Vec<bool> = members.iter().map(|&(ty, _)| !self.types().literal(ty)).collect();
-        let written: Option<Vec<Field>> = layout.and_then(|ty| self.types().fields(ty).map(<[Field]>::to_vec));
+        let written: Option<Fields> = layout.and_then(|ty| self.types().fields(ty).cloned());
         let has_names = |fields: &[Field]| fields.iter().any(|f| f.name.is_some());
         let written_struct = written.as_ref().filter(|fields| has_names(fields));
         // Names drop where a struct meets a value of the tuple of its parts
@@ -2608,7 +2605,7 @@ impl<'a> Checker<'a> {
         let structs: Vec<usize> = (0..shapes.len()).filter(|&i| concrete[i] && has_names(&shapes[i]) && !by_name[i]).collect();
         let inline: Vec<usize> = (0..shapes.len()).filter(|&i| concrete[i] && has_names(&shapes[i])).collect();
         let providers = if structs.is_empty() { inline } else { structs };
-        let fixed: Option<Vec<Field>> =
+        let fixed: Option<Fields> =
             written_struct.cloned().or_else(|| providers.first().map(|&i| shapes[i].clone())).or_else(|| written.clone());
         if let (Some(fixed), None) = (&fixed, written_struct) {
             let differs = |shape: &[Field]| shape.iter().enumerate().any(|(i, f)| Some(&f.name) != fixed.get(i).map(|f| &f.name));
@@ -2665,7 +2662,7 @@ impl<'a> Checker<'a> {
         if refused {
             return Ok(TyId::ERROR);
         }
-        Ok(self.program.types.tuple(fields))
+        Ok(self.program.types.tuple(order.of(fields)))
     }
 
     /// Numbers agree on the type of one of them that the others widen to,
@@ -2958,7 +2955,7 @@ impl<'a> Checker<'a> {
                 let filled = match (&value.ty, set == Set::Branches && layout.is_some() && self.results_in_order) {
                     (Ty::Is(own), true) if !self.named_literal(&value) => match (self.types().fields(*own), self.types().fields(agreed)) {
                         (Some(own), Some(fields)) if own.len() == fields.len() => {
-                            Some(fields.iter().zip(own).map(|(f, own)| Field { name: own.name.clone(), ty: f.ty }).collect::<Vec<_>>())
+                            Some(fields.of(fields.iter().zip(own).map(|(f, own)| Field { name: own.name.clone(), ty: f.ty }).collect()))
                         }
                         _ => None,
                     },
@@ -3067,7 +3064,7 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 let (target, ty) = self.target_or_type(*of)?;
-                let count = self.types().fields(ty).map(<[Field]>::len);
+                let count = self.types().fields(ty).map(|fields| fields.len());
                 match (count, index.text.parse::<usize>()) {
                     (Some(count), Ok(index)) if index < count => self.part_target(target, ty, index),
                     _ => {
@@ -3182,7 +3179,7 @@ impl<'a> Checker<'a> {
     pub fn let_pattern(&mut self, pattern: &'a ast::Pattern, ty: TyId, takers: &mut Vec<Taker>) {
         let PatternKind::Tuple(elems) = &pattern.kind else { return };
         let at = pattern.span.start;
-        let fields: Option<Vec<Field>> = self.types().fields(ty).map(<[Field]>::to_vec);
+        let fields: Option<Fields> = self.types().fields(ty).cloned();
         let Some(fields) = fields else {
             if ty != TyId::ERROR {
                 let shown = self.show(ty);
@@ -3345,7 +3342,7 @@ impl<'a> Checker<'a> {
             },
             PatternKind::Discard => self.default_of(own),
             PatternKind::Tuple(elems) => {
-                let fields: Option<Vec<Field>> = self.types().fields(own).map(<[Field]>::to_vec);
+                let fields: Option<Fields> = self.types().fields(own).cloned();
                 let literal = !sites.is_empty() && sites.iter().all(|site| self.tuple_literals(*site).is_some());
                 let Some(fields) = fields.filter(|_| literal) else { return self.default_of(own) };
                 let mut out = Vec::with_capacity(fields.len());
@@ -3375,7 +3372,7 @@ impl<'a> Checker<'a> {
                     };
                     out.push(Field { name: f.name.clone(), ty });
                 }
-                self.program.types.tuple(out)
+                self.program.types.tuple(fields.of(out))
             }
         }
     }
@@ -3424,7 +3421,7 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Tuple(args)
                 if args.iter().all(|arg| arg.name.is_none()) && elems.iter().all(|e| matches!(e, PatternElem::Positional(_))) =>
             {
-                let fields = args.iter().map(|_| Field { name: None, ty: TyId::ERROR }).collect();
+                let fields: Vec<_> = args.iter().map(|_| Field { name: None, ty: TyId::ERROR }).collect();
                 self.program.types.tuple(fields)
             }
             _ => TyId::ERROR,
@@ -3476,7 +3473,7 @@ impl<'a> Checker<'a> {
     fn set_pattern(&mut self, pattern: &'a ast::Pattern, ty: TyId, takers: &mut Vec<Taker>) {
         let at = pattern.span.start;
         let PatternKind::Tuple(elems) = &pattern.kind else { return };
-        let fields: Option<Vec<Field>> = self.types().fields(ty).map(<[Field]>::to_vec);
+        let fields: Option<Fields> = self.types().fields(ty).cloned();
         let Some(fields) = fields else {
             if ty != TyId::ERROR {
                 let shown = self.show(ty);
@@ -3566,7 +3563,7 @@ impl<'a> Checker<'a> {
         let span = value.span;
         // A choice gives each of its branches back
         if let (ExprKind::If { .. }, &Ty::Is(have)) = (&value.kind, &value.ty) {
-            if self.types().fields(have).is_some_and(|f| Some(f.len()) == self.types().fields(result).map(<[Field]>::len)) {
+            if self.types().fields(have).is_some_and(|f| Some(f.len()) == self.types().fields(result).map(|fields| fields.len())) {
                 let ExprKind::If { mut branches, mut otherwise, arrives } = value.kind else { unreachable!() };
                 if !self.choice_fits(&branches, &otherwise, have, result, span.start, "") {
                     return Expr::error(span);
@@ -3590,13 +3587,14 @@ impl<'a> Checker<'a> {
         }
         // By position: the value's fields fill the results in order,
         // whatever they are called
-        let fields: Vec<Field> = self.types().fields(result).map(<[Field]>::to_vec).unwrap_or_default();
+        let fields: Vec<Field> = self.types().fields(result).map(|fields| fields.to_vec()).unwrap_or_default();
         let own: Option<Vec<Field>> = match &value.ty {
-            Ty::Is(have) => self.types().fields(*have).filter(|own| own.len() == fields.len()).map(<[Field]>::to_vec),
+            Ty::Is(have) => self.types().fields(*have).filter(|own| own.len() == fields.len()).map(|fields| fields.to_vec()),
             Ty::Lit(_) => None,
         };
         let Some(own) = own else { return self.coerce(value, result, "") };
-        let filled = self.program.types.tuple(fields.iter().zip(own).map(|(f, own)| Field { name: own.name, ty: f.ty }).collect());
+        let filled: Vec<_> = fields.iter().zip(own).map(|(f, own)| Field { name: own.name, ty: f.ty }).collect();
+        let filled = self.program.types.tuple(filled);
         value = self.coerce(value, filled, "");
         if !value.is_error() {
             value.ty = is(result);

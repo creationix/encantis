@@ -32,7 +32,7 @@ use super::flow::{Flow, Value, When};
 use super::hints::{Fact, Shown};
 use super::hir::{Expr, ExprKind, LocalId, Ty};
 use super::sums::{Compares, Side, Sum};
-use super::types::{Field, TyId, TyKind};
+use super::types::{TyId, TyKind};
 use crate::span::Span;
 use crate::syntax::ast::{BinOp, ExprId};
 
@@ -868,8 +868,8 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Tuple { parts, order: None, literal: Some(_) } => match self.types().kind(ty) {
                 TyKind::Tuple(fields) if fields.len() == parts.len() => {
-                    let names: Vec<_> = fields.iter().map(|field| field.name.clone()).collect();
-                    let fields = names.into_iter().zip(parts).map(|(name, part)| Field { name, ty: self.with_ranges(part) }).collect();
+                    let (fields, mut parts) = (fields.clone(), parts.iter());
+                    let fields = fields.with(|field| parts.next().map_or(field.ty, |part| self.with_ranges(part)));
                     self.program.types.tuple(fields)
                 }
                 _ => ty,
@@ -911,7 +911,7 @@ impl<'a> Checker<'a> {
         }
         match self.types().kind(ty).clone() {
             TyKind::Tuple(fields) => {
-                let fields = fields.into_iter().map(|field| Field { ty: self.with_most(field.ty, most), name: field.name }).collect();
+                let fields = fields.with(|field| self.with_most(field.ty, most));
                 self.program.types.tuple(fields)
             }
             TyKind::Array { len, elem } => {
@@ -940,7 +940,7 @@ impl<'a> Checker<'a> {
     fn register_bounds(&self, ty: TyId, out: &mut Vec<Option<u64>>) {
         match self.types().kind(ty) {
             TyKind::Tuple(fields) => {
-                for field in fields.clone() {
+                for field in &fields.clone() {
                     self.register_bounds(field.ty, out);
                 }
             }

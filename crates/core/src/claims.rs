@@ -187,7 +187,7 @@ impl Claims<'_> {
 
     /// A type of so many registers, each of its own type.
     fn together(&mut self, registers: Vec<TyId>) -> TyId {
-        self.types.tuple(registers.into_iter().map(|ty| Field { name: None, ty }).collect())
+        self.types.tuple(registers.into_iter().map(|ty| Field { name: None, ty }).collect::<Vec<_>>())
     }
 
     fn stmts(&mut self, stmts: &mut Vec<Stmt>) {

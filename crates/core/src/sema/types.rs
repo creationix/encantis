@@ -31,7 +31,7 @@ pub enum TyKind {
     F32,
     F64,
     /// A tuple, and with names a struct: its fields in order
-    Tuple(Vec<Field>),
+    Tuple(Fields),
     /// `[N]T`, held by value
     Array {
         len: u32,
@@ -77,6 +77,53 @@ pub enum TyKind {
 pub struct Field {
     pub name: Option<String>,
     pub ty: TyId,
+}
+
+/// The fields of a tuple or a struct, in order.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Fields {
+    list: Vec<Field>,
+}
+
+impl From<Vec<Field>> for Fields {
+    fn from(list: Vec<Field>) -> Fields {
+        Fields { list }
+    }
+}
+
+impl std::ops::Deref for Fields {
+    type Target = [Field];
+    fn deref(&self) -> &[Field] {
+        &self.list
+    }
+}
+
+impl std::ops::DerefMut for Fields {
+    fn deref_mut(&mut self) -> &mut [Field] {
+        &mut self.list
+    }
+}
+
+// (by reference alone: who takes the fields out of a struct to make another
+// of them says whose they are, with `Fields::with` and `Fields::of`)
+impl<'a> IntoIterator for &'a Fields {
+    type Item = &'a Field;
+    type IntoIter = std::slice::Iter<'a, Field>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.iter()
+    }
+}
+
+impl Fields {
+    /// The same fields with other types.
+    pub fn with(&self, mut ty: impl FnMut(&Field) -> TyId) -> Fields {
+        self.of(self.list.iter().map(|f| Field { name: f.name.clone(), ty: ty(f) }).collect())
+    }
+
+    /// The struct that these fields are of, with others in their place.
+    pub fn of(&self, list: Vec<Field>) -> Fields {
+        Fields { list }
+    }
 }
 
 /// What is known of a type from its parts.
@@ -331,8 +378,6 @@ impl Types {
                     knotted: false,
                     address: false,
                 };
-                let mut plain = Vec::with_capacity(fields.len());
-                let mut unranged = Vec::with_capacity(fields.len());
                 for field in fields {
                     let of = self.facts[field.ty.0 as usize];
                     facts.registers = facts.registers.saturating_add(of.registers);
@@ -343,9 +388,9 @@ impl Types {
                     facts.literal |= of.literal;
                     facts.knotted |= of.knotted;
                     facts.address |= of.address;
-                    plain.push(Field { name: field.name.clone(), ty: of.plain });
-                    unranged.push(Field { name: field.name.clone(), ty: of.unranged });
                 }
+                let plain = fields.with(|f| self.facts[f.ty.0 as usize].plain);
+                let unranged = fields.with(|f| self.facts[f.ty.0 as usize].unranged);
                 if plain != *fields {
                     facts.plain = self.intern(TyKind::Tuple(plain));
                 }
@@ -762,8 +807,8 @@ impl Types {
         matches!(self.kind(ty), TyKind::Unit)
     }
 
-    pub fn tuple(&mut self, fields: Vec<Field>) -> TyId {
-        self.intern(TyKind::Tuple(fields))
+    pub fn tuple(&mut self, fields: impl Into<Fields>) -> TyId {
+        self.intern(TyKind::Tuple(fields.into()))
     }
     pub fn array(&mut self, len: u32, elem: TyId) -> TyId {
         self.intern(TyKind::Array { len, elem })
@@ -776,7 +821,7 @@ impl Types {
     }
 
     /// The fields of a tuple or a struct.
-    pub fn fields(&self, ty: TyId) -> Option<&[Field]> {
+    pub fn fields(&self, ty: TyId) -> Option<&Fields> {
         match self.kind(ty) {
             TyKind::Tuple(fields) => Some(fields),
             _ => None,
