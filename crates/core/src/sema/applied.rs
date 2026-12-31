@@ -19,7 +19,7 @@ use super::check::{Checker, Symbol, TypeSource, TypeState};
 use super::generics::{joined_class, Given, GivenName};
 use super::hir::{Builtin, Expr, FuncId};
 use super::names::{Kind, Thing};
-use super::types::{Class, TyId, TyKind, MAX_PARTS};
+use super::types::{BrandArg, Class, TyId, TyKind, MAX_PARTS};
 use super::values::{need_between, Need};
 use crate::diag::{Diagnostic, Severity};
 use crate::span::Span;
@@ -101,8 +101,11 @@ enum State {
 /// The body that is being resolved.
 struct Attempt {
     app: usize,
-    /// The applications it names that are not made yet
-    missing: Vec<usize>,
+    /// What the application is asked for
+    need: Need,
+    /// The applications it names that are not made yet, and what it needs
+    /// each for
+    missing: Vec<(usize, Need)>,
     /// One that it names is refused: nothing more of it is looked at
     failed: bool,
 }
@@ -1071,8 +1074,15 @@ impl<'a> Checker<'a> {
         let depth = self.applied.all[top].depth + 1;
         let waited = &mut self.applied.all[app];
         waited.depth = depth;
-        self.applied.attempt.as_mut().expect("a body is being resolved").missing.push(app);
+        let need = self.need_of_declared();
+        self.applied.attempt.as_mut().expect("a body is being resolved").missing.push((app, need));
         TyId::ERROR
+    }
+
+    /// What a declared type is needed for that is named here: in the body of
+    /// an application, by what asks for the application.
+    pub(super) fn need_of_declared(&self) -> Need {
+        self.applied.attempt.as_ref().map_or(self.needs, |attempt| attempt.need.of(self.needs))
     }
 
     /// Whether what is checked is the body of a generic type, for what one
@@ -1168,8 +1178,8 @@ impl<'a> Checker<'a> {
         }
         let waiting = (self.sized_checks.len(), self.applied.late.len());
         let mut over = None;
-        let mut todo = vec![first];
-        while let Some(&top) = todo.last() {
+        let mut todo = vec![(first, self.needs)];
+        while let Some(&(top, need)) = todo.last() {
             if matches!(self.applied.all[top].state, State::Done(_)) {
                 todo.pop();
                 continue;
@@ -1187,7 +1197,7 @@ impl<'a> Checker<'a> {
             let sized = self.look.as_mut().and_then(|look| look.sized.take());
             let of = self.applied.all[top].of;
             self.applied.all[top].state = State::Busy;
-            self.applied.attempt = Some(Attempt { app: top, missing: Vec::new(), failed: false });
+            self.applied.attempt = Some(Attempt { app: top, need, missing: Vec::new(), failed: false });
             let types: Vec<Option<TyId>> = self.applied.all[top]
                 .args
                 .iter()
@@ -1215,10 +1225,10 @@ impl<'a> Checker<'a> {
                 (self.sizeless, self.unsaid) = (false, false);
                 // (the first that is written is made first. One that waits
                 // itself needs this one behind an address alone: it goes first)
-                for &app in attempt.missing.iter().rev() {
+                for &(app, _) in &attempt.missing {
                     self.applied.all[app].state = State::Pending;
-                    todo.push(app);
                 }
+                todo.extend(attempt.missing.into_iter().rev());
                 continue;
             }
             todo.pop();
@@ -1247,7 +1257,7 @@ impl<'a> Checker<'a> {
         self.applied.quiet -= 1;
         // (one that goes too deep or is too large is said where it is
         // written, each time: what it came to are types like any other)
-        for app in todo {
+        for (app, _) in todo {
             if let State::Busy = self.applied.all[app].state {
                 self.applied.all[app].state = State::Pending;
             }
@@ -1291,13 +1301,12 @@ impl<'a> Checker<'a> {
         let with: Vec<(FuncId, String)> = with.map(|id| (id, self.funcs[id.0 as usize].name.clone())).collect();
         let mut ty = if with.is_empty() { body } else { self.program.types.made(body, with) };
         if brand {
-            // (one brand for one list of arguments, however each is written)
-            let plain = args.iter().map(|arg| match *arg {
-                Given::Type(ty) => self.show(self.types().plain(ty)),
-                Given::Func(id) => self.funcs[id.0 as usize].name.clone(),
+            let args = args.iter().map(|arg| match *arg {
+                Given::Type(ty) => BrandArg::Type(ty),
+                Given::Func(id) => BrandArg::Func(id, self.funcs[id.0 as usize].name.clone()),
             });
-            let own = format!("{name}({})", plain.collect::<Vec<_>>().join(", "));
-            ty = self.program.types.branded(&own, ty);
+            let args = args.collect();
+            ty = self.program.types.applied(name, ty, args);
         }
         self.program.types.named(&shown, ty)
     }

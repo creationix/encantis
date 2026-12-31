@@ -553,24 +553,28 @@ impl<'a> Checker<'a> {
     /// `Count(n)` of a name for a number or a `bool`, a brand or not: it
     /// has no constructor, and a conversion is written `as` or `to`.
     pub fn number_constructor(&mut self, name: &str, ty: TyId, args: &'a [ast::Arg], span: Span) -> Expr {
-        // (which conversion: the one that takes the argument, where there is one)
-        let mut how = "as";
-        for (i, arg) in args.iter().enumerate() {
-            let Some(value) = arg.value else { continue };
-            let value = self.infer(value);
-            if i == 0 && args.len() == 1 {
-                if let Ty::Is(from) = value.ty {
-                    let types = self.types();
-                    let number = types.is_number(from) || types.is_bool(from);
-                    let bare = types.bare(ty);
-                    if number && cast_rule(types, types.bare(from), bare, bare, ast::Conversion::As, "").is_err() {
-                        how = "to";
-                    }
-                }
-            }
-        }
+        let how = self.conversion_to(ty, args);
         let shown = self.show(self.types().base(self.types().bare(ty)));
         self.error(span.start, format!("{name} is {shown}, which has no constructor: to convert a number write x {how} {name}"));
         Expr::error(span)
+    }
+
+    /// Which cast makes one of the type of the one argument written: `to`
+    /// where only that one takes it, as the type it has by itself.
+    pub(super) fn conversion_to(&mut self, ty: TyId, args: &'a [ast::Arg]) -> &'static str {
+        let values: Vec<Expr> = args.iter().filter_map(|arg| arg.value).map(|value| self.infer(value)).collect();
+        let ([_], [value]) = (args, values.as_slice()) else { return "as" };
+        let from = match &value.ty {
+            Ty::Lit(set) if set.is_int() => TyId::I32,
+            Ty::Lit(_) => TyId::F64,
+            Ty::Is(from) => self.default_of(*from),
+        };
+        let types = self.types();
+        let (from, to) = (types.bare(from), types.bare(ty));
+        let takes = |how| cast_rule(types, from, to, to, how, "").is_ok();
+        match !takes(ast::Conversion::As) && takes(ast::Conversion::To) {
+            true => "to",
+            false => "as",
+        }
     }
 }

@@ -494,7 +494,7 @@ impl<'a> Checker<'a> {
                 TypeState::Pending(..) => self.type_decl(id),
                 // (in a `sizeof` it is its size that is asked for, which says
                 // that it has none yet)
-                TypeState::Busy(..) if self.needs != Need::Whole => {
+                TypeState::Busy(..) if self.need_of_declared() != Need::Whole => {
                     let rec = self.program.types.rec(&name.text, 0);
                     self.recs.insert(id, rec);
                     rec
@@ -623,15 +623,7 @@ impl<'a> Checker<'a> {
         if of == TyId::ERROR {
             return TyId::ERROR;
         }
-        // One table is one type, by whatever names its brand is written
-        let TyKind::Named { name: declared, .. } = self.types().written(brand).clone() else { return TyId::ERROR };
-        let own = shown(self, &declared);
-        let table = self.program.types.table(&own, of, brand);
-        if own == written {
-            table
-        } else {
-            self.program.types.named(&written, table)
-        }
+        self.program.types.table(of, index)
     }
 
     /// `[N]T`: the length is a constant.
@@ -1151,6 +1143,22 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The type of the members of a set that are not refused: one that is
+    /// has said why, and has no say, so the set is refused as what the
+    /// others are, which the place may refuse too. (Constants alone are
+    /// nothing yet: what they are is said where every member is known.)
+    pub(super) fn others_agree(&mut self, mut members: Vec<&mut Expr>, set: Set, layout: Option<TyId>) -> Option<TyId> {
+        members.retain(|member| !member.is_error());
+        if members.iter().all(|member| member.ty == is(TyId::NONE)) {
+            members.iter().for_each(|member| _ = self.nones_alone(member));
+            return None;
+        }
+        match self.agree(&mut members, set, layout)? {
+            Ty::Is(ty) => Some(ty),
+            Ty::Lit(_) => None,
+        }
+    }
+
     /// The parts of a literal one of whose parts is refused: each of the
     /// others says what is wrong in it for the type it is to meet.
     fn parts_alone(&mut self, parts: Vec<Expr>, met: Vec<Option<TyId>>) {
@@ -1231,13 +1239,19 @@ impl<'a> Checker<'a> {
         if layout.is_some() {
             self.set_met(elements, &parts);
         }
+        let len = parts.len() as u32;
         if parts.iter().any(Expr::is_error) {
+            // (one that is refused has no say, as among branches: the
+            // array is refused as one of what the others are. Of one that
+            // is laid out nothing more is said)
+            let place = layout.is_some() || self.laying > 0;
+            let elem = if place { None } else { self.others_agree(parts.iter_mut().collect(), Set::Elements, None) };
             let met = vec![layout; parts.len()];
             self.parts_alone(parts, met);
             self.agreeing -= 1;
-            return Expr::error(span);
+            let ty = elem.map_or(TyId::ERROR, |elem| self.program.types.array(len, elem));
+            return Expr { kind: ExprKind::Error, ty: is(ty), span };
         }
-        let len = parts.len() as u32;
         let elem = if parts.is_empty() {
             Some(self.program.types.lit(LitSet::Ints(Vec::new())))
         } else {
@@ -2638,7 +2652,11 @@ impl<'a> Checker<'a> {
                                 })
                                 .collect();
                             let shown = self.show(want);
-                            let mut made = self.give_fields(given, span.start, want, &shown, prefix, span);
+                            // (the literal is what is wrong, and not the
+                            // parentheses around it)
+                            let inside = super::expr::ungrouped(self.source, span) as usize;
+                            let at = self.source[..inside].rfind('(').map_or(span.start, |at| at as u32);
+                            let mut made = self.give_fields(given, at, want, &shown, prefix, span);
                             if let ExprKind::Tuple { literal, constants: made_of, .. } = &mut made.kind {
                                 *literal = Some(names);
                                 *made_of = constants;
@@ -3477,7 +3495,7 @@ impl<'a> Checker<'a> {
                                 _ => None,
                             })
                             .collect();
-                        let tuples = types.iter().all(|&ty| self.types().fields(ty).is_some());
+                        let tuples = types.iter().zip(members.iter()).all(|(&ty, m)| self.types().fields(ty).is_some() && !m.is_nothing());
                         match lengths.as_ref().and_then(|lengths| lengths.iter().position(|&n| n.is(lengths[0]).no()).map(|i| (i, lengths)))
                         {
                             Some((i, lengths)) => {
@@ -3812,10 +3830,12 @@ impl<'a> Checker<'a> {
 
     /// `let (a, b) = v`, `let (x:, y: py) = v`: a variable for each part.
     /// Gives what takes each register of the value, in their order.
-    pub fn let_pattern(&mut self, pattern: &'a ast::Pattern, ty: TyId, takers: &mut Vec<Taker>) {
+    /// `nothing`: the value is none at all, as that of a function with no
+    /// result, and has no parts as a `()` has none.
+    pub fn let_pattern(&mut self, pattern: &'a ast::Pattern, ty: TyId, nothing: bool, takers: &mut Vec<Taker>) {
         let PatternKind::Tuple(elems) = &pattern.kind else { return };
         let at = pattern.span.start;
-        let fields: Option<Fields> = self.types().fields(ty).cloned();
+        let fields: Option<Fields> = self.types().fields(ty).filter(|_| !nothing).cloned();
         let Some(fields) = fields else {
             if ty != TyId::ERROR {
                 let shown = self.show(ty);
@@ -3856,7 +3876,7 @@ impl<'a> Checker<'a> {
                     PatternKind::Discard => {}
                     PatternKind::Tuple(_) => {
                         let mut inside = Vec::new();
-                        self.let_pattern(inner, field.unwrap_or(TyId::ERROR), &mut inside);
+                        self.let_pattern(inner, field.unwrap_or(TyId::ERROR), false, &mut inside);
                         if let Some(i) = *index {
                             nested[i].get_or_insert(inside);
                         }
@@ -4044,7 +4064,7 @@ impl<'a> Checker<'a> {
         let refused = self.diagnostics[before..].iter().any(|d| d.severity == crate::diag::Severity::Error) || value.is_error();
         let ty = if refused { TyId::ERROR } else { value.ty() };
         let mut takers = Vec::new();
-        self.set_pattern(pattern, ty, &mut takers);
+        self.set_pattern(pattern, ty, value.is_nothing(), &mut takers);
         if !value.is_error() {
             out.push(Stmt::Unpack(takers, value));
         }
@@ -4109,10 +4129,10 @@ impl<'a> Checker<'a> {
         None
     }
 
-    fn set_pattern(&mut self, pattern: &'a ast::Pattern, ty: TyId, takers: &mut Vec<Taker>) {
+    fn set_pattern(&mut self, pattern: &'a ast::Pattern, ty: TyId, nothing: bool, takers: &mut Vec<Taker>) {
         let at = pattern.span.start;
         let PatternKind::Tuple(elems) = &pattern.kind else { return };
-        let fields: Option<Fields> = self.types().fields(ty).cloned();
+        let fields: Option<Fields> = self.types().fields(ty).filter(|_| !nothing).cloned();
         let Some(fields) = fields else {
             if ty != TyId::ERROR {
                 let shown = self.show(ty);
@@ -4132,7 +4152,7 @@ impl<'a> Checker<'a> {
                             self.set_part(name, None, at, false);
                         }
                         PatternKind::Discard => {}
-                        PatternKind::Tuple(_) => self.set_pattern(inner, TyId::ERROR, &mut Vec::new()),
+                        PatternKind::Tuple(_) => self.set_pattern(inner, TyId::ERROR, false, &mut Vec::new()),
                     },
                 }
             }
@@ -4165,7 +4185,7 @@ impl<'a> Checker<'a> {
                     PatternKind::Discard => {}
                     PatternKind::Tuple(_) => {
                         let mut inside = Vec::new();
-                        self.set_pattern(inner, field.unwrap_or(TyId::ERROR), &mut inside);
+                        self.set_pattern(inner, field.unwrap_or(TyId::ERROR), false, &mut inside);
                         if let Some(i) = *index {
                             nested[i].get_or_insert(inside);
                         }

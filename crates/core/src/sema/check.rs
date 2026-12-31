@@ -3262,7 +3262,7 @@ impl<'a> Checker<'a> {
                             }
                         };
                         let mut takers = Vec::new();
-                        self.let_pattern(pattern, ty, &mut takers);
+                        self.let_pattern(pattern, ty, value.is_nothing(), &mut takers);
                         if !value.is_error() {
                             // (each variable is at most what its part
                             // of the value is)

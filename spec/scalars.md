@@ -3928,6 +3928,55 @@ func f(a: f64) { let v = -a within i16 }
 a within i16 on an f64 has no wasm instruction: saturate to 32 bits, then to i16's range, max(min(a within i32, 32767), -32768) as i16
 ```
 
+## A refused test is a bool
+
+A comparison, `&&` and `||` give a bool whatever is wrong with their operands: a place that takes none refuses it too. A name that is not known, a function's name and a value of another type are the same there.
+
+```ents
+func g(x: u32) -> u32 => x
+
+func unknown(x: u32) -> i16 => nope == x
+func both(x: u32) -> i16 => nope == g
+func function(x: u32) -> i16 => x == g
+func functions() -> i16 => g >= g
+func behind(x: u32) -> i16 => g == nope
+func types(x: u32, y: i32) -> i16 => x == y
+func one(x: u32) -> i16 => nope && x == 1
+func other(x: u32) -> bool => nope == x
+```
+
+```errors
+unknown identifier 'nope'
+cannot assign bool to i16
+unknown identifier 'nope'
+cannot assign bool to i16
+'==' cannot be applied to u32 and func(x: u32) -> u32: 'g' is a function, which has no run-time value yet
+cannot assign bool to i16
+'>=' cannot be applied to func(x: u32) -> u32 and func(x: u32) -> u32: 'g' is a function, which has no run-time value yet
+cannot assign bool to i16
+unknown identifier 'nope'
+cannot assign bool to i16
+mismatched operands for '==': i32 and u32
+cannot assign bool to i16
+unknown identifier 'nope'
+cannot assign bool to i16
+unknown identifier 'nope'
+```
+
+The address of one is asked for as that of any value that has none.
+
+```ents
+func a(x: u8) -> *u8 => &(nope && true)
+func b(x: u8) -> *u8 => &(x == nope)
+```
+
+```errors
+unknown identifier 'nope'
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+unknown identifier 'nope'
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+```
+
 ## Constant bools, and an `if` that is a statement
 
 Two constant bools under `&`, `|` and `^` are one constant. An `if` in parentheses that is a statement is the statement: its branches give no value.

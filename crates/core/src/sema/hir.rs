@@ -4,7 +4,7 @@
 //! thing it names, and a constant is its number. Nothing here is looked up
 //! by a source offset.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use num_bigint::BigInt;
 
@@ -1061,6 +1061,23 @@ pub struct Taker {
     /// The type of the value's field and of the variable, where the
     /// variable's is wider: converted as it is assigned
     pub widen: Option<(TyId, TyId)>,
+}
+
+/// Of each function of a program, whether all that it calls is among them.
+/// An inline function that nothing takes in is not in the module, and may
+/// call an instance that is left out of it.
+pub fn calls_among(funcs: &[Func]) -> Vec<bool> {
+    let there: HashSet<FuncId> = funcs.iter().map(|func| func.id).collect();
+    let whole = |func: &Func| {
+        let mut whole = true;
+        each_expr(&func.body, &mut |e| {
+            if let ExprKind::Call(callee, _) = &e.kind {
+                whole &= there.contains(callee);
+            }
+        });
+        whole
+    };
+    funcs.iter().map(whole).collect()
 }
 
 /// Every expression of statements, those of the statements in them and of
