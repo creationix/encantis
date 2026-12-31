@@ -82,3 +82,4 @@ examples/generics/slices.ents 684825a1a1521b21	a decision (docs/design/rust-comp
 examples/generics/sort.ents 4a7ec3c2d7ab2300	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
 spec/modules.md 3c656f43d6181487	the reference (8.4): an instance is the function written by hand; the released compiler does not see that a function of another file which one is given writes no memory, and keeps its value in a local
 devlog/0.9.5.md 7ccf3c468b5d6a42	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+spec/memory.md 86f5e8bd534d4f0d	a decision (docs/design/rust-compiler.md): a string after & in a literal of a set, for a cell that holds it as a slice, lies in another place among the literals
