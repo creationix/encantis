@@ -31,6 +31,9 @@ pub struct Tally {
     pub other_place: usize,
     pub only_rust_accepts: usize,
     pub only_rust_refuses: usize,
+    /// One of the two refuses it alone, in a case that is marked as a known
+    /// bug of the TypeScript compiler
+    pub known_bugs: usize,
     /// Cases of the spec the oracle has no answer for, where it is one of
     /// the spec's cases
     pub unanswered: usize,
@@ -84,6 +87,10 @@ pub fn diff(cases: &[Case], oracle: &str, list_places: bool) -> Tally {
         let ours = parse_rule(source, rule).err();
         let their_message = theirs.get("parse").and_then(Value::as_str);
         let shown = || format!("{id} ({})\n    {source:?}", rule_name(rule));
+        if ours.is_some() != their_message.is_some() && case.is_some_and(|c| c.block.known_bug.is_some()) {
+            tally.known_bugs += 1;
+            continue;
+        }
         match (ours, their_message) {
             (None, None) => tally.both_accept += 1,
             (None, Some(message)) => {
@@ -159,7 +166,8 @@ pub fn main(cases: &[Case], args: &[String]) {
     }
     println!(
         "compared {}: both read {}, both refuse {} (the same {}, another sentence or place for a sentence of TypeScript's {}, \
-         another place for an Expected {}), only Rust reads {}, only Rust refuses {}; not compared {}, not answered {}",
+         another place for an Expected {}), only Rust reads {}, only Rust refuses {}; not compared {}, not answered {}; \
+         known bugs of the TypeScript parser {}",
         tally.compared,
         tally.both_accept,
         tally.same + tally.other_sentence + tally.other_place,
@@ -169,7 +177,8 @@ pub fn main(cases: &[Case], args: &[String]) {
         tally.only_rust_accepts,
         tally.only_rust_refuses,
         tally.skipped,
-        tally.unanswered
+        tally.unanswered,
+        tally.known_bugs
     );
     // (the two parsers are held to each other: a difference fails the run,
     // and so does a case that is compared with nothing)
