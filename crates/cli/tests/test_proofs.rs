@@ -3,7 +3,7 @@
 //! stay one, so a proof is made wrong here: the program is checked, and what
 //! its tree claims is changed before the claims are written out.
 
-use encantis_core::lower::lower;
+use encantis_core::lower::{lower, Build};
 use encantis_core::sema::consts::Const;
 use encantis_core::sema::hir::{Expr, ExprKind, Program, Stmt, Test, Within};
 use encantis_core::sema::{self, types::TyId};
@@ -23,7 +23,7 @@ fn run_lowered(source: &str, change: impl Fn(&mut Program), written: impl Fn(&mu
     assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
     change(&mut checked.program);
     claims::claim(&mut checked.program);
-    let mut module = lower(&checked.program, true, true).expect("a module");
+    let mut module = lower(&checked.program, &Build { tests: true, proofs: true, whole_slices: false }).expect("a module");
     written(&mut module);
     let bytes = emit(&module);
     encantis_cli::validate(&bytes).expect("a valid module");

@@ -9955,6 +9955,67 @@ test "the value that was computed" {
 }
 ```
 
+## What is taken of a slice in memory
+
+A slice that lies in memory is an address and a length beside it, and each is loaded where it is used. An index that is proven reads the address alone.
+
+```ents
+type Row = (id: u32, cells: []mut u32)
+data row: *mut Row = mut (id: 1, cells: mut [10, 20, 30])
+data rows: *mut [2][]mut u32 = mut [mut [1, 2], mut [3, 4, 5]]
+func get(r: *Row, i: u32) -> u32 {
+  if i < r.cells.len { return r.cells[i] }
+  return 0
+}
+func put(r: *Row, i: u32, n: u32) {
+  if i < r.cells.len { r.cells[i] = n }
+}
+func add(r: *Row, i: u32, n: u32) {
+  if i < r.cells.len { r.cells[i] += n }
+}
+func of_row(i: u32) -> u32 {
+  if i < rows[1].len { return rows[1][i] }
+  return 0
+}
+func of_rows(all: *[2][]mut u32, k: u32#2, i: u32) -> *u32 {
+  assert i < all[k].len
+  return &all[k][i]
+}
+test "an element of a slice in memory" {
+  assert get(row, 2) == 30 && get(row, 3) == 0
+  put(row, 1, 7)
+  put(row, 3, 9)
+  add(row, 1, 2)
+  assert get(row, 1) == 9 && row.id == 1 && row.cells.len == 3
+  assert of_row(2) == 5 && of_row(3) == 0 && of_rows(rows, 0, 1).* == 2
+}
+```
+
+```ents known-bug=#952
+type Row = (cells: []u32, id: u32)
+func get(r: *Row, i: u32) -> u32 {
+  if i < r.cells.len { return r.cells[i] }
+  return 0
+}
+func seen(r: *(bytes: []u8), i: u32) -> u32 {
+  if i < r.bytes.u32.len { return r.bytes.u32[i] }
+  return 0
+}
+```
+
+```wat same-wasm
+(module
+  (memory 1)
+  (func $get (param $r i32) (param $i i32) (result i32)
+    (if (i32.lt_u (local.get $i) (i32.load offset=4 (local.get $r)))
+      (then (return (i32.load (i32.add (i32.load (local.get $r)) (i32.mul (local.get $i) (i32.const 4)))))))
+    (i32.const 0))
+  (func $seen (param $r i32) (param $i i32) (result i32)
+    (if (i32.lt_u (local.get $i) (i32.div_u (i32.load offset=4 (local.get $r)) (i32.const 4)))
+      (then (return (i32.load (i32.add (i32.load (local.get $r)) (i32.mul (local.get $i) (i32.const 4)))))))
+    (i32.const 0)))
+```
+
 ## Where data lies
 
 Equal bytes that no program writes may lie once, and then where the type that reads them needs them. Each `mut` literal has bytes of its own, also beside an equal one.

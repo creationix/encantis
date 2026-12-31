@@ -1462,6 +1462,7 @@ spec/enums.md dd9032cb0910e320
 spec/enums.md ddd8a286f6a0fe43
 spec/enums.md dde71ef120e5f65c
 spec/enums.md de4a491aadf876ad
+spec/enums.md deae8de4bbb26ea4
 spec/enums.md deee1b640518427a
 spec/enums.md def18f6788247bac
 spec/enums.md df0de96e9126f010
@@ -1776,6 +1777,7 @@ spec/memory.md 2b4524bb750b040f
 spec/memory.md 2b546df7d1049dbf
 spec/memory.md 2b573f27339e6617
 spec/memory.md 2b811aba9aabad4c
+spec/memory.md 2bed8b222acd1d6f
 spec/memory.md 2c3d0fc2a7ae8f25
 spec/memory.md 2c57b52fb4d84226
 spec/memory.md 2caacfc0a523ff77
@@ -2430,6 +2432,7 @@ spec/memory.md c861d1dd522440e9
 spec/memory.md c8d246cb94ac4834
 spec/memory.md c9d4ac206b7eaf8e
 spec/memory.md ca2f86d13b5d84ae
+spec/memory.md cad34a98f50d2526
 spec/memory.md cb2c3b4fa2aedf2b
 spec/memory.md cb300335eec970ca
 spec/memory.md cb33c1cfcd1c0513
@@ -2701,6 +2704,7 @@ spec/optionals.md 29e8cb9704d49533
 spec/optionals.md 2d3f4ef21ffe6ee1
 spec/optionals.md 3031e9510ad3cb93
 spec/optionals.md 314bbd4181e818c4
+spec/optionals.md 344266f95782e2ac
 spec/optionals.md 347a060c6da87dae
 spec/optionals.md 35ad50998934081e
 spec/optionals.md 36623300352f21cc
@@ -2724,6 +2728,7 @@ spec/optionals.md 620ef33e7847b74f
 spec/optionals.md 6228d67181424adf
 spec/optionals.md 6a229cfa09232929
 spec/optionals.md 6da404a5076d79a0
+spec/optionals.md 6f35d5028cb4e06b
 spec/optionals.md 73232deea9f1a21d
 spec/optionals.md 75f507ee7345fd47
 spec/optionals.md 7628f6b56a33fe1a

@@ -76,10 +76,20 @@ fn nesting_of(i: &Instr) -> u32 {
     }
 }
 
+/// Which module of a program is written.
+pub struct Build {
+    /// One with its tests, which says where they fail
+    pub tests: bool,
+    /// One whose program has claims in it (`claims`): a test build alone
+    pub proofs: bool,
+    /// One that reads slices whole (`Options::whole_slices`)
+    pub whole_slices: bool,
+}
+
 /// The module of a checked program, or why it cannot be written: a function
-/// whose code nests deeper than `MAX_NESTING`. (`proofs`: the program has
-/// claims in it, `claims`, which is so of a test build alone.)
-pub fn lower(program: &Program, tests: bool, proofs: bool) -> Result<Module, Vec<Diagnostic>> {
+/// whose code nests deeper than `MAX_NESTING`.
+pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>> {
+    let &Build { tests, proofs, .. } = build;
     let mut errors = Vec::new();
     let mut helpers: Vec<Helper> = Vec::new();
     let mut module = Module::default();
@@ -204,7 +214,7 @@ pub fn lower(program: &Program, tests: bool, proofs: bool) -> Result<Module, Vec
         if numbers[i] == u32::MAX {
             continue;
         }
-        let (lowered, wide) = FuncLower::new(program, func, known, imports, tests, &mut helpers, &mut sites).lower();
+        let (lowered, wide) = FuncLower::new(program, func, known, imports, build, &mut helpers, &mut sites).lower();
         let what = match &func.test {
             Some(export) => format!("test '{}'", export.trim_start_matches("test:")),
             None => format!("function '{}'", func.name),
@@ -606,6 +616,8 @@ struct FuncLower<'a> {
     imports: u32,
     /// A test build: a read of a global that may not be set is checked
     tests: bool,
+    /// (`Build::whole_slices`)
+    whole_slices: bool,
     /// And, in a test of it: a false `assert` of the test's own
     /// statements, or of a body put in among them, reports where it is
     asserts: bool,
@@ -652,7 +664,7 @@ impl<'a> FuncLower<'a> {
         func: &'a hir::Func,
         known: Known<'a>,
         imports: u32,
-        tests: bool,
+        build: &Build,
         helpers: &'a mut Vec<Helper>,
         sites: &'a mut Vec<Site>,
     ) -> FuncLower<'a> {
@@ -728,8 +740,9 @@ impl<'a> FuncLower<'a> {
             kept_again: Default::default(),
             replay: None,
             imports,
-            tests,
-            asserts: tests && func.test.is_some(),
+            tests: build.tests,
+            whole_slices: build.whole_slices,
+            asserts: build.tests && func.test.is_some(),
             stored: None,
             len_at: None,
             ranges: std::collections::HashMap::new(),
@@ -2313,15 +2326,22 @@ impl<'a> FuncLower<'a> {
         out
     }
 
-    /// The registers of a part of a value: down to the value the parts
-    /// are of.
+    /// The registers of a part of a value.
     #[inline(never)]
     fn part_values(&mut self, e: &Expr) -> Vec<Instr> {
-        let ty = e.ty();
-        // Down to the value the parts are of
-        let count = self.program.types.count(ty) as usize;
-        let mut first = 0;
-        let mut of = e;
+        let count = self.program.types.count(e.ty()) as usize;
+        // (the length of a slice that comes off the stack waits in a local
+        // named after where it is asked)
+        let len = matches!(&e.kind, ExprKind::Part { of: slice, index: 1 } if self.is_slice(slice.ty()));
+        self.registers_from(e, 0, count, e.span.start, len)
+    }
+
+    /// `count` registers of a value, from the one numbered `first` on: down
+    /// to the value the parts are of, and of a slice down to where it
+    /// comes from. What nothing takes is not computed where the code says
+    /// which it is, and not loaded. `at`: where they are asked.
+    fn registers_from(&mut self, value: &Expr, mut first: usize, count: usize, at: u32, len: bool) -> Vec<Instr> {
+        let mut of = value;
         while let ExprKind::Part { of: inner, index } = &of.kind {
             first += self.program.types.field_registers(inner.ty(), *index as usize).0 as usize;
             of = inner;
@@ -2332,15 +2352,24 @@ impl<'a> FuncLower<'a> {
             }
             ExprKind::Global(global, _) => {
                 let start = self.known.globals[global.0 as usize] + first as u32;
-                (start..start + count as u32).map(|n| self.global_get(n, e.span.start)).collect()
+                (start..start + count as u32).map(|n| self.global_get(n, at)).collect()
+            }
+            // A view has the address of the slice that it is of, and its
+            // length, counted in the elements of the view
+            ExprKind::View { of: slice, from, to } if count == 1 && !self.whole_slices => {
+                let part = self.registers_from(slice, first, 1, at, len);
+                if first == 0 || from == to {
+                    return part;
+                }
+                part.into_iter().map(|len| Self::viewed(len, *from, *to)).collect()
+            }
+            ExprKind::At { address, offset, .. } if self.is_slice(of.ty()) && count == 1 => {
+                vec![self.read(address, offset + 4 * first as u32, TyId::U32)]
             }
             _ => {
-                // (the length of a slice that comes off the stack
-                // waits in a local named after where it is asked)
-                let len = matches!(&e.kind, ExprKind::Part { of: slice, index: 1 } if self.is_slice(slice.ty()));
                 let value = if len && self.is_slice(of.ty()) { self.elements_of(of).pair() } else { self.values(of) };
                 let types = self.types_of(of.ty());
-                self.len_at = len.then_some(self.program.starts(e));
+                self.len_at = len.then_some(at);
                 let selected = self.select_values(value, &types, first, count);
                 self.len_at = None;
                 selected
@@ -2427,7 +2456,10 @@ impl<'a> FuncLower<'a> {
             ExprKind::If { branches, otherwise, .. } => (self.if_value(branches, otherwise.as_ref(), self.types_of(ty)), true),
             ExprKind::At { address, offset, .. } => (self.read(address, *offset, ty), true),
             ExprKind::Stored => (self.read_stored(ty), true),
-            ExprKind::Move { base, index, size, back, picked, within: _ } => (self.moved(base, index, *size, *back, *picked), true),
+            ExprKind::Move { base, index, size, back, picked, within } => {
+                let base = self.base(base, *within == Some(hir::Within::Slice));
+                (self.moved(base, index, *size, *back, *picked), true)
+            }
             ExprKind::Range { tested, .. } => (self.range(e, *tested), true),
             ExprKind::View { .. } => (self.whole(e), true),
             ExprKind::Offset { base, offset } => (self.offset(base, *offset), true),

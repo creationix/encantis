@@ -33,6 +33,7 @@ use encantis_core::wasm::emit::emit;
 use encantis_core::{compile, compile_testing, Options};
 use serde_json::{json, Value};
 
+use self::serve::hex;
 use crate::spec::repo_root;
 use crate::syntax_diff::their_error;
 
@@ -251,18 +252,20 @@ fn line_shape(source: &str, line: u32) -> String {
 /// Whether the module of the TypeScript compiler, `wasm`, is the one that
 /// is built here where some of the indexes and ranges that the program
 /// tests, and that are proven here, are tested all the same. (So nothing
-/// else differs: it is the same module, byte for byte.)
+/// else differs: it is the same module, byte for byte, or the one with
+/// slices read whole, `Options::whole_slices`.)
 fn but_for_tests(source: &str, wasm: &str) -> bool {
-    let options = Options { tests: false, test_proofs: false, check_host: false };
     encantis_cli::with_stack(|| {
-        let proven = compile(source, options).untested;
+        let proven = compile(source, Options::default()).untested;
         // (all of them where there are too many to try each choice)
         let choices = if proven.len() > 7 { 1..2 } else { 1..1 << proven.len() };
         choices.into_iter().any(|choice: u32| {
             let all = proven.len() > 7;
             let tested: Vec<u32> = proven.iter().enumerate().filter(|(i, _)| all || choice >> i & 1 == 1).map(|(_, &at)| at).collect();
-            let module = compile_testing(source, options, &tested).module;
-            module.is_some_and(|module| serve::hex(&emit(&module)) == wasm)
+            [false, true].into_iter().any(|whole_slices| {
+                let module = compile_testing(source, Options { whole_slices, ..Options::default() }, &tested).module;
+                module.is_some_and(|module| hex(&emit(&module)) == wasm)
+            })
         })
     })
 }
@@ -687,6 +690,26 @@ fn selects(text: &str) -> usize {
     text.lines().filter(|line| line.trim() == "select").count()
 }
 
+/// Whether a program takes the address of an element of a view of numbers,
+/// `&s.u32[i]`.
+fn addresses_view(source: &str) -> bool {
+    source.split('&').skip(1).any(|rest| {
+        // (the path after the `&`, with what its brackets hold left out)
+        let (mut path, mut depth) = (String::new(), 0);
+        for c in rest.chars() {
+            match c {
+                '[' => depth += 1,
+                ']' if depth > 0 => depth -= 1,
+                _ if depth > 0 => continue,
+                _ if c.is_ascii_alphanumeric() || c == '_' || c == '.' => {}
+                _ => break,
+            }
+            path.push(c);
+        }
+        ["8", "16", "32", "64"].iter().any(|bits| ["u", "i", "f"].iter().any(|kind| path.contains(&format!(".{kind}{bits}["))))
+    })
+}
+
 /// Whether the errors differ only by what the TypeScript compiler says of
 /// a length it takes for no constant: each error of its own is one of
 /// those, and each of ours is that an index is out of bounds.
@@ -857,6 +880,17 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
             _ => String::new(),
         };
         let other_results = ran.starts_with("the exports give other");
+        // A part of a slice that nothing takes is not loaded, and none of a
+        // view is computed (a decision): the other compiler loads the
+        // length and drops it (issue 952). The rest of the module is
+        // compared with it as it writes them
+        let whole = compile(source, Options { whole_slices: true, ..Options::default() }).module.map(|module| hex(&emit(&module)));
+        if whole.is_some() && whole != ours.wasm && !other_results {
+            if whole == theirs.wasm {
+                return Verdict::Skip("on purpose: a part of a slice that nothing takes is not loaded (#952)");
+            }
+            return compare(source, &Answer { wasm: whole, ..ours.clone() }, theirs);
+        }
         let (a, b) = (printed(ours.wasm.as_deref()), printed(theirs.wasm.as_deref()));
         if counts_bool(source) && !other_results {
             return Verdict::Skip("on purpose: a constant converted to another type is one constant (a bool written as a number)");
@@ -896,6 +930,12 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         // which holds nothing in it
         if source.contains("&[") && renumbered(&a, &b) && !other_results {
             return Verdict::Skip("on purpose: the local for the lengths of slices stands where the first literal needs it");
+        }
+        // The address of an element of a view is computed where it is used
+        // (a decision): the TypeScript compiler holds that of the slice in
+        // a local first
+        if addresses_view(source) && !other_results {
+            return Verdict::Skip("on purpose: the address of a view is not held (#952)");
         }
         // A bool is 0 or 1 (a decision): given an `i8` it is one as it
         // stands, where the TypeScript compiler extends what `&`, `|` and
@@ -1252,7 +1292,7 @@ mod tests {
             )
         };
         let (source, other) = (read("4"), read("5"));
-        let options = Options { tests: false, test_proofs: false, check_host: false };
+        let options = Options::default();
         let proven = compile(&source, options).untested;
         assert_eq!(proven, [source.find("i] {").unwrap() as u32]);
         let built = |source: &str, tested: &[u32]| {
