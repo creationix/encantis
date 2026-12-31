@@ -270,9 +270,12 @@ impl<'a> Checker<'a> {
             return Expr::error(value.span);
         }
         let span = value.span;
-        // (a literal that meets a literal type is still one)
-        if matches!(self.types().written(want), TyKind::Lit(_)) {
-            return value;
+        // (a literal that meets a literal type is still one, and so is the
+        // address of one)
+        match self.types().written(want) {
+            TyKind::Lit(_) => return value,
+            TyKind::Unlaid(_) => return self.still_open(value, want),
+            _ => {}
         }
         // (a `none` beside other values takes what they agree on, and what
         // those meet where they are of no type yet)
@@ -353,16 +356,11 @@ impl<'a> Checker<'a> {
                 if self.noting_own {
                     self.note_own(&value, have, want);
                 }
-                // The address of a literal is as wanted where the literal is
-                // laid out so, and what holds one is where each is: asked
-                // before the types are compared, as the type that a value
-                // has does not say it
-                if self.laid_otherwise(&value, want) {
+                // The address of a literal that is not laid out yet: it is,
+                // as what is wanted here
+                if self.types().is_unlaid(have) {
                     self.took += 1;
-                    if self.is_compound(want) {
-                        return self.coerce_compound(value, have, want, prefix);
-                    }
-                    value = match self.laid_again(value, want, prefix) {
+                    value = match self.laid_out(value, want, prefix) {
                         Ok(laid) => return laid,
                         Err(value) => value,
                     };
@@ -907,7 +905,7 @@ impl<'a> Checker<'a> {
     /// from there on. The elements of an empty literal have no type then,
     /// also where the value is its address.
     pub(super) fn declared_as(&mut self, value: Expr) -> Expr {
-        if self.gives_empty_cell(&value) {
+        if matches!(value.ty, Ty::Is(ty) if self.empty_array_in(ty, true)) {
             self.error(value.span.start, "cannot infer element type of empty array literal");
             return Expr::error(value.span);
         }
@@ -924,23 +922,17 @@ impl<'a> Checker<'a> {
 
     /// An expression whose type nothing else decides: a literal takes its
     /// default.
-    pub fn defaulted(&mut self, value: Expr, taken: Taken) -> Expr {
-        // (branches that are none alone, and the parts of a literal)
-        if matches!(value.ty, Ty::Is(ty) if self.nones_in(ty)) {
+    pub fn defaulted(&mut self, mut value: Expr, taken: Taken) -> Expr {
+        // (branches that are none alone, and what a literal holds)
+        if matches!(value.ty, Ty::Is(ty) if self.holds_none(ty)) {
             return self.nones_alone(&value);
         }
-        self.default_taken(value, taken)
-    }
-
-    /// The same of a literal that is yet to meet a type: a none in it has
-    /// that one then.
-    pub(super) fn default_taken(&mut self, mut value: Expr, taken: Taken) -> Expr {
         let span = value.span;
         let set = match value.ty.clone() {
             Ty::Lit(set) => set,
             // A compound literal: each literal in it takes its default
             Ty::Is(ty) if self.types().literal(ty) => {
-                if self.empty_array_in(ty) {
+                if self.empty_array_in(ty, false) {
                     self.error(span.start, "cannot infer element type of empty array literal");
                     return Expr::error(span);
                 }
@@ -951,7 +943,10 @@ impl<'a> Checker<'a> {
                 }
                 // (each literal in it says which type to write, as one alone does)
                 let around = (std::mem::replace(&mut self.taking, taken), std::mem::replace(&mut self.no_place, true));
-                let followed = self.follow(value, to, "");
+                let followed = match self.is_compound(ty) {
+                    true => self.follow(value, to, ""),
+                    false => Ok(self.coerce(value, to, "")),
+                };
                 (self.taking, self.no_place) = around;
                 return match followed {
                     Ok(value) => value,
@@ -1614,9 +1609,6 @@ impl<'a> Checker<'a> {
     /// the other side writes is not in it.
     #[inline(never)]
     fn infer_comparison(&mut self, id: ExprId, op: BinOp, lhs: ExprId, rhs: ExprId, span: Span) -> Expr {
-        // (a literal on one side is laid out as the other has it, with the
-        // nones it holds)
-        let nones = (self.nones_wait(lhs), self.nones_wait(rhs));
         self.operand = true;
         let a = self.infer(lhs);
         let of_a = self.compared_side(&a);
@@ -1624,7 +1616,6 @@ impl<'a> Checker<'a> {
         self.operand = true;
         let b = self.infer(rhs);
         let of_b = self.compared_side(&b);
-        let (a, b) = if nones.0.is_empty() && nones.1.is_empty() { (a, b) } else { self.nones_beside(nones, a, b) };
         self.comparing = of_a.zip(of_b);
         self.hints.since = since;
         self.hints.comparing(id);
@@ -1723,18 +1714,10 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Index { expr, index } => self.infer_index(*expr, *index, span),
             ast::ExprKind::Range { expr, from, to } => self.range(*expr, *from, *to, span),
             ast::ExprKind::Tuple(args) => self.tuple_literal(args, span, None),
-            ast::ExprKind::Array(elements) => {
-                let nones = self.nones_wait(id);
-                let value = self.array_literal(elements, span, None);
-                self.nones_met(nones, value)
-            }
+            ast::ExprKind::Array(elements) => self.array_literal(elements, span, None),
             ast::ExprKind::Repeat { value, count } => self.repeat(*value, *count, span, None),
             ast::ExprKind::Sizeof(ty) => self.sizeof(*ty, span),
-            ast::ExprKind::If { branches, else_block } => {
-                let nones = self.nones_wait(id);
-                let value = self.if_value(branches, *else_block, span, None);
-                self.nones_met(nones, value)
-            }
+            ast::ExprKind::If { branches, else_block } => self.if_value(branches, *else_block, span, None),
             // `()`: the one value of its type, which is no register (a
             // tuple literal of no parts, each of them a constant)
             ast::ExprKind::Unit => {
@@ -3189,10 +3172,7 @@ impl<'a> Checker<'a> {
                 }
                 // (what a set lays out waits for its function's end, as a
                 // member of a set does, though it meets the parameter)
-                let set = matches!(
-                    receiver.kind,
-                    ExprKind::If { .. } | ExprKind::Tuple { literal: Some(_), .. } | ExprKind::Repeat(..) | ExprKind::Part { .. }
-                ) as u32;
+                let set = self.set_decides(&receiver) as u32;
                 self.agreeing += set;
                 // (each branch of an `if` that is an address is held to it)
                 let branches = matches!(receiver.kind, ExprKind::If { .. }) && self.types().takes_pointer(param);
@@ -3250,8 +3230,6 @@ impl<'a> Checker<'a> {
             (Some(none), Some(param)) => self.none_to(none, self.ast.expr(receiver).span, param, "argument 1: "),
             _ => match param.and_then(|param| self.literal_to(receiver, param, "receiver: ")) {
                 Some(literal) => literal,
-                // (it meets the type of the first parameter after)
-                None if first.is_none() && matches!(symbol, Some(Symbol::Func(_))) => self.infer_open(receiver),
                 None => self.infer_with(receiver, first),
             },
         };

@@ -200,99 +200,13 @@ impl<'a> Checker<'a> {
         value
     }
 
-    /// Whether a literal of the type has a none that nothing gave a type.
-    pub(super) fn nones_in(&self, ty: TyId) -> bool {
-        match self.types().written(ty) {
-            TyKind::None => true,
-            TyKind::Array { elem, .. } => self.nones_in(*elem),
-            TyKind::Tuple(fields) => fields.iter().any(|field| self.nones_in(field.ty)),
-            _ => false,
-        }
-    }
-
-    /// An expression that is read with no type and meets one after: so does
-    /// what each `&` in it lays out, with the nones there.
-    pub(super) fn infer_open(&mut self, e: ExprId) -> Expr {
-        let open = self.nones_wait(e);
-        // (what is no literal, an operator, meets nothing in its operands)
-        let around = std::mem::replace(&mut self.meets_after, !open.is_empty());
-        let value = self.infer(e);
-        self.meets_after = around;
-        for operand in open {
-            self.nones_open.remove(&operand);
-        }
-        value
-    }
-
-    /// What each `&` in a literal lays out may hold nones, from here to
-    /// `nones_met`. (In a set that is one of these already nothing is new.)
-    pub(super) fn nones_wait(&mut self, e: ExprId) -> Vec<ExprId> {
-        let mut open = Vec::new();
-        self.addressed_in(e, &mut open);
-        open.retain(|&operand| self.nones_open.insert(operand));
-        open
-    }
-
-    /// The members of a set have agreed: a none that none of them gave a
-    /// type has one only where the set is to meet it.
-    pub(super) fn nones_met(&mut self, open: Vec<ExprId>, value: Expr) -> Expr {
-        for operand in &open {
-            self.nones_open.remove(operand);
-        }
-        if !open.is_empty() && !self.meets_after && matches!(value.ty, Ty::Is(ty) if self.holds_none(ty)) {
-            return self.nones_alone(&value);
-        }
-        value
-    }
-
-    /// The two sides of a comparison, each with literals that may hold nones
-    /// (`nones_wait`): these are what the other side has there.
-    #[inline(never)]
-    pub(super) fn nones_beside(&mut self, nones: (Vec<ExprId>, Vec<ExprId>), a: Expr, b: Expr) -> (Expr, Expr) {
-        let held = |this: &Self, side: &Expr| matches!(side.ty, Ty::Is(ty) if this.holds_none(ty));
-        let (a, b) = if held(self, &a) || held(self, &b) { self.beside(a, b) } else { (a, b) };
-        let around = std::mem::replace(&mut self.meets_after, false);
-        let sides = (self.nones_met(nones.0, a), self.nones_met(nones.1, b));
-        self.meets_after = around;
-        sides
-    }
-
-    /// What each `&` in a literal lays out: the literal's own, and those of
-    /// its parts.
-    fn addressed_in(&self, e: ExprId, out: &mut Vec<ExprId>) {
-        let ast = self.ast;
-        match &ast.expr(e).kind {
-            ast::ExprKind::Paren(inner) => self.addressed_in(*inner, out),
-            ast::ExprKind::Unary { op: ast::UnOp::Ref, operand } => {
-                out.push(*operand);
-                self.addressed_in(*operand, out);
-            }
-            ast::ExprKind::Tuple(args) => args.iter().filter_map(|arg| arg.value).for_each(|part| self.addressed_in(part, out)),
-            ast::ExprKind::Array(elements) => elements.iter().for_each(|&element| self.addressed_in(element, out)),
-            ast::ExprKind::Repeat { value, .. } => self.addressed_in(*value, out),
-            // (an element of an array written out)
-            ast::ExprKind::Index { expr, .. }
-                if matches!(ast.expr(self.ungrouped(*expr)).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. }) =>
-            {
-                self.addressed_in(*expr, out)
-            }
-            ast::ExprKind::If { branches, else_block } => {
-                for block in branches.iter().map(|branch| branch.block).chain(*else_block) {
-                    if let Some(ast::StmtKind::Expr(value)) = ast.block(block).stmts.last().map(|&stmt| &ast.stmt(stmt).kind) {
-                        self.addressed_in(*value, out);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
     /// Whether a type that was found from literals has a none that nothing
     /// gave a type, also behind an address.
     pub(super) fn holds_none(&self, ty: TyId) -> bool {
-        let (mut todo, mut met) = (vec![ty], HashSet::new());
+        let mut todo = vec![ty];
         while let Some(ty) = todo.pop() {
-            if !met.insert(ty) {
+            // (what holds a literal type names itself nowhere)
+            if !self.types().undecided(ty) {
                 continue;
             }
             match self.types().written(ty) {
@@ -300,6 +214,7 @@ impl<'a> Checker<'a> {
                 TyKind::Optional(of) | TyKind::Pointer { to: of, .. } | TyKind::Slice { of, .. } | TyKind::Array { elem: of, .. } => {
                     todo.push(*of)
                 }
+                TyKind::Unlaid(of) => todo.push(*of),
                 TyKind::Tuple(fields) => todo.extend(fields.iter().map(|field| field.ty)),
                 _ => {}
             }

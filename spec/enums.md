@@ -6815,6 +6815,25 @@ func repeated(a: i32) -> i32 { let v = [G(1, &(a, 1)); 2]  if let G(n, p) = v[1]
 test "stored in a payload" { assert both(3) == 34 && by_name(3) == 43 && beside(3) == 33 && repeated(3) == 3 }
 ```
 
+A number in a literal that a payload holds the address of is of the type that the variant's field says.
+
+```ents
+enum E { A(*(i64, u8)), B(?*u64), D(*(*i64, u8)), F([2]*u64), C }
+func f(e: E) -> i64 {
+  if let A(p) = e { return p.0 + p.1 as i64 }
+  if let B(q) = e { return if let r = q { r.* as i64 } else { -1 } }
+  if let D(p) = e { return p.0.* + p.1 as i64 }
+  if let F(p) = e { return p[0].* as i64 }
+  return -2
+}
+func pick(c: u32) -> i64 => f(if c == 0 { D(&(&5000000000, 1)) } elif c == 1 { F([&5000000000, &(3:u8)]) } else { C })
+test "a number past i32 in a payload" {
+  assert f(A(&(5000000000, 1))) == 5000000001 && A(&(5000000000, 1)).f() == 5000000001
+  assert f(B(&5000000000)) == 5000000000 && f(B(none)) == -1
+  assert pick(0) == 5000000001 && pick(1) == 5000000000 && pick(2) == -2
+}
+```
+
 ## Taken apart in place
 
 A pattern on a place in memory reads the enum once: its names are copies, and a write to the place changes none of them.

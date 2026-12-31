@@ -61,7 +61,8 @@ impl<'a> Checker<'a> {
 
     /// What `value` reaches, seen as elements of `to`. Err: there is no
     /// memory to view.
-    fn viewed(&mut self, mut value: Expr, to: TyId, span: Span) -> Result<Expr, Expr> {
+    fn viewed(&mut self, value: Expr, to: TyId, span: Span) -> Result<Expr, Expr> {
+        let mut value = self.decided(value);
         let held = match *self.types().kind(value.ty()) {
             TyKind::Slice { of: held, .. } | TyKind::Many { to: held, .. } | TyKind::Pointer { to: held, .. } => held,
             _ => return Err(value),

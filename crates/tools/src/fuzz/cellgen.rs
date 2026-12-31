@@ -3,8 +3,9 @@
 //! as the receiver of a method, as the elements of a literal or the
 //! branches of an `if` that is one, in a set of sets, as an element picked
 //! of a literal, and where a `??` or a `let` gives it on. The place may take
-//! an optional, of which some literals are none. Some numbers are
-//! written with a narrower type than the place has, and some are known only
+//! an optional, of which some literals are none. Some numbers are written
+//! with a narrower type than the place has, some fit the type of the place
+//! and not the one that a literal has by default, and some are known only
 //! where the program runs.
 //!
 //! What such a literal is laid out as is no part of what it says, so the
@@ -239,6 +240,22 @@ impl Gen<'_> {
     /// narrower one.
     fn written(&mut self, ty: &'static str, alone: bool) -> String {
         let small = 1 + self.rng.below(99);
+        // (what the default type, or a narrower one, does not hold: past an
+        // i32, past an i64, a float that an f32 rounds)
+        if self.rng.chance(12) {
+            let wide = match ty {
+                "i64" if small.is_multiple_of(2) => format!("-{}", 5_000_000_000 + small as u64),
+                "i64" => (5_000_000_000 + small as u64).to_string(),
+                "u64" => (18_446_744_073_709_551_500 + small as u64).to_string(),
+                "u32" => (4_000_000_000 + small as u64).to_string(),
+                "i32" => (70_000 + small).to_string(),
+                "u16" => (60_000 + small).to_string(),
+                "i16" => (300 + small).to_string(),
+                "u8" => (130 + small).to_string(),
+                _ => format!("{small}.1"),
+            };
+            return if alone && self.rng.chance(20) { format!("({wide}:{ty})") } else { wide };
+        }
         let bare = if ty.starts_with('f') { format!("{small}.5") } else { small.to_string() };
         let narrower: &[&str] = match ty {
             "i64" => &["i8", "i32", "u8", "u32", "i16"],

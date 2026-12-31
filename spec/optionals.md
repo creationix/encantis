@@ -1765,6 +1765,44 @@ func rows(x: ?[]u8, y: ?*u8) -> bool { let p = &[(x, y, 1:u32), (x, y, 2)]  retu
 test "a none in a literal" { assert lit(none) == none && lit("ab") != none && rows(none, none) }
 ```
 
+## A number behind an optional address
+
+A number inside a literal after `&` is what it may be until the literal meets its type (Memory, A number behind an address takes its type where it meets one), also where that is an optional, and where a none stands beside it.
+
+```ents
+func one(p: ?*i64) -> i64 => if let q = p { q.* } else { 0 }
+func two(p: [2]?*i64) -> i64 => p[0].one() + p[1].one()
+func part(p: *(?*i64, u8)) -> i64 => p.0.one() + p.1 as i64
+func row(p: ?[]i64) -> i64 { if let q = p { return q[0] ?? 9 }  return -1 }
+test "a number past i32" {
+  assert one(&5000000000) == 5000000000 && (&5000000000).one() == 5000000000
+  assert two([&5000000000, none]) == 5000000000 && [none, &5000000000].two() == 5000000000 && [&5000000000, &(7:i8)].two() == 5000000007
+  assert (&(&5000000000, 1)).part() == 5000000001 && [&(&5000000000, 1), &(none, 2)][0].part() == 5000000001 && [&(&5000000000, 1), &(none, 2)][1].part() == 2
+  assert row(&[5000000000, 2]) == 5000000000 && [&[5000000000, 2], &[7:i8], none][0].row() == 5000000000 && [&[5000000000, 2], &[7:i8], none][2].row() == -1
+}
+```
+
+```ents
+func whole(p: ?*(?*i64, u8)) -> i64 { if let r = p { return if let q = r.0 { q.* } else { r.1 as i64 } }  return -1 }
+func given(c: u32) -> i64 => whole(if c == 0 { &(&5000000000, 1) } elif c == 1 { &(none, 2) } elif c == 2 { &(&(7:i8), 3) } else { none })
+func received(c: u32) -> i64 => (if c == 0 { &(&5000000000, 1) } elif c == 1 { &(none, 2) } elif c == 2 { &(&(7:i8), 3) } else { none }).whole()
+func other(p: *[2]*i64, q: ?*i64, n: u32) -> i64 => (p[n] ?? &5000000000).* + (q ?? &6000000000).*
+test "in branches, and as a fallback" {
+  assert given(0) == 5000000000 && given(1) == 2 && given(2) == 7 && given(3) == -1
+  assert received(0) == 5000000000 && received(1) == 2 && received(2) == 7 && received(3) == -1
+  assert other(&[&1, &2], none, 0) == 6000000001 && other(&[&1, &2], &3, 5) == 5000000003
+}
+```
+
+```ents
+type L = (v: *i64, next: ?*L)
+func sum(l: *L) -> i64 => l.v.* + if let n = l.next { n.sum() } else { 0 }
+test "a list written out" {
+  assert sum(&(v: &5000000000, next: &(v: &(1:i8), next: none))) == 5000000001
+  assert (&(v: &5000000000, next: &(v: &(1:i8), next: none))).sum() == 5000000001
+}
+```
+
 ## What was refused still has its type
 
 An element at an index that is out of range, and a range that does not fit, are of the types they would be, and so is a part of one. What is wrong with their use is said too.
