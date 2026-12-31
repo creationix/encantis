@@ -325,7 +325,7 @@ impl<'a> Checker<'a> {
                     (&value.kind, self.types().kind(want).clone())
                 {
                     let text = span.text(self.source);
-                    if self.types().same(have, pointee) && text.starts_with(|c: char| c.is_ascii_uppercase()) && text.ends_with(')') {
+                    if self.passes(have, pointee) && text.starts_with(|c: char| c.is_ascii_uppercase()) && text.ends_with(')') {
                         let (from, to) = (self.show(have), self.show(want));
                         self.error(span.start, format!("{prefix}cannot assign {from} to {to}: write `&{text}` to lay it out in memory"));
                         return Expr::error(span);
@@ -1769,8 +1769,13 @@ impl<'a> Checker<'a> {
             }
         }
         let locals = locals.into_iter();
-        // (a constant sees what is declared above it, a function too)
-        let seen = |symbol: &Symbol, declared: u32| !self.constant || !matches!(symbol, Symbol::Func(_)) || declared < at;
+        // (a constant sees what is declared above it, a function too, and
+        // the value of a data the data that has one)
+        let seen = |symbol: &Symbol, declared: u32| match symbol {
+            Symbol::Func(_) => !self.constant || declared < at,
+            Symbol::Data(id) => !matches!(self.datas[*id], super::memory::DataState::Pending),
+            _ => true,
+        };
         let module = self
             .symbols
             .iter()
@@ -2558,8 +2563,7 @@ impl<'a> Checker<'a> {
             } else if !scalar(from) && !scalar(to) && self.passes(self.types().base(from), to) {
                 // A value passes for the type it is already, by another
                 // name; a range is nothing in a register
-                let mut value = self.closed(value);
-                value.ty = is(to);
+                let mut value = self.passed(self.closed(value), to);
                 value.span = span;
                 return value;
             } else {

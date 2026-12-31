@@ -233,7 +233,10 @@ impl<'a> Checker<'a> {
             if matches!(self.type_decls[top], TypeState::Done(_)) {
                 continue;
             }
-            let of = self.resolve_type(decl.ty);
+            let of = match &self.ast.ty(decl.ty).kind {
+                TypeKind::Composite(fields) if decl.extern_layout => self.extern_type(fields, self.ast.ty(decl.ty).span),
+                _ => self.resolve_type(decl.ty),
+            };
             // (said while its type was resolved: it names itself)
             if matches!(self.type_decls[top], TypeState::Done(_)) {
                 continue;
@@ -744,7 +747,7 @@ impl<'a> Checker<'a> {
             self.parts_alone(parts, met);
             return Expr::error(span);
         }
-        let ty = self.program.types.tuple(fields);
+        let ty = self.program.types.tuple(Fields::packed(fields));
         // (a struct type that takes the literal says so, after what it
         // says of the number of fields and of each of them)
         if let Some((at, name)) = twice.filter(|_| wanted.is_none()) {
@@ -1713,6 +1716,20 @@ impl<'a> Checker<'a> {
         true
     }
 
+    /// A value that passes for one of the type, as one of it. The two are
+    /// the same registers, but may lie apart in memory (an extern struct and
+    /// the packed one of its fields): what is read from there is read as it
+    /// lies, and is a value of the type from there on.
+    pub(super) fn passed(&self, mut value: Expr, want: TyId) -> Expr {
+        let made = matches!(value.kind, ExprKind::Tuple { .. } | ExprKind::Repeat(..) | ExprKind::Call(..) | ExprKind::Convert(..));
+        let alike = matches!(value.ty, Ty::Is(have) if self.types().lies_as(have, want));
+        if alike || made || in_variable(&value) {
+            value.ty = is(want);
+            return value;
+        }
+        Expr { span: value.span, ty: is(want), kind: ExprKind::Convert(Conversion::Widen, Box::new(value)) }
+    }
+
     /// Whether a value would be of the type if its parts were widened: the
     /// same names, each part of the same type or one that widens to it.
     fn widens_by_parts(&self, have: TyId, want: TyId) -> bool {
@@ -1767,8 +1784,7 @@ impl<'a> Checker<'a> {
             };
         }
         if self.types().same(have, want) || (!self.types().literal(have) && self.passes(have, want)) {
-            value.ty = is(want);
-            return value;
+            return self.passed(value, want);
         }
         // (a literal is shown as it is by itself, whatever it was held to,
         // and the address of a literal given no type as the literal is written)
@@ -3421,8 +3437,8 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Tuple(args)
                 if args.iter().all(|arg| arg.name.is_none()) && elems.iter().all(|e| matches!(e, PatternElem::Positional(_))) =>
             {
-                let fields: Vec<_> = args.iter().map(|_| Field { name: None, ty: TyId::ERROR }).collect();
-                self.program.types.tuple(fields)
+                let fields = args.iter().map(|_| Field { name: None, ty: TyId::ERROR }).collect();
+                self.program.types.tuple(Fields::packed(fields))
             }
             _ => TyId::ERROR,
         }
@@ -3587,13 +3603,13 @@ impl<'a> Checker<'a> {
         }
         // By position: the value's fields fill the results in order,
         // whatever they are called
-        let fields: Vec<Field> = self.types().fields(result).map(|fields| fields.to_vec()).unwrap_or_default();
+        let Some(fields) = self.types().fields(result).cloned() else { return self.coerce(value, result, "") };
         let own: Option<Vec<Field>> = match &value.ty {
             Ty::Is(have) => self.types().fields(*have).filter(|own| own.len() == fields.len()).map(|fields| fields.to_vec()),
             Ty::Lit(_) => None,
         };
         let Some(own) = own else { return self.coerce(value, result, "") };
-        let filled: Vec<_> = fields.iter().zip(own).map(|(f, own)| Field { name: own.name, ty: f.ty }).collect();
+        let filled = fields.of(fields.iter().zip(own).map(|(f, own)| Field { name: own.name, ty: f.ty }).collect());
         let filled = self.program.types.tuple(filled);
         value = self.coerce(value, filled, "");
         if !value.is_error() {

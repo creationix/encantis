@@ -1189,7 +1189,7 @@ impl FuncLower<'_> {
             });
         }
         if self.slot_at.is_none() && !stores.is_empty() && array {
-            self.slot_at = Some(end);
+            self.slot_at = Some(end.saturating_sub(1));
         }
         body.push(Instr::I32Const(address));
         Instr::Seq(1, body)
@@ -1206,7 +1206,7 @@ impl FuncLower<'_> {
         } else {
             // (the address is stored where it is, once the length is out of
             // its way: in one local for all that a function stores)
-            let len = self.named_local("__slot_len".into(), ValType::I32, self.slot_at.unwrap_or(end));
+            let len = self.named_local("__slot_len".into(), ValType::I32, self.slot_at.unwrap_or(end.saturating_sub(1)));
             out.push(Instr::I32Const(at));
             out.extend(values);
             out.extend([Instr::LocalTake(len), Instr::Mem(MemOp::I32Store, 0, Vec::new())]);

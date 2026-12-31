@@ -10023,4 +10023,252 @@ func b(bag: *Bag) -> u32 { let items = bag.items  let p = &items[1]  return 1 }
 & requires a literal, a value in memory, or an element of an array, slice or many-pointer: items is a copy of bag.items; for its address, write let items = &bag.items
 ```
 
+## A struct that lies as C lays it out
+
+`type E = extern (...)` puts each field at a multiple of its alignment, and an array of them and a struct in them the same (9.6). In registers it is its fields, so a value goes between it and a packed struct of the same fields in every place that takes one.
+
+```ents
+type Inner = extern (a: u8, b: u16)
+type Outer = extern (t: u8, one: Inner, rows: [2][2]Inner, d: f64, z: bool)
+type Row = (t: u8, one: (a: u8, b: u16), rows: [2][2](a: u8, b: u16), d: f64, z: bool)
+type Named = (t: u8, inner: Inner, n: u32)
+data odd = 1:u8
+data outs: *mut [2]Outer = mut [(1, (2, 3), [[(4, 5); 2]; 2], 1.5, true); 2]
+data odd2 = 1:u8
+data named: *Named = (1, (2, 3), 4)
+func field(p: *[2]Outer, i: u32#2, j: u32#2, k: u32#2) -> u32 => p[i].rows[j][k].b + p[i].one.b
+func at(p: *[2]Outer, i: u32#2) -> *f64 => &p[i].d
+test "places" {
+  assert sizeof(Inner) == 4 && sizeof(Outer) == 40 && sizeof(Row) == 25 && sizeof([3]Inner) == 12
+  assert sizeof(Named) == 9
+  assert (outs as u32) % 8 == 0
+  assert (&outs[0].one) as u32 - outs as u32 == 2
+  assert (&outs[0].rows[1][1].b) as u32 - outs as u32 == 20
+  assert at(outs, 1) as u32 - outs as u32 == 64
+  assert field(outs, 1, 1, 1) == 8
+  assert named.inner.b == 3 && named.n == 4 && (&named.inner.b) as u32 - named as u32 == 3
+}
+test "the padding of a literal is zero" {
+  for i, b in outs.u8 {
+    if i % 40 == 1 || i % 40 == 3 || i % 40 == 22 || i % 40 == 23 || i % 40 > 32 { assert b == 0 }
+  }
+}
+```
+
+```ents
+type E = extern (a: u8, b: u32, c: u16)
+type P = (a: u8, b: u32, c: u16)
+data es: *mut [2]E = mut [(1, 2, 3), (4, 5, 6)]
+data ps: *mut [2]P = mut [(1, 2, 3), (4, 5, 6)]
+data mixed: *[2](n: u8, p: P) = [(1, E(2, 3, 4)), (n: 5, p: (6, 7, 8))]
+func packed(e: E) -> P => e
+func both(e: E, c: bool, p: P) -> P => if c { e } else { p }
+func sum(p: P) -> u32 => p.a + p.b + p.c
+test "a value of one is a value of the other" {
+  let x = es[1] as P
+  let y: E = ps[0]
+  assert sum(x) == 15 && sum(y) == 6 && sum(packed(es[0])) == 6 && sum(both(es[1], true, ps[0])) == 15
+  assert mixed[0].p.c == 4 && mixed[1].p.c == 8 && (es[1]:P).b == 5 && sum(E(1, 1, 1)) == 3
+}
+test "a copy goes part by part" {
+  ps[0] = es[1]
+  es[0] = ps[0]
+  assert es[0].b == 5 && ps[0].c == 6
+  ps.* = es.*
+  assert ps[1].a == 4 && ps[1].b == 5 && ps[1].c == 6
+  es[1].b = 9
+  ps[1] = es[1]
+  es.* = ps.*
+  assert es[1].b == 9 && es[1].c == 6
+  let list: *[3]P = &[es[1], (7, 8, 9), ps[0]]
+  assert list[0].b == 9 && list[1].b == 8 && list[2].c == 6
+  let same: *[2]P = &[es[1]; 2]
+  assert same[1].b == 9
+}
+```
+
+```ents known-bug=#941
+type E = extern (a: u8, b: u32, c: u16)
+type P = (a: u8, b: u32, c: u16)
+data packed: *mut [4]P = mut [(1, 2, 3); 4]
+data after = mut [99:u8; 24]
+data aligned: *mut [4]E = mut [(4, 5, 6); 4]
+data from: *[4]P = [(7, 8, 9); 4]
+func pack(p: *mut [4]P, q: *[4]E) { p[..] = q.* }
+func align(p: *mut [4]E, q: *[4]P) { p[..] = q.* }
+func held(p: *mut [2]E, q: [2]P) { p[..] = q }
+test "a range is written where its own elements lie" {
+  pack(packed, aligned)
+  assert after[0] == 99 && after[16] == 99
+  assert packed[1].b == 5 && packed[3].c == 6
+  align(aligned, from)
+  assert aligned[1].b == 8 && aligned[3].c == 9
+  held(aligned.ptr as *mut [2]E, [(1, 2, 3), (4, 5, 6)])
+  assert aligned[1].b == 5 && aligned[1].c == 6 && aligned[2].b == 8
+}
+```
+
+In memory they are two types, and an address of one is none of the other, also where the struct is a literal laid out for it.
+
+```ents
+type E = extern (a: u8, b: u16)
+type P = (a: u8, b: u16)
+type S = (p: *P, n: u32)
+func f(p: *P) { }
+func give(q: *E) -> *P => q
+func g(x: u16, e: *E, c: bool, q: *P) {
+  f(e)
+  f(&E(1, 2))
+  f(&E(1, x))
+  let r: *P = if c { q } else { &E(1, 2) }
+  assert q == &E(a: 1, b: 2)
+}
+data d: *P = E(1, 2)
+data w: *mut P = mut E(1, 2)
+data s: *S = (&E(1, 2), 3)
+data ok: *[2]P = [E(1, 2), E(3, 4)]
+```
+
+```errors
+cannot convert *E to *P: they point to structs laid out apart in memory
+cannot convert *E to *mut P: they point to structs laid out apart in memory
+cannot convert *E to *P: they point to structs laid out apart in memory
+cannot assign *E to *P
+argument 1: cannot assign *E to *P
+argument 1: cannot convert *E to *P: they point to structs laid out apart in memory
+argument 1: cannot convert *E to *P: they point to structs laid out apart in memory
+cannot convert *E to *P: they point to structs laid out apart in memory
+cannot convert *E to *P: they point to structs laid out apart in memory
+```
+
+What a field may be is a number up to 64 bits, a bool, an address, a slice, or an extern struct or a fixed array of these.
+
+```ents
+type P = (a: u8, b: u16)
+type E = extern (a: u8, b: u16)
+type Good = extern (a: [2]E, s: []P, m: [*]P, p: *P, z: *[!]u8, n: u32#5, f: f32, b: [2][2]bool, o: Word)
+type Word = extern (u8, i64)
+type Bad = extern (
+  p: P,
+  rows: [2]P,
+  (u8, u8),
+  unit: ()
+)
+```
+
+```errors
+field p: P has no C layout: an extern struct holds numbers up to 64 bits, bools, pointers, slices, extern structs and fixed arrays of them
+field rows: [2]P has no C layout: an extern struct holds numbers up to 64 bits, bools, pointers, slices, extern structs and fixed arrays of them
+field 2: (u8, u8) has no C layout: an extern struct holds numbers up to 64 bits, bools, pointers, slices, extern structs and fixed arrays of them
+field unit: () has no C layout: an extern struct holds numbers up to 64 bits, bools, pointers, slices, extern structs and fixed arrays of them
+```
+
+## Data of elements is given elements
+
+Where the type written is an address of elements, an array, a slice or a many-pointer, one number or one struct is no value for it (9.0).
+
+```ents
+type P = (a: u8, b: u8)
+data a: *[2]u8 = (1, 2)
+data b: *[2]u8 = 5
+data c: *[2]u8 = P(1, 2)
+data d: *[1]P = P(1, 2)
+data e: []u8 = (1, 2)
+data f: []u8 = (1, 2, 3)
+data g: []u8 = 5
+data h: []u8 = P(1, 2)
+data i: [*]u8 = (1, 2)
+data j: [*]u8 = -5
+data k: [*]u8 = P(1, 2)
+data l: *[!]u8 = 5
+data m: *[!]u8 = (1, 2)
+data n: []u8 = 'h'
+data o: [*]u8 = 'h'
+data p: *[2]u8 = 'h'
+data q: *[!]u8 = 'h'
+```
+
+```errors
+cannot assign (int(1), int(2)) to *[2]u8
+cannot assign int(5) to [2]u8
+cannot convert *P to *[2]u8: they point to structs laid out apart in memory
+cannot convert *P to *[1]P: they point to structs laid out apart in memory
+data value must be a literal to lay out: a (ptr, len) pair is a slice already
+cannot assign (int(1), int(2), int(3)) to []u8
+cannot assign int(5) to []u8
+cannot assign P to []u8
+cannot assign (int(1), int(2)) to [*]u8
+cannot assign int(-5) to [*]u8
+cannot convert *P to [*]u8: they point to structs laid out apart in memory
+cannot assign int(5) to [!]u8
+cannot assign (int(1), int(2)) to *[!]u8
+cannot assign 'h' to []u8 — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("h")
+cannot assign 'h' to [*]u8 — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("h")
+cannot assign 'h' to *[2]u8 — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("h")
+cannot assign 'h' to *[!]u8 — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("h")
+```
+
+## A string that is an array of structs
+
+A string fills structs of numbers with its bytes, in the order of the fields (9.0).
+
+```ents
+data d: *[2](n: u8, k: u16) = "abcdef"
+data e: *[1](a: f32, b: i8, c: [2]u16) = "\x00\x00\xc0\x3f\xffabcd"
+data m: [*](n: u8, k: u16) = "abcdef"
+data rows: *[2][1](u8, u8) = ["ab", "cd"]
+func sum(p: *[2](n: u8, k: u16)) -> u32 => p[0].n + p[1].k
+test "read as the fields" {
+  assert d[1].n == 'd' && d[1].k == 0x6665
+  assert e[0].a == 1.5 && e[0].b == -1 && e[0].c[1] == 0x6463
+  assert m[1].k == 0x6665 && rows[1][0].1 == 'd'
+  assert sum("abcdef") == 97 + 0x6665
+}
+```
+
+It starts at a multiple of what its bytes are, in `data` and where a function gives it, and shares its bytes with other data only where they lie so (9.0). A string that is bytes starts anywhere.
+
+```ents
+data one = 1:u8
+data text = "xabcd"
+data words: *[2]u32 = "abcdefgh"
+data byte = "q"
+data pairs: *[1](u8, u16) = "rst"
+data rows: *[2]*[1]u64 = ["ABCDEFGH", &"IJKLMNOP"]
+data ended: *[!]u32 = "wxyz"
+data cell: *mut [1]u32 = mut "cell"
+global many: [*]u16 = "globally"
+func first(p: *[1]u32) -> u32 => p[0]
+func here() -> u32 { let y: *[2]u16 = "1234"  return y as u32 }
+test "each is aligned" {
+  assert (words as u32) % 4 == 0 && (pairs as u32) % 2 == 0 && (cell as u32) % 4 == 0 && (ended as u32) % 4 == 0
+  assert (rows[0] as u32) % 8 == 0 && (rows[1] as u32) % 8 == 0
+  assert (many as u32) % 2 == 0 && here() % 2 == 0
+  assert first("abcd") == 0x64636261 && text[1] == 'a' && byte[0] == 'q' && one.* == 1
+}
+```
+
+```ents
+type E = extern (a: u8, b: u16)
+data a: *[1](u8, u16) = "abcd"
+data b: [*](u8, u16) = "abcde"
+data c: *[1]E = "abcd"
+data d: *[1](u8, *u32) = "abcde"
+data e: *(u8, u16) = "abc"
+data f: [](u8, u16) = "abc"
+data g: *[1](u8, bool) = "ab"
+data h: *[2][2]u8#4 = ["\x01\x01", "\x01\x09"]
+```
+
+```errors
+cannot assign a string of 4 bytes to *[1](u8, u16)
+cannot assign a string of 5 bytes to [*](u8, u16): it is no whole number of (u8, u16) elements
+cannot use a string literal as E — a string's bytes fill integers, and numbers in structs, not addresses or the padding of an extern struct; write it as a literal
+cannot use a string literal as *u32 — a string's bytes fill integers, and numbers in structs, not addresses or the padding of an extern struct; write it as a literal
+cannot assign *[3]u8 to (u8, u16)
+cannot assign a string literal to [](u8, u16) — a string is bytes ([]u8); write the (u8, u16) elements as an array literal
+cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])
+byte 1 value 0x9 exceeds u8#4 range
+```
+
 <!-- spec:end -->

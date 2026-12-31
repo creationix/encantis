@@ -35,7 +35,7 @@ use num_traits::ToPrimitive;
 use crate::sema::consts::Const;
 use crate::sema::hir::{Blame, Block, Builtin, Bulk, Claim, Expr, ExprKind, LocalId, Place, Program, Stmt, Target, Test, Ty, Within};
 use crate::sema::hir::{Conversion, Func, Taker, When};
-use crate::sema::types::{Field, TyId, TyKind, Types, ValType};
+use crate::sema::types::{Field, Fields, TyId, TyKind, Types, ValType};
 
 /// The least and the most a value of a scalar type is: none for what is
 /// no integer and no bool.
@@ -187,7 +187,7 @@ impl Claims<'_> {
 
     /// A type of so many registers, each of its own type.
     fn together(&mut self, registers: Vec<TyId>) -> TyId {
-        self.types.tuple(registers.into_iter().map(|ty| Field { name: None, ty }).collect::<Vec<_>>())
+        self.types.tuple(Fields::packed(registers.into_iter().map(|ty| Field { name: None, ty }).collect()))
     }
 
     fn stmts(&mut self, stmts: &mut Vec<Stmt>) {

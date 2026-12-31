@@ -7622,3 +7622,17 @@ func f() -> u8 => d
 func f(p: *[4]u16) -> bool => p == &["ab"; 2]
 --- literal-row-of-known-length on purpose: the length of an array given as a slice is known
 func f(p: *[4]u8, q: *[2]u8) -> u32 { let z = [q, p]  return z[1][0] }
+--- length-of-an-element: the local that lengths wait in stands with the first literal that is computed, before those of the range it is stored to
+func f(q: *mut [3]i8, x: u32) -> u64 {
+  q[x..3] = [0, -1, x as i8]
+  let r2 = &[q, &[20, x as i8]]
+  return 1
+}
+--- string-order on purpose: the strings of a data's value lie in the order written, each where its elements can
+data a = 1:u8
+data t: *(u8, *[4]u8, *[1]u32) = (1, "abcd", "abcd")
+--- string-of-ranged-numbers on purpose: a string is refused where one of its bytes is no number of a field's range
+type P = (n: u8#4, m: u8)
+data d: *[1]P = "zz"
+data t: *[4]u8 = [1, 2, 3, 4]
+func f() -> u8 => t[d[0].n]

@@ -457,7 +457,8 @@ struct FuncLower<'a> {
     known: Known<'a>,
     /// How many counts of loops are kept in locals so far
     counts: u32,
-    /// Where the first array literal with an element that is computed ends
+    /// Where the first array literal with an element that is computed ends:
+    /// at its last character, which is still in the value it is or is in
     slot_at: Option<u32>,
     /// In a body put in at a call: the block a `return` leaves
     exit: Option<Exit>,
@@ -1291,7 +1292,7 @@ impl<'a> FuncLower<'a> {
     /// slices are held in (`store_element`).
     fn array_written(&mut self, e: &Expr, elements: &[Expr]) {
         if self.slot_at.is_none() && self.program.types.is_array(e.ty()) && elements.iter().any(|e| self.computed(e)) {
-            self.slot_at = Some(e.span.end);
+            self.slot_at = Some(e.span.end.saturating_sub(1));
         }
     }
 

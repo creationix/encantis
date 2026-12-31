@@ -54,8 +54,11 @@ struct Gen<'r> {
     /// Data whose name is a slice: its element type and its length
     slice: Option<(usize, u32)>,
     floats: bool,
-    /// Data of structs of two numbers: their types and how many there are
+    /// Data of structs of two numbers, some laid out as C does, and data of
+    /// packed structs of the same fields: their types and how many there are
     pairs: Option<(usize, usize, u32)>,
+    /// A string that is such packed structs: how many
+    texts: Option<u32>,
     /// Data that a zero ends: the type of its elements
     ended: Option<usize>,
     /// The mistake still to be made
@@ -78,8 +81,18 @@ const LONGEST: u32 = 64;
 
 pub fn program(rng: &mut Rng) -> String {
     let fault = if rng.chance(33) { Some(rng.below(FAULTS)) } else { None };
-    let mut gen =
-        Gen { rng, out: String::new(), arrays: Vec::new(), cell: None, slice: None, floats: false, pairs: None, ended: None, fault };
+    let mut gen = Gen {
+        rng,
+        out: String::new(),
+        arrays: Vec::new(),
+        cell: None,
+        slice: None,
+        floats: false,
+        pairs: None,
+        texts: None,
+        ended: None,
+        fault,
+    };
     gen.module();
     gen.out
 }
@@ -125,6 +138,15 @@ impl Gen<'_> {
         }
     }
 
+    /// How a struct type lies in memory: packed, or as C lays it out.
+    fn laid(&mut self) -> &'static str {
+        if self.rng.chance(40) {
+            "extern "
+        } else {
+            ""
+        }
+    }
+
     fn numbers(&mut self, elem: usize, len: u32) -> String {
         assert!(len <= LONGEST, "a row of {len} elements");
         let first = self.number(elem);
@@ -167,7 +189,8 @@ impl Gen<'_> {
         if self.rng.chance(60) {
             let (a, b, c, len) =
                 (self.rng.below(INTS.len()), self.rng.below(INTS.len()), self.rng.below(INTS.len()), self.rng.range(1, 5) as u32);
-            self.out.push_str(&format!("type S = (a: {}, b: {}, c: [{len}]{})\n", self.ty(a), self.ty(b), self.ty(c)));
+            let laid = self.laid();
+            self.out.push_str(&format!("type S = {laid}(a: {}, b: {}, c: [{len}]{})\n", self.ty(a), self.ty(b), self.ty(c)));
             let (x, y) = (self.number(a), self.number(b));
             let elements: Vec<String> = (0..len).map(|_| self.number(c).to_string()).collect();
             self.out.push_str(&format!("data cell: *mut S = mut (a: {x}, b: {y}, c: [{}])\n", elements.join(", ")));
@@ -186,9 +209,20 @@ impl Gen<'_> {
         }
         if self.rng.chance(40) {
             let (a, b, len) = (self.rng.below(INTS.len()), self.rng.below(INTS.len()), self.rng.range(1, 5) as u32);
-            self.out.push_str(&format!("type E = (a: {}, b: {})\n", self.ty(a), self.ty(b)));
+            let laid = self.laid();
+            self.out.push_str(&format!("type E = {laid}(a: {}, b: {})\ntype G = (a: {0}, b: {1})\n", self.ty(a), self.ty(b)));
             let parts: Vec<String> = (0..len).map(|_| format!("E({}, {})", self.number(a), self.number(b))).collect();
             self.out.push_str(&format!("data es = mut [{}]\ndata ns = mut [\"a\":[]u8, \"bc\", \"def\"]\n", parts.join(", ")));
+            let parts: Vec<String> = (0..len).map(|_| format!("({}, {})", self.number(a), self.number(b))).collect();
+            self.out.push_str(&format!("data gs: *mut [{len}]G = mut [{}]\n", parts.join(", ")));
+            if self.rng.chance(50) {
+                let count = self.rng.range(1, 3) as u32;
+                let bytes = count * (INTS[a].1 + INTS[b].1) / 8;
+                assert!(bytes <= LONGEST, "a string of {bytes} bytes");
+                let text: String = (0..bytes).map(|_| (b'a' + self.rng.below(26) as u8) as char).collect();
+                self.out.push_str(&format!("data ts: *[{count}]G = \"{text}\"\n"));
+                self.texts = Some(count);
+            }
             self.pairs = Some((a, b, len));
         }
         if self.rng.chance(40) {
@@ -780,7 +814,8 @@ impl Gen<'_> {
         let (x, y) = (self.number(a), self.number(b));
         let at = self.index(len);
         let (bounds, count) = self.bounds(len, false);
-        match self.rng.below(9) {
+        let back = self.index(len);
+        match self.rng.below(17) {
             0 => "es[..] = (0, 0)".to_string(),
             1 => format!("es[{bounds}] = ({x}, {y})"),
             2 => format!("es[{bounds}] = ({}, {y})", self.of_u32("x", a)),
@@ -795,6 +830,19 @@ impl Gen<'_> {
             5 => format!("es[1..] = es[..{}]", len - 1),
             6 => format!("ns[{}..] = \"xy\"\n  acc += ns[x & 1].len as u64", self.rng.below(3)),
             7 => format!("ns[..2] = ns[1..]\n  for v{n} in ns {{ acc += v{n}.len as u64 }}"),
+            // (structs of the same fields, laid out another way where the one
+            // is extern: a value goes from the one to the other part by part)
+            8 => format!("es[{at}] = gs[{back}]\n  gs[{back}] = es[x & {}]", Self::mask(len)),
+            9 => self.rng.pick(&["gs.* = es.*", "es.* = gs.*"]).to_string(),
+            10 => format!("let eg{n}: G = es[{at}]\n  acc ^= {}", self.wide(&format!("eg{n}.b"), b)),
+            11 => format!("gs[{bounds}] = es[{at}]"),
+            12 => format!("for v{n} in es {{ acc += {} }}", self.wide(&format!("v{n}.b"), b)),
+            13 => format!("acc += (es.u8.len + sizeof(E) + sizeof([{len}]E)) as u64"),
+            14 => format!("es.u8[x & 1] = 7\n  es[{at}].b = {y}\n  acc ^= {}", self.wide(&format!("es[{back}].a"), a)),
+            15 => match self.texts {
+                Some(count) => format!("acc ^= {}", self.wide(&format!("ts[x & {}].b", Self::mask(count)), b)),
+                None => format!("let el{n} = &[es[{at}], ({x}, {y})]\n  acc += {}", self.wide(&format!("el{n}[x & 1].b"), b)),
+            },
             _ => format!("let me{n} = es.ptr\n  me{n}[..x % 3] = E({x}, {y})\n  me{n}[..x % 3] = es[0]"),
         }
     }

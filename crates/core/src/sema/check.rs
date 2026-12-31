@@ -524,6 +524,9 @@ pub(super) struct Checker<'a> {
     /// once they all are (where, as written, of what, whether a zero
     /// ends it)
     pub sequence_checks: Option<Vec<(u32, String, TyId, bool)>>,
+    /// The fields of extern structs, each with its name and its place, which
+    /// are looked at after them
+    pub extern_fields: Option<Vec<(String, TyId, u32)>>,
     // The function being checked
     pub locals: Vec<hir::Local>,
     pub scopes: Vec<Scope>,
@@ -779,6 +782,7 @@ impl<'a> Checker<'a> {
             laid_types: HashMap::new(),
             writing_part: false,
             sequence_checks: Some(Vec::new()),
+            extern_fields: Some(Vec::new()),
             locals: Vec::new(),
             scopes: Vec::new(),
             frames: Vec::new(),
@@ -1133,8 +1137,8 @@ impl<'a> Checker<'a> {
                     if export.is_some() {
                         self.unsupported(decl.span, "an exported type");
                     }
-                    if t.brand || t.extern_layout {
-                        self.unsupported(decl.span, if t.brand { "a brand" } else { "an extern struct" });
+                    if t.brand {
+                        self.unsupported(decl.span, "a brand");
                         self.declare(&t.name, Symbol::Other, at);
                         continue;
                     }
@@ -1190,6 +1194,10 @@ impl<'a> Checker<'a> {
         // (what a sequence in memory is of is looked at now that each is known)
         for (at, written, elem, terminated) in self.sequence_checks.take().unwrap_or_default() {
             self.sequence_check(at, &written, elem, terminated);
+        }
+
+        for (name, ty, at) in self.extern_fields.take().unwrap_or_default() {
+            self.extern_field(&name, ty, at);
         }
 
         // 2. Signatures: a constant's value may call a function, which is
@@ -2405,7 +2413,7 @@ impl<'a> Checker<'a> {
                 } else if let [one] = out.as_slice() {
                     one.ty
                 } else {
-                    self.program.types.tuple(out)
+                    self.program.types.tuple(super::types::Fields::packed(out))
                 }
             }
             _ => self.resolve_type(written),
