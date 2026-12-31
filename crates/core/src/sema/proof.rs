@@ -662,17 +662,16 @@ impl<'a> Checker<'a> {
     /// where a number that is written has the type it is written with.
     fn part_most(&mut self, value: &Expr, declared: bool, out: &mut Vec<Option<u64>>) {
         let ty = value.ty();
-        let typed = |checker: &Self, ty: TyId, out: &mut Vec<Option<u64>>| {
-            let mut bounds = Vec::new();
-            checker.register_bounds(ty, &mut bounds);
-            out.extend(bounds.into_iter().map(|bound| bound.map(|bound| bound.saturating_sub(1))));
-        };
+        let count = self.types().count(ty) as usize;
+        let typed = |checker: &Self, ty: TyId, out: &mut Vec<Option<u64>>| out.extend(checker.registers_most(ty, count));
         if declared {
             return typed(self, ty, out);
         }
         if let Some(values) = self.values_read(value) {
+            // (and what the type it is declared with says)
             let state = self.state.as_ref();
-            out.extend(values.map(|held| state?.facts.most(held?)));
+            let held = values.map(|held| state?.facts.most(held?));
+            out.extend(held.zip(self.registers_most(ty, count)).map(|(held, most)| held.into_iter().chain(most).min()));
             return;
         }
         match &value.kind {
@@ -759,7 +758,8 @@ impl<'a> Checker<'a> {
     fn registers_held(&mut self, value: &Expr, given: Option<TyId>, out: &mut Vec<(Value, Option<u64>)>) {
         let ty = value.ty();
         let count = self.types().count(ty) as usize;
-        if count == 1 {
+        // (a struct or an array of one register is its part)
+        if count == 1 && !self.is_compound(ty) {
             // (the width of a narrow type is no range of the variable)
             let most = self.most_written(given.unwrap_or(ty));
             let holds = match self.side(value) {
@@ -775,7 +775,8 @@ impl<'a> Checker<'a> {
         // optional nothing is known that a copy of it would have too)
         if let Some(values) = self.values_read(value).filter(|_| self.types().present(ty).is_none()) {
             let values: Vec<Option<Value>> = values.collect();
-            return out.extend(values.into_iter().map(|held| (held.unwrap_or_else(|| self.make()), None)));
+            let most = self.registers_most(given.unwrap_or(ty), count);
+            return out.extend(values.into_iter().zip(most).map(|(held, most)| (held.unwrap_or_else(|| self.make()), most)));
         }
         match &value.kind {
             ExprKind::Tuple { parts, order, .. } if matches!(self.types().kind(ty), TyKind::Tuple(_) | TyKind::Array { .. }) => {
@@ -811,9 +812,7 @@ impl<'a> Checker<'a> {
                 out.push((holds, None));
             }
             _ => {
-                let mut bounds = Vec::new();
-                self.register_bounds(given.unwrap_or(ty), &mut bounds);
-                bounds.resize(count, None);
+                let most = self.registers_most(given.unwrap_or(ty), count);
                 // (what is read whole is read in each of its parts)
                 let read = match &value.kind {
                     ExprKind::At { address, offset, when, .. } => {
@@ -824,17 +823,17 @@ impl<'a> Checker<'a> {
                     _ => None,
                 };
                 let Some((memory, place)) = read else {
-                    return out.extend(bounds.into_iter().map(|bound| (self.make(), bound.map(|bound| bound - 1))));
+                    return out.extend(most.into_iter().map(|most| (self.make(), most)));
                 };
-                let mut bounds = bounds.into_iter();
+                let mut most = most.into_iter();
                 for (at, part) in self.types().layout(ty) {
                     let known = self.word(part).then(|| u32::try_from(at).ok()).flatten();
                     let held = known.and_then(|at| place.add(&Sum::number(at), 1)).map(|at| {
                         let base = self.types().base(part);
                         self.read_at(&at, base, memory)
                     });
-                    for bound in bounds.by_ref().take(self.types().count(part) as usize) {
-                        out.push((held.unwrap_or_else(|| self.make()), bound.map(|bound| bound - 1)));
+                    for most in most.by_ref().take(self.types().count(part) as usize) {
+                        out.push((held.unwrap_or_else(|| self.make()), most));
                     }
                 }
             }
@@ -942,6 +941,15 @@ impl<'a> Checker<'a> {
                 ty
             }
         }
+    }
+
+    /// The most that each of the `count` registers of a value of a type
+    /// is, where the type says it.
+    fn registers_most(&self, ty: TyId, count: usize) -> Vec<Option<u64>> {
+        let mut bounds = Vec::new();
+        self.register_bounds(ty, &mut bounds);
+        bounds.resize(count, None);
+        bounds.into_iter().map(|bound| bound.map(|bound| bound.saturating_sub(1))).collect()
     }
 
     /// The bound of each register of a value of a type, where it has one.
