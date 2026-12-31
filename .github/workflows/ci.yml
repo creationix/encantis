@@ -127,7 +127,7 @@ jobs:
         run: |
           cargo build --release -p encantis-cli
           cargo build -p encantis-web --profile web --target wasm32-unknown-unknown
-          node crates/web/test.mjs target/wasm32-unknown-unknown/web/encantis_web.wasm target/release/ents "$RUNNER_TEMP/lsp.jsonl"
+          seq 6 | xargs -P 6 -I{} node crates/web/test.mjs target/wasm32-unknown-unknown/web/encantis_web.wasm target/release/ents "$RUNNER_TEMP/lsp.jsonl" {}/6
       - name: Install wabt (its wasm2c writes the C library)
         run: sudo apt-get update -q && sudo apt-get install -y -q wabt
       - name: Compare the command with the released one

@@ -3,7 +3,10 @@
 // the stack a worker has in Chrome.
 //
 //   spec --lsp-cases > documents.jsonl
-//   node crates/web/test.mjs encantis_web.wasm ents documents.jsonl
+//   node crates/web/test.mjs encantis_web.wasm ents documents.jsonl [1/6]
+//
+// With `1/6` only the first of every six documents, so that six of these can
+// run at once.
 
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -13,7 +16,9 @@ import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
 
-const [module, ents, documents] = process.argv.slice(2)
+const [module, ents, documents, share = '1/1'] = process.argv.slice(2)
+const [part, parts] = share.split('/').map(Number)
+const once = { skip: part > 1 }
 const root = join(import.meta.dirname, '../..')
 const text = (path) => readFileSync(join(root, path), 'utf8')
 
@@ -95,8 +100,9 @@ async function told(client, uri, version, contentChanges) {
 const failed = (answers) => answers[0].params.diagnostics.some(({ message }) => message.startsWith('the compiler failed on this text'))
 const nested = (depth) => `func f(a: u32) -> u32 => a${' + a'.repeat(depth)}\n`
 
-test('every document of the repository, opened and edited, has the same answers', async () => {
-  const lines = readFileSync(documents, 'utf8').split('\n').filter(Boolean)
+test(`every document of the repository, opened and edited, has the same answers, part ${part} of ${parts}`, async () => {
+  const all = readFileSync(documents, 'utf8').split('\n').filter(Boolean)
+  const lines = all.filter((_, i) => i % parts === part - 1)
   let texts = 0
   // (a program at the language's limits leaves the memory long, and every call
   // after it copies that: so there is a new pair now and then)
@@ -118,10 +124,10 @@ test('every document of the repository, opened and edited, has the same answers'
     for (const client of [page, pipe]) client.send({ method: 'exit' })
     await Promise.all([new Promise((done) => page.worker.on('exit', done)), new Promise((done) => pipe.server.on('exit', done))])
   }
-  assert(texts > 10000, `only ${texts} texts`)
+  assert(texts > 10000 / parts, `only ${texts} texts`)
 })
 
-test('it asks for the files of the workspace, and finds what the pipe finds', async () => {
+test('it asks for the files of the workspace, and finds what the pipe finds', once, async () => {
   const folder = join(root, 'examples')
   const files = readdirSync(folder, { recursive: true }).filter((name) => name.endsWith('.ents'))
   const answers = {
@@ -141,7 +147,7 @@ test('it asks for the files of the workspace, and finds what the pipe finds', as
   assert.deepEqual(found[0], found[1])
 })
 
-test('a call that ends the module fails alone', async () => {
+test('a call that ends the module fails alone', once, async () => {
   const [page, pipe] = [new Page(), new Pipe()]
   for (const client of [page, pipe]) {
     await client.initialize()
@@ -166,7 +172,7 @@ test('a call that ends the module fails alone', async () => {
   for (const client of [page, pipe]) client.send({ method: 'exit' })
 })
 
-test('the memory does not grow with the edits', async () => {
+test('the memory does not grow with the edits', once, async () => {
   const page = new Page()
   await page.initialize()
   const largest = text('examples/browser/lantern.ents')
