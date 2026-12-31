@@ -279,6 +279,12 @@ fn words(text: &str) -> Vec<&str> {
 }
 
 impl Answers<'_> {
+    /// Whether one of the two takes a text that the other refuses.
+    fn refused_by_one(&self) -> bool {
+        let refused = |by: &Value| list(by, "diagnostics").iter().any(|one| one["severity"] == 1);
+        refused(self.ours) != refused(self.theirs)
+    }
+
     fn diagnostics(&self) -> Vec<Difference> {
         let mut out = Vec::new();
         let (ours, theirs) = (list(self.ours, "diagnostics"), list(self.theirs, "diagnostics"));
@@ -792,7 +798,7 @@ pub fn main(args: &[String]) {
         eprintln!("{path}: {e}");
         std::process::exit(1);
     });
-    let (mut compared, mut broken, mut same, mut known, mut other) = (0, 0, 0, 0, 0);
+    let (mut compared, mut broken, mut same, mut known, mut other, mut by_one) = (0, 0, 0, 0, 0, 0);
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for row in BufReader::new(file).lines() {
         let row: Value = row.ok().and_then(|row| serde_json::from_str(&row).ok()).unwrap_or_default();
@@ -824,7 +830,10 @@ pub fn main(args: &[String]) {
                 }
             }
             match found.iter().any(|(why, _)| why.is_none()) {
-                true => other += 1,
+                true => {
+                    other += 1;
+                    by_one += usize::from(both.refused_by_one());
+                }
                 false if found.is_empty() => same += 1,
                 false => known += 1,
             }
@@ -834,6 +843,7 @@ pub fn main(args: &[String]) {
         println!("{count:>6} {why}");
     }
     println!("compared {compared}, {broken} of them texts that do not parse: the same {same}, known to differ {known}, other {other}");
+    println!("of these, refused by one side alone: {by_one}");
     if other > 0 || compared == 0 {
         std::process::exit(1);
     }
