@@ -2,9 +2,13 @@
 //! types that the TypeScript compiler says otherwise
 //! (docs/design/rust-compiler.md).
 
+use encantis_core::data::DATA_START;
 use encantis_core::diag::Severity;
+use encantis_core::wasm::{emit::emit, wat::print};
 use encantis_core::{compile, Options};
+use encantis_tools::made_calls::call;
 use encantis_tools::made_generic::{programs, try_all};
+use encantis_tools::run::without_custom_sections;
 use encantis_tools::spec::{all_cases, repo_root};
 
 fn said(source: &str) -> Vec<String> {
@@ -64,4 +68,53 @@ fn a_program_with_a_type_made_a_parameter_is_the_same_program() {
         tally.refused,
         tally.types
     );
+}
+
+/// A call that is given literals behind addresses is the call of the
+/// function written by hand: the same bytes, its data in the same order, but
+/// for one in a thousand whose data alone lies in another. It is refused
+/// where that is, and where the branches of an `if` or the elements of an
+/// array do not agree by themselves, which a function with its types written
+/// does not ask.
+#[test]
+fn a_call_with_literals_behind_addresses_is_the_one_by_hand() {
+    let build = |source: &str| {
+        let compiled = compile(source, Options::default());
+        let said = compiled.diagnostics.iter().find(|d| d.severity != Severity::Warning).map(|d| d.message.clone());
+        let built = compiled.module.map(|module| (without_custom_sections(&emit(&module)), print(&module)));
+        built.ok_or(said.unwrap_or_default())
+    };
+    // What a module does, but for the addresses it writes out and for the
+    // name of the function
+    let code = |module: &str| -> String {
+        let lines: Vec<&str> = module.lines().filter(|line| !line.trim().starts_with("(data ")).collect();
+        let text = lines.join("\n");
+        let mut parts = text.split("(i32.const ");
+        let mut code = parts.next().unwrap_or_default().to_string();
+        for part in parts {
+            let (number, rest) = part.split_once(')').unwrap_or((part, ""));
+            let address = number.parse::<u32>().is_ok_and(|number| number >= DATA_START as u32);
+            code += &format!("({}){rest}", if address { "an address" } else { number });
+        }
+        match code.split_once("$f<") {
+            Some((_, name)) => code.replace(&format!("$f<{}>", name.split('>').next().unwrap_or_default()), "$f"),
+            None => code,
+        }
+    };
+    let calls = if cfg!(debug_assertions) { 300 } else { 3000 };
+    let (mut same, mut moved, mut by_hand_alone, mut wrong) = (0, 0, 0, Vec::new());
+    for index in 0..calls {
+        let (generic, by_hand) = call(1, index);
+        match (build(&generic), build(&by_hand)) {
+            (Ok((found, _)), Ok((expected, _))) if found == expected => same += 1,
+            (Ok((_, found)), Ok((_, expected))) if code(&found) == code(&expected) => moved += 1,
+            (Err(_), Err(_)) => {}
+            (Err(said), Ok(_)) if said.contains("s have different types: ") => by_hand_alone += 1,
+            (found, _) => wrong.push(format!("{}\n{generic}\n{by_hand}", found.err().unwrap_or("other bytes".to_string()))),
+        }
+    }
+    wrong.sort_by_key(String::len);
+    assert!(wrong.is_empty(), "{} are not the call by hand, as\n{}", wrong.len(), wrong[0]);
+    assert!(moved <= calls / 1000, "the data of {moved} lies in another order");
+    assert!(same > calls * 2 / 3, "of {calls}, {same} are the same and {by_hand_alone} accepted by hand alone");
 }

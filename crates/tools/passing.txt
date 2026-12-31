@@ -956,6 +956,7 @@ spec/checks.md 469461602b63a7a9
 spec/checks.md 4705a5fb6fd666dc
 spec/checks.md 477aa248cf1fedab
 spec/checks.md 47fc1451c2d7ae2f
+spec/checks.md 488e25dc18b56f6c
 spec/checks.md 48a16fa3c9c74c1f
 spec/checks.md 4900232f7693a44b
 spec/checks.md 490c8f87e5ab21c1
@@ -1692,11 +1693,13 @@ spec/generics.md 21dbd464ce8e1813
 spec/generics.md 23b06977ff8e5295
 spec/generics.md 23b5ea6d0209e240
 spec/generics.md 24376a56dd96bbca
+spec/generics.md 24c40d337b722ccb
 spec/generics.md 25bea2f3ab778bac
 spec/generics.md 26c9b665d969ed1f
 spec/generics.md 26f6306f6f893d45
 spec/generics.md 27df48667daf6399
 spec/generics.md 2805295d29bb0df7
+spec/generics.md 28522697ccd92ccb
 spec/generics.md 2915fd50e22732b0
 spec/generics.md 29a4375fd77ad14f
 spec/generics.md 2bd60471186b967c
@@ -1714,6 +1717,7 @@ spec/generics.md 357bd5d10eb7bc43
 spec/generics.md 358d2afd8dd62772
 spec/generics.md 35ff91d7704e8cc0
 spec/generics.md 37018439867a60ff
+spec/generics.md 3730ed4df9e25e13
 spec/generics.md 38cb78b56db4b700
 spec/generics.md 3b065d87cc36dedc
 spec/generics.md 3b14658363e127d5
@@ -1763,11 +1767,15 @@ spec/generics.md 6c079f3fd7203916
 spec/generics.md 6c5e3b83ad2257dc
 spec/generics.md 6d1fd2972006fbff
 spec/generics.md 6dc9879fb4a88b5e
+spec/generics.md 6f6c70f8b1a0e07c
 spec/generics.md 6ffe390602300426
 spec/generics.md 7223de40d9303167
 spec/generics.md 752e16ef613182a8
 spec/generics.md 75b49c7b606cf39c
+spec/generics.md 762aaf9c3473d50c
 spec/generics.md 786b46e8844bb13c
+spec/generics.md 7883dc373865e796
+spec/generics.md 790a2512c785a9ce
 spec/generics.md 7c65823c2cf11236
 spec/generics.md 7c899f88ab614b6e
 spec/generics.md 7e19e04fba4c5285
@@ -1801,11 +1809,14 @@ spec/generics.md 94ebaea5904b1f28
 spec/generics.md 95614be263ac1276
 spec/generics.md 974d33001621cb7a
 spec/generics.md 9755182b494da01f
+spec/generics.md 9801c05f26d7d4fa
 spec/generics.md 999b3bd28de40264
 spec/generics.md 9b61a5e5fc2a4448
 spec/generics.md 9b6202c9503bf47b
+spec/generics.md 9d03a7c90ac3b72d
 spec/generics.md 9db08237a4e631ae
 spec/generics.md 9ebf88b5627ce125
+spec/generics.md 9f940c9975ae2e5b
 spec/generics.md 9fa985069b2c0bd0
 spec/generics.md a0013d37f1dfd161
 spec/generics.md a07641b246f2463a
@@ -1817,6 +1828,7 @@ spec/generics.md acbaafefb72646af
 spec/generics.md afe28115f06f0aa6
 spec/generics.md b1bce1f2fd217485
 spec/generics.md b329a349b2955b8e
+spec/generics.md b6c9d1f5d72fb7a4
 spec/generics.md b6db399f61c8d909
 spec/generics.md b7cb3b91c65bb31f
 spec/generics.md b915aff2589510c9
@@ -1846,6 +1858,7 @@ spec/generics.md d6da490bfa00771c
 spec/generics.md d7c2c33787f2c887
 spec/generics.md d89141d3911fb149
 spec/generics.md d950f64df599bb88
+spec/generics.md dab8d204514fb009
 spec/generics.md db586b5d3d771984
 spec/generics.md dc8f2718a20e3043
 spec/generics.md ddcfedeb7407e7d1
@@ -1865,6 +1878,7 @@ spec/generics.md e96b97048be2e754
 spec/generics.md ebf5e613d3c6d54d
 spec/generics.md f0f11a09ef80e244
 spec/generics.md f0f5013403c20846
+spec/generics.md f14652ca2edf9bac
 spec/generics.md f1c9f731e1b1a3dc
 spec/generics.md f486360d8ede1a0c
 spec/generics.md f4ba75422298c97d
@@ -1945,6 +1959,7 @@ spec/memory.md 0c305c0940c747a8
 spec/memory.md 0cef45457e03fa50
 spec/memory.md 0d1e87c1095b6ffb
 spec/memory.md 0d42ac63152ad7eb
+spec/memory.md 0e08a28ce810a2d3
 spec/memory.md 0e1c9df9abc051f3
 spec/memory.md 0e6cf2835a96758d
 spec/memory.md 0e72f205104b1ba8
@@ -1971,6 +1986,7 @@ spec/memory.md 14999822197e26f1
 spec/memory.md 14a0ab6ef6e69eee
 spec/memory.md 14a2b4a0ba4e9712
 spec/memory.md 14cb03b552f1824a
+spec/memory.md 14d17d5a7b1062cc
 spec/memory.md 15ad8855b0d5bb45
 spec/memory.md 15fd0c1295df1031
 spec/memory.md 164ba0241ddccb19
@@ -1998,6 +2014,7 @@ spec/memory.md 1a376a09c4dc3c3a
 spec/memory.md 1a41e217bc68b1a1
 spec/memory.md 1a6e0c8455d72a07
 spec/memory.md 1b2aabed3bcf9822
+spec/memory.md 1bf8dd180d823e52
 spec/memory.md 1bf908dc5db08a57
 spec/memory.md 1bfbd155931cae68
 spec/memory.md 1c319eb25150683a
@@ -2137,6 +2154,7 @@ spec/memory.md 363a053155730e8a
 spec/memory.md 3666f1840e22b8b1
 spec/memory.md 369eb77e5e7b83aa
 spec/memory.md 369edb0e47b897bb
+spec/memory.md 36b49561f665a1c9
 spec/memory.md 36c9c55e9caf311b
 spec/memory.md 36f661cb4dfdee08
 spec/memory.md 36ff29b6d35daf5c
@@ -2180,6 +2198,7 @@ spec/memory.md 3df3a6f3c1899508
 spec/memory.md 3e35c4059a9e8488
 spec/memory.md 3e65d9601be67a24
 spec/memory.md 3f244cc732dafed9
+spec/memory.md 3f288f22068e04cc
 spec/memory.md 3f84711812dcbb04
 spec/memory.md 3f91b3689e607b9c
 spec/memory.md 3f97a29bfeff9b97
@@ -2472,6 +2491,7 @@ spec/memory.md 832bb9464a6004ca
 spec/memory.md 83662cee7f7bd720
 spec/memory.md 83a71d357c65aefb
 spec/memory.md 83c1bc8095252c3d
+spec/memory.md 83d52b086b397596
 spec/memory.md 83dd7e87e25f1964
 spec/memory.md 83e9cdf78bf81967
 spec/memory.md 83ff26370a95fb90
@@ -2537,6 +2557,7 @@ spec/memory.md 90cd8fa507f1916a
 spec/memory.md 90d405e6ca4322dd
 spec/memory.md 915adf6f6bd895e5
 spec/memory.md 916e7e6c3848c2c6
+spec/memory.md 91c22fad48ac7a60
 spec/memory.md 91c7fe35c63549f0
 spec/memory.md 91cc58cba3b4e41b
 spec/memory.md 91ee980c11c457ef
@@ -2596,6 +2617,7 @@ spec/memory.md 9e38467cf231d6ff
 spec/memory.md 9e3c9d20eec487b8
 spec/memory.md 9e44b09180b1e2b7
 spec/memory.md 9e8eaefa158f4d6a
+spec/memory.md 9ea75d2fcc7b8aa9
 spec/memory.md 9ef283cfa4d23042
 spec/memory.md 9f07723e606b7fe9
 spec/memory.md 9f6159049af20959
@@ -2969,6 +2991,7 @@ spec/memory.md f01681e08fa73a0e
 spec/memory.md f01da3b7b6df8c91
 spec/memory.md f02e7f5f377bbf50
 spec/memory.md f05fd1f9bcb679ff
+spec/memory.md f0771271ca18a0ba
 spec/memory.md f0ed808037b70a56
 spec/memory.md f0f2220cbba9f86c
 spec/memory.md f178b35fc357584c
@@ -3019,6 +3042,7 @@ spec/memory.md f96fa6719b939f11
 spec/memory.md f9b52b618a0f5734
 spec/memory.md fa0f80e90d7d8b0b
 spec/memory.md fa7e80c564f44042
+spec/memory.md fa82aea82e41d149
 spec/memory.md fb22172f1b16a69f
 spec/memory.md fbb7e4b3ab45db05
 spec/memory.md fbca3e52f02f85e2
@@ -3037,6 +3061,7 @@ spec/memory.md fe3949b1de9ce333
 spec/memory.md fe4d24832233b198
 spec/memory.md fe5381271d905818
 spec/memory.md fe7d43f86dbeeac2
+spec/memory.md feb48351d247b99e
 spec/memory.md fed38c239cf47605
 spec/memory.md ff18497dca39d31a
 spec/memory.md ff6d599cad36f656

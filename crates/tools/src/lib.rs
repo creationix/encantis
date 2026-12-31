@@ -6,6 +6,7 @@
 pub mod diff;
 pub mod execute;
 pub mod fuzz;
+pub mod made_calls;
 pub mod made_generic;
 pub mod proofs;
 pub mod run;
