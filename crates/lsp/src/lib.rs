@@ -92,6 +92,10 @@ pub struct Server {
     changed: BTreeSet<String>,
     waiting: Vec<Request>,
     asked: u64,
+    /// Says that the call which comes now was made before and its work ended
+    /// the module, as a panic does on wasm and a text nested deeper than the
+    /// stack: the work is not done again, and what goes back says so.
+    pub failing: bool,
 }
 
 impl Default for Server {
@@ -110,6 +114,7 @@ impl Server {
             changed: BTreeSet::new(),
             waiting: Vec::new(),
             asked: 0,
+            failing: false,
         }
     }
 
@@ -147,21 +152,28 @@ impl Server {
         out
     }
 
-    /// The diagnostics of the documents that changed. They are worked out
-    /// here and not as a change comes, so that of a queue of keystrokes only
-    /// the last is checked: whoever runs the server calls this when no
-    /// message waits.
-    pub fn idle(&mut self) -> Vec<Value> {
-        let changed = std::mem::take(&mut self.changed);
-        let open = changed.iter().filter_map(|uri| Some((uri, self.documents.get(uri)?)));
-        open.map(|(uri, (version, document))| {
-            let found = guarded(|| document.diagnostics()).unwrap_or_else(|| {
-                let first = document.text.range(Default::default());
-                vec![json!({ "range": first, "severity": 1, "source": "encantis", "message": "Internal compiler error" })]
-            });
-            diagnostics(uri, version, found)
-        })
-        .collect()
+    /// The diagnostics of one document that changed, or none where there is
+    /// none left. They are worked out here and not as a change comes, so that
+    /// of a queue of keystrokes only the last is checked: whoever runs the
+    /// server calls this when no message waits.
+    pub fn idle(&mut self) -> Option<Value> {
+        let uri = self.changed.pop_first()?;
+        let (version, document) = self.documents.get(&uri)?;
+        let found = self.guarded(|| document.diagnostics()).unwrap_or_else(|| {
+            let first = document.text.range(Default::default());
+            let message = "the compiler failed on this text: a bug in it, or more nesting than its stack holds";
+            vec![json!({ "range": first, "severity": 1, "source": "encantis", "message": message })]
+        });
+        Some(diagnostics(&uri, version, found))
+    }
+
+    /// Runs work on a text the server did not write. A bug in the compiler
+    /// ends the answer it was found in, and not the server.
+    fn guarded<T>(&self, work: impl FnOnce() -> T) -> Option<T> {
+        if self.failing {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(work)).ok()
     }
 
     fn request(&mut self, id: Value, method: String, params: Value, out: &mut Vec<Value>) {
@@ -240,6 +252,7 @@ impl Server {
                 }
             }
             ("textDocument/didClose", Some(uri)) => {
+                self.changed.remove(uri);
                 if self.documents.remove(uri).is_some() {
                     out.push(diagnostics(uri, &Value::Null, Vec::new()));
                 }
@@ -273,7 +286,7 @@ impl Server {
     fn ask(&mut self, mut request: Request, out: &mut Vec<Value>) {
         let id = request.id.clone();
         let internal = || Err(Stop::Error(Code::InternalError, "the server failed in this request".to_string()));
-        match guarded(|| self.answer(&request)).unwrap_or_else(internal) {
+        match self.guarded(|| self.answer(&request)).unwrap_or_else(internal) {
             Ok(result) => out.push(response(id, result)),
             Err(Stop::Error(code, message)) => out.push(refusal(id, code, message)),
             Err(Stop::Needs(questions)) => {
@@ -385,12 +398,6 @@ fn search(document: &Document, query: &str, found: &mut Vec<Value>) {
         }
         left.extend(symbol.inside.into_iter().rev().map(|inner| (inner, Some(symbol.name.clone()))));
     }
-}
-
-/// Runs work on a text the server did not write. A bug in the compiler ends
-/// the answer it was found in, and not the server.
-fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
-    catch_unwind(AssertUnwindSafe(work)).ok()
 }
 
 /// The URIs of a list of folders.

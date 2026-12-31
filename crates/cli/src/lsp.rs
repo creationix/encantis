@@ -46,11 +46,17 @@ pub fn serve() -> ExitCode {
 
     let mut server = Server::new();
     while server.exited().is_none() {
-        // Where nothing waits there is time for the diagnostics
-        let came = next.try_recv().ok().or_else(|| {
-            send(&server.idle()).ok()?;
-            next.recv().ok()
-        });
+        let came = match next.try_recv() {
+            Ok(came) => Some(came),
+            // Nothing waits: there is time for the diagnostics of a document
+            Err(_) => match server.idle() {
+                Some(found) => match send(&[found]) {
+                    Ok(()) => continue,
+                    Err(_) => None,
+                },
+                None => next.recv().ok(),
+            },
+        };
         let out = match came {
             Some(Next::Message(message)) => server.receive(&message),
             Some(Next::Answer(answer)) => server.handle(answer),

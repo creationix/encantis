@@ -118,7 +118,7 @@ fn what_is_no_request_it_knows_is_refused_and_a_notification_is_not() {
     assert!(client.0.receive(r#"{ "id": 7, "result": null }"#).is_empty());
     client.open(URI, "def a = 1\n");
     client.change(2, json!([{ "range": 1, "text": "x" }, { "text": 1 }]));
-    assert_eq!(client.0.idle()[0]["params"]["diagnostics"], json!([]));
+    assert_eq!(client.0.idle().unwrap()["params"]["diagnostics"], json!([]));
 }
 
 #[test]
@@ -129,7 +129,7 @@ fn a_document_that_is_not_open_is_an_empty_one() {
     }
     assert_eq!(client.ask("semanticTokens/full"), json!({ "data": [] }));
     client.change(2, json!([{ "text": "def =" }]));
-    assert!(client.0.idle().is_empty());
+    assert!(client.0.idle().is_none());
 }
 
 // -------------------------------------------------- documents and diagnostics
@@ -139,21 +139,21 @@ fn a_document_is_checked_when_nothing_waits() {
     let mut client = Client::with("def a = 1\n");
     client.change(2, json!([{ "text": "func f() -> u32 => a.x\n" }]));
     client.change(3, json!([{ "text": "func f() -> u32 => )\n" }]));
-    let sent = client.0.idle();
-    assert_eq!((sent.len(), &sent[0]["params"]["version"]), (1, &json!(3)));
-    let found = &sent[0]["params"]["diagnostics"];
+    let sent = client.0.idle().unwrap();
+    assert_eq!(sent["params"]["version"], 3);
+    let found = &sent["params"]["diagnostics"];
     assert_eq!(
         (place(&found[0]["range"]), &found[0]["severity"], &found[0]["source"]),
         ("0:19-0:20".to_string(), &json!(1), &json!("encantis"))
     );
-    assert!(client.0.idle().is_empty());
+    assert!(client.0.idle().is_none());
 
     // A closed document has none, also where it closes before its turn
     client.change(4, json!([{ "text": "def =" }]));
     let params = json!({ "textDocument": { "uri": URI } });
     let sent = client.notify("textDocument/didClose", params.clone());
     assert_eq!(sent[0]["params"], json!({ "uri": URI, "diagnostics": [] }));
-    assert!(client.0.idle().is_empty());
+    assert!(client.0.idle().is_none());
     assert!(client.notify("textDocument/didClose", params).is_empty());
 }
 
@@ -168,16 +168,33 @@ fn positions_are_in_the_encoding_the_client_offers_first() {
         client.open(URI, "data d = \"\u{e9}\u{1f600}\"\ndef a = 1 // \u{e9}\u{1f600}\u{e9} x");
         let range = json!({ "start": { "line": 1, "character": at - 6 }, "end": { "line": 1, "character": at - 6 } });
         client.change(2, json!([{ "range": range, "text": "\n+" }]));
-        let found = client.0.idle()[0]["params"]["diagnostics"].take();
+        let found = client.0.idle().unwrap()["params"]["diagnostics"].take();
         assert_eq!(found.as_array().unwrap().len(), 1, "{name}");
     }
+}
+
+/// Of two documents that changed, one at a time.
+#[test]
+fn a_call_that_failed_says_so_and_does_no_work() {
+    let mut client = Client::with("def a = b\n");
+    client.open("file:///w/other.ents", "def a = 1\n");
+    client.0.failing = true;
+    let found = client.0.idle().unwrap()["params"]["diagnostics"].take();
+    assert_eq!((found.as_array().unwrap().len(), place(&found[0]["range"])), (1, "0:0-0:0".to_string()));
+    assert!(found[0]["message"].as_str().unwrap().contains("the compiler failed on this text"));
+    let params = json!({ "textDocument": { "uri": URI } });
+    assert_eq!(code(&client.request("textDocument/documentSymbol", params)), -32603);
+    client.0.failing = false;
+    assert_eq!(client.0.idle().unwrap()["params"]["diagnostics"], json!([]));
+    assert_eq!(client.ask("documentSymbol").as_array().unwrap().len(), 1);
+    assert!(client.0.idle().is_none());
 }
 
 /// What is underlined is the word a diagnostic is about.
 #[test]
 fn a_diagnostic_covers_a_word() {
     let found = |text: &str| -> Vec<String> {
-        let found = Client::with(text).0.idle()[0]["params"]["diagnostics"].take();
+        let found = Client::with(text).0.idle().unwrap()["params"]["diagnostics"].take();
         found.as_array().unwrap().iter().map(|one| place(&one["range"])).collect()
     };
     assert_eq!(found("func f() -> u32 => missing_name\n"), ["0:19-0:31"]);

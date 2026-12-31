@@ -112,7 +112,7 @@ impl Opened {
 
     /// What it answers of the text as it is now.
     fn answers(&mut self) -> Value {
-        let diagnostics = self.server.idle().first().map(|sent| sent["params"]["diagnostics"].clone());
+        let diagnostics = self.server.idle().map(|sent| sent["params"]["diagnostics"].clone());
         let mut ask = |method: &str| {
             let params = json!({ "textDocument": { "uri": self.uri } });
             let sent =

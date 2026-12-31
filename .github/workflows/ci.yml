@@ -65,7 +65,8 @@ jobs:
   # each parser says of a syntax error. A difference that
   # crates/tools/differs.txt does not list fails the job. So does a program the
   # two formatters lay out in two ways, or a document the two language servers
-  # answer for in two ways, for no known reason. Last the command itself beside
+  # answer for in two ways, for no known reason, and one the web worker answers
+  # for in another way than the command. Last the command itself beside
   # the released one: what each prints and writes for the same command lines.
   rust-checks:
     name: Rust compiler (lints, wasm32, comparison)
@@ -109,6 +110,12 @@ jobs:
         run: |
           ./target/release/spec --lsp-cases | bun crates/tools/lsp-oracle.ts > "$RUNNER_TEMP/lsp.jsonl"
           ./target/release/spec --lsp "$RUNNER_TEMP/lsp.jsonl" | tail -n 40 | tee -a "$GITHUB_STEP_SUMMARY"
+      # The same documents in the module an editor's web worker loads
+      - name: Compare the web worker with the command
+        run: |
+          cargo build --release -p encantis-cli
+          cargo build -p encantis-web --profile web --target wasm32-unknown-unknown
+          node crates/web/test.mjs target/wasm32-unknown-unknown/web/encantis_web.wasm target/release/ents "$RUNNER_TEMP/lsp.jsonl"
       - name: Install wabt (its wasm2c writes the C library)
         run: sudo apt-get update -q && sudo apt-get install -y -q wabt
       - name: Compare the command with the released one

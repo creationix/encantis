@@ -17,8 +17,7 @@ Programs of numbers and booleans go all the way: functions, nested functions wit
 | `crates/cli` | `ents`, the command line ([Commands](#commands)): `check`, `compile`, `wasm`, `lib`, `run`, `test`, `fmt` and `lsp`, with the test runner and a small WASI on `wasmtime`. The binary is named `encantis` at the flip. |
 | `crates/binaryen` | binaryen 129, built from its source and linked in, behind the cargo feature `binaryen` of `crates/cli`: the optimizer of `wasm -O` and `--release`. No part of a default build. |
 | `crates/tools` | The spec runner, the ratchet, the comparisons with the TypeScript compiler, its formatter and its language server, the no-panic test. |
-
-Still to come: `crates/web` (the wasm shell for the editor).
+| `crates/web` | The language server as one wasm module and the script of its web worker ([The web worker](#the-web-worker)). |
 
 ## The passes
 
@@ -71,7 +70,7 @@ Bytes are compared with the TypeScript compiler's, so the order of locals is par
 - **Limits.** `crates/tools/tests/limits.rs` holds each limit the compiler sets at its edge, and the programs of issue 864 to an error given at once.
 - **The fuzzer.** `fuzz --seed S --count N` (`crates/tools/src/fuzz/`) writes N programs from a seed and gives each to both compilers. Three in four are written by a generator that knows the types: functions, globals, defs and tests of the scalar surface, with every operator, cast, builtin and statement the Rust compiler takes, nested as deep as the seed says, and with one mistake on purpose in a third of them (a literal that does not fit, an operand of another type, a name nothing declares, a variable with no value, and sixteen more). The fourth is a case of the spec with a type, an operator, a number, a name or a word swapped for another, two lines swapped, or a line taken out or written twice. Both compilers have to say the same errors at the same places in the same order; where both build, the modules are the same bytes, every test passes or fails alike, and every export called with the same arguments gives the same result or traps alike. A panic, a module that does not validate and a compiler that does not answer (the Rust one in 20 seconds, the TypeScript one in 40) are findings by themselves. A program the Rust compiler does not support yet is not compared, and neither is one of the differences that are decisions (below), that wait for range proofs, or that are a bug of the TypeScript compiler the fuzzer knows (a variable refused its name is assigned all the same); the run says how many of each there were. Each compiler answers in one process that stays up, so a run is sixty to ninety programs a second on six workers, nearly all of it the TypeScript compiler's time. A difference is made small by taking parts of the program away while both still say the same pair of things, and listed once for that pair, with the seed and the number of a program that shows it (`fuzz --show S I`). `fuzz --probes FILE` compares hand-written programs the same way: `crates/tools/fuzz-probes.txt` holds the programs the findings were made small to, and the few of them that still differ are what is left to decide. It is run by hand on the build machine and is no step of CI yet; what it found is in `spec/scalars.md`, from "Operands that are no bool" on.
 - **The formatter.** `spec --format` compares it with the released one, on the repository's programs and on ones made from them ([The formatter](#the-formatter)).
-- **The language server.** `spec --lsp` opens and edits the repository's programs in it and in the released one, and compares what they answer ([The language server](#the-language-server)).
+- **The language server.** `spec --lsp` opens and edits the repository's programs in it and in the released one, and compares what they answer, and `crates/web/test.mjs` holds the web worker to the command on the same texts ([The language server](#the-language-server)).
 - **The released command.** `crates/cli/tests/parity.rs` runs `ents` and the released command on the same files, command line by command line: the same output, the same status, and for `lib` the same files ([Commands](#commands)). It runs where `ENTS_PARITY` is set, as CI sets it. `spec --release` compares the optimized modules ([The optimizer](#the-optimizer)).
 
 Heavy runs (a full build, the tests, the comparison) are made on a build machine, not on a laptop: the first build compiles `wasmtime`.
@@ -190,14 +189,14 @@ What differs, on purpose:
 
 ## The language server
 
-`crates/lsp` is the server as a value: `Server::receive` takes a message and gives the messages that go back, and `Server::idle` gives the diagnostics of what changed. It has no file, no thread and no clock, so it is one server in a browser's worker and in `ents lsp`, which is that value, two pipes and a disk (`crates/cli/src/lsp.rs`). This is its first part: all that needs only the syntax, the compiler's diagnostics and the formatter.
+`crates/lsp` is the server as a value: `Server::receive` takes a message and gives the messages that go back, and `Server::idle` gives the diagnostics of a document that changed. It has no file, no thread and no clock, so it is one server in a browser's worker and in `ents lsp`, which is that value, two pipes and a disk (`crates/cli/src/lsp.rs`). This is its first part: all that needs only the syntax, the compiler's diagnostics and the formatter.
 
 - **What it needs of the outside it asks for by messages**: the workspace's files (`encantis/findFiles`, which the extension answers today) and the text of a file that is not open (`encantis/readFile`). A request that lacks one is kept, and is answered again from its start when the answers are there, so nothing is half done, a file is read once for each request, and a cancelled request is only dropped. A trait with a function that reads a file is the alternative: it has to answer at once, which an editor's window cannot, and in the command a listing of a large folder would hold up a keystroke. `ents lsp` answers the two from a thread that reads the disk.
 - **Every answer is a function of the text as it is now.** An open document is its text; what of it reads is worked out once for each text, when it is first asked for. So an edited document answers as one freshly opened, and no answer is of an older text.
 - **Diagnostics are worked out when nothing waits.** A change only marks its document, and whoever runs the server calls `idle` when no message waits: of a queue of keystrokes the last is checked. No timer decides it.
 - **A place is a line and a character**, counted in the first of the client's encodings that is known (UTF-8, UTF-16, UTF-32), or in UTF-16. A place past a line's end is the end of the line.
 - **A document that is not open is an empty one.** An editor asks for one it has just closed; that is no error to show.
-- **A bug in the compiler ends the answer it was met in** and not the server (`guarded`). On wasm, where a panic ends the module, whoever runs it starts it again and opens the documents.
+- **A bug in the compiler ends the answer it was met in** and not the server (`guarded`). On wasm a panic ends the module: the call is made again as one that failed, and the server answers it as it answers a panic it caught ([The web worker](#the-web-worker)).
 
 One crate is new to it and was in the workspace: `serde_json`. A message is read as a JSON value and not as one of `lsp-types`' structs: the few fields that are read are named where they are. It makes two URIs, of the file an import names and of a file on disk, which needs no crate either.
 
@@ -251,6 +250,25 @@ From the keystroke to its diagnostics over the pipes, on the build machine while
 | `workspace/symbol` over the 171 files of the repository | 45 ms | 3.7 s |
 
 `lantern.ents` is not checked whole yet, as most of its functions use memory; the 1100 functions are, down to the module's bytes. So each edit is checked from the start, with nothing kept from the last check.
+
+### The web worker
+
+`crates/web` is the same server as a wasm module that imports nothing. Its exports are the memory, `buffer`, which makes the one buffer in it so long and says where it is, and `receive` and `idle`, which leave the messages that go back in that buffer as a JSON list. `crates/web/worker.js` is all of the host's part: the first message the worker is sent is the module, and every other, each way, is one of the protocol as an object, which is what `vscode-languageclient/browser` sends a worker. Files are asked for by messages, as everywhere. `wasm-bindgen` would write the same three functions, and a tool and a second file with them. The extension loads the released server until the flip.
+
+**A call that ends the module is taken back.** On wasm no panic can be caught, and a worker's stack is the browser's to set, less than the [limits](#how-it-is-checked) need: in Chrome 247 blocks fit one in another, and a chain of 882 operators, of the 2000 the language allows. So the script copies the module's memory before each call. Where the call ends the module, it starts the module anew with that memory and makes the call once more with `failed` set: the document gets one diagnostic that says so, or the request is refused, and all else is as it was. The copy is 3 MB for the largest program, some 0.3 ms. The alternative, to go on with the memory the call left, keeps what each failure held, at every keystroke, since no destructor ran.
+
+`crates/web/test.mjs` runs the script in a thread of node beside `ents lsp`: every text of the comparison above gets equal answers from both, and neither a hundred calls that fail nor eight hundred edits make the memory longer than the ones before them did. CI runs it.
+
+| | the module and its script | the released `dist/web/server.js` |
+|---|---|---|
+| raw | 921 KB | 1139 KB |
+| gzip | 352 KB | 313 KB |
+| brotli | 278 KB | 262 KB |
+| in Chrome: started | 13 ms | 49 ms |
+| `lantern.ents` opened, to its diagnostics | 14 ms | 248 ms |
+| an edit in it, to its diagnostics | 4.5 ms | 166 ms |
+
+Of the module, 838 KB is code and 75 KB data, most of it messages. The compiler's core is some 545 KB of the code with the parts of Rust's library made for it, the parser 90 KB of that and what is advised after a syntax error 62 KB. Big integers are 67 KB, the server 72 KB, JSON 26 KB, and the rest is Rust's own library. No wasm is encoded in it, since nothing asks for the bytes. The module will grow with what the checker still lacks and with what an editor asks of the checker, both of which the released server has. It is built for size (`opt-level = "s"`): for speed (`3`) it is 1258 KB and an edit takes a fifth less, and with `z` 749 KB and nearly twice the time. `wasm-opt` takes one percent off what is sent, so there is no such step.
 
 ### The second part: what a name is
 
@@ -317,5 +335,5 @@ Open: whether every check makes the list (for `lantern.ents` it is some 60 KB) o
 6. Generics and generic types, checked once.
 7. Modules, the host contract, `export def`.
 8. Command parity: `wasm -O`, `--release`, sizes, source maps, `fmt`, `lib`; the corpus games build and pass. What does not wait for the language is done ([Commands](#commands)): the flags, the optimizer, `--size`, `lib`, `run`, `test` and `fmt`.
-9. The language server and the extension, desktop and web, on the wasm core. What the syntax, the diagnostics and the formatter answer is done ([The language server](#the-language-server)); what needs the checker is next.
+9. The language server and the extension, desktop and web, on the wasm core. What the syntax, the diagnostics and the formatter answer is done, and the module for the web worker ([The language server](#the-language-server)); what needs the checker is next.
 10. The flip: release from Rust, repin goldens and `wat` blocks, freeze the TypeScript compiler as an oracle.

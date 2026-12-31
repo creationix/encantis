@@ -400,6 +400,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "encantis-web"
+version = "0.0.0"
+dependencies = [
+ "encantis-lsp",
+ "serde_json",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
