@@ -12,7 +12,10 @@
 //! them, read, written, filled and copied into; arrays that a zero ends,
 //! scanned; and literals after `&` that take their type from an address
 //! beside them, in an array, in the branches of an `if` and in a
-//! comparison, with slices compared too.
+//! comparison, with slices compared too; and slices that lie in memory, in
+//! a field of a struct and in an array of slices, with what is read and
+//! written through them, and through views of them, where a comparison
+//! proves the index.
 //!
 //! What a function computes goes into one `u64`, so that every program is
 //! of types that agree, and an exported function with a number for its
@@ -55,6 +58,9 @@ struct Gen<'r> {
     cell: Option<(usize, usize, usize, u32)>,
     /// Data whose name is a slice: its element type and its length
     slice: Option<(usize, u32)>,
+    /// Data of a struct with a slice in it, and of an array of slices: the
+    /// type of their elements, and how many slices the array has
+    held: Option<(usize, u32)>,
     floats: bool,
     /// Data of structs of two numbers, some laid out as C does, and data of
     /// packed structs of the same fields: their types and how many there are
@@ -92,6 +98,7 @@ pub fn program(rng: &mut Rng) -> String {
         arrays: Vec::new(),
         cell: None,
         slice: None,
+        held: None,
         floats: false,
         pairs: None,
         texts: None,
@@ -207,6 +214,18 @@ impl Gen<'_> {
             let numbers: Vec<String> = (0..len).map(|_| self.number(elem).to_string()).collect();
             self.out.push_str(&format!("data sl: []{} = [{}]\n", self.ty(elem), numbers.join(", ")));
             self.slice = Some((elem, len));
+        }
+        if self.rng.chance(50) {
+            let (elem, rows) = (self.rng.below(INTS.len()), self.rng.range(1, 4) as u32);
+            let mut row = || {
+                let len = self.rng.range(1, 6) as u32;
+                format!("[{}]", self.numbers(elem, len))
+            };
+            let (field, rows_of): (String, Vec<String>) = (row(), (0..rows).map(|_| row()).collect());
+            let (ty, laid) = (self.ty(elem), self.laid());
+            self.out.push_str(&format!("type H = {laid}(n: u8, xs: []mut {ty})\ndata ho: *mut H = mut (n: 1, xs: mut {field})\n"));
+            self.out.push_str(&format!("data hs: *mut [{rows}][]mut {ty} = mut [{}]\n", rows_of.join(", ")));
+            self.held = Some((elem, rows));
         }
         if self.rng.chance(30) {
             let ty = if self.rng.chance(50) { "f32" } else { "f64" };
@@ -350,6 +369,37 @@ impl Gen<'_> {
         format!("{}, {}, {slice_arg}{cell}", self.arrays[read].name, self.arrays[write].name)
     }
 
+    /// What is done with a slice that lies in memory.
+    fn through_held(&mut self, n: usize) -> String {
+        let (elem, rows) = self.held.unwrap_or((0, 1));
+        let op = *self.rng.pick(&["+=", "^="]);
+        // The slice, by the data's name or by a pointer in a variable
+        let row = self.index(rows);
+        let (before, place) = match self.rng.below(5) {
+            0 => (String::new(), "ho.xs".to_string()),
+            1 => (format!("let hp{n} = ho\n  "), format!("hp{n}.xs")),
+            2 => (String::new(), format!("hs[{row}]")),
+            3 => (format!("let hr{n} = hs\n  "), format!("hr{n}[{row}]")),
+            _ => (String::new(), format!("hs[x & {}]", Self::mask(rows))),
+        };
+        // (or a view of it)
+        let to = if self.rng.chance(35) { self.rng.below(INTS.len()) } else { elem };
+        let (seen, number) = if to == elem { (place, self.number(elem)) } else { (format!("{place}.{}", self.ty(to)), self.number(to)) };
+        let (read, narrow) = (self.wide(&format!("{seen}[x]"), to), self.narrow(to));
+        let what = match self.rng.below(9) {
+            0..=2 => format!("if x < {seen}.len {{ acc {op} {read} }}"),
+            3 => format!("if x < {seen}.len {{ {seen}[x] = {narrow} }}"),
+            4 => {
+                format!("if x < {seen}.len {{ {seen}[x] {} {}\n    acc {op} {read} }}", self.rng.pick(&["+=", "^="]), self.rng.range(1, 9))
+            }
+            5 => format!("if x < {seen}.len {{ let ha{n} = &{seen}[x]\n    acc {op} {} }}", self.wide(&format!("ha{n}.*"), to)),
+            6 => format!("if x <= {seen}.len {{ for v in {seen}[x..] {{ acc {op} {} }} }}", self.wide("v", to)),
+            7 => format!("acc {op} {}", self.wide(&format!("({seen}[x] ?? {number})"), to)),
+            _ => format!("acc {op} {seen}.len as u64 + ({seen}.ptr as u32) as u64"),
+        };
+        format!("{before}{what}")
+    }
+
     /// A constant index of an array of a length.
     fn index(&mut self, len: u32) -> u32 {
         self.rng.below(len as usize) as u32
@@ -376,7 +426,8 @@ impl Gen<'_> {
         let (pi, qi) = (self.index(p.1), self.index(q.1));
         let (pm, qm) = (Self::mask(p.1), Self::mask(q.1));
         let op = *self.rng.pick(&["+=", "^=", "|=", "-="]);
-        let text = match self.rng.below(75) {
+        let text = match self.rng.below(82) {
+            75..=81 if self.held.is_some() => self.through_held(n),
             0 => format!("acc {op} {}", self.wide(&format!("p[{pi}]"), p.0)),
             1 => format!("acc {op} {}", self.wide(&format!("p[x & {pm}]"), p.0)),
             2 => format!("for i in p.len {{ acc {op} {} }}", self.wide("p[i]", p.0)),

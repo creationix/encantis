@@ -52,6 +52,11 @@ pub struct Options {
     /// check for, with the values the program has where it runs (`claims`):
     /// for finding a wrong proof, never what is shipped
     pub test_proofs: bool,
+    /// A slice that lies in memory is loaded whole where only its address
+    /// is used, and a view is computed whole where one part of it is, as
+    /// the TypeScript compiler has them (issue 952): for telling that
+    /// difference from any other, never what is shipped
+    pub whole_slices: bool,
 }
 
 /// Compiles one module that imports no other source.
@@ -77,7 +82,7 @@ pub fn compile(source: &str, options: Options) -> Compiled {
         if options.test_proofs {
             claims::claim(&mut checked.program);
         }
-        match lower::lower(&checked.program, tests, options.test_proofs) {
+        match lower::lower(&checked.program, &lower::Build { tests, proofs: options.test_proofs, whole_slices: options.whole_slices }) {
             Ok(module) => Some(module),
             Err(errors) => {
                 diagnostics.extend(errors);

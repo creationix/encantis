@@ -421,15 +421,29 @@ impl FuncLower<'_> {
         self.expr(e).0
     }
 
-    /// An address moved by elements (`ExprKind::Move`).
     /// Whether a value is of an unsigned integer type.
     fn unsigned(&self, e: &Expr) -> bool {
         self.program.types.int(e.ty()).is_some_and(|(_, signed)| !signed)
     }
 
+    /// The address that an index counts from: a slice's own (`of_slice`),
+    /// with its length not loaded where the slice lies in memory.
     #[inline(never)]
-    pub(super) fn moved(&mut self, base: &Expr, index: &Expr, size: u32, back: bool, picked: bool) -> Instr {
-        let base = self.address(base);
+    pub(super) fn base(&mut self, base: &Expr, of_slice: bool) -> Instr {
+        let (true, ExprKind::At { address, offset, .. }) = (of_slice && self.whole_slices, &base.kind) else {
+            return self.address(base);
+        };
+        let mut accesses = self.accesses(TyId::U32);
+        accesses.extend(self.accesses(TyId::U32).into_iter().map(|length| Access { offset: 4, ..length }));
+        let address = self.address(address);
+        let mut body = self.load_accesses(&accesses, true, false, address, *offset);
+        body.push(Instr::Drop);
+        Instr::Block { label: String::new(), result: vec![ValType::I32], body }
+    }
+
+    /// An address moved by elements (`ExprKind::Move`).
+    #[inline(never)]
+    pub(super) fn moved(&mut self, base: Instr, index: &Expr, size: u32, back: bool, picked: bool) -> Instr {
         let op = if back { Op::I32Sub } else { Op::I32Add };
         // An element a constant picks is so many bytes on, in the 32 bits
         // of an address. What is written is what is emitted: a move by 0

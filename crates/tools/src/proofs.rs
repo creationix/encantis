@@ -111,7 +111,8 @@ fn try_functions(source: &str, index: &LineIndex, proofs: &mut Proofs) -> Result
         if tested {
             claims::claim(&mut program);
         }
-        let mut module = lower::lower(&program, true, tested).map_err(|_| "no module where its functions are exported".to_string())?;
+        let mut module = lower::lower(&program, &lower::Build { tests: true, proofs: tested, whole_slices: false })
+            .map_err(|_| "no module where its functions are exported".to_string())?;
         // (a memory that no declaration wrote is exported by its place)
         if let (Some(memory), None) = (&mut module.memory, &program.memory) {
             memory.export = Some(MEMORY.into());
