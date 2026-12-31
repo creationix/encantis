@@ -69,6 +69,10 @@ pub struct Open {
     pub written: ExprId,
 }
 
+/// What is said of a pair as the value of a `data`: nothing is laid out for
+/// the slice that it is.
+const PAIR_IS_SLICE: &str = "data value must be a literal to lay out: a (ptr, len) pair is a slice already";
+
 /// The cell to declare for a literal that is not written of constants
 /// alone.
 const STORED_CELL: &str = "declare a `data` cell, store the values into it and use its name";
@@ -977,6 +981,21 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether a literal written `mut` is laid out for a place that holds
+    /// an address: any for a pointer, which is a cell of its own, and
+    /// elements or a string for the other addresses. A literal with its type
+    /// written on it is a value of that type, which the place takes or
+    /// refuses: it is read as it is, and nothing lays it out as another.
+    pub(super) fn lays_cell(&self, e: ExprId, want: TyId) -> bool {
+        let (cell, literal) = self.written_cell(e, want);
+        cell && match self.ast.expr(literal).kind {
+            _ if matches!(self.types().held(want), TyKind::Pointer { .. }) => true,
+            ast::ExprKind::Str(_) => true,
+            ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. } => self.types().element(want).is_some(),
+            _ => false,
+        }
+    }
+
     /// The literal below a `mut` written before it.
     fn below_mut(&self, e: ExprId) -> ExprId {
         let inner = self.ungrouped(e);
@@ -1766,15 +1785,12 @@ impl<'a> Checker<'a> {
             return Some(refused);
         }
         let span = ast.expr(e).span;
-        let (cell, literal) = self.written_cell(e, want);
-        let listed = matches!(ast.expr(literal).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. });
-        let elem = self.types().element(want);
-        // (a cell: of anything for a pointer, of elements or of a string
-        // for the other addresses)
-        let string = matches!(ast.expr(literal).kind, ast::ExprKind::Str(_));
-        if cell && (matches!(self.types().held(want), TyKind::Pointer { .. }) || string || (listed && elem.is_some())) {
+        if self.lays_cell(e, want) {
             return Some(self.laid_for(e, want, want, prefix));
         }
+        let (_, literal) = self.written_cell(e, want);
+        let listed = matches!(ast.expr(literal).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. });
+        let elem = self.types().element(want);
         let (true, Some(elem)) = (listed, elem) else { return None };
         // The empty literal, for a slice, is the empty slice: nothing is
         // laid out
@@ -1783,7 +1799,9 @@ impl<'a> Checker<'a> {
                 return Some(self.empty_slice(want, span));
             }
         }
-        if self.laying > 0 {
+        // (a `mut` before it says that it is laid out, also where it has
+        // the type of an address written on it)
+        if self.laying > 0 || (self.in_data && self.covering > 0) {
             return Some(self.laid_for(e, want, want, prefix));
         }
         // What is wrong with it for the place, laid out, is all that is
@@ -3612,11 +3630,14 @@ impl<'a> Checker<'a> {
                 declared = Some(pointer);
             }
         }
-        // One written on the value is given for the one written on the
-        // name, and is the name's where there is none; the elements of a
-        // slice written there are laid out as many as they are
+        // One written on the value is the type of what is laid out, and has
+        // to convert to the one written on the name (reference 3.2). It is
+        // the name's too where there is none, and the elements of a slice
+        // written there are laid out as many as they are
+        let mut laid_for = None;
+        let mut mistaken = None;
         if let (Some((literal, ty)), true) = (self.typed_literal(written), declared != Some(TyId::ERROR)) {
-            let at = ast.expr(written).span.start;
+            let at = super::expr::ungrouped(self.source, ast.expr(written).span);
             let given = self.resolve_type(ty);
             let given = match *self.types().kind(given) {
                 TyKind::Array { .. } => {
@@ -3631,8 +3652,9 @@ impl<'a> Checker<'a> {
                     (Some(declared), _) => {
                         if !self.types().converts(given, declared) {
                             let (from, to) = (self.show(given), self.show(declared));
-                            self.error(at, format!("cannot assign {from} to {to}"));
+                            mistaken = Some((at, format!("cannot assign {from} to {to}")));
                         }
+                        laid_for = Some(given);
                     }
                     (None, Some(there)) if !self.types().is_slice(there) => {
                         let shown = self.show(there);
@@ -3651,7 +3673,7 @@ impl<'a> Checker<'a> {
         // it is, and the array that a slice written on the value has
         let slice = declared.is_some_and(|ty| self.types().is_slice(self.types().there(ty)));
         let named = declared.filter(|_| d.ty.is_some() || !slice);
-        let declared = declared.map(|ty| self.types().there(ty));
+        let declared = laid_for.or(declared).map(|ty| self.types().there(ty));
         let place = d.place.map(|at| (at, self.data_address(at)));
         let literal = self.addressed(written);
         let literal_at = ast.expr(literal).span.start;
@@ -3720,7 +3742,14 @@ impl<'a> Checker<'a> {
             }
             (None, _) => {
                 let value = self.given_by_default(written);
-                self.unranged(value)
+                // (a pair with the type of a slice written on it)
+                let pair = matches!(ast.expr(literal).kind, ast::ExprKind::Tuple(_)) && self.types().is_slice(value.ty());
+                if pair && !value.is_error() {
+                    self.error(span.start, PAIR_IS_SLICE);
+                    Expr::error(span)
+                } else {
+                    self.unranged(value)
+                }
             }
             // A cell of one value: a single-quoted literal is no address
             (Some(declared), Some(TyKind::Pointer { to, .. })) if one.is_some() => match self.codepoint_as_address(written, declared, "") {
@@ -3793,7 +3822,11 @@ impl<'a> Checker<'a> {
         self.laying -= 1;
         self.covering -= mutable as u32;
         self.in_data = was;
-        if value.is_error() {
+        let refused = mistaken.is_some();
+        if let Some((at, mistake)) = mistaken {
+            self.error(at, mistake);
+        }
+        if refused || value.is_error() {
             self.datas[id] = self.data_refused(d, named, mutable, None);
             return;
         }
@@ -3897,7 +3930,7 @@ impl<'a> Checker<'a> {
             _ => 0,
         };
         if slice && fields == 2 {
-            self.error(span.start, "data value must be a literal to lay out: a (ptr, len) pair is a slice already");
+            self.error(span.start, PAIR_IS_SLICE);
             return Expr::error(at);
         }
         let cell = match *self.types().kind(declared) {

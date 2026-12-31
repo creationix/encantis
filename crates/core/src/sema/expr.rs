@@ -462,8 +462,12 @@ impl<'a> Checker<'a> {
                         return self.laid_nowhere(written, text, have, want, mutable, prefix, span);
                     }
                 }
-                if let Some(cell) = self.notes.body.written_mut.get(&span).filter(|_| self.types().takes_pointer(want)) {
-                    return self.laid_for(*cell, want, want, prefix);
+                // (a literal written `mut` that was read with no type given:
+                // one that has an address of its own is that value)
+                if let Some(&cell) = self.notes.body.written_mut.get(&span).filter(|_| self.types().takes_pointer(want)) {
+                    if !self.types().takes_pointer(have) && self.lays_cell(cell, want) {
+                        return self.laid_for(cell, want, want, prefix);
+                    }
                 }
                 value = match self.laid_with(value, want, prefix) {
                     Ok(laid) => return laid,
@@ -2269,7 +2273,11 @@ impl<'a> Checker<'a> {
         if matches!(ast.expr(self.addressed(operand)).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. }) {
             self.notes.body.written_mut.insert(ast.expr(operand).span, id);
         }
-        self.infer(operand)
+        // (also where its type is written on it, a `*mut [2]u8`)
+        self.covering += 1;
+        let value = self.infer(operand);
+        self.covering -= 1;
+        value
     }
 
     #[inline(never)]

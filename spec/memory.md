@@ -9548,6 +9548,82 @@ cannot assign *[2]u8 to []u16
 data is never none: write `*[2]u8`
 ```
 
+The elements are those of the type on the value: each has to be one of it, also where the name's would take more.
+
+```ents
+data a: []u32 = [1, 9]: []u32#4
+data b: []u8 = [1, 2]: *[2]u16
+```
+
+```errors
+cannot assign int(9) to u32#4
+cannot assign *[2]u16 to []u8
+```
+
+A literal with its type written on it is a value of that type also where it says `mut`, and where it is a part of the value: it is not laid out as another type.
+
+```ents
+data a: *mut []u32 = mut [1, 2]: *[2]u8
+data b: *([]mut u8, u8) = (mut [1, 2]: *[2]u8, 3)
+data c: *[2][]u32 = [mut [1, 2]: *[2]u8, [3]]
+data d: *mut *[2]u8 = mut "ab": []u8
+data e: *mut (s: []u32) = mut (s: [1, 2]: *[2]u8)
+global f: []mut u32 = mut [1, 2]: *[2]u8
+```
+
+```errors
+cannot assign *[2]u8 to *mut []u32
+cannot assign *[2]u8 to []mut u8
+cannot assign *[2]u8 to []u32
+cannot assign []u8 to *mut *[2]u8
+cannot assign *[2]u8 to []u32
+cannot assign *[2]u8 to []mut u32
+```
+
+```ents
+data a: *([]mut u8, u8) = (mut [1, 2]: *mut [2]u8, 3)
+data b: *([]mut u8, u8) = (mut [1, 2]: []mut u8, 3)
+test "a cell in a part, with its type written on it" {
+  let (first, second) = (a.0, b.0)
+  assert first.len == 2 && second.len == 2
+  first[0] = 5
+  second[1] = 6
+  assert first[0] == 5 && first[1] == 2 && second[0] == 1 && second[1] == 6
+}
+```
+
+A slice is laid out by nobody: a pair of an address and a length is one already.
+
+```ents
+data a = (&[1:u8, 2], 2): []u8
+data b: []u8 = (&[1:u8, 2], 2): []u8
+```
+
+```errors
+data value must be a literal to lay out: a (ptr, len) pair is a slice already
+data value must be a literal to lay out: a (ptr, len) pair is a slice already
+```
+
+Outside data such a cell is what `data` would declare.
+
+```ents
+func f(s: []mut u32) { }
+func g() { f(mut [1, 2]: *mut [2]u32) }
+```
+
+```errors
+`mut [1, 2]: *mut [2]u32` would be a writable cell, which only `data` declares
+```
+
+```ents
+func f(s: []mut u32) { }
+func g() { f(mut [1, 2]: *[2]u8) }
+```
+
+```errors
+cannot assign *[2]u8 to []mut u32
+```
+
 A type that does not write is the name's all the same where the literal says `mut`: nothing is written through it.
 
 ```ents known-bug=#966
