@@ -2430,7 +2430,7 @@ impl<'a> Checker<'a> {
             }
             (None, _) => {
                 let expr = self.infer(value);
-                let expr = self.declared_as(expr);
+                let expr = self.declared_as(expr, Taken::Any);
                 self.unranged(expr)
             }
         };
@@ -3201,7 +3201,7 @@ impl<'a> Checker<'a> {
                             Some(ty) => self.check_to(*value, ty, ""),
                             None => {
                                 let value = self.infer(*value);
-                                self.declared_as(value)
+                                self.declared_as(value, Taken::Any)
                             }
                         };
                         // (a `let` holds its value, whoever wrote the type,
@@ -3245,7 +3245,7 @@ impl<'a> Checker<'a> {
                         if let Ty::Lit(set) = &value.ty {
                             constant = Some((value.span, set.clone()));
                         }
-                        Some(self.declared_as(value))
+                        Some(self.declared_as(value, Taken::Any))
                     }
                     (Some(_), None) => None,
                     (None, None) => {
@@ -3493,7 +3493,7 @@ impl<'a> Checker<'a> {
                     }
                     _ => {
                         let value = self.infer(*e);
-                        let value = self.defaulted(value, Taken::Nothing);
+                        let value = self.declared_as(value, Taken::Nothing);
                         out.push(Stmt::Expr(value));
                     }
                 }
@@ -3730,7 +3730,7 @@ impl<'a> Checker<'a> {
                 let written = self.expr_writes(*e);
                 let value = self.infer(*e);
                 self.deferred_takes(from, least, deepest);
-                let value = self.defaulted(value, Taken::Nothing);
+                let value = self.declared_as(value, Taken::Nothing);
                 self.deferring = was;
                 let reads = std::mem::replace(&mut self.pending, outer).unwrap_or_default();
                 let traps = self.state.as_ref().is_some_and(|state| state.trapped);

@@ -921,15 +921,15 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The value of a declaration that writes no type: what the name is
-    /// from there on. The elements of an empty literal have no type then,
-    /// also where the value is its address.
-    pub(super) fn declared_as(&mut self, value: Expr) -> Expr {
+    /// The value of a declaration that writes no type, or of a statement:
+    /// what it is from there on. The elements of an empty literal have no
+    /// type then, also where the value is its address.
+    pub(super) fn declared_as(&mut self, value: Expr, taken: Taken) -> Expr {
         if self.gives_empty_cell(&value) {
             self.error(value.span.start, "cannot infer element type of empty array literal");
             return Expr::error(value.span);
         }
-        self.defaulted(value, Taken::Any)
+        self.defaulted(value, taken)
     }
 
     /// The type of a value, for a message. A constant in a set, which gave

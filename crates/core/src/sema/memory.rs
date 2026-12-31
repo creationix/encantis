@@ -3494,7 +3494,7 @@ impl<'a> Checker<'a> {
                 let around = std::mem::replace(&mut self.in_order, true);
                 let value = self.infer(written);
                 self.in_order = around;
-                let value = self.declared_as(value);
+                let value = self.declared_as(value, Taken::Any);
                 self.laid_in_order(&value);
                 self.unranged(value)
             }
