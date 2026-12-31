@@ -3502,6 +3502,41 @@ calling a function value is not supported yet
 argument 1: cannot assign f64 to u32
 ```
 
+It is the same whatever names the type. The released compiler says of a type with a name that it is no function type (#948).
+
+```ents known-bug=#948
+type F = (u32) -> u32
+type Handler = (run: F, n: u32)
+func named(f: F, x: u32) -> u32 => f(x)
+func grouped(f: F, x: u32) -> u32 => (f)(x)
+func element(fs: *[2]F, x: u32) -> u32 => fs[0](x)
+func field(h: Handler, x: u32) -> u32 => h.run(x)
+```
+
+```errors
+calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
+calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
+calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
+calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
+```
+
+No operator takes a value of a function type: it is no number, and nothing compares two of them. The released compiler takes them as numbers (#948). A cast says what number one is.
+
+```ents known-bug=#948
+type F = (u32) -> u32
+func same(f: F, g: F) -> bool => f == g
+func before(f: F, g: F) -> bool => f < g
+func nothing(f: F) -> bool => f == 0
+func next(f: F) -> u32 => f + 1
+```
+
+```errors
+'==' cannot be applied to F and F
+'<' cannot be applied to F and F
+'==' cannot be applied to F and int(0)
+'+' cannot be applied to F and int(1)
+```
+
 ## Types in parentheses
 
 One type without a name in parentheses is that type, wherever it is written: there is no tuple of one element.

@@ -3344,6 +3344,19 @@ func f(xs: []mut i32) { sort(xs, inc) }
 'inc' is (u32) -> u32, but 'sort' needs before: (i32, i32) -> bool
 ```
 
+Parentheses around the function type say nothing, written there or where a name for it is declared. The released compiler refuses it as no function type (#948).
+
+```ents known-bug=#948
+type Step = ((i32) -> i32)
+func dbl(x: i32) -> i32 => x * 2
+func once(comptime f: ((i32) -> i32), x: i32) -> i32 => f(x)
+func twice(comptime f: Step, x: i32) -> i32 => once(f, f(x))
+
+test "given" {
+  assert twice(dbl, 3) == 12
+}
+```
+
 The parameter's type by a name for a function type: a `type`, declared before or after, or an applied generic type.
 
 ```ents
