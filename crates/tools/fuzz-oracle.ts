@@ -26,7 +26,12 @@ const lineCol = (text: string, offset: number) => {
   return { line, col: offset - (before.lastIndexOf('\n') + 1) + 1 }
 }
 
-const first = (e: unknown) => String((e as Error)?.message ?? e).split('\n')[0]
+// What went wrong, in a line. (Of a module that wabt does not take, that line
+// says nothing yet, and what is wrong follows.)
+const first = (e: unknown) => {
+  const [said, next] = String((e as Error)?.message ?? e).split('\n')
+  return said.endsWith('failed:') && next ? `${said} ${next}` : said
+}
 
 // A result as the Rust side writes it: an i64 in decimal, any other number
 // by the bits of the f64 it is, so that -0.0 is not 0 and a NaN is one NaN.

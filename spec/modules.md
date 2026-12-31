@@ -620,6 +620,33 @@ test "of another file" { assert larger(1:u32, 2) == 2 && larger(1.0:f32, 0.5) ==
 
 ## What an import gets wrong
 
+What a function of another file has in its body is known in none that imports it.
+
+```ents
+// bodies.ents
+export func scaled(size: u32, by: u32) -> u32 { let total = size * by  return total }
+export func kept(size: u32) -> u32 => keep(size)
+func keep(comptime T: type, inner: T) -> T { let more = inner  return more }
+```
+
+```ents
+import "./bodies" ("scaled" "kept")
+type Row = [size]u8
+def all = total
+data cells = [by, 1]
+global first = inner
+global last = more
+export func go() -> u32 => scaled(1, 2) + kept(3)
+```
+
+```errors
+unknown identifier 'size'
+unknown identifier 'total'
+unknown identifier 'by'
+unknown identifier 'inner'
+unknown identifier 'more'
+```
+
 ```ents
 // util.ents
 export func add(a: u32, b: u32) -> u32 => a + b

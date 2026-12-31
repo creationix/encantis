@@ -1137,6 +1137,7 @@ impl<'a> Checker<'a> {
         // (what is known of the modules before it stays, and what each
         // module finds of its own begins anew)
         let entry = self.current == 0;
+        self.no_body(Span::new(0, 0));
         self.notes.constants_begin();
         let first_type = self.type_decls.len();
         self.defs_above = self.defs.len();
@@ -1675,10 +1676,7 @@ impl<'a> Checker<'a> {
                     if !with_tests {
                         continue;
                     }
-                    // (nothing of the function checked before it is around it)
-                    self.begin_function(TyId::UNIT, decl.span);
-                    self.scopes.clear();
-                    self.cx = FuncCx::default();
+                    self.no_body(decl.span);
                     self.test_tree(decl, "", &test_funcs, &mut next_test, with_tests);
                 }
                 _ => {}
@@ -2866,6 +2864,16 @@ impl<'a> Checker<'a> {
         self.capturing = None;
         self.frozen = None;
         self.result = result;
+    }
+
+    /// No function is around what is checked next, written at `span`: also
+    /// none that was checked before it, of this module or of another.
+    fn no_body(&mut self, span: Span) {
+        self.begin_function(TyId::UNIT, span);
+        self.scopes.clear();
+        self.cx = FuncCx::default();
+        self.whole = span;
+        self.state = None;
     }
 
     pub(super) fn function(&mut self, id: FuncId, decl: &'a Decl, export: Option<String>, span: Span) -> hir::Func {

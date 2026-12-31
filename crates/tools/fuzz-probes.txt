@@ -10465,7 +10465,7 @@ func g(b: u8) { let v: u32 = b  let x = if true { (true, 8) } else { (true, v, 1
 --- settled-empty-tuple-of-a-call
 func g() {}
 func f(c: bool) { let (a, b) = g() let (d, e) = if c { } }
---- settled-global-under-another-name on purpose: a bug of the TypeScript compiler (#988)
+--- settled-global-under-another-name
 import "./lib" ("the g1" global g1: i8)
 export func f() -> i32 => g1
 //// lib.ents
@@ -10492,3 +10492,13 @@ func f(d: bool) -> ([1]u32, f64) => if d { ([0:u16], 1.0) } else { ([4294967295]
 --- settled-value-of-a-refused-type on purpose: a type with a part that is refused is refused whole
 func a(x: u8) -> *(s: []u8, s: u32) => &([x, 1], 9223372036854775807)
 global g6: (i64, (lo: i8, lo: i32), u64) = (1:i32, (1, 5:i32))
+--- settled-global-under-another-name-in-a-test
+import "./lib" ("the g1" global g1: i64)
+test "t7" { let v24 = g1 }
+//// lib.ents
+export "the g1" global g1: i64 = 1
+--- settled-name-of-a-body
+import "./lib" ("B5" "f15")
+global g9 = k1
+//// lib.ents
+export func f15(k1: i64) -> i64 => k1

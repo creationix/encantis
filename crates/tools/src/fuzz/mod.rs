@@ -279,6 +279,7 @@ fn but_for_tests(source: &str, wasm: &str) -> bool {
     })
 }
 
+const GLOBAL_UNFOUND: &str = "a bug of the TypeScript compiler: a global exported under another name is not found (#988)";
 const VARIANT_LEFT: &str = "a bug of the TypeScript compiler: an enum is left with its tag set where a field of the variant leaves (#925)";
 
 /// Whether a field of a variant that is made leaves: a `return`, a `break`
@@ -961,9 +962,10 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
     if let Some(why) = &ours.build {
         return Verdict::Differ(format!("rust builds no module: {}", plain(why)), format!("rust: {why}\n"));
     }
+    let unfound = |why: &String| why.contains("undefined global variable") && source.contains("export \"");
     if let Some(why) = &theirs.build {
-        if why.contains("undefined global variable") && source.contains("export \"") {
-            return Verdict::Skip("a bug of the TypeScript compiler: a global exported under another name is not found (#988)");
+        if unfound(why) {
+            return Verdict::Skip(GLOBAL_UNFOUND);
         }
         return Verdict::Differ(format!("ts builds no module: {}", plain(why)), format!("ts: {why}\n"));
     }
@@ -1101,6 +1103,9 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
             return Verdict::Differ(kind.into(), format!("rust: ran {:?}, failed {:?}\nts:   ran {:?}, failed {:?}\n", a.0, a.1, b.0, b.1));
         }
         _ => {
+            if ours.test_build.is_none() && theirs.test_build.as_ref().is_some_and(unfound) {
+                return Verdict::Skip(GLOBAL_UNFOUND);
+            }
             if ours.test_build.is_some() || theirs.test_build.is_some() {
                 let said = |t: &Option<String>| t.clone().unwrap_or_else(|| "builds".into());
                 let kind = format!("test build: {} / {}", plain(&said(&ours.test_build)), plain(&said(&theirs.test_build)));
