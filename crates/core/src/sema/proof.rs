@@ -354,7 +354,24 @@ impl<'a> Checker<'a> {
                 return true;
             }
         }
-        self.most_proven(a).is_some_and(|most| most.ordered(self.least_of(b), strict).may())
+        self.most_proven(a).is_some_and(|most| self.for_some(most.ordered(self.least_of(b), strict)))
+    }
+
+    /// Whether something is so for some number, in a proof. Where it is not
+    /// for all, that is noted: what the proof gives is there in some
+    /// instances of a generic alone (`TyKind::Either`).
+    fn for_some(&self, answer: Answer) -> bool {
+        if answer == Answer::Some {
+            self.by_some.set(true);
+        }
+        answer.may()
+    }
+
+    /// Whether a proof holds, and whether it does by such an answer.
+    pub(super) fn proven_by(&mut self, proof: impl FnOnce(&mut Self) -> bool) -> (bool, bool) {
+        self.by_some.set(false);
+        let proven = proof(self);
+        (proven, proven && self.look && self.by_some.get())
     }
 
     /// Whether `a` is known to be at most `b`, or less where `strict`:
@@ -381,7 +398,10 @@ impl<'a> Checker<'a> {
         // (of a value that each instance has otherwise nothing is known. It
         // may be right, but nothing is below itself, or below 0)
         let open = |a: &Side, b: &Side| self.sums.open(&a.sum) || self.sums.open(&b.sum);
-        let may = |a: &Side, b: &Side| a.sum != b.sum && !(strict && self.most(b).is_some_and(|most| most.any().no()));
+        let may = |a: &Side, b: &Side| {
+            self.by_some.set(true);
+            a.sum != b.sum && !(strict && self.most(b).is_some_and(|most| most.any().no()))
+        };
         if open(a, b) {
             return may(a, b);
         }
@@ -412,7 +432,11 @@ impl<'a> Checker<'a> {
             .filter_map(|&(low, pair)| Some(self.number_given(low)?.plus(u64::from(order(pair)?))));
         let most = Count::least_of(self.most_proven(a).into_iter().chain(most));
         let least = least.fold(self.least_of(b), |a, b| a.max(b));
-        most.is_some_and(|most| most.ordered(least, strict).may()) || self.may_be_known(a, b, strict)
+        if most.is_some_and(|most| self.for_some(most.ordered(least, strict))) {
+            return true;
+        }
+        self.by_some.set(true);
+        self.may_be_known(a, b, strict)
     }
 
     /// Whether that is known of what a side is for some number. Of `x - n`
@@ -449,13 +473,13 @@ impl<'a> Checker<'a> {
         }
         if let (None, Some((values, Err(less)))) = (&a.number, a.sum.moved()) {
             let values = self.side_of(values);
-            if Count::from(less).at_most(self.least_said(values.id)).may() && self.at_most_as_is(&values, b, false) {
+            if self.for_some(Count::from(less).at_most(self.least_said(values.id))) && self.at_most_as_is(&values, b, false) {
                 return true;
             }
         }
         if let (None, Some((values, Ok(more)))) = (&b.number, b.sum.moved()) {
             let values = self.side_of(values);
-            let fits = self.most_known(values.id, None).is_some_and(|most| most.plus(more).at_most(u32::MAX).may());
+            let fits = self.most_known(values.id, None).is_some_and(|most| self.for_some(most.plus(more).at_most(u32::MAX)));
             if fits && self.at_most_as_is(a, &values, false) {
                 return true;
             }

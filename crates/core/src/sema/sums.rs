@@ -294,13 +294,13 @@ impl Sums {
     /// The same of what is computed from these sums alone.
     pub fn is_open_of(&mut self, value: Value, sums: &[&Sum]) {
         let mut of: Vec<Value> = Vec::new();
-        for value in sums.iter().flat_map(|sum| sum.values()) {
-            match self.open.get(&value) {
+        for of_sum in sums.iter().flat_map(|sum| sum.values()) {
+            match self.open.get(&of_sum) {
                 Some(None) => return self.is_open(value),
                 Some(Some(own)) => of.extend(own),
                 None => {}
             }
-            of.push(value);
+            of.push(of_sum);
         }
         self.open.insert(value, Some(of));
     }

@@ -66,6 +66,23 @@ fn a_number_that_is_known_is_shown_as_it_is() {
     assert_eq!(said(source), [error]);
 }
 
+/// A length, a bound and the number of a generic type are constants, and
+/// each says of a global or a function named there that it is none. The
+/// TypeScript compiler says that a global is unknown, wherever it is
+/// declared, and of a function another thing for the number of a type.
+#[test]
+fn a_number_of_a_type_is_no_global_and_no_function() {
+    let no_number = "argument 1 of 'Ring' must be a compile-time constant: n is a comptime value parameter";
+    let (no_length, no_bound) = ("array length must be a compile-time constant", "range bound must be a compile-time constant");
+    for four in ["global four: u32 = 4", "func four() -> u32 => 4"] {
+        let source = format!(
+            "func Ring(comptime n: u32) -> type => (items: [n]u8)\n\
+             func f(r: *Ring(four), p: *[four]u8, i: u32#four) {{}}\n{four}\n"
+        );
+        assert_eq!(said(&source), [no_number, no_length, no_bound]);
+    }
+}
+
 /// A type of a function or of a type made a parameter of it changes nothing,
 /// and is refused only where some type of the parameter's class is wrong.
 /// (`spec --made-generic` tries every program of the repository.)
@@ -108,6 +125,17 @@ fn what_some_number_proves_is_left_to_the_instances() {
     let errors = said(&program(1, 2, 1, 2));
     let of = |error: &String| error.rsplit(", in ").next().unwrap_or_default().to_string();
     assert_eq!(errors.iter().map(of).collect::<Vec<_>>(), ["apart(n = 1)", "times(n = 2)", "picked(n = 1)", "rows(n = 2)"]);
+}
+
+/// A value written where a number says may be in the place that is read, so
+/// nothing is known there for some number, and what is computed from it may
+/// be right. The TypeScript compiler refuses this where it is declared.
+#[test]
+fn what_is_computed_from_a_place_that_may_be_written_may_be_right() {
+    let source = "func f(comptime n: u32, x: u32, y: u32, s: []u8) -> u8 {\n\
+        let v: [2]u32 = [x, y]\nif x >= s.len { return 0 }\nv[n] = 1000\nreturn s[v[0] * n]\n}\n\
+        func g(s: []u8) -> u8 => f(1, 2, 3, s)\n";
+    assert!(compile(source, Options::default()).module.is_some());
 }
 
 /// A function that is given numbers is refused where it is declared only

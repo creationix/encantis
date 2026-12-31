@@ -106,6 +106,8 @@ pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
     // (what is told once the whole module is checked)
     let mut cells = std::mem::take(&mut checker.cells_outside);
     cells.sort_by_key(|(at, _)| *at);
+    // (one of a generic is said of its declaration, and of no instance)
+    cells.dedup_by_key(|(at, _)| *at);
     for (at, message) in std::mem::take(&mut checker.late_errors).into_iter().chain(cells) {
         checker.error(at, message);
     }
@@ -498,17 +500,18 @@ pub(super) struct Checker<'a> {
     /// While the types of a signature are resolved: the signature. A
     /// length there reads none of its parameters.
     pub signature: Option<&'a ast::FuncSig>,
+    /// And where the name of its function is
+    pub signing: u32,
     /// The generic types of the module, and what they are applied to
     pub type_funcs: Vec<super::applied::TypeFunc<'a>>,
     pub applied: super::applied::Applied<'a>,
     /// The names that two types, or a type and a variant, were declared
     /// with: which one a use means is not known
     pub contested_types: HashSet<String>,
-    /// While the length of an array type is looked at: where it is
-    /// written. A division by zero there is said of the length.
-    pub length_at: Option<u32>,
-    /// While a length is looked at: it asked for the size of a type that
-    /// is still being resolved, which is said of it
+    /// While a number is read that has to be a constant
+    pub number_at: Option<super::numbers::NumberAt>,
+    /// While a number of a type is read: it asked for the size of a type
+    /// that is still being resolved, which is said of it
     pub sizeless: bool,
     /// A parameter of the signature was named where it has no value, and
     /// nothing is said of it yet: the length that names it says it
@@ -834,6 +837,10 @@ pub(super) struct Checker<'a> {
     /// Where those are that are proven, and where one is tested all the
     /// same (`Options::tested`)
     pub untested: Vec<u32>,
+    /// A proof asked what is so for some numbers of a generic (`for_some`)
+    pub by_some: std::cell::Cell<bool>,
+    /// The index that was proven by such, for the `&` before it
+    pub proven_for_some: Option<Span>,
     pub left_tested: Vec<u32>,
     /// The turns among the data that are taken, each with which took it:
     /// one that has another turn since is not laid out in this one
@@ -881,12 +888,13 @@ impl<'a> Checker<'a> {
             by_name: HashMap::new(),
             results_in_order: false,
             signature: None,
-            length_at: None,
+            number_at: None,
             type_funcs: Vec::new(),
             applied: Default::default(),
             contested_types: HashSet::new(),
             sizeless: false,
             unsaid: false,
+            signing: 0,
             declaring: false,
             taking: super::expr::Taken::Nothing,
             bind_at: None,
@@ -970,6 +978,8 @@ impl<'a> Checker<'a> {
             writing: Vec::new(),
             testing: Vec::new(),
             untested: Vec::new(),
+            by_some: Default::default(),
+            proven_for_some: None,
             left_tested: Vec::new(),
             turns: Vec::new(),
             meeting: None,
@@ -1450,6 +1460,7 @@ impl<'a> Checker<'a> {
             let said = self.diagnostics.len();
             self.applied.unsigned.insert(*id, (f, true));
             self.function_name(f);
+            self.signing = f.name.as_ref().map_or(0, |name| name.span.start);
             self.signature = Some(&f.sig);
             self.signature_names(f);
             let (params, result) = self.signature_types(&f.sig);
@@ -3572,7 +3583,9 @@ impl<'a> Checker<'a> {
                         if self.diagnostics.len() > said {
                             let seen = self.seen_type(written);
                             let why = self.always_there(*target, written, seen, ty);
-                            self.diagnostics[said].message.push_str(&why);
+                            let refused = &mut self.diagnostics[said];
+                            refused.hint = Some(refused.message.len());
+                            refused.message.push_str(&why);
                         }
                         if let (Place::Local(local), false) = (place.root, part) {
                             // (asked before the variable is written:

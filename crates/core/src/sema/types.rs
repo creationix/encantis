@@ -112,6 +112,11 @@ pub enum TyKind {
     /// other does. It fits wherever it is used, as what is refused does,
     /// but nothing is wrong with it: what is made of it is not known either.
     Unsure,
+    /// An address or a slice there that a proof gave which the numbers of the
+    /// generic decide: `&s[n]` after `s.len > 4`. It is one where they prove
+    /// it, and an optional one where they do not. So it is taken for either:
+    /// it is what it is of, and a place that has it takes a none too.
+    Either(TyId),
     Bool,
     /// `bound` is the N of `u32#N`: the values are 0 to N - 1.
     Int {
@@ -539,7 +544,7 @@ impl Types {
     fn tables(&mut self, id: TyId, kind: &TyKind, facts: &Facts) {
         if facts.size.is_none() {
             let size = match kind {
-                TyKind::Named { of, .. } | TyKind::Made { of, .. } => self.size(*of),
+                TyKind::Named { of, .. } | TyKind::Made { of, .. } | TyKind::Either(of) => self.size(*of),
                 TyKind::Array { len, elem } => self.size(*elem).times(len),
                 TyKind::Param { name, class, .. } => {
                     let number = matches!(class, Some(Class::Int | Class::Float));
@@ -684,6 +689,11 @@ impl Types {
                 let facts = self.facts[of.0 as usize];
                 let plain = if facts.plain == *of { id } else { self.intern(TyKind::Unlaid(facts.plain)) };
                 Facts { plain, unranged: id, unbranded: id, unlaid: true, ..facts }
+            }
+            TyKind::Either(of) => {
+                let facts = self.facts[of.0 as usize];
+                let unbranded = if facts.brand.is_some() { facts.unbranded } else { id };
+                Facts { unranged: id, unbranded, ..facts }
             }
             TyKind::Made { of, with } => {
                 let facts = self.facts[of.0 as usize];
@@ -888,6 +898,7 @@ impl Types {
         loop {
             match self.written(ty) {
                 TyKind::Named { of, brand: Brand::No, .. } => ty = *of,
+                TyKind::Either(of) => ty = *of,
                 TyKind::Made { of, with } => return Some((with, *of)),
                 TyKind::Rec { .. } => ty = *self.closed.get(&ty)?,
                 _ => return None,
@@ -1063,7 +1074,28 @@ impl Types {
     /// What a value of the type is where it is there: of an optional the
     /// pointer or slice, and of any other type the type.
     pub fn there(&self, ty: TyId) -> TyId {
-        self.present(ty).unwrap_or(ty)
+        match self.written(ty) {
+            TyKind::Either(of) => *of,
+            _ => self.present(ty).unwrap_or(ty),
+        }
+    }
+
+    /// An address or a slice that is there for some numbers of a generic,
+    /// and an optional one for others (`TyKind::Either`).
+    pub fn either(&mut self, of: TyId) -> TyId {
+        if self.present(of).is_some() || self.is_either(of) {
+            return of;
+        }
+        self.intern(TyKind::Either(of))
+    }
+
+    pub fn is_either(&self, ty: TyId) -> bool {
+        matches!(self.written(ty), TyKind::Either(_))
+    }
+
+    /// Whether a `none` is a value of the type.
+    pub fn has_none(&self, ty: TyId) -> bool {
+        self.present(ty).is_some() || self.is_either(ty)
     }
 
     /// `?T` of a pointer or a slice, a name for one taken off: with a
@@ -1173,8 +1205,8 @@ impl Types {
             let one = matches!(asked, Asked::Same | Asked::Exact);
             return (there.is_some() || !one) && ask(asked, there.unwrap_or(from), to);
         }
-        if there.is_some() {
-            return false;
+        if let Some(there) = there {
+            return asked == Asked::Widens && self.is_either(to) && ask(asked, there, to);
         }
         // The functions a type is made with tell it from one made with
         // others, and from nothing else (reference 8.5)
@@ -1895,6 +1927,29 @@ impl Types {
         self.facts[ty.0 as usize].registers
     }
 
+    /// The fewest wasm values that a value of the type is held in, whatever
+    /// the numbers and the types are that a generic's own declaration does
+    /// not know, and whether it may be more. A type parameter with no class
+    /// may be a type of none, `()` or a `[0]u8`.
+    pub fn fewest(&self, ty: TyId) -> (u64, bool) {
+        let sum = |a: (u64, bool), b: (u64, bool)| (a.0.saturating_add(b.0), a.1 || b.1);
+        match self.kind(ty) {
+            TyKind::Param { class: None, .. } => (0, true),
+            TyKind::Param { .. } => (1, true),
+            TyKind::Array { len, elem } => {
+                let (each, more) = self.fewest(*elem);
+                (each.saturating_mul(len.least()), more || len.known().is_none())
+            }
+            TyKind::Tuple(fields) => fields.iter().map(|field| self.fewest(field.ty)).fold((0, false), sum),
+            TyKind::Enum(variants) => {
+                let payloads = variants.iter().filter_map(|variant| variant.payload).map(|payload| self.fewest(payload));
+                sum((1, false), payloads.fold((0, false), |a, b| (a.0.max(b.0), a.1 || b.1)))
+            }
+            TyKind::Optional(of) => self.fewest(*of),
+            _ => (self.count(ty), false),
+        }
+    }
+
     /// Its bytes in memory (reference 10.4).
     pub fn size(&self, ty: TyId) -> Count {
         self.facts[ty.0 as usize].size.map_or_else(|| self.sizes[&ty].clone(), Count::from)
@@ -2349,7 +2404,7 @@ impl Types {
                 }
                 TyKind::Lit(set) => out.push_str(&set.show()),
                 TyKind::Param { name, .. } => out.push_str(name),
-                TyKind::Unlaid(of) => todo.push(Piece::Type(*of, depth)),
+                TyKind::Unlaid(of) | TyKind::Either(of) => todo.push(Piece::Type(*of, depth)),
                 TyKind::Named { name, of, brand } => {
                     // (neither has a name of its own that what is in it may
                     // be known by)
@@ -2474,7 +2529,7 @@ impl Types {
                     }
                 }
                 TyKind::Pointer { to, .. } | TyKind::Many { to, .. } => todo.push(*to),
-                TyKind::Slice { of, .. } | TyKind::Optional(of) | TyKind::Made { of, .. } => todo.push(*of),
+                TyKind::Slice { of, .. } | TyKind::Optional(of) | TyKind::Made { of, .. } | TyKind::Either(of) => todo.push(*of),
                 TyKind::Array { elem, .. } | TyKind::Terminated { elem } => todo.push(*elem),
                 TyKind::Tuple(fields) => todo.extend(fields.iter().rev().map(|field| field.ty)),
                 TyKind::Func { params, results } => todo.extend(params.iter().chain(results).rev().map(|part| part.ty)),
@@ -2548,7 +2603,7 @@ impl Types {
                     out.push_str(&with.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", "))
                 }
                 TyKind::Made { of, .. } => todo.push(Piece::Type(*of)),
-                TyKind::Unlaid(of) => todo.push(Piece::Type(*of)),
+                TyKind::Unlaid(of) | TyKind::Either(of) => todo.push(Piece::Type(*of)),
                 TyKind::Pointer { mutable, to } => {
                     out.push_str(if *mutable { "*mut " } else { "*" });
                     todo.push(Piece::Type(*to));

@@ -212,7 +212,7 @@ impl<'a> Checker<'a> {
             }
             // (a float that an f32 rounds to zero is a zero for some T)
             let narrowest = if class == Some(Class::Float) { TyId::F32 } else { ty };
-            if on_left && matches!(op, BinOp::Div | BinOp::Rem) && self.zero_divisor(text, other, Some(narrowest)) {
+            if on_left && matches!(op, BinOp::Div | BinOp::Rem) && self.zero_divisor(text, None, other, Some(narrowest)) {
                 return refused;
             }
             let (mut a, mut b) = (a, b);
@@ -329,7 +329,7 @@ impl<'a> Checker<'a> {
         let value = self.coerce(value, ty, "");
         let narrowest = if class == Some(Class::Float) { TyId::F32 } else { ty };
         let divides = matches!(op, BinOp::Div | BinOp::Rem);
-        if value.is_error() || (divides && self.zero_divisor(op.text(), &written, Some(narrowest))) {
+        if value.is_error() || (divides && self.zero_divisor(op.text(), None, &written, Some(narrowest))) {
             return Expr::error(span);
         }
         self.param_computed(op, target, value, is(ty), span)

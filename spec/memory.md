@@ -11311,6 +11311,42 @@ func f(c: bool, d: bool, u: u8, n: u32) -> u32 {
 test "in branches" { assert f(true, true, 5, 70000) == 300 && f(true, false, 5, 70000) == 5 && f(false, true, 5, 70000) == 70000 }
 ```
 
+So where an address is no member of a set in its place, beside a row that is there, in a comparison, and in what a generic is given:
+
+```ents known-bug=#980
+func f() -> i64 {
+  let v = [[&300, &(7:i8)], [&1, &(9:i64)]]
+  return v[0][0].* + v[0][1].* * 1000 + v[1][1].* * 1000000
+}
+test "a number by itself" { assert f() == 9007300 }
+```
+
+```ents known-bug=#980
+func f(q: *[2]*i64) -> i64 {
+  let v = [&[&5000000000, &(7:i8)], q]
+  return v[0][0].* + v[0][1].* + v[1][1].*
+}
+data t: *[2]*i64 = [&1, &20]
+test "beside one that is there" { assert f(t) == 5000000027 }
+```
+
+```ents known-bug=#980
+func f(q: *[2]*i64) -> bool => q == &[&5000000000, &(7:i8)]
+data t: *[2]*i64 = [&1, &20]
+test "compared" { assert !f(t) }
+```
+
+```ents known-bug=#980
+func sum(comptime T: int, p: *[2]*T, x: T) -> T => p[0].* + p[1].* + x
+func f(x: i64) -> i64 => sum(&[&5000000000, &(7:i8)], x)
+test "given to a generic" { assert f(1) == 5000000008 }
+```
+
+```ents known-bug=#980
+func f() -> i64 => (&[[&5000000000, &(7:i8)], [&1, &(9:i64)]])[0][0].*
+test "one that is taken" { assert f() == 5000000000 }
+```
+
 As tuples, and where a type is written, no such number was held to its row:
 
 ```ents

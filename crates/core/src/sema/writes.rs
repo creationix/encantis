@@ -1386,7 +1386,7 @@ impl<'a> Checker<'a> {
             | ExprKind::Bool(_)
             | ExprKind::None
             | ExprKind::Unit => true,
-            ExprKind::Ident(name) => self.scoped(&name.text).is_none() && self.given_number(&name.text).is_some(),
+            ExprKind::Ident(name) => self.names_number(&name.text),
             ExprKind::Annotation { expr, .. } => self.written_out(*expr, depth),
             ExprKind::Unary { op: UnOp::Neg, operand } => self.written_out(*operand, depth),
             ExprKind::Tuple(args) => args.iter().all(|arg| arg.value.is_some_and(|value| self.written_out(value, depth))),

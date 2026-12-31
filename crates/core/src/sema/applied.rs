@@ -516,6 +516,43 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether a written type says what a comptime parameter is where it is
+    /// laid over another: a type parameter is a type in it, and a number
+    /// parameter a length that is its name alone (reference 8.7), also in
+    /// the body of a generic type that is given it by its name alone. The
+    /// value of `n + 0` is that of `n`, but it is no name.
+    pub(super) fn type_decides(&self, ty: ast::TypeId, name: &str) -> bool {
+        self.decides_in(ty, name, &mut HashSet::new())
+    }
+
+    /// `met`: the parameters of generic types that were looked for before, as
+    /// a type may name itself.
+    fn decides_in(&self, ty: ast::TypeId, name: &str, met: &mut HashSet<(usize, usize)>) -> bool {
+        let ast = self.ast;
+        let alone = |e: ExprId| matches!(&ast.expr(self.ungrouped(e)).kind, ast::ExprKind::Ident(of) if of.text == name);
+        match &ast.ty(ty).kind {
+            TypeKind::Prim { .. } => false,
+            TypeKind::Named(of) => of.text == name,
+            TypeKind::Array { len, of, .. } => matches!(len, ast::ArrayLen::Expr(len) if alone(*len)) || self.decides_in(*of, name, met),
+            TypeKind::Apply { name: of, args } => {
+                let Some(id) = self.type_func_of(&of.text) else { return false };
+                let f = self.type_funcs[id].f;
+                args.iter().zip(&f.params).enumerate().any(|(i, (arg, param))| {
+                    let given = match arg {
+                        TypeArg::Type(ty) => self.decides_in(*ty, name, met),
+                        TypeArg::Value(e) => alone(*e),
+                    };
+                    let (ParamKind::Type { name: own, .. } | ParamKind::Value { name: Some(own), .. }) = &param.kind else { return false };
+                    given && met.insert((id, i)) && self.decides_in(f.body, &own.text, met)
+                })
+            }
+            TypeKind::Optional(of) | TypeKind::Slice { of, .. } => self.decides_in(*of, name, met),
+            TypeKind::Pointer { to, .. } | TypeKind::ManyPointer { to, .. } => self.decides_in(*to, name, met),
+            TypeKind::Composite(fields) => fields.iter().any(|field| self.decides_in(field.ty, name, met)),
+            TypeKind::Func { param, result } => self.decides_in(*param, name, met) || self.decides_in(*result, name, met),
+        }
+    }
+
     /// Whether a written type names something, and whether a length, a bound
     /// or an argument does.
     pub(super) fn type_names(&self, ty: ast::TypeId, name: &str) -> bool {
@@ -746,6 +783,8 @@ impl<'a> Checker<'a> {
     pub(super) fn applied_type(&mut self, name: &'a ast::Name, args: &[Written], span: Span) -> TyId {
         let ty = self.type_applied(name, args, span);
         self.say_declared();
+        // (one that is refused said why where it was made first)
+        self.refused_there(ty);
         ty
     }
 
@@ -879,7 +918,13 @@ impl<'a> Checker<'a> {
                 (TypeParam::Func(_), _) => format!("must be the name of a function: {name} is a comptime function parameter"),
                 (TypeParam::Number(ty), Written::Value(e)) => {
                     let place = format!("argument {} of '{callee}'", i + 1);
-                    let of = ForNumber { callee, param: name, place: &format!("argument {}", i + 1), prefix: &format!("{place}: ") };
+                    let of = ForNumber {
+                        callee,
+                        param: name,
+                        place: &format!("argument {}", i + 1),
+                        prefix: &format!("{place}: "),
+                        of_type: true,
+                    };
                     let named = self.params_named(id, &given);
                     let number = self.number_written(of, e, |checker| checker.number_type(callee, ty, named, at));
                     wrong |= number.is_none();
@@ -1134,21 +1179,6 @@ impl<'a> Checker<'a> {
         self.applied.attempt.as_ref().map_or(self.needs, |attempt| attempt.need.of(self.needs))
     }
 
-    /// Whether what is checked is the body of a generic type, for what one
-    /// application of it is given.
-    pub(super) fn making_application(&self) -> bool {
-        self.applied.attempt.is_some()
-    }
-
-    /// Whether the application being made is of a generic type that takes
-    /// types.
-    pub(super) fn application_takes_types(&self) -> bool {
-        self.applied.attempt.as_ref().is_some_and(|attempt| {
-            let of = &self.type_funcs[self.applied.all[attempt.app].of];
-            of.params.iter().any(|param| matches!(param, TypeParam::Type(_)))
-        })
-    }
-
     /// What stands in for an application inside itself.
     fn application_itself(&mut self, app: usize) -> TyId {
         let rec = self.program.types.rec(&self.applied.all[app].shown, app as u32 + 1);
@@ -1209,10 +1239,10 @@ impl<'a> Checker<'a> {
     pub(super) fn in_module<T>(&mut self, signature: Option<&'a ast::FuncSig>, check: impl FnOnce(&mut Self) -> T) -> T {
         use std::mem::{replace, take};
         let around = (take(&mut self.scopes), take(&mut self.outer), take(&mut self.cx), replace(&mut self.signature, signature));
-        let place = (replace(&mut self.constant, false), self.length_at.take(), replace(&mut self.needs, Need::Whole));
+        let place = (replace(&mut self.constant, false), self.number_at.take(), replace(&mut self.needs, Need::Whole));
         self.scopes.push(Default::default());
         let found = check(self);
-        (self.constant, self.length_at, self.needs) = place;
+        (self.constant, self.number_at, self.needs) = place;
         (self.scopes, self.outer, self.cx, self.signature) = around;
         found
     }
@@ -1377,7 +1407,7 @@ impl<'a> Checker<'a> {
         uses.extend(self.asked_for(instance).into_iter().take(SHOWN_USES - uses.len()));
         for diagnostic in &mut self.diagnostics[from..] {
             if diagnostic.severity == Severity::Error && !diagnostic.whole {
-                diagnostic.message.push_str(&format!(", in {}", of.shown));
+                diagnostic.of(&of.shown);
                 diagnostic.required_from.clone_from(&uses);
                 diagnostic.whole = true;
             }

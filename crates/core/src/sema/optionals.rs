@@ -176,7 +176,7 @@ impl<'a> Checker<'a> {
         if want == TyId::NONE {
             return self.none_alone(at, span);
         }
-        if self.types().present(want).is_some() {
+        if self.types().has_none(want) {
             return Expr { kind: ExprKind::None, ty: Ty::Is(want), span };
         }
         // (a place of a refused type has said what is wrong with it)
@@ -197,7 +197,7 @@ impl<'a> Checker<'a> {
         let ExprKind::If { branches, otherwise, .. } = &mut value.kind else {
             return self.none_to(ungrouped(self.source, span), span, want, prefix);
         };
-        if self.program.types.present(want).is_none() {
+        if !self.program.types.has_none(want) {
             return self.nones_alone(&value);
         }
         for block in branches.iter_mut().map(|(_, block)| block).chain(otherwise.iter_mut()) {

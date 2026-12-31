@@ -35,11 +35,30 @@ use crate::syntax::ast::{self, ExprId, PatternElem, PatternKind, TypeKind};
 /// does a block (reference 2.12).
 pub const MAX_REGISTERS: u64 = 1000;
 
+/// So many registers, or at least so many.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Registers {
+    pub n: u64,
+    more: bool,
+}
+
+impl Registers {
+    pub fn add(&mut self, other: Registers) {
+        (self.n, self.more) = (self.n.saturating_add(other.n), self.more || other.more);
+    }
+}
+
+impl std::fmt::Display for Registers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}{}", if self.more { "at least " } else { "" }, self.n)
+    }
+}
+
 /// What is said of more of them than that.
-fn taken_over(n: u64) -> String {
+fn taken_over(n: &str) -> String {
     format!("the parameters are {n} registers, more than the {MAX_REGISTERS} a wasm function takes — pass a large value by pointer")
 }
-pub(super) fn given_over(n: u64) -> String {
+pub(super) fn given_over(n: &str) -> String {
     format!("the results are {n} registers, more than the {MAX_REGISTERS} a wasm function gives back — give a large value back through a pointer")
 }
 
@@ -561,7 +580,7 @@ impl<'a> Checker<'a> {
                 TypeState::Busy(..) => {
                     // (in a length it is its size that is asked, which
                     // the length says)
-                    if self.length_at.is_some() {
+                    if self.of_type() {
                         self.sizeless = true;
                     } else {
                         self.contains_itself(id);
@@ -591,8 +610,8 @@ impl<'a> Checker<'a> {
 
     /// The message for a type's name that nothing declares.
     pub(super) fn unknown_type(&self, name: &str) -> String {
-        // (a length of a declaration is read before anything has a name to offer)
-        let similar = self.similar_type(name).filter(|_| !(self.declaring && self.length_at.is_some()));
+        // (a number of a declaration's type is read before a type has a name to offer)
+        let similar = self.similar_type(name).filter(|_| !(self.declaring && self.of_type()));
         let hint = similar.map_or(String::new(), |similar| format!(" — did you mean '{similar}'?"));
         format!("unknown type '{name}'{hint}")
     }
@@ -683,6 +702,34 @@ impl<'a> Checker<'a> {
         self.program.types.table(of, index)
     }
 
+    /// Reads a number of a type: a length, a bound, what a generic type is
+    /// given. A type sees what is declared below it as well as above, also
+    /// where a constant writes it: a global's type, a `sizeof`. (A def
+    /// there is its number; a global or a function is no constant)
+    pub(super) fn number_of_type(&mut self, at: u32, what: &str, read: impl FnOnce(&mut Self) -> Expr) -> Expr {
+        let within = self.of_type();
+        let around = self.number_at.replace(super::numbers::NumberAt { at, what: what.into(), of_type: true });
+        let below = std::mem::replace(&mut self.below_seen, true);
+        let value = read(self);
+        self.below_seen = below;
+        self.number_at = around;
+        // A type that a number of its own asks for the size of has none:
+        // said once, of the number that was looked at first
+        if self.sizeless {
+            if !within {
+                self.sizeless = false;
+                self.error(at, NO_SIZE);
+            }
+            return Expr::error(value.span);
+        }
+        value
+    }
+
+    /// Whether a number of a type is being read.
+    pub(super) fn of_type(&self) -> bool {
+        self.number_at.as_ref().is_some_and(|number| number.of_type)
+    }
+
     /// `[N]T`: the length is a constant.
     pub fn array_type(&mut self, len: &ast::ArrayLen, mutable: bool, of: ast::TypeId, span: Span) -> TyId {
         let ast::ArrayLen::Expr(len) = len else {
@@ -703,29 +750,13 @@ impl<'a> Checker<'a> {
             return self.table_type(name, mutable, of, span);
         }
         let elem = self.type_part(of);
-        let around = self.length_at.replace(at);
-        // (a type sees what is declared below it as well as above, also
-        // where a constant writes it: a global's type, a `sizeof`. A def
-        // there is its number; a global or a function is no constant)
-        let below = std::mem::replace(&mut self.below_seen, true);
-        let value = self.infer(written);
-        self.below_seen = below;
-        self.length_at = around;
-        // A type whose own length asks for its size has none: said once,
-        // of the length that was looked at first
-        if self.sizeless {
-            if around.is_none() {
-                self.sizeless = false;
-                self.error(at, NO_SIZE);
-            }
-            return TyId::ERROR;
-        }
+        let value = self.number_of_type(at, "array length", |checker| checker.infer(written));
         // (a constant of a brand is no number)
         if !value.is_error() && self.brand_number("array length", &value, at) {
             return TyId::ERROR;
         }
         let len = match Self::number_of(&value) {
-            _ if value.is_error() || value.refused() => {
+            _ if value.is_error() || value.refused() || self.holds_refused(value.span) => {
                 // (what is wrong in it is said already, but for a
                 // parameter it names)
                 if std::mem::take(&mut self.unsaid) {
@@ -780,24 +811,25 @@ impl<'a> Checker<'a> {
         };
         // (a number is said of the type, and what is computed where it is
         // written)
-        let (value, at, named) = match bound {
-            ast::Bound::Number(n) => (self.infer(*n), span.start, None),
-            ast::Bound::Name(named) => (self.name(named), named.span.start, Some(named)),
-            ast::Bound::Expr(e) => {
-                let named = match &self.ast.expr(*e).kind {
-                    ast::ExprKind::Ident(named) => Some(named),
-                    _ => None,
-                };
-                (self.infer(*e), self.ast.expr(*e).span.start, named)
-            }
+        let (at, named) = match bound {
+            ast::Bound::Number(_) => (span.start, None),
+            ast::Bound::Name(named) => (named.span.start, Some(named)),
+            ast::Bound::Expr(e) => match &self.ast.expr(*e).kind {
+                ast::ExprKind::Ident(named) => (named.span.start, Some(named)),
+                _ => (self.ast.expr(*e).span.start, None),
+            },
         };
+        let value = self.number_of_type(at, "range bound", |checker| match bound {
+            ast::Bound::Number(e) | ast::Bound::Expr(e) => checker.infer(*e),
+            ast::Bound::Name(named) => checker.name(named),
+        });
         // (a brand is no number: reference 2.13)
         if !value.is_error() && self.brand_number("range bound", &value, at) {
             return TyId::ERROR;
         }
         let hint = |checker: &mut Self| named.map_or(String::new(), |named| checker.parameter_named_hint(named));
         let bound = match Self::number_of(&value) {
-            _ if value.is_error() => {
+            _ if value.is_error() || value.refused() || self.holds_refused(value.span) => {
                 if std::mem::take(&mut self.unsaid) {
                     let hint = hint(self);
                     self.error(at, format!("range bound must be a compile-time constant{hint}"));
@@ -939,19 +971,27 @@ impl<'a> Checker<'a> {
     /// Whether what a function takes, or what it gives back, is no more
     /// than 1000 registers, by the type of each part and where it is
     /// written: said at the one that goes over.
-    pub(super) fn registers_within(&mut self, parts: &[(TyId, u32)], message: impl Fn(u64) -> String) -> bool {
-        let mut total = 0u64;
+    pub(super) fn registers_within(&mut self, parts: &[(TyId, u32)], message: impl Fn(&str) -> String) -> bool {
+        let mut total = Registers::default();
         let mut over = None;
         for &(ty, at) in parts {
-            total = total.saturating_add(self.types().count(ty));
-            if total > MAX_REGISTERS {
+            total.add(self.registers_of(ty));
+            if total.n > MAX_REGISTERS {
                 over.get_or_insert(at);
             }
         }
         if let Some(at) = over {
-            self.error(at, message(total));
+            self.error(at, message(&total.to_string()));
         }
         over.is_none()
+    }
+
+    /// The registers a value of a type is held in: the fewest that they may
+    /// be in the check of a generic's declaration, which refuses what no
+    /// instance can have (reference 8.7).
+    pub(super) fn registers_of(&self, ty: TyId) -> Registers {
+        let (n, more) = if self.look { self.types().fewest(ty) } else { (self.types().count(ty), false) };
+        Registers { n, more }
     }
 
     /// `(A, b: B) -> R`: the type of a function. What it takes and gives is
@@ -1553,7 +1593,7 @@ impl<'a> Checker<'a> {
         // (a type that is being resolved has no size yet: in a length that
         // is said of the length)
         if self.types().open(ty) {
-            if self.length_at.is_some() {
+            if self.of_type() {
                 self.sizeless = true;
                 self.heard.1 += 1;
             } else {
@@ -3252,6 +3292,13 @@ impl<'a> Checker<'a> {
         // (there is one `()`, whatever brand it is of)
         if members.iter().all(|&(ty, _)| types.is_unit(ty)) {
             return Ok(TyId::UNIT);
+        }
+        // (what is an address for some numbers of a generic, and an optional
+        // one for others, is so beside another)
+        if let Some(&(either, _)) = members.iter().find(|&&(ty, _)| types.is_either(ty)) {
+            if members.iter().all(|&(ty, _)| types.same(ty, either)) {
+                return Ok(either);
+            }
         }
         // Rows whose lengths are one for some numbers alone are addresses
         // there and slices elsewhere, and neither accepts all that the other

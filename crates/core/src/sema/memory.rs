@@ -74,15 +74,20 @@ pub struct Open {
 const STORED_CELL: &str = "declare a `data` cell, store the values into it and use its name";
 
 /// A written type as a message shows it: a space after `mut`, a comma and
-/// a colon, and nowhere else.
+/// a colon, and around the operators of a length, and nowhere else.
 fn type_text(source: &str) -> String {
     let mut written = String::new();
+    // (a `*` or a `-` is an operator but where a type or a number begins)
+    let begins = |written: &str| written.is_empty() || written.ends_with(['(', '[', ',', ':']);
+    let mut computes = false;
     for word in source.split_whitespace() {
         let after = written.ends_with(',') || written.ends_with(':') || written.ends_with("mut") || written.ends_with("->");
-        if after || word.starts_with("->") {
+        let operator = matches!(word, "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>" | "as" | "to") && !begins(&written);
+        if after || operator || computes || word.starts_with("->") {
             written.push(' ');
         }
         written.push_str(word);
+        computes = operator;
     }
     written
 }
@@ -536,7 +541,14 @@ impl<'a> Checker<'a> {
         }
         let place = self.written_place(operand);
         match value.kind {
-            ExprKind::At { .. } if place => return self.address_of(value, span),
+            ExprKind::At { .. } if place => {
+                let either = self.proven_for_some.take() == Some(ast.expr(self.ungrouped(operand)).span);
+                let mut address = self.address_of(value, span);
+                if let (true, Ty::Is(ty)) = (either, &address.ty) {
+                    address.ty = is(self.program.types.either(*ty));
+                }
+                return address;
+            }
             ExprKind::Element { loads: false, .. } => return Expr { span, ..value },
             _ => {}
         }
@@ -1247,12 +1259,12 @@ impl<'a> Checker<'a> {
     /// The bytes of a string written among elements of one byte: there it
     /// is as many elements as it has bytes (reference 2.5).
     fn spread(&self, element: ExprId, elem: TyId) -> Option<&'a [u8]> {
-        let one = matches!(self.types().kind(elem), TyKind::Bool) || self.types().int(elem).is_some_and(|(bits, _)| bits == 8);
-        if one {
-            self.string_bytes(element)
-        } else {
-            None
-        }
+        self.string_bytes(element).filter(|_| self.one_byte(elem))
+    }
+
+    /// Whether the bytes of a string are elements of a type.
+    fn one_byte(&self, elem: TyId) -> bool {
+        matches!(self.types().kind(elem), TyKind::Bool) || self.types().int(elem).is_some_and(|(bits, _)| bits == 8)
     }
 
     /// The bytes of a string literal, seen through parentheses and a type
@@ -1378,8 +1390,8 @@ impl<'a> Checker<'a> {
 
     /// A string written among elements of a type: as many of them as it has
     /// bytes, where one is a byte. A string is bytes, and no elements of
-    /// another number type, which is said here. None among what is no
-    /// number: there it is one element, a row, an address or a slice.
+    /// another number type and no structs, which is said here. None where it
+    /// is one element: a row, an address or a slice.
     fn string_among(&mut self, bytes: &[u8], elem: TyId, span: Span) -> Option<Vec<Expr>> {
         let prefix = self.string_prefix.clone();
         let shown = self.show(elem);
@@ -1393,9 +1405,16 @@ impl<'a> Checker<'a> {
                 self.error(span.start, format!("byte {i} value 0x{:x} exceeds {shown} range", bytes[i]));
                 return Some(vec![Expr::error(span); bytes.len()]);
             }
-            TyKind::Int { .. } => format!(
-                "cannot use a string literal among {shown} elements — a string is bytes ([]u8); write the {shown} elements as an array literal ([1, 2, 3])"
-            ),
+            TyKind::Tuple(_) if self.types().no_bytes(elem).is_some() => {
+                let part = self.types().no_bytes(elem).unwrap_or(elem);
+                super::expr::string_as_other_text(&self.show(part))
+            }
+            TyKind::Int { .. } | TyKind::Tuple(_) | TyKind::Func { .. } => {
+                let example = if self.types().is_number(elem) { " ([1, 2, 3])" } else { "" };
+                format!(
+                    "cannot use a string literal among {shown} elements — a string is bytes ([]u8); write the {shown} elements as an array literal{example}"
+                )
+            }
             _ if self.types().is_float(elem) => super::expr::string_as_other_text(&shown),
             _ => return None,
         };
@@ -1635,7 +1654,8 @@ impl<'a> Checker<'a> {
     /// The `data` that declares the cell a literal is written as, where the
     /// literal is written of constants alone.
     pub fn declared_cell(&mut self, literal: ExprId, text: &str, want: Option<TyId>) -> Option<String> {
-        if !self.constant_literal(literal) {
+        // (a `data` is in no generic: it knows no type of one)
+        if !self.constant_literal(literal) || want.is_some_and(|want| self.mentions(want, None)) {
             return None;
         }
         // (what it is by itself as the value of a `data`, looked at with
@@ -2270,13 +2290,13 @@ impl<'a> Checker<'a> {
         let mut literal = open.value.clone();
         let to = match (elements, self.types().kind(open_ty)) {
             (None, _) => {
-                literal = self.strings_spread(literal, to);
+                literal = self.strings_spread_in(literal, to, prefix);
                 to
             }
             (Some(of), TyKind::Array { .. }) => {
                 // (an array of as many as are written)
                 let any = self.program.types.array(1u32, of);
-                literal = self.strings_spread(literal, any);
+                literal = self.strings_spread_in(literal, any, prefix);
                 let TyKind::Array { len, .. } = self.types().kind(literal.ty()) else { return Err(value) };
                 let len = len.clone();
                 self.program.types.array(len, of)
@@ -2461,6 +2481,32 @@ impl<'a> Checker<'a> {
         }
         let cell = self.inner_cell(laid, false, span);
         Ok(if cell.is_error() { cell } else { self.coerce(cell, want, prefix) })
+    }
+
+    /// `strings_spread`, where a string among the elements is refused as what
+    /// the literal is given to is: `argument 1: `.
+    fn strings_spread_in(&mut self, literal: Expr, to: TyId, prefix: &str) -> Expr {
+        if prefix.is_empty() {
+            return self.strings_spread(literal, to);
+        }
+        let around = std::mem::replace(&mut self.string_prefix, prefix.to_string());
+        let literal = self.strings_spread(literal, to);
+        self.string_prefix = around;
+        literal
+    }
+
+    /// How many elements of a type an array literal is laid out as: a string
+    /// among bytes is as many as it has bytes. None for any other value.
+    pub(super) fn laid_count(&self, literal: &Expr, elem: TyId) -> Option<Count> {
+        let count = |part: &Expr| match self.written_string(part) {
+            Some(bytes) if self.one_byte(elem) => bytes.len() as u32,
+            _ => 1,
+        };
+        match &literal.kind {
+            ExprKind::Tuple { parts, literal: Some(_), .. } => Some(parts.iter().map(count).sum::<u32>().into()),
+            ExprKind::Repeat(part, n, _) => Some(n.times(count(part))),
+            _ => None,
+        }
     }
 
     /// An array literal that was read with no type given, laid out as `to`:
@@ -4299,7 +4345,12 @@ impl<'a> Checker<'a> {
             }
         }
         let of_len = if slice { of_len } else { len.clone().map(|len| self.side_of_len(len)) };
-        let proven = many || self.range_proven(of_start.as_ref(), of_end.as_ref(), of_len.as_ref());
+        let (proven, for_some) =
+            self.proven_by(|checker| many || checker.range_proven(of_start.as_ref(), of_end.as_ref(), of_len.as_ref()));
+        // (two constants that do not fit an array are an error, and no none)
+        let written = len.as_ref().is_some_and(|len| {
+            number(self, &start, Some(zero.clone())).is_some() && number(self, &end, Some(len.clone().into())).is_some()
+        });
         let tested = if self.tested == Some(span) {
             // (an assignment writes it, or copies it: `sema/bulk.rs`)
             let bounds = (number(self, &start, Some(zero)), number(self, &end, len.clone().map(Const::from)));
@@ -4325,7 +4376,11 @@ impl<'a> Checker<'a> {
         let of_brand = slice.then(|| self.types().brand(ty)).flatten();
         let of_brand = of_brand.filter(|&brand| self.types().table_of(brand).is_none() || (from.is_none() && to.is_none()));
         let slice = of_brand.unwrap_or_else(|| self.program.types.slice(mutable, elem));
-        let ty = if tested { self.program.types.optional(slice) } else { slice };
+        let ty = match tested {
+            true => self.program.types.optional(slice),
+            false if for_some && !written => self.program.types.either(slice),
+            false => slice,
+        };
         Expr {
             kind: ExprKind::Range { of: Box::new(value), start: start.map(Box::new), end: end.map(Box::new), len, size, tested },
             ty: is(ty),
@@ -4442,7 +4497,7 @@ impl<'a> Checker<'a> {
             Ty::Lit(_) => None,
         };
         // (where a constant is asked for, that says what is wrong)
-        if self.length_at.is_some() || self.global_value.is_some() {
+        if self.of_type() || self.global_value.is_some() {
             return;
         }
         let too_wide = len.is_some() && ranged.is_some();
@@ -4553,7 +4608,9 @@ impl<'a> Checker<'a> {
                 // range: data that is a slice has its length where the
                 // program is compiled, and of any other slice a comparison
                 // with its length says so
-                if len.as_ref().is_some_and(|len| self.index_proven(&index, len)) && self.without_test(asked, index.span.start) {
+                let (proven, for_some) = self.proven_by(|checker| len.as_ref().is_some_and(|len| checker.index_proven(&index, len)));
+                self.proven_for_some = for_some.then_some(span);
+                if proven && self.without_test(asked, index.span.start) {
                     let size = self.types().laid(of) as u32;
                     let (address, within) = match (Self::data_len(&value), value.kind) {
                         (Some(len), ExprKind::Tuple { mut parts, .. }) => (parts.swap_remove(0), Within::Length(len)),
@@ -4593,7 +4650,9 @@ impl<'a> Checker<'a> {
         let of = if in_place { self.address_of(value, span) } else { value };
         if let Some(len) = &len {
             let side = self.side_of_len(len.clone());
-            let proven = self.index_proven(&index, &side);
+            let (proven, for_some) = self.proven_by(|checker| checker.index_proven(&index, &side));
+            // (a constant that is not below it is an error, and no none)
+            self.proven_for_some = (for_some && number.is_none()).then_some(span);
             if !(proven && self.without_test(asked, index.span.start)) {
                 return Ok(Indexed::Unproven { of: Box::new(of), index: Box::new(index), len: Some(len.clone()), of_len: None, elem });
             }
@@ -5175,7 +5234,8 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether `&` before an expression lays it out: a literal, a number
-    /// that operators make of numbers written out, or a type that is called.
+    /// that operators make of numbers written out, a comptime number
+    /// parameter, or a type that is called.
     fn literal_form(&self, operand: ExprId) -> bool {
         let e = self.addressed(operand);
         match &self.ast.expr(e).kind {
@@ -5190,6 +5250,7 @@ impl<'a> Checker<'a> {
             | ast::ExprKind::Repeat { .. } => true,
             ast::ExprKind::Call { callee, .. } => self.makes_a_struct(*callee),
             ast::ExprKind::Ident(_) if self.standing(e) != e => self.literal_form(self.standing(e)),
+            ast::ExprKind::Ident(name) if self.names_number(&name.text) => true,
             _ => self.literal_number(e),
         }
     }

@@ -809,21 +809,23 @@ impl<'a> Checker<'a> {
         // Its wasm function takes its parameters and the registers of what
         // it captures, and gives back its results and those of what it writes
         {
-            let types = self.types();
-            let count = |of: &mut dyn Iterator<Item = TyId>| of.filter(|&ty| !ty.is_error()).map(|ty| types.count(ty)).sum::<u64>();
-            let own = count(&mut params.iter().copied());
-            let results = count(&mut std::iter::once(result));
-            let taken = own + count(&mut captures.iter().map(|c| self.locals[c.outer.0 as usize].ty));
-            let given = results + count(&mut captures.iter().filter(|c| c.written).map(|c| self.locals[c.outer.0 as usize].ty));
+            let count = |mut all: super::values::Registers, of: &mut dyn Iterator<Item = TyId>| {
+                of.filter(|ty| !ty.is_error()).for_each(|ty| all.add(self.registers_of(ty)));
+                all
+            };
+            let own = count(Default::default(), &mut params.iter().copied());
+            let results = count(Default::default(), &mut std::iter::once(result));
+            let taken = count(own, &mut captures.iter().map(|c| self.locals[c.outer.0 as usize].ty));
+            let given = count(results, &mut captures.iter().filter(|c| c.written).map(|c| self.locals[c.outer.0 as usize].ty));
             let most = super::values::MAX_REGISTERS;
             let mut said = Vec::new();
-            if own <= most && taken > most {
+            if own.n <= most && taken.n > most {
                 said.push(format!(
                     "the parameters are {taken} registers with the variables '{}' captures, more than the {most} a wasm function takes — pass a large value by pointer",
                     name.text
                 ));
             }
-            if results <= most && given > most {
+            if results.n <= most && given.n > most {
                 said.push(format!(
                     "the results are {given} registers with the variables '{}' writes, more than the {most} a wasm function gives back — give a large value back through a pointer",
                     name.text
