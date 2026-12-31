@@ -352,6 +352,23 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The value of a `data` whose type is refused. That type would say
+    /// what each element is, a row of any length or a cell of its own, so
+    /// they don't have to agree: each says what is wrong in it.
+    fn elements_alone(&mut self, e: ExprId) {
+        let ast = self.ast;
+        match &ast.expr(self.ungrouped(e)).kind {
+            ast::ExprKind::Array(elements) => elements.iter().for_each(|&element| self.elements_alone(element)),
+            ast::ExprKind::Tuple(args) => args.iter().filter_map(|arg| arg.value).for_each(|value| self.elements_alone(value)),
+            ast::ExprKind::Repeat { value, count } => {
+                self.elements_alone(*value);
+                self.repeat_count(*count);
+            }
+            ast::ExprKind::Unary { op: UnOp::Ref | UnOp::Mut, operand } if self.literal_form(*operand) => self.elements_alone(*operand),
+            _ => drop(self.infer(e)),
+        }
+    }
+
     /// A literal by itself, laid out as a type: where its elements have a
     /// type, and one that is no element there, that is said of all of them.
     /// What is wrong with an element is said before a count that is not the
@@ -363,14 +380,11 @@ impl<'a> Checker<'a> {
             Ty::Lit(_) => return self.coerce(value, to, prefix),
         };
         if let (&TyKind::Array { elem: from, .. }, &TyKind::Array { elem, .. }) = (types.kind(from), types.kind(to)) {
-            // (an element that is itself the address of such a literal is
-            // laid out as the element is)
-            let mut parts = Vec::new();
-            self.element_sites(Some(&value), &mut parts);
-            let open = types.takes_pointer(from) && parts.into_iter().flatten().any(|part| self.gives_string(part));
-            if !open && !types.literal(from) && !self.is_compound(from) && !types.converts(from, elem) {
+            // (numbers alone: of any other elements each says so itself)
+            if types.is_number(from) && types.is_number(elem) && !types.literal(from) && !types.converts(from, elem) {
                 let (from, to) = (self.show(from), self.show(elem));
-                self.error(value.span.start, format!("{prefix}cannot assign {from} to {to}"));
+                let at = if let ExprKind::Repeat(element, ..) = &value.kind { element.span } else { value.span };
+                self.error(at.start, format!("{prefix}cannot assign {from} to {to}"));
                 return Expr::error(value.span);
             }
         }
@@ -2078,20 +2092,6 @@ impl<'a> Checker<'a> {
         matches!(value.ty, Ty::Is(ty) if self.types().is_unlaid(ty))
     }
 
-    /// Whether a value is, or may be, a string, or holds one.
-    fn gives_string(&self, value: &Expr) -> bool {
-        match &value.kind {
-            ExprKind::Data(id) => self.strings.contains_key(id),
-            ExprKind::If { branches, otherwise, .. } => {
-                let mut blocks = branches.iter().map(|(_, block)| block).chain(otherwise);
-                blocks.any(|block| block.value.as_deref().is_some_and(|value| self.gives_string(value)))
-            }
-            ExprKind::Tuple { parts, .. } => parts.iter().any(|part| self.gives_string(part)),
-            ExprKind::Repeat(value, ..) | ExprKind::Part { of: value, .. } | ExprKind::Convert(_, value) => self.gives_string(value),
-            _ => false,
-        }
-    }
-
     /// The literals a value is the address of, as each is read with no type
     /// given: one written after `&`, the one of each branch of an `if`, or
     /// of each element that an index into a literal may pick. None where it
@@ -3703,7 +3703,7 @@ impl<'a> Checker<'a> {
         let listed = matches!(ast.expr(literal).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. });
         let written_string = matches!(ast.expr(literal).kind, ast::ExprKind::Str(_));
         if declared == Some(TyId::ERROR) {
-            self.infer(written);
+            self.elements_alone(written);
             self.datas[id] = DataState::Refused;
             return;
         }

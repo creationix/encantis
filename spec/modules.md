@@ -109,6 +109,25 @@ test "one clock" {
 }
 ```
 
+A global is exported under any name, and is one variable under each:
+
+```ents
+// dial.ents
+export "the level" global level: (at: u32, top: u32) = (2, 9)
+export func raise() { level.at += 1 }
+```
+
+```ents known-bug=#988
+import "./dial" ("the level" global shown: (at: u32, top: u32) "raise")
+test "one variable" {
+  raise()
+  assert shown.at == 3 && shown.top == 9
+  shown.at = 7
+  raise()
+  assert shown.at == 8
+}
+```
+
 What a file imports is not what it exports:
 
 ```ents
@@ -365,6 +384,23 @@ func g() -> u64 { return 1 + small }
 ```errors
 cannot assign int(-2) to u64
 cannot assign int(-2) to u64
+```
+
+It is written out as one of the file is, to the same wasm:
+
+```ents
+// sizes.ents
+export def wide = sizeof(i64) * 1
+```
+
+```ents known-bug=#990
+import "./sizes" ("wide")
+export func fits(n: u32) -> bool => n == wide
+```
+
+```ents same-wasm
+def wide = sizeof(i64) * 1
+export func fits(n: u32) -> bool => n == wide
 ```
 
 A name that is imported is the module's, and nothing else has it:

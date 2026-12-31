@@ -1028,8 +1028,12 @@ impl<'a> Checker<'a> {
         self.parts_of(span, types);
         if refused {
             // A part that is refused is one mistake: each other part is
-            // still held to the field it is for
-            self.parts_alone(parts, met);
+            // still held to the field it is for, and the names that are
+            // written to those of the struct
+            match layout.filter(|_| given && !positional) {
+                Some(layout) => self.names_alone(args, parts, layout, span),
+                None => self.parts_alone(parts, met),
+            }
             return Expr::error(span);
         }
         let ty = self.program.types.tuple(Fields::packed(fields));
@@ -1091,16 +1095,27 @@ impl<'a> Checker<'a> {
     /// others says what is wrong in it for the type it is to meet.
     fn parts_alone(&mut self, parts: Vec<Expr>, met: Vec<Option<TyId>>) {
         for (part, ty) in parts.into_iter().zip(met) {
-            // (a part that is an address or a slice was given its place's
-            // type where it was written, and said there what is wrong)
-            if ty.is_some_and(|ty| self.types().takes_pointer(ty)) {
-                continue;
-            }
             if let (false, Some(ty)) = (part.is_error(), ty) {
                 let prefix = self.given_as.clone();
                 self.coerce_part(part, ty, &prefix);
             }
         }
+    }
+
+    /// The same of a literal with names among its parts, for a struct: also
+    /// how many there are, and that each is for a field, is said whatever
+    /// the refused part is, as of a constructor.
+    fn names_alone(&mut self, args: &'a [ast::Arg], parts: Vec<Expr>, want: TyId, span: Span) {
+        let given = args
+            .iter()
+            .zip(parts)
+            .map(|(arg, part)| {
+                let name = arg.name.as_ref().map(|name| name.text.clone());
+                Given { name, at: arg.span.start, value: GivenValue::Part(Box::new(part)) }
+            })
+            .collect();
+        let (shown, prefix) = (self.show(want), self.given_as.clone());
+        self.give_fields(given, span.start, want, &shown, &prefix, span);
     }
 
     /// `[a, b, c]`: its elements agree on a type.
@@ -1752,7 +1767,7 @@ impl<'a> Checker<'a> {
     pub fn index(&mut self, value: Expr, index: ExprId, span: Span) -> Expr {
         let value = self.decided(value);
         if value.is_error() {
-            self.infer(index);
+            self.index_alone(index);
             return Expr::error(span);
         }
         let value = match value.ty {
@@ -3292,8 +3307,8 @@ impl<'a> Checker<'a> {
         let nothing = alone.is_none();
         let alone = self.diagnostics.split_off(said);
         // (as they were read: also the literals that they are addresses of)
-        for (member, written) in members.iter_mut().zip(written) {
-            **member = written;
+        for (member, written) in members.iter_mut().zip(&written) {
+            **member = written.clone();
         }
         self.open_literals.extend(literals.into_iter().map(|open| (open.id, open)));
         let agreed = self.agree_under(members, set, layout);
@@ -3302,13 +3317,31 @@ impl<'a> Checker<'a> {
             Some(_) => self.met_layout |= nothing,
             None if !nothing => {}
             None => {
-                if !nones {
+                let apart = if set == Set::Elements { self.elements_refused(written, layout) } else { Vec::new() };
+                if !nones || !apart.is_empty() {
                     self.diagnostics.truncate(said);
                 }
-                self.diagnostics.extend(alone);
+                self.diagnostics.extend(if apart.is_empty() { alone } else { apart });
             }
         }
         agreed
+    }
+
+    /// What is wrong with each element of a literal for the address it is
+    /// laid out for, where they agree on nothing. Numbers are told that
+    /// they don't agree, so there is nothing of those.
+    fn elements_refused(&mut self, elements: Vec<Expr>, want: Option<TyId>) -> Vec<crate::diag::Diagnostic> {
+        let types = self.types();
+        let number = |element: &Expr| match element.ty {
+            Ty::Is(ty) => types.is_number(ty),
+            Ty::Lit(_) => true,
+        };
+        let (Some(want), true) = (want, self.laid_in.is_some() && !elements.iter().all(number)) else { return Vec::new() };
+        let said = self.diagnostics.len();
+        for element in elements {
+            self.coerce(element, want, "");
+        }
+        self.diagnostics.split_off(said)
     }
 
     /// The layout of an array written out whose elements are given one: how
@@ -3772,7 +3805,7 @@ impl<'a> Checker<'a> {
                 }
                 // (the index is something by itself, whatever is indexed)
                 let Some((target, ty)) = self.target_or_type(*of) else {
-                    self.infer(*index);
+                    self.index_alone(*index);
                     return None;
                 };
                 // (what has elements in memory has no type here yet)

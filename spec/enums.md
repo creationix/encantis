@@ -6685,6 +6685,26 @@ test "first" {
 
 ## Payloads that hold addresses
 
+A slice that only a pattern's variable holds is one that the program has, so it has a memory (7.3):
+
+```ents known-bug=#989
+enum Shape { Dot, Path([]u32) }
+func points(s: Shape) -> u32 => if let Path(ps) = s { ps.len } else { 1 }
+```
+
+```wat same-wasm
+(module
+  (memory 1)
+  (func $points (param $s_tag i32) (param $s_0 i32) (param $s_1 i32) (result i32)
+    (local $ps_ptr i32) (local $ps_len i32)
+    (if (result i32) (local.get $s_tag)
+      (then
+        (local.set $ps_ptr (local.get $s_0))
+        (local.set $ps_len (local.get $s_1))
+        (local.get $ps_len))
+      (else (i32.const 1)))))
+```
+
 A pointer, a slice and an optional in a payload are each their registers.
 
 ```ents

@@ -243,9 +243,6 @@ pub fn split(source: &str, rng: &mut Rng) -> Option<Split> {
                 // (a type is exported by its own name)
                 let by = match &parts[i].inner.kind {
                     DeclKind::Type(_) => None,
-                    // (one with a space makes a module of the TypeScript
-                    // compiler that no engine reads)
-                    DeclKind::Global { .. } => rng.chance(50).then(|| format!("the_{name}")),
                     _ => rng.chance(50).then(|| format!("the {name}")),
                 };
                 written = Some(format!("\"{}\" {text}", by.as_deref().unwrap_or(&name)));

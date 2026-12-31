@@ -785,6 +785,7 @@ spec/brands.md 3059aad2c959be0b
 spec/brands.md 313a13b0d88f854c
 spec/brands.md 31a77604e37883b4
 spec/brands.md 33f55875f6dacc28
+spec/brands.md 353789f729c2e80b
 spec/brands.md 35606445d33ded99
 spec/brands.md 366edbb988c4eaa7
 spec/brands.md 3675e3d970b3acb5
@@ -1510,6 +1511,7 @@ spec/enums.md b8da6b978b0b58f7
 spec/enums.md b902ca396d2ed936
 spec/enums.md b96168f9680d3f5c
 spec/enums.md b97edf58dfd183a1
+spec/enums.md b9a4cee078f6735b
 spec/enums.md b9e3f40599233785
 spec/enums.md b9fd86c2f2c9bca8
 spec/enums.md ba711518e99e67d5
@@ -1904,6 +1906,7 @@ spec/memory.md 228ce12773b8f32b
 spec/memory.md 2296fc7bfaa76cac
 spec/memory.md 22af70ffcd45a743
 spec/memory.md 231d2a622ecd6530
+spec/memory.md 2339629e3dfd1026
 spec/memory.md 239777c487e33562
 spec/memory.md 23cb1becd6b937bc
 spec/memory.md 23ee099c24f06315
@@ -2219,6 +2222,7 @@ spec/memory.md 617b52dfcbc7b1a8
 spec/memory.md 618ab0addb131843
 spec/memory.md 619b78535dfbc372
 spec/memory.md 61d1c490157d8f06
+spec/memory.md 6238b8f32402a47c
 spec/memory.md 627125253895b554
 spec/memory.md 6298d1e769bc6da1
 spec/memory.md 632d3b806379b2c7
@@ -2697,6 +2701,7 @@ spec/memory.md ccc864ada3f69597
 spec/memory.md ccc88b7b072bc644
 spec/memory.md cd3dcc614e6cd63d
 spec/memory.md cd4cc3a88e72df77
+spec/memory.md cd8d7a482734d667
 spec/memory.md cdc515bf03b0d3a6
 spec/memory.md ce1c21d3ec3ea6bf
 spec/memory.md ce5f2c773fe15094
@@ -2970,10 +2975,13 @@ spec/modules.md 69eff218cfefef80
 spec/modules.md 7457b321defeecc3
 spec/modules.md 7969f45699e8fa41
 spec/modules.md 7a5b430ea63bd37b
+spec/modules.md 8071af91a1b9b8bf
 spec/modules.md 8433e141083fd502
 spec/modules.md 944c856577b988d7
 spec/modules.md 964d6f6158ff4646
+spec/modules.md 9c01cda2091b4311
 spec/modules.md a10079d710c45fc4
+spec/modules.md ab194c21a9074038
 spec/modules.md ae4da830e5173d35
 spec/modules.md aed1a4ab82f8c877
 spec/modules.md b5a803790f997722
@@ -2988,6 +2996,7 @@ spec/modules.md d1821099141e6412
 spec/modules.md d4974d6dd6dfdab1
 spec/modules.md d673e497248e907e
 spec/modules.md db2e3d5fb7f023af
+spec/modules.md e589070bd93e7248
 spec/modules.md f734778d1fce654a
 spec/modules.md fb09ea97f74d5aa0
 spec/optionals.md 06a8172618d708cc
@@ -4533,6 +4542,7 @@ spec/values.md 137fa84b063a789f
 spec/values.md 13e2f54dad2b688f
 spec/values.md 13f79284e67bfb27
 spec/values.md 1429cf32e3ea77f3
+spec/values.md 145fcc671c048f6d
 spec/values.md 14702bf2a3dfce94
 spec/values.md 14c39b7e4bee5bd0
 spec/values.md 14e58cc95535d0c6
@@ -5564,6 +5574,7 @@ spec/values.md e3c52091f83bd9bb
 spec/values.md e4695e5a17dd1690
 spec/values.md e477b71b97b9378a
 spec/values.md e4d981952adc89d7
+spec/values.md e4efa5e6e7910c74
 spec/values.md e4f20a70810e15ac
 spec/values.md e506759d7a2d4385
 spec/values.md e517425e60f5eaeb

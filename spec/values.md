@@ -15096,3 +15096,63 @@ func h() -> [40]u32 { return [1; 40] }
 func z() -> [0]u32 { return [1; 0] }
 func f(x: u32) -> u32 => ((50.0:f64 - 9.0:f64) to u32) / z().len
 ```
+
+## A mistake beside one
+
+A literal one of whose parts is refused is held to its struct all the same, as a constructor is: how many parts it has, the name of each, and what each is given.
+
+```ents
+type P = (keep: u32, b: u32)
+type Q = (at: *u8, all: []u8, b: u32)
+func a(q: *mut P) { q.* = (a: 1, b: nope) }
+func b() -> P => (keep: nope)
+func c() -> P => (keep: nope, keep: 1)
+func d() -> P => (keep: true, c: nope)
+func e() -> (P, u32) => ((a: 1, b: nope), true)
+func f(p: *u16) -> Q => (p, &[300], nope)
+func g(p: P) {}
+func h() { g((a: 1, b: nope)) }
+func i() -> P => P(a: 1, b: nope)
+```
+
+```errors
+unknown identifier 'nope'
+field 'a' not found in P, whose fields are keep and b
+unknown identifier 'nope'
+P expects 2 fields, got 1: no value for b
+unknown identifier 'nope'
+P: field 'keep' is given twice
+unknown identifier 'nope'
+cannot assign bool to u32
+field 'c' not found in P, whose fields are keep and b
+unknown identifier 'nope'
+field 'a' not found in P, whose fields are keep and b
+cannot assign bool to u32
+unknown identifier 'nope'
+cannot assign *u16 to *u8
+cannot assign int(300) to u8
+unknown identifier 'nope'
+argument 1: field 'a' not found in P, whose fields are keep and b
+field 'a' not found in P, whose fields are keep and b
+unknown identifier 'nope'
+```
+
+What is no index is none of anything, so it is said also where what is indexed is unknown:
+
+```ents
+func a(n: bool) -> u32 => nope[n]
+func b(n: f32) { nope[n] = 1 }
+func c(n: bool) { nope[n] += 1 }
+func d(n: bool) -> u32 => nope[1..n].len
+```
+
+```errors
+unknown identifier 'nope'
+an index must be an integer of at most 32 bits, not bool
+unknown identifier 'nope'
+an index must be an integer of at most 32 bits, not f32
+unknown identifier 'nope'
+an index must be an integer of at most 32 bits, not bool
+unknown identifier 'nope'
+a range bound must be an integer of at most 32 bits, not bool
+```

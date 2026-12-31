@@ -789,6 +789,57 @@ fn type_refused_whole(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)]
     in_a_type && theirs.len() > ours.len() && ours.iter().all(|e| rest.any(|t| t == e))
 }
 
+/// A message with the ranges of its types left out: `u32#256` is `u32`.
+fn without_ranges(message: &str) -> String {
+    let mut parts = message.split('#');
+    let mut out = parts.next().unwrap_or("").to_string();
+    for part in parts {
+        out.push_str(part.trim_start_matches(|c: char| c.is_ascii_digit()));
+    }
+    out
+}
+
+/// Whether the errors differ only by a few that are settled each, and
+/// which: what the TypeScript compiler alone refuses, and what the two say
+/// in other words at one place.
+fn settled(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)], source: &str) -> Option<&'static str> {
+    let mut why = None;
+    let alone = |message: &str| {
+        let brand = |name: &str| source.contains(&format!("type {name} = brand "));
+        let to = message.strip_prefix("cannot assign ").and_then(|rest| rest.split_once(" to "));
+        if to.is_some_and(|(from, to)| brand(from) && to.contains('#') && !to.contains(' ')) {
+            return Some("a bug of the TypeScript compiler: a constant beside a constant of a brand is refused (#929)");
+        }
+        let later = message.starts_with("cannot make ") && message.ends_with(" optional: only a pointer or a slice has a none");
+        later.then_some("a bug of the TypeScript compiler: a type does not see what one declared after it is (#921)")
+    };
+    let mut rest = Vec::new();
+    for error in theirs {
+        match alone(&error.0).filter(|_| !ours.contains(error)) {
+            Some(bug) => why = Some(bug),
+            None => rest.push(error),
+        }
+    }
+    if rest.len() != ours.len() {
+        return None;
+    }
+    for (own, their) in ours.iter().zip(rest) {
+        if own == their {
+            continue;
+        }
+        why = Some(if (own.1, own.2) != (their.1, their.2) {
+            return None;
+        } else if without_ranges(&own.0) == their.0 {
+            "on purpose: a message shows the range that is known here alone"
+        } else if own.0.starts_with("tuple has 0 fields, ") && their.0 == "cannot destructure non-tuple type: ()" {
+            "on purpose: () is the empty tuple, whatever gives it"
+        } else {
+            return None;
+        });
+    }
+    why
+}
+
 pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
     if let Some(crash) = &ours.crash {
         return Verdict::Differ(format!("rust crash: {}", plain(crash)), format!("rust: {crash}\n"));
@@ -869,6 +920,9 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if type_refused_whole(&ours.errors, &theirs.errors, source) {
             return Verdict::Skip("on purpose: a type with a part that is refused is refused whole");
         }
+        if let Some(why) = settled(&ours.errors, &theirs.errors, source) {
+            return Verdict::Skip(why);
+        }
         let detail = format!("rust:\n{}ts:\n{}", listed(&ours.errors), listed(&theirs.errors));
         // The first error that is another one, or at another place
         let at = ours.errors.iter().zip(&theirs.errors).position(|(a, b)| a != b).unwrap_or(ours.errors.len().min(theirs.errors.len()));
@@ -889,6 +943,9 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         return Verdict::Differ(format!("rust builds no module: {}", plain(why)), format!("rust: {why}\n"));
     }
     if let Some(why) = &theirs.build {
+        if why.contains("undefined global variable") && source.contains("export \"") {
+            return Verdict::Skip("a bug of the TypeScript compiler: a global exported under another name is not found (#988)");
+        }
         return Verdict::Differ(format!("ts builds no module: {}", plain(why)), format!("ts: {why}\n"));
     }
     if ours.wasm != theirs.wasm {

@@ -9910,7 +9910,7 @@ func f37() -> u32 { let v = &[nothing()]  return v.len }
 func f38() -> u32 { let v = &nothing()  return 1 }
 func f39() -> u32 { let v = [nothing(); 2]  return v.len }
 func f40() -> u32 { let v = &(nothing(), nothing())  return 1 }
---- leaves-as-a-tuple on purpose: `()` is the tuple of no fields, also as the value of what always leaves
+--- leaves-as-a-tuple
 type P = (a: u32, b: u64)
 func f4(x: u32) -> u32 { let v: [2]P = [(if x == 0 { return 1 } else { return 0 }), (1, 2)]  return v[0].a }
 func f33(x: u32) -> u32 { let (a, b) = (if x == 0 { return 1 } else { return 0 })  return a }
@@ -10449,3 +10449,46 @@ func f() -> u32 => one()
 export func one() -> u32 => 1
 
 func h( -> bool => 3
+--- settled-constant-beside-a-brand
+type B5 = brand u16
+func f20(c: bool) -> B5 => if c { 9 } else { (2:u8) as B5 }
+--- settled-optional-of-a-later-type
+import "./lib" ("Ht" type Ht = (up: ?Tt)
+  "Tt")
+func f(h: Ht) -> bool => true
+//// lib.ents
+export type Ht = (up: ?Tt)
+export type Tt = [*]u16
+--- settled-range-in-a-message
+func f(b: u8) -> bool { let v: u32 = b  return v }
+func g(b: u8) { let v: u32 = b  let x = if true { (true, 8) } else { (true, v, 1) } }
+--- settled-empty-tuple-of-a-call
+func g() {}
+func f(c: bool) { let (a, b) = g() let (d, e) = if c { } }
+--- settled-global-under-another-name on purpose: a bug of the TypeScript compiler (#988)
+import "./lib" ("the g1" global g1: i8)
+export func f() -> i32 => g1
+//// lib.ents
+export "the g1" global g1: i8 = 1
+--- settled-row-and-count on purpose: a string that is refused is an element all the same, so the count is said too
+func f(n: u32, p: *[0]*[2]i16) -> u32 => n
+func g() -> u32 => f(1, &["ab"])
+--- settled-set-with-a-refused-member on purpose: a set does not have to agree where one of its members is refused
+type B2 = brand bool
+global g5 = [true as B2, true as B2, true as B2]
+func t(c: bool) {
+  g5 = [g5[1], if c { 1 } else { true }, if 1 { false } else { true }]
+}
+--- settled-numbers-with-a-refused-member on purpose: a set does not have to agree where one of its members is refused
+func three(a: f64, c: u8) -> [3]u16 => [c, nope, a]
+--- settled-set-refused-for-its-place on purpose: what follows from an error in a literal is not said too
+func f() -> [3]u32 => [0x1:u8, 1.0, 4294967295]
+--- settled-refused-cast on purpose: a cast that is refused says nothing of its type
+func a(p: *[4]u64) { let x: u8 = &p[1] as u32 }
+--- settled-refused-comparison on purpose: an expression with a part that is refused is refused whole
+func p() -> i8 => p < q
+--- settled-literal-of-a-refused-branch on purpose: a set does not have to agree where one of its members is refused
+func f(d: bool) -> ([1]u32, f64) => if d { ([0:u16], 1.0) } else { ([4294967295], 1) }
+--- settled-value-of-a-refused-type on purpose: a type with a part that is refused is refused whole
+func a(x: u8) -> *(s: []u8, s: u32) => &([x, 1], 9223372036854775807)
+global g6: (i64, (lo: i8, lo: i32), u64) = (1:i32, (1, 5:i32))
