@@ -72,3 +72,4 @@ docs/encantis.md 666bc2b29cde88a7	a decision (docs/design/rust-compiler.md): the
 docs/encantis.md 8bdd6e1d879ed6e3	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
 examples/generics/slices.ents 684825a1a1521b21	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
 examples/generics/sort.ents 4a7ec3c2d7ab2300	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+spec/memory.md 86f5e8bd534d4f0d	a decision (docs/design/rust-compiler.md): a string after & in a literal of a set, for a cell that holds it as a slice, lies in another place among the literals

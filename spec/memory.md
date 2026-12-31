@@ -10885,6 +10885,30 @@ test "each row has its own length" {
 }
 ```
 
+```ents
+func total(rows: []*[]u8) -> u32 { let n = 0:u32  for row in rows { for byte in row.* { n += byte as u32 } }  return n }
+func both(p: [2]*[]*[]u8) -> u32 => total(p[0].*) * 1000 + total(p[1].*)
+func pairs(p: [2]*[2]*[2]u8) -> u32 => p[0][0][1] as u32 * 1000 + p[0][1][0] as u32
+func branches(c: bool, d: bool) -> u32 => total(if c { if d { &[&"ab"] } else { &[&"q"] } } else { &[&"c", &[1]] })
+func picked(b: u8) -> u32 => both(([&[&[9], &[b], &"d"], &[&[9, 7], &""]], [&[&[127], &"v"], &[&[1, 255]]]).1)
+func fixed(c: bool, b: u8) -> u32 => pairs(if c { [&[&[0, 255], &[9, 9]], &[&[b, 7], &[9, 1]]] } else { [&[&[b, 1], &"ld"], &[&[b, 255], &[1, 7]]] })
+test "a string among rows of numbers" {
+  assert branches(true, true) == 195 && branches(true, false) == 113 && branches(false, true) == 100
+  assert picked(5) == 245256 && fixed(true, 5) == 255009 && fixed(false, 5) == 1108
+}
+```
+
+```ents
+func len(x: u32) -> u32 => x
+func a() -> u32 => [&"ab", &"cde"][0].len()
+func b(c: bool) -> u32 => (if c { &"ab" } else { &"cde" }).len()
+```
+
+```errors
+cannot call non-function type: u32 ('len' is a field here, and a field wins over the function 'len': write len(...))
+branches have different types: *[2]u8 and *[3]u8
+```
+
 ## Literals that agree only on the type of their place
 
 The elements of an array written out agree by themselves, and where they do not, on the type that their place gives them (reference 3.3: a written struct type fixes the order of the fields). So it is for the literal after an `&` that is a method's receiver, and for an array of which an element is taken: the place says what the element is.
