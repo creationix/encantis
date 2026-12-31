@@ -1,9 +1,9 @@
 //! Runs a case of the spec against the Rust compiler, as `spec/spec.test.ts`
 //! runs it against the TypeScript one: the errors the case lists, in order;
-//! none where it lists none; in a compile region a valid module whose tests
+//! none where it lists none; its warnings, where it lists them; in a compile region a valid module whose tests
 //! pass, with the bytes of its `same-wasm` twin.
 
-use encantis_core::diag::Severity;
+use encantis_core::diag::{Diagnostic, Severity};
 use encantis_core::syntax::{parse_rule, Rule};
 use encantis_core::wasm::emit::emit;
 use encantis_core::{compile, Compiled, Options};
@@ -18,9 +18,17 @@ pub enum Outcome {
     Unsupported(String),
 }
 
-/// What the compiler says of a source: its error messages, or what it does
-/// not support.
-pub fn messages(compiled: &Compiled) -> Result<Vec<String>, String> {
+/// What the compiler says of a source.
+#[derive(Default)]
+struct Said {
+    errors: Vec<String>,
+    /// In the order of the source, as the command prints them
+    warnings: Vec<String>,
+}
+
+/// The errors and the warnings of a source, or what the compiler does not
+/// support.
+fn messages(compiled: &Compiled) -> Result<Said, String> {
     // (each thing it does not do, once, so that a list shows what a case waits for)
     let mut missing: Vec<&str> = compiled.unsupported().map(|d| d.message.as_str()).collect();
     missing.sort();
@@ -30,17 +38,20 @@ pub fn messages(compiled: &Compiled) -> Result<Vec<String>, String> {
         let what: Vec<&str> = missing.iter().map(|m| m.strip_suffix(suffix).unwrap_or(m)).collect();
         return Err(format!("{}{suffix}", what.join(" | ")));
     }
-    Ok(compiled.errors().map(|d| d.message.clone()).collect())
+    let mut warned: Vec<&Diagnostic> = compiled.diagnostics.iter().filter(|d| d.severity == Severity::Warning).collect();
+    warned.sort_by_key(|d| d.span.start);
+    Ok(Said {
+        errors: compiled.errors().map(|d| d.message.clone()).collect(),
+        warnings: warned.into_iter().map(|d| d.message.clone()).collect(),
+    })
 }
 
-/// A source's errors, as the spec compares them: a syntax error is one
+/// What is said of a source, as the spec compares it: a syntax error is one
 /// message, with its place and the line it is on.
-pub fn errors_of(source: &str, rule: Rule, check_host: bool) -> Result<Vec<String>, String> {
-    if rule != Rule::Module {
-        return Ok(parse_rule(source, rule).err().map(|e| e.render(source)).into_iter().collect());
-    }
-    if let Err(e) = parse_rule(source, rule) {
-        return Ok(vec![e.render(source)]);
+fn said_of(source: &str, rule: Rule, check_host: bool) -> Result<Said, String> {
+    let syntax = parse_rule(source, rule).err().map(|e| e.render(source));
+    if rule != Rule::Module || syntax.is_some() {
+        return Ok(Said { errors: syntax.into_iter().collect(), ..Said::default() });
     }
     messages(&compile(source, Options { tests: true, check_host, ..Options::default() }))
 }
@@ -51,19 +62,22 @@ pub fn run_case(case: &Case) -> Outcome {
     };
     let source = &case.block.content;
     let host = case.block.check_host;
-    let errors = match errors_of(source, rule, host) {
-        Ok(errors) => errors,
+    let Said { errors, warnings } = match said_of(source, rule, host) {
+        Ok(said) => said,
         Err(what) => return Outcome::Unsupported(what),
     };
-    if let Some(wanted) = case.errors() {
-        if errors.len() != wanted.len() {
-            return Outcome::Fail(format!("{} errors for {} expected: {errors:?}", errors.len(), wanted.len()));
+    for (kind, said, wanted) in [("error", &errors, case.errors()), ("warning", &warnings, case.warnings())] {
+        let Some(wanted) = wanted else { continue };
+        if said.len() != wanted.len() {
+            return Outcome::Fail(format!("{} {kind}s for {} expected: {said:?}", said.len(), wanted.len()));
         }
-        for (error, wanted) in errors.iter().zip(&wanted) {
-            if !error.contains(wanted) {
-                return Outcome::Fail(format!("expected an error with {wanted:?}, got {error:?}"));
+        for (said, wanted) in said.iter().zip(&wanted) {
+            if !said.contains(wanted) {
+                return Outcome::Fail(format!("expected the {kind} {wanted:?}, got {said:?}"));
             }
         }
+    }
+    if case.errors().is_some() {
         return Outcome::Pass;
     }
     if !errors.is_empty() {
@@ -79,9 +93,11 @@ pub fn run_case(case: &Case) -> Outcome {
     };
     if let Some(twin) = case.twin() {
         let twin_bytes = if twin.lang == "ents" {
-            match errors_of(&twin.content, Rule::Module, twin.check_host) {
+            match said_of(&twin.content, Rule::Module, twin.check_host) {
                 Err(what) => return Outcome::Unsupported(format!("in the same-wasm twin: {what}")),
-                Ok(errors) if !errors.is_empty() => return Outcome::Fail(format!("the same-wasm twin has errors: {errors:?}")),
+                Ok(Said { errors, .. }) if !errors.is_empty() => {
+                    return Outcome::Fail(format!("the same-wasm twin has errors: {errors:?}"))
+                }
                 Ok(_) => bytes_of(&twin.content, false, twin.check_host),
             }
         } else {

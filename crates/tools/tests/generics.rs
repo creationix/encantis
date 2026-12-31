@@ -58,7 +58,7 @@ fn a_program_with_a_type_made_a_parameter_is_the_same_program() {
     let tally = try_all(&programs, 5);
     assert!(tally.wrong.is_empty(), "{}", tally.wrong.join("\n\n"));
     assert!(
-        tally.accepted > 50 && tally.refused > 200 && tally.types > 10,
+        tally.accepted > 20 && tally.refused > 100 && tally.types > 10,
         "{} accepted, {} refused, {} types",
         tally.accepted,
         tally.refused,

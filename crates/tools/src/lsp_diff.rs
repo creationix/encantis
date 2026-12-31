@@ -232,7 +232,11 @@ impl Answers<'_> {
             };
             let (ours, theirs) = (placed(ours), placed(theirs));
             let refused = !list_of(&said(&ours, 1)).is_empty();
-            let why = refused.then_some("beside an error, another name is taken to be used");
+            let why = if refused {
+                Some("beside an error, another name is taken to be used")
+            } else {
+                self.text.contains("comptime").then_some("a warning in a generic is said once, where it is declared (#975)")
+            };
             differ(&mut out, why, &said(&ours, 2), &said(&theirs, 2));
             if out.is_empty() {
                 differ(&mut out, None, &ours.into(), &theirs.into());

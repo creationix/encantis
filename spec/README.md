@@ -10,6 +10,7 @@ The blocks after an `ents` block, up to the next one, say what to expect:
 
 - ` ```json ast ` : the AST the source must parse to, without source positions (`span`).
 - ` ```errors ` : one line per expected parse or check error, in order. Each line only has to appear somewhere in the error's message.
+- ` ```warnings ` : one line per expected warning of the checker, in the order of the source, read as the lines of ` ```errors ` are. An empty block says that there are none, and an example without one says nothing of its warnings, as most have a function that nothing uses.
 - ` ```ents same-wasm ` : a second module that the source must compile to the same `.wasm` file as, byte for byte. This is how "costs nothing" is stated: a generic program next to the same program written out by hand.
 - ` ```wat same-wasm ` gives the expected WebAssembly module in WAT. The runner assembles it and compares it byte for byte with the compiled source.
 
@@ -17,7 +18,7 @@ The blocks after an `ents` block, up to the next one, say what to expect:
 
 A source fence may also carry the word `check-host`, after the rule if it has one (` ```ents check-host `): the module is then built as `encantis compile --check-host` builds it, checking every value the host gives where it comes in, and its `wat` blocks and tests are of that build.
 
-An expectation block (`errors`, `json ast`, `ents same-wasm`, `wat same-wasm`, `wat`) belongs to the source before it under the same heading: one with no source there is an error, as a misspelt marker is.
+An expectation block (`errors`, `warnings`, `json ast`, `ents same-wasm`, `wat same-wasm`, `wat`) belongs to the source before it under the same heading: one with no source there is an error, as a misspelt marker is.
 
 With no `errors` block, the source must parse (and, for a module, check) without errors. Headings group cases; everything else is prose.
 
@@ -41,7 +42,7 @@ An example can state what is right where the TypeScript compiler is still wrong:
 
 The issue is closed once its example is written: the example, not the issue, is what remembers the bug. Where the reference says that the compiler does otherwise (`a known bug`), it links the issue.
 
-A bug of this compiler's own tooling, which no example can state (a warning, a rename in the editor, the instructions it chooses), is pinned the same way in the package's tests, as a `test.failing('#123: …')` in a `known bugs` group: bun passes it while it fails, and fails it once it passes.
+A bug of this compiler's own tooling, which no example can state (a rename in the editor, the instructions it chooses), is pinned the same way in the package's tests, as a `test.failing('#123: …')` in a `known bugs` group: bun passes it while it fails, and fails it once it passes.
 
 ## The language reference
 
@@ -70,6 +71,7 @@ UPDATE_SPEC=1 bun test spec
 - `enums.md`: enums held by value: variants and their payloads, the tag and the slots, where an enum is held, variant patterns in `if let`, `elif let` and `while let`, chains that name every variant, enums in memory (behind a pointer, as an element, in data, with addresses in their payloads), and the error for everything that is refused.
 - `optionals.md`: optionals: `?Name` of what is no pointer, `none` where no optional is wanted or nothing gives it a type, `x == none` and what it resolves, and `??` and `if let` on an optional, on an index and on a range.
 - `brands.md`: brands: what is a value of a brand, comparisons and what is never computed, builtins, casts, brands of a `bool`, a float, a struct, an array, an enum, a pointer and a slice, tables (`[RopeId]T`), and the names of number types with their constructors.
+- `warnings.md`: what the checker warns of, and what it does not.
 - `generics.md`: generic functions, generic types, comptime function parameters, method calls and the calls a generic's body makes: how they parse, what is accepted, and the error for everything that is not.
 
 The format comes from an earlier parser experiment, kept in [`experiments/hand-written-compiler`](../experiments/hand-written-compiler).

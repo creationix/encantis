@@ -4420,9 +4420,13 @@ test "an operator works in its operands' type" {
 }
 ```
 
+```warnings
+a * 3 is computed as u8 and can wrap before it widens to u16: write (a as u16) * 3, or (a * 3) as u8 if the wrap is meant
+```
+
 <!-- spec:end -->
 
-**The compiler warns where arithmetic is widened too late**: where `+`, `-`, `*`, `<<` or the negation of an unsigned value may give a number that the type it is computed in does not hold, and the type it is then widened to would. For `triple` it says `a * 3 is computed as u8 and can wrap before it widens to u16: write (a as u16) * 3, or (a * 3) as u8 if the wrap is meant`, and the editor offers both as quick fixes. The second compiles to the same bytes, and any conversion or type written on the result says the same.
+**The compiler warns where arithmetic is widened too late**: where `+`, `-`, `*`, `<<` or the negation of an unsigned value may give a number that the type it is computed in does not hold, and the type it is then widened to would, as in `triple`. The editor offers both things to write as quick fixes. The second compiles to the same bytes, and any conversion or type written on the result says the same.
 
 There is no warning where:
 
@@ -4436,6 +4440,7 @@ A generic's body is asked once, where it is declared, and gets the warning where
 <!-- spec:begin compile -->
 
 ```ents
+func small(w: i32, h: i32) -> i64 => w * h                  // an i32 product: the one that is warned of
 func area(w: i32, h: i32) -> i64 => (w as i64) * h          // an i64 product
 func low_byte(a: u8, b: u8) -> u32 => (a * b) as u8         // wraps, and says so
 func cells(w: u32#1000, h: u32#1000) -> u64 => w * h        // at most 998001: never wraps
@@ -4447,12 +4452,17 @@ func gap(low: u32, high: u32) -> i64 {
 }
 
 test "a product or a difference is widened before it is computed" {
+  assert small(100000, 100000) == 1410065408                // 10000000000 wraps as an i32
   assert area(100000, 100000) == 10000000000
   assert low_byte(16, 17) == 16                             // 272 wraps to 16
   assert cells(999, 999) == 998001
   assert change(20, 10) == -10
   assert gap(3, 10) == 7 && gap(10, 3) == 0
 }
+```
+
+```warnings
+w * h is computed as i32 and can wrap before it widens to i64
 ```
 
 <!-- spec:end -->
@@ -6037,7 +6047,39 @@ unknown identifier 'step'
 
 **Names.** A name declared at the level of the module belongs to one declaration: a second one of the same name is an error (`'size' is already declared`), also for two functions ([One Function per Name](#one-function-per-name)). A variable, whether of a `let`, a loop or an `if let`, can take a function's name, which it hides where it is seen, and no other name the module declares ([3.3](#33-variables), [Loop Variables](#loop-variables)). A parameter can take the name of a global, a function, an import or a `data` block, which it hides in the body, but not a `def`'s ([3.4](#34-functions)). A nested function's name is its own where it is seen: it takes no name of the module, of a variable or of another nested function seen there, and no other name of the function that declares it is the same ([Nested Functions](#nested-functions)).
 
-**Unused declarations.** The compiler warns `'x' is never used` for a function, `def`, `data` block, `global` or import of the module that nothing uses and that is not exported. What only a test uses is used, also in a build that leaves the tests out (`encantis compile`, `wasm`, `lib`). An unused type, parameter or local variable gets no warning. A warning never stops a build; the command line prints it to standard error ([Tools](#tools)).
+**Unused declarations.** The compiler warns `'x' is never used` for a function, `def`, `data` block, `global` or import of the module that nothing uses and that is not exported. What only a test uses is used, also in a build that leaves the tests out (`encantis compile`, `wasm`, `lib`). An unused type, parameter or local variable gets no warning. A warning never stops a build; the command line prints it to standard error ([Tools](#tools)). A nested function that its function neither calls nor gives gets the same warning ([Nested Functions](#nested-functions)).
+
+<!-- spec:begin compile -->
+
+```ents
+def limit = 10
+def spare = 20
+data name = "hits"
+global hits: u32 = 0
+
+func twice(x: u32) -> u32 => x * 2      // only the test calls it, and that is a use
+func old() { hits = 0 }
+
+export func hit(n: u32) {
+  func add() { hits += n }
+  func undo() { hits -= n }             // nested, and nothing calls it
+  if n < limit { add() }
+}
+
+test "a name is used where a test uses it" {
+  hit(3)
+  assert hits == 3 && twice(hits) == 6
+  assert name.len == 4
+}
+```
+
+```warnings
+'spare' is never used
+'old' is never used
+'undo' is never used
+```
+
+<!-- spec:end -->
 
 ### 3.1 Definitions (`def`)
 
@@ -13510,6 +13552,20 @@ test "a chain that names every variant" {
 ```
 
 ```ents
+enum Light { Red, Yellow, Green }
+
+func wait(l: Light) -> u32 => if let Red = l { 30 } elif let Yellow = l { 3 } elif let Red = l { 99 } elif let Green = l { 0 }
+
+test "a variant runs the first branch that names it" {
+  assert wait(Red) == 30 && wait(Yellow) == 3 && wait(Green) == 0
+}
+```
+
+```warnings
+'Red' is taken by an earlier branch: this one never runs
+```
+
+```ents
 enum Dir { North, East, South, West }
 
 data raw = mut [9:u8, 2]
@@ -14184,7 +14240,32 @@ test "a slice that lies in memory" {
 
 Called from JavaScript, `last(0, 0x2000)` takes the whole 64 KiB memory, and `last(8, 0x2000)` traps at entry: its last element would lie past the end. Without the check, `last(0, 0x20000001)` would read `xs[0x20000000]` at address 2³² + 0, which is 0 in 32 bits.
 
-The host is trusted to pass values of the declared types otherwise, unless the module is built with `--check-host` (below). Nothing else is checked or masked where a value comes in: a `u8` parameter given 300 is 300 in the function. An enum's tag is not checked either: given a tag no variant has, an `if let` chain with no `else` that names every variant traps, and an enum of two variants takes it for its second ([Variant Patterns](#variant-patterns)), and stored in memory the tag is truncated to its width ([Memory Representation](#memory-representation)). An exported function that takes a many-pointer (`[*]T`) is warned of, `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API`: the host can pass any address and no length, where a slice carries its length.
+The host is trusted to pass values of the declared types otherwise, unless the module is built with `--check-host` (below). Nothing else is checked or masked where a value comes in: a `u8` parameter given 300 is 300 in the function. An enum's tag is not checked either: given a tag no variant has, an `if let` chain with no `else` that names every variant traps, and an enum of two variants takes it for its second ([Variant Patterns](#variant-patterns)), and stored in memory the tag is truncated to its width ([Memory Representation](#memory-representation)). An exported function that takes a many-pointer (`[*]T`) is warned of, `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API`: the host can pass any address and no length, where a slice carries its length:
+
+<!-- spec:begin compile -->
+
+```ents
+export memory
+
+export func sum_at(p: [*]u32, n: u32) -> (total: u32) {
+  total = 0
+  for i in n { total += p[i] }
+}
+export func sum(xs: []u32) -> (total: u32) {
+  total = 0
+  for x in xs { total += x }
+}
+
+test "both give the sum" {
+  assert sum_at(&[1, 2, 3], 3) == 6 && sum(&[1, 2, 3]) == 6
+}
+```
+
+```warnings
+exported function parameter 'p' uses [*] many-pointer — consider []u32 slice for a safe API
+```
+
+<!-- spec:end -->
 
 **A range at the host's edge is a promise.** A ranged type anywhere in what crosses between the program and the host is part of the module's contract with the host ([Ranged Integers](#ranged-integers)): in a parameter, a result or a global, in a field of a struct, an element of a `[N]T` or a field of a variant's payload, and in the memory a pointer, slice or many-pointer there points to. One rule says who keeps each: a range in a register is kept by the side that gives it, and a range in memory, behind a pointer, by both, since either side may write that memory at any time, whichever gave the pointer and whatever its `mut`. So the host keeps the ranges in an export's parameters, a host import's results, an imported global and what it writes in an exported global. The compiler trusts every range, the host's and those in memory alike, and emits no check (but where `--check-host` asks it to, below): `cell` below indexes its table with no bounds check, and a `u32#256` becomes a `u8` with no mask. A host that breaks the promise, passing 7 for a `u32#6`, gets unspecified results: the function may compute wrong values, read or write other data in the module's memory, or trap where an access falls past the end of that memory. A memory the module imports is the host's too, and anything else the host lets use it sees what was written there. Nothing outside that memory is touched, since every load and store is a wasm access that the engine bounds, as are the `guard` and `bounds` checks of a C library from `encantis lib`; a library built with `--checks none` checks no access, and loses that last guarantee too ([Tools](#tools)). The program keeps the ranges in an export's results, an import's parameters and what it writes in a global, only as long as the host has kept its own: `export func f(i: u32#6) -> u32#6 => i` returns 7 when it is given 7. An exported global, which both sides write, and memory are in range while neither side writes a value out of range. Each range is written where the host reads the interface, with the side that keeps it: beside the export or import in the WAT, `(export "cell" (func $cell)) ;; the host keeps i: u32#6 (0..5)` (`the program keeps result: ...` for a result, `the host and the program keep` for an exported global and for memory, `p.*: u32#6`), in the types `encantis meta` gives (hover and signature help show them too), and in the README and FFI header `encantis lib` writes, which say where each one crosses: an argument, a result, a global, or the memory at an argument.
 
@@ -16682,7 +16763,42 @@ A fixed array that is a field of a struct in memory lies there in place, its ele
 
 An array of fixed arrays lies there nested, row after row (`sizeof([N][M]T)` is `N × M × sizeof(T)`), as it does everywhere ([Nesting](#nesting)): `m.tiles[r][c]` is the byte `r × M + c` from the start of the field, with the row index checked against N and the column against M. `m.tiles[r]` is the row's value, a `[M]T`, whatever the index is, and `&m.tiles[r]` its address, a `*[M]T`, as for any element ([Nesting](#nesting)). Indexed, ranged, looped over, stored to or given to `&`, the row is reached in place, and no more of it is loaded: `m.tiles[r][2]`, `m.tiles[r][..] = src`, `for t in m.tiles[r]`, `m.tiles[r] = m.tiles[0]`, `&m.tiles[r]`. Read whole, it is loaded into registers, so with `sum(s: []u8)`, `sum(m.tiles[r])` is `argument 1: cannot assign [4]u8 to []u8: write &m.tiles[r] for its address`. The same goes for a loop: `for row in m.tiles` copies each row, and `for &row in m.tiles` gives its address, to loop over or index at run time.
 
-A variable that is given a struct or an array out of memory, `let row = m.tiles[r]`, `if let e = pool.items[i]` or the variable of a loop, is a copy of it, and writing a part of it, `row[0] = 9`, changes the copy only. To change what is in memory, take its address: `let row = &m.tiles[r]`, `if let e = &pool.items[i]`, `for &row in m.tiles`. Where every use of such a variable writes a part of it, so that nothing reads what was written, the compiler warns: `'row' is a copy of m.tiles[r], and what is written to it is never read: to change it in memory, write let row = &m.tiles[r]`.
+A variable that is given a struct or an array out of memory, `let row = m.tiles[r]`, `if let e = pool.items[i]` or the variable of a loop, is a copy of it, and writing a part of it, `row[0] = 9`, changes the copy only. To change what is in memory, take its address: `let row = &m.tiles[r]`, `if let e = &pool.items[i]`, `for &row in m.tiles`. Where every use of such a variable writes a part of it, so that nothing reads what was written, the compiler warns: `'row' is a copy of m.tiles[r], and what is written to it is never read: to change it in memory, write let row = &m.tiles[r]`:
+
+<!-- spec:begin compile -->
+
+```ents
+type Map = (cols: u32, tiles: [3][4]u8)
+
+data map: *mut Map = mut (4, [[0; 4]; 3])
+
+func lose(r: u32#3) {
+  let row = map.tiles[r]
+  row[0] = 9                    // of the copy, which nothing reads
+}
+func write(r: u32#3) {
+  let row = &map.tiles[r]
+  row[0] = 9                    // of the row in the map
+}
+func raised(r: u32#3) -> [4]u8 {
+  let row = map.tiles[r]
+  row[0] = 9                    // of the copy, which is what is wanted
+  return row
+}
+
+test "a copy is written, and the map is not" {
+  lose(1)
+  assert raised(1)[0] == 9 && map.tiles[1][0] == 0
+  write(1)
+  assert map.tiles[1][0] == 9
+}
+```
+
+```warnings
+'row' is a copy of map.tiles[r], and what is written to it is never read: to change it in memory, write let row = &map.tiles[r]
+```
+
+<!-- spec:end -->
 
 Only a value in memory has an address. A struct in a variable, a parameter or a call's result is held in registers ([9.2](#92-by-value-vs-by-reference-passing)), and so is each field of it: indexing its array at run time is an error, as for any fixed array in registers, and so is `&` of it.
 
@@ -16873,6 +16989,34 @@ test "what does not trap" {
 ## 10. Builtin Functions
 
 Encantis provides built-in functions that map directly to WASM instructions. These are called like regular functions: each operand is evaluated once, in order, and they take positional arguments only (`'min' takes positional arguments`). Like any function, a builtin can be called with its first operand as the receiver, `x.sqrt()`, `a.min(b)` ([4.9](#49-method-call-syntax)). Their names are not reserved: a function the program declares with the name of a builtin takes its place. A generic function does too: `func max(comptime T: type, a: T, b: T) -> T` is what `max(a, b)` calls in its module (see [8. Generics](#8-generics)), and so does an imported one. The compiler warns where such a function is declared, once for each declaration (each of the functions that share the name, and one a `test` declares, too): `'max' replaces the builtin max in this module`. A parameter that holds a value, or a local variable, with a builtin's name is no function and replaces nothing: `max(a, b)` beside `let max = 3` is still the builtin, and nothing is said. A comptime function parameter ([8.6](#86-comptime-function-parameters)) is a function: in the body of its generic a call of its name calls the function given for it, so `comptime max: (u32, u32) -> u32` is warned of where it is declared, once: `'max' replaces the builtin max in the body of 'app'`.
+
+<!-- spec:begin compile -->
+
+```ents
+func max(a: f64, b: f64) -> f64 => if a > b { a } else { b }
+
+func larger(a: u32, b: u32) -> u32 => if a > b { a } else { b }
+func best(comptime min: (u32, u32) -> u32, a: u32, b: u32) -> u32 => min(a, b)
+
+export func lowered(x: f64) -> f64 {
+  func floor(of: f64) -> f64 => of - 0.5
+  let ceil = floor(x)                     // a variable replaces nothing
+  return max(ceil, 0.0)
+}
+
+test "a function with a builtin's name is what the name calls" {
+  assert lowered(2.0) == 1.5 && lowered(-1.0) == 0.0
+  assert best(larger, 3, 4) == 4
+}
+```
+
+```warnings
+'max' replaces the builtin max in this module
+'min' replaces the builtin min in the body of 'best'
+'floor' replaces the builtin floor in the body of 'lowered'
+```
+
+<!-- spec:end -->
 
 | Builtin | Operands | Result | Section |
 |---------|----------|--------|---------|

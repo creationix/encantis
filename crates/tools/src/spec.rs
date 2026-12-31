@@ -28,8 +28,7 @@ impl Block {
     }
 
     pub fn is_expectation(&self) -> bool {
-        self.lang == "errors"
-            || self.lang == "wat"
+        matches!(self.lang.as_str(), "errors" | "warnings" | "wat")
             || (self.lang == "json" && self.meta.eq_ignore_ascii_case("ast"))
             || (self.lang == "ents" && self.meta == "same-wasm")
     }
@@ -78,7 +77,15 @@ impl Case {
     }
 
     pub fn errors(&self) -> Option<Vec<&str>> {
-        let block = self.expectations.iter().find(|e| e.lang == "errors")?;
+        self.lines("errors")
+    }
+
+    pub fn warnings(&self) -> Option<Vec<&str>> {
+        self.lines("warnings")
+    }
+
+    fn lines(&self, lang: &str) -> Option<Vec<&str>> {
+        let block = self.expectations.iter().find(|e| e.lang == lang)?;
         Some(block.content.lines().map(str::trim).filter(|l| !l.is_empty()).collect())
     }
 
@@ -372,7 +379,7 @@ mod tests {
 
     #[test]
     fn an_expectation_needs_an_example_under_its_heading() {
-        for lang in ["wat", "errors", "json ast", "ents same-wasm"] {
+        for lang in ["wat", "errors", "warnings", "json ast", "ents same-wasm"] {
             let md = doc(&["<!-- spec:begin -->", &module(ONE, ""), "## Next", &format!("```{lang}\nx\n```"), "<!-- spec:end -->"]);
             let word = lang.split(' ').next().unwrap();
             assert!(read_spec(&md, true).unwrap_err().contains(&format!("a {word} block with no example before it under its heading")));
