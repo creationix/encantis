@@ -143,7 +143,7 @@ fn known(text: &str, method: &str, ours: &Value, theirs: &Value) -> Option<&'sta
     let refused = |what: &str| theirs.as_str().is_some_and(|said| said.contains(what));
     let renames = ["prepareRename", "rename"].contains(&method);
     if refused("'assert' is a keyword") || refused("'test' is a keyword") || (renames && theirs.is_null() && text.contains("(test: ")) {
-        return Some("test and assert are names where they start no statement");
+        return Some("test and assert are names where they start no statement (#993, 2)");
     }
     let places = |answer: &Value| answer.as_array().into_iter().flatten().map(|one| one["range"].to_string()).collect::<BTreeSet<_>>();
     let help = |answer: &Value| answer["signatures"][0]["label"].as_str().unwrap_or_default().to_string();
@@ -152,25 +152,25 @@ fn known(text: &str, method: &str, ours: &Value, theirs: &Value) -> Option<&'sta
         "completion" => known_completion(ours, theirs),
         "inlayHint" => known_hints(ours, theirs),
         "prepareRename" if ours.is_null() && theirs["placeholder"].as_str().is_some_and(|name| Builtin::named(name).is_some()) => {
-            Some("a builtin has no other name, also beside a variable of its name")
+            Some("a builtin has no other name, also beside a variable of its name (#993, 1)")
         }
-        "signatureHelp" if ours.is_null() => Some("the parentheses after `func f` are no call"),
+        "signatureHelp" if ours.is_null() => Some("the parentheses after `func f` are no call (#993, 15)"),
         "signatureHelp" if help(ours).ends_with("-> T") || help(ours).contains(": T") => Some("a builtin is shown for any type"),
         "signatureHelp" if help(ours).split('(').next() == help(theirs).split('(').next() => {
             Some("a declaration is shown as it is written")
         }
         "documentHighlight" if test && places(ours) == places(theirs) => {
-            Some("a name that a tuple assignment in a test writes is shown as read there")
+            Some("a name that a tuple assignment in a test writes is shown as read there (#993, 6)")
         }
         _ if theirs.is_null() && text.contains("export") && text.contains(" global ") => {
-            Some("the name of an exported global is none there, where it is declared")
+            Some("the name of an exported global is none there, where it is declared (#993, 3)")
         }
-        _ if theirs.is_null() && text.contains("; ") => Some("a name in how often a fill repeats is none there"),
+        _ if theirs.is_null() && text.contains("; ") => Some("a name in how often a fill repeats is none there (#993, 4)"),
         _ if text.contains("brand (") => Some(BRANDS_BESIDE_LITERALS),
         _ if text.contains("= *(") => Some("a type that is the address of a struct with itself in it has no fields there"),
-        _ if generic => {
-            Some("a name in the parameters of a generic, or a field of a generic type that nothing applies, is left out there (#972)")
-        }
+        _ if generic => Some(
+            "a name in the parameters of a generic, or a field of a generic type that nothing applies, is left out there (#972, #993, 5)",
+        ),
         _ => None,
     }
 }
@@ -183,7 +183,7 @@ fn known_completion(ours: &Value, theirs: &Value) -> Option<&'static str> {
     };
     let (ours, theirs) = (names(ours), names(theirs));
     if theirs.is_empty() {
-        return Some("the value before a dot may be any, also a call");
+        return Some("the value before a dot may be any, also a call (#993, 9)");
     }
     // (variables, and the types that a generic is given)
     let more = ours.iter().filter(|(name, _)| !theirs.contains_key(*name)).map(|(_, kind)| *kind).collect::<Vec<_>>();
@@ -192,18 +192,18 @@ fn known_completion(ours: &Value, theirs: &Value) -> Option<&'static str> {
         all.iter().any(|(name, kind)| *kind == 2 && !others.contains_key(name))
     };
     if called(&ours, &theirs) || called(&theirs, &ours) {
-        return Some("a function is offered where a call of it checks");
+        return Some("a function is offered where a call of it checks (#993, 8)");
     }
     if more.iter().any(|kind| ![6, 25].contains(kind)) {
         return None;
     }
     let left = theirs.iter().find(|(name, _)| !ours.contains_key(*name));
     Some(match left {
-        None if more.contains(&6) => "the variables of a test are seen in it",
+        None if more.contains(&6) => "the variables of a test are seen in it (#993, 7)",
         None => "a type that a generic is given is seen in all of its signature",
         Some((name, _)) if ["u128", "u256", "u512"].contains(&name.as_str()) => "not supported by the new compiler yet",
-        Some((_, 3 | 21)) => "what is declared in a function or a test is seen in that one alone",
-        Some((_, 6)) => "a variable is not seen in its own value",
+        Some((_, 3 | 21)) => "what is declared in a function or a test is seen in that one alone (#993, 7)",
+        Some((_, 6)) => "a variable is not seen in its own value (#993, 7)",
         Some(_) => return None,
     })
 }
@@ -237,9 +237,9 @@ fn known_hints(ours: &Value, theirs: &Value) -> Option<&'static str> {
         });
     }
     Some(if of(&left, 2).is_empty() {
-        "a parameter of a function in a function has its name hinted too"
+        "a parameter of a function in a function has its name hinted too (#993, 17)"
     } else {
-        "a cast or a sum that starts with a literal is none, and gets no hint"
+        "a cast or a sum that starts with a literal is none, and gets no hint (#993, 17)"
     })
 }
 
@@ -248,7 +248,7 @@ fn known_hints(ours: &Value, theirs: &Value) -> Option<&'static str> {
 fn known_hover(ours: &Value, theirs: &Value) -> Option<&'static str> {
     // (a message writes a function's type as `func(x: u32)`)
     let shown = |answer: &Value| answer["contents"]["value"].as_str().map(|said| said.replace("`func (", "`func("));
-    let Some(theirs) = shown(theirs) else { return Some("a field that a literal or a pattern names is shown with its type") };
+    let Some(theirs) = shown(theirs) else { return Some("a field that a literal or a pattern names is shown with its type (#993, 13)") };
     let Some(ours) = shown(ours) else {
         return theirs.contains("\n(").then_some("a constant that a literal names has no type yet");
     };
@@ -267,7 +267,7 @@ fn known_hover(ours: &Value, theirs: &Value) -> Option<&'static str> {
         } else if notes.iter().chain(&more).all(|line| instance(line) || (notes.contains(line) && more.contains(line))) {
             "what is the same in each instance, a type parameter and a method call are not told more of"
         } else if more.len() > notes.len() {
-            "a comment behind the line above is no comment on a declaration"
+            "a comment behind the line above is no comment on a declaration (#993, 11)"
         } else {
             return None;
         });
@@ -280,7 +280,7 @@ fn known_hover(ours: &Value, theirs: &Value) -> Option<&'static str> {
     }
     // (`[0; v.len]`: `v: u32`)
     if own.get(1) == their.first() && other.ends_with(": u32") && ["data", "global", "input"].contains(&own[0].as_str()) {
-        return Some("a name in how often a fill repeats is none there");
+        return Some("a name in how often a fill repeats is none there (#993, 4)");
     }
     Some(match own.first()?.as_str() {
         "data" if same_name => "data is shown with its address, and not its size",
