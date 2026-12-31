@@ -28,6 +28,10 @@ pub struct Tally {
     pub other_wasm: usize,
     /// Other bytes that `differs.txt` lists, with why
     pub listed: usize,
+    /// Programs with no error whose warnings are the same, in the order of
+    /// the source, and those whose are not
+    pub same_warnings: usize,
+    pub other_warnings: usize,
     /// Cases the oracle has no answer for: no row, or one that says the
     /// TypeScript compiler threw
     pub unanswered: usize,
@@ -105,22 +109,22 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
             continue;
         }
         let index = LineIndex::new(source);
-        let ours: Vec<(String, u32, u32)> = compiled
-            .diagnostics
-            .iter()
-            .filter(|d| d.severity == Severity::Error)
-            .map(|d| {
+        let said = |severity: Severity| -> Vec<(String, u32, u32)> {
+            let of = compiled.diagnostics.iter().filter(|d| d.severity == severity);
+            let placed = of.map(|d| {
                 let (line, col) = index.line_col(source, d.span.start);
                 (d.message.clone(), line, col)
-            })
-            .collect();
-        let theirs_list: Vec<(String, u32, u32)> = their_errors
-            .iter()
-            .map(|e| {
+            });
+            placed.collect()
+        };
+        let said_there = |list: &[Value]| -> Vec<(String, u32, u32)> {
+            let placed = list.iter().map(|e| {
                 let n = |k: &str| e.get(k).and_then(Value::as_u64).unwrap_or(0) as u32;
                 (e.get("message").and_then(Value::as_str).unwrap_or("").to_string(), n("line"), n("col"))
-            })
-            .collect();
+            });
+            placed.collect()
+        };
+        let (ours, theirs_list) = (said(Severity::Error), said_there(their_errors));
         let same_messages = ours.len() == theirs_list.len() && ours.iter().zip(&theirs_list).all(|(a, b)| a.0 == b.0);
         if !same_messages {
             tally.other_errors += 1;
@@ -135,6 +139,17 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
         }
         if !ours.is_empty() {
             continue;
+        }
+        let their_warnings = theirs.get("warnings").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        let (mut warned, mut warned_there) = (said(Severity::Warning), said_there(their_warnings));
+        for all in [&mut warned, &mut warned_there] {
+            all.sort_by_key(|&(_, line, col)| (line, col));
+        }
+        if warned == warned_there {
+            tally.same_warnings += 1;
+        } else {
+            tally.other_warnings += 1;
+            tally.lines.push(format!("{} warnings differ\n    rust: {warned:?}\n    ts:   {warned_there:?}", case.id()));
         }
         let plain = compile(source, Options { tests: false, check_host: case.block.check_host, ..Options::default() });
         let Some(module) = &plain.module else { continue };

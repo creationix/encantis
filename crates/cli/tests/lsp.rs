@@ -101,12 +101,13 @@ fn git(dir: &Path, args: &[&str]) {
 fn a_document_is_checked_as_it_changes_and_the_end_is_said() {
     let dir = workspace("session", &["other.ents"]);
     let mut client = Client::open(&dir);
-    let document = json!({ "uri": uri(&dir.join("main.ents")), "languageId": "encantis", "version": 1, "text": "func f() -> u32 => é" });
+    let document =
+        json!({ "uri": uri(&dir.join("main.ents")), "languageId": "encantis", "version": 1, "text": "export func f() -> u32 => é" });
     client.send(json!({ "method": "initialized", "params": {} }));
     client.send(json!({ "method": "textDocument/didOpen", "params": { "textDocument": document } }));
     let said = client.next();
     assert_eq!((&said["params"]["version"], said["params"]["diagnostics"].as_array().unwrap().len()), (&json!(1), 1));
-    let range = json!({ "start": { "line": 0, "character": 19 }, "end": { "line": 0, "character": 20 } });
+    let range = json!({ "start": { "line": 0, "character": 26 }, "end": { "line": 0, "character": 27 } });
     let document = json!({ "uri": document["uri"], "version": 2 });
     let changes = json!([{ "range": range, "text": "1" }]);
     client.send(json!({ "method": "textDocument/didChange", "params": { "textDocument": document, "contentChanges": changes } }));

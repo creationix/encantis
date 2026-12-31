@@ -88,12 +88,14 @@ fn run() {
                 println!("{line}");
             }
             println!(
-                "compared {}: unsupported {}, same errors {}, other places {}, other errors {}; of the modules built: same wasm {}, other wasm {}, other on purpose {}, built here alone {}; not answered {}; known bugs of the TypeScript compiler {}",
+                "compared {}: unsupported {}, same errors {}, other places {}, other errors {}, same warnings {}, other warnings {}; of the modules built: same wasm {}, other wasm {}, other on purpose {}, built here alone {}; not answered {}; known bugs of the TypeScript compiler {}",
                 tally.compared,
                 tally.unsupported,
                 tally.same_errors,
                 tally.other_places,
                 tally.other_errors,
+                tally.same_warnings,
+                tally.other_warnings,
                 tally.same_wasm,
                 tally.other_wasm,
                 tally.listed,
@@ -103,7 +105,8 @@ fn run() {
             );
             // What differs and is not listed is a bug, or a decision to
             // record; a case with no answer is compared with nothing
-            if tally.other_places + tally.other_errors + tally.other_wasm + tally.only_built_here + tally.unanswered > 0 {
+            let other = tally.other_places + tally.other_errors + tally.other_warnings + tally.other_wasm;
+            if other + tally.only_built_here + tally.unanswered > 0 {
                 std::process::exit(1);
             }
         }

@@ -538,7 +538,7 @@ mod tests {
 
     fn module(source: &str) -> Vec<u8> {
         let compiled = compile(source, Options::default());
-        assert!(compiled.diagnostics.is_empty(), "{source}: {:?}", compiled.diagnostics);
+        assert!(compiled.errors().next().is_none(), "{source}: {:?}", compiled.diagnostics);
         crate::wasm::emit::emit(&compiled.module.expect("a module"))
     }
 

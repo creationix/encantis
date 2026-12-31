@@ -1569,8 +1569,9 @@ export {f}
             BLIND.set(blind);
             let compiled = compile(&source, Options::default());
             BLIND.set(false);
-            assert_eq!(compiled.module.is_some(), compiled.diagnostics.is_empty(), "{f}");
-            compiled.diagnostics.into_iter().map(|d| d.message).collect()
+            let said: Vec<String> = compiled.errors().map(|d| d.message.clone()).collect();
+            assert_eq!(compiled.module.is_some(), said.is_empty(), "{f}");
+            said
         })
     }
 

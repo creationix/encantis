@@ -1,0 +1,132 @@
+//! What the checker warns of (reference, Tools): a program that is built all
+//! the same, and is not what its author meant.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use super::check::{Checker, Copied};
+use super::count::Count;
+use super::hir::Builtin;
+use super::names::{Names, Thing};
+use crate::span::Span;
+use crate::syntax::ast::{self, DeclKind, PatternKind};
+use crate::syntax::lexer::{lex, Tok, P};
+
+/// What is looked at while the module is checked, to be told once every use
+/// of each name is known.
+#[derive(Default)]
+pub(super) struct Watched {
+    /// The nested functions that are not refused, by where each has its name
+    pub nested: BTreeMap<u32, String>,
+    /// The variables that hold a copy of a place in memory that can be
+    /// written, by where each is declared: what is said of one that is
+    /// written and never read
+    copies: BTreeMap<u32, String>,
+    /// Where a part of a variable is written, `r[0] = 9`, by the place of
+    /// its name
+    parts: HashSet<u32>,
+    /// The expressions with a type written on them, `(a * a):u8`, and the
+    /// casts
+    pub typed: HashSet<Span>,
+    /// The differences of unsigned values that are known not to go below 0
+    /// where they are computed
+    pub ordered: HashSet<Span>,
+    /// What each operand with a range is below, before it takes the plain
+    /// type that the operator computes in
+    pub ranges: HashMap<Span, Count>,
+}
+
+impl<'a> Checker<'a> {
+    /// A function with the name of a builtin is what the name calls: in the
+    /// module, or in the function whose body declares it.
+    pub(super) fn replaces_builtin(&mut self, name: &str, at: u32, place: &str) {
+        if Builtin::named(name).is_some() {
+            self.warn(at, format!("'{name}' replaces the builtin {name} in {place}"));
+        }
+    }
+
+    /// The variable declared at `at` holds this copy, and may be written.
+    pub(super) fn holds_copy(&mut self, name: &ast::Name, copy: &Copied) {
+        if self.types().writable(copy.address) {
+            let said = format!(
+                "'{}' is a copy of {}, and what is written to it is never read: to change it in memory, {}",
+                name.text, copy.of, copy.write
+            );
+            self.watched.copies.insert(name.span.start, said);
+        }
+    }
+
+    /// It is assigned whole, and holds no copy from there on.
+    pub(super) fn copy_replaced(&mut self, at: u32) {
+        self.watched.copies.remove(&at);
+    }
+
+    pub(super) fn part_written(&mut self, root: &ast::Name) {
+        self.watched.parts.insert(root.span.start);
+    }
+
+    /// What the names of the module say, once all of them are known.
+    pub(super) fn warn_of_names(&mut self, names: &Names) {
+        let mut uses: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for name in &names.all {
+            if let Thing::Declared(at) = name.thing {
+                uses.entry(at).or_default().push(name.at.start);
+            }
+        }
+        // (one is where it is declared)
+        let uses = |at: u32| uses.get(&at).into_iter().flatten().copied().filter(move |&place| place != at);
+        let by_tests = if self.tests { HashSet::new() } else { self.used_by_tests() };
+        let mut unused = Vec::new();
+        // (an exported one is in an `export`, and is used outside)
+        for decl in &self.ast.decls {
+            let (name, at) = match &decl.kind {
+                DeclKind::Func(ast::FuncDecl { name: Some(name), .. }) | DeclKind::Def { name, .. } => (name, decl.span.start),
+                DeclKind::Data(data) => (&data.name, decl.span.start),
+                DeclKind::Global { pattern: ast::Pattern { kind: PatternKind::Name(name), .. }, .. } => (name, name.span.start),
+                _ => continue,
+            };
+            // (a name that is declared again is the first one's)
+            let own = self.by_name.get(&name.text).is_some_and(|&first| self.symbols[first].2 == name.span.start);
+            if own && !by_tests.contains(name.text.as_str()) && uses(name.span.start).next().is_none() {
+                unused.push((at, name.text.clone()));
+            }
+        }
+        for (&at, name) in &self.watched.nested {
+            if uses(at).next().is_none() {
+                unused.push((at, name.clone()));
+            }
+        }
+        for (at, name) in unused {
+            self.warn(at, format!("'{name}' is never used"));
+        }
+        // A copy that is written in part, and never read: what is written is
+        // lost, and was nearly always meant for the place in memory
+        let copies = std::mem::take(&mut self.watched.copies);
+        for (at, said) in copies {
+            let mut uses = uses(at).peekable();
+            if uses.peek().is_some() && uses.all(|place| self.watched.parts.contains(&place)) {
+                self.warn(at, said);
+            }
+        }
+    }
+
+    /// The names that the tests write, where a build leaves the tests out
+    /// and does not look at them. (It is read off the tokens: a test's own
+    /// variable of a name is a use of the name, too.)
+    fn used_by_tests(&self) -> HashSet<&'a str> {
+        let source = self.source;
+        let mut used = HashSet::new();
+        for test in self.ast.decls.iter().filter(|decl| matches!(decl.kind, DeclKind::Test(_))) {
+            let text = test.span.text(source);
+            let tokens = lex(text);
+            for (i, token) in tokens.iter().enumerate().filter(|(_, token)| token.kind == Tok::Ident) {
+                // (the name of a field is none of these, but where it is
+                // called: `x.f(a)` may be `f(x, a)`)
+                let is = |at: usize, p: P| tokens.get(at).is_some_and(|token| token.kind == Tok::P(p));
+                if i == 0 || !is(i - 1, P::Dot) || is(i + 1, P::LParen) {
+                    used.insert(token.span.text(text));
+                }
+            }
+        }
+        used
+    }
+}

@@ -41,6 +41,7 @@ for (const row of input.split('\n').filter(Boolean)) {
       const check = typecheck(parsed.module as never, { source: c.content })
       out.errors = check.errors.map((e: { message: string; offset: number }) => ({ message: e.message, ...lineCol(c.content, e.offset) }))
       if (check.errors.length === 0) {
+        out.warnings = check.warnings.map((w: { message: string; offset: number }) => ({ message: w.message, ...lineCol(c.content, w.offset) }))
         try {
           const wat = watOfSource(c.content, { checkHost: c.checkHost })
           out.wat = wat

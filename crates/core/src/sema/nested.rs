@@ -550,12 +550,17 @@ impl<'a> Checker<'a> {
         own.iter().filter(|own| own.at < at).map(|own| own.at).min()
     }
 
+    /// The function whose body is checked, as a message names it.
+    fn shown_function(&self) -> String {
+        match &self.cx.test {
+            Some(test) => format!("test \"{test}\""),
+            None => format!("'{}'", self.cx.path),
+        }
+    }
+
     pub fn own_name_error(&self, name: &str, first: u32) -> String {
-        let (shown, whole) = match &self.cx.test {
-            Some(test) => (format!("test \"{test}\""), "test"),
-            None => (format!("'{}'", self.cx.path), "function"),
-        };
-        let first = self.line_col(first);
+        let whole = if self.cx.test.is_some() { "test" } else { "function" };
+        let (shown, first) = (self.shown_function(), self.line_col(first));
         format!("'{name}' is already declared in {shown}: a nested function's name is its own in the whole {whole} that declares it (first declared at {first})")
     }
 
@@ -670,6 +675,10 @@ impl<'a> Checker<'a> {
                 self.notes.body.refused_nested.insert(name_at);
             } else if is_primitive(&name.text) {
                 self.error(name_at, format!("'{}' is a primitive type's name: a function cannot take it", name.text));
+            } else {
+                self.watched.nested.insert(name_at, name.text.clone());
+                let place = format!("the body of {}", self.shown_function());
+                self.replaces_builtin(&name.text, name_at, &place);
             }
         }
         // Its signature
@@ -975,6 +984,7 @@ impl<'a> Checker<'a> {
                 vec![Stmt::Return { value: Some(value), when: None }]
             }
         };
+        self.widened_late(&body);
         (params, body)
     }
 }

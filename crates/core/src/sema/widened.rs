@@ -1,0 +1,243 @@
+//! Arithmetic that is widened too late (reference 2.10): it is computed in
+//! the type of its operands and widened after it, so `a * a` of a `u8` that
+//! is given to a `u32` has lost what the `u32` had room for.
+
+use super::check::Checker;
+use super::consts::Const;
+use super::count::Count;
+use super::expr::ungrouped_span;
+use super::hir::{self, Conversion, Expr, ExprKind, Stmt, Ty};
+use super::types::TyId;
+use crate::span::Span;
+use crate::syntax::ast::{self, BinOp};
+use num_traits::ToPrimitive;
+
+/// The least and the most that a value may be. (What is past them is past
+/// every type, and stays so.)
+type Bounds = (i128, i128);
+
+fn within((least, most): Bounds, own: Bounds) -> Bounds {
+    (least.max(own.0), most.min(own.1))
+}
+
+/// The expressions that give a value, through the branches of an `if` and
+/// the parts of a literal.
+fn producers<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
+    match &e.kind {
+        ExprKind::If { branches, otherwise, .. } => {
+            let blocks = branches.iter().map(|(_, block)| block).chain(otherwise);
+            blocks.filter_map(|block| block.value.as_ref()).for_each(|value| producers(value, out));
+        }
+        ExprKind::Held { then, .. } => producers(then, out),
+        ExprKind::Part { of, index } => {
+            let mut whole = Vec::new();
+            producers(of, &mut whole);
+            for of in whole {
+                match &of.kind {
+                    ExprKind::Tuple { parts, order, .. } => {
+                        let at = order.as_ref().map_or(*index, |order| order[*index as usize]);
+                        producers(&parts[at as usize], out);
+                    }
+                    ExprKind::Repeat(value, ..) => producers(value, out),
+                    _ => out.push(e),
+                }
+            }
+        }
+        _ => out.push(e),
+    }
+}
+
+impl Checker<'_> {
+    /// Warns of each value of a body that may have wrapped before it is
+    /// widened. A generic is asked where it is declared, and its instances
+    /// say nothing more.
+    pub(super) fn widened_late(&mut self, body: &[Stmt]) {
+        if self.instance_checked().is_some() {
+            return;
+        }
+        let mut late = Vec::new();
+        hir::each_expr(body, &mut |e| {
+            let ExprKind::Convert(Conversion::Widen, value) = &e.kind else { return };
+            let (&Ty::Is(to), &Ty::Is(from)) = (&e.ty, &value.ty) else { return };
+            // (a cast that is written, `(a * a) as u32`, is meant)
+            let written = self.source[value.span.end as usize..e.span.end as usize].trim_start();
+            if written.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                return;
+            }
+            let (from, to) = (self.types().base(from), self.types().base(to));
+            let mut made = Vec::new();
+            producers(value, &mut made);
+            for value in made.into_iter().filter(|value| self.loses(value, from, to)) {
+                late.push((ungrouped_span(self.source, value.span).start, self.late_message(value, from, to)));
+            }
+        });
+        // (what is inside another comes first)
+        for (at, message) in late.into_iter().rev() {
+            self.warn(at, message);
+        }
+    }
+
+    /// Whether arithmetic may give a number that its type has no room for,
+    /// and the wider one has. (A difference below 0 fits no wider unsigned
+    /// type.)
+    fn loses(&self, e: &Expr, from: TyId, to: TyId) -> bool {
+        let (Some(own), Some(wide)) = (self.types().int_range(from), self.types().int_range(to)) else { return false };
+        if wide.1 <= own.1 || !self.computed(e, from) {
+            return false;
+        }
+        let (least, most) = self.exact(e, own, from, to);
+        most > own.1 || least < own.0 && wide.0 < own.0
+    }
+
+    /// Whether it is arithmetic that can leave its type, done in the type
+    /// `from` where the program runs, with no type written on it.
+    fn computed(&self, e: &Expr, from: TyId) -> bool {
+        matches!(e.kind, ExprKind::Neg(_) | ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl, ..))
+            && matches!(e.ty, Ty::Is(ty) if self.types().same(self.types().base(ty), from))
+            && !self.type_written(e)
+    }
+
+    fn type_written(&self, e: &Expr) -> bool {
+        self.watched.typed.contains(&ungrouped_span(self.source, e.span))
+    }
+
+    /// The values of the branches of an `if`, where one is such arithmetic:
+    /// it is a part of the arithmetic that the `if` is an operand of.
+    fn computed_in_branches<'e>(&self, e: &'e Expr, from: TyId) -> Option<Vec<&'e Expr>> {
+        if !matches!(e.kind, ExprKind::If { .. } | ExprKind::Held { .. }) || self.type_written(e) {
+            return None;
+        }
+        let mut made = Vec::new();
+        producers(e, &mut made);
+        made.iter().any(|made| self.computed(made, from)).then_some(made)
+    }
+
+    /// The least and the most that arithmetic in a type would give if it had
+    /// room for all of it, from what is known of its operands. A step by a
+    /// constant (`n + 1`) leaves that as it is: only the numbers at the very
+    /// end of the type pass it, and most comparisons that rule those out
+    /// (`i < n`) are of no constant.
+    fn exact(&self, e: &Expr, own: Bounds, from: TyId, to: TyId) -> Bounds {
+        let exact = |e: &Expr| self.exact(e, own, from, to);
+        if !self.computed(e, from) {
+            return match self.computed_in_branches(e, from) {
+                Some(made) => {
+                    let each = made.into_iter().map(exact);
+                    each.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).unwrap_or(own)
+                }
+                None => within(self.values(e).unwrap_or(own), own),
+            };
+        }
+        let step = |e: &Expr| matches!(e.known(), Some((Const::Int(_), _)));
+        let ends: Vec<i128> = match &e.kind {
+            ExprKind::Neg(a) => {
+                let (least, most) = exact(a);
+                let negated = (most.saturating_neg(), least.saturating_neg());
+                // (of what a signed type holds, only its least number has no
+                // negation in it)
+                return if own.0 < 0 && least >= own.0 && most <= own.1 { within(negated, own) } else { negated };
+            }
+            ExprKind::Binary(BinOp::Add | BinOp::Sub, a, b) if step(b) => return exact(a),
+            ExprKind::Binary(BinOp::Add, a, b) if step(a) => return exact(b),
+            ExprKind::Binary(BinOp::Shl, a, count) => {
+                let width = self.types().int(to).map_or(32, |(bits, _)| i128::from(bits));
+                let by = self.values(count).map_or(0, |(_, most)| most.clamp(0, width - 1));
+                let (least, most) = exact(a);
+                vec![least, most, least.saturating_mul(1 << by), most.saturating_mul(1 << by)]
+            }
+            ExprKind::Binary(op, a, b) => {
+                let (a, b) = (exact(a), exact(b));
+                match op {
+                    BinOp::Add => vec![a.0.saturating_add(b.0), a.1.saturating_add(b.1)],
+                    // (what a comparison says is at most what it is taken from)
+                    BinOp::Sub if own.0 == 0 && a.0 >= 0 && self.watched.ordered.contains(&ungrouped_span(self.source, e.span)) => {
+                        vec![0, a.1.saturating_sub(b.0)]
+                    }
+                    BinOp::Sub => vec![a.0.saturating_sub(b.1), a.1.saturating_sub(b.0)],
+                    _ => vec![a.0.saturating_mul(b.0), a.0.saturating_mul(b.1), a.1.saturating_mul(b.0), a.1.saturating_mul(b.1)],
+                }
+            }
+            _ => unreachable!("it is computed"),
+        };
+        ends.iter().fold((i128::MAX, i128::MIN), |all, &end| (all.0.min(end), all.1.max(end)))
+    }
+
+    /// What a value may be: the number it is, or any its type has, or had
+    /// before a cast to a type with room for all of them.
+    fn values(&self, e: &Expr) -> Option<Bounds> {
+        if let Some((Const::Int(n), _)) = e.known() {
+            return n.to_i128().map(|n| (n, n));
+        }
+        let Ty::Is(ty) = e.ty else { return None };
+        let own = match self.watched.ranges.get(&e.span).copied().or_else(|| self.types().bound(ty)) {
+            Some(Count::Known(below)) => (0, i128::from(below) - 1),
+            // (some number that it is given may be the least one)
+            Some(Count::Open) => (0, 0),
+            None => self.types().int_range(ty)?,
+        };
+        let before = match &e.kind {
+            ExprKind::Convert(Conversion::Widen | Conversion::Convert, of) => self.values(of),
+            _ => None,
+        };
+        Some(before.filter(|before| before.0 >= own.0 && before.1 <= own.1).unwrap_or(own))
+    }
+
+    fn late_message(&self, e: &Expr, from: TyId, to: TyId) -> String {
+        let span = ungrouped_span(self.source, e.span);
+        let (text, from_name, to_name) = (span.text(self.source), self.show(from), self.show(to));
+        let why = format!("computed as {from_name} and can wrap before it widens to {to_name}");
+        if text.chars().count() > 60 || text.contains('\n') {
+            return format!("this is {why}: widen its operands first, or write as {from_name} after it if the wrap is meant");
+        }
+        let mut first = text.to_string();
+        for (at, new) in self.widened_first(e, from, &to_name).into_iter().rev() {
+            first.replace_range((at.start - span.start) as usize..(at.end - span.start) as usize, &new);
+        }
+        format!("{text} is {why}: write {first}, or ({text}) as {from_name} if the wrap is meant")
+    }
+
+    /// The edits that widen arithmetic before it is computed: an operand of
+    /// each operation that has no other operation in it, as the rest then
+    /// follows.
+    fn widened_first(&self, e: &Expr, from: TyId, to: &str) -> Vec<(Span, String)> {
+        if !self.computed(e, from) {
+            if let Some(made) = self.computed_in_branches(e, from) {
+                let computed = made.into_iter().filter(|made| self.computed(made, from));
+                return computed.flat_map(|made| self.widened_first(made, from, to)).collect();
+            }
+            let Span { start, end } = e.span;
+            let literal = |kind: &ast::ExprKind| matches!(kind, ast::ExprKind::Int { .. } | ast::ExprKind::Codepoint(_));
+            let (open, close) = match self.ast.exprs.iter().find(|written| written.span == e.span).map(|written| &written.kind) {
+                // (a number written with its type takes the other)
+                Some(kind) if literal(kind) => return vec![(Span::new(end, end), format!(":{to}"))],
+                Some(ast::ExprKind::Annotation { expr, .. }) if literal(&self.ast.expr(*expr).kind) => {
+                    return vec![(Span::new(self.ast.expr(*expr).span.end, end), format!(":{to}"))];
+                }
+                Some(
+                    ast::ExprKind::Paren(_)
+                    | ast::ExprKind::Ident(_)
+                    | ast::ExprKind::Deref(_)
+                    | ast::ExprKind::Field { .. }
+                    | ast::ExprKind::TupleIndex { .. }
+                    | ast::ExprKind::Pun { .. }
+                    | ast::ExprKind::Index { .. }
+                    | ast::ExprKind::Call { .. },
+                ) => ("(", ""),
+                _ => ("((", ")"),
+            };
+            return vec![(Span::new(start, start), open.to_string()), (Span::new(end, end), format!("{close} as {to})"))];
+        }
+        let operands: Vec<&Expr> = match &e.kind {
+            ExprKind::Neg(a) => return self.widened_first(a, from, to),
+            ExprKind::Binary(BinOp::Shl, a, _) => vec![a],
+            ExprKind::Binary(_, a, b) => vec![a, b],
+            _ => unreachable!("it is computed"),
+        };
+        let inner = operands.iter().copied().filter(|e| self.computed(e, from) || self.computed_in_branches(e, from).is_some());
+        let mut widened: Vec<&Expr> = inner.collect();
+        if widened.is_empty() {
+            widened.push(operands.iter().copied().find(|e| e.known().is_none()).unwrap_or(operands[0]));
+        }
+        widened.into_iter().flat_map(|e| self.widened_first(e, from, to)).collect()
+    }
+}

@@ -172,7 +172,7 @@ fn a_cast_to_a_range_inside_a_literal_is_checked() {
     for tests in [false, true] {
         let compiled =
             compile("func f() -> *[2]u32 => &[1, (g as u32) as u32#4]\ndata g = [1:u8]\n", Options { tests, ..Options::default() });
-        let said: Vec<&str> = compiled.diagnostics.iter().map(|d| d.message.as_str()).collect();
+        let said: Vec<&str> = compiled.errors().map(|d| d.message.as_str()).collect();
         assert_eq!(said, ["cannot cast (g as u32) to u32#4: it is 8, not below 4"]);
     }
     // A plain build checks nothing
@@ -610,7 +610,7 @@ fn an_error_in_an_instance_names_the_calls_it_was_required_from() {
     );
     let compiled = compile(source, Options::default());
     let index = encantis_core::span::LineIndex::new(source);
-    let said: Vec<String> = compiled.diagnostics.iter().map(|d| d.render("t.ents", source, &index)).collect();
+    let said: Vec<String> = compiled.errors().map(|d| d.render("t.ents", source, &index)).collect();
     assert_eq!(said.len(), 1, "{said:?}");
     let lines: Vec<&str> = said[0].lines().collect();
     assert!(lines[0].starts_with("t.ents:1:44: function 'many' needs more than 50000 registers"), "{}", lines[0]);

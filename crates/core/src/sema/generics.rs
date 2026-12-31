@@ -407,6 +407,9 @@ impl<'a> Checker<'a> {
                     if let Some(problem) = self.comptime_param_problem(f, name, *ty) {
                         self.error(at, problem);
                     } else if self.leads_to_func(*ty) {
+                        if let Some(own) = &f.name {
+                            self.replaces_builtin(&name.text, at, &format!("the body of '{}'", own.text));
+                        }
                         // (it has its type with the signature's others)
                         kind = Kind::Func(FuncId(self.funcs.len() as u32));
                         self.funcs.push(FuncInfo::new(name.text.clone(), Vec::new(), TyId::ERROR));
@@ -2083,7 +2086,8 @@ mod tests {
         }
         source += "func f8(comptime T: type, x: T) -> u32 => 1\n";
         for call in 0..calls {
-            source += &format!("func ask{call}() -> u32 => f0({})\n", vec!["1:u32"; call + 1].join(", ").replacen("", "(", 1) + ", 1:u8)");
+            source +=
+                &format!("export func ask{call}() -> u32 => f0({})\n", vec!["1:u32"; call + 1].join(", ").replacen("", "(", 1) + ", 1:u8)");
         }
         source
     }

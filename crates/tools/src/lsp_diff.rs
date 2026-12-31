@@ -224,9 +224,16 @@ impl Answers<'_> {
                 "the compilers differ, which spec --diff and the fuzzer are for"
             };
             differ(&mut out, Some(why), &wrong, &all);
-            let (warned, all) = (said(ours, 2), said(theirs, 2));
-            let why = fewer(&warned, &all).then_some("a warning the new compiler does not give yet");
-            differ(&mut out, why, &warned, &all);
+            // (an editor shows them by place, whatever their order)
+            let placed = |all: &[Value]| -> Vec<Value> {
+                let mut all = all.to_vec();
+                all.sort_by_key(|one| offset(self.text, &one["range"]["start"]));
+                all
+            };
+            let (ours, theirs) = (placed(ours), placed(theirs));
+            let refused = !list_of(&said(&ours, 1)).is_empty();
+            let why = refused.then_some("beside an error, another name is taken to be used");
+            differ(&mut out, why, &said(&ours, 2), &said(&theirs, 2));
             if out.is_empty() {
                 differ(&mut out, None, &ours.into(), &theirs.into());
             }

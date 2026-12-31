@@ -19,6 +19,7 @@ use super::nested::{own_names, test_names, FuncCx, Outer};
 use super::noted::{Noted, Notes};
 use super::sums::{Compares, Side, Sums};
 use super::values::{given_over, Need};
+use super::warnings::Watched;
 use super::writes::{Again, BlockAt, Capturing, Frozen, Run, Setting, Start};
 
 use super::consts::{Const, LitSet};
@@ -86,7 +87,6 @@ pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
     checker.tests = options.tests;
     checker.left_tested = options.tested.to_vec();
     checker.module(options);
-    let names = checker.names();
     // (what is told once the whole module is checked)
     let mut cells = std::mem::take(&mut checker.cells_outside);
     cells.sort_by_key(|(at, _)| *at);
@@ -112,6 +112,8 @@ pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
             checker.error(at, REFUSED);
         }
     }
+    let names = checker.names();
+    checker.warn_of_names(&names);
     // One error for one mistake: what is said at a place is said there once,
     // also where a name like the unknown one is declared by then
     let mut said: HashSet<(u32, String)> = HashSet::new();
@@ -827,6 +829,7 @@ pub(super) struct Checker<'a> {
     pub nulls: Vec<(usize, Span, TyId, String)>,
     /// What each name looked at so far is
     pub naming: Naming,
+    pub watched: Watched,
 }
 
 impl<'a> Checker<'a> {
@@ -984,6 +987,7 @@ impl<'a> Checker<'a> {
             zeros: HashMap::new(),
             nulls: Vec::new(),
             naming: Naming::default(),
+            watched: Watched::default(),
         }
     }
 
@@ -1678,6 +1682,9 @@ impl<'a> Checker<'a> {
         }
         self.by_name.insert(name.text.clone(), self.symbols.len());
         self.symbols.push((name.text.clone(), symbol, name.span.start));
+        if matches!(symbol, Symbol::Func(_) | Symbol::Generic(_)) {
+            self.replaces_builtin(&name.text, at, "this module");
+        }
         None
     }
 
@@ -2865,6 +2872,7 @@ impl<'a> Checker<'a> {
         let body = self.statements(&test.items);
         self.falls_off(&body);
         self.finish_range_hints();
+        self.widened_late(&body);
         self.block_ends();
         self.end_scope();
         self.flow_said();
@@ -3330,6 +3338,7 @@ impl<'a> Checker<'a> {
                 self.locals[local.0 as usize].plain_if_one = true;
                 self.bind(name, local, false);
                 if let Some(copy) = copy {
+                    self.holds_copy(name, &copy);
                     self.copies.insert(local, copy);
                 }
                 if let Some(constant) = constant {
@@ -3426,6 +3435,7 @@ impl<'a> Checker<'a> {
                 // (a variable assigned whole is no copy any more)
                 if let (Place::Local(local), false) = (place.root, part) {
                     self.copies.remove(&local);
+                    self.copy_replaced(self.locals[local.0 as usize].at);
                 }
                 // A part is written to a variable that has a value
                 if let (Place::Local(local), true) = (place.root, part) {
@@ -3927,6 +3937,9 @@ impl<'a> Checker<'a> {
     /// The variable a name assigns to, and its type.
     pub(super) fn place(&mut self, name: &ast::Name) -> Option<(Place, TyId)> {
         self.name_used(name);
+        if self.writing_part {
+            self.part_written(name);
+        }
         let found = self.lookup_local(&name.text, name.span.start).map(|binding| (binding.local, binding.loop_var));
         // (a variable refused a def's name is the variable where the name is assigned)
         let found = match found {

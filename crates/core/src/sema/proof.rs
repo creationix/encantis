@@ -1187,10 +1187,16 @@ impl<'a> Checker<'a> {
             _ => {
                 let mut in_order = None;
                 let range = operator_range(op, a, b, width, || *in_order.insert(true));
-                // (asked only where the answer decides something)
-                match in_order {
-                    Some(_) if !self.in_order(&value, a, b) => operator_range(op, a, b, width, || false),
-                    _ => range,
+                // (asked only where the answer decides something: the range,
+                // or whether a wider type would hold more: `widened_late`)
+                let widens = op == BinOp::Sub && b.known.is_none() && width < 1 << 64 && self.instance_checked().is_none();
+                if (in_order.is_some() || widens) && self.in_order(&value, a, b) {
+                    self.watched.ordered.insert(value.span);
+                    range
+                } else if in_order.is_some() {
+                    operator_range(op, a, b, width, || false)
+                } else {
+                    range
                 }
             }
         };

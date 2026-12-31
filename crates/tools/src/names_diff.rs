@@ -48,7 +48,7 @@ fn known(source: &str, ours: &Places, theirs: &Places) -> Option<&'static str> {
     let fewer = theirs.iter().all(|(at, all)| ours.get(at).is_some_and(|more| all.is_subset(more)));
     let generic = source.contains("(comptime ");
     if fewer && generic {
-        return Some("a name in the parameters of a generic, or a field of a generic type that nothing applies, is left out there");
+        return Some("a name in the parameters of a generic, or a field of a generic type that nothing applies, is left out there (#972)");
     }
     source.contains("(comptime make: () -> Pair)").then_some("what a comptime function parameter gives is what its type says")
 }

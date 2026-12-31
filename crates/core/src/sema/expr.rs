@@ -1667,6 +1667,7 @@ impl<'a> Checker<'a> {
         let value = self.check_to(expr, ty, "");
         let mut value = self.closed(value);
         value.span = span;
+        self.watched.typed.insert(span);
         // A value refused the type written on it is of that type
         // all the same, and a part refused where it is
         if value.is_error() && ty != TyId::ERROR {
@@ -2604,6 +2605,9 @@ impl<'a> Checker<'a> {
             value.ty = is(ty);
             value
         } else {
+            if let Some(range) = self.types().bound(value.ty()) {
+                self.watched.ranges.insert(value.span, range);
+            }
             self.convert(Conversion::Widen, value, ty)
         }
     }
@@ -2867,6 +2871,7 @@ impl<'a> Checker<'a> {
             return Expr { kind: ExprKind::Error, ty: is(to), span };
         }
         let said = self.diagnostics.len();
+        self.watched.typed.insert(span);
         let cast = self.cast_to(value, to, (operand, how, ty), span);
         // (written right after &, of a place: the & was meant first. A
         // message that takes the address has said so)

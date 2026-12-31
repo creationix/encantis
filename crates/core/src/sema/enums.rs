@@ -353,6 +353,7 @@ impl<'a> Checker<'a> {
             self.assign(local);
             self.bind_let(name, local);
             if let Some(copy) = self.copy_of(&value, ty, &name.text, word) {
+                self.holds_copy(name, &copy);
                 self.copies.insert(local, copy);
             }
             self.locals[local.0 as usize].reads = self.reads_in(branch, &name.text);

@@ -116,7 +116,7 @@ fn what_is_no_request_it_knows_is_refused_and_a_notification_is_not() {
     }
     // A response to nothing it asked, and changes that are none
     assert!(client.0.receive(r#"{ "id": 7, "result": null }"#).is_empty());
-    client.open(URI, "def a = 1\n");
+    client.open(URI, "export func a() {}\n");
     client.change(2, json!([{ "range": 1, "text": "x" }, { "text": 1 }]));
     assert_eq!(client.0.idle().unwrap()["params"]["diagnostics"], json!([]));
 }
@@ -169,7 +169,8 @@ fn positions_are_in_the_encoding_the_client_offers_first() {
         let range = json!({ "start": { "line": 1, "character": at - 6 }, "end": { "line": 1, "character": at - 6 } });
         client.change(2, json!([{ "range": range, "text": "\n+" }]));
         let found = client.0.idle().unwrap()["params"]["diagnostics"].take();
-        assert_eq!(found.as_array().unwrap().len(), 1, "{name}");
+        let errors = found.as_array().unwrap().iter().filter(|one| one["severity"] == 1);
+        assert_eq!(errors.count(), 1, "{name}");
     }
 }
 
@@ -177,7 +178,7 @@ fn positions_are_in_the_encoding_the_client_offers_first() {
 #[test]
 fn a_call_that_failed_says_so_and_does_no_work() {
     let mut client = Client::with("def a = b\n");
-    client.open("file:///w/other.ents", "def a = 1\n");
+    client.open("file:///w/other.ents", "export func a() {}\n");
     client.0.failing = true;
     let found = client.0.idle().unwrap()["params"]["diagnostics"].take();
     assert_eq!((found.as_array().unwrap().len(), place(&found[0]["range"])), (1, "0:0-0:0".to_string()));
@@ -197,7 +198,7 @@ fn a_diagnostic_covers_a_word() {
         let found = Client::with(text).0.idle().unwrap()["params"]["diagnostics"].take();
         found.as_array().unwrap().iter().map(|one| place(&one["range"])).collect()
     };
-    assert_eq!(found("func f() -> u32 => missing_name\n"), ["0:19-0:31"]);
+    assert_eq!(found("export func f() -> u32 => missing_name\n"), ["0:26-0:38"]);
     assert_eq!(found("func f() -> u32 => 1 é\n"), ["0:21-0:22"]);
     assert_eq!(found("func f() -> u32 {\n  return 12a + 1\n}\n"), ["1:9-1:12"]);
 }
