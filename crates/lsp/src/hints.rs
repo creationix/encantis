@@ -2,6 +2,7 @@
 //! name that is declared without one, and which parameter a literal is given
 //! for.
 
+use encantis_core::order::sort_by_key;
 use encantis_core::sema::names::Kind;
 use encantis_core::span::Span;
 use encantis_core::syntax::ast::{Expr, ExprKind, UnOp};
@@ -26,7 +27,7 @@ pub fn hints(document: &Document, params: &Value) -> Value {
     let mut found = types(document);
     found.extend(parameters(document));
     found.retain(|(at, _)| (from..=to).contains(at));
-    found.sort_by_key(|&(at, _)| at);
+    sort_by_key(&mut found, |&(at, _)| at);
     let position = |at: u32| document.text.range(Span::new(at, at))["start"].take();
     let shown = |(at, mut hint): (u32, Value)| {
         hint["position"] = position(at);

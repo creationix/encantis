@@ -5,6 +5,7 @@ use std::cell::OnceCell;
 use std::collections::HashSet;
 
 use encantis_core::diag::{Diagnostic, Severity};
+use encantis_core::order::sort_by_key;
 use encantis_core::sema::hir::Builtin;
 use encantis_core::sema::names::{Declared, Kind, Named, Names, Thing};
 use encantis_core::span::Span;
@@ -92,8 +93,8 @@ impl Document {
                     _ => {}
                 }
             });
-            names.all.sort_by_key(|name| (name.at.start, name.label));
-            names.declared.sort_by_key(|declared| declared.at.start);
+            sort_by_key(&mut names.all, |name| (name.at.start, name.label));
+            sort_by_key(&mut names.declared, |declared| declared.at.start);
             names
         })
     }

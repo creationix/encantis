@@ -25,6 +25,7 @@ use super::check::Checker;
 use super::hir::{self, Expr, ExprKind, Stmt, Ty};
 use super::types::{TyId, TyKind};
 use super::values::MAX_REGISTERS;
+use crate::order::sort_by_key;
 use crate::span::Span;
 use crate::syntax::ast::{self, Body, Cond, DeclKind, ExprId, StmtId, StmtKind};
 
@@ -229,7 +230,7 @@ impl<'a> Checker<'a> {
             return;
         }
         // Over the limit: said once, where it goes over
-        uses.sort_by_key(|u| u.at);
+        sort_by_key(&mut uses, |u| u.at);
         let mut total: u64 = 0;
         for u in uses {
             total = total.saturating_add(u.n);

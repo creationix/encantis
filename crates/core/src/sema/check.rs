@@ -29,6 +29,7 @@ use super::hir::{self, FuncId, GlobalId, LocalId, Place, Program, Stmt, Ty};
 use super::types::{Field, Fields, TyId, Types};
 use crate::diag::Diagnostic;
 use crate::span::{LineIndex, Span};
+use crate::order::sort_by_key;
 use crate::syntax::ast::{self, AssignOp, Ast, Body, Cond, Decl, DeclKind, ExprId, ParamKind, PatternKind, StmtId, StmtKind, TypeKind};
 use crate::syntax::parser::{is_primitive, MAX_DEPTH};
 
@@ -96,7 +97,7 @@ pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
     checker.module(options);
     // (what is told once the whole module is checked)
     let mut cells = std::mem::take(&mut checker.cells_outside);
-    cells.sort_by_key(|(at, _)| *at);
+    sort_by_key(&mut cells, |(at, _)| *at);
     for (at, message) in std::mem::take(&mut checker.late_errors).into_iter().chain(cells) {
         checker.error(at, message);
     }
@@ -1343,7 +1344,7 @@ impl<'a> Checker<'a> {
         // (one that another names is resolved before it, and has its turn
         // where it stands all the same)
         let mut said_by = std::mem::take(&mut self.applied.said_by_type);
-        said_by.sort_by_key(|&(at, _)| at);
+        sort_by_key(&mut said_by, |&(at, _)| at);
         self.diagnostics.extend(said_by.into_iter().map(|(_, error)| error));
         for (ty, at, variant) in std::mem::take(&mut self.payload_checks) {
             self.payload_check(ty, at, variant);
@@ -1351,7 +1352,7 @@ impl<'a> Checker<'a> {
         // (the size of what holds one of them, and what a sequence in
         // memory is of, are looked at now that each is known)
         let mut sized = std::mem::take(&mut self.sized_checks);
-        sized.sort_by_key(|(_, span)| span.start);
+        sort_by_key(&mut sized, |(_, span)| span.start);
         for (ty, span) in sized {
             self.sized(ty, span);
         }
@@ -1556,7 +1557,7 @@ impl<'a> Checker<'a> {
                 self.empty_test_names(decl, &mut found);
             }
         }
-        found.sort_by_key(|(at, _)| *at);
+        sort_by_key(&mut found, |(at, _)| *at);
         for (at, message) in found {
             self.error(at, message);
         }
@@ -1638,7 +1639,7 @@ impl<'a> Checker<'a> {
             ),
         ];
         for (mut uses, most, said, fix) in limits {
-            uses.sort_by_key(|(at, ..)| *at);
+            sort_by_key(&mut uses, |(at, ..)| *at);
             let mut total: u64 = 0;
             for (at, n, shown) in uses {
                 total = total.saturating_add(n);
@@ -2097,7 +2098,7 @@ impl<'a> Checker<'a> {
             }
         }
         // (in the order written)
-        self.diagnostics[said_from..].sort_by_key(|d| d.span.start);
+        sort_by_key(&mut self.diagnostics[said_from..], |d| d.span.start);
     }
 
     /// The inline functions from `from` on that a call of `from` puts in
@@ -3084,7 +3085,7 @@ impl<'a> Checker<'a> {
             self.scopes[scope].deferred = calls;
         }
         let state = std::mem::replace(&mut self.state, here);
-        unassigned.sort_by_key(|&(_, at)| at);
+        sort_by_key(&mut unassigned, |&(_, at)| at);
         for (local, at) in unassigned {
             self.unassigned(local, at, "reading it");
         }

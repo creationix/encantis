@@ -710,14 +710,18 @@ Both programs are checked whole, down to the module that is not written out. So 
 
 | | the module and its script | the released `dist/web/server.js` |
 |---|---|---|
-| raw | 2424 KB | 1139 KB |
-| gzip | 898 KB | 313 KB |
-| brotli | 675 KB | 262 KB |
+| raw | 2441 KB | 1139 KB |
+| gzip | 912 KB | 313 KB |
+| brotli | 696 KB | 262 KB |
 | in Chrome: started | 12 ms | 35 ms |
 | `lantern.ents` opened, to its diagnostics | 35 ms | 198 ms |
 | an edit in it, to its diagnostics | 5.8 ms | 126 ms |
 
-Of the module, 2286 KB is code and the rest data, most of it messages. The compiler's core is some 1990 KB of the code with the parts of Rust's library made for it, the parser 91 KB of that and what is advised after a syntax error 61 KB. Big integers are 72 KB, the server 63 KB, JSON 27 KB, and the rest is Rust's own library. No wasm is encoded in it, since nothing asks for the bytes. So the module is as large as the checker, which was a third of this before memory, enums and generics were in it, and it is sent as two and a half times the released server. It is built for size (`opt-level = "s"`): for speed (`3`) it is 3603 KB and an edit takes a tenth less, and with `z` 1940 KB, 583 KB in brotli, and a third more time. `wasm-opt` takes a tenth off the module and less than one percent off what is sent, so there is no such step.
+**The budget is 765 KB in brotli**, the module and its script as they are and a tenth more. `crates/web/test.mjs` fails past it, and so CI does: then it is time to look at what grew, not to raise the number.
+
+Of the module, 2297 KB is code and the rest data, most of it messages. The compiler's core is nine tenths of the code, with the parts of Rust's library made for it. No wasm is encoded in it, since nothing asks for the bytes. So the module is as large as the checker, and it is sent as two and a half times the released server. It is built for size (`opt-level = "s"`): for speed (`3`) it is half as large again and an edit takes a tenth less, and with `z` it is a fifth smaller and takes a third more time. `wasm-opt` takes a tenth off the module and less than one percent off what is sent, so there is no such step.
+
+What is generic in Rust's library is written out for each type it is used with. Its sort was 188 KB, 8% of the code, from the 41 places that sorted. So the core has one sort (`order.rs`), a function that is not generic and orders places alone, and 14 KB for all of them. The hash tables are the next: 135 KB, 102 KB of it how each of 64 kinds of table grows. That is inside the library's table, and to have it once would take a table of our own, which is not worth it yet.
 
 ### The second part: what a name is
 

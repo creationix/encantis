@@ -27,6 +27,7 @@ use super::memory::Open;
 use super::types::{Class, Fields, TyId, TyKind};
 use super::values::{type_names, Set};
 use crate::diag::{Diagnostic, Severity};
+use crate::order::{sort, sort_by, sort_by_key};
 use crate::span::Span;
 use crate::syntax::ast::{self, Decl, ExprId, ParamKind};
 
@@ -1392,7 +1393,7 @@ impl<'a> Checker<'a> {
         }
         if found.decided.iter().flatten().any(|&ty| self.holds_none(ty)) {
             let mut open: Vec<_> = cells.values().map(|(open, _)| open.clone()).collect();
-            open.sort_by_key(|open| open.value.span.start);
+            sort_by_key(&mut open, |open| open.value.span.start);
             open.iter().for_each(|open| _ = self.nones_alone(&open.value));
             return None;
         }
@@ -2072,7 +2073,7 @@ impl<'a> Checker<'a> {
         let mut next = 0;
         for generic in &mut self.generics {
             let mut made = std::mem::take(&mut generic.made);
-            made.sort_by(|&a, &b| self.instances.all[a].name.cmp(&self.instances.all[b].name));
+            sort_by(&mut made, |&a, &b| self.instances.all[a].name.cmp(&self.instances.all[b].name));
             self.program.funcs.extend(functions.by_ref().take(generic.place - placed));
             placed = generic.place;
             for i in made {
@@ -2092,7 +2093,7 @@ impl<'a> Checker<'a> {
                 turns[turn] = (after, rank + 1, turn as u32);
             }
         }
-        turns.sort_unstable();
+        sort(&mut turns);
         // (a datum that has had another turn since has that one)
         for (order, (_, _, turn)) in turns.into_iter().enumerate() {
             let id = self.turns[turn as usize].0 as usize;

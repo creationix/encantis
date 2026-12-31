@@ -20,6 +20,7 @@ use super::sums::Sums;
 use super::types::TyId;
 use super::writes::{BlockAt, Capturing, Frozen, Setting};
 use crate::diag::Diagnostic;
+use crate::order::sort_by_key;
 use crate::span::Span;
 use crate::syntax::ast::{
     self, Ast, Body, Cond, Decl, ExprId, ExprKind, LetPatternElem, LetPatternKind, ParamKind, PatternElem, PatternKind, StmtId, StmtKind,
@@ -812,7 +813,7 @@ impl<'a> Checker<'a> {
             self.diagnostics.extend(first);
             self.diagnostics.extend(rest.into_iter().flatten());
         }
-        captures.sort_by_key(|c| c.outer);
+        sort_by_key(&mut captures, |c| c.outer);
         // Its wasm function takes its parameters and the registers of what
         // it captures, and gives back its results and those of what it writes
         {

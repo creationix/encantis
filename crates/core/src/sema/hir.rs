@@ -12,6 +12,7 @@ use super::consts::{Const, LitSet};
 pub use super::flow::When;
 use super::types::{TyId, Types};
 use super::worked::{Promise, Worked};
+use crate::order::sort_by_key;
 use crate::span::Span;
 use crate::syntax::ast::BinOp;
 
@@ -1355,7 +1356,7 @@ pub fn exits(stmts: &[Stmt]) -> bool {
 /// the ones in it: the checker meets them in the order it checks them,
 /// which is another where a `when` is checked before its value.
 pub fn in_source_order(mut stmts: Vec<(u32, u32, u32)>) -> Vec<(u32, u32, u32)> {
-    stmts.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
+    sort_by_key(&mut stmts, |&(start, end, _)| (start, std::cmp::Reverse(end)));
     stmts
 }
 

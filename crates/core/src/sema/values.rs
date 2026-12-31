@@ -28,6 +28,7 @@ use super::memory::Open;
 use super::types::{Field, Fields, TyId, TyKind, Variant, MAX_PARTS};
 use super::worked::Worked;
 use super::writes::Again;
+use crate::order::sort;
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId, PatternElem, PatternKind, TypeKind};
 
@@ -134,7 +135,7 @@ fn branch_values<'e>(value: &'e Expr, out: &mut Vec<&'e Expr>) {
 }
 
 pub(super) fn type_names(mut names: Vec<String>) -> String {
-    names.sort();
+    sort(&mut names);
     names.dedup();
     spoken(&names)
 }

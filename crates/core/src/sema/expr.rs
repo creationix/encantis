@@ -25,6 +25,7 @@ use super::names::Thing;
 use super::types::{Class, TyId, TyKind, Types};
 use super::values::Set;
 use super::worked::{Promise, Worked};
+use crate::order::sort;
 use crate::span::Span;
 use crate::syntax::ast::{self, BinOp, ExprId, UnOp};
 use crate::syntax::parser::is_primitive;
@@ -2488,7 +2489,7 @@ impl<'a> Checker<'a> {
         // A bool agrees with a bool alone
         if self.is_bool(&a.ty) || self.is_bool(&b.ty) {
             let mut shown = [self.show_ty(&a.ty), self.show_ty(&b.ty)];
-            shown.sort();
+            sort(&mut shown);
             self.error(span.start, format!("mismatched operands for '{text}': {} and {} (cast one side explicitly)", shown[0], shown[1]));
             return Expr::error(span);
         }
@@ -2538,7 +2539,7 @@ impl<'a> Checker<'a> {
                         return if comparison { Expr::error(span) } else { Expr { kind: ExprKind::AtFloat, ty: is(float), span } };
                     }
                     let mut shown = [self.show(ta), self.show(tb)];
-                    shown.sort();
+                    sort(&mut shown);
                     let fix =
                         self.untyped_let(&a, bb).or_else(|| self.untyped_let(&b, ba)).unwrap_or("write a cast, as in x as T".to_string());
                     self.error(span.start, format!("mismatched operands for '{text}': {} and {} ({fix})", shown[0], shown[1]));
@@ -3783,7 +3784,7 @@ impl<'a> Checker<'a> {
                 }
             }
             let mut shown: Vec<String> = concrete.iter().map(|&(ty, _)| self.show(ty)).collect();
-            shown.sort();
+            sort(&mut shown);
             shown.dedup();
             self.error(span.start, format!("{name}: mismatched operands: {} (write a cast, as in x as T)", shown.join(" and ")));
             return Expr::error(span);
@@ -4775,7 +4776,7 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
 /// The types of a disagreement, which belongs to the whole set whatever
 /// order it was written in: each once, sorted, `a, b and c`.
 fn listed(mut names: Vec<String>) -> String {
-    names.sort();
+    sort(&mut names);
     names.dedup();
     let last = names.pop().unwrap_or_default();
     if names.is_empty() {

@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 
+use encantis_core::order::sort_by_key;
 use encantis_core::sema::names::Kind as Declares;
 use encantis_core::sema::types::TyId;
 use encantis_core::span::Span;
@@ -95,7 +96,7 @@ fn known(document: &Document, at: u32) -> String {
 }
 
 fn in_order(mut symbols: Vec<Symbol>) -> Vec<Symbol> {
-    symbols.sort_by_key(|symbol| symbol.span.start);
+    sort_by_key(&mut symbols, |symbol| symbol.span.start);
     symbols
 }
 

@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
+import { brotliCompressSync } from 'node:zlib'
 
 const [module, ents, documents, share = '1/1'] = process.argv.slice(2)
 const [part, parts] = share.split('/').map(Number)
@@ -99,6 +100,18 @@ async function told(client, uri, version, contentChanges) {
 
 const failed = (answers) => answers[0].params.diagnostics.some(({ message }) => message.startsWith('the compiler failed on this text'))
 const nested = (depth) => `func f(a: u32) -> u32 => a${' + a'.repeat(depth)}\n`
+
+// The size when it was last looked at and a tenth more: past it, find out what
+// grew before the number is raised (docs/design/rust-compiler.md, The web
+// worker)
+const BUDGET = 765
+
+test('what a browser is sent is within its budget', once, () => {
+  const files = [module, join(import.meta.dirname, 'worker.js')]
+  const sent = files.reduce((sum, file) => sum + brotliCompressSync(readFileSync(file)).length, 0) / 1000
+  console.log(`${sent.toFixed()} KB in brotli`)
+  assert(sent <= BUDGET, `${sent.toFixed()} KB in brotli, and the budget is ${BUDGET} KB`)
+})
 
 test(`every document of the repository, opened and edited, has the same answers, part ${part} of ${parts}`, async () => {
   const all = readFileSync(documents, 'utf8').split('\n').filter(Boolean)

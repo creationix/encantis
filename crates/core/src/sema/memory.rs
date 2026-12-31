@@ -25,6 +25,7 @@ use super::sums::Side;
 use super::types::{Class, TyId, TyKind, Types};
 use super::values::{Need, Set};
 use crate::span::Span;
+use crate::order::sort_by_key;
 use crate::syntax::ast::{self, ExprId, TypeKind, UnOp};
 
 /// Whether slices are checked yet.
@@ -2512,7 +2513,7 @@ impl<'a> Checker<'a> {
         });
         held.retain(|id| !given.contains(id));
         let mut given: Vec<DataId> = given.into_iter().collect();
-        given.sort_by_key(|id| self.program.data[id.0 as usize].order);
+        sort_by_key(&mut given, |id| self.program.data[id.0 as usize].order);
         let mut todo: Vec<(DataId, bool)> = given.into_iter().chain(held).rev().map(|id| (id, false)).collect();
         while let Some((id, inner)) = todo.pop() {
             if !laid.contains(&(id.0 as usize)) || self.waiting.contains(&id) {

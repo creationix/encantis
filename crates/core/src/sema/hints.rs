@@ -25,6 +25,7 @@ use super::flow::{Facts, Flow, Stand, Value};
 use super::hir::{Expr, ExprKind, GlobalId, LocalId, Ty};
 use super::sums::{Compares, Side, Sum};
 use super::types::{TyId, TyKind};
+use crate::order::sort;
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId, StmtKind};
 
@@ -452,7 +453,7 @@ impl<'a> Checker<'a> {
     fn ended_hint_as(&self, low: &Side, high: &Side, strict: bool, used: &str) -> String {
         let Some(state) = &self.state else { return String::new() };
         let mut values: Vec<Value> = low.sum.values().chain(high.sum.values()).collect();
-        values.sort_unstable();
+        sort(&mut values);
         values.dedup();
         if values.is_empty() || values.len() > 3 {
             return String::new();

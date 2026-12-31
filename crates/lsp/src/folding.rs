@@ -3,6 +3,7 @@
 //! no other, so these are all there are. They are of the tokens, so a text
 //! that does not parse folds as it did.
 
+use encantis_core::order::sort_by_key;
 use encantis_core::span::Span;
 use encantis_core::syntax::lexer::{lex_noting, Tok, P};
 use serde_json::{json, Value};
@@ -52,7 +53,7 @@ pub fn folding(document: &Document) -> Value {
 
     // One at most starts on a line: the longest
     folds.retain(|(start, end, _)| start < end);
-    folds.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
+    sort_by_key(&mut folds, |&(start, end, _)| (start, std::cmp::Reverse(end)));
     folds.dedup_by_key(|(start, ..)| *start);
     let fold = |(start, end, kind): (usize, usize, Option<&str>)| {
         let mut fold = json!({ "startLine": start, "endLine": end });

@@ -9,6 +9,7 @@ pub mod diag;
 pub mod host;
 pub mod lower;
 pub mod sema;
+pub mod order;
 pub mod span;
 pub mod syntax;
 pub mod wasm;

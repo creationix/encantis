@@ -5,6 +5,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use encantis_core::diag::{Diagnostic, Severity};
+use encantis_core::order::sort_by_key;
 use encantis_core::sema::hir::Builtin;
 use encantis_core::sema::names::{Kind, Named, Thing};
 use encantis_core::span::Span;
@@ -220,7 +221,7 @@ fn edits(document: &Document, known: &Known, new: &str) -> Vec<(Span, String)> {
             edits.push((Span::new(item.span.start, item.span.start), format!("\"{name}\" ")));
         }
     }
-    edits.sort_by_key(|(at, _)| (at.start, at.end));
+    sort_by_key(&mut edits, |(at, _)| (at.start, at.end));
     edits
 }
 
@@ -254,7 +255,7 @@ fn means_the_same(before: &Document, after: &Document, edits: &[(Span, String)],
 fn meaning(document: &Document) -> Vec<Thing> {
     let mut names = document.names().all.clone();
     // (`x: new` has its two names in another order than `x:`)
-    names.sort_by_key(|name| name.label);
+    sort_by_key(&mut names, |name| name.label);
     let declares = |(i, name): (usize, &Named)| (name.thing == Thing::Declared(name.at.start)).then_some((name.thing, i as u32));
     let declared: HashMap<Thing, u32> = names.iter().enumerate().filter_map(declares).collect();
     names.iter().map(|name| declared.get(&name.thing).map_or(name.thing, |&i| Thing::Declared(i))).collect()

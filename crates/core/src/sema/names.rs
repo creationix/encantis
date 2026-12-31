@@ -8,6 +8,7 @@ use super::consts::{written_f64, Const};
 use super::hir::{Builtin, DataId, Expr, ExprKind, LocalId, Ty};
 use super::memory::DataState;
 use super::types::{TyId, TyKind};
+use crate::order::{sort, sort_by_key};
 use crate::span::Span;
 use crate::syntax::ast;
 use crate::syntax::parser::is_primitive;
@@ -295,23 +296,23 @@ impl<'a> Checker<'a> {
         }
         let Naming { mut all, mut declared, mut types, mut values, data, mut in_instances, mut calls } = std::mem::take(&mut self.naming);
         all.reverse();
-        all.sort_by_key(|name| (name.at.start, name.label));
+        sort_by_key(&mut all, |name| (name.at.start, name.label));
         all.dedup_by_key(|name| (name.at.start, name.label));
         // (a literal that no type is given declares the fields it names)
         let own = all.iter().filter(|name| name.label && name.thing == Thing::Declared(name.at.start));
         let own = own.map(|name| Declared { at: name.at, kind: Kind::Field });
         declared.reverse();
         declared.extend(own);
-        declared.sort_by_key(|declared| declared.at.start);
+        sort_by_key(&mut declared, |declared| declared.at.start);
         declared.dedup_by_key(|declared| declared.at.start);
         types.reverse();
-        types.sort_by_key(|(at, _)| *at);
+        sort_by_key(&mut types, |(at, _)| *at);
         types.dedup_by_key(|(at, _)| *at);
-        values.sort_by_key(|(at, _)| *at);
+        sort_by_key(&mut values, |(at, _)| *at);
         in_instances.reverse();
-        in_instances.sort_by_key(|&(at, instance, _)| (at, instance));
+        sort_by_key(&mut in_instances, |&(at, instance, _)| (at, instance));
         in_instances.dedup_by_key(|&mut (at, instance, _)| (at, instance));
-        calls.sort_unstable();
+        sort(&mut calls);
         calls.dedup();
         Names { all, declared, types, values, data, instances: self.instance_labels(), in_instances, calls }
     }

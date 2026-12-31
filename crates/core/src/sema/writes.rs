@@ -46,6 +46,7 @@ use super::hints::Cause;
 use super::hir::{Builtin, LocalId, Place, Target};
 use super::sums::Sum;
 use super::types::{TyId, TyKind};
+use crate::order::sort;
 use crate::syntax::ast::{self, BinOp, Body, Cond, DeclKind, ExprId, ExprKind, PatternElem, PatternKind, StmtId, StmtKind, UnOp};
 
 /// What a part of a body may write.
@@ -110,7 +111,7 @@ impl BlockWrites {
         }
         let Some(parts) = self.parts.get(name) else { return Vec::new() };
         let mut out: Vec<(u32, u32)> = parts.iter().filter(|(_, &last)| last > at).map(|(&part, _)| part).collect();
-        out.sort_unstable();
+        sort(&mut out);
         out
     }
 
