@@ -1,0 +1,1675 @@
+//! A checked program to a wasm module (reference 9.3 and 11). The types are
+//! decided and the conversions written out already (`sema::hir`); what is
+//! decided here is only which instructions say it.
+//!
+//! An integer narrower than 32 bits lives in an `i32`. A variable holds it
+//! as the number it is; within an expression a value may have stale high
+//! bits, which are normalized only where they are read. So each lowered
+//! expression says whether its value is normalized (`clean`).
+
+use num_traits::ToPrimitive;
+
+use crate::diag::Diagnostic;
+use crate::sema::consts::{low_bits, Const};
+use crate::sema::hir::{self, Builtin, Conversion, Expr, ExprKind, Place, Program, Stmt, Ty};
+use crate::sema::types::{TyId, TyKind, ValType};
+use crate::syntax::ast::BinOp;
+use crate::wasm::{Export, ExportKind, Func, Global, Import, Instr, Memory, Module, Op};
+
+/// The function a false `assert` calls in a test build, with the offset of
+/// the assert in its source, before it traps.
+pub const ASSERT_FAIL: &str = "__assert_fail";
+
+/// A function's `if`s, `block`s and `loop`s are at most this many one
+/// inside another (reference 2.12): the one guard on what is written, which
+/// no program is near. The tools that read a module after this compiler
+/// (wabt's `wasm2c`, C compilers) stop somewhere past it.
+pub const MAX_NESTING: u32 = 10000;
+
+/// How many `if`s, `block`s and `loop`s are inside one another, at most.
+pub fn nesting(body: &[Instr]) -> u32 {
+    body.iter().map(nesting_of).max().unwrap_or(0)
+}
+
+fn nesting_of(i: &Instr) -> u32 {
+    match i {
+        Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => nesting_of(a),
+        Instr::Op(_, args) | Instr::Call(_, args) => nesting(args),
+        Instr::Block { body, .. } | Instr::Loop { body, .. } => 1 + nesting(body),
+        Instr::Seq(body) => nesting(body),
+        // (a condition is written before its `if`, not in it)
+        Instr::If { cond, then, otherwise, .. } => nesting_of(cond).max(1 + nesting(then).max(nesting(otherwise))),
+        // The kth test is in the else of the one before: k ifs deep
+        Instr::Chain { arms, otherwise, .. } => {
+            let inner = arms.iter().enumerate().map(|(k, (cond, then))| k as u32 + nesting_of(cond).max(1 + nesting(then)));
+            inner.max().unwrap_or(0).max(arms.len() as u32 + nesting(otherwise))
+        }
+        _ => 0,
+    }
+}
+
+/// The module of a checked program, or why it cannot be written: a function
+/// whose code nests deeper than `MAX_NESTING`.
+pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> {
+    let mut errors = Vec::new();
+    let mut helpers: Vec<Helper> = Vec::new();
+    let mut module = Module::default();
+    if let Some(memory) = &program.memory {
+        module.memory = Some(Memory { pages: memory.pages, export: memory.export.clone() });
+    }
+    let asserts = tests && program.funcs.iter().any(|f| has_assert(&f.body));
+    if asserts {
+        module.imports.push(Import {
+            module: "test".into(),
+            name: ASSERT_FAIL.into(),
+            func: ASSERT_FAIL.into(),
+            params: vec![ValType::I32],
+            results: vec![],
+        });
+    }
+    let imports = module.imports.len() as u32;
+    // The exports of functions and globals, in the order they are written
+    let mut exports: Vec<(u32, Export)> = Vec::new();
+    for (i, global) in program.globals.iter().enumerate() {
+        if let Some(name) = &global.export {
+            exports.push((global.at, Export { name: name.clone(), kind: ExportKind::Global(i as u32) }));
+        }
+        let ty = program.types.val_type(global.ty).expect("a global has a value");
+        module.globals.push(Global { name: global.name.clone(), ty, mutable: true, init: constant(program, &global.value, global.ty) });
+    }
+    // A call names a function by its id. An inline function is one of the
+    // module only where it is exported: its calls hold its body.
+    let mut places = vec![0; program.funcs.iter().map(|f| f.id.0 as usize + 1).max().unwrap_or(0)];
+    let mut numbers = vec![u32::MAX; program.funcs.len()];
+    let mut written = 0;
+    for (i, func) in program.funcs.iter().enumerate() {
+        places[func.id.0 as usize] = i;
+        if !func.inline || func.export.is_some() {
+            numbers[i] = imports + written;
+            written += 1;
+        }
+    }
+    let known = Known { places: &places, numbers: &numbers, written };
+    for (i, func) in program.funcs.iter().enumerate() {
+        if numbers[i] == u32::MAX {
+            continue;
+        }
+        let lowered = FuncLower::new(program, func, known, imports, asserts, &mut helpers).lower();
+        let deep = nesting(&lowered.body);
+        if deep > MAX_NESTING {
+            let what = match &func.test {
+                Some(export) => format!("test '{}'", export.trim_start_matches("test:")),
+                None => format!("function '{}'", func.name),
+            };
+            errors.push(Diagnostic::error(
+                crate::span::Span::new(func.span.start, func.span.start),
+                format!(
+                    "{what} nests its code {deep} deep in wasm: its ifs, blocks and loops are at most {MAX_NESTING} one inside another"
+                ),
+            ));
+        }
+        module.funcs.push(lowered);
+        let export = func.export.as_ref().or(func.test.as_ref());
+        if let Some(name) = export {
+            exports.push((func.span.start, Export { name: name.clone(), kind: ExportKind::Func(numbers[i]) }));
+        }
+    }
+    exports.sort_by_key(|(at, _)| *at);
+    module.exports = exports.into_iter().map(|(_, export)| export).collect();
+    for helper in helpers {
+        module.funcs.push(match helper {
+            Helper::MulHi => mul_hi(),
+        });
+    }
+    if errors.is_empty() {
+        Ok(module)
+    } else {
+        Err(errors)
+    }
+}
+
+fn has_assert(body: &[Stmt]) -> bool {
+    body.iter().any(|stmt| match stmt {
+        Stmt::Assert { .. } => true,
+        Stmt::If { branches, otherwise } => branches.iter().any(|(c, b)| expr_has_assert(c) || has_assert(b)) || has_assert(otherwise),
+        Stmt::Loop { body, .. } | Stmt::Do { body, .. } => has_assert(body),
+        // (a condition and a count can hold one, in the block of an `if`)
+        Stmt::While { cond: head, body } | Stmt::For { count: head, body, .. } => expr_has_assert(head) || has_assert(body),
+        Stmt::Set(_, e) | Stmt::Expr(e) | Stmt::Defer(e) => expr_has_assert(e),
+        Stmt::Return { value, when } => value.iter().chain(when).any(expr_has_assert),
+        Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(expr_has_assert),
+    })
+}
+
+fn expr_has_assert(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::If { branches, otherwise, .. } => {
+            let block = |b: &hir::Block| has_assert(&b.stmts) || b.value.as_ref().is_some_and(|v| expr_has_assert(v));
+            branches.iter().any(|(c, b)| expr_has_assert(c) || block(b)) || otherwise.as_ref().is_some_and(block)
+        }
+        ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Not(a) | ExprKind::Convert(_, a) => expr_has_assert(a),
+        ExprKind::Binary(_, a, b) | ExprKind::ShrExact(a, b) | ExprKind::Compare(_, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) => {
+            expr_has_assert(a) || expr_has_assert(b)
+        }
+        ExprKind::Call(_, args) | ExprKind::Builtin(_, args) => args.iter().any(expr_has_assert),
+        ExprKind::Error | ExprKind::AtFloat | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) => false,
+    }
+}
+
+/// A constant of a type as the instruction that gives it.
+fn constant(program: &Program, value: &Const, ty: TyId) -> Instr {
+    match (value, program.types.val_type(ty)) {
+        (Const::Int(v), Some(ValType::I64)) => Instr::I64Const(low_bits(v) as i64),
+        (Const::Int(v), _) => Instr::I32Const(low_bits(v) as u32 as i32),
+        (Const::Bool(b), _) => Instr::I32Const(*b as i32),
+        (Const::Float(f), Some(ValType::F32)) => Instr::F32Const(f.to_f32()),
+        (Const::Float(f), _) => Instr::F64Const(f.value),
+    }
+}
+
+struct Frame {
+    break_label: String,
+    continue_label: Option<String>,
+    /// How many blocks were open where it starts: a `break` or `continue`
+    /// runs the deferred calls of the ones opened since
+    blocks: usize,
+}
+
+/// A wasm local of a function being lowered. Its number is its place in
+/// the list while the body is written, and its place by `order` after.
+struct Slot {
+    name: String,
+    ty: ValType,
+    /// Parameters (0), then what the source declares and what a builtin
+    /// keeps an operand in, in source order (1), then the compiler's own
+    /// (2). The locals of a body put in at a call (3, where the call is,
+    /// and their order among such) go among the declared ones, where a
+    /// `let` written at the call would.
+    order: (u8, u32, u32),
+    /// A variable the source declares: a local though nothing reads it
+    declared: bool,
+}
+
+/// Where the functions of the program are: each one's place among them by
+/// its id, its number in the module by its place (none for an inline
+/// function that is not exported), and how many the module has.
+#[derive(Clone, Copy)]
+struct Known<'a> {
+    places: &'a [usize],
+    numbers: &'a [u32],
+    written: u32,
+}
+
+/// The block a body put in at a call is where a `return` before its end
+/// leaves it.
+struct Exit {
+    label: String,
+    used: bool,
+}
+
+/// The functions the compiler adds to a module, each once, after the
+/// program's own, in the order they are first called.
+#[derive(Clone, Copy, PartialEq)]
+enum Helper {
+    MulHi,
+}
+
+struct FuncLower<'a> {
+    program: &'a Program,
+    func: &'a hir::Func,
+    /// The wasm local of each of the function's locals, where it has one
+    locals: Vec<Option<u32>>,
+    slots: Vec<Slot>,
+    /// How many calls of each builtin that keeps operands in locals were
+    /// written: their locals are named by it
+    kept_calls: Vec<(&'static str, u32)>,
+    helpers: &'a mut Vec<Helper>,
+    known: Known<'a>,
+    /// How many counts of loops are kept in locals so far
+    counts: u32,
+    /// In a body put in at a call: the block a `return` leaves
+    exit: Option<Exit>,
+    /// How many bodies put in are being written, one in another
+    depth: u32,
+    /// There: the body's own variables and kept operands, by where each
+    /// is in its source, and after them what the compiler added and the
+    /// locals of the calls put in inside it, in the order made
+    own: Vec<(u32, u32)>,
+    scratch: Vec<u32>,
+    /// How many locals of calls put in have their place
+    spliced: u32,
+    /// How many calls of each inline function were put in: their locals
+    /// and blocks are named by it
+    inlined: Vec<(hir::FuncId, u32)>,
+    frames: Vec<Frame>,
+    /// The deferred calls of each open block, in the order written
+    deferred: Vec<Vec<Expr>>,
+    imports: u32,
+    /// A test build: a false assert reports where it is.
+    asserts: bool,
+}
+
+/// Bits and signedness of an integer type narrower than its register.
+fn narrow(program: &Program, ty: TyId) -> Option<(u16, bool)> {
+    match *program.types.kind(ty) {
+        TyKind::Int { bits, signed, bound: None } if bits < 32 => Some((bits, signed)),
+        _ => None,
+    }
+}
+
+impl<'a> FuncLower<'a> {
+    fn new(
+        program: &'a Program,
+        func: &'a hir::Func,
+        known: Known<'a>,
+        imports: u32,
+        asserts: bool,
+        helpers: &'a mut Vec<Helper>,
+    ) -> FuncLower<'a> {
+        let mut locals = vec![None; func.locals.len()];
+        let mut slots = Vec::new();
+        for (i, local) in func.locals.iter().enumerate() {
+            let Some(ty) = program.types.val_type(local.ty) else { continue };
+            // A nested function takes what it captures after its own
+            // parameters, in the order the function around it declares them
+            let capture = func.captures.iter().find(|c| c.local.0 as usize == i);
+            let order = match capture {
+                Some(capture) => (0, 1, capture.outer.0),
+                None if i < func.params => (0, 0, i as u32),
+                None if local.temp => (2, 0, i as u32),
+                None => (1, local.at, i as u32),
+            };
+            locals[i] = Some(slots.len() as u32);
+            slots.push(Slot { name: local.name.clone(), ty, order, declared: !local.result });
+        }
+        FuncLower {
+            program,
+            func,
+            locals,
+            slots,
+            kept_calls: Vec::new(),
+            helpers,
+            known,
+            counts: 0,
+            exit: None,
+            depth: 0,
+            own: Vec::new(),
+            scratch: Vec::new(),
+            spliced: 0,
+            inlined: Vec::new(),
+            frames: Vec::new(),
+            deferred: Vec::new(),
+            imports,
+            asserts,
+        }
+    }
+
+    /// A local for an operand that a builtin at `at` in the source uses
+    /// twice. It stands among the declared locals, where the call is.
+    /// A local of the compiler's own, numbered in the order they are made.
+    fn scratch_local(&mut self, ty: ValType) -> u32 {
+        let n = self.slots.len() as u32;
+        if self.depth > 0 {
+            self.slots.push(Slot { name: "__tmp".into(), ty, order: (3, 0, 0), declared: false });
+            self.scratch.push(n);
+        } else {
+            self.slots.push(Slot { name: "__tmp".into(), ty, order: (2, 1, self.counts), declared: false });
+            self.counts += 1;
+        }
+        n
+    }
+
+    fn kept_local(&mut self, name: String, ty: ValType, at: u32) -> u32 {
+        let n = self.slots.len() as u32;
+        if self.depth > 0 {
+            // (in a body put in: among that body's own)
+            self.slots.push(Slot { name, ty, order: (3, 0, 0), declared: false });
+            self.own.push((at, n));
+        } else {
+            self.slots.push(Slot { name, ty, order: (1, at, n), declared: false });
+        }
+        n
+    }
+
+    /// The number of a function the compiler adds.
+    fn helper(&mut self, helper: Helper) -> u32 {
+        let at = match self.helpers.iter().position(|h| *h == helper) {
+            Some(at) => at,
+            None => {
+                self.helpers.push(helper);
+                self.helpers.len() - 1
+            }
+        };
+        self.imports + self.known.written + at as u32
+    }
+
+    /// The function a call names.
+    fn callee(&self, id: hir::FuncId) -> (u32, &'a hir::Func) {
+        let place = self.known.places[id.0 as usize];
+        (self.known.numbers[place], &self.program.funcs[place])
+    }
+
+    /// This function's local for a variable that a nested function it calls
+    /// captures: its own variable where it declares that function, and its
+    /// own capture of the variable where it is another nested function.
+    /// None for a variable with no value (`()`), which is in no local.
+    fn captured(&self, callee: &hir::Func, capture: &hir::Capture) -> Option<u32> {
+        let local = if callee.nested_in == Some(self.func.id) {
+            capture.outer
+        } else {
+            self.func.captures.iter().find(|c| c.outer == capture.outer).expect("what a nested function it calls captures").local
+        };
+        self.locals[local.0 as usize]
+    }
+
+    /// A call of a function: its number, its arguments and, for a nested
+    /// function, the variables it captures; and the locals of the ones it
+    /// writes, which its results after its own go back to, the last first.
+    fn call(&mut self, id: hir::FuncId, args: &[Expr], at: u32) -> (Instr, Vec<u32>) {
+        let (number, callee) = self.callee(id);
+        if callee.inline {
+            // (a method call is where its name is, past the receiver: it
+            // is another call than a receiver that starts where it does)
+            let at = args.first().filter(|receiver| receiver.span.start <= at).map_or(at, |receiver| receiver.span.end + 1);
+            return (self.put_in(callee, args, at), Vec::new());
+        }
+        let mut passed: Vec<Instr> = args.iter().map(|a| self.kept(a)).collect();
+        let mut written = Vec::new();
+        for capture in &callee.captures {
+            let Some(local) = self.captured(callee, capture) else { continue };
+            passed.push(Instr::LocalGet(local));
+            if capture.written {
+                written.push(local);
+            }
+        }
+        (Instr::Call(number, passed), written)
+    }
+
+    /// The captured variables this function writes, read where it returns:
+    /// they go back after its own results.
+    fn give_back(&self, out: &mut Vec<Instr>) {
+        for capture in self.func.captures.iter().filter(|c| c.written) {
+            out.extend(self.locals[capture.local.0 as usize].map(Instr::LocalGet));
+        }
+    }
+
+    fn lower(mut self) -> Func {
+        let types = &self.program.types;
+        let mut results: Vec<ValType> = types.val_type(self.func.result).into_iter().collect();
+        for capture in self.func.captures.iter().filter(|c| c.written) {
+            results.extend(types.val_type(self.func.locals[capture.local.0 as usize].ty));
+        }
+        let own = types.val_type(self.func.result).is_some();
+        let mut body = self.body(own, !own);
+        // The locals in their order, and the body with their numbers. A
+        // local a builtin set aside and did not need is not one, nor is one
+        // of a body put in that nothing uses.
+        let mut used = vec![false; self.slots.len()];
+        for instr in &body {
+            instr.walk(&mut |i| {
+                if let Instr::LocalGet(n) | Instr::LocalSet(n, _) | Instr::LocalTee(n, _) | Instr::LocalTake(n) = i {
+                    used[*n as usize] = true;
+                }
+            });
+        }
+        let kept = |i: &usize| used[*i] || self.slots[*i].declared || !matches!(self.slots[*i].order.0, 1 | 3);
+        let class = |class: u8| (0..self.slots.len()).filter(|&i| self.slots[i].order.0 == class).filter(kept).collect::<Vec<usize>>();
+        let mut declared = class(1);
+        declared.sort_by_key(|&i| self.slots[i].order);
+        // A local of a body put in at a call goes before the first declared
+        // one that a `let` written at the call would go before
+        let put_in = class(3);
+        let stamps: Vec<u32> =
+            if put_in.is_empty() { Vec::new() } else { declared.iter().map(|&i| self.declared_at(self.slots[i].order.1)).collect() };
+        let mut order: Vec<(usize, (u32, u32, u32))> = Vec::new();
+        order.extend(class(0).into_iter().map(|i| (i, (0, self.slots[i].order.1, self.slots[i].order.2))));
+        order.extend(declared.iter().enumerate().map(|(j, &i)| (i, (1, 2 * j as u32 + 1, 0))));
+        // (those of a call put in again, a deferred one where each way out
+        // runs it, follow those of the time before)
+        let mut first: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+        for &i in &put_in {
+            let (_, call, nth) = self.slots[i].order;
+            let least = first.entry(call).or_insert(nth);
+            *least = (*least).min(nth);
+        }
+        let mut among: Vec<(u32, u32, u32, usize)> = Vec::new();
+        for i in put_in {
+            let (_, call, nth) = self.slots[i].order;
+            let before = stamps.iter().position(|&stamp| stamp > call).unwrap_or(stamps.len());
+            among.push((before as u32, first[&call], nth, i));
+        }
+        among.sort();
+        for (nth, (before, _, _, i)) in among.into_iter().enumerate() {
+            order.push((i, (1, 2 * before, nth as u32)));
+        }
+        order.extend(class(2).into_iter().map(|i| (i, (2, self.slots[i].order.1, self.slots[i].order.2))));
+        order.sort_by_key(|&(_, key)| key);
+        let mut to = vec![0; self.slots.len()];
+        let (mut params, mut locals, mut temps) = (Vec::new(), Vec::new(), 0);
+        let mut names = std::collections::HashSet::new();
+        for (number, &(i, _)) in order.iter().enumerate() {
+            to[i] = number as u32;
+            let slot = &self.slots[i];
+            let mut name = match slot.order.0 {
+                2 => {
+                    temps += 1;
+                    format!("__tmp_{}", temps - 1)
+                }
+                _ => slot.name.clone(),
+            };
+            // (a name of a call put in that the source also has)
+            while !name.is_empty() && !names.insert(name.clone()) {
+                name.push('_');
+            }
+            match slot.order.0 {
+                0 => params.push((name, slot.ty)),
+                _ => locals.push((name, slot.ty)),
+            }
+        }
+        for instr in &mut body {
+            instr.renumber(&to);
+        }
+        Func { name: self.func.name.clone(), params, results, locals, body }
+    }
+
+    /// Where a `let` written at `at` in the function would be declared:
+    /// what its innermost statement says (`hir::Func::stmts`).
+    fn declared_at(&self, at: u32) -> u32 {
+        let stmts = &self.func.stmts;
+        let after = stmts.partition_point(|&(start, ..)| start <= at);
+        stmts[..after].iter().rev().find(|&&(_, end, _)| at < end).map_or(0, |&(.., declares)| declares)
+    }
+
+    /// The body of the function being written: its statements, its deferred
+    /// calls where it ends, and what it gives back. `gives`: it has results
+    /// of its own. `back`: the variables it writes go back where it ends,
+    /// though nothing reaches there (what a function with no result ends in).
+    fn body(&mut self, gives: bool, back: bool) -> Vec<Instr> {
+        let func = self.func;
+        let mut body = Vec::new();
+        let stmts = &func.body;
+        self.deferred.push(Vec::new());
+        for (i, stmt) in stmts.iter().enumerate() {
+            // A return that ends the body leaves its value where the body ends
+            match stmt {
+                Stmt::Return { value, when: None } if i + 1 == stmts.len() => {
+                    // (the deferred calls are written first, as for any
+                    // way out, and run after the value is computed)
+                    let mut ran = Vec::new();
+                    self.run_deferred(1, &mut ran);
+                    if let Some(value) = value {
+                        self.value_or_effect(value, &mut body);
+                    }
+                    body.extend(ran);
+                    self.give_back(&mut body);
+                }
+                _ => self.stmt(stmt, &mut body),
+            }
+        }
+        if !hir::exits(stmts) {
+            self.run_deferred(1, &mut body);
+            if func.ends || back {
+                self.give_back(&mut body);
+            }
+        }
+        self.deferred.pop();
+        let returned = matches!(stmts.last(), Some(Stmt::Return { when: None, .. }));
+        if gives && !func.ends && !returned {
+            body.push(Instr::Unreachable);
+        }
+        body
+    }
+
+    /// A call of an inline function: its body, put in where the call is
+    /// (reference 3.5). Each argument goes into the local of its parameter,
+    /// in order; the body's variables are locals of this function. A
+    /// `return` before the body's end leaves the block the body is then in.
+    fn put_in(&mut self, callee: &'a hir::Func, args: &[Expr], at: u32) -> Instr {
+        use std::mem::{replace, take};
+        // The arguments, evaluated where the call is
+        let values: Vec<Instr> = args.iter().map(|a| self.kept(a)).collect();
+        let call = match self.inlined.iter_mut().find(|(id, _)| *id == callee.id) {
+            Some((_, n)) => {
+                *n += 1;
+                *n
+            }
+            None => {
+                self.inlined.push((callee.id, 1));
+                1
+            }
+        };
+        let nth = if call == 1 { String::new() } else { format!("_{call}") };
+        let mut locals = vec![None; callee.locals.len()];
+        let (mut params, mut own) = (Vec::new(), Vec::new());
+        for (i, local) in callee.locals.iter().enumerate() {
+            let Some(ty) = self.val_type(local.ty) else { continue };
+            let slot = self.slots.len() as u32;
+            self.slots.push(Slot { name: local.name.clone(), ty, order: (3, 0, 0), declared: false });
+            locals[i] = Some(slot);
+            if i < callee.params {
+                params.push(slot);
+            } else {
+                own.push((local.at, slot));
+            }
+        }
+        let exit = Exit { label: format!("__inline_{}{nth}", callee.name), used: false };
+        // The function being written is set aside for the body
+        let func = replace(&mut self.func, callee);
+        let was_locals = replace(&mut self.locals, locals);
+        let frames = take(&mut self.frames);
+        let deferred = take(&mut self.deferred);
+        let was_exit = self.exit.replace(exit);
+        let was_own = replace(&mut self.own, own);
+        let scratch = take(&mut self.scratch);
+        self.depth += 1;
+        let mut code = Vec::new();
+        let mut values = values.into_iter();
+        for i in 0..callee.params {
+            let Some(value) = values.next() else { break };
+            code.push(match self.locals[i] {
+                Some(slot) => Instr::LocalSet(slot, Box::new(value)),
+                None => value,
+            });
+        }
+        let result = self.val_type(callee.result);
+        code.extend(self.body(result.is_some(), false));
+        self.depth -= 1;
+        self.func = func;
+        self.locals = was_locals;
+        self.frames = frames;
+        self.deferred = deferred;
+        let exit = replace(&mut self.exit, was_exit).expect("the block of the body put in");
+        // Its locals: the parameters, the body's own in the order of its
+        // source, then what was added while it was written
+        let mut own = replace(&mut self.own, was_own);
+        own.sort();
+        let added = replace(&mut self.scratch, scratch);
+        let group: Vec<u32> = params.into_iter().chain(own.into_iter().map(|(_, slot)| slot)).chain(added).collect();
+        for &slot in &group {
+            let name = &mut self.slots[slot as usize].name;
+            *name = format!("__{}_{name}{nth}", callee.name);
+        }
+        if self.depth > 0 {
+            self.scratch.extend(group);
+        } else {
+            // (where the call is, in the function itself)
+            for slot in group {
+                self.slots[slot as usize].order = (3, at, self.spliced);
+                self.spliced += 1;
+            }
+        }
+        if exit.used {
+            Instr::Block { label: exit.label, result, body: code }
+        } else {
+            Instr::Seq(code)
+        }
+    }
+
+    fn val_type(&self, ty: TyId) -> Option<ValType> {
+        self.program.types.val_type(ty)
+    }
+
+    /// An expression's value where it has one; where it has none, what
+    /// evaluating it does.
+    fn value_or_effect(&mut self, e: &Expr, out: &mut Vec<Instr>) {
+        if self.val_type(e.ty()).is_some() {
+            let value = self.kept(e);
+            out.push(value);
+        } else {
+            let (instr, _) = self.expr(e);
+            out.push(instr);
+        }
+    }
+
+    /// A block's statements, and its deferred calls where control falls
+    /// off its end.
+    fn block(&mut self, stmts: &[Stmt]) -> Vec<Instr> {
+        let mut out = Vec::new();
+        self.deferred.push(Vec::new());
+        for stmt in stmts {
+            self.stmt(stmt, &mut out);
+        }
+        // (a block that ends by leaving ran them there)
+        if !hir::exits(stmts) {
+            self.run_deferred(1, &mut out);
+        }
+        self.deferred.pop();
+        out
+    }
+
+    /// The deferred calls of the innermost `blocks` open blocks, the newest
+    /// first (reference 5.4): what a way out of them runs.
+    fn run_deferred(&mut self, blocks: usize, out: &mut Vec<Instr>) {
+        let open = self.deferred.len();
+        let calls: Vec<Expr> = self.deferred[open - blocks..].iter().rev().flat_map(|block| block.iter().rev().cloned()).collect();
+        for call in calls {
+            self.stmt(&Stmt::Expr(call), out);
+        }
+    }
+
+    fn stmt(&mut self, stmt: &Stmt, out: &mut Vec<Instr>) {
+        match stmt {
+            Stmt::Set(place, value) => {
+                if self.val_type(value.ty()).is_none() {
+                    let (instr, _) = self.expr(value);
+                    out.push(instr);
+                    return;
+                }
+                let value = Box::new(self.kept(value));
+                out.push(match place {
+                    Place::Local(local) => {
+                        Instr::LocalSet(self.locals[local.0 as usize].expect("a variable with a value has a local"), value)
+                    }
+                    Place::Global(global) => Instr::GlobalSet(global.0, value),
+                });
+            }
+            Stmt::Expr(Expr { kind: ExprKind::Call(id, args), ty, span }) if self.callee(*id).1.captures.iter().any(|c| c.written) => {
+                // A call that writes captured variables, as a statement: no block
+                let (call, written) = self.call(*id, args, span.start);
+                out.push(call);
+                out.extend(written.iter().rev().map(|&local| Instr::LocalTake(local)));
+                if let Ty::Is(ty) = ty {
+                    if self.val_type(*ty).is_some() {
+                        out.push(Instr::Drop);
+                    }
+                }
+            }
+            Stmt::Expr(e) => {
+                let (instr, _) = self.expr(e);
+                if self.val_type(e.ty()).is_some() {
+                    effects_of(instr, out);
+                } else {
+                    out.push(instr);
+                }
+            }
+            Stmt::If { branches, otherwise } => {
+                let chain = self.if_chain(branches, otherwise);
+                out.extend(chain);
+            }
+            Stmt::While { cond, body } => {
+                self.frames.push(Frame {
+                    break_label: "break".into(),
+                    continue_label: Some("continue".into()),
+                    blocks: self.deferred.len(),
+                });
+                let mut inner = vec![Instr::BrIf("break".into(), Box::new(Instr::op1(Op::I32Eqz, self.kept(cond))))];
+                inner.extend(self.block(body));
+                inner.push(Instr::Br("continue".into()));
+                self.frames.pop();
+                out.push(Instr::Block {
+                    label: "break".into(),
+                    result: None,
+                    body: vec![Instr::Loop { label: "continue".into(), result: None, body: inner }],
+                });
+            }
+            Stmt::Loop { label, body } => {
+                let (break_label, continue_label) = match label {
+                    Some(name) => (format!("{name}.break"), name.clone()),
+                    None => ("break".to_string(), "continue".to_string()),
+                };
+                self.frames.push(Frame {
+                    break_label: break_label.clone(),
+                    continue_label: Some(continue_label.clone()),
+                    blocks: self.deferred.len(),
+                });
+                let mut inner = self.block(body);
+                inner.push(Instr::Br(continue_label.clone()));
+                self.frames.pop();
+                out.push(Instr::Block {
+                    label: break_label,
+                    result: None,
+                    body: vec![Instr::Loop { label: continue_label, result: None, body: inner }],
+                });
+            }
+            Stmt::Do { label, body } => {
+                let label = label.clone().unwrap_or_else(|| "do".to_string());
+                self.frames.push(Frame { break_label: label.clone(), continue_label: None, blocks: self.deferred.len() });
+                let body = self.block(body);
+                self.frames.pop();
+                out.push(Instr::Block { label, result: None, body });
+            }
+            Stmt::For { var, count, body, breaks, count_breaks, count_continues } => {
+                // A count that leaves the loop leaves a block around all of it
+                if *count_breaks {
+                    let mut inner = Vec::new();
+                    self.count_loop(*var, count, body, *breaks, *count_continues, &mut inner);
+                    out.push(Instr::Block { label: "break".into(), result: None, body: inner });
+                } else {
+                    self.count_loop(*var, count, body, *breaks, *count_continues, out);
+                }
+            }
+            Stmt::Defer(call) => self.deferred.last_mut().expect("a statement is in a block").push(call.clone()),
+            Stmt::Return { value, when } => {
+                // The value is computed, then every open block's deferred
+                // calls run, which leave it where it is. They are written
+                // first, then the condition, then the value: the locals of
+                // the bodies put in stand in that order.
+                let mut ran = Vec::new();
+                self.run_deferred(self.deferred.len(), &mut ran);
+                let cond = when.as_ref().map(|cond| self.kept(cond));
+                let mut then = Vec::new();
+                if let Some(value) = value {
+                    self.value_or_effect(value, &mut then);
+                }
+                then.extend(ran);
+                self.give_back(&mut then);
+                // (in a body put in at a call, it leaves that body's block)
+                then.push(match &mut self.exit {
+                    Some(exit) => {
+                        exit.used = true;
+                        Instr::Br(exit.label.clone())
+                    }
+                    None => Instr::Return,
+                });
+                match cond {
+                    None => out.extend(then),
+                    Some(cond) => out.push(Instr::If { label: None, result: None, cond: Box::new(cond), then, otherwise: Vec::new() }),
+                }
+            }
+            Stmt::Break { frame, when } => {
+                let frame = &self.frames[self.frames.len() - 1 - *frame as usize];
+                let (label, blocks) = (frame.break_label.clone(), frame.blocks);
+                self.branch(label, blocks, when, out);
+            }
+            Stmt::Continue { frame, when } => {
+                let frame = &self.frames[self.frames.len() - 1 - *frame as usize];
+                let (label, blocks) = (frame.continue_label.clone().expect("continue names a loop"), frame.blocks);
+                self.branch(label, blocks, when, out);
+            }
+            Stmt::Assert { cond, offset } => {
+                let mut then = Vec::new();
+                if self.asserts {
+                    then.push(Instr::Call(0, vec![Instr::I32Const(*offset as i32)]));
+                }
+                then.push(Instr::Unreachable);
+                let cond = Instr::op1(Op::I32Eqz, self.kept(cond));
+                out.push(Instr::If { label: None, result: None, cond: Box::new(cond), then, otherwise: Vec::new() });
+            }
+        }
+    }
+
+    /// A `break` or `continue` to `label`, out of the blocks opened since
+    /// `blocks` were open: their deferred calls run first.
+    fn branch(&mut self, label: String, blocks: usize, when: &Option<Expr>, out: &mut Vec<Instr>) {
+        // (the deferred calls are written before the condition)
+        let mut then = Vec::new();
+        // (two deferred calls that come to nothing are still two)
+        let several = self.deferred[blocks..].iter().flatten().count() > 1;
+        self.run_deferred(self.deferred.len() - blocks, &mut then);
+        let cond = when.as_ref().map(|cond| self.kept(cond));
+        match cond {
+            Some(cond) if then.is_empty() && !several => out.push(Instr::BrIf(label, Box::new(cond))),
+            Some(cond) => {
+                then.push(Instr::Br(label));
+                out.push(Instr::If { label: None, result: None, cond: Box::new(cond), then, otherwise: Vec::new() });
+            }
+            None => {
+                out.extend(then);
+                out.push(Instr::Br(label));
+            }
+        }
+    }
+
+    /// `if`/`elif`/`else` as statements: an `elif` is an `if` in the `else`.
+    fn if_chain(&mut self, branches: &[(Expr, Vec<Stmt>)], otherwise: &[Stmt]) -> Vec<Instr> {
+        let mut tests: Vec<Option<(Instr, Vec<Instr>)>> = branches.iter().map(|_| None).collect();
+        let mut rest = Vec::new();
+        for at in chain_order(branches.len()) {
+            match at {
+                Some(i) => tests[i] = Some((self.kept(&branches[i].0), self.block(&branches[i].1))),
+                None => rest = self.block(otherwise),
+            }
+        }
+        self.test_chain(tests.into_iter().flatten().collect(), rest, None)
+    }
+
+    /// Tests tried in turn, the first that holds giving its `then`, and
+    /// `otherwise` where none does (reference 11.3): `if`s each in the
+    /// `else` of the one before.
+    fn test_chain(&mut self, mut tests: Vec<(Instr, Vec<Instr>)>, otherwise: Vec<Instr>, result: Option<ValType>) -> Vec<Instr> {
+        match tests.len() {
+            0 => otherwise,
+            1 => {
+                let (cond, then) = tests.pop().unwrap();
+                vec![Instr::If { label: None, result, cond: Box::new(cond), then, otherwise }]
+            }
+            _ => vec![Instr::Chain { result, arms: tests, otherwise }],
+        }
+    }
+
+    fn count_loop(&mut self, var: hir::LocalId, count: &Expr, body: &[Stmt], breaks: bool, again: bool, out: &mut Vec<Instr>) {
+        let i = self.locals[var.0 as usize].expect("a loop variable has a local");
+        let signed = matches!(self.program.types.int(count.ty()), Some((_, true)));
+        let constant = match count.constant() {
+            Some(Const::Int(n)) => Some(n.to_i64().unwrap_or(0)),
+            _ => None,
+        };
+        // A constant count of 0 or less is nothing at all
+        if matches!(constant, Some(n) if n <= 0) {
+            return;
+        }
+        // The count is read once, before the loop: into a local of its own
+        // unless it is a number, or a variable the body does not change
+        let held = self.count_is_held(count, body).then(|| {
+            self.slots.push(Slot { name: "__tmp".into(), ty: ValType::I32, order: (2, 0, 0), declared: false });
+            self.slots.len() as u32 - 1
+        });
+        // The body is written before the count, and the count's own local
+        // is made after both: what the compiler adds in the body comes
+        // first, then what it adds in the count, then that local
+        self.frames.push(Frame { break_label: "break".into(), continue_label: Some("continue".into()), blocks: self.deferred.len() });
+        let body = self.block(body);
+        // (the count's own break and continue are the loop's: a continue
+        // there computes the count again)
+        let value = self.kept(count);
+        self.frames.pop();
+        let value = if again { Instr::Loop { label: "continue".into(), result: Some(ValType::I32), body: vec![value] } } else { value };
+        if let Some(held) = held {
+            if self.depth > 0 {
+                self.slots[held as usize].order = (3, 0, 0);
+                self.scratch.push(held);
+            } else {
+                self.slots[held as usize].order = (2, 1, self.counts);
+                self.counts += 1;
+            }
+        }
+        let n = match held {
+            Some(held) => {
+                out.push(Instr::LocalSet(held, Box::new(value)));
+                Instr::LocalGet(held)
+            }
+            None => value,
+        };
+        out.push(Instr::LocalSet(i, Box::new(Instr::I32Const(0))));
+        let step = Instr::LocalTee(i, Box::new(Instr::op2(Op::I32Add, Instr::LocalGet(i), Instr::I32Const(1))));
+        let again = Instr::BrIf("__next".into(), Box::new(Instr::op2(Op::I32LtU, step, n.clone())));
+        let the_loop = Instr::Loop {
+            label: "__next".into(),
+            result: None,
+            body: vec![Instr::Block { label: "continue".into(), result: None, body }, again],
+        };
+        if constant.is_some() {
+            // No guard: the loop alone, in a block where the body breaks
+            out.push(if breaks { Instr::Block { label: "break".into(), result: None, body: vec![the_loop] } } else { the_loop });
+            return;
+        }
+        let guard = if signed { Instr::op2(Op::I32GtS, n, Instr::I32Const(0)) } else { n };
+        out.push(Instr::If {
+            label: Some("break".into()),
+            result: None,
+            cond: Box::new(guard),
+            then: vec![the_loop],
+            otherwise: Vec::new(),
+        });
+    }
+
+    /// Whether a loop's count has to be evaluated once into a local of its
+    /// own: anything but a number, or a variable the body does not change.
+    fn count_is_held(&self, count: &Expr, body: &[Stmt]) -> bool {
+        match &count.kind {
+            ExprKind::Const(_) | ExprKind::Error | ExprKind::AtFloat => false,
+            ExprKind::Convert(Conversion::Widen, inner) if matches!(inner.kind, ExprKind::Local(_) | ExprKind::Global(_)) => {
+                self.count_is_held(inner, body)
+            }
+            ExprKind::Local(local) => self.changes(body, Place::Local(*local)),
+            ExprKind::Global(global) => self.changes(body, Place::Global(*global)),
+            _ => true,
+        }
+    }
+
+    /// Whether statements may change a variable: they assign it, or call a
+    /// function that may (any function a global, and a nested function the
+    /// variables it writes).
+    fn changes(&self, body: &[Stmt], place: Place) -> bool {
+        let expr = |e: &Expr| self.expr_changes(e, place);
+        body.iter().any(|stmt| match stmt {
+            Stmt::Set(target, value) => *target == place || expr(value),
+            Stmt::Expr(e) | Stmt::Defer(e) => expr(e),
+            Stmt::If { branches, otherwise } => {
+                branches.iter().any(|(c, b)| expr(c) || self.changes(b, place)) || self.changes(otherwise, place)
+            }
+            Stmt::While { cond, body } => expr(cond) || self.changes(body, place),
+            Stmt::Loop { body, .. } | Stmt::Do { body, .. } => self.changes(body, place),
+            Stmt::For { var, count, body, .. } => Place::Local(*var) == place || expr(count) || self.changes(body, place),
+            Stmt::Return { value, when } => value.as_ref().is_some_and(expr) || when.as_ref().is_some_and(expr),
+            Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(expr),
+            Stmt::Assert { cond, .. } => expr(cond),
+        })
+    }
+
+    fn expr_changes(&self, e: &Expr, place: Place) -> bool {
+        use ExprKind::*;
+        let expr = |e: &Expr| self.expr_changes(e, place);
+        match &e.kind {
+            Call(id, args) => {
+                let callee = self.callee(*id).1;
+                let writes = match place {
+                    Place::Global(_) => true,
+                    Place::Local(local) => {
+                        let slot = self.locals[local.0 as usize];
+                        slot.is_some() && callee.captures.iter().any(|c| c.written && self.captured(callee, c) == slot)
+                    }
+                };
+                writes || args.iter().any(expr)
+            }
+            Builtin(_, args) => args.iter().any(expr),
+            If { branches, otherwise, .. } => {
+                let block = |b: &hir::Block| self.changes(&b.stmts, place) || b.value.as_ref().is_some_and(|v| expr(v));
+                branches.iter().any(|(c, b)| expr(c) || block(b)) || otherwise.as_ref().is_some_and(block)
+            }
+            Neg(a) | Complement(a) | Not(a) | Convert(_, a) => expr(a),
+            Binary(_, a, b) | ShrExact(a, b) | Compare(_, a, b) | And(a, b) | Or(a, b) => expr(a) || expr(b),
+            Error | AtFloat | Const(_) | Local(_) | Global(_) => false,
+        }
+    }
+
+    // ------------------------------------------------------------- expressions
+
+    /// A value that is kept or read as the number it is: normalized.
+    fn kept(&mut self, e: &Expr) -> Instr {
+        let (instr, clean) = self.expr(e);
+        if clean {
+            instr
+        } else {
+            self.normalize(instr, e.ty())
+        }
+    }
+
+    fn normalize(&self, instr: Instr, ty: TyId) -> Instr {
+        match narrow(self.program, ty) {
+            Some((8, false)) => Instr::op2(Op::I32And, instr, Instr::I32Const(255)),
+            Some((16, false)) => Instr::op2(Op::I32And, instr, Instr::I32Const(65535)),
+            Some((8, true)) => Instr::op1(Op::I32Extend8S, instr),
+            Some((16, true)) => Instr::op1(Op::I32Extend16S, instr),
+            _ => instr,
+        }
+    }
+
+    /// An expression's instruction, and whether its value is normalized.
+    fn expr(&mut self, e: &Expr) -> (Instr, bool) {
+        let ty = e.ty();
+        let vt = self.val_type(ty);
+        let is_narrow = narrow(self.program, ty).is_some();
+        match &e.kind {
+            ExprKind::Error | ExprKind::AtFloat => unreachable!("a program with errors is not lowered"),
+            ExprKind::Const(c) => (constant(self.program, c, ty), true),
+            // (a variable of a type with no value, `()`, is in no local: a
+            // read of it is nothing)
+            ExprKind::Local(local) => (self.locals[local.0 as usize].map_or(Instr::Seq(Vec::new()), Instr::LocalGet), true),
+            ExprKind::Global(global) => (Instr::GlobalGet(global.0), true),
+            ExprKind::Neg(a) => match vt {
+                Some(ValType::F32) => (Instr::op1(Op::F32Neg, self.kept(a)), true),
+                Some(ValType::F64) => (Instr::op1(Op::F64Neg, self.kept(a)), true),
+                Some(ValType::I64) => (Instr::op2(Op::I64Sub, Instr::I64Const(0), self.expr(a).0), true),
+                _ => (Instr::op2(Op::I32Sub, Instr::I32Const(0), self.expr(a).0), !is_narrow),
+            },
+            ExprKind::Complement(a) => match vt {
+                Some(ValType::I64) => (Instr::op2(Op::I64Xor, self.expr(a).0, Instr::I64Const(-1)), true),
+                _ => {
+                    // (of a signed value in range it is in range)
+                    let (a, clean) = self.expr(a);
+                    let signed = matches!(self.program.types.int(ty), Some((_, true)));
+                    (Instr::op2(Op::I32Xor, a, Instr::I32Const(-1)), !is_narrow || (clean && signed))
+                }
+            },
+            ExprKind::Not(a) => (Instr::op1(Op::I32Eqz, self.kept(a)), true),
+            ExprKind::Binary(op, a, b) => self.binary(*op, a, b, ty),
+            ExprKind::ShrExact(a, b) => {
+                // The count is cut to one below the width, and what was
+                // cut is one more place: the bits past the width are the
+                // sign's, or zeros
+                let wide = self.val_type(ty) == Some(ValType::I64);
+                let signed = matches!(self.program.types.int(ty), Some((_, true)));
+                let width = if wide { 64 } else { 32 };
+                let op = match (signed, wide) {
+                    (true, false) => Op::I32ShrS,
+                    (false, false) => Op::I32ShrU,
+                    (true, true) => Op::I64ShrS,
+                    (false, true) => Op::I64ShrU,
+                };
+                let (value, count) = (self.kept(a), self.expr(b).0);
+                let held = self.scratch_local(ValType::I32);
+                let past = || Instr::op2(Op::I32GeU, Instr::LocalGet(held), Instr::I32Const(width));
+                let amount = |n: Instr| if wide { Instr::op1(Op::I64ExtendI32S, n) } else { n };
+                let first = Instr::select(Instr::I32Const(width - 1), Instr::LocalTee(held, Box::new(count)), past());
+                (Instr::op2(op, Instr::op2(op, value, amount(first)), amount(past())), true)
+            }
+            ExprKind::Compare(op, a, b) => {
+                let operand = a.ty();
+                let op = compare_op(
+                    *op,
+                    self.val_type(operand).unwrap_or(ValType::I32),
+                    matches!(self.program.types.int(operand), Some((_, true))),
+                );
+                (Instr::op2(op, self.kept(a), self.kept(b)), true)
+            }
+            ExprKind::And(a, b) => {
+                let (a, b) = (self.kept(a), self.kept(b));
+                (
+                    Instr::If {
+                        label: None,
+                        result: Some(ValType::I32),
+                        cond: Box::new(a),
+                        then: vec![b],
+                        otherwise: vec![Instr::I32Const(0)],
+                    },
+                    true,
+                )
+            }
+            ExprKind::Or(a, b) => {
+                let (a, b) = (self.kept(a), self.kept(b));
+                (
+                    Instr::If {
+                        label: None,
+                        result: Some(ValType::I32),
+                        cond: Box::new(a),
+                        then: vec![Instr::I32Const(1)],
+                        otherwise: vec![b],
+                    },
+                    true,
+                )
+            }
+            ExprKind::Convert(how, a) => self.convert(*how, a, ty),
+            ExprKind::Call(func, args) => {
+                let (call, written) = self.call(*func, args, e.span.start);
+                if written.is_empty() {
+                    return (call, true);
+                }
+                // In the middle of an expression the call and the writes
+                // back are a block, whose value is the call's own result
+                let mut body = vec![call];
+                body.extend(written.iter().rev().map(|&local| Instr::LocalTake(local)));
+                (Instr::Block { label: String::new(), result: self.val_type(ty), body }, true)
+            }
+            ExprKind::Builtin(builtin, args) => {
+                let operand = args[0].ty();
+                let wide = self.val_type(operand) == Some(ValType::I64);
+                let float32 = self.val_type(operand) == Some(ValType::F32);
+                let float = matches!(self.val_type(operand), Some(ValType::F32 | ValType::F64));
+                let pick = |f32_op: Op, f64_op: Op| if float32 { f32_op } else { f64_op };
+                let op = match builtin {
+                    Builtin::Sqrt => pick(Op::F32Sqrt, Op::F64Sqrt),
+                    Builtin::Ceil => pick(Op::F32Ceil, Op::F64Ceil),
+                    Builtin::Floor => pick(Op::F32Floor, Op::F64Floor),
+                    Builtin::Trunc => pick(Op::F32Trunc, Op::F64Trunc),
+                    Builtin::Nearest => pick(Op::F32Nearest, Op::F64Nearest),
+                    Builtin::Copysign => pick(Op::F32Copysign, Op::F64Copysign),
+                    Builtin::Clz => {
+                        if wide {
+                            Op::I64Clz
+                        } else {
+                            Op::I32Clz
+                        }
+                    }
+                    Builtin::Ctz => {
+                        if wide {
+                            Op::I64Ctz
+                        } else {
+                            Op::I32Ctz
+                        }
+                    }
+                    Builtin::Popcnt => {
+                        if wide {
+                            Op::I64Popcnt
+                        } else {
+                            Op::I32Popcnt
+                        }
+                    }
+                    Builtin::Min | Builtin::Max if float => pick(
+                        if *builtin == Builtin::Min { Op::F32Min } else { Op::F32Max },
+                        if *builtin == Builtin::Min { Op::F64Min } else { Op::F64Max },
+                    ),
+                    Builtin::Abs if float => pick(Op::F32Abs, Op::F64Abs),
+                    Builtin::Min | Builtin::Max => {
+                        return (self.min_max(*builtin == Builtin::Min, &args[0], &args[1], ty, e.span.start), true)
+                    }
+                    Builtin::Abs => return (self.abs(&args[0], ty, e.span.start), true),
+                    Builtin::MulHi => {
+                        let args = args.iter().map(|a| self.kept(a)).collect();
+                        return (Instr::Call(self.helper(Helper::MulHi), args), true);
+                    }
+                };
+                let args: Vec<Instr> = args.iter().map(|a| self.kept(a)).collect();
+                let counted = Instr::Op(op, args);
+                let counts = matches!(builtin, Builtin::Clz | Builtin::Ctz | Builtin::Popcnt);
+                (if counts && wide { Instr::op1(Op::I32WrapI64, counted) } else { counted }, true)
+            }
+            ExprKind::If { branches, otherwise, .. } => (self.if_value(branches, otherwise.as_ref(), vt), true),
+        }
+    }
+
+    /// An operand of a builtin that computes in `ty`: what it reads, and
+    /// its value as the builtin takes it, widened where it is narrower.
+    /// It is written once. What it reads is what tells whether it may be
+    /// written twice: a plain read is cheaper widened twice than kept, so
+    /// of a plain read that is widened it is the read.
+    fn operand(&mut self, e: &Expr, ty: TyId) -> (Instr, Instr) {
+        let wat = self.kept(e);
+        let widened = matches!(&e.kind, ExprKind::Convert(Conversion::Widen, inner) if self.val_type(inner.ty()) != self.val_type(ty));
+        let raw = match &wat {
+            Instr::Op(Op::I64ExtendI32S | Op::I64ExtendI32U, read) if widened && read[0].is_plain_read() => read[0].clone(),
+            _ => wat.clone(),
+        };
+        (raw, wat)
+    }
+
+    /// The name of the local that the `nth` operand of a builtin is kept in.
+    /// The first call of a builtin in a function names its locals after the
+    /// builtin alone, the second adds `_2` (ts-isms 2: no place in the
+    /// source is part of a name).
+    fn kept_name(&self, builtin: &'static str, nth: u32, call: u32) -> String {
+        if call == 1 {
+            format!("__{builtin}_{nth}")
+        } else {
+            format!("__{builtin}_{nth}_{call}")
+        }
+    }
+
+    /// Counts a call of a builtin that may keep operands in locals.
+    fn kept_call(&mut self, builtin: &'static str) -> u32 {
+        match self.kept_calls.iter_mut().find(|(name, _)| *name == builtin) {
+            Some((_, n)) => {
+                *n += 1;
+                *n
+            }
+            None => {
+                self.kept_calls.push((builtin, 1));
+                1
+            }
+        }
+    }
+
+    /// An operand's code for its first use and for its second. A plain read
+    /// is repeated, unless `between`, which runs between the two uses, can
+    /// change what it reads; anything else is computed once, into a local.
+    fn use_twice(&mut self, raw: &Instr, wat: Instr, between: Option<&Instr>, local: u32) -> (Instr, Instr) {
+        if raw.is_plain_read() && !between.is_some_and(|b| changes(b, raw)) {
+            return (wat.clone(), wat);
+        }
+        (Instr::LocalTee(local, Box::new(wat)), Instr::LocalGet(local))
+    }
+
+    /// `min` or `max` of two integers of type `ty` (reference 11.2): a
+    /// `select` on their comparison, or less where one is 0 or 1.
+    fn min_max(&mut self, min: bool, a: &Expr, b: &Expr, ty: TyId, at: u32) -> Instr {
+        let name = if min { "min" } else { "max" };
+        let vt = self.val_type(ty).unwrap_or(ValType::I32);
+        let wide = vt == ValType::I64;
+        let signed = matches!(self.program.types.int(ty), Some((_, true)));
+        let call = self.kept_call(name);
+        // The locals its operands may be kept in stand before those of the
+        // calls in its operands, as the call does
+        let (name0, name1) = (self.kept_name(name, 0, call), self.kept_name(name, 1, call));
+        let kept = [self.kept_local(name0, vt, at), self.kept_local(name1, vt, at)];
+        let ((a_raw, a_wat), (b_raw, b_wat)) = (self.operand(a, ty), self.operand(b, ty));
+        let constant = |n: i64| if wide { Instr::I64Const(n) } else { Instr::I32Const(n as i32) };
+        let is_const = |i: &Instr, n: i64| matches!(i, Instr::I64Const(v) if *v == n) || matches!(i, Instr::I32Const(v) if *v as i64 == n);
+        // An unsigned x is below 1 only where it is 0, and a signed x below
+        // 0 where its sign bit is set: an instruction says it in fewer bytes
+        if !(signed && !min) {
+            let bound = if signed { 0 } else { 1 };
+            let other = if is_const(&b_wat, bound) {
+                Some((0, a_raw.clone(), a_wat.clone()))
+            } else if is_const(&a_wat, bound) {
+                Some((1, b_raw.clone(), b_wat.clone()))
+            } else {
+                None
+            };
+            if let Some((nth, raw, wat)) = other {
+                if !signed && min {
+                    return if wide {
+                        Instr::op1(Op::I64ExtendI32U, Instr::op1(Op::I32Eqz, Instr::op1(Op::I64Eqz, wat)))
+                    } else {
+                        Instr::op1(Op::I32Eqz, Instr::op1(Op::I32Eqz, wat))
+                    };
+                }
+                let (x, again) = self.use_twice(&raw, wat, None, kept[nth]);
+                if signed {
+                    let (and, shr) = if wide { (Op::I64And, Op::I64ShrS) } else { (Op::I32And, Op::I32ShrS) };
+                    return Instr::op2(and, x, Instr::op2(shr, again, constant(if wide { 63 } else { 31 })));
+                }
+                return if wide {
+                    Instr::select(constant(1), x, Instr::op1(Op::I64Eqz, again))
+                } else {
+                    Instr::select(x, constant(1), again)
+                };
+            }
+        }
+        // select takes both values and the comparison takes them again:
+        // b runs between the two uses of a, nothing between the two of b
+        let (a1, a2) = self.use_twice(&a_raw, a_wat, Some(&b_wat), kept[0]);
+        let (b1, b2) = self.use_twice(&b_raw, b_wat, None, kept[1]);
+        let op = match (min, signed, wide) {
+            (true, true, false) => Op::I32LtS,
+            (true, false, false) => Op::I32LtU,
+            (false, true, false) => Op::I32GtS,
+            (false, false, false) => Op::I32GtU,
+            (true, true, true) => Op::I64LtS,
+            (true, false, true) => Op::I64LtU,
+            (false, true, true) => Op::I64GtS,
+            (false, false, true) => Op::I64GtU,
+        };
+        Instr::select(a1, b1, Instr::op2(op, a2, b2))
+    }
+
+    /// `abs` of an integer: itself where it is unsigned, and where it is
+    /// signed x or its negation, which wraps for the most negative value as
+    /// a negation does.
+    fn abs(&mut self, a: &Expr, ty: TyId, at: u32) -> Instr {
+        if !matches!(self.program.types.int(ty), Some((_, true))) {
+            return self.kept(a);
+        }
+        let vt = self.val_type(ty).unwrap_or(ValType::I32);
+        let wide = vt == ValType::I64;
+        let call = self.kept_call("abs");
+        let local_name = self.kept_name("abs", 0, call);
+        let kept = self.kept_local(local_name, vt, at);
+        let value = self.kept(a);
+        let (x, again) = self.use_twice(&value.clone(), value, None, kept);
+        let zero = || if wide { Instr::I64Const(0) } else { Instr::I32Const(0) };
+        let negated = Instr::op2(if wide { Op::I64Sub } else { Op::I32Sub }, zero(), again.clone());
+        let negated = self.normalize(negated, ty);
+        Instr::select(x, negated, Instr::op2(if wide { Op::I64GeS } else { Op::I32GeS }, again, zero()))
+    }
+
+    fn if_value(&mut self, branches: &[(Expr, hir::Block)], otherwise: Option<&hir::Block>, result: Option<ValType>) -> Instr {
+        let mut tests: Vec<Option<(Instr, Vec<Instr>)>> = branches.iter().map(|_| None).collect();
+        let mut rest = Vec::new();
+        for at in chain_order(branches.len()) {
+            match at {
+                Some(i) => tests[i] = Some((self.kept(&branches[i].0), self.value_block(&branches[i].1, result))),
+                None => rest = otherwise.map_or(Vec::new(), |block| self.value_block(block, result)),
+            }
+        }
+        let mut chain = self.test_chain(tests.into_iter().flatten().collect(), rest, result);
+        debug_assert!(chain.len() == 1, "a chain with a test is one instruction");
+        chain.pop().unwrap()
+    }
+
+    fn value_block(&mut self, block: &hir::Block, result: Option<ValType>) -> Vec<Instr> {
+        let mut out = Vec::new();
+        self.deferred.push(Vec::new());
+        for stmt in &block.stmts {
+            self.stmt(stmt, &mut out);
+        }
+        // The deferred calls run after the value, which they leave where it is
+        match &block.value {
+            Some(value) if result.is_some() => {
+                out.push(self.kept(value));
+                self.run_deferred(1, &mut out);
+            }
+            Some(value) => {
+                self.stmt(&Stmt::Expr((**value).clone()), &mut out);
+                self.run_deferred(1, &mut out);
+            }
+            // Control does not reach the end of a branch that gives no
+            // value where one is due: this never runs, and is for the validator
+            None if result.is_some() => out.push(Instr::Unreachable),
+            None => {
+                if !hir::exits(&block.stmts) {
+                    self.run_deferred(1, &mut out);
+                }
+            }
+        }
+        self.deferred.pop();
+        out
+    }
+
+    fn binary(&mut self, op: BinOp, a: &Expr, b: &Expr, ty: TyId) -> (Instr, bool) {
+        let vt = self.val_type(ty).unwrap_or(ValType::I32);
+        let signed = matches!(self.program.types.int(ty), Some((_, true)));
+        let is_narrow = narrow(self.program, ty).is_some();
+        let float = matches!(vt, ValType::F32 | ValType::F64);
+        let wide = vt == ValType::I64;
+        let pick = |i32_op: Op, i64_op: Op| if wide { i64_op } else { i32_op };
+        if float {
+            let op = match (op, vt) {
+                (BinOp::Add, ValType::F32) => Op::F32Add,
+                (BinOp::Sub, ValType::F32) => Op::F32Sub,
+                (BinOp::Mul, ValType::F32) => Op::F32Mul,
+                (BinOp::Div, ValType::F32) => Op::F32Div,
+                (BinOp::Add, _) => Op::F64Add,
+                (BinOp::Sub, _) => Op::F64Sub,
+                (BinOp::Mul, _) => Op::F64Mul,
+                (BinOp::Div, _) => Op::F64Div,
+                _ => unreachable!("no such operator on floats"),
+            };
+            return (Instr::op2(op, self.kept(a), self.kept(b)), true);
+        }
+        match op {
+            // The low bits of these depend only on their operands' low bits
+            BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                let op = match op {
+                    BinOp::Add => pick(Op::I32Add, Op::I64Add),
+                    BinOp::Sub => pick(Op::I32Sub, Op::I64Sub),
+                    _ => pick(Op::I32Mul, Op::I64Mul),
+                };
+                (Instr::op2(op, self.expr(a).0, self.expr(b).0), !is_narrow)
+            }
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                let op = match op {
+                    BinOp::BitAnd => pick(Op::I32And, Op::I64And),
+                    BinOp::BitOr => pick(Op::I32Or, Op::I64Or),
+                    _ => pick(Op::I32Xor, Op::I64Xor),
+                };
+                let ((a, clean_a), (b, clean_b)) = (self.expr(a), self.expr(b));
+                // Of normalized values they are in range already
+                (Instr::op2(op, a, b), !is_narrow || (clean_a && clean_b))
+            }
+            BinOp::Div => {
+                let op = if signed { pick(Op::I32DivS, Op::I64DivS) } else { pick(Op::I32DivU, Op::I64DivU) };
+                let quotient = Instr::op2(op, self.kept(a), self.kept(b));
+                // (the least value of a narrow signed type, divided by -1,
+                // is one past its range: it is brought back at once)
+                if is_narrow && signed {
+                    (self.normalize(quotient, ty), true)
+                } else {
+                    (quotient, true)
+                }
+            }
+            BinOp::Rem => {
+                let op = if signed { pick(Op::I32RemS, Op::I64RemS) } else { pick(Op::I32RemU, Op::I64RemU) };
+                (Instr::op2(op, self.kept(a), self.kept(b)), true)
+            }
+            BinOp::Shl => (Instr::op2(pick(Op::I32Shl, Op::I64Shl), self.expr(a).0, self.count(b, wide)), !is_narrow),
+            BinOp::Shr => {
+                let op = if signed { pick(Op::I32ShrS, Op::I64ShrS) } else { pick(Op::I32ShrU, Op::I64ShrU) };
+                (Instr::op2(op, self.kept(a), self.count(b, wide)), true)
+            }
+            BinOp::Rotl => (Instr::op2(pick(Op::I32Rotl, Op::I64Rotl), self.kept(a), self.count(b, wide)), true),
+            BinOp::Rotr => (Instr::op2(pick(Op::I32Rotr, Op::I64Rotr), self.kept(a), self.count(b, wide)), true),
+            _ => unreachable!("not an arithmetic operator"),
+        }
+    }
+
+    /// A shift's count, in the register of the value shifted. The
+    /// instruction reads only its low 5 or 6 bits, so it is taken as it is.
+    fn count(&mut self, count: &Expr, wide: bool) -> Instr {
+        if let Some(Const::Int(n)) = count.constant() {
+            return if wide { Instr::I64Const(low_bits(n) as i64) } else { Instr::I32Const(low_bits(n) as u32 as i32) };
+        }
+        let count_wide = self.val_type(count.ty()) == Some(ValType::I64);
+        let signed = matches!(self.program.types.int(count.ty()), Some((_, true)));
+        if let (true, Some(counted)) = (wide, self.wide_count(count)) {
+            return counted;
+        }
+        let (instr, _) = self.expr(count);
+        match (count_wide, wide) {
+            (false, true) => Instr::op1(if signed { Op::I64ExtendI32S } else { Op::I64ExtendI32U }, instr),
+            // (a count written as its constant is the constant in the
+            // register of the value shifted, as a count that is one is)
+            (true, false) => match instr {
+                Instr::I64Const(n) => Instr::I32Const(n as i32),
+                instr => Instr::op1(Op::I32WrapI64, instr),
+            },
+            _ => instr,
+        }
+    }
+
+    /// The bit count of a 64-bit value, left in its 64-bit register.
+    fn wide_count(&mut self, e: &Expr) -> Option<Instr> {
+        let ExprKind::Builtin(builtin @ (Builtin::Clz | Builtin::Ctz | Builtin::Popcnt), args) = &e.kind else { return None };
+        if self.val_type(args[0].ty()) != Some(ValType::I64) {
+            return None;
+        }
+        let op = match builtin {
+            Builtin::Clz => Op::I64Clz,
+            Builtin::Ctz => Op::I64Ctz,
+            _ => Op::I64Popcnt,
+        };
+        Some(Instr::op1(op, self.kept(&args[0])))
+    }
+
+    fn convert(&mut self, how: Conversion, a: &Expr, to: TyId) -> (Instr, bool) {
+        let types = &self.program.types;
+        let from = a.ty();
+        // A narrow value converted straight from and to a 64-bit register
+        // uses the 64-bit instruction (reference 11.1, 11.2)
+        if self.val_type(to) == Some(ValType::I64) && self.val_type(from) == Some(ValType::I32) {
+            if let Some(counted) = self.wide_count(a) {
+                return (counted, true);
+            }
+            if let ExprKind::Convert(Conversion::Convert, inner) = &a.kind {
+                if self.val_type(inner.ty()) == Some(ValType::I64) {
+                    let narrowed = match types.int(from) {
+                        Some((8, true)) => Some(Instr::op1(Op::I64Extend8S, self.kept(inner))),
+                        Some((16, true)) => Some(Instr::op1(Op::I64Extend16S, self.kept(inner))),
+                        Some((32, true)) => Some(Instr::op1(Op::I64Extend32S, self.kept(inner))),
+                        Some((8, false)) => Some(Instr::op2(Op::I64And, self.kept(inner), Instr::I64Const(255))),
+                        Some((16, false)) => Some(Instr::op2(Op::I64And, self.kept(inner), Instr::I64Const(65535))),
+                        _ => None,
+                    };
+                    if let Some(narrowed) = narrowed {
+                        return (narrowed, true);
+                    }
+                }
+            }
+        }
+        let types = &self.program.types;
+        let (from_vt, to_vt) = (self.val_type(from).unwrap_or(ValType::I32), self.val_type(to).unwrap_or(ValType::I32));
+        let from_signed = matches!(types.int(from), Some((_, true)));
+        let to_signed = matches!(types.int(to), Some((_, true)));
+        let to_narrow = narrow(self.program, to);
+        // (a bool is 0 or 1: an unsigned integer of one bit)
+        let from_bits = types.int(from).map_or(if from == TyId::BOOL { 1 } else { 32 }, |(bits, _)| bits);
+        let to_bits = types.int(to).map_or(32, |(bits, _)| bits);
+        use ValType::*;
+        match how {
+            Conversion::Bits => {
+                let op = match (from_vt, to_vt) {
+                    (F32, _) => Op::I32ReinterpretF32,
+                    (F64, _) => Op::I64ReinterpretF64,
+                    (I32, _) => Op::F32ReinterpretI32,
+                    (I64, _) => Op::F64ReinterpretI64,
+                };
+                (Instr::op1(op, self.kept(a)), true)
+            }
+            Conversion::Within => {
+                let op = match (from_vt, to_vt, to_signed) {
+                    (F32, I32, true) => Op::I32TruncSatF32S,
+                    (F32, I32, false) => Op::I32TruncSatF32U,
+                    (F64, I32, true) => Op::I32TruncSatF64S,
+                    (F64, I32, false) => Op::I32TruncSatF64U,
+                    (F32, _, true) => Op::I64TruncSatF32S,
+                    (F32, _, false) => Op::I64TruncSatF32U,
+                    (_, _, true) => Op::I64TruncSatF64S,
+                    (_, _, false) => Op::I64TruncSatF64U,
+                };
+                (Instr::op1(op, self.kept(a)), true)
+            }
+            Conversion::Widen | Conversion::Convert => match (from_vt, to_vt) {
+                (I32, I32) => {
+                    if how == Conversion::Widen {
+                        // Every value of the one type is a value of the other
+                        (self.kept(a), true)
+                    } else if to_bits < from_bits {
+                        // The low bits, of a value taken as it is
+                        (self.expr(a).0, to_narrow.is_none())
+                    } else {
+                        // A wider type reads the number: it is in range unless
+                        // a negative one is given an unsigned narrow type, or
+                        // an unsigned one a signed type of its own width
+                        let clean = to_narrow.is_none()
+                            || how == Conversion::Widen
+                            || (from_signed == to_signed && to_bits >= from_bits)
+                            || (!from_signed && to_bits > from_bits);
+                        (self.kept(a), clean)
+                    }
+                }
+                (I32, I64) => (Instr::op1(if from_signed { Op::I64ExtendI32S } else { Op::I64ExtendI32U }, self.kept(a)), true),
+                (I64, I32) => (Instr::op1(Op::I32WrapI64, self.kept(a)), how == Conversion::Widen || to_narrow.is_none()),
+                (I64, I64) | (F32, F32) | (F64, F64) => (self.kept(a), true),
+                (F32, F64) => (Instr::op1(Op::F64PromoteF32, self.kept(a)), true),
+                (F64, F32) => (Instr::op1(Op::F32DemoteF64, self.kept(a)), true),
+                // A bool that is written as its constant is the constant
+                // of the float, also where the checker has no constant for
+                // it: an element picked from an array of them
+                (I32, F32 | F64) if from == TyId::BOOL => match (self.kept(a), to_vt) {
+                    (Instr::I32Const(known @ (0 | 1)), F32) => (Instr::F32Const(known as f32), true),
+                    (Instr::I32Const(known @ (0 | 1)), _) => (Instr::F64Const(known as f64), true),
+                    (value, F32) => (Instr::op1(Op::F32ConvertI32U, value), true),
+                    (value, _) => (Instr::op1(Op::F64ConvertI32U, value), true),
+                },
+                (I32, F32) => (Instr::op1(if from_signed { Op::F32ConvertI32S } else { Op::F32ConvertI32U }, self.kept(a)), true),
+                (I32, F64) => (Instr::op1(if from_signed { Op::F64ConvertI32S } else { Op::F64ConvertI32U }, self.kept(a)), true),
+                (I64, F32) => (Instr::op1(if from_signed { Op::F32ConvertI64S } else { Op::F32ConvertI64U }, self.kept(a)), true),
+                (I64, F64) => (Instr::op1(if from_signed { Op::F64ConvertI64S } else { Op::F64ConvertI64U }, self.kept(a)), true),
+                (F32, I32) => (Instr::op1(if to_signed { Op::I32TruncF32S } else { Op::I32TruncF32U }, self.kept(a)), to_narrow.is_none()),
+                (F64, I32) => (Instr::op1(if to_signed { Op::I32TruncF64S } else { Op::I32TruncF64U }, self.kept(a)), to_narrow.is_none()),
+                (F32, I64) => (Instr::op1(if to_signed { Op::I64TruncF32S } else { Op::I64TruncF32U }, self.kept(a)), true),
+                (F64, I64) => (Instr::op1(if to_signed { Op::I64TruncF64S } else { Op::I64TruncF64U }, self.kept(a)), true),
+            },
+        }
+    }
+}
+
+/// The order the parts of an `if` with `elif`s are written in, which the
+/// locals made for them stand in: the first test and its branch, the
+/// `else` (`None`), then each `elif` from the last to the first, as each
+/// is an `if` in the `else` of the one before.
+fn chain_order(branches: usize) -> Vec<Option<usize>> {
+    let mut order = vec![Some(0), None];
+    order.extend((1..branches).rev().map(Some));
+    order
+}
+
+/// What a value does where nothing takes it. A value that does nothing
+/// and cannot trap is left out, and so is an operator that cannot trap, for
+/// what its operands do, in their order.
+fn effects_of(value: Instr, out: &mut Vec<Instr>) {
+    let mut needed = false;
+    value.walk(&mut |i| {
+        needed |= match i {
+            Instr::Op(op, _) => traps(*op),
+            Instr::LocalGet(_)
+            | Instr::GlobalGet(_)
+            | Instr::I32Const(_)
+            | Instr::I64Const(_)
+            | Instr::F32Const(_)
+            | Instr::F64Const(_) => false,
+            _ => true,
+        }
+    });
+    if !needed {
+        return;
+    }
+    match value {
+        Instr::Op(op, operands) if !traps(op) => {
+            for operand in operands {
+                effects_of(operand, out);
+            }
+        }
+        value => {
+            out.push(value);
+            out.push(Instr::Drop);
+        }
+    }
+}
+
+/// Whether an operator can trap: an integer division or remainder (by
+/// zero, and the one quotient that overflows), and a float converted to an
+/// integer that cannot hold it.
+fn traps(op: Op) -> bool {
+    use Op::*;
+    matches!(
+        op,
+        I32DivS
+            | I32DivU
+            | I32RemS
+            | I32RemU
+            | I64DivS
+            | I64DivU
+            | I64RemS
+            | I64RemU
+            | I32TruncF32S
+            | I32TruncF32U
+            | I32TruncF64S
+            | I32TruncF64U
+            | I64TruncF32S
+            | I64TruncF32U
+            | I64TruncF64S
+            | I64TruncF64U
+    )
+}
+
+/// Whether `code` can change what the plain read `read` gives: it sets the
+/// local, or it sets the global or calls a function that may.
+fn changes(code: &Instr, read: &Instr) -> bool {
+    let mut found = false;
+    code.walk(&mut |i| {
+        found |= match (read, i) {
+            (Instr::LocalGet(n), Instr::LocalSet(m, _) | Instr::LocalTee(m, _) | Instr::LocalTake(m)) => n == m,
+            (Instr::GlobalGet(n), Instr::GlobalSet(m, _)) => n == m,
+            (Instr::GlobalGet(_), Instr::Call(..)) => true,
+            _ => false,
+        }
+    });
+    found
+}
+
+/// The high 64 bits of the product of two `u64`s, from their 32-bit halves.
+fn mul_hi() -> Func {
+    use Instr::{I64Const, LocalGet, LocalSet};
+    let (a, b, al, ah, bl, bh, t, u) = (0, 1, 2, 3, 4, 5, 6, 7);
+    let low = |x: Instr| Instr::op2(Op::I64And, x, I64Const(4294967295));
+    let high = |x: Instr| Instr::op2(Op::I64ShrU, x, I64Const(32));
+    let mul = |x: u32, y: u32| Instr::op2(Op::I64Mul, LocalGet(x), LocalGet(y));
+    let add = |x: Instr, y: Instr| Instr::op2(Op::I64Add, x, y);
+    let set = |n: u32, value: Instr| LocalSet(n, Box::new(value));
+    let names = ["a", "b", "al", "ah", "bl", "bh", "t", "u"].map(|n| (n.to_string(), ValType::I64));
+    Func {
+        name: "__mul_hi".into(),
+        params: names[..2].to_vec(),
+        results: vec![ValType::I64],
+        locals: names[2..].to_vec(),
+        body: vec![
+            set(al, low(LocalGet(a))),
+            set(ah, high(LocalGet(a))),
+            set(bl, low(LocalGet(b))),
+            set(bh, high(LocalGet(b))),
+            set(t, high(mul(al, bl))),
+            set(t, add(LocalGet(t), mul(ah, bl))),
+            set(u, add(low(LocalGet(t)), mul(al, bh))),
+            add(add(high(LocalGet(t)), high(LocalGet(u))), mul(ah, bh)),
+        ],
+    }
+}
+
+fn compare_op(op: BinOp, vt: ValType, signed: bool) -> Op {
+    use BinOp::*;
+    match (vt, op, signed) {
+        (ValType::I32, Eq, _) => Op::I32Eq,
+        (ValType::I32, Ne, _) => Op::I32Ne,
+        (ValType::I32, Lt, true) => Op::I32LtS,
+        (ValType::I32, Lt, false) => Op::I32LtU,
+        (ValType::I32, Le, true) => Op::I32LeS,
+        (ValType::I32, Le, false) => Op::I32LeU,
+        (ValType::I32, Gt, true) => Op::I32GtS,
+        (ValType::I32, Gt, false) => Op::I32GtU,
+        (ValType::I32, Ge, true) => Op::I32GeS,
+        (ValType::I32, Ge, false) => Op::I32GeU,
+        (ValType::I64, Eq, _) => Op::I64Eq,
+        (ValType::I64, Ne, _) => Op::I64Ne,
+        (ValType::I64, Lt, true) => Op::I64LtS,
+        (ValType::I64, Lt, false) => Op::I64LtU,
+        (ValType::I64, Le, true) => Op::I64LeS,
+        (ValType::I64, Le, false) => Op::I64LeU,
+        (ValType::I64, Gt, true) => Op::I64GtS,
+        (ValType::I64, Gt, false) => Op::I64GtU,
+        (ValType::I64, Ge, true) => Op::I64GeS,
+        (ValType::I64, Ge, false) => Op::I64GeU,
+        (ValType::F32, Eq, _) => Op::F32Eq,
+        (ValType::F32, Ne, _) => Op::F32Ne,
+        (ValType::F32, Lt, _) => Op::F32Lt,
+        (ValType::F32, Le, _) => Op::F32Le,
+        (ValType::F32, Gt, _) => Op::F32Gt,
+        (ValType::F32, Ge, _) => Op::F32Ge,
+        (ValType::F64, Eq, _) => Op::F64Eq,
+        (ValType::F64, Ne, _) => Op::F64Ne,
+        (ValType::F64, Lt, _) => Op::F64Lt,
+        (ValType::F64, Le, _) => Op::F64Le,
+        (ValType::F64, Gt, _) => Op::F64Gt,
+        (ValType::F64, Ge, _) => Op::F64Ge,
+        _ => unreachable!("not a comparison"),
+    }
+}

@@ -1,0 +1,424 @@
+//! Compile-time values, and literal types: the set of exact values an
+//! expression of literals can be before it meets a concrete type
+//! (reference 3.3). A constant has one number, computed exactly; nothing is
+//! masked or wrapped when it is evaluated.
+
+use num_bigint::BigInt;
+use num_traits::{Signed, ToPrimitive, Zero};
+
+use super::hir::{Builtin, Conversion, Expr, ExprKind};
+use super::types::{TyId, TyKind, Types};
+use crate::syntax::ast::BinOp;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Const {
+    Int(BigInt),
+    Float(Float),
+    Bool(bool),
+}
+
+/// A float constant. A literal keeps its decimal text until it takes a type,
+/// so that `0.1` at `f32` rounds once, from the decimal, and not through `f64`.
+#[derive(Clone, Debug)]
+pub struct Float {
+    pub value: f64,
+    pub text: Option<String>,
+}
+
+impl PartialEq for Float {
+    fn eq(&self, other: &Float) -> bool {
+        self.value.to_bits() == other.value.to_bits()
+    }
+}
+
+impl Float {
+    pub fn computed(value: f64) -> Float {
+        Float { value, text: None }
+    }
+
+    /// The nearest `f32`, from the decimal text where there is one.
+    pub fn to_f32(&self) -> f32 {
+        match &self.text {
+            Some(text) => text.parse::<f32>().unwrap_or(narrow_f64(self.value)),
+            None => narrow_f64(self.value),
+        }
+    }
+
+    /// The number as a message shows it.
+    pub fn show(&self) -> String {
+        show_f64(self.value)
+    }
+}
+
+/// A float as a program writes it: `0.0`, `2.5`, `1.0e300`.
+pub fn written_f64(value: f64) -> String {
+    if !value.is_finite() {
+        return show_f64(value);
+    }
+    let text = if value == 0.0 && value.is_sign_negative() { "-0".to_string() } else { show_f64(value).replace("e+", "e") };
+    // (a whole number has its `.0`, before an exponent too)
+    let digits =
+        text.trim_start_matches('-').chars().take_while(char::is_ascii_digit).count() + (text.len() - text.trim_start_matches('-').len());
+    if text[digits..].is_empty() || text[digits..].starts_with('e') {
+        format!("{}.0{}", &text[..digits], &text[digits..])
+    } else {
+        text
+    }
+}
+
+/// A float as JavaScript writes a number, which is how the messages of the
+/// TypeScript compiler show one: the shortest digits that read back, with
+/// an exponent from 1e21 up and below 1e-6.
+pub fn show_f64(value: f64) -> String {
+    if value.is_nan() {
+        return "NaN".into();
+    }
+    if value.is_infinite() {
+        return if value < 0.0 { "-Infinity".into() } else { "Infinity".into() };
+    }
+    if value == 0.0 {
+        return "0".into();
+    }
+    let sign = if value < 0.0 { "-" } else { "" };
+    // d.ddde±x, with the shortest digits
+    let scientific = format!("{:e}", value.abs());
+    let (mantissa, exponent) = scientific.split_once('e').unwrap();
+    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let k = digits.len() as i32;
+    let n = exponent.parse::<i32>().unwrap() + 1;
+    let body = if k <= n && n <= 21 {
+        format!("{digits}{}", "0".repeat((n - k) as usize))
+    } else if 0 < n && n <= 21 {
+        format!("{}.{}", &digits[..n as usize], &digits[n as usize..])
+    } else if -6 < n && n <= 0 {
+        format!("0.{}{digits}", "0".repeat((-n) as usize))
+    } else {
+        let e = n - 1;
+        let sign = if e < 0 { '-' } else { '+' };
+        if k == 1 {
+            format!("{digits}e{sign}{}", e.abs())
+        } else {
+            format!("{}.{}e{sign}{}", &digits[..1], &digits[1..], e.abs())
+        }
+    };
+    format!("{sign}{body}")
+}
+
+/// The values an expression of literals may be: integers or floats, never
+/// both, in the order they were first computed, each once.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LitSet {
+    Ints(Vec<BigInt>),
+    Floats(Vec<Float>),
+}
+
+/// An operator on literal types takes at most this many values a side, and
+/// gives at most this many.
+pub const MAX_VALUES: usize = 256;
+
+impl LitSet {
+    pub fn int(value: BigInt) -> LitSet {
+        LitSet::Ints(vec![value])
+    }
+    pub fn float(value: Float) -> LitSet {
+        LitSet::Floats(vec![value])
+    }
+
+    pub fn is_int(&self) -> bool {
+        matches!(self, LitSet::Ints(_))
+    }
+
+    #[allow(clippy::len_without_is_empty)]
+    pub fn len(&self) -> usize {
+        match self {
+            LitSet::Ints(v) => v.len(),
+            LitSet::Floats(v) => v.len(),
+        }
+    }
+
+    /// The one value, if there is only one.
+    pub fn single(&self) -> Option<Const> {
+        match self {
+            LitSet::Ints(v) if v.len() == 1 => Some(Const::Int(v[0].clone())),
+            LitSet::Floats(v) if v.len() == 1 => Some(Const::Float(v[0].clone())),
+            _ => None,
+        }
+    }
+
+    /// Both sets' values, or None for integers with floats.
+    pub fn union(&self, other: &LitSet) -> Option<LitSet> {
+        match (self, other) {
+            (LitSet::Ints(a), LitSet::Ints(b)) => {
+                let mut all = a.clone();
+                for v in b {
+                    if !all.contains(v) {
+                        all.push(v.clone());
+                    }
+                }
+                Some(LitSet::Ints(all))
+            }
+            (LitSet::Floats(a), LitSet::Floats(b)) => {
+                let mut all = a.clone();
+                for v in b {
+                    if !all.contains(v) {
+                        all.push(v.clone());
+                    }
+                }
+                Some(LitSet::Floats(all))
+            }
+            _ => None,
+        }
+    }
+
+    /// `int(300)`, `int(1|300)`, `float(2.5)`
+    pub fn show(&self) -> String {
+        match self {
+            LitSet::Ints(v) => format!("int({})", v.iter().map(BigInt::to_string).collect::<Vec<_>>().join("|")),
+            LitSet::Floats(v) => format!("float({})", v.iter().map(Float::show).collect::<Vec<_>>().join("|")),
+        }
+    }
+
+    /// The values as a program writes them: `300`, `2.0`, `1.5|-0.0`
+    pub fn show_written(&self) -> String {
+        match self {
+            LitSet::Ints(_) => self.show_values(),
+            LitSet::Floats(v) => v.iter().map(|f| written_f64(f.value)).collect::<Vec<_>>().join("|"),
+        }
+    }
+
+    /// The values alone: `300`, `1|300`
+    pub fn show_values(&self) -> String {
+        match self {
+            LitSet::Ints(v) => v.iter().map(BigInt::to_string).collect::<Vec<_>>().join("|"),
+            LitSet::Floats(v) => v.iter().map(Float::show).collect::<Vec<_>>().join("|"),
+        }
+    }
+}
+
+/// Whether an integer is a value of a type.
+pub fn int_fits(types: &Types, value: &BigInt, ty: TyId) -> bool {
+    match types.int_range(ty) {
+        Some((least, most)) => *value >= BigInt::from(least) && *value <= BigInt::from(most),
+        None => false,
+    }
+}
+
+/// Whether a float constant is a value of a float type. A literal as it is
+/// written rounds once, to a finite number; what literals were computed to
+/// has to be the number exactly.
+pub fn float_fits(types: &Types, value: &Float, ty: TyId) -> bool {
+    match types.kind(ty) {
+        TyKind::F64 => true,
+        TyKind::F32 if !value.value.is_finite() => true,
+        TyKind::F32 if value.text.is_some() => value.to_f32().is_finite(),
+        TyKind::F32 => value.value.is_nan() || widen_f32(narrow_f64(value.value)) == value.value,
+        _ => false,
+    }
+}
+
+/// Whether a number is one an integer literal can be: in the range of the
+/// integer types together, -2^63 to 2^512 - 1 (reference 3.3).
+pub fn in_literal_range(value: &BigInt) -> bool {
+    let one = BigInt::from(1);
+    *value >= -(&one << 63u32) && *value < (&one << 512u32)
+}
+
+pub const OUT_OF_RANGE: &str = "integer literal outside the range -2^63 to 2^512-1";
+
+/// Why an operator on constants has no value.
+#[derive(Debug, PartialEq)]
+pub enum Refused {
+    DivisionByZero,
+    /// A shift count below 0
+    ShiftCount,
+    /// A number no integer literal is: outside -2^63 to 2^512 - 1
+    OutOfRange,
+    /// No such operator on these constants
+    NotDefined,
+}
+
+/// An arithmetic or bitwise operator on two exact integers.
+pub fn int_op(op: BinOp, a: &BigInt, b: &BigInt) -> Result<BigInt, Refused> {
+    Ok(match op {
+        BinOp::Add => a + b,
+        BinOp::Sub => a - b,
+        BinOp::Mul => a * b,
+        BinOp::Div | BinOp::Rem => {
+            if b.is_zero() {
+                return Err(Refused::DivisionByZero);
+            }
+            // Truncated toward zero, as wasm divides
+            if op == BinOp::Div {
+                a / b
+            } else {
+                a % b
+            }
+        }
+        BinOp::BitAnd => a & b,
+        BinOp::BitOr => a | b,
+        BinOp::BitXor => a ^ b,
+        BinOp::Shl | BinOp::Shr => {
+            if b.is_negative() {
+                return Err(Refused::ShiftCount);
+            }
+            // (no integer literal has more than 512 bits: a count past
+            // them leaves the sign of a right shift, and no literal of a
+            // left one)
+            match (b.to_u32().filter(|&c| c <= 1024), op == BinOp::Shl) {
+                (Some(count), true) => a << count,
+                (Some(count), false) => a >> count,
+                (None, true) if a.is_zero() => BigInt::zero(),
+                (None, true) => return Err(Refused::OutOfRange),
+                (None, false) if a.is_negative() => -BigInt::from(1),
+                (None, false) => BigInt::zero(),
+            }
+        }
+        _ => return Err(Refused::NotDefined),
+    })
+}
+
+pub fn float_op(op: BinOp, a: f64, b: f64) -> Result<f64, Refused> {
+    Ok(match op {
+        BinOp::Add => a + b,
+        BinOp::Sub => a - b,
+        BinOp::Mul => a * b,
+        BinOp::Div => a / b,
+        _ => return Err(Refused::NotDefined),
+    })
+}
+
+/// A comparison of two constants of one kind.
+pub fn compare(op: BinOp, a: &Const, b: &Const) -> Option<bool> {
+    use std::cmp::Ordering::*;
+    let ordering = match (a, b) {
+        (Const::Int(a), Const::Int(b)) => Some(a.cmp(b)),
+        (Const::Float(a), Const::Float(b)) => a.value.partial_cmp(&b.value),
+        (Const::Bool(a), Const::Bool(b)) => Some(a.cmp(b)),
+        _ => return None,
+    };
+    Some(match (op, ordering) {
+        (BinOp::Eq, o) => o == Some(Equal),
+        (BinOp::Ne, o) => o != Some(Equal),
+        (BinOp::Lt, o) => o == Some(Less),
+        (BinOp::Le, o) => matches!(o, Some(Less | Equal)),
+        (BinOp::Gt, o) => o == Some(Greater),
+        (BinOp::Ge, o) => matches!(o, Some(Greater | Equal)),
+        _ => return None,
+    })
+}
+
+/// The integer a literal's digits write.
+pub fn parse_int(negative: bool, radix: u32, digits: &str) -> BigInt {
+    let value = BigInt::parse_bytes(digits.as_bytes(), radix).unwrap_or_default();
+    if negative {
+        -value
+    } else {
+        value
+    }
+}
+
+/// The low 64 bits of an integer constant, as wasm's constant holds it.
+pub fn low_bits(value: &BigInt) -> u64 {
+    let modulus = BigInt::from(1u8) << 64;
+    let wrapped: BigInt = ((value % &modulus) + &modulus) % &modulus;
+    wrapped.to_u64().unwrap_or(0)
+}
+
+/// The number of an expression of constants, float arithmetic and
+/// conversions included, which a global's value has to be. `convert`: a
+/// constant as another type, where that is known when the program is
+/// compiled.
+pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId) -> Option<Const>) -> Option<Const> {
+    let value = |e: &Expr| constant_value(e, convert);
+    match &e.kind {
+        ExprKind::Const(c) => Some(c.clone()),
+        ExprKind::Neg(a) => match value(a)? {
+            Const::Float(f) => Some(Const::Float(Float::computed(-f.value))),
+            // (an integer that is no constant by itself: a bool counted)
+            Const::Int(v) => Some(Const::Int(-v)),
+            Const::Bool(_) => None,
+        },
+        ExprKind::Binary(op, a, b) => match (value(a)?, value(b)?) {
+            (Const::Float(x), Const::Float(y)) => {
+                // (an f32 is computed as one)
+                let computed = if e.ty() == TyId::F32 {
+                    let (x, y) = (narrow_f64(x.value), narrow_f64(y.value));
+                    widen_f32(match op {
+                        BinOp::Add => x + y,
+                        BinOp::Sub => x - y,
+                        BinOp::Mul => x * y,
+                        BinOp::Div => x / y,
+                        _ => return None,
+                    })
+                } else {
+                    float_op(*op, x.value, y.value).ok()?
+                };
+                Some(Const::Float(Float::computed(computed)))
+            }
+            (Const::Int(x), Const::Int(y)) => int_op(*op, &x, &y).ok().map(Const::Int),
+            _ => None,
+        },
+        ExprKind::Convert(how, a) => convert(*how, &value(a)?, a.ty(), e.ty()),
+        // (these pick one of their operands, or its sign: nothing is rounded)
+        ExprKind::Builtin(builtin @ (Builtin::Min | Builtin::Max), operands) => match (value(&operands[0])?, value(&operands[1])?) {
+            (Const::Int(x), Const::Int(y)) => Some(Const::Int(if (*builtin == Builtin::Min) == (x < y) { x } else { y })),
+            (Const::Float(x), Const::Float(y)) => {
+                Some(Const::Float(Float::computed(float_min_max(*builtin == Builtin::Min, x.value, y.value))))
+            }
+            _ => None,
+        },
+        ExprKind::Builtin(Builtin::Abs, operands) => match value(&operands[0])? {
+            Const::Int(x) => Some(Const::Int(x.abs())),
+            Const::Float(x) => Some(Const::Float(Float::computed(x.value.abs()))),
+            Const::Bool(_) => None,
+        },
+        ExprKind::Builtin(Builtin::Copysign, operands) => match (value(&operands[0])?, value(&operands[1])?) {
+            (Const::Float(x), Const::Float(y)) => Some(Const::Float(Float::computed(x.value.copysign(y.value)))),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `min` or `max` of two floats, as the wasm instruction gives it: the NaN
+/// where either is one, and of the two zeros the negative one is less.
+pub fn float_min_max(min: bool, x: f64, y: f64) -> f64 {
+    // (the NaN it is given, with its sign and its payload)
+    if x.is_nan() {
+        return x;
+    }
+    if y.is_nan() {
+        return y;
+    }
+    if x == y {
+        // 0.0 and -0.0 compare equal
+        return if x.is_sign_negative() == min { x } else { y };
+    }
+    if (x < y) == min {
+        x
+    } else {
+        y
+    }
+}
+
+/// An `f32` constant in the `f64` every float constant is held in. A NaN
+/// keeps its sign and its payload, which a conversion would not: the
+/// constant is the same bits when it is taken back (`narrow_f64`).
+pub fn widen_f32(x: f32) -> f64 {
+    if !x.is_nan() {
+        return x as f64;
+    }
+    let bits = x.to_bits();
+    f64::from_bits(((bits >> 31) as u64) << 63 | 0x7ff << 52 | ((bits & 0x7f_ffff) as u64) << 29)
+}
+
+/// The `f32` a held constant is: rounded to nearest, a NaN with its sign
+/// and the payload bits an `f32` has room for.
+pub fn narrow_f64(x: f64) -> f32 {
+    if !x.is_nan() {
+        return x as f32;
+    }
+    let bits = x.to_bits();
+    let payload = ((bits >> 29) & 0x7f_ffff) as u32;
+    f32::from_bits(((bits >> 63) as u32) << 31 | 0x7f80_0000 | if payload == 0 { 0x40_0000 } else { payload })
+}

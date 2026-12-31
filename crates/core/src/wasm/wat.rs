@@ -1,0 +1,270 @@
+//! A module as WebAssembly text, folded: what `compile` prints, and what the
+//! reference's `wat` blocks show.
+
+use super::{ExportKind, Func, Instr, Module};
+
+pub fn print(module: &Module) -> String {
+    let mut out = String::from("(module\n");
+    for import in &module.imports {
+        let mut sig = String::new();
+        for p in &import.params {
+            sig.push_str(&format!(" (param {})", p.text()));
+        }
+        for r in &import.results {
+            sig.push_str(&format!(" (result {})", r.text()));
+        }
+        out.push_str(&format!("  (import {} {} (func ${}{sig}))\n", quoted(&import.module), quoted(&import.name), import.func));
+    }
+    // (after the imports: text has every import before what the module
+    // itself defines)
+    if let Some(memory) = &module.memory {
+        match &memory.export {
+            Some(name) => out.push_str(&format!("  (memory (export {}) {})\n", quoted(name), memory.pages)),
+            None => out.push_str(&format!("  (memory {})\n", memory.pages)),
+        }
+    }
+    let names: Vec<&str> = module.imports.iter().map(|i| i.func.as_str()).chain(module.funcs.iter().map(|f| f.name.as_str())).collect();
+    for func in &module.funcs {
+        function(&mut out, func, module, &names);
+    }
+    for global in &module.globals {
+        let ty = if global.mutable { format!("(mut {})", global.ty.text()) } else { global.ty.text().to_string() };
+        let mut init = String::new();
+        instr(&mut init, &global.init, func_none(), module, &names);
+        out.push_str(&format!("  (global ${} {ty} {init})\n", global.name));
+    }
+    for export in &module.exports {
+        match export.kind {
+            ExportKind::Func(index) => out.push_str(&format!("  (export {} (func ${}))\n", quoted(&export.name), names[index as usize])),
+            ExportKind::Global(index) => {
+                out.push_str(&format!("  (export {} (global ${}))\n", quoted(&export.name), module.globals[index as usize].name))
+            }
+        }
+    }
+    out.push_str(")\n");
+    out
+}
+
+fn func_none() -> &'static Func {
+    static NONE: Func = Func { name: String::new(), params: Vec::new(), results: Vec::new(), locals: Vec::new(), body: Vec::new() };
+    &NONE
+}
+
+/// A string as WAT writes it: printable ASCII as it is, any other byte as \hh.
+pub fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for b in text.bytes() {
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            0x20..=0x7e => out.push(b as char),
+            _ => out.push_str(&format!("\\{b:02x}")),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn function(out: &mut String, func: &Func, module: &Module, names: &[&str]) {
+    out.push_str(&format!("  (func ${}", func.name));
+    for (name, ty) in &func.params {
+        // (a parameter written with no name has none)
+        match name.as_str() {
+            "" => out.push_str(&format!(" (param {})", ty.text())),
+            _ => out.push_str(&format!(" (param ${name} {})", ty.text())),
+        }
+    }
+    for ty in &func.results {
+        out.push_str(&format!(" (result {})", ty.text()));
+    }
+    out.push('\n');
+    for (name, ty) in &func.locals {
+        out.push_str(&format!("    (local ${name} {})\n", ty.text()));
+    }
+    sequence(out, &func.body, 4, func, module, names);
+    out.push_str("  )\n");
+}
+
+/// Instructions one to a line.
+fn sequence(out: &mut String, body: &[Instr], indent: usize, func: &Func, module: &Module, names: &[&str]) {
+    for i in body {
+        out.push_str(&" ".repeat(indent));
+        instr(out, i, func, module, names);
+        out.push('\n');
+    }
+}
+
+/// Instructions on one line.
+fn inline(out: &mut String, body: &[Instr], func: &Func, module: &Module, names: &[&str]) {
+    for (n, i) in body.iter().enumerate() {
+        if n > 0 {
+            out.push(' ');
+        }
+        instr(out, i, func, module, names);
+    }
+}
+
+fn local_name(func: &Func, index: u32) -> &str {
+    let index = index as usize;
+    match func.params.get(index) {
+        Some((name, _)) => name,
+        None => func.locals.get(index - func.params.len()).map_or("?", |(name, _)| name.as_str()),
+    }
+}
+
+/// A float constant as WAT reads it back to the same bits.
+pub fn float_text(value: f64) -> String {
+    if value.is_nan() {
+        let payload = value.to_bits() & 0xf_ffff_ffff_ffff;
+        return nan_text(value.is_sign_negative(), payload, 1 << 51);
+    }
+    if value.is_infinite() {
+        return if value < 0.0 { "-inf".into() } else { "inf".into() };
+    }
+    let text = format!("{value:?}");
+    // 1.0 is written 1, as the shortest number that reads back
+    match text.strip_suffix(".0") {
+        Some(whole) => whole.to_string(),
+        None => text,
+    }
+}
+
+/// A NaN: `nan` where its payload is the one arithmetic gives, and the
+/// payload written out where it is another.
+fn nan_text(negative: bool, payload: u64, quiet: u64) -> String {
+    let sign = if negative { "-" } else { "" };
+    if payload == quiet {
+        format!("{sign}nan")
+    } else {
+        format!("{sign}nan:0x{payload:x}")
+    }
+}
+
+/// An `f32` constant as WAT reads it back to the same bits.
+pub fn float32_text(value: f32) -> String {
+    if value.is_nan() {
+        return nan_text(value.is_sign_negative(), (value.to_bits() & 0x7f_ffff) as u64, 1 << 22);
+    }
+    float_text(value as f64)
+}
+
+fn instr(out: &mut String, i: &Instr, func: &Func, module: &Module, names: &[&str]) {
+    match i {
+        Instr::I32Const(v) => out.push_str(&format!("(i32.const {v})")),
+        Instr::I64Const(v) => out.push_str(&format!("(i64.const {v})")),
+        Instr::F32Const(v) => out.push_str(&format!("(f32.const {})", float32_text(*v))),
+        Instr::F64Const(v) => out.push_str(&format!("(f64.const {})", float_text(*v))),
+        Instr::LocalGet(n) => out.push_str(&format!("(local.get ${})", local_name(func, *n))),
+        Instr::LocalSet(n, value) | Instr::LocalTee(n, value) => {
+            let op = if matches!(i, Instr::LocalSet(..)) { "local.set" } else { "local.tee" };
+            out.push_str(&format!("({op} ${} ", local_name(func, *n)));
+            instr(out, value, func, module, names);
+            out.push(')');
+        }
+        Instr::GlobalGet(n) => out.push_str(&format!("(global.get ${})", module.globals[*n as usize].name)),
+        Instr::GlobalSet(n, value) => {
+            out.push_str(&format!("(global.set ${} ", module.globals[*n as usize].name));
+            instr(out, value, func, module, names);
+            out.push(')');
+        }
+        Instr::Op(op, operands) => {
+            out.push_str(&format!("({}", op.text()));
+            for operand in operands {
+                out.push(' ');
+                instr(out, operand, func, module, names);
+            }
+            out.push(')');
+        }
+        Instr::Call(f, args) => {
+            out.push_str(&format!("(call ${}", names[*f as usize]));
+            for arg in args {
+                out.push(' ');
+                instr(out, arg, func, module, names);
+            }
+            out.push(')');
+        }
+        Instr::Drop => out.push_str("(drop)"),
+        Instr::LocalTake(n) => out.push_str(&format!("(local.set ${})", local_name(func, *n))),
+        Instr::Block { label, result, body } => {
+            out.push_str("(block");
+            if !label.is_empty() {
+                out.push_str(&format!(" ${label}"));
+            }
+            if let Some(ty) = result {
+                out.push_str(&format!(" (result {})", ty.text()));
+            }
+            out.push('\n');
+            sequence(out, body, 4, func, module, names);
+            out.push_str("    )");
+        }
+        Instr::Seq(body) => {
+            out.push('\n');
+            sequence(out, body, 4, func, module, names);
+            out.push_str("    ");
+        }
+        Instr::Loop { label, result, body } => {
+            out.push_str(&format!("(loop ${label}"));
+            if let Some(ty) = result {
+                out.push_str(&format!(" (result {})", ty.text()));
+            }
+            out.push('\n');
+            sequence(out, body, 4, func, module, names);
+            out.push_str("    )");
+        }
+        Instr::If { label, result, cond, then, otherwise } => {
+            out.push_str("(if ");
+            if let Some(label) = label {
+                out.push_str(&format!("${label} "));
+            }
+            if let Some(ty) = result {
+                out.push_str(&format!("(result {}) ", ty.text()));
+            }
+            instr(out, cond, func, module, names);
+            out.push_str(" (then");
+            if !then.is_empty() {
+                out.push(' ');
+            }
+            inline(out, then, func, module, names);
+            out.push(')');
+            if !otherwise.is_empty() {
+                out.push_str(" (else ");
+                inline(out, otherwise, func, module, names);
+                out.push(')');
+            }
+            out.push(')');
+        }
+        Instr::Chain { result, arms, otherwise } => {
+            for (i, (cond, then)) in arms.iter().enumerate() {
+                out.push_str("(if ");
+                if let Some(ty) = result {
+                    out.push_str(&format!("(result {}) ", ty.text()));
+                }
+                instr(out, cond, func, module, names);
+                out.push_str(" (then");
+                if !then.is_empty() {
+                    out.push(' ');
+                }
+                inline(out, then, func, module, names);
+                out.push(')');
+                if i + 1 < arms.len() || !otherwise.is_empty() {
+                    out.push_str(" (else ");
+                }
+            }
+            inline(out, otherwise, func, module, names);
+            for i in 0..arms.len() {
+                if i + 1 < arms.len() || !otherwise.is_empty() {
+                    out.push(')');
+                }
+                out.push(')');
+            }
+        }
+        Instr::Br(label) => out.push_str(&format!("(br ${label})")),
+        Instr::BrIf(label, cond) => {
+            out.push_str(&format!("(br_if ${label} "));
+            instr(out, cond, func, module, names);
+            out.push(')');
+        }
+        Instr::Return => out.push_str("(return)"),
+        Instr::Unreachable => out.push_str("(unreachable)"),
+    }
+}

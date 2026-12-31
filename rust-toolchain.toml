@@ -1,0 +1,5 @@
+# The Rust the compiler under crates/ is built and linted with, here and in CI.
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]

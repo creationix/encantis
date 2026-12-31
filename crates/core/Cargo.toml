@@ -1,0 +1,12 @@
+[package]
+name = "encantis-core"
+description = "The Encantis compiler: syntax, checking, lowering and wasm. No files, threads or clock: it builds for wasm32-unknown-unknown."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+num-bigint = "0.5"
+num-traits = "0.2"
+wasm-encoder = { version = "0.264", default-features = false, features = ["std"] }

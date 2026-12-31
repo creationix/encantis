@@ -1,0 +1,329 @@
+//! A checked program: what the checker makes of the syntax tree, and all that
+//! lowering reads. Every expression has its type, every conversion the
+//! language makes implicitly is written out as a node, every name is the
+//! thing it names, and a constant is its number. Nothing here is looked up
+//! by a source offset.
+
+use super::consts::{Const, LitSet};
+use super::types::{TyId, Types};
+use crate::span::Span;
+use crate::syntax::ast::BinOp;
+
+#[derive(Debug, Default)]
+pub struct Program {
+    pub types: Types,
+    pub memory: Option<Memory>,
+    pub globals: Vec<Global>,
+    /// In source order, the tests among them where they were asked for.
+    pub funcs: Vec<Func>,
+}
+
+#[derive(Debug)]
+pub struct Memory {
+    pub pages: u32,
+    pub export: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FuncId(pub u32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GlobalId(pub u32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LocalId(pub u32);
+
+#[derive(Debug)]
+pub struct Global {
+    pub name: String,
+    pub ty: TyId,
+    pub value: Const,
+    pub export: Option<String>,
+    /// Where it is declared: the exports are in the order they are written
+    pub at: u32,
+}
+
+/// A variable of the function around a nested function that it uses: its
+/// own variable `local` for `outer` there, which it takes as a parameter,
+/// and gives back where it assigns it.
+#[derive(Clone, Copy, Debug)]
+pub struct Capture {
+    pub outer: LocalId,
+    pub local: LocalId,
+    pub written: bool,
+}
+
+#[derive(Debug)]
+pub struct Func {
+    /// What a call names it by: functions are written in another order
+    /// than they are numbered in
+    pub id: FuncId,
+    pub name: String,
+    /// The first `params` locals are the parameters.
+    pub params: usize,
+    pub locals: Vec<Local>,
+    pub result: TyId,
+    pub body: Vec<Stmt>,
+    /// Whether control can reach the end of the body.
+    pub ends: bool,
+    pub export: Option<String>,
+    /// `inline func`: its body is put in at each call, and it is a function
+    /// of the module only where it is exported
+    pub inline: bool,
+    /// Its statements, each from where it starts to where it ends, with
+    /// where a `let` written there would be declared: after a `let`'s
+    /// value, at the start of any other
+    pub stmts: Vec<(u32, u32, u32)>,
+    /// A `test` block: the name it is exported under in a test build.
+    pub test: Option<String>,
+    /// A test, or a function declared in one
+    pub of_test: bool,
+    /// Of a nested function: what it captures, in the order the function
+    /// around it declares them
+    pub captures: Vec<Capture>,
+    /// The function a nested function is declared in
+    pub nested_in: Option<FuncId>,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub struct Local {
+    pub name: String,
+    pub ty: TyId,
+    /// Where its name is declared. A function's locals are in the order
+    /// they are declared in, whatever order they were checked in.
+    pub at: u32,
+    /// A local the compiler adds, to hold a value it computes once. These
+    /// come after the variables the source declares.
+    pub temp: bool,
+    /// A named result: a local only where the body assigns it, and
+    /// declared where it first does
+    pub result: bool,
+}
+
+/// The type an expression has while it is inferred: a concrete type, or the
+/// exact values a literal expression may be until it meets one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ty {
+    Is(TyId),
+    Lit(LitSet),
+}
+
+#[derive(Clone, Debug)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub ty: Ty,
+    pub span: Span,
+}
+
+impl Expr {
+    /// The concrete type: every expression has one once its statement is
+    /// checked.
+    pub fn ty(&self) -> TyId {
+        match &self.ty {
+            Ty::Is(ty) => *ty,
+            Ty::Lit(_) => TyId::ERROR,
+        }
+    }
+
+    pub fn error(span: Span) -> Expr {
+        Expr { kind: ExprKind::Error, ty: Ty::Is(TyId::ERROR), span }
+    }
+
+    pub fn is_error(&self) -> bool {
+        self.ty == Ty::Is(TyId::ERROR)
+    }
+
+    pub fn constant(&self) -> Option<&Const> {
+        match &self.kind {
+            ExprKind::Const(c) => Some(c),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum ExprKind {
+    /// Refused: an error was reported for it.
+    Error,
+    /// An operator refused for an integer at a float: the float is the type
+    /// the operand next to it meets, and no place takes it
+    AtFloat,
+    Const(Const),
+    Local(LocalId),
+    Global(GlobalId),
+    Neg(Box<Expr>),
+    Complement(Box<Expr>),
+    Not(Box<Expr>),
+    /// Arithmetic and bitwise operators: both operands have the node's type.
+    /// A shift or rotation: the left operand has it, the count a type of its own.
+    Binary(BinOp, Box<Expr>, Box<Expr>),
+    /// `>>` of two literal types, where the count may be the width of the
+    /// type or more: a shift of literals is exact, whatever the count, and
+    /// one wasm instruction reads only the count's low bits.
+    ShrExact(Box<Expr>, Box<Expr>),
+    /// The operands have one type; the node's is bool.
+    Compare(BinOp, Box<Expr>, Box<Expr>),
+    And(Box<Expr>, Box<Expr>),
+    Or(Box<Expr>, Box<Expr>),
+    /// To the node's type
+    Convert(Conversion, Box<Expr>),
+    Call(FuncId, Vec<Expr>),
+    Builtin(Builtin, Vec<Expr>),
+    /// An `if` that gives a value. With no `else` its type is `()`.
+    If {
+        branches: Vec<(Expr, Block)>,
+        otherwise: Option<Block>,
+        /// Whether a branch is not left by a `return`, a `break` or a
+        /// `continue`. Where each is, the `if` never gives a value, and
+        /// takes the type of where it stands
+        arrives: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Conversion {
+    /// Nothing is lost: implicit, or written `as` or `to`
+    Widen,
+    /// To a number, losing what the target does not hold: `to`, or `as`
+    /// within 32 bits
+    Convert,
+    /// The same bits as the other kind of number
+    Bits,
+    /// Truncated and saturated
+    Within,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Builtin {
+    Sqrt,
+    Ceil,
+    Floor,
+    Trunc,
+    Nearest,
+    Copysign,
+    Abs,
+    Min,
+    Max,
+    Clz,
+    Ctz,
+    Popcnt,
+    MulHi,
+}
+
+impl Builtin {
+    pub fn named(name: &str) -> Option<Builtin> {
+        Some(match name {
+            "sqrt" => Builtin::Sqrt,
+            "ceil" => Builtin::Ceil,
+            "floor" => Builtin::Floor,
+            "trunc" => Builtin::Trunc,
+            "nearest" => Builtin::Nearest,
+            "copysign" => Builtin::Copysign,
+            "abs" => Builtin::Abs,
+            "min" => Builtin::Min,
+            "max" => Builtin::Max,
+            "clz" => Builtin::Clz,
+            "ctz" => Builtin::Ctz,
+            "popcnt" => Builtin::Popcnt,
+            "mul_hi" => Builtin::MulHi,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Builtin::Sqrt => "sqrt",
+            Builtin::Ceil => "ceil",
+            Builtin::Floor => "floor",
+            Builtin::Trunc => "trunc",
+            Builtin::Nearest => "nearest",
+            Builtin::Copysign => "copysign",
+            Builtin::Abs => "abs",
+            Builtin::Min => "min",
+            Builtin::Max => "max",
+            Builtin::Clz => "clz",
+            Builtin::Ctz => "ctz",
+            Builtin::Popcnt => "popcnt",
+            Builtin::MulHi => "mul_hi",
+        }
+    }
+
+    pub fn arity(self) -> usize {
+        match self {
+            Builtin::Copysign | Builtin::Min | Builtin::Max | Builtin::MulHi => 2,
+            _ => 1,
+        }
+    }
+}
+
+/// Statements, and the value of the last where the block gives one.
+#[derive(Clone, Debug, Default)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub value: Option<Box<Expr>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Local(LocalId),
+    Global(GlobalId),
+}
+
+#[derive(Clone, Debug)]
+pub enum Stmt {
+    Set(Place, Expr),
+    /// An expression whose value, if it has one, is dropped
+    Expr(Expr),
+    If {
+        branches: Vec<(Expr, Vec<Stmt>)>,
+        otherwise: Vec<Stmt>,
+    },
+    While {
+        cond: Expr,
+        body: Vec<Stmt>,
+    },
+    Loop {
+        label: Option<String>,
+        body: Vec<Stmt>,
+    },
+    Do {
+        label: Option<String>,
+        body: Vec<Stmt>,
+    },
+    /// `for var in count`. `breaks`: the body leaves the loop with a `break`.
+    /// The count may leave it too, or go back to where the count starts.
+    For {
+        var: LocalId,
+        count: Expr,
+        count_breaks: bool,
+        count_continues: bool,
+        body: Vec<Stmt>,
+        breaks: bool,
+    },
+    Return {
+        value: Option<Expr>,
+        when: Option<Expr>,
+    },
+    /// `frame` counts the loops and `do`s around the statement, 0 the innermost.
+    Break {
+        frame: u32,
+        when: Option<Expr>,
+    },
+    Continue {
+        frame: u32,
+        when: Option<Expr>,
+    },
+    /// A call that runs where its block is left, by any way out of it
+    Defer(Expr),
+    /// `offset` is where the assert is written, for a test build's report.
+    Assert {
+        cond: Expr,
+        offset: u32,
+    },
+}
+
+/// Whether statements end by leaving their block: with a `return`, a `break`
+/// or a `continue` that has no condition. The block's deferred calls are
+/// written out where it is left, and not again at its end.
+pub fn exits(stmts: &[Stmt]) -> bool {
+    matches!(stmts.last(), Some(Stmt::Return { when: None, .. } | Stmt::Break { when: None, .. } | Stmt::Continue { when: None, .. }))
+}

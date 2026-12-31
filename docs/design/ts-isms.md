@@ -48,4 +48,6 @@ Error messages that say "the 7000 that wasm text tools read" name the accident i
 
 ## Decided
 
-None yet. Decisions are appended here as they land, one line each: the item, the decision, the commit.
+Decisions are appended here as they land, one line each: the item, the decision, the commit.
+
+- **1 and 7, the nesting limits and their wording.** The Rust compiler writes the binary itself, so the weights, the 7000, the flat form of a long `if` chain and the function written again to nest less are gone from it. An `elif` is always an `if` in the `else`; the chain is one node of the compiler's own tree, written in a loop, so its length costs no stack. What is left is one guard: a function's `if`s, `block`s and `loop`s nest at most 10000 deep (wabt's own binary reader, which `lib` goes through, stops between 10000 and 20000). Measured on a chain of `elif`s: 2000 nested arms pass `wasm-validate`, `wasm2c`, gcc and clang; 10000 pass all but clang. The reference (2.12, 11.3) states the new rule and keeps the released command line's beside it until the flip. Landed with the Rust compiler's first lowering, in the pull request of milestones 1 and 2.
