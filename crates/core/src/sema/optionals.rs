@@ -647,6 +647,11 @@ impl<'a> Checker<'a> {
         if index.is_some() {
             self.testing.pop();
         }
+        // (the elements of an empty literal have no type, and it is there)
+        if matches!(value.ty, Ty::Is(ty) if self.empty_array_in(ty)) {
+            self.error(value.span.start, format!("{what} requires an optional expression or bounds-checked index"));
+            return Expr::error(value.span);
+        }
         let value = self.defaulted(value, Taken::Nothing);
         self.nothing_to_test(inner, what);
         value

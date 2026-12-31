@@ -270,6 +270,7 @@ impl<'a> Checker<'a> {
     /// `value.*` (`deref`).
     #[inline(never)]
     fn deref_of(&mut self, value: Expr, operand: ExprId, span: Span) -> Expr {
+        let written = self.show_declared(&value);
         let value = self.defaulted(value, Taken::Nothing);
         if value.is_error() {
             return Expr::error(span);
@@ -297,13 +298,15 @@ impl<'a> Checker<'a> {
             }
             // (an array held by value is its value already)
             TyKind::Array { .. } => {
-                let (shown, text) = (self.show(ty), self.ast.expr(operand).span.text(self.source));
-                self.error(span.start, format!("cannot use .* on {shown}: {text} is the array's value already, so drop the .*"));
+                let text = match self.ast.expr(self.ungrouped(operand)).kind {
+                    ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. } => "this",
+                    _ => self.ast.expr(operand).span.text(self.source),
+                };
+                self.error(span.start, format!("cannot use .* on {written}: {text} is the array's value already, so drop the .*"));
                 Expr::error(span)
             }
             _ => {
-                let shown = self.show(ty);
-                self.error(span.start, format!("cannot dereference non-pointer type {shown}"));
+                self.error(span.start, format!("cannot dereference non-pointer type {written}"));
                 Expr::error(span)
             }
         }
@@ -546,7 +549,7 @@ impl<'a> Checker<'a> {
         let place = self.written_place(operand);
         match value.kind {
             ExprKind::At { .. } if place => return self.address_of(value, span),
-            ExprKind::Element { loads: false, .. } => return Expr { span, ..value },
+            ExprKind::Element { loads: false, .. } if place => return Expr { span, ..value },
             _ => {}
         }
         // (a string for a cell that holds its address or its slice)
@@ -826,7 +829,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether what is read from memory is written as the place it is read
-    /// from. A cast, a type written on it, a `??` and an `if` give a value,
+    /// from. A cast, a type written on it, a `??`, a `&` and an `if` give a value,
     /// and so does the `.len` or the `.ptr` of a slice.
     fn written_place(&mut self, e: ExprId) -> bool {
         let e = self.ungrouped(e);
@@ -841,6 +844,7 @@ impl<'a> Checker<'a> {
                     ast::ExprKind::Cast { .. }
                         | ast::ExprKind::Annotation { .. }
                         | ast::ExprKind::Binary { op: ast::BinOp::Coalesce, .. }
+                        | ast::ExprKind::Unary { op: UnOp::Ref, .. }
                         | ast::ExprKind::If { .. }
                 )
             }
@@ -1687,7 +1691,7 @@ impl<'a> Checker<'a> {
             // the cell of one value is declared as one that is written)
             let listed = matches!(ast.expr(self.addressed(operand)).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. });
             // (data is never none)
-            let want = want.map(|(want, _)| self.types().there(want));
+            let want = want.map(|(want, _)| self.types().there(want)).filter(|&want| want != TyId::ERROR);
             let want = want.map(|want| match *self.types().kind(want) {
                 TyKind::Pointer { to, .. } if !listed => self.program.types.pointer(true, to),
                 _ if self.types().is_pointer(want) => want,
@@ -3431,7 +3435,9 @@ impl<'a> Checker<'a> {
         let listed = matches!(ast.expr(literal).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. });
         let written_string = matches!(ast.expr(literal).kind, ast::ExprKind::Str(_));
         if declared == Some(TyId::ERROR) {
+            let was = std::mem::replace(&mut self.in_data, true);
             self.infer(written);
+            self.in_data = was;
             self.datas[id] = DataState::Refused;
             return;
         }
@@ -3672,6 +3678,7 @@ impl<'a> Checker<'a> {
             _ => 0,
         };
         if slice && fields == 2 {
+            self.infer(written);
             self.error(span.start, "data value must be a literal to lay out: a (ptr, len) pair is a slice already");
             return Expr::error(at);
         }

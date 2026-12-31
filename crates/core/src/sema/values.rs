@@ -543,7 +543,13 @@ impl<'a> Checker<'a> {
         let mut best: Option<&str> = None;
         let mut best_distance = 3;
         for (candidate, symbol, _) in &self.symbols {
-            if !matches!(symbol, Symbol::Type(_) | Symbol::TypeFunc(_) | Symbol::Other) {
+            // (one that is declared further down is not known yet)
+            let known = match *symbol {
+                Symbol::Type(id) => matches!(self.type_decls[id], TypeState::Done(_)),
+                Symbol::TypeFunc(_) | Symbol::Other => true,
+                _ => false,
+            };
+            if !known {
                 continue;
             }
             let distance = edit_distance(name, candidate);
@@ -789,14 +795,12 @@ impl<'a> Checker<'a> {
     }
 
     fn parameter_named_hint(&mut self, name: &ast::Name) -> String {
-        let ty = match self.signature_param(&name.text).map(|param| &param.kind) {
-            Some(ast::ParamKind::Value { ty, .. }) => self.ast.ty(*ty).span.text(self.source).to_string(),
-            _ => match self.lookup_local(&name.text, name.span.start) {
-                Some(found) if found.param => self.show(self.locals[found.local.0 as usize].ty),
-                _ => return String::new(),
-            },
-        };
-        format!(": '{0}' is a parameter; to give it at compile time, write comptime {0}: {ty}", name.text)
+        let param =
+            self.signature_param(&name.text).is_some() || self.lookup_local(&name.text, name.span.start).is_some_and(|found| found.param);
+        if !param {
+            return String::new();
+        }
+        format!(": '{0}' is a parameter; to give it at compile time, write comptime {0}: u32", name.text)
     }
 
     /// A type in memory is at most 4294967295 bytes.
@@ -1022,15 +1026,15 @@ impl<'a> Checker<'a> {
     }
 
     fn tuple_written(&mut self, args: &'a [ast::Arg], span: Span, layout: Option<TyId>) -> Expr {
-        let wanted: Option<Fields> = layout.and_then(|ty| self.types().fields(ty).cloned());
+        let positional = args.iter().all(|arg| arg.name.is_none());
+        // (by position, a part is for a field only where there are as many)
+        let wanted: Option<Fields> =
+            layout.and_then(|ty| self.types().fields(ty).cloned()).filter(|fields| !positional || fields.len() == args.len());
         let mut parts = Vec::with_capacity(args.len());
         let mut fields = Vec::with_capacity(args.len());
-        let mut refused = false;
         let mut twice = None;
         let mut names: HashSet<&str> = HashSet::new();
-        let mut met = Vec::with_capacity(args.len());
         let wanted_named = wanted.as_deref().map(first_of_name);
-        let positional = args.iter().all(|arg| arg.name.is_none());
         let mut types = Vec::with_capacity(args.len());
         for (i, arg) in args.iter().enumerate() {
             // The field of the layout it is for, by name or by its place
@@ -1039,7 +1043,6 @@ impl<'a> Checker<'a> {
                 None => fields.get(i),
             });
             let layout = layout.map(|f| f.ty);
-            met.push(layout);
             let value = match (arg.value, &arg.name) {
                 (Some(value), _) => {
                     self.part_at = Some(self.ast.expr(self.ungrouped(value)).span.start);
@@ -1068,22 +1071,19 @@ impl<'a> Checker<'a> {
                     twice = Some((arg.span.start, name.text.as_str()));
                 }
             }
-            refused |= value.is_error();
             self.part_computed();
             types.push(own_type(&value));
             let ty = self.id_of(&value.ty);
             // (a literal by position has the names of the fields it is for)
             fields.push(match (&arg.name, &wanted) {
-                (None, Some(wanted)) if positional && wanted.len() == args.len() => Field { ty, ..wanted[i].clone() },
+                (None, Some(wanted)) if positional => Field { ty, ..wanted[i].clone() },
                 (name, _) => Field::new(name.as_ref(), ty),
             });
             parts.push(value);
         }
         self.parts_of(span, types);
-        if refused {
-            // A part that is refused is one mistake: each other part is
-            // still held to the field it is for
-            self.parts_alone(parts, met);
+        // (a type where a value belongs: this is no literal)
+        if args.iter().zip(&parts).any(|(arg, part)| part.is_error() && arg.value.is_some_and(|value| self.reads_as_type(value))) {
             return Expr::error(span);
         }
         let ty = self.program.types.tuple(Fields::packed(fields));
@@ -1153,25 +1153,16 @@ impl<'a> Checker<'a> {
             members.iter().for_each(|member| _ = self.nones_alone(member));
             return None;
         }
+        let alone = |ty: &Ty| match *ty {
+            Ty::Is(ty) => self.types().untyped(ty),
+            Ty::Lit(_) => true,
+        };
+        if members.iter().all(|member| alone(&member.ty)) {
+            return None;
+        }
         match self.agree(&mut members, set, layout)? {
             Ty::Is(ty) => Some(ty),
             Ty::Lit(_) => None,
-        }
-    }
-
-    /// The parts of a literal one of whose parts is refused: each of the
-    /// others says what is wrong in it for the type it is to meet.
-    fn parts_alone(&mut self, parts: Vec<Expr>, met: Vec<Option<TyId>>) {
-        for (part, ty) in parts.into_iter().zip(met) {
-            // (a part that is an address or a slice was given its place's
-            // type where it was written, and said there what is wrong)
-            if ty.is_some_and(|ty| self.types().takes_pointer(ty)) {
-                continue;
-            }
-            if let (false, Some(ty)) = (part.is_error(), ty) {
-                let prefix = self.given_as.clone();
-                self.coerce_part(part, ty, &prefix);
-            }
         }
     }
 
@@ -1241,16 +1232,12 @@ impl<'a> Checker<'a> {
         }
         let len = parts.len() as u32;
         if parts.iter().any(Expr::is_error) {
-            // (one that is refused has no say, as among branches: the
-            // array is refused as one of what the others are. Of one that
-            // is laid out nothing more is said)
-            let place = layout.is_some() || self.laying > 0;
-            let elem = if place { None } else { self.others_agree(parts.iter_mut().collect(), Set::Elements, None) };
-            let met = vec![layout; parts.len()];
-            self.parts_alone(parts, met);
+            // (one that is refused has no say, as among branches)
+            let elem = self.others_agree(parts.iter_mut().collect(), Set::Elements, layout).unwrap_or(TyId::ERROR);
             self.agreeing -= 1;
-            let ty = elem.map_or(TyId::ERROR, |elem| self.program.types.array(len, elem));
-            return Expr { kind: ExprKind::Error, ty: is(ty), span };
+            let ty = self.program.types.array(len, elem);
+            let literal = Some(vec![None; parts.len()]);
+            return Expr { kind: ExprKind::Tuple { parts, order: None, literal, constants: false }, ty: is(ty), span };
         }
         let elem = if parts.is_empty() {
             Some(self.program.types.lit(LitSet::Ints(Vec::new())))
@@ -1590,7 +1577,7 @@ impl<'a> Checker<'a> {
                 _ => {}
             }
         }
-        let shown = self.show_ty(&value.ty);
+        let shown = self.show_declared(&value);
         // (an enum has no members: a value of it is read by `if let`)
         let hint = match value.ty {
             Ty::Is(ty) if self.types().variants(ty).is_some() => ": take a variant apart with if let",
@@ -1827,7 +1814,7 @@ impl<'a> Checker<'a> {
             Ty::Is(ty) if matches!(self.types().kind(ty), TyKind::Array { .. }) => ty,
             _ => {
                 if self.index_alone(index) {
-                    let shown = self.show_ty(&value.ty);
+                    let shown = self.show_declared(&value);
                     // (an array that a zero ends is looped over, or scanned)
                     if matches!(value.ty, Ty::Is(ty) if matches!(self.types().kind(ty), TyKind::Terminated { .. })) {
                         let text = value.span.text(self.source);
@@ -2179,7 +2166,7 @@ impl<'a> Checker<'a> {
         let (mut ranged, mut alike) = (true, true);
         let mut pairs = vec![(have, want)];
         while let Some((have, want)) = pairs.pop() {
-            if types.same(have, want) {
+            if types.same(have, want) || have == TyId::ERROR || want == TyId::ERROR {
                 continue;
             }
             // (a brand is the type it is of only with `as`, written of it)
@@ -2230,7 +2217,7 @@ impl<'a> Checker<'a> {
     pub(super) fn widens_by_parts(&self, have: TyId, want: TyId) -> bool {
         let mut pairs = vec![(have, want)];
         while let Some((have, want)) = pairs.pop() {
-            if self.types().same(have, want) {
+            if self.types().same(have, want) || have == TyId::ERROR || want == TyId::ERROR {
                 continue;
             }
             match (self.types().kind(have), self.types().kind(want)) {
@@ -2675,16 +2662,18 @@ impl<'a> Checker<'a> {
                         let mut out = Vec::with_capacity(parts.len());
                         let mut refused = false;
                         for part in parts {
-                            // (one element that is refused says it for all,
-                            // but in a literal that is laid out)
+                            // (one element that is no value of the type says
+                            // it for all, but in a literal that is laid out)
+                            let was = part.is_error();
                             if refused && self.laid_in.is_none() {
                                 out.push(Expr::error(part.span));
                                 continue;
                             }
                             let part = self.coerce_element(part, elem, prefix);
-                            refused |= part.is_error();
+                            refused |= part.is_error() && !was;
                             out.push(part);
                         }
+                        let refused = out.iter().any(Expr::is_error);
                         done(ExprKind::Tuple { parts: out, order, literal: Some(names), constants }, refused)
                     }
                     _ => Err(Expr { kind: ExprKind::Tuple { parts, order, literal: Some(names), constants }, ty, span }),
@@ -2790,11 +2779,12 @@ impl<'a> Checker<'a> {
                 }
                 // (an i32 is what a literal is by default: the first
                 // literal too large for it is named, where it is written)
-                if let (TyId::I32, LitSet::Ints(values)) = (want, &set) {
+                if let (TyId::I32, LitSet::Ints(values)) = (self.types().unbranded(want), &set) {
                     let types = self.types();
                     if values.iter().all(|v| super::consts::int_fits(types, v, TyId::I64)) {
                         if let Some((n, leaf, part)) = sites.iter().find_map(|site| super::expr::large_leaf(types, site, true)) {
                             let write = self.type_for_large(&n, values, part, self.taking);
+                            let leaf = super::expr::ungrouped(self.source, leaf);
                             if large.as_ref().is_none_or(|&(first, _)| leaf < first) {
                                 *large = Some((leaf, format!("{prefix}{n} doesn't fit i32{write}")));
                             }
@@ -2948,11 +2938,12 @@ impl<'a> Checker<'a> {
     /// the type it is of.
     fn agree_parts(&mut self, members: &[Member], set: Set, layout: Option<TyId>) -> Result<TyId, ()> {
         let empty = |checker: &Self, ty: TyId| matches!(checker.types().written(ty), TyKind::Lit(set) if set.len() == 0);
-        let known = members.iter().filter(|&&(ty, _)| ty != TyId::ERROR);
-        let members: Vec<Member> = known.map(|&(ty, site)| (self.type_read(ty, site), site)).collect();
-        if members.is_empty() {
+        let (refused, known): (Vec<Member>, Vec<Member>) = members.iter().partition(|(ty, _)| *ty == TyId::ERROR);
+        // (constants alone beside what is refused are of the type it has)
+        if known.is_empty() || !refused.is_empty() && known.iter().all(|&(ty, _)| self.types().untyped(ty)) {
             return Ok(TyId::ERROR);
         }
+        let members: Vec<Member> = known.into_iter().map(|(ty, site)| (self.type_read(ty, site), site)).collect();
         // (a none has no say: it takes the type the others agree on)
         if members.iter().all(|&(ty, _)| ty == TyId::NONE) {
             return Ok(TyId::NONE);

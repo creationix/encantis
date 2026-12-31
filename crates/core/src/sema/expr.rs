@@ -231,14 +231,17 @@ impl<'a> Checker<'a> {
             inner = self.ungrouped(*expr);
         }
         let ast::ExprKind::Codepoint(codepoint) = &ast.expr(inner).kind else { return None };
-        let spelled = |quote: char| super::memory::spell_codepoint(*codepoint, quote);
-        let span = ast.expr(e).span;
+        Some(self.codepoint_refused(*codepoint, ast.expr(e).span, want, prefix))
+    }
+
+    fn codepoint_refused(&mut self, codepoint: u32, span: Span, want: TyId, prefix: &str) -> Expr {
+        let spelled = |quote: char| super::memory::spell_codepoint(codepoint, quote);
         let (single, double, to) = (spelled('\''), spelled('"'), self.show(want));
         self.literal_mistake(
-            span.start,
+            ungrouped(self.source, span),
             format!("{prefix}cannot assign {single} to {to} — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ({double})"),
         );
-        Some(Expr::error(span))
+        Expr::error(span)
     }
 
     /// A string given where its bytes would be bools or enums, or lie among
@@ -349,21 +352,16 @@ impl<'a> Checker<'a> {
                         return Expr::error(span);
                     }
                     let (shown, to) = (set.show(), self.show(want));
-                    // (the number as it is written, parentheses aside,
-                    // and in parentheses where it is more than a literal)
-                    let inner = ungrouped_span(self.source, span);
-                    let (at, written) = (inner.start, inner.text(self.source));
-                    let written = if self.written_literal_at(span) { written.to_string() } else { format!("({written})") };
+                    let at = ungrouped(self.source, span);
+                    // (a codepoint that is a part of a literal)
+                    if let (Some(Const::Int(n)), true) = (set.single(), self.source[at as usize..].starts_with('\'')) {
+                        return self.codepoint_refused(n.to_u32().unwrap_or_default(), span, want, prefix);
+                    }
                     let refused = format!("{prefix}cannot assign {shown} to {to}");
                     if matches!(set.single(), Some(Const::Int(n)) if n == BigInt::from(0)) {
-                        if self.global_value.is_some() {
-                            self.nulls.push((self.diagnostics.len(), span, want, refused.clone()));
-                        }
-                        let hint = self.null_hint(want);
-                        self.error(at, format!("{refused}: {hint}"));
-                    } else {
-                        self.error(at, format!("{refused}: an address needs an explicit cast ({written} as {to})"));
+                        return self.null_refused(at, span, want, refused);
                     }
+                    self.error(at, format!("{refused}: {}", self.address_hint_of(span, want)));
                     return Expr::error(span);
                 }
                 if let Some((at, message)) = self.literal_problem(&value, &set, want, self.taking) {
@@ -482,18 +480,17 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
-                    // (inside its parentheses, where it is written in some)
-                    let at = match self.coerced {
-                        Some(written) if self.ast.expr(written).span == span => self.ast.expr(self.ungrouped(written)).span.start,
-                        _ => span.start,
-                    };
+                    let at = self.refused_at(span, want);
                     // (a number known to be 0 is no plain pointer)
                     let zero = self.types().is_address(want)
                         && self.types().is_int(have)
                         && matches!(value.known(), Some((Const::Int(n), _)) if n == BigInt::from(0));
-                    let hint =
-                        if zero { format!(": {}", self.null_hint(want)) } else { self.unresolved(have, want, at).unwrap_or_default() };
-                    self.error(at, format!("{prefix}cannot assign {from} to {to}{hint}"));
+                    let refused = format!("{prefix}cannot assign {from} to {to}");
+                    if zero {
+                        return self.null_refused(at, span, want, refused);
+                    }
+                    let hint = self.unresolved(have, want, at).unwrap_or_default();
+                    self.error(at, format!("{refused}{hint}"));
                     return Expr::error(span);
                 }
                 if self.types().widens(have, want) {
@@ -544,17 +541,44 @@ impl<'a> Checker<'a> {
                             self.error(span.start, format!("{message}{why}"));
                             self.range_ended(&value, needed);
                         }
-                        _ => {
-                            // (for a type that is no number, it is said inside
-                            // the parentheses around the value)
-                            let inside = !self.types().is_number(want) && !self.part_of_literal;
-                            self.error(if inside { ungrouped(self.source, span) } else { span.start }, message);
-                        }
+                        _ => self.error(self.refused_at(span, want), message),
                     }
                 }
                 Expr::error(span)
             }
         }
+    }
+
+    /// Where a value is that a type does not take: for a type that is no
+    /// number, inside the parentheses around it.
+    fn refused_at(&self, span: Span, want: TyId) -> u32 {
+        let inside = !self.types().is_number(want) && !self.part_of_literal;
+        if inside {
+            ungrouped(self.source, span)
+        } else {
+            span.start
+        }
+    }
+
+    /// How a cast to an address is written of a number that is given as
+    /// one, parentheses aside: in some of its own where it is more than a
+    /// literal or a name.
+    fn address_hint_of(&self, span: Span, to: TyId) -> String {
+        let written = ungrouped_span(self.source, span).text(self.source);
+        let name = matches!(self.visible_symbol(written), Some(Symbol::Def(_)));
+        let written = if name || self.written_literal_at(span) { written.to_string() } else { format!("({written})") };
+        format!("an address needs an explicit cast ({written} as {})", self.show(to))
+    }
+
+    /// A 0 for an address, which is refused. (A global's value says how the
+    /// global is declared, once the whole of it is known.)
+    fn null_refused(&mut self, at: u32, span: Span, want: TyId, refused: String) -> Expr {
+        if self.global_value.is_some() {
+            self.nulls.push((self.diagnostics.len(), span, want, refused.clone()));
+        }
+        let hint = self.null_hint(want);
+        self.error(at, format!("{refused}: {hint}"));
+        Expr::error(span)
     }
 
     /// A number given to an optional: no number is none, and none an address.
@@ -566,9 +590,7 @@ impl<'a> Checker<'a> {
         let hint = if zero && (self.types().is_address(there) || self.written_literal_at(span)) {
             ": none is written none, and 0 is a number".to_string()
         } else if self.types().is_address(there) {
-            let written = inner.text(self.source);
-            let written = if self.written_literal_at(span) { written.to_string() } else { format!("({written})") };
-            format!(": an address needs an explicit cast ({written} as {})", self.show(there))
+            format!(": {}", self.address_hint_of(span, there))
         } else {
             String::new()
         };
@@ -703,21 +725,16 @@ impl<'a> Checker<'a> {
                 if values.iter().all(|v| consts::int_fits(types, v, want)) {
                     return None;
                 }
-                if want != TyId::I32 {
+                if types.unbranded(want) != TyId::I32 {
                     return cannot();
                 }
                 // An i32 is what a literal is by default: the message names
                 // the literal to give a type, wherever in the expression it is
                 let fits_i64 = values.iter().all(|v| consts::int_fits(types, v, TyId::I64));
                 match large_leaf(types, value, true) {
-                    Some((n, leaf_at, part)) if fits_i64 => {
-                        // (a number that is cast is named inside the
-                        // parentheses around it)
-                        let leaf_at = match taken {
-                            Taken::Cast { .. } if leaf_at == at => ungrouped(self.source, value.span),
-                            _ => leaf_at,
-                        };
-                        Some((leaf_at, format!("{n} doesn't fit i32{}", self.type_for_large(&n, values, part, taken))))
+                    // (inside the parentheses around it)
+                    Some((n, leaf, part)) if fits_i64 => {
+                        Some((ungrouped(self.source, leaf), format!("{n} doesn't fit i32{}", self.type_for_large(&n, values, part, taken))))
                     }
                     _ => Some((at, format!("cannot assign {} to {to}: write a type", set.show()))),
                 }
@@ -979,6 +996,8 @@ impl<'a> Checker<'a> {
                 let followed = self.follow(value, to, "");
                 (self.taking, self.no_place) = around;
                 return match followed {
+                    // (one with a part that is refused has its type)
+                    Ok(value) if value.is_error() => Expr { ty: is(to), ..value },
                     Ok(value) => value,
                     Err(value) => {
                         self.unsupported(value.span, "this literal");
@@ -1536,7 +1555,7 @@ impl<'a> Checker<'a> {
     /// says what its values are, also where the enum is refused.
     fn type_as_value(&mut self, name: &ast::Name, span: Span) -> Expr {
         let ty = self.named_type(name);
-        let message = match self.enum_as_value(ty).or_else(|| self.refused_enum_as_value(name)) {
+        let message = match self.enum_as_value(ty) {
             Some(message) => message,
             None => format!("'{}' is a type; a type can only be passed for a comptime parameter", name.text),
         };
@@ -1695,20 +1714,27 @@ impl<'a> Checker<'a> {
             value.kind,
             ExprKind::Builtin(..) | ExprKind::Tuple { .. } | ExprKind::Variant { .. } | ExprKind::Const(_) | ExprKind::Known { .. }
         );
-        if !alone && !self.calls_view(callee) {
+        // (`view(T, p)` is `p` or a part of it, and one of these that is
+        // refused is no value)
+        let alone = match (self.builtin_called(callee), &value.kind) {
+            (Some(Builtin::View), _) | (Some(_), ExprKind::Error) => true,
+            (None, ExprKind::Error) => matches!(self.ast.expr(callee).kind, ast::ExprKind::TypeName(_)),
+            _ => alone,
+        };
+        if !alone {
             self.stored();
             self.hints.called(self.state.as_ref().map(|state| state.facts.memory()));
         }
         value
     }
 
-    /// Whether a call is `view(T, p)`, whose value is `p` or a part of it:
-    /// no function of the program has the name.
-    fn calls_view(&self, callee: ExprId) -> bool {
-        let ast::ExprKind::Ident(name) = &self.ast.expr(callee).kind else { return false };
-        Builtin::named(&name.text) == Some(Builtin::View)
-            && self.lookup_nested(&name.text).is_none()
-            && !matches!(self.visible_symbol(&name.text), Some(Symbol::Func(_) | Symbol::Generic(_) | Symbol::Other))
+    /// The builtin that a call is one of, where no function of the program
+    /// has the name.
+    fn builtin_called(&self, callee: ExprId) -> Option<Builtin> {
+        let ast::ExprKind::Ident(name) = &self.ast.expr(callee).kind else { return None };
+        let hidden = self.lookup_nested(&name.text).is_some()
+            || matches!(self.visible_symbol(&name.text), Some(Symbol::Func(_) | Symbol::Generic(_) | Symbol::Other));
+        Builtin::named(&name.text).filter(|_| !hidden)
     }
 
     /// `value.name`.
@@ -1796,12 +1822,6 @@ impl<'a> Checker<'a> {
     /// parameter: a type, or a function's name.
     pub(super) fn names_no_value(&self, e: ExprId) -> bool {
         self.reads_as_type(e) || self.function_named(e).is_some()
-    }
-
-    /// The arguments that are values: a generic is also given types and
-    /// functions, which are none.
-    fn values_given(&self, args: &[ast::Arg], generic: bool) -> Vec<ExprId> {
-        args.iter().filter_map(|arg| arg.value).filter(|&arg| !generic || !self.names_no_value(arg)).collect()
     }
 
     /// An operator with a function's name for an operand.
@@ -1976,6 +1996,7 @@ impl<'a> Checker<'a> {
             // (a call is no constant, whatever is called)
             self.unsaid = true;
         }
+        self.arguments_run(args);
         Expr::error(span)
     }
 
@@ -2060,14 +2081,16 @@ impl<'a> Checker<'a> {
         // the functions around a nested one: each block's functions, then
         // its variables, in the order declared, a name once
         let mut locals: Vec<&str> = Vec::new();
-        let levels = std::iter::once(&self.scopes).chain(self.outer.iter().rev().map(|outer| &outer.scopes));
-        for scopes in levels {
+        let levels = std::iter::once((&self.scopes, &self.cx));
+        for (scopes, cx) in levels.chain(self.outer.iter().rev().map(|outer| (&outer.scopes, &outer.cx))) {
+            // (what it captures is its place in the function around it)
+            let own = |binding: &&super::check::Binding| !cx.captures.iter().any(|capture| capture.local == binding.local);
             for scope in scopes.iter().rev() {
                 // (a block's functions are declared before its statements are read)
                 let mut declared: Vec<(u32, &str)> = scope.funcs.iter().map(|f| (f.at, f.name.as_str())).collect();
                 // (a variable refused a def's name is declared all the same)
-                let mut behind = scope.behind.iter().map(|b| (b.at, b.name.as_str())).peekable();
-                for binding in &scope.names {
+                let mut behind = scope.behind.iter().filter(own).map(|b| (b.at, b.name.as_str())).peekable();
+                for binding in scope.names.iter().filter(own) {
                     while let Some(hidden) = behind.next_if(|hidden| hidden.0 < binding.at) {
                         declared.push(hidden);
                     }
@@ -2428,7 +2451,7 @@ impl<'a> Checker<'a> {
         // with a plain pointer says more)
         let address = [&a, &b].iter().any(|side| matches!(side.ty, Ty::Is(ty) if self.types().is_address(ty)));
         if !address && [&a, &b].iter().any(|side| matches!(side.ty, Ty::Is(ty) if self.is_compound(ty))) {
-            let (left, right) = (self.show_ty(&a.ty), self.show_ty(&b.ty));
+            let (left, right) = (self.show_read(&a), self.show_read(&b));
             self.error(span.start, format!("'{text}' cannot be applied to {left} and {right}"));
             return Expr::error(span);
         }
@@ -2722,7 +2745,7 @@ impl<'a> Checker<'a> {
         let rotation = matches!(op, BinOp::Rotl | BinOp::Rotr);
         // A struct, a tuple, an array or an enum has no operators
         if [&a, &b].iter().any(|side| matches!(side.ty, Ty::Is(ty) if self.is_compound(ty) || self.types().variants(ty).is_some())) {
-            let (left, right) = (self.show_ty(&a.ty), self.show_ty(&b.ty));
+            let (left, right) = (self.show_read(&a), self.show_read(&b));
             self.error(span.start, format!("'{text}' cannot be applied to {left} and {right}"));
             return Expr::error(span);
         }
@@ -2971,13 +2994,8 @@ impl<'a> Checker<'a> {
             // (an operand too long to show is not named)
             let text = checker.ast.expr(operand).span.text(checker.source);
             let name = if text.len() <= 40 && !text.contains('\n') { text.to_string() } else { checker.show(from) };
-            let hint = checker.null_hint(to);
             let refused = format!("cannot cast {name} to {}", checker.show(to));
-            if checker.global_value.is_some() {
-                checker.nulls.push((checker.diagnostics.len(), span, to, refused.clone()));
-            }
-            checker.error(span.start, format!("{refused}: {hint}"));
-            Expr::error(span)
+            checker.null_refused(span.start, span, to, refused)
         };
         if null && self.types().is_float(from) {
             return nulled(self);
@@ -3014,7 +3032,7 @@ impl<'a> Checker<'a> {
                     return slice;
                 }
                 Err(value) => {
-                    let (from, shown) = (self.show(value.ty()), self.show(self.cast_as.unwrap_or(to)));
+                    let (from, shown) = (self.show(read), self.show(self.cast_as.unwrap_or(to)));
                     let hint = self.optional_cast_hint(&value, to).unwrap_or_default();
                     self.error(span.start, format!("cannot cast {from} to {shown}{hint}"));
                     return Expr::error(span);
@@ -3036,7 +3054,7 @@ impl<'a> Checker<'a> {
         let plain = matches!(how, ast::Conversion::As | ast::Conversion::To);
         let no_func = !plain && (func(from) || func(to)) || how == ast::Conversion::To && func(to);
         if !scalar(from) || !scalar(to) || no_func {
-            let (shown_from, shown_to) = (self.show(from), self.show(self.cast_as.unwrap_or(to)));
+            let (shown_from, shown_to) = (self.show(read), self.show(self.cast_as.unwrap_or(to)));
             if how == ast::Conversion::To && !self.types().is_number(to) && !self.types().is_address(self.types().there(to)) {
                 self.error(span.start, format!("the target of 'to' must be a number or pointer type, got {shown_to}"));
             } else if how == ast::Conversion::Asbits {
@@ -3170,6 +3188,7 @@ impl<'a> Checker<'a> {
                     if self.lookup_symbol(&name.text).is_none() && !is_primitive(&name.text) {
                         let message = self.unknown_identifier(&name.text, name.span.start);
                         self.error(name.span.start, message);
+                        self.arguments_run(args);
                     } else {
                         self.unsupported(span, "a call of a capitalised name that is no type of the module");
                     }
@@ -3191,6 +3210,7 @@ impl<'a> Checker<'a> {
                     let shown = self.shown_type(&value);
                     self.error(span.start, format!("cannot call non-function type: {shown}"));
                 }
+                self.arguments_run(args);
                 return Expr::error(span);
             }
         };
@@ -3256,10 +3276,10 @@ impl<'a> Checker<'a> {
                     }
                     self.builtin(builtin, None, args, span)
                 }
-                // (nothing is asked of the arguments of what is unknown)
                 None => {
                     let message = self.unknown_identifier(&name.text, name.span.start);
                     self.error(name.span.start, message);
+                    self.arguments_run(args);
                     Expr::error(span)
                 }
             },
@@ -3296,6 +3316,15 @@ impl<'a> Checker<'a> {
                 self.infer(value);
             }
         }
+    }
+
+    /// The arguments of a call of what is no function. Of their types
+    /// nothing is said, as nothing asks for any; what they read and write
+    /// is read and written all the same.
+    fn arguments_run(&mut self, args: &[ast::Arg]) {
+        let said = self.diagnostics.len();
+        self.arguments_alone(args);
+        self.diagnostics.truncate(said);
     }
 
     /// Whether an expression is written as a type is: a type's name, or
@@ -3425,9 +3454,12 @@ impl<'a> Checker<'a> {
         let none = self.written_none(receiver);
         // (an array has a member of its own, whatever takes it)
         let array = matches!(self.ast.expr(self.ungrouped(receiver)).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. });
-        let set = self.written_set(receiver) && !(array && name.text == "len");
+        let member = array && name.text == "len";
+        let set = self.written_set(receiver) && !member;
         let (param, place) = match symbol {
-            Some(Symbol::Func(id)) if !is_primitive(&name.text) => (self.funcs[id.0 as usize].params.first().copied(), "argument 1: "),
+            Some(Symbol::Func(id)) if !is_primitive(&name.text) && !member => {
+                (self.funcs[id.0 as usize].params.first().copied(), "argument 1: ")
+            }
             // (a generic's is known where its types are written, or name none)
             Some(Symbol::Generic(generic)) if set || none.is_some() => (self.receiver_type(generic, None, args), "receiver: "),
             _ => (None, ""),
@@ -3495,9 +3527,7 @@ impl<'a> Checker<'a> {
                             name.text
                         ),
                     );
-                    for arg in self.values_given(args, generic.is_some()) {
-                        self.infer(arg);
-                    }
+                    self.arguments_run(args);
                 } else {
                     self.error(span.start, format!("cannot call non-function type: {shown}"));
                 }
@@ -3512,10 +3542,14 @@ impl<'a> Checker<'a> {
         // (of a receiver that is refused nothing more is said, though it has a type)
         let refused = value.is_error() || value.refused() || self.holds_refused(value.span);
         if refused || matches!(symbol, Some(Symbol::Other)) || (func.is_none() && generic.is_none() && builtin.is_none()) {
-            let mut shown = vec![self.show_ty(&value.ty)];
-            for arg in self.values_given(args, generic.is_some()) {
-                let arg = self.infer(arg);
-                shown.push(self.show_ty(&arg.ty));
+            let mut shown = vec![self.show_read(&value)];
+            for arg in args.iter().filter_map(|arg| arg.value) {
+                shown.push(if self.names_no_value(arg) {
+                    self.ast.expr(arg).span.text(self.source).to_string()
+                } else {
+                    let arg = self.infer(arg);
+                    self.show_read(&arg)
+                });
             }
             if !refused && !matches!(symbol, Some(Symbol::Other)) {
                 let on = &shown[0];
@@ -3882,6 +3916,7 @@ impl<'a> Checker<'a> {
     ) -> Expr {
         // (a branch that ends gives its value, reached or not)
         self.goes_on();
+        let trapped = self.state.as_ref().map_or(0, |state| state.trapped);
         // Branches that take every variant of one variable apart are a set
         // as those of an `if` with an `else` are: one of them runs
         let chain = self.variant_chain(branches);
@@ -3895,7 +3930,7 @@ impl<'a> Checker<'a> {
             self.state = arm.when_true;
             let mut block = self.value_block(branch.block, valued, layout);
             self.end_arm(arm.binds, &mut block.stmts);
-            let ends = self.ends(&block);
+            let ends = self.ends(&block, trapped);
             after = self.path_joins(after);
             self.state = arm.when_false;
             out.push((arm.cond, block, ends));
@@ -3906,7 +3941,7 @@ impl<'a> Checker<'a> {
         let (otherwise, else_ends) = match (else_block, &chain) {
             (Some(else_block), _) => {
                 let otherwise = self.value_block(else_block, true, layout);
-                let ends = self.ends(&otherwise);
+                let ends = self.ends(&otherwise, trapped);
                 self.state = self.path_joins(after);
                 (otherwise, ends)
             }
@@ -4008,9 +4043,12 @@ impl<'a> Checker<'a> {
             }
             if members.iter().any(|m| m.is_error()) {
                 let ty = self.others_agree(members, Set::Branches, layout).unwrap_or(TyId::ERROR);
-                return Expr { kind: ExprKind::Error, ty: is(ty), span };
-            }
-            if inner && arrives != Arrives::Nothing {
+                if !self.is_compound(ty) {
+                    return Expr { kind: ExprKind::Error, ty: is(ty), span };
+                }
+                // (each branch is held to the place by its parts)
+                is(ty)
+            } else if inner && arrives != Arrives::Nothing {
                 // (the `if` this one is a branch of holds them to a type)
                 is(TyId::ERROR)
             } else if members.is_empty() {
@@ -4038,11 +4076,12 @@ impl<'a> Checker<'a> {
     /// value is asked for there. One that traps gives its value all the
     /// same, and where it has none, or one that is an `if` none of whose
     /// branches gives one, the trap stands in for it.
-    fn ends(&self, block: &hir::Block) -> Arrives {
+    /// `trapped`: how many traps are before the `if`.
+    fn ends(&self, block: &hir::Block, trapped: u32) -> Arrives {
         let gives = |value: &Expr| !matches!(value.kind, ExprKind::If { arrives: Arrives::Trap | Arrives::Nothing, .. });
         match &self.state {
             None => Arrives::Nothing,
-            Some(state) if state.trapped && !block.value.as_deref().is_some_and(gives) => Arrives::Trap,
+            Some(state) if state.trapped > trapped && !block.value.as_deref().is_some_and(gives) => Arrives::Trap,
             Some(_) => Arrives::Value,
         }
     }
@@ -4480,13 +4519,13 @@ fn operators_of(e: &Expr, out: &mut Vec<&'static str>) {
 /// The first literal of an expression that an `i32` cannot hold and an
 /// `i64` can, where it is, and whether it is a part of the value (not an
 /// operand it is computed from).
-pub(super) fn large_leaf(types: &Types, value: &Expr, part: bool) -> Option<(BigInt, u32, bool)> {
+pub(super) fn large_leaf(types: &Types, value: &Expr, part: bool) -> Option<(BigInt, Span, bool)> {
     if !matches!(value.ty, Ty::Lit(_)) {
         return None;
     }
     match &value.kind {
         ExprKind::Const(Const::Int(n)) => {
-            (!consts::int_fits(types, n, TyId::I32) && consts::int_fits(types, n, TyId::I64)).then(|| (n.clone(), value.span.start, part))
+            (!consts::int_fits(types, n, TyId::I32) && consts::int_fits(types, n, TyId::I64)).then(|| (n.clone(), value.span, part))
         }
         ExprKind::Neg(a) | ExprKind::Complement(a) => large_leaf(types, a, false),
         ExprKind::Binary(_, a, b) | ExprKind::ShrExact(a, b) => large_leaf(types, a, false).or_else(|| large_leaf(types, b, false)),

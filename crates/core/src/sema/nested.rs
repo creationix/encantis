@@ -554,6 +554,7 @@ impl<'a> Checker<'a> {
     fn shown_function(&self) -> String {
         match &self.cx.test {
             Some(test) => format!("test \"{test}\""),
+            None if self.cx.path.is_empty() => "'anonymous'".to_string(),
             None => format!("'{}'", self.cx.path),
         }
     }

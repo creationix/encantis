@@ -73,6 +73,9 @@ impl<'a> Checker<'a> {
             TyKind::Slice { of: held, .. } | TyKind::Many { to: held, .. } | TyKind::Pointer { to: held, .. } => held,
             _ => return Err(value),
         };
+        if self.types().holds_refused(held) {
+            return Ok(Expr::error(span));
+        }
         if self.types().open(held) {
             self.unsupported(span, "a type that names itself, read where it is declared");
             return Ok(Expr::error(span));
@@ -216,7 +219,7 @@ impl<'a> Checker<'a> {
             return Expr::error(span);
         };
         let value = self.infer(of);
-        if to == TyId::ERROR || value.is_error() {
+        if self.types().holds_refused(to) || value.is_error() {
             return Expr::error(span);
         }
         let value = self.in_place(value);
@@ -354,10 +357,11 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The fields of a struct that is written, or None where one of them,
-    /// or a name, is refused.
+    /// The fields of a struct that is written, or None where a name is
+    /// refused. (One whose type is refused is a field all the same: what is
+    /// written of the others is checked.)
     fn struct_fields(&mut self, fields: &[(Option<&ast::Name>, TyId)]) -> Option<Vec<Field>> {
-        let mut refused = fields.iter().any(|(_, ty)| *ty == TyId::ERROR);
+        let mut refused = false;
         // Each name once, as in a literal: nothing would name the second
         // field (issue 866). Said after what is wrong in the fields' types
         let mut names = std::collections::HashSet::new();

@@ -70,6 +70,8 @@ fn a_refused_enum_says_one_error() {
     let never = "enum Never {}\nfunc f(n: Never) -> u32 => if let A = n { 1 } else { 2 }\nfunc g(n: Never) -> bool => n == n\n";
     assert_eq!(said(never), ["enum 'Never' has no variants"]);
 
+    // (one with a field of an unknown type has its variants all the same)
     let unknown = "enum Box { Empty, Full(n: Missing) }\n".to_string() + &uses("Box", "Empty", "Full(n)");
-    assert_eq!(said(&unknown), ["unknown type 'Missing'"]);
+    let untaken = "this if has a value only where one of its branches runs, and it takes no 'Empty': add an elif let for it, or an else";
+    assert_eq!(said(&unknown), ["unknown type 'Missing'", untaken]);
 }

@@ -603,7 +603,8 @@ impl Types {
             open: false,
         };
         match kind {
-            TyKind::Error => scalar(0, 0),
+            // (it has some size)
+            TyKind::Error => scalar(0, 1),
             TyKind::Bool => scalar(1, 1),
             TyKind::Int { bits, signed, bound: Some(bound) } => {
                 let unranged = self.intern(TyKind::Int { bits: *bits, signed: *signed, bound: None });
@@ -1063,8 +1064,10 @@ impl Types {
     fn holds(&self, asked: Asked, from: TyId, to: TyId) -> bool {
         let mut todo = vec![(asked, from, to)];
         let mut met: Option<std::collections::HashSet<(Asked, TyId, TyId)>> = None;
+        // (what is refused converts as anything would)
+        let widens = asked == Asked::Widens;
         while let Some((asked, from, to)) = todo.pop() {
-            if self.alike(from, to) {
+            if self.alike(from, to) || widens && (from == TyId::ERROR || to == TyId::ERROR) {
                 continue;
             }
             let (f, t) = (&self.facts[from.0 as usize], &self.facts[to.0 as usize]);
@@ -2042,7 +2045,7 @@ impl Types {
     /// Whether a value of `from` is a value of `to` with nothing written: the
     /// same type, or a number that widens within its kind (reference 2.10).
     pub fn widens(&self, from: TyId, to: TyId) -> bool {
-        from == TyId::ERROR || to == TyId::ERROR || self.holds(Asked::Widens, from, to)
+        self.holds(Asked::Widens, from, to)
     }
 
     /// Whether a `from` is given where a `to` is wanted: a value of it is

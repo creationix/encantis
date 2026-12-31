@@ -918,6 +918,29 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// How a message shows the type of a value where its number is not
+    /// asked: a variable's without what is known of it there.
+    pub(super) fn show_declared(&self, value: &Expr) -> String {
+        match value.kind {
+            ExprKind::Local(local, _) if self.types().is_number(self.locals[local.0 as usize].ty) => {
+                self.show(self.locals[local.0 as usize].ty)
+            }
+            _ => self.show_ty(&value.ty),
+        }
+    }
+
+    /// How a message shows the type of a value with the ranges it was read
+    /// with.
+    pub(super) fn show_read(&mut self, value: &Expr) -> String {
+        match value.ty {
+            Ty::Is(ty) => {
+                let read = self.type_read(ty, Some(value));
+                self.show(read)
+            }
+            Ty::Lit(_) => self.show_ty(&value.ty),
+        }
+    }
+
     /// The type of a value that is one of `ty` and at most `most`: the
     /// type itself, and its name, where that says no more than it does.
     fn at_most_in(&mut self, ty: TyId, most: Count) -> TyId {

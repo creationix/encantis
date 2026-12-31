@@ -101,7 +101,7 @@ impl<'a> Checker<'a> {
                 self.payload_checks.push((ty, self.begins(field.name.as_ref(), field.ty), &variant.name.text));
                 fields.push(Field::new(field.name.as_ref(), ty));
             }
-            let payload = if fields.is_empty() || refused { None } else { Some(self.program.types.tuple(Fields::packed(fields))) };
+            let payload = if fields.is_empty() { None } else { Some(self.program.types.tuple(Fields::packed(fields))) };
             variants.push(Variant { name: variant.name.text.clone(), payload, at: variant.name.span.start });
             self.fields_declared(&variant.fields);
             self.name_declared(&variant.name, Kind::Variant);
@@ -121,14 +121,10 @@ impl<'a> Checker<'a> {
             self.error(decl.name.span.start, format!("enum '{}' has no variants", decl.name.text));
             return TyId::ERROR;
         }
-        if refused {
-            // (one that holds itself has said so, and is no enum to anything)
-            let itself =
-                matches!(self.lookup_symbol(&decl.name.text), Some(Symbol::Type(id)) if matches!(self.type_decls[id], TypeState::Done(_)));
-            if !itself {
-                let names: Vec<String> = decl.variants.iter().map(|v| v.name.text.clone()).collect();
-                self.payload_refused.insert(&decl.name.text, spoken_with(&names, "or"));
-            }
+        // (one that holds itself has said so, and is no enum to anything)
+        if refused
+            && matches!(self.lookup_symbol(&decl.name.text), Some(Symbol::Type(id)) if matches!(self.type_decls[id], TypeState::Done(_)))
+        {
             return TyId::ERROR;
         }
         self.program.types.enumeration(variants)
@@ -163,13 +159,6 @@ impl<'a> Checker<'a> {
         let variants = self.types().variants(ty)?;
         let names: Vec<String> = variants.iter().map(|v| v.name.clone()).collect();
         Some(format!("'{}' is an enum: a value of it is one of its variants ({})", self.show(ty), spoken_with(&names, "or")))
-    }
-
-    /// The same of the name of an enum that is refused for the type of a
-    /// payload's field: its variants are the ones it is written with.
-    pub fn refused_enum_as_value(&self, name: &ast::Name) -> Option<String> {
-        let variants = self.payload_refused.get(name.text.as_str())?;
-        Some(format!("'{}' is an enum: a value of it is one of its variants ({variants})", name.text))
     }
 
     /// How a payload variant is written with its payload: its fields by

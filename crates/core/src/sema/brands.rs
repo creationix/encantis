@@ -475,7 +475,7 @@ impl<'a> Checker<'a> {
         if self.types().brand(from).is_none() && self.types().brand(to).is_none() {
             return Err(value);
         }
-        let cannot = format!("cannot cast {} to {}", self.show(from), self.show(to));
+        let cannot = format!("cannot cast {} to {}", self.show_read(&value), self.show(to));
         if how != ast::Conversion::As {
             let with = match how {
                 ast::Conversion::To => "to",
@@ -500,13 +500,13 @@ impl<'a> Checker<'a> {
         let of_to = if types.bound(of_to).is_some() { types.base(of_to) } else { of_to };
         value.ty = is(of_from);
         let (operand, said) = (value.span, self.diagnostics.len());
+        let refused = format!("cannot cast {} to {}", self.show_read(&value), self.show(to));
         let named = self.cast_as;
         self.cast_as = named.or(Some(to));
         let mut cast = self.cast_value(value, how, of_to, span);
         self.cast_as = named;
         let what = cast_named(shown(operand.text(self.source)), "as", &self.show(to));
-        let of_what =
-            [format!("cannot cast {} to {}", self.show(of_from), self.show(to)), format!("{what} on {}", self.types().show_a(of_from))];
+        let of_what = [refused, format!("{what} on {}", self.types().show_a(of_from))];
         for told in &mut self.diagnostics[said..] {
             let Some(rest) = of_what.iter().find_map(|what| told.message.strip_prefix(what.as_str())) else { continue };
             // (what the cast does to the number is no reason a brand has)
@@ -567,6 +567,7 @@ impl<'a> Checker<'a> {
         let from = match &value.ty {
             Ty::Lit(set) if set.is_int() => TyId::I32,
             Ty::Lit(_) => TyId::F64,
+            Ty::Is(TyId::ERROR) => TyId::I32,
             Ty::Is(from) => self.default_of(*from),
         };
         let types = self.types();

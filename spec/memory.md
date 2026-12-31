@@ -1024,6 +1024,17 @@ func a() -> *u32 => &(4096 as *u32)
 '(4096 as *u32)' is already a pointer (*u32): drop the &
 ```
 
+The address of an element that may not be there is an address too, or none.
+
+```ents
+data buf = mut [0:u8; 12]
+func a(i: u32) -> ?**mut u8 => & &buf[i]
+```
+
+```errors
+'&buf[i]' is already a pointer (?*mut u8): drop the &
+```
+
 ```ents
 func a(p: *(a: u8, q: *u8)) -> **u8 => &p.q
 ```

@@ -1047,8 +1047,11 @@ impl<'a> Checker<'a> {
                 return;
             }
         }
+        // (a number is given for something, and so has no type to fit yet)
         let value = self.infer(value);
-        self.defaulted(value, Taken::Nothing);
+        if matches!(value.ty, Ty::Is(ty) if self.nones_in(ty)) {
+            self.nones_alone(&value);
+        }
     }
 
     /// The functions among the arguments of a call, each given for a comptime

@@ -525,10 +525,6 @@ pub(super) struct Checker<'a> {
     pub type_decls: Vec<TypeState<'a>>,
     /// The name of each of them
     pub type_names: Vec<&'a str>,
-    /// The enums that are refused for the type of a payload's field alone,
-    /// each with its variants as they are spoken: it is an enum still to
-    /// what writes its name where a value is
-    pub payload_refused: HashMap<&'a str, String>,
     /// Where a struct, an array or an enum is cast: such a cast is computed
     /// where the program runs, so it is no value of a global or of data
     /// (`cast_runs`)
@@ -875,7 +871,6 @@ impl<'a> Checker<'a> {
             notes: Notes::new(ast.exprs.len()),
             type_decls: Vec::new(),
             type_names: Vec::new(),
-            payload_refused: HashMap::new(),
             casts: HashSet::new(),
             left_out: HashSet::new(),
             left_out_enums: HashSet::new(),
@@ -1140,6 +1135,7 @@ impl<'a> Checker<'a> {
                         self.error(decl.span.start, "a function needs a name: func name(x: T) -> R => ...");
                         self.funcs.push(FuncInfo::new(String::new(), Vec::new(), TyId::ERROR));
                         funcs.push((id, decl, None));
+                        exports.extend(export.flatten().map(|written| (written, at, decl)));
                         continue;
                     };
                     // (one refused a type's name leaves the name to what else has it)
@@ -1207,15 +1203,6 @@ impl<'a> Checker<'a> {
                     defs.push((decl, id));
                 }
                 DeclKind::Memory { pages } => {
-                    if let Some(first) = memory {
-                        let first = self.line_col(first);
-                        self.error(
-                            at,
-                            format!("memory is already declared: a program has one memory declaration at most (first declared at {first})"),
-                        );
-                        continue;
-                    }
-                    memory = Some(at);
                     let given = pages.is_some();
                     let pages = match pages {
                         // What the data needs, which is 1 page while a program has no data
@@ -1244,6 +1231,15 @@ impl<'a> Checker<'a> {
                             }
                         },
                     };
+                    if let Some(first) = memory {
+                        let first = self.line_col(first);
+                        self.error(
+                            at,
+                            format!("memory is already declared: a program has one memory declaration at most (first declared at {first})"),
+                        );
+                        continue;
+                    }
+                    memory = Some(at);
                     let export = export.map(|written| written.unwrap_or_else(|| "memory".to_string()));
                     if let Some(export) = &export {
                         exports.push((export.clone(), at, decl));
@@ -2952,7 +2948,7 @@ impl<'a> Checker<'a> {
     /// What was just checked traps wherever it runs.
     pub fn traps(&mut self) {
         if let Some(state) = &mut self.state {
-            state.trapped = true;
+            state.trapped += 1;
         }
     }
 
@@ -3083,7 +3079,7 @@ impl<'a> Checker<'a> {
                     }
                     assigned
                 });
-                state.trapped |= call.traps;
+                state.trapped += u32::from(call.traps);
             }
             self.scopes[scope].deferred = calls;
         }
@@ -3171,6 +3167,12 @@ impl<'a> Checker<'a> {
         self.shallower(1);
     }
 
+    /// What is wrong with a `let` that has no value.
+    fn valueless(&mut self, pattern: &ast::Pattern, declared: Option<TyId>) {
+        let needs = if declared.is_some() { "without a value needs one variable name" } else { "needs a type or a value" };
+        self.error(pattern.span.start, format!("a declaration {needs}"));
+    }
+
     /// The value given to a target that is refused: the target is one
     /// mistake, and the value another, so it is checked for what it is by
     /// itself, against the target's type where it has one all the same
@@ -3185,8 +3187,9 @@ impl<'a> Checker<'a> {
             (AssignOp::Set, Some(ty)) => {
                 self.check_to(value, ty, "");
             }
+            // (a none and an empty literal have their type from the target)
             (AssignOp::Set, None) => {
-                self.infer(value);
+                self.check_to(value, TyId::ERROR, "");
             }
         }
     }
@@ -3248,7 +3251,7 @@ impl<'a> Checker<'a> {
                     PatternKind::Discard => None,
                     PatternKind::Tuple(_) => {
                         let Some(value) = value else {
-                            self.error(pattern.span.start, "a declaration without a value needs one variable name");
+                            self.valueless(pattern, declared);
                             // (its names are variables all the same)
                             self.refused_pattern(pattern);
                             return;
@@ -3304,9 +3307,9 @@ impl<'a> Checker<'a> {
                         }
                         Some(self.declared_as(value, Taken::Any))
                     }
-                    (Some(_), None) => None,
-                    (None, None) => {
-                        self.error(pattern.span.start, "a declaration needs a type or a value");
+                    (Some(_), None) if name.is_some() => None,
+                    (_, None) => {
+                        self.valueless(pattern, declared);
                         Some(hir::Expr::error(pattern.span))
                     }
                 };
@@ -3792,7 +3795,7 @@ impl<'a> Checker<'a> {
                 let value = self.declared_as(value, Taken::Nothing);
                 self.deferring = was;
                 let reads = std::mem::replace(&mut self.pending, outer).unwrap_or_default();
-                let traps = self.state.as_ref().is_some_and(|state| state.trapped);
+                let traps = self.state.as_ref().is_some_and(|state| state.trapped > 0);
                 self.cause = Cause::Stmt(at);
                 let run = self.defers(&written, around, before);
                 if !is_call {
@@ -4115,9 +4118,10 @@ impl<'a> Checker<'a> {
         // A count is a number, or a bool, which is none
         let counts = !float && (self.types().is_number(ty) || ty == TyId::BOOL);
         let mut var_ty = None;
-        // (what is refused counts, as far as the loop's variables go)
+        // (what is refused here counts, as far as the loop's variables go)
         if ty == TyId::ERROR && !told {
             // (refused where it was declared: nothing is said of it here)
+            var_ty = Some(TyId::ERROR);
         } else if counts || ty == TyId::ERROR {
             if let Some(index) = index {
                 self.error(

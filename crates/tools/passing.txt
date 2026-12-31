@@ -1079,6 +1079,7 @@ spec/checks.md 8e8660f697fb39d0
 spec/checks.md 8ea23a8a1d22851d
 spec/checks.md 8f1556b259fbd2db
 spec/checks.md 8fb87edae18acfed
+spec/checks.md 9141301149d7f6b0
 spec/checks.md 917ec6857a60bb8b
 spec/checks.md 91b72cc786c3a7e5
 spec/checks.md 9226ddfa11ad13c5
@@ -3054,6 +3055,7 @@ spec/memory.md f45dca342cd6f90f
 spec/memory.md f49337a519a1c3ce
 spec/memory.md f4aac57c81c42770
 spec/memory.md f4bab259e9a40b66
+spec/memory.md f4c5cef1ead2f863
 spec/memory.md f51094a9db3b9fef
 spec/memory.md f51360628bee4556
 spec/memory.md f52f7c69ffcd180d
