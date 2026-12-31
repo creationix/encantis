@@ -706,19 +706,22 @@ pub fn is_primitive(name: &str) -> bool {
 }
 
 impl<'a> Parser<'a> {
-    /// Reads the word that a place is inside of as two: what stands before
-    /// the place, and the rest. All from that word on is read again, each
-    /// part between two cuts by itself: what starts at a cut may go on in
-    /// what follows it, as the x of x".." does.
+    /// Reads the word or the comment that a place is inside of as two: what
+    /// stands before the place, and the rest. All from that word on is read
+    /// again, each part between two cuts by itself: what starts at a cut may
+    /// go on in what follows it, as the x of x".." does.
     fn cut(&mut self, at: usize) {
         // (a source cut that often is wrong anyway, and reading it again costs)
         if self.cuts.contains(&at) || self.cuts.len() >= 64 {
             return;
         }
-        let inside = |t: &Token| (t.span.start as usize) < at && at < t.span.end as usize;
-        let Some(index) = self.tokens.iter().position(inside) else { return };
+        let Some(index) = self.tokens.iter().position(|t| at < t.span.end as usize) else { return };
         let whole = self.tokens[index].clone();
         let mut from = whole.span.start as usize;
+        if at <= from {
+            // (in a comment, from where the word before it ends)
+            from = index.checked_sub(1).map_or(0, |before| self.tokens[before].span.end as usize);
+        }
         self.cuts.push(at);
         self.cuts.sort_unstable();
         let ends: Vec<usize> = self.cuts.iter().copied().filter(|&cut| cut > from).chain([self.source.len()]).collect();

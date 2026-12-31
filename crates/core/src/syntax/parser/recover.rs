@@ -10,12 +10,13 @@
 //! as the statement that holds it.
 //!
 //! That line is looked for in the text and not among the tokens, and the text
-//! is read afresh from there: a quote that is not closed yet runs on to the
-//! next one, over everything between.
+//! is read afresh from there: a quote or a `/*` that is not closed yet runs on
+//! to the next one, over everything between.
 //!
 //! What parses needs no rule and is read as it is, however it is laid out:
 //! only a declaration that does not parse is read this way.
 
+use super::super::lexer::lex_noting;
 use super::*;
 
 /// A source text as far as it reads.
@@ -84,7 +85,8 @@ impl Parser<'_> {
         let mut items: Vec<(T, u32, bool)> = Vec::new();
         let mut broken = Vec::new();
         while !done(self) {
-            let (mut from, mut first) = (self.span().start, self.tok().newline_before);
+            let mut from = self.span().start;
+            let mut first = self.tok().newline_before && !self.runs_on(self.line_of(from as usize), self.pos);
             self.margin = self.margin_at(from);
             if let Some(read) = self.whole(item) {
                 items.push((read, from, first));
@@ -101,17 +103,27 @@ impl Parser<'_> {
         (items.into_iter().map(|(item, ..)| item).collect(), broken)
     }
 
-    /// An item, where nothing in it is wrong.
+    /// An item, where nothing in it is wrong. A literal that is refused
+    /// reads, but not one over lines: its quote is not closed.
     fn whole<T>(&mut self, item: impl FnOnce(&mut Self) -> PResult<T>) -> Option<T> {
+        let start = self.pos;
         let read = self.attempt(item);
-        let fatal = self.fatal.take();
-        read.filter(|_| fatal.is_none())
+        let open = |t: &Token| t.refused.is_some() && t.span.text(self.source).contains('\n');
+        if self.fatal.take().is_some() || self.tokens[start..self.pos].iter().any(open) {
+            self.pos = start;
+            return None;
+        }
+        read
+    }
+
+    /// Where the line of a place starts.
+    fn line_of(&self, at: usize) -> usize {
+        self.source[..at].rfind('\n').map_or(0, |end| end + 1)
     }
 
     /// How far the line of a place is indented.
     fn margin_at(&self, at: u32) -> usize {
-        let line = self.source[..at as usize].rfind('\n').map_or(0, |end| end + 1);
-        indent(&self.source[line..])
+        indent(&self.source[self.line_of(at as usize)..])
     }
 
     /// Passes what starts at a place and does not read.
@@ -139,10 +151,11 @@ impl Parser<'_> {
     }
 
     /// Goes to the token that starts at a place, also where the place is
-    /// inside of one. Nothing starts at a comment or at the end of a line.
+    /// inside of what runs on to it. Nothing starts at a comment or at the
+    /// end of a line.
     fn go_to(&mut self, at: usize) -> bool {
         let next = |p: &Self| p.tokens.partition_point(|t| t.span.end as usize <= at);
-        if self.tokens.get(next(self)).is_some_and(|t| (t.span.start as usize) < at) {
+        if self.runs_on(at, next(self)) {
             self.cut(at);
             self.forget();
         }
@@ -153,6 +166,22 @@ impl Parser<'_> {
             self.tokens[index].newline_before = true;
         }
         starts
+    }
+
+    /// Whether a place is inside of the next token, or of a comment before
+    /// it that is not the first thing on its line: a quote or a `/*` that is
+    /// not closed yet runs on over what is below it.
+    fn runs_on(&self, at: usize, next: usize) -> bool {
+        let Some(token) = self.tokens.get(next) else { return false };
+        let from = next.checked_sub(1).map_or(0, |last| self.tokens[last].span.end as usize);
+        let to = token.span.start as usize;
+        let mut inside = to < at;
+        lex_noting(&self.source[from..to], |comment| {
+            let (start, end) = (from + comment.start as usize, from + comment.end as usize);
+            let before = &self.source[self.line_of(start)..start];
+            inside |= start < at && at < end && !before.trim().is_empty();
+        });
+        inside
     }
 
     /// Forgets what the expressions and the types are at each place.
@@ -243,7 +272,18 @@ mod tests {
         );
         check("func f() {\n  g('a)\n  /* } */\n}\ndef b = 1\n", &["f", "b"], &["g('a)\n  /* } */"]);
         check("func f() {\n  for x in y {\n    \"a = 1\n  }\n}\n\ntest \"b\" {\n  func g() {}\n  let (x:, y: up) = Point(3.0, 5.0)\n  assert x ==  ", &["f", "g"], &["\"a = 1", "assert x =="]);
+        check("func f() {\n  g(')\n}\ndef b = '\n'\ndef c = ')\ndef d = ')\n", &["f", "b"], &["def c = ')", "def d = ')", "g(')"]);
         check("func f() {\n  \"a = 1\n}\ndef b = \"some words\"\n", &["f", "b"], &["\"a = 1"]);
+    }
+
+    #[test]
+    fn a_comment_that_is_not_closed_ends_at_the_next_line() {
+        check("def a = 1 /*\ndef b = 2\n", &["b"], &["def a = 1 /*"]);
+        check("func f(a: u32, /*b: u32) {\n}\ndef b = /* two */ 2\n", &["b"], &["func f(a: u32, /*b: u32) {\n}"]);
+        // also where all before it reads
+        check("def a = 1 /** 3\ndef b = 2\ndef c = b*/, 1)\ndef d = 4\n", &["b", "d"], &["def a = 1 /** 3", "def c = b*/, 1)"]);
+        check("def a =\n/*\ndef b = 2\n*/\ndef c = 3\n", &["c"], &["def a =\n/*\ndef b = 2\n*/"]);
+        check("export \nfunc f(: u8) {\n}\ndef b = 2\n", &["b"], &["export", "func f(: u8) {\n}"]);
     }
 
     #[test]
