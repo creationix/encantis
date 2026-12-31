@@ -671,7 +671,7 @@ impl Claims<'_> {
             | ExprKind::Part { .. }
             | ExprKind::Global(..)
             | ExprKind::At { .. }
-            | ExprKind::Stored
+            | ExprKind::Stored(_)
             | ExprKind::Coalesce { place: false, .. } => {
                 let blame = self.blame(e);
                 self.needs(ty, blame).then_some(Claim::Holds(ty, blame))
@@ -783,7 +783,7 @@ impl Claims<'_> {
         match &e.kind {
             ExprKind::Part { of, .. } => self.blame(of),
             ExprKind::Global(global, _) if self.globals[global.0 as usize].1 => Blame::Host,
-            ExprKind::At { .. } | ExprKind::Stored | ExprKind::Coalesce { .. } => Blame::Memory,
+            ExprKind::At { .. } | ExprKind::Stored(_) | ExprKind::Coalesce { .. } => Blame::Memory,
             _ => Blame::Proof,
         }
     }
@@ -938,7 +938,7 @@ impl Claims<'_> {
             | ExprKind::Global(..)
             | ExprKind::Data(_)
             | ExprKind::None
-            | ExprKind::Stored => {}
+            | ExprKind::Stored(_) => {}
         }
     }
 

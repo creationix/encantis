@@ -559,7 +559,7 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
         | ExprKind::Offset { .. }
         | ExprKind::Data(_)
         | ExprKind::Cell { .. }
-        | ExprKind::Stored => None,
+        | ExprKind::Stored(_) => None,
     }
 }
 

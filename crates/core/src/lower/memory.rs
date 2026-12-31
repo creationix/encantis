@@ -1379,7 +1379,7 @@ impl FuncLower<'_> {
 /// Whether a value reads the place it is stored to (`ExprKind::Stored`).
 fn reads_stored(e: &Expr) -> bool {
     let mut found = false;
-    e.each(&mut |e| found |= matches!(e.kind, ExprKind::Stored));
+    e.each(&mut |e| found |= matches!(e.kind, ExprKind::Stored(_)));
     found
 }
 

@@ -930,7 +930,7 @@ impl<'a> Checker<'a> {
             // (what is read of memory, and an address, has its type)
             ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Element { .. } | ExprKind::Range { .. } | ExprKind::View { .. } => true,
             ExprKind::Coalesce { .. } | ExprKind::None | ExprKind::IsNone { .. } | ExprKind::Bind { .. } => true,
-            ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored | ExprKind::Promised { .. } => true,
+            ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored(_) | ExprKind::Promised { .. } => true,
         };
         value.ty = is(ty);
         if !ok {
@@ -1272,7 +1272,7 @@ impl<'a> Checker<'a> {
                 return true
             }
             ExprKind::Coalesce { .. } | ExprKind::None | ExprKind::IsNone { .. } | ExprKind::Bind { .. } => return true,
-            ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored | ExprKind::Promised { .. } => {
+            ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored(_) | ExprKind::Promised { .. } => {
                 return true
             }
         };
@@ -2431,7 +2431,12 @@ impl<'a> Checker<'a> {
                 if divides && !value.is_error() && self.zero_divisor(&format!("{}=", op.text()), &written, Some(ty)) {
                     return Expr::error(span);
                 }
-                value
+                // (the operator is given the range it has by itself, as in
+                // the plain form: that of the variable's type may be more)
+                match self.operand(&written).range {
+                    Some(own) if !value.is_error() => Expr { ty: is(self.below(ty, Some(own))), ..value },
+                    _ => value,
+                }
             }
             _ => value,
         };
@@ -4634,7 +4639,7 @@ fn literals_alone(value: &Expr) -> bool {
         // (memory is read where the program runs)
         ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Element { .. } | ExprKind::Range { .. } | ExprKind::View { .. } => false,
         ExprKind::Coalesce { .. } | ExprKind::None | ExprKind::IsNone { .. } | ExprKind::Bind { .. } => false,
-        ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored | ExprKind::Promised { .. } => false,
+        ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored(_) | ExprKind::Promised { .. } => false,
     }
 }
 
@@ -4693,7 +4698,7 @@ fn operators_of(e: &Expr, out: &mut Vec<&'static str>) {
         ExprKind::Convert(..) | ExprKind::Call(..) | ExprKind::Builtin(..) => {}
         ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Element { .. } | ExprKind::Range { .. } | ExprKind::View { .. } => {}
         ExprKind::Coalesce { .. } | ExprKind::None | ExprKind::IsNone { .. } | ExprKind::Bind { .. } => {}
-        ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored | ExprKind::Promised { .. } => {}
+        ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored(_) | ExprKind::Promised { .. } => {}
     }
 }
 
@@ -4728,7 +4733,7 @@ pub(super) fn large_leaf(types: &Types, value: &Expr, part: bool) -> Option<(Big
         // (what is read of memory has its type)
         ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Element { .. } | ExprKind::Range { .. } | ExprKind::View { .. } => None,
         ExprKind::Coalesce { .. } | ExprKind::None | ExprKind::IsNone { .. } | ExprKind::Bind { .. } => None,
-        ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored | ExprKind::Promised { .. } => None,
+        ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored(_) | ExprKind::Promised { .. } => None,
     }
 }
 

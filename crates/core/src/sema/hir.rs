@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::consts::{Const, LitSet};
 use super::count::Count;
+use super::flow::Value;
 pub use super::flow::When;
 use super::types::{TyId, Types};
 use super::worked::{Promise, Worked};
@@ -553,7 +554,7 @@ impl Expr {
             | ExprKind::Size(_)
             | ExprKind::Data(_)
             | ExprKind::None
-            | ExprKind::Stored => {}
+            | ExprKind::Stored(_) => {}
         }
     }
 
@@ -639,7 +640,7 @@ impl Expr {
             | ExprKind::None
             | ExprKind::IsNone { .. }
             | ExprKind::Bind { .. }
-            | ExprKind::Stored => None,
+            | ExprKind::Stored(_) => None,
             // (a constant of which a cast says something is the constant)
             ExprKind::Promised { value, .. } => value.known(),
         }
@@ -995,8 +996,9 @@ pub enum ExprKind {
         stores: Vec<(Option<u32>, Expr)>,
     },
     /// In the value of a `Stmt::Store` that reads its place (`p.x += 1`):
-    /// what the place holds, read at the address the store computed.
-    Stored,
+    /// what the place holds, read at the address the store computed, and
+    /// the number that the proofs know that by.
+    Stored(Option<Value>),
     /// `x as *u8`: the value, of which something is said that no code of
     /// the program checks (`Claim`). The program is taken at its word, and
     /// a test build alone checks it, and fails at `at`, where the cast's

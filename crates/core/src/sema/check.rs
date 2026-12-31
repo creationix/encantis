@@ -3501,7 +3501,10 @@ impl<'a> Checker<'a> {
                     let value = match op {
                         AssignOp::Set => self.check_to(*value, ty, ""),
                         AssignOp::Op(op) => {
-                            let read = hir::Expr { kind: hir::ExprKind::Stored, ty: Ty::Is(ty), span: place.span };
+                            // (read before the value is computed, as in the
+                            // plain form: what was compared with it holds)
+                            let held = self.sum(&place).map(|sum| self.sum_id(&sum));
+                            let read = hir::Expr { kind: hir::ExprKind::Stored(held), ty: Ty::Is(ty), span: place.span };
                             self.compound(*op, read, ty, *value, stmt.span)
                         }
                     };

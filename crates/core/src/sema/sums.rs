@@ -645,6 +645,7 @@ impl<'a> Checker<'a> {
                 let address = self.sum(address)?.add(&Sum::number(*offset), 1)?;
                 Some(Sum::value(self.read_at(&address, base, memory)))
             }
+            ExprKind::Stored(held) => held.map(|held| self.value_sum(held)),
             ExprKind::Offset { base, offset } => self.sum(base)?.add(&Sum::number(*offset), 1),
             ExprKind::Move { base, index, size, back, .. } => {
                 let (base, index) = (self.sum(base)?, self.sum(index)?);
