@@ -795,7 +795,10 @@ impl<'a> Checker<'a> {
         let func = self.with_given(g, &given, |checker| checker.function(id, decl, None, decl.span));
         let mut funcs = self.nested_done.split_off(mark.nested);
         funcs.push(func);
-        self.refused_apart = self.refused_apart.or_else(|| funcs.iter().filter(|func| !func.unsure()).find_map(hir::Func::refused));
+        self.refused_apart = self.refused_apart.or_else(|| {
+            let types = &self.program.types;
+            funcs.iter().filter(|func| !func.unsure()).find_map(|func| func.refused().or_else(|| func.open(types)))
+        });
         self.generics[g].calls = {
             let called = |used: &Use| match used.what {
                 Take::Inline(callee) => self.funcs[callee.0 as usize].generic.map(|callee| (callee, used.at)),

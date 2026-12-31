@@ -1679,11 +1679,11 @@ impl<'a> Checker<'a> {
             }
             // (a part that is written there as a tuple or an array is still
             // that literal, for the type it is given to, and one that is the
-            // address of a literal given no type may still be laid out as
-            // another)
+            // address of a literal given no type, or a string, may still be
+            // laid out as another)
             let mut site = Vec::new();
             self.field_sites(Some(&of), index, None, &mut site);
-            if self.is_compound(ty) || site.into_iter().flatten().any(|part| self.open_literals(part).is_some()) {
+            if self.is_compound(ty) || site.into_iter().flatten().any(|part| self.open_literals(part).is_some() || self.written_string(part).is_some()) {
                 of
             } else {
                 self.closed(of)

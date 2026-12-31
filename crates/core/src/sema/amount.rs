@@ -45,8 +45,9 @@ struct Node {
     /// out, and what it was last asked to be at most
     asked: Cell<u32>,
     limited: RefCell<Option<BigInt>>,
-    /// What was computed from it. (What is computed holds its operands, so
-    /// none of them holds it, or another that it was computed with.)
+    /// What was computed from it. (What is computed holds the operands that
+    /// it is found again by, so none of them holds it, or another that it
+    /// was computed with.)
     computed: RefCell<HashMap<Computed, Weak<Node>>>,
 }
 
@@ -95,8 +96,9 @@ enum What {
     Size(Vec<Amount>),
     /// Any number between its ends, and another each time it is asked for
     Any,
-    /// `moved`: it is another moved by a number, `n + 3`
-    Sum { form: Form, moved: Option<(Amount, BigInt)> },
+    /// The sum that a step gives, which is held by what it was added from:
+    /// `a + b + c` is the same one again only while `a + b` is
+    Sum { form: Form, step: Step, sides: [Side; 2] },
     /// What another step gives, which is a number of its own. `whole`: the
     /// one number it is, as all it is computed from is
     Step { step: Step, sides: [Side; 2], whole: bool },
@@ -214,14 +216,7 @@ impl Amount {
         Side::Open(of.once(step, sides, |sides| {
             let own = step.ends(&sides[0].ends(), &sides[1].ends());
             let what = match sum {
-                Some(Some(form)) => {
-                    let moved = match (step, &sides) {
-                        (Step::Op(BinOp::Add), [Side::Open(of), Side::Known(by)]) => Some((of.clone(), by.clone())),
-                        (Step::Op(BinOp::Sub), [Side::Open(of), Side::Known(by)]) => Some((of.clone(), -by)),
-                        _ => None,
-                    };
-                    What::Sum { form, moved }
-                }
+                Some(Some(form)) => What::Sum { form, step, sides },
                 // (what a cast gives may be any number, reference 8.7)
                 sum => What::Step { step, sides, whole: sum.is_some() && !matches!(step, Step::Cast(..)) },
             };
@@ -246,7 +241,8 @@ impl Amount {
     /// less is `n`.
     pub fn moved(&self, by: &BigInt) -> Amount {
         let (of, by) = match &self.0.what {
-            What::Sum { moved: Some((of, before)), .. } => (of, before + by),
+            What::Sum { step: Step::Op(BinOp::Add), sides: [Side::Open(of), Side::Known(before)], .. } => (of, before + by),
+            What::Sum { step: Step::Op(BinOp::Sub), sides: [Side::Open(of), Side::Known(before)], .. } => (of, by - before),
             _ => (self, by.clone()),
         };
         let (op, by) = if by.is_negative() { (BinOp::Sub, -by) } else { (BinOp::Add, by) };
@@ -820,6 +816,12 @@ mod tests {
         assert!(more != step(BinOp::Add, &m, 1) && more != step(BinOp::Add, &n, 2) && more != step(BinOp::Sub, &n, 1));
         assert_eq!(step(BinOp::Mul, &more, 2), step(BinOp::Mul, &more, 2));
         assert_eq!(more.fitting(&ends(0, 9)), more.fitting(&ends(0, 9)));
+        // (nothing else holds `n + m`)
+        let of_three = || step(BinOp::Add, &step(BinOp::Add, &n, &m), &Amount::size(None, Vec::new(), None));
+        let three = |k: &Amount| step(BinOp::Add, &step(BinOp::Add, &n, &m), k);
+        let once = three(&more);
+        let _others: Vec<Amount> = (0..100).map(|_| of_three()).collect();
+        assert_eq!(three(&more), once);
         let shown = step(BinOp::Mul, &more, -2);
         assert_eq!((shown.to_string().as_str(), shown.as_bound().as_deref()), ("(n + 1) * (-2)", Some("((n + 1) * (-2))")));
         // (one that is long is not written out, but where a type writes it)

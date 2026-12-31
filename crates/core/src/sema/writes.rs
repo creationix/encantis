@@ -1420,7 +1420,7 @@ impl<'a> Checker<'a> {
         for index in 0..count {
             let Some(register) = outer.registers.of(theirs, index) else { continue };
             let held = state.facts.value(register);
-            let (sum, open) = (outer.sums.sum_of(held), outer.sums.open(&Sum::value(held)));
+            let (sum, open) = (outer.sums.sum_of(held), outer.sums.open_value(held));
             match (own.says(name, index, 1), later.touches(name, index)) {
                 (Answer::Yes, _) | (_, Answer::Yes) => {}
                 (Answer::No, Answer::No) => {

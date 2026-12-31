@@ -383,6 +383,11 @@ impl Sums {
         sum.values().any(|value| self.open.contains_key(&value)) || (numbers() && self.number_of(sum).is_none())
     }
 
+    /// The same of a value, which may stand for a sum.
+    pub fn open_value(&self, value: Value) -> bool {
+        self.open(&Sum::value(value)) || self.open(&self.sum_of(value))
+    }
+
     /// What the length of a view is worked out from: the number of that
     /// length, and the sizes of the elements there and in the view.
     pub fn viewed(&self, view: Value) -> Option<(Value, Count, Count)> {
@@ -890,7 +895,7 @@ impl<'a> Checker<'a> {
         }
         if let Some(value) = self.value_read(e) {
             let given = self.sums.given(value).is_some_and(|given| given.known().is_none());
-            return given || self.sums.open(&Sum::value(value));
+            return given || self.sums.open_value(value);
         }
         match &e.kind {
             ExprKind::Convert(_, inner) => self.number_open(inner),

@@ -1015,13 +1015,13 @@ impl<'a> Checker<'a> {
     /// The type of a value that is one of `ty` and at most `most`: the
     /// type itself, and its name, where that says no more than it does.
     fn at_most_in(&mut self, ty: TyId, most: Count) -> TyId {
-        match self.types().bound(ty) {
-            Some(own) => match own.at_most(most.plus(1u32)) {
-                Answer::Yes => ty,
-                Answer::Some => self.below(ty, Some(own.min(most.plus(1u32)))),
-                Answer::No => self.below(ty, Some(most.plus(1u32))),
-            },
-            None => self.below(ty, Some(most.plus(1u32))),
+        // (of a type with no range written, what its width holds)
+        let own = self.types().bound(ty).or_else(|| self.width(ty).map(Count::from));
+        let below = most.plus(1u32);
+        match own.map(|own| (own.at_most(&below), own)) {
+            Some((Answer::Yes, _)) => ty,
+            Some((Answer::Some, own)) => self.below(ty, Some(own.min(below))),
+            Some((Answer::No, _)) | None => self.below(ty, Some(below)),
         }
     }
 

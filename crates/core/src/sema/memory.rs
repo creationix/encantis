@@ -2387,6 +2387,11 @@ impl<'a> Checker<'a> {
         if !self.types().holds_unlaid(have) {
             return value;
         }
+        // (beside an address that exists it is of the type there, and so
+        // is what is dropped beside it of the one it has by default)
+        if !self.types().literal(want) {
+            return self.coerce(value, want, "");
+        }
         let span = value.span;
         let give = |checker: &mut Self, part: &mut Expr, want: TyId| {
             let given = std::mem::replace(part, Expr::error(span));
@@ -2433,7 +2438,6 @@ impl<'a> Checker<'a> {
                 }
                 _ => {}
             },
-            // (beside an address that exists it is of the type there)
             ExprKind::Data(_) if self.types().is_unlaid(have) && !self.types().is_unlaid(want) => {
                 return self.coerce(value, want, "");
             }
@@ -3439,6 +3443,17 @@ impl<'a> Checker<'a> {
     /// byte. Each byte is a number of the element's type. Err for any
     /// other value and any other place.
     pub fn string_given(&mut self, mut value: Expr, want: TyId, prefix: &str) -> Result<Expr, Expr> {
+        // (one of several, or a part of a literal: the string in it is given
+        // the type there, as the address of any literal is, `laid_out`)
+        if let ExprKind::If { .. } | ExprKind::Part { .. } = value.kind {
+            let mut makers = Vec::new();
+            let strings = self.types().takes_pointer(want) && self.makers(&value, &mut makers) && makers.iter().any(|maker| self.written_string(maker).is_some());
+            return match strings {
+                true if matches!(value.kind, ExprKind::If { .. }) => Ok(self.branches_to(value, want, "")),
+                true => self.follow(value, want, prefix),
+                false => Err(value),
+            };
+        }
         let around = self.string_prefix.clone();
         let prefix = if prefix.is_empty() { around.as_str() } else { prefix };
         let ExprKind::Data(id) = value.kind else { return Err(value) };

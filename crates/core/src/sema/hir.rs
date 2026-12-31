@@ -55,7 +55,8 @@ impl Program {
             global.ty.is_error() || global.value.len() as u64 != values
         };
         let globals = self.globals.iter().find(global).map(|global| global.at);
-        globals.or_else(|| self.funcs.iter().find_map(|func| func.refused())).or_else(|| self.unlaid())
+        let func = |func: &Func| func.refused().or_else(|| func.open(&self.types));
+        globals.or_else(|| self.funcs.iter().find_map(func)).or_else(|| self.unlaid())
     }
 
     /// Where the first literal is written that the program reaches and that
@@ -94,6 +95,24 @@ impl Func {
         let mut at = self.locals.iter().find(|local| local.ty.is_error()).map(|local| local.at);
         each_expr(&self.body, &mut |e| {
             if at.is_none() && (matches!(e.kind, ExprKind::Error | ExprKind::AtFloat) || e.ty == Ty::Is(TyId::ERROR)) {
+                at = Some(e.span.start);
+            }
+        });
+        at
+    }
+
+    /// Where the first literal in it is that has met no type and taken none
+    /// by default: also one that is dropped, which has no register to be
+    /// dropped from. (`None` in every program: each literal is given its
+    /// type where the value that it is in arrives.)
+    pub fn open(&self, types: &Types) -> Option<u32> {
+        let open = |ty: &Ty| match ty {
+            Ty::Lit(_) => true,
+            Ty::Is(ty) => types.literal(*ty),
+        };
+        let mut at = None;
+        each_expr(&self.body, &mut |e| {
+            if at.is_none() && open(&e.ty) {
                 at = Some(e.span.start);
             }
         });
