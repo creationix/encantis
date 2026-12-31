@@ -1219,16 +1219,19 @@ impl<'a> FuncLower<'a> {
                 let mut first = 0;
                 for part in parts {
                     let count = self.program.types.count(part.ty()) as usize;
-                    let value = self.values(part);
-                    self.in_slots(value, &registers[first..first + count], &mut out);
+                    let slots = &registers[first..first + count];
+                    // (what its slot converts is one expression there)
+                    let value = match slots.iter().all(|(own, slot)| own == slot) {
+                        true => self.among_several(part),
+                        false => self.values(part),
+                    };
+                    self.in_slots(value, slots, &mut out);
                     first += count;
                 }
             }
             // Put in field order they are one value, computed whole
-            Some(order) => {
-                let values: Vec<Vec<Instr>> = parts.iter().map(|part| self.values(part)).collect();
-                let types: Vec<Vec<ValType>> = parts.iter().map(|part| self.types_of(part.ty())).collect();
-                let payload = self.in_field_order(values, order, &types);
+            Some(_) => {
+                let payload = self.tuple_values(parts, order);
                 self.in_slots(payload, &registers, &mut out);
             }
         }
@@ -2301,22 +2304,24 @@ impl<'a> FuncLower<'a> {
         }
     }
 
+    /// The registers of a value that is one of several of a literal. A
+    /// literal in memory that stores parts of its own is its stores and
+    /// then its address: no value by itself among the values of several,
+    /// as the TypeScript compiler has it.
+    fn among_several(&mut self, part: &Expr) -> Vec<Instr> {
+        match (&written(part).kind, self.values(part)) {
+            (ExprKind::Cell { .. }, mut value) if value.len() == 1 => match value.pop() {
+                Some(Instr::Seq(1, body)) => body,
+                other => other.into_iter().collect(),
+            },
+            (_, value) => value,
+        }
+    }
+
     /// The values of a literal's parts, in the order of the fields.
     #[inline(never)]
     fn tuple_values(&mut self, parts: &[Expr], order: Option<&[u32]>) -> Vec<Instr> {
-        // (a literal in memory that stores parts of its own is its
-        // stores and then its address: no value by itself among the
-        // values of several, as the TypeScript compiler has it)
-        let values: Vec<Vec<Instr>> = parts
-            .iter()
-            .map(|part| match (&written(part).kind, self.values(part)) {
-                (ExprKind::Cell { .. }, mut value) if value.len() == 1 => match value.pop() {
-                    Some(Instr::Seq(1, body)) => body,
-                    other => other.into_iter().collect(),
-                },
-                (_, value) => value,
-            })
-            .collect();
+        let values: Vec<Vec<Instr>> = parts.iter().map(|part| self.among_several(part)).collect();
         match order {
             None => values.into_iter().flatten().collect(),
             Some(order) => {
@@ -2329,8 +2334,7 @@ impl<'a> FuncLower<'a> {
     /// The element's code, written out for each.
     #[inline(never)]
     fn repeat_values(&mut self, element: &Expr, n: u32) -> Vec<Instr> {
-        // The element's code, written out for each
-        let element = self.values(element);
+        let element = self.among_several(element);
         // (a function has passed its limit of registers: what is
         // written out here is no more than that)
         let mut out = Vec::new();

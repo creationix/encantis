@@ -5,7 +5,7 @@
 
 use encantis_core::lower::{lower, Build};
 use encantis_core::sema::consts::Const;
-use encantis_core::sema::hir::{Expr, ExprKind, Program, Stmt, Test, Within};
+use encantis_core::sema::hir::{Expr, ExprKind, Lay, Program, Stmt, Test, Within};
 use encantis_core::sema::{self, types::TyId};
 use encantis_core::wasm::{emit::emit, Instr, MemOp, Module};
 use encantis_core::{claims, compile, syntax, Options};
@@ -62,6 +62,45 @@ fn an_index_is_held_to_the_length() {
         other => panic!("no index: {other:?}"),
     };
     assert_eq!(run(source, shorter), ["t.ents:2: wrong proof: the index 5 is not below 4: func f(p: *[6]u8, i: u32#6) -> u8 => p[i]"]);
+}
+
+#[test]
+fn data_is_held_to_what_it_is_laid_out_as() {
+    let source = concat!(
+        "func f(p: *(*i32, u8)) -> i32 => p.0.*\n",
+        "test \"one\" { assert f(&(&9, 1)) == 9 }\n",
+        "global g: *(*i32, u8) = &(&8, 1)\n",
+        "test \"another\" { assert g.0.* == 8 }\n",
+    );
+    assert!(run(source, |_| {}).is_empty());
+    // The literals behind the ones that are read, laid out as one byte: what
+    // holds their addresses is right by itself
+    let narrower = |program: &mut Program| {
+        for datum in program.data.iter_mut().filter(|datum| datum.ty == TyId::I32) {
+            datum.ty = TyId::I8;
+            datum.bytes = Lay::Bytes(vec![9]);
+        }
+    };
+    let said = "wrong proof: data of 1 byte laid out as i8 is read as a *i32";
+    assert_eq!(
+        run(source, narrower),
+        [
+            format!("t.ents:2: {said}: test \"one\" {{ assert f(&(&9, 1)) == 9 }}"),
+            format!("t.ents:4: {said}: test \"another\" {{ assert g.0.* == 8 }}")
+        ]
+    );
+}
+
+#[test]
+fn what_a_literal_stores_is_held_to_its_cell() {
+    let source = concat!("func f(x: i32) -> *(i32, u8) => &(x, 1)\n", "test \"stored\" { assert f(5).1 == 1 }\n");
+    assert!(run(source, |_| {}).is_empty());
+    let further = |program: &mut Program| match &mut returned(program).kind {
+        ExprKind::Cell { stores, .. } => stores[0].0 = Some(4),
+        other => panic!("no literal: {other:?}"),
+    };
+    let said = "wrong proof: data of 5 bytes laid out as (i32, u8) has no place for the i32 stored there";
+    assert_eq!(run(source, further), [format!("t.ents:1: {said}: func f(x: i32) -> *(i32, u8) => &(x, 1)")]);
 }
 
 #[test]

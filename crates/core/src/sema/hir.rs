@@ -50,7 +50,33 @@ impl Program {
     pub(super) fn refused(&self) -> Option<u32> {
         let global = |global: &&Global| global.ty == TyId::ERROR || global.value.len() as u64 != self.types.count(global.ty);
         let globals = self.globals.iter().find(global).map(|global| global.at);
-        globals.or_else(|| self.funcs.iter().find_map(|func| func.refused()))
+        globals.or_else(|| self.funcs.iter().find_map(|func| func.refused())).or_else(|| self.unlaid())
+    }
+
+    /// Where the first literal is written that the program reaches and that
+    /// is laid out as nothing: its address met no type, and took none by
+    /// default.
+    fn unlaid(&self) -> Option<u32> {
+        let mut todo: Vec<DataId> = Vec::new();
+        for func in &self.funcs {
+            each_expr(&func.body, &mut |e| match e.kind {
+                ExprKind::Data(id) | ExprKind::Cell { data: id, .. } => todo.push(id),
+                _ => {}
+            });
+        }
+        todo.extend((0..self.data.len() as u32).map(DataId).filter(|id| self.data[id.0 as usize].name.is_some()));
+        let mut seen = vec![false; self.data.len()];
+        while let Some(id) = todo.pop() {
+            let datum = &self.data[id.0 as usize];
+            if self.types.literal(datum.ty) {
+                return Some(datum.span.start);
+            }
+            if !std::mem::replace(&mut seen[id.0 as usize], true) {
+                datum.bytes.named(&mut todo);
+                datum.bytes.copied(&mut todo);
+            }
+        }
+        None
     }
 }
 
@@ -94,6 +120,12 @@ pub struct DataId(pub u32);
 #[derive(Clone, Debug)]
 pub struct Datum {
     pub bytes: Lay,
+    /// What the bytes are laid out as. Of a literal that has met no type
+    /// yet, and is not laid out, the type of its address (`TyKind::Unlaid`)
+    pub ty: TyId,
+    /// The program reads it as another type than it is laid out as, by a
+    /// cast of its address or a view
+    pub viewed: bool,
     /// A multiple of this is where it starts
     pub align: u8,
     /// Its bytes are its own: it is written when the program runs
@@ -922,6 +954,20 @@ pub enum Claim {
     /// The value is a `cstr` or a `cstr_len`, which counts up to the first
     /// element that is zero
     Ended,
+    /// The data that the value is or holds the address of is laid out as it
+    /// is read, and holds what is stored into it. That is seen when the
+    /// program is compiled, so where this is claimed it is false.
+    Laid(Mislaid),
+}
+
+/// Data that is not laid out as it is used: `laid` in so many bytes, and
+/// used as a `ty`, which is a pointer to it, or what is `stored` there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mislaid {
+    pub ty: TyId,
+    pub laid: TyId,
+    pub bytes: u64,
+    pub stored: bool,
 }
 
 /// Whose word a claim is that turns out to be false.

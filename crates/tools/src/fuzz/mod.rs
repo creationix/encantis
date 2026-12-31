@@ -9,6 +9,7 @@
 //! TypeScript one. So no start is waited for, and a compiler that panics,
 //! dies or does not end is a finding and not the end of the run.
 
+pub mod cellgen;
 pub mod edgegen;
 pub mod gen;
 pub mod hostgen;
@@ -1076,6 +1077,8 @@ pub struct Mix {
     pub once: u32,
     /// Of literals whose parts decide each other's type (`setgen`)
     pub sets: u32,
+    /// Of literals behind addresses (`cellgen`)
+    pub cells: u32,
     /// Of memory (`memgen`)
     pub memory: u32,
     /// And of all of them, those whose functions the host calls (`hostgen`)
@@ -1084,7 +1087,7 @@ pub struct Mix {
 
 impl Default for Mix {
     fn default() -> Mix {
-        Mix { mutants: 25, proofs: 0, paths: 0, once: 0, sets: 0, memory: 30, host: 20 }
+        Mix { mutants: 25, proofs: 0, paths: 0, once: 0, sets: 0, cells: 0, memory: 30, host: 20 }
     }
 }
 
@@ -1123,6 +1126,8 @@ pub fn program(seed: u64, index: u64, mix: Mix, cases: &[String]) -> (String, St
         (oncegen::program(&mut rng), ", of what is read once")
     } else if mix.sets > 0 && rng.chance(mix.sets) {
         (setgen::program(&mut rng), ", of literals")
+    } else if mix.cells > 0 && rng.chance(mix.cells) {
+        (cellgen::program(&mut rng), ", of literals behind addresses")
     } else if rng.chance(mix.memory) {
         (memgen::program(&mut rng), ", of memory")
     } else {
