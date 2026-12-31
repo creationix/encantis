@@ -8,13 +8,20 @@
 //! (`encantis/readFile`). A request that needs one waits, and is answered
 //! again from its start once that is there, so nothing is half done.
 
+mod branches;
+mod calls;
 mod document;
 mod folding;
+mod hints;
+mod hover;
 mod links;
+mod names;
 mod outline;
+mod scope;
 mod text;
 mod tokens;
 pub mod uri;
+mod words;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -43,6 +50,8 @@ enum Code {
     InvalidParams = -32602,
     InternalError = -32603,
     NotInitialized = -32002,
+    /// A request that is right, of something that cannot be done
+    RequestFailed = -32803,
     Cancelled = -32800,
 }
 
@@ -84,6 +93,8 @@ enum Stop {
 pub struct Server {
     phase: Phase,
     encoding: Encoding,
+    /// Whether an edit can say which version of a document it is of
+    versioned: bool,
     /// The workspace's folders, by their URIs
     folders: Vec<String>,
     /// The open documents, by their URIs, and the version of each
@@ -109,6 +120,7 @@ impl Server {
         Server {
             phase: Phase::New,
             encoding: Encoding::default(),
+            versioned: false,
             folders: Vec::new(),
             documents: BTreeMap::new(),
             changed: BTreeSet::new(),
@@ -204,6 +216,7 @@ impl Server {
         let offered = params.pointer("/capabilities/general/positionEncodings").and_then(Value::as_array);
         let known = offered.into_iter().flatten().filter_map(Value::as_str).find_map(Encoding::named);
         self.encoding = known.unwrap_or_default();
+        self.versioned = params.pointer("/capabilities/workspace/workspaceEdit/documentChanges") == Some(&json!(true));
         self.folders = uris(params.get("workspaceFolders"));
         if self.folders.is_empty() {
             self.folders.extend(params.get("rootUri").and_then(Value::as_str).map(String::from));
@@ -213,14 +226,23 @@ impl Server {
                 "positionEncoding": self.encoding.name(),
                 // (2: each change is sent as the range it replaces)
                 "textDocumentSync": { "openClose": true, "change": 2 },
+                "callHierarchyProvider": true,
+                "codeActionProvider": { "codeActionKinds": ["quickfix"] },
+                "definitionProvider": true,
                 "documentFormattingProvider": true,
+                "documentHighlightProvider": true,
                 "documentLinkProvider": { "resolveProvider": false },
                 "documentSymbolProvider": true,
                 "foldingRangeProvider": true,
+                "hoverProvider": true,
+                "inlayHintProvider": true,
+                "referencesProvider": true,
+                "renameProvider": { "prepareProvider": true },
                 "semanticTokensProvider": {
                     "legend": { "tokenTypes": tokens::TYPES, "tokenModifiers": tokens::MODIFIERS },
                     "full": true,
                 },
+                "signatureHelpProvider": { "triggerCharacters": ["(", ","] },
                 "workspaceSymbolProvider": true,
                 "workspace": { "workspaceFolders": { "supported": true, "changeNotifications": true } },
             },
@@ -327,23 +349,55 @@ impl Server {
     }
 
     fn answer(&self, request: &Request) -> Result<Value, Stop> {
-        let about: fn(&Document) -> Value = match request.method.as_str() {
+        let about: fn(&Document, &Value) -> Result<Value, String> = match request.method.as_str() {
             "workspace/symbol" => return self.workspace_symbols(request),
-            "textDocument/documentLink" => links::links,
-            "textDocument/documentSymbol" => outline::symbols,
-            "textDocument/foldingRange" => folding::folding,
-            "textDocument/formatting" => Document::formatting,
-            "textDocument/semanticTokens/full" => tokens::tokens,
+            "callHierarchy/incomingCalls" => |document, params| Ok(calls::incoming(document, params)),
+            "callHierarchy/outgoingCalls" => |document, params| Ok(calls::outgoing(document, params)),
+            "textDocument/codeAction" => |document, params| Ok(document.code_actions(params)),
+            "textDocument/definition" => |document, params| Ok(names::definition(document, params)),
+            "textDocument/documentHighlight" => |document, params| Ok(names::highlights(document, params)),
+            "textDocument/documentLink" => |document, _| Ok(links::links(document)),
+            "textDocument/documentSymbol" => |document, _| Ok(outline::symbols(document)),
+            "textDocument/foldingRange" => |document, _| Ok(folding::folding(document)),
+            "textDocument/formatting" => |document, _| Ok(document.formatting()),
+            "textDocument/hover" => |document, params| Ok(hover::hover(document, params)),
+            "textDocument/inlayHint" => |document, params| Ok(hints::hints(document, params)),
+            "textDocument/prepareCallHierarchy" => |document, params| Ok(calls::prepare(document, params)),
+            "textDocument/prepareRename" => names::prepare_rename,
+            "textDocument/references" => |document, params| Ok(names::references(document, params)),
+            "textDocument/rename" => names::rename,
+            "textDocument/semanticTokens/full" => |document, _| Ok(tokens::tokens(document)),
+            "textDocument/signatureHelp" => |document, params| Ok(calls::signature_help(document, params)),
             method => return Err(Stop::Error(Code::MethodNotFound, format!("there is no {method} here"))),
         };
-        let Some(uri) = request.params.pointer("/textDocument/uri").and_then(Value::as_str) else {
+        let uri = ["/textDocument/uri", "/item/uri"].iter().find_map(|path| request.params.pointer(path)?.as_str());
+        let Some(uri) = uri else {
             return Err(Stop::Error(Code::InvalidParams, "a request about a document names it: textDocument.uri".to_string()));
         };
         // A document that is not open is answered for as an empty one
-        Ok(match self.documents.get(uri) {
-            Some((_, document)) => about(document),
-            None => about(&Document::new(uri, String::new(), self.encoding)),
-        })
+        let empty = (Value::Null, Document::new(uri, String::new(), self.encoding));
+        let (version, document) = self.documents.get(uri).unwrap_or(&empty);
+        let mut answer = about(document, &request.params).map_err(|why| Stop::Error(Code::RequestFailed, why))?;
+        match request.method.as_str() {
+            "textDocument/rename" if !answer.is_null() => answer = self.edit(uri, version, answer),
+            "textDocument/codeAction" => {
+                for action in answer.as_array_mut().into_iter().flatten() {
+                    action["edit"] = self.edit(uri, version, action["edit"].take());
+                }
+            }
+            _ => {}
+        }
+        Ok(answer)
+    }
+
+    /// The edits of a document as a client takes them: with the version
+    /// they are of, where it can.
+    fn edit(&self, uri: &str, version: &Value, edits: Value) -> Value {
+        if self.versioned {
+            json!({ "documentChanges": [{ "textDocument": { "uri": uri, "version": version }, "edits": edits }] })
+        } else {
+            json!({ "changes": { uri: edits } })
+        }
     }
 
     /// The declarations whose names have the letters of the query, in their

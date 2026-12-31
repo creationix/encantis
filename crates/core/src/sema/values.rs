@@ -3691,7 +3691,11 @@ impl<'a> Checker<'a> {
                 }
                 let index = self.slice_part(ty, &name.text);
                 match index {
-                    Some(index) => self.part_target(target, ty, index),
+                    Some(index) => {
+                        let part = self.part_target(target, ty, index)?;
+                        self.name_typed(name, part.1);
+                        Some(part)
+                    }
                     // The length of a fixed array is a constant of its
                     // type, and no place: nothing stores it (issue 865)
                     None if name.text == "len" && matches!(self.types().kind(ty), TyKind::Array { .. }) => {

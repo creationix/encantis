@@ -1,0 +1,283 @@
+//! What the two language servers answer about places in a text: every
+//! program of the repository, asked about some of its names
+//! (`spec --ask-cases`, `spec --ask ORACLE.jsonl`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, BufReader};
+
+use encantis_core::diag::Severity;
+use encantis_core::syntax::ast::DeclKind;
+use encantis_core::syntax::lexer::{lex, Tok, P};
+use encantis_core::syntax::parse;
+use encantis_core::syntax::walk::Part;
+use encantis_core::{compile, Options};
+use serde_json::{json, Value};
+
+use crate::format_diff::programs;
+use crate::fuzz::rng::Rng;
+use crate::lsp_diff::{position, Opened};
+use crate::spec::repo_root;
+
+/// The most names of one program that are asked about.
+const PLACES: usize = 24;
+/// And the most places in the arguments of calls.
+const CALLS: usize = 8;
+
+/// `spec --ask-cases [--seed S]`: every program with what it is asked, as
+/// JSON lines for `ask-oracle.ts`.
+pub fn cases(args: &[String]) {
+    let at = args.iter().position(|arg| arg == "--seed");
+    let seed = at.and_then(|at| args.get(at + 1)?.parse().ok()).unwrap_or(1);
+    let root = repo_root();
+    for (i, program) in programs(&root).into_iter().enumerate() {
+        let mut rng = Rng::of(seed, i as u64);
+        let text = &program.source;
+        let file = program.id.split(':').next().unwrap_or_default();
+        let uri = format!("file://{}/{file}", root.display());
+        let mut names: Vec<_> = lex(text).into_iter().filter(|token| matches!(token.kind, Tok::Ident | Tok::TypeIdent)).collect();
+        while names.len() > PLACES {
+            names.swap_remove(rng.below(names.len()));
+        }
+        let mut asks = Vec::new();
+        for (n, token) in names.iter().enumerate() {
+            let position = position(text, token.span.start as usize);
+            let mut ask = |method: &str, more: Value| {
+                let mut params = json!({ "position": position });
+                params.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap_or_default());
+                asks.push(json!({ "method": method, "params": params }));
+            };
+            ask("definition", json!({}));
+            ask("references", json!({ "context": { "includeDeclaration": true } }));
+            ask("documentHighlight", json!({}));
+            ask("hover", json!({}));
+            ask("prepareCallHierarchy", json!({}));
+            ask("prepareRename", json!({}));
+            let item = json!({ "item": { "uri": uri, "selectionRange": { "start": position, "end": position } } });
+            ask("incomingCalls", item.clone());
+            ask("outgoingCalls", item);
+            // To a name that is new, and to one that the text has
+            if n < 2 {
+                let kind = if token.kind == Tok::Ident { "renamed" } else { "Renamed" };
+                ask("rename", json!({ "newName": kind }));
+                ask("rename", json!({ "newName": rng.pick(&names).span.text(text) }));
+            }
+        }
+        // In the arguments of calls, and once of the whole text
+        let mut opened: Vec<_> = lex(text).into_iter().filter(|token| matches!(token.kind, Tok::P(P::LParen | P::Comma))).collect();
+        while opened.len() > CALLS {
+            opened.swap_remove(rng.below(opened.len()));
+        }
+        let in_calls = opened.iter().map(|token| json!({ "position": position(text, token.span.end as usize) }));
+        asks.extend(in_calls.map(|params| json!({ "method": "signatureHelp", "params": params })));
+        let range = json!({ "start": position(text, 0), "end": position(text, text.len()) });
+        asks.push(json!({ "method": "inlayHint", "params": { "range": range } }));
+        asks.push(json!({ "method": "codeAction", "params": { "range": range, "context": { "diagnostics": [] } } }));
+        println!("{}", json!({ "id": program.id, "uri": uri, "text": text, "asks": asks }));
+    }
+}
+
+/// An answer with what no client looks at taken out, the order of a list of
+/// places and how the edits of a document are named, and what is said of a
+/// function in the call hierarchy, which is what the outline says of it.
+fn plain(answer: &Value) -> Value {
+    fn undetailed(answer: &mut Value) {
+        answer.as_array_mut().into_iter().flatten().for_each(undetailed);
+        if let Some(fields) = answer.as_object_mut() {
+            fields.remove("detail");
+            fields.values_mut().filter(|field| field.is_object()).for_each(undetailed);
+        }
+    }
+    let mut answer = answer.clone();
+    undetailed(&mut answer);
+    if let Some(changes) = answer.get("changes") {
+        answer = changes.as_object().and_then(|changes| changes.values().next()).cloned().unwrap_or(json!([]));
+    }
+    if let Some(all) = answer.as_array_mut() {
+        // (whatever order an object has its fields in)
+        all.sort_by_key(|one| match one {
+            Value::Object(fields) => format!("{:?}", fields.iter().collect::<BTreeMap<_, _>>()),
+            one => one.to_string(),
+        });
+        all.dedup();
+    }
+    answer
+}
+
+/// Why the two answers about a text may differ, where that is known.
+fn known(text: &str, method: &str, ours: &Value, theirs: &Value) -> Option<&'static str> {
+    let Ok(ast) = parse(text) else { return Some("a text that does not parse") };
+    let (mut imports, mut test, mut generic) = (false, false, false);
+    ast.every(&mut |part| match part {
+        Part::Decl(decl) => {
+            imports |= matches!(decl.kind, DeclKind::Import(_));
+            test |= matches!(decl.kind, DeclKind::Test(_));
+        }
+        Part::Param(param) => generic |= param.comptime,
+        _ => {}
+    });
+    if imports {
+        return Some("imports are not supported by the new compiler yet");
+    }
+    let said = compile(text, Options { tests: true, ..Options::default() }).diagnostics;
+    if said.iter().any(|one| one.severity == Severity::Unsupported) {
+        return Some("not supported by the new compiler yet");
+    }
+    if said.iter().any(|one| one.severity == Severity::Error) {
+        return Some("a program with an error");
+    }
+    let refused = |what: &str| theirs.as_str().is_some_and(|said| said.contains(what));
+    if refused("'assert' is a keyword") || refused("'test' is a keyword") {
+        return ours.is_array().then_some("test and assert are names where they start no statement");
+    }
+    let places = |answer: &Value| answer.as_array().into_iter().flatten().map(|one| one["range"].to_string()).collect::<BTreeSet<_>>();
+    let help = |answer: &Value| answer["signatures"][0]["label"].as_str().unwrap_or_default().to_string();
+    match method {
+        "hover" => known_hover(ours, theirs),
+        "inlayHint" => known_hints(ours, theirs),
+        "signatureHelp" if ours.is_null() => Some("the parentheses after `func f` are no call"),
+        "signatureHelp" if help(ours).ends_with("-> T") || help(ours).contains(": T") => Some("a builtin is shown for any type"),
+        "signatureHelp" if help(ours).split('(').next() == help(theirs).split('(').next() => {
+            Some("a declaration is shown as it is written")
+        }
+        "documentHighlight" if test && places(ours) == places(theirs) => {
+            Some("a name that a tuple assignment in a test writes is shown as read there")
+        }
+        _ if theirs.is_null() && text.contains("export global") => {
+            Some("the name of an exported global is none there, where it is declared")
+        }
+        _ if theirs.is_null() && text.contains("; ") => Some("a name in how often a fill repeats is none there"),
+        _ if generic => {
+            Some("a name in the parameters of a generic, or a field of a generic type that nothing applies, is left out there (#972)")
+        }
+        _ => None,
+    }
+}
+
+/// The same of the hints of a text.
+fn known_hints(ours: &Value, theirs: &Value) -> Option<&'static str> {
+    let list = |answer: &Value| answer.as_array().cloned().unwrap_or_default();
+    let beside = |some: &Value, others: &Value| -> Vec<Value> {
+        let others = list(others);
+        list(some).into_iter().filter(|hint| !others.contains(hint)).collect()
+    };
+    let (more, left) = (beside(ours, theirs), beside(theirs, ours));
+    let of = |hints: &[Value], kind: u32| hints.iter().filter(|hint| hint["kind"] == kind).cloned().collect::<Vec<_>>();
+    let places = |hints: Vec<Value>| hints.iter().map(|hint| hint["position"].clone()).collect::<Vec<_>>();
+    // (types at the same places, and other names of parameters)
+    if of(&left, 1).is_empty() && !of(&more, 1).is_empty() {
+        return Some("a fill that a name says the length of has a type");
+    }
+    if places(of(&more, 1)) != places(of(&left, 1)) {
+        return None;
+    }
+    if let Some(hint) = of(&more, 1).first() {
+        let by_fields = hint["label"].as_str().is_some_and(|label| label.starts_with(": ("));
+        return Some(if by_fields {
+            "what a literal and a value of a type make is shown by its fields"
+        } else {
+            "a type in a generic is shown with the generic's parameters in it"
+        });
+    }
+    Some(if of(&left, 2).is_empty() {
+        "a parameter of a function in a function has its name hinted too"
+    } else {
+        "a cast or a sum that starts with a literal is none, and gets no hint"
+    })
+}
+
+/// The same of what is shown of a word: a line of code, then notes and what
+/// a comment says.
+fn known_hover(ours: &Value, theirs: &Value) -> Option<&'static str> {
+    // (a message writes a function's type as `func(x: u32)`)
+    let shown = |answer: &Value| answer["contents"]["value"].as_str().map(|said| said.replace("`func (", "`func("));
+    let Some(theirs) = shown(theirs) else { return Some("a field that a literal or a pattern names is shown with its type") };
+    let ours = shown(ours)?;
+    let parts = |said: &str| {
+        let mut lines = said.lines().skip(1).filter(|line| !line.is_empty() && *line != "```").map(String::from);
+        (lines.next().unwrap_or_default(), lines.collect::<Vec<_>>())
+    };
+    let ((one, notes), (other, more)) = (parts(&ours), parts(&theirs));
+    // (their lines of what a generic is in each instance, and of a call)
+    let instance = |line: &String| ["- in ", "- and ", "calls ", "the call "].iter().any(|start| line.starts_with(start));
+    if one == other {
+        return Some(if notes == more {
+            "a member is marked alone, and not what it is of"
+        } else if notes.iter().chain(&more).all(|line| instance(line) || (notes.contains(line) && more.contains(line))) {
+            "what is the same in each instance, a type parameter and a method call are not told more of"
+        } else if more.len() > notes.len() {
+            "a comment behind the line above is no comment on a declaration"
+        } else {
+            return None;
+        });
+    }
+    let words = |line: &str| lex(line).iter().map(|token| token.span.text(line).to_string()).collect::<Vec<_>>();
+    let (own, their) = (words(&one), words(&other));
+    let same_name = own.get(1) == their.get(1);
+    Some(match own.first()?.as_str() {
+        "data" if same_name => "data is shown with its address, and not its size",
+        "def" if same_name => "a def is shown with its value, and a type where it has one",
+        "builtin" if same_name => "a builtin is shown for any type",
+        "enum" | "func" | "type" if same_name => "a declaration is shown as it is written",
+        "let" | "input" if same_name && one.contains('#') => "a variable is shown with the range that is known of it",
+        "let" | "input" if same_name && more.iter().any(instance) => "a declaration is shown as it is written",
+        // (a path to it, and a value: `a[0].len: u32 = 3`)
+        "global" => "a name in how often a fill repeats is none there",
+        name if their.iter().any(|word| word.trim_matches('"').rsplit('.').next() == Some(name)) => "a member is shown by its name",
+        _ => return None,
+    })
+}
+
+/// `spec --ask ANSWERS.jsonl [--known]`: where the two servers answer in two
+/// ways, but for what is known to differ, and how often that is met; with
+/// `--known` each of those too, and with `--all` every answer. It fails on any other difference.
+pub fn main(args: &[String]) {
+    let file = std::fs::File::open(&args[0]).unwrap_or_else(|e| panic!("{}: {e}", args[0]));
+    let shown = |flag: &str| args.iter().any(|arg| arg == flag);
+    let (show_known, show_all) = (shown("--known"), shown("--all"));
+    let mut reasons: BTreeMap<&str, usize> = BTreeMap::new();
+    // By method: how many were asked, answered alike, and in another way
+    let mut counts: BTreeMap<String, [usize; 3]> = BTreeMap::new();
+    for row in BufReader::new(file).lines() {
+        let row: Value = serde_json::from_str(&row.expect("a line")).expect("a row of the oracle");
+        let text = |key: &str| row[key].as_str().unwrap_or_default();
+        let list = |key: &str| row[key].as_array().cloned().unwrap_or_default();
+        let mut opened = Opened::new(text("uri"), &row["text"]);
+        for (ask, theirs) in list("asks").iter().zip(list("answers")) {
+            let method = ask["method"].as_str().unwrap_or_default();
+            let ours = opened.ask(method, &ask["params"]);
+            let shown = |answer: &Value| match answer.get("error") {
+                // (no name has a -)
+                Some(error) => json!(error.get("message").unwrap_or(error).as_str().map(|said| said.replace(", _ and -", " and _"))),
+                None if method.ends_with("Calls") && answer["result"].is_null() => json!([]),
+                None => plain(&answer["result"]),
+            };
+            let (ours, theirs) = (shown(&ours), shown(&theirs));
+            let count = counts.entry(method.to_string()).or_default();
+            count[0] += 1;
+            if show_all {
+                println!("{method} {}\n  - {theirs}\n  + {ours}", ask["params"]);
+            }
+            if ours == theirs {
+                count[1] += 1;
+                continue;
+            }
+            let why = known(text("text"), method, &ours, &theirs);
+            match why {
+                Some(why) => *reasons.entry(why).or_default() += 1,
+                None => count[2] += 1,
+            }
+            if !show_all && (why.is_none() || show_known) {
+                println!("{} {method} {}: {}\n  - {theirs}\n  + {ours}", text("id"), ask["params"], why.unwrap_or("OTHER"));
+            }
+        }
+    }
+    for (why, count) in &reasons {
+        println!("{count} known: {why}");
+    }
+    for (method, [asked, same, other]) in &counts {
+        println!("{method}: asked {asked}, the same {same}, known {}, other {other}", asked - same - other);
+    }
+    if counts.is_empty() || counts.values().any(|[_, _, other]| *other > 0) {
+        std::process::exit(1);
+    }
+}

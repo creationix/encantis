@@ -28,6 +28,10 @@
 //!                           --seed S and --edits N
 //!   spec --lsp ORACLE       compare the language server with the released
 //!                           one; --known as with --format
+//!   spec --ask-cases        every program with questions about its names, as
+//!                           JSON lines for ask-oracle.ts, with --seed S
+//!   spec --ask ORACLE       compare what the two servers answer to them;
+//!                           --known as with --format
 
 use std::collections::BTreeMap;
 
@@ -204,6 +208,8 @@ fn run() {
                 std::process::exit(1);
             }
         }
+        Some("--ask-cases") => encantis_tools::ask_diff::cases(&args[1..]),
+        Some("--ask") => encantis_tools::ask_diff::main(&args[1..]),
         Some("--lsp-cases") => encantis_tools::lsp_diff::cases(&args[1..]),
         Some("--lsp") => encantis_tools::lsp_diff::main(&args[1..]),
         Some("--format-cases") => encantis_tools::format_diff::cases(&args[1..]),
@@ -259,7 +265,7 @@ fn run() {
             }
         }
         _ => {
-            eprintln!("usage: spec [--list | --update | --proofs | --made-generic | --diff oracle.jsonl | --release oracle.jsonl | --syntax oracle.jsonl | --cases | --parse | --format-cases | --format oracle.jsonl | --names oracle.jsonl | --lsp-cases | --lsp oracle.jsonl]");
+            eprintln!("usage: spec [--list | --update | --proofs | --made-generic | --diff oracle.jsonl | --release oracle.jsonl | --syntax oracle.jsonl | --cases | --parse | --format-cases | --format oracle.jsonl | --names oracle.jsonl | --lsp-cases | --lsp oracle.jsonl | --ask-cases | --ask oracle.jsonl]");
             std::process::exit(2);
         }
     }

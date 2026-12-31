@@ -740,11 +740,11 @@ pub enum Thing {
 pub struct Declared { pub at: Span, pub kind: Kind }
 ```
 
-*What is at this offset* is a search in the names, sorted by place. *All uses of this* are the names with its thing. The list is built, and the requests that read it are not. What they need more comes with them: the type of a name (hover), from where to where a declaration is seen (completion), and the module that a name imported alone is declared in, once imports are.
+*What is at this offset* is a search in the names, sorted by place. *All uses of this* are the names with its thing. Beside them is what the checker knows of a name and the source doesn't say: its type there, with the range that is known of it, the value of a `def`, where a `data` lies, and for a name in a generic its type in each instance. What an import needs more, the module that a name imported alone is declared in, comes with imports.
 
 A name is added where the checker looks one up. The checker never reads the list and takes nothing in it back, which sets it apart from a side table: it says something of the source, and that stays true where a look is dropped or an argument is read twice (the last look stands). A mistake in it is a wrong hover, never a wrong program.
 
-- **A file with errors.** The check goes on after an error, so every other name is there. Of a text that does not parse the tree of `read` is checked too, for its names alone, as a lost line makes errors of its own. The names in that line are missing, so a rename is refused until it reads. Completion checks the text with a name put in at the cursor: `p.` is `p.x` then, an `Unknown` after a `p` whose type is known.
+- **A file with errors.** The check goes on after an error, so most other names are there. Of a text that does not parse the tree of `read` is checked too, for its names alone, as a lost line makes errors of its own. A name the checker does not come to is what the syntax says, by the blocks it stands in (`crates/lsp/src/scope.rs`). Where a name also stands in a line that is lost, or as a member of a value that is refused, not all of its uses are known: then there are no references, and a rename is refused until it reads. Completion checks the text with a name put in at the cursor: `p.` is `p.x` then, an `Unknown` after a `p` whose type is known.
 - **A generic.** Its names are those of the check of its declaration, where `T` is a type of its own, whether anything calls it or not. An instance adds none: its names stand at the same places and name the same things. The body of a generic type is resolved only where the type is applied, so what its names are is said where it is declared, from the syntax.
 - **An import.** A name imported alone is the other file's thing. One with a declaration, `"stone" func rock()`, is a thing of this file, and the name in the quotes is the other's: definition goes on through it, and all uses are those of the exported thing and of each such declaration. The files to look in are those whose imports lead to the declaring one, which the syntax says; each is checked as the root of its program. The ids are of one check, so between two of them a file is compared by its URI and a type by what it is. A check that needs the text of an import waits for it as a request does.
 - **A field knows where it is declared** (`types::Field::at`): where the type, the results of a function or the literal that makes its struct is written, and so does a variant. Every copy of a field keeps it, so a value takes it wherever it goes, and where a literal meets a type its names are the fields of that. It is a name as a type's is: two structs that are written apart are one type (`same` takes it out, as it takes out `Point`), and `Point.x` and `Pair.x` are two things. The first design had a field be a number in a type, which needs no more than the types there are. But structs with no name would share their fields then, and renaming the `value` of one function's results would rename it in the results of every function that gives the same two numbers.
@@ -753,6 +753,23 @@ A name is added where the checker looks one up. The checker never reads the list
 
 - **A generic's parameters are named everywhere they stand**: the `K` in `comptime hash: (K) -> u32` and the `hash` in `t: Tally(K, hash)`, which the released library leaves out; a rename there is refused, as the program would not check (#972). So are the fields of a generic type that nothing applies.
 - **What a comptime function parameter gives is what its type says**: in `func sum(comptime make: () -> Pair) -> u32 => make().x`, the `x` is `Pair`'s. There it is a field of the function that a call gives for `make`.
+
+### What it answers about a name
+
+- **Definition, references and highlights** are the names of one thing. Which of them write it is told by the syntax, the target of an assignment. At `break`, `continue` and a loop they are the loop and all that goes to it.
+- **Rename** makes the edits, and then compiles the text that comes out. It is refused where that has an error the text had not, or where a name means another thing in it than before, so no rule about what may shadow what is written twice. An `x:` for a field and a variable is written out, as one of the two keeps its name. An `export func f` keeps the name it is exported by: `export "f" func g`.
+- **Hover** shows a name as it is declared, and what the checker adds: the type at this place, a `def`'s value, where a `data` lies, what a nested function captures, what a generic is in each instance and which one a call calls. Then what the comment above says.
+- **Signature help** goes by the words before the cursor, as the call it is about seldom parses: the `(` that is open, the name before it, and the commas since. That name is found among the names of the text.
+- **Inlay hints** are the types of variables and data that the source leaves out, and before a literal the name of the parameter it is for.
+- **Calls** are the checker's, `Names::calls`: a method call and one of a comptime function parameter are there with the function they reach. Each belongs to the innermost function or test around it.
+- **Code actions** are the fixes a warning has (`Diagnostic::fixes`). Its message is made from the same edits, so what is said and what is done are one.
+
+`spec --ask-cases | bun crates/tools/ask-oracle.ts > answers.jsonl` asks the released server about 24 names of every program, the arguments of 8 of its calls, its hints and its fixes, and `spec --ask answers.jsonl` compares what is answered here. On purpose:
+
+- **A declaration is shown as it is written**: `enum One { Only }` and `func Cell(comptime T: type) -> type => (...)`, where the released server makes a `type One = enum` of both. A member is shown by its name, `room: i32`, and not by the way to it, `spot.room: i32`. A builtin is shown for any type `T`.
+- **What is known is shown**: the range of a number, a field that a literal or a pattern names, and a parameter of a generic in the types beside it. A type that is the same in every instance is not listed for each.
+- **A comment behind the code of the line above** belongs to that line and not to the declaration under it.
+- **The parentheses of `func f(` are no call** of `f`, so there is no signature help in them.
 
 What is refused:
 

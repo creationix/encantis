@@ -18,6 +18,15 @@ pub enum Const {
 }
 
 impl Const {
+    /// As a message shows it.
+    pub fn show(&self) -> String {
+        match self {
+            Const::Bool(b) => b.to_string(),
+            Const::Int(v) => v.to_string(),
+            Const::Float(f) => f.show(),
+        }
+    }
+
     /// The bytes it takes in memory, so many.
     pub fn bytes(&self, size: usize) -> Vec<u8> {
         match self {

@@ -1658,6 +1658,7 @@ impl<'a> Checker<'a> {
         });
         let held = held.collect();
         let i = self.instance(g, held, at)?;
+        self.instance_called(at, i);
         self.instances.asks.entry(self.cx.id.0).or_default().push(i);
         let said = self.diagnostics.len();
         self.diagnostics.extend(own);
@@ -1832,8 +1833,17 @@ impl<'a> Checker<'a> {
         self.said_in_instance(number, said);
         let info = &mut self.funcs[id.0 as usize];
         (info.params, info.result) = (signature.params.clone(), signature.result);
-        self.funcs[id.0 as usize].several = self.several_results(&self.generics[g].f.sig);
+        let f = self.generics[g].f;
+        self.funcs[id.0 as usize].several = self.several_results(&f.sig);
+        if let Some(name) = &f.name {
+            let ty = self.type_of_func(&f.sig, &signature.params, signature.result);
+            self.instance_typed(name, number, ty);
+        }
         Some(number)
+    }
+
+    pub(super) fn instance_labels(&self) -> Vec<String> {
+        self.instances.all.iter().map(|instance| instance.label.clone()).collect()
     }
 
     /// The calls that led to an instance, by where each is written.

@@ -2138,6 +2138,7 @@ impl<'a> Checker<'a> {
     /// takes any name, and is the name from here on.
     fn bind_own(&mut self, name: &ast::Name, own: Symbol) {
         self.name_declared(name, Kind::of(own));
+        self.symbol_typed(name.span.start, own);
         let local = LocalId(u32::MAX);
         let binding =
             Binding { name: name.text.clone(), local, at: name.span.start, loop_var: false, param: false, own: Some(own), first: None };
@@ -3860,7 +3861,7 @@ impl<'a> Checker<'a> {
 
     /// Declares a variable's name in the innermost scope.
     pub(super) fn bind(&mut self, name: &ast::Name, local: LocalId, loop_var: bool) {
-        self.name_declared(name, Kind::Variable);
+        self.variable_declared(name, Kind::Variable, local);
         // A name is one variable to the end of its block: no block inside
         // declares it again
         // (nor has it the name of a global or a def of the module; a

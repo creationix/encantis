@@ -451,3 +451,190 @@ fn formatting_writes_the_text_anew_where_it_changes() {
     client.change(2, json!([{ "text": "def a = 1\n" }]));
     assert_eq!(client.ask("formatting"), json!([]));
 }
+
+// The questions about a name. `spec --ask` compares the answers with the
+// released server's.
+
+/// What is answered about the place in a text that is marked with a `$`, or
+/// why nothing is.
+fn asked(text: &str, method: &str, more: Value) -> Result<Value, String> {
+    let at = text.find('$').expect("a place");
+    let mut client = Client::with(&text.replacen('$', "", 1));
+    let (above, line) = text[..at].rsplit_once('\n').unwrap_or(("", &text[..at]));
+    let line = json!({ "line": above.lines().count(), "character": line.chars().count() });
+    let mut params = json!({ "textDocument": { "uri": URI }, "position": line });
+    params.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap_or_default());
+    let mut said = client.request(&format!("textDocument/{method}"), params);
+    match said[0]["error"]["message"].as_str() {
+        Some(why) => Err(why.to_string()),
+        None => Ok(said[0]["result"].take()),
+    }
+}
+
+/// The places of a list of ranges, each with what is written there.
+fn places(found: &Value) -> Vec<String> {
+    let written =
+        |one: &Value| ["newText", "kind"].iter().find(|key| !one[**key].is_null()).map_or(String::new(), |key| format!(" {}", one[*key]));
+    found.as_array().into_iter().flatten().map(|one| place(&one["range"]) + &written(one)).collect()
+}
+
+/// The edits of a rename at the `$` of a text.
+fn renamed(text: &str, new: &str) -> Result<Vec<String>, String> {
+    asked(text, "rename", json!({ "newName": new })).map(|edit| places(&edit["changes"][URI]))
+}
+
+fn hover(text: &str) -> String {
+    let said = asked(text, "hover", json!({})).unwrap();
+    said["contents"]["value"]
+        .as_str()
+        .unwrap_or_default()
+        .trim_start_matches("```encantis\n")
+        .replacen("\n```", "", 1)
+        .replace("\n\n", " / ")
+}
+
+#[test]
+fn a_name_is_followed_where_the_text_does_not_parse() {
+    let text = "func a(n: u32) -> u32 {\n  let m = $n + 1\n  let = \n  return m\n}\n";
+    let found = asked(text, "definition", json!({})).unwrap();
+    assert_eq!((found["uri"].as_str(), place(&found["range"])), (Some(URI), "0:7-0:8".to_string()));
+    let all = json!({ "context": { "includeDeclaration": true } });
+    assert_eq!(places(&asked(text, "references", all).unwrap()), ["0:7-0:8", "1:10-1:11"]);
+    // Where the name stands in the lines that are lost, not all of its
+    // places are known
+    let text = "func a(n: u32) -> u32 {\n  let m = $n + 1\n  let = n.\n  return m\n}\n";
+    assert_eq!(asked(text, "references", json!({})), Ok(Value::Null));
+    assert_eq!(renamed(text, "k"), Err("'n' is also written where the text does not parse yet, or is refused".to_string()));
+}
+
+#[test]
+fn a_loop_is_highlighted_with_what_goes_to_it() {
+    let text = "func f() {\n  loop a {\n    loop { break a }\n    $continue\n  }\n}\n";
+    let found = asked(text, "documentHighlight", json!({})).unwrap();
+    assert_eq!(places(&found), ["1:2-1:6 1", "1:7-1:8 1", "4:2-4:3 1", "2:11-2:16 1", "2:17-2:18 1", "3:4-3:12 1"]);
+    assert_eq!(hover(text), "next pass of `loop a` (line 2)");
+    // What an assignment writes
+    let text = "func f() -> u32 {\n  let $a = 1:u32\n  let b = 2:u32\n  (a, b) = (b, a)\n  return a\n}\n";
+    let found = asked(text, "documentHighlight", json!({})).unwrap();
+    assert_eq!(places(&found), ["1:6-1:7 3", "3:3-3:4 3", "3:15-3:16 2", "4:9-4:10 2"]);
+}
+
+#[test]
+fn a_rename_leaves_the_program_as_it_was() {
+    // A field and the variable of its name are written `x:` for both, and
+    // one of them keeps the name
+    let text = "type P = (x: u32)\nfunc f(x: u32) -> P => (x:)\nfunc g(p: P) -> u32 => p.$x\n";
+    assert_eq!(renamed(text, "y").unwrap(), ["0:10-0:11 \"y\"", "1:24-1:26 \"y: x\"", "2:25-2:26 \"y\""]);
+    let text = "type P = (x: u32)\nfunc f($x: u32) -> P => (x:)\n";
+    assert_eq!(renamed(text, "y").unwrap(), ["1:7-1:8 \"y\"", "1:26-1:26 \" y\""]);
+    // What is exported goes on being exported by the name it has
+    assert_eq!(renamed("export func $f() {}\n", "g").unwrap(), ["0:7-0:7 \"\\\"f\\\" \"", "0:12-0:13 \"g\""]);
+
+    let why = |text: &str, new: &str| renamed(text, new).unwrap_err();
+    let text = "func f(a: u32, $b: u32) -> u32 => a - b\n";
+    assert_eq!(why(text, "if"), "'if' is a keyword: choose another name");
+    assert_eq!(why(text, "min"), "'min' is a builtin");
+    assert_eq!(why(text, "u8"), "'u8' is a type");
+    assert_eq!(why(text, "B"), "'B' is not a name: it starts with a lower case letter, followed by letters, digits and _");
+    assert_eq!(why(text, "a"), "renamed to 'a', the program would not check: parameter 'a' is declared twice");
+    // (`b` is declared nowhere)
+    let text = "func f($a: u32) -> u32 => a + b\n";
+    assert_eq!(why(text, "b"), "'b' is a name here already: renamed to it, some of its uses would mean another thing");
+}
+
+#[test]
+fn what_a_name_is_shown_as() {
+    let text = "// The larger\nfunc larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }\nfunc f(x: u8, y: f64) -> u8 { let z = larger(y, 1)  return larger(x, 2) }\n";
+    let at = |from: &str| hover(&text.replacen(from, &format!("${from}"), 1));
+    assert_eq!(
+        at("larger("),
+        "func larger(comptime T: ord, a: T, b: T) -> T / - in `larger(T = f64)`: `func(a: f64, b: f64) -> f64`\n- in `larger(T = u8)`: `func(a: u8, b: u8) -> u8` / The larger"
+    );
+    assert_eq!(at("larger(x"), "func larger(comptime T: ord, a: T, b: T) -> T / calls `larger(T = u8)` / The larger");
+    assert_eq!(at("a: T"), "input a: T / - in `larger(T = f64)`: `f64`\n- in `larger(T = u8)`: `u8`");
+    assert_eq!(at("z = "), "let z: f64");
+    assert_eq!(at("ord"), "");
+
+    let text = "enum Shape { Empty, Circle(r: f32) }\ndata digits = \"0123\"\ndef k = 2 * 3\nfunc f(s: Shape) -> u32 {\n  func g() -> u32 => digits.len + k\n  return if let Circle(r) = s { r as u32 } else { g() }\n}\n";
+    let at = |from: &str| hover(&text.replacen(from, &format!("${from}"), 1));
+    assert_eq!(at("Shape {"), "enum Shape { Empty, Circle(r: f32) }");
+    assert_eq!(at("Circle(r) "), "variant Circle: (r: f32) -> Shape = 1");
+    assert_eq!(at("r) ="), "let r: f32");
+    assert_eq!(at("digits"), "data digits: *[4]u8 = 0x8");
+    assert_eq!(at("len"), "len: u32");
+    assert_eq!(at("k\n"), "def k = 6");
+    assert_eq!(at("g() ->"), "func g() -> u32 / nested in `f`");
+    assert_eq!(at("u32 {"), "32-bit unsigned integer");
+}
+
+#[test]
+fn the_signature_of_the_call_that_is_written() {
+    let help = |text: &str| {
+        let said = asked(text, "signatureHelp", json!({})).unwrap();
+        let label = said["signatures"][0]["label"].as_str().unwrap_or_default();
+        let active = said["activeParameter"].as_u64().unwrap_or_default() as usize;
+        let place = &said["signatures"][0]["parameters"][active]["label"];
+        let end = |i: usize| place[i].as_u64().unwrap_or_default() as usize;
+        format!("{label} [{}]", &label[end(0)..end(1)])
+    };
+    let of = |call: &str| help(&format!("func add(a: u32, b: u32) -> u32 => a + b\nfunc f(x: u32) {{\n  {call}\n}}\n"));
+    assert_eq!(of("add($"), "add(a: u32, b: u32) -> u32 [a: u32]");
+    assert_eq!(of("let y = add(add(1, 2), $"), "add(a: u32, b: u32) -> u32 [b: u32]");
+    // Called on a value, its first argument is that
+    assert_eq!(of("x.add($"), "add(a: u32, b: u32) -> u32 [b: u32]");
+    assert_eq!(of("min(x, $)"), "min(a: T, b: T) -> T [b: T]");
+    assert_eq!(of("add(1, 2)$"), " []");
+    // The types that a generic is given are written or not
+    let text = "func most(comptime T: ord, xs: []T) -> T => xs[0]\nfunc f(xs: []u8) -> u8 => most(";
+    assert_eq!(help(&format!("{text}$xs)\n")), "most(xs: []T) -> T [xs: []T]");
+    assert_eq!(help(&format!("{text}u8, $xs)\n")), "most(comptime T: ord, xs: []T) -> T [xs: []T]");
+}
+
+#[test]
+fn what_is_known_is_written_beside_the_source() {
+    let text = "data table = [1:u32, 2]\nfunc put(at: u32, x: i32) {}\nfunc f(p: (x: u8, y: u8)) -> u32 {\n  let (x:, y: b) = p\n  for i, n in table { put(3, n: -1) }\n  let w: u32 = 5\n  put(w, -1)\n  return x + b\n}\n";
+    let mut client = Client::with(text);
+    let end = json!({ "line": 9, "character": 0 });
+    let range = json!({ "start": { "line": 0, "character": 0 }, "end": end });
+    let mut said = client.request("textDocument/inlayHint", json!({ "textDocument": { "uri": URI }, "range": range }));
+    let hints = said[0]["result"].take();
+    let shown =
+        |hint: &Value| format!("{}:{} {}", hint["position"]["line"], hint["position"]["character"], hint["label"].as_str().unwrap());
+    let hints: Vec<String> = hints.as_array().unwrap().iter().map(shown).collect();
+    assert_eq!(hints, ["0:10 : *[2]u32", "3:9 u8", "3:15 : u8", "4:7 : u32#2", "4:10 : u32", "4:26 at:", "6:9 x:"]);
+}
+
+#[test]
+fn who_calls_whom() {
+    let text = "func leaf() -> u32 => 1\nfunc one() -> u32 {\n  func inner() -> u32 => leaf()\n  return inner() + leaf()\n}\ntest \"both\" { assert one() + leaf() + leaf() == 4 }\n";
+    let mut client = Client::with(text);
+    let params = json!({ "textDocument": { "uri": URI }, "position": { "line": 2, "character": 27 } });
+    let item = client.request("textDocument/prepareCallHierarchy", params)[0]["result"][0].take();
+    assert_eq!((item["name"].as_str(), place(&item["selectionRange"])), (Some("leaf"), "0:5-0:9".to_string()));
+    let mut calls = |method: &str, end: &str, item: &Value| -> Vec<String> {
+        let mut said = client.request(&format!("callHierarchy/{method}"), json!({ "item": item }));
+        let found = said[0]["result"].take();
+        let shown = |call: &Value| {
+            let at: Vec<String> = call["fromRanges"].as_array().unwrap().iter().map(place).collect();
+            format!("{} {}", call[end]["name"].as_str().unwrap(), at.join(" "))
+        };
+        found.as_array().unwrap().iter().map(shown).collect()
+    };
+    assert_eq!(calls("incomingCalls", "from", &item), ["inner 2:25-2:29", "one 3:19-3:23", "test \"both\" 5:29-5:33 5:38-5:42"]);
+    let one = json!({ "uri": URI, "selectionRange": { "start": { "line": 1, "character": 5 } } });
+    // (what `inner` calls is its own)
+    assert_eq!(calls("outgoingCalls", "to", &one), ["inner 3:9-3:14", "leaf 3:19-3:23"]);
+}
+
+#[test]
+fn a_warning_is_mended() {
+    let text = "export func f(a: u8) -> u32 => $a * a\n";
+    let at = json!({ "start": { "line": 0, "character": 33 }, "end": { "line": 0, "character": 33 } });
+    let more = json!({ "range": at, "context": { "diagnostics": [] } });
+    let actions = asked(text, "codeAction", more.clone()).unwrap();
+    let shown = |action: &Value| (action["title"].as_str().unwrap().to_string(), places(&action["edit"]["changes"][URI]).join(", "));
+    let actions: Vec<_> = actions.as_array().unwrap().iter().map(shown).collect();
+    assert_eq!(actions[0], ("Widen to u32 first".to_string(), "0:31-0:31 \"(\", 0:32-0:32 \" as u32)\"".to_string()));
+    assert_eq!(actions[1], ("Keep the wrap, as u8".to_string(), "0:31-0:31 \"(\", 0:36-0:36 \") as u8\"".to_string()));
+    assert_eq!(asked("$export func f(a: u8) -> u8 => a * a\n", "codeAction", more), Ok(json!([])));
+}

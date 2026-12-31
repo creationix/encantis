@@ -2,24 +2,40 @@
 //! what the compiler says of it.
 
 use std::cell::OnceCell;
+use std::collections::HashSet;
 
 use encantis_core::diag::{Diagnostic, Severity};
+use encantis_core::sema::hir::Builtin;
+use encantis_core::sema::names::{Declared, Named, Names, Thing};
 use encantis_core::span::Span;
+use encantis_core::syntax::ast::{Expr, ExprKind, Name, TypeExpr, TypeKind};
+use encantis_core::syntax::parser::is_primitive;
+use encantis_core::syntax::walk::Part;
 use encantis_core::syntax::{format::format, read, Reading};
-use encantis_core::{compile_tree, Options};
+use encantis_core::{compile_tree, Compiled, Options};
 use serde_json::{json, Value};
 
+use crate::scope;
 use crate::text::{Encoding, Text};
 
 pub struct Document {
     pub uri: String,
     pub text: Text,
+    encoding: Encoding,
     reading: OnceCell<Reading>,
+    compiled: OnceCell<Compiled>,
+    names: OnceCell<Names>,
 }
 
 impl Document {
     pub fn new(uri: &str, text: String, encoding: Encoding) -> Document {
-        Document { uri: uri.to_string(), text: Text::new(text, encoding), reading: OnceCell::new() }
+        let text = Text::new(text, encoding);
+        Document { uri: uri.to_string(), text, encoding, reading: OnceCell::new(), compiled: OnceCell::new(), names: OnceCell::new() }
+    }
+
+    /// The document with another text.
+    pub fn with(&self, text: String) -> Document {
+        Document::new(&self.uri, text, self.encoding)
     }
 
     pub fn source(&self) -> &str {
@@ -32,6 +48,60 @@ impl Document {
         self.reading.get_or_init(|| read(self.source()))
     }
 
+    /// What the compiler makes of what reads.
+    pub fn compiled(&self) -> &Compiled {
+        self.compiled.get_or_init(|| compile_tree(&self.reading().ast, self.source(), Options { tests: true, ..Options::default() }))
+    }
+
+    /// What each name of what reads stands for, by its place. Beside an error
+    /// the compiler does not come to every name: one that it leaves is what
+    /// the syntax says.
+    pub fn names(&self) -> &Names {
+        self.names.get_or_init(|| {
+            let mut names = self.compiled().names.clone();
+            let ast = &self.reading().ast;
+            let known: HashSet<(u32, bool)> = names.all.iter().map(|name| (name.at.start, name.label)).collect();
+            let scopes = scope::scopes(ast, self.source().len() as u32);
+            let left = |name: &&Name| !known.contains(&(name.span.start, false));
+            for scope::Seen { name, kind, .. } in scopes.iter().filter(|seen| left(&seen.name)) {
+                names.all.push(Named { at: name.span, thing: Thing::Declared(name.span.start), label: false });
+                names.declared.push(Declared { at: name.span, kind: *kind });
+            }
+            ast.every(&mut |part| {
+                let mut used = |name: &Name| {
+                    if left(&name) {
+                        let thing = match scope::seen(&scopes, &name.text, name.span.start) {
+                            Some(seen) => Thing::Declared(seen.name.span.start),
+                            None if is_primitive(&name.text) || Builtin::named(&name.text).is_some() => Thing::Builtin,
+                            None => Thing::Unknown,
+                        };
+                        names.all.push(Named { at: name.span, thing, label: false });
+                    }
+                };
+                match part {
+                    Part::Expr(Expr { kind: ExprKind::Ident(name) | ExprKind::TypeName(name), .. }) => used(name),
+                    Part::Type(TypeExpr { kind: TypeKind::Named(name) | TypeKind::Apply { name, .. }, .. }) => used(name),
+                    Part::Expr(Expr { kind: ExprKind::Tuple(args) | ExprKind::Call { args, .. }, .. }) => {
+                        args.iter().filter(|arg| arg.value.is_none()).filter_map(|arg| arg.name.as_ref()).for_each(&mut used);
+                        let labels =
+                            args.iter().filter_map(|arg| arg.name.as_ref()).filter(|name| !known.contains(&(name.span.start, true)));
+                        names.all.extend(labels.map(|name| Named { at: name.span, thing: Thing::Unknown, label: true }));
+                    }
+                    _ => {}
+                }
+            });
+            names.all.sort_by_key(|name| (name.at.start, name.label));
+            names.declared.sort_by_key(|declared| declared.at.start);
+            names
+        })
+    }
+
+    /// The place that a request is about.
+    pub fn place(&self, params: &Value) -> Option<u32> {
+        let (at, _) = self.text.offset(params.get("position")?)?;
+        Some(at as u32)
+    }
+
     /// Makes changes to the text, each to what the ones before it left.
     pub fn change(&mut self, changes: &[Value]) {
         for change in changes {
@@ -40,23 +110,61 @@ impl Document {
             }
         }
         self.reading = OnceCell::new();
+        self.compiled = OnceCell::new();
+        self.names = OnceCell::new();
     }
 
     /// What `ents check` says of the text: the first syntax error alone, or
     /// everything the compiler finds. Where that is something this compiler
     /// doesn't have yet, it is all that is said: an error beside it may only
     /// follow from it.
-    pub fn diagnostics(&self) -> Vec<Value> {
+    fn said(&self) -> Vec<Diagnostic> {
         let reading = self.reading();
         let mut found = match &reading.error {
             Some(error) => vec![Diagnostic::error(error.span, &error.message)],
-            None => compile_tree(&reading.ast, self.source(), Options { tests: true, ..Options::default() }).diagnostics,
+            None => self.compiled().diagnostics.clone(),
         };
         let unsupported = |diagnostic: &Diagnostic| diagnostic.severity == Severity::Unsupported;
         if found.iter().any(unsupported) {
             found.retain(unsupported);
         }
-        found.iter().map(|diagnostic| self.diagnostic(diagnostic)).collect()
+        found
+    }
+
+    pub fn diagnostics(&self) -> Vec<Value> {
+        self.said().iter().map(|diagnostic| self.diagnostic(diagnostic)).collect()
+    }
+
+    /// What mends the diagnostics that a part of the text is about.
+    pub fn code_actions(&self, params: &Value) -> Value {
+        let place = |end: &str| params.pointer(&format!("/range/{end}")).and_then(|at| self.text.offset(at)).map(|(at, _)| at as u32);
+        let (Some(from), Some(to)) = (place("start"), place("end")) else { return json!([]) };
+        let only = params.pointer("/context/only").and_then(Value::as_array);
+        if only.is_some_and(|only| !only.contains(&json!("quickfix"))) {
+            return json!([]);
+        }
+        let mut out = Vec::new();
+        for said in self.said() {
+            let edited = said.fixes.iter().flat_map(|fix| &fix.edits).map(|(at, _)| at.end);
+            if from > edited.fold(said.span.start, u32::max) || to < said.span.start {
+                continue;
+            }
+            // (the client's own, of this place and message)
+            let shown = self.diagnostic(&said);
+            let same = |one: &&Value| one["message"] == shown["message"] && one["range"]["start"] == shown["range"]["start"];
+            let of: Vec<&Value> =
+                params.pointer("/context/diagnostics").and_then(Value::as_array).into_iter().flatten().filter(same).collect();
+            for (i, fix) in said.fixes.iter().enumerate() {
+                let edits = fix.edits.iter().map(|(at, new)| json!({ "range": self.text.range(*at), "newText": new }));
+                let edits: Vec<Value> = edits.collect();
+                let mut action = json!({ "title": fix.title, "kind": "quickfix", "diagnostics": of, "edit": edits });
+                if i == 0 {
+                    action["isPreferred"] = json!(true);
+                }
+                out.push(action);
+            }
+        }
+        out.into()
     }
 
     fn diagnostic(&self, found: &Diagnostic) -> Value {

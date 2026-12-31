@@ -51,7 +51,7 @@ fn change(text: &str, before: &str, rng: &mut Rng) -> (usize, usize, String) {
 }
 
 /// A place in a text as a client names it.
-fn position(text: &str, offset: usize) -> Value {
+pub(crate) fn position(text: &str, offset: usize) -> Value {
     let line = text[..offset].rfind('\n').map_or(0, |at| at + 1);
     let lines = text[..offset].matches('\n').count();
     json!({ "line": lines, "character": text[line..offset].encode_utf16().count() })
@@ -91,13 +91,13 @@ pub fn cases(args: &[String]) {
 }
 
 /// The Rust server with one document.
-struct Opened {
+pub(crate) struct Opened {
     server: Server,
     uri: String,
 }
 
 impl Opened {
-    fn new(uri: &str, text: &Value) -> Opened {
+    pub(crate) fn new(uri: &str, text: &Value) -> Opened {
         let mut server = Server::new();
         server.handle(json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "capabilities": {} } }));
         let document = json!({ "uri": uri, "languageId": "encantis", "version": 0, "text": text });
@@ -110,15 +110,20 @@ impl Opened {
         self.server.handle(json!({ "jsonrpc": "2.0", "method": "textDocument/didChange", "params": params }));
     }
 
+    /// What it sends back for a request about the document.
+    pub(crate) fn ask(&mut self, method: &str, more: &Value) -> Value {
+        let mut params = json!({ "textDocument": { "uri": self.uri } });
+        params.as_object_mut().expect("params").extend(more.as_object().cloned().unwrap_or_default());
+        let of = if method.ends_with("Calls") { "callHierarchy" } else { "textDocument" };
+        let method = format!("{of}/{method}");
+        let sent = self.server.handle(json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }));
+        sent.into_iter().next().unwrap_or_default()
+    }
+
     /// What it answers of the text as it is now.
     fn answers(&mut self) -> Value {
         let diagnostics = self.server.idle().map(|sent| sent["params"]["diagnostics"].clone());
-        let mut ask = |method: &str| {
-            let params = json!({ "textDocument": { "uri": self.uri } });
-            let sent =
-                self.server.handle(json!({ "jsonrpc": "2.0", "id": 1, "method": format!("textDocument/{method}"), "params": params }));
-            sent.first().map(|sent| sent["result"].clone())
-        };
+        let mut ask = |method: &str| self.ask(method, &Value::Null)["result"].take();
         json!({
             "diagnostics": diagnostics,
             "symbols": ask("documentSymbol"),

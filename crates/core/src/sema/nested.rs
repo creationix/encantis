@@ -925,7 +925,7 @@ impl<'a> Checker<'a> {
             let local = self.new_local(name.as_ref().map_or("", |n| n.text.as_str()), ty, name.as_ref().map_or(0, |n| n.span.start));
             self.assign(local);
             if let Some(name) = name {
-                self.name_declared(name, Kind::Param);
+                self.variable_declared(name, Kind::Param, local);
                 let binding =
                     Binding { name: name.text.clone(), local, at: name.span.start, loop_var: false, param: true, own: None, first: None };
                 self.bind_in_body(binding);
@@ -937,7 +937,6 @@ impl<'a> Checker<'a> {
         let several = named.len() > 1;
         for (i, field) in named.iter().enumerate() {
             let Some(name) = &field.name else { continue };
-            self.name_declared(name, Kind::Variable);
             let at = name.span.start;
             let result = match self.types().fields(result) {
                 Some(fields) if several => fields[i].ty,
@@ -945,6 +944,7 @@ impl<'a> Checker<'a> {
                 _ => result,
             };
             let local = self.new_local(&name.text, result, at);
+            self.variable_declared(name, Kind::Variable, local);
             self.locals[local.0 as usize].result = true;
             self.locals[local.0 as usize].plain_if_one = true;
             // (one refused a parameter's name is the variable of the name

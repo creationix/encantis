@@ -8,6 +8,7 @@ use super::count::Count;
 use super::expr::ungrouped_span;
 use super::hir::{self, Conversion, Expr, ExprKind, Stmt, Ty};
 use super::types::TyId;
+use crate::diag::{Diagnostic, Fix};
 use crate::span::Span;
 use crate::syntax::ast::{self, BinOp};
 use num_traits::ToPrimitive;
@@ -68,13 +69,11 @@ impl Checker<'_> {
             let mut made = Vec::new();
             producers(value, &mut made);
             for value in made.into_iter().filter(|value| self.loses(value, from, to)) {
-                late.push((ungrouped_span(self.source, value.span).start, self.late_message(value, from, to)));
+                late.push(self.late(value, from, to));
             }
         });
         // (what is inside another comes first)
-        for (at, message) in late.into_iter().rev() {
-            self.warn(at, message);
-        }
+        self.diagnostics.extend(late.into_iter().rev());
     }
 
     /// Whether arithmetic may give a number that its type has no room for,
@@ -182,18 +181,23 @@ impl Checker<'_> {
         Some(before.filter(|before| before.0 >= own.0 && before.1 <= own.1).unwrap_or(own))
     }
 
-    fn late_message(&self, e: &Expr, from: TyId, to: TyId) -> String {
+    /// What is said of such a value, with what to write for each of the two
+    /// that may be meant.
+    fn late(&self, e: &Expr, from: TyId, to: TyId) -> Diagnostic {
         let span = ungrouped_span(self.source, e.span);
+        let Span { start, end } = span;
         let (text, from_name, to_name) = (span.text(self.source), self.show(from), self.show(to));
+        let first = Fix { title: format!("Widen to {to_name} first"), edits: self.widened_first(e, from, &to_name) };
+        let kept = vec![(Span::new(start, start), "(".to_string()), (Span::new(end, end), format!(") as {from_name}"))];
+        let kept = Fix { title: format!("Keep the wrap, as {from_name}"), edits: kept };
         let why = format!("computed as {from_name} and can wrap before it widens to {to_name}");
-        if text.chars().count() > 60 || text.contains('\n') {
-            return format!("this is {why}: widen its operands first, or write as {from_name} after it if the wrap is meant");
-        }
-        let mut first = text.to_string();
-        for (at, new) in self.widened_first(e, from, &to_name).into_iter().rev() {
-            first.replace_range((at.start - span.start) as usize..(at.end - span.start) as usize, &new);
-        }
-        format!("{text} is {why}: write {first}, or ({text}) as {from_name} if the wrap is meant")
+        let message = if text.chars().count() > 60 || text.contains('\n') {
+            format!("this is {why}: widen its operands first, or write as {from_name} after it if the wrap is meant")
+        } else {
+            let (first, kept) = (first.written(self.source, span), kept.written(self.source, span));
+            format!("{text} is {why}: write {first}, or {kept} if the wrap is meant")
+        };
+        Diagnostic { fixes: vec![first, kept], ..Diagnostic::warning(Span::new(start, start), message) }
     }
 
     /// The edits that widen arithmetic before it is computed: an operand of

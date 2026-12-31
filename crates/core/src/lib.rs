@@ -24,6 +24,7 @@ use diag::{Diagnostic, Severity};
 pub const STACK: usize = 64 << 20;
 
 /// What compiling one module's source gives.
+#[derive(Default)]
 pub struct Compiled {
     /// Errors, warnings and what is not supported yet, in the order found.
     pub diagnostics: Vec<Diagnostic>,
@@ -33,6 +34,10 @@ pub struct Compiled {
     /// Where the source tests an index or a range that is known to fit,
     /// and is not tested where the program runs (`compile_testing`).
     pub untested: Vec<u32>,
+    /// What each name in the source is, for an editor
+    pub names: sema::names::Names,
+    /// The program as it is checked, as far as it is
+    pub program: sema::hir::Program,
 }
 
 impl Compiled {
@@ -78,7 +83,7 @@ pub fn compile(source: &str, options: Options) -> Compiled {
 pub fn compile_testing(source: &str, options: Options, tested: &[u32]) -> Compiled {
     match syntax::parse(source) {
         Ok(ast) => build(&ast, source, options, tested),
-        Err(e) => Compiled { diagnostics: vec![Diagnostic::error(e.span, e.message)], module: None, untested: Vec::new() },
+        Err(e) => Compiled { diagnostics: vec![Diagnostic::error(e.span, e.message)], ..Compiled::default() },
     }
 }
 
@@ -107,5 +112,5 @@ fn build(ast: &syntax::ast::Ast, source: &str, options: Options, tested: &[u32])
             }
         }
     };
-    Compiled { diagnostics, module, untested: checked.untested }
+    Compiled { diagnostics, module, untested: checked.untested, names: checked.names, program: checked.program }
 }

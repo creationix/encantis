@@ -116,6 +116,12 @@ jobs:
         run: |
           ./target/release/spec --lsp-cases | bun crates/tools/lsp-oracle.ts > "$RUNNER_TEMP/lsp.jsonl"
           ./target/release/spec --lsp "$RUNNER_TEMP/lsp.jsonl" | tail -n 40 | tee -a "$GITHUB_STEP_SUMMARY"
+      # What an editor asks about the names of the same programs
+      - name: Compare the editor's questions with the released server
+        shell: bash   # with pipefail
+        run: |
+          ./target/release/spec --ask-cases | bun crates/tools/ask-oracle.ts > "$RUNNER_TEMP/ask.jsonl"
+          ./target/release/spec --ask "$RUNNER_TEMP/ask.jsonl" | tail -n 40 | tee -a "$GITHUB_STEP_SUMMARY"
       # The same documents in the module an editor's web worker loads
       - name: Compare the web worker with the command
         run: |

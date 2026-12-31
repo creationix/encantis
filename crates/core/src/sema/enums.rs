@@ -676,7 +676,7 @@ impl<'a> Checker<'a> {
     /// Declares a name an `if let` binds, in the scope of its branch. What
     /// is wrong with the name is said already (`binding_clash`).
     fn bind_let(&mut self, name: &ast::Name, local: LocalId) {
-        self.name_declared(name, Kind::Variable);
+        self.variable_declared(name, Kind::Variable, local);
         let variable = &mut self.locals[local.0 as usize];
         (variable.bound, variable.plain_if_one) = (true, true);
         let first = self.taken(&name.text).filter(|(kind, _)| *kind != "a function of the module");

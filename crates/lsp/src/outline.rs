@@ -32,9 +32,9 @@ pub enum Kind {
 pub struct Symbol {
     pub name: String,
     pub kind: Kind,
-    detail: String,
+    pub detail: String,
     /// All of it, and its name
-    span: Span,
+    pub span: Span,
     pub at: Span,
     pub inside: Vec<Symbol>,
 }
@@ -46,18 +46,26 @@ pub fn outline(document: &Document) -> Vec<Symbol> {
     in_order(symbols)
 }
 
+impl Symbol {
+    /// The symbol as a client is told of it, without what is inside of it.
+    pub fn shown(&self, document: &Document) -> Value {
+        let mut said = json!({
+            "name": self.name,
+            "kind": self.kind as u32,
+            "range": document.text.range(self.span),
+            "selectionRange": document.text.range(self.at),
+        });
+        if !self.detail.is_empty() {
+            said["detail"] = json!(self.detail);
+        }
+        said
+    }
+}
+
 pub fn symbols(document: &Document) -> Value {
     fn shown(document: &Document, symbols: &[Symbol]) -> Value {
         let one = |symbol: &Symbol| {
-            let mut said = json!({
-                "name": symbol.name,
-                "kind": symbol.kind as u32,
-                "range": document.text.range(symbol.span),
-                "selectionRange": document.text.range(symbol.at),
-            });
-            if !symbol.detail.is_empty() {
-                said["detail"] = json!(symbol.detail);
-            }
+            let mut said = symbol.shown(document);
             if !symbol.inside.is_empty() {
                 said["children"] = shown(document, &symbol.inside);
             }
@@ -73,9 +81,9 @@ fn in_order(mut symbols: Vec<Symbol>) -> Vec<Symbol> {
     symbols
 }
 
-struct Outline<'a> {
-    ast: &'a Ast,
-    source: &'a str,
+pub struct Outline<'a> {
+    pub ast: &'a Ast,
+    pub source: &'a str,
 }
 
 /// What a declaration shows before its type: how it is exported, or that it
@@ -109,12 +117,19 @@ fn on_a_line(source: &str) -> String {
 }
 
 impl Outline<'_> {
-    fn text(&self, span: Span) -> String {
+    /// What is written there, on one line.
+    pub fn text(&self, span: Span) -> String {
         on_a_line(span.text(self.source))
     }
 
-    fn ty(&self, ty: TypeId) -> String {
+    pub fn ty(&self, ty: TypeId) -> String {
         self.text(self.ast.ty(ty).span)
+    }
+
+    pub fn param(&self, param: &Param) -> String {
+        // (alone, `a: u32` would be laid out as a value with its type)
+        let shown = self.params(std::slice::from_ref(param));
+        shown[1..shown.len() - 1].to_string()
     }
 
     fn params(&self, params: &[Param]) -> String {
@@ -122,7 +137,7 @@ impl Outline<'_> {
         on_a_line(&format!("({})", params.join(", ")))
     }
 
-    fn signature(&self, sig: &FuncSig) -> String {
+    pub fn signature(&self, sig: &FuncSig) -> String {
         format!("{} -> {}", self.params(&sig.params), sig.result.map_or("()".to_string(), |result| self.ty(result)))
     }
 

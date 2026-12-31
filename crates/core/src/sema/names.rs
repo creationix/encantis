@@ -3,20 +3,48 @@
 //! second part: what a name is"). The checker adds a name where it looks one
 //! up or declares it, and never reads the list.
 
-use super::check::{Checker, Symbol};
-use super::hir::{Builtin, Expr, ExprKind, Ty};
+use super::check::{Checker, DefState, Symbol};
+use super::hir::{Builtin, DataId, Expr, ExprKind, LocalId, Ty};
+use super::memory::DataState;
 use super::types::{TyId, TyKind};
 use crate::span::Span;
 use crate::syntax::ast;
 use crate::syntax::parser::is_primitive;
 
 /// The names of a source text.
+#[derive(Clone, Default)]
 pub struct Names {
     /// Each name as it stands there, where it is declared too, by its place.
     /// A `x:` that is both a field and the variable of its name is two.
     pub all: Vec<Named>,
     /// The declarations among them, by their places
     pub declared: Vec<Declared>,
+    /// The type of each that is a value, by its place: with the range that
+    /// is known of it there
+    pub types: Vec<(u32, TyId)>,
+    /// The value of each `def`, by where its name is declared
+    pub values: Vec<(u32, String)>,
+    /// What each `data` lays out, by where its name is declared
+    pub data: Vec<(u32, DataId)>,
+    /// Each instance of a generic as a message names it, `larger(T = u8)`
+    pub instances: Vec<String>,
+    /// What a name in a generic is in an instance, by its place and the
+    /// number of the instance
+    pub in_instances: Vec<(u32, u32, TyId)>,
+    /// The instance that a call calls, by the place of the name called
+    pub calls: Vec<(u32, u32)>,
+}
+
+impl Names {
+    pub fn kind(&self, declared: u32) -> Option<Kind> {
+        let at = self.declared.binary_search_by_key(&declared, |declared| declared.at.start).ok()?;
+        Some(self.declared[at].kind)
+    }
+
+    pub fn type_at(&self, at: u32) -> Option<TyId> {
+        let found = self.types.binary_search_by_key(&at, |(at, _)| *at).ok()?;
+        Some(self.types[found].1)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +120,11 @@ impl Kind {
 pub(super) struct Naming {
     all: Vec<Named>,
     declared: Vec<Declared>,
+    types: Vec<(u32, TyId)>,
+    values: Vec<(u32, String)>,
+    data: Vec<(u32, DataId)>,
+    in_instances: Vec<(u32, u32, TyId)>,
+    calls: Vec<(u32, u32)>,
 }
 
 impl<'a> Checker<'a> {
@@ -125,6 +158,58 @@ impl<'a> Checker<'a> {
             self.naming.declared.push(Declared { at: name.span, kind });
             self.name_is(name.span, Thing::Declared(name.span.start), false);
         }
+    }
+
+    /// The same of a variable, whose type is known by then.
+    pub(super) fn variable_declared(&mut self, name: &ast::Name, kind: Kind, local: LocalId) {
+        self.name_declared(name, kind);
+        self.name_typed(name, self.locals[local.0 as usize].ty);
+    }
+
+    /// What is named here is a value of this type.
+    pub(super) fn name_typed(&mut self, name: &ast::Name, ty: TyId) {
+        match self.instance_checked() {
+            None => self.naming.types.push((name.span.start, ty)),
+            Some(instance) => self.instance_typed(name, instance, ty),
+        }
+    }
+
+    pub(super) fn instance_typed(&mut self, name: &ast::Name, instance: usize, ty: TyId) {
+        self.naming.in_instances.push((name.span.start, instance as u32, ty));
+    }
+
+    /// The call at `at` is one of this instance.
+    pub(super) fn instance_called(&mut self, at: u32, instance: usize) {
+        if self.instance_checked().is_none() {
+            self.naming.calls.push((at, instance as u32));
+        }
+    }
+
+    /// The type of what a declaration makes, or the value of a `def`, once
+    /// it is checked.
+    pub(super) fn symbol_typed(&mut self, at: u32, symbol: Symbol) {
+        let ty = match symbol {
+            Symbol::Global(id) => self.globals[id.0 as usize].ty,
+            Symbol::Data(id) => match self.datas[id] {
+                DataState::Done(ty, laid) => {
+                    self.naming.data.push((at, laid));
+                    ty
+                }
+                _ => return,
+            },
+            Symbol::Def(id) => {
+                let DefState::Done(Some(value)) = &self.defs[id].state else { return };
+                let shown = match (&value.ty, value.known()) {
+                    (Ty::Lit(set), _) => set.show_values(),
+                    (_, Some((known, _))) => known.show(),
+                    _ => return,
+                };
+                self.naming.values.push((at, shown));
+                return;
+            }
+            _ => return,
+        };
+        self.naming.types.push((at, ty));
     }
 
     /// `x:` in a literal, in a constructor's arguments or in a pattern: the
@@ -201,7 +286,11 @@ impl<'a> Checker<'a> {
     /// The names of the module, once all of it is checked. What is looked
     /// at more than once is what the last look found.
     pub(super) fn names(&mut self) -> Names {
-        let Naming { mut all, mut declared } = std::mem::take(&mut self.naming);
+        for i in 0..self.symbols.len() {
+            let (_, symbol, at) = self.symbols[i];
+            self.symbol_typed(at, symbol);
+        }
+        let Naming { mut all, mut declared, mut types, mut values, data, mut in_instances, mut calls } = std::mem::take(&mut self.naming);
         all.reverse();
         all.sort_by_key(|name| (name.at.start, name.label));
         all.dedup_by_key(|name| (name.at.start, name.label));
@@ -212,6 +301,15 @@ impl<'a> Checker<'a> {
         declared.extend(own);
         declared.sort_by_key(|declared| declared.at.start);
         declared.dedup_by_key(|declared| declared.at.start);
-        Names { all, declared }
+        types.reverse();
+        types.sort_by_key(|(at, _)| *at);
+        types.dedup_by_key(|(at, _)| *at);
+        values.sort_by_key(|(at, _)| *at);
+        in_instances.reverse();
+        in_instances.sort_by_key(|&(at, instance, _)| (at, instance));
+        in_instances.dedup_by_key(|&mut (at, instance, _)| (at, instance));
+        calls.sort_unstable();
+        calls.dedup();
+        Names { all, declared, types, values, data, instances: self.instance_labels(), in_instances, calls }
     }
 }

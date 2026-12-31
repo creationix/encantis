@@ -1,0 +1,253 @@
+//! What a name of a document stands for: where that is declared, where it is
+//! used and written, and what giving it another name changes. The compiler
+//! says it (`encantis_core::sema::names`).
+
+use std::collections::{BTreeSet, HashMap};
+
+use encantis_core::diag::{Diagnostic, Severity};
+use encantis_core::sema::hir::Builtin;
+use encantis_core::sema::names::{Kind, Named, Thing};
+use encantis_core::span::Span;
+use encantis_core::syntax::ast::{DeclKind, ExprKind, Pattern, PatternElem, PatternKind, StmtKind};
+use encantis_core::syntax::lexer::{lex, Tok, Token, P};
+use encantis_core::syntax::parser::is_primitive;
+use encantis_core::syntax::walk::Part;
+use serde_json::{json, Value};
+
+use crate::branches;
+use crate::document::Document;
+
+/// How a client shows a place (`DocumentHighlightKind`).
+const TEXT: u32 = 1;
+const READ: u32 = 2;
+const WRITE: u32 = 3;
+
+/// What a name stands for that the document declares.
+struct Known {
+    /// The name that was asked about, where it stands
+    name: Span,
+    /// Where it is declared
+    declared: u32,
+    /// Everywhere it stands, in order. One written `x:` for a field and the
+    /// variable of its name is there for each of the two that this is.
+    all: Vec<Named>,
+}
+
+impl Known {
+    fn at(document: &Document, params: &Value) -> Option<Known> {
+        let at = document.place(params)?;
+        let names = &document.names().all;
+        let name = names.iter().find(|name| name.at.start <= at && at <= name.at.end)?;
+        let Thing::Declared(declared) = name.thing else { return None };
+        Some(Known { name: name.at, declared, all: names.iter().filter(|other| other.thing == name.thing).copied().collect() })
+    }
+
+    fn places(&self) -> BTreeSet<u32> {
+        self.all.iter().map(|name| name.at.start).collect()
+    }
+
+    fn span(&self, at: u32) -> Span {
+        Span::new(at, at + self.name.end - self.name.start)
+    }
+
+    /// Whether the name is also written where it is not known what it is: in
+    /// what does not read, or as a member or a label of a value that is
+    /// refused. Then not all that it stands for can be told.
+    fn is_unsure(&self, document: &Document) -> bool {
+        let (source, text) = (document.source(), self.name.text(document.source()));
+        let field = document.names().kind(self.declared) == Some(Kind::Field);
+        let tokens = lex(source);
+        let is = |i: Option<usize>, p: P| i.and_then(|i| tokens.get(i)).is_some_and(|token| token.kind == Tok::P(p));
+        let unsure = |(i, token): (usize, &Token)| {
+            let (member, called) = (is(i.checked_sub(1), P::Dot), is(Some(i + 1), P::LParen));
+            let part = member || is(Some(i + 1), P::Colon);
+            // (`x.f(a)` may be the call `f(x, a)`)
+            if part != field && !(member && called) {
+                return false;
+            }
+            let mut here = document.names().all.iter().filter(|name| name.at.start == token.span.start).peekable();
+            here.peek().is_none() || part && here.any(|name| name.thing == Thing::Unknown)
+        };
+        tokens.iter().enumerate().filter(|(_, token)| token.span.text(source) == text).any(unsure)
+    }
+}
+
+pub fn definition(document: &Document, params: &Value) -> Value {
+    let Some(known) = Known::at(document, params) else { return Value::Null };
+    json!({ "uri": document.uri, "range": document.text.range(known.span(known.declared)) })
+}
+
+pub fn references(document: &Document, params: &Value) -> Value {
+    let Some(known) = Known::at(document, params).filter(|known| !known.is_unsure(document)) else { return Value::Null };
+    let declared = params.pointer("/context/includeDeclaration") == Some(&json!(true));
+    let places = known.places().into_iter().filter(|&at| declared || at != known.declared);
+    places.map(|at| json!({ "uri": document.uri, "range": document.text.range(known.span(at)) })).collect()
+}
+
+/// The places of a name in the text, and which of them write it; or a loop
+/// and what goes to it.
+pub fn highlights(document: &Document, params: &Value) -> Value {
+    let shown = |at: Span, kind: u32| json!({ "range": document.text.range(at), "kind": kind });
+    if let Some(group) = document.place(params).and_then(|at| branches::group(document, at)) {
+        return group.into_iter().map(|at| shown(at, TEXT)).collect();
+    }
+    let Some(known) = Known::at(document, params).filter(|known| !known.is_unsure(document)) else { return Value::Null };
+    let written = written(document);
+    let kind = |at: u32| if at == known.declared || written.contains(&at) { WRITE } else { READ };
+    known.places().into_iter().map(|at| shown(known.span(at), kind(at))).collect()
+}
+
+/// The names that an assignment writes, by their places.
+fn written(document: &Document) -> BTreeSet<u32> {
+    let ast = &document.reading().ast;
+    let mut out = BTreeSet::new();
+    ast.every(&mut |part| {
+        let Part::Stmt(stmt) = part else { return };
+        match &stmt.kind {
+            StmtKind::Assign { target, .. } => {
+                if let ExprKind::Ident(name) | ExprKind::Field { name, .. } = &ast.expr(*target).kind {
+                    out.insert(name.span.start);
+                }
+            }
+            StmtKind::PatternAssign { pattern, .. } => ast.all_of(Part::Pattern(pattern), &mut |part| match part {
+                Part::Pattern(Pattern { kind: PatternKind::Name(name), .. }) => {
+                    out.insert(name.span.start);
+                }
+                Part::Pattern(Pattern { kind: PatternKind::Tuple(elems), .. }) => out.extend(elems.iter().filter_map(|elem| match elem {
+                    PatternElem::Named { field, binding } => Some(binding.as_ref().unwrap_or(field).span.start),
+                    PatternElem::Positional(_) => None,
+                })),
+                _ => {}
+            }),
+            _ => {}
+        }
+    });
+    out
+}
+
+// -------------------------------------------------------------------- rename
+
+/// The name that can be renamed at a place, or why it cannot be.
+fn renamed(document: &Document, params: &Value) -> Result<Option<Known>, String> {
+    let Some(known) = Known::at(document, params) else { return Ok(None) };
+    if known.is_unsure(document) {
+        let name = known.name.text(document.source());
+        return Err(format!("'{name}' is also written where the text does not parse yet, or is refused"));
+    }
+    Ok(Some(known))
+}
+
+pub fn prepare_rename(document: &Document, params: &Value) -> Result<Value, String> {
+    let known = renamed(document, params)?;
+    let shown = |known: Known| json!({ "range": document.text.range(known.name), "placeholder": known.name.text(document.source()) });
+    Ok(known.map_or(Value::Null, shown))
+}
+
+/// The edits that give what is named at a place another name, where the
+/// program means the same with it.
+pub fn rename(document: &Document, params: &Value) -> Result<Value, String> {
+    let Some(known) = renamed(document, params)? else { return Ok(Value::Null) };
+    let (source, name) = (document.source(), known.name.text(document.source()));
+    let new = params.get("newName").and_then(Value::as_str).unwrap_or_default();
+    refused_name(name, new)?;
+    if new == name {
+        return Ok(json!([]));
+    }
+    let edits = edits(document, &known, new);
+    let mut text = source.to_string();
+    for (at, written) in edits.iter().rev() {
+        text.replace_range(at.start as usize..at.end as usize, written);
+    }
+    means_the_same(document, &document.with(text), &edits, new)?;
+    Ok(edits.iter().map(|(at, written)| json!({ "range": document.text.range(*at), "newText": written })).collect())
+}
+
+/// Why a name cannot take the place of another.
+fn refused_name(old: &str, new: &str) -> Result<(), String> {
+    let kind = lex(new).first().filter(|token| token.span.text(new) == new).map(|token| token.kind);
+    let is_type = old.starts_with(|c: char| c.is_ascii_uppercase());
+    Err(match kind {
+        Some(Tok::TypeIdent) if is_type => return Ok(()),
+        _ if is_type => format!("'{new}' is not a type's name: it starts with an upper case letter, followed by letters, digits and _"),
+        Some(Tok::Kw(_)) => format!("'{new}' is a keyword: choose another name"),
+        Some(Tok::Ident) if is_primitive(new) => format!("'{new}' is a type"),
+        Some(Tok::Ident) if Builtin::named(new).is_some() => format!("'{new}' is a builtin"),
+        Some(Tok::Ident) => return Ok(()),
+        _ => format!("'{new}' is not a name: it starts with a lower case letter, followed by letters, digits and _"),
+    })
+}
+
+/// What a rename writes, and in the place of what, in order.
+fn edits(document: &Document, known: &Known, new: &str) -> Vec<(Span, String)> {
+    let (source, name) = (document.source(), known.name.text(document.source()));
+    let names = &document.names().all;
+    let mut edits: Vec<(Span, String)> = Vec::new();
+    for at in known.places() {
+        let here: Vec<&Named> = names.iter().filter(|other| other.at.start == at).collect();
+        let ours: Vec<&Named> = known.all.iter().filter(|other| other.at.start == at).collect();
+        let at = known.span(at);
+        if here.len() == ours.len() {
+            edits.push((at, new.to_string()));
+            continue;
+        }
+        // `x:` is a field and a variable, and one of them keeps its name
+        let colon = at.end + source[at.end as usize..].find(':').map_or(0, |i| i as u32 + 1);
+        edits.push(if ours[0].label {
+            (Span::new(at.start, colon), format!("{new}: {name}"))
+        } else {
+            (Span::new(colon, colon), format!(" {new}"))
+        });
+    }
+    // What is exported by the name it has goes on being exported by it
+    for decl in &document.reading().ast.decls {
+        let DeclKind::Export { name: None, item } = &decl.kind else { continue };
+        let own = match &item.kind {
+            DeclKind::Func(func) => func.name.as_ref(),
+            DeclKind::TypeFunc(func) => Some(&func.name),
+            DeclKind::Def { name, .. } => Some(name),
+            DeclKind::Global { pattern: Pattern { kind: PatternKind::Name(name), .. }, .. } => Some(name),
+            _ => None,
+        };
+        if own.is_some_and(|own| own.span.start == known.declared) {
+            edits.push((Span::new(item.span.start, item.span.start), format!("\"{name}\" ")));
+        }
+    }
+    edits.sort_by_key(|(at, _)| (at.start, at.end));
+    edits
+}
+
+/// Whether the text after a rename means what it meant: nothing more is
+/// refused, and every name in it stands for what it did.
+fn means_the_same(before: &Document, after: &Document, edits: &[(Span, String)], new: &str) -> Result<(), String> {
+    // Where a place of the text is, once what is before it is written
+    let moved = |at: u32| {
+        let before = edits.iter().filter(|(edit, _)| edit.start < at);
+        before.fold(at as i64, |at, (edit, written)| at + written.len() as i64 - i64::from(edit.end - edit.start))
+    };
+    let refused = |document: &Document| -> Vec<Diagnostic> {
+        let all = &document.compiled().diagnostics;
+        all.iter().filter(|said| said.severity != Severity::Warning).cloned().collect()
+    };
+    let known: Vec<i64> = refused(before).iter().map(|said| moved(said.span.start)).collect();
+    let refused = refused(after);
+    let added = refused.iter().find(|said| !known.contains(&said.span.start.into()));
+    if let Some(said) = added.or(refused.first().filter(|_| refused.len() > known.len())) {
+        return Err(format!("renamed to '{new}', the program would not check: {}", said.message));
+    }
+    if meaning(before) != meaning(after) {
+        return Err(format!("'{new}' is a name here already: renamed to it, some of its uses would mean another thing"));
+    }
+    Ok(())
+}
+
+/// What each name of a text stands for, in order: what is declared is told
+/// by which of the names declares it, and not by a place, which an edit
+/// before it moves.
+fn meaning(document: &Document) -> Vec<Thing> {
+    let mut names = document.names().all.clone();
+    // (`x: new` has its two names in another order than `x:`)
+    names.sort_by_key(|name| name.label);
+    let declares = |(i, name): (usize, &Named)| (name.thing == Thing::Declared(name.at.start)).then_some((name.thing, i as u32));
+    let declared: HashMap<Thing, u32> = names.iter().enumerate().filter_map(declares).collect();
+    names.iter().map(|name| declared.get(&name.thing).map_or(name.thing, |&i| Thing::Declared(i))).collect()
+}

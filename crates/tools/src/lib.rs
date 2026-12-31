@@ -3,6 +3,7 @@
 //! TypeScript compiler (`diff`), and the fuzzer that compares the two on
 //! programs of its own (`fuzz`).
 
+pub mod ask_diff;
 pub mod diff;
 pub mod disturb;
 pub mod execute;

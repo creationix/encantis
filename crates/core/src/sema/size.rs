@@ -128,6 +128,9 @@ impl<'a> Checker<'a> {
 
     /// Records the type an expression was inferred to have.
     pub(super) fn saw_type(&mut self, id: ExprId, ty: &Ty) {
+        if let (Ty::Is(ty), ast::ExprKind::Ident(name) | ast::ExprKind::Field { name, .. }) = (ty, &self.ast.expr(id).kind) {
+            self.name_typed(name, *ty);
+        }
         let (ty, registers, literal) = match ty {
             Ty::Is(ty) => (*ty, self.types().count(*ty), false),
             Ty::Lit(set) => (if set.is_int() { TyId::I32 } else { TyId::F64 }, 1, set.len() == 1),

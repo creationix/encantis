@@ -1,0 +1,198 @@
+//! What is shown of the word at a place: a name as it is declared, with its
+//! type there, and what the comment above its declaration says.
+
+use encantis_core::data::lay_out;
+use encantis_core::sema::hir::{Capture, Func, FuncId};
+use encantis_core::sema::names::{Kind, Thing};
+use encantis_core::span::Span;
+use encantis_core::syntax::ast::{DeclKind, Field, FuncDecl, Name, TypeDecl, TypeFuncDecl};
+use encantis_core::syntax::lexer::lex;
+use encantis_core::syntax::walk::Part;
+use serde_json::{json, Value};
+
+use crate::branches;
+use crate::document::Document;
+use crate::outline::Outline;
+use crate::words::{BUILTINS, MEANT};
+
+/// The most types of a name of a generic that are listed.
+const MOST_INSTANCES: usize = 8;
+
+pub fn hover(document: &Document, params: &Value) -> Value {
+    let Some(at) = document.place(params) else { return Value::Null };
+    let said = branches::goes(document, at).or_else(|| name(document, at)).or_else(|| word(document, at));
+    said.map_or(
+        Value::Null,
+        |(span, said)| json!({ "contents": { "kind": "markdown", "value": said }, "range": document.text.range(span) }),
+    )
+}
+
+fn code(line: &str) -> String {
+    format!("```encantis\n{line}\n```")
+}
+
+fn name(document: &Document, at: u32) -> Option<(Span, String)> {
+    let names = document.names();
+    let name = names.all.iter().find(|name| name.at.start <= at && at <= name.at.end)?;
+    let text = name.at.text(document.source());
+    let typed = |at: u32| names.type_at(at).map(|ty| document.compiled().program.types.show(ty));
+    let Thing::Declared(declared) = name.thing else {
+        let member = typed(name.at.start).filter(|_| name.thing == Thing::Builtin)?;
+        return Some((name.at, code(&format!("{text}: {member}"))));
+    };
+    let kind = names.kind(declared)?;
+    let said = [
+        Some(code(&line(document, text, name.at.start, declared)?)),
+        nested(document, name.at.start, declared),
+        instances(document, name.at.start),
+        comment(document, declared).filter(|_| !matches!(kind, Kind::Field | Kind::Param | Kind::Variable)),
+    ];
+    Some((name.at, said.into_iter().flatten().collect::<Vec<_>>().join("\n\n")))
+}
+
+/// What a name is, on one line, as it would be declared: with its type
+/// where it stands.
+pub fn line(document: &Document, text: &str, at: u32, declared: u32) -> Option<String> {
+    let names = document.names();
+    let ty = names.type_at(at).or_else(|| names.type_at(declared));
+    let ty = ty.map_or(String::new(), |ty| format!(": {}", document.compiled().program.types.show(ty)));
+    Some(match names.kind(declared)? {
+        Kind::Variable => format!("let {text}{ty}"),
+        Kind::Global => format!("global {text}{ty}"),
+        Kind::Data => format!("data {text}{ty}{}", laid_out(document, declared)),
+        Kind::Def => {
+            let value = names.values.iter().find(|(at, _)| *at == declared);
+            format!("def {text}{ty}{}", value.map_or(String::new(), |(_, value)| format!(" = {value}")))
+        }
+        Kind::Field if !ty.is_empty() => format!("{text}{ty}"),
+        Kind::Param => written(document, declared).unwrap_or_else(|| format!("input {text}{ty}")),
+        Kind::Func | Kind::Type | Kind::Variant | Kind::Field => written(document, declared)?,
+        Kind::Label => return None,
+    })
+}
+
+/// Where a `data` lies in memory.
+fn laid_out(document: &Document, declared: u32) -> String {
+    let data = document.names().data.iter().find(|(at, _)| *at == declared);
+    let address = data.and_then(|(_, id)| lay_out(&document.compiled().program, true).ok()?.addresses.get(id.0 as usize).copied());
+    address.map_or(String::new(), |address| format!(" = {address:#x}"))
+}
+
+/// What a name of a generic is in each instance, where that is not what it
+/// is shown as; or which instance a call calls.
+fn instances(document: &Document, at: u32) -> Option<String> {
+    let names = document.names();
+    let label = |instance: u32| format!("`{}`", names.instances[instance as usize]);
+    if let Some((_, instance)) = names.calls.iter().find(|(call, _)| *call == at) {
+        return Some(format!("calls {}", label(*instance)));
+    }
+    let types = &document.compiled().program.types;
+    let own = names.type_at(at).map(|ty| types.show(ty));
+    // By the type, the instances that it is the type in
+    let mut shown: Vec<(String, Vec<String>)> = Vec::new();
+    for &(_, instance, ty) in names.in_instances.iter().filter(|(place, ..)| *place == at) {
+        let ty = types.show(ty);
+        match shown.iter_mut().find(|(other, _)| *other == ty) {
+            Some((_, of)) => of.push(label(instance)),
+            None => shown.push((ty, vec![label(instance)])),
+        }
+    }
+    if shown.iter().all(|(ty, _)| Some(ty) == own.as_ref()) {
+        return None;
+    }
+    let more = shown.len().saturating_sub(MOST_INSTANCES);
+    let lines = shown.iter().take(MOST_INSTANCES).map(|(ty, of)| format!("- in {}: `{ty}`", of.join(", ")));
+    let more = (more > 0).then(|| format!("- and {more} more"));
+    Some(lines.chain(more).collect::<Vec<_>>().join("\n"))
+}
+
+/// The declaration of what says itself what it is, as it is written: a
+/// function, a type, a part of one, or what a generic is given.
+fn written(document: &Document, declared: u32) -> Option<String> {
+    let ast = &document.reading().ast;
+    let outline = Outline { ast, source: document.source() };
+    let is = |name: &Name| name.span.start == declared;
+    let mut found = None;
+    ast.every(&mut |part| {
+        let said = match part {
+            Part::Decl(decl) => match &decl.kind {
+                DeclKind::Func(FuncDecl { name: Some(name), inline, sig, .. }) if is(name) => {
+                    let inline = if *inline { "inline " } else { "" };
+                    format!("{inline}func {}{}", name.text, outline.signature(sig).trim_end_matches(" -> ()"))
+                }
+                DeclKind::TypeFunc(TypeFuncDecl { name, .. }) | DeclKind::Type(TypeDecl { name, .. }) if is(name) => {
+                    outline.text(decl.span)
+                }
+                DeclKind::Enum(of) if is(&of.name) => {
+                    let variants: Vec<String> = of.variants.iter().map(|variant| outline.text(variant.span)).collect();
+                    format!("enum {} {{ {} }}", of.name.text, variants.join(", "))
+                }
+                DeclKind::Enum(of) => {
+                    let Some(tag) = of.variants.iter().position(|variant| is(&variant.name)) else { return };
+                    let variant = &of.variants[tag];
+                    let fields = outline.text(Span::new(variant.name.span.end, variant.span.end));
+                    let made = if fields.is_empty() { of.name.text.clone() } else { format!("{fields} -> {}", of.name.text) };
+                    format!("variant {}: {made} = {tag}", variant.name.text)
+                }
+                _ => return,
+            },
+            Part::Param(param) if param.comptime && param.name().is_some_and(is) => outline.text(param.span),
+            Part::Field(Field { name: Some(name), ty }) if is(name) => format!("{}: {}", name.text, outline.ty(*ty)),
+            _ => return,
+        };
+        found = Some(said);
+    });
+    found
+}
+
+/// Where a nested function is, and what it takes of the function around it
+/// (reference 3.4); of a variable that it takes, whose it is.
+fn nested(document: &Document, at: u32, declared: u32) -> Option<String> {
+    let funcs = &document.compiled().program.funcs;
+    let of = |id: FuncId| funcs.iter().find(|func| func.id == id);
+    let shown = |func: &Func| func.title.as_ref().map_or(func.name.clone(), |title| format!("test \"{title}\""));
+    // The innermost function that a place is in, and the one around it
+    let around = |place: u32| {
+        let here = funcs.iter().filter(|func| func.span.start <= place && place < func.span.end);
+        let func = here.max_by_key(|func| func.span.start)?;
+        Some((func, of(func.nested_in?)?))
+    };
+    if document.names().kind(declared) != Some(Kind::Func) {
+        let (func, outer) = around(at)?;
+        let taken = func.captures.iter().any(|capture| outer.locals[capture.outer.0 as usize].at == declared);
+        return taken.then(|| format!("captured from `{}`", shown(outer)));
+    }
+    let (func, outer) = around(declared)?;
+    let named = |captures: &mut dyn Iterator<Item = &Capture>| -> String {
+        captures.map(|capture| outer.locals[capture.outer.0 as usize].name.as_str()).collect::<Vec<_>>().join(", ")
+    };
+    let taken = named(&mut func.captures.iter());
+    let written = named(&mut func.captures.iter().filter(|capture| capture.written));
+    let taken = if taken.is_empty() { String::new() } else { format!("; captures {taken}") };
+    let written = if written.is_empty() { String::new() } else { format!(" (writes {written})") };
+    Some(format!("nested in `{}`{taken}{written}", shown(outer)))
+}
+
+/// The lines of comment right above a declaration. One that starts with a
+/// rule, `// ---`, heads a section of the file.
+pub fn comment(document: &Document, declared: u32) -> Option<String> {
+    let above = &document.source()[..declared as usize];
+    let above = &above[..above.rfind('\n')?];
+    let line = |line: &'_ str| Some(line.trim().strip_prefix("//")?.trim().to_string());
+    let rule = |line: &String| ["---", "===", "***", "###", "~~~", "___", "+++", "///"].iter().any(|rule| line.starts_with(rule));
+    let mut lines: Vec<String> = above.split('\n').rev().map_while(line).take_while(|line| !rule(line)).collect();
+    lines.reverse();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// A word of the language.
+fn word(document: &Document, at: u32) -> Option<(Span, String)> {
+    let source = document.source();
+    // (of two that meet there, the one that starts)
+    let token = lex(source).into_iter().rfind(|token| token.span.start <= at && at <= token.span.end)?;
+    let text = token.span.text(source);
+    let builtin = BUILTINS.iter().find(|(name, ..)| *name == text);
+    let said = builtin.map(|(name, signature, does)| format!("{}\n\n{does}", code(&format!("builtin {name}{signature}"))));
+    let said = said.or_else(|| MEANT.iter().find(|(word, _)| *word == text).map(|(_, said)| said.to_string()))?;
+    Some((token.span, said))
+}
