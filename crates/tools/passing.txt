@@ -631,6 +631,7 @@ learn/wasm.md fe66f06442cc68a3
 spec/brands.md 01e9d330cb7970a1
 spec/brands.md 035c471dd71bfd28
 spec/brands.md 0586e777f162825d
+spec/brands.md 06746a222544b8f0
 spec/brands.md 06a149e1845819d4
 spec/brands.md 092f14da799ced21
 spec/brands.md 099abbfbbb50e314
@@ -700,6 +701,7 @@ spec/brands.md 66cdc13e4cbc9069
 spec/brands.md 6ea5cc75f4e04235
 spec/brands.md 7029be3740b3dc1b
 spec/brands.md 70b6cd8a49571fde
+spec/brands.md 7259015bb519c09b
 spec/brands.md 73a8ca874ef84c1b
 spec/brands.md 7e4d513c9e7b8243
 spec/brands.md 818a9a88f9795bc2
@@ -2711,6 +2713,7 @@ spec/optionals.md 36623300352f21cc
 spec/optionals.md 3837be07ac09cb57
 spec/optionals.md 3b9a25f79efa60ec
 spec/optionals.md 3e8d2396f3c5ee77
+spec/optionals.md 3eccbf5d036a5ddb
 spec/optionals.md 4641c001b1016629
 spec/optionals.md 475726ed28facead
 spec/optionals.md 4b63b0e693114cfc
@@ -2834,6 +2837,7 @@ spec/ranges.md 2be411fc96f7f63a
 spec/ranges.md 2c403a3f31af7662
 spec/ranges.md 2d12e5d7b315244a
 spec/ranges.md 2d3fff934ff3417c
+spec/ranges.md 2dc5151fa8ef2f4f
 spec/ranges.md 2e1f931cae9b803a
 spec/ranges.md 2fe5a96ef23de712
 spec/ranges.md 2ff6fab596f5fcad

@@ -2220,6 +2220,19 @@ func e(rows: *[4]Row, i: u32) -> [3]i32 { return (rows[i] ?? rows[0]).v }
 func f(rows: *[4]Row, i: u32) -> u32 { return (rows[i] ?? rows[0]).v.len }
 ```
 
+An index whose cast is refused has no number: it says what is wrong with the cast, and nothing of where the index would lie.
+
+```ents known-bug=#955
+data t: *[4]u32 = [1, 2, 3, 4]
+func f() -> u32 => t[9 as u32#4]
+func g(a: [4]u32) -> u32 => a[9 as u32#4]
+```
+
+```errors
+cannot cast 9 to u32#4: it is 9, not below 4
+cannot cast 9 to u32#4: it is 9, not below 4
+```
+
 ## A range given to a variable, and its elements
 
 A slice variable that a `let` gives a range is set from what the range keeps, part by part, where nothing after reads the variable whole.
