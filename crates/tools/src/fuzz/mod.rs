@@ -11,7 +11,9 @@
 
 pub mod edgegen;
 pub mod gen;
+pub mod genericgen;
 pub mod memgen;
+mod moved;
 pub mod mutate;
 pub mod oncegen;
 pub mod pathgen;
@@ -70,8 +72,10 @@ impl Server {
     }
 
     pub fn rust(wait: Duration) -> Server {
-        let exe = std::env::current_exe().expect("this program's path").to_string_lossy().to_string();
-        Server::start(&[exe, "--serve".into()], wait)
+        // (the fuzzer beside this program, which may be it)
+        let fuzz = format!("fuzz{}", std::env::consts::EXE_SUFFIX);
+        let exe = std::env::current_exe().expect("this program's path").with_file_name(fuzz);
+        Server::start(&[exe.to_string_lossy().to_string(), "--serve".into()], wait)
     }
 
     pub fn typescript(wait: Duration) -> Server {
@@ -726,6 +730,18 @@ fn proposed_in_a_type(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)]
         && ours.iter().zip(theirs).all(|(a, b)| (a.1, a.2) == (b.1, b.2) && (a.0 == b.0 || (without_proposal(&a.0) == b.0)))
 }
 
+/// Whether the first error of two programs that are refused is the same,
+/// but for two texts: a type parameter where a length is asked is named as
+/// it is written here (a decision), and the TypeScript compiler leaves out
+/// the number of `an address needs an explicit cast (1 as *T)`.
+fn first_as_there(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)]) -> bool {
+    let (Some(ours), Some(theirs)) = (ours.first(), theirs.first()) else { return false };
+    let named = |message: &str| message.split_once("' is a type; ").map(|(_, rest)| rest.to_string());
+    let cast = |message: &str| message.split_once("an address needs an explicit cast (").map(|(said, _)| said.to_string());
+    let alike = |of: &dyn Fn(&str) -> Option<String>| of(&ours.0).is_some() && of(&ours.0) == of(&theirs.0);
+    (ours.1, ours.2) == (theirs.1, theirs.2) && (ours.0 == theirs.0 || alike(&named) || alike(&cast))
+}
+
 /// Whether the errors differ only by what the TypeScript compiler goes on
 /// to say of a type that this compiler refused whole: a `type` or an
 /// `enum` whose declaration has an error here, of which the TypeScript
@@ -821,6 +837,9 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if type_refused_whole(&ours.errors, &theirs.errors, source) {
             return Verdict::Skip("on purpose: a type with a part that is refused is refused whole");
         }
+        if source.starts_with(genericgen::MARK) && first_as_there(&ours.errors, &theirs.errors) {
+            return Verdict::Skip("generics: refused by both, with the same first error");
+        }
         let detail = format!("rust:\n{}ts:\n{}", listed(&ours.errors), listed(&theirs.errors));
         // The first error that is another one, or at another place
         let at = ours.errors.iter().zip(&theirs.errors).position(|(a, b)| a != b).unwrap_or(ours.errors.len().min(theirs.errors.len()));
@@ -858,6 +877,12 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         };
         let other_results = ran.starts_with("the exports give other");
         let (a, b) = (printed(ours.wasm.as_deref()), printed(theirs.wasm.as_deref()));
+        // The values of an array given to a constructor of a generic type
+        // in a literal in memory are never stored there
+        let stores = |text: &str| text.lines().filter(|line| line.contains(".store")).count();
+        if source.starts_with(genericgen::MARK) && source.contains(")([") && stores(&a) > stores(&b) {
+            return Verdict::Skip("a bug of the TypeScript compiler: parts of an array in &Row(T)([&[x]]) are not stored");
+        }
         if counts_bool(source) && !other_results {
             return Verdict::Skip("on purpose: a constant converted to another type is one constant (a bool written as a number)");
         }
@@ -910,6 +935,11 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if variant_left(source) {
             return Verdict::Skip(VARIANT_LEFT);
         }
+        // Which cell of a literal lies before which is given by no rule of
+        // the reference (a decision)
+        if !other_results && moved::data_moved(&a, &b) {
+            return Verdict::Skip("on purpose: the cells of one literal lie in another order");
+        }
         let (kind, shown) = first_difference(&a, &b);
         let what = if other_results { "wasm, and other results" } else { "wasm" };
         return Verdict::Differ(format!("{what}: {kind}"), format!("{ran}{shown}"));
@@ -950,9 +980,14 @@ pub struct Pair {
     pub reducing: bool,
 }
 
+/// The Rust compiler, for the workers to share.
+pub fn shared_rust() -> Arc<Mutex<Server>> {
+    Arc::new(Mutex::new(Server::rust(Duration::from_secs(20))))
+}
+
 impl Pair {
     pub fn start() -> Pair {
-        Pair::beside(Arc::new(Mutex::new(Server::rust(Duration::from_secs(20)))))
+        Pair::beside(shared_rust())
     }
 
     /// A worker of its own TypeScript process, and a Rust process it shares.
@@ -1021,13 +1056,15 @@ pub struct Mix {
     pub once: u32,
     /// Of literals whose parts decide each other's type (`setgen`)
     pub sets: u32,
+    /// Of generics (`genericgen`)
+    pub generics: u32,
     /// Of memory (`memgen`)
     pub memory: u32,
 }
 
 impl Default for Mix {
     fn default() -> Mix {
-        Mix { mutants: 25, proofs: 0, paths: 0, once: 0, sets: 0, memory: 30 }
+        Mix { mutants: 25, proofs: 0, paths: 0, once: 0, sets: 0, generics: 25, memory: 30 }
     }
 }
 
@@ -1066,6 +1103,8 @@ pub fn program(seed: u64, index: u64, mix: Mix, cases: &[String]) -> (String, St
         (oncegen::program(&mut rng), ", of what is read once")
     } else if mix.sets > 0 && rng.chance(mix.sets) {
         (setgen::program(&mut rng), ", of literals")
+    } else if rng.chance(mix.generics) {
+        (genericgen::program(&mut rng), ", of generics")
     } else if rng.chance(mix.memory) {
         (memgen::program(&mut rng), ", of memory")
     } else {
@@ -1080,7 +1119,7 @@ pub fn run(config: &Config) -> Report {
     let found: Arc<Mutex<BTreeMap<String, Found>>> = Arc::default();
     let workers = config.workers.max(1);
     let done = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let rust = Arc::new(Mutex::new(Server::rust(Duration::from_secs(20))));
+    let rust = shared_rust();
     std::thread::scope(|scope| {
         for worker in 0..workers {
             let (cases, tally, found, done, rust) = (cases.clone(), tally.clone(), found.clone(), done.clone(), rust.clone());

@@ -1,6 +1,6 @@
 //! The differential fuzzer's command (docs/design/rust-compiler.md).
 //!
-//!   fuzz --seed S --count N [--workers W] [--mutants P] [--proofs P] [--paths P] [--once P] [--sets P] [--memory P] [--out FILE] [--keep]
+//!   fuzz --seed S --count N [--workers W] [--mutants P] [--proofs P] [--paths P] [--once P] [--sets P] [--generics P] [--memory P] [--out FILE] [--keep]
 //!                           write N programs from seed S, compare both
 //!                           compilers on each, and list each difference once,
 //!                           with the smallest program that shows it
@@ -23,8 +23,9 @@
 //!   fuzz --serve            answer for the Rust compiler, a line a program
 //!
 //! `--mutants P`: P programs in a hundred are a case of the spec, changed
-//! (25 where it is not given), and `--memory P`: P of a hundred of the
-//! others are of data, pointers and slices (30). `--keep`: the programs are listed as found,
+//! (25 where it is not given), `--generics P`: P of a hundred of the others
+//! are of generic functions and generic types (25), and `--memory P`: P of a
+//! hundred of the rest are of data, pointers and slices (30). `--keep`: the programs are listed as found,
 //! not made small. It needs `bun` and the repository's `node_modules`.
 //!
 //! `--proofs P`: P of a hundred written programs are of range proofs (0),
@@ -43,7 +44,7 @@ use std::io::Write;
 use encantis_tools::fuzz::{self, Config, Mix, Pair, Verdict};
 
 fn usage() -> ! {
-    eprintln!("usage: fuzz --seed S --count N [--workers W] [--mutants P] [--proofs P] [--paths P] [--once P] [--sets P] [--memory P] [--out FILE] [--keep] | --show S I | --file FILE... | --probes FILE [--all] | --reduce FILE [--workers W] | --edges [--of proofs|paths] --seed S --count N | --serve");
+    eprintln!("usage: fuzz --seed S --count N [--workers W] [--mutants P] [--proofs P] [--paths P] [--once P] [--sets P] [--generics P] [--memory P] [--out FILE] [--keep] | --show S I | --file FILE... | --probes FILE [--all] | --reduce FILE [--workers W] | --edges [--of proofs|paths] --seed S --count N | --serve");
     std::process::exit(2);
 }
 
@@ -93,6 +94,7 @@ fn run() {
             paths: share("--paths", mix.paths),
             once: share("--once", mix.once),
             sets: share("--sets", mix.sets),
+            generics: share("--generics", mix.generics),
             memory: share("--memory", mix.memory),
         }
     };

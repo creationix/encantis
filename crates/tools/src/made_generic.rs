@@ -1,6 +1,8 @@
 //! Programs of the spec, the reference and the examples with a type of one
-//! of their declarations made a type parameter. No other compiler is asked:
-//! what is right follows from what a generic is.
+//! of their declarations made a type parameter. What is right follows from
+//! what a generic is, so no other compiler is asked, but for one thing:
+//! where the declaration is refused as a `T` meets a value of another type,
+//! `against_released` has the TypeScript compiler say so too.
 //!
 //! - A function compiled for a type is the function with that type written in
 //!   it (reference 8), so the module is the same bytes.
@@ -68,8 +70,9 @@ pub struct Tally {
     /// Types made generic, applied to what they were written with
     pub types: usize,
     /// Those refused as a value of a type parameter meets one of no other
-    /// type (reference 8.3), though each type of the class would widen to it
-    pub opaque: usize,
+    /// type (reference 8.3), though each type of the class would widen to
+    /// it: what each is, and the program
+    pub opaque: Vec<(String, String)>,
     /// Those that something not supported yet keeps from being told
     pub unsupported: usize,
     /// Accepted where it is declared, though a type of the class makes it
@@ -84,7 +87,7 @@ impl Tally {
         self.accepted += other.accepted;
         self.refused += other.refused;
         self.types += other.types;
-        self.opaque += other.opaque;
+        self.opaque.extend(other.opaque);
         self.unsupported += other.unsupported;
         for (kind, (count, source)) in other.late {
             self.late.entry(kind).or_insert((0, source)).0 += count;
@@ -435,7 +438,7 @@ fn try_function(
                     if wrong {
                         tally.refused += 1;
                     } else if is_opaque(&why) {
-                        tally.opaque += 1;
+                        tally.opaque.push((what, program));
                     } else if unsupported {
                         tally.unsupported += 1;
                     } else {
@@ -447,10 +450,39 @@ fn try_function(
     }
 }
 
+/// Those of the programs that the TypeScript compiler says something else
+/// of: where they are refused as a `T` meets another type, the first error
+/// has to be the same, at the same place. (What else is said of a program
+/// that is refused may differ.)
+pub fn against_released(programs: &[(String, String)], workers: usize) -> Vec<String> {
+    let (next, wrong) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+    let rust = crate::fuzz::shared_rust();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                let mut pair = crate::fuzz::Pair::beside(rust.clone());
+                while let Some((what, program)) = programs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let (ours, theirs) = pair.answers(program, false);
+                    if ours.errors.first() != theirs.errors.first() {
+                        let said = |errors: &[(String, u32, u32)]| {
+                            errors.iter().map(|(message, line, col)| format!("  {line}:{col} {message}\n")).collect::<String>()
+                        };
+                        let detail = format!("rust:\n{}ts:\n{}", said(&ours.errors), said(&theirs.errors));
+                        wrong.lock().unwrap().push(format!("{what} is refused otherwise by the TypeScript compiler\n{detail}{program}"));
+                    }
+                }
+            });
+        }
+    });
+    wrong.into_inner().unwrap()
+}
+
 /// Whether an error is that a value of the type parameter meets one of
-/// another type, and nothing more.
+/// another type, and nothing more. That it is right to say so is not known
+/// from the program: `against_released` asks the TypeScript compiler.
 fn is_opaque(why: &str) -> bool {
-    let why = why.split(": give the value").next().unwrap_or(why);
+    // (without what it says to write)
+    let why = [": give the value", ": a value of the type parameter"].iter().fold(why, |why, hint| why.split(hint).next().unwrap_or(why));
     // (a variable that a pattern assigns, and what a call is given)
     let one = [format!("({PARAM}) from a field of type "), format!(" accepts ({PARAM})")];
     if one.iter().any(|one| why.contains(one)) {
@@ -460,7 +492,8 @@ fn is_opaque(why: &str) -> bool {
     sides.iter().any(|(start, between)| {
         let Some((_, rest)) = why.split_once(start) else { return false };
         let Some((left, right)) = rest.split_once(between) else { return false };
-        (left == PARAM) != right.split([':', ' ', ',']).next().is_some_and(|right| right == PARAM)
+        // (by itself, or as a part of what each side is)
+        left.contains(PARAM) != right.contains(PARAM)
     })
 }
 

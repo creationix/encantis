@@ -8,6 +8,7 @@
 //!                           proofs tested, and list the claims that are false
 //!   spec --made-generic     every function and every type of the programs that
 //!                           compile, with a type of it made a type parameter
+//!                           (asks the TypeScript compiler of some)
 //!   spec --cases            the cases as JSON lines, for oracle.ts
 //!   spec --parse            which sources the parser reads
 
@@ -15,7 +16,7 @@ use std::collections::BTreeMap;
 
 use encantis_core::syntax::{parse_rule, Rule};
 use encantis_tools::diff::{diff, read_oracle};
-use encantis_tools::made_generic::{programs, try_all};
+use encantis_tools::made_generic::{against_released, programs, try_all};
 use encantis_tools::run::{run_case, Outcome};
 use encantis_tools::spec::{all_cases, passing_path, repo_root};
 use serde_json::json;
@@ -116,20 +117,24 @@ fn run() {
             for (kind, (count, program)) in &tally.late {
                 println!("late: {kind} ({count} times), as in {program}\n");
             }
-            for line in &tally.wrong {
+            // (whether a `T` that meets another type is refused as it has to
+            // be is what the released compiler says)
+            let otherwise = against_released(&tally.opaque, 2);
+            for line in tally.wrong.iter().chain(&otherwise) {
                 println!("WRONG {line}\n");
             }
             println!(
-                "made generic: {} functions accepted, {} refused as a type of the class makes them wrong, {} as it meets another type, {} types; not supported yet {}; wrong {}; {:.1} s",
+                "made generic: {} functions accepted, {} refused as a type of the class makes them wrong, {} as it meets another type (the TypeScript compiler says something else of {}), {} types; not supported yet {}; wrong {}; {:.1} s",
                 tally.accepted,
                 tally.refused,
-                tally.opaque,
+                tally.opaque.len(),
+                otherwise.len(),
                 tally.types,
                 tally.unsupported,
                 tally.wrong.len(),
                 started.elapsed().as_secs_f64()
             );
-            if !tally.wrong.is_empty() {
+            if !tally.wrong.is_empty() || !otherwise.is_empty() {
                 std::process::exit(1);
             }
         }
