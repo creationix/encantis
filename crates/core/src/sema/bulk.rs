@@ -308,10 +308,15 @@ impl<'a> Checker<'a> {
         self.hints.said(Fact::Filled(id), 0, Shown::of(target), Shown::of(target));
     }
 
-    /// What a value is to a range of elements of a type, by its own type.
-    fn role(&self, value: &Expr, cell: TyId) -> Role {
+    /// What a value is to a range of elements of a type, by its own type,
+    /// with the ranges that `m[1] = v` would find in it: a value that can be
+    /// assigned to one element is a fill (reference 4.8).
+    fn role(&mut self, value: &Expr, cell: TyId) -> Role {
+        if !matches!(value.ty, Ty::Is(_)) {
+            return Role::Scalar;
+        }
+        let ty = self.with_ranges(value);
         let types = self.types();
-        let Ty::Is(ty) = value.ty else { return Role::Scalar };
         match *types.kind(ty) {
             TyKind::Int { .. } | TyKind::F32 | TyKind::F64 | TyKind::Bool => Role::Scalar,
             TyKind::Array { len, .. } => {

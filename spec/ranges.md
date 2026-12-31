@@ -4421,6 +4421,66 @@ func b() -> u16 => [1:u32, 1:u32][1] to u16
 func d(i: u32) -> u8 => abs(i % 100) to u8
 ```
 
+A `let` of a tuple or an array gives each part of its variable the range that the part has in the value, up to the first assignment: the range of the type, of a copy too, and of a value given to a type with a wider one.
+
+```ents
+type S = (k: u32#4, a: [2]u32#4)
+data t: *[4]u32 = [10, 20, 30, 40]
+func copy(s: (u32#4, u32)) -> u32 {
+  let a = s
+  let (b, _) = s
+  let c = (a, 1)
+  return t[a.0] + t[b] + t[c.0.0]
+}
+func part(s: S) -> u32 {
+  let a = s.a
+  return t[a[1]]
+}
+func one(n: u32) -> u32 {
+  let v = [n & 3]
+  let w = ((k: n & 3), 1:u32)
+  let x = [w]
+  return t[v[0]] + t[w.0.k] + t[x[0].0.k]
+}
+func wider(p: (u32#4, u32)) -> u32 {
+  let v: (u32#8, u32) = p
+  let w: (u32, u32) = p
+  return t[v.0] + t[w.0]
+}
+test "each is an index of the array" {
+  assert copy((3, 0)) == 120 && part((0, [0, 3])) == 40 && one(7) == 120 && wider((1, 9)) == 40
+}
+```
+
+```ents
+data t: *[4]u32 = [10, 20, 30, 40]
+func past(s: (u32#8, u32)) -> u32 {
+  let a = s
+  return t[a.0]
+}
+func written(s: (u32#4, u32)) -> u32 {
+  let a = s
+  a.0 = 9
+  return t[a.0]
+}
+func whole(s: (u32#4, u32)) -> u32 {
+  let a = s
+  a = (9, 9)
+  return t[a.0]
+}
+func declared(s: (u32#4, u32)) -> u32 {
+  let (a, b): (u32, u32) = s
+  return t[a] + b
+}
+```
+
+```errors
+index type u32#8 may exceed *[4]u32 bounds (max index 7 >= 4) — narrow the index range to fit, or use '??'
+runtime index on *[4]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }): assigning 'a.0' ends its initial range, u32#4: a let with that range in its type keeps it, and is assigned only values in it
+runtime index on *[4]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }): assigning 'a' ends its initial range, u32#4: a let with that range in its type keeps it, and is assigned only values in it
+runtime index on *[4]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
 A variable of several registers has the range that each of them has where it is read: given to a type with ranges, given on, and among the members of a set.
 
 ```ents
@@ -5191,6 +5251,20 @@ func g(x: u32, c: bool) -> u32 {
 test "a pattern set in part" { assert f(1, false) == 5 && f(1, true) == 7 && g(1, false) == 5 && g(1, true) == 7 }
 ```
 
+The elements of a literal given to a range are several values too: where one leaves, those before it may have been written or not.
+
+```ents
+data cells = mut [3:u32, 3, 3, 3]
+func f(x: u32#4, c: bool) -> u32 {
+  cells[1..3] = [x + 2000, if c { return 1 } else { x }]
+  return 0
+}
+test "nothing is written past the way out" {
+  assert f(1, true) == 1 && cells[0] == 3 && cells[2] == 3 && cells[3] == 3
+  assert f(2, false) == 0 && cells[1] == 2002 && cells[2] == 2 && cells[3] == 3
+}
+```
+
 ## A number that comes of floats
 
 A cast of float arithmetic on constants is computed where the program runs, as float arithmetic is, and is a constant all the same: what it is decides an index, a range, a count, a loop and a comparison as the number written out does.
@@ -5337,6 +5411,104 @@ test "each index is one of the array" {
   assert smaller(1) == 3 && smaller(9) == 1 && ranged(0, 2) == 2 && ranged(9, 2) == 3
   assert before(9, 1) == 7 && before(0, 100) == 0
 }
+```
+
+The two sides of a `??` agree part by part, as the branches of an `if` do: each field of a tuple and the elements of an array have the larger of the two bounds. So a fallback with any number gives any number, and one in the range leaves the range.
+
+```ents
+data t: *[4]u32 = [10, 20, 30, 40]
+data ps: *mut [2](u32#4, u32) = mut [(1, 2), (3, 4)]
+data qs: *mut [2][2]u32#4 = mut [[0, 1], [2, 3]]
+func pair(i: u32, n: u32) -> u32 {
+  let (k, v) = ps[i] ?? (n, 0)
+  return t[k] + v
+}
+func row(i: u32, n: u32) -> u32 {
+  let a = qs[i] ?? [n, n]
+  return t[a[0]]
+}
+func known(i: u32) -> u32 => t[(qs[i] ?? [1, 9])[1]]
+func kept(i: u32, n: u32) { ps[0] = ps[i] ?? (n, 0) }
+func given(i: u32, n: u32) -> [2]u32#4 => qs[i] ?? [n; 2]
+```
+
+```errors
+runtime index on *[4]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[4]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+index type u32#10 may exceed *[4]u32 bounds (max index 9 >= 4) — narrow the index range to fit, or use '??'
+cannot assign (u32, u32) to (u32#4, u32)
+cannot assign [2]u32 to [2]u32#4
+```
+
+```ents
+data t: *[4]u32 = [10, 20, 30, 40]
+data ps: *mut [2](u32#4, u32) = mut [(1, 2), (3, 4)]
+data qs: *mut [2][2]u32#4 = mut [[0, 1], [2, 3]]
+func pair(i: u32, n: u32) -> u32 {
+  let (k, v) = ps[i] ?? (n & 3, n)
+  let a = ps[i + 1] ?? (2, n)
+  return t[k] + t[a.0] + v
+}
+func row(i: u32, n: u32) -> u32 {
+  let near = [n & 3, 1]
+  let a = qs[i] ?? near
+  return t[a[0]] + t[(qs[i] ?? [1, 3])[1]]
+}
+func kept(i: u32, n: u32) { ps[0] = ps[i] ?? (n & 1, n) }
+test "each index is one of the array" {
+  assert pair(0, 6) == 20 + 40 + 2 && pair(9, 6) == 30 + 30 + 6
+  assert row(1, 0) == 30 + 40 && row(9, 7) == 40 + 40
+  kept(9, 7)
+  assert ps[0].0 == 1 && ps[0].1 == 7
+}
+```
+
+A named struct has the ranges of its fields. With a fallback that is past them, the value is the struct that it names; with any other it is one of the type.
+
+```ents
+type R = (a: u32#16, n: u8)
+type Q = (a: u32, n: u8)
+data rs: []R = [(1, 2)]
+func any(y: u32, x: u32) -> u32 {
+  let v = rs[y] ?? (a: x, n: 1)
+  return v.a
+}
+func other(y: u32, q: Q) -> Q => rs[y] ?? q
+func still(y: u32, x: u32) -> R => rs[y] ?? (a: x & 7, n: 1)
+test "a fallback past the range" {
+  assert any(5, 100) == 100 && any(0, 7) == 1
+  assert other(5, (200, 3)).a == 200 && other(0, (200, 3)).a == 1
+  assert still(5, 100).a == 4 && still(0, 100).a == 1
+}
+```
+
+```ents
+type R = (a: u32#16, n: u8)
+func past(rs: []R, y: u32, x: u32) -> R => rs[y] ?? (a: x, n: 1)
+func more(rs: []R, y: u32, x: u32) -> u32 => (rs[y] ?? (a: x, n: x)).a
+func fewer(rs: []R, y: u32) -> u32 => (rs[y] ?? (1, 2, 3)).a
+```
+
+```errors
+cannot assign (a: u32, n: u8) to R
+cannot assign u32 to u8
+cannot assign (int(1), int(2), int(3)) to R
+```
+
+What the fallback writes is written on its path, so what was known before is not known after.
+
+```ents
+data t: *[4]u32 = [10, 20, 30, 40]
+data xs = [1:u32, 2]
+func f(i: u32, n: u32, c: bool) -> u32 {
+  return 0 when n >= 4
+  let k = xs[i] ?? (if c { n = 1000000  1 } else { 2 })
+  return t[n] + k
+}
+```
+
+```errors
+runtime index on *[4]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'n' and '4' were compared, but 'n' is assigned on line 5: compare them again before this index
 ```
 
 <!-- spec:end -->

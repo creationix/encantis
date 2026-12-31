@@ -1740,6 +1740,43 @@ runtime index on *[1073741824]u8 requires 'if let' or '??'
 cannot assign u32 to u32#1073741824
 ```
 
+## A row whose parts are known to fit
+
+A value that can be assigned to one element is a fill, and what is known of the parts of a variable says that of a row too.
+
+```ents
+data m: *mut [3][2]u32#8 = mut [[0, 0]; 3]
+func rows(x: u32) {
+  let v = [x & 7, 1]
+  m[1] = v
+  m[1..] = v
+}
+func both(x: u32) {
+  let v = [[x & 7, 1], [2, 3]]
+  m[1..] = v
+}
+test "two rows" {
+  rows(13)
+  assert m[0][0] == 0 && m[1][0] == 5 && m[2][0] == 5 && m[2][1] == 1
+  both(12)
+  assert m[0][0] == 0 && m[1][0] == 4 && m[1][1] == 1 && m[2][0] == 2 && m[2][1] == 3
+}
+```
+
+```ents
+data m: *mut [3][2]u32#8 = mut [[0, 0]; 3]
+func rows(x: u32) {
+  let v = [x, 1]
+  m[1..] = v
+}
+func typed(v: [2]u32) { m[1..] = v }
+```
+
+```errors
+cannot assign [2]u32 to [2][2]u32#8
+cannot assign [2]u32 to [2][2]u32#8
+```
+
 ## What a fill or a copy ends
 
 A fill and a copy write memory, as any store does: what a comparison said of a place in memory is said no more.

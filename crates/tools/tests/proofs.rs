@@ -35,7 +35,7 @@ fn what_is_proven_past_a_way_out_is_so() {
 }
 
 fn of_generator(program: fn(&mut encantis_tools::fuzz::rng::Rng) -> String, least: usize) {
-    let edges = edges(program, 1, 5000);
+    let edges = edges(program, 1, 5000, 5);
     let found: Vec<String> = edges.wrong.iter().map(|(kind, (count, source))| format!("{kind} ({count} programs)\n{source}")).collect();
     assert!(found.is_empty(), "{}", found.join("\n"));
     assert!(edges.taken > least, "{} functions taken, {} refused", edges.taken, edges.refused);

@@ -182,11 +182,16 @@ fn half_assigned(program: &Program) -> bool {
         while let Some(stmts) = todo.pop() {
             for stmt in stmts {
                 todo.extend(inner(stmt));
-                if let Stmt::Set(_, value) | Stmt::Store(_, value) | Stmt::Unpack(_, value) = stmt {
-                    let several = matches!(value.ty, Ty::Is(ty) if program.types.registers(ty).len() > 1);
-                    if several && blocks(std::slice::from_ref(stmt)).into_iter().any(leave) {
-                        return true;
+                // (the elements written to a range are as many again)
+                let several = match stmt {
+                    Stmt::Set(_, value) | Stmt::Store(_, value) | Stmt::Unpack(_, value) => {
+                        matches!(value.ty, Ty::Is(ty) if program.types.registers(ty).len() > 1)
                     }
+                    Stmt::Bulk(_) => true,
+                    _ => false,
+                };
+                if several && blocks(std::slice::from_ref(stmt)).into_iter().any(leave) {
+                    return true;
                 }
             }
         }
@@ -259,9 +264,9 @@ pub struct Tally {
     pub broken: Vec<String>,
 }
 
-/// Does so many things on a few threads, each of which adds to a tally of
+/// Does so many things on some threads, each of which adds to a tally of
 /// its own.
-fn in_threads<T: Default + Send>(count: usize, work: impl Fn(&mut T, usize) + Sync) -> Vec<T> {
+fn in_threads<T: Default + Send>(count: usize, threads: usize, work: impl Fn(&mut T, usize) + Sync) -> Vec<T> {
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         let work = || {
@@ -274,7 +279,7 @@ fn in_threads<T: Default + Send>(count: usize, work: impl Fn(&mut T, usize) + Sy
                 work(&mut tally, index);
             }
         };
-        let threads: Vec<_> = (0..THREADS)
+        let threads: Vec<_> = (0..threads.max(1))
             .map(|_| std::thread::Builder::new().stack_size(encantis_core::STACK).spawn_scoped(scope, work).expect("a thread"))
             .collect();
         threads.into_iter().map(|thread| thread.join().expect("the work ends")).collect()
@@ -288,7 +293,7 @@ pub fn spec(cases: &[Case]) -> Tally {
     let passing: HashSet<&str> = listed.lines().collect();
     let compiled = |case: &&Case| case.block.compile && case.rule() == "Module" && case.errors().is_none();
     let cases: Vec<&Case> = cases.iter().filter(compiled).filter(|case| passing.contains(case.key().as_str())).collect();
-    let tallies = in_threads(cases.len(), |tally: &mut Tally, index| tally.add(cases[index]));
+    let tallies = in_threads(cases.len(), THREADS, |tally: &mut Tally, index| tally.add(cases[index]));
     let mut all = Tally::default();
     for tally in tallies {
         all.cases += tally.cases;
@@ -341,10 +346,10 @@ pub struct Edges {
 }
 
 /// Writes `count` programs from a seed, and calls each function of those
-/// that the compiler takes with its proofs tested.
-pub fn edges(write: fn(&mut Rng) -> String, seed: u64, count: u64) -> Edges {
+/// that the compiler takes with its proofs tested, on so many threads.
+pub fn edges(write: fn(&mut Rng) -> String, seed: u64, count: u64, workers: usize) -> Edges {
     let mut all = Edges::default();
-    for tally in in_threads(count as usize, |edges: &mut Edges, index| edges.add(&write(&mut Rng::of(seed, index as u64)))) {
+    for tally in in_threads(count as usize, workers, |edges: &mut Edges, index| edges.add(&write(&mut Rng::of(seed, index as u64)))) {
         all.taken += tally.taken;
         all.refused += tally.refused;
         for (error, count) in tally.errors {

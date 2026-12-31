@@ -4040,8 +4040,7 @@ impl<'a> Checker<'a> {
             };
             return Expr::error(span);
         }
-        // The fallback is given for the type without its ranges, and the
-        // value keeps the larger of the two bounds, as branches do
+        // The fallback is given for the type without its ranges
         let given = self.types().base(elem);
         let given = match want {
             Some(want) if self.types().is_pointer(want) && self.types().widens(given, want) => want,
@@ -4052,11 +4051,7 @@ impl<'a> Checker<'a> {
             Some(value) => value,
             None => self.infer_with(rhs, layout),
         };
-        let bound = match (&fallback.ty, self.index_number(&fallback)) {
-            (_, Some(Const::Int(n))) => n.to_u64().map(|n| n + 1),
-            (Ty::Is(ty), _) => self.types().bound(*ty),
-            _ => None,
-        };
+        let (given, ty) = self.with_fallback(elem, &fallback, given);
         let fallback = self.coerce(fallback, given, "");
         self.state = {
             let here = self.state.clone();
@@ -4065,12 +4060,6 @@ impl<'a> Checker<'a> {
         if fallback.is_error() || refused {
             return Expr::error(span);
         }
-        let ty = match (self.types().bound(elem), bound) {
-            (Some(a), Some(b)) => self.program.types.ranged(given, a.max(b)),
-            (Some(_), None) => given,
-            _ if self.types().is_pointer(given) => given,
-            _ => elem,
-        };
         match left {
             Indexed::Element(value) => Expr { ty: is(ty), span, ..value },
             Indexed::Unproven { of, index, len, elem, .. } => {
@@ -4097,6 +4086,38 @@ impl<'a> Checker<'a> {
                     checked
                 }
             }
+        }
+    }
+
+    /// What the fallback of a `??` is given for, and the type of the value.
+    /// `given`: the type of the value on the left without its ranges. The
+    /// two sides agree part by part, as the branches of an `if` do, so each
+    /// part has the larger of its two bounds (reference 2.2, Values that
+    /// join). A named struct has the ranges of its fields: with a fallback
+    /// that is past them, the value is the struct that it names.
+    fn with_fallback(&mut self, elem: TyId, fallback: &Expr, given: TyId) -> (TyId, TyId) {
+        if self.types().is_pointer(given) {
+            return (given, given);
+        }
+        if !self.types().is_number(elem) && !self.is_compound(elem) {
+            return (given, elem);
+        }
+        let own = self.id_of(&fallback.ty);
+        let own = self.type_read(own, Some(fallback));
+        let said = self.diagnostics.len();
+        let agreed = self.agree_types(&[(elem, None), (own, Some(fallback))], Set::Branches, Some(given));
+        self.agreed_cells.clear();
+        self.filled_cells.clear();
+        self.diagnostics.truncate(said);
+        let types = self.types();
+        let unranged = |ty: TyId| types.base(types.plain(ty));
+        match agreed {
+            Ok(agreed) if types.same(agreed, elem) => (given, elem),
+            Ok(agreed) if types.same(unranged(agreed), unranged(elem)) => (types.base(agreed), agreed),
+            // (what follows is refused, where the fallback is given: a
+            // part that agrees on more than the type has, or on nothing)
+            Ok(_) if self.is_compound(own) && !types.same(unranged(elem), elem) => (unranged(elem), unranged(elem)),
+            _ => (given, given),
         }
     }
 
