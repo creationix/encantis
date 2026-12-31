@@ -486,6 +486,8 @@ impl<'a> Checker<'a> {
                             let to = self.default_of(ty);
                             self.coerce(value, to, "")
                         }
+                        // (a none is zeros, whatever address it is none of)
+                        _ if self.nones_open.contains(&operand) => self.default_taken(value, Taken::Nothing),
                         _ => self.defaulted(value, Taken::Nothing),
                     };
                     self.unranged(value)

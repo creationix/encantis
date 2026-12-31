@@ -11251,4 +11251,87 @@ global g: u32#4 = (8 as *u8) as u32#4
 cannot cast (8 as *u8) to u32#4: it is 8, not below 4
 ```
 
+## A none in a literal in memory
+
+A `none` takes its type from the place the literal is given to, also where `&` lays the literal out for a part of a struct, a tuple or an array, at any depth and in each branch of an `if`.
+
+```ents
+type Node = (a: u8, next: ?*Node)
+type Two = (l: ?*Node, r: ?*Node, s: []u8)
+type Many = (n: []Node, m: [2]?*Node, o: *[2]?*u8)
+func a() -> Many => (n: &[(a: 1, next: none), (a: 2, next: &(a: 3, next: none))], m: [&(a: 4, next: none), &(a: 5, next: &(a: 6, next: none))], o: &[none, none])
+func b(x: u8) -> Many => (n: &[(a: 1, next: none), (a: 2, next: &(a: 3, next: none))], m: [&(a: 4, next: none), &(a: x, next: &(a: x, next: none))], o: &[none, none])
+func c(x: u8, k: bool) -> Many => (n: &[(a: 1, next: none); 2], m: [if k { &(a: x, next: none) } else { none }; 2], o: &[none; 2])
+func d(x: u8) -> [2]Two => [(l: none, r: &(a: 1, next: none), s: &[]), (l: &(a: x, next: &(a: 9, next: none)), r: none, s: &[x])]
+func f(x: u8, k: bool) -> ?*Node {
+  let t: (?*Node, u32) = if k { (&(a: 1, next: &(a: x, next: none)), 1) } else { (none, 2) }
+  t = (&(a: 1, next: &(a: x, next: none)), 1)
+  t.0 = &(a: 1, next: &(a: x, next: none))
+  let (p, n): (?*Node, u32) = (&(a: 1, next: &(a: x, next: none)), 1)
+  return if n > 1 { p } else { t.0 }
+}
+func j(x: u8, k: bool) -> Many => if k { (n: &[(a: 1, next: none), (a: 2, next: &(a: 3, next: none))], m: [&(a: 4, next: none), &(a: 5, next: &(a: 6, next: none))], o: &[none, none]) } else { (n: &[], m: [none, none], o: &[none; 2]) }
+func l(x: u8, k: bool) -> [2]?*Node => if k { [&(a: 4, next: none), &(a: 5, next: &(a: 6, next: none))] } else { [&(a: x, next: &(a: 5, next: none)), none] }
+```
+
+```ents
+type Node = (a: u8, next: ?*Node)
+
+func list(x: u8) -> Node => (a: 1, next: &(a: x, next: &(a: 3, next: none)))
+func pick(x: u8, k: bool) -> Node => (a: 1, next: if k { &(a: x, next: none) } else { none })
+func sum(n: Node) -> u32 {
+  let total = n.a as u32
+  let at = n.next
+  for _ in 9 {
+    if let node = at {
+      total += node.a
+      at = node.next
+    }
+  }
+  return total
+}
+
+test "each node is where the one before it says" {
+  assert sum(list(20)) == 24
+  assert sum(pick(5, true)) == 6
+  assert sum(pick(5, false)) == 1
+}
+```
+
+So it does in the receiver of a method call, which is the call's first argument.
+
+```ents
+type Node = (a: u8, next: ?*Node)
+func first(n: *Node) -> u8 => n.a
+func count(n: Node) -> u32 => if n.next == none { 1 } else { 2 }
+func a(x: u8) -> u8 => (&(a: x, next: none)).first()
+func b(x: u8) -> u8 => (&(a: x, next: &(a: 1, next: none))).first()
+func c(x: u8) -> u32 => (a: x, next: &(a: 1, next: none)).count()
+test "each is a list" { assert a(3) == 3 && b(4) == 4 && c(5) == 2 }
+```
+
+Where the place says nothing of it, the none has no type, whatever else the literal says.
+
+```ents
+type Leaf = (a: u8, p: *u8)
+func a() -> u32 { let p = &(a: 1, next: none)  return 1 }
+func b() -> (x: u32, y: u32) => (x: 1, y: [&none].len)
+func c() -> *?*u8 => &none
+```
+
+```errors
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none has no address: & takes a literal laid out in memory, a value in memory or an element
+none has no address: & takes a literal laid out in memory, a value in memory or an element
+```
+
+Slices of one length in the branches of an `if`, each in a struct beside other parts: what a branch lays out waits for the end of the function, the last written first.
+
+```ents
+type Two = (r: ?*u8, s: []u8)
+func a(q: ?*u8, k: bool) -> Two => if k { (r: q, s: &[1, 5]) } else { (r: q, s: &[1, 2]) }
+func b(q: ?*u8, k: bool) -> Two => if k { (r: none, s: &[1, 5]) } else { (r: &9, s: &[1, 2]) }
+func c(q: u32, k: bool) -> (r: u32, s: *[2]u8) => if k { (r: q, s: &[1, 5]) } else { (r: q, s: &[1, 2]) }
+```
+
 <!-- spec:end -->
