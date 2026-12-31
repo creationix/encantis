@@ -36,7 +36,8 @@ fn segments(module: &str) -> Vec<(u32, Vec<u8>)> {
 /// Whether two modules, as printed, are the same but for where their data
 /// lies: every instruction is the same but for the addresses it writes out,
 /// each address of one is one address of the other, and what lies from it
-/// to the next is the same, the addresses in it by the same rule.
+/// to the next is the same, the addresses in it by the same rule. Neither
+/// has data that the other has not.
 pub fn data_moved(a: &str, b: &str) -> bool {
     let code = |module: &str| -> Vec<String> {
         let lines = module.lines().map(str::trim).filter(|line| !line.starts_with("(data "));
@@ -78,6 +79,7 @@ pub fn data_moved(a: &str, b: &str) -> bool {
     starts.sort_unstable();
     let mut met = HashSet::new();
     let mut walked: Vec<std::ops::Range<u32>> = Vec::new();
+    let mut walked_there: Vec<std::ops::Range<u32>> = Vec::new();
     // (data that no other address led to lies where it did: the last
     // first, as data lies after what it holds the address of)
     let mut rest = ours.iter().rev().map(|(at, _)| *at);
@@ -85,7 +87,7 @@ pub fn data_moved(a: &str, b: &str) -> bool {
         let Some((x, y)) = todo.pop() else {
             match rest.by_ref().find(|at| !walked.iter().any(|walked| walked.contains(at))) {
                 Some(at) => todo.push((at, at)),
-                None => return true,
+                None => return theirs.iter().all(|(at, _)| walked_there.iter().any(|walked| walked.contains(at))),
             }
             continue;
         };
@@ -96,6 +98,7 @@ pub fn data_moved(a: &str, b: &str) -> bool {
         let next = next.or(ours.iter().map(|(at, bytes)| at + bytes.len() as u32).max()).unwrap_or(x);
         let last = (x..next).rev().find(|&at| byte(&ours, at).is_some_and(|byte| byte != 0)).map_or(x, |at| at + 1);
         walked.push(x..last.max(x + 1));
+        walked_there.push(y..y + (last.max(x + 1) - x));
         let mut at = x;
         while at < last {
             let there = y + (at - x);
@@ -138,6 +141,10 @@ mod tests {
         assert!(!data_moved(&a, &module([12, 8, 4], theirs)));
         assert!(!data_moved(&a, &module([8, 12, 3], theirs)));
         assert!(!data_moved(&a, &module([12, 21, 3], ours)));
+        // Data that one of them has alone
+        let more = format!("{theirs}  (data (;3;) (i32.const 24) \"cd\")\n");
+        assert!(!data_moved(&a, &module([12, 8, 3], &more)));
+        assert!(!data_moved(&module([12, 8, 3], &more), &a));
         // Other bytes, behind an address as well, and a number that is no address
         assert!(!data_moved(&a, &module([12, 8, 3], &theirs.replace("\"ab", "\"ac"))));
         assert!(!data_moved(&a, &module([12, 8, 3], &theirs.replace("\\01\\05", "\\01\\06"))));

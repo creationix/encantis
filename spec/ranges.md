@@ -5662,4 +5662,20 @@ func f(i: u32, n: u32, c: bool) -> u32 {
 runtime index on *[4]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'n' and '4' were compared, but 'n' is assigned on line 5: compare them again before this index
 ```
 
+A literal of constants in memory that is assigned gives a slice its length, a parameter too, so an index below it is not checked where the program runs.
+
+```ents
+func param(p: []u16) -> u16 { p = &[5, 7]  return p[1] ?? 9 }
+func again(p: []u16) -> u16 { p = &[5; 3]  return p[2] ?? 9 }
+func on(p: []u16, r: []u16) -> u16 { p = &[5, 7]  r = p  return r[1] ?? 9 }
+func past(p: []u16) -> u16 { p = &[5, 7]  return p[2] ?? 9 }
+```
+
+```ents same-wasm
+func param(p: []u16) -> u16 { p = &[5, 7]  return p.ptr[1] }
+func again(p: []u16) -> u16 { p = &[5; 3]  return p.ptr[2] }
+func on(p: []u16, r: []u16) -> u16 { p = &[5, 7]  r = p  return r.ptr[1] }
+func past(p: []u16) -> u16 { p = &[5, 7]  return if 2 < p.len { p.ptr[2] } else { 9 } }
+```
+
 <!-- spec:end -->

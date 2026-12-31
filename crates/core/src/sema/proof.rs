@@ -735,6 +735,8 @@ impl<'a> Checker<'a> {
             E::Binary { lhs, rhs, .. } => each(lhs) || each(rhs),
             E::Index { expr, index } => each(expr) || each(index),
             E::Range { expr, from, to } => each(expr) || from.as_ref().is_some_and(each) || to.as_ref().is_some_and(each),
+            E::Array(elements) => elements.iter().any(each),
+            E::Repeat { value, count } => each(value) || each(count),
             E::Tuple(args) => args.iter().any(|arg| match (&arg.name, &arg.value) {
                 (_, Some(value)) => each(value),
                 (Some(field), None) => field.text == name,
