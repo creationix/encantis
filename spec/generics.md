@@ -1954,6 +1954,38 @@ a type parameter names one class: write `comptime T: int`
 no type is both int and float
 ```
 
+A constant that is converted or shifted by has to be right for every type of the class: a float `to T` is in the range of each, and a count is below the least width, however it is computed.
+
+```ents
+func big(comptime T: int) -> T => 300.5 to T
+func low(comptime T: int, c: bool) -> T => (if c { 1.5 } else { -200.5 }) to T
+func half(comptime T: float) -> T => 300.5 to T
+func past(comptime T: int, x: T) -> T => x << ((3.0:f64 * 3.0:f64) to T)
+func last(comptime T: int, x: T) -> T => x >> 7:T
+```
+
+```errors
+300.5 is out of the range of i8
+-200.5 is out of the range of i8
+shift count 9 is not below the width of every type T: int may be, which is 8 bits at least
+```
+
+A function has no size, so memory of functions is not viewed, and neither is memory of a `T` that may be one.
+
+```ents
+type F = (u32) -> u32
+func a(s: []F) -> u32 => s.u32.len
+func b(p: *(n: u32, f: F)) -> u32 => p.u32[0]
+func c(comptime T: type, s: []T) -> u32 => s.u32.len
+func d(s: []*F) -> u32 => s.u32.len
+```
+
+```errors
+cannot view []F: its elements have no size in memory
+cannot view *(n: u32, f: F): its elements have no size in memory
+cannot view []T: T may be a function, which has no size in memory: give it a class, as in comptime T: eq
+```
+
 ## Rejected at the call, by class
 
 A type argument that is not of the classes its parameter declares, written or inferred. The `int` class excludes ranged and wide integers.
@@ -2127,6 +2159,42 @@ func get(comptime T: type, v: *Vec(T), i: u32) -> T => v.ptr[i]
 
 export func f(v: *Vec([3]i32)) -> i32 => get(v, 1)[2]
 export func g(v: *Vec(u32)) -> u32 => get(v, 1)
+```
+
+A constant that wraps for the type an instance is given is that instance's error, and there is nothing to write in the generic that would mend it.
+
+```ents
+func less(comptime T: int) -> T => abs(3:T - 5)
+func f() -> i32 => less(i32)
+func g() -> u8 => less(u8)
+```
+
+```errors
+-2 does not fit u8: a constant does not wrap, in less(T = u8)
+```
+
+A type and a function given for comptime parameters are no values, so they take no registers of the caller: the first `f` has as many as a function may, the second one more.
+
+```ents
+func add(comptime T: int, x: T, y: T) -> T => x + y
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49994]u8 = [0; 49994]
+  let x = add(u32, a, 2)
+  return a
+}
+```
+
+```ents
+func add(comptime T: int, x: T, y: T) -> T => x + y
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49995]u8 = [0; 49995]
+  let x = add(u32, a, 2)
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers
 ```
 
 ## Generic types
@@ -2872,6 +2940,17 @@ func Cell(comptime T: type) -> type => (v: T, home: ?*Buf(T))
 
 export func sizes() -> (u32, u32) => (sizeof(Buf(u8)), sizeof(Buf(f64)))
 test "a cell is its value and an address" { assert sizeof(Cell(f64)) == 12 && sizes().1 == 28 }
+```
+
+A table's index may be the name of an application whose body is a brand, and the table may name itself, as a slice does.
+
+```ents
+func Id(comptime T: type) -> type => brand T
+type I = Id(u32)
+type Row = [I]Row
+type Line = [I](next: *Line, n: u32)
+func at(r: Row, i: I) -> Row => r[i] ?? r
+func n(l: Line, k: I) -> u32 => if let x = l[k] { x.n } else { 0 }
 ```
 
 ### Rejected where it is declared
@@ -3874,6 +3953,25 @@ test "builtins with a receiver" {
 }
 ```
 
+A receiver that is written out has the names of the parameter's fields, as a method call of a plain function gives it: they do not depend on the type arguments.
+
+```ents
+func with(comptime T: type, p: (hi: u32, x: i8, y: u16), w: T) -> u32 => p.hi + sizeof(T)
+func first(comptime T: eq, ps: [2](x: u32, y: T)) -> u32 => ps[0].x
+func apply(comptime f: (u32) -> u32, p: (a: u8, b: u32)) -> u32 => f(p.b) + p.a
+func inc(x: u32) -> u32 => x + 1
+
+func a(c: bool) -> u32 => if c { (1:u32, 1, 1) } else { (x: 9:i8, y: 0:u16, hi: 5:u32) }.with(u16, 8)
+func b(n: u32) -> u32 => [(n, y: 1.0:f32), (y: 2.0:f32, x: 7)].first(f32)
+func c(c: bool) -> u32 => if c { (1, b: 2) } else { (b: 20, a: 10) }.apply(inc)
+
+test "the fields are found by their names" {
+  assert a(true) == 3 && a(false) == 7
+  assert b(6) == 6
+  assert c(true) == 4 && c(false) == 31
+}
+```
+
 ### Rejected
 
 A value is not passed for a pointer: no address is taken of the receiver. The message is the same for a generic, with its type arguments left out or written, and for a plain function.
@@ -4022,6 +4120,23 @@ func a(x: u32) -> u64 => x.make()
 
 ```errors
 cannot infer T for 'make': write the type argument, as in x.make(u32)
+```
+
+A receiver that is a literal is laid out only where that is written, and is none only for an optional.
+
+```ents
+func sum(comptime T: int, p: *[2]T, n: T) -> T => p[0] + p[1] + n
+func len(comptime T: type, s: []T) -> u32 => s.len
+
+func a(x: u8) -> u8 => [1, x].sum(u8, 1)
+func b(x: u8) -> u32 => [x].len(u8)
+func c() -> u32 => none.len(u8)
+```
+
+```errors
+receiver: a literal is laid out in memory only where written so: write `(&[1, x])` for a *[2]u8
+cannot call non-function type: u32 ('len' is a field here, and a field wins over the function 'len': write len(...))
+receiver: cannot assign none to []u8: only an optional (?*T, ?[]T) has a none
 ```
 
 ## Calls in a generic body

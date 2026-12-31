@@ -935,13 +935,14 @@ impl<'a> Checker<'a> {
     /// The type of the first value that a generic takes, where it is a
     /// pointer, for the receiver of a method call that is what it points to:
     /// with the types that are written, or else with those that the receiver
-    /// decides, as it would behind an address.
-    pub(super) fn receiver_type(&mut self, g: usize, receiver: &Expr, args: &'a [ast::Arg]) -> Option<TyId> {
+    /// decides, as it would behind an address. Without a receiver it is the
+    /// type of any first value, as far as the call says it by itself.
+    pub(super) fn receiver_type(&mut self, g: usize, receiver: Option<&Expr>, args: &'a [ast::Arg]) -> Option<TyId> {
         let generic = &self.generics[g];
         let (count, f) = (generic.params.len(), generic.f);
         let slot = generic.params.iter().position(|p| matches!(p.kind, Kind::Value(..))).filter(|_| generic.valid)?;
         let Kind::Value(want, sees) = generic.params[slot].kind else { return None };
-        if !sees || !matches!(self.types().kind(want), TyKind::Pointer { .. }) {
+        if !sees || (receiver.is_some() && !matches!(self.types().kind(want), TyKind::Pointer { .. })) {
             return Some(want);
         }
         let own = self.own_types(g);
@@ -951,7 +952,7 @@ impl<'a> Checker<'a> {
             let written: Vec<Option<ExprId>> = args.iter().zip(others).filter(|(_, is_type)| *is_type).map(|(arg, _)| arg.value).collect();
             self.silently(|checker| written.into_iter().map(|e| checker.type_given(e?).filter(|&ty| ty != TyId::ERROR)).collect())
         } else {
-            let Ty::Is(have) = receiver.ty else { return None };
+            let Ty::Is(have) = receiver?.ty else { return None };
             let address = self.program.types.pointer(false, have);
             let none = Cells::new();
             let mut found = Found { decided: vec![None; own.len()], operands: vec![Vec::new(); own.len()], order: Vec::new() };

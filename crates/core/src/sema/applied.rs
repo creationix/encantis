@@ -1053,6 +1053,12 @@ impl<'a> Checker<'a> {
         TyId::ERROR
     }
 
+    /// Whether what is checked is the body of a generic type, for what one
+    /// application of it is given.
+    pub(super) fn making_application(&self) -> bool {
+        self.applied.attempt.is_some()
+    }
+
     /// What stands in for an application inside itself.
     fn application_itself(&mut self, app: usize) -> TyId {
         let rec = self.program.types.rec(&self.applied.all[app].shown, app as u32 + 1);

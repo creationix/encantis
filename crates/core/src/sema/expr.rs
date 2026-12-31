@@ -20,7 +20,7 @@ use super::check::{Assigned, Checker, Symbol, Take};
 use super::consts::{self, Const, Float, LitSet, Refused, MAX_VALUES};
 use super::generics::Receiver;
 use super::hir::{self, Arrives, Builtin, Conversion, Expr, ExprKind, Place, Stmt, Ty};
-use super::types::{TyId, TyKind, Types};
+use super::types::{Class, TyId, TyKind, Types};
 use super::values::Set;
 use crate::span::Span;
 use crate::syntax::ast::{self, BinOp, ExprId, UnOp};
@@ -1292,13 +1292,14 @@ impl<'a> Checker<'a> {
     }
 
     /// An exact number that is no value of the type of its step. `idle`:
-    /// nothing runs for it, so the constant that wraps can be written.
+    /// nothing runs for it, so the constant that wraps can be written, but
+    /// not where the type is another in the next instance.
     fn does_not_fit(&mut self, at: u32, number: BigInt, op: &str, ty: TyId, idle: bool) {
         let shown = self.show(ty);
         let (bits, signed) = self.types().int(ty).unwrap_or((32, true));
         let held = wrap(&number, bits, signed);
         let wrapping = match op {
-            _ if !idle => String::new(),
+            _ if !idle || self.instance_checked().is_some() || self.making_application() => String::new(),
             "/" => String::new(),
             "<<" if !signed => format!(". To drop the bits past it, write 0x{held:x}:{shown}"),
             _ => format!(". To wrap, write {held}:{shown}"),
@@ -1729,6 +1730,18 @@ impl<'a> Checker<'a> {
             Some(Symbol::Func(id)) if self.given_func(&name.text).is_none() => Some(id),
             _ => None,
         }
+    }
+
+    /// Whether an argument is what a generic is given for a comptime
+    /// parameter: a type, or a function's name.
+    pub(super) fn names_no_value(&self, e: ExprId) -> bool {
+        self.reads_as_type(e) || self.function_named(e).is_some()
+    }
+
+    /// The arguments that are values: a generic is also given types and
+    /// functions, which are none.
+    fn values_given(&self, args: &[ast::Arg], generic: bool) -> Vec<ExprId> {
+        args.iter().filter_map(|arg| arg.value).filter(|&arg| !generic || !self.names_no_value(arg)).collect()
     }
 
     /// An operator with a function's name for an operand.
@@ -2534,14 +2547,18 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// An operator on two operands of one concrete type.
-    fn operator(&mut self, op: BinOp, a: Expr, b: Expr, ty: TyId, span: Span) -> Expr {
-        // (an integer divided by a zero of its type traps where it runs,
-        // whatever it is computed from. A length of 0 that something runs
-        // for is no constant)
-        if matches!(op, BinOp::Div | BinOp::Rem) && matches!(b.number(), Some(Const::Int(zero)) if zero.is_zero()) {
+    /// An integer divided by a zero of its type traps where it runs, whatever
+    /// it is computed from. (A length of 0 that something runs for is no
+    /// constant.)
+    pub(super) fn divided_by(&mut self, op: BinOp, divisor: &Expr) {
+        if matches!(op, BinOp::Div | BinOp::Rem) && matches!(divisor.number(), Some(Const::Int(zero)) if zero.is_zero()) {
             self.traps();
         }
+    }
+
+    /// An operator on two operands of one concrete type.
+    fn operator(&mut self, op: BinOp, a: Expr, b: Expr, ty: TyId, span: Span) -> Expr {
+        self.divided_by(op, &b);
         if op.is_comparison() {
             return Expr { kind: ExprKind::Compare(op, Box::new(a), Box::new(b)), ty: is(TyId::BOOL), span };
         }
@@ -2754,12 +2771,17 @@ impl<'a> Checker<'a> {
         // Every value of a float literal type, truncated, is a value of
         // the integer type it is cast to (reference 2.10): what would trap
         // where it runs is known here
-        if let (Ty::Lit(LitSet::Floats(values)), ast::Conversion::To, Some((least, most))) = (&value.ty, how, self.types().int_range(to)) {
-            let (least, most) = (BigInt::from(least), BigInt::from(most));
-            let out = values.iter().find(|f| !BigInt::from_f64(f.value.trunc()).is_some_and(|n| least <= n && n <= most));
-            if let Some(out) = out {
+        if let (Ty::Lit(LitSet::Floats(values)), ast::Conversion::To) = (&value.ty, how) {
+            // (a type parameter may be any number of its class)
+            let numbers = self.types().param(to).map(|(_, class)| class.and_then(Class::numbers).unwrap_or_default());
+            let out = numbers.unwrap_or(std::slice::from_ref(&to)).iter().find_map(|&to| {
+                self.types().int_range(to)?;
+                let fits = |f: &Float| BigInt::from_f64(f.value.trunc()).is_some_and(|n| consts::int_fits(self.types(), &n, to));
+                values.iter().find(|f| !fits(f)).map(|out| (out.value, to))
+            });
+            if let Some((out, to)) = out {
                 // (the cast is still one: where it runs, it traps)
-                let message = format!("{} is out of the range of {}", consts::show_f64(out.value), self.show(to));
+                let message = format!("{} is out of the range of {}", consts::show_f64(out), self.show(to));
                 self.error(span.start, message);
             }
         }
@@ -3274,19 +3296,28 @@ impl<'a> Checker<'a> {
         // set that is nothing by itself (an array written out, the
         // branches of an `if`) may still be what the function's first
         // parameter takes, as it is where it is written as the argument
-        let param = match symbol {
-            Some(Symbol::Func(id)) if !is_primitive(&name.text) => self.funcs[id.0 as usize].params.first().copied(),
-            _ => None,
+        let none = self.written_none(receiver);
+        // (an array has a member of its own, whatever takes it)
+        let array = matches!(self.ast.expr(self.ungrouped(receiver)).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. });
+        let set = self.written_set(receiver) && !(array && name.text == "len");
+        let (param, place) = match symbol {
+            Some(Symbol::Func(id)) if !is_primitive(&name.text) => (self.funcs[id.0 as usize].params.first().copied(), "argument 1: "),
+            // (a generic's is known where its types are written, or name none)
+            Some(Symbol::Generic(generic)) if set || none.is_some() => (self.receiver_type(generic, None, args), "receiver: "),
+            _ => (None, ""),
         };
-        let first = param.filter(|_| self.written_set(receiver));
+        let first = param.filter(|_| set);
         // (the receiver is in the name after the dot, which is in the call)
         self.deeper(1);
         let around = (std::mem::replace(&mut self.alone_first, first.is_some()), std::mem::replace(&mut self.met_layout, false));
-        let value = match (self.written_none(receiver), param, first) {
+        let value = match (none, param, first) {
             // (a `none` is the call's first argument, and is refused as
             // that argument is)
-            (Some(none), Some(param), _) => self.none_to(none, self.ast.expr(receiver).span, param, "argument 1: "),
-            (_, _, Some(first)) => self.infer_with(receiver, Some(first)),
+            (Some(none), Some(param), _) => self.none_to(none, self.ast.expr(receiver).span, param, place),
+            (_, _, Some(first)) => match self.literal_to(receiver, first, "receiver: ") {
+                Some(laid) => laid,
+                None => self.infer_with(receiver, Some(first)),
+            },
             _ => self.infer(receiver),
         };
         let met_layout = std::mem::replace(&mut self.met_layout, around.1);
@@ -3336,10 +3367,8 @@ impl<'a> Checker<'a> {
                             name.text
                         ),
                     );
-                    for arg in args {
-                        if let Some(arg) = arg.value {
-                            self.infer(arg);
-                        }
+                    for arg in self.values_given(args, generic.is_some()) {
+                        self.infer(arg);
                     }
                 } else {
                     self.error(span.start, format!("cannot call non-function type: {shown}"));
@@ -3351,11 +3380,9 @@ impl<'a> Checker<'a> {
         let refused = value.is_error() || value.refused() || self.holds_refused(value.span);
         if refused || matches!(symbol, Some(Symbol::Other)) || (func.is_none() && generic.is_none() && builtin.is_none()) {
             let mut shown = vec![self.show_ty(&value.ty)];
-            for arg in args {
-                if let Some(arg) = arg.value {
-                    let arg = self.infer(arg);
-                    shown.push(self.show_ty(&arg.ty));
-                }
+            for arg in self.values_given(args, generic.is_some()) {
+                let arg = self.infer(arg);
+                shown.push(self.show_ty(&arg.ty));
             }
             if !refused && !matches!(symbol, Some(Symbol::Other)) {
                 let on = &shown[0];
@@ -3372,7 +3399,7 @@ impl<'a> Checker<'a> {
         // A value has no address, and none is taken for it
         let first = match (func, generic) {
             (Some(id), _) => self.funcs[id.0 as usize].params.first().copied(),
-            (_, Some(generic)) => self.receiver_type(generic, &value, args),
+            (_, Some(generic)) => self.receiver_type(generic, Some(&value), args),
             _ => None,
         };
         if let Some(message) = first.and_then(|first| self.receiver_by_value(&name.text, &value, first)) {

@@ -224,6 +224,7 @@ impl<'a> Checker<'a> {
     }
 
     fn param_computed(&mut self, op: BinOp, a: Expr, b: Expr, ty: Ty, span: Span) -> Expr {
+        self.divided_by(op, &b);
         let (a, b) = (Box::new(a), Box::new(b));
         let kind = if op.is_comparison() { ExprKind::Compare(op, a, b) } else { ExprKind::Binary(op, a, b) };
         Expr { kind, ty, span }
@@ -469,7 +470,7 @@ impl<'a> Checker<'a> {
             return Expr::error(span);
         }
         // A number is known where it is the same for every type it is cast to
-        let known = value.known().map(|(number, _)| number).filter(|number| matches!(number, Const::Int(_) | Const::Float(_)));
+        let known = self.constant_value(&value).filter(|number| matches!(number, Const::Int(_) | Const::Float(_)));
         let number = known.zip(of_to.flatten()).and_then(|(number, targets)| {
             let mut all = targets.iter().map(|&target| {
                 let conversion = cast_rule(self.types(), from, target, target, how, "").ok().flatten()?;

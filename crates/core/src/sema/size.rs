@@ -618,6 +618,8 @@ impl<'a> Counter<'_, 'a> {
     fn arguments(&mut self, args: &[ast::Arg], n: u64, held: bool, meets: Option<TyId>) {
         for arg in args {
             match arg.value {
+                // (a type and a function that a generic is given are no values)
+                Some(value) if self.checker.notes.seen(value).is_none() && self.checker.names_no_value(value) => {}
                 Some(value) => {
                     self.meets = meets;
                     self.value(value, n, false, held)

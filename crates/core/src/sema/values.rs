@@ -18,7 +18,7 @@ use std::rc::Rc;
 use num_bigint::BigInt;
 use num_traits::{One, Signed, ToPrimitive};
 
-use super::applied::no_constructor;
+use super::applied::{no_constructor, Lead};
 use super::check::{Checker, Symbol, TypeSource, TypeState};
 use super::consts::{Const, LitSet};
 use super::expr::{edit_distance, Taken};
@@ -454,22 +454,16 @@ impl<'a> Checker<'a> {
     /// Whether a table of a declared brand is a slice: the brand is of
     /// `u32`, which no range bounds.
     pub(super) fn names_a_slice(&self, brand: &ast::Name) -> bool {
-        let (mut name, mut met) = (brand, HashSet::new());
-        loop {
-            let Some(Symbol::Type(id)) = self.lookup_symbol(&name.text) else { return false };
-            let mut ty = match &self.type_decls[id] {
-                TypeState::Done(ty) => return self.types().bound(*ty).is_none(),
-                TypeState::Pending(TypeSource::Type(decl), _) | TypeState::Busy(TypeSource::Type(decl), _) if met.insert(id) => decl.ty,
-                _ => return false,
-            };
-            name = loop {
-                match &self.ast.ty(ty).kind {
-                    TypeKind::Composite(fields) if fields.len() == 1 && fields[0].name.is_none() => ty = fields[0].ty,
-                    TypeKind::Named(name) => break name,
-                    TypeKind::Prim { name, bound: None } => return name.text == "u32",
-                    _ => return false,
-                }
-            };
+        let Some(Symbol::Type(id)) = self.lookup_symbol(&brand.text) else { return false };
+        let lead = match &self.type_decls[id] {
+            TypeState::Done(ty) => Lead::Known(*ty),
+            TypeState::Pending(TypeSource::Type(decl), _) | TypeState::Busy(TypeSource::Type(decl), _) => self.led_by(decl.ty),
+            _ => Lead::Nothing,
+        };
+        match lead {
+            Lead::Known(ty) => self.types().bound(ty).is_none(),
+            Lead::Written(ty) => matches!(&self.ast.ty(ty).kind, TypeKind::Prim { name, bound: None } if name.text == "u32"),
+            Lead::Nothing => false,
         }
     }
 

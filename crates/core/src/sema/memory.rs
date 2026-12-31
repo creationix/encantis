@@ -1553,13 +1553,15 @@ impl<'a> Checker<'a> {
         }
         let at = ast.expr(literal).span.start;
         let (text, shown) = (self.written_literal(literal), self.show(want));
+        // (a method is called on the whole of it)
+        let written = if prefix == "receiver: " { format!("(&{text})") } else { format!("&{text}") };
         // Only data declares a writable cell
         if self.types().writable(want) {
             self.needs_mut(literal, want, prefix);
         } else {
             self.literal_mistake(
                 at,
-                format!("{prefix}a literal is laid out in memory only where written so: write `&{text}` for a {shown}"),
+                format!("{prefix}a literal is laid out in memory only where written so: write `{written}` for a {shown}"),
             );
         }
         Some(Expr::error(span))

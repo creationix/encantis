@@ -46,6 +46,10 @@ impl<'a> Checker<'a> {
             TyKind::Many { mutable, to } | TyKind::Pointer { mutable, to } => (mutable, to),
             _ => return None,
         };
+        // (a function has no size)
+        if self.types().func_in(held).is_some() {
+            return None;
+        }
         let mutable = mutable && self.viewable(held);
         let (from, width) = (self.types().size(held), self.types().size(to));
         let types = &mut self.program.types;

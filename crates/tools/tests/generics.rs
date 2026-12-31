@@ -4,6 +4,8 @@
 
 use encantis_core::diag::Severity;
 use encantis_core::{compile, Options};
+use encantis_tools::made_generic::{programs, try_all};
+use encantis_tools::spec::{all_cases, repo_root};
 
 fn said(source: &str) -> Vec<String> {
     let compiled = compile(source, Options { tests: true, ..Options::default() });
@@ -92,4 +94,45 @@ fn a_length_asks_for_the_size_of_a_type_that_points_back() {
     let user = "export func size() -> u32 => sizeof(Buf)\n";
     accepted(&format!("{buf}{cell}{user}"));
     accepted(&format!("{cell}{buf}{user}"));
+}
+
+/// A table is indexed by the name of an application whose body is a brand,
+/// wherever that name is declared.
+#[test]
+fn a_table_is_indexed_by_an_applied_brand_that_is_declared_below() {
+    accepted(
+        "type Row = [Id]Row\ntype Line = [Id](next: *Line, n: u32)\ntype Id = Numbered(u32)\n\
+        func Numbered(comptime T: type) -> type => brand T\n\
+        func at(r: Row, i: Id) -> Row => r[i] ?? r\n\
+        func n(l: Line, i: Id) -> u32 => if let x = l[i] { x.n } else { 0 }\n",
+    );
+}
+
+/// A type of a function or of a type made a parameter of it changes nothing,
+/// and is refused only where some type of the parameter's class is wrong.
+/// (`spec --made-generic` tries every program of the repository.)
+#[test]
+fn a_program_with_a_type_made_a_parameter_is_the_same_program() {
+    let every = if cfg!(debug_assertions) { 80 } else { 8 };
+    let cases = all_cases(&repo_root()).expect("the spec reads");
+    let programs: Vec<_> = programs(&repo_root(), &cases).into_iter().step_by(every).collect();
+    let tally = try_all(&programs, 5);
+    assert!(tally.wrong.is_empty(), "{}", tally.wrong.join("\n\n"));
+    assert!(
+        tally.accepted > 50 && tally.refused > 200 && tally.types > 10,
+        "{} accepted, {} refused, {} types",
+        tally.accepted,
+        tally.refused,
+        tally.types
+    );
+}
+
+/// `x / 0:T` traps for every integer type, so what comes after it is not
+/// reached: the declaration is as right as each instance (reference 3.3).
+#[test]
+fn a_division_by_a_zero_of_a_type_parameter_ends_its_path() {
+    accepted(
+        "func pick(comptime T: int, a: T) -> T {\n  let k: T\n  if a > 3 { k = 1 } else { a /= 0:T }\n  return k\n}\n\
+        func f(a: u32) -> u32 => pick(a)\n",
+    );
 }
