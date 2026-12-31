@@ -646,7 +646,9 @@ fn large_sources_are_formatted_in_proportion() {
         let once = format(source);
         assert!(kept(source) == kept(&once), "{what}: a token or a comment is not kept");
         assert!(format(&once) == once, "{what}: another text the second time");
-        // (what grows with the square of these takes minutes)
-        assert!(start.elapsed().as_secs() < 20, "{what}: {:?}", start.elapsed());
+        // (what grows with the square of these takes minutes. An unoptimized
+        // build takes 8 seconds for the slowest, and 27 on a machine that has
+        // much else to do.)
+        assert!(start.elapsed().as_secs() < 60, "{what}: {:?}", start.elapsed());
     }
 }
