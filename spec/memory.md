@@ -10116,12 +10116,14 @@ type P = (a: u8, b: u16)
 type S = (p: *P, n: u32)
 func f(p: *P) { }
 func give(q: *E) -> *P => q
-func g(x: u16, e: *E, c: bool, q: *P) {
+func g(x: u16, e: *E, q: *P) {
   f(e)
   f(&E(1, 2))
   f(&E(1, x))
-  let r: *P = if c { q } else { &E(1, 2) }
   assert q == &E(a: 1, b: 2)
+}
+func either(c: bool, q: *P) {
+  let r: *P = if c { q } else { &E(1, 2) }
 }
 data d: *P = E(1, 2)
 data w: *mut P = mut E(1, 2)

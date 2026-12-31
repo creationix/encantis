@@ -7636,3 +7636,17 @@ type P = (n: u8#4, m: u8)
 data d: *[1]P = "zz"
 data t: *[4]u8 = [1, 2, 3, 4]
 func f() -> u8 => t[d[0].n]
+--- many-pointer-order-1 on purpose: the data of a module lies in the order written (9.0), also a literal for a many-pointer
+global a: [*]u8 = "abc"
+global b: *[2]u8 = "de"
+data c = "fg"
+func f() -> *[1]u8 => "h"
+--- many-pointer-order-2 on purpose: the literals of a function lie in the order written, also one for a many-pointer
+func f() -> u32 { let y: [*]u32 = &[9]  let x: *[2]u8 = "de"  return (x as u32) - (y as u32) }
+--- order-of-a-branch on purpose: what is wrong with a branch is said where it stands among the errors, not at the end of the function
+type E = extern (a: u8, b: u16)
+type P = (a: u8, b: u16)
+func g(c: bool, q: *P) {
+  let r: *P = if c { q } else { &E(1, 2) }
+  let z: u8 = 300
+}

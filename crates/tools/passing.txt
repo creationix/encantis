@@ -5,6 +5,7 @@ devlog/0.2.md 9ac508e5372928d9
 devlog/0.3.md b24cea0c0475ef36
 devlog/0.5.md da32de8125bd2cc3
 devlog/0.5.md ed83bee5f31dce3b
+devlog/0.7.md 06c07efec5d82cdf
 devlog/0.7.md 2eda825d0eefcebe
 devlog/0.7.md 3330e01229ac3749
 devlog/0.7.md 83914327e6e19930
@@ -43,6 +44,7 @@ devlog/0.9.md b6e9e404e375ab4d
 devlog/blood.md f0bce4fe10ca6e94
 docs/agent-guide.md 561e638ab1011cdf
 docs/agent-guide.md 5e4291f4d0045e30
+docs/encantis.md 0015a11c5b4edf8a
 docs/encantis.md 011c0cd4830c7115
 docs/encantis.md 01dd09140f15ac28
 docs/encantis.md 022e968c1c8f1c75
@@ -420,6 +422,7 @@ docs/encantis.md f2c737d0c074911a
 docs/encantis.md f328ce1c5d7459b5
 docs/encantis.md f3cec6ae62fc8d0f
 docs/encantis.md f3da71f79b9e19a4
+docs/encantis.md f3e42c72e3fef0d5
 docs/encantis.md f40c137c5587d010
 docs/encantis.md f43ae77392af543f
 docs/encantis.md f46880f1d7ea7a4d
@@ -429,6 +432,7 @@ docs/encantis.md f7f4c52af39c0e07
 docs/encantis.md f8e8dc8509d55775
 docs/encantis.md fa5bcb4b06b7b7f0
 docs/encantis.md fa9f2aa746b8d3c1
+docs/encantis.md fb19af6013b1db61
 docs/encantis.md fb502ca15bc006ce
 docs/encantis.md fb59a01d84c147f7
 docs/encantis.md fbbc0bc6e650fb89
@@ -466,6 +470,7 @@ learn/structs.md 2649d50aeb56bcc7
 learn/structs.md 2cf463cad2904b4a
 learn/structs.md 6015a7d9e61bcaee
 learn/structs.md 89cfc100fa3cadb9
+learn/structs.md bec33b572917ea99
 learn/structs.md becbc9a7a59119ac
 learn/testing.md 03e79e36791b51ee
 learn/testing.md 079fd59ccffc72d7
@@ -590,6 +595,7 @@ spec/checks.md 8155a93bca2563cc
 spec/checks.md 815ff141bf582c6a
 spec/checks.md 8175722139b39c36
 spec/checks.md 8178ffe423cecb1d
+spec/checks.md 81e9f55277a3713e
 spec/checks.md 82b2b94e263999e4
 spec/checks.md 833106f6c79ef5c0
 spec/checks.md 87c460d089a6c7bf
@@ -758,6 +764,7 @@ spec/memory.md 07b665017bb94491
 spec/memory.md 07b888bf07aabba3
 spec/memory.md 07bd3d37c3296e12
 spec/memory.md 07bfa121da19ce94
+spec/memory.md 07ffe71af47b7330
 spec/memory.md 0820ab46c13f50e0
 spec/memory.md 0837dbd5d56e8654
 spec/memory.md 083a066f44fc1fa9
@@ -875,6 +882,7 @@ spec/memory.md 25eca92592f69566
 spec/memory.md 2625820c45b66b47
 spec/memory.md 2651e4008d91ff42
 spec/memory.md 265e59d609cf5901
+spec/memory.md 267c47aa428d89e8
 spec/memory.md 2680908d2724a6d8
 spec/memory.md 26a09c7cc8ff68d5
 spec/memory.md 26ab0e7a6abd4b0b
@@ -916,6 +924,7 @@ spec/memory.md 2c57b52fb4d84226
 spec/memory.md 2caacfc0a523ff77
 spec/memory.md 2cbfd57a64e4062e
 spec/memory.md 2cc503d7db1c4ace
+spec/memory.md 2cd37e784e6c32e8
 spec/memory.md 2d64cbb1aaca525d
 spec/memory.md 2d799f776635d1b5
 spec/memory.md 2d9661bfa4da2ec5
@@ -1292,6 +1301,7 @@ spec/memory.md 8c129aec4e102cc1
 spec/memory.md 8c21511e86d1c2bc
 spec/memory.md 8c32376275d04f3b
 spec/memory.md 8c3c0769bfc5d3e8
+spec/memory.md 8c5e1385e94276d8
 spec/memory.md 8d5e5bc5289a3824
 spec/memory.md 8d993418480456ae
 spec/memory.md 8d99e1f0ae566d8f
@@ -1554,6 +1564,7 @@ spec/memory.md cd3dcc614e6cd63d
 spec/memory.md cd4cc3a88e72df77
 spec/memory.md cdc515bf03b0d3a6
 spec/memory.md ce5f2c773fe15094
+spec/memory.md ce6acb8e9e1b5423
 spec/memory.md cea863191736c791
 spec/memory.md ced61659d6e89d25
 spec/memory.md cedffe5e3347d90b
@@ -1564,6 +1575,7 @@ spec/memory.md cfb17cdb3047de69
 spec/memory.md cfd32d61203abdf5
 spec/memory.md cff1ee4262160196
 spec/memory.md d00685011c1db177
+spec/memory.md d0242d7bfac067e3
 spec/memory.md d039045c37206d81
 spec/memory.md d08c6e1e13a92302
 spec/memory.md d0aa0d89be3f0f99
@@ -1638,6 +1650,7 @@ spec/memory.md deb148a746bc40d8
 spec/memory.md df0bc8326f0649f6
 spec/memory.md df8da1f0d7acff0b
 spec/memory.md e00ee53fd097aef2
+spec/memory.md e037e97b616908b8
 spec/memory.md e0938e49517c5566
 spec/memory.md e0b80314414f6a0f
 spec/memory.md e1449e0c6dda6ed6
@@ -1691,6 +1704,7 @@ spec/memory.md ebdfcf8225b420b1
 spec/memory.md ebe2667c41d546a0
 spec/memory.md ebe7b9b8fc52fc46
 spec/memory.md ed2123f8d5e76902
+spec/memory.md ed3b4d034f08b8da
 spec/memory.md ed503c08b27eb9c3
 spec/memory.md ed56a341ef52a0f2
 spec/memory.md ed900384a0b11c90
@@ -1717,6 +1731,7 @@ spec/memory.md f23e0e6f88b1d3cf
 spec/memory.md f2656d6b9afff9c6
 spec/memory.md f2681a329c4d1b87
 spec/memory.md f26e79f140062536
+spec/memory.md f285fa2f806db7d5
 spec/memory.md f294c5dc591d299d
 spec/memory.md f2afea36be11e1e9
 spec/memory.md f2c901c64f3c67c1
