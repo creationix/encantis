@@ -36,6 +36,27 @@ const lineCol = (text: string, offset: number) => {
   return { line, col: offset - (before.lastIndexOf('\n') + 1) + 1 }
 }
 
+// The module of a case, of one file or of several, from the text the
+// compiler wrote of it, and with --release what the optimizer makes of its
+// bytes, which are all that it is given of a program.
+const writeModule = async (c: Case, wat: string, out: Record<string, unknown>) => {
+  out.wat = wat
+  const wasm = await wasmOfWat(wat, c.id)
+  out.wasm = Buffer.from(wasm).toString('hex')
+  if (!release) return
+  const sizes: Record<string, number[]> = { wasm: [gzipSize(wasm), brotliSize(wasm)] }
+  out.sizes = sizes
+  for (const [key, mode] of [['optimized', 'optimize'], ['release', 'release']] as const) {
+    try {
+      const made = await optimizeWasm(wasm, mode)
+      out[key] = Buffer.from(made).toString('hex')
+      sizes[key] = [gzipSize(made), brotliSize(made)]
+    } catch (e) {
+      out[key] = { failed: String((e as Error).message).split('\n')[0] }
+    }
+  }
+}
+
 // What the compiler makes of a case whose source imports other files, as the
 // command does of a program: its errors, each with its file, and its module.
 const root = new URL('../..', import.meta.url).pathname
@@ -61,9 +82,7 @@ const ofFiles = async (c: Case, out: Record<string, unknown>) => {
   try {
     const { modules } = await loaded(false)
     const plain = typecheckProgram(modules, c.path, { includeTests: false })
-    const wat = programToWat(modules, plain.results, c.path, { checkHost: c.checkHost })
-    out.wat = wat
-    out.wasm = Buffer.from(await wasmOfWat(wat, c.id)).toString('hex')
+    await writeModule(c, programToWat(modules, plain.results, c.path, { checkHost: c.checkHost }), out)
   } catch (e) {
     out.build = String((e as Error).message).split('\n')[0]
   }
@@ -82,22 +101,7 @@ for (const row of input.split('\n').filter(Boolean)) {
       out.errors = check.errors.map((e: { message: string; offset: number }) => ({ message: e.message, ...lineCol(c.content, e.offset) }))
       if (check.errors.length === 0) {
         try {
-          const wat = watOfSource(c.content, { checkHost: c.checkHost })
-          out.wat = wat
-          const wasm = await wasmOfWat(wat, c.id)
-          out.wasm = Buffer.from(wasm).toString('hex')
-          if (release) {
-            out.sizes = { wasm: [gzipSize(wasm), brotliSize(wasm)] }
-            for (const [key, mode] of [['optimized', 'optimize'], ['release', 'release']] as const) {
-              try {
-                const made = await optimizeWasm(wasm, mode)
-                out[key] = Buffer.from(made).toString('hex')
-                ;(out.sizes as Record<string, number[]>)[key] = [gzipSize(made), brotliSize(made)]
-              } catch (e) {
-                out[key] = { failed: String((e as Error).message).split('\n')[0] }
-              }
-            }
-          }
+          await writeModule(c, watOfSource(c.content, { checkHost: c.checkHost }), out)
           const tests = await runTestsOfSource(c.content, {}, { checkHost: c.checkHost })
           out.ran = tests.ran
           out.failed = tests.failed
