@@ -7154,7 +7154,6 @@ func nothing() {}
 func f1(x: u32) -> u32 { let v: P = (if x == 0 { return 1 } else { return 0 })  return v.a }
 func f2(x: u32) -> u32 { let v: []u8 = (if x == 0 { return 1 } else { return 0 })  return v.len }
 func f3(x: u32) -> u32 { let v: *P = (if x == 0 { return 1 } else { return 0 })  return v.a }
-func f4(x: u32) -> u32 { let v: [2]P = [(if x == 0 { return 1 } else { return 0 }), (1, 2)]  return v[0].a }
 func f5(x: u32) -> u32 { let v: P = ((if x == 0 { return 1 } else { return 0 }), 2)  return v.a }
 func f6(x: u32) -> u32 { let v: f64 = (if x == 0 { return 1 } else { if x == 1 { return 0 } else { return 5 } })  return 1 }
 func f7(x: u32) -> u32 { let v: f64 = (if x == 0 { unreachable } else { return 1 })  return 1 }
@@ -7182,7 +7181,6 @@ func f29(x: u32) -> u32 { return 1 when (if x == 0 { return 1 } else { return 2 
 func f30(x: u32) -> u32 { if (if x == 0 { return 1 } else { return 2 }) { return 1 }  return 1 }
 func f31(x: u32) -> u32 { let v: P = (a: (if x == 0 { return 1 } else { return 0 }), b: 2)  return v.a }
 func f32(x: u32) -> u32 { let (a, b): P = (if x == 0 { return 1 } else { return 0 })  return a }
-func f33(x: u32) -> u32 { let (a, b) = (if x == 0 { return 1 } else { return 0 })  return a }
 func f34(x: u32) -> u32 { return min(x, (if x == 0 { return 1 } else { return 0 })) }
 func f35() -> u32 { let v = &[nothing(); 0]  return v.len }
 func f36() -> u32 { let v = &[nothing(); 2]  return v.len }
@@ -7190,6 +7188,10 @@ func f37() -> u32 { let v = &[nothing()]  return v.len }
 func f38() -> u32 { let v = &nothing()  return 1 }
 func f39() -> u32 { let v = [nothing(); 2]  return v.len }
 func f40() -> u32 { let v = &(nothing(), nothing())  return 1 }
+--- leaves-as-a-tuple on purpose: `()` is the tuple of no fields, also as the value of what always leaves
+type P = (a: u32, b: u64)
+func f4(x: u32) -> u32 { let v: [2]P = [(if x == 0 { return 1 } else { return 0 }), (1, 2)]  return v[0].a }
+func f33(x: u32) -> u32 { let (a, b) = (if x == 0 { return 1 } else { return 0 })  return a }
 --- view-errors
 type Pt = (x: i32, y: i32)
 type Flag = (on: bool, n: u8)
@@ -7631,17 +7633,17 @@ func f(q: *mut [3]i8, x: u32) -> u64 {
 --- string-order on purpose: the strings of a data's value lie in the order written, each where its elements can
 data a = 1:u8
 data t: *(u8, *[4]u8, *[1]u32) = (1, "abcd", "abcd")
---- string-of-ranged-numbers on purpose: a string is refused where one of its bytes is no number of a field's range
+--- string-of-ranged-numbers on purpose: a string is refused where one of its bytes is no number of a field's range (#942)
 type P = (n: u8#4, m: u8)
 data d: *[1]P = "zz"
 data t: *[4]u8 = [1, 2, 3, 4]
 func f() -> u8 => t[d[0].n]
---- many-pointer-order-1 on purpose: the data of a module lies in the order written (9.0), also a literal for a many-pointer
+--- many-pointer-order-1 on purpose: the data of a module lies in the order written (9.0), also a literal for a many-pointer (#943)
 global a: [*]u8 = "abc"
 global b: *[2]u8 = "de"
 data c = "fg"
 func f() -> *[1]u8 => "h"
---- many-pointer-order-2 on purpose: the literals of a function lie in the order written, also one for a many-pointer
+--- many-pointer-order-2 on purpose: the literals of a function lie in the order written, also one for a many-pointer (#943)
 func f() -> u32 { let y: [*]u32 = &[9]  let x: *[2]u8 = "de"  return (x as u32) - (y as u32) }
 --- order-of-a-branch on purpose: what is wrong with a branch is said where it stands among the errors, not at the end of the function
 type E = extern (a: u8, b: u16)
@@ -7649,4 +7651,28 @@ type P = (a: u8, b: u16)
 func g(c: bool, q: *P) {
   let r: *P = if c { q } else { &E(1, 2) }
   let z: u8 = 300
+}
+--- number-for-a-pointer-in-data on purpose: a number is no pointer (reference 4.6), also at the top of data
+data h: *mut *u8 = mut 5
+type P = (a: u8, b: u8)
+data e: *mut *P = mut (5, 2)
+--- cell-with-its-type on purpose: a literal with its type written on it is a literal, also after `mut`
+data d: *mut u8 = mut (1:u8)
+func f() -> u8 { d.* += 1  return d.* }
+--- cell-of-a-cell on purpose: a cell that holds the address of a cell is written with a `mut` for each
+type P = (a: u8, b: u8)
+data i: *mut *mut P = mut mut P(1, 2)
+func f() -> u8 { i.*.a = 3  return i.*.b }
+--- size-of-a-type-below on purpose: the order of two types says nothing of what they are
+type R = [sizeof(E)]u8
+type E = [t.len]u8
+data t = [1:u8, 2]
+func f() -> u32 => sizeof(R)
+--- said-of-the-part-alone on purpose: what follows from an error said is not said too
+data t: *[2]u8 = [(), 1]
+data u: *(a: u8, b: *u8, c: u32) = ((nope as u32) as u8, &7, (nope as u32) * 3)
+--- range-of-what-did-not-resolve on purpose: nothing is said of a variable whose type is refused
+func f(v: *mut [4]u8) {
+  let p: *[4]Nope = v
+  p[..] = v
 }

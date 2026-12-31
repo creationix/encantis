@@ -24,6 +24,7 @@ use super::expr::{edit_distance, Taken};
 use super::hir::{Block, Conversion, DataId, Expr, ExprKind, Place, Stmt, Taker, Target, Ty};
 use super::memory::Open;
 use super::types::{Field, Fields, TyId, TyKind, MAX_PARTS};
+use super::worked::Worked;
 use super::writes::Again;
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId, PatternElem, PatternKind, TypeKind};
@@ -347,8 +348,7 @@ impl<'a> Checker<'a> {
     /// `[N]T`: the length is a constant.
     pub fn array_type(&mut self, len: &ast::ArrayLen, of: ast::TypeId, span: Span) -> TyId {
         let ast::ArrayLen::Expr(len) = len else {
-            self.unsupported(span, "an array that a zero ends");
-            return TyId::ERROR;
+            return self.terminated_type(of, span);
         };
         let elem = self.resolve_type(of);
         let written = *len;
@@ -591,6 +591,9 @@ impl<'a> Checker<'a> {
         // there; in a `data`, a part written `mut` is a cell. It may
         // compute parts of its own, as the literal around it does.)
         if self.types().is_pointer(layout) {
+            if let Some(cell) = self.cell_outside(id, Some((layout, ""))) {
+                return cell;
+            }
             let around = self.laid_in.take();
             let laid = self.literal_to(id, layout, "");
             self.laid_in = around;
@@ -1586,16 +1589,6 @@ impl<'a> Checker<'a> {
                 out.push(super::hir::Init::Address(id, more));
                 true
             }
-            // (and so is one made a number of 64 bits)
-            ExprKind::Convert(_, inner)
-                if matches!(e.ty, Ty::Is(ty) if self.types().int(ty).is_some_and(|(bits, _)| bits == 64))
-                    && self.static_address(inner).is_some() =>
-            {
-                let Some((id, more)) = self.static_address(inner) else { return false };
-                let signed = matches!(inner.ty, Ty::Is(ty) if self.types().int(ty).is_some_and(|(_, signed)| signed));
-                out.push(super::hir::Init::Wide(id, more, signed));
-                true
-            }
             // (and so is a range of data)
             ExprKind::Range { .. } | ExprKind::View { .. } => match self.static_slice(e) {
                 Some(((id, more), len)) => {
@@ -1605,9 +1598,13 @@ impl<'a> Checker<'a> {
                 }
                 None => false,
             },
-            _ => match self.constant_value(e) {
-                Some(c) => {
+            _ => match self.worked(e) {
+                Some(Worked::Number(c)) => {
                     out.push(super::hir::Init::Const(c));
+                    true
+                }
+                Some(worked) => {
+                    out.push(super::hir::Init::Worked(worked));
                     true
                 }
                 None => false,

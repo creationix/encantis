@@ -20,7 +20,6 @@ pub enum TyKind {
     /// mistake is one error, and it is never shown.
     Error,
     /// `()`: no value
-    Unit,
     Bool,
     /// `bound` is the N of `u32#N`: the values are 0 to N - 1.
     Int {
@@ -263,7 +262,7 @@ impl Default for Types {
         // In the order of the constants above
         for kind in [
             TyKind::Error,
-            TyKind::Unit,
+            TyKind::Tuple(Fields::packed(Vec::new())),
             TyKind::Bool,
             int(8, true),
             int(16, true),
@@ -331,7 +330,7 @@ impl Types {
             address: false,
         };
         match kind {
-            TyKind::Error | TyKind::Unit => scalar(0, 0),
+            TyKind::Error => scalar(0, 0),
             TyKind::Bool => scalar(1, 1),
             TyKind::Int { bits, signed, bound: Some(_) } => {
                 let unranged = self.intern(TyKind::Int { bits: *bits, signed: *signed, bound: None });
@@ -904,7 +903,7 @@ impl Types {
                     out.push((at, TyId::U32));
                     out.push((at + 4, TyId::U32));
                 }
-                TyKind::Error | TyKind::Unit => {}
+                TyKind::Error => {}
                 _ => out.push((at, ty)),
             }
         }
@@ -915,7 +914,7 @@ impl Types {
         matches!(self.kind(ty), TyKind::Bool)
     }
     pub fn is_unit(&self, ty: TyId) -> bool {
-        matches!(self.kind(ty), TyKind::Unit)
+        matches!(self.kind(ty), TyKind::Tuple(fields) if fields.is_empty())
     }
 
     pub fn tuple(&mut self, fields: Fields) -> TyId {
@@ -958,7 +957,7 @@ impl Types {
             TyKind::Bool | TyKind::Int { .. } | TyKind::F32 | TyKind::F64 => self.size(ty) <= 8,
             TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } | TyKind::Slice { .. } => true,
             // (one that names itself is behind an address)
-            TyKind::Error | TyKind::Unit | TyKind::Named { .. } | TyKind::Lit(_) | TyKind::Rec(_) => false,
+            TyKind::Error | TyKind::Named { .. } | TyKind::Lit(_) | TyKind::Rec(_) => false,
         }
     }
 
@@ -1228,7 +1227,6 @@ impl Types {
             };
             match self.written(ty) {
                 TyKind::Error => out.push('?'),
-                TyKind::Unit => out.push_str("()"),
                 TyKind::Bool => out.push_str("bool"),
                 TyKind::F32 => out.push_str("f32"),
                 TyKind::F64 => out.push_str("f64"),

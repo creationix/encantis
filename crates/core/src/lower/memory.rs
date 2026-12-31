@@ -860,7 +860,7 @@ impl FuncLower<'_> {
     /// terminated array's tests each element before its pass. With an
     /// index, the loop is the count loop over it, and no pointer is stepped.
     pub(super) fn each_loop(&mut self, stmt: &Stmt, out: &mut Vec<Instr>) {
-        let Stmt::Each { var, index, of, elem, address, body, breaks, at: named, body_at: at } = stmt else { return };
+        let Stmt::Each { var, index, of, of_continues, elem, address, body, breaks, at: named, body_at: at, .. } = stmt else { return };
         let (var, index, elem, address, breaks, named, at) = (*var, *index, *elem, *address, *breaks, *named, *at);
         let types = &self.program.types;
         let stride = types.size(elem) as u32;
@@ -874,13 +874,12 @@ impl FuncLower<'_> {
         // The body is written before what is looped over
         self.frames.push(Frame { break_label: "break".into(), continue_label: Some("continue".into()), blocks: self.deferred.len() });
         let pass = self.block(body);
-        self.frames.pop();
         // A range that has a start, and whose end is no count from it, is
         // walked by the index of its elements in what it is a range of,
         // from the start until the end
         let mut walked = None;
         let iter = match &written(of).kind {
-            ExprKind::Range { of: ranged, start: Some(start), end, len, size } => {
+            ExprKind::Range { of: ranged, start: Some(start), end, len, size } if !of_continues => {
                 // (what the body changes of it is held below)
                 let parts = self.range_parts(written(of), ranged, (Some(start), end.as_deref()), *len, Until::Held);
                 if parts.walked() && stride > 0 {
@@ -898,8 +897,14 @@ impl FuncLower<'_> {
                 walked = self.walked.get(local).cloned();
                 Vec::new()
             }
+            // (a continue in it computes it again)
+            _ if *of_continues => {
+                let result = self.types_of(of.ty());
+                vec![Instr::Loop { label: "continue".into(), result, body: self.values(of) }]
+            }
             _ => self.values(of),
         };
+        self.frames.pop();
         let (ptr_name, end_name) =
             (format!("__for_ptr_{named}"), if slice { format!("__for_left_{named}") } else { format!("__for_end_{named}") });
         let bind = |lower: &mut Self, element: Vec<Instr>, out: &mut Vec<Instr>| {

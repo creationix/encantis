@@ -9,6 +9,7 @@ use num_bigint::BigInt;
 use super::consts::{Const, LitSet};
 pub use super::flow::When;
 use super::types::{TyId, Types};
+use super::worked::Worked;
 use crate::span::Span;
 use crate::syntax::ast::BinOp;
 
@@ -112,6 +113,9 @@ pub enum Lay {
     /// is written, and bytes on from it: a cell that is written through
     /// its address, in a repeat, is one of its own for each copy
     Copy(DataId, u32),
+    /// What is worked out from the address of data, and how many bytes it
+    /// takes
+    Worked(Box<Worked>, u64),
 }
 
 impl Lay {
@@ -122,6 +126,11 @@ impl Lay {
             Lay::Seq(parts) => parts.iter().any(|part| part.names(id)),
             Lay::Repeat(of, _) => of.names(id),
             Lay::Address(named, _) | Lay::Copy(named, _) => *named == id,
+            Lay::Worked(of, _) => {
+                let mut named = Vec::new();
+                of.named(&mut named);
+                named.contains(&id)
+            }
         }
     }
 
@@ -132,6 +141,7 @@ impl Lay {
             Lay::Seq(parts) => parts.iter().fold(0u64, |sum, part| sum.saturating_add(part.size())),
             Lay::Repeat(of, n) => of.size().saturating_mul(*n),
             Lay::Address(..) | Lay::Copy(..) => 4,
+            Lay::Worked(_, size) => *size,
         }
     }
 
@@ -157,6 +167,8 @@ impl Lay {
             },
             // (an address is never 0)
             Lay::Address(..) | Lay::Copy(..) => 4,
+            // (nor is what comes of one known to be)
+            Lay::Worked(_, size) => *size,
         }
     }
 
@@ -166,6 +178,7 @@ impl Lay {
     pub fn named(&self, out: &mut Vec<DataId>) {
         match self {
             Lay::Address(id, _) => out.push(*id),
+            Lay::Worked(of, _) => of.named(out),
             Lay::Seq(parts) => parts.iter().for_each(|part| part.named(out)),
             Lay::Repeat(of, n) if *n > 0 => of.named(out),
             _ => {}
@@ -200,9 +213,8 @@ pub enum Init {
     Const(Const),
     /// The address of data, and bytes on from it
     Address(DataId, u32),
-    /// The same as a number of 64 bits: extended with its sign where the
-    /// 32 bits are a signed number
-    Wide(DataId, u32, bool),
+    /// What is worked out from one
+    Worked(Worked),
 }
 
 #[derive(Debug)]
@@ -317,10 +329,6 @@ pub struct Expr {
 }
 
 impl Expr {
-    /// Whether this is a literal laid out in a cell of its own, with
-    /// parts stored when it is evaluated: its address, or the slice of
-    /// it. Among the stores of a cell it is in, it is evaluated for
-    /// those stores alone: its address is in the cell already.
     /// Whether it is a slice made of its two parts, an address and a
     /// length.
     pub fn is_slice_pair(&self, types: &Types) -> bool {
@@ -328,6 +336,10 @@ impl Expr {
             && matches!(self.ty, Ty::Is(ty) if matches!(types.kind(ty), super::types::TyKind::Slice { .. }))
     }
 
+    /// Whether this is a literal laid out in a cell of its own, with
+    /// parts stored when it is evaluated: its address, or the slice of
+    /// it. Among the stores of a cell it is in, it is evaluated for
+    /// those stores alone: its address is in the cell already.
     pub fn is_inner_cell(&self) -> bool {
         match &self.kind {
             ExprKind::Cell { stores, .. } => !stores.is_empty(),
@@ -337,6 +349,29 @@ impl Expr {
                     && parts[1].constant().is_some()
             }
             _ => false,
+        }
+    }
+
+    /// Of a value laid out in memory: its parts that are computed where the
+    /// program runs, those of what it lays out apart among them. What is
+    /// written after `&` is one part, whatever is computed in it.
+    pub fn computed<'e>(&'e self, source: &str, out: &mut Vec<&'e Expr>) {
+        match &self.kind {
+            ExprKind::Const(_) | ExprKind::Data(_) => {}
+            ExprKind::Cell { stores, .. } => {
+                let first = out.len();
+                stores.iter().for_each(|(_, part)| part.computed(source, out));
+                if out.len() > first && self.span.text(source).starts_with('&') {
+                    out.truncate(first);
+                    out.push(self);
+                }
+            }
+            ExprKind::Tuple { parts, .. } => parts.iter().for_each(|part| part.computed(source, out)),
+            ExprKind::Repeat(of, _) => of.computed(source, out),
+            ExprKind::Convert(_, of) if matches!(of.kind, ExprKind::Cell { .. } | ExprKind::Tuple { .. } | ExprKind::Repeat(..)) => {
+                of.computed(source, out)
+            }
+            _ => out.push(self),
         }
     }
 
@@ -1050,11 +1085,14 @@ pub enum Stmt {
     /// `for x in xs`, `for i, x in xs`, `for &x in xs`: a pass for each
     /// element of a sequence in memory, first to last. `of` is a slice,
     /// the address of an array, or a terminated array; `var` takes the
-    /// element, or its `address`, and is none for `_`.
+    /// element, or its `address`, and is none for `_`. `of` may leave the
+    /// loop, or go back to where it starts, as a count may.
     Each {
         var: Option<LocalId>,
         index: Option<LocalId>,
         of: Expr,
+        of_breaks: bool,
+        of_continues: bool,
         elem: TyId,
         address: bool,
         body: Vec<Stmt>,

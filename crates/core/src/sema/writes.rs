@@ -871,7 +871,8 @@ impl<'c, 'a> Scan<'c, 'a> {
                 self.named(&name.text, after);
                 after
             }
-            ExprKind::Unary { op: UnOp::Ref, operand } => {
+            // (in a `data`, `mut` lays a literal out as `&` does)
+            ExprKind::Unary { op: UnOp::Ref | UnOp::Mut, operand } => {
                 let start = self.expr(*operand, after);
                 // (from its start on: `reference`)
                 if self.checker.stored_when_run(*operand) {

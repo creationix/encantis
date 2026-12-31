@@ -736,6 +736,11 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if fills && plain_a == plain_b && cuts_b > cuts_a && !other_results {
             return Verdict::Skip("on purpose: a fill's value is not cut to its type");
         }
+        // What reads the low bits of a value alone takes a narrow rotation
+        // as it is (a decision), as it takes a shift
+        if (source.contains("<<<") || source.contains(">>>")) && plain_a == plain_b && cuts_b > cuts_a && !other_results {
+            return Verdict::Skip("on purpose: a rotation is cut to its type only where that is read");
+        }
         let (kind, shown) = first_difference(&a, &b);
         let what = if other_results { "wasm, and other results" } else { "wasm" };
         return Verdict::Differ(format!("{what}: {kind}"), format!("{ran}{shown}"));

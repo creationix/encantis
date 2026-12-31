@@ -220,7 +220,6 @@ fn made_for(types: &Types, ty: TyId) -> Option<Vec<Made>> {
         TyKind::Slice { .. } => made.extend([Made::Address, Made::Length]),
         TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } => made.push(Made::Address),
         TyKind::F32 | TyKind::F64 => made.push(Made::Float),
-        TyKind::Unit => {}
         TyKind::Bool | TyKind::Int { .. } => {
             let (least, most) = claims::range(types, ty)?;
             // (a type of no value has none to give)

@@ -17,8 +17,9 @@ spec/memory.md 8934c1c386571e77	the reference (9.0): every array that a zero end
 spec/memory.md 349764b756fa29b6	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)
 spec/memory.md 0242c85e236e7b23	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)
 spec/memory.md b0af4a002b06e592	a decision (docs/design/rust-compiler.md): what an array repeats no times is not laid out, as nothing holds its address
-spec/memory.md 07ffe71af47b7330	the reference (9.0): the data and the globals of a module lie in the order they are written, also a literal for a many-pointer, which the TypeScript compiler lays out after all the others
+spec/memory.md 07ffe71af47b7330	the reference (9.0): the data and the globals of a module lie in the order they are written, also a literal for a many-pointer, which the TypeScript compiler lays out after all the others (#943)
 spec/scalars.md e3c48d610ee4bcd2	the reference (4.1): a NaN that the compiler computes is the canonical one, whatever its operands hold (#938)
 spec/scalars.md fa1edccdeccc46cf	the reference (4.1): a NaN that the compiler computes is the canonical one, whatever its operands hold (#938)
 spec/scalars.md 312ec1f6c26b7710	the reference (4.1): a NaN that the compiler computes is the canonical one, whatever its operands hold (#938)
 spec/scalars.md ac3a099518fdbbf8	the reference (4.1): a NaN that the compiler computes is the canonical one, whatever its operands hold (#938)
+spec/scalars.md 986e3efac651eff5	a decision (docs/design/rust-compiler.md): a rotation of a narrow integer is cut to its width only where the high bits are read

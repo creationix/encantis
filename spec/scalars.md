@@ -8466,4 +8466,63 @@ export func sum() -> f32 => (true to f32) + 1.0
 export func size() -> f64 => abs(false to f64)
 ```
 
+## A narrow value rotated
+
+A `u8`, `i8`, `u16` or `i16` is rotated in its own width: its bits stand side by side through the register, which is rotated as a word (4.5). What it is cut off to is done where its high bits are read.
+
+```ents
+func left(b: u8, n: u32) -> u8 => b <<< n
+func right(b: u8, n: u32) -> u8 => b >>> n
+func signed(b: i8, n: u32) -> i8 => b >>> n
+func wide(b: u16, n: u8) -> u32 => b >>> n
+func sum(b: i16, n: u8) -> i16 => (b + 1) >>> n
+func long(b: i16, n: u64) -> i16 => b <<< n
+func above(b: u8, n: u8) -> bool => b >>> n > 5
+func some(b: u8#16) -> u8 => b <<< 4
+func twice(b: u8, n: u32) -> u8 => b >>> n >>> n
+func grown(b: u8, n: u32) -> u64 => (b >>> n) to u64
+test "in the width of the type" {
+  assert left(0x81, 1) == 3 && left(0x81, 9) == 3 && left(0x12, 4) == 0x21
+  assert right(1, 1) == 0x80 && right(0x81, 8) == 0x81
+  assert signed(1, 1) == -128 && signed(-128, 7) == 1 && signed(-2, 1) == 127
+  assert wide(0x1234, 4) == 0x4123 && wide(1, 17) == 0x8000
+  assert sum(0, 1) == -32768 && sum(-1, 5) == 0
+  assert long(0x4001, 1) == -32766 && long(3, 65) == 6
+  assert !above(5, 0) && above(1, 1) && !above(0x20, 5)
+  assert some(15) == 0xf0 && twice(0x12, 2) == 0x21 && grown(1, 1) == 128
+}
+```
+
+A constant is rotated so too, and an assignment rotates a place.
+
+```ents
+data t = [10:u8, 20, 30, 40]
+func pick(b: u8, n: u32) -> u8 => t[(b >>> n) & 3]
+func kept(b: u8, n: u32) -> u8 { b >>>= n  b <<<= 1  return b }
+func at(p: *mut u8, n: u32) { p.* = p.* >>> n }
+data cell = mut 0x81:u8
+func one() -> u8 => 1:u8 <<< 7
+func low() -> i8 => -127:i8 <<< 1:u32
+test "constants and places" {
+  assert pick(0x20, 5) == 20 && kept(1, 1) == 1
+  at(cell, 4)
+  assert cell.* == 0x18
+  assert one() == 128 && low() == 3
+}
+```
+
+```ents
+func a(b: bool) -> bool => b <<< 1
+func b(b: u8, n: f32) -> u8 => b <<< n
+func c(b: u8) -> u8 => b <<< -1
+func d(b: u8) -> u8 => b <<< 8
+```
+
+```errors
+'<<<' cannot be applied to bool: cast it to an integer first
+'<<<' needs integer operands, not f32
+shift count -1 is negative
+shift count 8 is not below the width of u8, 8 bits
+```
+
 <!-- spec:end -->

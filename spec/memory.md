@@ -10273,4 +10273,407 @@ cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes 
 byte 1 value 0x9 exceeds u8#4 range
 ```
 
+## Data in a test
+
+A test declares `data` of its own, seen from there to the end of the test, before the module's of the name (12.4). It is in a test build alone.
+
+```ents
+data word = "module"
+test "its own" {
+  data word = "test"
+  data cell: *mut [2]u16 = mut [1, 2]
+  test "here" {
+    cell[1] += 5
+    let x: [word.len]u8 = [7; 4]
+    assert word[0] == 't' && cell[1] == 7 && x[3] == 7
+  }
+  test "inside it" {
+    assert word[1] == 'e'
+    data word = [3:u32, 4]
+    assert word[1] == 4 && word.len == 2
+  }
+}
+test "the module's again" { assert word.len == 6 }
+```
+
+## Data that is measured above it
+
+A type sees the data of the module wherever it is declared: its length is known before its turn (3).
+
+```ents
+type Row = [table.len]u8
+type Part = [half]u16
+func first(x: [name.len]u8) -> u8 => x[0]
+func size() -> u32 => sizeof(Row) + sizeof(Part)
+global zeros: [name.len]u8 = [0; 3]
+data table = [10:u8, 20, 30, 40]
+def half = table[..2].len
+data name: []u8 = "abc"
+data rows: *[2]Row = [[1, 2, 3, 4], [5, 6, 7, 8]]
+test "it has its length" {
+  assert size() == 8 && first([9, 8, 7]) == 9 && rows[1][2] == 7 && zeros[0] == 0
+}
+```
+
+What is wrong with it is said once, where it stands.
+
+```ents
+type A = [a.len]u8
+type B = [a.len]u16
+data a = [1:u8, nope]
+func f(x: [b.len]u8) -> u8 => x[0]
+data b: *[2]u8 = [1, 2, 3]
+type C = [c]u8
+type D = [d[0]]u8
+data c = "ab"
+data d = "ab"
+```
+
+```errors
+array length must be a compile-time constant
+array length must be a compile-time constant
+unknown identifier 'nope'
+cannot assign 3 elements to *[2]u8
+```
+
+The value of a def, of a global and of other data sees only the data above it.
+
+```ents
+def width = table.len
+global size: u32 = table.len
+data first = [table.len:u8, 2]
+data table = "abc"
+```
+
+```errors
+unknown identifier 'table'
+unknown identifier 'table'
+unknown identifier 'table'
+```
+
+A type whose length asks for data of that type has none.
+
+```ents
+type R = [table.len]u8
+data table: *R = [1; 3]
+```
+
+```errors
+array length must be a compile-time constant
+```
+
+## Each part of a data that is computed is told
+
+```ents
+global g: i32 = 3
+func h() -> i32 => 4
+type P = (x: i32, y: i32)
+data a = [g, h(), 1]
+data b: *P = (g + 1, 2)
+data c: *[2]P = [(1, h()), P(g, 2)]
+data d: *mut [2]i32 = mut [1, g]
+data e = [g; 3]
+data f: [][]i32 = [[1, 2], [3, g]]
+```
+
+```errors
+data 'a' is laid out at compile time: its values must be constants
+data 'a' is laid out at compile time: its values must be constants
+data 'b' is laid out at compile time: its values must be constants
+data 'c' is laid out at compile time: its values must be constants
+data 'c' is laid out at compile time: its values must be constants
+data 'd' is laid out at compile time: its values must be constants
+data 'e' is laid out at compile time: its values must be constants
+an element of [][]i32 is laid out at compile time: its values must be constants
+```
+
+What is worked out from the address of data above it is a constant.
+
+```ents
+data t = [1:u8, 2, 3]
+data parts: []*u8 = [&t[1], t[2..].ptr, t.ptr as *u8]
+test "addresses" { assert parts[0].* == 2 && parts[1].* == 3 && parts[2].* == 1 }
+```
+
+## What is worked out from an address, with the operators a def takes
+
+An address of data is a number that the compiler knows, and so is what is worked out from it with no load (3.3).
+
+```ents
+data t = [1:u32, 2, 3]
+global doubled: u32 = (t as u32) * 2
+global page: u32 = (t as u32) >> 2
+global before: i32 = -(t as i32)
+global mixed: u32 = (~(t as u32) & 0xff | 1) ^ 5
+global parts: u32 = (t as u32) / 3 + (t as u32) % 3
+global least: u32 = min(t as u32, 5)
+global low: u8 = ((t as u32) as u8) * 200
+global long: u64 = ((t as u32) as u64) * 0x100000000
+global real: f32 = (t as u32) to f32
+global both: (u32, [2]u32) = ((t as u32) - 1, [(t as u32) + 1; 2])
+global place: *u32 = (((t as u32) + 8) & ~3:u32) as *u32
+def three = 3
+data held = [(t as u32) * three, ("abc" as u32) - (t as u32)]
+data few: *(a: u8, b: *u8, c: u32) = ((t as u32) as u8, &7, (t as u32) << 3)
+data same = [(t as u32) ^ 1; 3]
+func at() -> u32 => t as u32
+test "as it is where it runs" {
+  let a = at()
+  assert doubled == a * 2 && page == a >> 2 && before == -(a as i32)
+  assert mixed == (~a & 0xff | 1) ^ 5 && parts == a / 3 + a % 3 && least == min(a, 5)
+  assert low == (a as u8) * 200 && long == (a as u64) << 32 && real == a to f32
+  assert both.0 == a - 1 && both.1[1] == a + 1 && place.* == 3
+  assert held[0] == a * 3 && held[1] == ("abc" as u32) - a
+  assert few.a == a as u8 && few.b.* == 7 && few.c == a << 3 && same[2] == a ^ 1
+}
+```
+
+An operation that could have no result, a comparison and a rotation are no constants.
+
+```ents
+data t = [1:u32, 2, 3]
+global a: u32 = 5 / (t as u32)
+global b: i32 = (t as i32) / -1
+global c: u32 = (1:u32) << (t as u32)
+global d: bool = (t as u32) > 5
+global e: u32 = (t as u32) <<< 3
+global f: u32 = (((t as u32) to f64) / 3.0) to u32
+data g = [5 / (t as u32), 1]
+```
+
+```errors
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+data 'g' is laid out at compile time: its values must be constants
+```
+
+## An array that a zero ends is behind a pointer
+
+```ents
+type T = [!]u8
+func f(x: [!]u8) -> u32 => 1
+func g(x: [][!]u8) -> u32 => 1
+func h(p: *[!]u16) { let y: [!]u16 = p }
+```
+
+```errors
+[!]u8 is a terminated array, held as its pointer: write *[!]u8
+[!]u8 is a terminated array, held as its pointer: write *[!]u8
+[!]u8 is a terminated array, held as its pointer: write *[!]u8
+[!]u16 is a terminated array, held as its pointer: write *[!]u16
+```
+
+## A writable cell stands in `data` alone
+
+A `mut` literal is a writable cell, which only `data` declares (9.0). Anywhere else the error shows the declaration, with the type where the literal alone would have another.
+
+```ents
+type P = (a: u8, b: u16)
+func a() -> u32 { let p: *mut u32 = mut 0  return p.* }
+func b() -> u8 { let p = mut [1:u8, 2]  return p[0] }
+func c() -> u8 { let p = mut "ab"  p[0] = 3  return p[0] }
+func d(x: u8) { let p: *mut P = mut (1, 2)  let q: *mut P = mut (x, 2)  let r: *mut P = mut P(1, 2) }
+func e(x: u8) { let p: []mut u8 = mut [1, 3]  let q: *mut [2]u8 = mut [x, 2]  let r: [*]mut u16 = mut [1, 3] }
+func f(x: u8) -> *mut u8 { return if x > 1 { mut 1 } else { mut 2 } }
+func g(p: *mut u8, q: []mut u8) { }
+func h() { g(mut 1, mut [1, 2]) }
+func i() { let x: [2]*mut u8 = [mut 1, mut 2] }
+global j: *mut u32 = mut 5
+global k = mut [1:u8, 2]
+test "in a test too" { let q: *mut [2]u8 = mut [1, 2]  assert q[0] == 1 }
+```
+
+```errors
+`mut 0` would be a writable cell, which only `data` declares: declare `data name: *mut u32 = mut 0` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut [1:u8, 2]` would be a writable cell, which only `data` declares: declare `data name = mut [1:u8, 2]` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut "ab"` would be a writable cell, which only `data` declares: declare `data name = mut "ab"` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut (1, 2)` would be a writable cell, which only `data` declares: declare `data name: *mut P = mut (1, 2)` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut (x, 2)` would be a writable cell, which only `data` declares: declare a `data` cell, store the values into it and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut P(1, 2)` would be a writable cell, which only `data` declares: declare `data name = mut P(1, 2)` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut [1, 3]` would be a writable cell, which only `data` declares: declare `data name: []mut u8 = mut [1, 3]` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut [x, 2]` would be a writable cell, which only `data` declares: declare a `data` cell, store the values into it and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut [1, 3]` would be a writable cell, which only `data` declares: declare `data name: [*]mut u16 = mut [1, 3]` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut 1` would be a writable cell, which only `data` declares: declare `data name: *mut u8 = mut 1` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut 2` would be a writable cell, which only `data` declares: declare `data name: *mut u8 = mut 2` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut 1` would be a writable cell, which only `data` declares: declare `data name: *mut u8 = mut 1` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut [1, 2]` would be a writable cell, which only `data` declares: declare `data name: []mut u8 = mut [1, 2]` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut 1` would be a writable cell, which only `data` declares: declare `data name: *mut u8 = mut 1` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut 2` would be a writable cell, which only `data` declares: declare `data name: *mut u8 = mut 2` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut 5` would be a writable cell, which only `data` declares: declare `data name: *mut u32 = mut 5` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut [1:u8, 2]` would be a writable cell, which only `data` declares: declare `data name = mut [1:u8, 2]` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut [1, 2]` would be a writable cell, which only `data` declares: declare `data name: *mut [2]u8 = mut [1, 2]` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+```
+
+What is wrong with the literal itself is said in its place.
+
+```ents
+func a() { let p: *mut [2]u8 = mut [1, 2, 3] }
+func b() { let p: *mut [2]u8 = mut [1, 300] }
+func c() { let p: *mut u8 = mut 1.5 }
+func d() { let p: []mut u8 = mut [nope, 1] }
+```
+
+```errors
+cannot assign 3 elements to *mut [2]u8
+cannot assign int(300) to u8
+cannot assign float(1.5) to u8
+unknown identifier 'nope'
+```
+
+`mut mut` is a cell that holds the address of another.
+
+```ents
+data h: *mut *mut u8 = mut mut 5
+data i: *mut *mut [2]u8 = mut mut [1, 2]
+data other = mut 7:u8
+test "two cells" {
+  h.*.* += 1
+  assert h.*.* == 6
+  h.* = other
+  h.*.* += 1
+  assert h.*.* == 8 && other.* == 8 && i.*[1] == 2
+}
+```
+
+## A struct or an array where its address is wanted
+
+A struct written out where a pointer to one is wanted is told how to lay it out: `&` for one that is read, a cell for one that is written.
+
+```ents
+type P = (a: u8, b: u16)
+func read(p: *P) { }
+func write(p: *mut P) { }
+func a(x: u8) { read((1, 2))  read(P(1, 2))  read((a: x, b: 2)) }
+func b(x: u8) { write((1, 2))  write(P(1, 2))  write(P(x, 2)) }
+func c(x: u8) { let p: *P = P(1, 2)  let q: *mut P = P(x, 2) }
+```
+
+```errors
+argument 1: cannot assign (int(1), int(2)) to *P: write `&(1, 2)` to lay it out in memory
+argument 1: cannot assign P to *P: write `&P(1, 2)` to lay it out in memory
+argument 1: cannot assign (a: u8, b: int(2)) to *P: write `&(a: x, b: 2)` to lay it out in memory
+argument 1: cannot assign (int(1), int(2)) to *mut P: a writable cell is declared, `data name: *mut P = mut (1, 2)`, and used by its name
+argument 1: cannot assign P to *mut P: a writable cell is declared, `data name = mut P(1, 2)`, and used by its name
+argument 1: cannot assign P to *mut P: a writable cell is a `data` cell the values are stored into, used by its name
+cannot assign P to *P: write `&P(1, 2)` to lay it out in memory
+cannot assign P to *mut P: a writable cell is a `data` cell the values are stored into, used by its name
+```
+
+A receiver is held in registers unless it lies in memory.
+
+```ents
+type P = (a: u8, b: u16)
+func read(p: *P) { }
+func write(p: *mut P) { }
+func bytes(s: []u8) { }
+func byte(s: *u8) { }
+func f(x: u8) {
+  let v = P(1, 2)
+  v.read()
+  v.write()
+  (v).read()
+  x.byte()
+  v.a.byte()
+  "ab".bytes()
+  (&P(1, 2)).read()
+}
+```
+
+```errors
+read takes *P first; the receiver is a P, which is held in registers and has no address
+write takes *mut P first; the receiver is a P, which is held in registers and has no address
+read takes *P first; the receiver is a P, which is held in registers and has no address
+byte takes *u8 first; the receiver is a u8, which is held in registers and has no address
+byte takes *u8 first; the receiver is a u8, which is held in registers and has no address
+```
+
+An array literal given with no `&` is told so unless an element is of another type, which is the mistake then.
+
+```ents
+func a() { let x: []u8 = [1, 2] }
+func b(p: *u8) { let x: []*u8 = [p, p] }
+func c() { let x: []u8 = [1, true] }
+func d() { let x: []u8 = [1, 300] }
+func e(s: []u8) { }
+func f() { e([1, 2])  e([1, true]) }
+```
+
+```errors
+a literal is laid out in memory only where written so: write `&[1, 2]` for a []u8
+a literal is laid out in memory only where written so: write `&[p, p]` for a []*u8
+cannot assign bool to u8
+cannot assign int(300) to u8
+argument 1: a literal is laid out in memory only where written so: write `&[1, 2]` for a []u8
+cannot assign bool to u8
+```
+
+## The one value behind a slice
+
+`p.*` of a slice is its first element, and is no number of another type.
+
+```ents
+type P = (x: u8, y: u8)
+func a(p: []u8) -> bool => p.*
+func b(x: u32) -> u32 => x.*
+func c(x: u32) { x.* = 5 }
+func d(p: []u8) -> *u8 => &p.*
+func e(p: []P) -> u8 => p.*.x
+func f(p: []mut u8) { p.* = true }
+func g(p: *[!]u8) -> bool => p.*
+```
+
+```errors
+cannot use .* on []u8 - use [0] to access the first element
+cannot assign u8 to bool
+cannot dereference non-pointer type u32
+cannot dereference non-pointer type u32
+cannot use .* on []u8 - use [0] to access the first element
+cannot use .* on []P - use [0] to access the first element
+cannot use .* on []mut u8 - use [0] to access the first element
+cannot assign bool to u8
+cannot use .* on *[!]u8 - use [0] to access the first element
+```
+
+## A literal with its type written on it
+
+`&` lays an array out also where its type is written on the whole, and a string among bytes is its bytes also with a slice's type written on it (2.5).
+
+```ents known-bug=#939
+func pair() -> *[2]u8 => &([1, 2]:[2]u8)
+func same(p: *[2]u8) -> bool => p == &([1, 2]:[2]u8)
+test "laid out" { assert pair()[1] == 2 && same(pair()) }
+```
+
+```ents known-bug=#940
+func whole() -> []u8 => &["ab":[]u8, "q"]
+test "its bytes" {
+  let s = whole()
+  assert s.len == 3 && s[2] == 'q'
+}
+```
+
+## A string with a byte that is no number of the field
+
+A string fills the fields of a struct as it fills an array: each number has to be one of the field's type (9.0).
+
+```ents known-bug=#942
+data a: *[2](n: u8#4, m: u8) = "\x01z\x09b"
+```
+
+```errors
+byte 2 value 0x9 exceeds u8#4 range
+```
+
+```ents known-bug=#942
+data a: *[1](n: u16#4, m: u16) = "zzzz"
+```
+
+```errors
+byte 0 value 0x7a exceeds u16#4 range
+```
+
 <!-- spec:end -->
