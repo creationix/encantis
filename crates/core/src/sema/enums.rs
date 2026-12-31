@@ -541,7 +541,7 @@ impl<'a> Checker<'a> {
             self.error(at, "a variant pattern takes its parts all by position or all by name");
             return found(None);
         }
-        let count = self.types().fields(payload).map_or(0, <[Field]>::len);
+        let count = self.types().fields(payload).map_or(0, |fields| fields.len());
         let field_ty = |checker: &Self, field: usize| checker.types().fields(payload).map_or(TyId::ERROR, |fields| fields[field].ty);
         let mut fields = Vec::new();
         if by_name == 0 {

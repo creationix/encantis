@@ -576,6 +576,8 @@ struct FuncLower<'a> {
     known: Known<'a>,
     /// How many counts of loops are kept in locals so far
     counts: u32,
+    /// Where the first array literal with an element that is computed ends
+    slot_at: Option<u32>,
     /// In a body put in at a call: the block a `return` leaves
     exit: Option<Exit>,
     /// How many bodies put in are being written, one in another
@@ -715,6 +717,7 @@ impl<'a> FuncLower<'a> {
             sites,
             known,
             counts: 0,
+            slot_at: None,
             exit: None,
             depth: 0,
             own: Vec::new(),
@@ -1567,6 +1570,27 @@ impl<'a> FuncLower<'a> {
         out
     }
 
+    /// An array literal has been written out: the first with an element
+    /// that is computed says where the local stands that the lengths of
+    /// slices are held in (`store_element`).
+    fn array_written(&mut self, e: &Expr, elements: &[Expr]) {
+        if self.slot_at.is_none() && self.program.types.is_array(e.ty()) && elements.iter().any(|e| self.computed(e)) {
+            self.slot_at = Some(e.span.end);
+        }
+    }
+
+    /// Whether an element of an array is computed where the program runs.
+    /// (A row is its elements.)
+    fn computed(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Const(_) | ExprKind::Data(_) | ExprKind::Repeat(..) => false,
+            ExprKind::Tuple { parts, .. } => !self.program.types.is_array(e.ty()) && parts.iter().any(|e| self.computed(e)),
+            ExprKind::Cell { stores, .. } => !stores.is_empty(),
+            ExprKind::Convert(_, inner) => self.computed(inner),
+            _ => true,
+        }
+    }
+
     /// The instructions of an expression's value: where they are as many
     /// as its registers and each leaves one value (`split`), they are its
     /// values, one each.
@@ -1576,8 +1600,16 @@ impl<'a> FuncLower<'a> {
         // (as `expr`, this keeps nothing on the stack: an arm with work is
         // a function of its own)
         match &e.kind {
-            ExprKind::Tuple { parts, order, .. } => self.tuple_values(parts, order.as_deref()),
-            ExprKind::Repeat(element, n, _) => self.repeat_values(element, *n),
+            ExprKind::Tuple { parts, order, .. } => {
+                let values = self.tuple_values(parts, order.as_deref());
+                self.array_written(e, parts);
+                values
+            }
+            ExprKind::Repeat(element, n, _) => {
+                let values = self.repeat_values(element, *n);
+                self.array_written(e, std::slice::from_ref(element));
+                values
+            }
             ExprKind::Part { .. } => self.part_values(e),
             // (a range is its address and its count, where nothing is kept for them)
             ExprKind::Range { .. } => self.range_values(e),
@@ -2396,7 +2428,7 @@ impl<'a> FuncLower<'a> {
             ExprKind::Range { tested, .. } => (self.range(e, *tested), true),
             ExprKind::View { .. } => (self.whole(e), true),
             ExprKind::Offset { base, offset } => (self.offset(base, *offset), true),
-            ExprKind::Cell { data, stores } => (self.cell(*data, stores), true),
+            ExprKind::Cell { data, stores } => (self.cell(*data, stores, e), true),
         }
     }
 

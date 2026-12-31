@@ -455,7 +455,7 @@ impl<'a> Checker<'a> {
             _ => return None,
         };
         let whole = self.seen_type(of)?;
-        let mut fields = self.types().fields(whole)?.to_vec();
+        let mut fields = self.types().fields(whole)?.clone();
         let index = fields.iter().enumerate().position(|(i, f)| f.name.as_ref() == Some(step) || *step == i.to_string())?;
         fields[index].ty = ty;
         let whole = self.program.types.tuple(fields);
@@ -490,11 +490,6 @@ impl<'a> Checker<'a> {
             match (held(&a), held(&b)) {
                 (Some(x), Some(y)) if types.is_slice(x) != types.is_slice(y) => {
                     Some(format!(": a pointer is no slice: compare p[..] {} s", op.text()))
-                }
-                // (a literal laid out here would take its type from the other)
-                (Some(x), Some(_)) if types.is_address(x) && (self.open_literal(&a, &b.ty) || self.open_literal(&b, &a.ty)) => {
-                    self.unsupported(span, "a comparison with a literal in memory, which takes its type from the other side");
-                    return Expr::error(span);
                 }
                 (Some(x), Some(y)) if types.is_address(x) && !types.same(types.unwritable(x), types.unwritable(y)) => {
                     Some(format!(": pointers of two types compare as numbers, (p as u32) {} (q as u32)", op.text()))

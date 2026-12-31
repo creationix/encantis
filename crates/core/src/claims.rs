@@ -303,7 +303,7 @@ impl Claims<'_> {
         if let [part] = parts[..] {
             return part;
         }
-        self.types.tuple(parts.into_iter().map(|ty| Field { name: None, ty }).collect())
+        self.types.tuple(parts.into_iter().map(|ty| Field { name: None, ty }).collect::<Vec<_>>())
     }
 
     fn stmts(&mut self, stmts: &mut Vec<Stmt>) {
