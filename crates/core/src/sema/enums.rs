@@ -96,6 +96,7 @@ impl<'a> Checker<'a> {
             for field in &variant.fields {
                 let ty = self.resolve_type(field.ty);
                 refused |= ty == TyId::ERROR;
+                self.payload_checks.push((ty, self.begins(field.name.as_ref(), field.ty), &variant.name.text));
                 fields.push(Field { name: field.name.as_ref().map(|n| n.text.clone()), ty });
             }
             let payload = if fields.is_empty() || refused { None } else { Some(self.program.types.tuple(fields)) };
@@ -127,6 +128,14 @@ impl<'a> Checker<'a> {
             return TyId::ERROR;
         }
         self.program.types.enumeration(variants)
+    }
+
+    /// A payload holds no function, itself or in a part of it: no value of
+    /// it could be made.
+    pub fn payload_check(&mut self, ty: TyId, at: u32, variant: &str) {
+        let Some((params, results)) = self.types().func_in(ty).and_then(|func| self.types().signature(func)) else { return };
+        let shown = self.types().show_signature(params, results);
+        self.error(at, format!("an enum payload cannot hold a function yet: {shown}, in {variant}"));
     }
 
     /// The name an enum is declared with, whatever names it has since.

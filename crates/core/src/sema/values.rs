@@ -32,6 +32,14 @@ use crate::syntax::ast::{self, ExprId, PatternElem, PatternKind, TypeKind};
 /// does a block (reference 2.12).
 pub const MAX_REGISTERS: u64 = 1000;
 
+/// What is said of more of them than that.
+fn taken_over(n: u64) -> String {
+    format!("the parameters are {n} registers, more than the {MAX_REGISTERS} a wasm function takes — pass a large value by pointer")
+}
+pub(super) fn given_over(n: u64) -> String {
+    format!("the results are {n} registers, more than the {MAX_REGISTERS} a wasm function gives back — give a large value back through a pointer")
+}
+
 /// Which set the members that agree are: it words what is said of them,
 /// and says whether arrays of different lengths may be slices.
 #[derive(Clone, Copy, PartialEq)]
@@ -166,15 +174,15 @@ impl<'a> Checker<'a> {
 
     /// What a value of the type is with nothing in it, as it is written:
     /// `(0, 0.0)`, `[false; 3]`.
-    pub fn empty_text(&self, ty: TyId) -> String {
-        match self.types().kind(ty) {
+    pub fn empty_text(&self, ty: TyId) -> Option<String> {
+        Some(match self.types().kind(ty) {
             TyKind::Optional(_) => "none".to_string(),
             TyKind::Tuple(fields) => {
-                let parts: Vec<String> = fields.iter().map(|f| self.empty_text(f.ty)).collect();
-                format!("({})", parts.join(", "))
+                let parts: Option<Vec<String>> = fields.iter().map(|f| self.empty_text(f.ty)).collect();
+                format!("({})", parts?.join(", "))
             }
             TyKind::Array { len: 0, .. } => "[]".to_string(),
-            TyKind::Array { len, elem } => format!("[{}; {len}]", self.empty_text(*elem)),
+            TyKind::Array { len, elem } => format!("[{}; {len}]", self.empty_text(*elem)?),
             // (a unit variant where there is one, else the first variant
             // that can be written without an address)
             TyKind::Enum(variants) => match (
@@ -182,14 +190,15 @@ impl<'a> Checker<'a> {
                 variants.iter().find(|v| v.payload.is_some_and(|payload| !self.types().needs_address(payload))),
             ) {
                 (Some(unit), _) => unit.name.clone(),
-                (None, Some(Variant { name, payload: Some(payload) })) => format!("{name}{}", self.empty_text(*payload)),
-                _ => "0".to_string(),
+                (None, Some(Variant { name, payload: Some(payload) })) => format!("{name}{}", self.empty_text(*payload)?),
+                _ => return None,
             },
+            TyKind::Func { .. } => return None,
             TyKind::Slice { .. } => "&[]".to_string(),
             _ if self.types().is_float(ty) => "0.0".to_string(),
             _ if self.types().is_bool(ty) => "false".to_string(),
             _ => "0".to_string(),
-        }
+        })
     }
 
     /// Whether a literal's type has an array of no elements in it, whose
@@ -719,28 +728,68 @@ impl<'a> Checker<'a> {
         TyId::ERROR
     }
 
-    /// A function's parameters are at most 1000 registers: said at the
-    /// parameter that goes over.
+    /// A function's parameters are at most 1000 registers.
     pub fn registers_of_params(&mut self, params: &[TyId], sig: &ast::FuncSig) {
-        let total: u64 = params.iter().map(|&ty| self.types().count(ty)).sum();
-        if total <= MAX_REGISTERS {
-            return;
-        }
-        let mut so_far = 0;
-        let mut n = 0;
-        for param in &sig.params {
-            let ast::ParamKind::Value { name, ty } = &param.kind else { continue };
-            so_far += self.types().count(params[n]);
-            n += 1;
-            if so_far > MAX_REGISTERS {
-                let at = name.as_ref().map_or(self.ast.ty(*ty).span.start, |n| n.span.start);
-                self.error(
-                    at,
-                    format!("the parameters are {total} registers, more than the {MAX_REGISTERS} a wasm function takes — pass a large value by pointer"),
-                );
-                return;
+        let values = sig.params.iter().filter_map(|param| match &param.kind {
+            ast::ParamKind::Value { name, ty } if !param.comptime => Some(self.begins(name.as_ref(), *ty)),
+            _ => None,
+        });
+        let parts: Vec<(TyId, u32)> = params.iter().copied().zip(values).collect();
+        self.registers_within(&parts, taken_over);
+    }
+
+    /// Where a parameter or a result is written: at its name, or its type.
+    pub(super) fn begins(&self, name: Option<&ast::Name>, ty: ast::TypeId) -> u32 {
+        name.map_or(self.ast.ty(ty).span.start, |name| name.span.start)
+    }
+
+    /// Whether what a function takes, or what it gives back, is no more
+    /// than 1000 registers, by the type of each part and where it is
+    /// written: said at the one that goes over.
+    pub(super) fn registers_within(&mut self, parts: &[(TyId, u32)], message: impl Fn(u64) -> String) -> bool {
+        let mut total = 0u64;
+        let mut over = None;
+        for &(ty, at) in parts {
+            total = total.saturating_add(self.types().count(ty));
+            if total > MAX_REGISTERS {
+                over.get_or_insert(at);
             }
         }
+        if let Some(at) = over {
+            self.error(at, message(total));
+        }
+        over.is_none()
+    }
+
+    /// `(A, b: B) -> R`: the type of a function. What it takes and gives is
+    /// no part of a value of the type, as what a pointer points to is not.
+    pub(super) fn func_type(&mut self, params: ast::TypeId, results: ast::TypeId) -> TyId {
+        let ast = self.ast;
+        let [params, results] = [params, results].map(|written| {
+            let mut parts = Vec::new();
+            match &ast.ty(written).kind {
+                ast::TypeKind::Composite(fields) => {
+                    for field in fields {
+                        let name = field.name.as_ref().map(|name| name.text.clone());
+                        parts.push((Field { name, ty: self.pointee(field.ty) }, self.begins(field.name.as_ref(), field.ty)));
+                    }
+                }
+                _ => parts.push((Field { name: None, ty: self.pointee(written) }, ast.ty(written).span.start)),
+            }
+            parts
+        });
+        if params.iter().chain(&results).any(|(part, _)| part.ty == TyId::ERROR) {
+            return TyId::ERROR;
+        }
+        let fields = |parts: &[(Field, u32)]| parts.iter().map(|(part, _)| part.clone()).collect::<Vec<_>>();
+        let ty = self.program.types.func(fields(&params), fields(&results));
+        // (one too large to write out is refused where it is used)
+        if self.types().parts(ty, true) <= MAX_PARTS {
+            let counted = |parts: Vec<(Field, u32)>| parts.into_iter().map(|(part, at)| (part.ty, at)).collect::<Vec<_>>();
+            self.registers_within(&counted(params), taken_over);
+            self.registers_within(&counted(results), given_over);
+        }
+        ty
     }
 
     /// Whether a signature writes several results: `-> (u32, u32)`.
@@ -1190,6 +1239,13 @@ impl<'a> Checker<'a> {
     pub fn sizeof(&mut self, ty: ast::TypeId, span: Span) -> Expr {
         let ty = self.resolve_type(ty);
         if ty == TyId::ERROR {
+            return Expr::error(span);
+        }
+        // (none is asked of a size either: a function has none)
+        if let Some(func) = self.types().func_in(ty) {
+            let itself = self.types().signature(ty).is_some();
+            let why = if itself { "a function".to_string() } else { format!("it holds a {}, and a function", self.show(func)) };
+            self.error(span.start, format!("cannot take sizeof of {}: {why} has no run-time value yet", self.show(ty)));
             return Expr::error(span);
         }
         if self.look.is_some() && self.types().sizeless(ty) {

@@ -442,6 +442,15 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Of a nested function in scope: whether a test declares it, and not a
+    /// function.
+    pub fn nested_in_test(&self, name: &str) -> bool {
+        match self.scoped(name) {
+            Some((_, level, _)) if level > 0 => self.outer[self.outer.len() - level].cx.test.is_some(),
+            _ => self.cx.test.is_some(),
+        }
+    }
+
     /// Whether a `do` or a `loop` of a function around this one has the
     /// name: a nested function's `break` and `continue` stay in it.
     pub fn names_outside(&self, label: &str) -> bool {
@@ -576,6 +585,9 @@ impl<'a> Checker<'a> {
                 return Some((kind, Some(at)));
             }
             None => {}
+        }
+        if self.given_func(name).is_some() {
+            return Some(("a parameter", self.given_at(name)));
         }
         let at = self.by_name.get(name).map(|&i| self.symbols[i].2);
         match self.lookup_symbol(name)? {

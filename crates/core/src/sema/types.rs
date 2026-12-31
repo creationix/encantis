@@ -143,6 +143,14 @@ pub enum TyKind {
     /// a kind of its own, so that nothing reads through one that may be
     /// none.
     Optional(TyId),
+    /// `(A, B) -> R`: a function, by the types of what it takes and gives.
+    /// The names written for them are only shown. No program makes a value
+    /// of one (reference, Function Types and Pointers): where one is
+    /// declared it is an `i32`.
+    Func {
+        params: Fields,
+        results: Fields,
+    },
     /// The type of a `none` that has met no type yet, as a part of a literal
     /// or the value of a branch: it takes the type of what it is given to,
     /// or the one the values beside it agree on, and no variable has it.
@@ -561,6 +569,22 @@ impl Types {
                 let plain = if plain == *of { id } else { self.intern(TyKind::Slice { mutable: *mutable, of: plain }) };
                 Facts { plain, literal, knotted, address: true, align: 4, ..scalar(2, 8) }
             }
+            TyKind::Func { params, results } => {
+                let mut facts = scalar(1, 4);
+                for part in params.iter().chain(results) {
+                    let of = &self.facts[part.ty.0 as usize];
+                    facts.parts = facts.parts.saturating_add(of.held);
+                    facts.knotted |= of.knotted;
+                }
+                facts.held = facts.parts;
+                // (its parts end a type that names itself, as an address does)
+                let plain = |parts: &Fields| parts.of(parts.iter().map(|f| Field { name: None, ty: self.pointee(f.ty).0 }).collect());
+                let plain = TyKind::Func { params: plain(params), results: plain(results) };
+                if plain != *kind {
+                    facts.plain = self.intern(plain);
+                }
+                facts
+            }
             TyKind::Optional(of) => {
                 let facts = self.facts[of.0 as usize];
                 let plain = if facts.plain == *of { id } else { self.intern(TyKind::Optional(facts.plain)) };
@@ -788,6 +812,10 @@ impl Types {
                 let fields = fields.with(|f| self.renamed(f.ty));
                 self.tuple(fields)
             }
+            TyKind::Func { params, results } => {
+                let (params, results) = (params.with(|f| self.renamed(f.ty)), results.with(|f| self.renamed(f.ty)));
+                self.func(params, results)
+            }
             _ => ty,
         }
     }
@@ -916,6 +944,10 @@ impl Types {
             (Asked::Same, Tuple(fs), Tuple(ts)) => {
                 fs.len() == ts.len() && fs.iter().zip(ts).all(|(f, t)| f.name == t.name && ask(Asked::Same, f.ty, t.ty))
             }
+            (Asked::Same, Func { params: fp, results: fr }, Func { params: tp, results: tr }) => {
+                let parts = fp.iter().chain(fr).zip(tp.iter().chain(tr));
+                fp.len() == tp.len() && fr.len() == tr.len() && parts.into_iter().all(|(f, t)| ask(Asked::Same, f.ty, t.ty))
+            }
             (Asked::Same, Enum(fs), Enum(ts)) => {
                 let payload = |ask: &mut dyn FnMut(Asked, TyId, TyId) -> bool, f: Option<TyId>, t: Option<TyId>| match (f, t) {
                     (Some(f), Some(t)) => ask(Asked::Same, f, t),
@@ -1005,6 +1037,16 @@ impl Types {
     pub fn terminated(&mut self, elem: TyId) -> TyId {
         self.intern(TyKind::Terminated { elem })
     }
+    pub fn func(&mut self, params: impl Into<Fields>, results: impl Into<Fields>) -> TyId {
+        self.intern(TyKind::Func { params: params.into(), results: results.into() })
+    }
+    /// Of a function type: what a function of it takes and what it gives.
+    pub fn signature(&self, ty: TyId) -> Option<(&Fields, &Fields)> {
+        match self.kind(ty) {
+            TyKind::Func { params, results } => Some((params, results)),
+            _ => None,
+        }
+    }
     pub fn slice(&mut self, mutable: bool, of: TyId) -> TyId {
         // (its address is a many-pointer of the type's own)
         self.many(mutable, of);
@@ -1019,6 +1061,32 @@ impl Types {
     /// Whether the type is an address in one register: `*T`, `[*]T`, `*[!]T`.
     pub fn is_address(&self, ty: TyId) -> bool {
         matches!(self.kind(ty), TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. })
+    }
+
+    /// Whether a value of the type is an `i32` that is no number: an
+    /// address, or one of a function type.
+    pub fn is_word(&self, ty: TyId) -> bool {
+        self.is_address(ty) || self.signature(ty).is_some()
+    }
+
+    /// The first function type that a value of the type holds, itself or in
+    /// a part of it.
+    pub fn func_in(&self, ty: TyId) -> Option<TyId> {
+        let mut todo = vec![ty];
+        let mut met = std::collections::HashSet::new();
+        while let Some(ty) = todo.pop() {
+            if !met.insert(ty) {
+                continue;
+            }
+            match self.kind(ty) {
+                TyKind::Func { .. } => return Some(self.bare(ty)),
+                TyKind::Array { elem, .. } => todo.push(*elem),
+                TyKind::Tuple(fields) => todo.extend(fields.iter().rev().map(|f| f.ty)),
+                TyKind::Enum(variants) => todo.extend(variants.iter().rev().filter_map(|variant| variant.payload)),
+                _ => {}
+            }
+        }
+        None
     }
 
     /// Whether the type is an address, or a slice, which holds one.
@@ -1679,7 +1747,7 @@ impl Types {
             TyKind::F64 => ValType::F64,
             // An enum that is its tag alone
             TyKind::Enum(_) if self.count(ty) == 1 => ValType::I32,
-            TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } => ValType::I32,
+            TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } | TyKind::Func { .. } => ValType::I32,
             _ => return None,
         })
     }
@@ -1819,6 +1887,22 @@ impl Types {
                         todo.push(Piece::Text(if i > 0 { format!("|{name}") } else { name }));
                     }
                 }
+                // (the names of what it takes and gives are no part of it)
+                TyKind::Func { params, results } => {
+                    todo.push(Piece::Text(">".into()));
+                    for (at, parts) in [("=><", results), ("<", params)] {
+                        for (i, part) in parts.iter().enumerate().rev() {
+                            todo.push(Piece::Type(part.ty, depth + 1));
+                            if i > 0 {
+                                todo.push(Piece::Text("|".into()));
+                            }
+                        }
+                        todo.push(Piece::Text(at.into()));
+                        if at != "<" {
+                            todo.push(Piece::Text(">".into()));
+                        }
+                    }
+                }
                 TyKind::Enum(variants) => {
                     out.push_str("enum<");
                     todo.push(Piece::Text(">".into()));
@@ -1849,6 +1933,7 @@ impl Types {
                 TyKind::Slice { of, .. } | TyKind::Optional(of) => todo.push(*of),
                 TyKind::Array { elem, .. } | TyKind::Terminated { elem } => todo.push(*elem),
                 TyKind::Tuple(fields) => todo.extend(fields.iter().rev().map(|field| field.ty)),
+                TyKind::Func { params, results } => todo.extend(params.iter().chain(results).rev().map(|part| part.ty)),
                 TyKind::Enum(variants) => todo.extend(variants.iter().rev().filter_map(|variant| variant.payload)),
                 _ => {}
             }
@@ -1862,6 +1947,14 @@ impl Types {
         enum Piece {
             Type(TyId),
             Text(String),
+        }
+        fn listed(fields: &[Field], todo: &mut Vec<Piece>) {
+            todo.push(Piece::Text(")".into()));
+            for (i, field) in fields.iter().enumerate().rev() {
+                todo.push(Piece::Type(field.ty));
+                let name = field.name.as_ref().map_or(String::new(), |name| format!("{name}: "));
+                todo.push(Piece::Text(if i > 0 { format!(", {name}") } else { name }));
+            }
         }
         let mut out = String::new();
         let mut todo = vec![Piece::Type(ty)];
@@ -1924,16 +2017,45 @@ impl Types {
                 }
                 TyKind::Tuple(fields) => {
                     out.push('(');
-                    todo.push(Piece::Text(")".into()));
-                    for (i, field) in fields.iter().enumerate().rev() {
-                        todo.push(Piece::Type(field.ty));
-                        let name = field.name.as_ref().map_or(String::new(), |name| format!("{name}: "));
-                        todo.push(Piece::Text(if i > 0 { format!(", {name}") } else { name }));
+                    listed(fields, &mut todo);
+                }
+                TyKind::Func { params, results } => {
+                    out.push_str("func(");
+                    // (a result that is a tuple written out is in
+                    // parentheses of its own: `() -> ((u32, u32))`)
+                    match &results[..] {
+                        [] => {}
+                        [Field { name: None, ty }] if !matches!(self.written(*ty), TyKind::Tuple(_)) => todo.push(Piece::Type(*ty)),
+                        results => {
+                            listed(results, &mut todo);
+                            todo.push(Piece::Text("(".into()));
+                        }
                     }
+                    if !results.is_empty() {
+                        todo.push(Piece::Text(" -> ".into()));
+                    }
+                    listed(params, &mut todo);
                 }
             }
         }
         out
+    }
+
+    /// A function type as it is written, `(u32, u32) -> bool`: what a
+    /// message says a function given has to be.
+    pub fn show_signature(&self, params: &[Field], results: &[Field]) -> String {
+        let list = |parts: &[Field], names: bool| {
+            let part = |part: &Field| match &part.name {
+                Some(name) if names => format!("{name}: {}", self.show(part.ty)),
+                _ => self.show(part.ty),
+            };
+            parts.iter().map(part).collect::<Vec<_>>().join(", ")
+        };
+        let results = match results {
+            [one] => self.show(one.ty),
+            _ => format!("({})", list(results, true)),
+        };
+        format!("({}) -> {results}", list(params, false))
     }
 
     /// The type with its article: `an i32`, `an f64`, `a u64`.

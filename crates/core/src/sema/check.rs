@@ -12,17 +12,17 @@ use std::collections::{HashMap, HashSet};
 
 use super::expr::Taken;
 use super::flow::{Facts, Flow, Moments, Registers, Value, When, FIRST_MADE};
-use super::generics::{Generic, Instances, Look};
+use super::generics::{Generic, GivenName, Instances, Look};
 use super::hints::{Cause, Hints, Made, Shown};
 use super::nested::{own_names, test_names, FuncCx, Outer};
 use super::noted::{Noted, Notes};
 use super::sums::{Compares, Side, Sums};
-use super::values::MAX_REGISTERS;
+use super::values::given_over;
 use super::writes::{Again, BlockAt, Capturing, Frozen, Run, Setting, Start};
 
 use super::consts::{Const, LitSet};
 use super::hir::{self, FuncId, GlobalId, LocalId, Place, Program, Stmt, Ty};
-use super::types::{TyId, Types};
+use super::types::{Field, Fields, TyId, Types};
 use crate::diag::Diagnostic;
 use crate::span::{LineIndex, Span};
 use crate::syntax::ast::{self, AssignOp, Ast, Body, Cond, Decl, DeclKind, ExprId, ParamKind, PatternKind, StmtId, StmtKind, TypeKind};
@@ -171,6 +171,9 @@ pub(super) struct FuncInfo {
     pub name: String,
     pub params: Vec<TyId>,
     pub result: TyId,
+    /// Of a function of the module, and of a comptime function parameter: its
+    /// type, with the names it writes
+    pub ty: TyId,
     /// Its signature writes several results: they are filled by position
     pub several: bool,
     /// Of a nested function: the variables of the function around it that
@@ -192,6 +195,9 @@ pub(super) struct FuncInfo {
     pub taken: Option<TakenIn>,
     /// The instance of a generic that it is, or that declares it
     pub instance: Option<usize>,
+    /// The generic that it stands for, in the check of a declaration that
+    /// calls it
+    pub generic: Option<usize>,
 }
 
 impl FuncInfo {
@@ -200,6 +206,7 @@ impl FuncInfo {
             name,
             params,
             result,
+            ty: TyId::ERROR,
             several: false,
             captures: None,
             writes: None,
@@ -209,6 +216,7 @@ impl FuncInfo {
             takes: Takes::default(),
             taken: None,
             instance: None,
+            generic: None,
         }
     }
 }
@@ -245,6 +253,11 @@ pub struct Deferred {
     /// statement the deepest of them is
     times: u32,
     lift: u32,
+}
+
+/// What is said of an inline function that calls itself, `via` others.
+pub(super) fn endless(name: &str, via: &str) -> String {
+    format!("inline '{name}' calls itself{via}: its body would be put in at its own calls without end; declare it without inline")
 }
 
 /// What a body takes in (reference 2.12), as checking it finds it: the body
@@ -542,9 +555,6 @@ pub(super) struct Checker<'a> {
     /// Whether what is being converted is a part of a literal
     /// (`coerce_part`).
     pub part_of_literal: bool,
-    /// A function of the module as a message shows its type:
-    /// `func(a: u8) -> bool`
-    pub func_shown: HashMap<u32, String>,
     /// The value a `let` with no type was given, for a message about its type
     pub let_values: HashMap<LocalId, (Span, LitSet)>,
     /// The variables that hold a copy of a value in memory, as a `let` or
@@ -648,7 +658,10 @@ pub(super) struct Checker<'a> {
     pub generics: Vec<Generic<'a>>,
     pub instances: Instances,
     /// In a generic: its type parameters, and what each is in this check
-    pub given: Vec<(String, TyId)>,
+    pub given: Vec<GivenName>,
+    /// The fields of the payloads of the module's enums, by where each is
+    /// written and its variant: looked at once every type is known
+    pub payload_checks: Vec<(TyId, u32, &'a str)>,
     /// While the declaration of a generic is checked
     pub look: Option<Look>,
     /// How many errors were of a literal as it is written (it lacks an `&`,
@@ -826,7 +839,6 @@ impl<'a> Checker<'a> {
             string_prefix: String::new(),
             group_uses: Vec::new(),
             part_of_literal: false,
-            func_shown: HashMap::new(),
             let_values: HashMap::new(),
             copies: HashMap::new(),
             unstored: Vec::new(),
@@ -852,6 +864,7 @@ impl<'a> Checker<'a> {
             generics: Vec::new(),
             instances: Instances::default(),
             given: Vec::new(),
+            payload_checks: Vec::new(),
             look: None,
             literal_mistakes: 0,
             test_paths: Default::default(),
@@ -1056,11 +1069,6 @@ impl<'a> Checker<'a> {
                         self.error(decl.span.start, "a function needs a name: func name(x: T) -> R => ...");
                         continue;
                     };
-                    if f.sig.plain {
-                        self.unsupported(decl.span, "a function type written without parentheses");
-                        self.declare(name, Symbol::Other, at);
-                        continue;
-                    }
                     // (a second function of a name is checked as the first
                     // is, though no call names it)
                     let id = FuncId(self.funcs.len() as u32);
@@ -1266,6 +1274,9 @@ impl<'a> Checker<'a> {
         // (one that another names is resolved before it, and has its turn
         // where it stands all the same)
         self.diagnostics[types_from..].sort_by_key(|d| d.span.start);
+        for (ty, at, variant) in std::mem::take(&mut self.payload_checks) {
+            self.payload_check(ty, at, variant);
+        }
         // (the size of what holds one of them, and what a sequence in
         // memory is of, are looked at now that each is known)
         let mut sized = std::mem::take(&mut self.sized_checks);
@@ -1300,24 +1311,9 @@ impl<'a> Checker<'a> {
                 self.unsupported(decl.span, "the host contract: an exported function that takes an address");
             }
             let several = self.several_results(&f.sig);
-            let written: Vec<String> = f
-                .sig
-                .params
-                .iter()
-                .zip(&params)
-                .map(|(param, ty)| match &param.kind {
-                    ParamKind::Value { name: Some(name), .. } => format!("{}: {}", name.text, self.show(*ty)),
-                    _ => self.show(*ty),
-                })
-                .collect();
-            // (one named result is its type with the name; several are a struct, shown as one)
-            let gives = match self.result_names(&f.sig).as_slice() {
-                _ if self.types().is_unit(result) => String::new(),
-                [ast::Field { name: Some(name), .. }] => format!(" -> ({}: {})", name.text, self.show(result)),
-                _ => format!(" -> {}", self.show(result)),
-            };
-            self.func_shown.insert(id.0, format!("func({}){gives}", written.join(", ")));
+            let ty = self.type_of_func(&f.sig, &params, result);
             let info = &mut self.funcs[id.0 as usize];
+            info.ty = ty;
             info.params = params;
             info.result = result;
             info.several = several;
@@ -1640,7 +1636,7 @@ impl<'a> Checker<'a> {
             Symbol::Def(id) => (all || *id < self.defs_above) && !matches!(self.defs[*id].state, DefState::Busy),
             // (nor a global declared below it; one above is no constant)
             Symbol::Global(id) => all || id.0 < self.globals_above,
-            Symbol::Func(id) => all || id.0 < self.funcs_above,
+            Symbol::Func(id) => all || id.0 < self.funcs_above || self.given_func(name).is_some(),
             Symbol::Generic(number) => all || *number < self.generics_above,
             _ => true,
         })
@@ -1654,6 +1650,10 @@ impl<'a> Checker<'a> {
         // (in a generic, a type parameter is what the check is made for)
         if self.given_type(name).is_some() {
             return Some(Symbol::Given);
+        }
+        // (and a comptime function parameter the function it is given)
+        if let Some(func) = self.given_func(name) {
+            return Some(Symbol::Func(func));
         }
         self.by_name.get(name).map(|&i| self.symbols[i].1)
     }
@@ -1986,12 +1986,15 @@ impl<'a> Checker<'a> {
         }
         // An inline function that calls itself, directly or through other
         // inline functions, would be put in without end (reference 3.5). Said
-        // once for the functions of one such round, at the first of them.
+        // once for the functions of one such round, at the first of them that
+        // the module writes: a round of instances alone is one of the
+        // generics as they are written.
+        self.generics_in_rounds();
         let mut said = vec![false; n];
         let mut tried = vec![NEW; n];
         let mut search = 0;
         for f in 0..n {
-            if round[f] == NEW || said[f] {
+            if round[f] == NEW || said[f] || self.funcs[f].instance.is_some_and(|i| self.calls_itself(i)) {
                 continue;
             }
             let mut from = 0;
@@ -2006,9 +2009,7 @@ impl<'a> Checker<'a> {
                     let names: Vec<String> = through.iter().map(|&g| format!("'{}'", self.func_name(g))).collect();
                     format!(" through {}", names.join(", "))
                 };
-                let message = format!(
-                    "inline '{name}' calls itself{via}: its body would be put in at its own calls without end; declare it without inline"
-                );
+                let message = endless(name, &via);
                 self.error_in(f, at, message);
                 said[f] = true;
                 for g in through {
@@ -2300,11 +2301,11 @@ impl<'a> Checker<'a> {
                     self.program.globals.push(hir::Global { name: name.to_string(), ty: declared, value: zeros, export, at, unset });
                 }
                 (Some(written), Some(declared)) if declared != TyId::ERROR => {
-                    let zero = self.empty_text(declared);
                     let written = self.ast.ty(written).span.text(self.source);
+                    let shown = self.empty_text(declared).map_or(String::new(), |empty| format!(": global {name}: {written} = {empty}"));
                     self.error(
                         name_at,
-                        format!("a global takes a value: global {name}: {written} = {zero} (it may leave it out only if no value of its type can be written without an address)"),
+                        format!("a global takes a value{shown} (it may leave it out only if no value of its type can be written without an address)"),
                     );
                 }
                 (None, _) => self.error(name_at, "a global needs a type or a value"),
@@ -2564,6 +2565,24 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The type of a function with such a signature, and the types its
+    /// parameters and its result have.
+    pub(super) fn type_of_func(&mut self, sig: &'a ast::FuncSig, params: &[TyId], result: TyId) -> TyId {
+        let names = sig.params.iter().filter_map(|param| match &param.kind {
+            ParamKind::Value { name, .. } if !param.comptime => Some(name.as_ref().map(|name| name.text.clone())),
+            _ => None,
+        });
+        let params: Vec<Field> = names.zip(params).map(|(name, &ty)| Field { name, ty }).collect();
+        let types = &self.program.types;
+        let results: Fields = match (types.fields(result), self.result_names(sig).as_slice()) {
+            _ if types.is_unit(result) => Vec::new().into(),
+            (Some(fields), _) if self.several_results(sig) => fields.clone(),
+            (_, [ast::Field { name: Some(name), .. }]) => vec![Field { name: Some(name.text.clone()), ty: result }].into(),
+            _ => vec![Field { name: None, ty: result }].into(),
+        };
+        self.program.types.func(params, results)
+    }
+
     /// The type a function gives: a result with a name is its type, and
     /// several are a tuple, or a struct where they have names.
     /// `params`: the types of its parameters, whose registers are counted
@@ -2574,7 +2593,7 @@ impl<'a> Checker<'a> {
             return TyId::UNIT;
         };
         let at = self.ast.ty(written).span.start;
-        let mut over = at;
+        let mut parts = Vec::new();
         // (each named result is a variable of its own)
         let mut named = false;
         let ty = match &self.ast.ty(written).kind {
@@ -2595,7 +2614,6 @@ impl<'a> Checker<'a> {
                     }
                 }
                 let mut out = Vec::with_capacity(fields.len());
-                let mut registers = 0;
                 named = fields.iter().all(|f| f.name.is_some());
                 for field in fields {
                     let mut ty = self.resolve_type(field.ty);
@@ -2603,12 +2621,7 @@ impl<'a> Checker<'a> {
                         ty = self.held(ty, self.ast.ty(field.ty).span.start);
                     }
                     refused |= ty == TyId::ERROR;
-                    // (the result that goes over is where it is said)
-                    let before = registers;
-                    registers += self.types().count(ty);
-                    if before <= MAX_REGISTERS && registers > MAX_REGISTERS {
-                        over = field.name.as_ref().map_or(self.ast.ty(field.ty).span.start, |name| name.span.start);
-                    }
+                    parts.push((ty, self.begins(field.name.as_ref(), field.ty)));
                     out.push(super::types::Field { name: field.name.as_ref().map(|n| n.text.clone()), ty });
                 }
                 if refused {
@@ -2623,12 +2636,10 @@ impl<'a> Checker<'a> {
         };
         self.registers_of_params(params, sig);
         let ty = if named { ty } else { self.held(ty, at) };
-        let registers = self.types().count(ty);
-        if registers > MAX_REGISTERS {
-            self.error(
-                over,
-                format!("the results are {registers} registers, more than the {MAX_REGISTERS} a wasm function gives back — give a large value back through a pointer"),
-            );
+        if parts.is_empty() || ty == TyId::ERROR {
+            parts = vec![(ty, at)];
+        }
+        if !self.registers_within(&parts, given_over) {
             return TyId::ERROR;
         }
         ty
@@ -2685,24 +2696,13 @@ impl<'a> Checker<'a> {
             TypeKind::ManyPointer { mutable, to } => self.many_type(*mutable, *to, written.span),
             TypeKind::Slice { mutable, of } => self.slice_type(*mutable, *of, written.span),
             TypeKind::Optional(of) => self.optional_type(*of, written.span),
+            TypeKind::Func { param, result } => self.func_type(*param, *result),
             TypeKind::Apply { name, .. } if self.given_type(&name.text).is_some() => {
                 self.error(written.span.start, "a type parameter cannot be applied");
                 TyId::ERROR
             }
-            other => {
-                let what = match other {
-                    TypeKind::Apply { .. } => "a generic type",
-                    TypeKind::Array { .. } => "an array type with mut in it",
-                    TypeKind::Func { .. } => "a function type",
-                    TypeKind::Prim { .. }
-                    | TypeKind::Composite(_)
-                    | TypeKind::Named(_)
-                    | TypeKind::Pointer { .. }
-                    | TypeKind::ManyPointer { .. }
-                    | TypeKind::Slice { .. }
-                    | TypeKind::Optional(_) => unreachable!(),
-                };
-                self.unsupported(written.span, what);
+            TypeKind::Apply { .. } => {
+                self.unsupported(written.span, "a generic type");
                 TyId::ERROR
             }
         }

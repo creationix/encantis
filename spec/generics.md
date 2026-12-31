@@ -3238,6 +3238,35 @@ test "passed on" {
 }
 ```
 
+By a name for its type, passed on from a nested function and a deferred call, as a receiver, and to an inline generic.
+
+```ents
+type Step = (i32) -> i32
+func later(comptime f: Step, x: i32) -> i32 {
+  func once(y: i32) -> i32 => f(y) + x
+  defer f(x)
+  return once(f(x))
+}
+func inc i32 -> i32 => 1
+func dbl(x: i32) -> i32 => x * 2
+func start(comptime f: () -> i32) -> i32 => f()
+func seven() -> i32 => 7
+func pair(comptime T: type, comptime f: (T) -> (T, T), x: T) -> (T, T) => f(x)
+func split(x: i32) -> (i32, i32) => (x / 2, x - x / 2)
+inline func put(comptime f: Step, x: i32) -> i32 => f(x + 1)
+
+test "functions given" {
+  assert later(dbl, 3) == 15
+  assert later(inc, 3) == 4
+  assert seven.start() == 7
+  assert start(seven) == 7
+  let (a, b) = 7.pair(split)
+  assert a * 10 + b == 34
+  assert put(dbl, 4) == 10
+  assert 4.later(dbl) == 20
+}
+```
+
 An imported function, and a generic with no type parameter at all.
 
 ```ents
@@ -3395,6 +3424,121 @@ func g() -> u32 => apply(inc)
 
 ```errors
 'apply' expects 2 arguments, got 1
+```
+
+What is no function of the module, a function of another signature, and calls with too many or too few arguments.
+
+```ents
+global g: u32 = 1
+def seven = 7
+func inc(x: u32) -> u32 => x + 1
+func add(x: u32, y: u32) -> u32 => x + y
+func only(comptime f: (u32) -> u32) -> u32 => f(1)
+func apply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
+func map(comptime T: type, comptime f: (T) -> T, x: T) -> T => f(x)
+func each(x: u32, comptime f: (u32) -> u32) -> u32 => f(x)
+
+func named() -> u32 => apply(nope, 1) + apply(g, 1) + apply(seven, 1) + apply(sqrt, 1) + apply(u32, 1)
+func called() -> u32 => apply(inc(1), 1) + only(only)
+func signed(x: u32) -> u32 => apply(add, 1) + map(add, 1) + x.each(add) + map(u64, inc, 1)
+func counted(x: u32) -> u32 => apply(inc, 1, 2) + only() + only(inc, 1) + map(inc) + x.each()
+func typed() -> u32 => apply(inc, true) + map(inc, true) + map(f: inc, 1)
+```
+
+```errors
+argument 1 of 'apply' must be the name of a function: f is a comptime function parameter
+argument 1 of 'apply' must be the name of a function: f is a comptime function parameter
+argument 1 of 'apply' must be the name of a function: f is a comptime function parameter
+argument 1 of 'apply' must be the name of a function: f is a comptime function parameter
+argument 1 of 'apply' must be the name of a function: f is a comptime function parameter
+argument 1 of 'apply' must be the name of a function: f is a comptime function parameter
+argument 1 of 'only' must be the name of a function: f is a comptime function parameter
+'add' is (u32, u32) -> u32, but 'apply' needs f: (u32) -> u32
+'add' is (u32, u32) -> u32, but 'map' needs f: (u32) -> u32
+'add' is (u32, u32) -> u32, but 'each' needs f: (u32) -> u32
+'inc' is (u32) -> u32, but 'map' needs f: (u64) -> u64
+'apply' expects 2 arguments, got 3
+'only' expects 1 argument, got 0
+'only' expects 1 argument, got 2
+'map' expects 2 arguments, or 3 with its type argument written; got 1
+'each' expects 1 argument after the receiver, got 0
+argument 2: cannot assign bool to u32
+argument 2: cannot assign bool to u32
+'map' takes positional arguments
+```
+
+The parameter in the body: a call of it is checked as any call, its name is no value, and nothing else can have it.
+
+```ents
+func called(comptime f: (i32) -> i32, x: i32) -> i32 => f(true) + f(x, 2) + f() + x.f(1) + f(a: 2)
+func used(comptime f: (i32) -> i32, x: i32) -> i32 => -f + f[0] + (f as i32) + (f == f) + f.x
+func held(comptime f: (i32) -> i32, p: *mut i32) {
+  let y = [f, f]
+  p.* = f
+  f
+  defer f
+  if f { }
+}
+func hidden(comptime f: (i32) -> i32, x: i32) -> i32 {
+  let f = 1
+  return f
+}
+func nested(comptime f: (i32) -> i32, x: i32) -> i32 {
+  func f(y: i32) -> i32 => y
+  return f(x)
+}
+func assigned(comptime f: (i32) -> i32) { f = 3 }
+func capital(comptime Before: (i32) -> i32) { }
+func twice(comptime f: (i32) -> i32, comptime f: (i32) -> i32) { }
+func near(comptime fun: (i32) -> i32) -> i32 => fan(2)
+func unknown(comptime f: (Nope) -> u32, x: i32) -> bool => f(1) == 2
+```
+
+```errors
+a comptime function parameter's name starts with a lower-case letter: write 'comptime before: (i32) -> i32'
+parameter 'f' is declared twice
+parameter 'f' is declared twice
+argument 1: cannot assign bool to i32
+'f' expected 1 argument, got 2
+'f' expected 1 argument, got 0
+'f' expected 0 arguments after the receiver, got 1
+'f' takes positional arguments
+'f' is a comptime function parameter: it can only be called, or passed on for a comptime function parameter
+'f' is a comptime function parameter: it can only be called, or passed on for a comptime function parameter
+'f' is a comptime function parameter: it can only be called, or passed on for a comptime function parameter
+'f' is a comptime function parameter: it can only be called, or passed on for a comptime function parameter
+'f' is a comptime function parameter: it can only be called, or passed on for a comptime function parameter
+'f' is a comptime function parameter: it can only be called, or passed on for a comptime function parameter
+'f' is a comptime function parameter: it can only be called, or passed on for a comptime function parameter
+'f' is a comptime function parameter: it can only be called, or passed on for a comptime function parameter
+'f' is a comptime function parameter: it can only be called, or passed on for a comptime function parameter
+'f' is a comptime function parameter: it can only be called, or passed on for a comptime function parameter
+defer takes a call: defer f(x)
+'f' is a comptime function parameter: it can only be called, or passed on for a comptime function parameter
+'f' is already declared in this scope (first declared at 10:22)
+'f' is already declared: a nested function cannot reuse the name of a parameter (first declared at 14:22)
+cannot assign to 'f': it is not a variable
+unknown identifier 'fan' — did you mean 'fun'?
+unknown type 'Nope'
+```
+
+An inline generic that calls itself is refused as it is written, once, whether or not anything calls it. A function that calls itself through one that it is given to is refused too.
+
+```ents
+inline func again(comptime T: type, x: T) -> T => again(x)
+inline func ping(comptime T: type, x: T) -> T => pong(x)
+inline func pong(comptime T: type, x: T) -> T => ping(x)
+inline func apply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
+inline func given(x: u32) -> u32 => apply(given, x)
+inline func inc(x: u32) -> u32 => apply(add, x)
+func add(x: u32) -> u32 => x + 1
+export func go(x: u32) -> u32 => again(x) + apply(inc, x)
+```
+
+```errors
+inline 'again' calls itself: its body would be put in at its own calls without end; declare it without inline
+inline 'ping' calls itself through 'pong': its body would be put in at its own calls without end; declare it without inline
+inline 'given' calls itself through 'apply': its body would be put in at its own calls without end; declare it without inline
 ```
 
 ## Method calls

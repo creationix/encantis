@@ -1057,6 +1057,9 @@ impl<'a> Checker<'a> {
         if types.is_address(from) || types.is_address(to) {
             return None;
         }
+        // (what a function type holds is the number it was made of)
+        let number = |ty: TyId| if types.signature(ty).is_some() { TyId::U32 } else { ty };
+        let (from, to) = (number(from), number(to));
         let single = |ty: TyId| matches!(types.kind(ty), TyKind::F32);
         match (how, c) {
             (Conversion::Widen | Conversion::Convert, Const::Int(v)) if types.is_int(to) => {
@@ -1717,8 +1720,9 @@ impl<'a> Checker<'a> {
         if self.scoped(&name.text).is_some() {
             return None;
         }
+        // (nor has a comptime function parameter, which says so where it is read)
         match self.visible_symbol(&name.text) {
-            Some(Symbol::Func(id)) => Some(id),
+            Some(Symbol::Func(id)) if self.given_func(&name.text).is_none() => Some(id),
             _ => None,
         }
     }
@@ -1734,8 +1738,9 @@ impl<'a> Checker<'a> {
             let at = self.ast.expr(side).span.start;
             let ty = match self.function_named(side) {
                 Some(id) => {
-                    name.get_or_insert(self.funcs[id.0 as usize].name.clone());
-                    self.func_shown.get(&id.0).cloned().unwrap_or_default()
+                    let func = &self.funcs[id.0 as usize];
+                    name.get_or_insert(func.name.clone());
+                    self.show(func.ty)
                 }
                 None => {
                     let value = self.infer(side);
@@ -1838,10 +1843,13 @@ impl<'a> Checker<'a> {
                 }
             }
             Some(Symbol::Func(_)) => {
-                self.error(
-                    span.start,
-                    format!("'{}' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter", name.text),
-                );
+                let message = match self.given_func(&name.text) {
+                    None => {
+                        "a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter"
+                    }
+                    Some(_) => "a comptime function parameter: it can only be called, or passed on for a comptime function parameter",
+                };
+                self.error(span.start, format!("'{}' is {message}", name.text));
                 Expr::error(span)
             }
             Some(Symbol::Generic(generic)) => {
@@ -1872,8 +1880,11 @@ impl<'a> Checker<'a> {
     }
 
     /// A call of a name that is a value: no value is a function.
-    fn call_of_value(&mut self, name: &ast::Name, span: Span) -> Expr {
+    fn call_of_value(&mut self, name: &ast::Name, args: &[ast::Arg], span: Span) -> Expr {
         let value = self.name(name);
+        if let Some(call) = self.call_of_func_value(&value.ty, Some(&name.text), args, span) {
+            return call;
+        }
         if !value.is_error() {
             let shown = self.show_ty(&value.ty);
             self.error(name.span.start, format!("cannot call non-function type: {shown}"));
@@ -1882,6 +1893,35 @@ impl<'a> Checker<'a> {
             self.unsaid = true;
         }
         Expr::error(span)
+    }
+
+    /// A call of a value of a function type, which nothing compiles
+    /// (reference, Function Types and Pointers). What it takes and gives is
+    /// known all the same. None for what is no such value.
+    fn call_of_func_value(&mut self, ty: &Ty, name: Option<&str>, args: &[ast::Arg], span: Span) -> Option<Expr> {
+        let Ty::Is(ty) = *ty else { return None };
+        let (params, results) = self.types().signature(ty)?;
+        let (params, results) = (params.clone(), results.clone());
+        let shown = self.types().show_signature(&params, &results);
+        self.error(
+            span.start,
+            format!("calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: {shown}), can be called"),
+        );
+        let refused = Expr { kind: ExprKind::Error, ty: is(self.result_of(&results)), span };
+        if !args.iter().all(|a| a.name.is_none() && a.value.is_some()) {
+            self.error(span.start, format!("'{}' takes positional arguments", name.unwrap_or("a function")));
+            self.arguments_alone(args);
+            return Some(refused);
+        }
+        if params.len() != args.len() {
+            let name = name.map_or(String::new(), |name| format!("'{name}' "));
+            let s = if params.len() == 1 { "" } else { "s" };
+            self.error(span.start, format!("{name}expected {} argument{s}, got {}", params.len(), args.len()));
+        }
+        for (i, (arg, param)) in args.iter().zip(&params).enumerate() {
+            self.check_to(arg.value.unwrap(), param.ty, &format!("argument {}: ", i + 1));
+        }
+        Some(refused)
     }
 
     /// A variable read. A local has to have a value on every path to here,
@@ -1958,7 +1998,8 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        let locals = locals.into_iter();
+        // (and what a generic is given has a name as its other parameters do)
+        let locals = locals.into_iter().chain(self.given_functions());
         // (a constant sees what is declared above it, a function too)
         let seen =
             |symbol: &Symbol, declared: u32| !self.constant || !matches!(symbol, Symbol::Func(_) | Symbol::Generic(_)) || declared < at;
@@ -2122,9 +2163,11 @@ impl<'a> Checker<'a> {
             }
             return Expr::error(span);
         }
-        // A struct, a tuple or an array has no operators. (One on the right
-        // of a number's is a value that does not meet the number's type.)
-        if !value.is_error() && (self.is_compound(ty) || self.types().variants(ty).is_some()) {
+        // A struct, a tuple or an array has no operators, and neither has a
+        // function type. (One on the right of a number's is a value that does
+        // not meet the number's type.)
+        let whole = self.is_compound(ty) || self.types().variants(ty).is_some() || self.types().signature(ty).is_some();
+        if !value.is_error() && whole {
             let (left, right) = (self.show_ty(&target.ty), self.show_ty(&value.ty));
             self.error(span.start, format!("'{}=' cannot be applied to {left} and {right}", op.text()));
             return Expr::error(span);
@@ -2248,6 +2291,14 @@ impl<'a> Checker<'a> {
         }
         if self.param_of(&a.ty).or(self.param_of(&b.ty)).is_some() {
             return self.param_binary(op, a, b, span);
+        }
+        // (what a function type holds is no operand: it neither compares nor
+        // is computed with)
+        let has = |test: &dyn Fn(TyId) -> bool| [&a, &b].iter().any(|side| matches!(side.ty, Ty::Is(ty) if test(ty)));
+        if has(&|ty| self.types().signature(ty).is_some()) && !has(&|ty| self.types().is_address(ty)) {
+            let (left, right) = (self.show_ty(&a.ty), self.show_ty(&b.ty));
+            self.error(span.start, format!("'{}' cannot be applied to {left} and {right}", op.text()));
+            return if op.is_comparison() { Expr { kind: ExprKind::Error, ty: is(TyId::BOOL), span } } else { Expr::error(span) };
         }
         match op {
             BinOp::And | BinOp::Or => unreachable!("taken above"),
@@ -2644,7 +2695,7 @@ impl<'a> Checker<'a> {
             }
             let message = format!(
                 "cannot cast {} to {}: '{}' is a function, which has no run-time value yet",
-                self.func_shown.get(&id.0).cloned().unwrap_or_default(),
+                self.show(self.funcs[id.0 as usize].ty),
                 self.show(to),
                 self.funcs[id.0 as usize].name
             );
@@ -2857,9 +2908,13 @@ impl<'a> Checker<'a> {
             Ok(cast) => return cast,
             Err(value) => value,
         };
-        // (an address is cast as the u32 it is)
-        let scalar = |ty: TyId| self.types().is_number(ty) || self.types().is_bool(ty) || self.types().is_address(ty);
-        if !scalar(from) || !scalar(to) {
+        // (an address is cast as the u32 it is, and so is what a function
+        // type holds, which `to` makes of no number)
+        let scalar = |ty: TyId| self.types().is_number(ty) || self.types().is_bool(ty) || self.types().is_word(ty);
+        let func = |ty: TyId| self.types().signature(ty).is_some();
+        let plain = matches!(how, ast::Conversion::As | ast::Conversion::To);
+        let no_func = !plain && (func(from) || func(to)) || how == ast::Conversion::To && func(to);
+        if !scalar(from) || !scalar(to) || no_func {
             let (shown_from, shown_to) = (self.show(from), self.show(self.cast_as.unwrap_or(to)));
             if how == ast::Conversion::To && !self.types().is_number(to) && !self.types().is_address(self.types().there(to)) {
                 self.error(span.start, format!("the target of 'to' must be a number or pointer type, got {shown_to}"));
@@ -2931,8 +2986,8 @@ impl<'a> Checker<'a> {
                 self.unsupported(span, "this conversion");
                 Expr::error(span)
             }
-            Err(message) => {
-                self.error(span.start, message);
+            Err(refused) => {
+                self.error(span.start, refused.message());
                 Expr::error(span)
             }
         }
@@ -3006,6 +3061,9 @@ impl<'a> Checker<'a> {
                     return Expr::error(span);
                 }
                 let value = self.infer(callee);
+                if let Some(call) = self.call_of_func_value(&value.ty, None, args, span) {
+                    return call;
+                }
                 if !value.is_error() {
                     let shown = self.shown_type(&value);
                     self.error(span.start, format!("cannot call non-function type: {shown}"));
@@ -3024,7 +3082,7 @@ impl<'a> Checker<'a> {
             // A variable hides a function of its name, and no builtin
             match Builtin::named(&name.text) {
                 Some(builtin) if positional => return self.builtin(builtin, None, args, span),
-                _ => return self.call_of_value(name, span),
+                _ => return self.call_of_value(name, args, span),
             }
         }
         match self.visible_symbol(&name.text) {
@@ -3046,9 +3104,9 @@ impl<'a> Checker<'a> {
             // of a builtin. A def's value is written out where its name is)
             Some(Symbol::Global(_) | Symbol::Data(_)) => match Builtin::named(&name.text) {
                 Some(builtin) if positional => self.builtin(builtin, None, args, span),
-                _ => self.call_of_value(name, span),
+                _ => self.call_of_value(name, args, span),
             },
-            Some(Symbol::Def(_)) => self.call_of_value(name, span),
+            Some(Symbol::Def(_)) => self.call_of_value(name, args, span),
             None if is_primitive(&name.text) => {
                 self.error(
                     span.start,
@@ -3111,6 +3169,11 @@ impl<'a> Checker<'a> {
             return Expr::error(span);
         }
         let info = &self.funcs[id.0 as usize];
+        // (one that is given for a parameter whose type is refused)
+        if info.ty == TyId::ERROR && self.given_func(&name.text) == Some(id) {
+            self.arguments_alone(args);
+            return Expr::error(span);
+        }
         let (params, result) = (info.params.clone(), info.result);
         let got = args.len() + receiver.is_some() as usize;
         if params.len() != got {
@@ -3125,7 +3188,8 @@ impl<'a> Checker<'a> {
         }
         // What a generic calls is something it requires of the types it is
         // given, where that is a function of the module
-        let required = params.len() == got && self.in_generic() && self.funcs[id.0 as usize].captures.is_none();
+        let own = self.funcs[id.0 as usize].captures.is_none() && self.given_func(&name.text).is_none();
+        let required = params.len() == got && self.in_generic() && own;
         let (from, mistakes) = (self.diagnostics.len(), self.literal_mistakes);
         let first = receiver.as_ref().map(|receiver| self.show_ty(&receiver.ty));
         // Each argument that has a parameter is checked against it, also
@@ -3169,11 +3233,12 @@ impl<'a> Checker<'a> {
             None if local.is_some() => None,
             None => self.visible_symbol(&name.text),
         };
-        // A type is no value, and has no members: it is what a generic that
-        // takes types alone is given (and one refused says no more)
+        // A type is no value, and has no members, and neither is a function:
+        // it is what a generic is given for a comptime parameter (and one
+        // refused says no more)
         if let Some(Symbol::Generic(generic)) = symbol {
-            if self.takes_types(generic) && self.reads_as_type(receiver) {
-                let call = self.generic_call(generic, Some(Receiver::Type(receiver)), args, Span::new(at, span.end));
+            if self.given_by_name(generic, receiver) {
+                let call = self.generic_call(generic, Some(Receiver::Name(receiver)), args, Span::new(at, span.end));
                 return Expr { span, ..call };
             }
         }
@@ -3230,6 +3295,9 @@ impl<'a> Checker<'a> {
             };
         if member {
             let field = self.field(value, name, Span::new(span.start, name.span.end));
+            if let Some(call) = self.call_of_func_value(&field.ty, None, args, span) {
+                return call;
+            }
             if !field.is_error() {
                 let shown = self.show_ty(&field.ty);
                 if (func.is_some() || generic.is_some()) && local.is_none() {
@@ -4262,6 +4330,26 @@ pub(super) fn cast_named(written: &str, how: &str, to: &str) -> String {
     }
 }
 
+/// Why a cast is refused: what is said, and the reason or what to write.
+pub struct NoCast {
+    pub said: String,
+    pub why: String,
+}
+
+impl NoCast {
+    fn new(said: String, why: impl Into<String>) -> NoCast {
+        NoCast { said, why: why.into() }
+    }
+
+    pub fn message(self) -> String {
+        if self.why.is_empty() {
+            self.said
+        } else {
+            format!("{}: {}", self.said, self.why)
+        }
+    }
+}
+
 /// `written`: the operand's text, or the empty text where it is not shown.
 /// A fix is then said in words, and an example stands for it with `x`.
 /// `shown`: the type as a message names it.
@@ -4272,32 +4360,34 @@ pub fn cast_rule(
     shown: TyId,
     how: ast::Conversion,
     written: &str,
-) -> Result<Option<Conversion>, String> {
+) -> Result<Option<Conversion>, NoCast> {
     let (shown_from, shown_to, a_from) = (types.show(from), types.show(shown), types.show_a(from));
     let x = if written.is_empty() { "x" } else { written };
     let what = |how: &str| cast_named(written, how, &shown_to);
     let fix = if written.is_empty() { "write 'to' instead of 'as'".to_string() } else { format!("write {written} to {shown_to}") };
     // An address is cast, with `as` and `to`, as the u32 it is, and is no
     // float and no bool. Its bits are no float's, and no float saturates
-    // to one: `asbits` and `within` take numbers alone
+    // to one: `asbits` and `within` take numbers alone. (A value of a
+    // function type is as much of a number)
     let plain = matches!(how, ast::Conversion::As | ast::Conversion::To);
-    let (from_address, to_address) = (plain && types.is_address(from), plain && types.is_address(to));
+    let cannot = format!("cannot cast {shown_from} to {shown_to}");
+    let (from_word, to_word) = (plain && types.is_word(from), plain && types.is_word(to));
+    let to_func = types.signature(to).is_some();
     if plain {
-        if from_address && types.is_float(to) {
-            return Err(format!(
-                "cannot cast {shown_from} to {shown_to}: an address is no float — cast through u32, ({x} as u32) to {shown_to}"
-            ));
+        let is = |ty: TyId| if types.is_address(ty) { "an address is" } else { "a function type's value is" };
+        if from_word && types.is_float(to) {
+            let why = format!("{} no float — cast through u32, ({x} as u32) to {shown_to}", is(from));
+            return Err(NoCast::new(cannot, why));
         }
-        if to_address && types.is_float(from) {
-            return Err(format!(
-                "cannot cast {shown_from} to {shown_to}: an address is no float — cast through u32, ({x} to u32) as {shown_to}"
-            ));
+        if to_word && types.is_float(from) {
+            let why = format!("{} no float — cast through u32, ({x} to u32) as {shown_to}", is(to));
+            return Err(NoCast::new(cannot, why));
         }
-        if from_address && types.is_bool(to) && how == ast::Conversion::As {
-            return Err(format!("cannot cast {shown_from} to {shown_to}: compare its address instead (({x} as u32) != 0)"));
+        if from_word && types.is_bool(to) && how == ast::Conversion::As {
+            return Err(NoCast::new(cannot, format!("compare its address instead (({x} as u32) != 0)")));
         }
     }
-    let (from, to) = (if from_address { TyId::U32 } else { from }, if to_address { TyId::U32 } else { to });
+    let (from, to) = (if from_word { TyId::U32 } else { from }, if to_word { TyId::U32 } else { to });
     let (from_int, to_int) = (types.int(from), types.int(to));
     let (from_float, to_float) = (types.is_float(from), types.is_float(to));
     let from_bool = types.is_bool(from);
@@ -4307,16 +4397,22 @@ pub fn cast_rule(
                 Ok(Some(Conversion::Widen))
             } else if types.is_bool(to) {
                 let zero = if from_float { "0.0" } else { "0" };
-                Err(format!("cannot cast {shown_from} to {shown_to}: compare it instead ({} != {zero})", as_operand(x)))
+                Err(NoCast::new(cannot, format!("compare it instead ({} != {zero})", as_operand(x))))
             } else if (from_int.is_some() || from_bool) && to_float || from_float && to_int.is_some() {
-                Err(format!("{} on {a_from} changes the kind of number: {fix}", what("as")))
+                Err(NoCast::new(format!("{} on {a_from} changes the kind of number", what("as")), fix))
             } else if from_float && to_float {
-                Err(format!("{} on {a_from} rounds to {shown_to}: {fix}", what("as")))
+                Err(NoCast::new(format!("{} on {a_from} rounds to {shown_to}", what("as")), fix))
             } else {
                 let from_bits = from_int.map_or(32, |(bits, _)| bits);
                 let (to_bits, _) = to_int.unwrap();
                 if from_bits > 32 && to_bits <= 32 {
-                    Err(format!("{} on {a_from} drops its high 32 bits: {fix}", what("as")))
+                    // (`to` makes no value of a function type)
+                    let fix = match (to_func, written) {
+                        (false, _) => fix,
+                        (true, "") => format!("{fix}, to u32, then as the function type"),
+                        (true, _) => format!("write ({written} to u32) as {shown_to}"),
+                    };
+                    Err(NoCast::new(format!("{} on {a_from} drops its high 32 bits", what("as")), fix))
                 } else {
                     Ok(Some(Conversion::Convert))
                 }
@@ -4324,7 +4420,7 @@ pub fn cast_rule(
         }
         ast::Conversion::To => {
             if types.is_bool(to) {
-                Err(format!("the target of 'to' must be a number or pointer type, got {shown_to}"))
+                Err(NoCast::new(format!("the target of 'to' must be a number or pointer type, got {shown_to}"), ""))
             } else if from == to || types.widens(from, to) {
                 Ok(Some(Conversion::Widen))
             } else {
@@ -4340,9 +4436,7 @@ pub fn cast_rule(
             };
             match (width(from), width(to)) {
                 (Some((a, fa)), Some((b, fb))) if a == b && fa != fb => Ok(Some(Conversion::Bits)),
-                _ => Err(format!(
-                    "cannot cast {shown_from} to {shown_to} with asbits: asbits needs a float and an integer of the same width"
-                )),
+                _ => Err(NoCast::new(format!("{cannot} with asbits"), "asbits needs a float and an integer of the same width")),
             }
         }
         ast::Conversion::Within => match (from_float, to_int) {
@@ -4354,9 +4448,9 @@ pub fn cast_rule(
                 } else {
                     format!("saturate to 32 bits, then to {shown_to}'s range, min({x} within u32, {most}) as {shown_to}")
                 };
-                Err(format!("{} on {a_from} has no wasm instruction: {clamp}", what("within")))
+                Err(NoCast::new(format!("{} on {a_from} has no wasm instruction", what("within")), clamp))
             }
-            _ => Err(format!("{} on {a_from} is invalid: within takes a float to i32, u32, i64 or u64", what("within"))),
+            _ => Err(NoCast::new(format!("{} on {a_from} is invalid", what("within")), "within takes a float to i32, u32, i64 or u64")),
         },
     }
 }

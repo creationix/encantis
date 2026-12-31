@@ -418,7 +418,9 @@ impl<'a> Checker<'a> {
         let (from_number, to_number) = (numbered(from, &of_from), numbered(to, &of_to));
         let text = value.span.text(self.source);
         let written = if text.len() <= 40 && !text.contains('\n') { text } else { "" };
-        let refused = if how == ast::Conversion::To && !to_number && !types.is_address(to) {
+        // (an address that may be none is one here: it says so of each number)
+        let word = |ty: TyId| types.is_word(types.there(ty));
+        let refused = if how == ast::Conversion::To && !to_number && !types.is_address(types.there(to)) {
             Some(format!("the target of 'to' must be a number or pointer type, got {}", self.show(shown_as)))
         } else if plain && types.same(from, to) {
             None
@@ -426,26 +428,31 @@ impl<'a> Checker<'a> {
             let zero = if types.in_class(from, Class::Float) { "0.0" } else { "0" };
             let x = if written.is_empty() { "x" } else { written };
             Some(format!("{cannot}: compare it instead ({} != {zero})", super::expr::as_operand(x)))
-        } else if (from_number || types.is_bool(from) || types.is_address(from)) && (to_number || types.is_address(to)) {
+        } else if (from_number || types.is_bool(from) || word(from)) && (to_number || word(to)) {
             let each = |ty: TyId, numbers: Option<Option<&'static [TyId]>>| numbers.flatten().map_or(vec![ty], <[TyId]>::to_vec);
             let mut problem = None;
             'types: for a in each(from, of_from) {
                 for b in each(to, of_to) {
-                    if let Err(message) = cast_rule(types, a, b, b, how, "") {
-                        let (param, picked) = if of_from.is_some() { (from, a) } else { (to, b) };
-                        // (what is wrong with it is what the rule says after
-                        // the types it names)
-                        let why = message.split_once(": ").map_or("", |(_, why)| why);
-                        let why = why.replace(
-                            "write 'to' instead of 'as'",
-                            &match written {
-                                "" => "write 'to' instead of 'as'".to_string(),
-                                x => format!("write {x} to {}", self.show(shown_as)),
-                            },
-                        );
-                        problem = Some(format!("{cannot} where {} is {}: {why}", self.show(param), self.show(picked)));
-                        break 'types;
-                    }
+                    let why = match (types.present(a), types.present(b)) {
+                        (None, Some(there)) if !types.is_address(a) => {
+                            let x = if written.is_empty() { "x" } else { written };
+                            let made = if types.is_int(a) {
+                                format!(", and an address is made a plain pointer, {x} to {}", self.show(there))
+                            } else {
+                                String::new()
+                            };
+                            format!("none is written none{made}")
+                        }
+                        (Some(_), _) => "it may be none — resolve it with 'if let' or '??' first".to_string(),
+                        // (what a number is saturated to is one type's)
+                        _ => match cast_rule(types, a, b, if how == ast::Conversion::Within { b } else { shown_as }, how, written) {
+                            Ok(_) => continue,
+                            Err(refused) => refused.why,
+                        },
+                    };
+                    let (param, picked) = if of_from.is_some() { (from, a) } else { (to, b) };
+                    problem = Some(format!("{cannot} where {} is {}: {why}", self.show(param), self.show(picked)));
+                    break 'types;
                 }
             }
             problem
