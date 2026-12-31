@@ -3476,7 +3476,6 @@ impl<'a> Checker<'a> {
             datum.name = Some(d.name.text.clone());
             datum.own |= mutable;
             self.datas[id] = DataState::Done(named.unwrap_or(ty), data);
-            self.many_last(declared.unwrap_or(ty), data);
             self.place_data(id, place, &d.name.text, TyId::U8);
             return;
         }
@@ -3534,7 +3533,6 @@ impl<'a> Checker<'a> {
         });
         let pointer = named.unwrap_or_else(|| self.program.types.pointer(mutable, ty));
         self.datas[id] = DataState::Done(pointer, data);
-        self.many_last(pointer, data);
         let element = match *self.types().kind(ty) {
             TyKind::Array { elem, .. } => elem,
             _ => ty,
@@ -3588,16 +3586,6 @@ impl<'a> Checker<'a> {
         }
         self.error(at.start, format!("cannot assign {from} to {shown}{hint}"));
         Expr::error(at)
-    }
-
-    /// Data declared as a many-pointer is laid out where other data
-    /// names it first, and else after all that the module lays out.
-    fn many_last(&mut self, declared: TyId, data: DataId) {
-        if matches!(self.types().kind(declared), TyKind::Many { .. }) {
-            self.takes_turn(data);
-            let datum = &mut self.program.data[data.0 as usize];
-            datum.order = datum.order.saturating_add(u32::MAX / 2);
-        }
     }
 
     /// A `data` whose value is refused: the name is declared all the same,

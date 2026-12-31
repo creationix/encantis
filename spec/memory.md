@@ -10034,6 +10034,29 @@ test "what is written is one's own" {
 }
 ```
 
+The data and the globals of a module lie in the order they are written (9.0), whatever address each of them is: also a many-pointer, of rows or of numbers.
+
+```ents
+data a: [*][2]i32 = [[10, 11], [12, 13]]
+data b: *[2]i32 = [1, 2]
+test "rows" { assert (a as u32) < (b as u32) && a[1][0] == 12 && b[1] == 2 }
+```
+
+```ents known-bug=#943
+data a: [*]i32 = [10, 11, 12, 13]
+data b: *[2]i32 = [1, 2]
+global c: [*]u8 = "abc"
+data d: [*]mut u16 = mut [5, 6]
+global e: *[2]u8 = "de"
+data f: [*]u8 = "fgh"
+data g = [7:i32]
+test "numbers and strings" {
+  assert (a as u32) < (b as u32) && (b as u32) < (c as u32) && (c as u32) < (d as u32)
+  assert (d as u32) < (e as u32) && (e as u32) < (f as u32) && (f as u32) < (g as u32)
+  assert a[3] == 13 && c[1] == 'b' && d[1] == 6 && f[2] == 'h'
+}
+```
+
 An address in data is moved both ways, and a struct's fields lie in the order of its type, however the literal gives them.
 
 ```ents
@@ -11332,6 +11355,27 @@ type Two = (r: ?*u8, s: []u8)
 func a(q: ?*u8, k: bool) -> Two => if k { (r: q, s: &[1, 5]) } else { (r: q, s: &[1, 2]) }
 func b(q: ?*u8, k: bool) -> Two => if k { (r: none, s: &[1, 5]) } else { (r: &9, s: &[1, 2]) }
 func c(q: u32, k: bool) -> (r: u32, s: *[2]u8) => if k { (r: q, s: &[1, 5]) } else { (r: q, s: &[1, 2]) }
+```
+
+## A row of slices that is a value
+
+An element that is an array of slices by itself, a variable or what a call gives back, is stored whole: the address and the length of each slice.
+
+```ents
+func rows() -> [2][]u32 => [&[1], &[2, 3]]
+func f(p0: [2][]u32) -> *[1][2][]u32 => &[p0]
+func g(p0: [2][]u32) -> *[2][2][]u32 => &[rows(), p0]
+func h(p0: [2][]u32, c: bool) -> *[1][2][]u32 => &[if c { p0 } else { rows() }]
+func i(p0: [1][]u32) -> *[1][1][]u32 => &[p0]
+func j(p0: [][2][]u32) -> *[1][2][]u32 => &[p0[0] ?? rows()]
+
+test "each slice is there" {
+  let r = rows()
+  assert (f(r)[0][1][1] ?? 0) == 3 && f(r)[0][0].len == 1
+  assert (g(r)[1][1][0] ?? 0) == 2 && (g(r)[0][0][0] ?? 0) == 1
+  assert (h(r, true)[0][1][1] ?? 0) == 3 && (h(r, false)[0][1][0] ?? 0) == 2
+  assert (i([r[1]])[0][0][1] ?? 0) == 3 && (j(f(r))[0][1][1] ?? 0) == 3
+}
 ```
 
 <!-- spec:end -->

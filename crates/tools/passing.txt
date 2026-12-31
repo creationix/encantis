@@ -552,6 +552,37 @@ docs/encantis.md fd008b38280fb543
 docs/encantis.md fd1ab83d1fc13ada
 docs/encantis.md ff71c3f6a47f3246
 docs/encantis.md ffa2cde3183394ce
+examples/alloc/stack.ents ff95f2970bc1b84c
+examples/alloc/static.ents 0732cb7cb86b7ffd
+examples/browser/lantern.ents 375e1cb26e4adf63
+examples/browser/starter.ents fd5c1ea7fae37416
+examples/data/mesher/mesher.ents 54d855d044b1453c
+examples/data/ringbuf/ringbuf.ents eee29baf68b9efe6
+examples/math/arithmetic.ents 64858744f99ce8ef
+examples/math/own-max.ents 7c1f54c59d64479d
+examples/modular/util.ents 5ee81c5f11f0d3df
+examples/types/array-literals.ents 5a8b4243c8d53f37
+examples/types/arrays.ents 8cf3d69c4a7e1935
+examples/types/constant-branches.ents 5b6f7438c9c2f715
+examples/types/constructors.ents 84551aa7143eb81c
+examples/types/data-cells.ents 10770263857d4878
+examples/types/data-pack.ents 82ba4820accce62a
+examples/types/data-structs.ents 9f5bcc54d5af1890
+examples/types/defer.ents 14c851b19d216ef4
+examples/types/defs.ents 69fd9647d1344d51
+examples/types/for-elements.ents 2cf4ffadfc673ad3
+examples/types/if-let-values.ents 7cef98883a70f0ac
+examples/types/language-features.ents 50ef6346e3578070
+examples/types/named-results.ents 7c43d0fb20eabf25
+examples/types/narrowing-casts.ents 618bc58f1cf8b177
+examples/types/nested-operands.ents 98a48d140a06c79b
+examples/types/pointer-globals.ents 78a2ba26a86cac17
+examples/types/positional-destructuring.ents 7dcab9526a06c280
+examples/types/range-assign.ents 91bc1f51bfd70043
+examples/types/struct-values.ents 6d1b12bfc6eebd06
+examples/types/tables.ents aa56acfe1e7ad505
+examples/types/test-destructuring.ents 74ae480e195e7ff6
+examples/types/widening.ents 9f32f5492cbdc64d
 learn/control-flow.md 3c5fe1baf9ef893f
 learn/control-flow.md 727b7c01865f8d5a
 learn/control-flow.md 83f3b0ac60073f3e
@@ -926,6 +957,7 @@ spec/checks.md ad8bd2fc85ca1d78
 spec/checks.md add2e2515cb466d2
 spec/checks.md aed3f5e734e86bf8
 spec/checks.md af97bf0682b00544
+spec/checks.md b02e6d878e67b45a
 spec/checks.md b0a6c7f73fcc513d
 spec/checks.md b3b170d0aac797b4
 spec/checks.md b40bace90193fec5
@@ -1688,6 +1720,7 @@ spec/memory.md 19d91c486411ca64
 spec/memory.md 1a376a09c4dc3c3a
 spec/memory.md 1a41e217bc68b1a1
 spec/memory.md 1a6e0c8455d72a07
+spec/memory.md 1b2aabed3bcf9822
 spec/memory.md 1bf908dc5db08a57
 spec/memory.md 1bfbd155931cae68
 spec/memory.md 1c319eb25150683a
@@ -1951,6 +1984,7 @@ spec/memory.md 5034f1e74b1b64b7
 spec/memory.md 5043bf5cc3d1919b
 spec/memory.md 510f208b90f54548
 spec/memory.md 51970c20bddc5991
+spec/memory.md 51a581d5f4fa0047
 spec/memory.md 52165735087a1fed
 spec/memory.md 5239b4a07a8f07b5
 spec/memory.md 5261483c73f93f1c
@@ -2003,6 +2037,7 @@ spec/memory.md 5e7a7504cdcf7264
 spec/memory.md 5ebe3fa4d9d0344f
 spec/memory.md 5f012de959a4fecb
 spec/memory.md 5f205a330c848232
+spec/memory.md 5f357db2ea893962
 spec/memory.md 5f3b8646e4bfb3cc
 spec/memory.md 5f45c7993fc5d39c
 spec/memory.md 5f57342a49bcf3d6
@@ -2163,6 +2198,7 @@ spec/memory.md 8774cb3ac065a38f
 spec/memory.md 8784e2f674ed64bf
 spec/memory.md 87a1bb5b487d9dbd
 spec/memory.md 883b4bfb513259aa
+spec/memory.md 89010ee8c9ac2bbd
 spec/memory.md 8925ff54accc8e79
 spec/memory.md 892f26e202924f5b
 spec/memory.md 892f9ad2addcb457
@@ -2220,6 +2256,7 @@ spec/memory.md 949995c24c88bc8f
 spec/memory.md 94b11fd25a4ed7af
 spec/memory.md 94ed5a1b3feb718d
 spec/memory.md 9543a7d63344715f
+spec/memory.md 9552932fd0fbfd31
 spec/memory.md 95751a81898a3da8
 spec/memory.md 95817b446142be0c
 spec/memory.md 959d1ee6ad9bc1c2
@@ -2263,6 +2300,7 @@ spec/memory.md 9ef283cfa4d23042
 spec/memory.md 9f07723e606b7fe9
 spec/memory.md 9f6159049af20959
 spec/memory.md 9f899dac5009a791
+spec/memory.md a05c4d4d670bb59c
 spec/memory.md a0a0b703e30b99c2
 spec/memory.md a0f62bdd5cf1073e
 spec/memory.md a0f9928786b04cf5
@@ -2482,6 +2520,7 @@ spec/memory.md d2696d728bd34123
 spec/memory.md d2c8efe8236d43a4
 spec/memory.md d2ddff5c1f619c91
 spec/memory.md d324ffc4a791e58b
+spec/memory.md d333a1555210cdc9
 spec/memory.md d335c34319542d41
 spec/memory.md d38594eb757be952
 spec/memory.md d3e293998be809af
@@ -2646,6 +2685,7 @@ spec/memory.md f4bab259e9a40b66
 spec/memory.md f51094a9db3b9fef
 spec/memory.md f51360628bee4556
 spec/memory.md f52f7c69ffcd180d
+spec/memory.md f56b6992b3e06e90
 spec/memory.md f5a0b3c7af460a1c
 spec/memory.md f5abefae4f00f0a8
 spec/memory.md f5b111de387655c2
@@ -2811,6 +2851,7 @@ spec/ranges.md 132b651961759ff6
 spec/ranges.md 13f96336c52b5836
 spec/ranges.md 1605599a9509b657
 spec/ranges.md 172c8859bc2cf885
+spec/ranges.md 17cb53dad2732413
 spec/ranges.md 18a30caa44bc2dd9
 spec/ranges.md 193ee177268cbabf
 spec/ranges.md 19d0c9fe8b7866e6
@@ -2818,6 +2859,7 @@ spec/ranges.md 1a67e12b5595e9ae
 spec/ranges.md 1c18ccabdd3f5f0f
 spec/ranges.md 1c4b730eba740dd8
 spec/ranges.md 1c691c08de4c866f
+spec/ranges.md 1e1daea44201edda
 spec/ranges.md 1edc3704d77889be
 spec/ranges.md 1f9af9e20e127209
 spec/ranges.md 1faae8b12949b5dc
@@ -2831,6 +2873,7 @@ spec/ranges.md 27e651ef9e1a0c24
 spec/ranges.md 27eb91ef23892248
 spec/ranges.md 2831db815fdcb720
 spec/ranges.md 2919ac2fc3759817
+spec/ranges.md 295d2ccba4b36571
 spec/ranges.md 2a0d6c9374ca22d4
 spec/ranges.md 2b15ae3563ea6536
 spec/ranges.md 2be411fc96f7f63a
@@ -2924,6 +2967,7 @@ spec/ranges.md 7e27f133debdc700
 spec/ranges.md 7e4394b829a5888d
 spec/ranges.md 7e7bf1f20022e087
 spec/ranges.md 7fdfb089d51d0798
+spec/ranges.md 805f47633e009448
 spec/ranges.md 81d46eca2bc7165f
 spec/ranges.md 82719ed0265097e5
 spec/ranges.md 8278d2d7c8e69621
@@ -3067,6 +3111,7 @@ spec/ranges.md f858bece68159cfd
 spec/ranges.md f9f7bb328adce6e1
 spec/ranges.md fb1ed43954fa90d0
 spec/ranges.md fb56921a6b9996d0
+spec/ranges.md fbbe655e6edbd33d
 spec/ranges.md fd429f877dc514cb
 spec/ranges.md ffcc0c8e9d673866
 spec/scalars.md 0017179a7b81dd3d

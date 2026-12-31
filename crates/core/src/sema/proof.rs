@@ -28,7 +28,7 @@ use num_traits::{Signed, ToPrimitive};
 
 use super::check::Checker;
 use super::consts::{Const, LitSet};
-use super::flow::{Flow, Value, When};
+use super::flow::{Facts, Flow, Value, When};
 use super::hints::{Fact, Shown};
 use super::hir::{Expr, ExprKind, LocalId, Ty};
 use super::sums::{Compares, Side, Sum};
@@ -569,8 +569,7 @@ impl<'a> Checker<'a> {
         }
         let variable = &self.locals[local.0 as usize];
         let ty = variable.ty;
-        let number = self.word(ty) || self.types().int(ty).is_some_and(|(bits, _)| bits <= 32);
-        if !number && !matches!(self.types().kind(ty), TyKind::Slice { .. }) {
+        if !self.word(ty) && !matches!(self.types().kind(ty), TyKind::Slice { .. }) {
             return None;
         }
         // (what the variable was before is gone: `x = x + 1` is no sum of
@@ -595,8 +594,7 @@ impl<'a> Checker<'a> {
     fn number_held(&mut self, value: &Expr, held: &[(Value, Option<u64>)]) {
         let Ty::Is(ty) = value.ty else { return };
         let [(made, _)] = held else { return };
-        // (a signed variable too)
-        if !self.word(ty) && !self.types().int(ty).is_some_and(|(bits, _)| bits <= 32) {
+        if !self.word(ty) {
             return;
         }
         // (a number below 0 is held as the bits it is)
@@ -606,6 +604,13 @@ impl<'a> Checker<'a> {
         };
         if let Some(n) = n {
             self.sums.is_number(*made, n);
+        }
+        // (and what the width of an unsigned number says of it, which the
+        // type of a signed variable does not)
+        if self.width(ty).is_none() {
+            if let (Some(most), Some(state)) = (self.most_by_width(value), &mut self.state) {
+                state.facts.read_as_wide(*made, most);
+            }
         }
     }
 
@@ -735,6 +740,8 @@ impl<'a> Checker<'a> {
             E::Binary { lhs, rhs, .. } => each(lhs) || each(rhs),
             E::Index { expr, index } => each(expr) || each(index),
             E::Range { expr, from, to } => each(expr) || from.as_ref().is_some_and(each) || to.as_ref().is_some_and(each),
+            E::Array(elements) => elements.iter().any(each),
+            E::Repeat { value, count } => each(value) || each(count),
             E::Tuple(args) => args.iter().any(|arg| match (&arg.name, &arg.value) {
                 (_, Some(value)) => each(value),
                 (Some(field), None) => field.text == name,
@@ -997,25 +1004,16 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The most an index or a bound of a range is by the width of the
-    /// place it reads: a variable, a global or a place in memory of a narrow
-    /// unsigned type that is cast to 32 bits is still at most what its
-    /// width holds, so `p[b as u32]` with a `b: u8` is proven as `p[b]`
-    /// is. A comparison with such a cast teaches nothing of the kind.
-    fn most_before_cast(&self, e: &Expr) -> Option<u64> {
-        fn unknown(mut e: &Expr) -> &Expr {
-            while let ExprKind::Known { of, .. } = &e.kind {
-                e = of;
-            }
-            e
+    /// The most a word is by the width of the unsigned place it is read
+    /// from: a variable, a global or a place in memory, however it is
+    /// converted since, where the number is still the same one. So
+    /// `p[b as i32]` with a `b: u8` is proven as `p[b]` is, and `p[i]`
+    /// after `let i: i32 = b`. A variable of an unsigned type is at most
+    /// what that type says, whatever it was given.
+    fn most_by_width(&self, mut e: &Expr) -> Option<u64> {
+        while let ExprKind::Known { of, .. } = &e.kind {
+            e = of;
         }
-        let Ty::Is(ty) = e.ty else { return None };
-        let ExprKind::Convert(_, of) = &unknown(e).kind else { return None };
-        if self.width(ty) != Some(1 << 32) {
-            return None;
-        }
-        let of = unknown(of);
-        let Ty::Is(narrow) = of.ty else { return None };
         fn place(e: &Expr) -> bool {
             match &e.kind {
                 ExprKind::Local(..) | ExprKind::Global(..) | ExprKind::At { .. } => true,
@@ -1023,28 +1021,35 @@ impl<'a> Checker<'a> {
                 _ => false,
             }
         }
-        if !place(of) {
-            return None;
+        let Ty::Is(ty) = e.ty else { return None };
+        match &e.kind {
+            _ if !self.word(ty) => None,
+            ExprKind::Convert(how, of) if self.same_bits(*how, of.ty(), ty) => self.most_by_width(of),
+            _ if !place(e) => None,
+            _ if self.width(ty).is_some() => self.most_of_type(ty),
+            _ => {
+                let value = self.value_read(e)?;
+                self.state.as_ref()?.facts.wide(value).or_else(|| self.known_at_start(value, Facts::wide))
+            }
         }
-        let unsigned = self.types().int(narrow).is_some_and(|(_, signed)| !signed);
-        self.width(narrow).filter(|&narrow| unsigned && narrow < 1 << 32).map(|narrow| narrow as u64 - 1)
     }
 
-    /// An expression as a side that is asked of: one that is no unsigned
-    /// number is a value of which nothing is known.
+    /// An expression as a side that an index or a bound of a range is:
+    /// the bits of a word, read as an unsigned number. A signed one below
+    /// 0 is above every length so, and is known by the sum it is. One of
+    /// which there is no sum is a value of its own.
     pub(super) fn side_asked(&mut self, e: &Expr) -> Side {
-        match self.side(e) {
-            Some(mut side) => {
-                if side.number.is_none() {
-                    side.typed = side.typed.into_iter().chain(self.most_before_cast(e)).min();
-                }
-                side
+        let mut side = self.side(e).unwrap_or_else(|| {
+            let sum = self.sum(e).unwrap_or_else(|| Sum::value(self.make()));
+            match sum.as_number() {
+                Some(n) => Side::of_number(u64::from(n)),
+                None => Side { number: None, id: Some(self.sum_id(&sum)), sum, typed: None },
             }
-            None => {
-                let value = self.make();
-                Side { number: None, sum: Sum::value(value), id: Some(value), typed: None }
-            }
+        });
+        if side.number.is_none() {
+            side.typed = side.typed.into_iter().chain(self.most_by_width(e)).min();
         }
+        side
     }
 
     /// The length of a slice as a side, where the slice has just been
