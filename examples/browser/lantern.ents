@@ -85,7 +85,7 @@ func digits(n: u32) -> []u8 {
     let i = len
     while i > 0 {
       i -= 1
-      if let d = &room[i] { d.* = (n % 10) as u8 + '0' }
+      if let d = &room[i] { d.* = '0' + n % 10 }
       n /= 10
     }
     scratch.used = at + len
@@ -123,7 +123,7 @@ def level_count = 5
 // a wall, anything else floor. A table: each row is a pointer to its string,
 // so a row written in several levels is stored once, and a row that isn't 24
 // bytes is a compile error.
-type Level = (sx: u8, sy: u8, rows: *[map_h]*[map_w]u8)
+type Level = (sx: u8#map_w, sy: u8#map_h, rows: *[map_h]*[map_w]u8)
 
 data levels: *[level_count]Level = [
   // First Light
@@ -272,11 +272,10 @@ func rand01() -> f32 => (rand() >> 8) to f32 * (1.0 / 16777216.0)
 // Whether a point stops the lantern and the wisps: a wall, or off the map.
 func solid(x: f32, y: f32) -> bool {
   // Also true for NaN: no comparison with it holds.
-  return true when !(x >= 0.0 && y >= 0.0 && x < (map_w to f32) && y < (map_h to f32))
-  let tx = x to u32
-  let ty = y to u32
-  if tx < map_w && ty < map_h { return world.map.rows[ty][tx] == '#' }
-  return true
+  return true when !(x >= 0.0 && y >= 0.0)
+  let tx = x within u32
+  let ty = y within u32
+  return tx >= map_w || ty >= map_h || world.map.rows[ty][tx] == '#'
 }
 
 // Whether a circle of radius r at (x, y) overlaps a wall.
@@ -679,17 +678,15 @@ func draw_banner(width: f32, height: f32) {
 // === Tests ===
 
 test "every room is walled in, and starts the lantern on floor" {
-  for k in level_count {
-    let rows = levels[k].rows
+  for lv in levels {
+    let rows = lv.rows
     for x in map_w {
       assert rows[0][x] == '#' && rows[map_h - 1][x] == '#'
     }
     for y in map_h {
       assert rows[y][0] == '#' && rows[y][map_w - 1] == '#'
     }
-    let sx = levels[k].sx as u32
-    let sy = levels[k].sy as u32
-    if sx < map_w && sy < map_h { assert rows[sy][sx] != '#' } else { assert false }
+    assert rows[lv.sy][lv.sx] != '#'
   }
 }
 

@@ -17,7 +17,7 @@ test "placed data is where it says" {
 test "measure data pack" {
   assert greeting as u32 == 8
   let mem = 8 as [*]u8
-  for i in greeting.len {
-    assert greeting[i] == mem[i]
+  for i, c in greeting {
+    assert c == mem[i]
   }
 }

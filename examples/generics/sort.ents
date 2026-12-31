@@ -6,17 +6,20 @@
 data costs = [5:i32, 1, 5, 3, 1, 9]
 
 // Sorts xs in place. `before(a, b)` says a must come before b; elements neither
-// of which must come before the other keep their order (insertion sort).
+// of which must come before the other keep their order (insertion sort). Each
+// x leaves a hole, and the elements ahead that it must come before move up into
+// it one by one. Every index is proven by a length, so none is checked.
 func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) {
-  let p = xs.ptr
-  for i in xs.len {
-    let x = p[i]
-    let j = i
-    while j > 0 && before(x, p[j - 1]) {
-      p[j] = p[j - 1]
-      j -= 1
+  for i, x in xs {
+    let hole = &xs[i]
+    let ahead = xs[..i]
+    while ahead.len > 0 && before(x, ahead[ahead.len - 1]) {
+      let last = &ahead[ahead.len - 1]
+      hole.* = last.*
+      hole = last
+      ahead = ahead[..ahead.len - 1]
     }
-    p[j] = x
+    hole.* = x
   }
 }
 

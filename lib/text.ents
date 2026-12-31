@@ -14,7 +14,7 @@ export func eq(a: []u8, b: []u8) -> bool {
 // Whether s begins with prefix.
 export func starts_with(s: []u8, prefix: []u8) -> bool {
   return false when prefix.len > s.len
-  return eq(s[..prefix.len] ?? "", prefix)
+  return eq(s[..prefix.len], prefix)
 }
 
 // The index of the first c in s, or s.len when there is none.
@@ -39,7 +39,7 @@ export func next_line(s: []u8) -> (line: []u8, rest: []u8) => split_once(s, '\n'
 // s without leading spaces.
 export func skip_spaces(s: []u8) -> []u8 {
   for i, c in s {
-    return s[i..] ?? "" when c != ' '
+    return s[i..] when c != ' '
   }
   return ""
 }
@@ -52,7 +52,7 @@ export func parse_u64(s: []u8) -> (value: u64, rest: []u8, ok: bool) {
   let t = skip_spaces(s)
   value = 0
   for i, c in t {
-    return (value, t[i..] ?? "", i > 0) when !is_digit(c)
+    return (value, t[i..], i > 0) when !is_digit(c)
     value = value * 10 + (c - '0')
   }
   return (value, "", t.len > 0)
