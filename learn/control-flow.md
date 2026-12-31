@@ -119,17 +119,18 @@ func max_of(xs: []i32) -> i32 {
   return best
 }
 
-func index_of(xs: []u8, b: u8) -> i32 {
+// The index of the first b, or xs.len when there is none.
+func index_of(xs: []u8, b: u8) -> u32 {
   for i, x in xs {
-    return i as i32 when x == b
+    return i when x == b
   }
-  return -1
+  return xs.len
 }
 
 test "walking" {
   assert max_of(&[3, 9, 2]) == 9
   assert index_of("encantis", 'c') == 2
-  assert index_of("encantis", 'z') == -1
+  assert index_of("encantis", 'z') == 8
 }
 ```
 

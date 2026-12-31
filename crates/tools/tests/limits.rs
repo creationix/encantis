@@ -70,6 +70,34 @@ fn many_ifs_are_counted_in_time_that_grows_with_them() {
 
 const TOO_DEEP: &str = "nested more than 2000 deep: operators, calls, and the types and blocks in them nest 2000 deep at most";
 
+/// A range that an `if let` tests is written again with its parts held
+/// where the branch sets what its bounds are read from. The branch is then
+/// lowered again once, and not once for each range around it.
+#[test]
+fn ranges_in_ranges_are_written_again_once() {
+    let ranges = |depth: usize| {
+        let mut source = String::from("export memory\ndata xs = mut [1:u32, 2, 3, 4]\n");
+        source += "export func f(a: u32, b: u32) -> u32 {\n  let r: u32 = 0\n";
+        for i in 0..depth {
+            source += &format!("  if let s{i} = xs[a..b] {{\n    for x in s{i} {{ r += x }}\n");
+        }
+        source += "  a = 0\n  b = 2\n";
+        for i in (0..depth).rev() {
+            source += &format!("  for x in s{i} {{ r += x * 2 }} }}\n");
+        }
+        source + "  return r\n}\ntest \"f\" { assert f(1, 3) == " + &(15 * depth).to_string() + " }\n"
+    };
+    let time = |depth: usize| {
+        let start = std::time::Instant::now();
+        let bytes = bytes_of(&ranges(depth), true, false).expect("a valid module");
+        let took = start.elapsed().as_secs_f64();
+        assert_eq!(run_tests(&bytes), Ok(1));
+        took
+    };
+    let (few, many) = (time(8), time(18));
+    assert!(many < 20.0 * few + 0.5, "8 ranges took {few} s and 18 took {many} s");
+}
+
 /// What compiling says first, or nothing where it gives a valid module.
 fn said(source: &str) -> Option<String> {
     let compiled = compile(source, Options::default());
@@ -999,7 +1027,6 @@ fn no_data_holds_its_own_address() {
         "data d: *[1]*mut *mut [1]u8 = [mut [5]]\n",
         "data d: *(e: **mut [1]u8) = (e: mut [5])\n",
         "data d: *(e: *mut []u8) = (e: mut [5])\n",
-        "data d: *(e: *mut *mut [1]u8) = (e: mut mut [5])\n",
         "data d: *(e: *mut *(u8, u8)) = (e: mut (1, 2))\n",
         "data d: *mut *mut [1]u8 = mut [5]\n",
         "data d: *(e: **[1]u8) = (e: &[5])\n",

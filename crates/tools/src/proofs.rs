@@ -111,7 +111,8 @@ fn try_functions(source: &str, index: &LineIndex, proofs: &mut Proofs) -> Result
         if tested {
             claims::claim(&mut program);
         }
-        let mut module = lower::lower(&program, true, tested).map_err(|_| "no module where its functions are exported".to_string())?;
+        let mut module = lower::lower(&program, &lower::Build { tests: true, proofs: tested, whole_slices: false })
+            .map_err(|_| "no module where its functions are exported".to_string())?;
         // (a memory that no declaration wrote is exported by its place)
         if let (Some(memory), None) = (&mut module.memory, &program.memory) {
             memory.export = Some(MEMORY.into());
@@ -182,11 +183,16 @@ fn half_assigned(program: &Program) -> bool {
         while let Some(stmts) = todo.pop() {
             for stmt in stmts {
                 todo.extend(inner(stmt));
-                if let Stmt::Set(_, value) | Stmt::Store(_, value) | Stmt::Unpack(_, value) = stmt {
-                    let by_parts = matches!(value.ty, Ty::Is(ty) if program.types.set_by_parts(ty));
-                    if by_parts && blocks(std::slice::from_ref(stmt)).into_iter().any(leave) {
-                        return true;
+                // (the elements written to a range are as many again)
+                let several = match stmt {
+                    Stmt::Set(_, value) | Stmt::Store(_, value) | Stmt::Unpack(_, value) => {
+                        matches!(value.ty, Ty::Is(ty) if program.types.set_by_parts(ty))
                     }
+                    Stmt::Bulk(_) => true,
+                    _ => false,
+                };
+                if several && blocks(std::slice::from_ref(stmt)).into_iter().any(leave) {
+                    return true;
                 }
             }
         }
@@ -241,7 +247,6 @@ fn made_for(types: &Types, ty: TyId) -> Option<Vec<Made>> {
         TyKind::Slice { .. } => made.extend([Made::Address, Made::Length]),
         TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } => made.push(Made::Address),
         TyKind::F32 | TyKind::F64 => made.push(Made::Float),
-        TyKind::Unit => {}
         TyKind::Bool | TyKind::Int { .. } => {
             let (least, most) = claims::range(types, ty)?;
             // (a type of no value has none to give)
@@ -281,9 +286,9 @@ pub struct Tally {
     pub broken: Vec<String>,
 }
 
-/// Does so many things on a few threads, each of which adds to a tally of
+/// Does so many things on some threads, each of which adds to a tally of
 /// its own.
-fn in_threads<T: Default + Send>(count: usize, work: impl Fn(&mut T, usize) + Sync) -> Vec<T> {
+fn in_threads<T: Default + Send>(count: usize, threads: usize, work: impl Fn(&mut T, usize) + Sync) -> Vec<T> {
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         let work = || {
@@ -296,7 +301,7 @@ fn in_threads<T: Default + Send>(count: usize, work: impl Fn(&mut T, usize) + Sy
                 work(&mut tally, index);
             }
         };
-        let threads: Vec<_> = (0..THREADS)
+        let threads: Vec<_> = (0..threads.max(1))
             .map(|_| std::thread::Builder::new().stack_size(encantis_core::STACK).spawn_scoped(scope, work).expect("a thread"))
             .collect();
         threads.into_iter().map(|thread| thread.join().expect("the work ends")).collect()
@@ -310,7 +315,7 @@ pub fn spec(cases: &[Case]) -> Tally {
     let passing: HashSet<&str> = listed.lines().collect();
     let compiled = |case: &&Case| case.block.compile && case.rule() == "Module" && case.errors().is_none();
     let cases: Vec<&Case> = cases.iter().filter(compiled).filter(|case| passing.contains(case.key().as_str())).collect();
-    let tallies = in_threads(cases.len(), |tally: &mut Tally, index| tally.add(cases[index]));
+    let tallies = in_threads(cases.len(), THREADS, |tally: &mut Tally, index| tally.add(cases[index]));
     let mut all = Tally::default();
     for tally in tallies {
         all.cases += tally.cases;
@@ -363,10 +368,10 @@ pub struct Edges {
 }
 
 /// Writes `count` programs from a seed, and calls each function of those
-/// that the compiler takes with its proofs tested.
-pub fn edges(write: fn(&mut Rng) -> String, seed: u64, count: u64) -> Edges {
+/// that the compiler takes with its proofs tested, on so many threads.
+pub fn edges(write: fn(&mut Rng) -> String, seed: u64, count: u64, workers: usize) -> Edges {
     let mut all = Edges::default();
-    for tally in in_threads(count as usize, |edges: &mut Edges, index| edges.add(&write(&mut Rng::of(seed, index as u64)))) {
+    for tally in in_threads(count as usize, workers, |edges: &mut Edges, index| edges.add(&write(&mut Rng::of(seed, index as u64)))) {
         all.taken += tally.taken;
         all.refused += tally.refused;
         for (error, count) in tally.errors {

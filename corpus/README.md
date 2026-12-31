@@ -1,6 +1,6 @@
 # The corpus
 
-Three games are written in Encantis: [Conquest](https://github.com/creationix/conquest), [Monkey Fist](https://github.com/creationix/monkey-fist) and [Shattered Skies](https://github.com/creationix/shattered-skies). The corpus builds and tests them with this checkout's compiler, so a compiler change is measured against real programs before it is merged:
+Three games are written in Encantis: [Conquest](https://github.com/creationix/lords-of-llewsac), [Monkey Fist](https://github.com/creationix/monkey-fist) and [Shattered Skies](https://github.com/creationix/shattered-skies). The corpus builds and tests them with this checkout's compiler, so a compiler change is measured against real programs before it is merged:
 
 - **Is it still correct?** Each game must build, pass its tests, and give the results of the module it shipped.
 - **Is it smaller?** Each module's release size is shown next to its baseline.

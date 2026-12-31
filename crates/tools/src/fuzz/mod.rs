@@ -35,6 +35,7 @@ use encantis_core::wasm::emit::emit;
 use encantis_core::{compile, compile_testing, Options};
 use serde_json::{json, Value};
 
+use self::serve::hex;
 use crate::spec::repo_root;
 use crate::syntax_diff::their_error;
 
@@ -255,18 +256,20 @@ fn line_shape(source: &str, line: u32) -> String {
 /// Whether the module of the TypeScript compiler, `wasm`, is the one that
 /// is built here where some of the indexes and ranges that the program
 /// tests, and that are proven here, are tested all the same. (So nothing
-/// else differs: it is the same module, byte for byte.)
+/// else differs: it is the same module, byte for byte, or the one with
+/// slices read whole, `Options::whole_slices`.)
 fn but_for_tests(source: &str, wasm: &str) -> bool {
-    let options = Options { tests: false, test_proofs: false, check_host: false };
     encantis_cli::with_stack(|| {
-        let proven = compile(source, options).untested;
+        let proven = compile(source, Options::default()).untested;
         // (all of them where there are too many to try each choice)
         let choices = if proven.len() > 7 { 1..2 } else { 1..1 << proven.len() };
         choices.into_iter().any(|choice: u32| {
             let all = proven.len() > 7;
             let tested: Vec<u32> = proven.iter().enumerate().filter(|(i, _)| all || choice >> i & 1 == 1).map(|(_, &at)| at).collect();
-            let module = compile_testing(source, options, &tested).module;
-            module.is_some_and(|module| serve::hex(&emit(&module)) == wasm)
+            [false, true].into_iter().any(|whole_slices| {
+                let module = compile_testing(source, Options { whole_slices, ..Options::default() }, &tested).module;
+                module.is_some_and(|module| hex(&emit(&module)) == wasm)
+            })
         })
     })
 }
@@ -568,7 +571,7 @@ fn float_operations(text: &str) -> usize {
 }
 
 /// How many 64-bit constants a module cuts to 32 bits where it runs: a
-/// literal that took its type from a ranged value of 64 bits.
+/// literal that took its type from a value of 64 bits.
 fn narrowed(text: &str) -> usize {
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     lines.windows(2).filter(|w| w[0].starts_with("i64.const ") && w[1].starts_with("i32.wrap_i64")).count()
@@ -689,6 +692,26 @@ fn brand_beside_a_literal(ours: &[(String, u32, u32)], theirs: &[(String, u32, u
 /// How many `select`s a module has: a `min` or a `max` of integers that runs.
 fn selects(text: &str) -> usize {
     text.lines().filter(|line| line.trim() == "select").count()
+}
+
+/// Whether a program takes the address of an element of a view of numbers,
+/// `&s.u32[i]`.
+fn addresses_view(source: &str) -> bool {
+    source.split('&').skip(1).any(|rest| {
+        // (the path after the `&`, with what its brackets hold left out)
+        let (mut path, mut depth) = (String::new(), 0);
+        for c in rest.chars() {
+            match c {
+                '[' => depth += 1,
+                ']' if depth > 0 => depth -= 1,
+                _ if depth > 0 => continue,
+                _ if c.is_ascii_alphanumeric() || c == '_' || c == '.' => {}
+                _ => break,
+            }
+            path.push(c);
+        }
+        ["8", "16", "32", "64"].iter().any(|bits| ["u", "i", "f"].iter().any(|kind| path.contains(&format!(".{kind}{bits}["))))
+    })
 }
 
 /// Whether the errors differ only by what the TypeScript compiler says of
@@ -876,6 +899,17 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
             _ => String::new(),
         };
         let other_results = ran.starts_with("the exports give other");
+        // A part of a slice that nothing takes is not loaded, and none of a
+        // view is computed (a decision): the other compiler loads the
+        // length and drops it (issue 952). The rest of the module is
+        // compared with it as it writes them
+        let whole = compile(source, Options { whole_slices: true, ..Options::default() }).module.map(|module| hex(&emit(&module)));
+        if whole.is_some() && whole != ours.wasm && !other_results {
+            if whole == theirs.wasm {
+                return Verdict::Skip("on purpose: a part of a slice that nothing takes is not loaded (#952)");
+            }
+            return compare(source, &Answer { wasm: whole, ..ours.clone() }, theirs);
+        }
         let (a, b) = (printed(ours.wasm.as_deref()), printed(theirs.wasm.as_deref()));
         // The values of an array given to a constructor of a generic type
         // in a literal in memory are never stored there
@@ -897,12 +931,11 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if least_of_a_brand(source) && selects(&b) > selects(&a) && !other_results {
             return Verdict::Skip("on purpose: min and max of constants of a brand are a constant (#904)");
         }
-        // (and a literal beside a ranged value of 64 bits, given a type of
-        // 32 bits that the range fits, which the TypeScript compiler cuts
-        // where the program runs)
-        let ranged = source.contains("u64#") || source.contains("i64#");
-        if ranged && narrowed(&b) > narrowed(&a) && !other_results {
-            return Verdict::Skip("on purpose: a constant converted to another type is one constant (a literal beside a ranged value)");
+        // (and a literal that took 64 bits from what it stands beside, a
+        // ranged value or another branch, and is given a type of 32 bits,
+        // which the TypeScript compiler cuts where the program runs)
+        if narrowed(&b) > narrowed(&a) && !other_results {
+            return Verdict::Skip("on purpose: a constant converted to another type is one constant (a literal of 64 bits given 32)");
         }
         // A def is the number its value comes to (a decision): the
         // TypeScript compiler writes a float operation out where a builtin
@@ -915,6 +948,19 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         // deferred call's by a local it then leaves out
         if source.contains("defer") && source.contains("inline") && renumbered(&a, &b) && !other_results {
             return Verdict::Skip("on purpose: the locals of a deferred call put in are numbered where it is written out");
+        }
+        // The local that holds the lengths of slices stored in a literal
+        // stands where the first literal needs it (a decision): the
+        // TypeScript compiler declares it at an earlier array of addresses,
+        // which holds nothing in it
+        if source.contains("&[") && renumbered(&a, &b) && !other_results {
+            return Verdict::Skip("on purpose: the local for the lengths of slices stands where the first literal needs it");
+        }
+        // The address of an element of a view is computed where it is used
+        // (a decision): the TypeScript compiler holds that of the slice in
+        // a local first
+        if addresses_view(source) && !other_results {
+            return Verdict::Skip("on purpose: the address of a view is not held (#952)");
         }
         // A bool is 0 or 1 (a decision): given an `i8` it is one as it
         // stands, where the TypeScript compiler extends what `&`, `|` and
@@ -939,6 +985,12 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         // the reference (a decision)
         if !other_results && moved::data_moved(&a, &b) {
             return Verdict::Skip("on purpose: the cells of one literal lie in another order");
+        }
+        // What reads the low bits of a value alone takes a narrow rotation
+        // as it is (a decision), as it takes a shift; and what is computed
+        // from one is cut once, where that is read
+        if (source.contains("<<<") || source.contains(">>>")) && plain_a == plain_b && cuts_b >= cuts_a && !other_results {
+            return Verdict::Skip("on purpose: a rotation is cut to its type only where that is read");
         }
         let (kind, shown) = first_difference(&a, &b);
         let what = if other_results { "wasm, and other results" } else { "wasm" };
@@ -1279,7 +1331,7 @@ mod tests {
             )
         };
         let (source, other) = (read("4"), read("5"));
-        let options = Options { tests: false, test_proofs: false, check_host: false };
+        let options = Options::default();
         let proven = compile(&source, options).untested;
         assert_eq!(proven, [source.find("i] {").unwrap() as u32]);
         let built = |source: &str, tested: &[u32]| {

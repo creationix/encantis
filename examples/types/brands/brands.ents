@@ -1,7 +1,8 @@
 // Brands across modules: a brand belongs to the module that declares it, and
-// another module uses it by importing it, writing its declaration again as an
-// import writes a function's signature. The ids new_rope hands out are
-// ropes.ents's RopeId here too, whatever this module calls the brand.
+// another module uses it by importing it, by its name alone or, as here, under
+// a name of its own, for which it writes the declaration again. The ids
+// new_rope hands out are ropes.ents's RopeId here too, whatever this module
+// calls the brand.
 
 import "./ropes" (
   "RopeId" type Rope = brand u32

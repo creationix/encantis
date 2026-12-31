@@ -443,8 +443,17 @@ impl FuncLower<'_> {
                 out.push(Instr::Bulk(BulkOp::Fill, vec![to.at(), Instr::I32Const(0), to.bytes()]));
                 return;
             }
+            // (each part is computed once, in its turn, before the loop: a
+            // constant is what it is there, and so is a local that no part
+            // after it sets)
             Some(mut parts) => {
-                for part in parts.iter_mut().filter(|part| !is_simple(&part.value) && !is_constant(&part.value)) {
+                for at in 0..parts.len() {
+                    let (part, later) = parts[at..].split_first_mut().expect("a part");
+                    let value = self.untested(&part.value);
+                    let kept = |code| is_simple(code) && !later.iter().any(|later| sets_local_of(std::slice::from_ref(&later.value), code));
+                    if is_constant(value) || kept(value) {
+                        continue;
+                    }
                     let held = self.scratch_local(part.ty);
                     set.push(std::mem::replace(&mut part.value, Instr::LocalGet(held)));
                     set.push(Instr::LocalTake(held));

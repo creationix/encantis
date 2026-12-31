@@ -81,9 +81,7 @@ export func sign(sig: *mut [64]u8, msg: []u8, privkey: *[32]u8, pubkey: *[32]u8)
 
   // A = a B, which pubkey must be
   encode_public_key(&transcript.key)
-  for i in pubkey.len {
-    assert transcript.key[i] == pubkey[i]
-  }
+  assert transcript.key.u256[0] == pubkey.u256[0]
 
   // R = r B
   base_point().scalar_mult(r as *[32]u8).point_encode(&transcript.r)

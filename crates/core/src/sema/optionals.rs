@@ -35,14 +35,15 @@ use crate::syntax::ast::{self, BinOp, ExprId, UnOp};
 ///
 /// A comparison is of the variable that is written in it, and not of what
 /// it holds: a copy of it made before is still an optional (reference 2.5).
-/// So what is known is of a register together with the value it holds. The
-/// two have a value of their own that stands for whether they are there,
-/// which is at least 1 in the facts of a path (`sema/flow.rs`) where they
-/// are. It is no more once the register is written, as it holds another
-/// value then, and paths and loops join it as they do any fact.
+/// So a copy holds a value of its own (`registers_held`), and what is known
+/// is of the value that the register holds. That has another value which
+/// stands for whether it is there, and is at least 1 in the facts of a path
+/// (`sema/flow.rs`) where it is. It is no more once the register is
+/// written, as it holds another value then, and paths and loops join it as
+/// they do any fact.
 #[derive(Clone, Debug, Default)]
 pub struct Presence {
-    of: HashMap<(u32, Value), Value>,
+    of: HashMap<Value, Value>,
     /// What was compared with `none`, for an error to say so
     asked: Vec<Asked>,
 }
@@ -57,10 +58,9 @@ struct Asked {
 }
 
 impl Presence {
-    /// Whether a register with the value was compared on every path to a
-    /// place, and is there.
-    fn known(&self, register: u32, value: Value, state: Option<&Flow>) -> bool {
-        let stands = self.of.get(&(register, value));
+    /// Whether a value was compared on every path to a place, and is there.
+    fn known(&self, value: Value, state: Option<&Flow>) -> bool {
+        let stands = self.of.get(&value);
         stands.zip(state).is_some_and(|(stands, state)| state.facts.least(*stands) > 0)
     }
 }
@@ -74,6 +74,9 @@ enum AskedOf {
     Memory(u32, Vec<(LocalId, u32, Value)>),
     Global(GlobalId),
 }
+
+/// Why `none` is refused for a type.
+pub(super) const NONE_OF_OPTIONALS: &str = ": only an optional (?*T, ?[]T) has a none";
 
 impl<'a> Checker<'a> {
     /// Where an expression is the literal `none`, in parentheses or not.
@@ -170,7 +173,7 @@ impl<'a> Checker<'a> {
         // (a place of a refused type has said what is wrong with it)
         if want != TyId::ERROR {
             let to = self.show(want);
-            self.error(at, format!("{prefix}cannot assign none to {to}: only an optional (?*T, ?[]T) has a none"));
+            self.error(at, format!("{prefix}cannot assign none to {to}{NONE_OF_OPTIONALS}"));
         }
         Expr::error(span)
     }
@@ -349,9 +352,9 @@ impl<'a> Checker<'a> {
             return;
         }
         let (place, stands) = if let Some((local, index)) = self.register_read(optional) {
-            let Some(register) = self.register(local, index) else { return };
-            let Some(value) = self.value_read(optional) else { return };
-            (AskedOf::Variable(local, index, value), self.stands_for(register, value))
+            // (the register is asked of from here on)
+            let Some(value) = self.register(local, index).and_then(|_| self.value_read(optional)) else { return };
+            (AskedOf::Variable(local, index, value), self.stands_for(value))
         } else if let ExprKind::At { .. } = optional.kind {
             let mut held = Vec::new();
             optional.each(&mut |e| {
@@ -377,12 +380,12 @@ impl<'a> Checker<'a> {
     }
 
     /// The value that stands for a register's being there with a value.
-    fn stands_for(&mut self, register: u32, value: Value) -> Value {
-        if let Some(&stands) = self.sums.present.of.get(&(register, value)) {
+    fn stands_for(&mut self, value: Value) -> Value {
+        if let Some(&stands) = self.sums.present.of.get(&value) {
             return stands;
         }
         let stands = self.make();
-        self.sums.present.of.insert((register, value), stands);
+        self.sums.present.of.insert(value, stands);
         stands
     }
 
@@ -396,7 +399,7 @@ impl<'a> Checker<'a> {
     /// The same of a register of a variable that holds a value.
     fn register_there(&self, (local, index): (LocalId, u32), value: Value) -> bool {
         let Some(register) = self.registers.of(local, index) else { return false };
-        self.sums.present.known(register, value, self.state.as_ref())
+        self.sums.present.known(value, self.state.as_ref())
             // (it holds what it did where the function started)
             || (value == register && self.there_at_start(self.outer.len(), self.capturing.as_ref(), &self.cx, (local, index)))
     }
@@ -410,7 +413,7 @@ impl<'a> Checker<'a> {
         let Some(theirs) = cx.captures.iter().find(|c| c.local == local).map(|c| c.outer) else { return false };
         let Some(held) = capturing.and_then(|capturing| capturing.held_at_start(theirs, index)) else { return false };
         let Some(register) = outer.registers.of(theirs, index) else { return false };
-        outer.sums.present.known(register, held, outer.state.as_ref())
+        outer.sums.present.known(held, outer.state.as_ref())
             || (held == register && self.there_at_start(level - 1, outer.capturing.as_ref(), &outer.cx, (theirs, index)))
     }
 

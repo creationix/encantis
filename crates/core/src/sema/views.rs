@@ -13,7 +13,7 @@
 use super::check::Checker;
 use super::expr::cast_rule;
 use super::hir::{Builtin, Expr, ExprKind, Ty};
-use super::types::{Field, TyId, TyKind, Types};
+use super::types::{Field, Fields, TyId, TyKind, Types};
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId};
 use crate::syntax::parser::is_primitive;
@@ -283,6 +283,55 @@ impl<'a> Checker<'a> {
 
     /// The type a struct or a tuple of fields is, their types looked at.
     pub(super) fn struct_of(&mut self, fields: &[(Option<&ast::Name>, TyId)], span: Span) -> TyId {
+        match self.struct_fields(fields) {
+            Some(fields) => {
+                let ty = self.program.types.tuple(Fields::packed(fields));
+                self.sized(ty, span)
+            }
+            None => TyId::ERROR,
+        }
+    }
+
+    /// `extern (a: A, b: B)`, the body of a `type`: a struct that lies in
+    /// memory as C lays it out (reference 9.6), so each field is of a type
+    /// that C has a layout for. (One of a single field with no name is a
+    /// struct all the same.)
+    pub(super) fn extern_type(&mut self, written: &[ast::Field], span: Span) -> TyId {
+        let fields: Vec<_> = written.iter().map(|field| (field.name.as_ref(), self.resolve_type(field.ty))).collect();
+        let made = self.struct_fields(&fields);
+        for (i, (field, &(name, ty))) in written.iter().zip(&fields).enumerate() {
+            let at = name.map_or(self.ast.ty(field.ty).span.start, |name| name.span.start);
+            let name = name.map_or_else(|| i.to_string(), |name| name.text.clone());
+            match &mut self.extern_fields {
+                Some(waiting) => waiting.push((name, ty, at)),
+                None => self.extern_field(&name, ty, at),
+            }
+        }
+        match made {
+            Some(fields) => {
+                let ty = self.program.types.tuple(Fields::aligned(fields));
+                self.sized(ty, span)
+            }
+            None => TyId::ERROR,
+        }
+    }
+
+    pub(super) fn extern_field(&mut self, name: &str, ty: TyId, at: u32) {
+        if ty != TyId::ERROR && !self.types().has_c_layout(ty) {
+            let shown = self.show(ty);
+            self.error(
+                at,
+                format!(
+                    "field {name}: {shown} has no C layout: an extern struct holds numbers up to 64 bits, bools, pointers, slices, \
+                     extern structs and fixed arrays of them"
+                ),
+            );
+        }
+    }
+
+    /// The fields of a struct that is written, or None where one of them,
+    /// or a name, is refused.
+    fn struct_fields(&mut self, fields: &[(Option<&ast::Name>, TyId)]) -> Option<Vec<Field>> {
         let mut refused = fields.iter().any(|(_, ty)| *ty == TyId::ERROR);
         // Each name once, as in a literal: nothing would name the second
         // field (issue 866). Said after what is wrong in the fields' types
@@ -294,10 +343,8 @@ impl<'a> Checker<'a> {
             }
         }
         if refused {
-            return TyId::ERROR;
+            return None;
         }
-        let fields: Vec<_> = fields.iter().map(|(name, ty)| Field { name: name.map(|name| name.text.clone()), ty: *ty }).collect();
-        let ty = self.program.types.tuple(fields);
-        self.sized(ty, span)
+        Some(fields.iter().map(|(name, ty)| Field { name: name.map(|name| name.text.clone()), ty: *ty }).collect())
     }
 }

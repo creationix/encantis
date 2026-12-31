@@ -19,6 +19,7 @@ use std::collections::HashMap;
 
 use crate::diag::Diagnostic;
 use crate::sema::hir::{self, DataId, Datum, ExprKind, Lay, Program};
+use crate::sema::worked::Worked;
 use crate::span::Span;
 
 /// The first address the compiler places data at: address 0 is null.
@@ -136,6 +137,11 @@ fn need_of_lay(lay: &Lay, data: &[Datum]) -> Need {
             Some(datum) if datum.name.is_none() => need_of(datum, data),
             _ => Need::default(),
         },
+        Lay::Worked(of, _) => {
+            let mut named = Vec::new();
+            of.named(&mut named);
+            named.iter().fold(Need::default(), |sum, id| sum.plus(need_of_lay(&Lay::Address(*id, 0), data), 1))
+        }
     }
 }
 
@@ -159,7 +165,7 @@ fn holds_copy(lay: &Lay) -> bool {
         Lay::Copy(..) => true,
         Lay::Seq(parts) => parts.iter().any(holds_copy),
         Lay::Repeat(of, n) => *n > 0 && holds_copy(of),
-        Lay::Bytes(_) | Lay::Zeros(_) | Lay::Address(..) => false,
+        Lay::Bytes(_) | Lay::Zeros(_) | Lay::Address(..) | Lay::Worked(..) => false,
     }
 }
 
@@ -649,6 +655,10 @@ enum Step<'a> {
     /// the first is of the cells as they are written, unless the repeat is
     /// in a copy itself (`fresh`)
     Each { of: &'a Lay, at: u64, i: u64, n: u64, fresh: bool },
+    /// Data that is laid out before what comes next, where it is not yet
+    Named(DataId),
+    /// What is worked out from addresses, so many bytes at an offset
+    Worked(&'a Worked, u64, u64),
     /// What lies at an offset, `size` bytes, again up to `n` times in all
     Fill { at: u64, size: u64, n: u64 },
 }
@@ -776,6 +786,17 @@ impl<'a> Laying<'a> {
                 steps.push((key, Step::Address(*id, *more, at)));
             }
             Lay::Copy(id, more) => steps.push(((1, at), Step::Copy(*id, *more, at))),
+            // (what it is worked out from has its address first, by the
+            // same turns, and before a repeat of it is written)
+            Lay::Worked(of, size) => {
+                let mut named = Vec::new();
+                of.named(&mut named);
+                for id in named {
+                    let turn = self.turn(id);
+                    steps.push((if turn > self.holder { (1, at) } else { (0, turn as u64) }, Step::Named(id)));
+                }
+                steps.push(((1, u64::MAX), Step::Worked(of, *size, at)));
+            }
         }
     }
 
@@ -786,7 +807,7 @@ impl<'a> Laying<'a> {
             Lay::Address(id, _) => fresh && self.holds_cells(*id),
             Lay::Seq(parts) => parts.iter().any(|part| self.copies(part, fresh)),
             Lay::Repeat(of, n) => *n > 0 && self.copies(of, fresh),
-            Lay::Bytes(_) | Lay::Zeros(_) => false,
+            Lay::Bytes(_) | Lay::Zeros(_) | Lay::Worked(..) => false,
         }
     }
 
@@ -864,6 +885,17 @@ impl<'a> Laying<'a> {
                         frames.push(inner);
                     }
                 }
+                Step::Named(id) => {
+                    if self.done.get(id.0 as usize) == Some(&false) {
+                        self.done[id.0 as usize] = true;
+                        let inner = self.frame(Target::Datum(id), id, false);
+                        frames.push(inner);
+                    }
+                }
+                Step::Worked(of, size, at) => {
+                    let number = of.number(&|id| self.addresses.get(id.0 as usize).copied().unwrap_or_default());
+                    put(&mut frame.bytes, at, &number.bytes(size as usize));
+                }
                 Step::Copy(id, more, at) => {
                     if (id.0 as usize) < self.done.len() {
                         let inner = self.frame(Target::Copy { more, at }, id, true);
@@ -915,9 +947,13 @@ pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>
     }
     for global in &program.globals {
         for init in &global.value {
-            if let hir::Init::Address(id, _) | hir::Init::Wide(id, ..) = init {
-                live[id.0 as usize] = true;
+            let mut named = Vec::new();
+            match init {
+                hir::Init::Const(_) => {}
+                hir::Init::Address(id, _) => named.push(*id),
+                hir::Init::Worked(worked) => worked.named(&mut named),
             }
+            named.iter().for_each(|id| live[id.0 as usize] = true);
         }
     }
     // (and what any of those holds the address of, or the address of a
@@ -1023,6 +1059,23 @@ pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>
     }
     if !laying.errors.is_empty() {
         return Err(laying.errors);
+    }
+    // What a cast to a range says of a number worked out from an address.
+    // (One that was looked at and read again since names what is not laid
+    // out, or is here twice; around one that is refused nothing more is
+    // said.)
+    let mut refused: Vec<Diagnostic> = Vec::new();
+    for promise in &program.promises {
+        let mut named = Vec::new();
+        promise.number.named(&mut named);
+        let around = |said: &Diagnostic| promise.span.start <= said.span.start && said.span.end <= promise.span.end;
+        if named.iter().all(|id| laid(id.0 as usize)) && !refused.iter().any(around) {
+            refused.extend(promise.refused(&promise.number.number(&|id| laying.addresses[id.0 as usize])));
+        }
+    }
+    if !refused.is_empty() {
+        refused.sort_by_key(|said| said.span.start);
+        return Err(refused);
     }
     let builder = laying.builder;
     let end = if builder.any { builder.end() } else { 0 };

@@ -929,6 +929,56 @@ cannot use .value on ?*Node: it may be none — resolve it with 'if let' or '??'
 cannot use .value on ?*Node: it may be none — resolve it with 'if let' or '??' first. A comparison with none doesn't resolve head, a global, since a call could change it: copy it to a local before the comparison, and compare that
 ```
 
+A comparison is of the variable that it names, and of no other that holds the same. So a struct or an array that has an optional keeps its type where it is read whole, and the optional in a copy of it is compared by itself, whichever of the two was compared before.
+
+```ents
+type Row = (id: u32, name: ?[]u8)
+func original(row: Row) -> u32 {
+  let copy = row
+  if copy.name != none { return row.name.len }
+  return 0
+}
+func copied(row: Row) -> u32 {
+  if row.name == none { return 0 }
+  let copy = row
+  return copy.name.len
+}
+func elements(all: [2]?*u8) -> u8 {
+  let copy = all
+  if all[1] != none { return copy[1].* }
+  return 0
+}
+func read_twice(at: *Row) -> u32 {
+  let first = at.*
+  let second = at.*
+  if first.name != none { return second.name.len }
+  return 0
+}
+func given(a: Row, b: Row) -> u32 {
+  a = b
+  if a.name != none { return b.name.len }
+  return 0
+}
+```
+
+```errors
+cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+cannot dereference ?*u8: it may be none — resolve it with 'if let' or '??' first
+cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+```
+
+```ents
+type Row = (id: u32, name: ?[]u8)
+func both(row: Row) -> u32 {
+  let copy = row
+  if copy.name != none && row.name != none { return copy.name.len + row.name.len }
+  return copy.id
+}
+test "each is compared" { assert both((1, "abc")) == 6 && both((7, none)) == 7 }
+```
+
 The body of a `while let` that always leaves the loop runs once, so what it writes is written after all that comes before it there.
 
 ```ents
@@ -1049,6 +1099,32 @@ func apart(a: ?[]u8, b: ?[]u8) -> bool => a != b
       (i32.or (i32.eqz (local.get $__tmp_0)) (i32.eq (local.get $__tmp_1) (local.get $b_len)))))))
 ```
 
+Two slices that are both none are equal, whatever is in the register of the length: a host or a cast may leave a number there.
+
+```ents
+data raw = mut [0:u32, 5]
+func equal(a: ?[]u8, b: ?[]u8) -> bool => a == b
+test "none with a length" {
+  let p = (&raw[0]) as *?[]u8
+  let a = p.*
+  assert a == none && equal(a, none) && equal(none, a)
+}
+```
+
+What is compared of a copy is said of the copy alone.
+
+```ents
+func f(o: ?[]u8, i: u32) -> u8 {
+  let q = o
+  if q != none && i < q.len && o != none { return o[i] }
+  return 0
+}
+```
+
+```errors
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
 ## An index and a range that are tested
 
 `if let` and `??` test an index that nothing proves, a range, and the address of an element. Nothing is known of the index in the branch: the value of an `if let` is no condition.
@@ -1121,6 +1197,44 @@ func g(i: u32) -> u8 => (row[i] ?? &one[0]).*
 test "both are asked" {
   assert f(0) == 1 && f(1) == 7 && f(2) == 1
   assert g(0) == 7 && g(1) == 7 && g(2) == 7
+}
+```
+
+A range that fits is there, also where it is empty and its slice is one that lies at address 0. So its address is not 0 wherever it is read as an optional.
+
+```ents
+data raw = mut [0:u32, 0]
+func bound(a: u32, s: []u32) -> u32 {
+  if let q = s[..a] {
+    let o: ?[]u32 = q
+    return if o == none { 1 } else { 2 }
+  }
+  return 0
+}
+func kept(a: u32, s: []u32) -> u32 {
+  let q = s[..a]
+  return if q == none { 1 } else { 2 }
+}
+func fallen(a: u32, s: []u32) -> u32 {
+  let q: ?[]u32 = s[..a] ?? s
+  return if q == none { 1 } else { 2 }
+}
+test "an empty slice at address 0" {
+  let e = ((&raw[0]) as *[]u32).*
+  assert e.len == 0
+  assert bound(0, e) == 2 && bound(1, e) == 0
+  assert kept(0, e) == 2 && kept(1, e) == 1
+  assert fallen(0, e) == 2 && fallen(1, e) == 1
+}
+```
+
+```ents
+data xs = mut [1:u8, 2, 3, 4]
+func rest(a: u32, s: []u8) -> u32 => (s[a..] ?? s).len
+func next(s: []u8) -> u32 => (s[1..] ?? s).len
+test "the rest of a slice, or all of it" {
+  assert rest(1, xs) == 3 && rest(3, xs) == 1 && rest(4, xs) == 0 && rest(9, xs) == 4
+  assert next(xs) == 3 && next(xs[..1]) == 0 && next(xs[..0]) == 0
 }
 ```
 
@@ -1378,6 +1492,97 @@ cannot use '+=' on ?*u8: it may be none — resolve it with 'if let' or '??' fir
 '+=' cannot be applied to ?*u8 and int(1): only a many-pointer moves (cast it, as [*]u8)
 cannot use '+=' on ?[]u8: it may be none — resolve it with 'if let' or '??' first
 '+=' cannot be applied to ?[]u8 and int(1)
+```
+
+A part of an optional slice is not written either before it is known that there is one. A comparison says so of a variable, and of a part of one, as where it is read.
+
+```ents
+func shorter(s: ?[]u8) -> u32 {
+  if s == none { return 99 }
+  s.len -= 1
+  return s.len
+}
+
+func moved(row: (id: u32, name: ?[]u8)) -> u8 {
+  if row.name != none {
+    row.name.ptr = "xyz"
+    if let name = row.name { return name[2] ?? 0 }
+  }
+  return 1
+}
+
+test "a part of a slice that is there" {
+  assert shorter("abc") == 2 && shorter(none) == 99
+  assert moved((1, "abc")) == 'z' && moved((1, none)) == 1
+}
+```
+
+```ents
+global kept: ?[]u8 = none
+
+func f(s: ?[]u8, r: ?[]u8, row: (id: u32, name: ?[]u8), at: *mut ?[]u8) {
+  s.len = 2
+  row.name.ptr = "xyz"
+  kept.len = 2
+  at.*.len = 2
+  if s != none {
+    s = r
+    s.len += 1
+  }
+  if r != none {
+    r.ptr = "xyz"
+    r.len = 3
+  }
+}
+```
+
+```errors
+cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+cannot use .ptr on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first. 's' was compared with none, but 's' is assigned on line 9: compare it again before this
+cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first. 'r' was compared with none, but 'r.ptr' is assigned on line 13: compare it again before this
+```
+
+## None as data
+
+`none` is the value of data that is an optional, as of any place of one, and what is worked out from the address of data is one too (9.0). `none` by itself is no value laid out, and has no address.
+
+```ents
+data t = [1:u32, 2]
+data a: *mut ?*u8 = mut none
+data b: *?[]u8 = none
+data c: *mut [2]?*u32 = mut [((t as u32) * 1) as *u32, none]
+global d: ?*u32 = (((t as u32) + 7) & ~3:u32) as *u32
+
+test "none laid out" {
+  assert a.* == none && b.* == none && c[1] == none
+  if let p = c[0] { assert p.* == 1 } else { assert false }
+  if let p = d { assert p.* == 2 } else { assert false }
+  a.* = (t as u32) as *u8
+  assert a.* != none
+}
+```
+
+```ents
+data a: *mut u8 = mut none
+data b: *[2]?*u8 = none
+data c: []mut ?*u8 = mut none
+data d = none
+func e() -> *?*u8 => &none
+func f() -> *mut ?*u8 => mut none
+global g: ?*mut u8 = mut none
+```
+
+```errors
+cannot assign none to u8: only an optional (?*T, ?[]T) has a none
+cannot assign none to [2]?*u8: only an optional (?*T, ?[]T) has a none
+cannot assign none to []mut ?*u8: only an optional (?*T, ?[]T) has a none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none has no address: & takes a literal laid out in memory, a value in memory or an element
+`mut none` would be a writable cell, which only `data` declares: declare `data name: *mut ?*u8 = mut none` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut none` would be a writable cell, which only `data` declares: declare `data name: *mut u8 = mut none` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
 ```
 
 ## What was refused still has its type

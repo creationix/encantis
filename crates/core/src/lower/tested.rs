@@ -28,6 +28,19 @@ fn bits(ty: ValType, n: i128) -> Instr {
 }
 
 impl FuncLower<'_> {
+    /// A value with the tests of a test build around it taken off: the value
+    /// that a plain build has there. What is decided by the form of a value
+    /// is decided by this one, so that a mistake in the code of a plain
+    /// build is in the build that tests it too, and not mended by the test.
+    pub(super) fn untested<'c>(&self, mut code: &'c Instr) -> &'c Instr {
+        while let Instr::Call(callee, args) = code {
+            let helper = callee.checked_sub(self.imports + self.known.written).and_then(|at| self.helpers.get(at as usize));
+            let Some(Helper::Fits(_) | Helper::CastNot0 | Helper::CastBelow(_)) = helper else { break };
+            code = &args[0];
+        }
+        code
+    }
+
     /// What is said of a value (`ExprKind::Promised`), tested.
     #[inline(never)]
     pub(super) fn promised(&mut self, value: &Expr, claim: &Claim, at: u32, ty: TyId) -> (Instr, bool) {

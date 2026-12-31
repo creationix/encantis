@@ -19,6 +19,7 @@ spec/memory.md 8934c1c386571e77	the reference (9.0): every array that a zero end
 spec/memory.md 349764b756fa29b6	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)
 spec/memory.md 0242c85e236e7b23	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)
 spec/memory.md b0af4a002b06e592	a decision (docs/design/rust-compiler.md): what an array repeats no times is not laid out, as nothing holds its address
+spec/memory.md 07ffe71af47b7330	the reference (9.0): the data and the globals of a module lie in the order they are written, also a literal for a many-pointer, which the TypeScript compiler lays out after all the others (#943)
 spec/scalars.md e3c48d610ee4bcd2	the reference (4.1): a NaN that the compiler computes is the canonical one, whatever its operands hold (#938)
 spec/scalars.md fa1edccdeccc46cf	the reference (4.1): a NaN that the compiler computes is the canonical one, whatever its operands hold (#938)
 spec/scalars.md 312ec1f6c26b7710	the reference (4.1): a NaN that the compiler computes is the canonical one, whatever its operands hold (#938)
@@ -26,3 +27,15 @@ spec/scalars.md ac3a099518fdbbf8	the reference (4.1): a NaN that the compiler co
 docs/encantis.md 3fdb933c62adb92e	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)
 docs/encantis.md 63f9661cb8ec2582	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)
 docs/encantis.md b15fc7fc7bb7dab2	a decision (docs/design/rust-compiler.md): a slice in an array that a literal gives has the length that its literal has, so an index below it is not checked
+spec/scalars.md 986e3efac651eff5	a decision (docs/design/rust-compiler.md): a rotation of a narrow integer is cut to its width only where the high bits are read
+spec/checks.md 8f1556b259fbd2db	a decision (docs/design/rust-compiler.md): of a slice in memory, and of a view, the part that nothing takes is not loaded or computed (#952)
+spec/checks.md ba607957ad3e74c5	a decision (docs/design/rust-compiler.md): of a slice in memory, and of a view, the part that nothing takes is not loaded or computed (#952)
+spec/memory.md cad34a98f50d2526	a decision (docs/design/rust-compiler.md): of a slice in memory, and of a view, the part that nothing takes is not loaded or computed (#952)
+spec/memory.md f2681a329c4d1b87	a decision (docs/design/rust-compiler.md): of a slice in memory, and of a view, the part that nothing takes is not loaded or computed (#952)
+spec/ranges.md 7e7bf1f20022e087	a decision (docs/design/rust-compiler.md): of a slice in memory, and of a view, the part that nothing takes is not loaded or computed (#952)
+spec/views.md 3732d802ac9b853f	a decision (docs/design/rust-compiler.md): of a slice in memory, and of a view, the part that nothing takes is not loaded or computed (#952)
+spec/views.md 3a9f72ff47ba868f	a decision (docs/design/rust-compiler.md): of a slice in memory, and of a view, the part that nothing takes is not loaded or computed (#952)
+spec/views.md 81c1f0d61e71bce8	a decision (docs/design/rust-compiler.md): of a slice in memory, and of a view, the part that nothing takes is not loaded or computed (#952)
+spec/views.md b0c94d3762fdc680	a decision (docs/design/rust-compiler.md): of a slice in memory, and of a view, the part that nothing takes is not loaded or computed (#952)
+docs/encantis.md aec73958a8cf3faf	a decision (docs/design/rust-compiler.md): of a slice in memory, and of a view, the part that nothing takes is not loaded or computed (#952)
+docs/encantis.md ab7d6e2846862b59	a decision (docs/design/rust-compiler.md): of a slice in memory, and of a view, the part that nothing takes is not loaded or computed (#952)

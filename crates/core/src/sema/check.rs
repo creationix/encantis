@@ -83,7 +83,9 @@ pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
     checker.left_tested = options.tested.to_vec();
     checker.module(options);
     // (what is told once the whole module is checked)
-    for (at, message) in std::mem::take(&mut checker.late_errors) {
+    let mut cells = std::mem::take(&mut checker.cells_outside);
+    cells.sort_by_key(|(at, _)| *at);
+    for (at, message) in std::mem::take(&mut checker.late_errors).into_iter().chain(cells) {
         checker.error(at, message);
     }
     // Address 0 is null, and lies in the first page: a memory of no pages
@@ -316,8 +318,9 @@ pub(super) struct Binding {
     pub at: u32,
     pub loop_var: bool,
     pub param: bool,
-    /// A `def` of a test, which is no variable: `local` is none of its own
-    pub def: Option<usize>,
+    /// A `def` or `data` of a test, which is no variable: `local` is none
+    /// of its own
+    pub own: Option<Symbol>,
     /// Of a name declared again, which is refused: what had the name
     /// first, and where
     pub first: Option<(&'static str, Option<u32>)>,
@@ -325,13 +328,14 @@ pub(super) struct Binding {
 
 /// What a name declared in a body is, where it is seen.
 #[derive(Clone, Copy)]
-pub enum Named {
+pub(super) enum Named {
     Local {
         local: LocalId,
         loop_var: bool,
         param: bool,
     },
-    Def(usize),
+    /// A test's own def or data
+    Own(Symbol),
     /// A nested function: none where it was refused and is a name alone
     Func(Option<FuncId>),
 }
@@ -504,10 +508,10 @@ pub(super) struct Checker<'a> {
     /// each with its variants as they are spoken: it is an enum still to
     /// what writes its name where a value is
     pub payload_refused: HashMap<&'a str, String>,
-    /// A struct, an array or an enum was cast since this was cleared: such
-    /// a cast is computed where the program runs, and a global's value
-    /// has none
-    pub cast_runs: bool,
+    /// Where a struct, an array or an enum is cast: such a cast is computed
+    /// where the program runs, so it is no value of a global or of data
+    /// (`cast_runs`)
+    pub casts: HashSet<Span>,
     /// The names of the variants of the enums that are left out, their
     /// name being another declaration's: a use of one says nothing more
     pub left_out: HashSet<&'a str>,
@@ -517,6 +521,9 @@ pub(super) struct Checker<'a> {
     pub constant: bool,
     /// There too: how many of the defs are declared above it.
     pub defs_above: usize,
+    /// Of the data that has not been laid out yet, what stands before here
+    /// is seen: by the value of a def that is asked for before its turn.
+    pub data_before: u32,
     /// In the length of a type: what is declared below is seen as what is
     /// above, also in a constant.
     pub below_seen: bool,
@@ -592,6 +599,9 @@ pub(super) struct Checker<'a> {
     /// The types that hold one being resolved, whose size is looked at
     /// once it is known
     pub sized_checks: Vec<(TyId, Span)>,
+    /// The fields of extern structs, each with its name and its place, which
+    /// are looked at after them
+    pub extern_fields: Option<Vec<(String, TyId, u32)>>,
     // The function being checked
     pub locals: Vec<hir::Local>,
     pub scopes: Vec<Scope>,
@@ -684,6 +694,10 @@ pub(super) struct Checker<'a> {
     pub recs: HashMap<usize, TyId>,
     /// The `data` declarations, in the order written
     pub datas: Vec<super::memory::DataState>,
+    /// Their declarations, for one that is looked at before its turn
+    pub data_decls: Vec<(&'a ast::DataDecl, Span)>,
+    /// Whether data is looked at before its turn (`Checker::data_below`)
+    pub looking_below: bool,
     /// The bytes of each string laid out
     pub strings: HashMap<hir::DataId, Vec<u8>>,
     /// The literals laid out with the type they have by default: a place
@@ -726,6 +740,9 @@ pub(super) struct Checker<'a> {
     pub placed: std::collections::BTreeMap<u64, (u64, u32, String)>,
     /// What is told once the module is checked, with where
     pub late_errors: Vec<(u32, String)>,
+    /// The writable cells that no `data` declares, told after those in the
+    /// order written
+    pub cells_outside: Vec<(u32, String)>,
     /// A value of the program is an address or a slice, or holds one: its
     /// memory has the page that address 0, null, is in
     pub addressed: bool,
@@ -832,11 +849,12 @@ impl<'a> Checker<'a> {
             type_decls: Vec::new(),
             type_names: Vec::new(),
             payload_refused: HashMap::new(),
-            cast_runs: false,
+            casts: HashSet::new(),
             left_out: HashSet::new(),
             left_out_enums: HashSet::new(),
             constant: false,
             defs_above: 0,
+            data_before: 0,
             below_seen: false,
             globals_above: 0,
             funcs_above: u32::MAX,
@@ -860,6 +878,7 @@ impl<'a> Checker<'a> {
             writing_part: false,
             sequence_checks: Some(Vec::new()),
             sized_checks: Vec::new(),
+            extern_fields: Some(Vec::new()),
             locals: Vec::new(),
             scopes: Vec::new(),
             frames: Vec::new(),
@@ -885,6 +904,8 @@ impl<'a> Checker<'a> {
             needs: Need::Whole,
             recs: HashMap::new(),
             datas: Vec::new(),
+            data_decls: Vec::new(),
+            looking_below: false,
             strings: HashMap::new(),
             open_cells: Default::default(),
             open_shown: HashMap::new(),
@@ -943,6 +964,7 @@ impl<'a> Checker<'a> {
             covering: 0,
             placed: Default::default(),
             late_errors: Vec::new(),
+            cells_outside: Vec::new(),
             addressed: false,
             global_value: None,
             zeros: HashMap::new(),
@@ -1211,11 +1233,6 @@ impl<'a> Checker<'a> {
                     if export.is_some() {
                         self.unsupported(decl.span, "an exported type");
                     }
-                    if t.extern_layout {
-                        self.unsupported(decl.span, "an extern struct");
-                        self.declare(&t.name, Symbol::Other, at);
-                        continue;
-                    }
                     let id = self.type_decls.len();
                     let said = self.diagnostics.len();
                     if self.declare(&t.name, Symbol::Type(id), t.name.span.start).is_some() {
@@ -1262,6 +1279,7 @@ impl<'a> Checker<'a> {
                         continue;
                     }
                     self.datas.push(super::memory::DataState::Pending);
+                    self.data_decls.push((d, decl.span));
                     datas.push((id, decl));
                 }
                 DeclKind::Export { .. } => self.unsupported(decl.span, "an export of an export"),
@@ -1313,6 +1331,10 @@ impl<'a> Checker<'a> {
         }
         self.applied.typing = false;
         self.late_type_checks(0);
+
+        for (name, ty, at) in self.extern_fields.take().unwrap_or_default() {
+            self.extern_field(&name, ty, at);
+        }
 
         // 2. Signatures: a constant's value may call a function, which is
         // then no constant, and says so
@@ -1411,7 +1433,7 @@ impl<'a> Checker<'a> {
                     global_at += 1;
                     let PatternKind::Name(name) = &pattern.kind else { continue };
                     self.globals_above = id.0;
-                    self.global(*id, name, *ty, *value, decl.span, export.clone(), *at);
+                    self.global(*id, name, *ty, *value, export.clone(), *at);
                     self.globals_above = id.0 + 1;
                     self.settle_data();
                 }
@@ -1422,14 +1444,7 @@ impl<'a> Checker<'a> {
                     }
                     data_at += 1;
                     self.globals_above = global_at as u32;
-                    // (its value takes in the defs it names, as a global's does)
-                    let around = std::mem::take(&mut self.cx.takes);
-                    self.data_decl(*id, d, decl.span);
-                    let takes = std::mem::replace(&mut self.cx.takes, around);
-                    let name = &d.name.text;
-                    if self.taken_in(&takes, &|_| format!("data '{name}'")).is_none() {
-                        self.datas[*id] = super::memory::DataState::Refused;
-                    }
+                    self.data(*id, d, decl.span);
                     self.globals_above = u32::MAX;
                     self.settle_data();
                 }
@@ -1649,7 +1664,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The module's symbol of a name, as the code being checked sees it: a
-    /// constant sees no def declared below it, and a def's value does not
+    /// constant sees no def or data declared below it, and a def's value does not
     /// see the def, which a type in it could name.
     pub fn visible_symbol(&self, name: &str) -> Option<Symbol> {
         self.symbol_seen(name, self.below_seen)
@@ -1669,14 +1684,18 @@ impl<'a> Checker<'a> {
             Symbol::Global(id) => all || id.0 < self.globals_above,
             Symbol::Func(id) => all || id.0 < self.funcs_above || self.given_func(name).is_some(),
             Symbol::Generic(number) => all || *number < self.generics_above,
+            Symbol::Data(id) => {
+                let pending = matches!(self.datas[*id], super::memory::DataState::Pending);
+                all || !pending || self.data_decls[*id].1.start < self.data_before
+            }
             _ => true,
         })
     }
 
     pub fn lookup_symbol(&self, name: &str) -> Option<Symbol> {
-        // (a test's own def is before the module's name)
-        if let Some((Named::Def(id), ..)) = self.scoped(name) {
-            return Some(Symbol::Def(id));
+        // (a test's own is before the module's name)
+        if let Some((Named::Own(symbol), ..)) = self.scoped(name) {
+            return Some(symbol);
         }
         // (in a generic, a type parameter is what the check is made for)
         if self.given_type(name).is_some() {
@@ -2077,17 +2096,38 @@ impl<'a> Checker<'a> {
         None
     }
 
+    /// The value of a `data`: it takes in the defs it names, as a global's
+    /// does.
+    pub(super) fn data(&mut self, id: usize, d: &'a ast::DataDecl, span: Span) {
+        let around = std::mem::take(&mut self.cx.takes);
+        self.data_decl(id, d, span);
+        let takes = std::mem::replace(&mut self.cx.takes, around);
+        let name = &d.name.text;
+        if self.taken_in(&takes, &|_| format!("data '{name}'")).is_none() {
+            self.datas[id] = super::memory::DataState::Refused;
+        }
+    }
+
+    /// A test's own def or data, seen from here to the end of the test. It
+    /// takes any name, and is the name from here on.
+    fn bind_own(&mut self, name: &ast::Name, own: Symbol) {
+        let local = LocalId(u32::MAX);
+        let binding =
+            Binding { name: name.text.clone(), local, at: name.span.start, loop_var: false, param: false, own: Some(own), first: None };
+        self.scopes.last_mut().expect("a block to declare it in").bind(binding);
+    }
+
     /// What a name declared in a body means here, how many functions out
     /// it is declared (0: in this one), and where. The innermost block's
     /// is the name's, and in one block the one declared last.
-    pub fn scoped(&self, name: &str) -> Option<(Named, usize, u32)> {
+    pub(super) fn scoped(&self, name: &str) -> Option<(Named, usize, u32)> {
         let levels = std::iter::once(&self.scopes).chain(self.outer.iter().rev().map(|outer| &outer.scopes));
         for (level, scopes) in levels.enumerate() {
             for scope in scopes.iter().rev() {
                 let variable = scope.named(name);
                 let func = scope.funcs.iter().rev().find(|f| f.name == name);
-                let of = |b: &Binding| match b.def {
-                    Some(def) => Named::Def(def),
+                let of = |b: &Binding| match b.own {
+                    Some(symbol) => Named::Own(symbol),
                     None => Named::Local { local: b.local, loop_var: b.loop_var, param: b.param },
                 };
                 match (variable, func) {
@@ -2193,6 +2233,19 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// What a constant that has to be known when the program is laid out
+    /// reads and cannot: the first global written in it that has no value
+    /// yet.
+    pub(super) fn unset_hint(&self, value: Span) -> String {
+        let unset = |name: &&str| self.program.globals.iter().any(|global| global.name == *name && !global.unset.is_empty());
+        let names = self.ast.exprs.iter().filter(|e| value.start <= e.span.start && e.span.end <= value.end);
+        let names = names.filter_map(|e| match &e.kind {
+            ast::ExprKind::Ident(name) => Some(name.text.as_str()),
+            _ => None,
+        });
+        names.into_iter().find(unset).map_or(String::new(), |name| format!(": '{name}' has no value until the program sets it"))
+    }
+
     /// The value of a `def`, checked where it is first asked for.
     pub fn def_value(&mut self, id: usize) -> Option<hir::Expr> {
         match &self.defs[id].state {
@@ -2206,17 +2259,24 @@ impl<'a> Checker<'a> {
         while let ast::ExprKind::Paren(inner) | ast::ExprKind::Annotation { expr: inner, .. } = &self.ast.expr(written).kind {
             written = *inner;
         }
-        if matches!(self.ast.expr(written).kind, ast::ExprKind::Tuple(_) | ast::ExprKind::Unit) {
-            self.error(at, "def cannot hold a tuple: a def is one number or bool — write a def for each part");
-            self.defs[id].state = DefState::Done(None);
-            return None;
-        }
+        // (nor is what lies in memory)
+        let ast = self.ast;
+        let no_number = match &ast.expr(written).kind {
+            ast::ExprKind::Tuple(_) | ast::ExprKind::Unit => {
+                Some("def cannot hold a tuple: a def is one number or bool — write a def for each part".to_string())
+            }
+            ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. } | ast::ExprKind::Str(_) => {
+                Some(format!("def cannot contain array/string literals — use 'data {} = ...' instead", self.defs[id].name))
+            }
+            _ => None,
+        };
         let was = std::mem::replace(&mut self.constant, true);
         // (it sees the defs above it, wherever its value is first asked
         // for: a signature that names it is read before any def is)
         let above = std::mem::replace(&mut self.defs_above, id);
         // (also where a type's length names it, which sees what is below)
         let below = std::mem::replace(&mut self.below_seen, false);
+        let data_before = std::mem::replace(&mut self.data_before, at);
         // (what the value takes in is its own, not the body's that names the def)
         let around = std::mem::take(&mut self.cx.takes);
         let mut expr = self.infer(value);
@@ -2225,6 +2285,13 @@ impl<'a> Checker<'a> {
         self.constant = was;
         self.defs_above = above;
         self.below_seen = below;
+        self.data_before = data_before;
+        // (what is wrong in it is said first)
+        if let Some(problem) = no_number {
+            self.error(at, problem);
+            self.defs[id].state = DefState::Done(None);
+            return None;
+        }
         // The defs it names are above it, so what they take in is known
         let said = self.diagnostics.len();
         let taken = self.taken_in(&takes, &|checker| format!("def '{}'", checker.defs[id].name));
@@ -2251,15 +2318,6 @@ impl<'a> Checker<'a> {
             None
         } else if self.is_constant(&expr) {
             Some(expr)
-        } else if matches!(expr.ty, Ty::Lit(_)) || self.types().is_number(expr.ty()) || self.types().is_bool(expr.ty()) {
-            // (a number that is computed where the program runs)
-            let hint = self.unset_hint(self.ast.expr(value).span);
-            self.error(at, format!("def value must be a compile-time constant{hint}"));
-            None
-        } else if self.is_compound(expr.ty()) && !Self::open(&expr) {
-            // (a struct made by its constructor is computed)
-            self.error(at, "def value must be a compile-time constant");
-            None
         } else if self.types().variants(expr.ty()).is_some() {
             // A variant is no number: that is its one error, and each use
             // of the def is a refused value
@@ -2276,7 +2334,9 @@ impl<'a> Checker<'a> {
             }
             None
         } else {
-            self.unsupported(expr.span, "a def whose value is not a number");
+            // (what is computed where the program runs, or is no number)
+            let hint = self.unset_hint(self.ast.expr(value).span);
+            self.error(at, format!("def value must be a compile-time constant{hint}"));
             None
         };
         self.defs[id].taken = taken.filter(|_| value.is_some());
@@ -2285,16 +2345,7 @@ impl<'a> Checker<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn global(
-        &mut self,
-        id: GlobalId,
-        name: &ast::Name,
-        ty: Option<ast::TypeId>,
-        value: Option<ExprId>,
-        span: Span,
-        export: Option<String>,
-        at: u32,
-    ) {
+    fn global(&mut self, id: GlobalId, name: &ast::Name, ty: Option<ast::TypeId>, value: Option<ExprId>, export: Option<String>, at: u32) {
         let name_at = name.span.start;
         let name = name.text.as_str();
         let declared = ty.map(|ty| {
@@ -2342,7 +2393,7 @@ impl<'a> Checker<'a> {
         // (a value of a type of its own that is computed where the program
         // runs is no constant, whether or not the global's type takes it)
         let mut runs = false;
-        self.cast_runs = false;
+        self.casts.clear();
         let around = std::mem::take(&mut self.cx.takes);
         let expr = match (declared, self.written_none(value)) {
             // (a `none` takes the global's type)
@@ -2382,6 +2433,7 @@ impl<'a> Checker<'a> {
         };
         let takes = std::mem::replace(&mut self.cx.takes, around);
         self.global_value = None;
+        let cast_runs = !self.casts.is_empty();
         // A 0 where the whole value is what the global has with no value
         // written says to declare it with none
         for (said, at, to, refused) in std::mem::take(&mut self.nulls) {
@@ -2413,7 +2465,7 @@ impl<'a> Checker<'a> {
         if ty == TyId::ERROR {
             // A value of another type than the global's is still asked to
             // be a constant, and so is one that is refused and calls a function
-            if runs || self.cast_runs || !matches!(expr.kind, hir::ExprKind::Error) || self.calls_function(value) {
+            if runs || cast_runs || !matches!(expr.kind, hir::ExprKind::Error) || self.calls_function(value) {
                 let hint = self.unset_hint(self.ast.expr(value).span);
                 self.error(expr.span.start, format!("global initializer must be a compile-time constant{hint}"));
             }
@@ -2421,42 +2473,21 @@ impl<'a> Checker<'a> {
         }
         let mut values = Vec::new();
         // (a cast of a struct, an array or an enum is no constant)
-        if !self.cast_runs && self.initial_values(&expr, &mut values) {
+        if !cast_runs && self.initial_values(&expr, &mut values) {
             let ty = self.globals[id.0 as usize].ty;
-            if values.is_empty() {
-                self.unsupported(span, "a global with no value");
-                return;
-            }
             self.addressed |= self.program.types.holds_address(ty);
             self.program.globals.push(hir::Global { name: name.to_string(), ty, value: values, export, at, unset: Vec::new() });
-        } else if !self.cast_runs && self.of_addresses(&expr) {
-            // (it is known once the data is laid out, which is after the
-            // values of globals are worked out here)
-            self.unsupported(expr.span, "a global's value that is computed from the address of data");
-        } else if !self.cast_runs && self.constants_but_refused(&expr) {
+        } else if !cast_runs && self.constants_but_refused(&expr) {
             // (what is no constant here is a variant that is refused)
-        } else if self.cast_runs
-            || !(expr.refused() && (self.is_compound(ty) || self.types().variants(ty).is_some()))
+        } else if cast_runs
+            || !(expr.refused() && (self.is_compound(ty) || self.types().is_pointer(ty) || self.types().variants(ty).is_some()))
             || self.calls_function(value)
         {
-            // (a struct, an array or a variant that is refused says nothing
-            // more, unless it calls a function or holds a cast)
+            // (a struct, an array, an address or a variant that is refused
+            // says nothing more, unless it calls a function or holds a cast)
             let hint = self.unset_hint(self.ast.expr(value).span);
             self.error(expr.span.start, format!("global initializer must be a compile-time constant{hint}"));
         }
-    }
-
-    /// What a constant that has to be known when the program is laid out
-    /// reads and cannot: the first global written in it that has no value
-    /// yet.
-    pub(super) fn unset_hint(&self, value: Span) -> String {
-        let unset = |name: &&str| self.program.globals.iter().any(|global| global.name == *name && !global.unset.is_empty());
-        let names = self.ast.exprs.iter().filter(|e| value.start <= e.span.start && e.span.end <= value.end);
-        let names = names.filter_map(|e| match &e.kind {
-            ast::ExprKind::Ident(name) => Some(name.text.as_str()),
-            _ => None,
-        });
-        names.into_iter().find(unset).map_or(String::new(), |name| format!(": '{name}' has no value until the program sets it"))
     }
 
     /// Whether a value is, as it is written, an element, a range or the
@@ -2468,20 +2499,6 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Binary { op: ast::BinOp::Coalesce, lhs, .. } => self.reads_memory(*lhs),
             _ => false,
         }
-    }
-
-    /// Whether a value is computed from addresses of data and constants
-    /// alone, with operators that run nothing: a number that is known
-    /// once the data is laid out.
-    fn of_addresses(&self, value: &hir::Expr) -> bool {
-        use hir::ExprKind::*;
-        let (mut data, mut other) = (false, false);
-        value.each(&mut |node| match &node.kind {
-            Data(_) => data = true,
-            Const(_) | Neg(_) | Complement(_) | Binary(..) | ShrExact(..) | Convert(..) | Offset { .. } | Move { .. } | Known { .. } => {}
-            _ => other = true,
-        });
-        data && !other
     }
 
     /// The plain pointers of a global declared with no value, for each
@@ -2598,12 +2615,12 @@ impl<'a> Checker<'a> {
         let params: Vec<Field> = names.zip(params).map(|(name, &ty)| Field { name, ty }).collect();
         let types = &self.program.types;
         let results: Fields = match (types.fields(result), self.result_names(sig).as_slice()) {
-            _ if types.is_unit(result) => Vec::new().into(),
+            _ if types.is_unit(result) => Fields::packed(Vec::new()),
             (Some(fields), _) if self.several_results(sig) => fields.clone(),
-            (_, [ast::Field { name: Some(name), .. }]) => vec![Field { name: Some(name.text.clone()), ty: result }].into(),
-            _ => vec![Field { name: None, ty: result }].into(),
+            (_, [ast::Field { name: Some(name), .. }]) => Fields::packed(vec![Field { name: Some(name.text.clone()), ty: result }]),
+            _ => Fields::packed(vec![Field { name: None, ty: result }]),
         };
-        self.program.types.func(params, results)
+        self.program.types.func(Fields::packed(params), results)
     }
 
     /// The type a function gives: a result with a name is its type, and
@@ -2652,7 +2669,7 @@ impl<'a> Checker<'a> {
                 } else if let [one] = out.as_slice() {
                     one.ty
                 } else {
-                    self.program.types.tuple(out)
+                    self.program.types.tuple(super::types::Fields::packed(out))
                 }
             }
             _ => self.resolve_type(written),
@@ -3046,7 +3063,7 @@ impl<'a> Checker<'a> {
             // (the variables of its lets: a loop's variable is none, nor is
             // a name an `if let` binds)
             let lets = scope.let_word.is_none();
-            let ended = scope.names.into_iter().filter(|b| lets && !b.loop_var && !b.param && b.def.is_none());
+            let ended = scope.names.into_iter().filter(|b| lets && !b.loop_var && !b.param && b.own.is_none());
             parent.ended.extend(ended.map(|b| (b.name, b.at)));
             parent.ended.extend(scope.ended);
         }
@@ -3114,8 +3131,6 @@ impl<'a> Checker<'a> {
                 DeclKind::Test(_) => {}
                 DeclKind::Func(f) => self.nested_function(decl, f),
                 DeclKind::Def { name, value } if self.cx.test.is_some() => {
-                    // A test's own def, from here to the end of the test.
-                    // It takes any name, and is the name from here on.
                     let id = self.defs.len();
                     self.defs.push(Def {
                         name: name.text.clone(),
@@ -3127,17 +3142,16 @@ impl<'a> Checker<'a> {
                     self.defs_above = id;
                     self.def_value(id);
                     self.defs_above = self.defs.len();
-                    let local = LocalId(u32::MAX);
-                    let binding = Binding {
-                        name: name.text.clone(),
-                        local,
-                        at: name.span.start,
-                        loop_var: false,
-                        param: false,
-                        def: Some(id),
-                        first: None,
-                    };
-                    self.scopes.last_mut().unwrap().bind(binding);
+                    self.bind_own(name, Symbol::Def(id));
+                }
+                DeclKind::Data(d) if self.cx.test.is_some() => {
+                    let id = self.datas.len();
+                    self.datas.push(super::memory::DataState::Pending);
+                    self.data_decls.push((d, decl.span));
+                    let was = std::mem::replace(&mut self.constant, true);
+                    self.data(id, d, decl.span);
+                    self.constant = was;
+                    self.bind_own(&d.name, Symbol::Data(id));
                 }
                 DeclKind::Import(_) => self.unsupported(decl.span, "an import"),
                 DeclKind::Data(_) => self.unsupported(decl.span, "data"),
@@ -3813,7 +3827,7 @@ impl<'a> Checker<'a> {
             // is assigned, it is the variable)
             if kind == "a def" {
                 let binding =
-                    Binding { name: name.text.clone(), local, at: name.span.start, loop_var, param: false, def: None, first: None };
+                    Binding { name: name.text.clone(), local, at: name.span.start, loop_var, param: false, own: None, first: None };
                 self.scopes.last_mut().unwrap().behind.push(binding);
                 return;
             }
@@ -3835,7 +3849,7 @@ impl<'a> Checker<'a> {
             at: name.span.start,
             loop_var,
             param: false,
-            def: None,
+            own: None,
             first: redeclares,
         });
     }
@@ -4003,11 +4017,9 @@ impl<'a> Checker<'a> {
         let (count, elements) = self.sequence(count);
         let ty = count.ty();
         if let Some((elem, mutable, len)) = elements {
-            self.frames.pop();
-            if count_breaks || count_continues {
-                self.unsupported(count.span, "a break or continue in what a loop is over");
-            }
-            return self.each_loop((index, value), count, (elem, mutable, len, claimed), body, at, out);
+            let mut frame = self.frames.pop().expect("a loop to end");
+            (frame.broke, frame.continued) = (count_breaks, count_continues);
+            return self.each_loop((index, value), (count, frame), (elem, mutable, len, claimed), body, at, out);
         }
         // (a count of a narrow type is below no number by its width alone:
         // the loop's variable has the range that the count's type writes)
@@ -4114,11 +4126,12 @@ impl<'a> Checker<'a> {
 impl<'a> Checker<'a> {
     /// `for x in xs` over a sequence in memory of `elem`s: `len` of them
     /// behind a pointer to an array. `claimed`: the brand that indexes it,
-    /// where it is a table.
+    /// where it is a table. `left`: how the loop was left, or started
+    /// again, while the sequence was computed.
     fn each_loop(
         &mut self,
         (index, value): (Option<&ast::ForName>, &ast::ForName),
-        of: hir::Expr,
+        (of, left): (hir::Expr, Frame),
         (elem, mutable, len, claimed): (TyId, bool, Option<u32>, Option<TyId>),
         body: ast::BlockId,
         at: u32,
@@ -4183,8 +4196,9 @@ impl<'a> Checker<'a> {
         let body = self.block(body);
         let frame = self.loop_ends();
         self.end_scope();
-        self.state = frame.breaks.into_iter().fold(entry, |state, at_break| self.join(state, Some(at_break)));
-        out.push(Stmt::Each { var, index: counter, of, elem, address: value.by_ref, body, breaks: frame.broke, at, body_at });
+        self.state = left.breaks.into_iter().chain(frame.breaks).fold(entry, |state, at_break| self.join(state, Some(at_break)));
+        let (address, breaks, of_breaks, of_continues) = (value.by_ref, frame.broke, left.broke, left.continued);
+        out.push(Stmt::Each { var, index: counter, of, of_breaks, of_continues, elem, address, body, breaks, at, body_at });
     }
 }
 

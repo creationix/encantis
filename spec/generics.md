@@ -5312,4 +5312,54 @@ import "env" "Vec" func Vec(comptime T: type) -> type
 a host import cannot have comptime parameters
 ```
 
+## An extern struct for a type parameter
+
+An extern struct and a packed one of the same fields are two types, so a generic has an instance for each.
+
+```ents
+type E = extern (a: u8, b: u32, c: u16)
+type P = (a: u8, b: u32, c: u16)
+type Out = extern (t: u8, e: E, rows: [2]E)
+func Vec(comptime T: type) -> type => (ptr: [*]T, len: u32)
+func at(comptime T: type, p: [*]T, i: u32) -> T => p[i]
+func swap(comptime T: type, a: *mut T, b: *mut T) { let x = a.*  a.* = b.*  b.* = x }
+func size(comptime T: type) -> u32 => sizeof(T)
+func get(comptime T: type, v: Vec(T), i: u32) -> T => v.ptr[i]
+func hold(comptime T: type, x: T) -> *[2]T => &[x, x]
+data cells = mut [E(1, 2, 3), E(4, 5, 6)]
+data packed = mut [P(1, 2, 3), P(4, 5, 6)]
+data out = mut [Out(1, E(1, 2, 3), [E(4, 5, 6), E(7, 8, 9)])]
+test "extern structs as T" {
+  assert size(E) == 12 && size(P) == 7 && size(Out) == 40
+  assert at(cells, 1).c == 6 && at(packed, 1).c == 6
+  swap(&cells[0], &cells[1])
+  assert cells[0].b == 5 && cells[1].b == 2
+  swap(&packed[0], &packed[1])
+  assert packed[0].b == 5 && packed[1].b == 2
+  assert get((cells, 2), 1).a == 1 && get((out, 1), 0).rows[1].b == 8
+  let h = hold(cells[0])
+  assert h[1].b == 5
+}
+```
+
+## What an address of a slice loads
+
+Through a pointer to a slice of a type parameter only what is read is loaded, as in the function written by hand.
+
+```ents
+func len(comptime T: type, p: *[]T) -> u32 => p.*.len
+func half(comptime T: type, p: *[]T, i: u32) -> u32 => (p.*[i..] ?? (p.*)[0..0]).len
+func fst(comptime T: type, p: *(a: []T, b: u32)) -> u32 => p.a.len + p.b
+func each(comptime T: type, p: *[]T) -> u32 { let n = 0:u32  for x in p.* { n += 1 }  return n }
+func v(comptime T: type, p: *[]T) -> bool => p.*.len > 0
+test "lengths" {
+  let a = &[1:u8, 2, 3]
+  let s: []u8 = a
+  let d = &[s, s[1..] ?? s]
+  let c = &d[0]
+  assert len(c) == 3 && half(c, 1) == 2 && each(c) == 3 && v(c)
+  assert fst(&(a: s, b: 1:u32)) == 4
+}
+```
+
 <!-- spec:end -->

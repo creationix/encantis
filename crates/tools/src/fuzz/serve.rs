@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use crate::execute::{run, Which};
 use crate::proofs;
 
-pub fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 

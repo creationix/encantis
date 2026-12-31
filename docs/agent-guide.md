@@ -4,7 +4,7 @@ Best practices for LLM agents developing Encantis code. This guide assumes you h
 
 ## Core workflow: edit → check → iterate
 
-Run `encantis check` after every edit. Don't wait until you've written a whole file — check after every function, every type declaration, every significant change. The checker catches errors that are expensive to debug later.
+Run `encantis check` after every edit. Don't wait until you've written a whole file: check after every function, every type declaration, every significant change. The checker catches errors that are expensive to debug later.
 
 ```bash
 encantis check src/sha512.ents          # single file
@@ -24,7 +24,7 @@ On success:
 
 ## Querying symbols: use name, not column
 
-All query commands accept `file:line:name` — you don't need to count columns:
+All query commands accept `file:line:name`, so you don't need to count columns:
 
 ```bash
 encantis hover src/sha512.ents:12:compress     # hover info for 'compress' on line 12
@@ -69,7 +69,7 @@ $ encantis hover lib.ents:12:45         # index_of(fs, 2.0)
 generic index_of: func(xs: []f64, x: f64) -> u32 — calls index_of(T = f64)
 ```
 
-The type before the dash is the declared one (in terms of the type parameters); after it come the instances, those that agree listed together, the first twelve. A method call adds the call it is (`v.push(7)` — `push(v, 7)`), a generic its instances, a generic type its applications. `--json` gives the same as fields: `calls`, `as`, `instances: [{ in: [...], type }]` and `more` (instances not listed). `definition` from a call in a generic's body goes to what the first instance calls.
+The type before the dash is the declared one (in terms of the type parameters); after it come the instances, those that agree listed together, the first twelve. A method call adds the call it is (`push(v, 7)` for `v.push(7)`), a generic its instances, a generic type its applications. `--json` gives the same as fields: `calls`, `as`, `instances: [{ in: [...], type }]` and `more` (instances not listed). `definition` from a call in a generic's body goes to what the first instance calls.
 
 ## Compiling and testing
 
@@ -90,7 +90,7 @@ encantis fmt src/sha512.ents          # format in place
 encantis fmt --check src/sha512.ents  # check without modifying (for CI)
 ```
 
-The formatter normalizes indentation and collapses multiple blank lines, and leaves the text of every literal as written (a string or a template that goes on over lines keeps its spaces and blank lines). This keeps line numbers stable and predictable — important for your line-based queries.
+The formatter normalizes indentation and collapses multiple blank lines, and leaves the text of every literal as written (a string or a template that goes on over lines keeps its spaces and blank lines). This keeps line numbers stable and predictable, which matters for your line-based queries.
 
 ## Memory reservation pattern
 
@@ -232,14 +232,30 @@ export func mesh_side(side: u32) {
 
 ## Module imports
 
-Split code across files. The first string in an import that starts with `./` or `../` is a source import — the compiler links it into one wasm module:
+Split code across files. The first string in an import that starts with `./` or `../` is a source import: the compiler links it into one wasm module:
 
 ```encantis
 import "./sha512" ("sha512" "sha512_init")
 import "./gimli" "hash" func gimli_hash(input: []u8) -> [32]u8   // under another name
 ```
 
-A name alone is imported as the other file declares it (`encantis hover` shows its signature). Share a type so too, `export type Point = ...` and `import "./shapes" ("Point")`, not by declaring it again. Import each variant of an enum that you build a value of, `("Shape" "Circle")`; patterns need none. A host import, `import "env" "log" func log(msg: []u8)`, always writes the declaration.
+A name alone is imported as the other file declares it (`encantis hover` shows its signature). Only an import under another name still writes the whole declaration, which is compared with the export. A host import, `import "env" "log" func log(msg: []u8)`, always writes it.
+
+Constants, types and enums are shared by name too. Each has one owner, and no other file declares it again:
+
+```encantis
+export def width = 16                          // in shapes.ents
+export type Point = (x: f32, y: f32)
+export enum Shape { Dot, Circle(at: Point, r: f32) }
+```
+
+```encantis
+import "./shapes" ("width" "Point" "Shape" "Circle")
+```
+
+- An imported def stands wherever one of the file can: a length, a range, a comptime argument. None of these is in the wasm.
+- Import each variant that you build a value of, here `Circle`. Patterns need none: `if let Dot = s` works as it is.
+- Imports can't go in a circle (`Import cycle detected`). What two files both need goes in a third that both import.
 
 ## Recommended development sequence
 
@@ -256,7 +272,7 @@ A name alone is imported as the other file declares it (`encantis hover` shows i
 From the idiom passes over the examples and the library (#573, #587, #588) and definite assignment (#603). Each line names what to write and what it compiles to; [Encantis and wasm](../learn/wasm.md) has the examples and their WAT. Measure with `encantis wasm --release --size` when in doubt (without `-o` it only measures, and writes no file): a few idioms cost bytes in some places (#572, #580, #584).
 
 - **`as` where nothing is lost, `to` for a value conversion.** `as` is a widening or a view: nothing, or one `i64.extend_i32_*`/`f64.promote_f32`; to a narrow type within one register it keeps the low bits, an `i32.and 255` (or `extend8_s`) where the value is read; and `u64#16 as u32` is one `i32.wrap_i64` that drops only zero bits. `to` is the conversion the pair needs: `i32.wrap_i64`, `convert`, `trunc`, `demote`, or nothing, and `u64 to u8` is a wrap and a mask. In a generic, `x to T` needs `T: int` or `T: float` ([8.3](encantis.md#83-requirements)): each instance gets its own instructions, and with `T: ord`, `eq` or `type` it's an error.
-- **`within` to saturate, `asbits` to reinterpret.** One `trunc_sat` or one `reinterpret`. For a narrow target, `min(x within u32, 255) as u8`.
+- **`within` to saturate, `asbits` to reinterpret.** One `trunc_sat` or one `reinterpret`. For a narrow target, `min(x within u32, 255)`, which fits a `u8` with no cast.
 - **Type views, not pointer casts.** `buf.u32`, `buf.i32`, `view([64]u8, input)` keep the address: no instruction on a pointer to an array, one `div_u` or `mul` of a slice's length. A range or an index of a view is checked as any is: on a `*[16]u8` buffer `buf.i32[..3]` is proven when compiled (two constants), on a `[]u8` it is a `?[]i32`, checked when the program runs, so compare with the view's own `.len` first (`assert n <= buf.i32.len`, not `buf.len`), or write `?? &[]` or `if let`. `(buf as [*]i32)[..3]` is never checked: a many-pointer has no length.
 - **Walk blocks with a view.** `for &block in view([64]u8, input) { compress(block) }`, not `ptr += 64`: a pointer walk with no arithmetic written.
 - **Loop over a range, not over an index into it.** `for i, x in xs[a..b] ?? []`, `for x in p[a..b]` of a many-pointer, `for i, x in xs[1..] ?? xs` for each element with the one before it (`xs.ptr[i]`), and `if let rest = xs[from..]` with a loop over `rest` are each the loop from the first bound to the last, with one test before it where the range may not fit, and none in it. Use a name for a range only in loops, its `.len` and indexes where you can: passing it on, or reading its `.ptr`, also works out where it starts when it is empty.
@@ -272,21 +288,33 @@ From the idiom passes over the examples and the library (#573, #587, #588) and d
 - **Comptime function parameters, not function values.** `sort(xs, ascending)` makes an instance that calls `ascending` directly: no table, no `call_indirect`.
 - **A result that is built in a local is a named result.** `func sum(samples: []u16) -> (total: u32) { total = 0  for sample in samples { total += sample } }` compiles to the same function as `let total: u32 = 0 ... return total`, and the body's end returns `total`. An expression body `=> x` or a direct `return expr` stays as it is. `let x: T` with no value stores nothing until assigned on every path.
 - **Ranged indexes and literals.** A `u32#N` index into a `*[N]T` is a plain load with no check, and so is one after `if i < N`, `assert i < N` or `i % N`. `N` may be a value whose type has a range: with `global size: u32#17`, `assert i < size` makes `i` a `u32#16`, which indexes a `*[16]T` (the global itself is never narrowed: copy it to a local and compare that. A field in memory is an index after `assert p.at < N`, up to the next write to memory or call, but is given to a `u32#N` only through a local). With a plain `size: u32` the assert proves nothing, and only a `[*]T`, whose index is never checked, takes `i` after it. With `v: u32`, `'0' + v % 10` is a `u32` whose range fits a `u8`, so it goes into a `u8` destination with no cast: the same `i32.add` and `i32.rem_u` as `(48 + v % 10) as u8`, written as what it means. Its type is still `u32` where nothing asks for a `u8` (a generic given it is the `u32` instance).
+- **`/`, `%` and a comparison prove an index, not a cast.** With `h: u32#256`, `h / 32` is a `u32#8`, as `h >> 5` is: write the one you mean. With `n: u32#85`, `ring[(i + 1) % n]` needs no check on 84 elements. `n - 1` is below `n` after `n > 0`, or after `return when i >= n`, so `s[s.len - 1]` is proven after `assert s.len > 0`. `(n - 1) as u32#N` is a promise that only `encantis test` checks. Index with `d[i - 1]`, then step: after `i -= 1`, `i` has the range of its type again.
+- **Take one out of a list by moving the last into its place.** One comparison proves all three lines after it, with `data items = mut [0:u32; 48]` and `global count: u32#49`:
+
+  ```encantis
+  let n = count
+  return when i >= n        // else n is at least 1, and n - 1 is below it
+  items[i] = items[n - 1]
+  count = n - 1
+  ```
+
 - **A brand for an id, and a table that claims it.** `type RopeId = brand u32` with `[RopeId]Rope` tables: no other id and no plain number indexes them, `for id, x in ropes` gives each id, and the wasm is a `u32`'s. With `type Slot = brand u32#8`, `*[Slot]T` is an array of 8 that a `Slot` indexes with no check. Write `n as RopeId` once, where an id is handed out; an id that is computed with is a number, not a brand (reference 2.13).
 - **An enum with a payload, not codes or out-parameters.** `enum Decoded { Invalid, Valid(Point) }` and `if let Valid(p) = ...`: a tag and slots in registers, a tag comparison.
-- **Swap with a pattern.** `(a, b) = (b, a)` is locals only: both values on the stack, then two `local.set`s.
+- **Swap with a pattern.** `(a, b) = (b, a)` is locals only: both values on the stack, then two `local.set`s. A pattern assigns variables, not places in memory: two elements swap through a `let t = xs[i]`.
+- **`while let`, not a `loop` with an `if let` and a `break`.** `while let node = at { total += node.value  at = node.next }` walks a list, `while let x = xs[i]` stops past the end, and `while let Number(n) = token(p)` at the first token that is no number. The bytes are those of the `loop`.
+- **Compare with `none` to leave early.** After `return 0 when p == none` or `assert p != none`, and on the right of `p != none && p.value > 20`, `p` is a plain pointer or slice, for no more than the test. It ends at the next write of `p`, and is for locals and parameters: copy a field or a global to a `let` first, or write `if let`.
 - **`continue when`, `break when`, `return x when c`.** Each is one `br_if`, or an `if` around a `return`. Where the blocks it leaves have deferred calls, they run first: an `if` around the calls and a `br`.
 - **A `do` and `break name when`, not a flag or a helper.** To skip the rest of a pass from inside an inner loop, or to leave several loops at once, wrap the code in `do name { }` and write `break name when c` inside: `for i in n { do next { for x in xs { break next when bad(x) } use(i) } }`. The `do` is one wasm `block` and the break one `br_if` (after the deferred calls of the blocks it leaves, where there are any), with no flag to set and test and no call: in Conquest's `ferry()` it took the release build from 8,478 bytes (a flag) and 8,479 (a helper function) to 8,464. A `loop name { }` takes `continue name` from inside an inner loop. An unnamed `break` leaves the nearest `do` or loop, so wrapping code in a `do` changes where the `break`s in it go, while `continue` always goes to a loop.
 
 ## Common mistakes
 
-- **Forgetting `export memory`** — if your wasm needs host-accessible memory, export it.
+- **Forgetting `export memory`:** if your wasm needs host-accessible memory, export it.
 - **Conversions** use `as` for views and widening, `to` for numeric conversions (including ones that cost nothing) and wrapping a wide address to 32 bits, `asbits` for an equal-width integer/float reinterpretation and `within` for saturating float-to-integer truncation (32 or 64 bits). With `n: i32` and `x: f64`, write `n to f64 * x`.
-- **Mixed-width arithmetic** — `u32 * u64` widens to u64. For a `u32` result write `(a * b) to u32`.
-- **Expecting the destination to type an expression** — an operator's type comes from its operands only: `a + b` with two `u8`s is a `u8` sum, and wraps, also in a `-> u32` function (write `a:u32 + b`). `let i = 0` is an `i32` whatever it is used with later (write `let i: u32 = 0`), and `1 << n` is an `i32` shift (write `1:u32 << n`). `~7` is the number -8, no bit pattern: `x & ~7` on a `u32` is an `i64`, so write the mask typed, `x & ~7:u32`.
-- **`def` vs `data`** — `def` is a compile-time constant with no memory (`def size = 64`). `data buf = mut [0:u8; 64]` reserves memory and names a pointer to it.
-- **Returns** — Write `func inc(x: u32) -> u32 => x + 1` or `func inc(x: u32) -> u32 { return x + 1 }`. With unnamed results, every path through a block must return or stop. In `-> (q: u32, r: u32)`, assign both locals before a bare `return` or the end of the block, or return `(a, b)` directly. A single `-> (q: u32)` returns a `u32`.
-- **Lifting a helper or writing a lambda** — there are no lambdas, but a function declared in a body shares the variables of the function around it: after `func near(x: i32) -> bool => abs(x - c) < 8`, call `near(a)`. It costs what the lifted helper with extra parameters would, so no need to pass `c` by hand or move it to a global. It is only called: a comptime function parameter, as in `xs.sort(ascending)`, takes a function declared at module level.
+- **Mixed-width arithmetic:** `u32 * u64` widens to u64. For a `u32` result write `(a * b) to u32`.
+- **Expecting the destination to type an expression:** an operator's type comes from its operands only: `a + b` with two `u8`s is a `u8` sum, and wraps, also in a `-> u32` function (write `a:u32 + b`). `let i = 0` is an `i32` whatever it is used with later (write `let i: u32 = 0`), and `1 << n` is an `i32` shift (write `1:u32 << n`). `~7` is the number -8, no bit pattern: `x & ~7` on a `u32` is an `i64`, so write the mask typed, `x & ~7:u32`.
+- **`def` vs `data`:** `def` is a compile-time constant with no memory (`def size = 64`). `data buf = mut [0:u8; 64]` reserves memory and names a pointer to it.
+- **Returns:** write `func inc(x: u32) -> u32 => x + 1` or `func inc(x: u32) -> u32 { return x + 1 }`. With unnamed results, every path through a block must return or stop. In `-> (q: u32, r: u32)`, assign both locals before a bare `return` or the end of the block, or return `(a, b)` directly. A single `-> (q: u32)` returns a `u32`.
+- **Lifting a helper or writing a lambda:** there are no lambdas, but a function declared in a body shares the variables of the function around it: after `func near(x: i32) -> bool => abs(x - c) < 8`, call `near(a)`. It costs what the lifted helper with extra parameters would, so no need to pass `c` by hand or move it to a global. It is only called: a comptime function parameter, as in `xs.sort(ascending)`, takes a function declared at module level.
 - **`0 as *T`** is an error, as a plain pointer is never 0. A global that init sets before anything reads it has no value, `global gen: *mut Rng`, and `encantis test` traps where a test reads it first. Where there may be no pointer, write `?*T` and `none`; an empty slice is `&[]`.
 
 ### Syntax from other languages

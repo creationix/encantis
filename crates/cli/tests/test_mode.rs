@@ -144,22 +144,20 @@ fn a_read_of_a_global_that_is_not_set_fails_at_the_read() {
 
 /// A cast to a range inside a literal that is laid out is checked as any
 /// cast is (issue 829 of the TypeScript compiler, which lays such a literal
-/// out unchecked): a constant is refused when the program is compiled, and
-/// a value that is known only once the data is placed, or where the program
-/// runs, fails at the cast in a test build. The report names the type the
-/// cast is written to, whatever type the literal's element is given to.
+/// out unchecked): a constant is refused when the program is compiled, also
+/// one that is known only once the data is placed, and a value that is known
+/// where the program runs fails at the cast in a test build. The report names
+/// the type the cast is written to, whatever type the literal's element is
+/// given to.
 #[test]
 fn a_cast_to_a_range_inside_a_literal_is_checked() {
     let source = concat!(
-        "data buf = mut [0:u8; 12]\n",
         "data cell = mut [0:u32]\n",
-        "func one() -> *[1]u32 => &[(8 as *u8) as u32#4]\n",
-        "func two(x: u32) -> *[2]u32 => &[x, (buf as u32) as u32#4]\n",
-        "func fits() -> *[1]u32 => &[(8 as *u8) as u32#9]\n",
+        "func two(x: u32) -> *[2]u32 => &[x, (x + 1) as u32#4]\n",
+        "func fits() -> *[2]u32 => &[(8 as *u8) as u32#9, (cell as u32) as u32#9]\n",
         "func stored(p: *mut [1]u32, x: u32) { p.* = [x as u32#4] }\n",
-        "test \"an address that was a number\" { assert one()[0] == 8 }\n",
-        "test \"the address of data\" { assert two(1)[1] > 4 }\n",
-        "test \"a cast that is true\" { assert fits()[0] == 8 }\n",
+        "test \"a literal of parts\" { assert two(1)[1] == 2 && two(3)[1] == 4 }\n",
+        "test \"a cast that is true\" { assert fits()[0] == 8 && fits()[1] == 8 }\n",
         "test \"a literal that is stored\" {\n",
         "  stored(cell, 3)\n",
         "  assert cell[0] == 3\n",
@@ -169,20 +167,21 @@ fn a_cast_to_a_range_inside_a_literal_is_checked() {
     assert_eq!(
         run(source),
         [
-            "  FAIL: an address that was a number",
-            "         t.ents:3: the cast to u32#4 is not true: the value is 4 or more: func one() -> *[1]u32 => &[(8 as *u8) as u32#4]",
-            "  FAIL: the address of data",
-            "         t.ents:4: the cast to u32#4 is not true: the value is 4 or more: func two(x: u32) -> *[2]u32 => &[x, (buf as u32) as u32#4]",
+            "  FAIL: a literal of parts",
+            "         t.ents:2: the cast to u32#4 is not true: the value is 4 or more: func two(x: u32) -> *[2]u32 => &[x, (x + 1) as u32#4]",
             "  pass: a cast that is true",
             "  FAIL: a literal that is stored",
-            "         t.ents:6: the cast to u32#4 is not true: the value is 4 or more: func stored(p: *mut [1]u32, x: u32) { p.* = [x as u32#4] }",
+            "         t.ents:4: the cast to u32#4 is not true: the value is 4 or more: func stored(p: *mut [1]u32, x: u32) { p.* = [x as u32#4] }",
             "",
-            "1 passed, 3 failed",
+            "1 passed, 2 failed",
         ]
     );
-    let compiled = compile("func f() -> *[1]u32 => &[9 as u32#4]\n", Options { tests: true, ..Options::default() });
-    let said: Vec<&str> = compiled.diagnostics.iter().map(|d| d.message.as_str()).collect();
-    assert_eq!(said, ["cannot cast 9 to u32#4: it is 9, not below 4"]);
+    for tests in [false, true] {
+        let compiled =
+            compile("func f() -> *[2]u32 => &[1, (g as u32) as u32#4]\ndata g = [1:u8]\n", Options { tests, ..Options::default() });
+        let said: Vec<&str> = compiled.diagnostics.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(said, ["cannot cast (g as u32) to u32#4: it is 8, not below 4"]);
+    }
     // A plain build checks nothing
     let text = plain(source);
     assert!(!text.contains("unreachable") && !text.contains("(import"), "{text}");

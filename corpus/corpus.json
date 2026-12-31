@@ -2,14 +2,14 @@
   "games": [
     {
       "name": "conquest",
-      "repo": "creationix/conquest",
+      "repo": "creationix/lords-of-llewsac",
       "previous": {
-        "commit": "5bc49ea92743468ff67d7b1c857e3fdcbdc1e06e",
-        "encantis": "0.8.1"
-      },
-      "current": {
         "commit": "71bbc41825c36d96c1c75614fa48e2df4b92b200",
         "encantis": "0.9.2"
+      },
+      "current": {
+        "commit": "005c43ea92823b580167acb1bbc7e61a4d78081e",
+        "encantis": "0.9.6"
       },
       "files": [
         "/package.json",
@@ -27,8 +27,8 @@
           "source": "encantis/src/core.ents",
           "output": "tv/web/core.wasm",
           "baseline": {
-            "previous": 8374,
-            "current": 8408
+            "previous": 8408,
+            "current": 8347
           }
         }
       ],
@@ -43,12 +43,12 @@
       "name": "monkey-fist",
       "repo": "creationix/monkey-fist",
       "previous": {
-        "commit": "3ca9232cf52f6f1118b037f98ee6e973deb0f01b",
-        "encantis": "0.9.1"
-      },
-      "current": {
         "commit": "06c85e77a238b7afc16a76a76afd65699d747549",
         "encantis": "0.9.2"
+      },
+      "current": {
+        "commit": "b1eac2ed8280d004a4a0501ae07441b1fd29d777",
+        "encantis": "0.9.6"
       },
       "files": [
         "/encantis/",
@@ -63,8 +63,8 @@
           "source": "encantis/src/core.ents",
           "output": "encantis/dist/core.wasm",
           "baseline": {
-            "previous": 78064,
-            "current": 77326
+            "previous": 77326,
+            "current": 75624
           }
         }
       ],
@@ -81,12 +81,12 @@
       "name": "shattered-skies",
       "repo": "creationix/shattered-skies",
       "previous": {
-        "commit": "b33bbeaa92a2c608cc7658052c6721540c44442b",
-        "encantis": "0.8.1"
-      },
-      "current": {
         "commit": "f1717f312f84ec99d317d030dc5b026afcb10a2f",
         "encantis": "0.9.2"
+      },
+      "current": {
+        "commit": "8d869c1997ee0972e950de42e8a2cbc0dd56fba2",
+        "encantis": "0.9.6"
       },
       "files": [
         "/cascade/package.json",
@@ -102,8 +102,8 @@
           "source": "cascade/encantis/terrain.ents",
           "output": "cascade/encantis/terrain.wasm.js",
           "baseline": {
-            "previous": 6805,
-            "current": 6825
+            "previous": 6825,
+            "current": 6777
           }
         },
         {
@@ -111,8 +111,8 @@
           "source": "cascade/encantis/tactics.ents",
           "output": "cascade/encantis/tactics.wasm.js",
           "baseline": {
-            "previous": 2175,
-            "current": 2199
+            "previous": 2199,
+            "current": 2170
           }
         },
         {
@@ -120,8 +120,8 @@
           "source": "cascade/encantis/town.ents",
           "output": "cascade/encantis/town.wasm.js",
           "baseline": {
-            "previous": 12388,
-            "current": 12378
+            "previous": 12378,
+            "current": 12353
           }
         }
       ],

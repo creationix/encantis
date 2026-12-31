@@ -233,7 +233,7 @@ test "defer gives the memory back" {
 }
 ```
 
-That's a complete allocator: a bump of a pointer to allocate, and a `defer` to free. (It doesn't check that `space` has room, to stay short.) The library has it ready made as `stack`, along with an arena and a heap. Encantis never allocates by itself, so the only allocator in your program is the one you chose.
+That's a complete allocator: a bump of a pointer to allocate, and a `defer` to free. (It doesn't check that `space` has room, to stay short.) The library has it ready made as `stack`, with the check. Encantis never allocates by itself, so the only allocator in your program is the one you chose.
 
 ## What it compiles to
 
@@ -289,7 +289,7 @@ Each row's cost is one of four kinds: **free**, nothing beyond what the same thi
 | `xs[i] ?? 0`, `if let x = xs[i]` | an `i32.lt_u` against the length and an `if` | check |
 | `xs[a..b]` | the pointer plus `a`, and `b - a`, after checking `a <= b <= len` ([more](wasm.md#ranges)) | check |
 | `xs[..]`, and `p[..n]` of a `*[N]T` with `n: u32#(N+1)` | the address and the length as they are, no check | free |
-| `xs[..n]` on a slice | a `?[]T`, checked: even after `if n <= xs.len` | check |
+| `xs[..n]` on a slice | a `?[]T`, checked; after `assert n <= xs.len` it is a `[]T`, and the assert is the only check | check |
 | `b[..] = 0` | `memory.fill` ([more](wasm.md#copying-and-filling)) | one |
 | `w[..] = 1` on a `[]mut u32` | a store loop: the bytes of 1 aren't all the same | several |
 | `d[..] = s` | a check that the lengths are equal, then `memory.copy` | check |

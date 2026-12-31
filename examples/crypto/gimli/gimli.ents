@@ -26,11 +26,9 @@ export func gimli(state: *mut [12]u32) {
     // The linear layer, on the first row: a small swap with the round
     // constant every fourth round, a big swap two rounds after each
     if round & 3 == 0 {
-      let small: [4]u32 = [state[1] ^ (round_constant | round), state[0], state[3], state[2]]
-      state[0..4] = small
+      state[..4] = [state[1] ^ (round_constant | round), state[0], state[3], state[2]]
     } elif round & 3 == 2 {
-      let big: [4]u32 = [state[2], state[3], state[0], state[1]]
-      state[0..4] = big
+      state[..4] = [state[2], state[3], state[0], state[1]]
     }
 
     round -= 1
@@ -51,19 +49,16 @@ export func gimli_hash(input: []u8, output: []mut u8) {
   hash_state[..] = 0
 
   // Absorb each full block, then the last bytes and the padding
-  let src = input.ptr
-  let len = input.len
-  while len >= rate {
-    hash_state.u128[0] ^= src.u128[0]
+  for block in input.u128 {
+    hash_state.u128[0] ^= block
     gimli(hash_state)
-    src += rate
-    len -= rate
   }
-  // Fewer than rate bytes are left, as the loop has ended
-  for i in len {
-    hash_state.u8[i] ^= src[i]
+  let rest = input.len % rate
+  let tail = input.ptr + (input.len - rest)    // where the full blocks end
+  for i in rest {
+    hash_state.u8[i] ^= tail[i]
   }
-  hash_state.u8[len] ^= 0x1f
+  hash_state.u8[rest] ^= 0x1f
   hash_state.u8[rate - 1] ^= 0x80
   gimli(hash_state)
 
@@ -78,10 +73,7 @@ export func gimli_hash(input: []u8, output: []mut u8) {
       gimli(hash_state)
     }
   }
-  // A last part of a block: left is below rate here too
-  for i in left {
-    out[i] = hash_state.u8[i]
-  }
+  out[..left] = hash_state.u8[..left]    // a last part of a block, below rate
 }
 
 test "gimli" {

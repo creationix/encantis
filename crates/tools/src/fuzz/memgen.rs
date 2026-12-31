@@ -1,6 +1,6 @@
 //! Writes a program of memory from a stream of random numbers (reference
 //! 2.2, 2.5, 3.2, 4.6 to 4.8, 9.6): data of numbers, of a struct and of a
-//! slice, functions that take pointers and slices to it, and in them
+//! slice, data and globals worked out from the address of data, functions that take pointers and slices to it, and in them
 //! loads, stores, checked and proven indexes, ranges, loops over elements,
 //! addresses of parts and moves of a many-pointer; nested functions that
 //! take the function's variables, write them and call themselves, deferred
@@ -9,18 +9,20 @@
 //! computed, and an array of no elements; ranges that are filled and copied
 //! into, with bounds that are constant, proven, or tested where they run;
 //! views of all of these as numbers of another type and as structs of
-//! them, read, written, filled and copied into; and arrays that a zero
-//! ends, scanned. Of what may be none: an index
-//! and a range that nothing proves, tested by an `if let`, a `while let`,
-//! a `??` or a chain of them, the address of such an element, optional
-//! pointers and slices that are compared with `none`, given by an `if`
-//! and held in a struct in memory, a list of them. Literals after `&`
-//! that take their type from an address beside them, in an array, in the
-//! branches of an `if` and in a comparison, with slices compared too. In
-//! half of them enums lie in memory as well (`memgen/enums.rs`), and in a
-//! third tables and brands of addresses (`memgen/tables.rs`). One in
-//! twenty-five is a module of types that name each other instead
-//! (`memgen/types.rs`).
+//! them, read, written, filled and copied into; arrays that a zero ends,
+//! scanned; and slices that lie in memory, in a field of a struct and in
+//! an array of slices, with what is read and written through them, and
+//! through views of them, where a comparison proves the index. Of what may
+//! be none: an index and a range that nothing proves, tested by an `if
+//! let`, a `while let`, a `??` or a chain of them, the address of such an
+//! element, optional pointers and slices that are compared with `none`,
+//! given by an `if` and held in a struct in memory, a list of them.
+//! Literals after `&` that take their type from an address beside them, in
+//! an array, in the branches of an `if` and in a comparison, with slices
+//! compared too. In half of them enums lie in memory as well
+//! (`memgen/enums.rs`), and in a third tables and brands of addresses
+//! (`memgen/tables.rs`). One in twenty-five is a module of types that name
+//! each other instead (`memgen/types.rs`).
 //!
 //! What a function computes goes into one `u64`, so that every program is
 //! of types that agree, and an exported function with a number for its
@@ -48,6 +50,8 @@ const INTS: [(&str, u32, bool); 8] = [
     ("i64", 64, true),
 ];
 
+const U32: usize = 4;
+
 /// Data that is an array of integers.
 struct Array {
     name: String,
@@ -65,16 +69,25 @@ struct Gen<'r> {
     cell: Option<(usize, usize, usize, u32)>,
     /// Data whose name is a slice: its element type and its length
     slice: Option<(usize, u32)>,
+    /// Data of a struct with a slice in it, and of an array of slices: the
+    /// type of their elements, and how many slices the array has
+    held: Option<(usize, u32)>,
     floats: bool,
     /// Whether there is a list of structs, each with an optional pointer to
     /// the next one and an optional string
     list: bool,
     enums: Vec<enums::Enum>,
     tables: Option<tables::Tables>,
-    /// Data of structs of two numbers: their types and how many there are
+    /// Data of structs of two numbers, some laid out as C does, and data of
+    /// packed structs of the same fields: their types and how many there are
     pairs: Option<(usize, usize, u32)>,
+    /// A string that is such packed structs: how many
+    texts: Option<u32>,
     /// Data that a zero ends: the type of its elements
     ended: Option<usize>,
+    /// Globals whose value is worked out from the address of data, each as
+    /// the `u64` it is read as
+    worked: Vec<String>,
     /// The mistake still to be made
     fault: Option<usize>,
 }
@@ -104,12 +117,15 @@ pub fn program(rng: &mut Rng) -> String {
         arrays: Vec::new(),
         cell: None,
         slice: None,
+        held: None,
         floats: false,
         list: false,
         enums: Vec::new(),
         tables: None,
         pairs: None,
+        texts: None,
         ended: None,
+        worked: Vec::new(),
         fault,
     };
     gen.module();
@@ -157,6 +173,15 @@ impl Gen<'_> {
         }
     }
 
+    /// How a struct type lies in memory: packed, or as C lays it out.
+    fn laid(&mut self) -> &'static str {
+        if self.rng.chance(40) {
+            "extern "
+        } else {
+            ""
+        }
+    }
+
     fn numbers(&mut self, elem: usize, len: u32) -> String {
         assert!(len <= LONGEST, "a row of {len} elements");
         let first = self.number(elem);
@@ -199,7 +224,8 @@ impl Gen<'_> {
         if self.rng.chance(60) {
             let (a, b, c, len) =
                 (self.rng.below(INTS.len()), self.rng.below(INTS.len()), self.rng.below(INTS.len()), self.rng.range(1, 5) as u32);
-            self.out.push_str(&format!("type S = (a: {}, b: {}, c: [{len}]{})\n", self.ty(a), self.ty(b), self.ty(c)));
+            let laid = self.laid();
+            self.out.push_str(&format!("type S = {laid}(a: {}, b: {}, c: [{len}]{})\n", self.ty(a), self.ty(b), self.ty(c)));
             let (x, y) = (self.number(a), self.number(b));
             let elements: Vec<String> = (0..len).map(|_| self.number(c).to_string()).collect();
             self.out.push_str(&format!("data cell: *mut S = mut (a: {x}, b: {y}, c: [{}])\n", elements.join(", ")));
@@ -210,6 +236,18 @@ impl Gen<'_> {
             let numbers: Vec<String> = (0..len).map(|_| self.number(elem).to_string()).collect();
             self.out.push_str(&format!("data sl: []{} = [{}]\n", self.ty(elem), numbers.join(", ")));
             self.slice = Some((elem, len));
+        }
+        if self.rng.chance(50) {
+            let (elem, rows) = (self.rng.below(INTS.len()), self.rng.range(1, 4) as u32);
+            let mut row = || {
+                let len = self.rng.range(1, 6) as u32;
+                format!("[{}]", self.numbers(elem, len))
+            };
+            let (field, rows_of): (String, Vec<String>) = (row(), (0..rows).map(|_| row()).collect());
+            let (ty, laid) = (self.ty(elem), self.laid());
+            self.out.push_str(&format!("type H = {laid}(n: u8, xs: []mut {ty})\ndata ho: *mut H = mut (n: 1, xs: mut {field})\n"));
+            self.out.push_str(&format!("data hs: *mut [{rows}][]mut {ty} = mut [{}]\n", rows_of.join(", ")));
+            self.held = Some((elem, rows));
         }
         if self.rng.chance(30) {
             let ty = if self.rng.chance(50) { "f32" } else { "f64" };
@@ -235,9 +273,20 @@ impl Gen<'_> {
         }
         if self.rng.chance(40) {
             let (a, b, len) = (self.rng.below(INTS.len()), self.rng.below(INTS.len()), self.rng.range(1, 5) as u32);
-            self.out.push_str(&format!("type E = (a: {}, b: {})\n", self.ty(a), self.ty(b)));
+            let laid = self.laid();
+            self.out.push_str(&format!("type E = {laid}(a: {}, b: {})\ntype G = (a: {0}, b: {1})\n", self.ty(a), self.ty(b)));
             let parts: Vec<String> = (0..len).map(|_| format!("E({}, {})", self.number(a), self.number(b))).collect();
             self.out.push_str(&format!("data es = mut [{}]\ndata ns = mut [\"a\":[]u8, \"bc\", \"def\"]\n", parts.join(", ")));
+            let parts: Vec<String> = (0..len).map(|_| format!("({}, {})", self.number(a), self.number(b))).collect();
+            self.out.push_str(&format!("data gs: *mut [{len}]G = mut [{}]\n", parts.join(", ")));
+            if self.rng.chance(50) {
+                let count = self.rng.range(1, 3) as u32;
+                let bytes = count * (INTS[a].1 + INTS[b].1) / 8;
+                assert!(bytes <= LONGEST, "a string of {bytes} bytes");
+                let text: String = (0..bytes).map(|_| (b'a' + self.rng.below(26) as u8) as char).collect();
+                self.out.push_str(&format!("data ts: *[{count}]G = \"{text}\"\n"));
+                self.texts = Some(count);
+            }
             self.pairs = Some((a, b, len));
         }
         if self.rng.chance(40) {
@@ -245,6 +294,25 @@ impl Gen<'_> {
             let numbers: Vec<String> = (0..len).map(|_| self.rng.range(1, 99).to_string()).collect();
             self.out.push_str(&format!("data ze: *[!]{} = [{}]\n", self.ty(elem), numbers.join(", ")));
             self.ended = Some(elem);
+        }
+        if self.rng.chance(40) {
+            // (numbers that are known once the data is laid out)
+            let len = self.rng.range(1, 4) as u32;
+            let parts: Vec<String> = (0..len).map(|_| self.worked_out()).collect();
+            self.out.push_str(&format!("data at = [{}]\n", parts.join(", ")));
+            self.arrays.push(Array { name: "at".to_string(), elem: U32, len, writable: false });
+            for i in 0..self.rng.range(1, 3) {
+                let from = self.worked_out();
+                let (ty, value, read) = match self.rng.below(5) {
+                    0 => ("u32", from, format!("ga{i} as u64")),
+                    1 => ("u64", format!("({from} as u64) * {}", self.rng.range(1, 1 << 40)), format!("ga{i}")),
+                    2 => ("u8", format!("{from} as u8"), format!("ga{i} as u64")),
+                    3 => ("i64", format!("({from} as i32) as i64"), format!("ga{i} as u64")),
+                    _ => ("f64", format!("{from} to f64"), format!("(ga{i} to u64)")),
+                };
+                self.out.push_str(&format!("global ga{i}: {ty} = {value}\n"));
+                self.worked.push(read);
+            }
         }
         self.out.push('\n');
         let funcs = self.rng.range(1, 3) as usize;
@@ -264,6 +332,35 @@ impl Gen<'_> {
             self.out.push_str(&format!("  let r{f} = run{f}({x})\n  assert r{f} == r{f}\n"));
         }
         self.out.push_str("}\n");
+    }
+
+    /// A `u32` worked out from the address of an array, with the operators
+    /// that have a result for every address.
+    fn worked_out(&mut self) -> String {
+        let mut out = self.address();
+        for _ in 0..self.rng.range(0, 3) {
+            let n = self.rng.range(2, 60);
+            out = match self.rng.below(9) {
+                0 => format!("(~{out})"),
+                1 => format!("min({out}, {})", n * 100),
+                2 => format!("max({out}, {n})"),
+                3 => format!("({out} {} {})", self.rng.pick(&["<<", ">>"]), n % 32),
+                4 => format!("({out} {} {})", self.rng.pick(&["+", "-", "^"]), self.address()),
+                _ => format!("({out} {} {n})", self.rng.pick(&["+", "-", "*", "/", "%", "&", "|", "^"])),
+            };
+        }
+        out
+    }
+
+    fn address(&mut self) -> String {
+        let of = self.rng.below(self.arrays.len());
+        let i = self.index(self.arrays[of].len);
+        let name = &self.arrays[of].name;
+        match self.rng.below(3) {
+            0 => format!("((&{name}[{i}]) as u32)"),
+            1 => format!("({name}[{i}..].ptr as u32)"),
+            _ => format!("({name} as u32)"),
+        }
     }
 
     /// A function over a pointer that reads, one that writes and a slice.
@@ -311,6 +408,37 @@ impl Gen<'_> {
         format!("{}, {}, {slice_arg}{cell}", self.arrays[read].name, self.arrays[write].name)
     }
 
+    /// What is done with a slice that lies in memory.
+    fn through_held(&mut self, n: usize) -> String {
+        let (elem, rows) = self.held.unwrap_or((0, 1));
+        let op = *self.rng.pick(&["+=", "^="]);
+        // The slice, by the data's name or by a pointer in a variable
+        let row = self.index(rows);
+        let (before, place) = match self.rng.below(5) {
+            0 => (String::new(), "ho.xs".to_string()),
+            1 => (format!("let hp{n} = ho\n  "), format!("hp{n}.xs")),
+            2 => (String::new(), format!("hs[{row}]")),
+            3 => (format!("let hr{n} = hs\n  "), format!("hr{n}[{row}]")),
+            _ => (String::new(), format!("hs[x & {}]", Self::mask(rows))),
+        };
+        // (or a view of it)
+        let to = if self.rng.chance(35) { self.rng.below(INTS.len()) } else { elem };
+        let (seen, number) = if to == elem { (place, self.number(elem)) } else { (format!("{place}.{}", self.ty(to)), self.number(to)) };
+        let (read, narrow) = (self.wide(&format!("{seen}[x]"), to), self.narrow(to));
+        let what = match self.rng.below(9) {
+            0..=2 => format!("if x < {seen}.len {{ acc {op} {read} }}"),
+            3 => format!("if x < {seen}.len {{ {seen}[x] = {narrow} }}"),
+            4 => {
+                format!("if x < {seen}.len {{ {seen}[x] {} {}\n    acc {op} {read} }}", self.rng.pick(&["+=", "^="]), self.rng.range(1, 9))
+            }
+            5 => format!("if x < {seen}.len {{ let ha{n} = &{seen}[x]\n    acc {op} {} }}", self.wide(&format!("ha{n}.*"), to)),
+            6 => format!("if x <= {seen}.len {{ for v in {seen}[x..] {{ acc {op} {} }} }}", self.wide("v", to)),
+            7 => format!("acc {op} {}", self.wide(&format!("({seen}[x] ?? {number})"), to)),
+            _ => format!("acc {op} {seen}.len as u64 + ({seen}.ptr as u32) as u64"),
+        };
+        format!("{before}{what}")
+    }
+
     /// A constant index of an array of a length.
     fn index(&mut self, len: u32) -> u32 {
         self.rng.below(len as usize) as u32
@@ -347,7 +475,8 @@ impl Gen<'_> {
             self.line(&text);
             return;
         }
-        let text = match self.rng.below(98) {
+        let text = match self.rng.below(107) {
+            100..=106 if self.held.is_some() => self.through_held(n),
             0 => format!("acc {op} {}", self.wide(&format!("p[{pi}]"), p.0)),
             1 => format!("acc {op} {}", self.wide(&format!("p[x & {pm}]"), p.0)),
             2 => format!("for i in p.len {{ acc {op} {} }}", self.wide("p[i]", p.0)),
@@ -408,6 +537,7 @@ impl Gen<'_> {
                     ),
                 }
             }
+            98 | 99 if !self.worked.is_empty() => format!("acc {op} {}", self.rng.pick(&self.worked)),
             21 if self.floats => format!("if fl[{}] < fl[{}] {{ acc {op} 1 }}", self.rng.below(3), self.rng.below(3)),
             22 => format!("for i in q.len {{ q[i] = {} }}", self.of_u32("(i + x)", q.0)),
             23 if pt == qt => format!("q[{qi}] = p[{pi}]"),
@@ -902,7 +1032,8 @@ impl Gen<'_> {
         let (x, y) = (self.number(a), self.number(b));
         let at = self.index(len);
         let (bounds, count) = self.bounds(len, false);
-        match self.rng.below(9) {
+        let back = self.index(len);
+        match self.rng.below(17) {
             0 => "es[..] = (0, 0)".to_string(),
             1 => format!("es[{bounds}] = ({x}, {y})"),
             2 => format!("es[{bounds}] = ({}, {y})", self.of_u32("x", a)),
@@ -917,6 +1048,19 @@ impl Gen<'_> {
             5 => format!("es[1..] = es[..{}]", len - 1),
             6 => format!("ns[{}..] = \"xy\"\n  acc += ns[x & 1].len as u64", self.rng.below(3)),
             7 => format!("ns[..2] = ns[1..]\n  for v{n} in ns {{ acc += v{n}.len as u64 }}"),
+            // (structs of the same fields, laid out another way where the one
+            // is extern: a value goes from the one to the other part by part)
+            8 => format!("es[{at}] = gs[{back}]\n  gs[{back}] = es[x & {}]", Self::mask(len)),
+            9 => self.rng.pick(&["gs.* = es.*", "es.* = gs.*"]).to_string(),
+            10 => format!("let eg{n}: G = es[{at}]\n  acc ^= {}", self.wide(&format!("eg{n}.b"), b)),
+            11 => format!("gs[{bounds}] = es[{at}]"),
+            12 => format!("for v{n} in es {{ acc += {} }}", self.wide(&format!("v{n}.b"), b)),
+            13 => format!("acc += (es.u8.len + sizeof(E) + sizeof([{len}]E)) as u64"),
+            14 => format!("es.u8[x & 1] = 7\n  es[{at}].b = {y}\n  acc ^= {}", self.wide(&format!("es[{back}].a"), a)),
+            15 => match self.texts {
+                Some(count) => format!("acc ^= {}", self.wide(&format!("ts[x & {}].b", Self::mask(count)), b)),
+                None => format!("let el{n} = &[es[{at}], ({x}, {y})]\n  acc += {}", self.wide(&format!("el{n}[x & 1].b"), b)),
+            },
             _ => format!("let me{n} = es.ptr\n  me{n}[..x % 3] = E({x}, {y})\n  me{n}[..x % 3] = es[0]"),
         }
     }

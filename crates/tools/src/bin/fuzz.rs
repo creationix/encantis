@@ -14,7 +14,7 @@
 //!   fuzz --reduce FILE [--workers W]
 //!                           each section of such a file that differs, made
 //!                           small while it shows the same difference
-//!   fuzz --edges [--of proofs|paths] --seed S --count N
+//!   fuzz --edges [--of proofs|paths] --seed S --count N [--workers W]
 //!                           write N small functions at the edges of the
 //!                           range proofs, and call each that this compiler
 //!                           takes with its proofs tested: no other compiler
@@ -44,7 +44,7 @@ use std::io::Write;
 use encantis_tools::fuzz::{self, Config, Mix, Pair, Verdict};
 
 fn usage() -> ! {
-    eprintln!("usage: fuzz --seed S --count N [--workers W] [--mutants P] [--proofs P] [--paths P] [--once P] [--sets P] [--generics P] [--memory P] [--out FILE] [--keep] | --show S I | --file FILE... | --probes FILE [--all] | --reduce FILE [--workers W] | --edges [--of proofs|paths] --seed S --count N | --serve");
+    eprintln!("usage: fuzz --seed S --count N [--workers W] [--mutants P] [--proofs P] [--paths P] [--once P] [--sets P] [--generics P] [--memory P] [--out FILE] [--keep] | --show S I | --file FILE... | --probes FILE [--all] | --reduce FILE [--workers W] | --edges [--of proofs|paths] --seed S --count N [--workers W] | --serve");
     std::process::exit(2);
 }
 
@@ -110,6 +110,7 @@ fn run() {
                 },
                 number("--seed", 1),
                 number("--count", 10_000),
+                number("--workers", 4) as usize,
             );
             for (kind, (count, source)) in &edges.wrong {
                 println!("== UNSOUND ({count} programs): {kind}\n{source}");

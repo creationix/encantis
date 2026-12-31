@@ -57,6 +57,8 @@ enum Role {
     Copy(TyId),
 }
 
+const CONST_RANGE: &str = "cannot write through a const range — use *mut or []mut for mutable access";
+
 impl<'a> Checker<'a> {
     /// `target = value`, where the target is a range.
     pub(super) fn range_assigned(&mut self, target: ExprId, op: AssignOp, value: ExprId, at: u32, out: &mut Vec<Stmt>) {
@@ -76,14 +78,16 @@ impl<'a> Checker<'a> {
 
     fn range_filled(&mut self, target: ExprId, span: Span, value: ExprId, at: u32, out: &mut Vec<Stmt>) {
         let (to, Some(ranged)) = self.tested_range(target) else {
-            if self.of_unresolved(target) {
-                self.unsupported(span, "a range of elements whose type did not resolve");
+            if let ast::ExprKind::Range { expr, .. } = &self.ast.expr(self.ungrouped(target)).kind {
+                if self.unresolved_address(*expr) == Some(false) {
+                    self.error(span.start, CONST_RANGE);
+                }
             }
             return;
         };
         let TyKind::Slice { mutable, of: cell } = *self.types().kind(to.ty()) else { return };
         if !mutable {
-            self.error(span.start, "cannot write through a const range — use *mut or []mut for mutable access");
+            self.error(span.start, CONST_RANGE);
         }
         if self.too_many(ranged.known, cell, span) {
             return;
@@ -224,17 +228,17 @@ impl<'a> Checker<'a> {
         (value, ranged)
     }
 
-    /// Whether a range is of a parameter that is written as an address of
-    /// what did not resolve: what is said of the address shows the type as
-    /// it is written, and nothing is kept of it here.
-    fn of_unresolved(&self, target: ExprId) -> bool {
-        let ast::ExprKind::Range { expr, .. } = &self.ast.expr(self.ungrouped(target)).kind else { return false };
-        let ast::ExprKind::Ident(name) = &self.ast.expr(self.ungrouped(*expr)).kind else { return false };
-        let Some((Named::Local { local, param: true, .. }, 0, _)) = self.scoped(&name.text) else { return false };
+    /// Of a parameter that is written as an address of what did not
+    /// resolve: whether it writes, as it is written, which is all that is
+    /// kept of its type. None for any other expression.
+    pub(super) fn unresolved_address(&self, e: ExprId) -> Option<bool> {
+        let ast::ExprKind::Ident(name) = &self.ast.expr(self.ungrouped(e)).kind else { return None };
+        let Some((Named::Local { local, param: true, .. }, 0, _)) = self.scoped(&name.text) else { return None };
         let local = &self.locals[local.0 as usize];
         let written = self.source.get(local.at as usize + local.name.len()..).unwrap_or_default();
-        let written = written.trim_start().strip_prefix(':').unwrap_or_default();
-        local.ty == TyId::ERROR && written.trim_start().starts_with(['*', '['])
+        let written = written.trim_start().strip_prefix(':').unwrap_or_default().trim_start();
+        let of = ["*", "[]", "[*]"].iter().find_map(|address| written.strip_prefix(address))?;
+        (local.ty == TyId::ERROR).then(|| of.trim_start().starts_with("mut"))
     }
 
     /// The count of a range as a sum: its end less its start. None where
@@ -310,10 +314,15 @@ impl<'a> Checker<'a> {
         self.hints.said(Fact::Filled(id), 0, Shown::of(target), Shown::of(target));
     }
 
-    /// What a value is to a range of elements of a type, by its own type.
-    fn role(&self, value: &Expr, cell: TyId) -> Role {
+    /// What a value is to a range of elements of a type, by its own type,
+    /// with the ranges that `m[1] = v` would find in it: a value that can be
+    /// assigned to one element is a fill (reference 4.8).
+    fn role(&mut self, value: &Expr, cell: TyId) -> Role {
+        if !matches!(value.ty, Ty::Is(_)) {
+            return Role::Scalar;
+        }
+        let ty = self.with_ranges(value);
         let types = self.types();
-        let Ty::Is(ty) = value.ty else { return Role::Scalar };
         // (an optional is given to an optional element, and is else no
         // elements to copy until it is known to be there)
         match *types.kind(types.there(ty)) {

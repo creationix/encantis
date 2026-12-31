@@ -87,8 +87,6 @@ pub enum TyKind {
     /// What a refused expression has: it fits wherever it is used, so one
     /// mistake is one error, and it is never shown.
     Error,
-    /// `()`: no value
-    Unit,
     Bool,
     /// `bound` is the N of `u32#N`: the values are 0 to N - 1.
     Int {
@@ -197,16 +195,14 @@ pub struct Field {
     pub ty: TyId,
 }
 
-/// The fields of a tuple or a struct, in order.
+/// The fields of a tuple or a struct, and how they lie in memory (reference
+/// 9.6): packed, each where the one before it ends, or as wasm32's C lays
+/// them out (`type T = extern (...)`), each at the next multiple of its
+/// alignment. In registers the two are alike.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Fields {
     list: Vec<Field>,
-}
-
-impl From<Vec<Field>> for Fields {
-    fn from(list: Vec<Field>) -> Fields {
-        Fields { list }
-    }
+    pub aligned: bool,
 }
 
 impl std::ops::Deref for Fields {
@@ -225,13 +221,15 @@ impl std::ops::DerefMut for Fields {
 /// No fields: of what is no struct.
 impl Default for &Fields {
     fn default() -> Self {
-        static NONE: Fields = Fields { list: Vec::new() };
+        static NONE: Fields = Fields { list: Vec::new(), aligned: false };
         &NONE
     }
 }
 
-// (by reference alone: who takes the fields out of a struct to make another
-// of them says whose they are, with `Fields::with` and `Fields::of`)
+// (by reference alone. Who makes a struct type out of another of them does
+// it with `Fields::with` or `Fields::of`, which keep how it lies, and
+// `Fields::packed` is for a new one. A copy that forgot which of the two it
+// had would read an extern struct at the places of a packed one)
 impl<'a> IntoIterator for &'a Fields {
     type Item = &'a Field;
     type IntoIter = std::slice::Iter<'a, Field>;
@@ -241,14 +239,39 @@ impl<'a> IntoIterator for &'a Fields {
 }
 
 impl Fields {
-    /// The same fields with other types.
+    /// The fields of a new struct: a literal's, the results of a function,
+    /// a type that is written.
+    pub fn packed(list: Vec<Field>) -> Fields {
+        Fields { list, aligned: false }
+    }
+
+    /// The fields of a new extern struct, `type T = extern (...)`.
+    pub fn aligned(list: Vec<Field>) -> Fields {
+        Fields { list, aligned: true }
+    }
+
+    /// Where a part of this alignment starts that comes after `end` bytes.
+    fn next(&self, end: u64, align: u8) -> u64 {
+        if self.aligned {
+            end.div_ceil(align as u64).saturating_mul(align as u64)
+        } else {
+            end
+        }
+    }
+
+    /// Whether as many fields lie in memory the same way.
+    fn laid_as(&self, other: &Fields) -> bool {
+        self.aligned == other.aligned && self.len() == other.len()
+    }
+
+    /// The same fields with other types, laid out the same way.
     pub fn with(&self, mut ty: impl FnMut(&Field) -> TyId) -> Fields {
         self.of(self.list.iter().map(|f| Field { name: f.name.clone(), ty: ty(f) }).collect())
     }
 
-    /// The struct that these fields are of, with others in their place.
+    /// Other fields, laid out the way these are.
     pub fn of(&self, list: Vec<Field>) -> Fields {
-        Fields { list }
+        Fields { list, aligned: self.aligned }
     }
 }
 
@@ -410,7 +433,7 @@ impl Default for Types {
         // In the order of the constants above
         for kind in [
             TyKind::Error,
-            TyKind::Unit,
+            TyKind::Tuple(Fields::packed(Vec::new())),
             TyKind::Bool,
             int(8, true),
             int(16, true),
@@ -541,8 +564,6 @@ impl Types {
         };
         match kind {
             TyKind::Error => scalar(0, 0),
-            // (its one value is a tuple of no parts, none of them typed)
-            TyKind::Unit => Facts { untyped: true, ..scalar(0, 0) },
             TyKind::Bool => scalar(1, 1),
             TyKind::Int { bits, signed, bound: Some(_) } => {
                 let unranged = self.intern(TyKind::Int { bits: *bits, signed: *signed, bound: None });
@@ -688,11 +709,12 @@ impl Types {
                 facts
             }
             TyKind::Tuple(fields) => {
-                let mut facts = Facts { align: 1, untyped: !fields.is_empty(), ..scalar(0, 0) };
-                for field in fields {
+                // (`()` is a tuple of no parts, none of them typed)
+                let mut facts = Facts { align: 1, untyped: true, ..scalar(0, 0) };
+                for field in fields.iter() {
                     let of = self.facts[field.ty.0 as usize];
                     facts.registers = facts.registers.saturating_add(of.registers);
-                    facts.size = facts.size.saturating_add(of.size);
+                    facts.size = fields.next(facts.size, of.align).saturating_add(of.size);
                     facts.align = facts.align.max(of.align);
                     facts.parts = facts.parts.saturating_add(of.parts);
                     facts.held = facts.held.saturating_add(of.held);
@@ -705,6 +727,8 @@ impl Types {
                     facts.open |= of.open;
                     facts.sizeless |= of.sizeless;
                 }
+                // (each element of an array of it is aligned too)
+                facts.size = fields.next(facts.size, facts.align);
                 let plain = fields.with(|f| self.facts[f.ty.0 as usize].plain);
                 let unranged = fields.with(|f| self.facts[f.ty.0 as usize].unranged);
                 if plain != *fields {
@@ -1039,7 +1063,7 @@ impl Types {
             (Asked::Same, Terminated { elem: fe }, Terminated { elem: te }) => ask(Asked::Same, *fe, *te),
             (Asked::Same, Array { len: fl, elem: fe }, Array { len: tl, elem: te }) => fl == tl && ask(Asked::Same, *fe, *te),
             (Asked::Same, Tuple(fs), Tuple(ts)) => {
-                fs.len() == ts.len() && fs.iter().zip(ts).all(|(f, t)| f.name == t.name && ask(Asked::Same, f.ty, t.ty))
+                fs.laid_as(ts) && fs.iter().zip(ts.iter()).all(|(f, t)| f.name == t.name && ask(Asked::Same, f.ty, t.ty))
             }
             (Asked::Same, Func { params: fp, results: fr }, Func { params: tp, results: tr }) => {
                 let parts = fp.iter().chain(fr).zip(tp.iter().chain(tr));
@@ -1065,7 +1089,7 @@ impl Types {
             | (Asked::Reads, Slice { .. }, Slice { .. }) => ask(Asked::Widens, from, to),
             (Asked::Reads, Array { len: fl, elem: fe }, Array { len: tl, elem: te }) => fl == tl && ask(Asked::Reads, *fe, *te),
             (Asked::Reads, Tuple(fs), Tuple(ts)) => {
-                fs.len() == ts.len() && fs.iter().zip(ts).all(|(f, t)| f.name == t.name && ask(Asked::Reads, f.ty, t.ty))
+                fs.laid_as(ts) && fs.iter().zip(ts.iter()).all(|(f, t)| f.name == t.name && ask(Asked::Reads, f.ty, t.ty))
             }
             (Asked::Reads, ..) => false,
 
@@ -1134,8 +1158,8 @@ impl Types {
     pub fn terminated(&mut self, elem: TyId) -> TyId {
         self.intern(TyKind::Terminated { elem })
     }
-    pub fn func(&mut self, params: impl Into<Fields>, results: impl Into<Fields>) -> TyId {
-        self.intern(TyKind::Func { params: params.into(), results: results.into() })
+    pub fn func(&mut self, params: Fields, results: Fields) -> TyId {
+        self.intern(TyKind::Func { params, results })
     }
     /// Of a function type: what a function of it takes and what it gives.
     pub fn signature(&self, ty: TyId) -> Option<(&Fields, &Fields)> {
@@ -1285,6 +1309,36 @@ impl Types {
         }
     }
 
+    /// What the bytes of a string fill nothing of in a struct: an address,
+    /// or an extern struct with padding, which is zeros (reference 2.5). None
+    /// where they fill all of it.
+    pub fn no_bytes(&self, ty: TyId) -> Option<TyId> {
+        let mut todo = vec![ty];
+        while let Some(ty) = todo.pop() {
+            match self.kind(ty) {
+                TyKind::Array { elem, .. } => todo.push(*elem),
+                TyKind::Tuple(fields) => {
+                    if self.padding(ty).is_some_and(|after| after.iter().any(|&bytes| bytes > 0)) {
+                        return Some(ty);
+                    }
+                    todo.extend(fields.iter().rev().map(|field| field.ty));
+                }
+                _ if self.is_number(ty) => {}
+                _ => return Some(ty),
+            }
+        }
+        None
+    }
+
+    /// The type of a field of a struct or of an element of an array.
+    pub fn part(&self, ty: TyId, index: usize) -> TyId {
+        match self.kind(ty) {
+            TyKind::Tuple(fields) => fields[index].ty,
+            TyKind::Array { elem, .. } => *elem,
+            _ => TyId::ERROR,
+        }
+    }
+
     pub fn holds_slice(&self, ty: TyId) -> bool {
         let mut todo = vec![ty];
         let mut seen = 0;
@@ -1342,12 +1396,68 @@ impl Types {
     /// memory, in bytes from the value's start.
     pub fn offset_of(&self, ty: TyId, index: usize) -> u64 {
         match self.held(ty) {
-            TyKind::Tuple(fields) => fields[..index].iter().map(|f| self.size(f.ty)).sum(),
+            TyKind::Tuple(fields) => self.offsets(fields).nth(index).unwrap_or(0),
             TyKind::Array { elem, .. } => self.size(*elem).saturating_mul(index as u64),
             // (a slice is its address, then its length)
             TyKind::Slice { .. } => 4 * index as u64,
             _ => 0,
         }
+    }
+
+    /// Where each field of a struct starts in memory, in their order: the
+    /// one place that says how one is laid out, with the size that
+    /// `facts_of` adds up (`Fields::next`).
+    fn offsets<'t>(&'t self, fields: &'t Fields) -> impl Iterator<Item = u64> + 't {
+        let mut end = 0;
+        fields.iter().map(move |field| {
+            let at = fields.next(end, self.facts[field.ty.0 as usize].align);
+            end = at + self.size(field.ty);
+            at
+        })
+    }
+
+    /// How many bytes of padding come after each field of an extern struct,
+    /// which are zeros where it is laid out. None for any other type.
+    pub fn padding(&self, ty: TyId) -> Option<Vec<u64>> {
+        let TyKind::Tuple(fields) = self.kind(ty) else { return None };
+        if !fields.aligned {
+            return None;
+        }
+        let starts = self.offsets(fields).skip(1).chain([self.size(ty)]);
+        let ends = self.offsets(fields).zip(fields).map(|(at, field)| at + self.size(field.ty));
+        Some(ends.zip(starts).map(|(end, next)| next - end).collect())
+    }
+
+    /// Whether a value of one type lies in memory as one of another does:
+    /// the same numbers and addresses at the same places, whatever their
+    /// ranges and names. A struct and an extern struct of the same fields
+    /// are the same registers, and lie so only where there is no padding.
+    pub fn lies_as(&self, a: TyId, b: TyId) -> bool {
+        let mut todo = vec![(a, b)];
+        while let Some((a, b)) = todo.pop() {
+            if self.same(a, b) {
+                continue;
+            }
+            if self.size(a) != self.size(b) {
+                return false;
+            }
+            match (self.kind(a), self.kind(b)) {
+                (TyKind::Tuple(from), TyKind::Tuple(to)) => {
+                    if from.len() != to.len() || self.offsets(from).ne(self.offsets(to)) {
+                        return false;
+                    }
+                    todo.extend(from.iter().zip(to).map(|(f, t)| (f.ty, t.ty)));
+                }
+                (TyKind::Array { len, elem }, TyKind::Array { len: other, elem: to }) if len == other => todo.push((*elem, *to)),
+                (TyKind::Tuple(_) | TyKind::Array { .. }, _) | (_, TyKind::Tuple(_) | TyKind::Array { .. }) => return false,
+                _ => {
+                    if self.is_float(a) != self.is_float(b) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
     }
 
     /// The parts of a value of the type that are no struct, tuple or array,
@@ -1359,11 +1469,9 @@ impl Types {
         while let Some((ty, at)) = todo.pop() {
             match self.held(ty) {
                 TyKind::Tuple(fields) => {
-                    let mut ends = at + self.size(ty);
-                    for field in fields.iter().rev() {
-                        ends -= self.size(field.ty);
-                        todo.push((field.ty, ends));
-                    }
+                    let start = todo.len();
+                    todo.extend(self.offsets(fields).zip(fields.iter()).map(|(offset, field)| (field.ty, at + offset)));
+                    todo[start..].reverse();
                 }
                 TyKind::Array { len, elem } => {
                     let each = self.size(*elem);
@@ -1371,7 +1479,7 @@ impl Types {
                         todo.extend((0..*len as u64).rev().map(|i| (*elem, at + i * each)));
                     }
                 }
-                TyKind::Error | TyKind::Unit => {}
+                TyKind::Error => {}
                 _ => out.push((at, ty)),
             }
         }
@@ -1395,11 +1503,11 @@ impl Types {
         matches!(self.kind(ty), TyKind::Bool)
     }
     pub fn is_unit(&self, ty: TyId) -> bool {
-        matches!(self.kind(ty), TyKind::Unit)
+        matches!(self.kind(ty), TyKind::Tuple(fields) if fields.is_empty())
     }
 
-    pub fn tuple(&mut self, fields: impl Into<Fields>) -> TyId {
-        self.intern(TyKind::Tuple(fields.into()))
+    pub fn tuple(&mut self, fields: Fields) -> TyId {
+        self.intern(TyKind::Tuple(fields))
     }
     pub fn array(&mut self, len: u32, elem: TyId) -> TyId {
         self.intern(TyKind::Array { len, elem })
@@ -1576,6 +1684,19 @@ impl Types {
     /// Its bytes in memory (reference 10.4).
     pub fn size(&self, ty: TyId) -> u64 {
         self.facts[ty.0 as usize].size
+    }
+
+    /// Whether C has a layout for a type too, so that it may be a field of
+    /// an extern struct (reference 9.6).
+    pub fn has_c_layout(&self, ty: TyId) -> bool {
+        match self.kind(ty) {
+            TyKind::Array { elem, .. } => self.has_c_layout(*elem),
+            TyKind::Tuple(fields) => fields.aligned,
+            TyKind::Bool | TyKind::Int { .. } | TyKind::F32 | TyKind::F64 => self.size(ty) <= 8,
+            TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } | TyKind::Slice { .. } | TyKind::Optional(_) => true,
+            // (one that names itself is behind an address)
+            _ => false,
+        }
     }
 
     /// What an address of it is a multiple of, where the compiler places it.
@@ -1904,7 +2025,6 @@ impl Types {
             }
             match kind {
                 TyKind::Error => out.push('?'),
-                TyKind::Unit => out.push_str("<>"),
                 TyKind::None => out.push_str("none"),
                 TyKind::Bool => out.push_str("bool"),
                 TyKind::F32 => out.push_str("f32"),
@@ -1986,7 +2106,7 @@ impl Types {
                     todo.push(Piece::Type(*elem, depth + 1));
                 }
                 TyKind::Tuple(fields) => {
-                    out.push('<');
+                    out.push_str(if fields.aligned { "extern<" } else { "<" });
                     todo.push(Piece::Text(">".into()));
                     for (i, field) in fields.iter().enumerate().rev() {
                         todo.push(Piece::Type(field.ty, depth + 1));
@@ -2075,7 +2195,6 @@ impl Types {
             };
             match self.written(ty) {
                 TyKind::Error => out.push('?'),
-                TyKind::Unit => out.push_str("()"),
                 TyKind::None => out.push_str("none"),
                 TyKind::Bool => out.push_str("bool"),
                 TyKind::F32 => out.push_str("f32"),
@@ -2124,7 +2243,7 @@ impl Types {
                     }
                 }
                 TyKind::Tuple(fields) => {
-                    out.push('(');
+                    out.push_str(if fields.aligned { "extern (" } else { "(" });
                     listed(fields, &mut todo);
                 }
                 TyKind::Func { params, results } => {

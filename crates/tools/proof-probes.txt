@@ -169,3 +169,31 @@ func f(x: u32) -> u8 {
   return buf[x]
 }
 test "f" { assert f(2000) == 0 }
+--- the fallback of a tuple has any number
+data buf = mut [0:u8; 12]
+data ps: *mut [2](u32#12, u32) = mut [(1, 2), (3, 4)]
+func f(i: u32, n: u32) -> u8 {
+  let (k, v) = ps[i] ?? (n, 0)
+  return buf[k]
+}
+test "f" { assert f(9, 2000) == 0 }
+--- the fallback of an array has any number
+data buf = mut [0:u8; 12]
+data ps: *mut [2][2]u32#12 = mut [[1, 2], [3, 4]]
+func f(i: u32, n: u32) -> u8 {
+  let a = ps[i] ?? [n, n]
+  return buf[a[1]]
+}
+test "f" { assert f(9, 2000) == 0 }
+--- what the fallback writes is not known after
+data buf = mut [0:u8; 12]
+data xs = mut [1:u32, 2]
+func f(i: u32, n: u32, c: bool) -> u8 {
+  if n < 12 {
+    let k = xs[i] ?? (if c { n = 2000
+      1 } else { 2 })
+    return buf[n]
+  }
+  return 0
+}
+test "f" { assert f(9, 1, true) == 0 }
