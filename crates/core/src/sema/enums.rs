@@ -95,7 +95,7 @@ impl<'a> Checker<'a> {
         for variant in &decl.variants {
             let mut fields = Vec::with_capacity(variant.fields.len());
             for field in &variant.fields {
-                let ty = self.resolve_type(field.ty);
+                let ty = self.type_part(field.ty);
                 refused |= ty == TyId::ERROR;
                 self.payload_checks.push((ty, self.begins(field.name.as_ref(), field.ty), &variant.name.text));
                 fields.push(Field { name: field.name.as_ref().map(|n| n.text.clone()), ty });

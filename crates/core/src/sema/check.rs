@@ -547,9 +547,14 @@ pub(super) struct Checker<'a> {
     /// Whether the layout an expression is given is only for a set that
     /// does not agree by itself: the receiver of a method call is what it
     /// is alone, and where it is nothing alone, what the function's first
-    /// parameter makes of it (`agree`). `met`: a set took the layout.
+    /// parameter makes of it (`agree`), and so is an array written out of
+    /// which one element is taken. `met`: a set took the layout.
     pub alone_first: bool,
     pub met_layout: bool,
+    /// The type of the address that the `&` that is read next is given to,
+    /// where it is a layout that the sets of the literal after it take only
+    /// if they do not agree by themselves
+    pub pointed: Option<TyId>,
     /// The type of a target that was refused, where it has one all the
     /// same (an element at an index that is refused): what is assigned to
     /// it is still checked against it.
@@ -587,6 +592,9 @@ pub(super) struct Checker<'a> {
     /// Whether what is given a type is given it by no place: by a set
     /// that nothing has said the type of, or by default
     pub no_place: bool,
+    /// While a literal behind an address is laid out: what it holds the
+    /// address of meets its type as a part of it.
+    pub within: bool,
     /// Whether one of those was given another type than its own
     pub noted_other: bool,
     /// The length being read is of a fill, as it is written
@@ -701,27 +709,9 @@ pub(super) struct Checker<'a> {
     pub looking_below: bool,
     /// The bytes of each string laid out
     pub strings: HashMap<hir::DataId, Vec<u8>>,
-    /// The literals laid out with the type they have by default: a place
-    /// that asks for another type would have given it
-    pub open_cells: std::collections::HashSet<hir::DataId>,
-    /// Of each: the type its literal is written with, for a message
-    pub open_shown: HashMap<hir::DataId, Ty>,
-    /// What each `&` lays out by itself in an expression that is read with
-    /// no type and meets one after: a none in it has that type then
-    pub nones_open: HashSet<ExprId>,
-    /// Those of them whose literal was of no type yet
-    pub untyped_cells: std::collections::HashSet<hir::DataId>,
-    /// Those of them whose literal has no elements, which nothing has given
-    /// a type yet
-    pub empty_cells: HashSet<hir::DataId>,
-    /// The literal of each address written with no type given
+    /// The literal of each address written with no type given, as it was
+    /// read: what it is laid out from, where it meets a type
     pub open_literals: HashMap<hir::DataId, std::rc::Rc<super::memory::Open>>,
-    /// Those of them that a set was just found to agree on a type for that
-    /// they do not have by themselves (`agree_types`)
-    pub agreed_cells: Vec<hir::DataId>,
-    /// And those that are among others with elements, which an empty one
-    /// has the type of
-    pub filled_cells: Vec<hir::DataId>,
     /// While the elements of a literal laid out are checked: the type a
     /// message says the literal is given to
     pub laid_in: Option<TyId>,
@@ -752,12 +742,15 @@ pub(super) struct Checker<'a> {
     /// value of a repeat) the expression being checked is inside: what
     /// one lays out waits for what the set is given to
     pub agreeing: u32,
+    /// The literals after `&` that wait so, in a set that was read before
+    /// it is given to its place
+    pub agreed: HashSet<hir::DataId>,
+    /// Where the first member of the set that agrees is written: a part of
+    /// a member that is no literal has no place of its own
+    pub set_at: u32,
     /// A test build: its typed tree marks what the program is trusted with
     /// and the build checks (reference 12.5)
     pub tests: bool,
-    /// What the parts of the literal being checked laid out so far, where
-    /// it is one given a type: each has its turn when the literal is read
-    pub meeting: Option<Vec<hir::DataId>>,
     /// How many elements of array literals laid out in memory the
     /// expression being checked is inside
     pub placing: u32,
@@ -788,17 +781,20 @@ pub(super) struct Checker<'a> {
     /// The turns among the data that are taken, each with which took it:
     /// one that has another turn since is not laid out in this one
     pub turns: Vec<hir::DataId>,
+    /// What the literal that is being read for a type has laid out so far:
+    /// all of it has its turn once the literal is read (`meets`)
+    pub meeting: Option<Vec<hir::DataId>>,
     /// The addresses of literals given no type, in the function being
     /// checked, and its strings: laid out where it ends (`settle_data`)
     pub fresh: Vec<hir::DataId>,
-    /// Whether a data that writes no type is being laid out: once it is
-    /// all read, in the order written
-    pub in_order: bool,
     /// The strings that wait with an array literal they are elements of
     pub with_cell: HashMap<hir::DataId, Vec<hir::DataId>>,
     /// The literals that have a place in `fresh`: one that is given its
     /// type later waits at the place where it is written
     pub in_fresh: HashSet<hir::DataId>,
+    /// Those of them that were given another type than they have by
+    /// themselves: one in another literal has its turn just before that one
+    pub retyped: HashSet<hir::DataId>,
     /// Those of `fresh` that still wait (one that met a type since has
     /// had its turn)
     pub waiting: HashSet<hir::DataId>,
@@ -865,6 +861,7 @@ impl<'a> Checker<'a> {
             assigned_root: None,
             alone_first: false,
             met_layout: false,
+            pointed: None,
             refused_target: None,
             tested: None,
             ranged: None,
@@ -908,29 +905,24 @@ impl<'a> Checker<'a> {
             data_decls: Vec::new(),
             looking_below: false,
             strings: HashMap::new(),
-            open_cells: Default::default(),
-            open_shown: HashMap::new(),
-            nones_open: HashSet::new(),
-            untyped_cells: Default::default(),
-            empty_cells: HashSet::new(),
             open_literals: HashMap::new(),
-            agreed_cells: Vec::new(),
-            filled_cells: Vec::new(),
             writing: Vec::new(),
             testing: Vec::new(),
             untested: Vec::new(),
             left_tested: Vec::new(),
             turns: Vec::new(),
+            meeting: None,
             fresh: Vec::new(),
             in_fresh: HashSet::new(),
+            retyped: HashSet::new(),
             with_cell: HashMap::new(),
             waiting: HashSet::new(),
-            in_order: false,
             unplaced: Vec::new(),
             met: HashSet::new(),
             agreeing: 0,
+            agreed: HashSet::new(),
+            set_at: 0,
             placing: 0,
-            meeting: None,
             said: None,
             comparing: None,
             sums: Sums::default(),
@@ -948,6 +940,7 @@ impl<'a> Checker<'a> {
             cast_as: None,
             noting_own: false,
             no_place: false,
+            within: false,
             noted_other: false,
             measuring: false,
             registers: Registers::default(),
@@ -2635,8 +2628,6 @@ impl<'a> Checker<'a> {
         };
         let at = self.ast.ty(written).span.start;
         let mut parts = Vec::new();
-        // (each named result is a variable of its own)
-        let mut named = false;
         let ty = match &self.ast.ty(written).kind {
             TypeKind::Composite(fields) if !fields.is_empty() && (fields.len() > 1 || fields[0].name.is_some()) => {
                 let mut refused = false;
@@ -2655,12 +2646,10 @@ impl<'a> Checker<'a> {
                     }
                 }
                 let mut out = Vec::with_capacity(fields.len());
-                named = fields.iter().all(|f| f.name.is_some());
+                // (each result is held by itself, as a variable where it is named)
                 for field in fields {
-                    let mut ty = self.resolve_type(field.ty);
-                    if named {
-                        ty = self.held(ty, self.ast.ty(field.ty).span.start);
-                    }
+                    let ty = self.resolve_type(field.ty);
+                    let ty = self.held(ty, self.ast.ty(field.ty).span.start);
                     refused |= ty == TyId::ERROR;
                     parts.push((ty, self.begins(field.name.as_ref(), field.ty)));
                     out.push(super::types::Field { name: field.name.as_ref().map(|n| n.text.clone()), ty });
@@ -2673,10 +2662,12 @@ impl<'a> Checker<'a> {
                     self.program.types.tuple(super::types::Fields::packed(out))
                 }
             }
-            _ => self.resolve_type(written),
+            _ => {
+                let ty = self.resolve_type(written);
+                self.held(ty, at)
+            }
         };
         self.registers_of_params(params, sig);
-        let ty = if named { ty } else { self.held(ty, at) };
         if parts.is_empty() || ty == TyId::ERROR {
             parts = vec![(ty, at)];
         }
@@ -2712,8 +2703,16 @@ impl<'a> Checker<'a> {
         Some(hir::Expr { kind: hir::ExprKind::Tuple { parts, order: None, literal: None, constants: false }, ty: Ty::Is(result), span })
     }
 
-    /// The type a type expression writes.
+    /// The type a type expression writes, in a signature, a cast or after a
+    /// colon: as a whole it is held to the size that a declared type is.
     pub fn resolve_type(&mut self, ty: ast::TypeId) -> TyId {
+        let resolved = self.type_part(ty);
+        self.held_to_parts(resolved, false, self.ast.ty(ty).span.start)
+    }
+
+    /// The type that a part of a type is written as, or a declared one's
+    /// body, which is held to its size where it is declared.
+    pub fn type_part(&mut self, ty: ast::TypeId) -> TyId {
         let written = self.ast.ty(ty);
         match &written.kind {
             TypeKind::Prim { name, bound } => {
@@ -2728,7 +2727,7 @@ impl<'a> Checker<'a> {
             }
             TypeKind::Composite(fields) => match fields.as_slice() {
                 [] => TyId::UNIT,
-                [one] if one.name.is_none() => self.resolve_type(one.ty),
+                [one] if one.name.is_none() => self.type_part(one.ty),
                 _ => self.composite_type(fields, written.span),
             },
             TypeKind::Named(name) => self.named_type(name),
@@ -3983,7 +3982,8 @@ impl<'a> Checker<'a> {
         self.opens(FrameKind::Loop, None);
         self.loop_starts(Again::Count(iter));
         let said = self.diagnostics.len();
-        let mut count = self.infer(iter);
+        let count = self.infer(iter);
+        let mut count = self.decided(count);
         // (a brand is no count)
         if !count.is_error() && self.brand_count(&count) {
             count = hir::Expr::error(count.span);

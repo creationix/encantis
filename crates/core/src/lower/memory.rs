@@ -1116,7 +1116,7 @@ impl FuncLower<'_> {
         let address = self.known.data[data.0 as usize] as i32;
         let types = &self.program.types;
         // (what the elements of an array are, of rows or not)
-        let mut elem = match *types.kind(e.ty()) {
+        let mut elem = match *types.held(e.ty()) {
             TyKind::Pointer { to, .. } if types.is_array(to) => Some(to),
             TyKind::Many { to, .. } => Some(to),
             _ => None,

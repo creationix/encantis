@@ -221,8 +221,6 @@ struct FuncArg {
 
 /// What an argument was read to be, before its type is known.
 enum Read {
-    /// A `none`, by where it is written
-    None(u32),
     Value(Expr),
     /// It has met its type already
     Met(Expr),
@@ -231,10 +229,10 @@ enum Read {
 }
 
 /// The literals written after `&` that the arguments of a call are, or hold,
-/// the address of, each with the type it was read with. What such a literal
-/// is laid out as is open yet, so it decides a type parameter as a value
-/// does, not as an address of something that is there already.
-type Cells = HashMap<DataId, (Rc<Open>, TyId)>;
+/// the address of. What such a literal is laid out as is open yet, so it
+/// decides a type parameter as a value does, not as an address of something
+/// that is there already.
+type Cells = HashMap<DataId, Rc<Open>>;
 
 /// The types that the arguments of a call give for the type parameters.
 struct Found<'e> {
@@ -750,10 +748,6 @@ impl<'a> Checker<'a> {
     fn take_back(&mut self, mark: Mark) {
         for id in (mark.data..self.program.data.len()).map(|id| DataId(id as u32)) {
             self.strings.remove(&id);
-            self.open_cells.remove(&id);
-            self.open_shown.remove(&id);
-            self.untyped_cells.remove(&id);
-            self.empty_cells.remove(&id);
             self.open_literals.remove(&id);
             self.met.remove(&id);
         }
@@ -764,6 +758,7 @@ impl<'a> Checker<'a> {
         self.fresh.clear();
         self.with_cell.clear();
         self.in_fresh.clear();
+        self.retyped.clear();
         self.waiting.clear();
         self.unplaced.clear();
     }
@@ -926,7 +921,7 @@ impl<'a> Checker<'a> {
     /// type of any first value, as far as the call says it by itself.
     pub(super) fn receiver_type(&mut self, g: usize, receiver: Option<&Expr>, args: &'a [ast::Arg]) -> Option<TyId> {
         let generic = &self.generics[g];
-        let (count, f) = (generic.params.len(), generic.f);
+        let count = generic.params.len();
         let slot = generic.params.iter().position(|p| matches!(p.kind, Kind::Value(..))).filter(|_| generic.valid)?;
         let Kind::Value(want, sees) = generic.params[slot].kind else { return None };
         if !sees || (receiver.is_some() && !matches!(self.types().kind(want), TyKind::Pointer { .. })) {
@@ -946,7 +941,15 @@ impl<'a> Checker<'a> {
             self.lay_over(&own, want, address, None, &none, &mut found);
             found.decided
         };
-        if own.iter().zip(&types).any(|(&param, found)| found.is_none() && self.mentions(want, Some(param))) {
+        self.type_with(g, slot, &types)
+    }
+
+    /// The type of a parameter for the types that are known so far: none
+    /// where it names one that is not, or is refused for them.
+    fn type_with(&mut self, g: usize, param: usize, types: &[Option<TyId>]) -> Option<TyId> {
+        let Kind::Value(want, _) = self.generics[g].params[param].kind else { return None };
+        let own = self.own_types(g);
+        if own.iter().zip(types).any(|(&param, found)| found.is_none() && self.mentions(want, Some(param))) {
             return None;
         }
         let mut types = own.into_iter().zip(types).map(|(own, found)| found.unwrap_or(own));
@@ -955,7 +958,8 @@ impl<'a> Checker<'a> {
             func => Some(func),
         });
         let given: Vec<Given> = given.collect();
-        let ParamKind::Value { ty, .. } = &f.sig.params[slot].kind else { return None };
+        let f = self.generics[g].f;
+        let ParamKind::Value { ty, .. } = &f.sig.params[param].kind else { return None };
         let of =
             self.silently(|checker| checker.with_given(g, &given, |checker| checker.in_module(None, |checker| checker.resolve_type(*ty))));
         (of != TyId::ERROR).then_some(of)
@@ -1145,14 +1149,32 @@ impl<'a> Checker<'a> {
         };
         let mut given = funcs.iter();
         let mut read: Vec<Read> = Vec::new();
+        // The types that the functions given decide, and each address of
+        // what is there already (`decided_by`)
+        let own = self.own_types(g);
+        let mut decided = vec![None; own.len()];
+        for func in &funcs {
+            let Kind::Func(param) = self.generics[g].params[func.param].kind else { continue };
+            let (want, ty) = (self.funcs[param.0 as usize].ty, self.funcs[func.id.0 as usize].ty);
+            decided = self.decided_by(&own, want, ty, decided);
+        }
         // (what was known where each was read)
         let mut known: Vec<Assigned> = Vec::new();
-        let mut laid: Vec<Range<usize>> = Vec::new();
+        // (and what was laid out as it was read)
+        let mut laid: Vec<Vec<DataId>> = Vec::new();
         let mut said: Vec<Vec<Diagnostic>> = Vec::new();
         let mut wants: Vec<(TyId, bool)> = Vec::new();
         for arg in pairs {
-            let (from, data) = (self.diagnostics.len(), self.program.data.len());
-            let (of, want, sees) = match (self.generics[g].params[arg.param].kind, arg.written) {
+            let (from, turns) = (self.diagnostics.len(), self.turns.len());
+            let mut kind = self.generics[g].params[arg.param].kind;
+            // (one whose type is known by what was given before it decides
+            // nothing, and is read as the argument of any function is)
+            if let Kind::Value(_, true) = kind {
+                if let Some(known) = self.type_with(g, arg.param, &decided) {
+                    kind = Kind::Value(known, false);
+                }
+            }
+            let (of, want, sees) = match (kind, arg.written) {
                 // (what a function is decides as an argument's type does)
                 (Kind::Func(own), _) => {
                     let want = self.funcs[own.0 as usize].ty;
@@ -1160,19 +1182,20 @@ impl<'a> Checker<'a> {
                 }
                 (Kind::Type(_, own), _) => unreachable!("the types of an inferred call are not written: {own:?}"),
                 (Kind::Value(want, sees), None) => (Read::Value(receiver.take().expect("a receiver is one argument")), want, sees),
-                (Kind::Value(want, true), Some(value)) => match self.written_none(value) {
-                    Some(at) => (Read::None(at), want, true),
-                    None => (Read::Value(self.infer_open(value)), want, true),
-                },
+                // (a none is one of whatever it is given for)
+                (Kind::Value(want, true), Some(value)) => (Read::Value(self.part_with(value, None)), want, true),
                 (Kind::Value(want, false), Some(value)) => match self.read_for(value, want, &format!("{}: ", arg.place)) {
                     Ok(value) => (Read::Value(value), want, false),
                     Err(met) => (Read::Met(met), want, false),
                 },
             };
+            if let (Read::Value(Expr { ty: Ty::Is(ty), .. }), true) = (&of, sees) {
+                decided = self.decided_by(&own, want, *ty, decided);
+            }
             read.push(of);
             known.push(self.state.clone());
             said.push(self.diagnostics.split_off(from));
-            laid.push(data..self.program.data.len());
+            laid.push(self.turns[turns..].to_vec());
             wants.push((want, sees));
         }
         // What is wrong with an argument that decides a type is said first,
@@ -1201,12 +1224,6 @@ impl<'a> Checker<'a> {
             for (i, of) in read.into_iter().enumerate() {
                 self.diagnostics.append(&mut said[i]);
                 match of {
-                    Read::None(_) => {
-                        let value = pairs[i].written.map(|value| self.infer(value));
-                        if let Some(value) = value {
-                            self.defaulted(value, Taken::Nothing);
-                        }
-                    }
                     Read::Value(value) if first_wrong.is_none() => {
                         self.defaulted(value, Taken::Nothing);
                     }
@@ -1227,18 +1244,16 @@ impl<'a> Checker<'a> {
             // (an argument is what it was where it was read: what a later
             // one has shown since is not known of it)
             let after = std::mem::replace(&mut self.state, known[i].take());
+            self.turns_again(&laid[i]);
             let value = match (of, pairs[i].written) {
                 (Read::Func(_), _) => unreachable!("a function is no value"),
                 (Read::Met(value), _) => value,
-                (Read::None(at), _) => self.none_to(at, pairs[i].span, want, &prefix),
                 (Read::Value(value), Some(written)) if wants[i].1 => self.meet_found(written, value, want, &prefix),
                 (Read::Value(value), Some(written)) => self.meet_place(written, value, want, &prefix),
                 (Read::Value(value), None) => self.coerce(value, want, &prefix),
             };
             self.state = after;
-            // (the literals of an argument have their turn where it meets its
-            // type, after those of the arguments before it)
-            self.turns_again(&value, &laid[i]);
+            self.has_met(&value);
             values.push(value);
         }
         Some((id, signature.result, values))
@@ -1280,7 +1295,7 @@ impl<'a> Checker<'a> {
                     self.lay_over(&own, want, ty, None, &cells, &mut found);
                     continue;
                 }
-                Read::None(_) | Read::Met(_) => continue,
+                Read::Met(_) => continue,
             };
             if value.ty == Ty::Is(TyId::UNIT) {
                 self.error(pairs[i].span.start, format!("{} of '{name}' has no value", pairs[i].place));
@@ -1300,7 +1315,7 @@ impl<'a> Checker<'a> {
             match agreed {
                 Ok(TyId::ERROR) => return None,
                 Ok(TyId::NONE) => {}
-                Ok(ty) if self.empty_array_in(ty) => {}
+                Ok(ty) if self.empty_array_in(ty, true) => {}
                 Ok(ty) => {
                     let ty = self.default_of(ty);
                     found.decided[p] = Some(self.program.types.base(ty));
@@ -1340,15 +1355,30 @@ impl<'a> Checker<'a> {
             }
         }
         if found.decided.iter().flatten().any(|&ty| self.holds_none(ty)) {
-            let mut open: Vec<_> = cells.values().map(|(open, _)| open.clone()).collect();
-            open.sort_by_key(|open| open.value.span.start);
-            open.iter().for_each(|open| _ = self.nones_alone(&open.value));
+            for (of, _) in read.iter().zip(wants).filter(|(_, want)| want.1) {
+                match of {
+                    Read::Value(value) if matches!(value.ty, Ty::Is(ty) if self.holds_none(ty)) => _ = self.nones_alone(value),
+                    _ => {}
+                }
+            }
             return None;
         }
         let missing = found.decided.iter().position(Option::is_none);
         let Some(missing) = missing else { return found.decided.into_iter().collect() };
         self.not_found(g, missing, &found.decided, pairs, read, wants, funcs, span);
         None
+    }
+
+    /// The types that are decided once more is known of what the arguments
+    /// are: what an address or a function has is as it is there.
+    fn decided_by(&self, own: &[TyId], pattern: TyId, actual: TyId, decided: Vec<Option<TyId>>) -> Vec<Option<TyId>> {
+        if decided.iter().all(Option::is_some) {
+            return decided;
+        }
+        let none = Cells::new();
+        let mut found = Found { decided, operands: vec![Vec::new(); own.len()], order: Vec::new() };
+        self.lay_over(own, pattern, actual, None, &none, &mut found);
+        found.decided
     }
 
     /// The open literals that a value is or holds the address of, and those
@@ -1368,17 +1398,21 @@ impl<'a> Checker<'a> {
             if cells.contains_key(&open.id) {
                 continue;
             }
-            let ty = self.id_of(&open.value.ty);
-            cells.insert(open.id, (open.clone(), ty));
+            cells.insert(open.id, open.clone());
             self.cells_in(&open.value, cells);
         }
     }
 
     /// What an argument that is an address leads to: each literal it may be
     /// the address of, or else what is there already, by its type alone.
-    fn led_to<'e>(&self, site: Option<&Expr>, cells: &'e Cells) -> Option<Vec<(&'e Expr, TyId)>> {
-        let open = self.open_literals(site?)?;
-        open.iter().map(|open| cells.get(&open.id).map(|(open, ty)| (&open.value, *ty))).collect()
+    fn led_to<'e>(&self, site: Option<&Expr>, cells: &'e Cells) -> Vec<Option<&'e Expr>> {
+        let open = site.and_then(|site| self.open_literals(site)).unwrap_or_default();
+        let literals = open.iter().map(|open| cells.get(&open.id).map(|open| &open.value)).collect();
+        if open.is_empty() {
+            vec![None]
+        } else {
+            literals
+        }
     }
 
     /// Lays the type of a parameter over what its argument is, and gives
@@ -1393,6 +1427,9 @@ impl<'a> Checker<'a> {
             if actual == TyId::ERROR || (types.knotted(pattern) && site.is_none() && !met.insert((pattern, actual, by_value))) {
                 continue;
             }
+            // (what a literal that is not laid out yet has is given by
+            // value: nothing is there)
+            let open = types.is_unlaid(actual);
             // (what a brand is made of, `brand T`, is laid over what the
             // argument's is)
             let (actual, site) = match types.brand(pattern).and(types.brand_of(actual)) {
@@ -1410,7 +1447,9 @@ impl<'a> Checker<'a> {
                             found.order.push(p);
                         }
                         found.operands[p].push((actual, site));
-                    } else if !types.literal(actual) {
+                    } else if !types.undecided(actual) {
+                        // (nothing is there yet that a literal is the
+                        // address of: `(1, 2).f()`, for a `p: *T`)
                         found.decided[p] = Some(actual);
                     }
                 }
@@ -1421,10 +1460,7 @@ impl<'a> Checker<'a> {
                 TyKind::Optional(of) => todo.push((*of, types.present(actual).unwrap_or(actual), site, by_value)),
                 TyKind::Pointer { to, .. } => {
                     let TyKind::Pointer { to: held, .. } = types.kind(actual) else { continue };
-                    match self.led_to(site, cells) {
-                        Some(open) => todo.extend(open.into_iter().rev().map(|(cell, ty)| (*to, ty, Some(cell), true))),
-                        None => todo.push((*to, *held, None, false)),
-                    }
+                    todo.extend(self.led_to(site, cells).into_iter().rev().map(|cell| (*to, *held, cell, open)));
                 }
                 TyKind::Slice { of: elem, .. }
                 | TyKind::Many { to: elem, .. }
@@ -1435,16 +1471,7 @@ impl<'a> Checker<'a> {
                     let fixed = matches!(types.kind(pattern), TyKind::Array { .. });
                     let rows = match (types.kind(actual), types.element(actual)) {
                         (TyKind::Array { elem: held, .. }, _) if fixed => vec![(site, *held, by_value)],
-                        (_, Some(held)) => match self.led_to(site, cells) {
-                            Some(open) => {
-                                let row = |(cell, ty): (&'e Expr, TyId)| match *types.kind(ty) {
-                                    TyKind::Array { elem, .. } => (Some(cell), elem, true),
-                                    _ => (None, held, false),
-                                };
-                                open.into_iter().map(row).collect()
-                            }
-                            None => vec![(None, held, false)],
-                        },
+                        (_, Some(held)) => self.led_to(site, cells).into_iter().map(|cell| (cell, held, open)).collect(),
                         _ => continue,
                     };
                     for (row, held, by_value) in rows.into_iter().rev() {
@@ -1503,7 +1530,8 @@ impl<'a> Checker<'a> {
             return;
         }
         // (a none that is given for it says that it has no type)
-        if read.iter().zip(wants).any(|(of, &(want, _))| matches!(of, Read::None(_)) && mentions(self, want)) {
+        let none = |checker: &Self, of: &Read| matches!(of, Read::Value(Expr { ty: Ty::Is(ty), .. }) if checker.holds_none(*ty));
+        if read.iter().zip(wants).any(|(of, &(want, _))| none(self, of) && mentions(self, want)) {
             return;
         }
         let none = Cells::new();
@@ -1540,7 +1568,7 @@ impl<'a> Checker<'a> {
         let literal = |checker: &Self, of: &Read| match of {
             Read::Value(value) => match value.ty {
                 Ty::Lit(_) => true,
-                Ty::Is(ty) => checker.types().literal(ty),
+                Ty::Is(ty) => checker.types().undecided(ty) && !checker.empty_array_in(ty, true),
             },
             _ => false,
         };
@@ -1647,7 +1675,11 @@ impl<'a> Checker<'a> {
             return Some((id, signature));
         }
         let held = given.iter().map(|&given| match given {
-            Given::Type(ty) => Given::Type(self.program.types.renamed(ty)),
+            Given::Type(ty) => {
+                let types = &mut self.program.types;
+                let ty = types.renamed(ty);
+                Given::Type(types.as_parameter(ty))
+            }
             func => func,
         });
         let held = held.collect();
@@ -2075,12 +2107,13 @@ mod tests {
     #[test]
     fn two_instances_have_two_names() {
         let mut source = String::from("type T0 = (x: u8, y: u8)\n");
-        for level in 1..18 {
+        let long = "x".repeat(300);
+        for level in 1..14 {
             let of = level - 1;
-            source += &format!("type T{level} = (x: *T{of}, y: *T{of})\n");
+            source += &format!("type T{level} = ({long}: *T{of}, y: *T{of})\n");
         }
         source += "func f(comptime T: type, p: *T) -> u32 => sizeof(T)\n\
-            func g(a: *(x: *T17, y: u8), b: *(x: *T17, y: u64)) -> u32 => f(a) + f(b)\n";
+            func g(a: *(x: *T13, y: u8), b: *(x: *T13, y: u64)) -> u32 => f(a) + f(b)\n";
         let compiled = crate::compile(&source, crate::Options::default());
         assert!(compiled.diagnostics.is_empty(), "{:?}", compiled.diagnostics.first());
         let module = compiled.module.expect("it is accepted");

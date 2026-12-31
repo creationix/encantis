@@ -120,7 +120,7 @@ impl<'a> Checker<'a> {
                 }
                 applied
             }
-            _ => self.resolve_type(of),
+            _ => self.type_part(of),
         };
         if resolved == TyId::ERROR {
             return TyId::ERROR;
@@ -210,59 +210,13 @@ impl<'a> Checker<'a> {
         value
     }
 
-    /// Whether a literal of the type has a none that nothing gave a type.
-    pub(super) fn nones_in(&self, ty: TyId) -> bool {
-        match self.types().written(ty) {
-            TyKind::None => true,
-            TyKind::Array { elem, .. } => self.nones_in(*elem),
-            TyKind::Tuple(fields) => fields.iter().any(|field| self.nones_in(field.ty)),
-            _ => false,
-        }
-    }
-
-    /// An expression that is read with no type and meets one after: so does
-    /// what each `&` in it lays out, with the nones there.
-    pub(super) fn infer_open(&mut self, e: ExprId) -> Expr {
-        let mut open = Vec::new();
-        self.addressed_in(e, &mut open);
-        open.retain(|&operand| self.nones_open.insert(operand));
-        let value = self.infer(e);
-        for operand in open {
-            self.nones_open.remove(&operand);
-        }
-        value
-    }
-
-    /// What each `&` in a literal lays out: the literal's own, and those of
-    /// its parts.
-    fn addressed_in(&self, e: ExprId, out: &mut Vec<ExprId>) {
-        let ast = self.ast;
-        match &ast.expr(e).kind {
-            ast::ExprKind::Paren(inner) => self.addressed_in(*inner, out),
-            ast::ExprKind::Unary { op: ast::UnOp::Ref, operand } => {
-                out.push(*operand);
-                self.addressed_in(*operand, out);
-            }
-            ast::ExprKind::Tuple(args) => args.iter().filter_map(|arg| arg.value).for_each(|part| self.addressed_in(part, out)),
-            ast::ExprKind::Array(elements) => elements.iter().for_each(|&element| self.addressed_in(element, out)),
-            ast::ExprKind::Repeat { value, .. } => self.addressed_in(*value, out),
-            ast::ExprKind::If { branches, else_block } => {
-                for block in branches.iter().map(|branch| branch.block).chain(*else_block) {
-                    if let Some(ast::StmtKind::Expr(value)) = ast.block(block).stmts.last().map(|&stmt| &ast.stmt(stmt).kind) {
-                        self.addressed_in(*value, out);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
     /// Whether a type that was found from literals has a none that nothing
     /// gave a type, also behind an address.
     pub(super) fn holds_none(&self, ty: TyId) -> bool {
-        let (mut todo, mut met) = (vec![ty], HashSet::new());
+        let mut todo = vec![ty];
         while let Some(ty) = todo.pop() {
-            if !met.insert(ty) {
+            // (what holds a literal type names itself nowhere)
+            if !self.types().undecided(ty) {
                 continue;
             }
             match self.types().written(ty) {
@@ -270,6 +224,7 @@ impl<'a> Checker<'a> {
                 TyKind::Optional(of) | TyKind::Pointer { to: of, .. } | TyKind::Slice { of, .. } | TyKind::Array { elem: of, .. } => {
                     todo.push(*of)
                 }
+                TyKind::Unlaid(of) => todo.push(*of),
                 TyKind::Tuple(fields) => todo.extend(fields.iter().map(|field| field.ty)),
                 _ => {}
             }
@@ -280,12 +235,19 @@ impl<'a> Checker<'a> {
     /// The value of a set of nones where nothing gives them a type: each is
     /// told where it is written.
     pub fn nones_alone(&mut self, value: &Expr) -> Expr {
-        let mut nones = Vec::new();
-        value.each(&mut |e| {
-            if matches!(e.kind, ExprKind::None) && e.ty == Ty::Is(TyId::NONE) {
-                nones.push(e.span);
-            }
-        });
+        let (mut nones, mut todo, mut met) = (Vec::new(), vec![value.clone()], HashSet::new());
+        while let Some(value) = todo.pop() {
+            value.each(&mut |e| match &e.kind {
+                ExprKind::None if e.ty == Ty::Is(TyId::NONE) => nones.push(e.span),
+                // (in what a literal lays out apart)
+                ExprKind::Data(id) | ExprKind::Cell { data: id, .. } if met.insert(*id) => {
+                    todo.extend(self.open_literals.get(id).map(|open| open.value.clone()));
+                }
+                _ => {}
+            });
+        }
+        nones.sort_by_key(|span| span.start);
+        nones.dedup();
         for span in nones {
             self.none_alone(ungrouped(self.source, span), span);
         }

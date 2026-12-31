@@ -1602,6 +1602,207 @@ none has no address: & takes a literal laid out in memory, a value in memory or 
 `mut none` would be a writable cell, which only `data` declares: declare `data name: *mut u8 = mut none` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
 ```
 
+## A literal behind an address, given for an optional
+
+A literal is laid out as the type it meets, also where that is an optional of its address and where the literals beside it have agreed on another type first.
+
+```ents
+func other(o: ?*(*i32, u8)) -> i32 { let v = o ?? [&(&9, 1), &(&(7:i8), 1)][0]  return v.0.* }
+test "a fallback picked of two" { assert other(none) == 9 && other(&(&3, 1)) == 3 }
+```
+
+```ents
+func one(r: ?*(*i32, u8)) -> i32 => if let q = r { q.0.* } else { 0 }
+func both(r: [2]?*(*i32, u8)) -> i32 => one(r[0]) * 10 + one(r[1])
+func branches(c: bool) -> i32 => (if c { &(&9, 1) } else { &(&(7:i8), 1) }).one()
+func or_none(c: bool) -> i32 => (if c { none } else { &(&(7:i8), 1) }).one()
+func picked(c: bool) -> i32 => one([&(&9, 1), none, &(&(7:i8), 1)][0])
+func elements() -> i32 => [&(&9, 1), &(&(7:i8), 1)].both() * 100 + [&(&(9:i8), 1), none].both()
+test "receivers" {
+  assert branches(true) == 9 && branches(false) == 7 && or_none(true) == 0 && or_none(false) == 7
+  assert picked(true) == 9 && elements() == 9790
+}
+```
+
+```ents
+func one(r: *(?*i32, u8)) -> i32 => if let q = r.0 { q.* } else { 0 }
+func pick(c: bool) -> i32 => (if c { &(&9, 1) } else { &(&(7:i8), 1) }).one()
+func none_inside(c: bool) -> i32 => (if c { &(none, 1) } else { &(&(7:i8), 1) }).one()
+test "an optional inside" { assert pick(true) == 9 && pick(false) == 7 && none_inside(true) == 0 && none_inside(false) == 7 }
+```
+
+The type reaches the literal through whatever gives it, as it does for a pointer or a slice.
+
+```ents
+type R = (a: u64, b: u32)
+func len(p: ?[]R) -> u32 => if let q = p { q.len } else { 100 }
+func branch(c: bool, w: u64, k: u32) -> u32 => len(if c { &[(a: w, b: k)] } else { &[(a: w, b: k), (b: k, a: w)] })
+func or_none(c: bool, w: u64, k: u32) -> u32 => len(if c { none } else { &[(a: w, b: k), (b: k, a: w)] })
+func typed(c: bool, w: u64, k: u32) -> u32 {
+  let v: ?[]R = if c { &[(b: k, a: w), (a: w, b: k)] } elif k == 1 { none } else { &[(b: k, a: w)] }
+  return len(v)
+}
+func fallback(o: ?[]R, w: u64, k: u32) -> u32 => len(o ?? &[(a: w, b: k), (b: k, a: w)])
+func elements(w: u64, k: u32) -> u32 {
+  let v: [3]?[]R = [&[(a: w, b: k), (b: k, a: w)], none, &[(b: k, a: w)]]
+  return len(v[0]) * 10 + len(v[1]) + len(v[2])
+}
+test "the type reaches each" {
+  assert branch(true, 1, 2) == 1 && branch(false, 1, 2) == 2 && or_none(true, 1, 2) == 100 && or_none(false, 1, 2) == 2
+  assert typed(true, 1, 2) == 2 && typed(false, 1, 1) == 100 && typed(false, 1, 2) == 1
+  assert fallback(none, 1, 2) == 2 && elements(1, 2) == 121
+}
+```
+
+An array of slices that the program computes stores each where it lies, for an optional of its address as for the address.
+
+```ents
+func made(a: i8) -> ?*[2][]i64 => &[&[6, a], &[a, 1, 2]]
+func plain(a: i8) -> *[2][]i64 => &[&[6, a], &[a, 1, 2]]
+test "slices behind an optional" {
+  if let p = made(4) { assert p[0].len == 2 && (p[0][1] ?? 0) == 4 && p[1].len == 3 && (p[1][0] ?? 0) == 4 } else { assert false }
+  assert (plain(5)[1][0] ?? 0) == 5
+}
+```
+
+A none beside an address in a literal takes the type of the place, and the literals beside it do.
+
+```ents
+type R = (a: u64, b: u32)
+func one(p: ?*R) -> u32 => if let q = p { q.b } else { 100 }
+func sum(p: *[2]?*R) -> u32 => one(p[0]) * 2 + one(p[1])
+func arguments(w: u64) -> u32 => sum(&[&(a: w, b: 7), none]) + sum(&[none, &(b: 7, a: w)])
+func receiver(w: u64) -> u32 => (&[&(a: w, b: 7), none]).sum()
+func by_place(w: u64) -> u32 => (&[&(a: w, b: 7), &(b: 7, a: w)]).sum()
+func branches(c: bool, w: u64) -> u32 => sum(if c { &[&(a: w, b: 7), none] } else { &[&(a: w, b: 7), &(b: 8, a: w)] })
+func picked(w: u64) -> u32 => [&(a: w, b: 7), none, &(b: 8, a: w)][2].one()
+test "beside a none" {
+  assert arguments(1) == 321 && receiver(1) == 114 && by_place(1) == 21 && branches(true, 1) == 114 && branches(false, 1) == 22 && picked(1) == 8
+}
+```
+
+## A none in the literals of a set
+
+A none in a literal that `&` lays out takes the type that the literals beside it have there, or the place of the set.
+
+```ents
+func set_of(p: ?*i8) -> i32 { let v = [&(none, 2), &(p, 1), &(&9, 4)]  return v[0].1 * 100 + v[1].1 * 10 + v[2].1 }
+func branches(c: bool, p: ?*i8) -> i32 { let v = if c { &(none, 1) } else { &(p, 2) }  return v.1 }
+func rows(p: *(?*u8, u8)) -> bool { let v = [[p, &(none, 1)], [&(none, 2), p]]  return v[1][0] == p }
+func picked(p: *(?*u8, u8)) -> u8 { let v = [[&(none, 1), &(none, 2)][1], p]  return v[0].1 }
+func beside(q: *[2]*(?*u8, u8), n: u32) -> u8 { let v = q[n] ?? [&(none, 1), &(none, 2)][0]  return v.1 }
+test "one beside a type" {
+  assert set_of(none) == 214 && branches(true, none) == 1 && branches(false, none) == 2 && !rows(&(none, 5))
+  assert picked(&(none, 5)) == 2 && beside(&[&(none, 5), &(none, 6)], 1) == 6 && beside(&[&(none, 5), &(none, 6)], 2) == 1
+}
+```
+
+```ents
+func one(r: *(?*i32, u8)) -> i32 => if let q = r.0 { q.* } else { r.1 as i32 }
+func f(c: bool) -> i32 =>
+  (if c { &(none, 1) } else { &(none, 2) }).one() + [&(none, 3), &(&(7:i8), 1)][1].one() + [&(none, 4), &(none, 5)][1].one()
+func g(c: bool) -> i32 {
+  let v: *(?*i32, u8) = [&(none, 1), &(none, 2)][0]
+  return v.one() * 10 + (if c { [&(none, 3), &(none, 4)][0] } else { v }).one()
+}
+test "one that the place gives" { assert f(true) == 13 && f(false) == 14 && g(true) == 13 && g(false) == 11 }
+```
+
+A repeat is one member written once, and what it holds is given the place's type as the members of a set are.
+
+```ents
+func one(r: *(?*u8, u8)) -> u8 => r.1
+func all(r: *[3]*(?*u8, u8)) -> u8 => r[0].1 + r[2].1
+func rows(r: [2]*[2]*(x: u8, y: ?*[1]u16)) -> u32 => if let y = r[1][1].y { y[0] as u32 + r[1][0].x } else { 0 }
+func beside(q: *(?*u8, u8)) -> u8 { let v = [[&(none, 1); 3], [q; 3]]  return v[0][2].1 * 10 + v[1][0].1 }
+test "repeats" {
+  assert [&(none, 1); 3][1].one() == 1 && (&[&(none, 2); 3]).all() == 4 && beside(&(none, 5)) == 15
+  assert [&[&(x: 1, y: &[2:u16]), &(y: &[3], x: 4)]; 2].rows() == 4
+}
+```
+
+What a literal is compared with gives it too.
+
+```ents
+func f(p: *(?*u8, u8)) -> bool => p == &(none, 1)
+func g(c: bool, p: *(?*u8, u8)) -> bool => p == if c { &(none, 1) } else { &(none, 2) }
+func h(c: bool, p: *(?*u8, u8)) -> bool => (if c { &(none, 1) } else { &(none, 2) }) == p || [&(none, 1), &(none, 2)][0] == p
+func i(p: *[2]*(?*u8, u8)) -> bool => p == &[&(none, 1), &(none, 2)]
+func j(p: ?*(?*u8, u8)) -> bool => &(none, 1) == p && p != &(&(1:u8), 1)
+data one: *(?*u8, u8) = (none, 9)
+test "another address" { assert !f(one) && !g(true, one) && !h(false, one) && !i(&[one, one]) && !j(one) }
+```
+
+Where nothing gives it one it has none, and the type of what is no optional is none for it.
+
+```ents
+func f() -> u32 { let v = [&(none, 1), &(none, 2)]  let x: u8 = v[0].0  return 1 }
+func g(n: u32) -> u32 { let v = (&[&(none, 1), &(none, 2)])[n] ?? &(none, 3)  return 1 }
+func h() -> bool => &(none, 1) == &(none, 2)
+func i() -> u32 { let v = [&(&(1:i8), 1), &(none, 2:u32)]  return v[0].1 }
+func j(c: bool, p: *i8) -> i32 { let v = if c { &(none, 1) } else { &(p, 2) }  return v.1 }
+func k(p: *(*u8, u8)) -> bool => p == &(none, 1)
+```
+
+```errors
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+none takes its type from where it is used: give it one, as in let p: ?*u8 = none
+cannot assign none to *i8: only an optional (?*T, ?[]T) has a none
+cannot assign none to *i8: only an optional (?*T, ?[]T) has a none
+cannot assign none to *u8: only an optional (?*T, ?[]T) has a none
+```
+
+An optional that a literal stores where the program runs may be none there.
+
+```ents
+func lit(x: ?[]u8) -> ?[]u8 { let p = &(x, 1:u32)  return p.0 }
+func rows(x: ?[]u8, y: ?*u8) -> bool { let p = &[(x, y, 1:u32), (x, y, 2)]  return p[0].0 == none && p[1].1 == none && p[1].2 == 2 }
+test "a none in a literal" { assert lit(none) == none && lit("ab") != none && rows(none, none) }
+```
+
+## A number behind an optional address
+
+A number inside a literal after `&` is what it may be until the literal meets its type (Memory, A number behind an address takes its type where it meets one), also where that is an optional, and where a none stands beside it.
+
+```ents
+func one(p: ?*i64) -> i64 => if let q = p { q.* } else { 0 }
+func two(p: [2]?*i64) -> i64 => p[0].one() + p[1].one()
+func part(p: *(?*i64, u8)) -> i64 => p.0.one() + p.1 as i64
+func row(p: ?[]i64) -> i64 { if let q = p { return q[0] ?? 9 }  return -1 }
+test "a number past i32" {
+  assert one(&5000000000) == 5000000000 && (&5000000000).one() == 5000000000
+  assert two([&5000000000, none]) == 5000000000 && [none, &5000000000].two() == 5000000000 && [&5000000000, &(7:i8)].two() == 5000000007
+  assert (&(&5000000000, 1)).part() == 5000000001 && [&(&5000000000, 1), &(none, 2)][0].part() == 5000000001 && [&(&5000000000, 1), &(none, 2)][1].part() == 2
+  assert row(&[5000000000, 2]) == 5000000000 && [&[5000000000, 2], &[7:i8], none][0].row() == 5000000000 && [&[5000000000, 2], &[7:i8], none][2].row() == -1
+}
+```
+
+```ents
+func whole(p: ?*(?*i64, u8)) -> i64 { if let r = p { return if let q = r.0 { q.* } else { r.1 as i64 } }  return -1 }
+func given(c: u32) -> i64 => whole(if c == 0 { &(&5000000000, 1) } elif c == 1 { &(none, 2) } elif c == 2 { &(&(7:i8), 3) } else { none })
+func received(c: u32) -> i64 => (if c == 0 { &(&5000000000, 1) } elif c == 1 { &(none, 2) } elif c == 2 { &(&(7:i8), 3) } else { none }).whole()
+func other(p: *[2]*i64, q: ?*i64, n: u32) -> i64 => (p[n] ?? &5000000000).* + (q ?? &6000000000).*
+test "in branches, and as a fallback" {
+  assert given(0) == 5000000000 && given(1) == 2 && given(2) == 7 && given(3) == -1
+  assert received(0) == 5000000000 && received(1) == 2 && received(2) == 7 && received(3) == -1
+  assert other(&[&1, &2], none, 0) == 6000000001 && other(&[&1, &2], &3, 5) == 5000000003
+}
+```
+
+```ents
+type L = (v: *i64, next: ?*L)
+func sum(l: *L) -> i64 => l.v.* + if let n = l.next { n.sum() } else { 0 }
+test "a list written out" {
+  assert sum(&(v: &5000000000, next: &(v: &(1:i8), next: none))) == 5000000001
+  assert (&(v: &5000000000, next: &(v: &(1:i8), next: none))).sum() == 5000000001
+}
+```
+
 ## What was refused still has its type
 
 An element at an index that is out of range, and a range that does not fit, are of the types they would be, and so is a part of one. What is wrong with their use is said too.
