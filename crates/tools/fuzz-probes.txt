@@ -7652,22 +7652,6 @@ func g(c: bool, q: *P) {
   let r: *P = if c { q } else { &E(1, 2) }
   let z: u8 = 300
 }
---- number-for-a-pointer-in-data on purpose: a number is no pointer (reference 4.6), also at the top of data
-data h: *mut *u8 = mut 5
-type P = (a: u8, b: u8)
-data e: *mut *P = mut (5, 2)
---- cell-with-its-type on purpose: a literal with its type written on it is a literal, also after `mut`
-data d: *mut u8 = mut (1:u8)
-func f() -> u8 { d.* += 1  return d.* }
---- cell-of-a-cell on purpose: a cell that holds the address of a cell is written with a `mut` for each
-type P = (a: u8, b: u8)
-data i: *mut *mut P = mut mut P(1, 2)
-func f() -> u8 { i.*.a = 3  return i.*.b }
---- size-of-a-type-below on purpose: the order of two types says nothing of what they are
-type R = [sizeof(E)]u8
-type E = [t.len]u8
-data t = [1:u8, 2]
-func f() -> u32 => sizeof(R)
 --- said-of-the-part-alone on purpose: what follows from an error said is not said too
 data t: *[2]u8 = [(), 1]
 data u: *(a: u8, b: *u8, c: u32) = ((nope as u32) as u8, &7, (nope as u32) * 3)

@@ -9,7 +9,7 @@ use num_bigint::BigInt;
 use super::consts::{Const, LitSet};
 pub use super::flow::When;
 use super::types::{TyId, Types};
-use super::worked::Worked;
+use super::worked::{Promise, Worked};
 use crate::span::Span;
 use crate::syntax::ast::BinOp;
 
@@ -26,6 +26,9 @@ pub struct Program {
     /// Whether the program declares data: it has a memory then, even
     /// where the data is no bytes
     pub uses_memory: bool,
+    /// The casts to a range that are seen to be right or wrong once the
+    /// data is laid out
+    pub promises: Vec<Promise>,
 }
 
 impl Program {

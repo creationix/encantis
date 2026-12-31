@@ -1062,6 +1062,23 @@ pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>
     if !laying.errors.is_empty() {
         return Err(laying.errors);
     }
+    // What a cast to a range says of a number worked out from an address.
+    // (One that was looked at and read again since names what is not laid
+    // out, or is here twice; around one that is refused nothing more is
+    // said.)
+    let mut refused: Vec<Diagnostic> = Vec::new();
+    for promise in &program.promises {
+        let mut named = Vec::new();
+        promise.number.named(&mut named);
+        let around = |said: &Diagnostic| promise.span.start <= said.span.start && said.span.end <= promise.span.end;
+        if named.iter().all(|id| laid(id.0 as usize)) && !refused.iter().any(around) {
+            refused.extend(promise.refused(&promise.number.number(&|id| laying.addresses[id.0 as usize])));
+        }
+    }
+    if !refused.is_empty() {
+        refused.sort_by_key(|said| said.span.start);
+        return Err(refused);
+    }
     let builder = laying.builder;
     let end = if builder.any { builder.end() } else { 0 };
     let mut segments: Vec<Segment> =

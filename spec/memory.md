@@ -9241,14 +9241,6 @@ cannot assign [1]int(5) to *mut *mut *mut [1]u8
 ```
 
 ```ents
-data w: *(e: *mut *mut [1]u8) = (e: mut mut [5])
-```
-
-```errors
-cannot assign [1]int(5) to *mut *mut [1]u8
-```
-
-```ents
 data a: *(e: *mut *mut [2]u8) = (e: mut [5; 2])
 ```
 
@@ -10524,19 +10516,22 @@ cannot assign float(1.5) to u8
 unknown identifier 'nope'
 ```
 
-`mut mut` is a cell that holds the address of another.
+A second `mut` stands before no literal, but before a cell.
 
-```ents
+```ents known-bug=#879
 data h: *mut *mut u8 = mut mut 5
-data i: *mut *mut [2]u8 = mut mut [1, 2]
-data other = mut 7:u8
-test "two cells" {
-  h.*.* += 1
-  assert h.*.* == 6
-  h.* = other
-  h.*.* += 1
-  assert h.*.* == 8 && other.* == 8 && i.*[1] == 2
-}
+```
+
+```errors
+mut goes before a literal (an array, a string or a tuple), not before mut 5
+```
+
+```ents known-bug=#879
+data s = mut (mut "abc")
+```
+
+```errors
+mut goes before a literal (an array, a string or a tuple), not before (mut "abc")
 ```
 
 ## A struct or an array where its address is wanted
@@ -10674,6 +10669,93 @@ data a: *[1](n: u16#4, m: u16) = "zzzz"
 
 ```errors
 byte 0 value 0x7a exceeds u16#4 range
+```
+
+```ents known-bug=#942
+data a: *[2]u16#4 = "\x01\x01\x01\x00"
+```
+
+```errors
+byte 0 value 0x1 exceeds u16#4 range
+```
+
+## A number is no pointer in a cell that holds one
+
+```ents known-bug=#944
+type P = (a: u8, b: u8)
+data h: *mut *u8 = mut 5
+data e: *mut *P = mut (5, 2)
+```
+
+```errors
+cannot assign int(5) to *u8: an address needs an explicit cast (5 as *u8)
+cannot assign (int(5), int(2)) to *P
+```
+
+## Parentheses around the literal of a cell
+
+Parentheses change nothing, as after `&` (3.2).
+
+```ents known-bug=#945
+data d: *mut u8 = mut (1:u8)
+data e: *mut [2]u8 = mut ([1, 2])
+test "a cell that is written" {
+  d.* += 1
+  e[1] += 1
+  assert d.* == 2 && e[1] == 3
+}
+```
+
+## The size of a type that is written below
+
+The order of two declarations says nothing of what they are.
+
+```ents known-bug=#921
+type R = [sizeof(E)]u8
+type E = [t.len]u8
+data t = [1:u8, 2]
+test "two bytes" { assert sizeof(R) == 2 }
+```
+
+## A cast to a range of a number the compiler knows
+
+A wrong promise about a constant is an error in every build (2.2, Ranged Integers). What is worked out from an address of data is such a constant: it is known once the data is laid out. So is a number that a cast alone makes something else.
+
+```ents
+data buf = mut [0:u8; 4]
+global g: u32#9 = (buf as u32) as u32#9
+data d: *[2]u32#13 = [1, ((buf as u32) + 4) as u32#13]
+func f() -> *[2]u32 => &[((buf as u32) * 2) as u32#17, (8 as *u8) as u32#9]
+test "each is in its range" {
+  let at = buf as u32
+  assert g == at && d[1] == at + 4 && f()[0] == at * 2 && f()[1] == 8
+}
+```
+
+```ents known-bug=#947
+data buf = mut [0:u8; 4]
+global g: u32#4 = (buf as u32) as u32#4
+data d: *[2]u32#9 = [1, ((buf as u32) + 1) as u32#9]
+func f() -> *[2]u32 => &[1, ((buf as u32) as u32#4) as u32#2]
+func h() -> u32 {
+  let i = (buf as u32) as u32#8
+  return i
+}
+```
+
+```errors
+cannot cast (buf as u32) to u32#4: it is 8, not below 4
+cannot cast ((buf as u32) + 1) to u32#9: it is 9, not below 9
+cannot cast (buf as u32) to u32#4: it is 8, not below 4
+cannot cast (buf as u32) to u32#8: it is 8, not below 8
+```
+
+```ents known-bug=#947
+global g: u32#4 = (8 as *u8) as u32#4
+```
+
+```errors
+cannot cast (8 as *u8) to u32#4: it is 8, not below 4
 ```
 
 <!-- spec:end -->

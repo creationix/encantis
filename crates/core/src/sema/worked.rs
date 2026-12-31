@@ -9,6 +9,8 @@ use super::consts::{self, Const, Float};
 use super::expr::wrap;
 use super::hir::{Builtin, Conversion, DataId, Expr, ExprKind, Ty};
 use super::types::{TyId, TyKind};
+use crate::diag::Diagnostic;
+use crate::span::Span;
 use crate::syntax::ast::BinOp;
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
@@ -129,6 +131,28 @@ impl Held {
     }
 }
 
+/// A cast to a ranged type of a number that no code computes, or none has
+/// to: the cast says that it is below the bound, and the compiler sees
+/// whether it is (reference, Ranged Integers: a wrong promise about a
+/// constant is an error in every build).
+#[derive(Clone, Debug)]
+pub struct Promise {
+    pub number: Worked,
+    pub below: u64,
+    /// What is cast and to what, as the error writes them
+    pub written: String,
+    pub span: Span,
+}
+
+impl Promise {
+    /// What is said where the number is not in the range.
+    pub fn refused(&self, number: &Const) -> Option<Diagnostic> {
+        let (Const::Int(n), written, below) = (number, &self.written, self.below) else { return None };
+        let fits = !n.is_negative() && *n < BigInt::from(below);
+        (!fits).then(|| Diagnostic::error(self.span, format!("cannot cast {written}: it is {n}, not below {below}")))
+    }
+}
+
 impl<'a> Checker<'a> {
     /// A number that is worked out from the address of data with the
     /// operators a def takes. None for one that has to run, or that may
@@ -172,8 +196,6 @@ impl<'a> Checker<'a> {
                 Some(Worked::Pick(*builtin == Builtin::Min, of(&operands[0])?, of(&operands[1])?))
             }
             ExprKind::Builtin(Builtin::Abs, operands) => Some(Worked::Abs(of(&operands[0])?, held)),
-            // (a test build tests a cast to a range where it runs)
-            ExprKind::Convert(..) if self.tests && !self.constant && self.types().bound(ty).is_some() => None,
             // (a float has no integer of every type)
             ExprKind::Convert(Conversion::Widen | Conversion::Convert, a) => {
                 let from = match a.ty {

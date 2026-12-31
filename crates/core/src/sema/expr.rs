@@ -21,6 +21,7 @@ use super::consts::{self, Const, Float, LitSet, Refused, MAX_VALUES};
 use super::hir::{self, Arrives, Builtin, Conversion, Expr, ExprKind, Place, Stmt, Ty};
 use super::types::{TyId, TyKind, Types};
 use super::values::Set;
+use super::worked::{Promise, Worked};
 use crate::span::Span;
 use crate::syntax::ast::{self, BinOp, ExprId, UnOp};
 use crate::syntax::parser::is_primitive;
@@ -2490,11 +2491,22 @@ impl<'a> Checker<'a> {
             if cast.is_error() {
                 return cast;
             }
-            if let Some((Const::Int(n), _)) = cast.known() {
-                if n.is_negative() || n >= BigInt::from(below) {
-                    let (name, shown) = (name.unwrap_or(shown_from), self.show(to));
-                    self.error(span.start, format!("cannot cast {name} to {shown}: it is {n}, not below {below}"));
-                    return Expr::error(span);
+            // (a constant is known here, in every build, and so is what
+            // is worked out from an address of data, once it is laid out)
+            let known = match cast.known() {
+                Some((number, _)) => Some(Worked::Number(number)),
+                None => self.worked(&cast),
+            };
+            if let Some(number) = known {
+                let promise = Promise { written: format!("{} to {}", name.unwrap_or(shown_from), self.show(to)), number, below, span };
+                match &promise.number {
+                    Worked::Number(number) => {
+                        if let Some(refused) = promise.refused(number) {
+                            self.error(refused.span.start, refused.message);
+                            return Expr::error(span);
+                        }
+                    }
+                    _ => self.program.promises.push(promise),
                 }
             }
             // (the check of a test build fails where `as` or `to` is written)

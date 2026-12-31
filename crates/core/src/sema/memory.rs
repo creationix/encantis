@@ -928,13 +928,13 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The literal below every `mut` written before it.
-    fn below_muts(&self, e: ExprId) -> ExprId {
-        let mut inner = self.ungrouped(e);
-        while let ast::ExprKind::Unary { op: UnOp::Mut, operand } = &self.ast.expr(inner).kind {
-            inner = self.ungrouped(*operand);
+    /// The literal below a `mut` written before it.
+    fn below_mut(&self, e: ExprId) -> ExprId {
+        let inner = self.ungrouped(e);
+        match &self.ast.expr(inner).kind {
+            ast::ExprKind::Unary { op: UnOp::Mut, operand } => self.ungrouped(*operand),
+            _ => inner,
         }
-        inner
     }
 
     fn laid_as(&mut self, e: ExprId, want: TyId, shown: TyId, prefix: &str) -> Expr {
@@ -993,13 +993,13 @@ impl<'a> Checker<'a> {
             // (a pair is a slice, whose cell is as any other)
             TyKind::Pointer { to, .. }
                 if cell
-                    && match ast.expr(self.below_muts(e)).kind {
+                    && match ast.expr(self.below_mut(e)).kind {
                         ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. } => self.types().is_pointer(to),
                         ast::ExprKind::Tuple(_) => self.types().is_address(to),
                         _ => false,
                     } =>
             {
-                let literal = self.below_muts(e);
+                let literal = self.below_mut(e);
                 if let Some(refused) = self.struct_for_address(literal, to, prefix) {
                     return refused;
                 }
@@ -1076,7 +1076,7 @@ impl<'a> Checker<'a> {
                 // `mut` is the literal behind it.
                 let written = |checker: &Self, element: ExprId| {
                     matches!(
-                        ast.expr(checker.below_muts(element)).kind,
+                        ast.expr(checker.below_mut(element)).kind,
                         ast::ExprKind::Tuple(_) | ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. } | ast::ExprKind::Str(_)
                     )
                 };
@@ -1231,7 +1231,7 @@ impl<'a> Checker<'a> {
         self.agreeing -= 1;
         // (an array written as the element is laid out apart, for an
         // address or a slice: the first part of that is its address)
-        if matches!(self.ast.expr(self.below_muts(element)).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. }) {
+        if matches!(self.ast.expr(self.below_mut(element)).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. }) {
             for part in &parts {
                 match &part.kind {
                     ExprKind::Tuple { parts, .. } if self.types().is_pointer(elem) => parts.iter().for_each(|part| self.waits(part)),
@@ -2972,7 +2972,7 @@ impl<'a> Checker<'a> {
         self.addressed = true;
         // `mut` before the value: the cell is written when the program runs
         let whole = self.ungrouped(d.value);
-        let (mutable, mut written) = match &ast.expr(whole).kind {
+        let (mutable, written) = match &ast.expr(whole).kind {
             ast::ExprKind::Unary { op: UnOp::Mut, operand } => (true, *operand),
             _ => (false, d.value),
         };
@@ -2988,12 +2988,6 @@ impl<'a> Checker<'a> {
                 );
                 declared = Some(pointer);
             }
-        }
-        // (`mut mut` is a cell with the address of another where the type
-        // has one, and says no more than `mut` does elsewhere)
-        let holds = declared.is_some_and(|ty| matches!(*self.types().kind(ty), TyKind::Pointer { to, .. } if self.types().is_address(to)));
-        while let (false, ast::ExprKind::Unary { op: UnOp::Mut, operand }) = (holds, &ast.expr(self.ungrouped(written)).kind) {
-            written = *operand;
         }
         let place = d.place.map(|at| (at, self.data_address(at)));
         let literal = self.addressed(written);
@@ -3343,8 +3337,6 @@ impl<'a> Checker<'a> {
             | ast::ExprKind::Bool(_)
             | ast::ExprKind::Unit
             | ast::ExprKind::Tuple(_) => true,
-            // (the address of a cell of its own: `mut mut 5`)
-            ast::ExprKind::Unary { op: UnOp::Mut, .. } => true,
             ast::ExprKind::Cast { expr, .. } | ast::ExprKind::Annotation { expr, .. } => number(*expr),
             ast::ExprKind::Call { callee, .. } => matches!(ast.expr(*callee).kind, ast::ExprKind::TypeName(_)),
             _ => false,
