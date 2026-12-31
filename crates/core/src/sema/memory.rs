@@ -65,7 +65,8 @@ pub struct Open {
     /// The data it is
     pub id: DataId,
     /// The literal as it was read, with no type given. Of a string, the
-    /// array that its bytes are
+    /// array that lies at its address: a place, and not the string again,
+    /// so what follows the literals in a literal ends there
     pub value: Expr,
     pub written: ExprId,
 }
@@ -559,8 +560,9 @@ impl<'a> Checker<'a> {
         // A string literal is its own address, as it is without the &
         if laid && !numeral && address && !held {
             if let (ExprKind::Data(id), &TyKind::Pointer { to, .. }, None) = (&value.kind, self.types().kind(value.ty()), want) {
-                let bytes = Expr { kind: ExprKind::Data(*id), ty: is(to), span: value.span };
-                self.open_literals.insert(*id, Rc::new(Open { id: *id, value: bytes, written }));
+                let id = *id;
+                let bytes = self.place_at(value.clone(), to, value.span);
+                self.open_literals.insert(id, Rc::new(Open { id, value: bytes, written }));
             }
             return Expr { span, ..value };
         }
@@ -2124,7 +2126,7 @@ impl<'a> Checker<'a> {
         let literal = |maker: &Expr| match &maker.kind {
             ExprKind::Data(id) => {
                 let open = self.open_literals.get(id)?;
-                (self.still_unlaid(maker) || matches!(open.value.kind, ExprKind::Data(_))).then(|| open.clone())
+                (self.still_unlaid(maker) || self.strings.contains_key(id)).then(|| open.clone())
             }
             _ => None,
         };
@@ -2219,7 +2221,7 @@ impl<'a> Checker<'a> {
         let ExprKind::Data(id) = value.kind else { return Err(value) };
         let open = self.open_literals[&id].clone();
         // (what a string fills is `string_given`)
-        if matches!(open.value.kind, ExprKind::Data(_)) {
+        if self.strings.contains_key(&id) {
             return Err(value);
         }
         let open_ty = self.id_of(&open.value.ty);
