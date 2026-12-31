@@ -5521,6 +5521,47 @@ a literal is constant, and a *mut i32 is writable: declare a cell, `data name = 
 a literal is constant, and a *mut [2]u32 is writable: declare a `data` cell, store the values into it and use its name, or allocate the memory (lib/stack.ents)
 ```
 
+A branch, or what is taken of a literal, among the elements of an array is an element as any other: its addresses wait with the rest, and its strings meet the type of the array in the order written. Branches that are of two types, or one of which is a value that exists, met their type before.
+
+```ents
+func f(c: bool) -> [2]*u32 => [&5, if c { &7 } else { &1 }]
+func g(c: bool) -> [2]*u32 => [&9, if c { if c { &5 } else { &4 } } else { &3 }]
+func h(c: bool) -> [2]*u32 => [&5, (if c { (&7, 1) } else { (&1, 2) }).0]
+func k(c: bool) -> [2]*u32 => [[&5, &3][0], &7]
+func m(c: bool) -> [2][2]*u32 => [[&1, &2], if c { [&3, &4] } else { [&5, &6] }]
+test "each is where it was picked" { assert f(true)[1].* == 7 && f(false)[1].* == 1 && g(true)[1].* == 5 && h(false)[1].* == 1 && k(true)[0].* == 5 && m(false)[1][0].* == 5 }
+```
+
+```ents
+func f(c: bool, p: *u32) -> [4]*u32 => [&9, &5, if c { &4 } else { &8 }, p]
+func g(c: bool, p: *u32) -> [2]*u32 => [if c { &4 } else { &8 }, p]
+func h(c: bool, p: *u32) -> [3]*u32 => [&9, if c { &5 } else { p }, &6]
+```
+
+```ents
+func f(c: bool) -> [2][]u8 => ["ab", if c { "cd" } else { "ef" }]
+func g(c: bool) -> [2][]u8 => ["gh", if c { "ij" } else { "klm" }]
+func h(c: bool, s: []u8) -> [3][]u8 => ["no", if c { "pq" } else { s }, "rs"]
+func k(c: bool) -> [2]?[]u8 => ["tu", if c { "vw" } else { none }]
+```
+
+```ents
+type P = (x: *u32, y: u8)
+type S = (x: []u8, y: u8)
+func f(c: bool, p: P) -> [3]P => [(&1, 2), if c { (&3, 4) } else { (&5, 6) }, p]
+func g(c: bool, p: P) -> [3]P => [(&1, 2), if c { (&3, 4) } else { p }, (&5, 6)]
+func h(c: bool, p: S) -> [3]S => [("ab", 2), if c { ("cd", 4) } else { p }, ("ef", 6)]
+```
+
+The parts of a tuple meet their types one after the other, a string in its turn as any other literal:
+
+```ents
+func f() -> (*[2]u8, []u8) => (&[1, 2], "ab")
+func g(c: bool) -> (*[2]u8, [2][]u8) => (&[1, 2], ["cd", if c { "ef" } else { "gh" }])
+func h() -> (*(u8, []u8), ([]u8, u8), *u8) => (&(1, "ij"), ("kl", 1), &8)
+test "each part is its own" { assert f().0[1] == 2 && (f().1[0] ?? 0) == 'a' && (g(false).1[1][0] ?? 0) == 'g' && (h().0.1[1] ?? 0) == 'j' && (h().1.0[0] ?? 0) == 'k' && h().2.* == 8 }
+```
+
 ## What is written is what is emitted
 
 The code follows the source. A move of a many-pointer is the add that is written, by 0 and by a negative count too. A load has the width of its type and is then converted. Of a statement that is an expression alone, a read by itself is dropped and what is computed stays.
@@ -8650,15 +8691,11 @@ func f(r: *[!]u8, x: u32) -> u32 => ((r + x) as u32) + ((r - r) as u32) + ((x + 
 
 ## The width of a narrow value is a range where it is read
 
-A `u8` or a `u16` is bounded by its width where it is read as an index or a bound, also through a cast to 32 bits. A wider variable that is given it is plain, as is the variable of a loop that counts to it, and a comparison with a cast of it says nothing of the other side alone.
+A `u8` or a `u16` is bounded by its width where it is read as an index or a bound, also through a cast to 32 bits. A wider variable that is given it is below as many: the TypeScript compiler says so of a signed variable alone (#964). The variable of a loop that counts to it is plain, and a comparison with a cast of it says nothing of the other side alone.
 
-```ents
+```ents known-bug=#964
 func f(p: *[256]u8, b: u8) -> u8 { let i: u32 = b
   return p[i] }
-```
-
-```errors
-runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
 ```ents
@@ -8666,13 +8703,9 @@ func f(p: *[256]u8, b: u8) -> u8 { let i = b
   return p[i] }
 ```
 
-```ents
+```ents known-bug=#964
 func f(p: *[256]u8, b: u8) -> u8 { let i: u32 = b as u32
   return p[i] }
-```
-
-```errors
-runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
 ```ents
@@ -8680,11 +8713,10 @@ func f(p: *[256]u8, q: *[65536]u8, b: u8, w: u16) -> u8 => p[b] + p[b as u32] + 
 ```
 
 ```ents
-func f(p: *[256]u8, w: u16, s: i8, x: u32) -> u8 => p[w as u32] + p[s as u32] + p[(x as u8) as u32] + p[x as u8]
+func f(p: *[256]u8, w: u16, s: i8, x: u32) -> u8 => p[w as u32] + p[s as u32] + p[x as u8]
 ```
 
 ```errors
-runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
@@ -8699,12 +8731,6 @@ func n(q: u8#4, b: u8, c: u32) -> u16 {
   let x: bool = m
   let k = c & 15
   let u: bool = k
-  let h: u32 = b as u32
-  let g: bool = h
-  let e = b as u32
-  let d: bool = e
-  let r: u32 = b
-  let s: bool = r
   if c < 10 { let o: u32 = c
     let t: bool = o }
   return 1
@@ -8716,10 +8742,39 @@ cannot assign u32#4 to bool
 cannot assign u32#5 to bool
 cannot assign u32#16 to bool
 cannot assign u32#16 to bool
-cannot assign u32 to bool
-cannot assign u32 to bool
-cannot assign u32 to bool
 cannot assign u32#10 to bool
+```
+
+```ents known-bug=#964
+func n(b: u8) -> u16 {
+  let h: u32 = b as u32
+  let g: bool = h
+  let e = b as u32
+  let d: bool = e
+  let r: u32 = b
+  let s: bool = r
+  return 1
+}
+```
+
+```errors
+cannot assign u32#256 to bool
+cannot assign u32#256 to bool
+cannot assign u32#256 to bool
+```
+
+```ents known-bug=#964
+func top(n: u32#256) -> u32 => n
+func f(b: u8, w: u16) -> u32 {
+  let i: u32 = b
+  let j: u16 = b
+  let k = i + 1
+  let m: u32#257 = k
+  let n: u8 = j
+  let t: (u32, u64) = (b, w)
+  let u: u32#65536 = t.1
+  return top(i) + top(t.0) + m + n + u
+}
 ```
 
 ```ents
@@ -8789,16 +8844,12 @@ func f(p: *[256]u8, n: u8, i: u32) -> u32 { if i <= n { return p[i] }
   return 0 }
 ```
 
-```ents
+```ents known-bug=#964
 type S = (a: u8, n: u32#8)
 func f(p: *[256]u8, q: *[8]u8, s: *S) -> u8 { let i: u32 = s.a
   let j: u32 = s.n
   let k = s.a
   return q[j] + p[k] + p[s.a] + p[i] }
-```
-
-```errors
-runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
 ```ents
@@ -8821,7 +8872,7 @@ func f(p: *[256]u8, s: *S, i: u32) -> u32 { if i < s.a { return p[i] }
 runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
-```ents
+```ents known-bug=#964
 func f(p: *[256]u8, b: u8, c: u32) -> u8 {
   func g() -> u8 { let i: u32 = b
     return p[i] }
@@ -8829,20 +8880,12 @@ func f(p: *[256]u8, b: u8, c: u32) -> u8 {
   return g() + h() }
 ```
 
-```errors
-runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
-```
-
-```ents
+```ents known-bug=#964
 func f(p: *[256]u8, b: u8, w: u16) -> u8 { let i: u32 = b
   let j: u32 = w & 255
   let k: u16 = b
   i = b
   return p[j] + p[k] + p[b] }
-```
-
-```errors
-runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
 ```ents
@@ -8859,26 +8902,18 @@ func f(p: *[256]u8, b: u8) -> u8 { let r = p[..b as u32]
   return r.len as u8 + t.len as u8 }
 ```
 
-```ents
+```ents known-bug=#964
 func f(p: *[256]u8, b: (u8, u16), xs: [2]u8) -> u8 { let k: u32 = xs[1]
   return p[b.0] + p[xs[1]] + p[b.0 as u32] + p[xs[0] as u32] + p[k] }
 ```
 
-```errors
-runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
-```
-
-```ents
+```ents known-bug=#964
 global g: u8 = 3
 func f(p: *[256]u8) -> u8 { let i: u32 = g
   return p[g] + p[g as u32] + p[i] }
 ```
 
-```errors
-runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
-```
-
-```ents
+```ents known-bug=#964
 func f(p: *[256]u8, b: u8) -> u8 { let i: u32 = 0
   i = b
   let j: u32 = 0
@@ -8888,10 +8923,9 @@ func f(p: *[256]u8, b: u8) -> u8 { let i: u32 = 0
 
 ```errors
 runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
-runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
-```ents
+```ents known-bug=#964
 global g: (u8, u16) = (3, 4)
 func f(p: *[256]u8, q: *[65536]u8) -> u8 { let i: u32 = g.0
   return p[g.0] + p[g.0 as u32] + q[g.1 as u32] + p[g.1 as u32] + p[i] }
@@ -8899,10 +8933,9 @@ func f(p: *[256]u8, q: *[65536]u8) -> u8 { let i: u32 = g.0
 
 ```errors
 runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
-runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
-```ents
+```ents known-bug=#964
 func f(p: *[256]u8, b: u8, c: u16) -> u8 { let i: u32 = b
   let j: u32 = c & 7
   let k = i + j
@@ -8910,7 +8943,33 @@ func f(p: *[256]u8, b: u8, c: u16) -> u8 { let i: u32 = b
 ```
 
 ```errors
-runtime index on *[256]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+index type u32#263 may exceed *[256]u8 bounds (max index 262 >= 256)
+```
+
+What is known so is no check where the program runs, and no mask.
+
+```ents known-bug=#964
+func f(q: *mut [255]u8, w: u8) -> u8 { let n: u32 = w
+  q[..n] = 3
+  return n as u8 }
+```
+
+```ents same-wasm
+func f(q: *mut [255]u8, w: u8) -> u8 { let n: u32#256 = w
+  q[..n] = 3
+  return n }
+```
+
+It is a rule of values, not of places: what a call gives, or an operator, is as narrow.
+
+```ents known-bug=#964
+func h() -> u8 => 200
+func f(q: *[256]u8, a: u8, b: u8, x: u32) -> u8 {
+  let i: i32 = h()
+  let j: u32 = a + b
+  let t: (i32, u32) = (a, b)
+  return q[i] + q[j] + q[t.0] + q[t.1] + q[(a + b) as u32] + q[(x as u8) as u32]
+}
 ```
 
 ## A length that is computed is no number in a proof
@@ -9433,6 +9492,47 @@ data b = [1, 2]: ?*[2]u8
 ```errors
 cannot assign *[2]u8 to []u16
 data is never none: write `*[2]u8`
+```
+
+A type that does not write is the name's all the same where the literal says `mut`: nothing is written through it.
+
+```ents known-bug=#966
+data r: *[2]u8 = mut [9:u8, 1]
+func a() { r[0] = 3 }
+```
+
+```errors
+cannot write through const pointer — use *mut for mutable access
+```
+
+```ents known-bug=#966
+data r: []u8 = mut [9:u8, 1]
+func a() { r[0] = 3 }
+```
+
+```errors
+cannot write through const slice — use []mut for mutable access
+```
+
+```ents known-bug=#966
+data r: *[2]u8 = mut [9:u8, 1]
+data m: [*]u8 = mut [9:u8, 1]
+func a() -> *mut [2]u8 { let x: *mut [2]u8 = r
+  m[0] = 3
+  return r }
+```
+
+```errors
+cannot assign *[2]u8 to *mut [2]u8
+cannot write through const pointer — use *mut for mutable access
+cannot assign *[2]u8 to *mut [2]u8
+```
+
+```ents
+data r: *[2]u8 = mut [9:u8, 1]
+data s: *mut [2]u8 = mut [9:u8, 1]
+func a() -> u8 { s[0] = 3
+  return r[0] + s[1] }
 ```
 
 ## Data of a slice is given its elements
@@ -10862,6 +10962,179 @@ elements have different types: *(*(x: int(1), y: int(2)), int(1)) and *(*(y: int
 elements have different types: i8 and u8 (write a cast, as in x as T)
 ```
 
+## A part that is taken of a literal
+
+What is taken of a tuple or an array written out is given the type that the place wants, as the literal is where it stands alone (reference 3.3: the compiler follows the value through tuple fields and array indices, and an addressed literal takes its layout from what it meets, "even inside a composite or through a projection"). It shows where the elements do not agree by themselves, a signed number beside an unsigned one. The other parts are given none.
+
+```ents
+func sum(v: *[2]*i32) -> i32 => v[0].* + v[1].*
+test "a part of a tuple" {
+  let v: *[2]*i32 = (1, &[&(3:i16), &(4:u16)]).1
+  let w: *[2]*i32 = (x: 1, y: &[&(3:i16), &(5:u16)]).y
+  let x: *[2]*i32 = (1, (2, &[&(3:i16), &(6:u16)])).1.1
+  assert sum(v) == 7 && sum(w) == 8 && sum(x) == 9
+  assert sum((&[&3, &4], &[&(3:u8), &(7:i8)]).1) == 10
+  assert (&[&3, &4], &[&(3:u8), &(7:i8)]).1.sum() == 10
+}
+```
+
+```ents
+func both(v: [2]*[2]*i32) -> i32 => v[0][0].* + v[1][1].*
+test "of rows, one of which is taken" {
+  assert ([&[&2147483647, &1], &[&0, &-2147483648]], [&[&1, &(32767:i16)], &[&1073741823, &(65535:u16)]]).1.both() == 65536
+}
+```
+
+Through branches, an element, and what is taken in turn of that:
+
+```ents
+func f(c: bool) -> i32 { let v: *[2]*i32 = (if c { (1, &[&(3:i16), &(4:u16)]) } else { (2, &[&(3:i16), &(5:i16)]) }).1  return v[1].* }
+func g() -> i32 { let v: *[2]*i32 = (1, [&[&(3:i16), &(4:u16)], &[&1, &2]]).1[0]  return v[1].* }
+func h() -> i32 { let v: *[2]*i32 = [(1, &[&(3:i16), &(4:u16)]), (2, &[&1, &2])][0].1  return v[1].* }
+func k() -> i64 { let v: *i64 = ((1, [(2, &5000000000), (2, &6)]).1)[0].1  return v.* }
+test "whichever way it is taken" {
+  assert f(true) == 4 && f(false) == 5 && g() == 4 && h() == 4 && k() == 5000000000
+}
+```
+
+And through the address of an array, whose elements are addresses: the array is laid out as one of what is wanted, also where the index is worked out as the program runs.
+
+```ents
+func deref(p: *i64) -> i64 => p.*
+func f(i: u32#2) -> i64 { let v: *i64 = (&[&5000000000, &6])[i]  return v.* }
+func g(i: u32#2) -> i64 => deref((1, &[&(3:i8), &5000000000]).1[i])
+func h(i: u32#2, c: bool) -> i64 { let v: *i64 = (if c { &[&5000000000, &6] } else { &[&1, &(3:i8)] })[i]  return v.* }
+func k(i: u32#2) -> i32 { let v: ?*i32 = (&[none, &6])[i]  return if let x = v { x.* } else { 0 } }
+test "an element that is an address" {
+  assert f(0) == 5000000000 && f(1) == 6 && g(0) == 3 && g(1) == 5000000000
+  assert h(0, true) == 5000000000 && h(1, false) == 3 && k(0) == 0 && k(1) == 6
+}
+```
+
+Numbers in registers meet their type where the array does, which is not through what is taken of it:
+
+```ents
+func f(a: i8, b: u8) -> i32 { let v: [2]i32 = (1, [a, b]).1  return v[0] }
+func g() -> i64 { let v: i64 = (&(1, 5000000000)).1  return v }
+```
+
+```errors
+elements have different types: i8 and u8 (write a cast, as in x as T)
+5000000000 doesn't fit i32
+```
+
+A string that is taken for the type it has by itself is laid out with the others, and one that is taken for another before them.
+
+```ents
+export func f() -> u32 { let v: []u8 = ("ab", "cde").1  let w = &9  return v.len + w.* as u32 }
+export func g() -> u32 { let v: *[3]u8 = ("ab", "cde").1  let w = &9  return v.len + w.* as u32 }
+export func h(c: bool) -> u32 { let v: *[2]u8 = (if c { ("ab", "cd") } else { ("xy", "zw") }).1  return v[1] as u32 }
+```
+
+What is dropped is read with no type given: it agrees by itself, or not.
+
+```ents
+func sum(v: *[2]*i32) -> i32 => v[0].* + v[1].*
+func f() -> i32 => sum((&[&(3:i16), &(4:u16)], &[&(3:u8), &(7:i8)]).1)
+```
+
+```errors
+elements have different types: i16 and u16 (write a cast, as in x as T)
+```
+
+It meets no type any more either, so a `none` in it has none, wherever the part is taken from:
+
+```ents
+func f() -> i32 => (none, 3).1
+func g() -> i32 => ((3, none), 1:u32).0.0
+func h(c: bool) -> i32 => (if c { (none, 1) } else { (none, 2) }).1
+func k() -> i32 { let v = [(none, &1), (none, &2)][0].1  return v.* }
+func m() -> i32 { let x: *i32 = (none, &2).1  return x.* }
+func sum(p: [2]*(u8, u32)) -> u32 => p[1].1
+func n() -> u32 => ([&(none, 255), &(none, 9)], [&(1, 1), &(2, 7)]).1.sum()
+```
+
+```errors
+none takes its type from where it is used
+none takes its type from where it is used
+none takes its type from where it is used
+none takes its type from where it is used
+none takes its type from where it is used
+none takes its type from where it is used
+none takes its type from where it is used
+none takes its type from where it is used
+none takes its type from where it is used
+```
+
+So does an empty array, whose elements are of no type wherever nothing gives them one (reference 2.3: "it needs one given"):
+
+```ents known-bug=#968
+func a() -> i32 => ([], 1).1
+func b(x: u32) -> u32 => (x: [], y: x).y
+func c() -> u32 => [].len
+func d() -> u32 => [[], []][0].len
+func e() { [] }
+func f(t: bool) -> i32 => (if t { ([], 1) } else { ([], 2) }).1
+```
+
+```errors
+cannot infer element type of empty array literal
+cannot infer element type of empty array literal
+cannot infer element type of empty array literal
+cannot infer element type of empty array literal
+cannot infer element type of empty array literal
+cannot infer element type of empty array literal
+cannot infer element type of empty array literal
+```
+
+An element beside the one that is picked is computed and dropped, in the order written. A variable takes the value as a result does, with no block around it:
+
+```ents
+type P = (x: f64, y: f32)
+func f(c: bool) -> P => [if c { P(1.0, 2.0) } else { (3.0, 4.0) }, P(5.0, 6.0)][1]
+func g(c: bool) -> f64 { let v = [if c { P(1.0, 2.0) } else { (3.0, 4.0) }, P(5.0, 6.0)][1]  return v.x }
+test "the last" { assert f(true).x == 5.0 && f(false).y == 6.0 && g(true) == 5.0 }
+```
+
+## The numbers of a set inside a set
+
+The members of a set may be sets themselves, and a number in one of those keeps every value it may be until the whole has its type, though the set that it is in has agreed (reference 3.3: an addressed literal "that has agreed with the others of its set can still meet, with them, the type the whole set does"). So `300` is no `u8` in these, whose rows agree on `u32`.
+
+```ents known-bug=#980
+func f(u: u8, n: u32) -> u32 {
+  let v = [&[&[300, 1], &[u, 1]], &[&[n, 1], &[1, 2]]]
+  return v[0][0][0] + v[0][1][0] + v[1][0][0]
+}
+test "behind two addresses" { assert f(5, 70000) == 70305 }
+```
+
+```ents known-bug=#980
+func f(u: u8, n: u32) -> u32 {
+  let v = [[&[300, 1], &[u, 1]], [&[n, 1], &[1, 2]]]
+  return v[0][0][0] + v[0][1][0] + v[1][0][0]
+}
+test "behind one" { assert f(5, 70000) == 70305 }
+```
+
+```ents known-bug=#980
+func f(c: bool, d: bool, u: u8, n: u32) -> u32 {
+  let v = if c { [&[300, 1], &[u, 1]] } else { [&[n, 1], &[1, 2]] }
+  return if d { v[0][0] } else { v[1][0] }
+}
+test "in branches" { assert f(true, true, 5, 70000) == 300 && f(true, false, 5, 70000) == 5 && f(false, true, 5, 70000) == 70000 }
+```
+
+As tuples, and where a type is written, no such number was held to its row:
+
+```ents
+func f(u: u8, n: u32) -> u32 {
+  let v = [&[&(300, 1), &(u, 1)], &[&(n, 1), &(1, 2)]]
+  let w: [2]*[2]*[2]u32 = [&[&[300, 1], &[u, 1]], &[&[n, 1], &[1, 2]]]
+  return v[0][0].0 + w[0][0][0]
+}
+test "a row of tuples" { assert f(5, 70000) == 600 }
+```
+
 ## The place of elements that differ inside
 
 A part of an element that is no literal has no place of its own, so a part that differs is said at that element.
@@ -10889,6 +11162,78 @@ func h(p: [2]i32, y: u32) -> [2][2]i32 => [p, [1, y]]
 
 ```errors
 elements have different types: i32 and u32 (write a cast, as in x as T)
+```
+
+A part that is written there, behind an address too, is said where it stands, inside the parentheses around it. The elements themselves are said with theirs.
+
+```ents
+func f(a: i8, u: u8) { let v = [(a), (u)] }
+func g(a: i8, u: u8) { let v = [&[(a)], &[(u)]] }
+func h(a: i8, u: u8) { let v = [&[1, (a)], &[(u), 1]] }
+func k(a: i8, u: u8) { let v = &[(&[(1:i8), 1]), &[u]] }
+func m() { let v = [&(75:u32), &(5:i8)] }
+```
+
+```errors
+elements have different types: i8 and u8 (write a cast, as in x as T)
+elements have different types: i8 and u8 (write a cast, as in x as T)
+elements have different types: i8 and u8 (write a cast, as in x as T)
+elements have different types: i8 and u8 (write a cast, as in x as T)
+elements have different types: i8 and u32 (write a cast, as in x as T)
+```
+
+A value that meets a type is said inside its parentheses, and a number with them, since they are part of how a number with its type is written:
+
+```ents
+func f(p: *[2]f32, q: (u8, f32)) { }
+func g(s: f64) { f(&[1.5, (s)], (1, (s)))  f(&[(1.5), ((9.5:f64))], (1, ((s)))) }
+```
+
+```errors
+argument 1: cannot assign f64 to f32
+argument 2: cannot assign f64 to f32
+argument 1: cannot assign f64 to f32
+argument 2: cannot assign f64 to f32
+```
+
+A number that is an element of an array held by value is of its own type where it does not fit, whatever type the elements agree on. In a branch, in an array that is laid out, and where an element is picked, it is of the type agreed on.
+
+```ents
+func f(a: u16, b: u32#1, c: u8) -> [3]u8 => [c, b, a]
+func g(a: i16, b: i32) -> [2]i8 => [a, b]
+func h(a: u16, b: u32) -> u8 => [a, b][0]
+func k(a: u16, b: u32#1) -> [2](u8, u8) => [(b, 1), (a, 2)]
+func m(a: u16, b: u32#1, c: bool) -> u8 => if c { b } else { a }
+func n(a: u16, b: u32#1) -> *[2]u8 => &[b, a]
+```
+
+```errors
+cannot assign u16 to u8
+cannot assign i16 to i8
+cannot assign u32 to u8
+cannot assign u16 to u8
+cannot assign u32#65536 to u8
+cannot assign u32#65536 to u8
+```
+
+A struct that is taken of a literal has its fields where they are written there, so one beside it that is written by position still has those of the place:
+
+```ents
+type T = (y: (x: f64, z: f32), z: [2]u16)
+func f() -> [2]T => [(z: [3, 2], y: (0.5, 2.0)), ((y: (z: 0.25, x: 1.5:f64), z: [3, 0]), 1).0]
+test "by position, and by name" { assert f()[0].y.x == 0.5 && f()[0].y.z == 2.0 && f()[1].y.x == 1.5 && f()[1].y.z == 0.25 }
+```
+
+An index that picks no element of an array that is written out is one mistake: a struct there has no type yet that could be another than the place's.
+
+```ents
+func f(k: f64, n: u32) -> (f64, f64) => [(k, 0.3:f32), (k, 0.3)][n]
+func g(k: f64) -> (f64, f64) => [(k, 0.3:f32), (k, 0.3)][2]
+```
+
+```errors
+dynamic index on value type [2](f64, f32) — use a pointer or slice for dynamic access
+index 2 out of bounds for [2](f64, f32)
 ```
 
 ## A type too large behind its addresses

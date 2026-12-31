@@ -1,13 +1,20 @@
 //! What is checked of a value that comes in from the host (reference 7.2,
 //! What the host sees): the arguments of an exported function, before it is
-//! entered. The program trusts its own types and writes no check where it
-//! reads a value; the host has no types, and gives whatever registers it
-//! likes.
+//! entered, and the results of an imported one, once it has given them. The
+//! program trusts its own types and writes no check where it reads a value;
+//! the host has no types, and gives whatever registers it likes.
 //!
 //! `from_host` is the one question asked, for a type: what about the
-//! registers of a value would be wrong. The answer holds no wasm. Lowering
-//! writes it (`lower::host`), and a test runs it on made-up registers
-//! beside the module (`crates/tools/tests/host.rs`).
+//! registers of a value would be wrong. `to_host` is the other way: what
+//! the host is promised of an argument that it is given, which is that an
+//! address of an extern struct is aligned, as C reads one in place
+//! (reference 9.6). The answers hold no wasm. Lowering writes them
+//! (`lower::host`), and a test runs them on made-up registers beside the
+//! module (`crates/tools/tests/host.rs`).
+//!
+//! A global is not checked, neither one that is imported nor one that is
+//! exported (reference 7.1): it would have to be where it is read, or for
+//! all of them when the module starts.
 //!
 //! What an address says is always checked, since the program proves its
 //! indexes against the length it is given: a plain address is not null, and
@@ -28,7 +35,8 @@ use crate::sema::types::{TyId, TyKind, Types};
 pub enum Check {
     /// The call traps where one of these is so.
     Refused(Vec<Wrong>),
-    /// Where the address in this register is not 0, which is none.
+    /// Where this register is not 0: an address, which would be none, or a
+    /// length.
     There(u32, Vec<Check>),
     /// What the variant holds that the tag in this register names
     /// (`named`): for each variant its checks. `known`: a check before it
@@ -55,6 +63,8 @@ pub enum Wrong {
     NotExtended { register: u32, bits: u16 },
     /// A tag is none of an enum of so many variants.
     NoVariant { tag: u32, variants: u32 },
+    /// An address is no multiple of the alignment, which is a power of 2.
+    Misaligned { address: u32, align: u32 },
 }
 
 impl Wrong {
@@ -62,7 +72,11 @@ impl Wrong {
     /// with `--check-host` alone.
     pub fn of_number(self) -> bool {
         match self {
-            Wrong::Null(_) | Wrong::NullWithElements(_) | Wrong::PastEnd { .. } | Wrong::ElementsPastEnd { .. } => false,
+            Wrong::Null(_)
+            | Wrong::NullWithElements(_)
+            | Wrong::PastEnd { .. }
+            | Wrong::ElementsPastEnd { .. }
+            | Wrong::Misaligned { .. } => false,
             Wrong::Above { .. } | Wrong::NotExtended { .. } | Wrong::NoVariant { .. } => true,
         }
     }
@@ -84,11 +98,21 @@ pub fn named(tag: u32, variants: usize) -> Option<usize> {
 /// order of its registers. `check_host`: that its numbers are of their types
 /// too.
 pub fn from_host(types: &Types, ty: TyId, check_host: bool) -> Vec<Check> {
-    Edge { types, check_host, made: HashMap::new() }.value(ty, 0)
+    Edge { types, out: false, check_host, made: HashMap::new() }.value(ty, 0)
+}
+
+/// What is checked of a value of a type that goes out to the host, in the
+/// order of its registers: that each address of an extern struct, or of
+/// arrays of them, is a multiple of the struct's alignment. A none is 0,
+/// which is one of every alignment, and an empty slice points to none.
+pub fn to_host(types: &Types, ty: TyId) -> Vec<Check> {
+    Edge { types, out: true, check_host: false, made: HashMap::new() }.value(ty, 0)
 }
 
 struct Edge<'a> {
     types: &'a Types,
+    /// Whether the value goes out to the host
+    out: bool,
     check_host: bool,
     /// What the variants of an enum hold whose tag is in this register.
     /// Several variants of the enum around it may hold it there, and each
@@ -126,6 +150,9 @@ impl Edge<'_> {
             }
             return;
         }
+        if self.out {
+            return self.aligned(ty, at, out);
+        }
         // (an address says that it is none, or that something lies there)
         let (null, outside) = match *types.held(ty) {
             TyKind::Pointer { to, .. } => (Wrong::Null(at), Some(Wrong::PastEnd { address: at, bytes: types.size(to) })),
@@ -141,6 +168,29 @@ impl Edge<'_> {
         if !there.is_empty() {
             out.push(Check::There(at, there));
         }
+    }
+
+    /// The check of an address of extern structs, where C counts on it.
+    fn aligned(&self, ty: TyId, at: u32, out: &mut Vec<Check>) {
+        let types = self.types;
+        let (mut of, length) = match *types.held(ty) {
+            TyKind::Pointer { to, .. } => (to, None),
+            TyKind::Many { to: of, .. } | TyKind::Terminated { elem: of } => (of, None),
+            TyKind::Slice { of, .. } => (of, Some(at + 1)),
+            _ => return,
+        };
+        while let TyKind::Array { elem, .. } = *types.kind(of) {
+            of = elem;
+        }
+        let align = types.align(of) as u32;
+        if align == 1 || !matches!(types.kind(of), TyKind::Tuple(fields) if fields.aligned) {
+            return;
+        }
+        let check = Check::Refused(vec![Wrong::Misaligned { address: at, align }]);
+        out.push(match length {
+            Some(length) => Check::There(length, vec![check]),
+            None => check,
+        });
     }
 
     /// What is wrong with a number that is none of its type, where there

@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use super::expr::Taken;
 use super::flow::{Facts, Flow, Moments, Registers, Value, When, FIRST_MADE};
 use super::hints::{Cause, Hints, Made, Shown};
+use super::imports::Imported;
 use super::nested::{own_names, test_names, FuncCx, Outer};
 use super::sums::{Compares, Side, Sums};
 use super::values::MAX_REGISTERS;
@@ -37,8 +38,19 @@ pub const MAX_TAKEN_IN: u32 = 10000;
 /// compilers knows a program over one by this.
 pub const PUT_IN: &str = "inline bodies and def values";
 
+const READ_ONLY_IMPORT: &str = "a global imported from the host is read-only (its value is the host's, given once)";
+
 /// A value that is an error, in a program with no error.
 const REFUSED: &str = "the compiler refuses this value and does not know why: a mistake of the compiler's, not of the program";
+
+/// A value that was refused while nothing was said of it: where it is, the
+/// statement or declaration that it is in, and how much was said before it.
+/// One of what is said there from then on may be its reason.
+pub struct Silent {
+    pub at: u32,
+    pub within: Span,
+    pub began: usize,
+}
 
 /// How a value is written to a place in memory, where it is written as
 /// bytes and never held in registers.
@@ -100,6 +112,27 @@ pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
     // (The same net for a value that was refused with nothing said: no
     // program should come to this. A value that is an error is no value to
     // lower or to lay out.)
+    let said: Vec<(usize, u32)> = checker
+        .diagnostics
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.severity != crate::diag::Severity::Warning)
+        .map(|(i, d)| (i, d.span.start))
+        .collect();
+    // (in a program that is refused for something else, one that has no
+    // reason where it is; in one that is not, any that is left in it)
+    if !said.is_empty() {
+        for Silent { at, within, began } in std::mem::take(&mut checker.silent) {
+            let holds = |decl: &&Decl| (decl.span.start..decl.span.end).contains(&at);
+            let within = match within.end {
+                0 => checker.ast.decls.iter().find(holds).map_or(within, |decl| decl.span),
+                _ => within,
+            };
+            if !said.iter().any(|&(i, said)| i >= began && (within.start..within.end).contains(&said)) {
+                checker.error(at, REFUSED);
+            }
+        }
+    }
     if checker.diagnostics.iter().all(|d| d.severity == crate::diag::Severity::Warning) {
         if let Some(at) = checker.refused_data.or_else(|| checker.program.refused()) {
             checker.error(at, REFUSED);
@@ -258,6 +291,8 @@ pub(super) struct Def {
 
 pub(super) struct GlobalInfo {
     pub ty: TyId,
+    /// Imported from the host, which gives it once: it is read-only
+    pub from_host: bool,
 }
 
 pub(super) enum DefState {
@@ -291,7 +326,7 @@ pub(super) enum Named {
         loop_var: bool,
         param: bool,
     },
-    /// A test's own def or data
+    /// A test's own def or data, or what it imports
     Own(Symbol),
     /// A nested function: none where it was refused and is a name alone
     Func(Option<FuncId>),
@@ -547,6 +582,11 @@ pub(super) struct Checker<'a> {
     /// The literals in memory of the function being checked whose stores
     /// were more than a function computes, and were not written out
     pub unstored: Vec<Span>,
+    /// The values that were refused with nothing said of them
+    pub silent: Vec<Silent>,
+    /// The statement or declaration being checked, and how many values in
+    /// it were of something refused elsewhere, which is said there
+    pub heard: (Span, u32),
     /// Where a `data` is declared whose value was refused
     pub refused_data: Option<u32>,
     /// How many times each `[v; count]` repeats, by its count
@@ -658,7 +698,9 @@ pub(super) struct Checker<'a> {
     /// The nested functions checked, of the module function being checked
     pub nested_done: Vec<hir::Func>,
     /// The nested functions refused their names, by where each name is
-    pub refused_nested: std::collections::HashSet<u32>,
+    pub refused_nested: HashMap<u32, Option<(&'static str, Option<u32>)>>,
+    /// Where the imports are named
+    pub imported_at: HashSet<u32>,
     /// The names the tests and their groups have in the test build
     test_paths: std::collections::HashSet<String>,
     /// While the type behind a pointer is resolved: a declared type that
@@ -845,6 +887,8 @@ impl<'a> Checker<'a> {
             copies: HashMap::new(),
             stores: HashMap::new(),
             unstored: Vec::new(),
+            silent: Vec::new(),
+            heard: (Span::new(0, 0), 0),
             refused_data: None,
             repeat_times: HashMap::new(),
             laid_types: HashMap::new(),
@@ -868,6 +912,7 @@ impl<'a> Checker<'a> {
             def_named: Default::default(),
             def_refused: Default::default(),
             refused_nested: Default::default(),
+            imported_at: Default::default(),
             test_paths: Default::default(),
             behind_pointer: false,
             recs: HashMap::new(),
@@ -1036,6 +1081,8 @@ impl<'a> Checker<'a> {
         let mut memory: Option<u32> = None;
         let mut exports: Vec<(String, u32, &'a Decl)> = Vec::new();
         let mut datas: Vec<(usize, &'a Decl)> = Vec::new();
+        let mut imports: Vec<Vec<Imported<'a>>> = Vec::new();
+        let mut host_types: Vec<(usize, &'a ast::ImportDecl, &'a ast::ImportItem, &'a ast::TypeDecl)> = Vec::new();
         // What is wrong with a declaration's name is said in its turn,
         // with what else is wrong with it
         let mut said_from: Vec<usize> = Vec::new();
@@ -1140,7 +1187,7 @@ impl<'a> Checker<'a> {
                     if self.declare(name, Symbol::Global(id), decl.span.start).is_some() {
                         continue;
                     }
-                    self.globals.push(GlobalInfo { ty: TyId::ERROR });
+                    self.globals.push(GlobalInfo { ty: TyId::ERROR, from_host: false });
                     globals.push((id, decl, export, at));
                 }
                 DeclKind::Def { name, value } => {
@@ -1209,7 +1256,35 @@ impl<'a> Checker<'a> {
                     }
                     tests.push(decl);
                 }
-                DeclKind::Import(_) => self.unsupported(decl.span, "an import"),
+                DeclKind::Import(import) => {
+                    let names = self.import_names(import, decl.span);
+                    imports.push(names);
+                    // (a type of the host is one of the module's, but for
+                    // the error that it is)
+                    let said = self.diagnostics.len();
+                    for item in &import.items {
+                        let t = match &item.kind {
+                            ast::ImportKind::Type(t) => t,
+                            ast::ImportKind::TypeFunc { name, .. } if !self.by_name.contains_key(&name.text) => {
+                                self.error(item.span.start, "a host import cannot have comptime parameters");
+                                self.declare(name, Symbol::Other, item.span.start);
+                                continue;
+                            }
+                            _ => continue,
+                        };
+                        if self.by_name.get(&t.name.text).is_some_and(|&first| matches!(self.symbols[first].1, Symbol::Other)) {
+                            continue;
+                        }
+                        let id = self.type_decls.len();
+                        if self.declare(&t.name, Symbol::Type(id), t.name.span.start).is_some() {
+                            continue;
+                        }
+                        self.type_decls.push(TypeState::Pending(TypeSource::Type(t), item.span));
+                        self.type_names.push(&t.name.text);
+                        host_types.push((id, import, item, t));
+                    }
+                    said_types.extend(self.diagnostics.split_off(said));
+                }
                 DeclKind::TypeFunc(f) => {
                     self.unsupported(decl.span, "a generic type");
                     self.declare(&f.name, Symbol::Other, at);
@@ -1290,6 +1365,9 @@ impl<'a> Checker<'a> {
         for id in 0..self.type_decls.len() {
             self.type_decl(id);
         }
+        for (id, import, item, written) in host_types {
+            self.import_type(id, import, item, written);
+        }
         // (one that another names is resolved before it, and has its turn
         // where it stands all the same)
         self.diagnostics[types_from..].sort_by_key(|d| d.span.start);
@@ -1316,40 +1394,13 @@ impl<'a> Checker<'a> {
             let said = self.diagnostics.len();
             self.function_name(f);
             self.signature = Some(&f.sig);
-            let mut params = Vec::new();
             self.signature_names(f);
-            for param in &f.sig.params {
-                let ParamKind::Value { ty, .. } = &param.kind else { continue };
-                let param = self.resolve_type(*ty);
-                params.push(self.held(param, self.ast.ty(*ty).span.start));
-            }
-            let result = self.result_type(&f.sig, &params);
+            let (params, result) = self.signature_types(&f.sig);
             self.signature = None;
             if export.is_some() {
                 self.many_pointer_params(&f.sig, &params);
             }
-            let several = self.several_results(&f.sig);
-            let written: Vec<String> = f
-                .sig
-                .params
-                .iter()
-                .zip(&params)
-                .map(|(param, ty)| match &param.kind {
-                    ParamKind::Value { name: Some(name), .. } => format!("{}: {}", name.text, self.show(*ty)),
-                    _ => self.show(*ty),
-                })
-                .collect();
-            // (one named result is its type with the name; several are a struct, shown as one)
-            let gives = match self.result_names(&f.sig).as_slice() {
-                _ if self.types().is_unit(result) => String::new(),
-                [ast::Field { name: Some(name), .. }] => format!(" -> ({}: {})", name.text, self.show(result)),
-                _ => format!(" -> {}", self.show(result)),
-            };
-            self.func_shown.insert(id.0, format!("func({}){gives}", written.join(", ")));
-            let info = &mut self.funcs[id.0 as usize];
-            info.params = params;
-            info.result = result;
-            info.several = several;
+            self.declared_as_func(*id, &f.sig, params, result);
             // (what is wrong with a signature is said in the order written)
             let mut said = self.diagnostics.split_off(said);
             if taken.contains(&(*decl as *const Decl)) {
@@ -1357,6 +1408,9 @@ impl<'a> Checker<'a> {
             }
             said_of.insert(*decl as *const Decl, said);
         }
+        let mut imports_said: Vec<Vec<Diagnostic>> = imports.iter().map(|items| self.import_types(items)).collect();
+        let mut imports = imports.into_iter();
+        imports_said.reverse();
         self.declaring = false;
         // (each declaration is looked up by itself, not among all of them)
         let func_of: HashMap<*const Decl, FuncId> = funcs.iter().map(|(id, of, _)| (*of as *const Decl, *id)).collect();
@@ -1377,6 +1431,13 @@ impl<'a> Checker<'a> {
                 if let Some(said) = said_of.get_mut(&(decl as *const Decl)) {
                     self.diagnostics.append(said);
                 }
+            }
+            if let DeclKind::Import(import) = &decl.kind {
+                // (of each item what is wrong with its types, and then with
+                // its name)
+                first.splice(0..0, imports_said.pop().unwrap_or_default());
+                first.sort_by_key(|said| import.items.partition_point(|item| item.span.start <= said.span.start));
+                self.import_items(imports.next().unwrap_or_default());
             }
             self.diagnostics.append(first);
             if let DeclKind::Func(_) = &decl.kind {
@@ -1403,7 +1464,6 @@ impl<'a> Checker<'a> {
                     }
                     global_at += 1;
                     let PatternKind::Name(name) = &pattern.kind else { continue };
-                    self.globals_above = id.0;
                     self.global(*id, name, *ty, *value, export.clone(), *at);
                     self.globals_above = id.0 + 1;
                     self.settle_data();
@@ -1414,9 +1474,7 @@ impl<'a> Checker<'a> {
                         continue;
                     }
                     data_at += 1;
-                    self.globals_above = global_at as u32;
                     self.data(*id, d, decl.span);
-                    self.globals_above = u32::MAX;
                     self.settle_data();
                 }
                 _ => {}
@@ -1537,39 +1595,34 @@ impl<'a> Checker<'a> {
             }
         }
         self.put_in();
-        // The wasm module has at most 1000000 globals and 100000 exports: a
-        // global held by value is a wasm global for each of its registers,
-        // and an exported one an export for each. Going over is one error
+        // The wasm module has at most 1000000 globals, 100000 imports and
+        // 100000 exports: a global held by value is a wasm global for each
+        // of its registers, and an import or an export for each too. Going over is one error
         // for each, where the count goes over.
         let mut held: Vec<(u32, u64, Option<String>)> = Vec::new();
         let mut exported: Vec<(u32, u64, Option<String>)> = Vec::new();
         for (id, decl, export, _) in &globals {
             let DeclKind::Global { pattern, .. } = &decl.kind else { continue };
-            let ty = self.globals[id.0 as usize].ty;
-            let n = if ty == TyId::ERROR { 1 } else { self.types().count(ty) };
             let name = match &pattern.kind {
                 PatternKind::Name(name) => name.text.as_str(),
                 _ => "",
             };
-            let shown = (n > 1).then(|| format!("{name}: {} is {n}", self.show(ty)));
-            held.push((pattern.span.start, n, shown.clone()));
+            let registers = self.wasm_globals(pattern.span.start, name, self.globals[id.0 as usize].ty);
             if export.is_some() {
-                exported.push((pattern.span.start, n, shown));
+                exported.push(registers.clone());
             }
+            held.push(registers);
         }
         for (_, at, decl) in &exports {
             if !matches!(decl.kind, DeclKind::Global { .. }) {
                 exported.push((*at, 1, None));
             }
         }
+        const SHARE: &str = "share a large value through memory, behind a pointer";
         let limits = [
             (held, 1_000_000, "the program has more than 1000000 wasm globals", "keep a large value in memory, as data"),
-            (
-                exported,
-                100_000,
-                "the program exports more than 100000 wasm functions, globals and memories",
-                "share a large value through memory, behind a pointer",
-            ),
+            (self.imports_held(), 100_000, "the program imports more than 100000 wasm functions and globals", SHARE),
+            (exported, 100_000, "the program exports more than 100000 wasm functions, globals and memories", SHARE),
         ];
         for (mut uses, most, said, fix) in limits {
             uses.sort_by_key(|(at, ..)| *at);
@@ -1594,7 +1647,7 @@ impl<'a> Checker<'a> {
 
     /// Declares a name of the module. Gives where it was first declared if it
     /// is declared already, having said so.
-    fn declare(&mut self, name: &ast::Name, symbol: Symbol, at: u32) -> Option<usize> {
+    pub(super) fn declare(&mut self, name: &ast::Name, symbol: Symbol, at: u32) -> Option<usize> {
         if let Some(&first) = self.by_name.get(&name.text) {
             // (a function that was refused a type's name does not hold it)
             let capital = name.text.starts_with(|c: char| c.is_ascii_uppercase());
@@ -1610,7 +1663,8 @@ impl<'a> Checker<'a> {
                 (a, b) => capitalised(a) && capitalised(b),
             };
             let whence = if alike { format!(" (first declared at {})", self.line_col(self.symbols[first].2)) } else { String::new() };
-            self.error(at, format!("'{}' is already declared{whence}", name.text));
+            // (one that cannot be called is known with a % first)
+            self.error(at, format!("'{}' is already declared{whence}", name.text.trim_start_matches('%')));
             return Some(first);
         }
         self.by_name.insert(name.text.clone(), self.symbols.len());
@@ -2037,7 +2091,7 @@ impl<'a> Checker<'a> {
 
     /// A test's own def or data, seen from here to the end of the test. It
     /// takes any name, and is the name from here on.
-    fn bind_own(&mut self, name: &ast::Name, own: Symbol) {
+    pub(super) fn bind_own(&mut self, name: &ast::Name, own: Symbol) {
         let local = LocalId(u32::MAX);
         let binding =
             Binding { name: name.text.clone(), local, at: name.span.start, loop_var: false, param: false, own: Some(own), first: None };
@@ -2313,7 +2367,15 @@ impl<'a> Checker<'a> {
                     self.addressed |= self.program.types.holds_address(declared);
                     let mut unset = Vec::new();
                     self.unset_parts(declared, name.to_string(), &[], &mut unset);
-                    self.program.globals.push(hir::Global { name: name.to_string(), ty: declared, value: zeros, export, at, unset });
+                    self.program.globals.push(hir::Global {
+                        name: name.to_string(),
+                        ty: declared,
+                        value: zeros,
+                        export,
+                        at,
+                        unset,
+                        from_host: false,
+                    });
                 }
                 (Some(written), Some(declared)) if declared != TyId::ERROR => {
                     let zero = self.empty_text(declared);
@@ -2415,7 +2477,15 @@ impl<'a> Checker<'a> {
         if !cast_runs && self.initial_values(&expr, &mut values) {
             let ty = self.globals[id.0 as usize].ty;
             self.addressed |= self.program.types.holds_address(ty);
-            self.program.globals.push(hir::Global { name: name.to_string(), ty, value: values, export, at, unset: Vec::new() });
+            self.program.globals.push(hir::Global {
+                name: name.to_string(),
+                ty,
+                value: values,
+                export,
+                at,
+                unset: Vec::new(),
+                from_host: false,
+            });
         } else if !cast_runs && self.constants_but_refused(&expr) {
             // (what is no constant here is a variant that is refused)
         } else if cast_runs
@@ -2559,6 +2629,44 @@ impl<'a> Checker<'a> {
                 );
             }
         }
+    }
+
+    /// The types of a signature: its parameters', and what it gives.
+    pub fn signature_types(&mut self, sig: &'a ast::FuncSig) -> (Vec<TyId>, TyId) {
+        let mut params = Vec::new();
+        for param in &sig.params {
+            let ParamKind::Value { ty, .. } = &param.kind else { continue };
+            let param = self.resolve_type(*ty);
+            params.push(self.held(param, self.ast.ty(*ty).span.start));
+        }
+        let result = self.result_type(sig, &params);
+        (params, result)
+    }
+
+    /// What a call of a function of the module is checked against, and how
+    /// a message shows its type.
+    pub fn declared_as_func(&mut self, id: FuncId, sig: &'a ast::FuncSig, params: Vec<TyId>, result: TyId) {
+        let several = self.several_results(sig);
+        let written: Vec<String> = sig
+            .params
+            .iter()
+            .zip(&params)
+            .map(|(param, ty)| match &param.kind {
+                ParamKind::Value { name: Some(name), .. } => format!("{}: {}", name.text, self.show(*ty)),
+                _ => self.show(*ty),
+            })
+            .collect();
+        // (one named result is its type with the name; several are a struct, shown as one)
+        let gives = match self.result_names(sig).as_slice() {
+            _ if self.types().is_unit(result) => String::new(),
+            [ast::Field { name: Some(name), .. }] => format!(" -> ({}: {})", name.text, self.show(result)),
+            _ => format!(" -> {}", self.show(result)),
+        };
+        self.func_shown.insert(id.0, format!("func({}){gives}", written.join(", ")));
+        let info = &mut self.funcs[id.0 as usize];
+        info.params = params;
+        info.result = result;
+        info.several = several;
     }
 
     /// The type a function gives: a result with a name is its type, and
@@ -3063,7 +3171,9 @@ impl<'a> Checker<'a> {
         let (in_range, storing) = (std::mem::take(&mut self.global_sums), std::mem::take(&mut self.storing));
         // (nothing is asked of its expressions after it)
         let kept = self.moments.kept();
+        let within = std::mem::replace(&mut self.heard.0, self.ast.stmt(id).span);
         self.statement_at(id, out);
+        self.heard.0 = within;
         self.moments.keep(kept);
         (self.global_sums, self.storing) = (in_range, storing);
         self.shallower(1);
@@ -3126,7 +3236,8 @@ impl<'a> Checker<'a> {
                     self.constant = was;
                     self.bind_own(&d.name, Symbol::Data(id));
                 }
-                DeclKind::Import(_) => self.unsupported(decl.span, "an import"),
+                // (the parser takes one in a test alone)
+                DeclKind::Import(import) => self.import_in_test(import, decl.span),
                 DeclKind::Data(_) => self.unsupported(decl.span, "data"),
                 DeclKind::TypeFunc(f) => {
                     let inside = if self.cx.test.is_some() { "a test" } else { "a function" };
@@ -3872,7 +3983,13 @@ impl<'a> Checker<'a> {
             return None;
         }
         match self.lookup_symbol(&name.text) {
-            Some(Symbol::Global(id)) => Some((Place::Global(id), self.globals[id.0 as usize].ty)),
+            Some(Symbol::Global(id)) => {
+                if self.globals[id.0 as usize].from_host {
+                    self.error(name.span.start, format!("cannot assign to '{}': {READ_ONLY_IMPORT}", name.text));
+                    return None;
+                }
+                Some((Place::Global(id), self.globals[id.0 as usize].ty))
+            }
             Some(Symbol::Def(_) | Symbol::Func(_) | Symbol::Type(_) | Symbol::Variant(..) | Symbol::Data(_)) => {
                 self.error(name.span.start, format!("cannot assign to '{}': it is not a variable", name.text));
                 None

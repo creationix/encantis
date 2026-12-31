@@ -2,11 +2,13 @@
 //! over: what the reference says of a value, written out here by hand for
 //! each type (`Is`); the list of what is checked (`encantis_core::host`),
 //! interpreted; and the module, called. For registers made up at the edges
-//! of each type, all three say the same of whether the call traps.
+//! of each type, all three say the same of whether the call traps: of what
+//! the host calls an exported function with, of what an imported one
+//! answers, and of what one is given (reference 9.6, At the host).
 
-use encantis_core::host::{from_host, named, Check, Wrong};
+use encantis_core::host::{from_host, named, to_host, Check, Wrong};
 use encantis_core::sema::{self, types::Types};
-use encantis_core::wasm::{emit::emit, ExportKind, ValType};
+use encantis_core::wasm::{emit::emit, ExportKind, Imported, ValType};
 use encantis_core::{compile, syntax, Options};
 
 /// The memory that addresses are given in: one page.
@@ -39,6 +41,11 @@ enum Is {
     All(Vec<Is>),
     /// An enum: what each variant holds, and how many slots there are
     Variants(usize, Vec<Vec<Is>>),
+    /// Of what goes out to the host: the address of an extern struct that
+    /// is aligned to so many bytes, or none
+    Aligned(u64),
+    /// And a slice of such structs
+    AlignedSlice(u64),
 }
 
 use Is::*;
@@ -46,7 +53,7 @@ use Is::*;
 impl Is {
     fn registers(&self) -> usize {
         match self {
-            Slice(_) | MaybeSlice(_) => 2,
+            Slice(_) | MaybeSlice(_) | AlignedSlice(_) => 2,
             All(parts) => parts.iter().map(Is::registers).sum(),
             Variants(slots, _) => 1 + slots,
             _ => 1,
@@ -73,6 +80,8 @@ impl Is {
                 let past = 32 - bits;
                 !check_host || value << past >> past == value
             }
+            Aligned(to) => low(0) % to == 0,
+            AlignedSlice(to) => low(1) == 0 || low(0) % to == 0,
             All(parts) => of_parts(parts, registers, check_host),
             Variants(_, variants) => match variants.get(low(0) as usize) {
                 Some(held) => of_parts(held, &registers[1..], check_host),
@@ -106,6 +115,8 @@ impl Is {
                 let half = 1i64 << (bits - 1);
                 vec![[0, 1, half - 1, half, 2 * half - 1, -1, -half, -half - 1].map(|n| n as u32 as u64).to_vec()]
             }
+            Aligned(to) => vec![vec![0, 1, 8, 8 + to / 2, 8 + to, MEMORY - 1]],
+            AlignedSlice(to) => vec![vec![0, 1, 8, 8 + to / 2, 8 + to, MEMORY - 1], vec![0, 1, LAST]],
             All(parts) => parts.iter().flat_map(Is::edges).collect(),
             Variants(slots, variants) => {
                 let mut out: Vec<Vec<u64>> = vec![Vec::new(); 1 + slots];
@@ -153,6 +164,7 @@ fn passes(checks: &[Check], registers: &[u64]) -> bool {
             extended as u32 != value
         }
         Wrong::NoVariant { tag, variants } => low(tag) >= variants.into(),
+        Wrong::Misaligned { address, align } => low(address) % u64::from(align) != 0,
     };
     checks.iter().all(|check| match check {
         Check::Refused(any) => !any.iter().any(wrong),
@@ -272,10 +284,69 @@ fn types() -> Vec<(&'static str, &'static str, Is)> {
     ]
 }
 
-/// A function that takes the type beside a number on each side of it, so
-/// that no register is the first of the call. Its result says it was entered.
-fn source(declared: &str, ty: &str) -> String {
-    format!("export memory 1\n{declared}\nexport func f(before: u32, x: {ty}, after: f64) -> u32 => before + 7\n")
+/// A type of what goes out, its declarations before it, and what the host
+/// is promised of it.
+fn types_out() -> Vec<(&'static str, &'static str, Is)> {
+    vec![
+        ("type X = extern (a: u8, b: u32)", "*X", Aligned(4)),
+        ("type X = extern (a: u8, b: u32)", "?*mut X", Aligned(4)),
+        ("type X = extern (a: u8, b: u64)", "*[3]X", Aligned(8)),
+        ("type X = extern (a: u8, b: u16)", "*[2][3]X", Aligned(2)),
+        ("type X = extern (a: u8, b: u32)", "[*]X", Aligned(4)),
+        ("type X = extern (a: u8, b: u32)", "[]X", AlignedSlice(4)),
+        ("type X = extern (a: u8, b: f64)", "?[]mut X", AlignedSlice(8)),
+        ("type X = extern (a: u8, b: u32)", "[][2]X", AlignedSlice(4)),
+        ("type I = extern (p: *u8, n: u64)\ntype X = extern (a: u8, i: I)", "*X", Aligned(8)),
+        ("type X = extern (a: u8, b: u32)\ntype P = brand *X", "P", Aligned(4)),
+        ("type X = extern (a: u8, b: u32)", "(n: u8, p: *X, s: [2][]X)", {
+            All(vec![Any, Aligned(4), All(vec![AlignedSlice(4), AlignedSlice(4)])])
+        }),
+        ("type X = extern (a: u8, b: u32)\nenum E { A(p: *X), B(n: u8), C(s: []X) }", "E", {
+            Variants(2, vec![vec![Aligned(4)], vec![Any], vec![AlignedSlice(4)]])
+        }),
+        ("type X = extern (a: u8, b: u32)\nenum E { A(p: *X), B(n: u64) }", "E", Variants(1, vec![vec![Aligned(4)], vec![Wide]])),
+        // (nothing is promised of what no struct of C's lies at, nor of an
+        // address behind an address)
+        ("type X = extern (a: u8, b: u8)", "*X", Any),
+        ("type X = extern (a: u8, b: u32)", "**X", Any),
+        ("type X = extern (a: u8, b: u32)", "*(X, X)", Any),
+        ("type X = extern (a: u8, b: u32)", "X", All(vec![Any, Any])),
+        ("", "*u32", Any),
+        ("", "[]u64", All(vec![Any, Any])),
+        ("", "(a: u8, b: bool)", All(vec![Any, Any])),
+    ]
+}
+
+/// Which way a value crosses.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    /// An exported function is called with it
+    Argument,
+    /// An imported function answers with it, alone or among other results
+    Answer,
+    OneOfSeveral,
+    /// An imported function is given it
+    Given,
+}
+
+/// A program in which a value of the type crosses. Where it can, the type
+/// is beside a number on each side of it, so that no register is the first.
+/// The function that the host calls gives 12 where the value was taken, and
+/// gives an answer of the host back as it is.
+fn source(declared: &str, ty: &str, way: Way) -> String {
+    let program = match way {
+        Way::Argument => format!("export func f(before: u32, x: {ty}, after: f64) -> u32 => before + 7"),
+        Way::Answer => format!("import \"env\" \"x\" func give() -> {ty}\nexport func f() -> {ty} => give()"),
+        Way::OneOfSeveral => {
+            let results = format!("(before: u32, x: {ty}, after: f64)");
+            format!("import \"env\" \"x\" func give(n: u32) -> {results}\nexport func f() -> {results} => give(5)")
+        }
+        // (an imported global is trusted, so it holds whatever is made up)
+        Way::Given => format!(
+            "import \"env\" (\n  \"x\" global x: {ty}\n  \"take\" func take(before: u32, x: {ty}, after: f64) -> u32\n)\nexport func f() -> u32 => take(5, x, 1.5)"
+        ),
+    };
+    format!("export memory 1\n{declared}\n{program}\n")
 }
 
 /// Every way to pick one of each, and of more than there is time for, so
@@ -303,51 +374,145 @@ fn checked(source: &str) -> (Types, sema::types::TyId) {
     (checked.program.types, ty)
 }
 
+fn value(ty: ValType, bits: u64) -> wasmtime::Val {
+    match ty {
+        ValType::I32 => wasmtime::Val::I32(bits as i32),
+        ValType::I64 => wasmtime::Val::I64(bits as i64),
+        ValType::F32 => wasmtime::Val::F32(bits as u32),
+        ValType::F64 => wasmtime::Val::F64(bits),
+    }
+}
+
+/// The values as their bits, to be compared.
+fn bits(values: &[wasmtime::Val]) -> Vec<u64> {
+    let of = |value: &wasmtime::Val| match *value {
+        wasmtime::Val::I32(n) => n as u32 as u64,
+        wasmtime::Val::I64(n) => n as u64,
+        wasmtime::Val::F32(n) => n as u64,
+        wasmtime::Val::F64(n) => n,
+        _ => panic!("a number"),
+    };
+    values.iter().map(of).collect()
+}
+
+/// Whether the value crosses, each time the module is called with others.
+struct Crossing {
+    engine: wasmtime::Engine,
+    module: wasmtime::Module,
+    way: Way,
+    store: wasmtime::Store<Vec<wasmtime::Val>>,
+    f: Option<wasmtime::Func>,
+}
+
+impl Crossing {
+    fn new(engine: &wasmtime::Engine, bytes: &[u8], way: Way) -> Crossing {
+        let module = wasmtime::Module::new(engine, bytes).expect("a module that is valid");
+        Crossing { engine: engine.clone(), module, way, store: wasmtime::Store::new(engine, Vec::new()), f: None }
+    }
+
+    /// The function `f` of an instance: with what the host answers in the
+    /// store, and what it is given left there.
+    fn instance(&mut self, globals: &[wasmtime::Val]) -> wasmtime::Func {
+        use wasmtime::{ExternType, Func, Global, Instance, Store, Val};
+        self.store = Store::new(&self.engine, Vec::new());
+        let mut globals = globals.iter();
+        let mut given = Vec::new();
+        for import in self.module.imports() {
+            given.push(match import.ty() {
+                ExternType::Global(ty) => Global::new(&mut self.store, ty, *globals.next().expect("a register")).expect("a global").into(),
+                ExternType::Func(ty) if import.name() == "take" => {
+                    let take = |mut caller: wasmtime::Caller<'_, Vec<Val>>, args: &[Val], results: &mut [Val]| {
+                        *caller.data_mut() = args.to_vec();
+                        results[0] = Val::I32(12);
+                        Ok(())
+                    };
+                    Func::new(&mut self.store, ty, take).into()
+                }
+                ExternType::Func(ty) => {
+                    let give = |caller: wasmtime::Caller<'_, Vec<Val>>, _: &[Val], results: &mut [Val]| {
+                        results.copy_from_slice(caller.data());
+                        Ok(())
+                    };
+                    Func::new(&mut self.store, ty, give).into()
+                }
+                _ => panic!("no import of the test's"),
+            });
+        }
+        let instance = Instance::new(&mut self.store, &self.module, &given).expect("an instance");
+        instance.get_func(&mut self.store, "f").expect("f")
+    }
+
+    /// Whether the value was taken, whole, and gave what it should.
+    fn crosses(&mut self, given: &[wasmtime::Val]) -> bool {
+        use wasmtime::Val;
+        let beside: Vec<Val> = [&[Val::I32(5)], given, &[Val::F64(1.5f64.to_bits())]].concat();
+        let f = match (self.way, self.f) {
+            (Way::Given, _) => self.instance(given),
+            (_, Some(f)) => f,
+            _ => self.instance(&[]),
+        };
+        self.f = Some(f);
+        let (args, answer, results) = match self.way {
+            Way::Argument => (beside, vec![], vec![Val::I32(12)]),
+            Way::Answer => (vec![], given.to_vec(), given.to_vec()),
+            Way::OneOfSeveral => (vec![], beside.clone(), beside),
+            Way::Given => (vec![], vec![], vec![Val::I32(12)]),
+        };
+        *self.store.data_mut() = answer;
+        let mut gave = results.clone();
+        gave.fill(Val::I32(0));
+        if f.call(&mut self.store, &args, &mut gave).is_err() {
+            return false;
+        }
+        assert_eq!(bits(&gave), bits(&results), "what the program gives");
+        if self.way == Way::Given {
+            let taken = [vec![5], bits(given), vec![1.5f64.to_bits()]].concat();
+            assert_eq!(bits(self.store.data()), taken, "what the host is given");
+        }
+        true
+    }
+}
+
 #[test]
-fn what_the_host_gives_is_checked_at_each_edge() {
+fn what_the_host_gives_and_is_given_is_checked_at_each_edge() {
     let mut config = wasmtime::Config::new();
     config.wasm_backtrace_max_frames(None);
     let engine = wasmtime::Engine::new(&config).expect("an engine");
     let mut wrong = Vec::new();
     let mut calls = 0;
-    for (declared, ty, is) in types() {
-        let source = source(declared, ty);
-        let (types, id) = checked(&source);
+    let ways = |out: bool| if out { &[Way::Given][..] } else { &[Way::Argument, Way::Answer, Way::OneOfSeveral][..] };
+    let all = types().into_iter().map(|of| (of, false)).chain(types_out().into_iter().map(|of| (of, true)));
+    for ((declared, ty, is), out) in all {
+        // (what the type is, in a program of the simplest kind)
+        let (types, id) = checked(&source(declared, ty, Way::Argument));
         let registers = types.val_types(id);
         assert_eq!(registers.len(), is.registers(), "{ty}: the registers of {is:?}");
-        for check_host in [false, true] {
-            let compiled = compile(&source, Options { check_host, ..Options::default() });
-            let module = compiled.module.unwrap_or_else(|| panic!("{ty}: {:?}", compiled.diagnostics));
-            let checks = from_host(&types, id, check_host);
-            // Where nothing is checked the function is exported as it is
+        for (&way, check_host) in ways(out).iter().flat_map(|way| [(way, false), (way, true)]) {
+            let compiled = compile(&source(declared, ty, way), Options { check_host, ..Options::default() });
+            let module = compiled.module.unwrap_or_else(|| panic!("{way:?} {ty}: {:?}", compiled.diagnostics));
+            let checks = if out { to_host(&types, id) } else { from_host(&types, id, check_host) };
+            // Where nothing is checked no function is added
             let ExportKind::Func(entered) = module.exports.iter().find(|export| export.name == "f").expect("f").kind else { panic!() };
-            let entered = &module.funcs[entered as usize].name;
-            assert_eq!(entered, if checks.is_empty() { "f" } else { "f%entry" }, "{declared} {ty}, --check-host {check_host}");
-            let instance = wasmtime::Module::new(&engine, emit(&module)).expect("a module that is valid");
-            let mut store = wasmtime::Store::new(&engine, ());
-            let instance = wasmtime::Instance::new(&mut store, &instance, &[]).expect("an instance");
-            let f = instance.get_func(&mut store, "f").expect("f");
+            let imported = module.imports.iter().filter(|import| matches!(import.what, Imported::Func { .. })).count();
+            let entered = &module.funcs[entered as usize - imported].name;
+            let around = [entered, &module.funcs[0].name].into_iter().any(|name| name == "f%entry" || name == "give" || name == "take");
+            assert_eq!(around, !checks.is_empty(), "{way:?} {declared} {ty}, --check-host {check_host}");
+            let mut crossing = Crossing::new(&engine, &emit(&module), way);
             for given in picks(&is.edges()) {
                 // (what is in a slot of 64 bits may have anything above it)
                 for high in [0, 1 << 40] {
-                    let mut args = vec![wasmtime::Val::I32(5)];
                     let is_wide = registers.contains(&ValType::I64);
                     let given: Vec<u64> =
                         given.iter().zip(&registers).map(|(&n, ty)| if *ty == ValType::I64 { n | high } else { n }).collect();
-                    args.extend(given.iter().zip(&registers).map(|(&n, ty)| match ty {
-                        ValType::I32 => wasmtime::Val::I32(n as i32),
-                        ValType::I64 => wasmtime::Val::I64(n as i64),
-                        ValType::F32 => wasmtime::Val::F32(n as u32),
-                        ValType::F64 => wasmtime::Val::F64(n),
-                    }));
-                    args.push(wasmtime::Val::F64(0));
-                    let mut result = [wasmtime::Val::I32(0)];
-                    let entered = f.call(&mut store, &args, &mut result).is_ok_and(|()| matches!(result[0], wasmtime::Val::I32(12)));
-                    let (expected, listed) = (is.holds(&given, check_host), passes(&checks, &given));
+                    let values: Vec<wasmtime::Val> = given.iter().zip(&registers).map(|(&n, &ty)| value(ty, n)).collect();
+                    let crossed = crossing.crosses(&values);
+                    // (that a number it gives is one of its type is the
+                    // program's word, which no flag asks)
+                    let (expected, listed) = (is.holds(&given, check_host && !out), passes(&checks, &given));
                     calls += 1;
-                    if (entered, listed) != (expected, expected) {
+                    if (crossed, listed) != (expected, expected) {
                         wrong.push(format!(
-                            "{declared} {ty}, --check-host {check_host}, {given:x?}: the reference {expected}, the list {listed}, the module {entered}"
+                            "{way:?} {declared} {ty}, --check-host {check_host}, {given:x?}: the reference {expected}, the list {listed}, the module {crossed}"
                         ));
                     }
                     if !is_wide {
@@ -359,7 +524,7 @@ fn what_the_host_gives_is_checked_at_each_edge() {
     }
     wrong.truncate(20);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(calls > 30_000, "{calls} calls");
+    assert!(calls > 100_000, "{calls} calls");
 }
 
 /// Enums in enums: what is written grows with the depth, and does not
@@ -371,7 +536,7 @@ fn enums_in_enums_are_checked_in_bytes_that_grow_with_the_depth() {
         for n in 1..=depth {
             declared += &format!("\nenum E{n} {{ A{n}(a: E{}), B{n}(b: E{}), C{n}(n: u8) }}", n - 1, n - 1);
         }
-        let compiled = compile(&source(&declared, &format!("E{depth}")), Options { check_host: true, ..Options::default() });
+        let compiled = compile(&source(&declared, &format!("E{depth}"), Way::Argument), Options { check_host: true, ..Options::default() });
         emit(&compiled.module.unwrap_or_else(|| panic!("{:?}", compiled.diagnostics))).len()
     };
     // (a type of 13 is past what a type may be)

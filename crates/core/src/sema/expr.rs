@@ -62,15 +62,21 @@ impl<'a> Checker<'a> {
     /// place, where it had one: the range in it is what a `let` with a
     /// type written, or a field, holds.
     pub(super) fn check_given(&mut self, e: ExprId, want: TyId, prefix: &str) -> (Expr, Option<TyId>) {
+        let began = self.said_so_far();
+        self.refused_there(want);
         let value = match self.read_for(e, want, prefix) {
             Ok(value) => value,
-            Err(given) => return (given, None),
+            Err(given) => {
+                self.reason_given(e, &given, began);
+                return (given, None);
+            }
         };
         let had = match value.ty {
             Ty::Is(ty) => Some(ty),
             Ty::Lit(_) => None,
         };
         let value = self.meet_place(e, value, want, prefix);
+        self.reason_given(e, &value, began);
         let had = had.filter(|_| !value.is_error());
         (value, had)
     }
@@ -402,7 +408,9 @@ impl<'a> Checker<'a> {
                 if let (ExprKind::Tuple { literal: Some(_), parts, .. }, TyKind::Pointer { mutable, to: pointee }) =
                     (&value.kind, self.types().kind(there).clone())
                 {
-                    if self.types().fields(pointee).is_some_and(|fields| fields.len() == parts.len()) {
+                    // (an array written out is laid out as no struct)
+                    let tuple = matches!(self.types().kind(have), TyKind::Tuple(_));
+                    if tuple && self.types().fields(pointee).is_some_and(|fields| fields.len() == parts.len()) {
                         let written = self.coerced.filter(|&written| self.ast.expr(written).span == span);
                         let text = match written {
                             Some(written) => self.written_literal(written),
@@ -454,8 +462,8 @@ impl<'a> Checker<'a> {
                     }
                     let (from, to) = (self.shown_type(&value), self.show(want));
                     // A string of another length than the bytes asked for
-                    if let (ExprKind::Data(id), TyKind::Pointer { to: array, .. }) = (&value.kind, self.types().kind(there).clone()) {
-                        if let (Some(bytes), TyKind::Array { elem, .. }) = (self.strings.get(id), self.types().kind(array).clone()) {
+                    if let (ExprKind::Data(_), TyKind::Pointer { to: array, .. }) = (&value.kind, self.types().kind(there).clone()) {
+                        if let (Some(bytes), TyKind::Array { elem, .. }) = (self.written_string(&value), self.types().kind(array).clone()) {
                             if self.types().same(elem, TyId::U8) {
                                 let (n, plural) = (bytes.len(), if bytes.len() == 1 { "" } else { "s" });
                                 self.error(span.start, format!("{prefix}cannot assign a string of {n} byte{plural} to {to}"));
@@ -463,10 +471,9 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
-                    // (inside its parentheses, where it is written in some)
                     let first = self.first_of(&value).span;
                     let at = match self.coerced {
-                        Some(written) if self.ast.expr(written).span == first => self.ast.expr(self.ungrouped(written)).span.start,
+                        Some(written) if self.ast.expr(written).span == first => self.meets_at(first, want),
                         _ => first.start,
                     };
                     // (a number known to be 0 is no plain pointer)
@@ -527,15 +534,23 @@ impl<'a> Checker<'a> {
                             self.range_ended(&value, needed);
                         }
                         _ => {
-                            // (for a type that is no number, it is said inside
-                            // the parentheses around the value)
-                            let inside = !self.types().is_number(want) && !self.part_of_literal;
-                            self.error(if inside { ungrouped(self.source, span) } else { span.start }, message);
+                            let at = if self.part_of_literal { span.start } else { self.meets_at(span, want) };
+                            self.error(at, message);
                         }
                     }
                 }
                 Expr::error(span)
             }
+        }
+    }
+
+    /// Where a value meets a type: inside the parentheses around it, and
+    /// for a number where these are.
+    fn meets_at(&self, span: Span, want: TyId) -> u32 {
+        if self.types().is_number(want) {
+            span.start
+        } else {
+            ungrouped(self.source, span)
         }
     }
 
@@ -906,7 +921,7 @@ impl<'a> Checker<'a> {
     /// also where the value is its address.
     pub(super) fn declared_as(&mut self, value: Expr) -> Expr {
         if matches!(value.ty, Ty::Is(ty) if self.empty_array_in(ty, true)) {
-            self.error(value.span.start, "cannot infer element type of empty array literal");
+            self.error(value.span.start, super::values::EMPTY_ARRAY);
             return Expr::error(value.span);
         }
         self.defaulted(value, Taken::Any)
@@ -933,7 +948,7 @@ impl<'a> Checker<'a> {
             // A compound literal: each literal in it takes its default
             Ty::Is(ty) if self.types().literal(ty) => {
                 if self.empty_array_in(ty, false) {
-                    self.error(span.start, "cannot infer element type of empty array literal");
+                    self.error(span.start, super::values::EMPTY_ARRAY);
                     return Expr::error(span);
                 }
                 let to = self.default_of(ty);
@@ -1042,7 +1057,10 @@ impl<'a> Checker<'a> {
         let number = |text: &str| {
             let digits = text.split(':').next().unwrap_or("").trim();
             let digits = digits.strip_prefix('-').unwrap_or(digits);
+            // (a sign inside is an exponent's: `1e-3`, and not `1-3`)
+            let signs = digits.match_indices(['+', '-']).all(|(i, _)| digits[..i].ends_with(['e', 'E', 'p', 'P']));
             digits.starts_with(|c: char| c.is_ascii_digit())
+                && signs
                 && digits.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
         };
         if number(text) {
@@ -1345,7 +1363,9 @@ impl<'a> Checker<'a> {
         // (parentheses around an operand are around the operand still)
         let operand = std::mem::take(&mut self.operand);
         self.operand = operand && matches!(self.ast.expr(id).kind, ast::ExprKind::Paren(_));
+        let began = self.said_so_far();
         let mut value = self.infer_unseen(id);
+        self.reason_given(id, &value, began);
         self.operand = false;
         // Only the next operand of an operator is held to the float of a
         // refused meeting: anywhere else it is refused, and no more
@@ -1368,6 +1388,36 @@ impl<'a> Checker<'a> {
             self.saw_zero(id, &value);
         }
         value
+    }
+
+    /// How much was said so far, and how many values were of something that
+    /// is refused where it is declared.
+    pub(super) fn said_so_far(&self) -> (usize, u32) {
+        (self.diagnostics.len(), self.heard.1)
+    }
+
+    /// Whether a type is refused, in which case what it is refused for is
+    /// said where it is declared.
+    pub(super) fn refused_there(&mut self, ty: TyId) -> bool {
+        self.heard.1 += (ty == TyId::ERROR) as u32;
+        ty == TyId::ERROR
+    }
+
+    /// A value that is refused has its reason said since it `began`, in it
+    /// or by what it is a part of. Where neither is so by the end, that is
+    /// said, as a mistake of the compiler's: whoever mends the other errors
+    /// of the program would only then meet this one.
+    pub(super) fn reason_given(&mut self, id: ExprId, value: &Expr, began: (usize, u32)) {
+        // (an `if` whose type the one around it decides is not refused)
+        if !(value.is_error() || value.refused()) || unsettled(value) || self.said_so_far() != began {
+            return;
+        }
+        // (what a name is refused for is said where it is declared)
+        if matches!(self.ast.expr(id).kind, ast::ExprKind::Ident(_)) {
+            self.heard.1 += 1;
+        } else {
+            self.silent.push(super::check::Silent { at: self.ast.expr(id).span.start, within: self.heard.0, began: began.0 });
+        }
     }
 
     /// In a global's value: whether what was inferred is zero, in its low
@@ -1477,6 +1527,7 @@ impl<'a> Checker<'a> {
         if self.lookup_symbol(&name.text).is_none() {
             // (a variant of an enum that is left out: that is its one error)
             if self.left_out.contains(name.text.as_str()) {
+                self.heard.1 += 1;
                 return Expr::error(span);
             }
             if self.lookup_nested(&name.text).is_none() {
@@ -1894,9 +1945,10 @@ impl<'a> Checker<'a> {
         if !value.is_error() {
             let shown = self.show_ty(&value.ty);
             self.error(name.span.start, format!("cannot call non-function type: {shown}"));
-        } else if self.length_at.is_some() {
+        } else {
+            self.heard.1 += 1;
             // (a call is no constant, whatever is called)
-            self.unsaid = true;
+            self.unsaid |= self.length_at.is_some();
         }
         Expr::error(span)
     }
@@ -2271,6 +2323,11 @@ impl<'a> Checker<'a> {
         let comparison = op.is_comparison();
         // Two bools are compared for being equal, and take `&`, `|` and `^`
         let on_bools = matches!(op, BinOp::Eq | BinOp::Ne | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor);
+        // (what is written with a pointer, a slice or a string says more)
+        let (a, b) = match self.pointer_operands(op, a, b, span) {
+            Ok(value) => return value,
+            Err(operands) => *operands,
+        };
         // Two values of one enum whose every variant is a unit variant are
         // compared by their tags, for being equal. An enum has no other
         // operator, and a comparison is a bool whatever it compares.
@@ -2286,18 +2343,12 @@ impl<'a> Checker<'a> {
             self.error(span.start, format!("'{text}' cannot be applied to {left} and {right}{hint}"));
             return if comparison { Expr { kind: ExprKind::Error, ty: is(TyId::BOOL), span } } else { Expr::error(span) };
         }
-        // A struct, a tuple or an array has no operators (what is written
-        // with a plain pointer says more)
-        let address = [&a, &b].iter().any(|side| matches!(side.ty, Ty::Is(ty) if self.types().is_address(ty)));
-        if !address && [&a, &b].iter().any(|side| matches!(side.ty, Ty::Is(ty) if self.is_compound(ty))) {
+        // A struct, a tuple or an array has no operators
+        if [&a, &b].iter().any(|side| matches!(side.ty, Ty::Is(ty) if self.is_compound(ty))) {
             let (left, right) = (self.show_ty(&a.ty), self.show_ty(&b.ty));
             self.error(span.start, format!("'{text}' cannot be applied to {left} and {right}"));
             return Expr::error(span);
         }
-        let (a, b) = match self.pointer_operands(op, a, b, span) {
-            Ok(value) => return value,
-            Err(operands) => *operands,
-        };
         if self.is_bool(&a.ty) && self.is_bool(&b.ty) && on_bools {
             if comparison {
                 return Expr { kind: ExprKind::Compare(op, Box::new(a), Box::new(b)), ty: is(TyId::BOOL), span };
@@ -2398,7 +2449,7 @@ impl<'a> Checker<'a> {
                     let message = format!(
                         "float literal {} meets {}: write {} to {}",
                         set.show_written(),
-                        self.show(concrete),
+                        self.show(ty),
                         self.cast_operand(other.span),
                         self.float_shown()
                     );
@@ -2570,13 +2621,20 @@ impl<'a> Checker<'a> {
     /// A shift or a rotation: the left operand's type is the result's, and
     /// the count has a type of its own.
     fn shift(&mut self, op: BinOp, a: Expr, b: Expr, span: Span) -> Expr {
+        // A literal left operand with a count that is no literal, and the
+        // operands of a rotation, default first, where any type would do
+        let rotation = matches!(op, BinOp::Rotl | BinOp::Rotr);
+        let literal = matches!(a.ty, Ty::Lit(_)) && (rotation || !matches!(b.ty, Ty::Lit(_)));
+        let a = if literal { self.defaulted(a, Taken::Any) } else { a };
+        if a.is_error() {
+            return Expr::error(span);
+        }
         // (an address is shifted as little as it is multiplied)
         let (a, b) = match self.pointer_operands(op, a, b, span) {
             Ok(refused) => return refused,
             Err(both) => *both,
         };
         let text = op.text();
-        let rotation = matches!(op, BinOp::Rotl | BinOp::Rotr);
         // A struct, a tuple, an array or an enum has no operators
         if [&a, &b].iter().any(|side| matches!(side.ty, Ty::Is(ty) if self.is_compound(ty) || self.types().variants(ty).is_some())) {
             let (left, right) = (self.show_ty(&a.ty), self.show_ty(&b.ty));
@@ -2612,12 +2670,6 @@ impl<'a> Checker<'a> {
             let (a, b) = (Box::new(a), Box::new(b));
             let kind = if past { ExprKind::ShrExact(a, b) } else { ExprKind::Binary(op, a, b) };
             return Expr { kind, ty: Ty::Lit(set), span };
-        }
-        // A literal left operand with a count that is no literal, and the
-        // operands of a rotation, default first, where any type would do
-        let a = self.defaulted(a, Taken::Any);
-        if a.is_error() {
-            return Expr::error(span);
         }
         let ty = self.program.types.base(a.ty());
         if self.count_problem(&b, Some(ty), span.start) {
@@ -2861,7 +2913,7 @@ impl<'a> Checker<'a> {
                 }
                 Err(value) => {
                     let (from, shown) = (self.show(value.ty()), self.show(self.cast_as.unwrap_or(to)));
-                    let hint = self.optional_cast_hint(&value, to).unwrap_or_default();
+                    let hint = self.cast_hint(&value, to, how);
                     self.error(span.start, format!("cannot cast {from} to {shown}{hint}"));
                     return Expr::error(span);
                 }
@@ -2897,18 +2949,12 @@ impl<'a> Checker<'a> {
                 value.span = span;
                 return value;
             } else {
-                // (an array that lies in memory has an address to cast)
-                let array = matches!(self.types().kind(from), TyKind::Array { .. });
-                // (and an enum is cast to its own type alone)
-                let optional = self.optional_cast_hint(&value, to);
-                let hint = match value.kind {
-                    _ if optional.is_some() && self.types().variants(from).is_none() => optional.unwrap_or_default(),
-                    _ if self.types().variants(from).is_some() => ": an enum is no number; take it apart with if let".to_string(),
-                    _ if self.types().variants(to).is_some() => ": an enum value is made by naming its variant".to_string(),
-                    ExprKind::At { .. } if array && self.types().is_address(to) => {
-                        format!(": take the array's address first, (&{}) as {shown_to}", value.span.text(self.source))
-                    }
-                    _ => String::new(),
+                let hint = self.cast_hint(&value, to, how);
+                // (a 0 is said as it is written: it is no none)
+                let zero = matches!(value.known(), Some((Const::Int(n), _)) if n.is_zero());
+                let shown_from = match value.span.text(self.source) {
+                    text if zero && self.types().present(to).is_some() && text.len() <= 40 && !text.contains('\n') => text.to_string(),
+                    _ => shown_from,
                 };
                 self.error(span.start, format!("cannot cast {shown_from} to {shown_to}{hint}"));
             }
@@ -2955,6 +3001,36 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Why a cast that is refused is, and what to write instead, where one
+    /// of its types is an enum, an optional or an array.
+    fn cast_hint(&mut self, value: &Expr, to: TyId, how: ast::Conversion) -> String {
+        let from = value.ty();
+        // An enum is cast to its own type alone
+        if self.types().variants(from).is_some() {
+            return ": an enum is no number; take it apart with if let".to_string();
+        }
+        if self.types().variants(to).is_some() {
+            return ": an enum value is made by naming its variant".to_string();
+        }
+        let why = self.optional_cast_hint(value, to).unwrap_or_default();
+        // An array that lies in memory has an address to cast
+        if !self.types().is_array(from) {
+            return why;
+        }
+        let casts = |types: &Types, address: TyId| match types.kind(types.there(to)) {
+            TyKind::Slice { .. } => types.slices(address, to).is_some(),
+            _ if !types.is_number(to) => types.is_address(types.there(to)),
+            _ => matches!(cast_rule(types, address, to, to, how, ""), Ok(Some(_))),
+        };
+        let shown_to = self.show(self.cast_as.unwrap_or(to));
+        match self.address_written(value) {
+            Some((address, Some(text))) if casts(self.types(), address) => {
+                format!("{why}: take the array's address first, ({text}) as {shown_to}")
+            }
+            _ => why + &self.address_hint_for(value, casts, false).unwrap_or_default(),
+        }
+    }
+
     #[inline(never)]
     fn call(&mut self, callee: ExprId, args: &'a [ast::Arg], span: Span) -> Expr {
         // (a struct or a variant made by its name is a literal: its
@@ -2994,6 +3070,7 @@ impl<'a> Checker<'a> {
             ast::ExprKind::TypeName(name) => {
                 // (a nested function refused a type's name: nothing more is said of its calls)
                 if self.lookup_nested(&name.text).is_some() {
+                    self.heard.1 += 1;
                     return Expr::error(span);
                 }
                 if let Some(Symbol::Variant(of, index)) = self.lookup_symbol(&name.text) {
@@ -3003,6 +3080,7 @@ impl<'a> Checker<'a> {
                     // (a variant of an enum that is left out: that is its one error)
                     if self.lookup_symbol(&name.text).is_none() && self.left_out.contains(name.text.as_str()) {
                         self.infer_args(args);
+                        self.heard.1 += 1;
                         return Expr::error(span);
                     }
                     if self.lookup_symbol(&name.text).is_none() && !is_primitive(&name.text) {
@@ -3033,7 +3111,10 @@ impl<'a> Checker<'a> {
         match self.lookup_nested(&name.text) {
             Some(Some(id)) => return self.call_func(id, name, None, args, span),
             // (one refused where it is declared: nothing more is said of its calls)
-            Some(None) => return Expr::error(span),
+            Some(None) => {
+                self.heard.1 += 1;
+                return Expr::error(span);
+            }
             None => {}
         }
         let positional = args.iter().all(|a| a.name.is_none() && a.value.is_some());
@@ -3057,7 +3138,10 @@ impl<'a> Checker<'a> {
                 self.constructor(name, ty, args, span)
             }
             Some(Symbol::Variant(of, index)) => self.variant_call(name, of, index, args, span),
-            Some(Symbol::Other) => Expr::error(span),
+            Some(Symbol::Other) => {
+                self.heard.1 += 1;
+                Expr::error(span)
+            }
             // (nor does a global or data: only a function takes the place
             // of a builtin. A def's value is written out where its name is)
             Some(Symbol::Global(_) | Symbol::Data(_)) => match Builtin::named(&name.text) {
@@ -3149,6 +3233,9 @@ impl<'a> Checker<'a> {
         }
         let info = &self.funcs[id.0 as usize];
         let (params, result) = (info.params.clone(), info.result);
+        params.iter().chain([&result]).for_each(|&ty| {
+            self.refused_there(ty);
+        });
         let got = args.len() + receiver.is_some() as usize;
         if params.len() != got {
             let counted = |n: usize| format!("{n} argument{}", if n == 1 { "" } else { "s" });
@@ -3195,6 +3282,8 @@ impl<'a> Checker<'a> {
         if params.len() != got || values.iter().any(Expr::is_error) || result == TyId::ERROR {
             return Expr { kind: ExprKind::Error, ty: is(result), span };
         }
+        // (a none that is given for an address is one)
+        self.addressed |= values.iter().any(|value| self.types().holds_address(value.ty()));
         Expr { kind: ExprKind::Call(id, values), ty: is(result), span }
     }
 
@@ -3284,6 +3373,7 @@ impl<'a> Checker<'a> {
         // (of a receiver that is refused nothing more is said, though it has a type)
         let refused = value.is_error() || value.refused() || self.holds_refused(value.span);
         if refused || matches!(symbol, Some(Symbol::Other)) || (func.is_none() && builtin.is_none()) {
+            self.heard.1 += matches!(symbol, Some(Symbol::Other)) as u32;
             let mut shown = vec![self.show_ty(&value.ty)];
             for arg in args {
                 if let Some(arg) = arg.value {

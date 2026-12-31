@@ -1803,6 +1803,83 @@ test "a list written out" {
 }
 ```
 
+## A none beside a number that does not fit
+
+A receiver's set is first what it is by itself, and where that comes to nothing, what the function's first parameter says it is. The second look says what is wrong, at the number, whatever the first one found.
+
+```ents
+func v(p: *(u8, ?*i8)) -> i32 { if let q = p.1 { return q.* as i32 }  return 0 }
+func f(t: bool) -> i32 => (if t { &(1, none) } else { &(2, &128) }).v()
+func g(t: bool) -> i32 => (if t { &(300, none) } else { &(2, &128) }).v()
+func h(t: bool) -> i32 => (if t { &(1, none) } else { &(2, &1.5) }).v()
+```
+
+```errors
+cannot assign int(128) to i8
+cannot assign int(300) to u8
+cannot assign int(128) to i8
+cannot assign float(1.5) to i8
+```
+
+```ents
+func v(p: *(u8, ?*(*i32, *i8))) -> i32 { if let q = p.1 { return q.1.* as i32 }  return 0 }
+func w(p: [2]*(u8, ?*(*i32, *i8))) -> i32 { if let q = p[1].1 { return q.1.* as i32 }  return 0 }
+func f(t: bool) -> i32 => (if t { &(1, none) } else { &(2, &(&9, &128)) }).v()
+func g() -> i32 => [&(1, none), &(2, &(&9, &128))].w()
+```
+
+```errors
+cannot assign int(128) to i8
+cannot assign int(128) to i8
+```
+
+```ents
+func v(p: *(u8, ?*i8)) -> i32 { if let q = p.1 { return q.* as i32 }  return 0 }
+func f(t: bool) -> i32 => (if t { &(1, none) } else { &(2, &-128) }).v()
+test "one that fits" { assert f(true) == 0 && f(false) == -128 }
+```
+
+## A none beside a value that has none
+
+What has no none says so at the `none`, with the type that it is a value of: the place's, where the set is given to one.
+
+```ents
+func f(t: bool) { let v: [2]u8 = if t { none } else { [1, 2] } }
+func g(a: [2]u8) { }
+func h(t: bool) { g(if t { [1, 2] } else { none }) }
+```
+
+```errors
+cannot assign none to [2]u8: only an optional (?*T, ?[]T) has a none
+argument 1: cannot assign none to [2]u8: only an optional (?*T, ?[]T) has a none
+```
+
+And its own by default, where nothing is given:
+
+```ents known-bug=#977
+func f(t: bool) { let v = if t { none } else { [1, 2] } }
+func g(t: bool) { let v = if t { [1; 2] } else { none } }
+func h(t: bool) { let v = if t { none } else { [[1, 2], [3, 4]] } }
+```
+
+```errors
+cannot assign none to [2]i32: only an optional (?*T, ?[]T) has a none
+cannot assign none to [2]i32: only an optional (?*T, ?[]T) has a none
+cannot assign none to [2][2]i32: only an optional (?*T, ?[]T) has a none
+```
+
+## An `if let` that waits for the one around it
+
+A branch that is an `if let` itself has its numbers in the type that the outer one is given, which is no mistake of its own:
+
+```ents
+func f() -> f64 { let v: ?*?*u32 = 1  return if let q = v { if let r = q.* { 1.0 } else { 0.5 } } else { 0.5 } }
+```
+
+```errors
+cannot assign int(1) to ?*?*u32: an address needs an explicit cast (1 as *?*u32)
+```
+
 ## What was refused still has its type
 
 An element at an index that is out of range, and a range that does not fit, are of the types they would be, and so is a part of one. What is wrong with their use is said too.

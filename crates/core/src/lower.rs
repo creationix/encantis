@@ -15,11 +15,11 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::sema::hir::{self, Builtin, Conversion, Expr, ExprKind, Place, Program, Stmt, Target, Ty};
-use crate::sema::types::{TyId, TyKind, ValType};
+use crate::sema::types::{TyId, TyKind, Types, ValType};
 use crate::sema::MAX_REGISTERS;
 use crate::span::Span;
 use crate::syntax::ast::BinOp;
-use crate::wasm::{Export, ExportKind, Fault, Func, Global, Import, Instr, Memory, Module, Op, Site};
+use crate::wasm::{Export, ExportKind, Fault, Func, Global, Import, Imported, Instr, Memory, Module, Op, Site};
 
 mod bulk;
 mod enums;
@@ -113,38 +113,69 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
     }
     module.data = layout.segments.iter().map(|s| crate::wasm::Data { offset: s.offset, bytes: s.bytes.clone() }).collect();
     // A test build says where it fails: a false `assert` of a test, and
-    // what the program is trusted with elsewhere (reference 12.5)
+    // what the program is trusted with elsewhere (reference 12.5). (What it
+    // says it with is first, so that its numbers are 0 and 1.)
+    let mut imports = 0;
+    let mut runner = |name: &str, params: Vec<ValType>| {
+        let params = params.into_iter().map(|ty| (String::new(), ty)).collect();
+        let what = Imported::Func { name: name.into(), params, results: vec![] };
+        module.imports.push(Import { module: "test".into(), name: name.into(), what });
+        imports += 1;
+    };
     if tests {
-        module.imports.push(Import {
-            module: "test".into(),
-            name: ASSERT_FAIL.into(),
-            func: ASSERT_FAIL.into(),
-            params: vec![ValType::I32],
-            results: vec![],
-        });
+        runner(ASSERT_FAIL, vec![ValType::I32]);
     }
     if proofs {
-        module.imports.push(Import {
-            module: "test".into(),
-            name: CLAIM_FALSE.into(),
-            func: CLAIM_FALSE.into(),
-            params: vec![ValType::I32, ValType::I64, ValType::I64],
-            results: vec![],
-        });
+        runner(CLAIM_FALSE, vec![ValType::I32, ValType::I64, ValType::I64]);
     }
-    let imports = module.imports.len() as u32;
+    // What the host gives, in the order it is written: first among the
+    // functions and the globals of the module
+    let mut asked: HashMap<u32, Func> = HashMap::new();
+    let mut hosted: HashMap<u32, u32> = HashMap::new();
+    let mut global_types: Vec<ValType> = Vec::new();
+    let mut global_first = vec![0; program.globals.len()];
+    let mut global_names = GlobalNames::default();
+    for import in &program.imports {
+        let mut push =
+            |name: &str, what: Imported| module.imports.push(Import { module: import.module.clone(), name: name.to_string(), what });
+        match &import.what {
+            hir::Imported::Func(func) => {
+                let around = host::imported(&program.types, func, imports, build);
+                let name = if around.is_some() { format!("{}%host", func.name) } else { func.name.clone() };
+                let params = func.params.iter().flat_map(|(name, ty)| {
+                    let names = program.types.global_names(*ty, name);
+                    let named = names.into_iter().map(|register| if name.is_empty() { String::new() } else { register });
+                    named.zip(program.types.val_types(*ty))
+                });
+                let params = params.collect();
+                push(&import.name, Imported::Func { name, params, results: program.types.val_types(func.result) });
+                hosted.insert(func.id.0, imports);
+                asked.extend(around.map(|around| (func.id.0, around)));
+                imports += 1;
+            }
+            hir::Imported::Global(id) => {
+                let global = &program.globals[id.0 as usize];
+                let registers = program.types.val_types(global.ty);
+                global_first[id.0 as usize] = global_types.len() as u32;
+                let given = program.types.global_names(global.ty, &import.name);
+                let names = global_names.of(&program.types, global);
+                for ((given, name), &ty) in given.iter().zip(names).zip(&registers) {
+                    push(given, Imported::Global { name, ty });
+                }
+                global_types.extend(registers);
+            }
+        }
+    }
+    let imported_globals = global_types.len() as u32;
     // The exports of functions and globals, in the order they are written
     let mut exports: Vec<(u32, Export)> = Vec::new();
     // A global is a wasm global for each of its registers, named and
     // exported with what tells the register apart: `size_w`, `size_h`
-    let mut global_first = Vec::with_capacity(program.globals.len());
     // (and for each wasm global: the name of a plain pointer that has no
     // value until the program sets it)
-    let mut unset: Vec<Option<hir::Unset>> = Vec::new();
-    let mut global_types: Vec<ValType> = Vec::new();
-    let mut global_names: HashMap<String, ()> = HashMap::new();
-    for global in &program.globals {
-        global_first.push(module.globals.len() as u32);
+    let mut unset: Vec<Option<hir::Unset>> = vec![None; imported_globals as usize];
+    for (id, global) in program.globals.iter().enumerate().filter(|(_, global)| !global.from_host) {
+        global_first[id] = global_types.len() as u32;
         let registers = program.types.val_types(global.ty);
         global_types.extend(&registers);
         let start = unset.len() as u32;
@@ -153,34 +184,21 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
             part.tags.iter_mut().for_each(|tag| *tag += start);
             Some(part)
         }));
-        // (a name another global has already takes a prefix)
-        let named = |n: u32| -> Vec<String> {
-            let prefix = if n == 0 { String::new() } else { format!("_{n}_") };
-            program.types.global_names(global.ty, &format!("{prefix}{}", global.name))
-        };
-        let mut n = 0;
-        let mut names = named(n);
-        while names.iter().any(|name| global_names.contains_key(name)) {
-            n += 1;
-            names = named(n);
-        }
+        let names = global_names.of(&program.types, global);
         let exported = global.export.as_ref().map(|name| program.types.global_names(global.ty, name));
         for (i, (ty, value)) in registers.iter().zip(&global.value).enumerate() {
             if let Some(exported) = &exported {
-                exports.push((global.at, Export { name: exported[i].clone(), kind: ExportKind::Global(module.globals.len() as u32) }));
+                exports.push((
+                    global.at,
+                    Export { name: exported[i].clone(), kind: ExportKind::Global(imported_globals + module.globals.len() as u32) },
+                ));
             }
-            // (two parts of one global named alike: the later one is told apart)
-            let mut name = names[i].clone();
-            while global_names.contains_key(&name) {
-                name.push('_');
-            }
-            global_names.insert(name.clone(), ());
             let init = match value {
                 hir::Init::Const(value) => constant_of(value, *ty),
                 hir::Init::Address(data, more) => Instr::I32Const(layout.addresses[data.0 as usize].wrapping_add(*more) as i32),
                 hir::Init::Worked(worked) => constant_of(&worked.number(&|data| layout.addresses[data.0 as usize]), *ty),
             };
-            module.globals.push(Global { name, ty: *ty, mutable: true, init });
+            module.globals.push(Global { name: names[i].clone(), ty: *ty, mutable: true, init });
         }
     }
     // A call names a function by its id. An inline function is one of the
@@ -190,7 +208,16 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
     let mut places = vec![0; program.funcs.iter().map(|f| f.id.0 as usize + 1).max().unwrap_or(0)];
     let mut numbers = vec![u32::MAX; program.funcs.len()];
     let mut entries: Vec<Option<Func>> = Vec::new();
+    // (a function that calls an import for the program is what its calls
+    // name, and stands before the program's own)
     let mut written = 0;
+    for func in program.imports.iter().filter_map(|import| import.func()) {
+        if let Some(around) = asked.remove(&func.id.0) {
+            module.funcs.push(around);
+            hosted.insert(func.id.0, imports + written);
+            written += 1;
+        }
+    }
     for (i, func) in program.funcs.iter().enumerate() {
         places[func.id.0 as usize] = i;
         let mut entry = None;
@@ -203,6 +230,9 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
     }
     // How many values a call of each function of the module leaves
     let mut gives: HashMap<u32, u32> = HashMap::new();
+    for func in program.imports.iter().filter_map(|import| import.func()) {
+        gives.insert(hosted[&func.id.0], program.types.count(func.result) as u32);
+    }
     for (i, func) in program.funcs.iter().enumerate() {
         if numbers[i] != u32::MAX {
             let back: u64 =
@@ -211,6 +241,7 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
         }
     }
     let known = Known {
+        hosted: &hosted,
         places: &places,
         numbers: &numbers,
         written,
@@ -269,7 +300,8 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
                 TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } | TyKind::Slice { .. }
             )
         };
-        let held = program.globals.iter().any(|g| address(g.ty))
+        // (one of the host's is an address in a memory of its own)
+        let held = program.globals.iter().any(|g| !g.from_host && address(g.ty))
             || program.funcs.iter().any(|f| f.locals.iter().any(|local| !local.name.is_empty() && address(local.ty)));
         let reached = || {
             let mut found = false;
@@ -301,6 +333,29 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
         Ok(module)
     } else {
         Err(errors)
+    }
+}
+
+/// The names that the wasm globals have.
+#[derive(Default)]
+struct GlobalNames(std::collections::HashSet<String>);
+
+impl GlobalNames {
+    /// Those of a global, one for each of its registers.
+    fn of(&mut self, types: &Types, global: &hir::Global) -> Vec<String> {
+        // (a name another global has already takes a prefix)
+        let named = |n: u32| {
+            let prefix = if n == 0 { String::new() } else { format!("_{n}_") };
+            types.global_names(global.ty, &format!("{prefix}{}", global.name))
+        };
+        let mut names = (0..).map(named).find(|names| !names.iter().any(|name| self.0.contains(name))).expect("a name no global has");
+        // (two parts of one global named alike: the later one is told apart)
+        for name in &mut names {
+            while !self.0.insert(name.clone()) {
+                name.push('_');
+            }
+        }
+        names
     }
 }
 
@@ -487,6 +542,8 @@ fn stands_at(stored: &[(u32, u32, u32)], mut at: u32) -> u32 {
 /// function that is not exported), and how many the module has.
 #[derive(Clone, Copy)]
 struct Known<'a> {
+    /// What a call of a function of the host calls, by the function's id
+    hosted: &'a HashMap<u32, u32>,
     places: &'a [usize],
     numbers: &'a [u32],
     written: u32,
@@ -876,10 +933,14 @@ impl<'a> FuncLower<'a> {
         self.imports + self.known.written + at as u32
     }
 
-    /// The function a call names.
-    fn callee(&self, id: hir::FuncId) -> (u32, &'a hir::Func) {
+    /// The function a call names: its number, and what it is, which is
+    /// not known of one of the host.
+    fn callee(&self, id: hir::FuncId) -> (u32, Option<&'a hir::Func>) {
+        if let Some(&number) = self.known.hosted.get(&id.0) {
+            return (number, None);
+        }
         let place = self.known.places[id.0 as usize];
-        (self.known.numbers[place], &self.program.funcs[place])
+        (self.known.numbers[place], Some(&self.program.funcs[place]))
     }
 
     /// This function's local for a variable that a nested function it calls
@@ -901,7 +962,7 @@ impl<'a> FuncLower<'a> {
     #[inline(never)]
     fn call(&mut self, id: hir::FuncId, args: &[Expr], at: u32) -> (Instr, Vec<u32>) {
         let (number, callee) = self.callee(id);
-        if callee.inline {
+        if let Some(callee) = callee.filter(|callee| callee.inline) {
             // (a method call is where its name is, past the receiver: it
             // is another call than a receiver that starts where it does)
             let at = args.first().filter(|receiver| receiver.span.start <= at).map_or(at, |receiver| receiver.span.end + 1);
@@ -914,7 +975,7 @@ impl<'a> FuncLower<'a> {
             passed.extend(self.values(arg));
         }
         let mut written = Vec::new();
-        for capture in &callee.captures {
+        for (callee, capture) in callee.iter().flat_map(|callee| callee.captures.iter().map(move |capture| (callee, capture))) {
             let locals = self.captured(callee, capture);
             passed.extend(locals.iter().map(|&local| Instr::LocalGet(local)));
             if capture.written {
@@ -1888,7 +1949,9 @@ impl<'a> FuncLower<'a> {
                     out.extend(regs.ids.iter().rev().map(|&id| if regs.global { Instr::GlobalTake(id) } else { Instr::LocalTake(id) }));
                 }
             }
-            Stmt::Expr(Expr { kind: ExprKind::Call(id, args), ty, span }) if self.callee(*id).1.captures.iter().any(|c| c.written) => {
+            Stmt::Expr(Expr { kind: ExprKind::Call(id, args), ty, span })
+                if self.callee(*id).1.is_some_and(|callee| callee.captures.iter().any(|c| c.written)) =>
+            {
                 // A call that writes captured variables, as a statement: no block
                 let (call, written) = self.call(*id, args, span.start);
                 out.push(call);
@@ -2276,7 +2339,9 @@ impl<'a> FuncLower<'a> {
                     Place::Global(_) => true,
                     Place::Local(local) => {
                         let slots = &self.locals[local.0 as usize];
-                        !slots.is_empty() && callee.captures.iter().any(|c| c.written && self.captured(callee, c) == slots.as_slice())
+                        let given_back =
+                            |callee: &hir::Func| callee.captures.iter().any(|c| c.written && self.captured(callee, c) == slots.as_slice());
+                        !slots.is_empty() && callee.is_some_and(given_back)
                     }
                 };
                 writes || args.iter().any(expr)

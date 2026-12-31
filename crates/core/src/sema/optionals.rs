@@ -578,7 +578,7 @@ impl<'a> Checker<'a> {
         if types.is_address(there) && types.is_bool(to) {
             return Some(format!(": compare it with none instead ({x} != none)"));
         }
-        let resolve = types.is_address(there) || (types.is_slice(to) && types.converts(there, to));
+        let resolve = types.is_address(there) || (types.is_slice(to) && self.cast_as.is_none() && types.converts(there, to));
         resolve.then(|| ": it may be none — resolve it with 'if let' or '??' first".to_string())
     }
 

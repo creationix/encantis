@@ -1,6 +1,8 @@
 //! What the command line does with a module the core compiled: validate it,
 //! and run its tests.
 
+pub mod wasi;
+
 use encantis_core::lower::{ASSERT_FAIL, CLAIM_FALSE};
 use encantis_core::span::LineIndex;
 use encantis_core::wasm::{Report, Site};
@@ -84,7 +86,7 @@ pub fn validate(bytes: &[u8]) -> Result<(), String> {
 /// global or in memory is there for the next. Each has a bound on how long
 /// it runs. The names of the tests that ran and the ones that failed.
 pub fn run_tests(bytes: &[u8]) -> Result<(Vec<String>, Vec<Failure>), String> {
-    use wasmtime::{Caller, Config, Engine, Extern, Linker, Module, Store};
+    use wasmtime::{Caller, Config, Engine, Extern, Instance, Linker, Module, Store};
     /// What the build said before it trapped: which place, and with which
     /// numbers
     type Said = Option<(i32, (i64, i64))>;
@@ -107,7 +109,8 @@ pub fn run_tests(bytes: &[u8]) -> Result<(Vec<String>, Vec<Failure>), String> {
             *caller.data_mut() = Some((at, (value, bound)));
         })
         .map_err(|e| e.to_string())?;
-    let instance = linker.instantiate(&mut store, &module).map_err(|e| format!("cannot instantiate: {e}"))?;
+    let given = given(&mut store, &module, &linker, wasi::to_streams)?;
+    let instance = Instance::new(&mut store, &module, &given).map_err(|e| format!("cannot instantiate: {e}"))?;
     for name in &tests {
         let Some(Extern::Func(func)) = instance.get_export(&mut store, name) else { continue };
         *store.data_mut() = None;
@@ -119,4 +122,53 @@ pub fn run_tests(bytes: &[u8]) -> Result<(Vec<String>, Vec<Failure>), String> {
         }
     }
     Ok((tests, failures))
+}
+
+/// What a module is given for each of its imports where the program's host
+/// is not there (reference 12.6): what `own` has, and else a stand-in.
+/// `fd_write` of WASI gives what it is given to `write`, `fd_read` reads
+/// nothing, `proc_exit` fails, and every other function of WASI answers that
+/// there is none (52). Any other function fails where it is called, and a
+/// global is the zero of its type.
+///
+/// (By the import's place, as two of one name may have two types.)
+pub fn given<T: 'static>(
+    store: &mut wasmtime::Store<T>,
+    module: &wasmtime::Module,
+    own: &wasmtime::Linker<T>,
+    write: wasi::Write,
+) -> Result<Vec<wasmtime::Extern>, String> {
+    use wasmtime::{ExternType, Func, Global, Val};
+    let memory: Option<String> = module.exports().find(|e| matches!(e.ty(), ExternType::Memory(_))).map(|e| e.name().to_string());
+    let mut given = Vec::new();
+    for import in module.imports() {
+        let (from, name) = (import.module(), import.name().to_string());
+        if let Ok(own) = own.get(&mut *store, from, &name) {
+            given.push(own);
+            continue;
+        }
+        given.push(match import.ty() {
+            ExternType::Func(ty) if from == wasi::MODULE => {
+                let memory = memory.clone();
+                let call = move |mut caller: wasmtime::Caller<'_, T>, params: &[Val], results: &mut [Val]| {
+                    let code = wasi::test_call(&mut caller, memory.as_deref(), &name, params, write)?;
+                    if let Some(result) = results.first_mut() {
+                        *result = Val::I32(code);
+                    }
+                    Ok(())
+                };
+                Func::new(&mut *store, ty, call).into()
+            }
+            ExternType::Func(ty) => {
+                let said = format!("host import {from}.{name} isn't available in tests");
+                Func::new(&mut *store, ty, move |_, _, _| Err(wasi::HostError(said.clone()).into())).into()
+            }
+            ExternType::Global(ty) => {
+                let zero = Val::default_for_ty(ty.content()).ok_or("a global with no zero")?;
+                Global::new(&mut *store, ty, zero).map_err(|e| e.to_string())?.into()
+            }
+            _ => return Err(format!("the module imports {from}.{name}, which is no function and no global")),
+        });
+    }
+    Ok(given)
 }

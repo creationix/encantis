@@ -156,15 +156,28 @@ pub struct Memory {
     pub export: Option<String>,
 }
 
-/// A function the host gives. Imported functions come first in the module's
-/// numbering of functions.
+/// What the host gives under a name (reference 7.1). Imported functions
+/// come first in the module's numbering of functions, and imported globals
+/// in that of its globals.
 #[derive(Debug)]
 pub struct Import {
     pub module: String,
     pub name: String,
-    pub func: String,
-    pub params: Vec<ValType>,
-    pub results: Vec<ValType>,
+    pub what: Imported,
+}
+
+#[derive(Debug)]
+pub enum Imported {
+    Func {
+        name: String,
+        params: Vec<(String, ValType)>,
+        results: Vec<ValType>,
+    },
+    /// The host's, given once: the module only reads it
+    Global {
+        name: String,
+        ty: ValType,
+    },
 }
 
 #[derive(Debug)]
@@ -194,6 +207,7 @@ pub struct Export {
 pub enum ExportKind {
     /// By the function's number, imports included
     Func(u32),
+    /// By the global's, imports included
     Global(u32),
 }
 

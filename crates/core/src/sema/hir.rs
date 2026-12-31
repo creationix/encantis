@@ -19,6 +19,8 @@ use crate::syntax::ast::BinOp;
 pub struct Program {
     pub types: Types,
     pub memory: Option<Memory>,
+    /// In the order written, those of the tests after the program's own
+    pub imports: Vec<Import>,
     pub globals: Vec<Global>,
     /// In source order, the tests among them where they were asked for.
     pub funcs: Vec<Func>,
@@ -48,7 +50,10 @@ impl Program {
     /// Where the first value is that is an error, or has no type: of a
     /// global, a variable, a function's result or an expression.
     pub(super) fn refused(&self) -> Option<u32> {
-        let global = |global: &&Global| global.ty == TyId::ERROR || global.value.len() as u64 != self.types.count(global.ty);
+        let global = |global: &&Global| {
+            let values = if global.from_host { 0 } else { self.types.count(global.ty) };
+            global.ty == TyId::ERROR || global.value.len() as u64 != values
+        };
         let globals = self.globals.iter().find(global).map(|global| global.at);
         globals.or_else(|| self.funcs.iter().find_map(|func| func.refused())).or_else(|| self.unlaid())
     }
@@ -269,8 +274,11 @@ pub enum Init {
 pub struct Global {
     pub name: String,
     pub ty: TyId,
-    /// A constant for each register of its type, in their order
+    /// A constant for each register of its type, in their order: of one
+    /// that the host gives there are none
     pub value: Vec<Init>,
+    /// It is imported, one of `Program::imports`
+    pub from_host: bool,
     pub export: Option<String>,
     /// Where it is declared: the exports are in the order they are written
     pub at: u32,
@@ -300,6 +308,41 @@ pub struct Capture {
     pub outer: LocalId,
     pub local: LocalId,
     pub written: bool,
+}
+
+/// What the program takes from the host (reference 7.1): one import of the
+/// module for each register of a global, and one for a function.
+#[derive(Debug)]
+pub struct Import {
+    pub module: String,
+    pub name: String,
+    pub what: Imported,
+}
+
+impl Import {
+    pub fn func(&self) -> Option<&HostFunc> {
+        match &self.what {
+            Imported::Func(func) => Some(func),
+            Imported::Global(_) => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Imported {
+    Func(HostFunc),
+    /// One of `Program::globals`, `Global::from_host`
+    Global(GlobalId),
+}
+
+#[derive(Debug)]
+pub struct HostFunc {
+    /// What a call names it by
+    pub id: FuncId,
+    pub name: String,
+    /// Each by the name it has in the source, or by none
+    pub params: Vec<(String, TyId)>,
+    pub result: TyId,
 }
 
 #[derive(Debug)]
