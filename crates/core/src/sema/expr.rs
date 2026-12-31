@@ -1933,21 +1933,25 @@ impl<'a> Checker<'a> {
             Some(Symbol::Variant(of, index)) => self.variant_value(of, index, span),
             Some(Symbol::Data(id)) => self.data_name(id, span),
             Some(Symbol::Other) => Expr::error(span),
-            None if is_primitive(&name.text) => {
-                self.error(span.start, format!("'{}' is a type; a type can only be passed for a comptime parameter", name.text));
-                Expr::error(span)
-            }
             None => {
-                // (a global that a constant does not see is unknown there,
-                // and no other name is meant)
-                let message = match self.lookup_symbol(&name.text) {
-                    Some(Symbol::Global(_)) => format!("unknown identifier '{}'", name.text),
-                    _ => self.unknown_identifier(&name.text, span.start),
-                };
-                self.error(span.start, message);
+                self.unknown(name);
                 Expr::error(span)
             }
         }
+    }
+
+    /// Says that a name is none of a variable or a value.
+    pub fn unknown(&mut self, name: &ast::Name) {
+        let message = match self.lookup_symbol(&name.text) {
+            // (a global that a constant does not see is unknown there, and
+            // no other name is meant)
+            Some(Symbol::Global(_)) => format!("unknown identifier '{}'", name.text),
+            None if is_primitive(&name.text) => {
+                format!("'{}' is a type; a type can only be passed for a comptime parameter", name.text)
+            }
+            _ => self.unknown_identifier(&name.text, name.span.start),
+        };
+        self.error(name.span.start, message);
     }
 
     /// A call of a name that is a value: no value is a function.
@@ -2035,7 +2039,7 @@ impl<'a> Checker<'a> {
             return unseen;
         }
         for scope in self.scopes.iter().rev() {
-            if let Some((_, at)) = scope.ended.iter().find(|(n, _)| n == name) {
+            if let Some((_, at)) = scope.ended.iter().rfind(|(n, _)| n == name) {
                 let (line, col) = self.lines.line_col(self.source, *at);
                 return format!("unknown identifier '{name}': the let at {line}:{col} is seen to the end of its block only");
             }

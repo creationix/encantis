@@ -663,6 +663,7 @@ The released server is the measure, and `spec --lsp` counts each difference by i
 
 - **A diagnostic covers the word it is at**, a syntax error too, where the released server underlines one character. What the parser generator lists after `expected` is not said, as in `ents check`.
 - **A type is shown as it is written**: `u32#size`, where the released outline has `u32#8`. The value of a `def`, and the type of a `data` or a `global` that writes none, are not shown until the checker gives them. The type of an exported global is, which the released one leaves out, and an empty enum shows no `i32` (#962).
+- **One mistake is one error**, as the reference says. The released checker takes a name it does not know for an `i32` and goes on, and so says what does not fit an `i32` too. And an empty array literal needs a type wherever it is written, also where it is a statement.
 - **A name that is imported alone** (`import "./lib" ("stone")`) shows no type and is no token: the other file says what it is, and importing waits for milestone 7.
 - **A text that does not parse** keeps the signatures, what is nested, the links and the tokens of all that reads, where the released server often has the names alone (#962), and tokens that may be of an older text (#961).
 - **A place is the thing's own**: a variant ends before its comma and an exported `def` starts at its `export` (#962), and what is selected for a test or an import is the name in its quotes. `_` is no name, and a declaration that has no name yet is not listed.
@@ -677,7 +678,7 @@ Of the warnings there are those the compiler gives, which are two kinds yet: a v
 
 ### How it is held to the released one
 
-`spec --lsp-cases | bun crates/tools/lsp-oracle.ts > answers.jsonl` opens every program of the repository, the files and the fences of its Markdown, in the released server, and edits each three times: a token or a line taken out, a bracket, a quote or a comment written somewhere, the rest cut off, an edit undone (`--seed`, `--edits`). `spec --lsp answers.jsonl` makes the same edits here and compares the diagnostics, the outline, the tokens, the links and the edit that formats, after each. A difference that is none of the known ones is printed and fails the run, as it fails CI. It asks two things of this server alone: that it says what the compiler says, and that an edited document answers in everything as one opened with that text. Of the 25136 texts of the first seed, 12407 do not parse. CI runs that seed; 136944 texts of six others were compared by hand, before the cases of memory, enums and generics were among the programs. `crates/lsp/tests` has the protocol and what the released server doesn't do, `crates/cli/tests/lsp.rs` the pipes and the disk.
+`spec --lsp-cases | bun crates/tools/lsp-oracle.ts > answers.jsonl` opens every program of the repository, the files and the fences of its Markdown, in the released server, and edits each three times: a token or a line taken out, a bracket, a quote or a comment written somewhere, the rest cut off, an edit undone (`--seed`, `--edits`). `spec --lsp answers.jsonl` makes the same edits here and compares the diagnostics, the outline, the tokens, the links and the edit that formats, after each. A difference that is none of the known ones is printed and fails the run, as it fails CI. It asks two things of this server alone: that it says what the compiler says, and that an edited document answers in everything as one opened with that text. Of the 25000 texts of the first seed, half do not parse. CI runs that seed; 136944 texts of six others were compared by hand, before the cases of memory, enums and generics were among the programs. `crates/lsp/tests` has the protocol and what the released server doesn't do, `crates/cli/tests/lsp.rs` the pipes and the disk.
 
 ### Speed
 
@@ -691,7 +692,7 @@ From the keystroke to its diagnostics over the pipes, on the build machine, the 
 | 1100 functions of nine lines, 242 KB: an edit | 45 ms | 1465 ms |
 | the same, where the text does not parse after it | 11 ms | 2145 ms |
 | its outline after the edit | 7.7 ms | 308 ms |
-| `workspace/symbol` over the 171 files of the repository | 45 ms | 3.7 s |
+| `workspace/symbol` over the files of the repository | 34 ms | 2.2 s |
 
 Both programs are checked whole, down to the module that is not written out. So each edit is checked from the start, with nothing kept from the last check.
 

@@ -148,7 +148,11 @@ struct Answers<'a> {
 }
 
 fn list<'a>(answers: &'a Value, key: &str) -> &'a [Value] {
-    answers[key].as_array().map_or(&[], Vec::as_slice)
+    list_of(&answers[key])
+}
+
+fn list_of(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
 }
 
 /// A difference and why, where the two are not the same.
@@ -211,10 +215,18 @@ impl Answers<'_> {
             differ(&mut out, why, &said(ours, 1), &said(theirs, 1));
             differ(&mut out, Some("a syntax error covers the word it is at"), &ours[0]["range"], &theirs[0]["range"]);
         } else {
-            differ(&mut out, Some("the compilers differ, which spec --diff and the fuzzer are for"), &said(ours, 1), &said(theirs, 1));
+            // Whether we say nothing that they do not
+            let fewer = |ours: &Value, theirs: &Value| list_of(ours).iter().all(|one| list_of(theirs).contains(one));
+            let (wrong, all) = (said(ours, 1), said(theirs, 1));
+            let why = if !list_of(&wrong).is_empty() && fewer(&wrong, &all) {
+                "what follows from an error alone is not said"
+            } else {
+                "the compilers differ, which spec --diff and the fuzzer are for"
+            };
+            differ(&mut out, Some(why), &wrong, &all);
             let (warned, all) = (said(ours, 2), said(theirs, 2));
-            let some = warned.as_array().into_iter().flatten().all(|one| all.as_array().is_some_and(|all| all.contains(one)));
-            differ(&mut out, some.then_some("a warning the new compiler does not give yet"), &warned, &all);
+            let why = fewer(&warned, &all).then_some("a warning the new compiler does not give yet");
+            differ(&mut out, why, &warned, &all);
             if out.is_empty() {
                 differ(&mut out, None, &ours.into(), &theirs.into());
             }

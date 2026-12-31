@@ -1103,13 +1103,15 @@ impl<'a> Checker<'a> {
                         generics.push((self.generic_named(decl, f), decl));
                         continue;
                     }
+                    // (one with no name, or a second one of a name, is
+                    // checked as any is, though no call names it)
+                    let id = FuncId(self.funcs.len() as u32);
                     let Some(name) = &f.name else {
                         self.error(decl.span.start, "a function needs a name: func name(x: T) -> R => ...");
+                        self.funcs.push(FuncInfo::new(String::new(), Vec::new(), TyId::ERROR));
+                        funcs.push((id, decl, None));
                         continue;
                     };
-                    // (a second function of a name is checked as the first
-                    // is, though no call names it)
-                    let id = FuncId(self.funcs.len() as u32);
                     // (one refused a type's name leaves the name to what else has it)
                     let capital = name.text.starts_with(|c: char| c.is_ascii_uppercase());
                     let held =
@@ -1347,7 +1349,9 @@ impl<'a> Checker<'a> {
             self.function_name(f);
             self.signature = Some(&f.sig);
             let mut params = Vec::new();
-            self.signature_names(f);
+            if f.name.is_some() {
+                self.signature_names(f);
+            }
             for param in &f.sig.params {
                 let ParamKind::Value { ty, .. } = &param.kind else { continue };
                 let param = self.resolve_type(*ty);
@@ -3246,7 +3250,7 @@ impl<'a> Checker<'a> {
                     (Some(_), None) => None,
                     (None, None) => {
                         self.error(pattern.span.start, "a declaration needs a type or a value");
-                        return;
+                        Some(hir::Expr::error(pattern.span))
                     }
                 };
                 // A variable has the plain type of its value: a range is a
@@ -3932,8 +3936,7 @@ impl<'a> Checker<'a> {
             }
             Some(Symbol::Other) => None,
             None => {
-                let message = self.unknown_identifier(&name.text, name.span.start);
-                self.error(name.span.start, message);
+                self.unknown(name);
                 None
             }
         }
