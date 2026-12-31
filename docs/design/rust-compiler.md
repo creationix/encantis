@@ -323,6 +323,33 @@ Reference 7.2, What the host sees. The program trusts its types, and writes no c
 
 **How it is tested.** `spec/host.md` has the instructions, each beside the WebAssembly it stands for, and both compilers are held to it. `crates/tools/tests/host.rs` asks the same three times over for some 70 types: what the reference says of each, written by hand (`Is`); the list, interpreted; and the module, called. The registers are made up at the edges of each type (0, 1, the last address that fits and the first that does not, a length whose end wraps in 32 bits, each bound and one past it, anything in the high half of a slot), and all three have to say the same of whether the call traps. The other way, each of the types is what a function of the host gives back, or takes, and the same three are asked of the call from inside.
 
+### Programs of several modules
+
+A plan, for milestone 7. What is asked for is the reference's (7.1, 7.2, 8.8, 9.0).
+
+**One text, one tree, one `Program`.** The caller loads the files (`Sources`: the command line reads them, the editor and the browser give what they have), the entry first and then, depth first, what each imports in the order written. A file by two paths is one. A file that is not there, a cycle and a text that does not parse are said by the loader, all of them, and then nothing is checked. The texts lie one after the other in one text, and each is parsed by itself, from its own start, into one `Ast`. So a `Span` and an `ExprId` are the program's and say which file they are of, `span.text(source)` stays as it is, and so does everything keyed by a place (`cells`, `own_types`, uses, claims). The file, line and column of a `Diagnostic` are found where it is shown. Functions, globals, data and types are numbered in the one `Program`: one arena, not one for each module with a map between them. So a `TyId` of another module is the type itself, an enum, a brand or a struct is what it was declared with nothing to do for it, and a call of another module's function is a call like any other. Lowering and the writer know of modules only the prefix of a name.
+
+**A module is what its names mean.** There is one checker for the program. What belongs to a module moves into a value of its own, `Scope { names, exports, prefix, file }`. Names are looked up in `Checker::scope`, and `in_module(m, check)` switches it for a while, with the notes of the body being checked put aside, as `begin_function` does today. It has three uses: to check a module, to check an instance in the module that declares its generic, and to read a def's value where it is written (`standing`).
+
+**Order.** Modules are checked whole, each after those it imports: its declarations, its bodies, then the instances asked of any module. So nothing is asked of a module that is not checked, but for instances. Errors are said module by module in that order.
+
+**An import is a name for what the other module exports.** `"push"` alone puts the exporter's own `Symbol` among the names here: a function, a global, a def, a type, a variant, a generic or a generic type. Nothing is made for it, so a type keeps its identity and a global is one variable under two names. With a declaration, the types in it are resolved here and compared with the export's (`import 'add' of './util' writes ..., but the module exports ...`), and then the same symbol is put under the name written. A def's value is read in its own module, so `mut stone` lays out what it would there. A pattern finds a variant in the enum's type and asks no scope. A test's imports are in scope in that test alone. A module that only tests import is checked with the tests and is in no build without them.
+
+**Names in errors.** Two files of one name are shown by their paths from the entry's directory. A message that points into another module has the place: `(lib.ents:1:62)`.
+
+**Where things lie.** Functions and globals are written in the order the modules were loaded, the entry's first, each module's as they stand today. Data lies in the order the modules are checked, so what a module imports lies before its own (9.0), after the arrays that a zero ends, of all modules. Data that tests alone name comes last. A name of another module than the entry is `file$name`, also of an import from the host. The module's exports are the entry's alone. Memory is declared once, and data placed with `at` may not overlap across modules; both are said at the second.
+
+**What the generics need** (`sema::generics`). An instance belongs to the module that declares the generic, whichever asks. Its arguments are ids of the program, so the one table of instances and its keys stay as they are, and two modules that ask for `push<u32>` get one function. Six things are new there:
+
+1. `Generic` has its module, and `generic_named` takes the current one. `Symbol::Generic(g)` is the program's, so an import binds it as any symbol.
+2. `check_instances` and `signature_given` run in `in_module(generic.module, ...)`: they see the names of the declaring module and what they were given, and nothing of the module that asks.
+3. `Instance::asked` is a span, so that `required_from` names the file. The asker is shown at the call, with the place in the generic: `third(n = 2) cannot be instantiated: ... (lib.ents:1:62)`.
+4. Instances are checked after each module and not once at the end, as the next module may ask what an instance made. `place_instances` is called once, when all modules are checked, and has a place for each generic's, also in a module that is done.
+5. A refused declaration is said in its own module, once. A call of it from another says `last is refused where it is declared (lib.ents:1:57): ...`.
+6. A generic that nothing asks for is checked at its declaration, with its module. An application of a generic type (`sema::applied`) needs the same as 2, and its brand names the generic by its id.
+
+**First without generics**: functions, globals, data, defs, types, enums, the tests of an imported module and `memory`. The generics follow when both lines are in `main`.
+
 ### Range proofs
 
 Three places ask whether a number is small enough: an index, which has to be below a length; the bounds of a range; and a value given to a narrower type. The rules that answer are in one file, `sema/proof.rs`, and none of them is written twice.
