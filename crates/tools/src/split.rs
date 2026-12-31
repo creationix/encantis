@@ -15,6 +15,7 @@ use encantis_core::load::{Given, Loader, Sources};
 use encantis_core::span::Span;
 use encantis_core::syntax::ast::{Ast, Body, Decl, DeclKind, FuncDecl, ImportKind, PatternKind, StmtKind, StrLit};
 use encantis_core::syntax::lexer::{lex, Tok};
+use encantis_core::syntax::parser::is_primitive;
 use encantis_core::syntax::{parse, SyntaxError};
 use encantis_core::wasm::{emit::emit, wat};
 use encantis_core::{compile_sources, Compiled, Options};
@@ -49,10 +50,11 @@ struct Part<'a> {
 
 impl Part<'_> {
     /// Whether a module can give another what it declares. (A generic it
-    /// cannot yet.)
+    /// cannot yet, and a function of a primitive type's name has none that
+    /// either may have.)
     fn is_given(&self) -> bool {
         match &self.inner.kind {
-            DeclKind::Func(func) => func.name.is_some() && !is_generic(func),
+            DeclKind::Func(func) => func.name.as_ref().is_some_and(|name| !is_primitive(&name.text)) && !is_generic(func),
             DeclKind::Global { pattern, .. } => matches!(pattern.kind, PatternKind::Name(_)),
             DeclKind::Def { .. } | DeclKind::Type(_) | DeclKind::Enum(_) => true,
             _ => false,
