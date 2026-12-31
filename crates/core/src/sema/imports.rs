@@ -16,7 +16,6 @@ use crate::diag::Diagnostic;
 use crate::load::is_source;
 use crate::span::Span;
 use crate::syntax::ast::{self, ImportKind, ParamKind};
-use crate::syntax::parser::is_primitive;
 
 /// An import that has a name of the module, or of a test.
 pub(super) struct Imported<'a> {
@@ -69,13 +68,20 @@ pub(super) fn text(name: &ast::StrLit) -> String {
     String::from_utf8_lossy(&name.bytes).into_owned()
 }
 
-/// The name of a function of the host in the module's text: each character
-/// that a name of WAT does not hold is written as its bytes, `%20`.
+/// The name of a function of the host in the module's text.
 fn wat_name(known: &str) -> String {
-    let Some(name) = known.strip_prefix('%') else { return known.to_string() };
-    let mut out = String::from("%");
-    for c in name.chars() {
-        if c.is_ascii_alphanumeric() || "!#&'*+-./:<=>?@^_`|~".contains(c) {
+    match known.strip_prefix('%') {
+        Some(name) => format!("%{}", as_wat(name, "!#&'*+-./:<=>?@^_`|~")),
+        None => known.to_string(),
+    }
+}
+
+/// A text as a part of a name of WAT: each character but ASCII letters,
+/// digits and the `others` is written as its bytes, `%20`.
+pub(super) fn as_wat(text: &str, others: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() || others.contains(c) {
             out.push(c);
         } else {
             c.encode_utf8(&mut [0; 4]).bytes().for_each(|byte| out.push_str(&format!("%{byte:02X}")));
@@ -111,8 +117,8 @@ impl<'a> Checker<'a> {
                 if taken && !func {
                     return None;
                 }
-                if !taken && is_primitive(&name.text) {
-                    self.error(item.at, format!("'{}' is a primitive type's name: a function cannot take it", name.text));
+                if !taken {
+                    self.no_primitive(&name, item.at);
                 }
                 self.host_func(wat_name(&name.text));
                 What::Func(id, sig)
@@ -332,6 +338,7 @@ impl<'a> Checker<'a> {
                         self.error(at, "a host import cannot have comptime parameters");
                         continue;
                     }
+                    self.no_primitive(&name, item.at);
                     let id = FuncId(self.funcs.len() as u32);
                     self.host_func(format!("{}.{}", self.cx.path, wat_name(&name.text)));
                     (Symbol::Func(id), What::Func(id, sig))

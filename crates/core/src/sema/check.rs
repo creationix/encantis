@@ -886,6 +886,12 @@ pub(super) struct Checker<'a> {
     pub nulls: Vec<(usize, Span, TyId, String)>,
 }
 
+/// The name that a declaration is exported by, where it is: the one written
+/// before it, or its own.
+fn exported_by(export: Option<Option<String>>, own: &ast::Name) -> Option<String> {
+    export.map(|written| written.unwrap_or_else(|| own.text.clone()))
+}
+
 impl<'a> Checker<'a> {
     fn new(sources: &'a Sources) -> Checker<'a> {
         Checker {
@@ -1152,7 +1158,10 @@ impl<'a> Checker<'a> {
         let mut globals: Vec<(GlobalId, &'a Decl, Option<String>, u32)> = Vec::new();
         let mut tests: Vec<&'a Decl> = Vec::new();
         let mut defs: Vec<(&'a Decl, usize)> = Vec::new();
+        // (a type and a variant have no other name than their own: another
+        // export of one is the second, also one above it)
         let mut exports: Vec<(String, u32, &'a Decl)> = Vec::new();
+        let mut exported_types: HashSet<&str> = HashSet::new();
         let mut datas: Vec<(usize, &'a Decl)> = Vec::new();
         let mut memory: Option<u32> = None;
         let mut imports: Vec<Vec<Imported<'a>>> = Vec::new();
@@ -1190,7 +1199,10 @@ impl<'a> Checker<'a> {
                     // (one with an export name has none outside: each of its
                     // instances is a function of the module)
                     if super::generics::is_generic(&f.sig) {
-                        generics.push((self.generic_named(decl, f), decl));
+                        let number = self.generic_named(decl, f);
+                        let by = f.name.as_ref().and_then(|name| exported_by(export, name));
+                        exports.extend(by.filter(|_| self.generics[number].valid).map(|by| (by, at, decl)));
+                        generics.push((number, decl));
                         continue;
                     }
                     let Some(name) = &f.name else {
@@ -1208,13 +1220,13 @@ impl<'a> Checker<'a> {
                     let both = matches!(first, Some(Symbol::Func(_)));
                     if held.is_none() && again && !both {
                         taken.insert(decl as *const Decl);
-                    } else if !again && is_primitive(&name.text) {
-                        self.error(decl.span.start, format!("'{}' is a primitive type's name: a function cannot take it", name.text));
+                    } else if !again {
+                        self.no_primitive(name, decl.span.start);
                     }
                     self.funcs.push(FuncInfo { inline: f.inline, ..FuncInfo::new(name.text.clone(), Vec::new(), TyId::ERROR) });
                     // (a second function of a name exports nothing; one
                     // that has a global's name is said to export its name too)
-                    let export = export.filter(|_| !both).map(|written| written.unwrap_or_else(|| name.text.clone()));
+                    let export = exported_by(export, name).filter(|_| !both);
                     if let Some(export) = &export {
                         exports.push((export.clone(), at, decl));
                     }
@@ -1233,7 +1245,7 @@ impl<'a> Checker<'a> {
                             continue;
                         }
                     };
-                    let export = export.map(|written| written.unwrap_or_else(|| name.text.clone()));
+                    let export = exported_by(export, name);
                     if let Some(export) = &export {
                         exports.push((export.clone(), at, decl));
                     }
@@ -1245,6 +1257,7 @@ impl<'a> Checker<'a> {
                     globals.push((id, decl, export, at));
                 }
                 DeclKind::Def { name, value } => {
+                    exports.extend(exported_by(export, name).map(|by| (by, at, decl)));
                     // (the value of a second def of a name is checked too)
                     let id = self.defs.len();
                     self.declare(name, Symbol::Def(id), decl.span.start);
@@ -1344,10 +1357,15 @@ impl<'a> Checker<'a> {
                 }
                 DeclKind::TypeFunc(f) => {
                     let said = self.diagnostics.len();
-                    self.type_func_named(f, decl.span.start);
+                    if self.type_func_named(f, decl.span.start) {
+                        exports.extend(exported_by(export, &f.name).map(|by| (by, at, decl)));
+                    }
                     said_types.extend(self.diagnostics.split_off(said));
                 }
                 DeclKind::Type(t) => {
+                    if export.is_some() {
+                        exported_types.insert(&t.name.text);
+                    }
                     let id = self.type_decls.len();
                     let said = self.diagnostics.len();
                     if self.declare(&t.name, Symbol::Type(id), t.name.span.start).is_some() {
@@ -1360,6 +1378,10 @@ impl<'a> Checker<'a> {
                     self.type_names.push(&t.name.text);
                 }
                 DeclKind::Enum(e) => {
+                    if export.is_some() {
+                        exported_types.insert(&e.name.text);
+                        exported_types.extend(e.variants.iter().map(|variant| variant.name.text.as_str()));
+                    }
                     let id = self.type_decls.len();
                     let said = self.diagnostics.len();
                     if self.declare(&e.name, Symbol::Type(id), e.name.span.start).is_some() {
@@ -1579,7 +1601,17 @@ impl<'a> Checker<'a> {
         // (a global of many registers has as many names: each is looked up
         // in a set, not among all the names so far)
         let mut used: HashSet<String> = HashSet::new();
-        let mut written: HashSet<&str> = HashSet::new();
+        let mut written: HashSet<&str> = exported_types;
+        // (a def and a generic are exported to source files alone)
+        let in_wasm = |decl: &Decl| match &decl.kind {
+            DeclKind::Func(f) => !super::generics::is_generic(&f.sig),
+            DeclKind::Global { .. } | DeclKind::Memory { .. } => true,
+            _ => false,
+        };
+        // The one memory of the program is exported by any of its files,
+        // beside what the entry exports
+        let theirs = self.program.memory.as_ref().filter(|_| entry && memory.is_none());
+        let theirs = theirs.and_then(|memory| Some((memory.at, memory.export.clone()?)));
         let global_of: HashMap<*const Decl, GlobalId> = globals.iter().map(|(id, of, ..)| (*of as *const Decl, *id)).collect();
         for (name, at, decl) in &exports {
             if name.starts_with("test:") {
@@ -1605,8 +1637,9 @@ impl<'a> Checker<'a> {
                 used.extend(names);
                 continue;
             }
-            let taken =
-                if written.contains(name.as_str()) { Some(name.clone()) } else { names.iter().find(|n| used.contains(*n)).cloned() };
+            let memory = theirs.as_ref().filter(|_| in_wasm(decl)).map(|(_, name)| name);
+            let is_used = |name: &&String| used.contains(*name) || memory == Some(*name);
+            let taken = if written.contains(name.as_str()) { Some(name.clone()) } else { names.iter().find(is_used).cloned() };
             written.insert(name);
             let Some(taken) = taken else {
                 used.extend(names);
@@ -1614,6 +1647,8 @@ impl<'a> Checker<'a> {
             };
             let example = match &decl.kind {
                 DeclKind::Func(f) => format!("func {}(...)", f.name.as_ref().map_or("", |n| n.text.as_str())),
+                DeclKind::TypeFunc(f) => format!("func {}(...)", f.name.text),
+                DeclKind::Def { name, .. } => format!("def {} = ...", name.text),
                 DeclKind::Global { pattern, .. } => match &pattern.kind {
                     PatternKind::Name(name) => format!("global {}", name.text),
                     _ => "global ...".to_string(),
@@ -1696,10 +1731,11 @@ impl<'a> Checker<'a> {
             }
             held.push(registers);
         }
-        for (_, at, decl) in &exports {
-            if entry && !matches!(decl.kind, DeclKind::Global { .. }) {
-                exported.push((*at, 1, None));
-            }
+        // (a global is counted with its registers)
+        let is_one = |decl: &Decl| in_wasm(decl) && !matches!(decl.kind, DeclKind::Global { .. });
+        if entry {
+            exported.extend(exports.iter().filter(|(.., decl)| is_one(decl)).map(|&(_, at, _)| (at, 1, None)));
+            exported.extend(theirs.map(|(at, _)| (at, 1, None)));
         }
         let mut uses = [held, self.imports_held(), exported];
         for (all, own) in self.wasm_uses.iter_mut().zip(&mut uses) {
@@ -2133,6 +2169,14 @@ impl<'a> Checker<'a> {
         let name = &d.name.text;
         if self.taken_in(&takes, &|_| format!("data '{name}'")).is_none() {
             self.datas[id] = super::memory::DataState::Refused;
+        }
+    }
+
+    /// A function has no primitive type's name, wherever it is declared or
+    /// imported.
+    pub(super) fn no_primitive(&mut self, name: &ast::Name, at: u32) {
+        if is_primitive(&name.text) {
+            self.error(at, format!("'{}' is a primitive type's name: a function cannot take it", name.text));
         }
     }
 

@@ -59,7 +59,7 @@ pub(super) struct Generic<'a> {
     params: Vec<Param>,
     /// Its declaration is right: only of such a one are the calls looked at
     /// further than their arguments
-    valid: bool,
+    pub valid: bool,
     /// What it gives, with its type parameters in it
     result: TyId,
     /// What is wrong in the types of its signature, which is said with what
@@ -301,7 +301,8 @@ fn instance_name(generic: &str, key: &str) -> String {
     fn hash(text: impl Iterator<Item = u8>) -> u32 {
         text.fold(0x811c_9dc5, |h, byte| (h ^ u32::from(byte)).wrapping_mul(0x0100_0193))
     }
-    format!("{generic}<{}~{:08x}{:08x}>", &key[..MAX_NAME / 2], hash(key.bytes()), hash(key.bytes().rev()))
+    let start = (0..=MAX_NAME / 2).rev().find(|&at| key.is_char_boundary(at)).unwrap_or(0);
+    format!("{generic}<{}~{:08x}{:08x}>", &key[..start], hash(key.bytes()), hash(key.bytes().rev()))
 }
 
 impl<'a> Checker<'a> {
@@ -318,6 +319,7 @@ impl<'a> Checker<'a> {
                 self.error(decl.span.start, format!("'{name}' is already declared: a generic function's name is unique in its module"));
             } else {
                 self.declare(written, Symbol::Generic(number), decl.span.start);
+                self.no_primitive(written, decl.span.start);
             }
         }
         self.generics.push(Generic {
@@ -2046,10 +2048,12 @@ impl<'a> Checker<'a> {
     /// (an inline function that is never called does) is left out, and what
     /// one that tests alone ask for lays out is the tests'.
     ///
-    /// `written`: the functions of each file of the program.
-    pub(super) fn place_instances(&mut self, written: &mut [Vec<Func>]) {
+    /// `written`: the functions of each file of the program. Gives of each
+    /// instance after how many turns of data its own come, and which of the
+    /// instances it is there.
+    pub(super) fn place_instances(&mut self, written: &mut [Vec<Func>]) -> Vec<(u32, u32)> {
         if self.instances.all.is_empty() {
-            return;
+            return Vec::new();
         }
         let count = self.instances.all.len();
         let mut asked = vec![false; count];
@@ -2068,8 +2072,6 @@ impl<'a> Checker<'a> {
                 datum.late = true;
             }
         }
-        // The turns of the data: those of an instance come after the turns
-        // there were where its generic stands
         let mut rank = vec![(0, 0); count];
         let mut files: Vec<_> = written.iter_mut().map(|funcs| (std::mem::take(funcs).into_iter(), 0)).collect();
         let mut next = 0;
@@ -2092,16 +2094,25 @@ impl<'a> Checker<'a> {
         for (funcs, (rest, _)) in written.iter_mut().zip(files) {
             funcs.extend(rest);
         }
-        let mut turns: Vec<(u32, u32, u32)> = (0..self.turns.len() as u32).map(|turn| (turn + 1, 0, turn)).collect();
-        for (i, instance) in self.instances.all.iter().enumerate() {
+        rank
+    }
+
+    /// The turns of the data of the program: those of a module together, the
+    /// modules in the order of their `rank`, and in one the turns as they
+    /// were taken, but for those of the instances, which stand where
+    /// `place_instances` says.
+    pub(super) fn order_data(&mut self, rank: &[usize], instances: &[(u32, u32)]) {
+        let of = |turn: usize| rank[self.last_begun(|module| module.turns <= turn)];
+        let mut turns: Vec<(usize, u32, u32, u32)> =
+            (0..self.turns.len()).map(|turn| (of(turn), turn as u32 + 1, 0, turn as u32)).collect();
+        for (instance, &(after, which)) in self.instances.all.iter().zip(instances) {
             for turn in instance.turns.clone() {
-                let (after, rank) = rank[i];
-                turns[turn] = (after, rank + 1, turn as u32);
+                (turns[turn].1, turns[turn].2) = (after, which + 1);
             }
         }
         turns.sort_unstable();
         // (a datum that has had another turn since has that one)
-        for (order, (_, _, turn)) in turns.into_iter().enumerate() {
+        for (order, (.., turn)) in turns.into_iter().enumerate() {
             let id = self.turns[turn as usize].0 as usize;
             self.program.data[id].order = order as u32 + 1;
         }
@@ -2162,6 +2173,46 @@ mod tests {
             let named: Vec<&str> = named.filter(|name| name.contains('<')).collect();
             assert_eq!(named, ["size<u32>", "size<u32~app/main.ents:Id>", "size<u32~lib/ids.ents:Id>", "is<small@ids>"]);
         }
+    }
+
+    /// Whatever the folders and files of a program are called, their names
+    /// make a name of WAT, each file another.
+    #[test]
+    fn the_name_of_an_instance_is_one_of_wat() {
+        let ids = "export type Id = brand u32\n";
+        let folder = "é".repeat(super::MAX_NAME);
+        let names = ["my lib/a", "a+b", "a.b", "a b", "a%20b", "q'(;|x\"", "日本", &folder];
+        let imports: String = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| format!("import \"./{}\" (\"Id\" type I{i} = brand u32)\n", name.replace('"', "\\\"")))
+            .collect();
+        let asked: String = (0..names.len()).map(|i| format!(" + size(b{i})")).collect();
+        let params: Vec<String> = (0..names.len()).map(|i| format!("b{i}: *I{i}")).collect();
+        let main = format!(
+            "{imports}func size(comptime T: type, p: *T) -> u32 {{ return sizeof(T) }}\nexport func go({}) -> u32 => 0{asked}\n",
+            params.join(", ")
+        );
+        let mut loader = Loader::new("/app/main.ents", false);
+        while let Some(path) = loader.wanted().first().cloned() {
+            let text = if path == "/app/main.ents" { main.clone() } else { ids.to_string() };
+            loader.give(&path, Some(Given { text, is: path.clone() }));
+        }
+        let sources = loader.finish().unwrap_or_else(|errors| panic!("{:?}", errors[0].message));
+        let compiled = crate::compile_sources(&sources, crate::Options::default());
+        let text = crate::wasm::wat::print(&compiled.module.unwrap_or_else(|| panic!("{:?}", compiled.diagnostics)));
+        let named = text.lines().filter_map(|line| line.trim().strip_prefix("(func $size<")?.split_once("> ")).map(|(name, _)| name);
+        let named: Vec<&str> = named.collect();
+        let long = format!("u32~{}", "%C3%A9".repeat(9));
+        let mut found = Vec::new();
+        for name in &named {
+            assert!(name.chars().all(|c| c.is_ascii_graphic() && !"\"(),;[]{}".contains(c)), "{name}");
+            found.push(if name.starts_with(&long) { "long" } else { name });
+        }
+        let written = ["%E6%97%A5%E6%9C%AC", "a%20b", "a%2520b", "a+b", "a.b", "my%20lib/a", "q%27%28%3B%7Cx%22"];
+        let mut wanted: Vec<String> = written.iter().map(|name| format!("u32~{name}.ents:Id")).collect();
+        wanted.insert(0, "long".to_string());
+        assert_eq!(found, wanted);
     }
 
     /// A value in a generic, or in a call of one, that is refused with

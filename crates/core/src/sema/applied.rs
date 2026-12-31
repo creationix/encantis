@@ -222,14 +222,17 @@ impl Written {
 impl<'a> Checker<'a> {
     // ------------------------------------------------------- the declarations
 
-    /// A generic type among the names of the module.
-    pub(super) fn type_func_named(&mut self, f: &'a ast::TypeFuncDecl, at: u32) {
+    /// A generic type among the names of the module, where its name is not
+    /// taken: whether it is.
+    pub(super) fn type_func_named(&mut self, f: &'a ast::TypeFuncDecl, at: u32) -> bool {
         let number = self.type_funcs.len();
-        if self.declare(&f.name, Symbol::TypeFunc(number), f.name.span.start).is_none() {
+        let is_new = self.declare(&f.name, Symbol::TypeFunc(number), f.name.span.start).is_none();
+        if is_new {
             let needs = vec![Need::Behind; f.params.len()];
             let generic = TypeFunc { f, at, params: Vec::new(), valid: true, named: false, needs };
             self.type_funcs.push(generic);
         }
+        is_new
     }
 
     /// What is wrong with the declarations of the generic types, once every

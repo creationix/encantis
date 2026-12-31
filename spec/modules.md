@@ -163,6 +163,32 @@ test "each is where it is said to be" {
 }
 ```
 
+A test that imports a file before the program does changes nothing of that order:
+
+```ents
+// left.ents
+data one = [1:u32, 2]
+export func left() -> u32 => one as u32
+```
+
+```ents
+// right.ents
+data two = [3:u32, 4]
+export func right() -> u32 => two as u32
+```
+
+```ents
+test "a file that the program imports after another" {
+  import "./right" ("right")
+  assert right() > 0
+}
+import "./left" ("left")
+import "./right" ("right" func other() -> u32)
+data own = [5:u8]
+export func places() -> (a: u32, b: u32, c: u32) => (left(), other(), own as u32)
+test "lies after it" { let p = places()  assert p.a < p.b && p.b < p.c }
+```
+
 A block with a place keeps it, and no two files put theirs in one:
 
 ```ents
@@ -189,7 +215,7 @@ cannot place there at 257: it overlaps low, at 256 to 259, in placed.ents
 
 ## The memory
 
-A program has one memory, whichever file declares it, and the file that is the entry says whether it is exported.
+A program has one memory, whichever file declares it, and it is as that file says: its pages, and whether it is exported.
 
 ```ents
 // pages.ents
@@ -212,6 +238,32 @@ export func go() -> u8 => first()
 
 ```errors
 memory is already declared: a program has one memory declaration at most (first declared at pages.ents:2:1)
+```
+
+An exported one is beside what the entry exports to the host, and its name is taken there. (A def is exported to files alone.)
+
+```ents
+// shown.ents
+export "bytes" memory
+data m = "in it"
+export func first() -> u8 => m[0]
+```
+
+```ents
+import "./shown" ("first")
+export "bytes" def many = 5
+export func go() -> u8 => first()
+```
+
+```ents known-bug=#1000
+import "./shown" ("first")
+export "bytes" func go() -> u8 => first()
+export "bytes" global all: u32 = 5
+```
+
+```errors
+export name 'bytes' is used twice: give one an explicit name, as in export "bytes_2" func go(...)
+export name 'bytes' is used twice: give one an explicit name, as in export "bytes_2" global all
 ```
 
 ## Types
@@ -692,6 +744,39 @@ import "./util" (
 'counter' in './util' is not a def
 ```
 
+A file gives each name once, whatever it is that has it:
+
+```ents
+// twice.ents
+export def f = 1
+export "f" func g() { }
+export "side" global s: u32 = 1
+export "side" def t = 2
+export "Left" func h() { }
+export enum Way { Left, Right }
+export "Way" def u = 3
+export global size: (w: u32, h: u32) = (1, 2)
+export "size_w" def v = 4
+```
+
+```errors
+export name 'f' is used twice: give one an explicit name, as in export "f_2" func g(...)
+export name 'side' is used twice: give one an explicit name, as in export "side_2" def t = ...
+export name 'Left' is used twice: give one an explicit name, as in export "Left_2" func h(...)
+export name 'Way' is used twice: give one an explicit name, as in export "Way_2" def u = ...
+export name 'size_w' is used twice: give one an explicit name, as in export "size_w_2" def v = ...
+```
+
+A function takes no primitive type's name from an import, as it takes none where it is declared:
+
+```ents
+import "./util" ("add" func u32(a: u32, b: u32) -> u32)
+```
+
+```errors
+'u32' is a primitive type's name: a function cannot take it
+```
+
 A def is a number that has to do where it is named. One that does not is wrong there, and nothing is wrong with the file that declares it:
 
 ```ents
@@ -793,6 +878,25 @@ test "and another's, of the same module" {
 }
 data after = "after"
 export func f() -> []u8 => after
+```
+
+What is in a test sees all of the module, and so an import that is written below it:
+
+```ents
+// seven.ents
+export def seven = 7
+```
+
+```ents
+test "a def of the test's own" {
+  def twice = seven * 2
+  data row = [1:u8; seven]
+  test "and one in it" {
+    def more = twice + seven
+    assert more == 21 && row.len == 7
+  }
+}
+import "./seven" ("seven")
 ```
 
 A test that a module has is none of a program that imports the module: what it says is wrong is said of the module's own file.

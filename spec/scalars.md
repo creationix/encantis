@@ -2622,12 +2622,14 @@ func f() {
 }
 inline func i8() {}
 export func u8() {}
+func f32(comptime T: type, x: T) -> T => x
 ```
 
 ```errors
 'u32' is a primitive type's name: a function cannot take it
 'i8' is a primitive type's name: a function cannot take it
 'u8' is a primitive type's name: a function cannot take it
+'f32' is a primitive type's name: a function cannot take it
 'bool' is a primitive type's name: a function cannot take it
 'f64' is a primitive type's name: a function cannot take it
 ```

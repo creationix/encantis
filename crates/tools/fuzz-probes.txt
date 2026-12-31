@@ -10502,3 +10502,10 @@ import "./lib" ("B5" "f15")
 global g9 = k1
 //// lib.ents
 export func f15(k1: i64) -> i64 => k1
+--- export-name-of-a-generic on purpose: an export name is used once, whatever has it (reference 7.2)
+export func h(comptime T: type, a: T) -> T => a
+export "h" func g() -> u32 => 1
+export "Pair" func k() -> u32 => 1
+export func Pair(comptime T: type) -> type => (x: T, y: T)
+--- primitive-name-imported-in-a-test on purpose: a function takes no primitive type's name, wherever it is declared (reference, Explicit Casts)
+test "t" { import "env" "a" func u32()  assert true }

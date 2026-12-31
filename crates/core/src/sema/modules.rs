@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use super::check::{Checker, DefState, Named, Symbol, TypeOfImport, TypeState};
 use super::generics::{is_generic, Given};
 use super::hir::{Func, FuncId, GlobalId, Import};
-use super::imports::{known_as, text, Imported, What};
+use super::imports::{as_wat, known_as, text, Imported, What};
 use super::memory::DataState;
 use super::types::{Brand, Home, TyId, TyKind};
 use crate::load::{name_of, path_from};
@@ -96,11 +96,13 @@ impl<'a> Module<'a> {
 }
 
 /// A module that is checked, with how many functions and types there were
-/// before it: its own come from there on, up to those of the next.
+/// before it, and turns of data: its own come from there on, up to those of
+/// the next.
 pub(super) struct Begun {
-    file: usize,
+    pub file: usize,
     funcs: usize,
     types: usize,
+    pub turns: usize,
 }
 
 /// A file's name as the first part of a name: without its folders and its
@@ -117,11 +119,16 @@ impl<'a> Checker<'a> {
     pub(super) fn all_modules(&mut self, tests: bool) {
         let sources = self.sources;
         let (program, order) = (sources.in_order(false), sources.in_order(tests));
-        // (the build with tests calls the program's as the one without does)
+        // The build with tests calls the program's as the one without does,
+        // and has their data where that has it, though a test may import a
+        // file before the program does. What only tests import has its data
+        // after that of the tests.
         let late = order.iter().filter(|file| !program.contains(file));
+        let mut rank = vec![0; sources.files.len()];
         let folder = sources.folder_of(&program);
         let mut numbers: HashMap<String, u32> = HashMap::new();
-        for &file in program.iter().chain(late) {
+        for (place, &file) in program.iter().chain(late).enumerate() {
+            rank[file] = place;
             let tag = tag(&sources.files[file].path);
             let number = numbers.entry(tag.clone()).or_insert(0);
             *number += 1;
@@ -132,14 +139,16 @@ impl<'a> Checker<'a> {
                 module.prefix = format!("{}$", module.tag);
             }
             if file != 0 || program.len() > 1 {
-                module.home = path_from(&folder, &sources.files[file].path);
+                // (a part of the names of instances, without what those
+                // set their own parts apart by)
+                module.home = as_wat(&path_from(&folder, &sources.files[file].path), "!#$&*+-./?^_`");
             }
         }
         // What is written of each, in the order that the files are loaded
         let mut written: Vec<(Vec<Func>, Vec<Import>)> = sources.files.iter().map(|_| Default::default()).collect();
         for file in order {
             self.current = file;
-            self.begun.push(Begun { file, funcs: self.funcs.len(), types: self.type_decls.len() });
+            self.begun.push(Begun { file, funcs: self.funcs.len(), types: self.type_decls.len(), turns: self.turns.len() });
             self.module(tests && file == 0);
             self.export_names();
             written[file] = (std::mem::take(&mut self.program.funcs), std::mem::take(&mut self.program.imports));
@@ -147,19 +156,13 @@ impl<'a> Checker<'a> {
         self.put_in();
         let (mut funcs, imports): (Vec<_>, Vec<_>) = written.into_iter().unzip();
         self.program.imports = imports.into_iter().flatten().collect();
-        self.place_instances(&mut funcs);
+        let instances = self.place_instances(&mut funcs);
+        self.order_data(&rank, &instances);
         // A function's number is its place among the functions declared,
         // which a test between them must not move: tests come after.
         let (tests, funcs): (Vec<_>, Vec<_>) = funcs.into_iter().flatten().partition(|func| func.of_test);
         self.program.funcs = funcs;
         self.program.funcs.extend(tests);
-        // (what only tests import has its data after that of the tests)
-        let turns = self.turns.len() as u32;
-        for datum in &mut self.program.data {
-            if self.modules[sources.file_at(datum.span.start)].late {
-                datum.order += turns;
-            }
-        }
         self.wasm_limits();
     }
 
@@ -209,8 +212,8 @@ impl<'a> Checker<'a> {
         self.last_begun(|module| module.funcs <= func.0 as usize)
     }
 
-    /// The last module that had this many functions and types before it.
-    fn last_begun(&self, before: impl Fn(&Begun) -> bool) -> usize {
+    /// The last module that had this many before it.
+    pub fn last_begun(&self, before: impl Fn(&Begun) -> bool) -> usize {
         self.begun[self.begun.partition_point(before) - 1].file
     }
 
@@ -259,7 +262,8 @@ impl<'a> Checker<'a> {
 
     /// The module's symbol of a name, as the code being checked sees it: a
     /// constant sees no def or data declared below it, and a def's value does not
-    /// see the def, which a type in it could name.
+    /// see the def, which a type in it could name. (One in a test sees all
+    /// of the module.)
     pub fn visible_symbol<'n>(&self, name: impl Into<Called<'n>>) -> Option<Symbol> {
         self.symbol_seen(name.into(), self.below_seen)
     }
@@ -277,7 +281,7 @@ impl<'a> Checker<'a> {
         }
         let declared = self.module_at(name.at).declared(name.text)?;
         let seen = match declared.imported {
-            Some((at, _)) => all || at < self.data_before,
+            Some((at, _)) => all || at < self.data_before || self.cx.test.is_some(),
             None => match declared.symbol {
                 Symbol::Def(id) => (all || id < self.defs_above) && !matches!(self.defs[id].state, DefState::Busy),
                 // (nor a global declared below it; one above is no constant)
@@ -493,8 +497,9 @@ impl<'a> Checker<'a> {
                 None
             }
         };
-        if !again {
-            self.declare_as(&name, symbol.unwrap_or(Symbol::Other), place, Some((at, import)));
+        let is_new = !again && self.declare_as(&name, symbol.unwrap_or(Symbol::Other), place, Some((at, import))).is_none();
+        if let Some(Symbol::Func(_)) = symbol.filter(|_| is_new) {
+            self.no_primitive(&name, item.at);
         }
         self.written_of(import, item, symbol?)
     }
@@ -550,6 +555,9 @@ impl<'a> Checker<'a> {
             }
         }
         if !again {
+            if let Symbol::Func(_) = symbol {
+                self.no_primitive(&name, item.at);
+            }
             self.bind_own(&name, symbol);
         }
     }

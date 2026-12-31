@@ -8,7 +8,7 @@
 //! A generic is not imported yet, so one goes where all that names it does,
 //! or each file has one of its own, which are two of one name.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use encantis_core::diag::Diagnostic;
 use encantis_core::load::{Given, Loader, Sources};
@@ -44,7 +44,7 @@ struct Part<'a> {
     names: Vec<String>,
     /// The names written in it, its own too, and those of what is no
     /// declaration: more than it uses, and never fewer
-    uses: HashSet<&'a str>,
+    uses: BTreeSet<&'a str>,
 }
 
 impl Part<'_> {
@@ -83,7 +83,7 @@ enum Goes {
 }
 
 /// The names written in a part of a source.
-fn names_in(source: &str) -> HashSet<&str> {
+fn names_in(source: &str) -> BTreeSet<&str> {
     let tokens = lex(source);
     tokens.iter().filter(|token| matches!(token.kind, Tok::Ident | Tok::TypeIdent)).map(|token| token.span.text(source)).collect()
 }
@@ -537,10 +537,12 @@ mod tests {
                       export func go(m: Move) -> u32 => if let Go(at) = m { step(at) } else { 0 }\n\
                       func step(at: At) -> u32 {\n  turns += 1\n  row[0] = 7\n  return at.x + at.y + side\n}\n\
                       test \"one\" { assert go(Go((1, 2))) == 7 && turns == 1 && go(Stay) == 0 }\n";
-        let mut ways = HashSet::new();
+        let mut ways = BTreeSet::new();
         let mut written = 0;
         for seed in 0..200 {
             let Some(split) = split(source, &mut Rng::of(seed, 0)) else { continue };
+            let again = super::split(source, &mut Rng::of(seed, 0)).map(|again| again.text());
+            assert_eq!(again, Some(split.text()), "a seed is one program");
             assert_eq!(split.check(), Ok(Held::Bytes), "{}\n// lib.ents\n{}", split.main, split.lib);
             written += usize::from(split.main.contains(" func step(at: At) -> u32"));
             ways.insert(split.lib);

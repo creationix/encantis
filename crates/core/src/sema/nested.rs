@@ -24,7 +24,6 @@ use crate::span::Span;
 use crate::syntax::ast::{
     self, Ast, Body, Cond, Decl, ExprId, ExprKind, LetPatternElem, LetPatternKind, ParamKind, PatternElem, PatternKind, StmtId, StmtKind,
 };
-use crate::syntax::parser::is_primitive;
 
 /// A name a function declares itself, wherever in its body: a parameter, a
 /// variable or a nested function, with the block it is declared in.
@@ -677,8 +676,8 @@ impl<'a> Checker<'a> {
                 let message = self.own_name_error(&name.text, first);
                 self.error(name_at, message);
                 self.notes.body.refused_nested.insert(name_at, None);
-            } else if is_primitive(&name.text) {
-                self.error(name_at, format!("'{}' is a primitive type's name: a function cannot take it", name.text));
+            } else {
+                self.no_primitive(name, name_at);
             }
         }
         // Its signature

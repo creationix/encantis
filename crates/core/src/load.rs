@@ -285,6 +285,7 @@ impl Loader {
     /// The file of a path that was asked for, or none where there is none.
     pub fn give(&mut self, path: &str, file: Option<Given>) {
         self.wanted.retain(|wanted| wanted != path);
+        let before = self.reads.len();
         let read = file.map(|file| match self.known.get(&file.is) {
             Some(&read) => read,
             None => {
@@ -299,8 +300,11 @@ impl Loader {
             }
         });
         self.answers.insert(path.to_string(), read);
-        let Some(read) = read else { return };
-        for (import, _) in &self.reads[read].imports {
+        // What a new file imports is asked for at once, as from this path.
+        // One that is known is not looked through again: by a link to its own
+        // folder it has a path without an end, and what it imports by another
+        // path than its first is no part of the program.
+        for (import, _) in self.reads[before..].iter().flat_map(|read| &read.imports) {
             let import = path_of(import, path);
             if !self.answers.contains_key(&import) && !self.wanted.contains(&import) {
                 self.wanted.push(import);
@@ -524,6 +528,30 @@ mod tests {
             ("/a/near.ents", ""),
         ];
         assert_eq!(paths(&files), ["/m.ents", "/a/link.ents", "/a/near.ents"]);
+    }
+
+    /// A folder that has links to itself, or one that says that each path in
+    /// it is the one file, has no end of paths to a file.
+    #[test]
+    fn a_file_is_looked_through_once() {
+        let answers: [fn(&str) -> bool; 2] =
+            [|path| path.split('/').all(|part| ["", "x", "y", "m.ents", "lib.ents"].contains(&part)), |_| true];
+        for answers in answers {
+            let mut loader = Loader::new("/m.ents", true);
+            let mut asked = Vec::new();
+            while let Some(path) = loader.wanted().first().cloned() {
+                assert!(asked.len() < 20, "{asked:?}");
+                let lib = path.ends_with("/lib.ents");
+                let text = if lib { "import \"./x/lib\" (\"f\")\nimport \"./y/lib\" (\"f\")\n" } else { "import \"./x/lib\" (\"f\")\n" };
+                let given = Given { text: text.into(), is: if lib { "/lib.ents" } else { "/m.ents" }.into() };
+                loader.give(&path, answers(&path).then_some(given));
+                asked.push(path);
+            }
+            assert_eq!(asked, ["/m.ents", "/x/lib.ents", "/x/x/lib.ents", "/x/y/lib.ents"]);
+            let Err(errors) = loader.finish() else { panic!("each imports itself") };
+            let said: Vec<_> = errors.iter().map(|error| error.message.as_str()).collect();
+            assert_eq!(said, ["Import cycle detected: m.ents → lib.ents → lib.ents"; 2]);
+        }
     }
 
     #[test]
