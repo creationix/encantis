@@ -575,6 +575,29 @@ func e(c: Color) -> Color => c ?? Red
 ?? requires an optional expression or bounds-checked index
 ```
 
+The sign of a number is part of it there, and so is it of one that something is called on.
+
+```ents
+data xs = [5:u8, 6]
+func found(x: i32) -> ?*u8 {
+  if x < 0 { return &xs[1] }
+  return none
+}
+func below() -> *u8 => -4.found() ?? &xs[0]
+func above() -> *u8 => 4.found() ?? &xs[0]
+test "minus four is below" { assert below().* == 6 && above().* == 5 }
+```
+
+```ents
+func a() -> i32 => -1 ?? 0
+func b(x: f64) -> f64 => -1.5 ?? x
+```
+
+```errors
+?? requires an optional expression or bounds-checked index
+?? requires an optional expression or bounds-checked index
+```
+
 The fallback is held to the type of `x`.
 
 ```ents
