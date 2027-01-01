@@ -3551,9 +3551,11 @@ func stored(f: (u32) -> u32, x: u32) -> u32 {
   return g(x)
 }
 func field(h: Handler) -> u32 => h.run(h.arg)
+func pointed(h: *Handler) -> u32 => h.run(1)
 ```
 
 ```errors
+calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
 calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
 calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
 calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
@@ -3577,7 +3579,6 @@ type F = (u32) -> u32
 type Handler = (run: F, n: u32)
 func named(f: F, x: u32) -> u32 => f(x)
 func grouped(f: F, x: u32) -> u32 => (f)(x)
-func element(fs: *[2]F, x: u32) -> u32 => fs[0](x)
 func field(h: Handler, x: u32) -> u32 => h.run(x)
 ```
 
@@ -3585,7 +3586,53 @@ func field(h: Handler, x: u32) -> u32 => h.run(x)
 calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
 calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
 calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
-calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
+```
+
+No memory holds a function either, and so none holds a struct with one in it: what would lie there has no size, as `sizeof` says. Whatever reads it, writes it, picks an element of it or takes its address is refused, and so is a literal of it that is laid out. The address itself is a value as any other, and a struct with a function in it that is held in registers stays one. The released compiler reads `t.a` with no load at all, as the address (#1005).
+
+```ents known-bug=#1005
+type Two = (a: u8, f: (u8) -> u8)
+func read(t: *Two) -> u8 => t.a
+func write(t: *mut Two) { t.a = 1 }
+func part(t: *Two) -> *u8 => &t.a
+func whole(t: *Two) -> Two => t.*
+func element(t: *[3]Two, n: u32) -> u8 { if let x = t[n] { return x.a }  return 0 }
+func range(t: []Two) -> ?[]Two => t[1..2]
+func each(t: []Two) -> u32 { let n: u32 = 0  for x in t { n += 1 }  return n }
+func moved(t: [*]Two) -> [*]Two => t + 1
+func literal(x: Two) { let p = &(1, x) }
+func element_called(fs: *[2](u32) -> u32, x: u32) -> u32 => (fs[0])(x)
+```
+
+```errors
+Two has no place in memory: it holds a func(u8) -> u8, and a function has no run-time value yet
+Two has no place in memory: it holds a func(u8) -> u8, and a function has no run-time value yet
+Two has no place in memory: it holds a func(u8) -> u8, and a function has no run-time value yet
+Two has no place in memory: it holds a func(u8) -> u8, and a function has no run-time value yet
+Two has no place in memory: it holds a func(u8) -> u8, and a function has no run-time value yet
+Two has no place in memory: it holds a func(u8) -> u8, and a function has no run-time value yet
+Two has no place in memory: it holds a func(u8) -> u8, and a function has no run-time value yet
+'+' cannot be applied to [*]Two and int(1): a many-pointer to Two, which has no size, can't be moved
+(i32, Two) has no place in memory: it holds a func(u8) -> u8, and a function has no run-time value yet
+func(u32) -> u32 has no place in memory: a function has no run-time value yet
+```
+
+```ents
+type Two = (a: u8, f: (u8) -> u8)
+func same(t: *Two) -> *Two => t
+func many(t: []Two) -> u32 => t.len
+func held(x: Two) -> u8 => x.a
+func row(x: Two) -> [1]Two => [x]
+```
+
+An address of one that the host gives is checked to be one, and no more.
+
+```ents
+type Two = (a: u8, f: (u8) -> u8)
+export memory
+export func one(t: *Two) -> bool => t as u32 > 8
+export func some(t: []Two) -> u32 => t.len
+export func maybe(t: ?*Two) -> bool => t == none
 ```
 
 No operator takes a value of a function type: it is no number, and nothing compares two of them. The released compiler takes them as numbers (#948). A cast says what number one is.

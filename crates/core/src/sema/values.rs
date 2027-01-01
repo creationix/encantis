@@ -1582,10 +1582,8 @@ impl<'a> Checker<'a> {
             return Expr::error(span);
         }
         // (none is asked of a size either: a function has none)
-        if let Some(func) = self.types().func_in(ty) {
-            let itself = self.types().signature(ty).is_some();
-            let why = if itself { "a function".to_string() } else { format!("it holds a {}, and a function", self.show(func)) };
-            self.error(span.start, format!("cannot take sizeof of {}: {why} has no run-time value yet", self.show(ty)));
+        if let Some(why) = self.holds_function(ty) {
+            self.error(span.start, format!("cannot take sizeof of {}: {why}", self.show(ty)));
             return Expr::error(span);
         }
         Expr { kind: ExprKind::Size(self.types().size(ty)), ty: is(TyId::U32), span }

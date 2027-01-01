@@ -155,6 +155,9 @@ impl Edge<'_> {
         }
         // (an address says that it is none, or that something lies there)
         let (null, outside) = match *types.held(ty) {
+            // (what holds a function has no size, so nothing lies there)
+            TyKind::Pointer { to, .. } if types.func_in(to).is_some() => (Wrong::Null(at), None),
+            TyKind::Slice { of, .. } if types.func_in(of).is_some() => return,
             TyKind::Pointer { to, .. } => (Wrong::Null(at), Some(Wrong::PastEnd { address: at, bytes: types.size(to).number() })),
             TyKind::Many { .. } | TyKind::Terminated { .. } => (Wrong::Null(at), None),
             TyKind::Slice { of, .. } => {

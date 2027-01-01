@@ -3758,6 +3758,19 @@ impl<'a> Checker<'a> {
                 Ty::Lit(_) => false,
             };
         if member {
+            // (of a struct in memory too: that none holds a function is what
+            // the call says already)
+            let types = self.types();
+            let there = match value.ty {
+                Ty::Is(ty) => match *types.held(ty) {
+                    TyKind::Pointer { to, .. } => types.field_named(to, &name.text).and_then(|i| Some(types.fields(to)?[i].ty)),
+                    _ => None,
+                },
+                Ty::Lit(_) => None,
+            };
+            if let Some(call) = there.and_then(|ty| self.call_of_func_value(&is(ty), None, args, span)) {
+                return call;
+            }
             let field = self.field(value, name, Span::new(span.start, name.span.end));
             if let Some(call) = self.call_of_func_value(&field.ty, None, args, span) {
                 return call;

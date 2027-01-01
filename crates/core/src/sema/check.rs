@@ -4375,6 +4375,7 @@ impl<'a> Checker<'a> {
         if self.types().open(elem) {
             self.unsupported(of.span, "a type that names itself, read where it is declared");
         }
+        self.placeless(elem, of.span.start);
         let of_len = self.length_side(&of).or_else(|| len.clone().map(|len| self.side_of_len(len)));
         let shown_of = of.span;
         // (a range that has a start is walked from its start to its end,

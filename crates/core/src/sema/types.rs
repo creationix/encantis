@@ -335,6 +335,8 @@ struct Facts {
     literal: bool,
     /// Whether it holds an enum by value, at any depth
     enums: bool,
+    /// Whether it is a function or holds one by value, at any depth
+    funcs: bool,
     /// The brand it is, as it is declared: its own for a brand, and for a
     /// name what it names
     brand: Option<TyId>,
@@ -631,6 +633,7 @@ impl Types {
             held: 1,
             literal: false,
             enums: false,
+            funcs: false,
             brand: None,
             unbranded: id,
             untyped: false,
@@ -716,7 +719,7 @@ impl Types {
                 Facts { plain, align: 4, ..behind }
             }
             TyKind::Func { params, results } => {
-                let mut facts = scalar(1, 4);
+                let mut facts = Facts { funcs: true, ..scalar(1, 4) };
                 for part in params.iter().chain(results) {
                     let of = &self.facts[part.ty.0 as usize];
                     facts.parts = facts.parts.saturating_add(of.held);
@@ -764,6 +767,7 @@ impl Types {
                     held: of.held.saturating_mul(n.max(1)).saturating_add(1),
                     literal: of.literal,
                     enums: of.enums,
+                    funcs: of.funcs,
                     brand: None,
                     unbranded: id,
                     untyped: of.untyped,
@@ -801,6 +805,7 @@ impl Types {
                     facts.made |= of.is_some_and(|of| of.made);
                     facts.unsure |= of.is_some_and(|of| of.unsure);
                     facts.address |= of.is_some_and(|of| of.address);
+                    facts.funcs |= of.is_some_and(|of| of.funcs);
                     facts.open |= of.is_some_and(|of| of.open);
                     plain.push(Variant { name: variant.name.clone(), payload: of.map(|of| of.plain) });
                 }
@@ -826,6 +831,7 @@ impl Types {
                     facts.held = facts.held.saturating_add(of.held);
                     facts.literal |= of.literal;
                     facts.enums |= of.enums;
+                    facts.funcs |= of.funcs;
                     facts.untyped &= of.untyped;
                     facts.unlaid |= of.unlaid;
                     facts.knotted |= of.knotted;
@@ -1361,6 +1367,9 @@ impl Types {
     /// The first function type that a value of the type holds, itself or in
     /// a part of it.
     pub fn func_in(&self, ty: TyId) -> Option<TyId> {
+        if !self.facts[ty.0 as usize].funcs {
+            return None;
+        }
         let mut todo = vec![ty];
         let mut met = std::collections::HashSet::new();
         while let Some(ty) = todo.pop() {

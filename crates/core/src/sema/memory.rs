@@ -249,8 +249,28 @@ impl<'a> Checker<'a> {
 
     // ----------------------------------------------------------------- places
 
+    /// Why a type that is a function, or holds one, has no size: a function
+    /// has no run-time value, so no memory holds one (reference 3.4).
+    pub(super) fn holds_function(&self, ty: TyId) -> Option<String> {
+        let func = self.types().func_in(ty)?;
+        let itself = self.types().signature(ty).is_some();
+        let what = if itself { "a function".to_string() } else { format!("it holds a {}, and a function", self.show(func)) };
+        Some(format!("{what} has no run-time value yet"))
+    }
+
+    /// Whether a type has no place in memory, which is said here: what would
+    /// lie there, and where its parts do, is nothing the program could know.
+    pub(super) fn placeless(&mut self, ty: TyId, at: u32) -> bool {
+        let Some(why) = self.holds_function(ty) else { return false };
+        self.error(at, format!("{} has no place in memory: {why}", self.show(ty)));
+        true
+    }
+
     /// The place a pointer points to.
     pub fn place_at(&mut self, address: Expr, ty: TyId, span: Span) -> Expr {
+        if self.placeless(ty, span.start) {
+            return Expr::error(span);
+        }
         let when = self.now();
         self.narrowed(Expr { kind: ExprKind::At { address: Box::new(address), offset: 0, element: 0, when }, ty: is(ty), span })
     }
@@ -2612,6 +2632,9 @@ impl<'a> Checker<'a> {
     /// Whether what a literal lays out has a size: it is a sequence in
     /// memory, of one element where it is no array.
     fn laid_sized(&mut self, ty: TyId, at: u32) -> bool {
+        if self.placeless(ty, at) {
+            return false;
+        }
         let (len, elem) = match *self.types().kind(ty) {
             TyKind::Array { ref len, elem } => (len.clone(), elem),
             _ => (Count::from(1u32), ty),
@@ -4362,7 +4385,7 @@ impl<'a> Checker<'a> {
             }
         };
         // (a refused bound has its error)
-        if matches!(start, Some(None)) || matches!(end, Some(None)) {
+        if matches!(start, Some(None)) || matches!(end, Some(None)) || self.placeless(elem, span.start) {
             return Expr::error(span);
         }
         let (start, end) = (start.flatten(), end.flatten());
@@ -4635,6 +4658,9 @@ impl<'a> Checker<'a> {
                 let len = self.length_side(&value);
                 let asked = self.is_tested(index);
                 let Some(index) = self.index_value(ty, index) else { return Ok(Indexed::Element(Expr::error(span))) };
+                if self.placeless(of, span.start) {
+                    return Ok(Indexed::Element(Expr::error(span)));
+                }
                 if self.types().open(of) {
                     self.unsupported(span, "a type that names itself, read where it is declared");
                     return Ok(Indexed::Element(Expr::error(span)));
@@ -4668,6 +4694,9 @@ impl<'a> Checker<'a> {
         }
         if self.types().open(elem) {
             self.unsupported(span, "a type that names itself, read where it is declared");
+            return Ok(Indexed::Element(Expr::error(span)));
+        }
+        if self.placeless(elem, span.start) {
             return Ok(Indexed::Element(Expr::error(span)));
         }
         let size = self.types().laid(elem) as u32;
@@ -5405,6 +5434,13 @@ impl<'a> Checker<'a> {
             if integer {
                 let b = self.defaulted(b, Taken::Nothing);
                 if b.is_error() {
+                    return Expr::error(span);
+                }
+                // It moves by elements, so an element has a size
+                if self.types().func_in(to).is_some() {
+                    let to = self.show(to);
+                    let no = format!("'{text}' cannot be applied to {left} and {right}");
+                    self.error(span.start, format!("{no}: a many-pointer to {to}, which has no size, can't be moved"));
                     return Expr::error(span);
                 }
                 let size = self.types().laid(to) as u32;
