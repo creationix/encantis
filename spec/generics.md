@@ -7442,9 +7442,14 @@ An element that converts to the other's type behind an address of one length doe
 
 ```ents known-bug=#1030
 func beside(comptime n: u32, q: *[n]u8, r: *[3]u8#9) -> u32 { let x = [q, r]  return x[1].len }
+
+test "of one length" { assert beside(&[1, 2, 3], &[4, 5, 6]) == 3 }
+```
+
+```ents
 func known(q: *[3]u8, r: *[3]u8#9) -> u32 { let x = [q, r]  return x[1].len }
 
-test "of one length" { assert beside(&[1, 2, 3], &[4, 5, 6]) == 3 && known(&[1, 2, 3], &[4, 5, 6]) == 3 }
+test "written by hand" { assert known(&[1, 2, 3], &[4, 5, 6]) == 3 }
 ```
 
 ```ents
