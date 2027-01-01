@@ -172,7 +172,7 @@ impl FuncLower<'_> {
         match source {
             Some(source) => {
                 let to = self.read_after(to, &later, uid);
-                self.copy(source, to, tests, (bulk.tests, bulk.value.ty(), uid), out);
+                self.copy(source, to, tests, (bulk.tests, &bulk.value, uid), out);
             }
             None => self.fill(&bulk.value, to, tests, (bulk.tests, uid), out),
         }
@@ -261,21 +261,22 @@ impl FuncLower<'_> {
         Instr::op1(Op::I32Eqz, over)
     }
 
-    fn copy(&mut self, source: Source, to: Written, mut tests: Asked, (tested, ty, uid): (Tests, TyId, u32), out: &mut Vec<Instr>) {
+    fn copy(&mut self, source: Source, to: Written, mut tests: Asked, (tested, value, uid): (Tests, &Expr, u32), out: &mut Vec<Instr>) {
+        let ty = value.ty();
         let copy = |from: Instr| Instr::Bulk(BulkOp::Copy, vec![to.at(), from, to.bytes()]);
         // What is copied, read where it is used or held, and then the tests
         match source {
             // An array is as many elements as its type says
             Source::Lies(address, offset) => {
-                let TyKind::Array { len, .. } = *self.program.types.kind(ty) else { return };
+                let TyKind::Array { len, .. } = self.program.types.kind(ty) else { return };
                 self.as_many(tested.lengths, (to.count(), Instr::I32Const(len.number() as i32)), uid, &mut tests);
                 to.set(out);
                 let address = if tests.is_empty() { address } else { self.waits(address, out) };
                 tests.trap(out);
-                self.copy_bytes(ty, (to.at(), 0), (address, offset), out);
+                self.copy_bytes(ty, (to.at(), 0), (address, offset, Some(value)), out);
             }
             Source::Registers(values) => {
-                let TyKind::Array { len, .. } = *self.program.types.kind(ty) else { return };
+                let TyKind::Array { len, .. } = self.program.types.kind(ty) else { return };
                 self.as_many(tested.lengths, (to.count(), Instr::I32Const(len.number() as i32)), uid, &mut tests);
                 to.set(out);
                 let values = if tests.is_empty() {

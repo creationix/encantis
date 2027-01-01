@@ -27,7 +27,7 @@ pub struct Tally {
     /// Other bytes that `differs.txt` lists, with why
     pub listed: usize,
     /// Cases the oracle has no answer for: no row, or one that says the
-    /// TypeScript compiler threw
+    /// TypeScript compiler threw, where that is no known bug of it
     pub unanswered: usize,
     /// Modules only this compiler builds: the TypeScript one has no errors
     /// for them and writes none
@@ -52,9 +52,10 @@ fn hex(bytes: &[u8]) -> String {
 
 /// The cases whose module is other bytes than the TypeScript compiler's and
 /// is meant to be, or is until a milestone: `differs.txt`, a case's key and
-/// why on each line.
-pub fn read_listed() -> HashMap<String, String> {
-    let path = crate::spec::repo_root().join("crates/tools/differs.txt");
+/// why on each line. `differs-maps.txt` lists those whose source map is
+/// another, in the same way.
+pub fn read_listed(file: &str) -> HashMap<String, String> {
+    let path = crate::spec::repo_root().join("crates/tools").join(file);
     let text = std::fs::read_to_string(path).unwrap_or_default();
     text.lines()
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
@@ -65,7 +66,7 @@ pub fn read_listed() -> HashMap<String, String> {
 
 pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
     let mut tally = Tally::default();
-    let listed = read_listed();
+    let listed = read_listed("differs.txt");
     for case in cases {
         if Rule::named(case.rule()) != Some(Rule::Module) {
             continue;
@@ -74,11 +75,17 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
         // or is of another tree than this one
         let answer = oracle.get(&case.id()).filter(|row| row.get("threw").is_none());
         let Some((theirs, parse)) = answer.and_then(|row| Some((row, row.get("parse")?))) else {
-            tally.unanswered += 1;
             let why = match oracle.get(&case.id()).and_then(|row| row.get("threw")) {
+                // (a known bug of it may be that it throws: a signature
+                // that needs itself overflows its stack)
+                Some(_) if case.block.known_bug.is_some() => {
+                    tally.known_bugs += 1;
+                    continue;
+                }
                 Some(threw) => format!("the TypeScript compiler threw: {threw}"),
                 None => "the oracle has no row for it".to_string(),
             };
+            tally.unanswered += 1;
             tally.lines.push(format!("{} is not answered: {why}", case.id()));
             continue;
         };

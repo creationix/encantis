@@ -114,7 +114,7 @@ fn answer(request: &Value) -> Value {
         found.iter().map(|path| Value::from(uri_of(path))).collect()
     } else {
         let bytes = params["uri"].as_str().and_then(path_of).and_then(|path| std::fs::read(path).ok());
-        bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).into()
+        bytes.map(|bytes| crate::program::text_of(&bytes)).into()
     };
     json!({ "jsonrpc": "2.0", "id": request["id"], "result": result })
 }

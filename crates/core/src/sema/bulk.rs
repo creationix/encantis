@@ -43,7 +43,7 @@ pub struct Ranged {
     pub start: Side,
     pub end: Side,
     /// How many elements it has, where both bounds are constants
-    pub known: Option<u64>,
+    pub known: Option<Count>,
 }
 
 /// What a value is to the range it is assigned to.
@@ -90,14 +90,14 @@ impl<'a> Checker<'a> {
         if !mutable {
             self.error(span.start, CONST_RANGE);
         }
-        if self.too_many(ranged.known, cell, span) {
+        if self.too_many(ranged.known.as_ref(), cell, span) {
             return;
         }
         let count = self.count_of(&ranged);
         // (asked where the range is computed: the value may write what the
         // bounds were read from)
         let width = self.types().size(cell);
-        let few = self.is_few(&ranged, count.as_ref(), width);
+        let few = self.is_few(&ranged, count.as_ref(), &width);
         // (elements may be stored before the last of the value is computed)
         self.setting_starts(at, Vec::new(), true);
 
@@ -150,7 +150,7 @@ impl<'a> Checker<'a> {
                 (value_of, false)
             }
             Role::Array(n) => {
-                let want = self.program.types.array(n, cell);
+                let want = self.program.types.array(&n, cell);
                 let value_of = self.given_to(value, value_of, want, "");
                 let Some(lengths) = self.lengths_tested(&ranged, count.as_ref(), Some(n), None, span) else { return };
                 if value_of.is_error() {
@@ -180,10 +180,10 @@ impl<'a> Checker<'a> {
                 let known = match &from {
                     Some(from) => {
                         let at = self.ast.expr(written).span;
-                        if self.too_many(from.known, cell, at) {
+                        if self.too_many(from.known.as_ref(), cell, at) {
                             return;
                         }
-                        from.known.map(Count::from)
+                        from.known.clone()
                     }
                     None => match *self.types().kind(value_of.ty()) {
                         TyKind::Slice { .. } => None,
@@ -239,26 +239,21 @@ impl<'a> Checker<'a> {
         let written = self.source.get(local.at as usize + local.name.len()..).unwrap_or_default();
         let written = written.trim_start().strip_prefix(':').unwrap_or_default().trim_start();
         let of = ["*", "[]", "[*]"].iter().find_map(|address| written.strip_prefix(address))?;
-        (local.ty == TyId::ERROR).then(|| of.trim_start().starts_with("mut"))
+        (local.ty.is_error()).then(|| of.trim_start().starts_with("mut"))
     }
 
     /// The count of a range as a sum: its end less its start. None where
     /// that is a sum of too many values.
     fn count_of(&mut self, range: &Ranged) -> Option<Side> {
         let sum = range.end.sum.add(&range.start.sum, u32::MAX)?;
-        Some(match sum.as_number() {
-            Some(n) => Side::of_number(u64::from(n)),
-            None => Side { number: None, id: Some(self.sum_id(&sum)), sum, typed: None },
-        })
+        Some(self.sum_side(sum))
     }
 
     /// A range of a constant length is no more bytes than 32 bits count.
-    fn too_many(&mut self, known: Option<u64>, cell: TyId, at: Span) -> bool {
+    fn too_many(&mut self, known: Option<&Count>, cell: TyId, at: Span) -> bool {
         let Some(n) = known else { return false };
-        // (as many of elements whose size is not known may be few enough)
-        let Some(each) = self.types().size(cell).known() else { return false };
-        let bytes = u128::from(n) * u128::from(each);
-        if bytes <= u128::from(MOST_BYTES) {
+        let bytes = n.times(self.types().size(cell));
+        if bytes.at_most(MOST_BYTES).may() {
             return false;
         }
         let shown = self.show(cell);
@@ -271,7 +266,7 @@ impl<'a> Checker<'a> {
     /// a slice of elements as wide has, or their number is known to be at
     /// most that many, or the end of the range is, which its start is not
     /// past.
-    fn is_few(&mut self, range: &Ranged, count: Option<&Side>, width: Count) -> bool {
+    fn is_few(&mut self, range: &Ranged, count: Option<&Side>, width: &Count) -> bool {
         let Some(width) = width.known().filter(|&width| width > 1) else { return true };
         let limit = Side::of_number(MOST_BYTES / width);
         if let Some(count) = count {
@@ -294,7 +289,7 @@ impl<'a> Checker<'a> {
         of_source: Option<Side>,
         at: Span,
     ) -> Option<bool> {
-        if let (Some(n), Some(m)) = (to.known, known) {
+        if let (Some(n), Some(m)) = (&to.known, &known) {
             if m.is(n).no() {
                 self.error(at.start, format!("cannot copy {m} elements into a range of {n}"));
                 return None;
@@ -336,11 +331,11 @@ impl<'a> Checker<'a> {
         // elements to copy until it is known to be there)
         match *types.kind(types.there(ty)) {
             TyKind::Int { .. } | TyKind::F32 | TyKind::F64 | TyKind::Bool => Role::Scalar,
-            TyKind::Array { len, .. } => {
+            TyKind::Array { ref len, .. } => {
                 if self.is_element(ty, cell) {
                     Role::Fill
                 } else {
-                    Role::Array(len)
+                    Role::Array(len.clone())
                 }
             }
             TyKind::Slice { of: elem, .. } | TyKind::Many { to: elem, .. } | TyKind::Terminated { elem } => {
@@ -377,7 +372,7 @@ impl<'a> Checker<'a> {
     pub(super) fn is_element(&self, have: TyId, cell: TyId) -> bool {
         let types = self.types();
         match (types.written(have), types.kind(cell)) {
-            (TyKind::Array { len: a, elem: from }, TyKind::Array { len: b, elem: to }) => a.is(*b).may() && self.is_element(*from, *to),
+            (TyKind::Array { len: a, elem: from }, TyKind::Array { len: b, elem: to }) => a.is(b).may() && self.is_element(*from, *to),
             (TyKind::Lit(set), _) if types.is_number(cell) => {
                 let probe = Expr { kind: ExprKind::Error, ty: Ty::Lit(set.clone()), span: Span::new(0, 0) };
                 self.literal_problem(&probe, set, cell, super::expr::Taken::Nothing).is_none()
@@ -402,8 +397,8 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Tuple(_) | ast::ExprKind::None => return (Role::Fill, self.check_to(value, cell, "fill value: "), None),
             ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. } if !self.types().is_array(cell) => {
                 if let Some(n) = self.elements_written(value) {
-                    let want = self.program.types.array(n, cell);
-                    return (Role::Array(n.into()), self.check_to(value, want, ""), Some(n.into()));
+                    let want = self.program.types.array(&n, cell);
+                    return (Role::Array(n.clone()), self.check_to(value, want, ""), Some(n));
                 }
             }
             _ => {}
@@ -417,7 +412,7 @@ impl<'a> Checker<'a> {
             Ty::Lit(_) => None,
         };
         if let (Role::Copy(_), Some(len), true) = (&role, len, self.open_literals(&value).is_some()) {
-            let elements = self.program.types.array(len, cell);
+            let elements = self.program.types.array(&len, cell);
             let want = self.program.types.pointer(false, elements);
             let value = self.coerce(value, want, "");
             let laid = value.is_error().then_some(len);
@@ -428,11 +423,11 @@ impl<'a> Checker<'a> {
 
     /// How many elements an array literal is written with: none where a
     /// string among them may be several.
-    fn elements_written(&mut self, e: ExprId) -> Option<u32> {
+    fn elements_written(&mut self, e: ExprId) -> Option<Count> {
         let ast = self.ast;
         match &ast.expr(self.ungrouped(e)).kind {
             ast::ExprKind::Array(elements) => {
-                (!elements.iter().any(|&element| self.string_bytes(element).is_some())).then_some(elements.len() as u32)
+                (!elements.iter().any(|&element| self.string_bytes(element).is_some())).then_some(Count::from(elements.len() as u32))
             }
             ast::ExprKind::Repeat { value, count } if self.string_bytes(*value).is_none() => self.repeat_count(*count),
             _ => None,

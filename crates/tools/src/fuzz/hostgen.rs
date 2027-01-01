@@ -24,7 +24,6 @@
 use encantis_core::host::named;
 use encantis_core::load::Sources;
 use encantis_core::sema::consts::limbs_of;
-use encantis_core::sema::count::Count;
 use encantis_core::sema::hir::Imported;
 use encantis_core::sema::types::{TyId, TyKind, Types};
 use encantis_core::syntax::ast::{Ast, Decl, DeclKind, ParamKind, PatternKind};
@@ -270,7 +269,7 @@ impl Host<'_, '_> {
     fn limbs(&mut self, ty: TyId) -> Vec<(u64, ValType)> {
         let n = self.types.limbs(ty).unwrap_or(1);
         let edge = self.check_host && self.at_edge();
-        let Some(bound) = self.types.bound(ty).and_then(Count::whole) else {
+        let Some(bound) = self.types.bound(ty).and_then(|bound| bound.whole()) else {
             return (0..n).map(|_| (*self.rng.pick(&[0, 1, 7, 1 << 63, u64::MAX]), ValType::I64)).collect();
         };
         let mut limbs = limbs_of(&bound.less(1u64.into()).into(), n);

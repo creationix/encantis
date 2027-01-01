@@ -365,6 +365,7 @@ dependencies = [
  "miniz_oxide",
  "serde_json",
  "wasmparser",
+ "wasmprinter",
  "wasmtime",
  "wat",
 ]
@@ -393,6 +394,8 @@ dependencies = [
  "encantis-cli",
  "encantis-core",
  "encantis-lsp",
+ "libc",
+ "num-bigint",
  "serde_json",
  "wasmprinter",
  "wasmtime",

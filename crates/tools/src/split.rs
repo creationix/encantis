@@ -28,7 +28,7 @@ use encantis_core::wasm::emit::emit;
 use encantis_core::{compile_sources, Compiled, Options};
 
 use crate::fuzz::rng::Rng;
-use crate::same::{same, Same};
+use crate::same::{same, unquoted, Same};
 
 /// A program in both forms.
 pub struct Split {
@@ -602,12 +602,25 @@ impl Split {
             return Err(format!("the library has other errors\n  alone:   {of_lib:?}\n  in both: {in_both:?}"));
         }
         // And one that is refused for what the other file asks of it is told of
-        // there.
+        // there, where it asks for it: of the first that is wrong in that.
         let is_main = |at: u32| sources.file_at(at) == 0;
-        let asked = |d: &&Diagnostic| !is_main(d.span.start) && d.required_from.iter().any(|&at| is_main(at));
-        let told = |d: &Diagnostic| is_main(d.span.start) && TOLD.iter().any(|told| d.message.contains(told));
-        if let Some(wrong) = double.errors().find(asked).filter(|_| !double.errors().any(told)) {
-            return Err(format!("the one that imports is not told of what it asks for: {}", wrong.message));
+        let asked_at = |d: &Diagnostic, at: u32| !is_main(d.span.start) && d.required_from.contains(&at);
+        let place = |at: u32| {
+            let (line, col) = sources.line_col(at);
+            format!("({}:{line}:{col})", sources.shown(sources.file_at(at)))
+        };
+        let told = |at: u32| {
+            let mut told = double.errors().filter(|d| d.span.start == at && TOLD.iter().any(|told| d.message.contains(told)));
+            told.any(|told| {
+                let mut asked = double.errors().filter(|d| asked_at(d, at));
+                asked.any(|d| told.message.contains(&place(d.span.start)))
+            })
+        };
+        for wrong in double.errors().filter(|d| !is_main(d.span.start)) {
+            let mut from = wrong.required_from.iter().filter(|&&at| is_main(at)).peekable();
+            if from.peek().is_some() && !from.any(|&at| told(at)) {
+                return Err(format!("the one that imports is not told of what it asks for: {}", wrong.message));
+            }
         }
         let (Some(with), Some(with_two)) = (&single.module, &double.module) else {
             return if alone.is_empty() { Err("no module, and no error".to_string()) } else { Ok(Held::Errors) };
@@ -732,9 +745,14 @@ fn said<'d>(diagnostics: impl Iterator<Item = &'d Diagnostic>) -> Vec<String> {
 }
 
 /// A form with the numbers in the compiler's own names (`$__for_ptr_169`,
-/// some of them places in the source) counted in the order they come in.
+/// some of them places in the source) counted in the order they come in. (A
+/// name in quotes is the program's.)
 pub(crate) fn without_offsets(form: &str) -> String {
-    let mut numbers: HashMap<&str, usize> = HashMap::new();
+    let mut numbers = HashMap::new();
+    unquoted(form, |names| numbers_counted(names, &mut numbers))
+}
+
+fn numbers_counted(form: &str, numbers: &mut HashMap<String, usize>) -> String {
     let mut pieces = form.split("$__");
     let mut out = pieces.next().unwrap_or("").to_string();
     for piece in pieces {
@@ -744,7 +762,7 @@ pub(crate) fn without_offsets(form: &str) -> String {
             out.push('_');
             if !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()) {
                 let next = numbers.len();
-                out.push_str(&numbers.entry(part).or_insert(next).to_string());
+                out.push_str(&numbers.entry(part.to_string()).or_insert(next).to_string());
             } else {
                 out.push_str(part);
             }

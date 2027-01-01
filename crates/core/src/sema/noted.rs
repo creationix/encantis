@@ -8,8 +8,12 @@
 //! that names a def, its own module's or another's, counts the def's value.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use num_bigint::BigInt;
 
 use super::check::{Checker, Stored};
+use super::count::Count;
 use super::hir::DataId;
 use super::size::Seen;
 use super::types::TyId;
@@ -27,13 +31,18 @@ pub(super) struct Noted {
     /// The values of assignments that are written to memory as bytes
     pub stores: HashMap<ExprId, Stored>,
     /// How many times each `[v; count]` repeats, by its count
-    pub repeat_times: HashMap<ExprId, u32>,
+    pub repeat_times: HashMap<ExprId, Count>,
     /// The types of the constants of the literals a function lays out in
     /// memory, which are bytes of its data and no part of its typed tree
     pub laid_types: HashMap<Span, TyId>,
     /// The ranged type an array literal gave an element that is a number
     /// with no type, by where the number is
     pub met_first: HashMap<Span, TyId>,
+    /// The numbers that the literals given for a type parameter may be,
+    /// where they alone decide it, by where each of them is. (The numbers
+    /// are kept once for all the literals of one parameter: a table of
+    /// many numbers is as many literals.)
+    pub given_alone: HashMap<Span, Rc<[BigInt]>>,
     /// The type of its own that a member of a set had, or a part of one,
     /// before it was given the one that the set agreed on, by where it is
     pub own_types: HashMap<Span, TyId>,

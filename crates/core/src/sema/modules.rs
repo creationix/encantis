@@ -17,7 +17,7 @@ use super::hir::{Func, FuncId, GlobalId, Import};
 use super::imports::{as_wat, known_as, text, Imported, What};
 use super::memory::DataState;
 use super::types::{Brand, Class, Home, TyId, TyKind};
-use crate::diag::Diagnostic;
+use crate::diag::{named_in, Diagnostic};
 use crate::load::{name_of, path_from};
 use crate::syntax::ast::{self, ImportKind, ParamKind};
 
@@ -104,6 +104,8 @@ impl<'a> Module<'a> {
 pub(super) struct Wrong {
     pub at: u32,
     pub message: String,
+    /// Where in the message a hint begins (`Diagnostic::hint`)
+    pub hint: Option<usize>,
     /// The application of a generic type whose body it is in, where the
     /// message does not name it
     pub within: Option<String>,
@@ -111,13 +113,20 @@ pub(super) struct Wrong {
 
 impl Wrong {
     pub fn of(said: &Diagnostic) -> Self {
-        Wrong { at: said.span.start, message: said.message.clone(), within: None }
+        Wrong { at: said.span.start, message: said.message.clone(), hint: said.hint, within: None }
+    }
+
+    /// What is said at a place.
+    pub fn here(at: u32, message: String) -> Self {
+        Wrong { at, message, hint: None, within: None }
     }
 
     /// With the application that it is in, as the error says it.
     pub fn named(self) -> Self {
-        let within = self.within.map_or(String::new(), |shown| format!(", in {shown}"));
-        Wrong { message: self.message + &within, within: None, ..self }
+        match &self.within {
+            Some(shown) => Wrong { message: named_in(&self.message, self.hint, shown), hint: None, within: None, ..self },
+            None => self,
+        }
     }
 }
 
@@ -418,7 +427,8 @@ impl<'a> Checker<'a> {
         }
         self.given(name).map(|given| match given {
             Given::Type(_) => Symbol::Given,
-            Given::Func(id) => Symbol::Func(id),
+            Given::Func(id) => Symbol::Func(*id),
+            Given::Number(..) => Symbol::Number,
         })
     }
 

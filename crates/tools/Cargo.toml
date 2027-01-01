@@ -25,3 +25,7 @@ wasmtime = { version = "52", default-features = false, features = ["cranelift", 
 [dev-dependencies]
 # (what the tests hold wide integers to)
 num-bigint = "0.5"
+
+# (the time a thread of the cost nets has had on the processor)
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"

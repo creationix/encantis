@@ -484,7 +484,7 @@ impl Claims<'_> {
             ExprKind::Const(Const::Int(n)) => n.clone(),
             ExprKind::Const(Const::Bool(b)) => u8::from(*b).into(),
             ExprKind::Const(Const::Float(_)) => return true,
-            ExprKind::Size(n) => (*n).into(),
+            ExprKind::Size(n) => n.number().into(),
             _ => return false,
         };
         range(self.types, ty).is_none_or(|(least, most)| least <= number && number <= most)
@@ -609,7 +609,7 @@ impl Claims<'_> {
             }
             // (it is come to only where a tag is no variant's, which is
             // said where the tag is read)
-            Stmt::NoVariant | Stmt::Unreachable => {}
+            Stmt::NoVariant | Stmt::Unreachable | Stmt::At(_) => {}
         }
     }
 

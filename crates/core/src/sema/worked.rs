@@ -123,7 +123,9 @@ fn int(number: &Const) -> BigInt {
     match number {
         Const::Int(n) => n.clone(),
         Const::Bool(b) => BigInt::from(*b as u8),
-        Const::Float(_) => BigInt::zero(),
+        // (what is worked out is worked out for the numbers of a function
+        // that is compiled)
+        Const::Float(_) | Const::Open(_) => BigInt::zero(),
     }
 }
 

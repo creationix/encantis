@@ -14,7 +14,7 @@ path = "src/main.rs"
 # The optimizer of `wasm -O` and `--release`: binaryen, built from its source
 # (crates/binaryen) and linked in. Without it those flags say that it is
 # not there.
-binaryen = ["dep:encantis-binaryen"]
+binaryen = ["dep:encantis-binaryen", "dep:wasmprinter"]
 
 [dependencies]
 encantis-core = { path = "../core" }
@@ -25,6 +25,8 @@ lexopt = "0.3"
 miniz_oxide = "0.8"
 serde_json = { version = "1", features = ["preserve_order"] }
 wasmparser = "0.264"
+# (an optimized module's source map gives binaryen the module as text)
+wasmprinter = { version = "0.264", optional = true }
 wasmtime = { version = "52", default-features = false, features = ["cranelift", "runtime", "std"] }
 
 [dev-dependencies]

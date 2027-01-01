@@ -17,6 +17,7 @@ pub mod hostgen;
 pub mod memgen;
 mod moved;
 pub mod mutate;
+pub mod numbergen;
 pub mod oncegen;
 pub mod pathgen;
 pub mod proofgen;
@@ -26,7 +27,7 @@ pub mod serve;
 pub mod setgen;
 pub mod widegen;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -826,6 +827,41 @@ fn first_as_there(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)]) ->
     (ours.1, ours.2) == (theirs.1, theirs.2) && (ours.0 == theirs.0 || alike(&named) || alike(&cast))
 }
 
+const CAST_NO_CONSTANT: &str = "a bug of the TypeScript compiler: a constant cast to a type parameter is no constant in a type (#973)";
+
+/// Whether the TypeScript compiler alone says that a number of a type is no
+/// constant, on a line that casts to a type parameter (`[300 as T]u8`), and
+/// all else is the same. A type parameter is a name that the program
+/// declares as one, `comptime T:`, and as nothing else: a cast to a type
+/// that is declared, `x as Word`, is not this bug.
+fn cast_to_a_parameter(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)], source: &str) -> bool {
+    let lines: Vec<&str> = source.lines().collect();
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let declared = |name: &str| {
+        let as_type = |kind: &str| source.split(&format!("{kind} {name}")).skip(1).any(|after| !after.starts_with(word));
+        source.contains(&format!("comptime {name}:")) && !as_type("type") && !as_type("enum")
+    };
+    let to_parameter = |text: &str, cast: &str| {
+        let mut names = text.split(cast).skip(1).map(|after| after.split(|c| !word(c)).next().unwrap_or(""));
+        names.any(|name| name.starts_with(|c: char| c.is_ascii_uppercase()) && declared(name))
+    };
+    let cast = |(message, line, _): &(String, u32, u32)| {
+        let text = line.checked_sub(1).and_then(|line| lines.get(line as usize)).copied().unwrap_or("");
+        message.contains("must be a compile-time constant") && (to_parameter(text, " as ") || to_parameter(text, " to "))
+    };
+    let mut rest = theirs.iter();
+    let alone: Vec<&(String, u32, u32)> = theirs.iter().filter(|said| !ours.contains(said)).collect();
+    !alone.is_empty() && ours.iter().all(|said| rest.any(|theirs| theirs == said)) && alone.into_iter().all(cast)
+}
+
+/// Whether two programs of numbers are refused at the same places: which of
+/// the errors is the declaration's, and which each call's own, is a
+/// compiler's own (reference 8.7), and the numbers in one are shown so.
+fn said_elsewhere(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)]) -> bool {
+    let places = |errors: &[(String, u32, u32)]| errors.iter().map(|(_, line, col)| (*line, *col)).collect::<BTreeSet<_>>();
+    !ours.is_empty() && places(ours) == places(theirs)
+}
+
 /// Whether the errors differ only by what the TypeScript compiler goes on
 /// to say of a type that this compiler refused whole: a `type` or an
 /// `enum` whose declaration has an error here, of which the TypeScript
@@ -984,8 +1020,14 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if let Some(why) = settled(&ours.errors, &theirs.errors, source) {
             return Verdict::Skip(why);
         }
+        if cast_to_a_parameter(&ours.errors, &theirs.errors, source) {
+            return Verdict::Skip(CAST_NO_CONSTANT);
+        }
         if source.starts_with(genericgen::MARK) && first_as_there(&ours.errors, &theirs.errors) {
             return Verdict::Skip("generics: refused by both, with the same first error");
+        }
+        if source.starts_with(numbergen::MARK) && said_elsewhere(&ours.errors, &theirs.errors) {
+            return Verdict::Skip("on purpose: what no number makes right is said at the declaration, and what one may at the call");
         }
         let detail = format!("rust:\n{}ts:\n{}", listed(&ours.errors), listed(&theirs.errors));
         // The first error that is another one, or at another place
@@ -1287,6 +1329,8 @@ pub struct Mix {
     pub wide: u32,
     /// Of generics (`genericgen`)
     pub generics: u32,
+    /// Of generics that are given numbers (`numbergen`)
+    pub numbers: u32,
     /// Of memory (`memgen`)
     pub memory: u32,
     /// And of all of them, those whose functions the host calls (`hostgen`)
@@ -1297,7 +1341,20 @@ pub struct Mix {
 
 impl Default for Mix {
     fn default() -> Mix {
-        Mix { mutants: 25, proofs: 0, paths: 0, once: 0, sets: 0, cells: 0, wide: 5, generics: 25, memory: 30, host: 20, split: 10 }
+        Mix {
+            mutants: 25,
+            proofs: 0,
+            paths: 0,
+            once: 0,
+            sets: 0,
+            cells: 0,
+            wide: 5,
+            generics: 25,
+            numbers: 0,
+            memory: 30,
+            host: 20,
+            split: 10,
+        }
     }
 }
 
@@ -1342,6 +1399,8 @@ pub fn program(seed: u64, index: u64, mix: Mix, cases: &[String]) -> (String, St
         (widegen::program(&mut rng), ", of wide integers")
     } else if rng.chance(mix.generics) {
         (genericgen::program(&mut rng), ", of generics")
+    } else if mix.numbers > 0 && rng.chance(mix.numbers) {
+        (numbergen::program(&mut rng), ", of numbers")
     } else if rng.chance(mix.memory) {
         (memgen::program(&mut rng), ", of memory")
     } else {
@@ -1486,6 +1545,28 @@ mod tests {
         let errors: Vec<(String, u32, u32)> = errors.iter().map(|message| (message.to_string(), 3, 1)).collect();
         let tests = errors.is_empty().then(|| (vec!["test:f0_run_0".to_string()], failed.iter().map(|name| name.to_string()).collect()));
         Answer { errors, tests, ..Answer::default() }
+    }
+
+    #[test]
+    fn a_cast_to_a_type_parameter_is_the_known_bug() {
+        let source = "func Box(comptime T: type) -> type => (item: T)\nfunc Wide(comptime T: int) -> type => (b: Box([300 as T]u8))\n";
+        let said = |message: &str, line: u32| (message.to_string(), line, 48);
+        let theirs = [said("array length must be a compile-time constant, in Wide(T)", 2)];
+        assert!(cast_to_a_parameter(&[], &theirs, source));
+        // (no other error of theirs alone, none of ours alone, and no other line)
+        assert!(!cast_to_a_parameter(&[], &[said("cannot assign u32 to u8", 2)], source));
+        assert!(!cast_to_a_parameter(&[said("cannot assign u32 to u8", 1)], &theirs, source));
+        assert!(!cast_to_a_parameter(&[], &[said("array length must be a compile-time constant", 1)], source));
+        assert!(!cast_to_a_parameter(&[], &[], source));
+        // (a cast to a type that is declared is another matter, also where
+        // a parameter of another generic has the name)
+        let alias = "type Word = u32\nfunc f(x: u64) -> u32 { let v = [0:u8; x as Word]  return v.len }\n";
+        let said = [("array length must be a compile-time constant".to_string(), 2, 42)];
+        assert!(!cast_to_a_parameter(&[], &said, alias));
+        let both = format!("{alias}func g(comptime Word: int, x: Word) -> Word => x\n");
+        assert!(!cast_to_a_parameter(&[], &said, &both));
+        let parameter = "func f(comptime Word: int) -> u32 {\n  let v = [0:u8; 300 as Word]\n  return v.len\n}\n";
+        assert!(cast_to_a_parameter(&[], &said, parameter));
     }
 
     #[test]

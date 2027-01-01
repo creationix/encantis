@@ -96,6 +96,12 @@ jobs:
         shell: bash   # with pipefail
         run: |
           ./target/release/spec --syntax "$RUNNER_TEMP/oracle.jsonl" | tail -n 40 | tee -a "$GITHUB_STEP_SUMMARY"
+      # Where each instruction comes from in the source (spec --maps)
+      - name: Compare the source maps with the released command's
+        shell: bash   # with pipefail
+        run: |
+          ./target/release/spec --cases | bun crates/tools/map-oracle.ts --plain > "$RUNNER_TEMP/maps.jsonl"
+          ./target/release/spec --maps "$RUNNER_TEMP/maps.jsonl" --plain | tail -n 40 | tee -a "$GITHUB_STEP_SUMMARY"
       # Every program of the repository, and programs made from them by
       # changing their layout
       - name: Compare the formatter with the released one
@@ -200,6 +206,24 @@ jobs:
           cargo build --release -p encantis-tools --features binaryen
           ./target/release/spec --cases | bun crates/tools/oracle.ts --release > "$RUNNER_TEMP/oracle-release.jsonl"
           ./target/release/spec --release "$RUNNER_TEMP/oracle-release.jsonl" | tail -n 40 | tee -a "$GITHUB_STEP_SUMMARY"
+      # Where each instruction of an optimized module comes from, which
+      # binaryen keeps; in four parts side by side
+      - name: Compare the source maps of the optimized modules, and run them
+        if: runner.os == 'Linux'
+        run: |
+          set -o pipefail
+          cargo test --release -p encantis-tools --features binaryen --test maps
+          ./target/release/spec --cases > "$RUNNER_TEMP/cases.jsonl"
+          part() {
+            bun crates/tools/map-oracle.ts --part "$1/4" < "$RUNNER_TEMP/cases.jsonl" > "$RUNNER_TEMP/maps-$1.jsonl" &&
+              ./target/release/spec --maps "$RUNNER_TEMP/maps-$1.jsonl" --part "$1/4" > "$RUNNER_TEMP/maps-$1.txt"
+          }
+          parts=()
+          for i in 0 1 2 3; do part "$i" & parts+=($!); done
+          failed=0
+          for part in "${parts[@]}"; do wait "$part" || failed=1; done
+          tail -n 20 "$RUNNER_TEMP"/maps-*.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$failed"
 
   # The games that use Encantis, at the commits corpus/corpus.json pins, built
   # and tested with this compiler (corpus/README.md). Their sizes are in the

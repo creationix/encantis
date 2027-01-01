@@ -476,6 +476,85 @@ func f(x: u128) -> u128 => twice(x)
 'twice' needs T: int, and u128 is not int
 ```
 
+A number that a generic is given may be wide: as a value, a length, a bound, a shift count, and where a length of an argument gives it. What is known of it at the declaration is known as of a narrow one.
+
+```ents
+def order = (1:u256 << 255) - 19
+
+func clamp(comptime n: u128, x: u128) -> u128#n {
+  return 0 when x >= n
+  return x
+}
+func rest(comptime n: u256, x: u256#n) -> u256 => n - 1 - x
+func masked(comptime n: u128, x: u128) -> u128#(n + 1) => x & n
+func shifted(comptime n: u128, x: u256) -> u256 => x << n
+func sum(comptime n: u128, p: *[n]u8) -> u32 {
+  let s: u32 = 0
+  for x in p { s += x }
+  return s
+}
+func at(comptime n: u128, p: *[n]u8, x: u32) -> u8 => if x < n { p[x] } else { 99 }
+
+func Limbs(comptime n: u128) -> type => (v: [n]u64, top: u128#(n + 1))
+func Mod(comptime m: u256) -> type => brand u256#m
+func last(comptime m: u256, x: u256) -> Mod(m) => min(x, m - 1) as Mod(m)
+func top(comptime n: u128, p: *Limbs(n)) -> u128#(n + 1) => p.top
+
+test "a value and a bound" {
+  let a: u64 = clamp(0x10000000000000000, 0xFFFFFFFFFFFFFFFF)
+  assert a == 0xFFFFFFFFFFFFFFFF && clamp(0x10000000000000000, 0x10000000000000000) == 0
+  let b: u8 = masked(255, 0x1FF)
+  assert b == 255 && masked(1:u128 << 64, 0x1FFFFFFFFFFFFFFFF) == 1:u128 << 64
+  assert shifted(200, 3) >> 200 == 3
+}
+test "a length, which an argument has" {
+  assert rest(order, 7) == order - 8
+  assert sum(&[1, 2, 3]) == 6 && sum(4, &[1, 2, 3, 4]) == 10
+  assert at(&[5, 6], 1) == 6 && at(&[5, 6], 2) == 99
+}
+test "in a generic type" {
+  let n: Mod(order) = last(order, 1:u256 << 255)
+  assert n as u256 == order - 1
+  let p: *Limbs(2) = &(v: [7, 8], top: 2)
+  assert top(p) == 2 && p.v[1] == 8 && sizeof(Limbs(2)) == 32
+}
+```
+
+```ents
+func first(comptime n: u128) -> u32 {
+  let p = 64 as *[n]u8
+  return p.len
+}
+func low(comptime n: u256, x: u256) -> u256#(n + 1) => x & n
+func above(comptime n: u256, x: u256) -> u256#n => x & n
+func upto(comptime n: u128, x: u128) -> u128#n {
+  return 0 when x > n
+  return x
+}
+func next(comptime n: u128) -> u128 => n + 1
+func shifted(comptime n: u128, x: u256) -> u256 => x << n
+func past(comptime n: u128, x: u256) -> u256 => x << (n + 256)
+
+func f(x: u256) -> u32 {
+  first(0x10000000000000000)
+  next(0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF)
+  next(0x100000000000000000000000000000000)
+  shifted(256, x)
+  return low(0x100000001, x)
+}
+```
+
+```errors
+cannot assign u256#(n + 1) to u256#n
+cannot assign u128#(n + 1) to u128#n
+shift count is at least 256 for every number it can be given, which is not below the width of u256, 256 bits
+argument 1: cannot assign int(340282366920938463463374607431768211456) to u128
+cannot assign u256#4294967298 to u32
+array length 18446744073709551616 is too large: an array has at most 4294967295 elements, in first(n = 18446744073709551616)
+340282366920938463463374607431768211456 does not fit u128: a constant does not wrap, in next(n = 340282366920938463463374607431768211455)
+shift count 256 is not below the width of u256, 256 bits, in shifted(n = 256)
+```
+
 ## Ranged
 
 A bound of any size is a type's, and a cast to one is tested in a test build over every limb.
