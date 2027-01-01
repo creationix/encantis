@@ -5086,9 +5086,9 @@ Use `to` to convert a value to a number or an integer to a pointer. It does what
 | `bool` → integer | `b as u32` or `b to u32` | 0 or 1, extended if needed |
 | Pointer → integer or pointer, integer of at most 32 bits → pointer | `p as u32`, `n as *u8`, `p as *u32` | The address is a `u32`, extended for wider integers |
 | A function type's value → integer, integer of at most 32 bits → function type | `f as u32`, `f to u64`, `n as F`, `(big to u32) as F` | The value is an `i32`, as an address is, extended for wider integers |
-| Integer wider than 32 bits → pointer | `big to *u8` | `i32.wrap_i64` after dropping any higher limbs |
+| Integer wider than 32 bits → pointer | `big to *u8` | `i32.wrap_i64`, of the lowest limb of a wide integer |
 | 64-bit integer → integer of at most 32 bits | `big to u32`, `big to u8` | `i32.wrap_i64`, then the narrow view if needed |
-| Wide integer → fewer limbs | `big to u64` | `drop` high limbs, then wrap if needed |
+| Wide integer → fewer limbs | `big to u64` | none: the lowest limbs, then wrap if needed. The others are left out, as the fields of a struct are that nothing takes, and not loaded from memory; after a call they are `drop`ped ([#1040](https://github.com/creationix/encantis/issues/1040): the TypeScript compiler drops them always) |
 | Integer of at most 64 bits or `bool` → float | `n to f64` | `f32.convert_i32_s`, `f64.convert_i64_u` and their other widths and signs, rounded to nearest |
 | `f64` → `f32` | `d to f32` | `f32.demote_f64`, rounded to nearest |
 | Float → integer of at most 64 bits | `f to i32`, `f to u8` | `i32.trunc_f64_s` and variants, then the narrow view if needed |
@@ -17384,7 +17384,7 @@ test "a copy moves the padding too" {
 A few operations are calls of a function that the compiler adds to the module, once, where the program uses them:
 
 - `$__mul_hi`, for `mul_hi` ([10.2](#102-integer-builtins));
-- `$__w…`, one for each operation on a wide integer (`u128` to `u512`) that the program uses: arithmetic, shifts and rotations, the comparisons `<`, `<=`, `>` and `>=`, negation, `min`, `max`, `abs`, sign extension, and the store of one into an array literal. `&`, `|`, `^`, `~`, `==` and `!=` are written in place, one `i64` instruction for each limb (`==` joins the limbs' `i64.eq`s with `i32.and`), where each operand is a variable, a field or a constant; with an operand that is a call or another computed value they are a `$__w…` call too;
+- `$__w…`, one for each operation on a wide integer (`u128` to `u512`) that the program uses: arithmetic, shifts and rotations, the comparisons `<`, `<=`, `>` and `>=`, negation, `min`, `max`, sign extension, and the store of a number that one of these gives. `&`, `|`, `^`, `~`, `==` and `!=` are written in place, one `i64` instruction for each limb (`==` joins the limbs' `i64.eq`s with `i32.and`), where each operand is a variable, a field, a place in memory, a constant, or one of these operations on such operands. So `x &= y` is, as `x = x & y` is ([#1038](https://github.com/creationix/encantis/issues/1038): the TypeScript compiler calls a function for it). With an operand that is a call or a sum, whose limbs come off the stack together, they are a `$__w…` call too;
 
 `encantis test` compiles each `test` block as a function of its own, and imports `__assert_fail` from the module `test`: there a false `assert` calls it with the source position before it traps, so the runner can say where. The position is the offset of the `assert` in its file, passed as a constant: nothing is laid out for it. There too, each read of a plain pointer in a global that has no value ([3.3](#globals-with-no-value)) is tested for 0 first, and calls it with a negative number, which says which read it is. So is a cast to a ranged type or of a number to a plain pointer, whose value goes through a function (`$__cast_below_i32`, `$__cast_not_0`) that tests it and gives it back. A program built otherwise has none of this.
 

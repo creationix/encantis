@@ -86,3 +86,19 @@ spec/memory.md 86f5e8bd534d4f0d	a decision (docs/design/rust-compiler.md): a str
 spec/host.md a9c7cf98d38440c5	a decision (docs/design/rust-compiler.md): the length of a slice of extern structs that goes out is itself the condition, with no != 0 after it
 examples/calc/calc.ents d68ffc05bd72da40	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
 lib/set.ents c9aad513575e2f66	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+spec/enums.md 5ebcacfe3f9f4b99	a decision (docs/design/rust-compiler.md): a cast of a wide integer names, loads and computes no limb that it drops (#1040)
+spec/wide.md c618eb79293ee944	a decision (docs/design/rust-compiler.md): a cast of a wide integer names, loads and computes no limb that it drops (#1040)
+spec/wide.md 7406539167e87b37	a decision (docs/design/rust-compiler.md): a cast of a wide integer names, loads and computes no limb that it drops (#1040)
+spec/wide.md babbdaf6d316422e	a decision (docs/design/rust-compiler.md): a cast of a wide integer names, loads and computes no limb that it drops (#1040)
+spec/wide.md a3c461f4eeb49a61	a decision (docs/design/rust-compiler.md): an operation on constants of a wide integer is one constant
+docs/encantis.md 7051d5c9650582d1	a decision (docs/design/rust-compiler.md): a cast of a wide integer names, loads and computes no limb that it drops (#1040)
+examples/crypto/blake2b.ents b86f2bd79df925be	a decision (docs/design/rust-compiler.md): x ^= y of a wide integer is x = x ^ y, an instruction a limb (#1038), and a cast of a wide integer names, loads and computes no limb that it drops (#1040)
+examples/crypto/ed25519/ed25519.ents 7382c49f5143550d	a decision (docs/design/rust-compiler.md): a cast of a wide integer names, loads and computes no limb that it drops (#1040)
+examples/crypto/ed25519/field.ents e9bf79e44780e17c	a decision (docs/design/rust-compiler.md): a cast of a wide integer names, loads and computes no limb that it drops (#1040)
+examples/crypto/ed25519/point.ents a5cf70d27b0f0cad	a decision (docs/design/rust-compiler.md): a cast of a wide integer names, loads and computes no limb that it drops (#1040)
+examples/crypto/gimli/gimli.ents 30bcd5d903af3f6c	a decision (docs/design/rust-compiler.md): x ^= y of a wide integer is x = x ^ y, an instruction a limb (#1038), and a cast of a wide integer names, loads and computes no limb that it drops (#1040)
+examples/crypto/pow/pow-sequential.ents 559e26886ffa6af9	a decision (docs/design/rust-compiler.md): x ^= y of a wide integer is x = x ^ y, an instruction a limb (#1038), and a cast of a wide integer names, loads and computes no limb that it drops (#1040)
+examples/crypto/pow/pow.ents a1a037c098849e8c	a decision (docs/design/rust-compiler.md): x ^= y of a wide integer is x = x ^ y, an instruction a limb (#1038), and a cast of a wide integer names, loads and computes no limb that it drops (#1040)
+examples/types/complements.ents 733dbaabce25f1e1	a decision (docs/design/rust-compiler.md): an operation on constants of a wide integer is one constant
+examples/types/wide-casts.ents baee1ddae2443d4f	a decision (docs/design/rust-compiler.md): a cast of a wide integer names, loads and computes no limb that it drops (#1040)
+examples/wide-int/u128ops.ents e8423e9f17042159	a decision (docs/design/rust-compiler.md): a cast of a wide integer names, loads and computes no limb that it drops (#1040)

@@ -34,6 +34,9 @@ enum Ty {
 use Ty::{Applied, Array, Bool, Maybe, Named, Num, Param, Pointer, Slice, Struct};
 
 const NUMBERS: [&str; 10] = ["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "f32", "f64"];
+/// The integers of several registers, which are of no class that has
+/// arithmetic.
+const WIDE: [&str; 3] = ["u128", "u256", "u512"];
 const CLASSES: [&str; 5] = ["type", "eq", "ord", "int", "float"];
 const PARAMS: [&str; 2] = ["T", "U"];
 const FIELDS: [&str; 4] = ["a", "b", "c", "next"];
@@ -86,13 +89,16 @@ struct Gen<'r> {
     /// each takes and gives, and its text
     given: Vec<(Vec<Ty>, Ty, String)>,
     names: usize,
+    /// Whether there are integers wider than 64 bits
+    wide: bool,
     /// How many more places are passed before the one with the mistake
     slip: Option<usize>,
 }
 
 pub fn program(rng: &mut Rng) -> String {
     let slip = rng.chance(33).then(|| rng.below(40));
-    let mut g = Gen { rng, types: Vec::new(), generics: Vec::new(), funcs: Vec::new(), given: Vec::new(), names: 0, slip };
+    let wide = rng.chance(20);
+    let mut g = Gen { rng, types: Vec::new(), generics: Vec::new(), funcs: Vec::new(), given: Vec::new(), names: 0, wide, slip };
     let mut parts = Vec::new();
     for name in ["P", "Q"].into_iter().take(g.rng.below(3)) {
         let fields = (0..2 + g.rng.below(2)).map(|i| (FIELDS[i], g.number())).collect::<Vec<_>>();
@@ -164,12 +170,16 @@ fn is_float(name: &str) -> bool {
     name.starts_with('f')
 }
 
+fn is_wide(ty: &Ty) -> bool {
+    matches!(ty, Num(name) if WIDE.contains(name))
+}
+
 /// Whether a type is of a class, where the parameters around it are of
 /// `classes`.
 fn is_of(ty: &Ty, class: &str, classes: &[&str]) -> bool {
     match (ty, class) {
         (_, "type") => true,
-        (Num(name), "int") => !is_float(name),
+        (Num(name), "int") => !is_float(name) && !is_wide(ty),
         (Num(name), "float") => is_float(name),
         (Num(_), _) => true,
         (Param(i), _) => match classes[*i] {
@@ -205,6 +215,9 @@ impl Gen<'_> {
     }
 
     fn number(&mut self) -> Ty {
+        if self.wide && self.rng.chance(25) {
+            return Num(WIDE[self.rng.weighted(&[6, 3, 1])]);
+        }
         Num(NUMBERS[self.rng.weighted(&[3, 1, 1, 1, 5, 2, 2, 1, 2, 2])])
     }
 
@@ -419,7 +432,9 @@ impl Gen<'_> {
             let b = self.value(scope, &of, depth, false)?;
             return Some(format!("({a} {op} {b})"));
         }
-        let (int, float) = (is_of(ty, "int", classes), is_of(ty, "float", classes));
+        // (what is written of literals alone is a constant)
+        let wide = is_wide(ty);
+        let (int, float) = (is_of(ty, "int", classes) || wide, is_of(ty, "float", classes));
         if !(int || float || any) {
             return None;
         }
@@ -429,13 +444,16 @@ impl Gen<'_> {
         }
         if self.rng.chance(20) {
             // (a number of another type, or the size of one)
-            let from = self.number();
-            let from = self.value(scope, &from, depth, true)?;
+            let of = self.number();
+            let from = match is_wide(&of) {
+                true => self.read(scope, &of)?,
+                false => self.value(scope, &of, depth, true)?,
+            };
             return Some(format!("(({from}) to {})", self.text(ty)));
         }
-        let a = self.value(scope, ty, depth, true)?;
+        let a = if wide { self.read(scope, ty)? } else { self.value(scope, ty, depth, true)? };
         if self.rng.chance(15) {
-            let name = if float { *self.rng.pick(&["abs", "floor", "sqrt"]) } else { *self.rng.pick(&["abs", "popcnt", "clz"]) };
+            let name = if wide && !any { "abs" } else if float { *self.rng.pick(&["abs", "floor", "sqrt"]) } else { *self.rng.pick(&["abs", "popcnt", "clz"]) };
             return Some(format!("{name}({a})"));
         }
         let b = self.value(scope, ty, depth, false)?;
@@ -779,6 +797,10 @@ impl Gen<'_> {
     fn entry(&mut self, n: usize) -> String {
         let own =
             [("k", Num("u32")), ("i", Num("i32")), ("s", Num("f32")), ("d", Num("f64")), ("w", Num("u64")), ("c", Bool), ("b", Num("u8"))];
+        let mut own = own.to_vec();
+        if self.wide {
+            own.extend([("h", Num("u128")), ("g", Num("u256"))]);
+        }
         let vars = own.iter().map(|(name, ty)| Var { name: name.to_string(), ty: ty.clone(), fixed: false }).collect();
         let mut scope = Scope { vars, ..Scope::default() };
         let mut body = Vec::new();

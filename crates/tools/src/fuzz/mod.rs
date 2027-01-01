@@ -715,6 +715,19 @@ fn brand_beside_a_literal(ours: &[(String, u32, u32)], theirs: &[(String, u32, u
     only_theirs.peek().is_some() && only_theirs.all(|(message, _, _)| refused(message))
 }
 
+/// Whether a program has an integer wider than 64 bits.
+fn has_wide(source: &str) -> bool {
+    ["u128", "u256", "u512"].iter().any(|ty| source.contains(ty))
+}
+
+/// How many operations on limbs a module has: those of an `i64`, and calls,
+/// of which some are of the functions that the compiler adds for a wide
+/// integer.
+fn on_limbs(text: &str) -> usize {
+    let one = |line: &&str| line.starts_with("i64.") && !line.starts_with("i64.const ") || line.starts_with("call ") || *line == "drop";
+    text.lines().map(str::trim).filter(one).count()
+}
+
 /// How many `select`s a module has: a `min` or a `max` of integers that runs.
 fn selects(text: &str) -> usize {
     text.lines().filter(|line| line.trim() == "select").count()
@@ -827,6 +840,10 @@ fn settled(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)], source: &
         if to.is_some_and(|(from, to)| brand(from) && to.contains('#') && !to.contains(' ')) {
             return Some("a bug of the TypeScript compiler: a constant beside a constant of a brand is refused (#929)");
         }
+        // (literals alone are divided where the program is compiled)
+        if ["operator '/' on u", "operator '%' on u"].iter().any(|said| message.starts_with(said)) {
+            return Some("a bug of the TypeScript compiler: a division of literals given to a wide integer is refused (#1037)");
+        }
         let later = message.starts_with("cannot make ") && message.ends_with(" optional: only a pointer or a slice has a none");
         later.then_some("a bug of the TypeScript compiler: a type does not see what one declared after it is (#921)")
     };
@@ -836,6 +853,11 @@ fn settled(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)], source: &
             Some(bug) => why = Some(bug),
             None => rest.push(error),
         }
+    }
+    // (of such a division it is a literal that does not fit that is refused)
+    let step = |message: &str| message.starts_with("cannot assign int(") && ["u128", "u256", "u512"].iter().any(|ty| message.ends_with(ty));
+    if rest.is_empty() && why.is_some_and(|why| why.contains("#1037")) && ours.iter().all(|(message, _, _)| step(message)) {
+        return why;
     }
     if rest.len() != ours.len() {
         return None;
@@ -985,14 +1007,15 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         let other_results = ran.starts_with("the exports give other");
         // A part of a slice that nothing takes is not loaded, and none of a
         // view is computed (a decision): the other compiler loads the
-        // length and drops it (issue 952). And a slice from the host has one
+        // length and drops it (issue 952), and the limbs that a cast leaves
+        // out (issue 1040). And a slice from the host has one
         // check (issue 946). The rest of the module is compared with it as
         // it writes them
         let released = |sources| compile_sources(&sources, Options { as_released: true, ..hostgen::options(source) }).module;
         let more = sources_in(source, false).ok().and_then(released).map(|module| hex(&emit(&module)));
         if more.is_some() && more != ours.wasm && !other_results {
             if more == theirs.wasm {
-                return Verdict::Skip("on purpose: less is loaded of a slice (#952), or it has one check where it comes in (#946)");
+                return Verdict::Skip("on purpose: less is loaded of a slice (#952) or a wide integer (#1040), or a slice has one check where it comes in (#946)");
             }
             return compare(source, &Answer { wasm: more, ..ours.clone() }, theirs);
         }
@@ -1014,6 +1037,13 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         // A `min` or a `max` of constants of a brand is a constant, as of
         // numbers: the TypeScript compiler computes it where the program
         // runs (issue 904)
+        // An operation on constants of a wide integer is one constant, as of
+        // any other (a decision), and `x &= y` of one is `x = x & y`
+        // (reference 11.5), where the TypeScript compiler calls a function
+        let calls = |text: &str| text.lines().filter(|line| line.trim().starts_with("call ")).count();
+        if has_wide(source) && (on_limbs(&b) > on_limbs(&a) || calls(&b) > calls(&a)) && !other_results {
+            return Verdict::Skip("on purpose: constants of a wide integer are one constant, and x &= y is in place (#1038)");
+        }
         if least_of_a_brand(source) && selects(&b) > selects(&a) && !other_results {
             return Verdict::Skip("on purpose: min and max of constants of a brand are a constant (#904)");
         }

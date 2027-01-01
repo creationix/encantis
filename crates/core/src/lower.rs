@@ -3178,13 +3178,18 @@ impl<'a> FuncLower<'a> {
         }
         // Of an integer wider than 64 bits its lowest limb is taken, and
         // then as of any number of 64 bits
-        if let Some(n) = self.limbs(a.ty()) {
-            let mut low = self.low_limb(a, n);
-            if self.val_type(to) == Some(ValType::I32) {
-                low.push(Instr::Op(Op::I32WrapI64, Vec::new()));
-            }
-            let clean = narrow(self.program, to).is_none() || holds_range(self.program, to, a.ty());
-            return (Instr::Beside(low), clean);
+        if let Some(has) = self.limbs(a.ty()) {
+            let mut low = self.low_limbs(a, has, 1);
+            let wrap = self.val_type(to) == Some(ValType::I32);
+            let low = match low.len() {
+                1 if wrap => Instr::op1(Op::I32WrapI64, low.remove(0)),
+                1 => low.remove(0),
+                _ => {
+                    low.extend(wrap.then(|| Instr::Op(Op::I32WrapI64, Vec::new())));
+                    Instr::Beside(low)
+                }
+            };
+            return (low, narrow(self.program, to).is_none() || holds_range(self.program, to, a.ty()));
         }
         let (value, clean) = self.expr(a);
         self.converted(how, (value, clean), a.ty(), to)

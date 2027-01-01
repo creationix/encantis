@@ -56,7 +56,7 @@ impl Types<'_> {
     fn ty(&mut self, i: usize, behind: bool, depth: usize) -> String {
         let writes = if self.rng.chance(30) { "mut " } else { "" };
         match self.rng.below(if depth > 2 { 4 } else { 14 }) {
-            0 | 1 => self.rng.pick(&["u8", "u32", "i16", "f32", "u64", "bool", "u32#9"]).to_string(),
+            0 | 1 => self.rng.pick(&["u8", "u32", "i16", "f32", "u64", "bool", "u32#9", "u128", "u256#9"]).to_string(),
             2 | 3 => match if behind { self.names.len() } else { i } {
                 0 => "i32".to_string(),
                 known => self.names[self.rng.below(known)].clone(),

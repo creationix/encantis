@@ -21,7 +21,8 @@
 //! an array, in the branches of an `if` and in a comparison, with slices
 //! compared too. In half of them enums lie in memory as well
 //! (`memgen/enums.rs`), and in a third tables and brands of addresses
-//! (`memgen/tables.rs`). One in twenty-five is a module of types that name
+//! (`memgen/tables.rs`), and in a fifth integers wider than 64 bits stand
+//! wherever one does. One in twenty-five is a module of types that name
 //! each other instead (`memgen/types.rs`).
 //!
 //! What a function computes goes into one `u64`, so that every program is
@@ -39,7 +40,7 @@ mod tables;
 mod types;
 
 /// The integer types: name, bits, signed.
-const INTS: [(&str, u32, bool); 8] = [
+const INTS: [(&str, u32, bool); 11] = [
     ("u8", 8, false),
     ("i8", 8, true),
     ("u16", 16, false),
@@ -48,7 +49,14 @@ const INTS: [(&str, u32, bool); 8] = [
     ("i32", 32, true),
     ("u64", 64, false),
     ("i64", 64, true),
+    // (of several registers: in one program of five)
+    ("u128", 128, false),
+    ("u256", 256, false),
+    ("u512", 512, false),
 ];
+
+/// How many of them are of 64 bits at most.
+const NARROW: usize = 8;
 
 const U32: usize = 4;
 
@@ -90,6 +98,8 @@ struct Gen<'r> {
     worked: Vec<String>,
     /// The mistake still to be made
     fault: Option<usize>,
+    /// Whether there are integers wider than 64 bits
+    wider: bool,
 }
 
 /// A function's parameters: a pointer that reads, one that writes, a slice.
@@ -111,6 +121,7 @@ pub fn program(rng: &mut Rng) -> String {
         return types::program(rng);
     }
     let fault = if rng.chance(33) { Some(rng.below(FAULTS)) } else { None };
+    let wider = rng.chance(20);
     let mut gen = Gen {
         rng,
         out: String::new(),
@@ -127,6 +138,7 @@ pub fn program(rng: &mut Rng) -> String {
         ended: None,
         worked: Vec::new(),
         fault,
+        wider,
     };
     gen.module();
     gen.out
@@ -137,12 +149,21 @@ impl Gen<'_> {
         INTS[elem].0
     }
 
+    /// An integer type.
+    fn elem(&mut self) -> usize {
+        match self.wider && self.rng.chance(35) {
+            true => NARROW + self.rng.weighted(&[6, 3, 1]),
+            false => self.rng.below(NARROW),
+        }
+    }
+
     /// A value of an integer type as a `u64`.
     fn wide(&self, value: &str, elem: usize) -> String {
-        if self.ty(elem) == "u64" {
-            value.to_string()
-        } else {
-            format!("{value} as u64")
+        match INTS[elem] {
+            ("u64", ..) => value.to_string(),
+            // (its low limb with its highest one)
+            (ty, bits @ 128.., _) => format!("(({value}) * (1:{ty} << {} | 1) >> {0}) to u64", bits - 64),
+            _ => format!("{value} as u64"),
         }
     }
 
@@ -199,7 +220,7 @@ impl Gen<'_> {
         }
         // Arrays that are read, and arrays that are written
         for i in 0..self.rng.range(1, 3) {
-            let (elem, len) = (self.rng.below(INTS.len()), self.rng.range(1, 9) as u32);
+            let (elem, len) = (self.elem(), self.rng.range(1, 9) as u32);
             let name = format!("d{i}");
             if elem == 0 && self.rng.chance(30) {
                 let text: String = (0..len).map(|_| (b'a' + self.rng.below(26) as u8) as char).collect();
@@ -211,7 +232,7 @@ impl Gen<'_> {
             self.arrays.push(Array { name, elem, len, writable: false });
         }
         for i in 0..self.rng.range(1, 2) {
-            let (elem, len) = (self.rng.below(INTS.len()), self.rng.range(1, 9) as u32);
+            let (elem, len) = (self.elem(), self.rng.range(1, 9) as u32);
             let name = format!("m{i}");
             if self.rng.chance(50) {
                 self.out.push_str(&format!("data {name} = mut [0:{}; {len}]\n", self.ty(elem)));
@@ -223,7 +244,7 @@ impl Gen<'_> {
         }
         if self.rng.chance(60) {
             let (a, b, c, len) =
-                (self.rng.below(INTS.len()), self.rng.below(INTS.len()), self.rng.below(INTS.len()), self.rng.range(1, 5) as u32);
+                (self.elem(), self.elem(), self.elem(), self.rng.range(1, 5) as u32);
             let laid = self.laid();
             self.out.push_str(&format!("type S = {laid}(a: {}, b: {}, c: [{len}]{})\n", self.ty(a), self.ty(b), self.ty(c)));
             let (x, y) = (self.number(a), self.number(b));
@@ -232,13 +253,13 @@ impl Gen<'_> {
             self.cell = Some((a, b, c, len));
         }
         if self.rng.chance(50) {
-            let (elem, len) = (self.rng.below(INTS.len()), self.rng.range(1, 6) as u32);
+            let (elem, len) = (self.elem(), self.rng.range(1, 6) as u32);
             let numbers: Vec<String> = (0..len).map(|_| self.number(elem).to_string()).collect();
             self.out.push_str(&format!("data sl: []{} = [{}]\n", self.ty(elem), numbers.join(", ")));
             self.slice = Some((elem, len));
         }
         if self.rng.chance(50) {
-            let (elem, rows) = (self.rng.below(INTS.len()), self.rng.range(1, 4) as u32);
+            let (elem, rows) = (self.elem(), self.rng.range(1, 4) as u32);
             let mut row = || {
                 let len = self.rng.range(1, 6) as u32;
                 format!("[{}]", self.numbers(elem, len))
@@ -272,7 +293,7 @@ impl Gen<'_> {
             self.declare_tables();
         }
         if self.rng.chance(40) {
-            let (a, b, len) = (self.rng.below(INTS.len()), self.rng.below(INTS.len()), self.rng.range(1, 5) as u32);
+            let (a, b, len) = (self.elem(), self.elem(), self.rng.range(1, 5) as u32);
             let laid = self.laid();
             self.out.push_str(&format!("type E = {laid}(a: {}, b: {})\ntype G = (a: {0}, b: {1})\n", self.ty(a), self.ty(b)));
             let parts: Vec<String> = (0..len).map(|_| format!("E({}, {})", self.number(a), self.number(b))).collect();
@@ -282,15 +303,16 @@ impl Gen<'_> {
             if self.rng.chance(50) {
                 let count = self.rng.range(1, 3) as u32;
                 let bytes = count * (INTS[a].1 + INTS[b].1) / 8;
-                assert!(bytes <= LONGEST, "a string of {bytes} bytes");
-                let text: String = (0..bytes).map(|_| (b'a' + self.rng.below(26) as u8) as char).collect();
-                self.out.push_str(&format!("data ts: *[{count}]G = \"{text}\"\n"));
-                self.texts = Some(count);
+                if bytes <= LONGEST {
+                    let text: String = (0..bytes).map(|_| (b'a' + self.rng.below(26) as u8) as char).collect();
+                    self.out.push_str(&format!("data ts: *[{count}]G = \"{text}\"\n"));
+                    self.texts = Some(count);
+                }
             }
             self.pairs = Some((a, b, len));
         }
         if self.rng.chance(40) {
-            let (elem, len) = (self.rng.below(INTS.len()), self.rng.range(0, 5));
+            let (elem, len) = (self.elem(), self.rng.range(0, 5));
             let numbers: Vec<String> = (0..len).map(|_| self.rng.range(1, 99).to_string()).collect();
             self.out.push_str(&format!("data ze: *[!]{} = [{}]\n", self.ty(elem), numbers.join(", ")));
             self.ended = Some(elem);
@@ -422,7 +444,7 @@ impl Gen<'_> {
             _ => (String::new(), format!("hs[x & {}]", Self::mask(rows))),
         };
         // (or a view of it)
-        let to = if self.rng.chance(35) { self.rng.below(INTS.len()) } else { elem };
+        let to = if self.rng.chance(35) { self.elem() } else { elem };
         let (seen, number) = if to == elem { (place, self.number(elem)) } else { (format!("{place}.{}", self.ty(to)), self.number(to)) };
         let (read, narrow) = (self.wide(&format!("{seen}[x]"), to), self.narrow(to));
         let what = match self.rng.below(9) {
@@ -819,7 +841,7 @@ impl Gen<'_> {
     fn viewed(&mut self, params: &Params, n: usize) -> String {
         let (p, q) = (params.read, params.write);
         let op = *self.rng.pick(&["+=", "^=", "-="]);
-        let to = self.rng.below(INTS.len());
+        let to = self.elem();
         let ty = self.ty(to);
         // (as many as there are in all of an array, and at least none)
         let (pn, qn) = (Self::count_as(p.1, p.0, to), Self::count_as(q.1, q.0, to));
@@ -828,7 +850,7 @@ impl Gen<'_> {
         let (pv, qv, sv) = (view("p", call), view("q", false), view("s", call));
         let value = self.filled(to, q);
         let struct_of = {
-            let (a, b) = (self.rng.below(INTS.len()), self.rng.below(INTS.len()));
+            let (a, b) = (self.elem(), self.elem());
             let (first, second) = (self.ty(a), self.ty(b));
             let read = format!("({}) ^ ({})", self.wide("v.a", a), self.wide("v.b", b));
             (format!("(a: {first}, b: {second})"), read)
@@ -856,7 +878,7 @@ impl Gen<'_> {
             12 => format!("let vs{n} = {sv}\n  acc {op} vs{n}.len as u64\n  for v in vs{n} {{ acc {op} {} }}", self.wide("v", to)),
             // (a view of a view, and of a range)
             13 => {
-                let other = INTS[self.rng.below(INTS.len())].0;
+                let other = INTS[self.elem()].0;
                 let from = self.index(p.1);
                 format!("acc {op} ({sv}.{other}.len + p[{from}..].{ty}.{other}.len) as u64")
             }
@@ -949,7 +971,7 @@ impl Gen<'_> {
         let q = params.write;
         // What is written: the array, what a many-pointer to it reaches,
         // the array of a struct that lies in memory, or a view of them
-        let to = self.rng.below(INTS.len());
+        let to = self.elem();
         let (before, target, elem, len, many) = match (self.cell, self.rng.below(6)) {
             (Some((_, _, c, len)), 0) => (String::new(), "st.c".to_string(), c, len, false),
             (_, 1 | 2) => (format!("let mq{n} = q.ptr\n  "), format!("mq{n}"), q.0, q.1, true),

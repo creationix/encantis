@@ -722,7 +722,7 @@ impl<'a> Checker<'a> {
         }
         match ty {
             Ty::Is(ty) if matches!(op, BinOp::Div | BinOp::Rem) && self.types().limbs(*ty).is_some() => {
-                Some(format!("operator '{text}' on {} is not supported yet", self.show(*ty)))
+                Some(self.no_operator(op, *ty))
             }
             _ => None,
         }
@@ -949,7 +949,22 @@ impl<'a> Checker<'a> {
                 return true;
             }
         }
-        self.fold(value)
+        let fits = self.fold(value);
+        // (what is left of a division runs, and there is none of these)
+        match value.kind {
+            ExprKind::Binary(op @ (BinOp::Div | BinOp::Rem), ..) if fits && self.types().limbs(ty).is_some() => {
+                let problem = self.no_operator(op, ty);
+                self.error(value.span.start, format!("{prefix}{problem}"));
+                false
+            }
+            _ => fits,
+        }
+    }
+
+    /// What is said of an operator that there is not yet on an integer
+    /// wider than 64 bits.
+    fn no_operator(&self, op: BinOp, ty: TyId) -> String {
+        format!("operator '{}' on {} is not supported yet", op.text(), self.show(ty))
     }
 
     /// A literal's own type where nothing concrete decides: `i32` for

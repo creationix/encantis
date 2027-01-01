@@ -7,7 +7,7 @@
 //! variant and whole, copied, taken apart in place, looped over, tested at
 //! an index nothing proves, and given to and by functions.
 
-use super::{Gen, INTS};
+use super::Gen;
 
 /// What a field of a variant holds. The numbers are places in `INTS`.
 #[derive(Clone)]
@@ -78,7 +78,7 @@ impl Gen<'_> {
                 };
                 self.out.push_str(&format!("data {name}{k}{ty} = {mark}[{}]\n", values.join(", ")));
             }
-            let (a, b) = (self.rng.below(INTS.len()), self.rng.below(INTS.len()));
+            let (a, b) = (self.elem(), self.elem());
             self.out.push_str(&format!("type T{k} = (a: {}, e: E{k}, b: {})\n", self.ty(a), self.ty(b)));
             let (x, y, value) = (self.number(a), self.number(b), self.enum_value(k, Written::Constant, 1));
             self.out.push_str(&format!("data et{k}: *mut T{k} = mut ({x}, {value}, {y})\n"));
@@ -104,12 +104,12 @@ impl Gen<'_> {
     }
 
     fn new_part(&mut self, k: usize, own: bool) -> Part {
-        let int = self.rng.below(INTS.len());
+        let int = self.elem();
         match self.rng.below(17) {
             0 | 1 => Part::Float(self.rng.chance(50)),
             2 => Part::Bool,
             3 => Part::Array(int, self.rng.range(1, 3) as u32),
-            4 => Part::Struct(int, self.rng.below(INTS.len())),
+            4 => Part::Struct(int, self.elem()),
             5 | 6 if k > 0 => Part::Enum(self.rng.below(k)),
             7 => Part::Pointer(self.array_type(false), false),
             8 => Part::Pointer(self.array_type(true), true),

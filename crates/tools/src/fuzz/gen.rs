@@ -1,5 +1,5 @@
 //! Writes a program of numbers, functions and control flow from a stream of
-//! random numbers: what the Rust compiler does today (reference 1.5, 2.2,
+//! random numbers: what the Rust compiler does today (reference 1.5, 2.1, 2.2,
 //! 2.10, 3.1, 3.3 to 3.5, 4, 5, 10.1, 10.2, 12), and in three programs of
 //! five the values held in registers too (2.4 to 2.6, 2.12): structs, tuples
 //! and fixed arrays, as types, literals, variables, parameters, results,
@@ -31,13 +31,16 @@ pub enum T {
     U16,
     U32,
     U64,
+    U128,
+    U256,
+    U512,
     F32,
     F64,
     Bool,
     Unit,
 }
 
-const INTS: [T; 8] = [T::I8, T::I16, T::I32, T::I64, T::U8, T::U16, T::U32, T::U64];
+const INTS: [T; 11] = [T::I8, T::I16, T::I32, T::I64, T::U8, T::U16, T::U32, T::U64, T::U128, T::U256, T::U512];
 
 impl T {
     fn name(self) -> &'static str {
@@ -50,6 +53,9 @@ impl T {
             T::U16 => "u16",
             T::U32 => "u32",
             T::U64 => "u64",
+            T::U128 => "u128",
+            T::U256 => "u256",
+            T::U512 => "u512",
             T::F32 => "f32",
             T::F64 => "f64",
             T::Bool => "bool",
@@ -68,15 +74,25 @@ impl T {
             T::I16 | T::U16 => 16,
             T::I32 | T::U32 | T::F32 => 32,
             T::I64 | T::U64 | T::F64 => 64,
+            T::U128 => 128,
+            T::U256 => 256,
+            T::U512 => 512,
             T::Bool | T::Unit => 1,
         }
     }
     fn signed(self) -> bool {
         matches!(self, T::I8 | T::I16 | T::I32 | T::I64)
     }
+    /// An integer of several registers (reference 2.1, Wide integers).
+    fn wide(self) -> bool {
+        matches!(self, T::U128 | T::U256 | T::U512)
+    }
+    /// (of a wide one those numbers that are followed here)
     fn range(self) -> (i128, i128) {
         let bits = self.bits();
-        if self.signed() {
+        if self.wide() {
+            (0, i128::MAX)
+        } else if self.signed() {
             (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
         } else {
             (0, (1i128 << bits) - 1)
@@ -421,6 +437,8 @@ pub struct Gen<'r> {
     indent: usize,
     /// Whether the program has values of several registers
     values: bool,
+    /// Whether it has integers wider than 64 bits
+    wide: bool,
     /// The types the module declares by name
     types: Vec<(String, V)>,
     /// The enums and brands it declares: none in a program without them
@@ -443,6 +461,7 @@ pub struct Gen<'r> {
 
 pub fn program(rng: &mut Rng) -> String {
     let values = rng.chance(60);
+    let wide = rng.chance(25);
     let fault = if rng.chance(33) { Some(*rng.pick(&FAULTS)) } else { None };
     let fault_in = rng.below(5) as u32;
     let mut gen = Gen {
@@ -461,6 +480,7 @@ pub fn program(rng: &mut Rng) -> String {
         ret: T::Unit,
         indent: 0,
         values,
+        wide,
         types: Vec::new(),
         kinds: Vec::new(),
         held: Vec::new(),
@@ -515,7 +535,7 @@ fn int_op(op: &str, x: i128, y: i128) -> Option<i128> {
         "&" => Some(x & y),
         "|" => Some(x | y),
         "^" => Some(x ^ y),
-        "<<" => (0..=40).contains(&y).then(|| x.checked_mul(1i128 << y)).flatten(),
+        "<<" => (0..=100).contains(&y).then(|| x.checked_mul(1i128 << y)).flatten(),
         ">>" => (0..=100).contains(&y).then(|| x >> y),
         _ => None,
     }
@@ -555,19 +575,36 @@ impl Gen<'_> {
         true
     }
 
+    /// Now and then an integer wider than 64 bits, where the program has such.
+    fn wide_type(&mut self) -> Option<T> {
+        (self.wide && self.rng.chance(35)).then(|| [T::U128, T::U256, T::U512][self.rng.weighted(&[6, 3, 1])])
+    }
+
     fn any_type(&mut self) -> T {
+        if let Some(wide) = self.wide_type() {
+            return wide;
+        }
         const TYPES: [T; 11] = [T::U32, T::I32, T::U8, T::I8, T::U16, T::I16, T::U64, T::I64, T::F64, T::F32, T::Bool];
         TYPES[self.rng.weighted(&[28, 18, 8, 5, 5, 4, 7, 7, 8, 6, 8])]
     }
 
     fn int_type(&mut self) -> T {
+        match self.wide_type() {
+            Some(wide) => wide,
+            None => self.plain_int_type(),
+        }
+    }
+
+    /// An integer of 64 bits at most: what a float is made of, and what has
+    /// its bits counted.
+    fn plain_int_type(&mut self) -> T {
         const TYPES: [T; 8] = [T::U32, T::I32, T::U8, T::I8, T::U16, T::I16, T::U64, T::I64];
         TYPES[self.rng.weighted(&[30, 20, 10, 6, 6, 5, 9, 9])]
     }
 
     /// A number of the range that is worth trying: an end, a power of two, a small one.
     fn interesting(&mut self, lo: i128, hi: i128) -> i128 {
-        const EDGES: [i128; 34] = [
+        const EDGES: [i128; 41] = [
             0,
             1,
             2,
@@ -594,6 +631,14 @@ impl Gen<'_> {
             4294967295,
             4294967296,
             9223372036854775807,
+            // (past a limb of a wide integer)
+            18446744073709551615,
+            18446744073709551616,
+            18446744073709551617,
+            1 << 65,
+            1 << 100,
+            i128::MAX - 1,
+            i128::MAX,
             -1,
             -2,
             -127,
@@ -636,7 +681,12 @@ impl Gen<'_> {
         let inside = |values: &[i128]| values.iter().all(|v| lo <= *v && *v <= hi);
         match self.rng.below(12) {
             0..=3 => {
-                let op = *self.rng.pick(&["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"]);
+                let mut op = *self.rng.pick(&["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"]);
+                // (the TypeScript compiler refuses it of a literal too that a
+                // wide integer is made of, #1037)
+                if hi == i128::MAX && matches!(op, "/" | "%") {
+                    op = "+";
+                }
                 let a = self.lit_int(lo, hi, d - 1);
                 let b = if op == "<<" || op == ">>" { self.lit_int(0, 12, 0) } else { self.lit_int(lo, hi, d - 1) };
                 match self.binary(op, &a, &b, (lo, hi)) {
@@ -904,6 +954,10 @@ impl Gen<'_> {
             if t == T::F32 {
                 return Ex::atom(*self.rng.pick(&["1.0e40", "16777217.0", "0.1 + 0.2", "3.5e38"]));
             }
+            if t.wide() {
+                let past = format!("0x1{}", "0".repeat(t.bits() as usize / 4));
+                return Ex::atom(if self.rng.chance(50) { "(-1)".to_string() } else { past });
+            }
             let (lo, hi) = t.range();
             let v = *self.rng.pick(&[hi + 1, lo - 1, hi + 2, hi * 2 + 1, lo - 300]);
             return Ex::of(format!("{v}"), if v < 0 { P_PREFIX } else { P_ATOM });
@@ -1003,6 +1057,11 @@ impl Gen<'_> {
                 let value = self.lit_float(t == T::F32, 0);
                 Ex { s: format!("{}:{}", value.s, t.name()), prec: P_CAST, lit: None, k: None, konst: true }
             }
+            _ if t.wide() && self.rng.chance(20) => {
+                // (one with something in each limb)
+                let digits: String = (0..t.bits() / 4).map(|i| char::from(b"f0137c8e"[(self.rng.below(5) + i as usize / 9) % 8])).collect();
+                Ex { s: format!("0x{digits}:{}", t.name()), prec: P_CAST, lit: None, k: None, konst: true }
+            }
             _ => {
                 let (lo, hi) = t.range();
                 let value = self.lit_int(lo, hi, 0);
@@ -1035,8 +1094,12 @@ impl Gen<'_> {
         match pick {
             0 => self.leaf(t),
             1 | 2 => {
-                let op = if pick == 1 { *self.rng.pick(&["+", "+", "-", "*", "*", "/", "%"]) } else { *self.rng.pick(&["&", "|", "^"]) };
+                let mut op = if pick == 1 { *self.rng.pick(&["+", "+", "-", "*", "*", "/", "%"]) } else { *self.rng.pick(&["&", "|", "^"]) };
                 let x = self.exact(t, d - 1);
+                // (there is no division of them yet: only by mistake)
+                if t.wide() && matches!(op, "/" | "%") && !self.fault(Fault::ZeroDivisor) {
+                    op = "-";
+                }
                 let mut y = self.fits(t, d - 1);
                 if matches!(op, "/" | "%") {
                     if self.fault(Fault::ZeroDivisor) {
@@ -1048,6 +1111,12 @@ impl Gen<'_> {
                         y = Ex::of(format!("{} | 1", y.at(P_BOR)), P_BOR);
                     }
                 }
+                // (of two constants it is one, which the TypeScript compiler
+                // computes where the program runs: most are left out, so that
+                // most modules are compared)
+                if t.wide() && !self.cx.constant && x.is_const() && y.is_const() && self.rng.chance(90) {
+                    return x;
+                }
                 let (l, r) = if self.rng.chance(30) && !matches!(op, "/" | "%") { (y, x.clone()) } else { (x.clone(), y) };
                 self.binary(op, &l, &r, t.range()).unwrap_or(x)
             }
@@ -1056,6 +1125,9 @@ impl Gen<'_> {
                 let x = self.exact(t, d - 1);
                 let op = if self.rng.chance(50) { "-" } else { "~" };
                 let (lo, hi) = t.range();
+                if t.wide() && x.is_const() {
+                    return x;
+                }
                 let k = match (op, x.k) {
                     ("-", Some(k)) if -k < lo || -k > hi => return x,
                     ("-", Some(k)) => Some(-k),
@@ -1120,9 +1192,15 @@ impl Gen<'_> {
             return Ex::of(s, P_SHIFT);
         }
         let (lo, hi) = t.range();
+        if t.wide() && !self.cx.constant && x.is_const() && count.is_const() && self.rng.chance(90) {
+            return x;
+        }
         let k = match (x.k, count.ints()) {
             (Some(k), Some(c)) => {
-                let r = if op == "<<" { k.checked_mul(1i128 << c[0]) } else { Some(k >> c[0]) };
+                let r = match op {
+                    "<<" => k.checked_mul(if c[0] < 127 { 1i128 << c[0] } else { i128::MAX }),
+                    _ => Some(k >> c[0].min(127)),
+                };
                 match r {
                     Some(r) if lo <= r && r <= hi => Some(r),
                     _ => return x,
@@ -1142,6 +1220,8 @@ impl Gen<'_> {
             let (from, how) = match self.rng.below(5) {
                 0 => (T::F64, "as"),
                 1 if t.bits() <= 32 => (T::I64, "as"),
+                1 | 3 if t.wide() => (T::F64, "to"),
+                1 | 3 if t.is_float() && self.wide => (T::U128, "to"),
                 2 => (T::F32, "asbits"),
                 3 if t.bits() < 32 => (T::F64, "within"),
                 _ => (T::Bool, "within"),
@@ -1154,7 +1234,7 @@ impl Gen<'_> {
             let how = self.rng.below(10);
             return match how {
                 0..=4 => {
-                    let from = if self.rng.chance(10) { T::Bool } else { self.int_type() };
+                    let from = if self.rng.chance(10) { T::Bool } else { self.plain_int_type() };
                     let x = if self.rng.chance(20) && from != T::Bool { self.literal(T::I32, 1) } else { self.exact(from, d - 1) };
                     Ex { s: format!("{} to {}", x.at(P_ATOM), t.name()), prec: P_CAST, lit: None, k: None, konst: x.is_const() }
                 }
@@ -1182,21 +1262,21 @@ impl Gen<'_> {
             };
         }
         let (lo, hi) = t.range();
+        // (none for what is too large to be followed here)
         let wrap = |v: i128| {
+            if t.wide() {
+                return (v >= 0).then_some(v);
+            }
             let m = 1i128 << t.bits();
             let r = v.rem_euclid(m);
-            if t.signed() && r > hi {
-                r - m
-            } else {
-                r
-            }
+            Some(if t.signed() && r > hi { r - m } else { r })
         };
         match self.rng.below(12) {
             // `as`: between integers, but from 64 bits to fewer
             0..=4 => {
                 let from = loop {
                     let from = if self.rng.chance(8) { T::Bool } else { self.int_type() };
-                    if from == T::Bool || !(from.bits() == 64 && t.bits() < 64) {
+                    if from == T::Bool || !(from.bits() >= 64 && t.bits() < from.bits()) {
                         break from;
                     }
                 };
@@ -1204,25 +1284,26 @@ impl Gen<'_> {
                 if from != T::Bool && self.rng.chance(25) {
                     // (a literal takes its default first, and is then cut to the type)
                     let x = self.lit_int(-2147483648, 2147483647, 1);
-                    let k = x.ints().filter(|v| v.len() == 1).map(|v| wrap(v[0]));
+                    let k = x.ints().filter(|v| v.len() == 1).and_then(|v| wrap(v[0]));
                     return Ex { s: format!("{} {how} {}", x.at(P_ATOM), t.name()), prec: P_CAST, lit: None, k, konst: k.is_none() };
                 }
                 let x = self.exact(from, d - 1);
-                let k = x.k.map(wrap);
-                Ex { s: format!("{} {how} {}", x.at(P_ATOM), t.name()), prec: P_CAST, lit: None, k, konst: x.konst }
+                let k = x.k.and_then(wrap);
+                Ex { s: format!("{} {how} {}", x.at(P_ATOM), t.name()), prec: P_CAST, lit: None, k, konst: x.is_const() && k.is_none() }
             }
             // `to`: from any number
             5 | 6 => {
                 let from = self.any_type();
                 let x = self.exact(from, d - 1);
-                if from.is_float() && self.cx.def {
+                if from.is_float() && (self.cx.def || t.wide()) {
                     return self.leaf(t);
                 }
-                let k = if from.is_int() { x.k.map(wrap) } else { None };
-                Ex { s: format!("{} to {}", x.at(P_ATOM), t.name()), prec: P_CAST, lit: None, k, konst: x.konst && from.is_int() }
+                let k = if from.is_int() { x.k.and_then(wrap) } else { None };
+                let konst = x.is_const() && k.is_none() && from.is_int();
+                Ex { s: format!("{} to {}", x.at(P_ATOM), t.name()), prec: P_CAST, lit: None, k, konst }
             }
             // A float literal, cut when the program is compiled
-            7 => {
+            7 if !t.wide() => {
                 let x = self.lit_float(false, 1);
                 let Some(Lit::F(values)) = &x.lit else { return x };
                 let cut: Vec<i128> = values.iter().map(|v| v.trunc() as i128).collect();
@@ -1350,7 +1431,7 @@ impl Gen<'_> {
     fn builtin_int(&mut self, t: T, d: u32) -> Ex {
         if t == T::U8 && !self.cx.constant && self.rng.chance(50) {
             let name = *self.rng.pick(&["clz", "ctz", "popcnt"]);
-            let of = self.int_type();
+            let of = self.plain_int_type();
             let x = self.exact(of, d - 1);
             return if self.rng.chance(25) {
                 Ex::atom(format!("{}.{name}()", x.at(P_ATOM)))
@@ -1379,6 +1460,9 @@ impl Gen<'_> {
             return Ex { s, prec: P_ATOM, lit: None, k, konst: false };
         }
         let y = self.fits(t, d - 1);
+        if t.wide() && !self.cx.constant && x.is_const() && y.is_const() && self.rng.chance(90) {
+            return x;
+        }
         let k = match (x.k, y.ints()) {
             (Some(a), Some(b)) if b.len() == 1 => Some(if name == "min" { a.min(b[0]) } else { a.max(b[0]) }),
             _ => None,
@@ -1839,7 +1923,12 @@ impl Gen<'_> {
             out.push(self.line(format!("{} {op} {}", v.name, value.s)));
             return;
         }
-        let op = *self.rng.pick(&["+=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "<<<=", ">>>="]);
+        let mut op = *self.rng.pick(&["+=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "<<<=", ">>>="]);
+        // (the TypeScript compiler calls a function for the operators that
+        // are an instruction for each limb here: few, as above)
+        if v.t.wide() && (matches!(op, "&=" | "|=" | "^=") && self.rng.chance(90) || matches!(op, "/=" | "%=") && !self.fault(Fault::ZeroDivisor)) {
+            op = "-=";
+        }
         let bits = v.t.bits() as i128;
         let value = match op {
             "<<=" | ">>=" | "<<<=" | ">>>=" => {
@@ -2142,8 +2231,8 @@ impl Gen<'_> {
         for _ in 0..count {
             let t = self.any_type();
             // (a ranged integer: its bound is at most the values of its type)
-            let bound = if matches!(t, T::U32 | T::U8 | T::U16 | T::U64) && self.rng.chance(8) {
-                let most = (t.range().1 + 1).min(1 << 40);
+            let bound = if (matches!(t, T::U32 | T::U8 | T::U16 | T::U64) || t.wide()) && self.rng.chance(8) {
+                let most = t.range().1.saturating_add(1).min(1 << 40);
                 Some(if self.fault(Fault::BadBound) {
                     (most + 1 + self.rng.below(50) as i128) as u64
                 } else {

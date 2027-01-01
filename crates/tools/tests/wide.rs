@@ -485,7 +485,7 @@ fn a_chain_costs_what_its_length_is() {
         let func = module.funcs.iter().find(|func| func.name == "f").expect("f");
         (emit(&module).len(), func.locals.len(), module.funcs.len())
     };
-    let chains: [fn(usize) -> String; 8] = [
+    let chains: [fn(usize) -> String; 9] = [
         |n| format!("  return x{}", " + y".repeat(n)),
         |n| format!("  return x{}", " * y + x".repeat(n)),
         |n| format!("  return x{}", " ^ y & x".repeat(n)),
@@ -494,6 +494,7 @@ fn a_chain_costs_what_its_length_is() {
         |n| format!("{}  return x", "  p.* = x * p.*\n".repeat(n)),
         |n| format!("{}  return x", "  x += y\n  p.* ^= x\n".repeat(n)),
         |n| format!("  return x{}", " >> (y to u32) << 3".repeat(n)),
+        |n| format!("  return {}x{}", "((".repeat(n / 16), " ^ y) to u256 as u512)".repeat(n / 16)),
     ];
     for (i, chain) in chains.into_iter().enumerate() {
         let (small, twice, more) = (of(chain(200)), of(chain(400)), of(chain(800)));

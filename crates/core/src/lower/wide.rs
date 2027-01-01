@@ -203,14 +203,14 @@ impl FuncLower<'_> {
 
     /// A number converted to one of `n` limbs: from a narrower one it has
     /// the 64 bits it has as a `u64` or an `i64`, and above them zeros, or
-    /// its sign. Of a wider one the limbs above are dropped.
+    /// its sign. Of a wider one it is the lowest limbs.
     #[inline(never)]
     fn widened(&mut self, e: &Expr, n: usize) -> Vec<Instr> {
         let e = written(e);
         let from = e.ty();
         let has = self.limbs(from);
         let mut value = match has {
-            Some(_) => self.values(e),
+            Some(has) => self.low_limbs(e, has, n),
             None => {
                 let signed = matches!(self.program.types.int(from), Some((_, true)));
                 let low = self.convert(Conversion::Convert, e, if signed { TyId::I64 } else { TyId::U64 }).0;
@@ -220,17 +220,29 @@ impl FuncLower<'_> {
                 vec![low]
             }
         };
-        let has = has.unwrap_or(1);
-        value.extend((has..n).map(|_| Instr::I64Const(0)));
-        value.extend((n..has).map(|_| Instr::Drop));
+        value.extend((has.unwrap_or(1)..n).map(|_| Instr::I64Const(0)));
         value
     }
 
-    /// The lowest limb of a wide integer, the others dropped.
+    /// The lowest `n` limbs of a number that `has` so many, all of them
+    /// where it has fewer. The others are left out as a field that nothing
+    /// takes is: in registers they are not named, and of a number in memory
+    /// they are not loaded. Where they come off the stack with the rest, or
+    /// compute something that may trap, they are dropped.
     #[inline(never)]
-    pub(super) fn low_limb(&mut self, e: &Expr, n: usize) -> Vec<Instr> {
+    pub(super) fn low_limbs(&mut self, e: &Expr, has: usize, n: usize) -> Vec<Instr> {
+        let e = written(e);
+        if let (ExprKind::At { address, offset, .. }, true) = (&e.kind, n < has && !self.as_released) {
+            let accesses = self.limb_accesses(n);
+            let address = self.address(address);
+            return self.load_accesses(&accesses, true, true, address, *offset);
+        }
         let mut value = self.values(e);
-        value.extend((1..n).map(|_| Instr::Drop));
+        if !self.as_released && self.split(&value, has) && value.iter().skip(n).all(is_droppable) {
+            value.truncate(n);
+        } else {
+            value.extend((n..has).map(|_| Instr::Drop));
+        }
         value
     }
 
@@ -244,7 +256,7 @@ impl FuncLower<'_> {
         }
         let has = self.limbs(count.ty());
         let mut value = match has {
-            Some(_) => self.values(count),
+            Some(has) => self.low_limbs(count, has, n),
             // (what is below 0 has the same rest as the number of 32 or 64
             // bits that its bits are)
             None if self.val_type(count.ty()) == Some(ValType::I64) => vec![self.kept(count)],
@@ -253,9 +265,7 @@ impl FuncLower<'_> {
                 None => extended(self.kept(count), false),
             }],
         };
-        let has = has.unwrap_or(1);
-        value.extend((has..n).map(|_| Instr::I64Const(0)));
-        value.extend((n..has).map(|_| Instr::Drop));
+        value.extend((has.unwrap_or(1)..n).map(|_| Instr::I64Const(0)));
         value
     }
 

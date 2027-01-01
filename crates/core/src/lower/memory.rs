@@ -446,7 +446,7 @@ impl FuncLower<'_> {
         self.load_accesses(&accesses, self.is_slice(ty) || self.limbs(ty).is_some(), self.compound(ty), ptr, offset)
     }
 
-    fn load_accesses(&mut self, accesses: &[Access], slice: bool, compound: bool, ptr: Instr, offset: u32) -> Vec<Instr> {
+    pub(super) fn load_accesses(&mut self, accesses: &[Access], slice: bool, compound: bool, ptr: Instr, offset: u32) -> Vec<Instr> {
         if slice {
             let loads = |p: &Instr| -> Vec<Instr> { accesses.iter().map(|a| Instr::load(a.load, offset + a.offset, p.clone())).collect() };
             if is_repeatable(&ptr) {

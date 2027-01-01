@@ -141,8 +141,8 @@ impl Gen<'_> {
     }
 
     fn number(&mut self) -> &'static str {
-        const TYPES: [&str; 9] = ["i32", "i64", "u8", "u16", "u32", "u64", "i16", "f32", "f64"];
-        TYPES[self.rng.weighted(&[8, 6, 2, 2, 4, 2, 2, 1, 3])]
+        const TYPES: [&str; 10] = ["i32", "i64", "u8", "u16", "u32", "u64", "i16", "f32", "f64", "u128"];
+        TYPES[self.rng.weighted(&[8, 6, 2, 2, 4, 2, 2, 1, 3, 1])]
     }
 
     /// An address with `deep` addresses one behind another.
@@ -227,7 +227,7 @@ impl Gen<'_> {
             let runs: &[&str] = match ty {
                 "i64" | "i32" => &["a", "u", "(a + 1)", "i"],
                 "i16" => &["a", "u", "(a + 1)"],
-                "u64" | "u32" => &["u", "n", "(n ^ 5)"],
+                "u64" | "u32" | "u128" => &["u", "n", "(n ^ 5)"],
                 "u16" | "u8" => &["u"],
                 _ => &["s", "(s + 0.5)"],
             };
@@ -248,6 +248,7 @@ impl Gen<'_> {
                 "i64" => (5_000_000_000 + small as u64).to_string(),
                 "u64" => (18_446_744_073_709_551_500 + small as u64).to_string(),
                 "u32" => (4_000_000_000 + small as u64).to_string(),
+                "u128" => (u128::MAX - small as u128).to_string(),
                 "i32" => (70_000 + small).to_string(),
                 "u16" => (60_000 + small).to_string(),
                 "i16" => (300 + small).to_string(),
@@ -262,6 +263,7 @@ impl Gen<'_> {
             "i32" => &["i8", "u8", "i16", "u16"],
             "i16" => &["i8", "u8"],
             "u64" => &["u8", "u16", "u32"],
+            "u128" => &["u8", "u32", "u64"],
             "u32" => &["u8", "u16"],
             "u16" => &["u8"],
             "f64" => &["f32"],
@@ -310,8 +312,10 @@ fn instead(shape: &Shape) -> String {
 
 /// How each number that a value reaches is read.
 fn numbers(shape: &Shape, at: &str, out: &mut Vec<String>) {
+    // (one of several registers by all of them, as it is no float's yet)
+    let whole = |ty: &str, at: &str| if ty == "u128" { format!("(({at} ^ {at} >> 64) to u64)") } else { at.to_string() };
     match shape {
-        Shape::Number(_) => out.push(at.to_string()),
+        Shape::Number(ty) => out.push(whole(ty, at)),
         Shape::Pointer(of) => match **of {
             Shape::Array(..) | Shape::Fields(_) => numbers(of, at, out),
             _ => numbers(of, &format!("{at}.*"), out),
@@ -320,7 +324,7 @@ fn numbers(shape: &Shape, at: &str, out: &mut Vec<String>) {
         Shape::Slice(ty) => {
             let none = if ty.starts_with('f') { "77.0" } else { "77" };
             out.push(format!("{at}.len"));
-            (0..3).for_each(|i| out.push(format!("({at}[{i}] ?? {none})")));
+            (0..3).for_each(|i| out.push(whole(ty, &format!("({at}[{i}] ?? {none})"))));
         }
         Shape::Array(n, elem) => (0..*n).for_each(|i| numbers(elem, &format!("{at}[{i}]"), out)),
         Shape::Fields(fields) => {

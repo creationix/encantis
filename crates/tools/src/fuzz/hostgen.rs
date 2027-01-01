@@ -23,6 +23,8 @@
 
 use encantis_core::host::named;
 use encantis_core::load::Sources;
+use encantis_core::sema::consts::limbs_of;
+use encantis_core::sema::count::Count;
 use encantis_core::sema::hir::Imported;
 use encantis_core::sema::types::{TyId, TyKind, Types};
 use encantis_core::syntax::ast::{Ast, Decl, DeclKind, ParamKind, PatternKind};
@@ -239,6 +241,7 @@ impl Host<'_, '_> {
             TyKind::Many { .. } | TyKind::Terminated { .. } => 1,
             TyKind::F32 => return vec![(self.rng.pick(&[0f32, 1.5, -2.0, 100.25]).to_bits().into(), ValType::F32)],
             TyKind::F64 => return vec![(self.rng.pick(&[0f64, 1.5, -2.0, 100.25]).to_bits(), ValType::F64)],
+            _ if types.limbs(ty).is_some() => return self.limbs(ty),
             _ => return self.number(ty),
         };
         self.page += 1;
@@ -259,6 +262,43 @@ impl Host<'_, '_> {
             out.push((length, ValType::I32));
         }
         out
+    }
+
+    /// An integer wider than 64 bits. At an edge it is the most that its
+    /// type has, one above that, or has a limb that is too large above
+    /// others that are not.
+    fn limbs(&mut self, ty: TyId) -> Vec<(u64, ValType)> {
+        let n = self.types.limbs(ty).unwrap_or(1);
+        let edge = self.check_host && self.at_edge();
+        let Some(bound) = self.types.bound(ty).and_then(Count::whole) else {
+            return (0..n).map(|_| (*self.rng.pick(&[0, 1, 7, 1 << 63, u64::MAX]), ValType::I64)).collect();
+        };
+        let mut limbs = limbs_of(&bound.less(1u64.into()).into(), n);
+        match edge.then(|| self.rng.below(3)) {
+            // (any number below the bound: a limb less than the highest has)
+            None => {
+                let top = limbs.iter().rposition(|&limb| limb > 0).unwrap_or(0);
+                limbs[top] = limbs[top].saturating_sub(1).min(self.rng.below(9) as u64);
+                for limb in &mut limbs[..top] {
+                    *limb = *self.rng.pick(&[0, 1, u64::MAX]);
+                }
+                if top == 0 {
+                    return limbs.into_iter().map(|limb| (limb, ValType::I64)).collect();
+                }
+            }
+            Some(0) => {}
+            Some(1) => {
+                for limb in &mut limbs {
+                    let (more, carry) = limb.overflowing_add(1);
+                    *limb = more;
+                    if !carry {
+                        break;
+                    }
+                }
+            }
+            _ => limbs[n - 1] = limbs[n - 1].wrapping_add(1),
+        }
+        limbs.into_iter().map(|limb| (limb, ValType::I64)).collect()
     }
 
     fn number(&mut self, ty: TyId) -> Vec<(u64, ValType)> {
