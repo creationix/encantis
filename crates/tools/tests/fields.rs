@@ -1,0 +1,140 @@
+//! A literal of two fields holds what it is given, whichever of the two is
+//! written first, and each part of it runs once: of every pair of types, with
+//! parts that are constant and parts that are computed, in registers, in
+//! memory, in another literal, in an array and in an enum, and in data.
+//!
+//! The checker and lowering have cases of their own for a literal that lies in
+//! memory with an address in it, for a slice and for what is constant: a pair
+//! that one of them takes for another shows here (#1031).
+
+use encantis_tools::run::{bytes_of, run_tests};
+
+/// A type, and values of it: what is written, and what holds of `_` then. `x`
+/// is the `u8` 5 and `q` points to a 4.
+type Values = (&'static str, &'static [(&'static str, &'static str)]);
+
+const COMPUTED: &[Values] = &[
+    ("*[1]u8", &[("&[x]", "_[0] == 5"), ("&[7:u8]", "_[0] == 7"), ("q", "_[0] == 4")]),
+    (
+        "[]u8",
+        &[
+            ("&[x, 1]", "_.len == 2 && (_[0] ?? 0) == 5"),
+            ("\"ab\"", "_.len == 2 && (_[0] ?? 0) == 97"),
+            ("((len: 1, ptr: q as [*]u8): []u8)", "_.len == 1 && (_[0] ?? 0) == 4"),
+            ("((ptr: q as [*]u8, len: tick()): []u8)", "_.len == 2 && (_[0] ?? 0) == 4"),
+            ("((len: tick(), ptr: q as [*]u8): []u8)", "_.len == 2 && (_[0] ?? 0) == 4"),
+        ],
+    ),
+    (
+        "[*]u8",
+        &[
+            ("((len: tick(), ptr: table): []u8).ptr", "_[1] == 8"),
+            ("((ptr: table, len: tick()): []u8).ptr", "_[1] == 8"),
+            ("((len: 2, ptr: table): []u8).ptr", "_[1] == 8"),
+        ],
+    ),
+    ("?*[1]u8", &[("&[x]", "_ != none"), ("none", "_ == none")]),
+    ("u8", &[("3", "_ == 3"), ("x", "_ == 5")]),
+    ("u32", &[("3", "_ == 3"), ("tick()", "_ == 2")]),
+    ("u64", &[("3", "_ == 3"), ("x", "_ == 5")]),
+    ("bool", &[("true", "_"), ("x == 5", "_")]),
+];
+
+const CONSTANT: &[Values] = &[
+    ("*[1]u8", &[("&[7:u8]", "_[0] == 7")]),
+    (
+        "[]u8",
+        &[
+            ("\"ab\"", "_.len == 2 && (_[0] ?? 0) == 97"),
+            ("((len: 3, ptr: 8 as [*]u8): []u8)", "_.len == 3 && _.ptr as u32 == 8"),
+            ("((ptr: table, len: 2): []u8)", "_.len == 2 && (_[1] ?? 0) == 8"),
+            ("((len: 2, ptr: table): []u8)", "_.len == 2 && (_[1] ?? 0) == 8"),
+        ],
+    ),
+    ("?*[1]u8", &[("none", "_ == none"), ("&[7:u8]", "_ != none")]),
+    ("u8", &[("3", "_ == 3")]),
+    ("u32", &[("3", "_ == 3")]),
+    ("u64", &[("3", "_ == 3")]),
+    ("bool", &[("true", "_")]),
+];
+
+const BEFORE: &str = "memory 1\ndata table = [7:u8, 8]\nglobal n: u32 = 0\nfunc tick() -> u32 { n += 1  return 2 }\n";
+
+/// Each pair of values of the two types, by their names in both orders: what
+/// is written, and what holds of `a` and of `b`.
+fn pairs(a: &Values, b: &Values) -> Vec<(String, &'static str, &'static str)> {
+    let mut out = Vec::new();
+    for (a, holds_a) in a.1 {
+        for (b, holds_b) in b.1 {
+            out.push((format!("a: {a}, b: {b}"), *holds_a, *holds_b));
+            out.push((format!("b: {b}, a: {a}"), *holds_a, *holds_b));
+        }
+    }
+    out
+}
+
+fn computed(a: &Values, b: &Values) -> String {
+    let mut out = format!("{BEFORE}type Q = (a: {}, b: {})\nenum E {{ Z, V(a: {}, b: {}) }}\n", a.0, b.0, a.0, b.0);
+    for (i, (args, holds_a, holds_b)) in pairs(a, b).iter().enumerate() {
+        let ticks = args.matches("tick()").count();
+        let places = [
+            ("Q", format!("Q({args})"), "r"),
+            ("*Q", format!("&Q({args})"), "r"),
+            ("*(Q, u8)", format!("&(Q({args}), 9)"), "r.0"),
+            ("*[1]Q", format!("&[Q({args})]"), "r[0]"),
+            ("*(E, u8)", format!("&(V({args}), 9)"), ""),
+        ];
+        for (at, (ty, literal, place)) in places.iter().enumerate() {
+            let holds = match *place {
+                "" => {
+                    format!("(if let V(a, b) = r.0 {{ {} && {} }} else {{ false }})", holds_a.replace('_', "a"), holds_b.replace('_', "b"))
+                }
+                place => format!("{} && {}", holds_a.replace('_', &format!("{place}.a")), holds_b.replace('_', &format!("{place}.b"))),
+            };
+            out += &format!("func make{i}_{at}(x: u8, q: *[1]u8) -> {ty} => {literal}\n");
+            out += &format!("test \"{i} {at}\" {{\n  let before = n  let r = make{i}_{at}(5, &[4:u8])\n");
+            out += &format!("  assert {holds}  // {ty}\n  assert n == before + {ticks}\n}}\n");
+        }
+    }
+    out
+}
+
+fn constant(a: &Values, b: &Values) -> String {
+    let mut out = format!("{BEFORE}type Q = (a: {}, b: {})\n", a.0, b.0);
+    for (i, (args, holds_a, holds_b)) in pairs(a, b).iter().enumerate() {
+        let places = [
+            ("*Q", format!("({args})"), "."),
+            ("*(Q, u8)", format!("(Q({args}), 9)"), ".0."),
+            ("*[2]Q", format!("[Q({args}), Q({args})]"), "[1]."),
+        ];
+        for (at, (ty, literal, place)) in places.iter().enumerate() {
+            let field = |holds: &str, name: &str| holds.replace('_', &format!("d{i}_{at}{place}{name}"));
+            out += &format!("data d{i}_{at}: {ty} = {literal}\n");
+            out += &format!("test \"data {i} {at}\" {{ assert {} && {} }}\n", field(holds_a, "a"), field(holds_b, "b"));
+        }
+    }
+    out
+}
+
+#[test]
+fn a_literal_holds_what_it_is_given_in_any_order() {
+    encantis_cli::with_stack(|| {
+        let (mut ran, mut wrong) = (0, Vec::new());
+        for (values, program) in [(COMPUTED, computed as fn(&Values, &Values) -> String), (CONSTANT, constant)] {
+            for a in values {
+                for b in values {
+                    let source = program(a, b);
+                    let tests = source.matches("\ntest ").count();
+                    match bytes_of(&source, true, false).and_then(|bytes| run_tests(&bytes)) {
+                        Ok(passed) if passed == tests => ran += tests,
+                        Ok(passed) => wrong.push(format!("({}, {}): {passed} of {tests} tests ran", a.0, b.0)),
+                        Err(why) => wrong.push(format!("({}, {}): {why}", a.0, b.0)),
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} of the pairs of types:\n{}", wrong.len(), wrong.join("\n"));
+        eprintln!("{ran} literals");
+        assert!(ran > 4000, "{ran}");
+    });
+}
