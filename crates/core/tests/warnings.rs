@@ -117,9 +117,16 @@ fn a_part_that_has_its_type_is_not_widened_too_late() {
     for body in ["(a * a, 1).0", "[a * a, 1][0]", "[a * a; 2][1]", "(if c { (a * a, 1) } else { (2, a) }).0"] {
         assert_eq!(warnings(body), 1, "{body}");
     }
-    for body in
-        ["P(a * a, 0).x", "(P(a * a, 0), 1).0.x", "((a * a, 1): (u8, i32)).0", "[(a * a, 1), t][0].0", "(if c { (a * a, 1) } else { t }).0"]
-    {
+    for body in [
+        "P(a * a, 0).x",
+        "(P(a * a, 0), 1).0.x",
+        "((a * a, 1): (u8, i32)).0",
+        "[(a * a, 1), t][0].0",
+        "(if c { (a * a, 1) } else { t }).0",
+        "(if c { a * a } else { a }):u8",
+        "((if c { a * a } else { 1 }):u8)",
+        "(-(if c { a * a } else { a })):u8",
+    ] {
         assert_eq!(warnings(body), 0, "{body}");
     }
 }

@@ -30,13 +30,14 @@ impl Checker<'_> {
     /// part has that type.)
     fn producers<'e>(&self, e: &'e Expr, out: &mut Vec<&'e Expr>) {
         match &e.kind {
+            _ if self.type_written(e) => out.push(e),
             ExprKind::If { branches, otherwise, .. } => {
                 let blocks = branches.iter().map(|(_, block)| block).chain(otherwise);
                 blocks.filter_map(|block| block.value.as_ref()).for_each(|value| self.producers(value, out));
             }
             ExprKind::Held { then, .. } => self.producers(then, out),
             // (a literal that no place converts any more: `closed`)
-            ExprKind::Convert(Conversion::Widen, of) if of.ty == e.ty && !self.type_written(e) => self.producers(of, out),
+            ExprKind::Convert(Conversion::Widen, of) if of.ty == e.ty => self.producers(of, out),
             ExprKind::Part { of, index } => {
                 let mut whole = Vec::new();
                 self.producers(of, &mut whole);
@@ -114,7 +115,7 @@ impl Checker<'_> {
     /// The values of the branches of an `if`, where one is such arithmetic:
     /// it is a part of the arithmetic that the `if` is an operand of.
     fn computed_in_branches<'e>(&self, e: &'e Expr, from: TyId) -> Option<Vec<&'e Expr>> {
-        if !matches!(e.kind, ExprKind::If { .. } | ExprKind::Held { .. }) || self.type_written(e) {
+        if !matches!(e.kind, ExprKind::If { .. } | ExprKind::Held { .. }) {
             return None;
         }
         let mut made = Vec::new();
