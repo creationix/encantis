@@ -162,7 +162,7 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
         let their_warnings = theirs.get("warnings").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
         let mut warned_there = said_there(their_warnings);
         // (one in a generic is said once here, where it is declared, and there
-        // it may not be said at all, #975)
+        // it may not be said at all, #975 and #1079)
         warned.retain(|one| warned_there.contains(one) || !in_generics.contains(one));
         for all in [&mut warned, &mut warned_there] {
             all.sort_by(|(_, a, a_line, a_col), (_, b, b_line, b_col)| (a, a_line, a_col).cmp(&(b, b_line, b_col)));
