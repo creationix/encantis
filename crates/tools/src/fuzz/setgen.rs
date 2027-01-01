@@ -143,8 +143,8 @@ impl Gen<'_> {
     }
 
     fn number(&mut self) -> Shape {
-        const TYPES: [&str; 7] = ["f64", "f32", "u8", "u16", "u32", "u64", "i32"];
-        Shape::Number(TYPES[self.rng.weighted(&[10, 4, 1, 1, 2, 2, 1])])
+        const TYPES: [&str; 8] = ["f64", "f32", "u8", "u16", "u32", "u64", "i32", "u256"];
+        Shape::Number(TYPES[self.rng.weighted(&[10, 4, 1, 1, 2, 2, 1, 1])])
     }
 
     fn aggregate(&mut self, depth: usize) -> Shape {
@@ -195,6 +195,8 @@ impl Gen<'_> {
     /// Every number of a value, as an `f64`.
     fn reads(&self, shape: &Shape, at: &str, out: &mut Vec<String>) {
         match shape {
+            // (a number of several registers is no float's yet)
+            Shape::Number("u256") => out.push(format!("((({at} ^ {at} >> 192) to u64) to f64)")),
             Shape::Number(_) => out.push(format!("({at} to f64)")),
             Shape::Array(n, elem) => (0..*n).for_each(|i| self.reads(elem, &format!("{at}[{i}]"), out)),
             Shape::Fields(fields) => {
@@ -269,7 +271,7 @@ impl Gen<'_> {
             return match ty {
                 "f64" => ["k", "s", "k + 0.1", "(s + 0.1)"][self.rng.below(4)].into(),
                 "f32" => ["s", "s * 0.1"][self.rng.below(2)].into(),
-                "u32" | "u64" => "n".into(),
+                "u32" | "u64" | "u256" => "n".into(),
                 _ => format!("(n & 7) as {ty}"),
             };
         }

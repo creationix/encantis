@@ -11,6 +11,7 @@ use encantis_core::load::Sources;
 use encantis_core::sema::{self, types::Types};
 use encantis_core::wasm::{emit::emit, ExportKind, Imported, ValType};
 use encantis_core::{compile, Options};
+use num_bigint::BigUint;
 
 /// The memory that addresses are given in: one page.
 const MEMORY: u64 = 65536;
@@ -36,6 +37,8 @@ enum Is {
     UpTo(u64),
     /// The same in 64 bits
     WideUpTo(u64),
+    /// A number of several limbs, the lowest first, up to this one
+    LimbsUpTo(&'static [u64]),
     /// A signed number of so many bits
     Signed(u32),
     /// A struct, a tuple, an array
@@ -57,6 +60,7 @@ impl Is {
             Slice(_) | MaybeSlice(_) | AlignedSlice(_) => 2,
             All(parts) => parts.iter().map(Is::registers).sum(),
             Variants(slots, _) => 1 + slots,
+            LimbsUpTo(most) => most.len(),
             _ => 1,
         }
     }
@@ -76,6 +80,7 @@ impl Is {
             MaybeSlice(each) => low(0) == 0 || there(low(0), low(1) * each),
             UpTo(most) => !check_host || low(0) <= *most,
             WideUpTo(most) => !check_host || registers[0] <= *most,
+            LimbsUpTo(most) => !check_host || registers[..most.len()].iter().rev().le(most.iter().rev()),
             Signed(bits) => {
                 let value = low(0) as u32 as i32;
                 let past = 32 - bits;
@@ -112,6 +117,15 @@ impl Is {
             Slice(each) | MaybeSlice(each) => slice(*each),
             UpTo(most) => vec![vec![0, 1, *most, most + 1, most + 256, LAST]],
             WideUpTo(most) => vec![vec![0, 1, *most, most + 1, 1 << 32, (1 << 32) + most, u64::MAX]],
+            LimbsUpTo(most) => {
+                let near = |&limb: &u64| {
+                    let mut near = vec![0, 1, limb, limb.wrapping_add(1), limb.wrapping_sub(1), u64::MAX];
+                    near.sort();
+                    near.dedup();
+                    near
+                };
+                most.iter().map(near).collect()
+            }
             Signed(bits) => {
                 let half = 1i64 << (bits - 1);
                 vec![[0, 1, half - 1, half, 2 * half - 1, -1, -half, -half - 1].map(|n| n as u32 as u64).to_vec()]
@@ -159,6 +173,11 @@ fn passes(checks: &[Check], registers: &[u64]) -> bool {
         Wrong::ElementsPastEnd { address, each } => low(address) + low(address + 1) * each > MEMORY,
         Wrong::Above { register, most, wide: false } => low(register) > most,
         Wrong::Above { register, most, wide: true } => registers[register as usize] > most,
+        Wrong::AboveWide { register, limbs, most } => {
+            let limbs = registers[register as usize..][..limbs as usize].iter();
+            let value = limbs.rev().fold(BigUint::ZERO, |above, &limb| (above << 64) + limb);
+            value > BigUint::from(most)
+        }
         Wrong::NotExtended { register, bits } => {
             let value = low(register) as u32;
             let extended = if bits == 8 { value as i8 as i32 } else { value as i16 as i32 };
@@ -223,6 +242,20 @@ fn types() -> Vec<(&'static str, &'static str, Is)> {
         ("", "u64#10", WideUpTo(9)),
         ("", "u64#1", WideUpTo(0)),
         ("", "u64#(1 << 40)", WideUpTo((1 << 40) - 1)),
+        ("", "u128", All(vec![Wide, Wide])),
+        ("", "u128#10", LimbsUpTo(&[9, 0])),
+        ("", "u128#1", LimbsUpTo(&[0, 0])),
+        ("", "u128#(1 << 64)", LimbsUpTo(&[u64::MAX, 0])),
+        ("", "u128#((1 << 64) + 1)", LimbsUpTo(&[0, 1])),
+        ("", "u128#(1 << 127)", LimbsUpTo(&[u64::MAX, u64::MAX >> 1])),
+        ("", "u128#((1 << 128) - 1)", LimbsUpTo(&[u64::MAX - 1, u64::MAX])),
+        ("", "u256#(1 << 128)", LimbsUpTo(&[u64::MAX, u64::MAX, 0, 0])),
+        ("", "u256#((5 << 192) + 7)", LimbsUpTo(&[6, 0, 0, 5])),
+        ("", "u512#((3 << 320) + (1 << 64))", LimbsUpTo(&[u64::MAX, 0, 0, 0, 0, 3, 0, 0])),
+        ("type Id = brand u128#1000", "(n: u8, id: Id)", All(vec![UpTo(255), LimbsUpTo(&[999, 0])])),
+        ("enum E { A(x: u128#10), B(p: *u32, y: i8), C }", "E", {
+            Variants(2, vec![vec![LimbsUpTo(&[9, 0])], vec![One(4), Signed(8)], vec![]])
+        }),
         ("type Slot = brand u32#8", "Slot", UpTo(7)),
         ("type Flag = brand bool", "Flag", UpTo(1)),
         ("", "(a: u8, b: [2]i8, c: bool)", All(vec![UpTo(255), All(vec![Signed(8), Signed(8)]), UpTo(1)])),

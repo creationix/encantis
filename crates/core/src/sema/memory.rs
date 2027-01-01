@@ -23,6 +23,7 @@ use super::optionals::NONE_OF_OPTIONALS;
 use super::sums::Side;
 use super::types::{Class, TyId, TyKind, Types};
 use super::values::{branch_values, Need, Set};
+use super::whole::Whole;
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId, TypeKind, UnOp};
 
@@ -118,34 +119,44 @@ pub enum Indexed {
     Unproven { of: Box<Expr>, index: Box<Expr>, len: Option<Count>, of_len: Option<Side>, elem: TyId },
 }
 
-/// How much of what is told was told at some point: the turns that data took, what still waits for one,
-/// and the errors.
+/// A sequence in memory that is looked at once the types are known: where and
+/// how it is written, what it is of, whether a zero ends it, and the
+/// application in whose body it is.
+pub(super) struct Sequence {
+    at: u32,
+    written: String,
+    elem: TyId,
+    terminated: bool,
+    within: Option<usize>,
+}
+
+/// How much of what is laid out was told at some point: the turns that data
+/// took, and what still waits for one.
 struct Told {
     turns: usize,
     fresh: usize,
     unplaced: usize,
-    said: usize,
 }
 
 impl<'a> Checker<'a> {
     // ------------------------------------------------------------------ types
 
     /// `*T`, `*mut T`, `*[!]T`.
-    pub fn pointer_type(&mut self, mutable: bool, to: ast::TypeId, span: Span) -> TyId {
+    pub fn pointer_type(&mut self, mutable: bool, to: ast::TypeId, ty: ast::TypeId) -> TyId {
         if let TypeKind::Array { len: ast::ArrayLen::NullTerminated, of, .. } = &self.ast.ty(to).kind {
             let elem = self.pointee(*of);
             if elem.is_error() {
                 return TyId::ERROR;
             }
-            self.sequence_type(elem, "", span, false);
+            self.sequence_type(elem, "", ty, false);
             if mutable {
                 let shown = self.show(elem);
                 self.error(
-                    span.start,
+                    self.ast.ty(ty).span.start,
                     format!("*mut [!]{shown} is no type: a terminated array is read-only, *[!]{shown} (write a buffer, then end it with a zero)"),
                 );
             } else {
-                self.sequence_type(elem, "", span, true);
+                self.sequence_type(elem, "", ty, true);
             }
             return self.program.types.terminated(elem);
         }
@@ -154,30 +165,31 @@ impl<'a> Checker<'a> {
             return TyId::ERROR;
         }
         if let TyKind::Array { elem, .. } = *self.types().kind(to) {
-            self.sequence_type(elem, "", span, false);
+            self.sequence_type(elem, "", ty, false);
         }
         self.program.types.pointer(mutable, to)
     }
 
     /// `[!]T` that no `*` is before: a terminated array is held as its
     /// pointer, which is what is meant, so that its uses say no more.
-    pub fn terminated_type(&mut self, of: ast::TypeId, span: Span) -> TyId {
+    pub fn terminated_type(&mut self, of: ast::TypeId, ty: ast::TypeId) -> TyId {
+        let span = self.ast.ty(ty).span;
         let written = type_text(span.text(self.source));
         self.error(span.start, format!("{written} is a terminated array, held as its pointer: write *{written}"));
         let elem = self.pointee(of);
         if elem.is_error() {
             return TyId::ERROR;
         }
-        self.sequence_type(elem, "*", span, true);
+        self.sequence_type(elem, "*", ty, true);
         self.program.types.terminated(elem)
     }
 
-    pub fn many_type(&mut self, mutable: bool, to: ast::TypeId, span: Span) -> TyId {
+    pub fn many_type(&mut self, mutable: bool, to: ast::TypeId, ty: ast::TypeId) -> TyId {
         let to = self.pointee(to);
         if to.is_error() {
             return TyId::ERROR;
         }
-        self.sequence_type(to, "", span, false);
+        self.sequence_type(to, "", ty, false);
         self.program.types.many(mutable, to)
     }
 
@@ -186,15 +198,29 @@ impl<'a> Checker<'a> {
     /// integers or pointers (`terminated`). A type declared further down
     /// is looked at once the types all are. `before`: what the type
     /// lacks before it, for the message.
-    fn sequence_type(&mut self, elem: TyId, before: &str, span: Span, terminated: bool) {
+    fn sequence_type(&mut self, elem: TyId, before: &str, ty: ast::TypeId, terminated: bool) {
         if elem.is_error() {
             return;
         }
-        let written = format!("{before}{}", type_text(span.text(self.source)));
+        let (at, written, within) = (self.ast.ty(ty).span.start, format!("{before}{}", self.type_text_given(ty)), self.within());
         match &mut self.sequence_checks {
-            Some(checks) if terminated || self.program.types.open(elem) => checks.push((span.start, written, elem, terminated)),
-            _ => self.sequence_check(span.start, &written, elem, terminated),
+            Some(checks) if terminated || self.program.types.open(elem) => {
+                checks.push(Sequence { at, written, elem, terminated, within });
+            }
+            _ => self.sequence_check(at, &written, elem, terminated),
         }
+    }
+
+    pub(super) fn sequence_late(&mut self, Sequence { at, written, elem, terminated, within }: Sequence) {
+        self.said_late(within, |checker| checker.sequence_check(at, &written, elem, terminated));
+    }
+
+    /// A type as it is written, in a generic type with what each of its
+    /// parameters is given there: a number with the type it is of.
+    fn type_text_given(&self, ty: ast::TypeId) -> String {
+        let mut names = Vec::new();
+        self.names_used(ty, &mut names);
+        type_text(&self.text_given(self.ast.ty(ty).span, &names, |given| Some(self.given_written(given))))
     }
 
     /// A type as it is written, for a message: with a space after `mut`, a
@@ -230,16 +256,16 @@ impl<'a> Checker<'a> {
         }
     }
 
-    pub fn slice_type(&mut self, mutable: bool, of: ast::TypeId, span: Span) -> TyId {
+    pub fn slice_type(&mut self, mutable: bool, of: ast::TypeId, ty: ast::TypeId) -> TyId {
         if !SLICES {
-            self.unsupported(span, "a slice type");
+            self.unsupported(self.ast.ty(ty).span, "a slice type");
             return TyId::ERROR;
         }
         let of = self.pointee(of);
         if of.is_error() {
             return TyId::ERROR;
         }
-        self.sequence_type(of, "", span, false);
+        self.sequence_type(of, "", ty, false);
         self.program.types.slice(mutable, of)
     }
 
@@ -382,7 +408,11 @@ impl<'a> Checker<'a> {
         let ast = self.ast;
         match &ast.expr(self.ungrouped(e)).kind {
             ast::ExprKind::Array(elements) => elements.iter().for_each(|&element| self.elements_alone(element)),
-            ast::ExprKind::Tuple(args) => args.iter().filter_map(|arg| arg.value).for_each(|value| self.elements_alone(value)),
+            ast::ExprKind::Tuple(args) => args.iter().for_each(|arg| match (arg.value, &arg.name) {
+                (Some(value), _) => self.elements_alone(value),
+                (None, Some(name)) => drop(self.shorthand(name)),
+                (None, None) => {}
+            }),
             ast::ExprKind::Repeat { value, count } => {
                 self.elements_alone(*value);
                 self.repeat_count(*count);
@@ -974,21 +1004,21 @@ impl<'a> Checker<'a> {
     fn other_layout(&mut self, written: ExprId, cell: TyId, shown: TyId, prefix: &str) -> bool {
         let ast = self.ast;
         let e = self.ungrouped(written);
-        let said = self.diagnostics.len();
+        // (what is wrong with the type is said where the literal is read)
         let (made, name) = match &ast.expr(e).kind {
-            ast::ExprKind::Annotation { ty, .. } => (self.resolve_type(*ty), ast.ty(*ty).span.text(self.source)),
+            ast::ExprKind::Annotation { ty, .. } => {
+                (self.silently(|checker| checker.resolve_type(*ty)), ast.ty(*ty).span.text(self.source))
+            }
             ast::ExprKind::Call { callee, .. } => match &ast.expr(*callee).kind {
                 ast::ExprKind::TypeName(name) | ast::ExprKind::Ident(name)
                     if matches!(self.visible_symbol(name), Some(super::check::Symbol::Type(_))) =>
                 {
-                    (self.named_type(name), name.text.as_str())
+                    (self.silently(|checker| checker.named_type(name)), name.text.as_str())
                 }
                 _ => return false,
             },
             _ => return false,
         };
-        // (what is wrong with the type is said where the literal is read)
-        self.diagnostics.truncate(said);
         if !matches!(self.types().kind(made), TyKind::Tuple(_)) {
             return false;
         }
@@ -1521,8 +1551,8 @@ impl<'a> Checker<'a> {
     fn string_over(&mut self, bytes: &[u8], elem: TyId, span: Span) -> bool {
         let types = self.types();
         let each = types.laid(elem).max(1) as usize;
-        let ranged: Vec<(usize, u64, TyId)> =
-            types.layout(elem).into_iter().filter_map(|(at, ty)| Some((at as usize, types.bound(ty)?.known()?, ty))).collect();
+        let ranged: Vec<(usize, Whole, TyId)> =
+            types.leaves(elem).into_iter().filter_map(|(at, ty)| Some((at as usize, types.bound(ty)?.whole()?, ty))).collect();
         if ranged.is_empty() {
             return false;
         }
@@ -1691,15 +1721,15 @@ impl<'a> Checker<'a> {
         }
         // (what it is by itself as the value of a `data`, looked at with
         // nothing kept of what the look says)
-        let said = self.diagnostics.len();
-        let was = std::mem::replace(&mut self.in_data, true);
-        self.covering += 1;
-        let value = self.infer(literal);
-        self.covering -= 1;
-        self.in_data = was;
-        let value = self.defaulted(value, Taken::Nothing);
-        let value = self.unranged(value);
-        self.diagnostics.truncate(said);
+        let value = self.silently(|checker| {
+            let was = std::mem::replace(&mut checker.in_data, true);
+            checker.covering += 1;
+            let value = checker.infer(literal);
+            checker.covering -= 1;
+            checker.in_data = was;
+            let value = checker.defaulted(value, Taken::Nothing);
+            checker.unranged(value)
+        });
         let own = match value.ty {
             Ty::Is(ty) if !value.is_error() => Some(match *self.types().kind(ty) {
                 TyKind::Pointer { to, .. } => self.program.types.pointer(true, to),
@@ -1956,9 +1986,7 @@ impl<'a> Checker<'a> {
                 constant
             }
             _ => {
-                let said = self.diagnostics.len();
-                let alone = self.infer(element);
-                self.diagnostics.truncate(said);
+                let alone = self.silently(|checker| checker.infer(element));
                 alone.is_error() || (alone.refused() && matches!(alone.ty, Ty::Is(ty) if self.types().widens(ty, elem)))
             }
         }
@@ -4291,10 +4319,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// How much has been told so far of what is laid out and of what is
-    /// wrong.
+    /// How much has been told so far of what is laid out.
     fn told(&self) -> Told {
-        Told { turns: self.turns.len(), fresh: self.fresh.len(), unplaced: self.unplaced.len(), said: self.diagnostics.len() }
+        Told { turns: self.turns.len(), fresh: self.fresh.len(), unplaced: self.unplaced.len() }
     }
 
     /// Data that a type measures before its turn (`[table.len]u8` above
@@ -4304,10 +4331,17 @@ impl<'a> Checker<'a> {
     fn data_below(&mut self, id: usize, span: Span) -> Expr {
         let (decl, at) = self.data_decls[id];
         let told = self.told();
-        let was = (self.constant, self.below_seen, self.looking_below);
-        (self.constant, self.below_seen, self.looking_below) = (true, true, true);
+        let was = (self.below_seen, self.looking_below);
+        (self.below_seen, self.looking_below) = (true, true);
         self.datas[id] = DataState::Looked;
-        self.data(id, decl, at);
+        self.declared_alone(|checker| {
+            checker.silently(|checker| {
+                checker.in_module(None, |checker| {
+                    checker.constant = true;
+                    checker.data(id, decl, at);
+                });
+            });
+        });
         let value = match self.datas[id] {
             // (of a type whose own length this is: it has none to give)
             DataState::Done(ty, _) if matches!(*self.types().kind(ty), TyKind::Pointer { to, .. } if self.types().open(to)) => {
@@ -4318,11 +4352,10 @@ impl<'a> Checker<'a> {
             _ => Expr::error(span),
         };
         self.datas[id] = DataState::Pending;
-        (self.constant, self.below_seen, self.looking_below) = was;
+        (self.below_seen, self.looking_below) = was;
         self.turns.truncate(told.turns);
         self.fresh.truncate(told.fresh);
         self.unplaced.truncate(told.unplaced);
-        self.diagnostics.truncate(told.said);
         value
     }
 
@@ -4461,7 +4494,7 @@ impl<'a> Checker<'a> {
                 (Some(start), Some(end)) => start.count().zip(end.count()).filter(|(s, e)| s.at_most(e).may()).map(|(s, e)| e.less(s)),
                 _ => None,
             };
-            let zero = Side::of_number(0);
+            let zero = Side::of_number(0u32);
             let end = of_end.or(of_len).unwrap_or_else(|| zero.clone());
             self.ranged = Some(super::bulk::Ranged { proven, many, start: of_start.unwrap_or(zero), end, known });
             false
@@ -5101,6 +5134,16 @@ impl<'a> Checker<'a> {
             // (what follows is refused, where the fallback is given: a
             // part that agrees on more than the type has, or on nothing)
             Ok(_) if self.is_compound(own) && !types.same(unranged(elem), elem) => (unranged(elem), unranged(elem)),
+            // (a number of a wider type with a range that the element's
+            // type holds: two sides of an `if` would be of the wider one)
+            _ if types.is_number(elem) && types.widens(own, given) => {
+                let ty = self.with_bounds(given, [(elem, None), (own, Some(fallback))].into_iter());
+                if self.types().same(ty, elem) {
+                    (given, elem)
+                } else {
+                    (ty, ty)
+                }
+            }
             _ => (given, given),
         }
     }
@@ -5595,12 +5638,12 @@ impl<'a> Checker<'a> {
     /// checks: that a number made a plain pointer is not 0 (`below` is
     /// none), or that it is below a bound. A test build checks it where it
     /// runs, and its typed tree alone marks it; a constant is checked here.
-    pub fn promised(&self, value: Expr, below: Option<u64>, at: u32) -> Expr {
+    pub fn promised(&self, value: Expr, below: Option<Whole>, at: u32) -> Expr {
         if !self.tests || value.known().is_some() {
             return value;
         }
         let (ty, span) = (value.ty.clone(), value.span);
-        let claim = below.map_or(Claim::NotZero, Claim::Below);
+        let claim = below.map_or(Claim::NotZero, |below| Claim::Below(Box::new(below)));
         Expr { kind: ExprKind::Promised { value: Box::new(value), claim, at }, ty, span }
     }
 

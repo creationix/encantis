@@ -5,7 +5,7 @@
 //! brands and by constants, looped over, ranged, read as what they are of
 //! with `as` and made of it, given to functions and assigned.
 
-use super::{Gen, INTS};
+use super::Gen;
 
 /// The tables of a program: `Kt` indexes a slice, `Lt` an array of `len`.
 pub(super) struct Tables {
@@ -23,7 +23,7 @@ pub(super) const FAULTS: usize = 16;
 
 impl Gen<'_> {
     pub(super) fn declare_tables(&mut self) {
-        let elem = self.rng.below(INTS.len());
+        let elem = self.elem();
         let (count, len, text) = (self.rng.range(1, 6) as u32, self.rng.range(1, 6) as u32, self.rng.range(1, 6) as u32);
         let ty = self.ty(elem);
         let values = |gen: &mut Self, n: u32| {

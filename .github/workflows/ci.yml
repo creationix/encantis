@@ -196,6 +196,9 @@ jobs:
       - name: Lints, with the feature
         if: runner.os == 'Linux'
         run: cargo clippy --release --all-targets -p encantis-cli -p encantis-tools -p encantis-binaryen --features encantis-cli/binaryen,encantis-tools/binaryen -- -D warnings
+      # (the numbers of each operation on wide integers, optimized)
+      - if: runner.os == 'Linux'
+        run: cargo test --release -p encantis-tools --features binaryen --test wide
       - name: Compare the optimized modules with the released command's
         if: runner.os == 'Linux'
         run: |

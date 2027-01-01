@@ -281,6 +281,30 @@ fn bodies_and_values_are_put_in_as_deep_as_the_limit_and_no_deeper() {
     assert_eq!(refused(&over), Some((message, last(&over, "g()\ntest"))));
 }
 
+/// What is over the limit in an instance alone is said in the file of its
+/// generic, and the one that asked for it is told (reference 8.8).
+#[test]
+fn another_file_is_told_of_what_an_instance_puts_in() {
+    let lib = "export func run(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)\n\
+               export func through(comptime f: (u32) -> u32, x: u32) -> u32 => run(f, x)\n";
+    let said = |count: u32| -> Vec<String> {
+        let last = count - 1;
+        let user = format!("func f(x: u32) -> u32 => run(a{last}, x)\nfunc g(x: u32) -> u32 => through(a{last}, x)\n");
+        let main = format!("import \"./lib\" (\"run\" \"through\")\n{}", inline_functions(count, 1, &user));
+        let sources = sources_in(&format!("{main}//// lib.ents\n{lib}"), false).expect("it reads");
+        compile_sources(&sources, Options::default()).diagnostics.into_iter().map(|said| said.message).collect()
+    };
+    assert_eq!(said(MAX_PUT_IN), Vec::<String>::new());
+    let over = format!("inline 'a100' is put in 101 deep here: {ONE_INSIDE_ANOTHER}; {NO_INLINE}");
+    let run = "run(f = a100 (main.ents))";
+    let told = [
+        format!("{over}, in {run}"),
+        format!("{run} cannot be instantiated: {over} (lib.ents:1:61)"),
+        format!("through(f = a100 (main.ents)) cannot be instantiated: {over}, in {run} (lib.ents:1:61)"),
+    ];
+    assert_eq!(said(MAX_PUT_IN + 1), told);
+}
+
 /// One function takes in as many bodies and values as the limit and no
 /// more (reference 2.12), counted through what each takes in.
 #[test]

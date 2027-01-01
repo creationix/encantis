@@ -24,7 +24,6 @@
 //! value is known to be gives it (`narrowed`).
 
 use num_bigint::BigInt;
-use num_traits::{Signed, ToPrimitive};
 
 use super::amount::Ends;
 use super::check::Checker;
@@ -35,6 +34,7 @@ use super::hints::{Fact, Shown};
 use super::hir::{part_of, Expr, ExprKind, LocalId, Ty};
 use super::sums::{Asked, Compares, Side, Sum};
 use super::types::{TyId, TyKind};
+use super::whole::Whole;
 use super::writes::Part;
 use crate::span::Span;
 use crate::syntax::ast::{BinOp, ExprId};
@@ -63,7 +63,7 @@ pub fn tighter(a: Option<Count>, b: Option<Count>) -> Option<Count> {
 
 /// A bound, where it says less than the type's `width` values do. (One that
 /// is not known does for some number.)
-fn within(bound: Count, width: u128) -> Option<Count> {
+fn within(bound: Count, width: Whole) -> Option<Count> {
     bound.below(width).may().then_some(bound)
 }
 
@@ -74,7 +74,7 @@ fn within(bound: Count, width: u128) -> Option<Count> {
 /// bounded only where the value has a range, and only where the result
 /// cannot pass the type's `width` values: one that may wraps, and is any
 /// value of the type.
-fn with_constant(op: BinOp, range: Option<&Count>, k: &Count, on_right: bool, width: u128) -> Option<Count> {
+fn with_constant(op: BinOp, range: Option<&Count>, k: &Count, on_right: bool, width: Whole) -> Option<Count> {
     let current = range.cloned().unwrap_or(Count::from(width));
     // No more than the value's own range, and none where that is all
     let limit = |bound: Count| within(current.min(bound), width);
@@ -98,7 +98,7 @@ fn with_constant(op: BinOp, range: Option<&Count>, k: &Count, on_right: bool, wi
 /// ranged ones is at most the sum or the product of the most each can be,
 /// where that cannot wrap. A remainder is below a ranged divisor, and
 /// neither it nor a quotient is more than a ranged dividend.
-fn of_two(op: BinOp, a: Option<&Count>, b: Option<&Count>, width: u128) -> Option<Count> {
+fn of_two(op: BinOp, a: Option<&Count>, b: Option<&Count>, width: Whole) -> Option<Count> {
     match op {
         BinOp::Div => a.cloned(),
         // (a divisor of 0 traps, so one that is only 0 gives nothing)
@@ -114,7 +114,7 @@ fn of_two(op: BinOp, a: Option<&Count>, b: Option<&Count>, width: u128) -> Optio
 ///
 /// `in_order` says whether `b` is known to be at most `a`, for a
 /// difference: asked only where the answer decides something.
-pub fn operator_range(op: BinOp, a: &Operand, b: &Operand, width: u128, in_order: impl FnOnce() -> bool) -> Option<Count> {
+pub fn operator_range(op: BinOp, a: &Operand, b: &Operand, width: Whole, in_order: impl FnOnce() -> bool) -> Option<Count> {
     // `a - b` of a ranged `a` does not wrap where `b` is at most `a`, and
     // is then at most what `a` is, less a constant `b`
     let less = match (op, &a.range) {
@@ -139,7 +139,7 @@ pub fn operator_range(op: BinOp, a: &Operand, b: &Operand, width: u128, in_order
 }
 
 /// The range of a shift by a count: only `x >> K` has one.
-pub fn shift_range(op: BinOp, a: &Operand, count: &Operand, width: u128) -> Option<Count> {
+pub fn shift_range(op: BinOp, a: &Operand, count: &Operand, width: Whole) -> Option<Count> {
     match (op, count.constant()) {
         (BinOp::Shr, Some(k)) => with_constant(op, a.range.as_ref(), &k, true, width),
         _ => None,
@@ -639,7 +639,7 @@ impl<'a> Checker<'a> {
                 let value = flow.facts.value(register);
                 Side { number: None, sum: Sum::value(value), id: Some(value), typed: None }
             }
-            None => Side::of_number(0),
+            None => Side::of_number(0u32),
         };
         self.learn(&mut flow, &counter, count, true, shown);
         self.state = Some(flow);
@@ -879,8 +879,10 @@ impl<'a> Checker<'a> {
     fn registers_held(&mut self, value: &Expr, given: Option<TyId>, out: &mut Vec<(Value, Option<Count>)>) {
         let ty = value.ty();
         let count = self.types().count(ty) as usize;
-        // (a struct or an array of one register is its part)
-        if count == 1 && !self.is_compound(ty) {
+        // (a struct or an array of one register is its part. An integer
+        // wider than 64 bits is one number, which its first register names:
+        // nothing is said of the others)
+        if !self.is_compound(ty) && (count == 1 || self.width(ty).is_some()) {
             let most = Count::least_of(self.most_written(given.unwrap_or(ty)).into_iter().chain(self.most_widened(value, given)));
             let holds = match self.side(value) {
                 Some(Side { id: Some(id), .. }) => id,
@@ -894,7 +896,8 @@ impl<'a> Checker<'a> {
             if let (Some(most), Some(state)) = (self.most_by_width(value), &mut self.state) {
                 state.facts.read_as_wide(holds, most);
             }
-            return out.push((holds, most));
+            out.push((holds, most));
+            return out.extend((1..count).map(|_| (self.make(), None)));
         }
         // A variable or a part of one: what its registers held. An optional
         // in it is one in the copy too, of which nothing is known: a
@@ -919,7 +922,7 @@ impl<'a> Checker<'a> {
                     // (a number is also what the type it has in the literal
                     // says: a constant that had no type where it was
                     // written has one here)
-                    if let [(_, most)] = &mut out[from..] {
+                    if let Some((_, most)) = out.get_mut(from) {
                         *most = Count::least_of(most.take().into_iter().chain(self.most_written(parts[part].ty())));
                     }
                 }
@@ -1089,10 +1092,10 @@ impl<'a> Checker<'a> {
                 let elem = if len.any().no() { elem } else { self.with_most(elem, &mut joined.into_iter()) };
                 self.program.types.array(len, elem)
             }
-            _ if self.width(ty).is_some() => match most.next().flatten() {
-                Some(most) => self.at_most_in(ty, most),
-                None => ty,
-            },
+            _ if self.width(ty).is_some() => {
+                let first = most.take(count).reduce(|first, _| first);
+                first.flatten().map_or(ty, |most| self.at_most_in(ty, most))
+            }
             _ => {
                 most.take(count).for_each(drop);
                 ty
@@ -1137,9 +1140,13 @@ impl<'a> Checker<'a> {
                 }
             }
             _ => {
-                let count = self.types().count(ty) as usize;
-                let bound = if count == 1 && self.width(ty).is_some() { self.types().bound(ty) } else { None };
-                out.resize(out.len() + count.max(usize::from(bound.is_some())), bound);
+                // (that of a wide integer is said of its first register)
+                let (first, count) = (out.len(), self.types().count(ty) as usize);
+                let bound = if self.width(ty).is_some() { self.types().bound(ty) } else { None };
+                out.resize(first + count.max(usize::from(bound.is_some())), None);
+                if bound.is_some() {
+                    out[first] = bound;
+                }
             }
         }
     }
@@ -1210,7 +1217,7 @@ impl<'a> Checker<'a> {
     /// its end, and its end at most the length (reference 4.8). A start
     /// not written is 0, and an end not written is the length.
     pub(super) fn range_proven(&self, start: Option<&Side>, end: Option<&Side>, len: Option<&Side>) -> bool {
-        let zero = Side::of_number(0);
+        let zero = Side::of_number(0u32);
         let start = start.unwrap_or(&zero);
         // (a bound is a word, and no word is more than 4294967295: a length
         // that is that much holds each)
@@ -1252,9 +1259,9 @@ impl<'a> Checker<'a> {
     }
 
     /// How many values an unsigned integer type has, without its range.
-    pub(super) fn width(&self, ty: TyId) -> Option<u128> {
+    pub(super) fn width(&self, ty: TyId) -> Option<Whole> {
         match self.types().int(ty) {
-            Some((bits, false)) => Some(1u128 << bits),
+            Some((bits, false)) => Some(Whole::power(bits)),
             _ => None,
         }
     }
@@ -1356,8 +1363,8 @@ impl<'a> Checker<'a> {
         if let TyKind::Lit(set) = self.types().written(ty) {
             return match set {
                 LitSet::Ints(values) => {
-                    let most = |most: u128, v: &BigInt| if v.is_negative() { None } else { Some(most.max(v.to_u128()? + 1)) };
-                    values.iter().try_fold(0, most).map(Count::from)
+                    let most = |most: Whole, v: &BigInt| Some(most.max(Whole::of(v)?.plus(Whole::ONE)));
+                    values.iter().try_fold(Whole::ZERO, most).map(Count::from)
                 }
                 LitSet::Floats(_) => None,
             };
@@ -1406,9 +1413,9 @@ impl<'a> Checker<'a> {
 mod tests {
     use super::*;
 
-    const U32: u128 = 1 << 32;
+    const U32: u64 = 1 << 32;
 
-    fn ranged(n: u128) -> Operand {
+    fn ranged(n: u64) -> Operand {
         Operand { range: Some(n.into()), ..Operand::default() }
     }
 
@@ -1420,11 +1427,11 @@ mod tests {
         Operand::default()
     }
 
-    fn in_type(op: BinOp, a: &Operand, b: &Operand, width: u128, in_order: bool) -> Option<u128> {
-        operator_range(op, a, b, width, || in_order).map(|range| range.number().into())
+    fn in_type(op: BinOp, a: &Operand, b: &Operand, width: u64, in_order: bool) -> Option<u64> {
+        operator_range(op, a, b, width.into(), || in_order).map(|range| range.number())
     }
 
-    fn range(op: BinOp, a: &Operand, b: &Operand) -> Option<u128> {
+    fn range(op: BinOp, a: &Operand, b: &Operand) -> Option<u64> {
         in_type(op, a, b, U32, false)
     }
 
@@ -1459,8 +1466,8 @@ mod tests {
         assert_eq!(range(BinOp::Div, &plain(), &number(16)), Some(1 << 28));
         assert_eq!(range(BinOp::Div, &number(9), &plain()), Some(10));
         assert_eq!(range(BinOp::Rem, &number(9), &plain()), Some(10));
-        assert_eq!(shift_range(BinOp::Shr, &plain(), &number(28), U32), Some(16u32.into()));
-        assert_eq!(shift_range(BinOp::Shl, &ranged(4), &number(1), U32), None);
+        assert_eq!(shift_range(BinOp::Shr, &plain(), &number(28), U32.into()), Some(16u32.into()));
+        assert_eq!(shift_range(BinOp::Shl, &ranged(4), &number(1), U32.into()), None);
     }
 
     #[test]

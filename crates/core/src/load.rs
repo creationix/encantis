@@ -159,29 +159,25 @@ impl Sources {
 }
 
 /// The imports of other files among a file's declarations, in the order
-/// written, and those of its tests where they are asked for.
+/// written, and then those of its tests where they are asked for: what the
+/// program is made of is found as if it had no tests, and a file that both
+/// import is the program's, by the path that the program has to it.
 fn imports_of<'a>(ast: &'a Ast, decls: &'a [Decl], tests: bool) -> Vec<&'a ImportDecl> {
+    let is_test = |decl: &&Decl| matches!(decl.kind, DeclKind::Test(_));
+    let own = decls.iter().filter(|decl| !is_test(decl));
+    let of_tests = decls.iter().filter(|decl| tests && is_test(decl));
+    // What is left to look at, the next one last
+    let mut left: Vec<&Decl> = own.chain(of_tests).collect();
+    left.reverse();
     let mut out = Vec::new();
-    let mut take = |import: &'a ImportDecl| {
-        if is_source(&import.module.bytes) {
-            out.push(import);
-        }
-    };
-    for decl in decls {
+    while let Some(decl) = left.pop() {
         match &decl.kind {
-            DeclKind::Import(import) => take(import),
+            DeclKind::Import(import) if is_source(&import.module.bytes) => out.push(import),
             // (a group holds its tests as items of its own)
-            DeclKind::Test(test) if tests => {
-                let mut items: Vec<_> = test.items.iter().rev().collect();
-                while let Some(item) = items.pop() {
-                    let StmtKind::Item(decl) = &ast.stmt(*item).kind else { continue };
-                    match &decl.kind {
-                        DeclKind::Import(import) => take(import),
-                        DeclKind::Test(test) => items.extend(test.items.iter().rev()),
-                        _ => {}
-                    }
-                }
-            }
+            DeclKind::Test(test) => left.extend(test.items.iter().rev().filter_map(|item| match &ast.stmt(*item).kind {
+                StmtKind::Item(decl) => Some(&**decl),
+                _ => None,
+            })),
             _ => {}
         }
     }
@@ -523,9 +519,9 @@ mod tests {
             ("/c.ents", "test \"c\" { import \"./no\" (\"x\") }\n"),
             ("/d.ents", ""),
         ];
-        assert_eq!(paths(&files), ["/m.ents", "/b.ents", "/d.ents", "/c.ents", "/a.ents"]);
+        assert_eq!(paths(&files), ["/m.ents", "/b.ents", "/d.ents", "/a.ents", "/c.ents"]);
         let sources = loaded(&files, true).unwrap_or_else(|_| panic!());
-        assert_eq!(sources.in_order(false), [2, 1, 4, 0]);
+        assert_eq!(sources.in_order(false), [2, 1, 3, 0]);
         assert_eq!(sources.in_order(true), [2, 1, 3, 4, 0]);
         for (i, file) in sources.files.iter().enumerate() {
             let own = files.iter().find(|(path, _)| *path == file.path).expect("a file").1;
@@ -536,7 +532,7 @@ mod tests {
             assert_eq!(sources.line_col(file.span.start), (1, 1));
         }
         assert_eq!(sources.line_col(sources.files[1].span.start + 20), (2, 2));
-        let imports = sources.decls(4).iter().map(|decl| match &decl.kind {
+        let imports = sources.decls(3).iter().map(|decl| match &decl.kind {
             DeclKind::Import(import) => sources.imported(import),
             _ => None,
         });
@@ -552,6 +548,21 @@ mod tests {
             ("/a/near.ents", ""),
         ];
         assert_eq!(paths(&files), ["/m.ents", "/a/link.ents", "/a/near.ents"]);
+    }
+
+    /// What only tests import does not say what the program is: a file that
+    /// they have by another path is the program's by its own, with what is
+    /// beside it there (#1025).
+    #[test]
+    fn a_test_does_not_change_the_program() {
+        let files = [
+            ("/m.ents", "test \"t\" { import \"./mock/lib\" (\"l\") }\nimport \"./prod/lib\" (\"l\")\n"),
+            ("/prod/lib.ents", "import \"./dep\" (\"d\")\n"),
+            ("/prod/dep.ents", "export def d = 1\n"),
+            ("/mock/lib.ents", "-> /prod/lib.ents"),
+            ("/mock/dep.ents", "export def d = 2\n"),
+        ];
+        assert_eq!(paths(&files), ["/m.ents", "/prod/lib.ents", "/prod/dep.ents"]);
     }
 
     /// A folder that has links to itself, or one that says that each path in

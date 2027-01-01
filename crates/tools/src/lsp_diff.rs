@@ -205,7 +205,7 @@ impl Answers<'_> {
             let listed = theirs[0]["message"].as_str().is_some_and(|message| message.starts_with("Line "));
             let second = ours[0]["message"].as_str().is_some_and(|message| message.starts_with("mut goes before"));
             // (`t.1  9`: the grammar's `digit+` skips what is blank)
-            let apart = theirs[0]["message"] == "invalid tuple index";
+            let apart = theirs.iter().any(|one| one["message"] == "invalid tuple index");
             let why = if second {
                 Some("a mut before no literal, which the released parser takes (#879)")
             } else if apart {

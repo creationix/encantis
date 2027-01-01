@@ -264,9 +264,7 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Int { .. } | ast::ExprKind::Float(_) | ast::ExprKind::Codepoint(_) | ast::ExprKind::Str(_) => true,
             ast::ExprKind::Bool(_) | ast::ExprKind::None => false,
             _ => {
-                let said = self.diagnostics.len();
-                let value = self.infer(e);
-                self.diagnostics.truncate(said);
+                let value = self.silently(|checker| checker.infer(e));
                 match value.ty {
                     Ty::Lit(_) => true,
                     Ty::Is(ty) => self.types().untyped(ty),

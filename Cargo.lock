@@ -396,6 +396,7 @@ dependencies = [
  "encantis-core",
  "encantis-lsp",
  "libc",
+ "num-bigint",
  "serde_json",
  "wasmprinter",
  "wasmtime",

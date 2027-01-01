@@ -7,13 +7,14 @@
 //! amount (`amount`), as each instance has another. The type may name other
 //! comptime parameters, `comptime i: u32#n`, so it is found once they are.
 
+use super::amount::Side;
 use super::applied::Used;
 use super::check::{Checker, Symbol};
 use super::consts::Const;
 use super::count::Count;
 use super::generics::{shortened, Given, GivenName, SHOWN_TYPE};
 use super::hir::{Expr, ExprKind, Ty};
-use super::modules::Called;
+use super::modules::{Called, Wrong};
 use super::types::TyId;
 use crate::diag::Severity;
 use crate::span::Span;
@@ -125,24 +126,31 @@ impl<'a> Checker<'a> {
 
     /// The type that a number parameter declares, with what the others are
     /// given. An error in it names those that it names, and is required from
-    /// the use of the generic at `at`.
-    pub(super) fn number_type(&mut self, callee: &str, ty: ast::TypeId, given: Vec<GivenName>, at: u32) -> TyId {
+    /// the use of the generic at `at`: where that is in another module, it is
+    /// told that the generic cannot be `made`.
+    pub(super) fn number_type(&mut self, callee: &str, made: &str, ty: ast::TypeId, given: Vec<GivenName>, at: u32) -> TyId {
         let named = given.iter().filter(|given| self.type_names(ty, &given.name));
         let shown: Vec<String> = named.map(|named| format!("{} = {}", named.name, self.given_shown(&named.given))).collect();
-        let said = self.diagnostics.len();
-        let around = std::mem::replace(&mut self.given, given.into());
-        let of = self.in_module(None, |checker| checker.resolve_type(ty));
-        self.given = around;
-        if !shown.is_empty() && self.diagnostics.len() > said {
-            let mut uses = vec![at];
-            uses.extend(self.asked_for(self.instance_checked()));
-            for diagnostic in &mut self.diagnostics[said..] {
-                if diagnostic.severity == Severity::Error && !diagnostic.whole {
-                    diagnostic.of(&format!("{callee}({})", shown.join(", ")));
-                    diagnostic.required_from.clone_from(&uses);
-                    diagnostic.whole = true;
-                }
+        let (since, place) = (self.so_far(), self.ast.ty(ty).span.start);
+        let of = self.read_with(given, place, |checker| checker.in_module(None, |checker| checker.resolve_type(ty)));
+        if shown.is_empty() {
+            return of;
+        }
+        let shown = format!("{callee}({})", shown.join(", "));
+        let wrong = self.diagnostics[since.said..].iter().find(|d| d.severity == Severity::Error).map(Wrong::of);
+        let wrong = wrong.or_else(|| self.refused_for(since)).filter(|_| !self.is_here(place));
+        let mut uses = vec![at];
+        uses.extend(self.asked_for(self.instance_checked()));
+        for diagnostic in &mut self.diagnostics[since.said..] {
+            if diagnostic.severity == Severity::Error && !diagnostic.whole {
+                diagnostic.of(&shown);
+                diagnostic.required_from.clone_from(&uses);
+                diagnostic.whole = true;
             }
+        }
+        if let Some(wrong) = wrong {
+            let (message, place) = self.said_elsewhere(&wrong);
+            self.refused_here(since, at, format!("{shown} cannot be {made}: {message} {place}"));
         }
         of
     }
@@ -154,6 +162,16 @@ impl<'a> Checker<'a> {
             Given::Type(ty) => shortened(self.show(*ty), SHOWN_TYPE),
             Given::Func(id) => self.funcs[id.0 as usize].name.clone(),
             Given::Number(number, _) => Const::from(number.clone()).text(),
+        }
+    }
+
+    /// The same in a type that is written with it: a type whole, and a number
+    /// with the type it is of.
+    pub(super) fn given_written(&self, given: &Given) -> String {
+        match given {
+            Given::Type(ty) => self.show(*ty),
+            Given::Number(Side::Open(_), _) | Given::Func(_) => self.given_shown(given),
+            Given::Number(_, ty) => format!("{}:{}", self.given_shown(given), self.show(*ty)),
         }
     }
 
@@ -229,13 +247,21 @@ impl<'a> Checker<'a> {
         let span = self.ast.expr(e).span;
         let mut names = Vec::new();
         self.names_in_value(e, &mut names);
+        self.text_given(span, &names, |given| match given {
+            Given::Number(Side::Open(given), _) => Some(given.as_bound().unwrap_or("_".into())),
+            _ => None,
+        })
+    }
+
+    /// What is written there, with what `shown` has for each name in it that
+    /// is given something there, and as it is written where that is none.
+    pub(super) fn text_given(&self, span: Span, names: &[Used], shown: impl Fn(&Given) -> Option<String>) -> String {
         let mut text = String::new();
         let mut at = span.start;
         for name in names {
-            let Used::Value(name) = name else { continue };
-            let Some(Const::Open(given)) = self.given_number(name) else { continue };
-            text.push_str(&self.source[at as usize..name.span.start as usize]);
-            text.push_str(&given.as_bound().unwrap_or("_".into()));
+            let (Used::Type(name) | Used::Value(name)) = name else { continue };
+            let Some(given) = self.given(*name).and_then(&shown) else { continue };
+            text.extend([&self.source[at as usize..name.span.start as usize], &given]);
             at = name.span.end;
         }
         text + &self.source[at as usize..span.end as usize]

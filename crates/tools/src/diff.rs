@@ -175,7 +175,7 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
             // (whether that is all there is to it, for who lists it)
             let released = built(case, Options { as_released: true, ..own }).and_then(|released| released.module);
             let known = released.is_some_and(|module| hex(&emit(&module)) == their_wasm);
-            let known = if known { ", and is the same as_released (#946, #952)" } else { "" };
+            let known = if known { ", and is the same as_released (#946, #952, #1040)" } else { "" };
             tally.lines.push(format!("{} wasm differs (key {}){known}\n--- rust\n{wat}--- ts\n{their_wat}\n", case.id(), case.key()));
         }
     }

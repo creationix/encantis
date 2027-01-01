@@ -29,14 +29,18 @@ pub struct Diagnostic {
     pub hint: Option<usize>,
 }
 
+/// A message with what it is an error of, an instance: `, in f(n = 2)`, before
+/// the hint that it ends with. (A number of its name that is written nowhere
+/// is a `_`, with what it depends on, as one in the message is.)
+pub fn named_in(message: &str, hint: Option<usize>, instance: &str) -> String {
+    let (said, hint) = message.split_at(hint.unwrap_or(message.len()));
+    crate::sema::amount::depends(format!("{said}, in {instance}{hint}"))
+}
+
 impl Diagnostic {
-    /// Names what it is an error of, an instance: `, in f(n = 2)`.
-    /// (A number of its name that is written nowhere is a `_`, with what
-    /// it depends on, as one in the message is.)
+    /// Names the instance that it is an error of.
     pub fn of(&mut self, instance: &str) {
-        let at = self.hint.unwrap_or(self.message.len());
-        self.message.insert_str(at, &format!(", in {instance}"));
-        self.message = crate::sema::amount::depends(std::mem::take(&mut self.message));
+        self.message = named_in(&self.message, self.hint, instance);
     }
 
     pub fn error(span: Span, message: impl Into<String>) -> Diagnostic {

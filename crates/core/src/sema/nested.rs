@@ -283,10 +283,16 @@ fn declared_as(symbol: Symbol) -> Option<&'static str> {
     match symbol {
         Symbol::Global(_) => Some("a global"),
         Symbol::Def(_) => Some("a def"),
-        Symbol::Func(_) | Symbol::Generic(_) => Some("a function of the module"),
+        Symbol::Func(_) => Some("a function of the module"),
+        Symbol::Generic(_) => Some("a generic function"),
         Symbol::Data(_) => Some("a data block"),
         Symbol::Type(_) | Symbol::TypeFunc(_) | Symbol::Given | Symbol::Number | Symbol::Variant(..) | Symbol::Other => None,
     }
+}
+
+/// Whether those are a function's words, whose name a variable may hide.
+pub(super) fn is_func(kind: &str) -> bool {
+    matches!(kind, "a function of the module" | "a generic function")
 }
 
 impl<'a> Checker<'a> {
@@ -674,7 +680,7 @@ impl<'a> Checker<'a> {
                 self.error(name_at, format!("'{}' is already declared: {what} cannot reuse the name of {shown}{first}", name.text));
                 self.notes.body.refused_nested.insert(name_at, taken);
                 // The name stays what had it, unless that is a function
-                bound = kind == "a function of the module";
+                bound = is_func(kind);
             } else if let Some(first) = own_first {
                 let message = self.own_name_error(&name.text, first);
                 self.error(name_at, message);
@@ -718,7 +724,7 @@ impl<'a> Checker<'a> {
         for param in &f.sig.params {
             let ParamKind::Value { name: Some(param_name), .. } = &param.kind else { continue };
             if let Some((kind, first)) = self.taken(param_name) {
-                if kind == "a def" || kind == "a global" || kind == "a function of the module" {
+                if kind == "a def" || kind == "a global" || is_func(kind) {
                     continue;
                 }
                 let first = first.map_or(String::new(), |first| format!(" (first declared at {})", self.line_col(first)));
@@ -739,7 +745,7 @@ impl<'a> Checker<'a> {
         for field in results {
             let Some(result_name) = &field.name else { continue };
             match self.taken(result_name) {
-                Some((kind, first)) if !matches!(kind, "a def" | "a global" | "a function of the module") => {
+                Some((kind, first)) if !matches!(kind, "a def" | "a global") && !is_func(kind) => {
                     let first = first.map_or(String::new(), |first| format!(" (first declared at {})", self.line_col(first)));
                     self.error(
                         result_name.span.start,
@@ -864,8 +870,11 @@ impl<'a> Checker<'a> {
     /// told of each that is.
     pub(super) fn param_names(&mut self, sig: &'a ast::FuncSig, mut once: impl FnMut(&mut Self, &'a ast::Name)) {
         let mut names = HashSet::new();
-        // (the parameters of a generic have rules of their own: `generics`)
-        let generic = sig.params.iter().any(|p| p.comptime || matches!(p.kind, ParamKind::Type { .. }));
+        // (of two that are not both known where the program runs the one that
+        // is a constant says it: `generics`)
+        let comptime = |of: &str| {
+            sig.params.iter().any(|p| p.comptime && matches!(&p.kind, ParamKind::Value { name: Some(name), .. } if name.text == of))
+        };
         for param in &sig.params {
             let ParamKind::Value { name: Some(name), ty } = &param.kind else { continue };
             let first = names.insert(name.text.as_str());
@@ -874,7 +883,7 @@ impl<'a> Checker<'a> {
             }
             if first {
                 once(self, name);
-            } else if !generic {
+            } else if !comptime(&name.text) {
                 self.error(name.span.start, format!("parameter '{}' is declared twice", name.text));
             }
         }

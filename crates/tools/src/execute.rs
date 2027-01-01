@@ -10,8 +10,8 @@ use crate::fuzz::rng::Rng;
 /// What a call of an export may use before it is taken not to end.
 const FUEL: u64 = 3_000_000;
 /// And what a test has: one of a program of `examples/` may compute a whole
-/// picture
-const TEST_FUEL: u64 = 100_000_000;
+/// picture, or sign a message, with each claim of it tested
+const TEST_FUEL: u64 = 1_000_000_000;
 
 fn engine() -> &'static wasmtime::Engine {
     static ENGINE: OnceLock<wasmtime::Engine> = OnceLock::new();

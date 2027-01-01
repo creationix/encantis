@@ -86,8 +86,13 @@ impl Read {
 
     /// The place of an offset, as `file:line:column`, from 1.
     pub fn at(&self, offset: usize) -> Option<String> {
-        let [source, line, column] = self.place(offset)?;
-        Some(format!("{}:{}:{}", self.sources[source], line + 1, column + 1))
+        self.place(offset).map(|place| self.named(place))
+    }
+
+    /// A place as `file:line:column`, from 1. Maps of the same sources may
+    /// number them differently: each by where its code first comes from them.
+    fn named(&self, [source, line, column]: [usize; 3]) -> String {
+        format!("{}:{}:{}", self.sources[source], line + 1, column + 1)
     }
 
     /// The source from a place on.
@@ -286,7 +291,11 @@ pub fn check<'a>(cases: impl Iterator<Item = &'a Case>, modes: usize, oracle: Op
                 }
             }
             let (Ok(read), Ok(code)) = (read(&mapped.map), functions(&wasm)) else { continue };
-            for instruction in code.iter().flat_map(|f| f.named()) {
+            let names = function_names(&build).unwrap_or_default();
+            let imports = names.len() - code.len().min(names.len());
+            let named = code.iter().zip(names.iter().skip(imports));
+            let own = named.filter(|(_, name)| !name.as_deref().is_some_and(is_added)).map(|(function, _)| function);
+            for instruction in own.flat_map(|f| f.named()) {
                 *if read.at(instruction.at).is_some() { &mut tally.placed } else { &mut tally.nowhere } += 1;
             }
         }
@@ -295,14 +304,15 @@ pub fn check<'a>(cases: impl Iterator<Item = &'a Case>, modes: usize, oracle: Op
 }
 
 /// The calls of a module, as the compiler writes it, that are not at a name
-/// that is called in the source, and what can trap that is not at the
-/// operator that does. Not those of a function that the host's edge puts
-/// around another.
+/// that is called in the source, or at the operator that the compiler calls a
+/// function for, and what can trap that is not at the operator that does. Not
+/// those of a function that the host's edge puts around another, or that the
+/// compiler adds.
 fn stray(wasm: &[u8], map: &str, names: &[Option<String>]) -> Vec<String> {
     let (Ok(map), Ok(code)) = (read(map), functions(wasm)) else { return Vec::new() };
     let (printed, imports) = (printed(wasm), names.len() - code.len().min(names.len()));
     let name = |n: usize| names.get(n).and_then(Option::as_deref).unwrap_or("");
-    let own = code.iter().zip(imports..).filter(|(_, n)| !name(*n).ends_with("%entry"));
+    let own = code.iter().zip(imports..).filter(|(_, n)| !name(*n).ends_with("%entry") && !is_added(name(*n)));
     let own = own.flat_map(|(function, n)| {
         let before = std::iter::once(None).chain(function.named().map(|i| printed.get(&i.at)));
         function.named().zip(before).map(move |(i, before)| (i.at, before, n))
@@ -320,21 +330,69 @@ fn stray(wasm: &[u8], map: &str, names: &[Option<String>]) -> Vec<String> {
         }
         let called = name(line.strip_prefix("call ")?.parse().ok()?);
         let said = map.place(at).map(|place| (map.name(place), map.text(place)));
-        let right = said.as_ref().is_some_and(|((name, rest), _)| !name.is_empty() && rest.starts_with('('));
+        let right = said.as_ref().is_some_and(|((name, rest), _)| !name.is_empty() && rest.starts_with('('))
+            || map.place(at).is_some_and(|place| computes_there(called, &map, place));
         let text = || said.map_or("nowhere".to_string(), |(_, text)| text.chars().take(40).collect());
         (!right && !called.ends_with("%host")).then(|| format!("{} calls {called} at {}", name(n), text()))
     });
     strays.collect()
 }
 
+/// Whether a function is one that the compiler adds for an operation on wide
+/// integers: nothing in it is in the source.
+fn is_added(name: &str) -> bool {
+    name.starts_with("__w") || name == "__mul_hi"
+}
+
+/// Whether what the compiler calls such a function for is at a place: its
+/// operator, a cast, or an assignment.
+fn computes_there(called: &str, read: &Read, place: [usize; 3]) -> bool {
+    const OPERATORS: [(&str, &str); 16] = [
+        ("add", "+"),
+        ("sub", "-"),
+        ("mul", "*"),
+        ("and", "&"),
+        ("or", "|"),
+        ("xor", "^"),
+        ("shl", "<<"),
+        ("shr_u", ">>"),
+        ("rotl", "<<<"),
+        ("rotr", ">>>"),
+        ("eq", "=="),
+        ("ne", "!="),
+        ("lt_u", "<"),
+        ("gt_u", ">"),
+        ("le_u", "<="),
+        ("ge_u", ">="),
+    ];
+    let Some((_, op)) = called.strip_prefix("__w").and_then(|called| called.split_once('_')) else { return false };
+    let text = read.from(place);
+    let assigned = |by: Option<&str>| {
+        read.tree(place).is_some_and(|(ast, at)| {
+            ast.stmts.iter().filter(|stmt| stmt.span.start == at).any(|stmt| match &stmt.kind {
+                StmtKind::Assign { op: AssignOp::Op(op), .. } => by.is_none_or(|by| by == op.text()),
+                StmtKind::Assign { .. } => by.is_none(),
+                _ => false,
+            })
+        })
+    };
+    match op {
+        "neg" => text.starts_with('-'),
+        "not" => text.starts_with('~'),
+        "store" => assigned(None),
+        _ if op.starts_with("sext_") => ["to", "as"].contains(&read.name(place).0),
+        _ => OPERATORS.iter().any(|&(name, by)| name == op && (text.starts_with(by) || assigned(Some(by)))),
+    }
+}
+
 /// The places of a program's calls by the name of what each calls, and of
 /// its instructions that can trap by what each is, where the source has
 /// that: each is where it has to be.
-fn right_places(wasm: &[u8], map: &str, names: &[Option<String>]) -> HashSet<[usize; 3]> {
+fn right_places(wasm: &[u8], map: &str, names: &[Option<String>]) -> HashSet<String> {
     let Ok(map) = read(map) else { return HashSet::new() };
     let right = printed(wasm).into_iter().filter_map(|(at, line)| {
         let place = map.place(at)?;
-        is_there(&line, names, &map, place)?.then_some(place)
+        is_there(&line, names, &map, place)?.then(|| map.named(place))
     });
     right.collect()
 }
@@ -350,7 +408,7 @@ fn is_there(line: &str, names: &[Option<String>], read: &Read, place: [usize; 3]
 
 /// A map beside the oracle's: the same, where the modules are. `right` are
 /// the places of the program that are known to be right.
-fn compared(tally: &mut Tally, id: &str, (wasm, ours, build): (&[u8], &Mapped, &Build), right: &HashSet<[usize; 3]>, theirs: &Value) {
+fn compared(tally: &mut Tally, id: &str, (wasm, ours, build): (&[u8], &Mapped, &Build), right: &HashSet<String>, theirs: &Value) {
     let text = |key: &str| theirs.get(key).and_then(Value::as_str).unwrap_or("");
     let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
     if !text("wasm").starts_with(&hex(wasm)) {
@@ -382,7 +440,8 @@ fn compared(tally: &mut Tally, id: &str, (wasm, ours, build): (&[u8], &Mapped, &
                     }
                     let what = if at == function.start { "the function" } else { printed.get(&at).map_or("", String::as_str) };
                     let both = ours.place(at).zip(theirs.place(at));
-                    let there = |own| is_there(what, &names, &ours, own);
+                    let leaves = |own| what == "unreachable" && ours.name(own).0 == "if";
+                    let there = |own| is_there(what, &names, &ours, own).or_else(|| leaves(own).then_some(true));
                     if both.is_some_and(|(own, their)| known((&ours, own), (&theirs, their), there(own), right)) {
                         excused += 1;
                     } else {
@@ -424,10 +483,11 @@ pub fn printed(wasm: &[u8]) -> HashMap<usize, String> {
 ///   of `min`, is not used, or is a constant. So the two places are in one
 ///   statement, and ours is the instruction's: what it is stands there
 ///   (`is_there`), or, of any other, it is one of the places that are right
-///   by that (`right_places`).
+///   by that (`right_places`). The end of a branch that leaves, where a
+///   value is due, is at its `if`.
 /// - What a `def` computes where the program runs is where its name stands,
 ///   and not where the `def` is.
-fn known(ours: (&Read, [usize; 3]), theirs: (&Read, [usize; 3]), there: Option<bool>, right: &HashSet<[usize; 3]>) -> bool {
+fn known(ours: (&Read, [usize; 3]), theirs: (&Read, [usize; 3]), there: Option<bool>, right: &HashSet<String>) -> bool {
     let (own, their) = (ours.0.around(ours.1), theirs.0.around(theirs.1));
     let names = |def: &str| {
         let words = |text: &str| text.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == def);
@@ -436,7 +496,7 @@ fn known(ours: (&Read, [usize; 3]), theirs: (&Read, [usize; 3]), there: Option<b
         source.get(source.len() - ours.0.from(ours.1).len()..end).is_some_and(words)
     };
     let of_def = || ours.0.def(ours.1).is_none() && theirs.0.def(theirs.1).is_some_and(names);
-    there.unwrap_or(right.contains(&ours.1)) && own.is_some() && own == their || there.is_none() && of_def()
+    there.unwrap_or_else(|| right.contains(&ours.0.named(ours.1))) && own.is_some() && own == their || there.is_none() && of_def()
 }
 
 /// What of an instruction can trap, as its text has it: none where it
@@ -496,7 +556,7 @@ export func f(x: f32, p: *u32) -> f32 {
     fn is_known(line: &str, ours: (usize, &str), theirs: (usize, &str)) -> bool {
         let read = Read::new(vec!["a.ents".into()], vec![TEXT.into()], Vec::new());
         let place = |(line, text): (usize, &str)| [0, line - 1, TEXT.lines().nth(line - 1).unwrap().rfind(text).unwrap()];
-        let right = HashSet::from([place((6, "g()")), place((6, "* p"))]);
+        let right = HashSet::from([(6, "g()"), (6, "* p")].map(|of| read.named(place(of))));
         let names = [Some("g".to_string()), Some("f".to_string())];
         known((&read, place(ours)), (&read, place(theirs)), is_there(line, &names, &read, place(ours)), &right)
     }

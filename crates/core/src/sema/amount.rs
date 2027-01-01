@@ -30,6 +30,7 @@ use num_traits::{One, Signed, ToPrimitive, Zero};
 use super::count::{Answer, Count};
 use super::hir::Conversion;
 use super::types::TyId;
+use super::whole::Whole;
 use crate::syntax::ast::BinOp;
 
 #[derive(Clone)]
@@ -643,7 +644,7 @@ impl Side {
     /// It as a number of a type: none for one that no type has.
     pub fn count(self) -> Option<Count> {
         match self {
-            Side::Known(n) => n.to_u128().map(Count::from),
+            Side::Known(n) => Whole::of(&n).map(Count::from),
             Side::Open(amount) => Some(Count::Open(amount)),
             Side::Real(..) | Side::None => None,
         }
@@ -794,7 +795,7 @@ impl Step {
 impl From<&Count> for Side {
     fn from(count: &Count) -> Side {
         match count {
-            Count::Known(n) => Side::Known(BigInt::from(n.get())),
+            Count::Known(n) => Side::Known(BigInt::from(*n)),
             Count::Open(amount) => Side::Open(amount.clone()),
         }
     }

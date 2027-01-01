@@ -41,6 +41,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use num_bigint::BigInt;
 use num_traits::ToPrimitive;
 
 use crate::sema::consts::Const;
@@ -51,18 +52,25 @@ use crate::sema::worked::Worked;
 
 /// The least and the most a value of a scalar type is: none for what is
 /// no integer and no bool.
-pub fn range(types: &Types, ty: TyId) -> Option<(i128, i128)> {
+pub fn range(types: &Types, ty: TyId) -> Option<Range> {
     if types.is_bool(ty) {
-        return Some((0, 1));
+        return Some((0.into(), 1.into()));
     }
     types.int_range(ty)
 }
+
+/// The least of some numbers, and the most.
+pub type Range = (BigInt, BigInt);
 
 /// What one register of a value is.
 #[derive(Clone, Copy, Debug)]
 pub enum Register {
     /// A scalar of the type
     Scalar(TyId),
+    /// The first register of an integer wider than 64 bits, of the type.
+    /// What is claimed of it is claimed of the whole number, and nothing of
+    /// its other registers
+    Wide(TyId),
     /// The tag of an enum: the number of one of its variants
     Tag(TyId),
     /// A slot of an enum's payload, whose type the tag says
@@ -81,6 +89,10 @@ pub fn registers(types: &Types, ty: TyId) -> Vec<Register> {
                 out.extend(types.slots(ty).iter().map(|_| Register::Any));
             }
             TyKind::Slice { .. } => out.extend([Register::Any; 2]),
+            _ if types.limbs(ty).is_some() => {
+                out.push(Register::Wide(ty));
+                out.extend((1..types.count(ty)).map(|_| Register::Any));
+            }
             _ => out.push(Register::Scalar(ty)),
         }
     }
@@ -88,10 +100,10 @@ pub fn registers(types: &Types, ty: TyId) -> Vec<Register> {
 }
 
 /// The least and the most a register is that is what is claimed of it.
-pub fn range_of(types: &Types, register: Register) -> Option<(i128, i128)> {
+pub fn range_of(types: &Types, register: Register) -> Option<Range> {
     match register {
-        Register::Scalar(ty) => range(types, ty),
-        Register::Tag(ty) => Some((0, types.variants(ty).map_or(0, <[_]>::len) as i128 - 1)),
+        Register::Scalar(ty) | Register::Wide(ty) => range(types, ty),
+        Register::Tag(ty) => Some((0.into(), BigInt::from(types.variants(ty).map_or(0, <[_]>::len)) - 1)),
         Register::Any => None,
     }
 }
@@ -99,9 +111,9 @@ pub fn range_of(types: &Types, register: Register) -> Option<(i128, i128)> {
 /// The least and the most a register has with nothing claimed: the
 /// instructions that give a number of a type keep it a number of the type
 /// without its range.
-fn kept(types: &Types, register: Register, blame: Blame) -> Option<(i128, i128)> {
+fn kept(types: &Types, register: Register, blame: Blame) -> Option<Range> {
     let ty = match (register, blame) {
-        (Register::Scalar(ty), _) => ty,
+        (Register::Scalar(ty) | Register::Wide(ty), _) => ty,
         // (the program makes no tag but a variant's)
         (Register::Tag(_), Blame::Proof) | (Register::Any, _) => return range_of(types, register),
         (Register::Tag(ty), Blame::Memory | Blame::Host) => types.tag(ty),
@@ -109,15 +121,15 @@ fn kept(types: &Types, register: Register, blame: Blame) -> Option<(i128, i128)>
     match blame {
         // (the host gives a register whatever it likes)
         Blame::Host if types.int(ty).is_some_and(|(bits, _)| bits >= 32) => range(types, types.base(ty)),
-        Blame::Host => (types.val_type(ty) == Some(ValType::I32)).then_some((0, u32::MAX.into())),
+        Blame::Host => (types.val_type(ty) == Some(ValType::I32)).then_some((0.into(), u32::MAX.into())),
         // (a byte loaded as a bool is one only where a bool was stored)
-        Blame::Memory if types.is_bool(ty) => Some((0, 255)),
+        Blame::Memory if types.is_bool(ty) => Some((0.into(), 255.into())),
         Blame::Memory | Blame::Proof => range(types, types.base(ty)),
     }
 }
 
 /// Whether every number of the one range is in the other.
-fn inside(inner: Option<(i128, i128)>, outer: Option<(i128, i128)>) -> bool {
+fn inside(inner: Option<Range>, outer: Option<Range>) -> bool {
     match (inner, outer) {
         (Some(inner), Some(outer)) => outer.0 <= inner.0 && inner.1 <= outer.1,
         // (an address, a float: nothing is claimed of it)
@@ -469,13 +481,13 @@ impl Claims<'_> {
     /// Whether an expression is a constant that the type holds.
     fn constant_of(&self, e: &Expr, ty: TyId) -> bool {
         let number = match &e.kind {
-            ExprKind::Const(Const::Int(n)) => n.to_i128(),
-            ExprKind::Const(Const::Bool(b)) => Some(i128::from(*b)),
+            ExprKind::Const(Const::Int(n)) => n.clone(),
+            ExprKind::Const(Const::Bool(b)) => u8::from(*b).into(),
             ExprKind::Const(Const::Float(_)) => return true,
-            ExprKind::Size(n) => Some(i128::from(n.number())),
+            ExprKind::Size(n) => n.number().into(),
             _ => return false,
         };
-        range(self.types, ty).is_none_or(|(least, most)| number.is_some_and(|n| least <= n && n <= most))
+        range(self.types, ty).is_none_or(|(least, most)| least <= number && number <= most)
     }
 
     /// The type of the registers an assignment sets.
@@ -593,7 +605,7 @@ impl Claims<'_> {
             Stmt::Known(cond) => {
                 self.expr(cond);
                 let cond = std::mem::replace(cond, Expr::error(cond.span));
-                *stmt = Stmt::Expr(says(cond, Claim::Is(1)));
+                *stmt = Stmt::Expr(says(cond, Claim::Is(1.into())));
             }
             // (it is come to only where a tag is no variant's, which is
             // said where the tag is read)
@@ -721,16 +733,10 @@ impl Claims<'_> {
             // A constant is looked at here: it is one of its type, or the
             // test of it fails wherever it is computed
             ExprKind::Const(_) | ExprKind::Size(_) => (!self.constant_of(e, ty)).then_some(Claim::Holds(ty, Blame::Proof)),
-            ExprKind::Known { number, .. } => {
-                let number = match number {
-                    Const::Int(n) => n.to_i128(),
-                    _ => None,
-                };
-                match (number, range(self.types, ty)) {
-                    (Some(n), Some((least, most))) if n < least || n > most => Some(Claim::Holds(ty, Blame::Proof)),
-                    _ => None,
-                }
-            }
+            ExprKind::Known { number, .. } => match (number, range(self.types, ty)) {
+                (Const::Int(n), Some((least, most))) if *n < least || *n > most => Some(Claim::Holds(ty, Blame::Proof)),
+                _ => None,
+            },
             // A call gives what its function returns, which is tested there,
             // but for one of the host, whose word it is
             ExprKind::Call(func, _) => {
@@ -893,9 +899,8 @@ impl Claims<'_> {
             ExprKind::Known { number, of, .. } => {
                 self.expr(of);
                 if let (Const::Int(n), Some(_)) = (number, self.types.int(ty)) {
-                    let plain = matches!(of.kind, ExprKind::Size(_) | ExprKind::Const(_));
-                    if let (Some(n), false) = (n.to_i128(), plain) {
-                        wrap(of, Claim::Is(n as u64));
+                    if !matches!(of.kind, ExprKind::Size(_) | ExprKind::Const(_)) {
+                        wrap(of, Claim::Is(n.clone()));
                     }
                 }
             }

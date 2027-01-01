@@ -6,10 +6,13 @@
 
 use std::collections::{HashMap, HashSet};
 
+use num_bigint::BigInt;
+
 use super::consts::{Const, LitSet};
 use super::count::Count;
 pub use super::flow::When;
 use super::types::{TyId, Types};
+use super::whole::Whole;
 use super::worked::{Promise, Worked};
 use super::writes::Part;
 use crate::span::Span;
@@ -1129,13 +1132,13 @@ pub enum Within {
 pub enum Claim {
     /// A number made a plain pointer is not 0
     NotZero,
-    /// A number cast to a ranged type is below its bound
-    Below(u64),
+    /// A number cast to a ranged type is below its bound (behind an address,
+    /// as an expression is no larger for it)
+    Below(Box<Whole>),
     /// Each register of the value holds what the type has there
     Holds(TyId, Blame),
-    /// The value is the number the compiler has for it: this one, as the
-    /// low 64 bits of it
-    Is(u64),
+    /// The value is the number the compiler has for it
+    Is(BigInt),
     /// The value is a `Move` whose index is below what `within` says. Its
     /// base is the whole slice where that is the length of one.
     Index,
@@ -1594,12 +1597,9 @@ pub fn literal_byte(types: &Types, value: &Expr) -> Option<u8> {
             match (c, types.kind(ty)) {
                 (Const::Bool(b), TyKind::Bool) => Some(*b as u8),
                 (Const::Float(f), TyKind::F32 | TyKind::F64) => (f.value == 0.0 && f.value.is_sign_positive()).then_some(0),
-                (Const::Int(v), TyKind::Int { .. }) => {
-                    let bits = super::consts::low_bits(v);
-                    let bits = if size >= 8 { bits } else { bits & ((1u64 << (size * 8)) - 1) };
-                    let byte = bits & 0xff;
-                    let all = if size >= 8 { u64::MAX / 255 * byte } else { ((1u64 << (size * 8)) - 1) / 255 * byte };
-                    (bits == all).then_some(byte as u8)
+                (Const::Int(_), TyKind::Int { .. }) => {
+                    let bytes = c.bytes(size as usize);
+                    bytes.iter().all(|byte| *byte == bytes[0]).then_some(bytes[0])
                 }
                 _ => None,
             }

@@ -24,6 +24,7 @@ use super::generics::Receiver;
 use super::hir::{self, Arrives, Builtin, Conversion, Expr, ExprKind, Place, Stmt, Ty};
 use super::types::{Class, TyId, TyKind, Types};
 use super::values::Set;
+use super::whole::Whole;
 use super::worked::{Promise, Worked};
 use crate::span::Span;
 use crate::syntax::ast::{self, BinOp, ExprId, UnOp};
@@ -543,8 +544,8 @@ impl<'a> Checker<'a> {
                 let (from, to) = self.told_apart(have, want, self.shown_by_itself(&value, have), self.show(want));
                 let types = self.types();
                 if types.is_int(have) && types.is_float(want) {
-                    let written = self.cast_operand(span);
-                    self.error(span.start, format!("{prefix}an integer never becomes a float implicitly: write {written} to {to}"));
+                    let cast = self.as_float(have, span, &to);
+                    self.error(span.start, format!("{prefix}an integer never becomes a float implicitly: {cast}"));
                 } else {
                     // What to write instead, where the source nearly says it
                     let written = self.coerced.filter(|&written| self.ast.expr(written).span == span);
@@ -665,6 +666,15 @@ impl<'a> Checker<'a> {
         ))
     }
 
+    /// How an integer is written as the float a message wants: with a cast,
+    /// which one wider than 64 bits does not have.
+    pub(super) fn as_float(&self, int: TyId, span: Span, float: &str) -> String {
+        match self.types().limbs(int) {
+            Some(_) => "cast through u64 if the value fits".to_string(),
+            None => format!("write {} to {float}", self.cast_operand(span)),
+        }
+    }
+
     /// An operand as a message writes it before ` to f64`: in parentheses
     /// where the cast would bind tighter than what it is, and in words
     /// where it is long.
@@ -720,7 +730,10 @@ impl<'a> Checker<'a> {
         if boolean && !(matches!(op, BinOp::Eq | BinOp::Ne) || bitwise) {
             return Some(format!("'{text}' cannot be applied to bool: cast it to an integer first"));
         }
-        None
+        match ty {
+            Ty::Is(ty) if matches!(op, BinOp::Div | BinOp::Rem) && self.types().limbs(*ty).is_some() => Some(self.no_operator(op, *ty)),
+            _ => None,
+        }
     }
 
     /// Why a literal type cannot take a type, if it can't, and where to say it.
@@ -956,7 +969,22 @@ impl<'a> Checker<'a> {
                 return true;
             }
         }
-        self.fold(value)
+        let fits = self.fold(value);
+        // (what is left of a division runs, and there is none of these)
+        match value.kind {
+            ExprKind::Binary(op @ (BinOp::Div | BinOp::Rem), ..) if fits && self.types().limbs(ty).is_some() => {
+                let problem = self.no_operator(op, ty);
+                self.error(value.span.start, format!("{prefix}{problem}"));
+                false
+            }
+            _ => fits,
+        }
+    }
+
+    /// What is said of an operator that there is not yet on an integer
+    /// wider than 64 bits.
+    fn no_operator(&self, op: BinOp, ty: TyId) -> String {
+        format!("operator '{}' on {} is not supported yet", op.text(), self.show(ty))
     }
 
     /// The count of a shift of literals, which is an `i32` of its own: what
@@ -1248,7 +1276,6 @@ impl<'a> Checker<'a> {
             // Saturated: the nearest value of the type, and 0 for no number
             (Conversion::Within, Const::Float(f)) if types.is_int(to) => {
                 let (least, most) = types.int_range(to)?;
-                let (least, most) = (BigInt::from(least), BigInt::from(most));
                 let value = if f.value.is_nan() {
                     BigInt::zero()
                 } else if f.value.is_infinite() {
@@ -1685,7 +1712,7 @@ impl<'a> Checker<'a> {
         match self.visible_symbol(name) {
             Some(Symbol::Type(_) | Symbol::Given) => return self.type_as_value(name, span),
             Some(Symbol::TypeFunc(id)) => {
-                self.type_func_alone(id, span.start);
+                self.type_func_alone(id, name);
                 return Expr::error(span);
             }
             Some(Symbol::Variant(of, index)) => return self.variant_value(of, index, span),
@@ -1848,6 +1875,8 @@ impl<'a> Checker<'a> {
                 *of_side = self.compared_side(side);
             }
         }
+        self.known_beside(&mut of_a, &a.ty, &b.ty);
+        self.known_beside(&mut of_b, &b.ty, &a.ty);
         self.comparing = of_a.zip(of_b);
         self.hints.since = since;
         self.hints.comparing(id);
@@ -2083,7 +2112,7 @@ impl<'a> Checker<'a> {
             // function is: the type that reads it says so. (In a body a
             // global has its type, and the length of an array it holds is
             // a constant: `[g.len]u8`.)
-            Some(Symbol::Global(_)) if self.of_type() && (self.declaring || self.constant) => {
+            Some(Symbol::Global(_)) if self.of_type() && (self.of_declaration || self.constant) => {
                 self.unsaid = true;
                 Expr::error(span)
             }
@@ -2126,15 +2155,15 @@ impl<'a> Checker<'a> {
                 self.error(span.start, format!("'{}' is {message}", name.text));
                 Expr::error(span)
             }
-            Some(Symbol::Generic(generic)) => {
-                if !self.generics[generic].contested {
+            Some(Symbol::Generic(_)) => {
+                if !self.module_at(name.span.start).contested.contains(&name.text) {
                     self.error(span.start, format!("generic function '{}' must be called", name.text));
                 }
                 Expr::error(span)
             }
             Some(Symbol::Type(_) | Symbol::Given) => self.type_as_value(name, span),
             Some(Symbol::TypeFunc(id)) => {
-                self.type_func_alone(id, span.start);
+                self.type_func_alone(id, name);
                 Expr::error(span)
             }
             Some(Symbol::Variant(of, index)) => self.variant_value(of, index, span),
@@ -2155,6 +2184,12 @@ impl<'a> Checker<'a> {
                 Expr::error(span)
             }
         }
+    }
+
+    /// Whether a constant is read before every name is declared and functions
+    /// have signatures: a length, or the `def` or `data` that one names.
+    fn early_constant(&self) -> bool {
+        self.declaring && (self.of_type() || self.constant)
     }
 
     /// A call of a name that is a value: no value is a function.
@@ -2235,10 +2270,11 @@ impl<'a> Checker<'a> {
     /// The message for a name nothing declares: a variable of a block that
     /// has ended, or the nearest name there is.
     pub fn unknown_identifier(&self, name: &str, at: u32) -> String {
-        // (a type is read before anything has a name to offer, and a
-        // signature is offered what is declared above its function)
-        let declaring = self.declaring && self.of_type();
-        if declaring && self.applied.typing {
+        // (a type is read before anything has a name to offer, and so is a
+        // def that one names; a signature, and a def that it names, is
+        // offered what is declared above its function)
+        let declaring = self.early_constant();
+        if self.declaring && self.applied.typing {
             return format!("unknown identifier '{name}'");
         }
         if let Some(unseen) = self.unseen_name(name, at) {
@@ -2718,12 +2754,8 @@ impl<'a> Checker<'a> {
                     let types = self.types();
                     if types.is_int(ba) != types.is_int(bb) {
                         let (int, float) = if types.is_int(ba) { (&a, bb) } else { (&b, ba) };
-                        let message = format!(
-                            "an integer never becomes a float implicitly: write {} to {}",
-                            self.cast_operand(int.span),
-                            types.show(float)
-                        );
-                        self.error(int.span.start, message);
+                        let cast = self.as_float(int.ty(), int.span, &types.show(float));
+                        self.error(int.span.start, format!("an integer never becomes a float implicitly: {cast}"));
                         // The float's type is what the operator computes in
                         // all the same: the next operand is held to it
                         return if comparison { Expr::error(span) } else { Expr { kind: ExprKind::AtFloat, ty: is(float), span } };
@@ -2745,13 +2777,8 @@ impl<'a> Checker<'a> {
                 let (mut literal, other) = if literal_first { (a, b) } else { (b, a) };
                 let ty = self.program.types.base(concrete);
                 if self.types().is_int(ty) && !set.is_int() {
-                    let message = format!(
-                        "float literal {} meets {}: write {} to {}",
-                        set.show_written(),
-                        self.show(ty),
-                        self.cast_operand(other.span),
-                        self.float_shown()
-                    );
+                    let cast = self.as_float(ty, other.span, &self.float_shown());
+                    let message = format!("float literal {} meets {}: {cast}", set.show_written(), self.show(ty));
                     // (said at the integer, whichever side it is written on)
                     self.error(other.span.start, message);
                     return Expr::error(span);
@@ -3134,7 +3161,7 @@ impl<'a> Checker<'a> {
             let base = self.program.types.base(to);
             // No instruction saturates to a range: the type with none, then
             // `min`, whose value has the range
-            if how == ast::Conversion::Within && self.types().is_float(from) {
+            if how == ast::Conversion::Within && self.types().is_float(from) && self.types().limbs(to).is_none() {
                 let (written, target) = (value.span.text(self.source), self.ast.ty(ty).span.text(self.source));
                 let (shown, a_from) = (self.show(to), self.types().show_a(from));
                 let bits = self.types().int(base).map_or(32, |(bits, _)| bits);
@@ -3163,7 +3190,7 @@ impl<'a> Checker<'a> {
                 None => self.worked(&cast),
             };
             // (one that is not below every bound may be below this one)
-            if let (Some(number), Some(below)) = (known, below.known()) {
+            if let (Some(number), Some(below)) = (known, below.whole()) {
                 let promise = Promise { written: format!("{name} to {}", self.show(to)), number, below, span };
                 match &promise.number {
                     Worked::Number(number) => {
@@ -3187,7 +3214,7 @@ impl<'a> Checker<'a> {
             let at = span.end - after.trim_start().len() as u32;
             let mut cast = cast;
             cast.ty = is(to);
-            return self.promised(cast, Some(below.laid()), at);
+            return self.promised(cast, Some(below.whole().unwrap_or(Whole::ONE)), at);
         }
         // A plain pointer is never 0: a cast of a constant that gives the
         // address 0 is refused, whatever the constant's type, where the
@@ -3489,13 +3516,13 @@ impl<'a> Checker<'a> {
         }
         match self.visible_symbol(name) {
             // (no function has its signature yet: the call is no constant,
-            // which the length says)
-            Some(Symbol::Func(_) | Symbol::Generic(_)) if self.declaring && self.of_type() => {
+            // which the length says, or the def)
+            Some(Symbol::Func(_) | Symbol::Generic(_)) if self.early_constant() => {
                 self.unsaid = true;
                 Expr::error(span)
             }
             Some(Symbol::Func(id)) => self.call_func(id, name, None, args, span),
-            Some(Symbol::Generic(generic)) => self.generic_call(generic, None, args, span, None),
+            Some(Symbol::Generic(generic)) => self.generic_call(generic, name, None, args, span, None),
             Some(Symbol::Type(_) | Symbol::Given) => {
                 let ty = self.named_type(name);
                 self.constructor(&name.text, name.span, ty, args, span)
@@ -3700,7 +3727,7 @@ impl<'a> Checker<'a> {
         // refused says no more)
         if let Some(Symbol::Generic(generic)) = symbol {
             if self.given_by_name(generic, receiver) {
-                let call = self.generic_call(generic, Some(Receiver::Name(receiver)), args, Span::new(at, span.end), None);
+                let call = self.generic_call(generic, name, Some(Receiver::Name(receiver)), args, Span::new(at, span.end), None);
                 return Expr { span, ..call };
             }
         }
@@ -3718,7 +3745,7 @@ impl<'a> Checker<'a> {
             Some(Symbol::Func(id)) if !is_primitive(&name.text) => (self.funcs[id.0 as usize].params.first().copied(), "argument 1: "),
             // (a generic's is known where its types are written, or name none)
             Some(Symbol::Generic(generic)) if set || none.is_some() => {
-                (self.receiver_type(generic, None, args, at, &mut comptime), "receiver: ")
+                (self.receiver_type(generic, name, None, args, at, &mut comptime), "receiver: ")
             }
             _ => (None, ""),
         };
@@ -3835,7 +3862,7 @@ impl<'a> Checker<'a> {
         // A value has no address, and none is taken for it
         let first = match (func, generic) {
             (Some(id), _) => self.funcs[id.0 as usize].params.first().copied(),
-            (_, Some(generic)) => self.receiver_type(generic, Some(&value), args, at, &mut comptime),
+            (_, Some(generic)) => self.receiver_type(generic, name, Some(&value), args, at, &mut comptime),
             _ => None,
         };
         if let Some(message) = first.and_then(|first| self.receiver_by_value(&name.text, &value, first)) {
@@ -3852,7 +3879,7 @@ impl<'a> Checker<'a> {
         let written = Span::new(at, span.end);
         let mut call = match (func, generic) {
             (Some(id), _) => self.call_func(id, name, Some((receiver, value)), args, written),
-            (_, Some(generic)) => self.generic_call(generic, Some(Receiver::Value(receiver, value)), args, written, comptime),
+            (_, Some(generic)) => self.generic_call(generic, name, Some(Receiver::Value(receiver, value)), args, written, comptime),
             _ => {
                 if !args.iter().all(|a| a.name.is_none() && a.value.is_some()) {
                     self.error(at, format!("'{}' takes positional arguments", name.text));
@@ -3985,9 +4012,10 @@ impl<'a> Checker<'a> {
                 let ty = value.ty();
                 match self.types().int(ty) {
                     Some((bits, _)) if bits <= 64 => {}
-                    _ => {
+                    int => {
+                        let what = if int.is_some() { "integer of at most 64 bits" } else { "integer type" };
                         let shown = self.show(ty);
-                        self.error(value.span.start, format!("{name} requires an integer type, got {shown}"));
+                        self.error(value.span.start, format!("{name} requires an {what}, got {shown}"));
                         return Expr::error(span);
                     }
                 }
@@ -4065,10 +4093,9 @@ impl<'a> Checker<'a> {
         let Some(common) = common else {
             let types = self.types();
             if let Some(float) = bases.iter().copied().find(|&ty| types.is_float(ty)) {
-                if let Some(&(_, int)) = concrete.iter().find(|&&(ty, _)| types.is_int(ty)) {
-                    let message =
-                        format!("an integer never becomes a float implicitly: write {} to {}", self.cast_operand(int), types.show(float));
-                    self.error(int.start, message);
+                if let Some(&(ty, int)) = concrete.iter().find(|&&(ty, _)| types.is_int(ty)) {
+                    let cast = self.as_float(ty, int, &types.show(float));
+                    self.error(int.start, format!("an integer never becomes a float implicitly: {cast}"));
                     return Expr::error(span);
                 }
             }
@@ -4084,13 +4111,8 @@ impl<'a> Checker<'a> {
                 _ => None,
             }) {
                 let (ty, at) = concrete[0];
-                let message = format!(
-                    "float literal {} meets {}: write {} to {}",
-                    float.show_written(),
-                    self.show(ty),
-                    self.cast_operand(at),
-                    self.float_shown()
-                );
+                let cast = self.as_float(ty, at, &self.float_shown());
+                let message = format!("float literal {} meets {}: {cast}", float.show_written(), self.show(ty));
                 self.error(at.start, message);
                 return Expr::error(span);
             }
@@ -4600,12 +4622,12 @@ impl<'a> Checker<'a> {
             // (the operand as it is written is looked for only where it is said)
             let message = match (float, literal) {
                 (Some(float), _) => {
-                    let operand = self.cast_operand(integer.span);
-                    Some(format!("an integer never becomes a float implicitly: write {operand} to {}", types.show(float)))
+                    let cast = self.as_float(integer.ty(), integer.span, &types.show(float));
+                    Some(format!("an integer never becomes a float implicitly: {cast}"))
                 }
                 (None, Some(set)) => {
-                    let (operand, to) = (self.cast_operand(integer.span), self.float_shown());
-                    Some(format!("float literal {} meets {}: write {operand} to {to}", set.show_written(), types.show(integer.ty())))
+                    let cast = self.as_float(integer.ty(), integer.span, &self.float_shown());
+                    Some(format!("float literal {} meets {}: {cast}", set.show_written(), types.show(integer.ty())))
                 }
                 (None, None) => None,
             };
@@ -4961,6 +4983,11 @@ pub fn cast_rule(
     let (from_int, to_int) = (types.int(from), types.int(to));
     let (from_float, to_float) = (types.is_float(from), types.is_float(to));
     let from_bool = types.is_bool(from);
+    // (no instruction converts between a float and an integer that wide)
+    let wide = |ty: TyId| types.limbs(ty).is_some();
+    if plain && (wide(from) && to_float || from_float && wide(to)) {
+        return Err(NoCast::new(cannot, "not supported yet"));
+    }
     match how {
         ast::Conversion::As => {
             if from == to || types.widens(from, to) {
@@ -4974,15 +5001,16 @@ pub fn cast_rule(
                 Err(NoCast::new(format!("{} on {a_from} rounds to {shown_to}", what("as")), fix))
             } else {
                 let from_bits = from_int.map_or(32, |(bits, _)| bits);
-                let (to_bits, _) = to_int.unwrap();
-                if from_bits > 32 && to_bits <= 32 {
+                // (of a register nothing is dropped)
+                let to_bits = to_int.unwrap().0.max(32);
+                if from_bits > to_bits {
                     // (`to` makes no value of a function type)
                     let fix = match (to_func, written) {
                         (false, _) => fix,
                         (true, "") => format!("{fix}, to u32, then as the function type"),
                         (true, _) => format!("write ({written} to u32) as {shown_to}"),
                     };
-                    Err(NoCast::new(format!("{} on {a_from} drops its high 32 bits", what("as")), fix))
+                    Err(NoCast::new(format!("{} on {a_from} drops its high {} bits", what("as"), from_bits - to_bits), fix))
                 } else {
                     Ok(Some(Conversion::Convert))
                 }
@@ -5010,8 +5038,8 @@ pub fn cast_rule(
             }
         }
         ast::Conversion::Within => match (from_float, to_int) {
-            (true, Some((bits, _))) if bits >= 32 => Ok(Some(Conversion::Within)),
-            (true, Some((_, signed))) if types.bound(to).is_none() => {
+            (true, Some((32 | 64, _))) => Ok(Some(Conversion::Within)),
+            (true, Some((..=32, signed))) if types.bound(to).is_none() => {
                 let (least, most) = types.int_range(to).unwrap();
                 let clamp = if signed {
                     format!("saturate to 32 bits, then to {shown_to}'s range, max(min({x} within i32, {most}), {least}) as {shown_to}")

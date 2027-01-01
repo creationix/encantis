@@ -2434,6 +2434,17 @@ func f(a: u32) -> u32 {
 }
 ```
 
+An inline function may declare functions of its own.
+
+```ents
+inline func twice(x: u32) -> u32 {
+  func own(y: u32) -> u32 => y * 2
+  return own(x) + own(1)
+}
+export func f(a: u32) -> u32 => twice(a) + twice(3)
+test "a function of an inline function" { assert f(2) == 14 }
+```
+
 ## Inline functions among the rest
 
 In loops, deferred calls, nested functions and tests, and of narrow types.

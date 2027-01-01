@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use encantis_core::diag::Severity;
 use encantis_core::load::Sources;
+use encantis_core::sema::consts::limbs_of;
 use encantis_core::sema::hir::{calls_among, each_expr, Blame, ExprKind, Program, Stmt, Ty};
 use encantis_core::sema::types::{TyId, TyKind, Types};
 use encantis_core::wasm::{emit::emit, ExportKind, Fault, Module, ValType};
@@ -261,16 +262,34 @@ fn made_for(types: &Types, ty: TyId) -> Option<Vec<Made>> {
             let (least, most) = claims::range(types, ty)?;
             // (a type of no value has none to give)
             (least <= most).then_some(())?;
-            made.push(Made::Number(least, most));
+            match types.limbs(ty) {
+                Some(limbs) => made.push(wide(&limbs_of(&most, limbs))),
+                None => made.push(Made::Number(i128::try_from(least).ok()?, i128::try_from(most).ok()?)),
+            }
         }
         _ => return None,
     }
     Some(made)
 }
 
+/// The limbs of a number of at most so much, the lowest first: as much, or
+/// one with a limb that is less, the ones above it as they are there and the
+/// ones below it any.
+fn wide(most: &[u64]) -> Made {
+    let any = |limb: &u64| Made::Number(0, (*limb).into());
+    let same = |limb: &u64| Made::Number((*limb).into(), (*limb).into());
+    let less = (0..most.len()).rev().filter(|&at| most[at] > 0);
+    let less = less.map(|at| {
+        let below = most[..at].iter().map(|_| any(&u64::MAX));
+        below.chain([any(&(most[at] - 1))]).chain(most[at + 1..].iter().map(same)).collect()
+    });
+    Made::OneOf(less.chain([most.iter().map(same).collect()]).collect())
+}
+
 /// What the fuzzer is told: the wrong proofs, or that there is no run.
 pub fn report(source: &str) -> Value {
-    let tested = sources_in(source, false).map_err(|e| e.message).and_then(|sources| test_program(&sources, false));
+    // (its tests are built with it, so what they import is too)
+    let tested = sources_in(source, true).map_err(|e| e.message).and_then(|sources| test_program(&sources, false));
     match tested {
         Ok(proofs) => {
             json!({ "calls": proofs.ran.calls, "wrong": proofs.wrong, "broken": proofs.broken, "changed": proofs.changed, "endless": proofs.ran.endless })

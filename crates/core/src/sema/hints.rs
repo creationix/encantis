@@ -25,6 +25,7 @@ use super::flow::{Facts, Flow, Stand, Value};
 use super::hir::{Expr, ExprKind, GlobalId, LocalId, Ty};
 use super::sums::{Compares, Side, Sum};
 use super::types::{TyId, TyKind};
+use super::whole::Whole;
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId, StmtKind};
 
@@ -175,8 +176,8 @@ impl Hints {
     fn ended_by(&self, fact: Fact, write: Value, enough: impl Fn(&Count) -> bool) -> Option<&Compared> {
         let said = self.compared.get(&fact)?.iter().filter(|said| said.since < write && enough(&said.number));
         match fact {
-            Fact::Most(_) => said.rev().min_by_key(|said| said.number.known()),
-            Fact::Least(_) => said.rev().min_by_key(|said| std::cmp::Reverse(said.number.known())),
+            Fact::Most(_) => said.rev().min_by_key(|said| said.number.whole()),
+            Fact::Least(_) => said.rev().min_by_key(|said| std::cmp::Reverse(said.number.whole())),
             Fact::Order(_) | Fact::Filled(_) => said.last(),
         }
     }
@@ -434,7 +435,7 @@ impl<'a> Checker<'a> {
         if !tested {
             return;
         }
-        let sides = [start.or_else(|| Some(Side::of_number(0))), end, len];
+        let sides = [start.or_else(|| Some(Side::of_number(0u32))), end, len];
         let sides: Vec<Side> = sides.into_iter().flatten().collect();
         let ended = sides.windows(2).map(|pair| self.ended_hint(&pair[0], &pair[1], false, "range")).find(|hint| !hint.is_empty());
         if let Some(hint) = ended {
@@ -653,6 +654,17 @@ impl<'a> Checker<'a> {
                 Some(Compares::Place(stand, typed))
             }
             None => self.side(value).map(Compares::Value),
+        }
+    }
+
+    /// The type of a side says the most it can be where it is narrower than
+    /// the other's, however wide (reference, Ranged Integers: Narrowing):
+    /// below a `u64`, a `u128` is one that a `u64` holds.
+    pub(super) fn known_beside(&self, side: &mut Option<Compares>, own: &Ty, other: &Ty) {
+        let (Ty::Is(own), Ty::Is(other)) = (own, other) else { return };
+        let narrower = self.width(*own).filter(|&own| self.width(*other).is_some_and(|other| own < other));
+        if let (Some(width), Some(Compares::Value(Side { typed, number: None, .. }) | Compares::Place(_, typed))) = (narrower, side) {
+            *typed = Count::least_of(typed.take().into_iter().chain([width.less(Whole::ONE).into()]));
         }
     }
 
@@ -900,8 +912,10 @@ impl<'a> Checker<'a> {
             ExprKind::Local(local, _) => Some((*local, *self.hints.ranged.get(local)?)),
             ExprKind::At { address, offset, .. } => {
                 let (local, ty) = self.ranged_part(address)?;
-                let leaves = self.types().layout(ty);
-                let leaf = leaves.iter().find(|(at, _)| *at == u64::from(*offset))?;
+                let types = self.types();
+                // (a wide integer is one number, of the range it has)
+                let wide = types.leaves(ty).into_iter().filter(|(_, ty)| types.limbs(*ty).is_some());
+                let leaf = wide.chain(types.layout(ty)).find(|(at, _)| *at == u64::from(*offset))?;
                 Some((local, leaf.1))
             }
             // (an element of the literal, whichever the index picks)
@@ -1040,9 +1054,12 @@ impl<'a> Checker<'a> {
                 }
             }
             _ => {
-                let count = self.types().count(ty) as usize;
-                let most = if count == 1 { self.most_of_type(ty).filter(|_| self.types().bound(ty).is_some()) } else { None };
-                out.resize(out.len() + count, most);
+                // (that of a wide integer is said of its first register)
+                let first = out.len();
+                out.resize(first + self.types().count(ty) as usize, None);
+                if let Some(number) = out.get_mut(first) {
+                    *number = self.most_written(ty);
+                }
             }
         }
     }
@@ -1101,7 +1118,7 @@ impl<'a> Checker<'a> {
         let number = num_bigint::BigInt::parse_bytes(digits.as_bytes(), *radix)?;
         let number = if *negative { -number } else { number };
         let (least, most) = self.types().int_range(want)?;
-        if number < num_bigint::BigInt::from(least) || number > num_bigint::BigInt::from(most) {
+        if number < least || number > most {
             return None;
         }
         let value = left.span.text(self.source);
@@ -1115,7 +1132,7 @@ impl<'a> Checker<'a> {
     /// constant part written first keeps it.
     pub(super) fn constant_first_hint(&mut self, value: &Expr, want: TyId) -> Option<String> {
         // (the numbers it works out are known ones)
-        let limit = self.most_of_type(want).map_or_else(|| self.width(want).map(|width| (width - 1) as u64), |most| most.known())?;
+        let limit = self.most_of_type(want).map_or_else(|| self.width(want).map(|width| width.less(Whole::ONE)), |most| most.whole())?;
         let ExprKind::Binary(ast::BinOp::Sub, sum, taken) = &value.kind else { return None };
         let k2 = self.side_number(taken)?;
         let ExprKind::Binary(ast::BinOp::Add, a, b) = &sum.kind else { return None };
@@ -1125,18 +1142,18 @@ impl<'a> Checker<'a> {
             // (the range of the other operand: its type's, or what is
             // known of the value it reads)
             let known = self.side(operand).and_then(|side| self.most(&side)).map(|most| most.plus(1u64));
-            let Some(bound) = Count::least_of(self.types().bound(ty).into_iter().chain(known)).and_then(|bound| bound.known()) else {
+            let Some(bound) = Count::least_of(self.types().bound(ty).into_iter().chain(known)).and_then(|bound| bound.whole()) else {
                 continue;
             };
-            if u128::from(bound) >= self.width(ty).unwrap_or(0) {
+            if bound >= self.width(ty).unwrap_or(Whole::ZERO) {
                 continue;
             }
             if k1 < k2 {
                 continue;
             }
             // (the sum written has to fit what it is for, its range too)
-            let k = k1 - k2;
-            if k + bound - 1 > limit {
+            let k = num_bigint::BigInt::from(k1.less(k2));
+            if Whole::of(&k)?.plus(bound).less(Whole::ONE) > limit {
                 return None;
             }
             let text = operand.span.text(self.source);
@@ -1151,13 +1168,12 @@ impl<'a> Checker<'a> {
     }
 
     /// The number a constant operand is.
-    fn side_number(&self, value: &Expr) -> Option<u64> {
-        use num_traits::ToPrimitive;
+    fn side_number(&self, value: &Expr) -> Option<Whole> {
         match value.known() {
-            Some((super::consts::Const::Int(n), _)) => n.to_u64(),
+            Some((super::consts::Const::Int(n), _)) => Whole::of(&n),
             _ => match &value.ty {
                 Ty::Lit(set) => match set.single() {
-                    Some(super::consts::Const::Int(n)) => n.to_u64(),
+                    Some(super::consts::Const::Int(n)) => Whole::of(&n),
                     _ => None,
                 },
                 Ty::Is(_) => None,

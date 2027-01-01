@@ -28,6 +28,7 @@ use super::hir::{part_of, Arrives, Block, Conversion, Expr, ExprKind, Place, Stm
 use super::memory::{Fallback, Open};
 use super::modules::Declared;
 use super::types::{Field, Fields, Itself, TyId, TyKind, Variant, MAX_PARTS};
+use super::whole::Whole;
 use super::worked::Worked;
 use super::writes::Again;
 use crate::span::Span;
@@ -618,7 +619,7 @@ impl<'a> Checker<'a> {
         if let Some(given) = self.given_type(name) {
             return given;
         }
-        match self.module_symbol(name) {
+        match self.lookup_symbol(name) {
             Some(Symbol::Type(id)) => match self.type_decls[id] {
                 TypeState::Done(ty) => ty,
                 TypeState::Pending(..) => self.type_decl(id),
@@ -642,7 +643,7 @@ impl<'a> Checker<'a> {
             },
             Some(Symbol::Other) => TyId::ERROR,
             Some(Symbol::TypeFunc(id)) => {
-                self.type_func_alone(id, name.span.start);
+                self.type_func_alone(id, name);
                 TyId::ERROR
             }
             Some(Symbol::Variant(of, _)) => {
@@ -783,10 +784,11 @@ impl<'a> Checker<'a> {
     }
 
     /// `[N]T`: the length is a constant.
-    pub fn array_type(&mut self, len: &ast::ArrayLen, mutable: bool, of: ast::TypeId, span: Span) -> TyId {
+    pub fn array_type(&mut self, len: &ast::ArrayLen, mutable: bool, of: ast::TypeId, whole: ast::TypeId) -> TyId {
         let ast::ArrayLen::Expr(len) = len else {
-            return self.terminated_type(of, span);
+            return self.terminated_type(of, whole);
         };
+        let span = self.ast.ty(whole).span;
         let written = *len;
         let at = self.ast.expr(written).span.start;
         // A type between the brackets indexes a table, where it is a brand
@@ -849,7 +851,7 @@ impl<'a> Checker<'a> {
             ast::Bound::Number(e) | ast::Bound::Expr(e) => checker.infer(*e),
             ast::Bound::Name(named) => checker.name(named),
         });
-        let all = BigInt::from(1u128 << bits);
+        let all = BigInt::from(Whole::power(bits));
         let above = format!("is too large for {name}, which has {all} values");
         let of = Numbered {
             what: "range bound",
@@ -876,15 +878,15 @@ impl<'a> Checker<'a> {
             }
         };
         // (with all of its values it is the type)
-        match bound.to_u64() {
-            Some(bound) if BigInt::from(bound) < all => self.program.types.ranged(prim, bound),
-            _ => prim,
+        match Whole::of(&bound) {
+            Some(bound) => self.program.types.ranged(prim, bound),
+            None => prim,
         }
     }
 
     /// `x:`, the value of the name `x`. What it is refused for is said where
     /// it is declared, as of a name that is an expression (`reason_given`).
-    fn shorthand(&mut self, name: &ast::Name) -> Expr {
+    pub(super) fn shorthand(&mut self, name: &ast::Name) -> Expr {
         let value = self.name(name);
         self.heard.1 += value.is_error() as u32;
         value
@@ -992,7 +994,7 @@ impl<'a> Checker<'a> {
     pub(super) fn sized(&mut self, ty: TyId, span: Span) -> TyId {
         // (one that holds a type being resolved is looked at once that is)
         if self.types().open(ty) {
-            self.sized_checks.push((ty, span));
+            self.sized_checks.push((self.within(), ty, span));
             return ty;
         }
         let bytes = self.types().size(ty);
@@ -1963,7 +1965,7 @@ impl<'a> Checker<'a> {
         // no constant)
         // (the address of data is one, and so is the length of what lies
         // there)
-        let module = self.constant || self.declaring;
+        let module = self.constant || self.of_declaration;
         let placed = |len: Expr, of_global: bool| Expr {
             kind: ExprKind::Known { number, idle: !(module && of_global), placed: true, of: Box::new(len) },
             ty: is(TyId::U32),
@@ -2513,17 +2515,18 @@ impl<'a> Checker<'a> {
                 }
                 None => false,
             },
-            _ => match self.worked(e) {
-                Some(Worked::Number(c)) => {
-                    out.push(super::hir::Init::Const(c));
-                    true
-                }
-                Some(worked) => {
-                    out.push(super::hir::Init::Worked(worked));
-                    true
-                }
-                None => false,
-            },
+            _ => {
+                let Some(worked) = self.worked(e) else { return false };
+                let bits = match e.ty {
+                    Ty::Is(ty) => self.types().int(ty).map_or(0, |(bits, _)| bits),
+                    Ty::Lit(_) => 0,
+                };
+                out.extend(worked.in_registers(bits).into_iter().map(|worked| match worked {
+                    Worked::Number(c) => super::hir::Init::Const(c),
+                    worked => super::hir::Init::Worked(worked),
+                }));
+                true
+            }
         }
     }
 
@@ -3791,10 +3794,10 @@ impl<'a> Checker<'a> {
         let float_literal = literals.iter().find(|set| !set.is_int());
         let integer = members.iter().find(|&&(ty, _)| types.is_int(ty));
         if let (Some(&(int_ty, Some(site))), true) = (integer, float.is_some() || float_literal.is_some()) {
-            let written = self.cast_operand(site.span);
+            let cast = self.as_float(int_ty, site.span, &float.map_or("f64".to_string(), |float| types.show(float)));
             let message = match (float, float_literal) {
-                (Some(float), _) => format!("an integer never becomes a float implicitly: write {written} to {}", types.show(float)),
-                (None, Some(set)) => format!("float literal {} meets {}: write {written} to f64", set.show_written(), types.show(int_ty)),
+                (Some(_), _) => format!("an integer never becomes a float implicitly: {cast}"),
+                (None, Some(set)) => format!("float literal {} meets {}: {cast}", set.show_written(), types.show(int_ty)),
                 (None, None) => unreachable!(),
             };
             self.error(site.span.start, message);
@@ -4830,7 +4833,9 @@ impl<'a> Checker<'a> {
         }
         let value = self.defaulted(value, Taken::Nothing);
         let refused = self.diagnostics[before..].iter().any(|d| d.severity == crate::diag::Severity::Error) || value.is_error();
-        let ty = if refused { TyId::ERROR } else { value.ty() };
+        // (each part of a variable is what is known of it, as where a `let`
+        // takes it apart)
+        let ty = if refused { TyId::ERROR } else { self.type_read(value.ty(), Some(&value)) };
         let mut takers = Vec::new();
         self.set_pattern(pattern, ty, value.is_nothing(), &mut takers);
         if !value.is_error() {

@@ -8,6 +8,7 @@ pub mod wat;
 
 use crate::sema::hir::Blame;
 pub use crate::sema::types::ValType;
+use crate::sema::whole::Whole;
 use crate::span::Span;
 
 #[derive(Debug, Default)]
@@ -59,7 +60,7 @@ pub enum Fault {
     Unset(String),
     /// A cast is not true: its type, and the bound its value is not
     /// below, or none where the value is 0
-    Cast { ty: String, below: Option<u64> },
+    Cast { ty: String, below: Option<Whole> },
     /// What the compiler took to be so is not (`claims`): what it was, and
     /// whose word it was
     Claim { said: Said, blame: Blame },
@@ -93,6 +94,9 @@ pub enum Said {
     Holds { ty: String, held: ValType, signed: bool },
     /// It is the number
     Is { number: i128, held: ValType, signed: bool },
+    /// It is what is written here, or no value of the type: an integer of
+    /// several registers, of which the lowest is told
+    Wide(String),
     /// The index is below the length
     Index,
     /// The start of a range is at most its end
@@ -133,6 +137,7 @@ impl Said {
     pub fn of(&self, value: i64, bound: i64) -> String {
         match self {
             Said::Holds { ty, held, signed } => format!("the value {} is no {ty}", number(value, *held, *signed)),
+            Said::Wide(what) => format!("the value whose low 64 bits are {} is {what}", value as u64),
             Said::Is { number: known, held, signed } => format!("the value {} is not {known}", number(value, *held, *signed)),
             Said::Index => format!("the index {value} is not below {bound}"),
             Said::Start => format!("the start {value} of the range is past its end {bound}"),

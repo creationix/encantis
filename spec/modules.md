@@ -561,6 +561,74 @@ test "a circle" { assert radius(Circle(2.0)) == area(Circle(1.0)) - 1.0 }
 unknown identifier 'Dot': it is a variant of Shape, and a variant is imported by its name too, as in import "./shapes" ("Dot")
 ```
 
+A type and a variant are seen above their import too, in a constant as anywhere else. What is no type or variant is not, as none is that the file declares there:
+
+```ents
+// colors.ents
+export enum Color { Red, Blue, Mix(u32) }
+export type Size = (w: u32, h: u32)
+export def side = 7
+```
+
+```ents
+global color: Color = Red
+data row = [Red, Blue, Mix(2)]
+def bytes = sizeof(Size)
+import "./colors" ("Color" "Red" "Blue" "Mix" "Size")
+test "above the import" {
+  assert if let Red = color { true } else { false }
+  assert if let Mix(n) = row[2] { n == 2 } else { false }
+  assert bytes == 8
+}
+```
+
+```ents
+global wide: u32 = side
+global green: u32 = Green
+import "./colors" ("side" "Green")
+```
+
+```errors
+'Green' is not exported from './colors'
+unknown identifier 'side'
+```
+
+An enum that its file exports as a type alone has no variants there to import. Another file that is imported from may have them:
+
+```ents
+// hues.ents
+export enum Hue { Warm, Cold }
+```
+
+```ents
+// tints.ents
+import "./hues" ("Hue")
+enum Shade { Light, Dark }
+export type Tint = Hue
+export type Tone = Shade
+```
+
+```ents known-bug=#991
+import "./tints" ("Tint" "Tone")
+func a() -> Tint => Warm
+func b() -> Tone => Dark
+```
+
+```errors
+unknown identifier 'Warm': it is a variant of Hue, which './tints' does not export
+unknown identifier 'Dark': it is a variant of Shade, which './tints' does not export
+```
+
+```ents known-bug=#991
+import "./tints" ("Tint")
+import "./hues" ("Hue")
+func a() -> Tint => Warm
+```
+
+```errors
+unknown identifier 'Warm': it is a variant of Hue, and a variant is imported by its name too, as in import "./hues" ("Warm")
+```
+
 A variant that is left out of its own file is unknown in the others, as any name that they don't import:
 
 ```ents
@@ -1147,6 +1215,735 @@ func sum(p: Pair(u32)) -> u32 => p.l + p.r
 test "of another file" { assert larger(1:u32, 2) == 2 && larger(1.0:f32, 0.5) == 1.0 && sum((1, 2)) == three() }
 ```
 
+What is imported is the other file's own, with the functions, the data and the names that it has there, whatever has those names here. A function of this file goes to it as an argument, and an import's own name for it makes no second instance.
+
+```ents
+// kit.ents
+data name = "kit"
+func next(comptime T: int, n: T) -> T => n + 1
+export func Tally(comptime T: type) -> type => (item: T, n: u32)
+export func tick(comptime T: type, t: *mut Tally(T), item: T) {
+  t.item = item
+  t.n = next(t.n)
+}
+export func each(comptime T: type, comptime f: (T) -> T, xs: []mut T) {
+  for i in xs.len { xs[i] = f(xs[i]) }
+}
+export func Keyed(comptime K: type, comptime hash: (K) -> u32) -> type => (key: K)
+export func hashed(comptime K: type, comptime hash: (K) -> u32, k: Keyed(K, hash)) -> u32 => hash(k.key) + name.len
+export func half(x: u32) -> u32 => x / 2
+export func fives(t: *mut Tally(u32)) { tick(t, 5) }
+```
+
+```ents
+import "./kit" (
+  "Tally" "tick" "each" "hashed" "half" "fives"
+  "Keyed" func Key(comptime T: type, comptime f: (T) -> u32) -> type
+  "tick" func count(comptime T: type, t: *mut Tally(T), item: T)
+)
+data name = "main"
+func next(x: u32) -> u32 => x + 10
+func hash(x: u8) -> u32 => x as u32 + name.len
+type Words = Tally([]u8)
+data three = mut [2:u32, 4, 6]
+export func go(t: *mut Tally(u32), xs: *mut [3]u32) -> u32 {
+  t.tick(4)
+  fives(t)
+  each(next, xs)
+  each(half, xs)
+  return t.n * 1000 + t.item * 100 + xs[0]
+}
+export func keys(x: u8, y: u32) -> u32 {
+  let k: Key(u32, half) = (key: y)
+  return hashed(Key(u8, hash)(x)) * 100 + k.hashed()
+}
+test "of another file" {
+  data tally = mut Tally(u32)(0, 0)
+  data words = mut Words("", 0)
+  assert go(tally, three) == 2506
+  assert keys(3, 8) == 1007
+  count(words, "last")
+  assert words.item.len == 4 && words.n == 1
+}
+```
+
+A length may come from the size of an imported generic type.
+
+```ents
+// pairs.ents
+export func Two(comptime T: type) -> type => [2]T
+```
+
+```ents
+import "./pairs" ("Two")
+def size = sizeof(Two(u8))
+def most = size * 2
+func Ring(comptime T: type) -> type => (at: u32#most, v: [most]T)
+func push(comptime T: type, r: *mut Ring(T), x: T) { r.v[r.at] = x }
+data ring: *mut Ring(u8) = mut (0, [0; most])
+test "a ring" { ring.push(4)  assert ring.v[0] == 4 }
+```
+
+A declaration that an import writes is held to the export in the classes of the type parameters of a generic function. Nothing else of it is compared, and no name in it has to be one here.
+
+```ents
+// classes.ents
+export func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+export func Pair(comptime T: type) -> type => (a: T, b: T)
+export func swap(comptime T: type, p: Pair(T)) -> Pair(T) => Pair(T)(p.b, p.a)
+export func apply(comptime T: type, comptime f: (T) -> T, x: T) -> T => f(x)
+```
+
+```ents
+import "./classes" (
+  "larger" func max(comptime T: type, a: T, b: T) -> T
+  "larger" func of_words(a: u32, b: u32) -> u32
+  "swap" func turn(comptime T: type, comptime U: type, p: Unknown) -> Nope
+  "apply" func run(comptime f: (u32) -> u32, x: u32) -> u32
+  "larger" func most(comptime U: ord, x: U) -> bool
+  "Pair" func Two(comptime T: int) -> type
+)
+func f(p: Two(u32)) -> u32 => max(p.a, p.b) + most(p.a, 2) + turn(p).b
+```
+
+```errors
+import 'larger' of './classes' writes comptime T: type, but the module declares comptime T: ord
+import 'larger' of './classes' writes no comptime parameters, but the module's 'larger' is generic
+import 'apply' of './classes' writes no comptime T: type, which the module declares
+```
+
+The name of a generic is its own here too, and a generic type's is a type's.
+
+```ents
+import "./classes" ("larger" "Pair" "swap" "swap" "Pair" func Two(comptime T: type) -> type "Nope" func Nope(comptime T: type) -> type)
+func larger(a: u32) -> u32 => a
+func swap(comptime T: type, x: T) -> T => x
+type Pair = u32
+func f(a: u32, t: Two(u32)) -> u32 => larger(a, 2)
+func g(t: Two(u32)) -> Two(u64) => t
+func h(a: u32) -> Two(u32, u8) => a
+```
+
+```errors
+'Pair' is already declared (first declared at 1:31)
+'Nope' is not exported from './classes'
+'swap' is already declared: a generic function's name is unique in its module
+'larger' is already declared: a generic function's name is unique in its module
+'swap' is already declared: a generic function's name is unique in its module
+Two expects 1 type argument, got 2
+cannot convert Two(u32) to Two(u64) implicitly: convert its fields
+```
+
+A generic is checked where it is declared, and what is wrong there is said there once. A call in another file is told that it is, and where. What only the arguments make wrong is said in the generic with the calls that led to it, and the file that asked is told at its call.
+
+```ents
+// checked.ents
+export func byte(comptime T: int, x: T) -> u8 => abs(200:T + 100) as u8
+export func sum(comptime T: int, x: T) -> u8 => byte(x) + inner(x)
+func inner(comptime T: int, x: T) -> u8 {
+  let a = abs(3:T - 5)
+  return 1
+}
+export func plus(comptime T: type, a: T, b: T) -> bool => a + b
+export func last(comptime f: (u32) -> (x: u32, y: u32), n: u32) -> u32 => f(n).y
+export func bytes(x: u8) -> u8 => byte(x)
+```
+
+```errors
+200 is not a value of every type T: int may be, such as i8
+cannot cast T to u8 where T is i64: write abs(200:T + 100) to u8
+'+' needs T to be int or float: declare comptime T: int or comptime T: float
+```
+
+```ents
+import "./checked" ("byte" "sum" "plus" "last")
+func twice(comptime T: int, x: T) -> u8 => byte(x) + byte(x)
+func pair(n: u32) -> (u32, u32) => (n, n)
+func one(n: u32) -> u32 => n
+export func a(x: u16) -> u8 => byte(x)
+export func b(x: u8) -> u8 => byte(x)
+export func c(x: u32) -> u8 => sum(x)
+export func d(x: u8) -> u8 => twice(x)
+export func e(x: u32) -> bool => plus(x, 1)
+export func f(x: u32) -> u32 => last(pair, x)
+export func g(x: u32) -> u32 => last(one, x)
+```
+
+```errors
+200 is not a value of every type T: int may be, such as i8
+cannot cast T to u8 where T is i64: write abs(200:T + 100) to u8
+'+' needs T to be int or float: declare comptime T: int or comptime T: float
+no field 'y' on type (u32, u32), in last(f = pair (example.ents))
+-2 does not fit u32: a constant does not wrap, in inner(T = u32)
+byte is refused where it is declared (checked.ents:2:54): 200 is not a value of every type T: int may be, such as i8
+byte is refused where it is declared (checked.ents:2:54): 200 is not a value of every type T: int may be, such as i8
+byte is refused where it is declared (checked.ents:2:54): 200 is not a value of every type T: int may be, such as i8
+byte is refused where it is declared (checked.ents:2:54): 200 is not a value of every type T: int may be, such as i8
+plus is refused where it is declared (checked.ents:8:59): '+' needs T to be int or float: declare comptime T: int or comptime T: float
+'one' is (u32) -> u32, but 'last' needs f: (u32) -> (x: u32, y: u32)
+sum(T = u32) cannot be instantiated: -2 does not fit u32: a constant does not wrap, in inner(T = u32) (checked.ents:5:15)
+last(f = pair (example.ents)) cannot be instantiated: no field 'y' on type (u32, u32) (checked.ents:9:75)
+```
+
+So it is with a generic type: an application that is refused is said in the body of the type, and the file that wrote it is told at the first of its own.
+
+```ents
+// rings.ents
+export func Ring(comptime T: type) -> type => (items: [sizeof(T) - 2]u8, at: u32)
+export func Two(comptime T: type) -> type => (a: Ring(T), b: Ring(T))
+export func Lost(comptime T: type) -> type => (a: Nope, b: T)
+export func Self(comptime T: type) -> type => (a: T, b: Self(T))
+```
+
+```ents
+import "./rings" ("Ring" "Two" "Lost" "Self")
+func a(r: *Ring(u32)) -> u32 => r.at
+func b(r: *Ring(u8)) -> u32 => r.at
+func c(r: *Ring(u8)) -> u32 => r.at
+func d(r: *Two(bool)) -> u32 => 1
+func e(r: *Lost(u8)) -> u32 => 1
+func f(r: *Self(u8)) -> u32 => 1
+```
+
+```errors
+-1 does not fit u32: a constant does not wrap, in Ring(u8)
+-1 does not fit u32: a constant does not wrap, in Ring(bool)
+unknown type 'Nope'
+generic type 'Self' contains itself: a type can only refer to itself through a pointer or a slice
+Ring(u8) cannot be applied: -1 does not fit u32: a constant does not wrap (rings.ents:2:56)
+Two(bool) cannot be applied: -1 does not fit u32: a constant does not wrap (rings.ents:2:56)
+```
+
+It is refused wherever it is used, by the file that declares it or by another: a type that has it in it, and a generic that uses it.
+
+```ents
+// sizes.ents
+func Huge(comptime T: type) -> type => [1073741824]T
+export func Row(comptime T: type) -> type => (at: *Huge(T), n: u32)
+export func size(comptime T: type, x: T) -> u32 => sizeof(Huge(T))
+export func twice(comptime T: type, x: T) -> u32 => size(x) * 2
+export func fixed(comptime T: type, x: T) -> u32 => sizeof(Huge(u32))
+func own(r: *Huge(u32)) -> u32 => 1
+```
+
+```errors
+array [1073741824]u32 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses, in Huge(u32)
+```
+
+```ents known-bug=#991
+import "./sizes" ("Row" "size" "twice" "fixed")
+func a(r: *Row(u32)) -> u32 => 1
+func b() -> u32 => size(1:u32)
+func c() -> u32 => twice(1:u32) + size(1:u8)
+func d() -> u32 => fixed(1:u32)
+```
+
+```errors
+array [1073741824]u32 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses, in Huge(u32)
+Row(u32) cannot be applied: array [1073741824]u32 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses (sizes.ents:2:40)
+fixed is refused where it is declared (sizes.ents:2:40): array [1073741824]u32 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses, in Huge(u32)
+size(T = u32) cannot be instantiated: array [1073741824]u32 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses, in Huge(u32) (sizes.ents:2:40)
+twice(T = u32) cannot be instantiated: array [1073741824]u32 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses, in Huge(u32), in size(T = u32) (sizes.ents:2:40)
+```
+
+A file between the two is told of the other, and the next one of it.
+
+```ents
+// hands.ents
+import "./checked" ("plus")
+import "./rings" ("Ring")
+export func hand(comptime T: type, x: T) -> bool => plus(x, x)
+export func Rings(comptime T: type) -> type => (first: *Ring(T))
+```
+
+```errors
+200 is not a value of every type T: int may be, such as i8
+cannot cast T to u8 where T is i64: write abs(200:T + 100) to u8
+'+' needs T to be int or float: declare comptime T: int or comptime T: float
+plus is refused where it is declared (checked.ents:8:59): '+' needs T to be int or float: declare comptime T: int or comptime T: float
+```
+
+```ents
+import "./hands" ("hand" "Rings")
+import "./checked" ("plus" func add(comptime T: type, a: T, b: T) -> bool)
+func a(x: u32) -> bool => hand(x) && add(x, 1)
+func b(r: *Rings(u32)) -> u32 => r.first.at
+func c(r: *Rings(u8)) -> u32 => 1
+```
+
+```errors
+200 is not a value of every type T: int may be, such as i8
+cannot cast T to u8 where T is i64: write abs(200:T + 100) to u8
+'+' needs T to be int or float: declare comptime T: int or comptime T: float
+-1 does not fit u32: a constant does not wrap, in Ring(u8)
+plus is refused where it is declared (checked.ents:8:59): '+' needs T to be int or float: declare comptime T: int or comptime T: float
+Ring(u8) cannot be applied: -1 does not fit u32: a constant does not wrap (rings.ents:2:56), in Rings(u8)
+Rings(u8) cannot be applied: Ring(u8) cannot be applied: -1 does not fit u32: a constant does not wrap (rings.ents:2:56) (hands.ents:5:57)
+hand is refused where it is declared (hands.ents:4:53): plus is refused where it is declared (checked.ents:8:59): '+' needs T to be int or float: declare comptime T: int or comptime T: float
+plus is refused where it is declared (checked.ents:8:59): '+' needs T to be int or float: declare comptime T: int or comptime T: float
+```
+
+An import's name for a generic type is what a message here calls it.
+
+```ents known-bug=#991
+import "./classes" ("Pair" func Two(comptime T: type) -> type)
+func f(t: Two) -> u32 => 1
+```
+
+```errors
+'Two' is a generic type: write Two(T)
+```
+
+Each file that writes a refused application is told, also where another was told before, and each that calls a generic with a mistake in its signature.
+
+```ents
+// bytes.ents
+import "./rings" ("Ring")
+func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32)
+export func at(r: *Ring(u8)) -> u32 => r.at
+export func last(comptime T: type, x: T, v: *Vec(T, T)) -> T => x
+```
+
+```errors
+-1 does not fit u32: a constant does not wrap, in Ring(u8)
+Ring(u8) cannot be applied: -1 does not fit u32: a constant does not wrap (rings.ents:2:56)
+Vec expects 1 type argument, got 2
+```
+
+```ents known-bug=#991
+import "./rings" ("Ring")
+import "./bytes" ("at" "last")
+func f(r: *Ring(u8)) -> u32 => at(r)
+func g(x: u32, p: *u32) -> u32 => last(x, p)
+```
+
+```errors
+-1 does not fit u32: a constant does not wrap, in Ring(u8)
+Ring(u8) cannot be applied: -1 does not fit u32: a constant does not wrap (rings.ents:2:56)
+Vec expects 1 type argument, got 2
+Ring(u8) cannot be applied: -1 does not fit u32: a constant does not wrap (rings.ents:2:56)
+last is refused where it is declared (bytes.ents:5:46): Vec expects 1 type argument, got 2
+```
+
+A length names a constant of the file that writes it, and no global of it, whoever applies the type.
+
+```ents
+// rows.ents
+global rows = [1:u32, 2]
+export func Row(comptime T: type) -> type => [rows.len]T
+```
+
+```ents
+import "./rows" ("Row")
+type R = Row(u8)
+func f(p: *Row(u16)) -> u32 => 1
+func g() -> u32 => sizeof(Row(u32))
+```
+
+```errors
+array length must be a compile-time constant, in Row(u8)
+array length must be a compile-time constant, in Row(u16)
+array length must be a compile-time constant, in Row(u32)
+Row(u8) cannot be applied: array length must be a compile-time constant (rows.ents:3:47)
+Row(u16) cannot be applied: array length must be a compile-time constant (rows.ents:3:47)
+Row(u32) cannot be applied: array length must be a compile-time constant (rows.ents:3:47)
+```
+
+What can be told only once every type is known, such as the type of a function that a type is made with, is told to whoever applied the type before.
+
+```ents
+// boxes.ents
+func hash(x: u32) -> u32 => x
+func Box(comptime K: type, comptime h: (K) -> u32) -> type => (key: K)
+export func Keyed(comptime K: type) -> type => (box: Box(K, hash), n: u32)
+export func End(comptime T: type) -> type => (at: *[!]T)
+```
+
+```ents
+import "./boxes" ("Keyed" "End")
+type Good = Keyed(u32)
+type Bad = Keyed(u64)
+func f(p: *Bad) -> u32 => p.n
+func g(p: *End(Later)) -> u32 => 1
+type Later = (x: u32)
+```
+
+```errors
+'hash' is (u32) -> u32, but 'Box' needs h: (u64) -> u32, in Keyed(u64)
+*[!]Later: the elements of a terminated array are integers or pointers, which end it where they are zero, in End(Later)
+Keyed(u64) cannot be applied: 'hash' is (u32) -> u32, but 'Box' needs h: (u64) -> u32 (boxes.ents:4:61)
+End(Later) cannot be applied: *[!]Later: the elements of a terminated array are integers or pointers, which end it where they are zero (boxes.ents:5:51)
+```
+
+It is told once of each application, whichever of its types came to it first.
+
+```ents
+import "./rings" ("Ring")
+func Rope(comptime T: type) -> type => (ring: Ring(T), n: u32)
+func f(r: *Rope(u8)) -> u32 => r.n
+func g(r: *Ring(u8)) -> u32 => 1
+```
+
+```errors
+-1 does not fit u32: a constant does not wrap, in Ring(u8)
+Ring(u8) cannot be applied: -1 does not fit u32: a constant does not wrap (rings.ents:2:56), in Rope(u8)
+```
+
+So is whoever applied one of two types that name each other, where the other is refused.
+
+```ents
+// knots.ents
+export func Ring(comptime K: type) -> type => (items: [sizeof(K) - 2]u8, next: ?*Link(K))
+export func Link(comptime K: type) -> type => (ring: *Ring(K))
+export func first(r: *Ring(u8)) -> u32 => 1
+```
+
+```errors
+-1 does not fit u32: a constant does not wrap, in Ring(u8)
+```
+
+```ents known-bug=#991
+import "./knots" ("Link" "first")
+func f(l: *Link(u8)) -> u32 => 1
+```
+
+```errors
+-1 does not fit u32: a constant does not wrap, in Ring(u8)
+Link(u8) cannot be applied: -1 does not fit u32: a constant does not wrap (knots.ents:2:56)
+```
+
+A place that a message names is one of its file, which another file is told.
+
+```ents
+// names.ents
+global n: u32 = 3
+export func kept(comptime T: type, x: T) -> T {
+  let n = x
+  return n
+}
+```
+
+```errors
+'n' is already declared in this scope (first declared at 2:8)
+```
+
+```ents
+import "./names" ("kept")
+func f(x: u8) -> u8 => kept(x)
+```
+
+```errors
+'n' is already declared in this scope (first declared at 2:8)
+kept is refused where it is declared (names.ents:4:7): 'n' is already declared in this scope (first declared at names.ents:2:8)
+```
+
+What is wrong with the parameters of a generic is told like what is wrong in its body, and so is a literal that would be a writable cell.
+
+```ents
+// params.ents
+def n = 3
+export func one(comptime T: type, n: T) -> T => n
+export func two(comptime T: type, x: T) -> *mut [2]T => mut [x, x]
+export func three(comptime t: type, x: u8) -> u8 => x
+```
+
+```errors
+'n' is already declared: a parameter cannot reuse the name of a def (first declared at 2:5)
+a type parameter's name starts with an upper-case letter: write 'comptime T: type'
+`mut [x, x]` would be a writable cell, which only `data` declares: declare a `data` cell, store the values into it and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+```
+
+```ents known-bug=#991
+import "./params" ("one" "two" "three")
+func f(x: u8) -> u8 => one(x)
+func g(x: u8) -> *mut [2]u8 => two(x)
+func h(x: u8) -> u8 => three(x)
+```
+
+```errors
+'n' is already declared: a parameter cannot reuse the name of a def (first declared at 2:5)
+a type parameter's name starts with an upper-case letter: write 'comptime T: type'
+`mut [x, x]` would be a writable cell, which only `data` declares: declare a `data` cell, store the values into it and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+one is refused where it is declared (params.ents:3:35): 'n' is already declared: a parameter cannot reuse the name of a def (first declared at params.ents:2:5)
+two is refused where it is declared (params.ents:4:61): `mut [x, x]` would be a writable cell, which only `data` declares: declare a `data` cell, store the values into it and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+three is refused where it is declared (params.ents:5:19): a type parameter's name starts with an upper-case letter: write 'comptime T: type'
+```
+
+What is wrong with a generic is told at every call of it, also where the types of the call are not found, or its arguments are wrong beside that. An inline generic that calls itself is refused like any other, and so is one on the way back to it.
+
+```ents
+// calls.ents
+export func lost(comptime T: type, x: Missing(T)) -> u32 => 0
+export func plus(comptime T: type, x: T) -> u32 => y
+export inline func round(comptime T: type, x: T) -> T => round(T, x)
+export inline func there(comptime T: type, x: T) -> T => back(x)
+inline func back(comptime T: type, x: T) -> T => there(x)
+```
+
+```errors
+unknown generic type 'Missing'
+unknown identifier 'y' — did you mean 'x'?
+inline 'round' calls itself: its body would be put in at its own calls without end; declare it without inline
+inline 'there' calls itself through 'back': its body would be put in at its own calls without end; declare it without inline
+```
+
+```ents known-bug=#991
+import "./calls" ("lost" "plus" "round" "there")
+func a() -> u32 => lost(1:u32)
+func b(x: u32) -> u32 => x.plus() + plus(u8, 300) + plus(1, 2, 3)
+func c(x: u32) -> u32 => round(x) + there(x)
+```
+
+```errors
+unknown generic type 'Missing'
+unknown identifier 'y' — did you mean 'x'?
+inline 'round' calls itself: its body would be put in at its own calls without end; declare it without inline
+inline 'there' calls itself through 'back': its body would be put in at its own calls without end; declare it without inline
+lost is refused where it is declared (calls.ents:2:39): unknown generic type 'Missing'
+plus is refused where it is declared (calls.ents:3:52): unknown identifier 'y' — did you mean 'x'?
+plus is refused where it is declared (calls.ents:3:52): unknown identifier 'y' — did you mean 'x'?
+argument 2: cannot assign int(300) to u8
+plus is refused where it is declared (calls.ents:3:52): unknown identifier 'y' — did you mean 'x'?
+'plus' expects 1 argument, or 2 with its type argument written; got 3
+round is refused where it is declared (calls.ents:4:58): inline 'round' calls itself: its body would be put in at its own calls without end; declare it without inline
+there is refused where it is declared (calls.ents:5:58): inline 'there' calls itself through 'back': its body would be put in at its own calls without end; declare it without inline
+```
+
+A type that is imported under two names is one type, and a message has the name that is written there.
+
+```ents
+// cells.ents
+export func Cell(comptime T: type) -> type => (v: T)
+```
+
+```ents
+import "./cells" ("Cell" "Cell" func Case(comptime T: type) -> type)
+func f(p: *Cell(u32), q: *Case(u32)) -> *Cell(u32) => if p.v == 0 { p } else { q }
+func g(p: *Cell(u32)) -> u8 => p
+func h(q: *Case(u32)) -> u8 => q
+```
+
+```errors
+cannot assign *Cell(u32) to u8
+cannot assign *Case(u32) to u8
+```
+
+A function that a type is made with has its own name in a message, also where another file reads the type.
+
+```ents
+// tallies.ents
+func Tally(comptime K: type, comptime hash: (K) -> u32) -> type => (mask: u32)
+func first(k: u32) -> u32 => k
+export type Counted = Tally(u32, first)
+export func wide(comptime hash: (u64) -> u32, t: Tally(u32, hash)) -> u32 => t.mask
+```
+
+```errors
+'hash' is (u64) -> u32, but 'Tally' needs hash: (u32) -> u32
+```
+
+```ents known-bug=#991
+import "./tallies" ("Counted" "wide")
+func f(t: Counted) -> u32 => t.wide()
+```
+
+```errors
+'hash' is (u64) -> u32, but 'Tally' needs hash: (u32) -> u32
+wide is refused where it is declared (tallies.ents:5:61): 'hash' is (u64) -> u32, but 'Tally' needs hash: (u32) -> u32
+'first' is (u32) -> u32, but 'wide' needs hash: (u64) -> u32
+```
+
+The types that an import writes may name each other in any order, as types do, also in what a generic type is given.
+
+```ents
+// nodes.ents
+export func Id(comptime T: type) -> type => brand u32
+export type Node = (next: ?*Node, v: u32)
+export type NodeId = Id(Node)
+```
+
+```ents known-bug=#1028
+import "./nodes" ("NodeId" type At = Id(Node)  "Id"  "Node" type Node = (next: ?*Node, v: u32))
+func same(a: At, b: Id(Node)) -> bool => a == b
+test "one brand" { assert same(3 as At, 3 as Id(Node)) }
+```
+
+### Numbers
+
+A number parameter is the other file's as a type parameter is: what its type names is found there, whatever has that name here, and the number that is given is computed here. It is written, or the length of an argument decides it.
+
+```ents
+// nums.ents
+type Small = u8
+def size = 4
+data table = [10:u32, 20, 30]
+func twice(x: u32) -> u32 => x * 2
+export func sum(comptime n: u32, xs: *[n]u32) -> u32 {
+  let total: u32 = n * 100
+  for x in xs { total += x }
+  return total
+}
+export func at(comptime n: u32, comptime i: u32#n, xs: *[n]u32) -> u32 => xs[i]
+export func fill(comptime n: u32, p: *mut [n]u8, v: u8) -> u32 {
+  for i in n { p[i] = v }
+  return p[n - 1] as u32
+}
+export func repeated(comptime n: u32, v: u32) -> u32 {
+  let xs = [v; n]
+  return xs[n - 1] + n
+}
+export func small(comptime k: Small, x: u8) -> u8 => x + k
+export func sized(comptime i: u32#size) -> u32 => table[0] + i
+export func picked(comptime i: u32#(table.len)) -> u32 => twice(table[i])
+export func bytes(comptime T: type, comptime n: u32) -> u32 => sizeof([n]T) + sizeof(T) * n
+```
+
+```ents
+import "./nums" (
+  "sum" "at" "fill" "small" "sized" "picked" "bytes"
+  "repeated" func again(comptime times: u32, v: u32) -> u32
+)
+type Small = u32
+type Two = (a: u32, b: u8)
+def size = 2
+data table = mut [1:u8, 2, 3]
+func twice(x: u32) -> u32 => x * 3
+// A number of this file's own goes on to the other
+func all(comptime n: u32, xs: *[n]u32) -> u32 => xs.sum() + sum(n, xs) + at(n, n - 1, xs) + again(n * size, 1)
+test "numbers of another file" {
+  data xs = [5:u32, 6, 7]
+  assert sum(xs) == 318 && sum(3, xs) == 318 && xs.sum() == 318 && sum(&[1, 2]) == 203
+  assert at(3, size, xs) == 7 && at(size + 1, 0, xs) == 5
+  assert fill(table, 9) == 9 && table[0] == 9 && fill(3, table, 4) == 4
+  assert again(4, 1) == 5 && again(size, 3) == 5
+  assert small(200, 5) == 205 && sized(size + 1) == 13 && picked(size) == 60
+  assert bytes(Two, 3) == 30 && bytes(u8, 5) == 10
+  assert all(xs) == 318 + 318 + 7 + 7
+  let s: Small = 300
+  assert twice(s) == 900
+}
+```
+
+A generic type that is given a number is one type, whichever file applies it, and through whichever it comes.
+
+```ents
+// rows.ents
+export func Row(comptime T: type, comptime n: u32) -> type => (v: [n]T, at: u32#n)
+export func next(comptime T: type, comptime n: u32, r: *Row(T, n)) -> T => r.v[r.at]
+export func Slot(comptime n: u32, comptime i: u32#n) -> type => (v: [n]u8, w: [i + 1]u8)
+export func Key(comptime n: u32) -> type => brand u32#n
+```
+
+```ents
+// grids.ents
+import "./rows" ("Row" "next" "Key" "Slot")
+def i = 4
+export type Four = Row(u8, i)
+export type K = Key(8)
+export func Pair(comptime n: u32) -> type => (a: Row(u32, n), b: Row(u32, n + 1))
+export func both(comptime n: u32, p: *Pair(n)) -> u32 => next(&p.a) + p.b.v[p.b.at]
+export func four(p: *Four) -> u8 => next(p)
+export func last(comptime n: u32, s: *Slot(n, n - 1)) -> u32 => s.v[n - 1] as u32 + sizeof(Slot(n, n - 1))
+```
+
+```ents
+import "./rows" ("Row" "next" "Slot" "Key")
+import "./grids" ("Pair" "both" "four" "last" "K")
+def n = 2
+func of(k: K, same: Key(8), t: *[K]u32) -> u32 => t[k] + t[same]
+test "one type" {
+  data p = mut Pair(n)((v: [1, 2], at: 1), (v: [3, 4, 5], at: 2))
+  data r = mut Row(u8, 4)([1, 2, 3, 4], 3)
+  data s = mut Slot(3, 2)([1, 2, 3], [4, 5, 6])
+  data t: *[K]u32 = [1, 2, 3, 4, 5, 6, 7, 8]
+  assert both(p) == 7 && next(&p.a) == 2 && next(u32, 3, &p.b) == 5
+  assert four(r) == 4 && r.next() == 4 && last(3, s) == 9
+  assert of(2 as K, 3 as K, t) == 7
+}
+```
+
+What a number makes wrong is an error of the other file, in the body or in the type of another parameter, and this one is told at its call, once. What is wrong with the number itself is said here.
+
+```ents
+// firsts.ents
+export func first(comptime n: u32, xs: *[n]u32) -> u32 => xs[0]
+export func pick(comptime n: u32, comptime i: u32#n, xs: *[n]u32) -> u32 => xs[i]
+export func Row(comptime n: u32) -> type => (v: [n]u8, at: u32#n)
+export func Slot(comptime n: u32, comptime i: u32#n) -> type => (v: [n]u8, w: [i + 1]u8)
+export func small(comptime k: u8) -> u32 => k as u32
+```
+
+```ents
+import "./firsts" ("first" "pick" "Row" "Slot" "small")
+func a(xs: *[0]u32) -> u32 => first(xs) + first(0, xs)
+func b(xs: *[0]u32) -> u32 => pick(0, 0, xs)
+func c(r: *Row(0), q: *Row(0)) -> u32 => 1
+func d(s: *Slot(0, 0)) -> u32 => 1
+func e(xs: *[3]u32, s: *Slot(3, 3)) -> u32 => pick(3, 3, xs)
+func f(x: u8) -> u32 => small(300) + small(x)
+func g(xs: []u32) -> u32 => first(xs)
+func through(comptime n: u32, xs: *[n]u32) -> u32 => first(xs)
+func h(xs: *[0]u32) -> u32 => through(xs)
+```
+
+```errors
+range bound must be at least 1: u32#0 has no values, in Row(0)
+range bound must be at least 1: u32#0 has no values, in Slot(n = 0)
+range bound must be at least 1: u32#0 has no values, in pick(n = 0)
+index 0 out of bounds for *[0]u32, in first(n = 0)
+Row(0) cannot be applied: range bound must be at least 1: u32#0 has no values (firsts.ents:4:64)
+Slot(n = 0) cannot be applied: range bound must be at least 1: u32#0 has no values (firsts.ents:5:51)
+argument 2 of 'Slot': cannot assign int(3) to u32#3
+pick(n = 0) cannot be instantiated: range bound must be at least 1: u32#0 has no values (firsts.ents:3:51)
+argument 2: cannot assign int(3) to u32#3
+argument 1: cannot assign int(300) to u8
+argument 1 of 'small' must be a compile-time constant: k is a comptime value parameter
+cannot infer n for 'first': a []u32 has no length in its type; write the value argument, as in first(8, ...)
+first(n = 0) cannot be instantiated: index 0 out of bounds for *[0]u32 (firsts.ents:2:62)
+through(n = 0) cannot be instantiated: index 0 out of bounds for *[0]u32, in first(n = 0) (firsts.ents:2:62)
+```
+
+What an import writes of a number parameter is not compared with the export, as nothing of a generic is but the classes of its type parameters: the calls go by what the other file declares, also where a type parameter is written in the number's place.
+
+```ents
+import "./nums" (
+  "sum" func sum(comptime m: u8, xs: *[m]u32) -> u32
+  "at" func at(comptime n: u32, comptime i: u32, xs: *[n]u32) -> u32
+  "small" func small(comptime k: u32, x: u8) -> u8
+)
+import "./rows" (
+  "Row" func R(comptime E: type, comptime m: i8) -> type
+  "next" func next(comptime E: type, comptime m: u8, r: *R(E, m)) -> E
+)
+test "the other file's types" {
+  data xs = mut [1:u32; 300]
+  data r = mut R(u8, 200)([4:u8; 200], 199)
+  assert sum(xs) == 30300 && sum(300, xs) == 30300 && at(300, 299, xs) == 1
+  assert r.next() == 4 && next(u8, 200, r) == 4
+}
+```
+
+```ents
+import "./nums" (
+  "sum" func sum(comptime M: type, xs: *M) -> u32
+  "small" func small(comptime k: u32, x: u8) -> u8
+  "at" func at(comptime n: u32, comptime i: u32#(n + 1), xs: *[n]u32) -> u32
+  "bytes" func bytes(comptime n: u32) -> u32
+  "fill" func fill(p: *mut [3]u8, v: u8) -> u32
+)
+func a(xs: *[3]u32) -> u32 => sum(u32, xs)
+func b() -> u8 => small(300, 1)
+func c(xs: *[3]u32) -> u32 => at(3, 3, xs)
+```
+
+```errors
+import 'bytes' of './nums' writes no comptime T: type, which the module declares
+import 'fill' of './nums' writes no comptime parameters, but the module's 'fill' is generic
+argument 1 of 'sum' must be a compile-time constant: n is a comptime value parameter
+argument 1: cannot assign int(300) to Small
+argument 2: cannot assign int(3) to u32#3
+```
+
 ## What an import gets wrong
 
 What a function of another file has in its body is known in none that imports it.
@@ -1637,6 +2434,40 @@ data after = "after"
 export func f() -> []u8 => after
 ```
 
+The files that the program has are found as if it had no tests, and those that only tests import after them. So what is wrong with the program's is said first, wherever the test stands:
+
+```ents
+// wrong_there.ents
+export func one() -> u32 => nowhere
+```
+
+```errors
+unknown identifier 'nowhere'
+```
+
+```ents
+// wrong_here.ents
+export func two() -> u32 => nothing
+```
+
+```errors
+unknown identifier 'nothing'
+```
+
+```ents known-bug=#1025
+test "above the program's import" {
+  import "./wrong_there" ("one")
+  assert one() == 1
+}
+import "./wrong_here" ("two")
+export func f() -> u32 => two()
+```
+
+```errors
+unknown identifier 'nothing'
+unknown identifier 'nowhere'
+```
+
 A global of a file is one wherever it is imported: a part of what it points to is written, the variants of its enum are all there are, and it has no address. So is a function, which is no value.
 
 ```ents
@@ -1899,6 +2730,105 @@ test "half" {
 ```ents known-bug=#984
 import "./reads" ("half")
 test "the program's own" { assert half(6) == 3 }
+```
+
+A generic and a generic type that only tests use are imported by them too, and are names of that test alone.
+
+```ents
+// pairs.ents
+export func Pair(comptime T: type) -> type => (a: T, b: T)
+export func swap(comptime T: type, p: Pair(T)) -> Pair(T) => Pair(T)(p.b, p.a)
+export func each(comptime T: type, comptime f: (T) -> T, x: T) -> T => f(x)
+export func Box(comptime T: type, comptime f: (T) -> T) -> type => (v: T)
+export func open(comptime T: type, comptime f: (T) -> T, b: Box(T, f)) -> T => f(b.v)
+export func two(x: u32) -> u32 => x * 2
+export func Node(comptime T: type) -> type => (v: T, next: ?*Node(T))
+export func count(comptime T: type, n: ?*Node(T)) -> u32 => if let p = n { 1 + count(p.next) } else { 0 }
+```
+
+```ents
+func own(x: u32) -> u32 => x + 1
+test "types" {
+  import "./pairs" ("Pair" "swap" "each" "two" "Box" "open")
+  let p: Pair(u32) = (1, 2)
+  let q = swap(p)
+  assert q.a == 2
+  assert Pair(u8)(1, 2).b == 2
+  assert each(own, 2) == 3
+  assert each(two, 2) == 4
+  assert sizeof(Pair(u64)) == 16
+  let b: Box(u32, two) = Box(u32, two)(4)
+  assert open(b) == 8
+  let r = [1:u8; sizeof(Pair(u8))]
+  assert r.len == 2
+}
+test "group" {
+  import "./pairs" ("Pair" "swap" "Node" "count")
+  data last = mut Node(u32)(7, none)
+  test "inner" {
+    let p: Pair(u16) = (1, 2)
+    assert p.swap().a == 2
+  }
+  test "list" {
+    data first = mut Node(u32)(6, none)
+    first.next = last
+    assert count(first) == 2
+    assert count(last) == 1
+  }
+}
+test "other" {
+  import "./pairs" ("Pair" func Two(comptime T: type) -> type  "swap" func swap(comptime T: type, p: u32) -> u32)
+  let p: Two(u32) = (1, 2)
+  assert p.a == 1
+}
+```
+
+Such a name is taken where the module has it, or another import of the test, and the next test has none of it.
+
+```ents
+import "./pairs" ("two")
+func twice(comptime T: type, x: T) -> T => x
+func Held(comptime T: type) -> type => (x: T)
+test "taken" {
+  import "./pairs" ("Node" func List(comptime T: type) -> type  "count" func size(comptime T: type, n: ?*List(T)) -> u32)
+  import "./pairs" ("Pair" func Held(comptime T: type) -> type)
+  import "./pairs" ("swap" func twice(comptime T: type, x: T) -> T)
+  import "./pairs" ("swap" func two(comptime T: type, x: T) -> T)
+  data one = mut List(u32)(1, none)
+  assert size(one) == 1
+}
+test "a function of its own" { func twice(x: u32) -> u32 => x * 2 }
+test "not here" {
+  let n: ?*List(u32) = none
+  assert size(n) == 0
+}
+```
+
+```errors
+'Held' is already declared: an import in a test cannot reuse the name of a name in scope (first declared at 3:6)
+'twice' is already declared: an import in a test cannot reuse the name of a generic function (first declared at 2:6)
+'two' is already declared: an import in a test cannot reuse the name of an import (first declared at 1:20)
+'twice' is already declared: a function declared in a test cannot reuse the name of a generic function (first declared at 2:6)
+unknown generic type 'List'
+unknown identifier 'size'
+```
+
+The place of the first is that of the module's import, whatever else a test imports it as.
+
+```ents known-bug=#991
+import "./pairs" ("Pair" "swap")
+test "again" {
+  import "./pairs" ("Pair" func Two(comptime T: type) -> type  "swap" func turn(comptime T: type, p: Two(T)) -> Two(T))
+  import "./pairs" ("Pair")
+  import "./pairs" ("swap" func u8(comptime T: type, p: Pair(T)) -> Pair(T))
+  func swap(x: u32) -> u32 => x
+}
+```
+
+```errors
+'Pair' is already declared: an import in a test cannot reuse the name of a name in scope (first declared at 1:20)
+'u8' is a primitive type's name: a function cannot take it
+'swap' is already declared: a function declared in a test cannot reuse the name of a generic function (first declared at 1:27)
 ```
 
 <!-- spec:end -->

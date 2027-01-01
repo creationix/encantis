@@ -31,6 +31,7 @@ use super::count::Count;
 use super::flow::{Stand, Value, When};
 use super::hir::{Conversion, DataId, Expr, ExprKind, GlobalId, Ty};
 use super::types::{TyId, TyKind};
+use super::whole::Whole;
 use crate::syntax::ast::BinOp;
 
 /// The most values a sum is of. A variable given a sum of others given
@@ -548,7 +549,7 @@ impl Sums {
         let mut any = false;
         for value in sum.values() {
             given = match self.given.get(&value) {
-                Some(Count::Known(n)) => given.with_number(value, u32::try_from(n.get()).ok()?)?,
+                Some(Count::Known(n)) => given.with_number(value, u32::try_from(n.small()?).ok()?)?,
                 Some(Count::Open(amount)) => given.replaced(value, self.amounts.value(amount)?)?,
                 None => continue,
             };
@@ -606,8 +607,9 @@ pub enum Compares {
 }
 
 impl Side {
-    pub fn of_number(n: u64) -> Side {
-        Side { number: Some(Count::from(n)), sum: Sum::number(n as u32), id: None, typed: None }
+    pub fn of_number(n: impl Into<Whole>) -> Side {
+        let n = n.into();
+        Side { number: Some(n.into()), sum: Sum::number(n.low()), id: None, typed: None }
     }
 }
 
@@ -666,7 +668,7 @@ impl<'a> Checker<'a> {
         let width = self.width(ty)?;
         match self.types().bound(ty) {
             Some(bound) => Some(bound.less(1u64)),
-            None => (width < 1 << 32).then(|| Count::from(width - 1)),
+            None => (width < Whole::power(32)).then(|| width.less(Whole::ONE).into()),
         }
     }
 
@@ -770,8 +772,8 @@ impl<'a> Checker<'a> {
             ExprKind::Binary(BinOp::Mul, a, b) if whole => {
                 let (a, b) = (self.sum(a)?, self.sum(b)?);
                 match (self.sums.number_of(&a), self.sums.number_of(&b)) {
-                    (_, Some(Count::Known(by))) => Sum::default().add(&a, by.get() as u32),
-                    (Some(Count::Known(by)), _) => Sum::default().add(&b, by.get() as u32),
+                    (_, Some(Count::Known(by))) => Sum::default().add(&a, by.low()),
+                    (Some(Count::Known(by)), _) => Sum::default().add(&b, by.low()),
                     // (an instance has as many times the other)
                     (None, None) if !self.sums.open(&a) && !self.sums.open(&b) => None,
                     // (one for the same two: a register that is written
@@ -910,7 +912,7 @@ impl<'a> Checker<'a> {
                 let len = self.length_sum(of)?;
                 let viewed = |len: Count| super::hir::viewed_length(&len, from, to);
                 match self.sums.number_of(&len).and_then(viewed) {
-                    Some(Count::Known(len)) => return Some(Sum::number(len.get() as u32)),
+                    Some(Count::Known(len)) => return Some(Sum::number(len.low())),
                     Some(Count::Open(len)) => return Some(self.amount_sum(&len)),
                     None => {}
                 }
@@ -965,7 +967,7 @@ impl<'a> Checker<'a> {
         let ty = match &e.ty {
             Ty::Lit(set) => {
                 return match set.single() {
-                    Some(Const::Int(n)) => n.to_u64().map(Side::of_number),
+                    Some(Const::Int(n)) => Whole::of(&n).map(Side::of_number),
                     _ => None,
                 };
             }
@@ -973,7 +975,7 @@ impl<'a> Checker<'a> {
         };
         // (a number that is known is that number, of whatever type)
         match e.number() {
-            Some(Const::Int(n)) => return n.to_u64().map(Side::of_number),
+            Some(Const::Int(n)) => return Whole::of(&n).map(Side::of_number),
             Some(Const::Open(n)) => return Some(self.side_of_len(Count::Open(n))),
             _ => {}
         }
@@ -995,8 +997,8 @@ impl<'a> Checker<'a> {
         };
         let sum = match self.sum(e) {
             Some(sum) => sum,
-            // (a number of 64 bits is a value, and no sum is made of it)
-            None => match self.value_read(e).filter(|_| width > 1 << 32) {
+            // (a number of 64 bits and more is a value, and no sum is made of it)
+            None => match self.value_read(e).filter(|_| width > Whole::power(32)) {
                 Some(value) => Sum::value(value),
                 None => Sum::value(self.make()),
             },
@@ -1009,7 +1011,7 @@ impl<'a> Checker<'a> {
     /// The length of an array as a side.
     pub(super) fn side_of_len(&mut self, len: Count) -> Side {
         match len {
-            Count::Known(_) => Side::of_number(len.number()),
+            Count::Known(n) => Side::of_number(n),
             Count::Open(ref amount) => {
                 let sum = self.amount_sum(amount);
                 Side { number: Some(len), sum, id: None, typed: None }

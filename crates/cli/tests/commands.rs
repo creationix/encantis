@@ -236,6 +236,30 @@ fn compile_names_what_is_of_another_file_by_its_file() {
     );
 }
 
+/// The entry is the file that the system finds by its path: a `..` after a
+/// link is above what the link leads to.
+#[cfg(unix)]
+#[test]
+fn a_path_through_a_link_is_the_systems() {
+    let dir = dir("links");
+    std::fs::create_dir_all(dir.join("a/b")).unwrap();
+    std::os::unix::fs::symlink("a/b", dir.join("link")).unwrap();
+    std::fs::write(dir.join("a/lib.ents"), "export def n = 7\n").unwrap();
+    let main = "import \"./lib\" (\"n\")\nexport func f() -> u32 => n\n";
+    std::fs::write(dir.join("a/main.ents"), main).unwrap();
+    let inner = ents(&dir, &["compile", "link/../main.ents"]);
+    assert!(inner.out.contains("(i32.const 7)"), "{}{}", inner.out, inner.err);
+    // (also where the text of the path names a file)
+    std::fs::write(dir.join("main.ents"), "export func f() -> u32 => no\n").unwrap();
+    assert_eq!(ents(&dir, &["compile", "link/../main.ents"]).out, inner.out);
+    std::fs::write(dir.join("a/main.ents"), "export func f() -> u32 => wrong\n").unwrap();
+    let said = |file: &[&str]| format!("{}:1:27: unknown identifier 'wrong'\n", whole(&dir, file));
+    assert_eq!(failed(&dir, &["check", "link/../main.ents"]), (1, said(&["a", "main.ents"])));
+    // (and a path with no link before a `..` is named as it is written)
+    std::fs::write(dir.join("a/b/main.ents"), "export func f() -> u32 => wrong\n").unwrap();
+    assert_eq!(failed(&dir, &["check", "a/../link/main.ents"]), (1, said(&["link", "main.ents"])));
+}
+
 #[test]
 fn wasm_writes_the_module_beside_the_source_and_measures_it() {
     let dir = dir("wasm");

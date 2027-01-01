@@ -6,7 +6,10 @@
 //! test is one value among others wherever a value stands, and a call,
 //! which is run once, in its order, and is never left out.
 
+use super::wide::is_below;
 use super::*;
+use num_bigint::BigInt;
+
 use crate::claims::{asked, range_of, registers, Register};
 use crate::sema::hir::{Claim, Within};
 use crate::wasm::{MemOp, Said};
@@ -46,8 +49,10 @@ impl FuncLower<'_> {
     pub(super) fn promised(&mut self, value: &Expr, claim: &Claim, at: u32, ty: TyId) -> (Instr, bool) {
         match claim {
             Claim::NotZero => self.cast(value, None, at, ty),
-            Claim::Below(bound) => self.cast(value, Some(*bound), at, ty),
-            Claim::Holds(..) | Claim::Range | Claim::There | Claim::Viewed { .. } | Claim::Ended | Claim::Laid(_) if self.compound(ty) => {
+            Claim::Below(bound) => self.cast(value, Some(**bound), at, ty),
+            Claim::Holds(..) | Claim::Is(_) | Claim::Range | Claim::There | Claim::Viewed { .. } | Claim::Ended | Claim::Laid(_)
+                if self.compound(ty) =>
+            {
                 let mut values = self.promised_values(value, claim, at);
                 let one = values.len() == 1;
                 (if one { values.pop().unwrap() } else { Instr::Seq(self.program.types.count(ty) as u32, values) }, true)
@@ -88,7 +93,7 @@ impl FuncLower<'_> {
                 let from = value.ty();
                 let code = self.kept(value);
                 let (held, signed) = (self.val_type(from).unwrap_or(ValType::I32), self.signed(from));
-                let number = crate::wasm::number(*number as i64, held, signed);
+                let number = crate::wasm::number(low_bits(number) as i64, held, signed);
                 let fits = Fits { ty: held, least: number, count: 1 };
                 let said = Said::Is { number, held, signed };
                 (self.fits(code, fits, Fault::Claim { said, blame: hir::Blame::Proof }, at), true)
@@ -123,6 +128,13 @@ impl FuncLower<'_> {
             }
             Claim::Viewed { from, to } => return self.view_of(value, *from, *to, at),
             Claim::Ended => return self.ended(value, at),
+            Claim::NotZero | Claim::Below(_) => return vec![self.promised(value, claim, at, value.ty()).0],
+            Claim::Is(number) => {
+                let code = self.values(value);
+                let n = self.program.types.count(value.ty()) as usize;
+                let fault = Fault::Claim { said: Said::Wide(format!("not {number}")), blame: hir::Blame::Proof };
+                return vec![self.fits_wide(code, n, (number, number), fault, at)];
+            }
             _ => {}
         }
         let result = self.types_of(value.ty());
@@ -143,8 +155,11 @@ impl FuncLower<'_> {
         };
         let mut out = self.values(value);
         // (what an enum holds is tested by its tag, both read from locals)
-        let holds_enum = matches!(claim, Claim::Holds(..)) && claimed.iter().any(|register| matches!(register, Register::Tag(_)));
-        if !holds_enum && self.split(&out, result.len()) {
+        let holds = |is: fn(&Register) -> bool| matches!(claim, Claim::Holds(..)) && claimed.iter().any(is);
+        let holds_enum = holds(|register| matches!(register, Register::Tag(_)));
+        // (and a wide integer is tested whole)
+        let holds_wide = holds(|register| matches!(register, Register::Wide(_)));
+        if !holds_enum && !holds_wide && self.split(&out, result.len()) {
             return out.into_iter().enumerate().map(|(i, code)| test(self, i, code)).collect();
         }
         let locals: Vec<u32> = result.iter().map(|&ty| self.scratch_local(ty)).collect();
@@ -152,10 +167,44 @@ impl FuncLower<'_> {
         if let (true, Claim::Holds(_, blame)) = (holds_enum, claim) {
             self.payloads_held(&claimed, &locals, *blame, at, &mut out);
         }
-        for (i, local) in locals.into_iter().enumerate() {
-            out.push(test(self, i, Instr::LocalGet(local)));
+        let mut i = 0;
+        while i < locals.len() {
+            let n = self.wide_at(claimed[i]);
+            if let (true, Claim::Holds(_, blame)) = (n > 1, claim) {
+                let limbs = locals[i..i + n].iter().map(|&local| Instr::LocalGet(local)).collect();
+                out.extend(self.wide_held(limbs, claimed[i], *blame, at));
+            } else {
+                out.push(test(self, i, Instr::LocalGet(locals[i])));
+            }
+            i += n;
         }
         vec![Instr::Block { label: String::new(), result, body: out }]
+    }
+
+    /// How many registers what is claimed of one is claimed of.
+    fn wide_at(&self, register: Register) -> usize {
+        match register {
+            Register::Wide(ty) => self.program.types.count(ty) as usize,
+            _ => 1,
+        }
+    }
+
+    /// The limbs of an integer wider than 64 bits, tested to be a number of
+    /// its type.
+    fn wide_held(&mut self, limbs: Vec<Instr>, of: Register, blame: hir::Blame, at: u32) -> Vec<Instr> {
+        let types = &self.program.types;
+        let (Register::Wide(ty), true) = (of, asked(types, of, blame)) else { return limbs };
+        let Some((least, most)) = range_of(types, of) else { return limbs };
+        let (n, said) = (limbs.len(), Said::Wide(format!("no {}", types.show(ty))));
+        vec![self.fits_wide(limbs, n, (&least, &most), Fault::Claim { said, blame }, at)]
+    }
+
+    /// The `n` limbs of a number, tested to be from one to another.
+    fn fits_wide(&mut self, mut limbs: Vec<Instr>, n: usize, (least, most): (&BigInt, &BigInt), fault: Fault, at: u32) -> Instr {
+        limbs.extend(Self::constant_limbs(least, n));
+        limbs.extend(Self::constant_limbs(most, n));
+        limbs.push(Instr::I32Const(self.site(at, fault)));
+        Instr::Call(self.helper(Helper::FitsWide(n as u8)), limbs)
     }
 
     /// Tests what each enum among the registers of a value holds to be what
@@ -178,7 +227,13 @@ impl FuncLower<'_> {
                 }
                 let read = tests.len();
                 for (i, &field) in fields.iter().enumerate() {
-                    if asked(&self.program.types, field, blame) {
+                    if let (Register::Wide(_), n) = (field, self.wide_at(field)) {
+                        let limbs: Vec<Instr> = held[i..i + n].iter().map(|&local| Instr::LocalGet(local)).collect();
+                        if asked(&self.program.types, field, blame) {
+                            tests.extend(self.wide_held(limbs, field, blame, at));
+                            tests.extend((0..n).map(|_| Instr::Drop));
+                        }
+                    } else if asked(&self.program.types, field, blame) {
                         let signed = matches!(field, Register::Scalar(ty) if self.signed(ty));
                         tests.push(self.held(Instr::LocalGet(held[i]), (own[i], signed), field, blame, at));
                         tests.push(Instr::Drop);
@@ -210,6 +265,8 @@ impl FuncLower<'_> {
     fn held(&mut self, code: Instr, (held, signed): (ValType, bool), to: Register, blame: hir::Blame, at: u32) -> Instr {
         let types = &self.program.types;
         let Some((least, most)) = range_of(types, to) else { return code };
+        let narrow = |n: BigInt| n.to_i128().unwrap_or(i128::MAX);
+        let (least, most) = (narrow(least), narrow(most));
         let whole: (i128, i128) = match (held, signed) {
             (ValType::I32, true) => (i32::MIN.into(), i32::MAX.into()),
             (ValType::I32, false) => (0, u32::MAX.into()),
@@ -226,7 +283,8 @@ impl FuncLower<'_> {
         let ty = match to {
             Register::Scalar(ty) => types.show(ty),
             Register::Tag(ty) => format!("variant of {}", types.show(ty)),
-            Register::Any => return code,
+            // (the limbs of a wide integer are tested together: `wide_held`)
+            Register::Any | Register::Wide(_) => return code,
         };
         let said = Said::Holds { ty, held, signed };
         self.fits(code, fits, Fault::Claim { said, blame }, at)
@@ -420,6 +478,49 @@ pub(super) fn ended(size: u32) -> Func {
             Instr::Loop { label: "next".into(), result: Vec::new(), body: vec![first, next, Instr::Br("next".into())] },
             Instr::Unreachable,
         ],
+    }
+}
+
+/// The functions that the limbs of a wide integer go through: where it is
+/// not below a bound that a cast says (`Helper::CastBelowWide`), and where it
+/// is not from a least one to a most (`Helper::FitsWide`).
+pub(super) fn cast_below(n: u32) -> Func {
+    let limbs = |from: u32| (from..from + n).map(Instr::LocalGet).collect::<Vec<_>>();
+    let wrong = Instr::If {
+        label: None,
+        result: Vec::new(),
+        cond: Box::new(Instr::op1(Op::I32Eqz, is_below(&limbs(0), &limbs(n)))),
+        then: vec![Instr::Call(0, vec![Instr::LocalGet(2 * n)]), Instr::Unreachable],
+        otherwise: Vec::new(),
+    };
+    let name = format!("__cast_below{}", "_i64".repeat(n as usize));
+    limbs_back(name, n, &["value", "bound"], wrong)
+}
+
+pub(super) fn fits_wide(n: u32) -> Func {
+    let limbs = |from: u32| (from..from + n).map(Instr::LocalGet).collect::<Vec<_>>();
+    let (value, least, most) = (limbs(0), limbs(n), limbs(2 * n));
+    let site = Instr::LocalGet(3 * n);
+    let wrong = Instr::If {
+        label: None,
+        result: Vec::new(),
+        cond: Box::new(Instr::op2(Op::I32Or, is_below(&value, &least), is_below(&most, &value))),
+        then: vec![Instr::Call(1, vec![site, value[0].clone(), most[0].clone()]), Instr::Unreachable],
+        otherwise: Vec::new(),
+    };
+    limbs_back(format!("__fits_w{n}"), n, &["value", "least", "most"], wrong)
+}
+
+/// A function of numbers of `n` limbs and the site of a test, which gives the
+/// first of them back where the test is passed.
+fn limbs_back(name: String, n: u32, numbers: &[&str], test: Instr) -> Func {
+    let limbs = numbers.iter().flat_map(|name| (0..n).map(move |i| (format!("{name}{i}"), ValType::I64)));
+    Func {
+        name,
+        params: limbs.chain([("site".to_string(), ValType::I32)]).collect(),
+        results: vec![ValType::I64; n as usize],
+        locals: Vec::new(),
+        body: std::iter::once(test).chain((0..n).map(Instr::LocalGet)).collect(),
     }
 }
 

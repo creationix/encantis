@@ -1,6 +1,7 @@
 //! Writes functions that are given numbers at compile time, `comptime n: u32`
-//! and `comptime m: u32`, and a type `T` whose size is a third one: lengths,
-//! bounds, indexes, ranges and conditions that they are in.
+//! and `comptime m: u32`, or of a wide integer type, and a type `T` whose size
+//! is a third one: lengths, bounds, indexes, ranges and conditions that they
+//! are in.
 //!
 //! No other compiler is needed to tell whether such a declaration is judged
 //! right (`judged`), as the same function can be written out for numbers:
@@ -33,8 +34,6 @@ const CONSTANTS: [u32; 20] = [0, 1, 2, 3, 4, 5, 7, 8, 16, 31, 32, 100, 255, 256,
 const TYPES: [(&str, u32); 5] = [("u8", 1), ("u64", 8), ("bool", 1), ("(u32, u32, u32)", 12), ("[100]u32", 400)];
 /// How many of its numbers a body is given that is accepted.
 const GIVEN_TO_ONE: usize = 12;
-/// The parameters before those with a value.
-const GIVEN: &str = "comptime n: u32, comptime m: u32, comptime T: type, ";
 const HELPERS: &str = "func take(x: u32) -> u32 => x\n\
     func size(comptime k: u32, comptime E: type, p: *[k]E) -> u32 => k\n\
     func both(comptime I: int, x: I, y: I) -> I => x + y\n";
@@ -93,6 +92,8 @@ impl Known {
 
 /// A function that is given numbers, and what is asked of it.
 pub struct Body {
+    /// The type of `n` and `m`
+    number: &'static str,
     /// Its parameters, each with its type
     params: Vec<(&'static str, String)>,
     /// What stands after them
@@ -163,7 +164,9 @@ pub fn body(rng: &mut Rng) -> Body {
     let of = g.statements(count, 2);
     let (result, bound) = (g.value(1), g.known(1));
     let rest = format!(") -> u32 {{\nfunc inner(x: u32#({bound})) -> u32 => x * 3\n{of}\nreturn {result}\n}}\n");
-    Body { params, rest, known: g.known, constants: g.constants }
+    let (known, constants) = (g.known, g.constants);
+    let number = *rng.pick(&["u32", "u32", "u32", "u128", "u512"]);
+    Body { number, params, rest, known, constants }
 }
 
 /// A program for both compilers: a body, and two calls of it.
@@ -175,7 +178,7 @@ pub fn program(rng: &mut Rng) -> String {
 }
 
 /// A text with what the parameters are given in the place of their names.
-fn written_out(text: &str, by: Numbers) -> String {
+fn written_out(text: &str, number: &str, by: Numbers) -> String {
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut out = String::new();
     let mut rest = text;
@@ -183,8 +186,8 @@ fn written_out(text: &str, by: Numbers) -> String {
         let end = rest.find(|c| !word(c)).filter(|&end| end > 0).unwrap_or(if word(first) { rest.len() } else { first.len_utf8() });
         let (name, after) = rest.split_at(end);
         match name {
-            "n" => out.push_str(&format!("({}:u32)", by.n)),
-            "m" => out.push_str(&format!("({}:u32)", by.m)),
+            "n" => out.push_str(&format!("({}:{number})", by.n)),
+            "m" => out.push_str(&format!("({}:{number})", by.m)),
             "T" => out.push_str(TYPES[by.of].0),
             _ => out.push_str(name),
         }
@@ -213,17 +216,18 @@ impl Body {
 
     /// The function as it is declared, given its numbers.
     pub fn generic(&self) -> String {
-        HELPERS.to_string() + &self.declared(GIVEN)
+        let number = self.number;
+        HELPERS.to_string() + &self.declared(&format!("comptime n: {number}, comptime m: {number}, comptime T: type, "))
     }
 
     /// The function written out for numbers.
     fn by_hand(&self, by: Numbers) -> String {
-        HELPERS.to_string() + &written_out(&self.declared(""), by)
+        HELPERS.to_string() + &written_out(&self.declared(""), self.number, by)
     }
 
     /// One that calls it: `given` numbers, or as it is written out for them.
     fn caller(&self, name: &str, by: Numbers, given: bool) -> String {
-        let params: Vec<String> = self.params.iter().map(|(name, ty)| format!("{name}: {}", written_out(ty, by))).collect();
+        let params: Vec<String> = self.params.iter().map(|(name, ty)| format!("{name}: {}", written_out(ty, self.number, by))).collect();
         let names: Vec<&str> = self.params.iter().map(|(name, _)| *name).collect();
         let first = if given { format!("{}, {}, {}, ", by.n, by.m, TYPES[by.of].0) } else { String::new() };
         format!("func {name}({}) -> u32 => f({first}{})\n", params.join(", "), names.join(", "))

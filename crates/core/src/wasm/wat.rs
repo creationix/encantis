@@ -108,7 +108,11 @@ fn function(out: &mut String, func: &Func, names: &Names) {
     }
     out.push('\n');
     for (name, ty) in &func.locals {
-        out.push_str(&format!("    (local ${name} {})\n", ty.text()));
+        // (nor has a local of the checks of a host's values)
+        match name.as_str() {
+            "" => out.push_str(&format!("    (local {})\n", ty.text())),
+            _ => out.push_str(&format!("    (local ${name} {})\n", ty.text())),
+        }
     }
     sequence(out, &func.body, 4, func, names);
     out.push_str("  )\n");

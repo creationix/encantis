@@ -22,39 +22,16 @@ use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
 
 use super::amount::{Amount, Ends, Side, Step};
+use super::whole::Whole;
 use crate::syntax::ast::BinOp;
 
 /// (`==` is whether two are written alike, for the tables that find a type
 /// by what it is: whether they are one number is `is`)
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Count {
-    Known(Wide),
+    Known(Whole),
     /// Each instance's own
     Open(Amount),
-}
-
-/// A number of 128 bits that lies as one of 64 does: a value holds counts,
-/// and is moved about as what a step gives.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[repr(C, packed(8))]
-pub struct Wide(u128);
-
-impl Wide {
-    pub fn get(self) -> u128 {
-        self.0
-    }
-
-    /// (More than a `u64` holds is its most: no memory holds as much, and
-    /// no bound of a type is it.)
-    pub fn narrow(self) -> u64 {
-        u64::try_from(self.0).unwrap_or(u64::MAX)
-    }
-}
-
-impl fmt::Debug for Wide {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.get())
-    }
 }
 
 /// Whether something is so of two numbers.
@@ -99,9 +76,15 @@ impl From<bool> for Answer {
 }
 
 impl Count {
+    /// The number: the most of a `u64` for a larger one, which is the bound
+    /// of a wide integer (`whole`) and no length or size that memory holds.
     pub fn known(&self) -> Option<u64> {
+        self.whole().map(Whole::narrow)
+    }
+
+    pub fn whole(&self) -> Option<Whole> {
         match self {
-            Count::Known(n) => Some(n.narrow()),
+            Count::Known(n) => Some(*n),
             Count::Open(_) => None,
         }
     }
@@ -170,24 +153,24 @@ impl Count {
         Count::from(0u32).below(self)
     }
 
-    fn with(&self, step: Step, other: impl Into<Count>, give: impl FnOnce(u128, u128) -> u128) -> Count {
+    fn with(&self, step: Step, other: impl Into<Count>, give: impl FnOnce(Whole, Whole) -> Whole) -> Count {
         match (self, other.into()) {
-            (Count::Known(a), Count::Known(b)) => give(a.get(), b.get()).into(),
+            (Count::Known(a), Count::Known(b)) => give(*a, b).into(),
             (a, b) => match Amount::computed(step, [Side::from(a), Side::from(&b)]) {
-                Side::Known(n) => n.to_u128().unwrap_or(0).into(),
+                Side::Known(n) => Whole::of(&n).unwrap_or(Whole::ZERO).into(),
                 Side::Open(amount) => Count::Open(amount),
                 Side::Real(..) | Side::None => unreachable!("a step gives a whole number"),
             },
         }
     }
 
-    // What is computed stops at the ends of a `u128`: no type has as many
+    // What is computed stops at the ends of a `Whole`: no type has as many
     // values, and nothing is less than none
 
     pub fn plus(&self, other: impl Into<Count>) -> Count {
         match (self, other.into()) {
-            (Count::Open(n), Count::Known(by)) => Count::Open(n.moved(&by.get().into())),
-            (_, other) => self.with(Step::Op(BinOp::Add), other, u128::saturating_add),
+            (Count::Open(n), Count::Known(by)) => Count::Open(n.moved(&by.into())),
+            (_, other) => self.with(Step::Op(BinOp::Add), other, Whole::plus),
         }
     }
 
@@ -196,31 +179,31 @@ impl Count {
     /// refused, a range without a value, and where nothing runs, `x < 0`.)
     pub fn less(&self, other: impl Into<Count>) -> Count {
         match (self, other.into()) {
-            (Count::Open(n), Count::Known(by)) => Count::Open(n.moved(&-BigInt::from(by.get()))),
-            (_, other) => self.with(Step::Op(BinOp::Sub), other, u128::saturating_sub),
+            (Count::Open(n), Count::Known(by)) => Count::Open(n.moved(&-BigInt::from(by))),
+            (_, other) => self.with(Step::Op(BinOp::Sub), other, Whole::less),
         }
     }
 
     pub fn times(&self, other: impl Into<Count>) -> Count {
-        self.with(Step::Op(BinOp::Mul), other, u128::saturating_mul)
+        self.with(Step::Op(BinOp::Mul), other, Whole::times)
     }
 
     /// How many times the other goes into it.
     pub fn over(&self, other: impl Into<Count>) -> Count {
-        self.with(Step::Op(BinOp::Div), other, |a, b| a.checked_div(b).unwrap_or(0))
+        self.with(Step::Op(BinOp::Div), other, Whole::over)
     }
 
     /// It without so many of its low bits.
     pub fn shifted(&self, by: impl Into<Count>) -> Count {
-        self.with(Step::Op(BinOp::Shr), by, |a, by| if by < 128 { a >> by } else { 0 })
+        self.with(Step::Op(BinOp::Shr), by, Whole::shifted)
     }
 
     pub fn min(&self, other: impl Into<Count>) -> Count {
-        self.with(Step::Min, other, u128::min)
+        self.with(Step::Min, other, Whole::min)
     }
 
     pub fn max(&self, other: impl Into<Count>) -> Count {
-        self.with(Step::Max, other, u128::max)
+        self.with(Step::Max, other, Whole::max)
     }
 
     /// The least of what is known to be at least a number: none where
@@ -230,21 +213,21 @@ impl Count {
     }
 }
 
-impl From<u128> for Count {
-    fn from(n: u128) -> Count {
-        Count::Known(Wide(n))
+impl From<Whole> for Count {
+    fn from(n: Whole) -> Count {
+        Count::Known(n)
     }
 }
 
 impl From<u64> for Count {
     fn from(n: u64) -> Count {
-        u128::from(n).into()
+        Count::Known(n.into())
     }
 }
 
 impl From<u32> for Count {
     fn from(n: u32) -> Count {
-        u128::from(n).into()
+        Count::Known(n.into())
     }
 }
 
@@ -258,7 +241,7 @@ impl From<&Count> for Count {
 impl fmt::Display for Count {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Count::Known(n) => write!(f, "{}", n.get()),
+            Count::Known(n) => write!(f, "{n}"),
             Count::Open(amount) => write!(f, "{amount}"),
         }
     }

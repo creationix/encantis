@@ -215,7 +215,9 @@ fn reports(args: &Args) -> Vec<&'static str> {
 }
 
 /// A path made whole from the directory the command runs in, as text: the
-/// released command names a file so in what it says of it.
+/// released command names a file so in what it says of it. But a `..` after
+/// a link is the folder above the one that the link leads to, as it is for
+/// the system (#1025).
 fn resolve(path: &str) -> String {
     let whole = if Path::new(path).is_absolute() {
         path.to_string()
@@ -226,7 +228,14 @@ fn resolve(path: &str) -> String {
     if cfg!(windows) {
         return std::path::absolute(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or(whole);
     }
-    clib::join(&[&whole])
+    let mut plain = String::from("/");
+    for part in whole.split('/') {
+        if part == ".." && Path::new(&plain).is_symlink() {
+            plain = std::fs::canonicalize(&plain).map_or(plain, |real| real.to_string_lossy().into_owned());
+        }
+        plain = clib::join(&[&plain, part]);
+    }
+    plain
 }
 
 /// That there is such a file, or the error that there is none.
