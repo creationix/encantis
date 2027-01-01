@@ -313,6 +313,10 @@ fn by_another_name(split: &Split) -> Option<String> {
             else {
                 continue;
             };
+            // (a variable of a builtin's name leaves the builtin to be called)
+            if Builtin::named(&name.text).is_some() {
+                continue;
+            }
             let other = format!("{}_here", name.text);
             if tokens.iter().filter(|token| token.span.text(&split.lib) == name.text).count() == 1 && !text.contains(&other) {
                 text = renamed(&text, &name.text, &other);
@@ -377,7 +381,13 @@ fn in_two(source: &str, rng: &mut Rng, library: Option<&str>) -> Option<Split> {
     };
     let mut goes: Vec<Goes> = parts.iter().map(&mut left).collect();
     let generics_given = rng.chance(70);
-    let is_given = |part: &Part| part.is_given() && (generics_given || !part.is_generic());
+    // (of two of one name, where one is a generic, nothing more is said in
+    // their file, and an import that names one has no second)
+    let contested = |name: &String| {
+        let by = &declares[name.as_str()];
+        by.len() > 1 && by.iter().any(|&i| parts[i].is_generic())
+    };
+    let is_given = |part: &Part| part.is_given() && (generics_given || !part.is_generic()) && !part.names.iter().any(contested);
     let in_both = rng.chance(60);
     let mut todo: Vec<usize> = (0..parts.len()).filter(|&i| goes[i] == Goes::Main).collect();
     while let Some(i) = todo.pop() {
@@ -417,10 +427,7 @@ fn in_two(source: &str, rng: &mut Rng, library: Option<&str>) -> Option<Split> {
         // (of an enum of a name that is declared already, nothing is)
         let &i = declares[name.as_str()].iter().find(|&&i| goes[i] == Goes::Lib && declares[parts[i].names[0].as_str()][0] == i)?;
         let mut written = None;
-        // (of two of one name, where one is a generic, nothing more is said
-        // in their file, and an import that names one has no second)
-        let contested = parts[i].is_generic() && declares[name.as_str()].len() > 1;
-        if rng.chance(30) && !contested {
+        if rng.chance(30) {
             let given = |name: &String| !moved(name) || declares[name.as_str()].iter().all(|&i| is_given(&parts[i]));
             if let Some((more, text)) = declaration(source, &ast, parts[i].inner).filter(|(more, _)| more.iter().all(given)) {
                 // (a type is exported by its own name)
