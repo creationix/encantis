@@ -12477,12 +12477,12 @@ data 'fourth' is laid out at compile time: its values must be constants
 In a function it runs, and traps.
 
 ```ents
-export func first() -> i32 => (1:i32, (1.0e100:f64) to i32).0
+export func first() -> i32 => (1:i32, (1.0e10:f64) to i32).0
 ```
 
 ```wat
 (func $first (result i32)
-  (block (result i32) (i32.const 1) (i32.trunc_f64_s (f64.const 1e100)) (drop)))
+  (block (result i32) (i32.const 1) (i32.trunc_f64_s (f64.const 10000000000)) (drop)))
 ```
 
 What reads memory is no constant, and neither is what a call gives.

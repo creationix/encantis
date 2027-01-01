@@ -314,7 +314,8 @@ mod tests {
     /// `--update` writes is what stands there.
     #[test]
     fn the_list_says_why() {
-        let text = std::fs::read_to_string(list_path()).expect("the list is there");
+        // (a checkout on Windows may give each line its own end)
+        let text = std::fs::read_to_string(list_path()).expect("the list is there").replace("\r\n", "\n");
         let list = List::of(&text).unwrap();
         for Listed { id, why, .. } in &list.lines {
             assert!(id.rsplit_once(' ').is_some_and(|(file, hash)| file.ends_with(".test.ts") && hash.len() == 16), "{id}");
