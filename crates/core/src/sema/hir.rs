@@ -8,7 +8,6 @@ use std::collections::{HashMap, HashSet};
 
 use super::consts::{Const, LitSet};
 use super::count::Count;
-use super::flow::Value;
 pub use super::flow::When;
 use super::types::{TyId, Types};
 use super::worked::{Promise, Worked};
@@ -600,8 +599,100 @@ impl Expr {
             | ExprKind::Size(_)
             | ExprKind::Data(_)
             | ExprKind::None
-            | ExprKind::Stored(_) => {}
+            | ExprKind::Stored => {}
         }
+    }
+
+    /// The same, to change them: what `visit` says no to is not looked
+    /// into.
+    pub fn each_mut(&mut self, visit: &mut dyn FnMut(&mut Expr) -> bool) {
+        if !visit(self) {
+            return;
+        }
+        match &mut self.kind {
+            ExprKind::Neg(a)
+            | ExprKind::Complement(a)
+            | ExprKind::Not(a)
+            | ExprKind::Convert(_, a)
+            | ExprKind::Repeat(a, ..)
+            | ExprKind::Tag(a) => a.each_mut(visit),
+            ExprKind::Part { of, .. }
+            | ExprKind::Payload { of, .. }
+            | ExprKind::Known { of, .. }
+            | ExprKind::Promised { value: of, .. } => of.each_mut(visit),
+            ExprKind::Held { value, then, .. } => {
+                value.each_mut(visit);
+                then.each_mut(visit);
+            }
+            ExprKind::At { address, .. } => address.each_mut(visit),
+            ExprKind::Offset { base, .. } | ExprKind::View { of: base, .. } => base.each_mut(visit),
+            ExprKind::Move { base, index, .. } => {
+                base.each_mut(visit);
+                index.each_mut(visit);
+            }
+            ExprKind::Element { of, index, .. } => {
+                of.each_mut(visit);
+                index.each_mut(visit);
+            }
+            ExprKind::Coalesce { of, fallback, .. } => {
+                of.each_mut(visit);
+                fallback.each_mut(visit);
+            }
+            ExprKind::IsNone { of, .. } | ExprKind::Bind { value: of, .. } => of.each_mut(visit),
+            ExprKind::Range { of, start, end, .. } => {
+                of.each_mut(visit);
+                for bound in start.iter_mut().chain(end.iter_mut()) {
+                    bound.each_mut(visit);
+                }
+            }
+            ExprKind::Cell { stores, .. } => stores.iter_mut().for_each(|(_, value)| value.each_mut(visit)),
+            ExprKind::Tuple { parts, .. } | ExprKind::Variant { parts, .. } => parts.iter_mut().for_each(|part| part.each_mut(visit)),
+            ExprKind::Binary(_, a, b)
+            | ExprKind::ShrExact(a, b)
+            | ExprKind::Compare(_, a, b)
+            | ExprKind::And(a, b)
+            | ExprKind::Or(a, b)
+            | ExprKind::After(a, b) => {
+                a.each_mut(visit);
+                b.each_mut(visit);
+            }
+            ExprKind::Call(_, args) | ExprKind::Builtin(_, args) => args.iter_mut().for_each(|arg| arg.each_mut(visit)),
+            ExprKind::If { branches, otherwise, .. } => {
+                for (cond, block) in branches {
+                    cond.each_mut(visit);
+                    if let Some(value) = &mut block.value {
+                        value.each_mut(visit);
+                    }
+                }
+                if let Some(value) = otherwise.as_mut().and_then(|block| block.value.as_mut()) {
+                    value.each_mut(visit);
+                }
+            }
+            ExprKind::Error
+            | ExprKind::AtFloat
+            | ExprKind::Const(_)
+            | ExprKind::Local(..)
+            | ExprKind::Global(..)
+            | ExprKind::Size(_)
+            | ExprKind::Data(_)
+            | ExprKind::None
+            | ExprKind::Stored => {}
+        }
+    }
+
+    /// In the value of a store that computes with what its place holds
+    /// (`p.x += 1`): the read of the place is what the place holds at the
+    /// address the store computed (`ExprKind::Stored`). The checker
+    /// computes with the read itself, so that it asks of it what it asks
+    /// where `p.x = p.x + 1` reads it, and says here which read it was.
+    pub fn reads_stored(&mut self, place: Span) {
+        self.each_mut(&mut |e| {
+            let read = matches!(e.kind, ExprKind::At { .. }) && e.span == place;
+            if read {
+                e.kind = ExprKind::Stored;
+            }
+            !read
+        });
     }
 
     /// The concrete type: every expression has one once its statement is
@@ -693,7 +784,7 @@ impl Expr {
             | ExprKind::None
             | ExprKind::IsNone { .. }
             | ExprKind::Bind { .. }
-            | ExprKind::Stored(_) => None,
+            | ExprKind::Stored => None,
             // (a constant of which a cast says something is the constant)
             ExprKind::Promised { value, .. } => value.known(),
         }
@@ -1029,9 +1120,8 @@ pub enum ExprKind {
         stores: Vec<(Option<u32>, Expr)>,
     },
     /// In the value of a `Stmt::Store` that reads its place (`p.x += 1`):
-    /// what the place holds, read at the address the store computed, and
-    /// the number that the proofs know that by.
-    Stored(Option<Value>),
+    /// what the place holds, read at the address the store computed.
+    Stored,
     /// `x as *u8`: the value, of which something is said that no code of
     /// the program checks (`Claim`). The program is taken at its word, and
     /// a test build alone checks it, and fails at `at`, where the cast's

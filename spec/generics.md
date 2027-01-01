@@ -5803,6 +5803,32 @@ func f(p: *Two(Two([2]u8)), q: *Back([5]u8)) -> u32 => both(p, "abc") + round(q)
 test "the length is found" { assert twice(box) == 4 }
 ```
 
+A generic type that applies itself to its arguments in another order is another type there, with lengths of its own: the number is found where it is written alone, however far behind.
+
+```ents
+func Link(comptime A: type, comptime B: type) -> type => (value: A, next: ?*Link(B, A))
+func Tree(comptime A: type, comptime B: type, comptime C: type) -> type => (v: A, left: ?*Tree(B, C, A), right: ?*Tree(C, A, B))
+func size(comptime n: u32, p: *Link(u8, [n]u8)) -> u32 => n
+func deep(comptime n: u32, p: *Tree(u8, u16, [n]u8)) -> u32 => n
+data last: *Link([3]u8, u8) = (value: [1, 2, 3], next: none)
+data first: *Link(u8, [3]u8) = (value: 7, next: last)
+export func leaves(t: *Tree(u8, u16, [9]u8)) -> u32 => deep(t)
+test "the length is found behind the first link" { assert size(first) == 3 }
+```
+
+Two arguments that are one type are still two that are written: the one that names the number alone decides it, wherever the generic type puts it.
+
+```ents
+func Link(comptime A: type, comptime B: type) -> type => (value: A, next: ?*Link(B, A))
+func size(comptime n: u32, p: *Link([n + 0]u8, [n]u8)) -> u32 => n
+func none_alone(comptime n: u32, p: *Link([n + 0]u8, u8)) -> u32 => n
+func f(p: *Link([3]u8, [3]u8), q: *Link([3]u8, u8)) -> u32 => size(p) + none_alone(q)
+```
+
+```errors
+cannot infer n for 'none_alone': 'Link([n + 0]u8, u8)' has no length that is n alone; write the value argument
+```
+
 A sum is the same number each time it is written, whatever else is made with it, so a generic type that is given one is the same type at each use.
 
 ```ents
@@ -6651,6 +6677,22 @@ argument 1: cannot assign *[3]u8 to *[4]u8
 argument 1: cannot assign *V(3) to *V(4)
 ```
 
+Where two lengths of one argument's type are the name alone, the first that is written decides, and the other is held to it, as the next argument is.
+
+```ents
+func both(comptime n: u32, xs: *[n][n]u8) -> u32 => n
+func pair(comptime n: u32, xs: (*[n]u8, *[n][n]u8)) -> u32 => n
+export memory 1
+export func good(p: *[2][2]u8, q: *[2]u8) -> u32 => both(p) + pair((q, p))
+export func bad(p: *[2][3]u8, q: *[3][2]u8, r: *[2]u8) -> u32 => both(p) + both(q) + pair((r, q))
+```
+
+```errors
+argument 1: cannot assign *[2][3]u8 to *[2][2]u8
+argument 1: cannot assign *[3][2]u8 to *[3][3]u8
+argument 1: cannot assign *[3][2]u8 to *[2][2]u8
+```
+
 ### Rejected in an instance
 
 Each error is reported at its line in the generic, once for each instance, and labelled with it.
@@ -6989,6 +7031,64 @@ func h(p: *T1(4)) -> u32 => p.a.len + f(4, p)
 ```errors
 argument 1 of 'T0': cannot assign int(-2) to u32, in T1(4)
 argument 1 of 'T0': cannot assign int(-2) to u32, in T1(n)
+```
+
+Each side of a comparison may be another sum for some number, and so may both: after `i + n < s.len + n`, `i` is below the length where `n` is 0. An instance is checked with its own number.
+
+```ents
+func get(comptime n: u32, s: []u8, i: u32) -> u8 {
+  if i + n < s.len + n { return s[i] }
+  return 0
+}
+export func zero(s: []u8, i: u32) -> u8 => get(0, s, i)
+test "with no more on either side it is the index" { assert zero("abc", 1) == 'b' && zero("abc", 3) == 0 }
+```
+
+```ents
+func get(comptime n: u32, s: []u8, i: u32) -> u8 {
+  if i + n < s.len + n { return s[i] }
+  return 0
+}
+export func one(s: []u8, i: u32) -> u8 => get(1, s, i)
+```
+
+```errors
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }), in get(n = 1)
+```
+
+What no number makes so is refused where it is declared: another index, and an index that may be the length.
+
+```ents
+func other(comptime n: u32, s: []u8, i: u32, j: u32) -> u8 {
+  if i + n < s.len + n { return s[j] }
+  return 0
+}
+func at_most(comptime n: u32, s: []u8, i: u32) -> u8 {
+  if i + n <= s.len + n { return s[i] }
+  return 0
+}
+```
+
+```errors
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+A division by a number that may be 0 may trap, in a type parameter of integers as in an integer type: a function that ends there returns nothing where it is 0, and needs no `return`. An instance in which it is another number does.
+
+```ents known-bug=#1043
+func over(comptime T: int, comptime n: u32, x: T) -> T { let y = x / (n to T) }
+func under(comptime n: u32, x: u32) -> u32 { let y = x / n }
+export func f(x: u32) -> u32 => over(u32, 0, x) + under(0, x)
+```
+
+```ents known-bug=#1043
+func over(comptime T: int, comptime n: u32, x: T) -> T { let y = x / (n to T) }
+export func f(x: u32) -> u32 => over(u32, 2, x)
+```
+
+```errors
+a block body returns with 'return x'; for a single expression write '=> x', in over(T = u32, n = 2)
 ```
 
 ### Where a number decides between two ways to go on

@@ -24,7 +24,7 @@ func put(q: *mut Q, v: u32) -> u32 {
 ";
 
 const PARAMETERS: &str =
-    "x: u32, y: u32, r: u32#12, b: u8, h: u16, w: u64, s: []u8, u: []u8, p: *[12]u8, q: *mut Q, e: E, o: ?[]u8, z: ?*[12]u8";
+    "x: u32, y: u32, r: u32#12, b: u8, h: u16, w: u64, s: []u8, u: []u8, p: *[12]u8, q: *mut Q, e: E, o: ?[]u8, z: ?*[12]u8, c: *mut [4]u32#12";
 
 /// The numbers at which a `u8`, a `u16`, an `i32` and a `u32` end, and those
 /// beside them: what is computed with one of them is where a sum wraps, and
@@ -114,6 +114,17 @@ impl Edge<'_> {
             5 => "q.s.len".into(),
             6 if !self.signed.is_empty() => format!("({} as u32)", self.rng.pick(&self.signed)),
             _ => self.rng.pick(&of).clone(),
+        }
+    }
+
+    /// A place in memory is computed with what it holds: in one statement,
+    /// or read and then written, which is the same (`Edges::add` holds the
+    /// compiler to that for every such statement).
+    fn moved(&mut self, place: &str, op: &str, by: &str) {
+        if self.rng.chance(60) {
+            self.line(&format!("{place} {op}= {by}"));
+        } else {
+            self.line(&format!("{place} = {place} {op} {by}"));
         }
     }
 
@@ -259,9 +270,13 @@ impl Edge<'_> {
     /// Something that may end what was said, or say more.
     fn other(&mut self) {
         let var = self.rng.pick(&self.vars).clone();
-        match self.rng.below(19) {
-            // Two numbers in one variable, one of them said to be anything
+        match self.rng.below(21) {
             17 | 18 => {
+                let (op, k) = (self.one(&["+", "-"]), self.constant());
+                self.moved("q.at", op, &k.to_string());
+            }
+            // Two numbers in one variable, one of them said to be anything
+            19 | 20 => {
                 let (name, known, other) = (self.name("w"), self.small(), self.number(1));
                 let (low, high) = if self.rng.chance(50) { (known.to_string(), other) } else { (other, known.to_string()) };
                 let pair = if self.rng.chance(60) { format!("(high: {high}, low: {low})") } else { format!("({low}, {high})") };
@@ -457,7 +472,35 @@ impl Edge<'_> {
             _ => self.made(),
         };
         let (length, of) = (length.as_str(), of.as_str());
-        match self.rng.below(13) {
+        match self.rng.below(15) {
+            // A ranged place in memory less a number that is said to be at
+            // most what it holds, or and a number that is said to leave it
+            // in its range. (A comparison gives what is in memory no range,
+            // so only the difference is taken.)
+            13 | 14 => {
+                let mut place = self.one(&["q.end", "q.end", "c[1]", "c[1]", ""]).to_string();
+                // (an element that a variable picks: the same one each time)
+                if place.is_empty() {
+                    let name = self.name("k");
+                    self.line(&format!("let {name} = y & 3"));
+                    place = format!("c[{name}]");
+                }
+                let by = if self.rng.chance(60) { self.small().to_string() } else { self.place() };
+                let then = |edge: &mut Self, op: &str| {
+                    if edge.rng.chance(30) {
+                        edge.other();
+                    }
+                    edge.moved(&place, op, &by);
+                    edge.line(&format!("t += {place}"));
+                };
+                if self.rng.chance(85) {
+                    let least = by.parse::<u32>().map_or(by.clone(), |k| k.saturating_sub(1).to_string());
+                    self.holds(&least, &place, &mut |edge| then(edge, "-"));
+                } else {
+                    let most = by.parse::<u32>().map_or(format!("(12 - {by})"), |k| 12u32.saturating_sub(k).to_string());
+                    self.holds(&place, &most, &mut |edge| then(edge, "+"));
+                }
+            }
             // A number that is said to be in range, and an index that is
             // that number by a way round: less a constant and as much more,
             // or one off, computed in its own type or in a wider one. It is

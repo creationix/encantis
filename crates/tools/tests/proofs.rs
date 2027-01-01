@@ -4,7 +4,7 @@
 //! found with, `proof-probes.txt`, none of which may come back.
 
 use encantis_tools::fuzz::{edgegen, pathgen, proofgen};
-use encantis_tools::proofs::{edges, spec, test};
+use encantis_tools::proofs::{edges, read_then_written, spec, test};
 use encantis_tools::spec::{all_cases, repo_root};
 
 /// The programs of `proof-probes.txt` whose wrong proof is not mended yet. One
@@ -41,6 +41,22 @@ fn what_is_proven_at_the_edges_is_so() {
 fn what_is_proven_past_a_way_out_is_so() {
     of_generator(pathgen::program, 500);
     of_generator(proofgen::program, 500);
+}
+
+/// What the edges are held to for each `p op= e`: the same program with
+/// `p = p op (e)`, where a statement is a line and its place calls nothing.
+#[test]
+fn a_place_computed_with_is_written_both_ways() {
+    let written = read_then_written("  q.end -= 1\n  if x < 2 { t += 1 }\n  c[y & 3] <<= k + 1\n  let z = 1\n");
+    assert_eq!(written.as_deref(), Some("  q.end = q.end - (1)\n  if x < 2 { t += 1 }\n  c[y & 3] = c[y & 3] << (k + 1)\n  let z = 1\n"));
+    assert_eq!(read_then_written("  let t = 0\n  s[f()] += 1\n  t = 2\n"), None);
+    // (and the compiler takes both, or neither)
+    let both = "memory 1\nfunc f(c: *mut [4]u32#12) {\n  if c[1] > 2 {\n    c[1] -= 3\n  }\n  c[2] -= 1\n}\n";
+    let refused = |source: &str| {
+        let said = encantis_core::compile(source, Default::default()).diagnostics;
+        said.iter().filter(|d| d.severity != encantis_core::diag::Severity::Warning).count()
+    };
+    assert_eq!((refused(both), refused(&read_then_written(both).expect("two of them"))), (1, 1));
 }
 
 fn of_generator(program: fn(&mut encantis_tools::fuzz::rng::Rng) -> String, least: usize) {

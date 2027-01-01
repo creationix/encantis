@@ -10,7 +10,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use encantis_core::diag::Severity;
 use encantis_core::sema::hir::Builtin;
@@ -52,6 +52,7 @@ static COUNTED: Counted = Counted;
 
 #[derive(Clone, Debug)]
 struct Cost {
+    /// The time the thread was on the processor for it
     time: Duration,
     /// All the bytes that were asked for
     taken: u64,
@@ -60,14 +61,53 @@ struct Cost {
     said: Option<String>,
 }
 
+/// The time this thread has had on the processor. What else the machine does
+/// is not in it, as it is in the time a clock on the wall shows: a thread that
+/// waits for its turn would look like one that works.
+#[cfg(unix)]
+fn on_processor() -> Duration {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: the clock of this thread is read into a value of this frame.
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+    assert_eq!(read, 0, "the clock of the thread");
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
+/// (Where a thread has no clock of its own, the one on the wall: the least of
+/// several times is what is judged, `least_time`.)
+#[cfg(not(unix))]
+fn on_processor() -> Duration {
+    static BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    BEGAN.get_or_init(std::time::Instant::now).elapsed()
+}
+
 fn cost(source: &str) -> Cost {
     let (taken, held) = (TAKEN.get(), HELD.get());
     MOST.set(held);
-    let began = Instant::now();
+    let began = on_processor();
     let compiled = compile(source, Options::default());
-    let time = began.elapsed();
+    let time = on_processor().saturating_sub(began);
     let error = compiled.diagnostics.iter().find(|d| d.severity != Severity::Warning);
     Cost { time, taken: TAKEN.get() - taken, most: MOST.get() - held, said: error.map(|d| d.message.clone()) }
+}
+
+/// How often a program whose time looks too long is tried again before that
+/// is said. A machine that does other things only adds to a time (the caches
+/// it shares, a processor it slows), so the least of several is the nearest
+/// to what the program takes, and a program that does take too long takes it
+/// each time.
+const AGAIN: usize = 8;
+
+/// What a program costs, with the least time of several tries where the first
+/// is more than `bound`. The bytes are the same each time.
+fn least_time(source: &str, mut now: Cost, bound: Duration) -> Cost {
+    for _ in 0..AGAIN {
+        if now.time <= bound {
+            break;
+        }
+        now.time = now.time.min(cost(source).time);
+    }
+    now
 }
 
 const FEW: usize = 8;
@@ -98,7 +138,8 @@ fn problem(Program { chain, becomes, .. }: &Program) -> Option<String> {
     let none = cost(&chain(0));
     let mut before: Option<(usize, f64)> = None;
     for steps in [FEW, MORE, MANY] {
-        let now = cost(&chain(steps));
+        let source = chain(steps);
+        let now = least_time(&source, cost(&source), Duration::from_secs(1));
         match (&now.said, becomes) {
             (None, Becomes::Accepted) => {}
             (Some(said), Becomes::Refused(part)) if said.contains(part) => {}
@@ -133,6 +174,7 @@ fn problem_of_length(Program { chain, becomes, .. }: &Program) -> Option<String>
         let source = chain(length);
         // (the least of three: what else the machine does is in the others)
         let now = (0..3).map(|_| cost(&source)).min_by_key(|cost| cost.time).expect("one of three");
+        let now = least_time(&source, now, Duration::from_secs(2));
         match (&now.said, becomes) {
             (None, Becomes::Accepted) => {}
             (Some(said), Becomes::Refused(part)) if said.contains(part) => {}
@@ -141,9 +183,9 @@ fn problem_of_length(Program { chain, becomes, .. }: &Program) -> Option<String>
         if now.time > Duration::from_secs(2) || now.most > 256 << 20 {
             return Some(format!("{length} took {:?} and {} bytes", now.time, now.most));
         }
-        costs.push(now);
+        costs.push((source, now));
     }
-    let (short, long) = (&costs[0], &costs[2]);
+    let [(short_source, short), _, (long_source, long)] = &mut costs[..] else { unreachable!("three lengths") };
     let (few, many) = (LONG[0], LONG[2]);
     if long.taken > 6 * short.taken {
         return Some(format!("{few} ask for {} bytes, and {many} for {}", short.taken, long.taken));
@@ -152,11 +194,17 @@ fn problem_of_length(Program { chain, becomes, .. }: &Program) -> Option<String>
         return Some(format!("{few} hold {} bytes, and {many} {}", short.most, long.most));
     }
     // (a time this short is not told from none, and a machine that does
-    // other things takes twice as long)
-    if long.time > Duration::from_millis(50) && long.time > 10 * short.time {
-        return Some(format!("{few} take {:?}, and {many} {:?}", short.time, long.time));
+    // other things takes twice as long. One that looks too long is taken
+    // again, the short and the long alike: the least of each is judged)
+    let too_long = |short: &Cost, long: &Cost| long.time > Duration::from_millis(50) && long.time > 10 * short.time;
+    for _ in 0..AGAIN {
+        if !too_long(short, long) {
+            return None;
+        }
+        short.time = short.time.min(cost(short_source).time);
+        long.time = long.time.min(cost(long_source).time);
     }
-    None
+    too_long(short, long).then(|| format!("{few} take {:?}, and {many} {:?}", short.time, long.time))
 }
 
 /// Tries each of these programs on a thread of its own, which is left behind
@@ -980,6 +1028,41 @@ export memory 4
             format!("export func g(x: u32) -> u32 {{\n  let a0 = x\n{statements}  return a{}\n}}\n", length - 1)
         }),
     ));
+    // (in the look at a generic's declaration a sum may be another for some
+    // number: a read asks the sums that may, and not all that were made)
+    let after_a_number = |name: &'static str, first: &'static str, each: &'static str| -> (&'static str, Writes) {
+        let chain = move |length: usize| {
+            let statements: String = (1..length.max(2)).map(|i| format!("  let a{i} = {}\n", each.replace('$', &i.to_string()))).collect();
+            // (nothing calls it: the look at the declaration is what is asked)
+            format!(
+                "export memory 1\nfunc sums(comptime n: u32#3, p: *[{length}]u32, x: u32) -> u32 {{\n  let v: [3]u32 = [x, x, x]\n  \
+                 let a0 = {first}\n  let b = x + n\n{statements}  return a0 + b\n}}\n"
+            )
+        };
+        (name, Box::new(chain))
+    };
+    all.push(after_a_number("the sums of a variable, beside a number of each instance", "x", "x + $"));
+    all.push(after_a_number("the sums of a variable and a number of each instance", "x", "x + n + $"));
+    all.push(after_a_number("what is read from memory, beside a number of each instance", "p[0]", "p[$] + a0"));
+    all.push(after_a_number("the sums of an element that a number picks", "x", "v[n] + $"));
+    // (and where every step names the number: `$` is the step, `^` the one
+    // before it)
+    let with_a_number = |name: &'static str, each: &'static str| -> (&'static str, Writes) {
+        let steps = move |length: usize| {
+            let step = |i: usize| format!("  {}\n", each.replace('$', &i.to_string()).replace('^', &(i - 1).to_string()));
+            let statements: String = (1..length.max(2)).map(step).collect();
+            format!(
+                "export memory 1\nfunc steps(comptime n: u32, comptime m: u32, p: *[n]u8, q: *mut [m]u8, x: u32, y: u32) -> (t: u32) {{\n  \
+                 t = 0\n  let v = [x, y, x + 1, y + 1]\n  let a0: u32 = x\n{statements}}}\n"
+            )
+        };
+        (name, Box::new(steps))
+    };
+    all.push(with_a_number("a chain that adds a number of each instance in every step", "let a$: u32 = a^ + n"));
+    all.push(with_a_number("the comparisons of a sum with a number of each instance", "if x + $ < n { t += p[x + $] }"));
+    all.push(with_a_number("the products of a number of each instance, below another", "let a$ = x * (n + $)\n  if a$ < m { q[a$] = 1 }"));
+    all.push(with_a_number("the variables that are below a number of each instance", "let a$: u32 = y + $\n  if a$ < m { q[a$] = 1 }"));
+    all.push(with_a_number("the elements of an array in registers that a number picks", "t += v[(n + $) % 4]"));
     all.push((
         "the functions of a module",
         Box::new(|length| {
@@ -1005,7 +1088,10 @@ fn what_is_long_costs_what_its_length_does() {
 /// with the names it names.
 #[test]
 fn parameters_that_name_each_other_cost_what_their_number_does() {
-    let chains: [(&str, &str, &str); 5] = [
+    let chains: [(&str, &str, &str); 7] = [
+        // (and that name none: each is resolved with nothing)
+        ("comptime a$: u32", "func", "u32 => a0"),
+        ("comptime a$: u32", "type", "type => (v: [a0]u8)"),
         ("comptime a$: u32#a%", "func", "u32 => a0"),
         ("comptime a$: u32#(a% + 1)", "func", "u32 => a0"),
         ("comptime a$: u32#(sizeof([a%]u8) + 1)", "func", "u32 => a0"),

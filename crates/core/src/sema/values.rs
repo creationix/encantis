@@ -2148,13 +2148,14 @@ impl<'a> Checker<'a> {
             self.error(at, format!("an index must be an integer of at most 32 bits, not {shown}"));
             return Err(false);
         }
-        let shown = self.show(self.types().bare(of));
-        let number = Self::number_of(&value);
-        // (it is computed as any index is: each literal in it has to fit)
-        if self.defaulted(value, Taken::Bits32).is_error() {
+        // (an index of literals is an `i32`, as that of an array in memory
+        // is, `index_or_bound_alone`: each of them has to fit one)
+        let value = self.defaulted(value, Taken::Bits32);
+        if value.is_error() {
             return Err(false);
         }
-        match number {
+        let shown = self.show(self.types().bare(of));
+        match Self::number_of(&value) {
             Some(n) if n.side().is_some_and(|n| len.has(&n).no()) => {
                 self.error(at, format!("index {} out of bounds for {shown}", n.text()));
                 Err(true)

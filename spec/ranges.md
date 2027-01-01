@@ -6178,6 +6178,79 @@ cannot assign u32 to u32#12: a comparison doesn't narrow q.at, a field in memory
 argument 1: cannot assign u32 to u32#12
 ```
 
+## A place in memory that is computed with
+
+`p op= e` computes with what `p = p op e` reads, with the address of `p` worked out once: what is known of the value that the place holds is known of this read of it. So a ranged field or element in memory less a value that a comparison says is at most it stays in its range (**Two values**), in one statement as in two.
+
+```ents
+type Buf3 = (len: u32#4, items: [3]u32)
+func pop(b: *mut Buf3) { if b.len > 0 { b.len -= 1 } }
+func same(b: *mut Buf3) { if b.len > 0 { b.len = b.len - 1 } }
+func less(b: *mut Buf3, k: u32) { if k <= b.len { b.len -= k } }
+func el(xs: *mut [4]u32#4, k: u32#4) { if xs[k] > 0 { xs[k] -= 1 } }
+func one(xs: *mut [4]u32#4) { return when xs[1] == 0  xs[1] -= 1 }
+func Buf(comptime n: u32, comptime T: type) -> type => (len: u32#(n + 1), items: [n]T)
+func drop_last(comptime n: u32, comptime T: type, b: *mut Buf(n, T)) {
+  return when b.len == 0
+  b.len -= 1
+}
+data held = mut [2:u32, 7, 8, 9]
+data four = mut [3:u32, 0, 2, 1]
+test "a length that is at least 1 is one less" {
+  let b = held as *mut Buf3
+  pop(b)  same(b)  pop(b)
+  assert b.len == 0
+  held[0] = 3
+  drop_last(3, u32, held as *mut Buf(3, u32))
+  less(b, 3)  less(b, 1)
+  assert b.len == 1
+  let xs = four as *mut [4]u32#4
+  el(xs, 0)  el(xs, 1)  one(xs)  one(xs)
+  assert four[0] == 2 && four[1] == 0 && four[2] == 2
+}
+// (the address is worked out once)
+data cell = mut [5:u32, 0]
+func bump() -> u32#2 { cell[1] += 1  return 0 }
+test "the place is reached once" {
+  cell[bump()] += 2
+  cell[0] += cell[0]
+  assert cell[0] == 14 && cell[1] == 1
+}
+```
+
+What is not known of the place where it is read and then written is not known here: a comparison gives what is in memory no range of its own, a store between the comparison and the statement may have written the place, another address is another place, and so is another element.
+
+```ents
+type Buf3 = (len: u32#4, items: [3]u32)
+func a(b: *mut Buf3, x: u32) { return when b.len >= 3  b.items[b.len] = x  b.len += 1 }
+func a2(b: *mut Buf3, x: u32) { return when b.len >= 3  b.items[b.len] = x  b.len = b.len + 1 }
+func c(b: *mut Buf3, c: *mut Buf3) { if b.len > 0 { c.len -= 1 } }
+func c2(b: *mut Buf3, c: *mut Buf3) { if b.len > 0 { c.len = c.len - 1 } }
+func d(b: *mut Buf3) { b.len -= 1 }
+func d2(b: *mut Buf3) { b.len = b.len - 1 }
+func e(b: *mut Buf3, f: *mut u32) { if b.len > 0 { f.* = 0  b.len -= 1 } }
+func e2(b: *mut Buf3, f: *mut u32) { if b.len > 0 { f.* = 0  b.len = b.len - 1 } }
+func g(b: *mut Buf3) { if b.len > 0 { b.len -= 2 } }
+func g2(b: *mut Buf3) { if b.len > 0 { b.len = b.len - 2 } }
+func h(xs: *mut [4]u32#4, k: u32#4, j: u32#4) { if xs[k] > 0 { xs[j] -= 1 } }
+func h2(xs: *mut [4]u32#4, k: u32#4, j: u32#4) { if xs[k] > 0 { xs[j] = xs[j] - 1 } }
+```
+
+```errors
+cannot assign u32#5 to u32#4 (the result of '+=')
+cannot assign u32#5 to u32#4
+cannot assign u32 to u32#4 (the result of '-=')
+cannot assign u32 to u32#4
+cannot assign u32 to u32#4 (the result of '-=')
+cannot assign u32 to u32#4
+cannot assign u32 to u32#4 (the result of '-=')
+cannot assign u32 to u32#4
+cannot assign u32 to u32#4 (the result of '-=')
+cannot assign u32 to u32#4
+cannot assign u32 to u32#4 (the result of '-=')
+cannot assign u32 to u32#4
+```
+
 ## What `??` knows of its two sides
 
 The value of `xs[i] ?? y` is an element or `y`, so it has the larger range of the two, and none where one of them has none. What `y` compares is known only on the path where `y` runs.

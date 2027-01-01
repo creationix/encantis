@@ -1018,7 +1018,7 @@ fn find_in_expr(e: &Expr, finals: &mut Finals) {
         | ExprKind::Global(..)
         | ExprKind::Data(_)
         | ExprKind::None
-        | ExprKind::Stored(_) => {}
+        | ExprKind::Stored => {}
     }
     // What is read of memory is what is written there: the address it is
     // read at is computed where the same expression stands, and is not it

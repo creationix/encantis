@@ -1505,6 +1505,44 @@ dynamic index on value type [3]int(10|20|30)
 index 2 out of bounds for [2]u32
 ```
 
+An index of literals is an `i32`, of an array in registers as of one behind an address: each literal it is computed from has to fit one, whatever the index comes to. So has each that a `let` with no type is computed from, and the message says where to write the type. A shift's count is an `i32` whatever is shifted, and a literal that meets a type is of that type: no type written there would help.
+
+```ents
+func a(x: u32) -> u32 { let vs: [3]u32 = [x, x, x]  return vs[4294967290 % 3] }
+func b(x: u32) -> u32 { let vs: [3]u32 = [x, x, x]  vs[4294967290 % 3] = 1  return vs[0] }
+func c(p: *[3]u32) -> u32 { return p[4294967290 % 3] }
+func d(x: u32) -> u32 { let vs: [3]u32 = [x, x, x]  return vs[4294967290:u32 % 3] + vs[(4294967290 % 3):u32] }
+func e() -> i32 { let x = 4294967290 % 3  return x }
+func f() -> i32 { let x = 1 << (4294967290 % 3)  return x }
+func g(x: i32) -> i32 => x + (4294967290 % 3)
+```
+
+```errors
+4294967290 doesn't fit i32: write a type on the literals it is computed from
+4294967290 doesn't fit i32: write a type on the literals it is computed from
+4294967290 doesn't fit i32: write a type on the literals it is computed from
+4294967290 doesn't fit i32: write a type on the literals it is computed from
+4294967290 doesn't fit i32
+4294967290 doesn't fit i32
+```
+
+The number of a `def` is computed there too. Where each literal fits, the index is the number that they come to, and picks that element.
+
+```ents
+def third = 5000000000 % 3
+func f(vs: [3]u32) -> u32 => vs[third]
+```
+
+```errors
+5000000000 doesn't fit i32: write a type on the literals it is computed from
+```
+
+```ents
+func held(a: u32, b: u32, c: u32) -> u32 { let vs = [a, b, c]  return vs[5 % 3] * 100 + vs[(7 - 6) << 1] * 10 + vs[8 / 2 - 4] }
+func parts(t: (u8, u8), x: u8) -> u8 { let vs = [t.0, t.1, x]  return vs[-3 + 4] }
+test "the element at that index" { assert held(1, 2, 3) == 331 && parts((4, 5), 6) == 5 }
+```
+
 A constant index is any the compiler works out, not only a literal: `(1)`, `0 + 1`, `1 - 1` or a `def`. The elements are the type the literal settles on, as they are in a `let`: strings of different lengths are slices. Laid out in memory with `&`, a literal with no type written is that type too, and is indexed at run time:
 
 <!-- spec:begin compile -->

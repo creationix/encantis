@@ -37,6 +37,21 @@ fn a_function_given_in_its_own_signature_is_one_error() {
     assert_eq!(said(source), ["'own' is (Tally(u32, own)) -> u32, but 'Tally' needs hash: (u32) -> u32"]);
 }
 
+/// A generic type that applies itself to a number computed from its own
+/// comes to the same type again, and the number is found in what is written
+/// first. (The TypeScript compiler follows the type into itself until its
+/// stack ends, #1042, which takes longer than a case of the spec may.)
+#[test]
+fn a_type_applied_to_a_number_of_its_own_is_found_again() {
+    let source = "func L(comptime k: u32) -> type => (v: [k]u8, next: ?*L(k % 8))\n\
+        func len(comptime n: u32, p: *L(n)) -> u32 => n\n\
+        export func f(p: *L(5)) -> u32 => len(p)\n";
+    let compiled = compile(source, Options::default());
+    let said: Vec<&str> = compiled.diagnostics.iter().filter(|d| d.severity != Severity::Warning).map(|d| d.message.as_str()).collect();
+    assert!(said.is_empty() && compiled.module.is_some(), "{said:?}");
+    assert!(print(&compiled.module.expect("a module")).contains("i32.const 5"), "the number is the one that is written");
+}
+
 /// A type parameter where a length is asked is named as it is written.
 #[test]
 fn a_type_for_a_length_is_named_as_it_is_written() {

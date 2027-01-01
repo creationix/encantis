@@ -939,7 +939,7 @@ fn exported_by(export: Option<Option<String>>, own: &ast::Name) -> Option<String
 }
 
 impl<'a> Checker<'a> {
-    fn new(sources: &'a Sources) -> Checker<'a> {
+    pub(super) fn new(sources: &'a Sources) -> Checker<'a> {
         Checker {
             ast: &sources.ast,
             source: &sources.text,
@@ -3640,12 +3640,14 @@ impl<'a> Checker<'a> {
                     self.setting_starts(at, Vec::new(), self.types().set_by_parts(ty));
                     let value = match op {
                         AssignOp::Set => self.check_to(*value, ty, ""),
+                        // (`p op= e` computes with what `p = p op e` reads:
+                        // what was said of what the place holds is said of
+                        // this read, until something is written. The store
+                        // reads it at the address it works out once.)
                         AssignOp::Op(op) => {
-                            // (read before the value is computed, as in the
-                            // plain form: what was compared with it holds)
-                            let held = self.sum(&place).map(|sum| self.sum_id(&sum));
-                            let read = hir::Expr { kind: hir::ExprKind::Stored(held), ty: Ty::Is(ty), span: place.span };
-                            self.compound(*op, read, ty, *value, stmt.span)
+                            let mut value = self.compound(*op, place.clone(), ty, *value, stmt.span);
+                            value.reads_stored(place.span);
+                            value
                         }
                     };
                     self.setting_ends();

@@ -1749,7 +1749,7 @@ impl<'a> FuncLower<'a> {
             | ExprKind::Offset { .. }
             | ExprKind::Data(_)
             | ExprKind::Cell { .. }
-            | ExprKind::Stored(_) => self.single(e, false),
+            | ExprKind::Stored => self.single(e, false),
             // (none of these is a struct, a tuple or an array)
             ExprKind::Const(_)
             | ExprKind::Neg(_)
@@ -2293,7 +2293,7 @@ impl<'a> FuncLower<'a> {
             | ExprKind::Offset { .. }
             | ExprKind::Data(_)
             | ExprKind::Cell { .. }
-            | ExprKind::Stored(_) => true,
+            | ExprKind::Stored => true,
         }
     }
 
@@ -2388,7 +2388,7 @@ impl<'a> FuncLower<'a> {
             Bind { value, to } => to.is_some_and(|to| Place::Local(to) == place) || expr(value),
             Range { of, start, end, .. } => expr(of) || start.iter().chain(end.iter()).any(|bound| expr(bound)),
             Cell { stores, .. } => stores.iter().any(|(_, value)| expr(value)),
-            Error | AtFloat | Const(_) | None | Local(..) | Global(..) | Size(_) | Data(_) | Stored(_) => false,
+            Error | AtFloat | Const(_) | None | Local(..) | Global(..) | Size(_) | Data(_) | Stored => false,
         }
     }
 
@@ -2561,7 +2561,7 @@ impl<'a> FuncLower<'a> {
             ExprKind::Builtin(builtin, args) => (self.builtin(*builtin, args, ty, e.span.start), true),
             ExprKind::If { branches, otherwise, .. } => (self.if_value(branches, otherwise.as_ref(), self.types_of(ty)), true),
             ExprKind::At { address, offset, .. } => (self.read(address, *offset, ty), true),
-            ExprKind::Stored(_) => (self.read_stored(ty), true),
+            ExprKind::Stored => (self.read_stored(ty), true),
             ExprKind::Move { base, index, size, back, picked, within } => {
                 let base = self.base(base, *within == Some(hir::Within::Slice));
                 (self.moved(base, index, *size, *back, *picked), true)

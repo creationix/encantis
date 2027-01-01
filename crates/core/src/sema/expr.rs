@@ -45,9 +45,6 @@ pub enum Taken {
     Bits32,
     /// A cast, of the literal itself (`direct`) or of what it is part of
     Cast { how: ast::Conversion, to: TyId, direct: bool },
-    /// Any of these, for a literal that the value is computed from: its
-    /// type would be that of the others too, so it is not written out
-    Computed,
 }
 
 impl<'a> Checker<'a> {
@@ -766,6 +763,9 @@ impl<'a> Checker<'a> {
                         };
                         // (named inside the parentheses around it)
                         let leaf_at = ungrouped(self.source, leaf);
+                        // (one that an operation is computed from is no
+                        // part of the value: the type is written on it)
+                        let part = part && !self.exact;
                         Some((leaf_at, format!("{n} doesn't fit i32{}", self.type_for_large(&n, values, part, taken))))
                     }
                     _ => Some((at, format!("cannot assign {} to {to}: write a type", set.show()))),
@@ -821,7 +821,7 @@ impl<'a> Checker<'a> {
         if matches!(taken, Taken::Nothing) {
             return String::new();
         }
-        if !part || matches!(taken, Taken::Computed) {
+        if !part {
             return ": write a type on the literals it is computed from".to_string();
         }
         let types = self.types();
@@ -829,7 +829,7 @@ impl<'a> Checker<'a> {
         let candidates: Vec<TyId> = [TyId::U32, TyId::I64, TyId::U64].into_iter().filter(|&ty| fits(ty)).collect();
         let typed = |ty: TyId| format!("{n}:{}", types.show(ty));
         match taken {
-            Taken::Nothing | Taken::Computed => String::new(),
+            Taken::Nothing => String::new(),
             Taken::Bits32 => match candidates.first() {
                 Some(&ty) if ty == TyId::U32 => format!(": write {}", typed(ty)),
                 _ => String::new(),
@@ -884,7 +884,9 @@ impl<'a> Checker<'a> {
     fn settle_as(&mut self, value: &mut Expr, ty: TyId, exact: bool, prefix: &str) -> bool {
         let Ty::Lit(set) = value.ty.clone() else { return true };
         self.exact = exact;
-        let taken = if exact && !matches!(self.taking, Taken::Nothing) { Taken::Computed } else { Taken::Nothing };
+        // (what a literal that gets its default type is computed from is
+        // taken by what takes the literal, `defaulted`)
+        let taken = if exact { self.taking } else { Taken::Nothing };
         let problem = self.literal_problem(value, &set, ty, taken);
         self.exact = false;
         if let Some((at, message)) = problem {
@@ -915,20 +917,12 @@ impl<'a> Checker<'a> {
                 // Each operand says what is wrong with it
                 let left = self.settle_as(a, base, true, prefix);
                 let shift = matches!(op, BinOp::Shl | BinOp::Shr);
-                // (a count has its own type, whatever takes what is shifted)
-                let right = if shift {
-                    let around = std::mem::replace(&mut self.taking, Taken::Nothing);
-                    let right = self.settle_default(b);
-                    self.taking = around;
-                    right
-                } else {
-                    self.settle_as(b, base, true, prefix)
-                };
+                let right = if shift { self.settle_count(b) } else { self.settle_as(b, base, true, prefix) };
                 left && right
             }
             ExprKind::ShrExact(a, b) => {
                 let left = self.settle_as(a, base, false, prefix);
-                let right = self.settle_default(b);
+                let right = self.settle_count(b);
                 // (the count is kept in an i32 while both shifts read it)
                 if right && self.types().int(b.ty()).is_some_and(|(bits, _)| bits > 32) {
                     self.unsupported(b.span, "a shift of literals by a count that is no i32");
@@ -965,7 +959,7 @@ impl<'a> Checker<'a> {
             // (what is read of memory, and an address, has its type)
             ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Element { .. } | ExprKind::Range { .. } | ExprKind::View { .. } => true,
             ExprKind::Coalesce { .. } | ExprKind::None | ExprKind::IsNone { .. } | ExprKind::Bind { .. } => true,
-            ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored(_) | ExprKind::Promised { .. } => true,
+            ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored | ExprKind::Promised { .. } => true,
         };
         value.ty = is(ty);
         if !ok {
@@ -981,6 +975,15 @@ impl<'a> Checker<'a> {
             }
         }
         self.fold(value)
+    }
+
+    /// The count of a shift of literals, which is an `i32` of its own: what
+    /// takes the literal takes what is shifted, and not the count.
+    fn settle_count(&mut self, count: &mut Expr) -> bool {
+        let around = std::mem::replace(&mut self.taking, Taken::Nothing);
+        let settled = self.settle_default(count);
+        self.taking = around;
+        settled
     }
 
     /// A literal's own type where nothing concrete decides: `i32` for
@@ -1066,6 +1069,8 @@ impl<'a> Checker<'a> {
                 return Expr::error(span);
             }
         }
+        // (each literal it is computed from has to fit the default too, and
+        // says to write a type as the whole does)
         let around = std::mem::replace(&mut self.taking, taken);
         let settled = self.settle_default(&mut value);
         self.taking = around;
@@ -1346,7 +1351,7 @@ impl<'a> Checker<'a> {
                 return true
             }
             ExprKind::Coalesce { .. } | ExprKind::None | ExprKind::IsNone { .. } | ExprKind::Bind { .. } => return true,
-            ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored(_) | ExprKind::Promised { .. } => {
+            ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored | ExprKind::Promised { .. } => {
                 return true
             }
         };
@@ -2903,7 +2908,7 @@ impl<'a> Checker<'a> {
     pub(super) fn divided_by(&mut self, op: BinOp, divisor: &Expr) {
         let zero = match divisor.number() {
             Some(Const::Int(n)) => n.is_zero(),
-            Some(Const::Open(n)) => self.types().is_int(divisor.ty()) && Count::Open(n).is(0u32).may(),
+            Some(Const::Open(n)) => self.types().is_whole(divisor.ty()) && Count::Open(n).is(0u32).may(),
             _ => false,
         };
         if zero && matches!(op, BinOp::Div | BinOp::Rem) {
@@ -4835,7 +4840,7 @@ pub(super) fn literals_alone(value: &Expr) -> bool {
         // (memory is read where the program runs)
         ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Element { .. } | ExprKind::Range { .. } | ExprKind::View { .. } => false,
         ExprKind::Coalesce { .. } | ExprKind::None | ExprKind::IsNone { .. } | ExprKind::Bind { .. } => false,
-        ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored(_) | ExprKind::Promised { .. } => false,
+        ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored | ExprKind::Promised { .. } => false,
     }
 }
 
@@ -4899,7 +4904,7 @@ fn operators_of(e: &Expr, out: &mut Vec<&'static str>) {
         ExprKind::Convert(..) | ExprKind::Call(..) | ExprKind::Builtin(..) => {}
         ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Element { .. } | ExprKind::Range { .. } | ExprKind::View { .. } => {}
         ExprKind::Coalesce { .. } | ExprKind::None | ExprKind::IsNone { .. } | ExprKind::Bind { .. } => {}
-        ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored(_) | ExprKind::Promised { .. } => {}
+        ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored | ExprKind::Promised { .. } => {}
     }
 }
 
@@ -4940,7 +4945,7 @@ pub(super) fn large_leaf(types: &Types, value: &Expr, part: bool) -> Option<(Big
         // (what is read of memory has its type)
         ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Element { .. } | ExprKind::Range { .. } | ExprKind::View { .. } => None,
         ExprKind::Coalesce { .. } | ExprKind::None | ExprKind::IsNone { .. } | ExprKind::Bind { .. } => None,
-        ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored(_) | ExprKind::Promised { .. } => None,
+        ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored | ExprKind::Promised { .. } => None,
     }
 }
 

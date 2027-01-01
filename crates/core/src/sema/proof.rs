@@ -311,8 +311,14 @@ impl<'a> Checker<'a> {
         }
         let sum = self.sums.sum_of(held);
         let facts = &self.state.as_ref()?.facts;
-        let any = self.sums.open(&sum).then(|| facts.least_most()).flatten();
-        let alike = self.sums.alike(&sum);
+        let open = self.sums.open(&sum);
+        let any = open.then(|| facts.least_most()).flatten();
+        // (the least that anything is at most is at most what each of them
+        // is. Otherwise only a sum that is known to be at most something
+        // answers: where those are fewer than the sums it may be, they are
+        // the ones asked)
+        let few = if open || !self.sums.has_open() { None } else { facts.most_of_few(self.sums.asked_of(&sum)) };
+        let alike = if open { Vec::new() } else { self.sums.alike_among(&sum, few.as_deref()) };
         let mosts = alike.iter().filter_map(|sum| facts.most(self.sums.id(sum)?));
         let least = Count::least_of(mosts.chain(self.most_alike_at_start(&sum)).chain(any))?;
         let less = known.is_none_or(|known| known.at_most(&least) != Answer::Yes);
@@ -482,13 +488,26 @@ impl<'a> Checker<'a> {
     /// Whether that is known of what a side is for some number. Of `x - n`
     /// it is, too, where it is of `x` and `x` is more than 0, and of
     /// `x + n` where it cannot wrap.
+    ///
+    /// Each side may be another sum for some number, and so may both: after
+    /// `i + n < len + n`, `i` is below `len` where `n` is 0. Whether one
+    /// number makes both what they were compared as is not asked: an
+    /// instance is checked with its own.
     fn may_be_known(&self, a: &Side, b: &Side, strict: bool) -> bool {
         let alike = |side: &Side| self.sums.alike(&side.sum).into_iter().map(|sum| self.side_of(sum));
         let beside = |side: &Side| self.sums.beside(&side.sum).map(|sum| self.moved_from(sum));
-        alike(a).any(|a| self.at_most_said(&a, b, strict))
+        let (as_a, as_b): (Vec<Side>, Vec<Side>) = (alike(a).collect(), alike(b).collect());
+        let both = || {
+            let said = |pair: u32| self.order_said(pair).is_some_and(|less| less || !strict);
+            let high = |high: Value| as_b.iter().any(|b| b.id == Some(high));
+            let mut above = as_a.iter().filter_map(|a| a.id).flat_map(|low| self.sums.above(low));
+            above.any(|&(above, pair)| high(above) && said(pair))
+        };
+        as_a.iter().any(|a| self.at_most_said(a, b, strict))
             || self.most_alike_at_start(&a.sum).into_iter().any(|most| most.ordered(self.least_of(b), strict).may())
             || self.ordered_alike_at_start(&a.sum, &b.sum, strict)
-            || alike(b).any(|b| self.at_most_said(a, &b, strict))
+            || as_b.iter().any(|b| self.at_most_said(a, b, strict))
+            || both()
             || {
                 let above = beside(a).filter(|x| self.least_said(x.id).any().may());
                 let below = beside(b).filter(|x| self.most_proven(x).is_some());
@@ -1481,6 +1500,27 @@ mod tests {
 
     fn range(op: BinOp, a: &Operand, b: &Operand) -> Option<u128> {
         in_type(op, a, b, U32, false)
+    }
+
+    /// The one guard between an answer for some number and code that is
+    /// written: nothing makes such an answer outside the look at a
+    /// generic's declaration, so no program reaches it.
+    #[test]
+    fn an_answer_for_some_number_proves_nothing_outside_the_look() {
+        let sources = crate::load::Sources::of("main.ents", "func f() {}\n").expect("a program");
+        let mut checker = Checker::new(&sources);
+        checker.heard = (Span::new(5, 6), 0);
+        assert!(!checker.look);
+        assert!(checker.for_some(Answer::Yes) && !checker.for_some(Answer::No));
+        assert_eq!(checker.open_outside.get(), None);
+        assert!(!checker.for_some(Answer::Some), "a proof for code that is written, by a number that no instance has");
+        assert_eq!(checker.open_outside.get(), Some(5), "and it is said, as a mistake of the compiler's");
+        assert!(!checker.by_some.get());
+        // (in the look it is one, and noted as one for some number alone)
+        checker.look = true;
+        assert!(checker.for_some(Answer::Some) && checker.by_some.get());
+        assert_eq!(checker.proven_by(|checker| checker.for_some(Answer::Yes)), (true, false));
+        assert_eq!(checker.proven_by(|checker| checker.for_some(Answer::Some)), (true, true));
     }
 
     #[test]

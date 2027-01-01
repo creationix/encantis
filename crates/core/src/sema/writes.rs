@@ -1462,7 +1462,7 @@ impl<'a> Checker<'a> {
             here = sum;
         }
         let held = self.sum_id(&here);
-        self.sums.stands_for(register, here);
+        self.sums.starts_as(register, here);
         held
     }
 
