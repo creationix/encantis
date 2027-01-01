@@ -57,7 +57,7 @@ impl Known {
     fn is_unsure(&self, document: &Document) -> bool {
         let (source, text) = (document.source(), self.name.text(document.source()));
         let field = document.names().kind(self.declared) == Some(Kind::Field);
-        let tokens = lex(source);
+        let tokens = document.tokens();
         // (`test` and `assert` are names but where they start something)
         let mut starts = BTreeSet::new();
         document.reading().ast.every(&mut |part| {
@@ -67,14 +67,16 @@ impl Known {
         });
         let is = |i: Option<usize>, p: P| i.and_then(|i| tokens.get(i)).is_some_and(|token| token.kind == Tok::P(p));
         let unsure = |(i, token): (usize, &Token)| {
-            let (member, called) = (is(i.checked_sub(1), P::Dot), is(Some(i + 1), P::LParen));
-            let part = member || is(Some(i + 1), P::Colon);
-            // (`x.f(a)` may be the call `f(x, a)`)
-            if part != field && !(member && called) {
+            let (member, label) = (is(i.checked_sub(1), P::Dot), is(Some(i + 1), P::Colon));
+            // `x.f(a)` may be the call `f(x, a)`, and `x:` alone is a field
+            // and the variable of its name
+            let called = member && is(Some(i + 1), P::LParen);
+            let both = label && (is(Some(i + 2), P::Comma) || is(Some(i + 2), P::RParen));
+            if (member || label) != field && !called && !both {
                 return false;
             }
             let mut here = document.names().all.iter().filter(|name| name.at.start == token.span.start).peekable();
-            here.peek().is_none() && !is_primitive(text) || part && here.any(|name| name.thing == Thing::Unknown)
+            here.peek().is_none() && !is_primitive(text) || (field || member) && here.any(|name| name.thing == Thing::Unknown)
         };
         let written = |(_, token): &(usize, &Token)| token.span.text(source) == text && !starts.contains(&token.span.start);
         tokens.iter().enumerate().filter(written).any(unsure)
@@ -140,9 +142,24 @@ fn written(document: &Document) -> BTreeSet<u32> {
 /// The name that can be renamed at a place, or why it cannot be.
 fn renamed(document: &Document, params: &Value) -> Result<Option<Known>, String> {
     let Some(known) = Known::at(document, params) else { return Ok(None) };
+    let name = known.name.text(document.source());
     if known.is_unsure(document) {
-        let name = known.name.text(document.source());
         return Err(format!("'{name}' is also written where the text does not parse yet, or is refused"));
+    }
+    let mut alone = false;
+    document.reading().ast.every(&mut |part| {
+        if let Part::Import(ImportItem { kind: ImportKind::Name(name), .. }) = part {
+            alone |= name.span.start == known.declared;
+        }
+    });
+    if alone {
+        // (a capital may be an enum's, which has no other name anywhere)
+        let own = match name.starts_with(|c: char| c.is_ascii_uppercase()) {
+            true => String::new(),
+            false => format!(", or write its declaration after \"{name}\" to give it a name of its own here"),
+        };
+        let why = "is imported by its name alone, which is the name it is exported by: rename it in the file that exports it";
+        return Err(format!("'{name}' {why}{own}"));
     }
     Ok(Some(known))
 }
@@ -209,9 +226,9 @@ fn edits(document: &Document, known: &Known, new: &str) -> Vec<(Span, String)> {
             continue;
         }
         // `x:` is a field and a variable, and one of them keeps its name
-        let colon = at.end + source[at.end as usize..].find(':').map_or(0, |i| i as u32 + 1);
+        let colon = document.after(at.end).map_or(at.end, |colon| colon.span.end);
         edits.push(if ours[0].label {
-            (Span::new(at.start, colon), format!("{new}: {name}"))
+            (Span::new(at.start, colon), format!("{new}{} {name}", Span::new(at.end, colon).text(source)))
         } else {
             (Span::new(colon, colon), format!(" {new}"))
         });

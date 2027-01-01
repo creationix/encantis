@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader};
 
 use encantis_core::diag::Severity;
 use encantis_core::sema::hir::Builtin;
-use encantis_core::sema::names::{is_literal, is_read};
+use encantis_core::sema::names::{is_literal, is_read, Thing};
 use encantis_core::syntax::ast::{DeclKind, ImportItem, ImportKind, Stmt, StmtKind};
 use encantis_core::syntax::lexer::{lex, Tok, P};
 use encantis_core::syntax::parse;
@@ -183,7 +183,12 @@ fn known(text: &str, ask: &Value, ours: &Value, theirs: &Value) -> Option<&'stat
     match method {
         "hover" if unnamed(text).iter().any(|&at| position(text, at as usize) == ask["params"]["position"]) => known_unnamed(ours, theirs),
         "hover" => known_hover(ours, theirs),
-        "completion" => known_completion(ours, theirs),
+        "completion" => {
+            let names = compile(text, Options { tests: true, ..Options::default() }).names.all;
+            let mut declared = names.iter().filter(|name| name.thing == Thing::Declared(name.at.start));
+            let here = declared.find(|name| position(text, name.at.start as usize) == ask["params"]["position"]);
+            known_completion(ours, theirs, here.map_or("", |name| name.at.text(text)))
+        }
         "inlayHint" => known_hints(ours, theirs),
         "prepareRename" if ours.is_null() && theirs["placeholder"].as_str().is_some_and(|name| Builtin::named(name).is_some()) => {
             Some("a builtin has no other name, also beside a variable of its name (#993, 1)")
@@ -234,8 +239,9 @@ fn known_calls(text: &str, ours: &Value, theirs: &Value) -> Option<&'static str>
     given.then_some("a function that a generic is given is called where the generic calls it")
 }
 
-/// The same of the names that could stand at a place.
-fn known_completion(ours: &Value, theirs: &Value) -> Option<&'static str> {
+/// The same of the names that could stand at a place, where one may be
+/// declared.
+fn known_completion(ours: &Value, theirs: &Value, declared: &str) -> Option<&'static str> {
     let names = |answer: &Value| -> BTreeMap<String, u64> {
         let named = |item: &Value| Some((item["label"].as_str()?.to_string(), item["kind"].as_u64()?));
         answer.as_array().into_iter().flatten().filter_map(named).collect()
@@ -260,6 +266,7 @@ fn known_completion(ours: &Value, theirs: &Value) -> Option<&'static str> {
     Some(match left {
         None if more.contains(&6) => "the variables of a test are seen in it (#993, 7)",
         None => "a type that a generic is given is seen in all of its signature",
+        Some((name, _)) if *name == declared => "a name is not offered where it is declared",
         Some((name, _)) if ["u128", "u256", "u512"].contains(&name.as_str()) => "not supported by the new compiler yet",
         Some((_, 3 | 21)) => "what is declared in a function or a test is seen in that one alone (#993, 7)",
         Some((_, 6)) => "a variable is not seen in its own value (#993, 7)",

@@ -6,6 +6,7 @@ use encantis_core::order::sort_by_key;
 use encantis_core::sema::names::{Kind, Thing};
 use encantis_core::span::Span;
 use encantis_core::syntax::ast::{Expr, ExprKind, UnOp};
+use encantis_core::syntax::lexer::{Tok, P};
 use encantis_core::syntax::walk::Part;
 use serde_json::{json, Value};
 
@@ -38,18 +39,16 @@ pub fn hints(document: &Document, params: &Value) -> Value {
 
 /// The types of names.
 fn types(document: &Document) -> Vec<(u32, Value)> {
-    let (source, types) = (document.source(), &document.compiled().program.types);
-    let scopes = scope::scopes(&document.reading().ast, source.len() as u32);
+    let types = &document.compiled().program.types;
+    let scopes = scope::scopes(&document.reading().ast, document.source().len() as u32);
     let untyped = scopes.iter().filter(|seen| !seen.typed && matches!(seen.kind, Kind::Variable | Kind::Global | Kind::Data));
     let hint = |seen: &scope::Seen| {
         let ty = types.show(document.names().type_at(seen.name.span.start)?);
         let cut = ty.chars().count() > LONGEST;
         let short = if cut { ty.chars().take(LONGEST - 1).chain(['…']).collect() } else { ty.clone() };
         // A field that gives a variable its name, `x:`, has its colon
-        let after = &source[seen.name.span.end as usize..];
-        let colon = after.find(|c: char| !c.is_whitespace()).filter(|&i| after[i..].starts_with(':'));
-        let (at, mut hint) = match colon {
-            Some(i) => (seen.name.span.end + i as u32 + 1, json!({ "label": short, "paddingLeft": true })),
+        let (at, mut hint) = match document.after(seen.name.span.end).filter(|token| token.kind == Tok::P(P::Colon)) {
+            Some(colon) => (colon.span.end, json!({ "label": short, "paddingLeft": true })),
             None => (seen.name.span.end, json!({ "label": format!(": {short}") })),
         };
         hint["kind"] = json!(TYPE);

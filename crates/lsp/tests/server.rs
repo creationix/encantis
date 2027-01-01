@@ -511,6 +511,11 @@ fn a_name_is_followed_where_the_text_does_not_parse() {
     assert_eq!(renamed(text, "k").unwrap(), ["0:10-0:14 \"k\"", "0:31-0:35 \"k\""]);
     let text = "type P = (x: u32, y: u32)\nfunc f(p: P) -> u32 {\n  let (x: a, y: b) = p\n  return a + b + p.$y\n}\n";
     assert_eq!(renamed(text, "z").unwrap(), ["0:18-0:19 \"z\"", "2:13-2:14 \"z\"", "3:19-3:20 \"z\""]);
+    // (`x:` alone is the variable of the name too)
+    for (written, reads) in [("(x:)", false), ("(1, x: , y: 2)", false), ("(x: 1)", true), ("p.x", true)] {
+        let text = format!("func f($x: u32) -> u32 {{\n  let = {written}\n  return x\n}}\n");
+        assert_eq!(renamed(&text, "k").is_ok(), reads, "{written}");
+    }
 }
 
 #[test]
@@ -533,6 +538,10 @@ fn a_rename_leaves_the_program_as_it_was() {
     assert_eq!(renamed(text, "y").unwrap(), ["0:10-0:11 \"y\"", "1:24-1:26 \"y: x\"", "2:25-2:26 \"y\""]);
     let text = "type P = (x: u32)\nfunc f($x: u32) -> P => (x:)\n";
     assert_eq!(renamed(text, "y").unwrap(), ["1:7-1:8 \"y\"", "1:26-1:26 \" y\""]);
+    let text = "type P = (x: u32)\nfunc f($x: u32) -> P => (x /* in : units */ :)\n";
+    assert_eq!(renamed(text, "y").unwrap(), ["1:7-1:8 \"y\"", "1:44-1:44 \" y\""]);
+    let text = "type P = ($x: u32)\nfunc f(x: u32) -> P => (x /* in : units */ :)\n";
+    assert_eq!(renamed(text, "y").unwrap(), ["0:10-0:11 \"y\"", "1:24-1:44 \"y /* in : units */ : x\""]);
     // What is exported goes on being exported by the name it has
     assert_eq!(renamed("export func $f() {}\n", "g").unwrap(), ["0:7-0:7 \"\\\"f\\\" \"", "0:12-0:13 \"g\""]);
 
@@ -566,6 +575,17 @@ fn an_import_with_no_name_of_its_own_is_named_in_its_quotes() {
     let text = "import \"env\" (\"n\\x6fw\" func() -> f64)\nfunc f() -> f64 => now$()\n";
     assert_eq!(places(&json!([asked(text, "definition", json!({})).unwrap()])), ["0:15-0:21"]);
     assert_eq!(renamed(text, "time").unwrap(), ["0:27-0:27 \" time\"", "1:19-1:22 \"time\""]);
+    // With its name alone it has the name that it is exported by
+    let text = "import \"./lib\" (\"stone\" \"Vec\")\nfunc f(v: *Vec) -> u32 => stone()\n";
+    let why = "is imported by its name alone, which is the name it is exported by: rename it in the file that exports it";
+    let own = ", or write its declaration after \"stone\" to give it a name of its own here";
+    for (place, said) in
+        [("stone\"", format!("'stone' {why}{own}")), ("stone()", format!("'stone' {why}{own}")), ("Vec)", format!("'Vec' {why}"))]
+    {
+        let text = text.replacen(place, &format!("${place}"), 1);
+        assert_eq!(renamed(&text, "Pebble"), Err(said.clone()));
+        assert_eq!(asked(&text, "prepareRename", json!({})), Err(said));
+    }
 }
 
 #[test]
@@ -654,7 +674,8 @@ fn the_signature_of_the_call_that_is_written() {
         let active = said["activeParameter"].as_u64().unwrap_or_default() as usize;
         let place = &said["signatures"][0]["parameters"][active]["label"];
         let end = |i: usize| place[i].as_u64().unwrap_or_default() as usize;
-        format!("{label} [{}]", &label[end(0)..end(1)])
+        let label_units: Vec<u16> = label.encode_utf16().collect();
+        format!("{label} [{}]", String::from_utf16_lossy(&label_units[end(0)..end(1)]))
     };
     let of = |call: &str| help(&format!("func add(a: u32, b: u32) -> u32 => a + b\nfunc f(x: u32) {{\n  {call}\n}}\n"));
     assert_eq!(of("add($"), "add(a: u32, b: u32) -> u32 [a: u32]");
@@ -667,6 +688,24 @@ fn the_signature_of_the_call_that_is_written() {
     let text = "func most(comptime T: ord, xs: []T) -> T => xs[0]\nfunc f(xs: []u8) -> u8 => most(";
     assert_eq!(help(&format!("{text}$xs)\n")), "most(xs: []T) -> T [xs: []T]");
     assert_eq!(help(&format!("{text}u8, $xs)\n")), "most(comptime T: ord, xs: []T) -> T [xs: []T]");
+    // (wherever they stand, and as soon as one does)
+    let (all, short) = ("at(xs: []u8, comptime T: type, i: T) -> T", "at(xs: []u8, i: T) -> T");
+    let of = |call: &str| {
+        let types = "type P = (x: u32)\nenum Dot { Red, Green }\n";
+        help(&format!("{types}func at(xs: []u8, comptime T: type, i: T) -> T => i\nfunc g(xs: []u8) {{ {call} }}\n"))
+    };
+    assert_eq!(of("at(xs, u8, $2)"), format!("{all} [i: T]"));
+    assert_eq!(of("at($xs, u8, 2)"), format!("{all} [xs: []u8]"));
+    assert_eq!(of("at(xs, u8, $"), format!("{all} [i: T]"));
+    assert_eq!(of("at(xs, P$"), format!("{all} [comptime T: type]"));
+    assert_eq!(of("at(xs, $2)"), format!("{short} [i: T]"));
+    assert_eq!(of("at(xs, $Red)"), format!("{short} [i: T]"));
+    assert_eq!(of("at(xs, $P(1))"), format!("{short} [i: T]"));
+    assert_eq!(of("xs.at(u8, $)"), format!("{all} [i: T]"));
+    assert_eq!(of("xs.at($2)"), format!("{short} [i: T]"));
+    // The places in a label are counted in UTF-16
+    let text = "func f(a: *['\u{e9}']u8, b: u32) {}\nfunc g(p: *[233]u8) { f(p, $1) }\n";
+    assert_eq!(help(text), "f(a: *['\u{e9}']u8, b: u32) [b: u32]");
     // A function that it is given is written, but where a type says it
     let text = "func sort(comptime T: type, comptime less: (T, T) -> bool, xs: []T) {}\nfunc f(xs: []u8) { ";
     assert_eq!(help(&format!("{text}sort($ }}\n")), "sort(comptime less: (T, T) -> bool, xs: []T) [comptime less: (T, T) -> bool]");
@@ -800,4 +839,15 @@ fn what_can_be_written_where_a_name_starts() {
     // A named result is a variable of a body that is a block
     assert!(offered("func f() -> (answer: u32) { $ }\n").contains(&"answer".to_string()));
     assert!(!offered("func f() -> (answer: u32) => $\n").contains(&"answer".to_string()));
+    // Where only the name that is written makes a declaration of it
+    let all = offered("func before() {}\nfunc f(value: u32) -> u32 => $");
+    assert_eq!(all[..3], ["value", "before", "f"]);
+    assert_eq!(offered("func before() {}\nfunc $() {}\n")[..2], ["before", "abs"]);
+    // ...and where it is a type's
+    assert_eq!(offered("type P = (x: *$u32)\nfunc f(p: P) {}\n")[..2], ["P", "f"]);
+    assert_eq!(offered("type P = (x: u32)\nfunc f(p: $")[..2], ["P", "abs"]);
+    let text = "/* the */ enum /* of */ Color { Red }\nfunc f() { loop /* a do */ out { continue $ } }\n";
+    let found = asked(text, "completion", json!({})).unwrap();
+    let detail = |name: &str| found.as_array().unwrap().iter().find(|item| item["label"] == name).map(|item| item["detail"].clone());
+    assert_eq!((detail("Color"), detail("out")), (Some(json!("enum Color { Red }")), Some(json!("loop out"))));
 }
