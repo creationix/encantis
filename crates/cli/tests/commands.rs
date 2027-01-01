@@ -609,30 +609,43 @@ fn a_map_that_can_not_be_written_leaves_the_module_as_it_is() {
     assert_eq!((over.code, over.err), (0, format!("{why}Wrote {} bytes to e.wasm\n", plain.len())));
     assert!(std::fs::read(dir.join("e.wasm")).unwrap() == plain);
     assert_eq!(std::fs::read_to_string(dir.join("e.wasm.map")).unwrap(), PROGRAM);
-    #[cfg(unix)]
-    for link in [|from: &Path, to: &Path| std::os::unix::fs::symlink(from, to), |from: &Path, to: &Path| std::fs::hard_link(from, to)] {
+    let links: Vec<fn(&Path, &Path) -> std::io::Result<()>> = vec![
+        |from, to| std::fs::hard_link(from, to),
+        #[cfg(unix)]
+        |from, to| std::os::unix::fs::symlink(from, to),
+    ];
+    let refused = |args: &[&str]| {
+        let over = ents(&dir, args);
+        assert!(over.code == 0 && over.err.starts_with("Warning: couldn't write the source map"), "{args:?}: {}", over.err);
+    };
+    for link in links {
         std::fs::write(dir.join("lib.ents"), "export func one() -> i32 => 1").unwrap();
         std::fs::write(dir.join("f.ents"), "import \"./lib\" (\"one\")\nexport func two() -> i32 => one() + 1").unwrap();
         let _ = std::fs::remove_file(dir.join("f.wasm.map"));
         link(&dir.join("lib.ents"), &dir.join("f.wasm.map")).unwrap();
-        let over = ents(&dir, &["wasm", "f.ents", "--source-map"]);
-        assert!(over.code == 0 && over.err.starts_with("Warning: couldn't write the source map"), "{}", over.err);
+        refused(&["wasm", "f.ents", "--source-map"]);
         assert_eq!(std::fs::read_to_string(dir.join("lib.ents")).unwrap(), "export func one() -> i32 => 1");
         assert!(dir.join("f.wasm.map").exists());
-    }
-    // The build that it is compared with, and the module itself
-    std::fs::write(dir.join("g.wasm.map"), &plain).unwrap();
-    let over = ents(&dir, &["wasm", "a.ents", "--source-map", "-o", "g.wasm", "--compare", "g.wasm.map"]);
-    assert!(over.code == 0 && over.err.starts_with("Warning: couldn't write the source map"), "{}", over.err);
-    assert!(std::fs::read(dir.join("g.wasm.map")).unwrap() == plain);
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(dir.join("h.wasm"), dir.join("h.wasm.map")).unwrap();
+        // The module itself, which is there from an older build
+        let _ = std::fs::remove_file(dir.join("h.wasm.map"));
         std::fs::write(dir.join("h.wasm"), "").unwrap();
-        let over = ents(&dir, &["wasm", "a.ents", "--source-map", "-o", "h.wasm"]);
-        assert!(over.code == 0 && over.err.starts_with("Warning: couldn't write the source map"), "{}", over.err);
+        link(&dir.join("h.wasm"), &dir.join("h.wasm.map")).unwrap();
+        refused(&["wasm", "a.ents", "--source-map", "-o", "h.wasm"]);
         assert!(std::fs::read(dir.join("h.wasm")).unwrap() == plain);
     }
+    // or is not there yet, and a source by a folder that is not
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("i.wasm", dir.join("i.wasm.map")).unwrap();
+        refused(&["wasm", "a.ents", "--source-map", "-o", "i.wasm"]);
+        assert!(std::fs::read(dir.join("i.wasm")).unwrap() == plain);
+    }
+    refused(&["wasm", "e.wasm.map", "--source-map", "-o", "new/../e.wasm"]);
+    assert_eq!(std::fs::read_to_string(dir.join("e.wasm.map")).unwrap(), PROGRAM);
+    // The build that it is compared with
+    std::fs::write(dir.join("g.wasm.map"), &plain).unwrap();
+    refused(&["wasm", "a.ents", "--source-map", "-o", "g.wasm", "--compare", "g.wasm.map"]);
+    assert!(std::fs::read(dir.join("g.wasm.map")).unwrap() == plain);
     // And a folder where the module would be
     std::fs::create_dir(dir.join("c.wasm")).unwrap();
     for flags in [&["--source-map"][..], &[]] {
