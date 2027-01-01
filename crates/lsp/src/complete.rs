@@ -6,7 +6,6 @@ use std::collections::HashSet;
 
 use encantis_core::sema::names::Kind;
 use encantis_core::sema::offered;
-use encantis_core::span::Span;
 use encantis_core::syntax::ast::{Decl, DeclKind, Stmt, StmtKind};
 use encantis_core::syntax::lexer::{Kw, Tok, Token, P};
 use encantis_core::syntax::parser::PRIMITIVES;
@@ -14,7 +13,7 @@ use encantis_core::syntax::walk::Part;
 use encantis_core::{compile_tree, Options};
 use serde_json::{json, Value};
 
-use crate::document::Document;
+use crate::document::{type_written, Document};
 use crate::hover::{comment, line};
 use crate::scope;
 use crate::words::{BUILTINS, MEANT};
@@ -92,25 +91,17 @@ fn completed(document: &Document, params: &Value) -> Option<Items> {
 
 /// Whether what is written at a place reads.
 fn reads(document: &Document, at: u32) -> bool {
-    let ast = &document.reading().ast;
-    let holds = |broken: &[Span]| broken.iter().any(|span| span.start <= at && at < span.end);
-    let mut lost = holds(&ast.broken);
-    ast.every(&mut |part| match part {
-        Part::Block(block) => lost |= holds(&block.broken),
-        Part::Decl(Decl { kind: DeclKind::Test(test), .. }) => lost |= holds(&test.broken),
-        _ => {}
-    });
-    !lost
+    !document.broken().iter().any(|span| span.start <= at && at < span.end)
 }
 
 /// What is seen after the dot before the name that is written at a place.
 fn members(document: &Document, at: u32) -> Option<Items> {
     let options = Options { tests: true, asked: Some(at), ..Options::default() };
-    let compiled = compile_tree(&document.reading().ast, document.source(), options);
+    let compiled = compile_tree(document.reading().ast.clone(), document.source(), options);
     let (types, offered) = (&compiled.program.types, compiled.offered?);
     let mut items = Items::default();
     for (name, part, ty) in &offered.parts {
-        let ty = types.show(*ty);
+        let ty = type_written(types, *ty);
         match part {
             offered::Part::Field => items.add(0, name, Shown::Field, Some(ty), None),
             offered::Part::Whole => items.add(1, name, Shown::Operator, Some(ty), None),
@@ -118,8 +109,8 @@ fn members(document: &Document, at: u32) -> Option<Items> {
         }
     }
     for &declared in &offered.methods {
-        if let Some(name) = document.names().declaration(declared).map(|name| name.at.text(document.source())) {
-            items.add(2, name, Shown::Method, line(document, name, declared, declared), comment(document, declared));
+        if let Some(name) = document.names().declaration(declared).map(|name| document.named(name.at)) {
+            items.add(2, &name, Shown::Method, line(document, &name, declared, declared), comment(document, declared));
         }
     }
     Some(items)

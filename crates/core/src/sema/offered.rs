@@ -85,17 +85,18 @@ impl Checker<'_> {
     fn called_here(&self) -> Vec<(String, Symbol, u32)> {
         let scopes = self.scopes.iter().chain(self.outer.iter().flat_map(|outer| &outer.scopes));
         let nested = scopes.flat_map(|scope| &scope.funcs).map(|func| func.name.as_str());
-        let mut names: Vec<&str> =
-            self.symbols.iter().map(|(name, ..)| name.as_str()).chain(self.given_functions()).chain(nested).collect();
+        let of_module = self.names().names.iter().map(|declared| declared.name.as_str());
+        let mut names: Vec<&str> = of_module.chain(self.given_functions()).chain(nested).collect();
         sort(&mut names);
         names.dedup();
-        let seen = |name: &str| match self.scoped(name) {
+        let seen = |name: &str| match self.scoped(self.here(name)) {
             Some((Named::Func(id), _, at)) => Some((Symbol::Func(id?), at)),
             Some((Named::Own(symbol), _, at)) => Some((symbol, at)),
             Some((Named::Local { .. }, ..)) => None,
             None => {
-                let at = self.given_at(name).or_else(|| self.by_name.get(name).map(|&i| self.symbols[i].2))?;
-                Some((self.visible_symbol(name)?, at))
+                let of_module = || self.names().declared(name).map(|declared| declared.at);
+                let at = self.given_at(self.here(name)).or_else(of_module)?;
+                Some((self.visible_symbol(self.here(name))?, at))
             }
         };
         names.into_iter().filter_map(|name| seen(name).map(|(symbol, at)| (name.to_string(), symbol, at))).collect()

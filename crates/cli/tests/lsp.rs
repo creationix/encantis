@@ -31,14 +31,15 @@ impl Client {
         client
     }
 
-    fn write(&mut self, bytes: &str) {
-        self.server.stdin.as_mut().unwrap().write_all(bytes.as_bytes()).unwrap();
+    fn write(&mut self, bytes: &[u8]) {
+        self.server.stdin.as_mut().unwrap().write_all(bytes).unwrap();
     }
 
     fn send(&mut self, mut message: Value) {
         message["jsonrpc"] = json!("2.0");
         let body = message.to_string();
-        self.write(&format!("Content-Length: {}\r\nContent-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n{body}", body.len()));
+        let headers = format!("Content-Length: {}\r\nContent-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n", body.len());
+        self.write((headers + &body).as_bytes());
     }
 
     fn next(&mut self) -> Value {
@@ -130,7 +131,7 @@ fn a_client_that_is_gone_ends_the_server() {
     // In the middle of a message, and one that doesn't say how long it is
     for bytes in ["Content-Length: 100\r\n\r\n{}", "Content-Type: x\r\n\r\n{}", "\r\n"] {
         let mut client = Client::start();
-        client.write(bytes);
+        client.write(bytes.as_bytes());
         assert_eq!(client.ends(), 1, "{bytes:?}");
     }
     let mut client = Client::start();
@@ -184,6 +185,17 @@ fn what_takes_too_long_ends_the_server() {
     let at = said.strip_prefix("ents lsp ends: the client is gone, and after 2s there is no end of the ").unwrap_or_default();
     let asked = at.starts_with("message {") && at.contains("textDocument/hover");
     assert!(asked || at == "check of file:///slow.ents\n", "{said}");
+}
+
+/// An empty line before a message, and a header that is no text, are passed.
+#[test]
+fn what_stands_before_a_message_is_passed() {
+    for bytes in [&b"\r\n"[..], b"X-Name: \xff\r\n"] {
+        let mut client = Client::start();
+        client.write(bytes);
+        client.send(json!({ "id": 1, "method": "initialize", "params": { "capabilities": {} } }));
+        assert_eq!(client.next()["id"], 1, "{bytes:?}");
+    }
 }
 
 #[test]

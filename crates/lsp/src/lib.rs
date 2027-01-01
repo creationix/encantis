@@ -17,6 +17,7 @@ mod hints;
 mod hover;
 mod links;
 mod names;
+mod others;
 mod outline;
 mod scope;
 mod text;
@@ -276,8 +277,7 @@ impl Server {
             ("textDocument/didChange", Some(uri)) => {
                 let changes = params.get("contentChanges").and_then(Value::as_array);
                 if let (Some(open), Some(changes)) = (self.documents.get_mut(uri), changes) {
-                    open.0 = version;
-                    open.1.change(changes);
+                    *open = (version, open.1.changed(changes));
                     self.changed.insert(uri.to_string());
                 }
             }
@@ -388,7 +388,10 @@ impl Server {
         let (version, document) = self.documents.get(uri).unwrap_or(&empty);
         let mut answer = about(document, &request.params).map_err(|why| Stop::Error(Code::RequestFailed, why))?;
         match request.method.as_str() {
-            "textDocument/rename" if !answer.is_null() => answer = self.edit(uri, version, answer),
+            "textDocument/rename" if !answer.is_null() => {
+                self.hold_others(request, document, &answer)?;
+                answer = self.edit(uri, version, answer);
+            }
             "textDocument/codeAction" => {
                 for action in answer.as_array_mut().into_iter().flatten() {
                     action["edit"] = self.edit(uri, version, action["edit"].take());
@@ -397,6 +400,36 @@ impl Server {
             _ => {}
         }
         Ok(answer)
+    }
+
+    /// Refuses a rename that would leave another file behind: of the open
+    /// documents as they are open, of the workspace's other files, and of
+    /// what these import.
+    fn hold_others(&self, request: &Request, document: &Document, edits: &Value) -> Result<(), Stop> {
+        let Some(name) = names::goes_out(document, &request.params) else { return Ok(()) };
+        let Some((root, own)) = uri::path(&document.uri) else { return Ok(()) };
+        let listed: &[String] = match &request.files {
+            Some(files) => files,
+            None if self.folders.is_empty() => &[],
+            None => return Err(Stop::Needs(vec![Question::Files])),
+        };
+        let here = |uri: &str| uri::path(uri).filter(|(other, _)| *other == root).map(|(_, path)| path);
+        let read = request.texts.iter().map(|(uri, text)| (uri, text.as_deref()));
+        let open = self.documents.iter().map(|(uri, (_, document))| (uri, Some(document.source())));
+        let files: others::Files = read.chain(open).filter_map(|(uri, text)| Some((here(uri)?, text))).collect();
+        let imports = others::imports(&files);
+        let imported = imports.values().flatten().cloned();
+        let wanted: BTreeSet<String> = listed.iter().filter_map(|uri| here(uri)).chain(imported).collect();
+        let unread = wanted.iter().filter(|path| !files.contains_key(*path));
+        let unread: Vec<Question> = unread.map(|path| Question::Text(uri::at(root, path))).collect();
+        if !unread.is_empty() {
+            return Err(Stop::Needs(unread));
+        }
+        let written = edits.as_array().into_iter().flatten().rev();
+        let changes: Vec<Value> = written.map(|edit| json!({ "range": edit["range"], "text": edit["newText"] })).collect();
+        let new = request.params["newName"].as_str().unwrap_or_default();
+        let after = document.changed(&changes);
+        others::hold(&files, &imports, (&own, after.source()), &name, new).map_err(|why| Stop::Error(Code::RequestFailed, why))
     }
 
     /// The edits of a document as a client takes them: with the version

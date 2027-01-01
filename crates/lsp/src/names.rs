@@ -6,11 +6,13 @@ use std::collections::{BTreeSet, HashMap};
 
 use encantis_core::diag::{Diagnostic, Severity};
 use encantis_core::order::sort_by_key;
-use encantis_core::sema::hir::Builtin;
+use encantis_core::sema::hir::{Builtin, Imported, Program};
 use encantis_core::sema::names::{Kind, Named, Thing};
 use encantis_core::span::Span;
-use encantis_core::syntax::ast::{Decl, DeclKind, ExprKind, ImportItem, ImportKind, Pattern, PatternElem, PatternKind, Stmt, StmtKind};
-use encantis_core::syntax::lexer::{lex, Tok, Token, P};
+use encantis_core::syntax::ast::{
+    Decl, DeclKind, ExprKind, Field, ImportItem, ImportKind, Pattern, PatternElem, PatternKind, Stmt, StmtKind,
+};
+use encantis_core::syntax::lexer::{is_ident_char, lex, Tok, Token, P};
 use encantis_core::syntax::parser::is_primitive;
 use encantis_core::syntax::walk::Part;
 use serde_json::{json, Value};
@@ -25,7 +27,8 @@ const WRITE: u32 = 3;
 
 /// What a name stands for that the document declares.
 struct Known {
-    /// The name that was asked about, where it stands
+    /// The name that was asked about, and where it stands
+    text: String,
     name: Span,
     /// Where it is declared
     declared: u32,
@@ -40,7 +43,8 @@ impl Known {
         let names = &document.names().all;
         let name = names.iter().find(|name| name.at.start <= at && at <= name.at.end)?;
         let Thing::Declared(declared) = name.thing else { return None };
-        Some(Known { name: name.at, declared, all: names.iter().filter(|other| other.thing == name.thing).copied().collect() })
+        let all = names.iter().filter(|other| other.thing == name.thing).copied().collect();
+        Some(Known { text: document.named(name.at), name: name.at, declared, all })
     }
 
     /// Where it stands: one in the quotes of an import may be written with
@@ -55,7 +59,7 @@ impl Known {
     /// what does not read, or as a member or a label of a value that is
     /// refused. Then not all that it stands for can be told.
     fn is_unsure(&self, document: &Document) -> bool {
-        let (source, text) = (document.source(), self.name.text(document.source()));
+        let (source, text) = (document.source(), self.text.as_str());
         let field = document.names().kind(self.declared) == Some(Kind::Field);
         let tokens = document.tokens();
         // (`test` and `assert` are names but where they start something)
@@ -79,7 +83,13 @@ impl Known {
             here.peek().is_none() && !is_primitive(text) || (field || member) && here.any(|name| name.thing == Thing::Unknown)
         };
         let written = |(_, token): &(usize, &Token)| token.span.text(source) == text && !starts.contains(&token.span.start);
-        tokens.iter().enumerate().filter(written).any(unsure)
+        // (in what does not read, what stands in a string or a comment may be
+        // outside of it once its end is written)
+        let bytes = source.as_bytes();
+        let word = |at: usize| !is_ident_char(bytes[at - 1]) && !bytes.get(at + text.len()).copied().is_some_and(is_ident_char);
+        let hidden = |at: usize| word(at) && tokens.binary_search_by_key(&at, |token| token.span.start as usize).is_err();
+        let hides = |span: &Span| span.text(source).match_indices(text).any(|(at, _)| at > 0 && hidden(span.start as usize + at));
+        tokens.iter().enumerate().filter(written).any(unsure) || document.broken().iter().any(hides)
     }
 }
 
@@ -105,8 +115,10 @@ pub fn highlights(document: &Document, params: &Value) -> Value {
     }
     let Some(known) = Known::at(document, params).filter(|known| !known.is_unsure(document)) else { return Value::Null };
     let written = written(document);
-    let kind = |at: u32| if at == known.declared || written.contains(&at) { WRITE } else { READ };
-    known.places().into_iter().map(|at| shown(at, kind(at.start))).collect()
+    // (`(x:, y:) = p` writes the variable, and reads the field)
+    let read = |at: Span| known.all.iter().any(|name| name.at == at && name.label);
+    let kind = |at: Span| if at.start == known.declared || written.contains(&at.start) && !read(at) { WRITE } else { READ };
+    known.places().into_iter().map(|at| shown(at, kind(at))).collect()
 }
 
 /// The names that an assignment writes, by their places.
@@ -142,7 +154,7 @@ fn written(document: &Document) -> BTreeSet<u32> {
 /// The name that can be renamed at a place, or why it cannot be.
 fn renamed(document: &Document, params: &Value) -> Result<Option<Known>, String> {
     let Some(known) = Known::at(document, params) else { return Ok(None) };
-    let name = known.name.text(document.source());
+    let name = &known.text;
     if known.is_unsure(document) {
         return Err(format!("'{name}' is also written where the text does not parse yet, or is refused"));
     }
@@ -166,7 +178,7 @@ fn renamed(document: &Document, params: &Value) -> Result<Option<Known>, String>
 
 pub fn prepare_rename(document: &Document, params: &Value) -> Result<Value, String> {
     let known = renamed(document, params)?;
-    let shown = |known: Known| json!({ "range": document.text.range(known.name), "placeholder": known.name.text(document.source()) });
+    let shown = |known: Known| json!({ "range": document.text.range(known.name), "placeholder": known.text });
     Ok(known.map_or(Value::Null, shown))
 }
 
@@ -174,7 +186,7 @@ pub fn prepare_rename(document: &Document, params: &Value) -> Result<Value, Stri
 /// program means the same with it.
 pub fn rename(document: &Document, params: &Value) -> Result<Value, String> {
     let Some(known) = renamed(document, params)? else { return Ok(Value::Null) };
-    let (source, name) = (document.source(), known.name.text(document.source()));
+    let (source, name) = (document.source(), known.text.as_str());
     let new = params.get("newName").and_then(Value::as_str).unwrap_or_default();
     refused_name(name, new)?;
     if new == name {
@@ -185,8 +197,45 @@ pub fn rename(document: &Document, params: &Value) -> Result<Value, String> {
     for (at, written) in edits.iter().rev() {
         text.replace_range(at.start as usize..at.end as usize, written);
     }
-    means_the_same(document, &document.with(text), &edits, new)?;
+    let after = document.with(text);
+    means_the_same(document, &after, &edits, name, new)?;
+    same_for_the_host(&document.compiled().program, &after.compiled().program, new)?;
     Ok(edits.iter().map(|(at, written)| json!({ "range": document.text.range(*at), "newText": written })).collect())
+}
+
+/// The name at a place, where another file may have it too: that of a field,
+/// a type or a variant. Anything else that is exported goes on being exported
+/// by the name it has.
+pub fn goes_out(document: &Document, params: &Value) -> Option<String> {
+    let known = Known::at(document, params)?;
+    // (a result is a variable of its function, and a field to who calls it)
+    let mut field = false;
+    document.reading().ast.every(&mut |part| {
+        if let Part::Field(Field { name: Some(name), .. }) = part {
+            field |= name.span.start == known.declared;
+        }
+    });
+    let kind = document.names().kind(known.declared);
+    (field || matches!(kind, Some(Kind::Field | Kind::Type | Kind::Variant))).then_some(known.text)
+}
+
+/// Whether the host knows every global by the name that it did.
+pub fn same_for_the_host(before: &Program, after: &Program, new: &str) -> Result<(), String> {
+    match host_names(before).iter().zip(&host_names(after)).find(|(before, after)| before != after) {
+        Some((before, after)) => Err(format!("renamed to '{new}', the global that the host knows as '{before}' would be '{after}'")),
+        None => Ok(()),
+    }
+}
+
+/// The names by which the host knows the globals: one of several values has a
+/// name for each, made from the names of its fields.
+fn host_names(program: &Program) -> Vec<String> {
+    let exported = program.globals.iter().filter_map(|global| Some((global, global.export.as_ref()?)));
+    let imported = program.imports.iter().filter_map(|import| match import.what {
+        Imported::Global(id) => Some((&program.globals[id.0 as usize], &import.name)),
+        Imported::Func(_) => None,
+    });
+    exported.chain(imported).flat_map(|(global, name)| program.types.global_names(global.ty, name)).collect()
 }
 
 /// Why a name cannot take the place of another.
@@ -206,7 +255,7 @@ fn refused_name(old: &str, new: &str) -> Result<(), String> {
 
 /// What a rename writes, and in the place of what, in order.
 fn edits(document: &Document, known: &Known, new: &str) -> Vec<(Span, String)> {
-    let (source, name) = (document.source(), known.name.text(document.source()));
+    let (source, name) = (document.source(), known.text.as_str());
     let names = &document.names().all;
     let mut edits: Vec<(Span, String)> = Vec::new();
     // (an import with no name of its own gets one, after its `func`: the
@@ -253,7 +302,7 @@ fn edits(document: &Document, known: &Known, new: &str) -> Vec<(Span, String)> {
 
 /// Whether the text after a rename means what it meant: nothing more is
 /// refused, and every name in it stands for what it did.
-fn means_the_same(before: &Document, after: &Document, edits: &[(Span, String)], new: &str) -> Result<(), String> {
+fn means_the_same(before: &Document, after: &Document, edits: &[(Span, String)], name: &str, new: &str) -> Result<(), String> {
     // Where a place of the text is, once what is before it is written
     let moved = |at: u32| {
         let before = edits.iter().filter(|(edit, _)| edit.start < at);
@@ -263,9 +312,16 @@ fn means_the_same(before: &Document, after: &Document, edits: &[(Span, String)],
         let all = &document.compiled().diagnostics;
         all.iter().filter(|said| said.severity != Severity::Warning).cloned().collect()
     };
-    let known: Vec<i64> = refused(before).iter().map(|said| moved(said.span.start)).collect();
+    // (the same may be said of it by its old name and by its new one, and a
+    // place that it tells, `the let at 2:14`, may have moved along its line)
+    let without = |said: &str| -> Vec<String> {
+        let words = said.split(|c: char| c != ':' && !(c.is_ascii() && is_ident_char(c as u8)));
+        let words = words.filter_map(|word| word.split(':').next());
+        words.filter(|word| ![name, new].contains(word)).map(String::from).collect()
+    };
+    let known: Vec<(i64, Vec<String>)> = refused(before).iter().map(|said| (moved(said.span.start), without(&said.message))).collect();
     let refused = refused(after);
-    let added = refused.iter().find(|said| !known.contains(&said.span.start.into()));
+    let added = refused.iter().find(|said| !known.contains(&(said.span.start.into(), without(&said.message))));
     if let Some(said) = added.or(refused.first().filter(|_| refused.len() > known.len())) {
         return Err(format!("renamed to '{new}', the program would not check: {}", said.message));
     }

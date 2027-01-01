@@ -39,11 +39,10 @@ pub fn hints(document: &Document, params: &Value) -> Value {
 
 /// The types of names.
 fn types(document: &Document) -> Vec<(u32, Value)> {
-    let types = &document.compiled().program.types;
     let scopes = scope::scopes(&document.reading().ast, document.source().len() as u32);
     let untyped = scopes.iter().filter(|seen| !seen.typed && matches!(seen.kind, Kind::Variable | Kind::Global | Kind::Data));
     let hint = |seen: &scope::Seen| {
-        let ty = types.show(document.names().type_at(seen.name.span.start)?);
+        let ty = document.type_written(document.names().type_at(seen.name.span.start)?);
         let cut = ty.chars().count() > LONGEST;
         let short = if cut { ty.chars().take(LONGEST - 1).chain(['…']).collect() } else { ty.clone() };
         // A field that gives a variable its name, `x:`, has its colon

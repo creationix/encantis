@@ -234,8 +234,9 @@ impl<'a> Checker<'a> {
 
     /// A name is looked up, as the code being checked sees it.
     pub(super) fn name_used(&mut self, name: &ast::Name) {
-        let declared = self.scoped(&name.text).map(|(_, _, at)| at).or_else(|| self.given_at(&name.text));
-        let thing = match declared.or_else(|| self.by_name.get(&name.text).map(|&i| self.symbols[i].2)) {
+        let own = self.scoped(name).map(|(_, _, at)| at).or_else(|| self.given_at(name));
+        let of_module = || self.module_at(name.span.start).declared(&name.text).map(|declared| declared.at);
+        let thing = match own.or_else(of_module) {
             Some(at) => Thing::Declared(at),
             None if is_primitive(&name.text) || Builtin::named(&name.text).is_some() => Thing::Builtin,
             None => Thing::Unknown,
@@ -386,11 +387,12 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The names of the module, once all of it is checked. What is looked
+    /// The names of the program, once all of it is checked. What is looked
     /// at more than once is what the last look found.
-    pub(super) fn names(&mut self) -> Names {
-        for i in 0..self.symbols.len() {
-            let (_, symbol, at) = self.symbols[i];
+    pub(super) fn all_names(&mut self) -> Names {
+        let of_modules = self.modules.iter().flat_map(|module| &module.names);
+        let of_modules: Vec<(u32, Symbol)> = of_modules.map(|declared| (declared.at, declared.symbol)).collect();
+        for (at, symbol) in of_modules {
             self.symbol_typed(at, symbol);
         }
         self.literals_typed();
@@ -402,6 +404,11 @@ impl<'a> Checker<'a> {
         let mut declared: Vec<Declared> = own.chain(declared).collect();
         last_of_each(&mut declared, |declared| declared.at.start);
         last_of_each(&mut types, |(at, _)| *at);
+        // (what is refused has no type that says anything, nor has a part of
+        // a literal that no place decides)
+        let says = |ty: TyId| ty != TyId::ERROR && !self.types().literal(ty);
+        types.retain(|(_, ty)| says(*ty));
+        in_instances.retain(|(.., ty)| says(*ty));
         sort_by_key(&mut values, |(at, _)| *at);
         last_of_each(&mut in_instances, |&(at, instance, _)| (at, instance));
         sort(&mut calls);

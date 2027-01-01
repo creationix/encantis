@@ -20,10 +20,11 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
 
-use super::check::{Assigned, Checker, FuncInfo, Named, Symbol, Take, Use};
+use super::check::{Assigned, Checker, FuncInfo, Symbol, Take, Use};
 use super::expr::Taken;
-use super::hir::{self, DataId, Expr, ExprKind, FuncId, Ty};
+use super::hir::{self, DataId, Expr, ExprKind, Func, FuncId, Ty};
 use super::memory::Open;
+use super::modules::Called;
 use super::types::{Class, Fields, TyId, TyKind};
 use super::values::{type_names, Set};
 use crate::diag::{Diagnostic, Severity};
@@ -59,7 +60,7 @@ pub(super) struct Generic<'a> {
     params: Vec<Param>,
     /// Its declaration is right: only of such a one are the calls looked at
     /// further than their arguments
-    valid: bool,
+    pub valid: bool,
     /// What it gives, with its type parameters in it
     result: TyId,
     /// What is wrong in the types of its signature, which is said with what
@@ -276,8 +277,8 @@ pub(super) fn joined_class(name: &ast::Name, classes: &[ast::Name]) -> (Option<C
 }
 
 /// Whether a function is declared as a generic.
-pub(super) fn is_generic(f: &ast::FuncDecl) -> bool {
-    f.sig.params.iter().any(|p| p.comptime || matches!(p.kind, ParamKind::Type { .. }))
+pub(super) fn is_generic(sig: &ast::FuncSig) -> bool {
+    sig.params.iter().any(|p| p.comptime || matches!(p.kind, ParamKind::Type { .. }))
 }
 
 fn plural(n: usize) -> String {
@@ -301,7 +302,8 @@ fn instance_name(generic: &str, key: &str) -> String {
     fn hash(text: impl Iterator<Item = u8>) -> u32 {
         text.fold(0x811c_9dc5, |h, byte| (h ^ u32::from(byte)).wrapping_mul(0x0100_0193))
     }
-    format!("{generic}<{}~{:08x}{:08x}>", &key[..MAX_NAME / 2], hash(key.bytes()), hash(key.bytes().rev()))
+    let start = (0..=MAX_NAME / 2).rev().find(|&at| key.is_char_boundary(at)).unwrap_or(0);
+    format!("{generic}<{}~{:08x}{:08x}>", &key[..start], hash(key.bytes()), hash(key.bytes().rev()))
 }
 
 impl<'a> Checker<'a> {
@@ -313,11 +315,12 @@ impl<'a> Checker<'a> {
         let mut taken = false;
         let name = f.name.as_ref().map_or(String::new(), |name| name.text.clone());
         if let Some(written) = &f.name {
-            if self.by_name.contains_key(&written.text) {
+            if self.module_symbol(written).is_some() {
                 taken = true;
                 self.error(decl.span.start, format!("'{name}' is already declared: a generic function's name is unique in its module"));
             } else {
                 self.declare(written, Symbol::Generic(number), decl.span.start);
+                self.no_primitive(written, decl.span.start);
             }
         }
         self.generics.push(Generic {
@@ -341,18 +344,34 @@ impl<'a> Checker<'a> {
         number
     }
 
-    /// In a generic: the type that a type parameter of this name is in the
-    /// check being made.
-    pub(super) fn given_type(&self, name: &str) -> Option<TyId> {
-        match self.given.iter().find(|param| param.name == name)?.given {
+    /// In a generic: what a comptime parameter of this name is given in the
+    /// check being made. The value of another module's def, which is read
+    /// there as it is written, names none.
+    pub(super) fn given<'n>(&self, name: impl Into<Called<'n>>) -> Option<Given> {
+        self.given_param(name).map(|param| param.given)
+    }
+
+    /// Where the comptime parameter of this name is declared.
+    pub(super) fn given_at<'n>(&self, name: impl Into<Called<'n>>) -> Option<u32> {
+        self.given_param(name).map(|param| param.at)
+    }
+
+    fn given_param<'n>(&self, name: impl Into<Called<'n>>) -> Option<&GivenName> {
+        let name = name.into();
+        self.given.iter().find(|param| param.name == name.text).filter(|_| self.is_here(name.at))
+    }
+
+    /// The type that a type parameter of this name is there.
+    pub(super) fn given_type<'n>(&self, name: impl Into<Called<'n>>) -> Option<TyId> {
+        match self.given(name)? {
             Given::Type(ty) => Some(ty),
             Given::Func(_) => None,
         }
     }
 
     /// The function that a comptime function parameter of this name is there.
-    pub(super) fn given_func(&self, name: &str) -> Option<FuncId> {
-        match self.given.iter().find(|param| param.name == name)?.given {
+    pub(super) fn given_func<'n>(&self, name: impl Into<Called<'n>>) -> Option<FuncId> {
+        match self.given(name)? {
             Given::Func(id) => Some(id),
             Given::Type(_) => None,
         }
@@ -361,11 +380,6 @@ impl<'a> Checker<'a> {
     /// The names of the comptime function parameters there.
     pub(super) fn given_functions(&self) -> impl Iterator<Item = &str> {
         self.given.iter().filter(|param| matches!(param.given, Given::Func(_))).map(|param| param.name.as_str())
-    }
-
-    /// Where the comptime parameter of this name is declared.
-    pub(super) fn given_at(&self, name: &str) -> Option<u32> {
-        self.given.iter().find(|param| param.name == name).map(|param| param.at)
     }
 
     /// The instance whose body is being checked.
@@ -506,7 +520,7 @@ impl<'a> Checker<'a> {
             self.error(classes[0].span.start, problem);
         } else if before.iter().any(|p| matches!(p.kind, Kind::Type(..)) && p.name == name.text) {
             self.error(at, format!("type parameter '{}' is declared twice", name.text));
-        } else if let Some(problem) = self.param_name_taken(&name.text) {
+        } else if let Some(problem) = self.param_name_taken(name) {
             self.error(at, problem);
         }
         class
@@ -514,13 +528,13 @@ impl<'a> Checker<'a> {
 
     /// What is wrong with the name of a type parameter that another type of
     /// the module has.
-    pub(super) fn param_name_taken(&self, name: &str) -> Option<String> {
+    pub(super) fn param_name_taken(&self, name: &ast::Name) -> Option<String> {
         let what = match self.module_symbol(name)? {
             Symbol::Type(_) | Symbol::TypeFunc(_) => "a type",
             Symbol::Variant(..) => "a variant",
             _ => return None,
         };
-        Some(format!("type parameter '{name}' has the name of {what} declared in this module"))
+        Some(format!("type parameter '{}' has the name of {what} declared in this module", name.text))
     }
 
     /// The type parameter to write for one that is refused: its name with a
@@ -536,8 +550,10 @@ impl<'a> Checker<'a> {
             ParamKind::Type { name: other, .. } => other.span != name.span && other.text == written,
             ParamKind::Value { name: other, .. } => other.as_ref().is_some_and(|other| other.text == written),
         };
-        let held =
-            matches!(self.module_symbol(&written), Some(Symbol::Type(_) | Symbol::TypeFunc(_) | Symbol::Variant(..) | Symbol::Other));
+        let held = matches!(
+            self.module_symbol((written.as_str(), name.span.start)),
+            Some(Symbol::Type(_) | Symbol::TypeFunc(_) | Symbol::Variant(..) | Symbol::Other)
+        );
         if held || f.sig.params.iter().any(param) || !written.starts_with(|c: char| c.is_ascii_uppercase()) {
             return String::new();
         }
@@ -577,7 +593,7 @@ impl<'a> Checker<'a> {
         if twice() {
             return Some(format!("parameter '{}' is declared twice", name.text));
         }
-        if matches!(self.by_name.get(&name.text).map(|&i| self.symbols[i].1), Some(Symbol::Def(_))) {
+        if matches!(self.module_symbol(name), Some(Symbol::Def(_))) {
             return Some(format!("comptime parameter '{}' has the name of a def declared in this module", name.text));
         }
         None
@@ -1017,10 +1033,7 @@ impl<'a> Checker<'a> {
     /// for a comptime parameter, or a nested one.
     fn names_function(&self, e: ExprId) -> bool {
         let ast::ExprKind::Ident(name) = &self.ast.expr(self.ungrouped(e)).kind else { return false };
-        match self.scoped(&name.text) {
-            None | Some((Named::Own(_), ..)) => matches!(self.visible_symbol(&name.text), Some(Symbol::Func(_))),
-            Some(_) => self.lookup_nested(&name.text).is_some(),
-        }
+        self.lookup_nested(name).is_some() || matches!(self.symbol_named(name), Some(Symbol::Func(_)))
     }
 
     /// The values among the arguments of a call that is refused, which say
@@ -1038,8 +1051,8 @@ impl<'a> Checker<'a> {
     /// have been for a comptime function parameter: nothing is said of it.
     fn value_alone(&mut self, value: ExprId) {
         if let ast::ExprKind::Ident(name) = &self.ast.expr(self.ungrouped(value)).kind {
-            let func = matches!(self.visible_symbol(&name.text), Some(Symbol::Func(_))) && self.given_func(&name.text).is_none();
-            if func && self.lookup_local(&name.text, name.span.start).is_none() {
+            let func = matches!(self.visible_symbol(name), Some(Symbol::Func(_))) && self.given_func(name).is_none();
+            if func && self.lookup_local(name).is_none() {
                 self.name_used(name);
                 return;
             }
@@ -1077,12 +1090,10 @@ impl<'a> Checker<'a> {
         let mut must = format!("the name of a function: {param} is a comptime function parameter");
         if let Some(ast::ExprKind::Ident(name)) = written.map(|e| &self.ast.expr(e).kind) {
             self.name_used(name);
-            if self.lookup_nested(&name.text).is_some() {
-                let within = if self.nested_in_test(&name.text) { "a test" } else { "a function" };
+            if self.lookup_nested(name).is_some() {
+                let within = if self.nested_in_test(name) { "a test" } else { "a function" };
                 must = format!("a function declared at module level: '{}' is declared in {within}", name.text);
-            } else if let (None | Some((Named::Own(_), ..)), Some(Symbol::Func(id))) =
-                (self.scoped(&name.text), self.visible_symbol(&name.text))
-            {
+            } else if let Some(Symbol::Func(id)) = self.symbol_named(name) {
                 return Some(id);
             }
         }
@@ -1164,7 +1175,7 @@ impl<'a> Checker<'a> {
     fn type_argument(&mut self, g: usize, arg: &Arg) -> Option<TyId> {
         let (name, param) = (self.generics[g].name.clone(), self.generics[g].params[arg.param].name.clone());
         let variant = |checker: &Self, e: ExprId| match &checker.ast.expr(checker.ungrouped(e)).kind {
-            ast::ExprKind::TypeName(name) => matches!(checker.visible_symbol(&name.text), Some(Symbol::Variant(..))),
+            ast::ExprKind::TypeName(name) => matches!(checker.visible_symbol(name), Some(Symbol::Variant(..))),
             _ => false,
         };
         let said = self.diagnostics.len();
@@ -1784,7 +1795,7 @@ impl<'a> Checker<'a> {
     /// of the other takes: the names of what they take and give aside, the
     /// same type, or one that differs only in how a struct it gives is
     /// written: `-> (sum: f64, n: u32)` gives what `-> Acc` does.
-    fn same_signature(&mut self, a: TyId, b: TyId) -> bool {
+    pub(super) fn same_signature(&mut self, a: TyId, b: TyId) -> bool {
         if self.types().same(a, b) {
             return true;
         }
@@ -1830,8 +1841,8 @@ impl<'a> Checker<'a> {
             return None;
         }
         let key = |given: &Given| match *given {
-            Given::Type(ty) => self.types().key(ty),
-            Given::Func(id) => self.funcs[id.0 as usize].name.clone(),
+            Given::Type(ty) => self.types().key(ty, &|of| self.home(of).to_string()),
+            Given::Func(id) => self.name_given(id),
         };
         let keys: Vec<String> = given.iter().map(key).collect();
         let key = keys.join("|");
@@ -1871,7 +1882,7 @@ impl<'a> Checker<'a> {
         let params = self.generics[g].params.iter().filter(|p| !matches!(p.kind, Kind::Value(..)));
         let value = |given: Given| match given {
             Given::Type(ty) => shortened(self.show(ty), SHOWN_TYPE),
-            Given::Func(id) => self.funcs[id.0 as usize].name.clone(),
+            Given::Func(id) => shortened(self.shown_given(id), SHOWN_TYPE),
         };
         let shown: Vec<String> = params.zip(&given).map(|(p, &given)| format!("{} = {}", p.name, value(given))).collect();
         let label = format!("{name}({})", shown.join(", "));
@@ -1930,8 +1941,8 @@ impl<'a> Checker<'a> {
     /// instances, by where the two are declared.
     pub(super) fn functions_given(&self) -> Vec<(u32, u32)> {
         let declared = |func: FuncId| {
-            let known = self.by_name.get(&self.funcs[func.0 as usize].name).map(|&i| &self.symbols[i]);
-            known.filter(|(_, symbol, _)| matches!(symbol, Symbol::Func(id) if *id == func)).map(|(.., at)| *at)
+            let known = self.modules[self.module_of(func)].declared(&self.funcs[func.0 as usize].name);
+            known.filter(|known| matches!(known.symbol, Symbol::Func(id) if id == func)).map(|known| known.at)
         };
         let mut found = Vec::new();
         for instance in &self.instances.all {
@@ -2067,10 +2078,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The functions that these come to, through the inline functions they
-    /// take in and the instances they ask for: which instances are among
-    /// them.
-    fn asked_from(&self, from: Vec<u32>, asked: &mut [bool]) {
+    /// The functions that these come to, themselves among them, through the
+    /// inline functions they take in and the instances they ask for.
+    fn asked_from(&self, from: Vec<u32>) -> HashSet<u32> {
         let mut met: HashSet<u32> = from.iter().copied().collect();
         let mut todo = from;
         while let Some(id) = todo.pop() {
@@ -2089,69 +2099,103 @@ impl<'a> Checker<'a> {
                 }
                 todo.push(id);
                 if let Some(i) = self.funcs[id as usize].instance {
-                    asked[i] = true;
                     todo.extend(self.instances.all[i].funcs.iter().skip(1).map(|nested| nested.id.0));
                 }
             }
         }
+        met
     }
 
     /// The instances take their places among the functions and the data of
     /// the program: those of a generic stand where it does, in the order of
     /// their names, so that a program is the bytes of the one with its
     /// instances written out by hand. One that nothing in the build asks for
-    /// (an inline function that is never called does) is left out, and what
-    /// one that tests alone ask for lays out is the tests'.
-    pub(super) fn place_instances(&mut self) {
-        if self.instances.all.is_empty() {
-            return;
+    /// is left out, and so is an inline function that nothing takes in, which
+    /// is no function of the module, with all that it alone asks for
+    /// (reference 3.5). What one that tests alone ask for or take in lays out
+    /// is the tests'.
+    ///
+    /// `written`: the functions of each file of the program. Gives of each
+    /// instance after how many turns of data its own come, and which of the
+    /// instances it is there.
+    pub(super) fn place_instances(&mut self, written: &mut [Vec<Func>]) -> Vec<(u32, u32)> {
+        // (a file that only tests import is of the tests)
+        let (mut program, mut tests) = (Vec::new(), Vec::new());
+        for (funcs, module) in written.iter().zip(&self.modules) {
+            for func in funcs.iter().filter(|f| !f.inline || f.export.is_some()) {
+                if func.of_test || module.late { &mut tests } else { &mut program }.push(func.id.0);
+            }
         }
+        let (program, tests) = (self.asked_from(program), self.asked_from(tests));
         let count = self.instances.all.len();
-        let mut asked = vec![false; count];
-        let written = |of_test: bool| {
-            let own = self.program.funcs.iter().filter(move |f| f.of_test == of_test && (!f.inline || f.export.is_some()));
-            own.map(|f| f.id.0).collect::<Vec<u32>>()
-        };
-        let (program, tests) = (written(false), written(true));
-        self.asked_from(program, &mut asked);
-        let mut tested = vec![false; count];
-        self.asked_from(tests, &mut tested);
+        let asked: Vec<bool> = self.instances.all.iter().map(|instance| program.contains(&instance.id.0)).collect();
         for i in (0..count).filter(|&i| !asked[i]) {
             for datum in &mut self.program.data[self.instances.all[i].data.clone()] {
                 datum.late = true;
             }
         }
-        // The turns of the data: those of an instance come after the turns
-        // there were where its generic stands
+        for func in written.iter().flatten().filter(|func| func.inline && !program.contains(&func.id.0)) {
+            self.laid_late(func);
+        }
         let mut rank = vec![(0, 0); count];
-        let mut functions = std::mem::take(&mut self.program.funcs).into_iter();
-        let mut placed = 0;
+        let mut files: Vec<_> = written.iter_mut().map(|funcs| (std::mem::take(funcs).into_iter(), 0)).collect();
         let mut next = 0;
         for generic in &mut self.generics {
             let mut made = std::mem::take(&mut generic.made);
             sort_by(&mut made, |&a, &b| self.instances.all[a].name.cmp(&self.instances.all[b].name));
-            self.program.funcs.extend(functions.by_ref().take(generic.place - placed));
-            placed = generic.place;
+            let file = self.sources.file_at(generic.decl.span.start);
+            let (functions, placed) = &mut files[file];
+            written[file].extend(functions.by_ref().take(generic.place - *placed));
+            *placed = generic.place;
             for i in made {
                 rank[i] = (generic.turn, next);
                 next += 1;
                 let funcs = std::mem::take(&mut self.instances.all[i].funcs);
-                if asked[i] || tested[i] {
-                    self.program.funcs.extend(funcs);
+                if asked[i] || tests.contains(&self.instances.all[i].id.0) {
+                    written[file].extend(funcs);
                 }
             }
         }
-        self.program.funcs.extend(functions);
-        let mut turns: Vec<(u32, u32, u32)> = (0..self.turns.len() as u32).map(|turn| (turn + 1, 0, turn)).collect();
-        for (i, instance) in self.instances.all.iter().enumerate() {
+        for (funcs, (rest, _)) in written.iter_mut().zip(files) {
+            funcs.extend(rest);
+            funcs.retain(|func| !func.inline || program.contains(&func.id.0) || tests.contains(&func.id.0));
+        }
+        rank
+    }
+
+    /// What the literals of a function's body lay out is the tests'.
+    fn laid_late(&mut self, func: &Func) {
+        let mut todo = Vec::new();
+        hir::each_expr(&func.body, &mut |e| {
+            if let ExprKind::Data(id) | ExprKind::Cell { data: id, .. } = &e.kind {
+                todo.push(*id);
+            }
+        });
+        while let Some(id) = todo.pop() {
+            let datum = &mut self.program.data[id.0 as usize];
+            if datum.name.is_none() && !std::mem::replace(&mut datum.late, true) {
+                datum.bytes.named(&mut todo);
+                datum.bytes.copied(&mut todo);
+            }
+        }
+    }
+
+    /// The turns of the data of the program: those of a module together, the
+    /// modules in the order of their `rank`, and in one the turns as they
+    /// were taken, but for those of the instances, which stand where
+    /// `place_instances` says.
+    pub(super) fn order_data(&mut self, rank: &[usize], instances: &[(u32, u32)]) {
+        let of = |turn: usize| rank[self.last_begun(|module| module.turns <= turn)];
+        let mut turns: Vec<(usize, u32, u32, u32)> =
+            (0..self.turns.len()).map(|turn| (of(turn), turn as u32 + 1, 0, turn as u32)).collect();
+        for (instance, &(after, which)) in self.instances.all.iter().zip(instances) {
             for turn in instance.turns.clone() {
-                let (after, rank) = rank[i];
-                turns[turn] = (after, rank + 1, turn as u32);
+                (turns[turn].1, turns[turn].2) = (after, which + 1);
             }
         }
         sort(&mut turns);
         // (a datum that has had another turn since has that one)
-        for (order, (_, _, turn)) in turns.into_iter().enumerate() {
+        for (order, (.., turn)) in turns.into_iter().enumerate() {
             let id = self.turns[turn as usize].0 as usize;
             self.program.data[id].order = order as u32 + 1;
         }
@@ -2162,6 +2206,7 @@ impl<'a> Checker<'a> {
 mod tests {
     use super::super::check::{REFUSED, UNSAID};
     use super::MAX_FUNCTIONS;
+    use crate::load::{Given, Loader};
 
     /// `calls` calls, each of which asks for 511 instances, which is within
     /// the limit of one call.
@@ -2187,6 +2232,71 @@ mod tests {
         let said: Vec<&str> = over.diagnostics.iter().map(|d| d.message.as_str()).collect();
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].starts_with("the program has more than 2000 wasm functions, the most a wasm module has"), "{said:?}");
+    }
+
+    /// The names of instances put them in order, so what is in them of a
+    /// file is the same wherever the program lies.
+    #[test]
+    fn the_name_of_an_instance_has_no_folder_of_the_machine() {
+        let main = "import \"../lib/ids\" (\"Id\" type One = brand u32  \"small\")\n\
+                    type Id = brand u32\nfunc size(comptime T: type, p: *T) -> u32 { return sizeof(T) }\n\
+                    func is(comptime f: (u8) -> bool, x: u8) -> bool => f(x)\n\
+                    export func go(a: *One, b: *Id, c: *u32) -> bool => size(a) + size(b) + size(c) > 0 && is(small, 1)\n";
+        let ids = "export type Id = brand u32\nexport func small(a: u8) -> bool => a < 3\n";
+        for place in ["", "/home/me/some app"] {
+            let files = [(format!("{place}/app/main.ents"), main), (format!("{place}/lib/ids.ents"), ids)];
+            let mut loader = Loader::new(&files[0].0, false);
+            while let Some(path) = loader.wanted().first().cloned() {
+                let file = files.iter().find(|(of, _)| *of == path).map(|(_, text)| text.to_string());
+                loader.give(&path, file.map(|text| Given { text, is: path.clone() }));
+            }
+            let sources = loader.finish().unwrap_or_else(|errors| panic!("{:?}", errors[0].message));
+            let compiled = crate::compile_sources(&sources, crate::Options::default());
+            let text = crate::wasm::wat::print(&compiled.module.expect("it builds"));
+            let named = text.lines().filter_map(|line| line.trim().strip_prefix("(func $")).filter_map(|line| line.split(' ').next());
+            let named: Vec<&str> = named.filter(|name| name.contains('<')).collect();
+            assert_eq!(named, ["size<u32>", "size<u32~app/main.ents:Id>", "size<u32~lib/ids.ents:Id>", "is<small@ids>"]);
+        }
+    }
+
+    /// Whatever the folders and files of a program are called, their names
+    /// make a name of WAT, each file another.
+    #[test]
+    fn the_name_of_an_instance_is_one_of_wat() {
+        let ids = "export type Id = brand u32\n";
+        let folder = "é".repeat(super::MAX_NAME);
+        let names = ["my lib/a", "a+b", "a.b", "a b", "a%20b", "q'(;|x\"", "日本", &folder];
+        let imports: String = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| format!("import \"./{}\" (\"Id\" type I{i} = brand u32)\n", name.replace('"', "\\\"")))
+            .collect();
+        let asked: String = (0..names.len()).map(|i| format!(" + size(b{i})")).collect();
+        let params: Vec<String> = (0..names.len()).map(|i| format!("b{i}: *I{i}")).collect();
+        let main = format!(
+            "{imports}func size(comptime T: type, p: *T) -> u32 {{ return sizeof(T) }}\nexport func go({}) -> u32 => 0{asked}\n",
+            params.join(", ")
+        );
+        let mut loader = Loader::new("/app/main.ents", false);
+        while let Some(path) = loader.wanted().first().cloned() {
+            let text = if path == "/app/main.ents" { main.clone() } else { ids.to_string() };
+            loader.give(&path, Some(Given { text, is: path.clone() }));
+        }
+        let sources = loader.finish().unwrap_or_else(|errors| panic!("{:?}", errors[0].message));
+        let compiled = crate::compile_sources(&sources, crate::Options::default());
+        let text = crate::wasm::wat::print(&compiled.module.unwrap_or_else(|| panic!("{:?}", compiled.diagnostics)));
+        let named = text.lines().filter_map(|line| line.trim().strip_prefix("(func $size<")?.split_once("> ")).map(|(name, _)| name);
+        let named: Vec<&str> = named.collect();
+        let long = format!("u32~{}", "%C3%A9".repeat(9));
+        let mut found = Vec::new();
+        for name in &named {
+            assert!(name.chars().all(|c| c.is_ascii_graphic() && !"\"(),;[]{}".contains(c)), "{name}");
+            found.push(if name.starts_with(&long) { "long" } else { name });
+        }
+        let written = ["%E6%97%A5%E6%9C%AC", "a%20b", "a%2520b", "a+b", "a.b", "my%20lib/a", "q%27%28%3B%7Cx%22"];
+        let mut wanted: Vec<String> = written.iter().map(|name| format!("u32~{name}.ents:Id")).collect();
+        wanted.insert(0, "long".to_string());
+        assert_eq!(found, wanted);
     }
 
     /// A value in a generic, or in a call of one, that is refused with

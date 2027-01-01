@@ -99,6 +99,7 @@ impl<'a> Checker<'a> {
             let (from, to) = (self.types().laid(held) as u32, self.types().laid(to) as u32);
             return Ok(Expr { kind: ExprKind::View { of: Box::new(value), from, to }, ty: is(ty), span });
         }
+        self.watched.typed.insert(span);
         value.ty = is(ty);
         value.span = span;
         Ok(value)

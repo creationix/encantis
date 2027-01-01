@@ -5,13 +5,14 @@ use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use encantis_core::data::lay_out;
-use encantis_core::diag::{Diagnostic, Severity};
+use encantis_core::diag::{Diagnostic, Fix, Severity};
 use encantis_core::order::sort_by_key;
 use encantis_core::sema::hir::Builtin;
 use encantis_core::sema::names::{Declared, Kind, Named, Names, Thing};
+use encantis_core::sema::types::{TyId, Types};
 use encantis_core::span::Span;
-use encantis_core::syntax::ast::{Expr, ExprKind, Name, TypeExpr, TypeKind};
-use encantis_core::syntax::lexer::{lex, Token};
+use encantis_core::syntax::ast::*;
+use encantis_core::syntax::lexer::Token;
 use encantis_core::syntax::parser::is_primitive;
 use encantis_core::syntax::walk::Part;
 use encantis_core::syntax::{format::format, read, Reading};
@@ -22,11 +23,15 @@ use crate::hover;
 use crate::scope;
 use crate::text::{Encoding, Text};
 
+/// A type as it may be written: a message says `func(u32) -> u32`.
+pub fn type_written(types: &Types, ty: TyId) -> String {
+    types.show(ty).replace("func(", "(")
+}
+
 pub struct Document {
     pub uri: String,
     pub text: Text,
     encoding: Encoding,
-    tokens: OnceCell<Vec<Token>>,
     reading: OnceCell<Reading>,
     compiled: OnceCell<Compiled>,
     names: OnceCell<Names>,
@@ -41,7 +46,6 @@ impl Document {
             uri: uri.to_string(),
             text,
             encoding,
-            tokens: OnceCell::new(),
             reading: OnceCell::new(),
             compiled: OnceCell::new(),
             names: OnceCell::new(),
@@ -59,10 +63,21 @@ impl Document {
         self.text.as_str()
     }
 
-    /// The words and signs of the text, without its comments: worked out once
-    /// for each text, when they are first asked for, as all that follows.
+    /// The words and signs of the text, without its comments.
     pub fn tokens(&self) -> &[Token] {
-        self.tokens.get_or_init(|| lex(self.source()))
+        &self.reading().tokens
+    }
+
+    /// The places of the text that do not read.
+    pub fn broken(&self) -> Vec<Span> {
+        let ast = &self.reading().ast;
+        let mut broken = ast.broken.clone();
+        ast.every(&mut |part| match part {
+            Part::Block(block) => broken.extend(&block.broken),
+            Part::Decl(Decl { kind: DeclKind::Test(test), .. }) => broken.extend(&test.broken),
+            _ => {}
+        });
+        broken
     }
 
     /// The token that ends before a place, or at it.
@@ -77,14 +92,19 @@ impl Document {
         self.tokens().get(before)
     }
 
-    /// What of the text reads.
+    /// What of the text reads: worked out once, when it is first asked for, as
+    /// all that follows.
     pub fn reading(&self) -> &Reading {
         self.reading.get_or_init(|| read(self.source()))
     }
 
     /// What the compiler makes of what reads.
     pub fn compiled(&self) -> &Compiled {
-        self.compiled.get_or_init(|| compile_tree(&self.reading().ast, self.source(), Options { tests: true, ..Options::default() }))
+        self.compiled.get_or_init(|| compile_tree(self.reading().ast.clone(), self.source(), Options { tests: true, ..Options::default() }))
+    }
+
+    pub fn type_written(&self, ty: TyId) -> String {
+        type_written(&self.compiled().program.types, ty)
     }
 
     /// What each name of what reads stands for, by its place. Beside an error
@@ -101,6 +121,7 @@ impl Document {
                 names.all.push(Named { at: name.span, thing: Thing::Declared(name.span.start), label: false });
                 names.declared.push(Declared { at: name.span, kind: *kind });
             }
+            let (mut labels, mut fields) = (Vec::new(), Vec::new());
             ast.every(&mut |part| {
                 let mut used = |name: &Name| {
                     if left(name) {
@@ -115,17 +136,48 @@ impl Document {
                 match part {
                     Part::Expr(Expr { kind: ExprKind::Ident(name) | ExprKind::TypeName(name), .. }) => used(name),
                     Part::Type(TypeExpr { kind: TypeKind::Named(name) | TypeKind::Apply { name, .. }, .. }) => used(name),
+                    Part::Type(TypeExpr { kind: TypeKind::Composite(list), .. }) => {
+                        fields.extend(list.iter().filter_map(|field| field.name.as_ref()).filter(|name| left(name)));
+                    }
                     Part::Expr(Expr { kind: ExprKind::Tuple(args) | ExprKind::Call { args, .. }, .. }) => {
                         args.iter().filter(|arg| arg.value.is_none()).filter_map(|arg| arg.name.as_ref()).for_each(&mut used);
-                        // (`(x: u32)` may be a type, which declares it)
-                        let field = |name: &&Name| self.compiled().names.kind(name.span.start) == Some(Kind::Field);
-                        let labels = args.iter().filter_map(|arg| arg.name.as_ref());
-                        let labels = labels.filter(|name| !known.contains(&(name.span.start, true)) && !field(name));
-                        names.all.extend(labels.map(|name| Named { at: name.span, thing: Thing::Unknown, label: true }));
+                        labels.extend(args.iter().filter_map(|arg| arg.name.as_ref()));
+                    }
+                    Part::Pattern(Pattern { kind: PatternKind::Tuple(elems), .. }) => {
+                        labels.extend(elems.iter().filter_map(|elem| match elem {
+                            PatternElem::Named { field, .. } => Some(field),
+                            PatternElem::Positional(_) => None,
+                        }))
+                    }
+                    Part::LetPattern(LetPattern { kind: LetPatternKind::Constructor { elems, .. }, .. }) => {
+                        labels.extend(elems.iter().filter_map(|elem| match elem {
+                            LetPatternElem::Named { field, .. } => Some(field),
+                            LetPatternElem::Positional(_) => None,
+                        }));
                     }
                     _ => {}
                 }
             });
+            // (a single value may have a name in its type, which is no field)
+            let named: HashSet<u32> = names.declared.iter().map(|name| name.at.start).collect();
+            for name in fields.into_iter().filter(|name| !named.contains(&name.span.start)) {
+                names.all.push(Named { at: name.span, thing: Thing::Declared(name.span.start), label: false });
+                names.declared.push(Declared { at: name.span, kind: Kind::Field });
+            }
+            // A field that the compiler says nothing of. (`(x: u32)` may be a
+            // type, which declares it)
+            let kind = |at: u32| self.compiled().names.kind(at);
+            labels.retain(|name| !known.contains(&(name.span.start, true)) && kind(name.span.start) != Some(Kind::Field));
+            names.all.extend(labels.into_iter().map(|name| Named { at: name.span, thing: Thing::Unknown, label: true }));
+            // A variable that has a def's name is refused, and where it is
+            // read the compiler takes the def. The variable is meant
+            let def = |name: &&mut Named| matches!(name.thing, Thing::Declared(at) if kind(at) == Some(Kind::Def));
+            for name in names.all.iter_mut().filter(def) {
+                let seen = scope::seen(&scopes, name.at.text(self.source()), name.at.start);
+                if let Some(scope::Seen { name: meant, kind: Kind::Param | Kind::Variable, .. }) = seen {
+                    name.thing = Thing::Declared(meant.span.start);
+                }
+            }
             sort_by_key(&mut names.all, |name| (name.at.start, name.label));
             sort_by_key(&mut names.declared, |declared| declared.at.start);
             names
@@ -149,18 +201,30 @@ impl Document {
         Some(at as u32)
     }
 
-    /// Makes changes to the text, each to what the ones before it left.
-    pub fn change(&mut self, changes: &[Value]) {
+    /// The document after changes to its text, each to what the ones before it
+    /// left. It is another one, which has nothing that was worked out for the
+    /// text before.
+    pub fn changed(&self, changes: &[Value]) -> Document {
+        let mut document = self.with(self.source().to_string());
         for change in changes {
-            if let Some(text) = self.text.changed(change) {
-                self.text = text;
+            if let Some(text) = document.text.changed(change) {
+                document.text = text;
             }
         }
-        self.reading = OnceCell::new();
-        self.compiled = OnceCell::new();
-        self.names = OnceCell::new();
-        self.written = OnceCell::new();
-        self.addresses = OnceCell::new();
+        document
+    }
+
+    /// What is named at a place: a name in the quotes of an import may be
+    /// written with an escape.
+    pub fn named(&self, at: Span) -> String {
+        let mut name = at.text(self.source()).to_string();
+        if name.contains('\\') {
+            self.reading().ast.every(&mut |part| match part {
+                Part::Import(item) if item.quoted().span == at => name = item.quoted().text,
+                _ => {}
+            });
+        }
+        name
     }
 
     /// What `ents check` says of the text: the first syntax error alone, or
@@ -184,7 +248,8 @@ impl Document {
         self.said().iter().map(|diagnostic| self.diagnostic(diagnostic)).collect()
     }
 
-    /// What mends the diagnostics that a part of the text is about.
+    /// What mends the diagnostics that a part of the text is about, where it
+    /// leaves no error.
     pub fn code_actions(&self, params: &Value) -> Value {
         let place = |end: &str| params.pointer(&format!("/range/{end}")).and_then(|at| self.text.offset(at)).map(|(at, _)| at as u32);
         let (Some(from), Some(to)) = (place("start"), place("end")) else { return json!([]) };
@@ -203,7 +268,12 @@ impl Document {
             let same = |one: &&Value| one["message"] == shown["message"] && one["range"]["start"] == shown["range"]["start"];
             let of: Vec<&Value> =
                 params.pointer("/context/diagnostics").and_then(Value::as_array).into_iter().flatten().filter(same).collect();
-            for (i, fix) in said.fixes.iter().enumerate() {
+            // (a range may need that the number is no larger, as the index
+            // of an array does)
+            let errors = |document: &Document| document.said().iter().filter(|said| said.severity != Severity::Warning).count();
+            let whole = Span::new(0, self.source().len() as u32);
+            let mends = |fix: &&Fix| errors(&self.with(fix.written(self.source(), whole))) <= errors(self);
+            for (i, fix) in said.fixes.iter().filter(mends).enumerate() {
                 let edits = fix.edits.iter().map(|(at, new)| json!({ "range": self.text.range(*at), "newText": new }));
                 let edits: Vec<Value> = edits.collect();
                 let mut action = json!({ "title": fix.title, "kind": "quickfix", "diagnostics": of, "edit": edits });

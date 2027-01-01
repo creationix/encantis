@@ -15,6 +15,7 @@ mod hints;
 pub mod hir;
 mod imports;
 mod memory;
+mod modules;
 pub mod names;
 mod nested;
 mod noted;

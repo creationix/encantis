@@ -37,9 +37,22 @@ pub struct Program {
     /// Where an expression starts inside the parentheses that its span
     /// begins and ends with
     pub grouped: HashMap<Span, u32>,
+    /// Where each of its files starts, and how a message names it, in the
+    /// order of their places
+    pub files: Vec<(u32, String)>,
 }
 
 impl Program {
+    /// The file that a place is in, as a message of another file names it:
+    /// nothing in one that is in the same.
+    pub fn in_file(&self, at: u32, said_at: u32) -> String {
+        let file = |at: u32| self.files.partition_point(|(from, _)| *from <= at).saturating_sub(1);
+        match self.files.get(file(at)) {
+            Some((_, name)) if file(at) != file(said_at) => format!(", in {name}"),
+            _ => String::new(),
+        }
+    }
+
     /// Where an expression is written, the parentheses around it left out:
     /// what lowering names the locals it adds for one after.
     pub fn starts(&self, e: &Expr) -> u32 {
@@ -142,8 +155,8 @@ pub struct Datum {
     pub first: bool,
     /// Of a test: after all of the program's
     pub late: bool,
-    /// Where `@` places it
-    pub at: Option<u32>,
+    /// Where `@` places it, and where that is written
+    pub at: Option<(u32, u32)>,
     /// What a message names it by: the name of the `data`
     pub name: Option<String>,
     /// Where it is written
@@ -440,11 +453,18 @@ pub struct Expr {
 }
 
 impl Expr {
-    /// Whether it is a slice made of its two parts, an address and a
-    /// length.
-    pub fn is_slice_pair(&self, types: &Types) -> bool {
-        matches!(self.kind, ExprKind::Tuple { .. })
-            && matches!(self.ty, Ty::Is(ty) if matches!(types.held(ty), super::types::TyKind::Slice { .. }))
+    /// The address and the length of a slice that is made of the two,
+    /// whichever of them is written first. None for any other value of two
+    /// parts: a struct may have an address and a number too.
+    pub fn pair(&self, types: &Types) -> Option<[&Expr; 2]> {
+        let Ty::Is(ty) = self.ty else { return None };
+        matches!(types.held(ty), super::types::TyKind::Slice { .. }).then(|| self.two())?
+    }
+
+    /// `pair`, of what is known to be a slice.
+    fn two(&self) -> Option<[&Expr; 2]> {
+        let ExprKind::Tuple { parts, order, literal: None, .. } = &self.kind else { return None };
+        (parts.len() == 2).then(|| [0, 1].map(|field| &parts[part_of(order, field)]))
     }
 
     /// Whether it gives no value at all: a call of a function with no
@@ -466,15 +486,26 @@ impl Expr {
     /// parts stored when it is evaluated: its address, or the slice of
     /// it. Among the stores of a cell it is in, it is evaluated for
     /// those stores alone: its address is in the cell already.
-    pub fn is_inner_cell(&self) -> bool {
+    pub fn is_inner_cell(&self, types: &Types) -> bool {
         match &self.kind {
             ExprKind::Cell { stores, .. } => !stores.is_empty(),
-            ExprKind::Tuple { parts, literal: None, .. } => {
-                parts.len() == 2
-                    && matches!(&parts[0].kind, ExprKind::Cell { stores, .. } if !stores.is_empty())
-                    && parts[1].constant().is_some()
+            _ => self.pair(types).is_some_and(|[address, len]| {
+                matches!(&address.kind, ExprKind::Cell { stores, .. } if !stores.is_empty()) && len.constant().is_some()
+            }),
+        }
+    }
+
+    /// Puts a constant at a place, with all that it is computed from.
+    pub fn place(&mut self, at: Span) {
+        self.span = at;
+        match &mut self.kind {
+            ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Convert(_, a) | ExprKind::Known { of: a, .. } => a.place(at),
+            ExprKind::Binary(_, a, b) | ExprKind::ShrExact(a, b) | ExprKind::After(a, b) => {
+                a.place(at);
+                b.place(at);
             }
-            _ => false,
+            ExprKind::Builtin(_, args) => args.iter_mut().for_each(|arg| arg.place(at)),
+            _ => {}
         }
     }
 
@@ -650,9 +681,7 @@ impl Expr {
             }
             // Data that is a slice: the address of the data with its
             // number of elements
-            ExprKind::Tuple { parts, literal: None, .. } if parts.len() == 2 && matches!(parts[0].kind, ExprKind::Data(_)) => {
-                parts[1].known()
-            }
+            ExprKind::Tuple { .. } => self.two().filter(|[address, _]| matches!(address.kind, ExprKind::Data(_)))?[1].known(),
             ExprKind::View { of, from, to } => match of.known_length()? {
                 (Const::Int(n), idle) => {
                     let len = viewed_length(u32::try_from(n).ok()?, *from, *to)?;
@@ -744,7 +773,7 @@ pub enum ExprKind {
     Tuple {
         parts: Vec<Expr>,
         /// Where names give the fields in another order than the type has
-        /// them: the part of each field
+        /// them: the part of each field (`part_of`)
         order: Option<Vec<u32>>,
         /// Of a literal: the name each part is written with, and where. A
         /// destination still converts a literal part by part, by those
@@ -1392,6 +1421,13 @@ pub enum Stmt {
 /// `memory.copy` or `memory.fill` (reference 11.4).
 pub const MOST_MOVED: u64 = 5;
 
+/// The part of a field, by the number that the field has in its type. Parts
+/// lie in the order they are written in, which is not that of the fields where
+/// names say so (`ExprKind::Tuple::order`): what goes by a field asks here.
+pub fn part_of(order: &Option<Vec<u32>>, field: usize) -> usize {
+    order.as_ref().map_or(field, |order| order[field] as usize)
+}
+
 /// The byte a literal is made of, where it is constants whose bytes are
 /// all the same one (zeros, `[true; 8]`, `0xffff`). The checker asks where
 /// it counts a function's registers and lowering where it writes the
@@ -1480,8 +1516,8 @@ func f(c: bool, x: u32) -> u32 {
 func h(x: u32) { }
 ";
         let checked = || {
-            let ast = crate::syntax::parser::parse(source).expect("it reads");
-            let checked = crate::sema::check::check(&ast, source, &crate::sema::check::Options { tests: false, tested: &[], asked: None });
+            let sources = crate::load::Sources::of("main.ents", source).expect("it reads");
+            let checked = crate::sema::check::check(&sources, &crate::sema::check::Options { tests: false, tested: &[], asked: None });
             assert!(checked.diagnostics.iter().all(|d| d.severity == crate::diag::Severity::Warning), "{:?}", checked.diagnostics);
             checked.program
         };

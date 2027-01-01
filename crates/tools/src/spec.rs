@@ -4,8 +4,11 @@
 //! After them come the programs of `examples/` and `lib/`, each a case by
 //! itself: they are what people copy.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use encantis_core::load::{Given, LoadError, Loader, Sources};
 
 #[derive(Clone, Debug)]
 pub struct Block {
@@ -48,6 +51,13 @@ pub struct Case {
     pub section: String,
     pub block: Block,
     pub expectations: Vec<Block>,
+    /// The path of the source, from the repository's root as `/`: that of
+    /// the program it is, or of a file that its first line names (`//
+    /// stats.ents`) beside the file of the spec.
+    pub path: String,
+    /// The other files of its program, by their paths. None where one that
+    /// the source itself imports is not there: it is checked alone then.
+    pub files: BTreeMap<String, String>,
 }
 
 /// FNV-1a: a number for a text, the same on every machine.
@@ -56,6 +66,52 @@ pub fn hash(bytes: impl Iterator<Item = u8>) -> u64 {
 }
 
 impl Case {
+    /// The program of a source of the case, its own or its twin's: or what is
+    /// wrong with its files.
+    pub fn sources(&self, content: &str, tests: bool) -> Result<Sources, Vec<LoadError>> {
+        if self.files.is_empty() {
+            let wrong = |e: encantis_core::syntax::SyntaxError| vec![LoadError { path: self.path.clone(), message: e.render(content) }];
+            return Sources::of(&self.path, content).map_err(wrong);
+        }
+        let mut loader = Loader::new(&self.path, tests);
+        loop {
+            let wanted = loader.wanted().to_vec();
+            if wanted.is_empty() {
+                return loader.finish();
+            }
+            for path in wanted {
+                let text = if path == self.path { Some(content) } else { self.files.get(&path).map(String::as_str) };
+                loader.give(&path, text.map(|text| Given { text: text.to_string(), is: path.clone() }));
+            }
+        }
+    }
+
+    /// Finds the files that its sources import, among those that `file`
+    /// gives.
+    fn find_files(&mut self, file: &dyn Fn(&str) -> Option<String>) {
+        let twin = self.twin().filter(|twin| twin.lang == "ents").map(|twin| twin.content.clone());
+        let mut found = BTreeMap::new();
+        for content in std::iter::once(self.block.content.clone()).chain(twin) {
+            let mut loader = Loader::new(&self.path, true);
+            loader.give(&self.path, Some(Given { text: content, is: self.path.clone() }));
+            // (one that the source itself imports has to be there: without
+            // one that such a file imports, the program is refused)
+            let mut has_to_be = true;
+            while !loader.wanted().is_empty() {
+                for path in loader.wanted().to_vec() {
+                    let text = file(&path);
+                    if text.is_none() && has_to_be {
+                        return;
+                    }
+                    found.extend(text.clone().map(|text| (path.clone(), text)));
+                    loader.give(&path, text.map(|text| Given { text, is: path.clone() }));
+                }
+                has_to_be = false;
+            }
+        }
+        self.files = found;
+    }
+
     pub fn id(&self) -> String {
         format!("{}:{}", self.file, self.block.line)
     }
@@ -225,17 +281,40 @@ pub fn read_spec(md: &str, regions_only: bool) -> Result<Vec<Section>, String> {
     Ok(sections)
 }
 
-/// The cases of a file's sections.
-pub fn cases_of(file: &str, sections: &[Section]) -> Vec<Case> {
+/// The file that a source's first line names: `// stats.ents`.
+fn file_named(content: &str) -> Option<&str> {
+    let name = content.lines().next()?.strip_prefix("// ")?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-./".contains(c);
+    (name.ends_with(".ents") && name.chars().all(plain)).then_some(name)
+}
+
+/// The cases of a file's sections. A source imports the file that a source
+/// above it under its heading is, the last one of that name, or one of the
+/// repository, which `file` gives.
+pub fn cases_of(file: &str, sections: &[Section], repository: &dyn Fn(&str) -> Option<String>) -> Vec<Case> {
+    let folder = file.rsplit_once('/').map_or(String::new(), |(folder, _)| format!("/{folder}"));
     let mut cases: Vec<Case> = Vec::new();
     for section in sections {
         let first = cases.len();
         for block in &section.blocks {
             if block.is_source() {
-                cases.push(Case { file: file.to_string(), section: section.title.clone(), block: block.clone(), expectations: Vec::new() });
+                let path = format!("{folder}/{}", file_named(&block.content).unwrap_or("example.ents"));
+                cases.push(Case {
+                    file: file.to_string(),
+                    section: section.title.clone(),
+                    block: block.clone(),
+                    expectations: Vec::new(),
+                    path,
+                    files: BTreeMap::new(),
+                });
             } else if cases.len() > first {
                 cases.last_mut().unwrap().expectations.push(block.clone());
             }
+        }
+        for i in first..cases.len() {
+            let (above, case) = cases.split_at_mut(i);
+            let named = |path: &str| above[first..].iter().rev().find(|case| case.path == path).map(|case| case.block.content.clone());
+            case[0].find_files(&|path| named(path).or_else(|| repository(path)));
         }
     }
     cases
@@ -298,15 +377,19 @@ fn programs(root: &Path) -> Vec<String> {
 /// the repository; or the first file whose markers are wrong.
 pub fn all_cases(root: &Path) -> Result<Vec<Case>, String> {
     let mut cases = Vec::new();
+    let repository = |path: &str| fs::read_to_string(root.join(path.trim_start_matches('/'))).ok();
     for (file, regions_only) in spec_files(root) {
         let md = fs::read_to_string(root.join(&file)).map_err(|e| format!("{file}: {e}"))?;
         let sections = read_spec(&md, regions_only).map_err(|e| format!("{file}, {e}"))?;
-        cases.extend(cases_of(&file, &sections));
+        cases.extend(cases_of(&file, &sections, &repository));
     }
     for file in programs(root) {
         let content = fs::read_to_string(root.join(&file)).map_err(|e| format!("{file}: {e}"))?;
         let block = Block { lang: "ents".into(), meta: String::new(), content, line: 1, compile: true, known_bug: None, check_host: false };
-        cases.push(Case { file, section: String::new(), block, expectations: Vec::new() });
+        let path = format!("/{file}");
+        let mut case = Case { file, section: String::new(), block, expectations: Vec::new(), path, files: BTreeMap::new() };
+        case.find_files(&repository);
+        cases.push(case);
     }
     Ok(cases)
 }
@@ -325,7 +408,7 @@ mod tests {
         parts.join("\n\n")
     }
     fn cases(md: &str, regions_only: bool) -> Vec<Case> {
-        cases_of("test.md", &read_spec(md, regions_only).unwrap())
+        cases_of("spec/test.md", &read_spec(md, regions_only).unwrap(), &|path| (path == "/lib/a.ents").then(|| ONE.to_string()))
     }
 
     #[test]
@@ -384,6 +467,29 @@ mod tests {
             let word = lang.split(' ').next().unwrap();
             assert!(read_spec(&md, true).unwrap_err().contains(&format!("a {word} block with no example before it under its heading")));
         }
+    }
+
+    #[test]
+    fn a_source_imports_one_above_it_or_a_file_of_the_repository() {
+        let named = |name: &str, source: &str| module(&format!("// {name}.ents\n{source}"), "");
+        let md = doc(&[
+            "# One",
+            &named("a", "export def x = 1"),
+            &named("main", "import \"./a\" (\"x\")"),
+            &named("a", "export def x = 2"),
+            &module("import \"./a\" (\"x\")\nimport \"../lib/a\" (\"f\")", ""),
+            &module("import \"./a\" (\"x\")\nimport \"../lib/b\" (\"f\")", ""),
+            "# Two",
+            &module("import \"./a\" (\"x\")", ""),
+        ]);
+        let cases = cases(&md, false);
+        let files =
+            |i: usize| cases[i].files.iter().map(|(path, text)| format!("{path}: {}", text.lines().last().unwrap())).collect::<Vec<_>>();
+        assert_eq!((cases[1].path.as_str(), cases[3].path.as_str()), ("/spec/main.ents", "/spec/example.ents"));
+        assert_eq!(files(1), ["/spec/a.ents: export def x = 1"]);
+        assert_eq!(files(3), [format!("/lib/a.ents: {ONE}"), "/spec/a.ents: export def x = 2".to_string()]);
+        assert!(files(4).is_empty() && files(5).is_empty());
+        assert_eq!(cases[1].sources(&cases[1].block.content, true).unwrap().files.len(), 2);
     }
 
     #[test]

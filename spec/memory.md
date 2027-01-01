@@ -9634,6 +9634,123 @@ data value must be a literal to lay out: a (ptr, len) pair is a slice already
 cannot assign int(5) to []u8
 ```
 
+## A slice whose length is written first
+
+A slice is made of its address and its length, in either order by their names, and lies in memory as its address and then its length: as what a pointer points to, and as a field, a part or an element.
+
+```ents
+type Part = (at: u32, of: []u8)
+enum Text { Of(at: u32, of: []u8), Nothing }
+data bytes = [5:u8, 6, 7, 8]
+data one: *[]u8 = (len: 3, ptr: 1000 as [*]u8)
+data two: *(u32, []u8) = (1, (len: 2, ptr: bytes))
+data three: *Part = (of: (len: 3, ptr: bytes), at: 1)
+data four: *[3][]u8 = [(len: 1, ptr: bytes), (ptr: bytes, len: 2), (bytes, 3)]
+data five: *[2][]u8 = [(len: 4, ptr: bytes); 2]
+data six: *Text = Of(of: (len: 2, ptr: bytes), at: 1)
+data seven = (1:u32, (len: 3, ptr: 1000 as [*]u8): []u8)
+global eight: []u8 = (len: 2, ptr: bytes)
+func sum(s: []u8) -> u32 {
+  let total = 0:u32
+  for b in s { total += b }
+  return total
+}
+test "the address is the address" {
+  assert one.len == 3 && one.ptr as u32 == 1000
+  assert sum(two.1) == 11 && sum(three.of) == 18 && three.at == 1
+  assert sum(four[0]) == 5 && sum(four[1]) == 11 && sum(four[2]) == 18
+  assert sum(five[0]) == 26 && sum(five[1]) == 26
+  if let Of(at, of) = six.* { assert at == 1 && sum(of) == 11 } else { assert false }
+  assert seven.1.len == 3 && seven.1.ptr as u32 == 1000
+  assert sum(eight) == 11
+}
+```
+
+```ents same-wasm
+type Part = (at: u32, of: []u8)
+enum Text { Of(at: u32, of: []u8), Nothing }
+data bytes = [5:u8, 6, 7, 8]
+data one: *[]u8 = (1000 as [*]u8, 3)
+data two: *(u32, []u8) = (1, (bytes, 2))
+data three: *Part = (1, (bytes, 3))
+data four: *[3][]u8 = [(bytes, 1), (bytes, 2), (bytes, 3)]
+data five: *[2][]u8 = [(bytes, 4); 2]
+data six: *Text = Of(1, (bytes, 2))
+data seven = (1:u32, (1000 as [*]u8, 3): []u8)
+global eight: []u8 = (bytes, 2)
+func sum(s: []u8) -> u32 {
+  let total = 0:u32
+  for b in s { total += b }
+  return total
+}
+test "the address is the address" {
+  assert one.len == 3 && one.ptr as u32 == 1000
+  assert sum(two.1) == 11 && sum(three.of) == 18 && three.at == 1
+  assert sum(four[0]) == 5 && sum(four[1]) == 11 && sum(four[2]) == 18
+  assert sum(five[0]) == 26 && sum(five[1]) == 26
+  if let Of(at, of) = six.* { assert at == 1 && sum(of) == 11 } else { assert false }
+  assert seven.1.len == 3 && seven.1.ptr as u32 == 1000
+  assert sum(eight) == 11
+}
+```
+
+So does one with a part that is computed.
+
+```ents
+type Part = (at: u32, of: []u8)
+data bytes = [5:u8, 6, 7, 8]
+func sum(s: []u8) -> u32 {
+  let total = 0:u32
+  for b in s { total += b }
+  return total
+}
+func one(n: u32) -> *[]u8 => &(len: n, ptr: bytes)
+func two(p: [*]u8) -> *(u32, []u8) => &(1, (len: 2, ptr: p))
+func three(n: u32) -> *Part => &(of: (len: n, ptr: bytes), at: n)
+func four(n: u32) -> *[2][]u8 => &[(len: n, ptr: bytes), (len: 2, ptr: bytes)]
+func five(x: u8) -> *[1][]u8 => &[(len: 2, ptr: &[x, 1])]
+test "the length is the length" {
+  assert sum(one(2).*) == 11 && sum(two(bytes).1) == 11
+  let p = three(3)
+  assert sum(p.of) == 18 && p.at == 3
+  let q = four(1)
+  assert sum(q[0]) == 5 && sum(q[1]) == 11 && sum(five(9)[0]) == 10
+}
+```
+
+The length runs, in its place, also where the address alone is taken:
+
+```ents
+global n: u32 = 0
+func tick() -> u32 { n += 1  return 2 }
+data bytes = [7:u8, 8]
+test "once each" {
+  let p = &[((len: tick(), ptr: bytes): []u8).ptr]
+  assert n == 1 && p[0][1] == 8
+  let q = &[((ptr: bytes, len: tick()): []u8).ptr]
+  assert n == 2 && q[0][1] == 8
+}
+```
+
+A struct with an address and a number is no slice, whichever is written first. Its number has the size of its field:
+
+```ents
+type Named = (at: *[1]u8, kind: u8)
+type Sized = (at: *[1]u8, size: u64)
+type Open = (at: *[1]u8, open: bool)
+func named(x: u8) -> *(Named, u8) => &(Named(at: &[x], kind: 3), 9)
+func sized(x: u8) -> *(Sized, u8) => &(Sized(size: 3, at: &[x]), 9)
+func open(x: u8) -> *Open => &Open(at: &[x], open: true)
+func opened(x: u8) -> *Open => &Open(open: true, at: &[x])
+test "the number is the field's" {
+  let a = named(5)
+  assert a.0.at[0] == 5 && a.0.kind == 3 && a.1 == 9
+  let b = sized(5)
+  assert b.0.at[0] == 5 && b.0.size == 3 && b.1 == 9
+  assert open(5).at[0] == 5 && open(5).open && opened(6).at[0] == 6 && opened(6).open
+}
+```
+
 ## A def that a signature names
 
 A signature may name a def that is written after it. The data below the def names it as well.
@@ -11951,6 +12068,48 @@ data s = mut (mut "abc")
 mut goes before a literal (an array, a string or a tuple), not before (mut "abc")
 ```
 
+A `&` before one makes nothing else of it: `mut` before a literal is its cell already (1.5). Said once, of the cell where only `data` declares it, and of the `&` in a `data`:
+
+```ents
+def three = 3
+func g(a: *mut u32) {}
+func f() {
+  let a = &mut 3
+  let b: *u8 = &mut three
+  let c: []mut u8 = &mut [1, 2]
+  g(&(mut three))
+}
+```
+
+```errors
+`mut 3` would be a writable cell, which only `data` declares: declare `data name = mut 3` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut three` would be a writable cell, which only `data` declares: declare `data name: *mut u8 = mut three` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut [1, 2]` would be a writable cell, which only `data` declares: declare `data name: []mut u8 = mut [1, 2]` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut three` would be a writable cell, which only `data` declares: declare `data name: *mut u32 = mut three` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+```
+
+```ents
+data a = &mut 3
+data b: []mut u8 = &mut [1, 2]
+data c = (&mut 3, 1)
+```
+
+```errors
+`mut 3` is a writable cell of its own where a *mut i32 is wanted: drop the & and give the value that type
+`mut [1, 2]` is a writable cell of its own already: drop the &
+`mut 3` is a writable cell of its own where a *mut i32 is wanted: drop the & and give the value that type
+```
+
+A string too, and nothing else is wrong with the `data`:
+
+```ents known-bug=#991
+data text = &mut "ab"
+```
+
+```errors
+`mut "ab"` is a writable cell of its own already: drop the &
+```
+
 ## A struct or an array where its address is wanted
 
 A struct written out where a pointer to one is wanted is told how to lay it out: `&` for one that is read, a cell for one that is written.
@@ -12346,6 +12505,48 @@ test "each slice is there" {
 ```
 
 <!-- spec:end -->
+
+## Elements that are none of their place
+
+Elements that are numbers of another type are told once, where the literal is, or the one element of a repeat, and numbers of two types that they don't agree. Of any other elements each is told by itself, also in a branch that is read before it meets its place.
+
+```ents
+enum C { Red, Blue }
+func a(c: bool, x: u32) -> []u8 => if c { &[x, x] } else { &[1] }
+func b(c: bool, x: u32) -> []u8 => if c { &[x; 2] } else { &[1] }
+func d(c: bool) -> []u8 => if c { &[c, c] } else { &[1] }
+func e(c: bool, x: C) -> []C => if c { &[x, 1] } else { &[Red] }
+func f(c: bool, x: *u8) -> []u8 => if c { &[x, x] } else { &[1] }
+func g(c: bool, x: u32) -> *[1]bool => if c { &[x] } else { &[c] }
+func h(c: bool, x: u32, y: i16) -> []u8 => if c { &[x, y] } else { &[1] }
+```
+
+```errors
+cannot assign u32 to u8
+cannot assign u32 to u8
+cannot assign bool to u8
+cannot assign bool to u8
+cannot assign int(1) to C
+cannot assign *u8 to u8
+cannot assign *u8 to u8
+cannot assign u32 to bool
+elements have different types: i16 and u32 (write a cast, as in x as T)
+```
+
+The type of a `data` says what each element is, a row of any length or a cell of its own. So where it is refused the elements don't have to agree, and each is checked by itself:
+
+```ents
+data a: *[1.0][]u8 = [[1, 2], [3]]
+data b: Nope = (1, [1, true], [nope])
+data c: *[2]Nope = [mut [1], mut [2, 3]]
+```
+
+```errors
+array length must be an integer: it is float(1)
+unknown type 'Nope'
+unknown identifier 'nope'
+unknown type 'Nope'
+```
 
 ## An array among other parts that does not fit
 

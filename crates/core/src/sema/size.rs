@@ -143,23 +143,16 @@ impl<'a> Checker<'a> {
 
     /// Records the type an expression was inferred to have.
     pub(super) fn saw_type(&mut self, id: ExprId, ty: &Ty) {
-        if let (Ty::Is(ty), ast::ExprKind::Ident(name) | ast::ExprKind::Field { name, .. }) = (ty, &self.ast.expr(id).kind) {
-            self.name_typed(name, *ty);
-        }
         let (ty, registers, literal) = match ty {
             Ty::Is(ty) => (*ty, self.types().count(*ty), false),
             Ty::Lit(set) => (if set.is_int() { TyId::I32 } else { TyId::F64 }, 1, set.len() == 1),
         };
         // (a def's name is its value, written out where it is used)
         let def = match &self.ast.expr(id).kind {
-            ast::ExprKind::Ident(name) if self.lookup_nested(&name.text).is_none() => {
-                let named = match self.scoped(&name.text) {
-                    Some((super::check::Named::Own(super::check::Symbol::Def(id)), ..)) => Some(id),
-                    Some(_) => None,
-                    None => match self.visible_symbol(&name.text) {
-                        Some(super::check::Symbol::Def(id)) => Some(id),
-                        _ => None,
-                    },
+            ast::ExprKind::Ident(name) => {
+                let named = match self.symbol_named(name) {
+                    Some(super::check::Symbol::Def(id)) => Some(id),
+                    _ => None,
                 };
                 // (one that has a value: what is refused is written out nowhere)
                 let valued = named.filter(|&id| matches!(self.defs[id].state, super::check::DefState::Done(Some(_))));

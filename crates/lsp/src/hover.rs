@@ -40,8 +40,8 @@ fn name(document: &Document, token: Span) -> Option<(Span, String)> {
     // (an import may have its name in the quotes)
     let here = |at: Span| at.start <= token.start && token.end <= at.end || at == Span::new(token.start + 1, token.end - 1);
     let name = names.all.iter().find(|name| here(name.at))?;
-    let text = name.at.text(document.source());
-    let typed = |at: u32| names.type_at(at).map(|ty| document.compiled().program.types.show(ty));
+    let text = &document.named(name.at);
+    let typed = |at: u32| names.type_at(at).map(|ty| document.type_written(ty));
     let Thing::Declared(declared) = name.thing else {
         let member = typed(name.at.start).filter(|_| name.thing == Thing::Builtin)?;
         return Some((name.at, code(&format!("{text}: {member}"))));
@@ -61,7 +61,7 @@ fn name(document: &Document, token: Span) -> Option<(Span, String)> {
 pub fn line(document: &Document, text: &str, at: u32, declared: u32) -> Option<String> {
     let names = document.names();
     let ty = names.type_at(at).or_else(|| names.type_at(declared));
-    let ty = ty.map_or(String::new(), |ty| format!(": {}", document.compiled().program.types.show(ty)));
+    let ty = ty.map_or(String::new(), |ty| format!(": {}", document.type_written(ty)));
     // (`f().n`, of a result n)
     let member = document.before(at).is_some_and(|token| token.kind == Tok::P(P::Dot));
     let written = || document.written().get(&declared).cloned();
@@ -192,14 +192,24 @@ fn nested(document: &Document, at: u32, declared: u32) -> Option<String> {
     Some(format!("nested in `{}`{taken}{written}", shown(outer)))
 }
 
-/// The lines of comment right above a declaration. One that starts with a
-/// rule, `// ---`, heads a section of the file.
+/// What the comments right above a declaration say, each on lines of its
+/// own. One that starts with a rule, `// ---`, heads a section of the file.
 pub fn comment(document: &Document, declared: u32) -> Option<String> {
-    let above = &document.source()[..declared as usize];
-    let above = &above[..above.rfind('\n')?];
-    let line = |line: &'_ str| Some(line.trim().strip_prefix("//")?.trim().to_string());
-    let rule = |line: &String| ["---", "===", "***", "###", "~~~", "___", "+++", "///"].iter().any(|rule| line.starts_with(rule));
-    let mut lines: Vec<String> = above.split('\n').rev().map_while(line).take_while(|line| !rule(line)).collect();
+    let (source, comments) = (document.source(), &document.reading().comments);
+    let rule = |said: &str| ["---", "===", "***", "###", "~~~", "___", "+++", "///"].iter().any(|rule| said.starts_with(rule));
+    let blank = |from: usize, to: usize| source[from..to].bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r'));
+    let mut end = source[..declared as usize].rfind('\n')?;
+    let mut lines = Vec::new();
+    for comment in comments[..comments.partition_point(|comment| comment.end as usize <= end)].iter().rev() {
+        let line = source[..comment.start as usize].rfind('\n').map_or(0, |above| above + 1);
+        let text = comment.text(source);
+        let said = text.strip_prefix("//").unwrap_or_else(|| text.trim_start_matches("/*").trim_end_matches("*/")).trim();
+        if !blank(line, comment.start as usize) || !blank(comment.end as usize, end) || rule(said) {
+            break;
+        }
+        lines.extend(said.rsplit('\n').map(str::trim));
+        end = line.saturating_sub(1);
+    }
     lines.reverse();
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
@@ -233,7 +243,7 @@ fn value(document: &Document, token: Span) -> Option<(Span, String)> {
         found = Some((e, at));
     });
     let (e, at) = found?;
-    let ty = document.compiled().program.types.show(document.names().type_at(at)?);
+    let ty = document.type_written(document.names().type_at(at)?);
     let said = match e.kind {
         ExprKind::Str(_) | ExprKind::Unit | ExprKind::Tuple(_) | ExprKind::Array(_) | ExprKind::Repeat { .. } => ty,
         ExprKind::Codepoint(number) => format!("{}: {ty} = {number}", e.span.text(source)),

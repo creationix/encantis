@@ -44,7 +44,7 @@ use std::collections::{HashMap, HashSet};
 use num_traits::ToPrimitive;
 
 use crate::sema::consts::Const;
-use crate::sema::hir::{calls_among, Conversion, DataId, Datum, Func, Init, Lay, Mislaid, Taker, When};
+use crate::sema::hir::{calls_among, part_of, Conversion, DataId, Datum, Func, Init, Lay, Mislaid, Taker, When};
 use crate::sema::hir::{Blame, Block, Builtin, Bulk, Claim, Expr, ExprKind, LocalId, Place, Program, Stmt, Target, Test, Ty, Within};
 use crate::sema::types::{Field, Fields, TyId, TyKind, Types, ValType};
 use crate::sema::worked::Worked;
@@ -831,8 +831,7 @@ impl Claims<'_> {
             ExprKind::Tuple { parts, order, .. } => match self.types.kind(ty).clone() {
                 TyKind::Tuple(fields) if fields.len() == parts.len() => {
                     for (i, field) in fields.iter().enumerate() {
-                        let part = order.as_ref().map_or(i, |order| order[i] as usize);
-                        self.given(&mut parts[part], field.ty);
+                        self.given(&mut parts[part_of(order, i)], field.ty);
                     }
                 }
                 TyKind::Array { elem, .. } => parts.iter_mut().for_each(|part| self.given(part, elem)),
@@ -857,8 +856,7 @@ impl Claims<'_> {
                 let payload = self.types.variants(ty).and_then(|variants| variants[*index as usize].payload);
                 let fields = payload.and_then(|payload| self.types.fields(payload)).unwrap_or_default().to_vec();
                 for (i, field) in fields.iter().enumerate() {
-                    let part = order.as_ref().map_or(i, |order| order[i] as usize);
-                    self.given(&mut parts[part], field.ty);
+                    self.given(&mut parts[part_of(order, i)], field.ty);
                 }
             }
             ExprKind::Held { local, value, then } => {

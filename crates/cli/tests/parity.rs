@@ -111,6 +111,43 @@ export func f(i: u32#4) -> u32 {
 }
 "##;
 
+/// Imports that nothing calls, which an optimized build leaves out.
+const UNUSED: &str = r#"type Id = brand u32
+import "env" (
+  "log" func log(level: u32#4, at: Id)
+  "now" func now(at: u32#9) -> u32
+)
+export func plain(a: u32) -> u32 => a
+export func ranged(i: u32#7) -> u32 => i
+export func branded(id: Id) -> u32 => id as u32
+"#;
+
+/// A program of several files (reference 7.1), under `several`: its entry,
+/// and what is wrong with others there.
+const SEVERAL: &[(&str, &str)] = &[
+    (
+        "main.ents",
+        "import \"./lib/counter\" (\"bump\" \"count\" \"Step\")\nimport \"env\" (\"note\" func note(n: u32))\n\n\
+         export func go(by: Step) -> u32 {\n  note(bump(by))\n  return count\n}\n\n\
+         test \"counts\" {\n  assert bump(Step(by: 2)) == 2\n  assert count == 3\n}\n\n\
+         test \"traps\" {\n  bump(Step(by: 0))\n}\n",
+    ),
+    (
+        "lib/counter.ents",
+        "import \"../lib/least\" (\"least\")\n\nexport global count: u32 = 0\nexport type Step = (by: u32)\n\n\
+         export func bump(s: Step) -> u32 {\n  assert s.by >= least\n  count += s.by\n  return count\n}\n\n\
+         test \"its own\" { assert bump(Step(1)) == 1 }\n",
+    ),
+    ("lib/least.ents", "export def least = 1\n"),
+    ("wrong.ents", "import \"./lib/bad\" (\"f\")\n\nfunc g() -> bool => f()\n"),
+    ("lib/bad.ents", "export func f() -> u32 => 1.5\n"),
+    ("lost.ents", "import \"./lib/nowhere\" (\"f\")\n\nfunc g() -> bool => f()\n"),
+    ("round.ents", "import \"./back\" (\"b\")\nexport def a = 1\n"),
+    ("back.ents", "import \"./round\" (\"a\")\nexport def b = 2\n"),
+    ("lib/many.ents", "func many(comptime T: type, x: T) -> T => [x; 40000][1]\nfunc twice(comptime T: type, x: T) -> T => many(x)\nexport func pair(p: (u32, u32)) -> u32 => twice(p).0\n"),
+    ("asks.ents", "import \"./lib/many\" (\"pair\")\nfunc many(comptime T: type, x: T) -> T => [x; 30000][1]\nexport func go(p: (u32, u32)) -> u32 => pair(p) + many(p).1\n"),
+];
+
 /// The command lines both commands answer alike.
 const LINES: &[&[&str]] = &[
     &["check"],
@@ -196,6 +233,26 @@ const LINES: &[&[&str]] = &[
     &["fmt", "typed.ents", "missing.ents", "loose.ents"],
     &["fmt", "loose.ents", "a.ents", "typed.ents"],
     &["fmt", "--check", "loose.ents", "typed.ents", "tidy.ents"],
+    &["check", "several/main.ents"],
+    &["check", "several/main.ents", "--json"],
+    &["check", "several/wrong.ents"],
+    &["check", "several/lost.ents"],
+    &["check", "several/asks.ents"],
+    &["check", "several/asks.ents", "--json"],
+    &["check", "several/round.ents", "--json"],
+    &["wasm", "several/main.ents", "-o", "several.wasm", "--size"],
+    &["wasm", "several/wrong.ents"],
+    &["wasm", "several/lost.ents"],
+    &["lib", "several/main.ents", "--debug", "-o", "several-lib"],
+    &["lib", "several/lost.ents", "--debug"],
+    &["test", "several/main.ents"],
+    &["test", "several/main.ents", "--only", "traps", "--json"],
+    &["test", "several/main.ents", "--only", "counts"],
+    &["test", "several/main.ents", "--only", "its own"],
+    &["test", "several/lib/counter.ents"],
+    &["test", "several/lost.ents", "several/wrong.ents"],
+    &["run", "several/main.ents"],
+    &["run", "several/lost.ents"],
 ];
 
 /// With binaryen in this build: the optimized builds, and the library of
@@ -207,6 +264,7 @@ const OPTIMIZED: &[&[&str]] = &[
     &["wasm", "a.ents", "--strict-opt", "--size", "--json"],
     &["lib", "a.ents", "-o", "release"],
     &["lib", "a.ents", "-O", "--checks", "bounds", "-o", "oz"],
+    &["lib", "unused.ents", "-o", "unused"],
 ];
 #[cfg(not(feature = "binaryen"))]
 const OPTIMIZED: &[&[&str]] = &[];
@@ -214,10 +272,15 @@ const OPTIMIZED: &[&[&str]] = &[];
 fn files(dir: &Path) {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir.join("sub/deep")).unwrap();
+    std::fs::create_dir_all(dir.join("several/lib")).unwrap();
+    for (name, text) in SEVERAL {
+        std::fs::write(dir.join("several").join(name), text).unwrap();
+    }
     std::fs::write(dir.join("a.ents"), AREA).unwrap();
     std::fs::write(dir.join("trusted.ents"), TRUSTED).unwrap();
     std::fs::write(dir.join("told.ents"), TOLD).unwrap();
     std::fs::write(dir.join("taken.ents"), TAKEN).unwrap();
+    std::fs::write(dir.join("unused.ents"), UNUSED).unwrap();
     let word = "export memory\nexport func at(p: [*]u32, i: u32) -> u32 {\n  return p[i]\n}\nexport func cell(n: u32) -> *u8 => n as *u8\n";
     std::fs::write(dir.join("word.ents"), word).unwrap();
     std::fs::write(dir.join("err.ents"), "func f(a: i32) -> i64 => a + nope\n\nfunc g() -> i32 => 1.5\n").unwrap();

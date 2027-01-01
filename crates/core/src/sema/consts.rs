@@ -4,7 +4,7 @@
 //! masked or wrapped when it is evaluated.
 
 use num_bigint::BigInt;
-use num_traits::{Signed, ToPrimitive, Zero};
+use num_traits::{FromPrimitive, Signed, ToPrimitive, Zero};
 
 use super::hir::{Builtin, Conversion, Expr, ExprKind};
 use super::types::{TyId, TyKind, Types, ValType};
@@ -263,6 +263,11 @@ pub fn int_fits(types: &Types, value: &BigInt, ty: TyId) -> bool {
         Some((least, most)) => *value >= BigInt::from(least) && *value <= BigInt::from(most),
         None => false,
     }
+}
+
+/// Whether a float constant, truncated, is a value of an integer type.
+pub fn truncated_fits(types: &Types, value: &Float, ty: TyId) -> bool {
+    BigInt::from_f64(value.value.trunc()).is_some_and(|n| int_fits(types, &n, ty))
 }
 
 /// Whether a float constant is a value of a float type. A literal as it is

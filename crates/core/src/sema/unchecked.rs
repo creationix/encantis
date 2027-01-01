@@ -3,7 +3,7 @@
 //! `check --unchecked`). The checker notes each place as it comes to it.
 
 use super::check::Checker;
-use super::consts::{int_fits, LitSet};
+use super::consts::{int_fits, truncated_fits, Const, LitSet};
 use super::hir::{Expr, Ty};
 use super::types::{TyId, TyKind};
 use crate::span::Span;
@@ -49,8 +49,12 @@ impl Checker<'_> {
         let address = |ty: TyId| types.is_address(types.there(ty));
         let what = if types.bound(to).is_some() {
             // (a number that is known, or will be once the data is laid out,
-            // is held to the range when the program is compiled)
-            let known = value.known().is_some() || self.worked(value).is_some();
+            // is held to the range when the program is compiled; but a float
+            // past every integer of the register traps where it is cast)
+            let known = match value.known() {
+                Some((Const::Float(known), _)) => truncated_fits(types, &known, to),
+                known => known.is_some() || self.worked(value).is_some(),
+            };
             (!known && !self.surely_in(&value.ty, to)).then_some(Unchecked::Range)
         } else if !address(to) {
             None

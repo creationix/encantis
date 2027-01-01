@@ -8,6 +8,7 @@ pub mod crosses;
 pub mod data;
 pub mod diag;
 pub mod host;
+pub mod load;
 pub mod lower;
 pub mod order;
 pub mod sema;
@@ -16,6 +17,8 @@ pub mod syntax;
 pub mod wasm;
 
 use diag::{Diagnostic, Severity};
+use load::Sources;
+use syntax::ast::Ast;
 
 /// The stack a compile needs, in bytes. The compiler walks a program as
 /// deep as it nests, which the parser bounds (`syntax::parser::MAX_DEPTH`,
@@ -70,9 +73,10 @@ pub struct Options {
     /// What the TypeScript compiler writes, where this one writes less on
     /// purpose: a slice that lies in memory is loaded whole where only its
     /// address is used, and a view is computed whole where one part of it is
-    /// (issue 952); and the bytes of a slice from the host are compared with
-    /// 4 GiB too (issue 946). For telling these differences from any other,
-    /// never what is shipped
+    /// (issue 952); the bytes of a slice from the host are compared with
+    /// 4 GiB too (issue 946); and the length of one that goes out is
+    /// compared with 0 to be a condition. For telling these differences
+    /// from any other, never what is shipped
     pub as_released: bool,
     /// Where a name stands after a dot, for an editor that completes it
     /// (`Compiled::offered`)
@@ -81,29 +85,34 @@ pub struct Options {
 
 /// Compiles one module that imports no other source.
 pub fn compile(source: &str, options: Options) -> Compiled {
-    compile_testing(source, options, &[])
-}
-
-/// As `compile`, and an index or a range that the source tests at one of
-/// the places `tested` (of `Compiled::untested`) is tested where the
-/// program runs, though it is known to fit. For a comparison with a
-/// compiler that proves less: where its module is this one, the two differ
-/// in those tests and in nothing else.
-pub fn compile_testing(source: &str, options: Options, tested: &[u32]) -> Compiled {
-    match syntax::parse(source) {
-        Ok(ast) => build(&ast, source, options, tested),
+    match Sources::of(ENTRY, source) {
+        Ok(sources) => compile_sources(&sources, options),
         Err(e) => Compiled { diagnostics: vec![Diagnostic::error(e.span, e.message)], ..Compiled::default() },
     }
 }
 
-/// Compiles a source text that is parsed already.
-pub fn compile_tree(ast: &syntax::ast::Ast, source: &str, options: Options) -> Compiled {
-    build(ast, source, options, &[])
+/// The same of a text that is parsed already, or of what of it reads.
+pub fn compile_tree(ast: Ast, source: &str, options: Options) -> Compiled {
+    compile_sources(&Sources::of_tree(ENTRY, source, ast), options)
 }
 
-fn build(ast: &syntax::ast::Ast, source: &str, options: Options, tested: &[u32]) -> Compiled {
+/// The path of a source text that no path was given for.
+const ENTRY: &str = "main.ents";
+
+/// Compiles the files of a program (`load`). The places of what is said are
+/// in their one text: `Sources::file_at` and `Sources::line_col` say where.
+pub fn compile_sources(sources: &Sources, options: Options) -> Compiled {
+    compile_testing(sources, options, &[])
+}
+
+/// As `compile_sources`, and an index or a range that the program tests at
+/// one of the places `tested` (of `Compiled::untested`) is tested where the
+/// program runs, though it is known to fit. For a comparison with a
+/// compiler that proves less: where its module is this one, the two differ
+/// in those tests and in nothing else.
+pub fn compile_testing(sources: &Sources, options: Options, tested: &[u32]) -> Compiled {
     let tests = options.tests || options.test_proofs;
-    let mut checked = sema::check(ast, source, &sema::Options { tests, tested, asked: options.asked });
+    let mut checked = sema::check(sources, &sema::Options { tests, tested, asked: options.asked });
     let mut diagnostics = checked.diagnostics;
     let stop = diagnostics.iter().any(|d| d.severity != Severity::Warning);
     let module = if stop {

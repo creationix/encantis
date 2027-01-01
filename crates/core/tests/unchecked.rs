@@ -51,6 +51,11 @@ fn each_read_write_length_and_cast_that_nothing_checks() {
         ("func f(x: u32) -> u32#4 => x as u32#4", &[(range, "as")]),
         ("func f(x: f64) -> u32#4 => x to u32#4", &[(range, "to")]),
         ("func f(x: f32) -> u32#4 => x asbits u32#4", &[(range, "asbits")]),
+        ("func f(c: bool) -> u32#4 => (if c { 1.0 } else { 2.0 }) to u32#4", &[(range, "to")]),
+        ("func f(c: bool) -> u32#4 => (if c { 1 } else { 9 }) as u32#4", &[(range, "as")]),
+        // (a known one that traps, as no u32 holds it)
+        ("func f() -> u32#4 => (4294967296.0:f32) to u32#4", &[(range, "to")]),
+        ("func f() -> u32#4 => (-1.0:f64) to u32#4", &[(range, "to")]),
         ("func f(x: f32, p: *[4]u8) -> u8 => p[(x /* ) */ /* as */) asbits u32#4]", &[(range, "asbits")]),
         ("func f(x: u32) -> u32#4 => x /* as\n */ as u32#4", &[(range, "as")]),
         ("func f(b: bool) -> u32#1 => b as u32#1", &[(range, "as")]),
@@ -82,6 +87,7 @@ fn nothing_that_is_checked_or_known() {
         // A number that is one of the range whatever it is
         "func f(x: u32#3) -> u32#4 => x as u32#4",
         "func f() -> u32#4 => 3 as u32#4",
+        "func f() -> u32#4 => (3.9:f64) to u32#4",
         "data buf = mut [0:u8; 4]\nfunc f() -> u32#9 => (buf as u32) as u32#9",
         "func f(b: bool) -> u32#2 => b as u32#2",
         "func f(b: bool) -> u32#4 => (if b { 1 } else { 2 }) as u32#4",
@@ -91,6 +97,7 @@ fn nothing_that_is_checked_or_known() {
         // A brand alone is new
         "func f(x: u32) -> Tag => x as Tag",
         "func f(p: *u8) -> Text => p as Text",
+        "func f(text: Text) -> *u8 => text as *u8",
     ] {
         assert_eq!(listed(source), [], "{source}");
     }

@@ -9,7 +9,7 @@ use crate::sema::hir::{Global, Imported, Program};
 use crate::sema::types::{Brand, Field, TyId, TyKind, Types};
 
 /// A function or global that the host and the program share.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shared {
     /// The name the host knows it by
     pub name: String,
@@ -20,7 +20,7 @@ pub struct Shared {
 }
 
 /// The wasm values it has.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Held {
     /// Those a function takes and gives, each with the name of the brand it
     /// is a number of
@@ -95,7 +95,7 @@ fn brands(types: &Types, ty: TyId) -> Vec<Option<String>> {
     let of = types.unbranded(ty);
     let number = types.count(ty) == 1 && (types.is_number(of) || types.is_bool(of));
     let name = types.brand(ty).filter(|_| number).and_then(|brand| match types.written(brand) {
-        TyKind::Named { name, brand: Brand::Declared, .. } => Some(name.clone()),
+        TyKind::Named { name, brand: Brand::Declared(_), .. } => Some(name.clone()),
         _ => None,
     });
     vec![name; types.count(ty) as usize]

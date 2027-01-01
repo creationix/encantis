@@ -3,14 +3,14 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::check::{Checker, Copied};
+use super::check::{Checker, Copied, Symbol};
 use super::count::Count;
 use super::hir::Builtin;
-use super::imports::known_as;
+use super::imports::{known_as, warned_at};
 use super::names::{Names, Thing};
-use crate::diag::Severity;
+use crate::diag::{Diagnostic, Severity};
 use crate::span::Span;
-use crate::syntax::ast::{self, DeclKind, ImportKind, PatternKind};
+use crate::syntax::ast::{self, DeclKind, PatternKind};
 use crate::syntax::lexer::{lex, Tok, P};
 
 /// What is looked at while the module is checked, to be told once every use
@@ -78,9 +78,12 @@ impl<'a> Checker<'a> {
         let uses = |at: u32| uses.get(&at).into_iter().flatten().copied().filter(move |&place| place != at);
         let mut unused = Vec::new();
         let mut declared = |name: &ast::Name, at: u32| {
-            // (a name that is declared again is the first one's)
-            let own = self.by_name.get(&name.text).is_some_and(|&first| self.symbols[first].2 == name.span.start);
-            if own && uses(name.span.start).next().is_none() {
+            // (a name that is declared again is the first one's, and the
+            // types have none of this said)
+            let own = self.module_at(name.span.start).declared(&name.text).filter(|own| own.at == name.span.start);
+            let called =
+                own.is_some_and(|own| !matches!(own.symbol, Symbol::Type(_) | Symbol::TypeFunc(_) | Symbol::Variant(..) | Symbol::Other));
+            if called && uses(name.span.start).next().is_none() {
                 unused.push((at, name.text.clone()));
             }
         };
@@ -91,8 +94,10 @@ impl<'a> Checker<'a> {
                 DeclKind::Data(data) => declared(&data.name, decl.span.start),
                 DeclKind::Global { pattern: ast::Pattern { kind: PatternKind::Name(name), .. }, .. } => declared(name, name.span.start),
                 DeclKind::Import(import) => {
-                    let taken = |item: &&ast::ImportItem| matches!(item.kind, ImportKind::Func { .. } | ImportKind::Global { .. });
-                    import.items.iter().filter(taken).for_each(|item| declared(&known_as(item), item.at));
+                    for item in &import.items {
+                        let name = known_as(item);
+                        declared(&name, warned_at(item, self.module_at(item.at).symbol(&name.text)));
+                    }
                 }
                 _ => {}
             }
@@ -105,7 +110,7 @@ impl<'a> Checker<'a> {
         if !unused.is_empty() {
             let written = self.written_unseen(names);
             for (at, name) in unused {
-                if !written.contains(name.as_str()) {
+                if !written[self.sources.file_at(at)].contains(name.as_str()) {
                     self.warn(at, format!("'{}' is never used", name.trim_start_matches('%')));
                 }
             }
@@ -121,19 +126,26 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The names that are written where nothing was looked at: in the tests,
-    /// where a build leaves them out, and beside an error in what is refused.
-    /// (They are read off the tokens, so what they name is not known: a
-    /// variable of a name is a use of the name, too.)
-    fn written_unseen(&self, names: &Names) -> HashSet<&'a str> {
-        let source = self.source;
-        let refused = self.diagnostics.iter().any(|d| d.severity == Severity::Error);
-        let tests = self.ast.decls.iter().filter(|decl| !self.tests && matches!(decl.kind, DeclKind::Test(_)));
-        let unseen: Vec<Span> = if refused { vec![Span::new(0, source.len() as u32)] } else { tests.map(|decl| decl.span).collect() };
+    /// The names that are written where nothing was looked at, of each file:
+    /// in the tests, where a build leaves them out, and beside an error in
+    /// what is refused. (They are read off the tokens, so what they name is
+    /// not known: a variable of a name is a use of the name, too.)
+    fn written_unseen(&self, names: &Names) -> Vec<HashSet<&'a str>> {
         let known: HashSet<u32> = names.all.iter().map(|name| name.at.start).collect();
+        (0..self.sources.files.len()).map(|file| self.written_in(file, &known)).collect()
+    }
+
+    fn written_in(&self, file: usize, known: &HashSet<u32>) -> HashSet<&'a str> {
+        let whole = self.sources.files[file].span;
+        let refused = |d: &Diagnostic| d.severity == Severity::Error && self.sources.file_at(d.span.start) == file;
+        let left_out = |decl: &&ast::Decl| matches!(decl.kind, DeclKind::Test(_)) && !(self.tests && file == 0);
+        let unseen: Vec<Span> = match self.diagnostics.iter().any(refused) {
+            true => vec![whole],
+            false => self.sources.decls(file).iter().filter(left_out).map(|decl| decl.span).collect(),
+        };
         let mut written = HashSet::new();
         for part in unseen {
-            let text = part.text(source);
+            let text = part.text(self.source);
             let tokens = lex(text);
             for (i, token) in tokens.iter().enumerate().filter(|(_, token)| token.kind == Tok::Ident) {
                 // (the name of a field is none of these, but where it is

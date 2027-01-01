@@ -10,7 +10,7 @@
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 
-use super::check::{Checker, Named, Symbol};
+use super::check::{Checker, Symbol};
 use super::consts::Const;
 use super::count::Count;
 use super::expr::{ungrouped_span, Taken};
@@ -19,7 +19,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use super::hints::Cause;
-use super::hir::{Claim, DataId, Datum, Expr, ExprKind, Lay, LocalId, Ty, Within};
+use super::hir::{part_of, Claim, DataId, Datum, Expr, ExprKind, Lay, LocalId, Ty, Within};
 use super::optionals::NONE_OF_OPTIONALS;
 use super::sums::Side;
 use super::types::{Class, TyId, TyKind, Types};
@@ -369,6 +369,23 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The value of a `data` whose type is refused. That type would say
+    /// what each element is, a row of any length or a cell of its own, so
+    /// they don't have to agree: each says what is wrong in it.
+    fn elements_alone(&mut self, e: ExprId) {
+        let ast = self.ast;
+        match &ast.expr(self.ungrouped(e)).kind {
+            ast::ExprKind::Array(elements) => elements.iter().for_each(|&element| self.elements_alone(element)),
+            ast::ExprKind::Tuple(args) => args.iter().filter_map(|arg| arg.value).for_each(|value| self.elements_alone(value)),
+            ast::ExprKind::Repeat { value, count } => {
+                self.elements_alone(*value);
+                self.repeat_count(*count);
+            }
+            ast::ExprKind::Unary { op: UnOp::Ref | UnOp::Mut, operand } if self.literal_form(*operand) => self.elements_alone(*operand),
+            _ => drop(self.infer(e)),
+        }
+    }
+
     /// A literal by itself, laid out as a type: where its elements have a
     /// type, and one that is no element there, that is said of all of them.
     /// What is wrong with an element is said before a count that is not the
@@ -380,14 +397,11 @@ impl<'a> Checker<'a> {
             Ty::Lit(_) => return self.coerce(value, to, prefix),
         };
         if let (&TyKind::Array { elem: from, .. }, &TyKind::Array { elem, .. }) = (types.kind(from), types.kind(to)) {
-            // (an element that is itself the address of such a literal is
-            // laid out as the element is)
-            let mut parts = Vec::new();
-            self.element_sites(Some(&value), &mut parts);
-            let open = types.takes_pointer(from) && parts.into_iter().flatten().any(|part| self.gives_string(part));
-            if !open && !types.literal(from) && !self.is_compound(from) && !types.converts(from, elem) {
+            // (numbers alone: of any other elements each says so itself)
+            if types.is_number(from) && types.is_number(elem) && !types.literal(from) && !types.converts(from, elem) {
                 let (from, to) = (self.show(from), self.show(elem));
-                self.error(value.span.start, format!("{prefix}cannot assign {from} to {to}"));
+                let at = if let ExprKind::Repeat(element, ..) = &value.kind { element.span } else { value.span };
+                self.error(at.start, format!("{prefix}cannot assign {from} to {to}"));
                 return Expr::error(value.span);
             }
         }
@@ -432,6 +446,9 @@ impl<'a> Checker<'a> {
         if self.written_none(operand).is_some() {
             self.error(span.start, "none has no address: & takes a literal laid out in memory, a value in memory or an element");
             return Expr::error(span);
+        }
+        if let Some(literal) = self.cell_written(operand) {
+            return self.address_of_cell(operand, literal, span, want, prefix);
         }
         // `& &literal`: the address of a literal is an address already,
         // which is said before what the literal says of itself
@@ -616,7 +633,7 @@ impl<'a> Checker<'a> {
             root = self.ungrouped(*expr);
         }
         let variable = match &ast.expr(root).kind {
-            ast::ExprKind::Ident(name) if self.variable_type(&name.text).is_some() => Some(name.text.as_str()),
+            ast::ExprKind::Ident(name) if self.type_of_name(name).is_some() => Some(name.text.as_str()),
             _ => None,
         };
         match variable {
@@ -687,7 +704,7 @@ impl<'a> Checker<'a> {
         // for a program that is refused for one that does)
         for _ in 0..64 {
             let ast::ExprKind::Ident(name) = &self.ast.expr(e).kind else { break };
-            let Some(Symbol::Def(def)) = self.lookup_symbol(&name.text) else { break };
+            let Some(Symbol::Def(def)) = self.lookup_symbol(name) else { break };
             let Some(&value) = self.def_exprs.get(def) else { break };
             e = self.ungrouped(value);
         }
@@ -943,7 +960,7 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Annotation { ty, .. } => (self.resolve_type(*ty), ast.ty(*ty).span.text(self.source)),
             ast::ExprKind::Call { callee, .. } => match &ast.expr(*callee).kind {
                 ast::ExprKind::TypeName(name) | ast::ExprKind::Ident(name)
-                    if matches!(self.visible_symbol(&name.text), Some(super::check::Symbol::Type(_))) =>
+                    if matches!(self.visible_symbol(name), Some(super::check::Symbol::Type(_))) =>
                 {
                     (self.named_type(name), name.text.as_str())
                 }
@@ -1627,6 +1644,36 @@ impl<'a> Checker<'a> {
         Some(self.cell_declared(own, text, want))
     }
 
+    /// The literal of `mut literal`. None for anything else.
+    fn cell_written(&self, e: ExprId) -> Option<ExprId> {
+        let ast::ExprKind::Unary { op: UnOp::Mut, operand } = self.ast.expr(self.ungrouped(e)).kind else { return None };
+        self.literal_form(operand).then_some(operand)
+    }
+
+    /// `&mut literal`, which is no way to write anything: `mut` before a
+    /// literal is its writable cell already (reference 1.5). Outside a
+    /// `data` that is what is wrong with it.
+    fn address_of_cell(&mut self, cell: ExprId, literal: ExprId, span: Span, want: Option<TyId>, prefix: &str) -> Expr {
+        if self.cell_outside(cell, None).is_some() {
+            return Expr::error(span);
+        }
+        let value = self.infer(literal);
+        if value.is_error() {
+            return Expr::error(span);
+        }
+        let listed = matches!(self.ast.expr(self.addressed(literal)).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. });
+        let held = want.unwrap_or_else(|| self.defaulted(value, Taken::Nothing).ty());
+        let how = if listed || self.types().takes_pointer(held) {
+            " already: drop the &".to_string()
+        } else {
+            let to = self.program.types.pointer(true, held);
+            format!(" where a {} is wanted: drop the & and give the value that type", self.show(to))
+        };
+        let text = self.ast.expr(self.ungrouped(cell)).span.text(self.source);
+        self.error(span.start, format!("{prefix}`{text}` is a writable cell of its own{how}"));
+        Expr::error(span)
+    }
+
     /// The declaration of a cell whose literal has the type `own` by
     /// itself: it writes the type that is wanted where that is another.
     fn cell_declared(&self, own: Option<TyId>, text: &str, want: Option<TyId>) -> String {
@@ -1644,7 +1691,11 @@ impl<'a> Checker<'a> {
     /// None for anything else.
     pub fn cell_outside(&mut self, e: ExprId, want: Option<(TyId, &str)>) -> Option<Expr> {
         let ast = self.ast;
-        let inner = self.ungrouped(e);
+        let inner = match ast.expr(self.ungrouped(e)).kind {
+            // (with a `&` before it, it is that cell)
+            ast::ExprKind::Unary { op: UnOp::Ref, operand } if self.cell_written(operand).is_some() => self.ungrouped(operand),
+            _ => self.ungrouped(e),
+        };
         let ast::ExprKind::Unary { op: UnOp::Mut, operand } = ast.expr(inner).kind else { return None };
         if self.in_data {
             return None;
@@ -2035,7 +2086,7 @@ impl<'a> Checker<'a> {
             align: 1,
             own: true,
             first: false,
-            late: self.cx.test.is_some(),
+            late: self.cx.test.is_some() || self.names().late,
             at: None,
             name: None,
             span: literal.span,
@@ -2101,20 +2152,6 @@ impl<'a> Checker<'a> {
         matches!(value.ty, Ty::Is(ty) if self.types().is_unlaid(ty))
     }
 
-    /// Whether a value is, or may be, a string, or holds one.
-    fn gives_string(&self, value: &Expr) -> bool {
-        match &value.kind {
-            ExprKind::Data(id) => self.strings.contains_key(id),
-            ExprKind::If { branches, otherwise, .. } => {
-                let mut blocks = branches.iter().map(|(_, block)| block).chain(otherwise);
-                blocks.any(|block| block.value.as_deref().is_some_and(|value| self.gives_string(value)))
-            }
-            ExprKind::Tuple { parts, .. } => parts.iter().any(|part| self.gives_string(part)),
-            ExprKind::Repeat(value, ..) | ExprKind::Part { of: value, .. } | ExprKind::Convert(_, value) => self.gives_string(value),
-            _ => false,
-        }
-    }
-
     /// The literals a value is the address of, as each is read with no type
     /// given: one written after `&`, the one of each branch of an `if`, or
     /// of each element that an index into a literal may pick. None where it
@@ -2158,10 +2195,7 @@ impl<'a> Checker<'a> {
                         ExprKind::Tuple { parts, literal: Some(_), .. } if self.types().is_array(whole.ty()) => {
                             parts.iter().all(|part| self.makers(part, out))
                         }
-                        ExprKind::Tuple { parts, literal: Some(_), order, .. } => {
-                            let index = order.as_ref().map_or(*index, |order| order[*index as usize]);
-                            self.makers(&parts[index as usize], out)
-                        }
+                        ExprKind::Tuple { parts, literal: Some(_), order, .. } => self.makers(&parts[part_of(order, *index as usize)], out),
                         ExprKind::Repeat(element, ..) => self.makers(element, out),
                         _ => false,
                     })
@@ -2539,7 +2573,7 @@ impl<'a> Checker<'a> {
             align: self.types().align(ty) as u8,
             own,
             first: false,
-            late: self.cx.test.is_some(),
+            late: self.cx.test.is_some() || self.names().late,
             at: None,
             name: None,
             span: written,
@@ -2891,28 +2925,29 @@ impl<'a> Checker<'a> {
                 stores.push((None, value));
                 Some(Lay::Address(data, 0))
             }
-            ExprKind::Tuple { ref parts, .. } if value.is_inner_cell() => {
-                let (ExprKind::Cell { data, .. }, Some(Const::Int(len))) = (&parts[0].kind, parts[1].constant()) else { return None };
+            ExprKind::Tuple { .. } if value.is_inner_cell(self.types()) => {
+                let [address, len] = value.pair(self.types())?;
+                let (ExprKind::Cell { data, .. }, Some(Const::Int(len))) = (&address.kind, len.constant()) else { return None };
                 let lay = Lay::Seq(vec![Lay::Address(*data, 0), Lay::Bytes(self.const_bytes(&Const::Int(len.clone()), TyId::U32))]);
                 stores.push((None, value));
                 Some(lay)
             }
             ExprKind::Tuple { parts, order, .. } => {
                 // (a slice is one part: both of its registers are stored
-                // where one is computed)
+                // where one is computed. Of a slice written as the two the
+                // other is also its bytes, as a part of a struct is)
                 if matches!(self.types().held(ty), TyKind::Slice { .. }) {
                     let (mut out, mut computed) = (Vec::new(), Vec::new());
-                    for part in &parts {
-                        out.push(self.lay_of(part.clone(), at, false, &mut computed)?);
+                    for field in 0..parts.len() {
+                        out.push(self.lay_of(parts[part_of(&order, field)].clone(), at, false, &mut computed)?);
                     }
                     if computed.is_empty() {
                         return Some(Lay::Seq(out));
                     }
-                    stores.push((
-                        Some(at),
-                        Expr { kind: ExprKind::Tuple { parts, order, literal: None, constants: false }, ty: is(ty), span: value_span },
-                    ));
-                    return Some(Lay::Zeros(size));
+                    let written = parts.windows(2).any(|two| two[0].span != two[1].span);
+                    let kind = ExprKind::Tuple { parts, order, literal: None, constants: false };
+                    stores.push((Some(at), Expr { kind, ty: is(ty), span: value_span }));
+                    return Some(if written { Lay::Seq(out) } else { Lay::Zeros(size) });
                 }
                 // Each part where its field lies. The stores run in the
                 // order the parts are written.
@@ -3074,8 +3109,10 @@ impl<'a> Checker<'a> {
             // (the address of a slice that is known: of data that is one, or
             // of a range of data)
             ExprKind::Part { of, index: 0 } => match &of.kind {
-                ExprKind::Tuple { parts, order: None, .. } if parts.len() == 2 && of.is_slice_pair(self.types()) => {
-                    self.static_address(&parts[0])
+                // (where nothing has to run for the length)
+                ExprKind::Tuple { .. } => {
+                    let [address, len] = of.pair(types)?;
+                    self.settled(len).then(|| self.static_address(address))?
                 }
                 ExprKind::Range { .. } | ExprKind::View { .. } => self.static_slice(of).map(|(at, _)| at),
                 _ => None,
@@ -3120,10 +3157,9 @@ impl<'a> Checker<'a> {
                 let ((id, more), start, end, whole) = self.static_range(value)?;
                 (start <= end && end <= whole).then(|| ((id, more.wrapping_add(start.wrapping_mul(*size))), end - start))
             }
-            ExprKind::Tuple { parts, order: None, .. }
-                if parts.len() == 2 && matches!(value.ty, Ty::Is(ty) if matches!(self.types().held(ty), TyKind::Slice { .. })) =>
-            {
-                Some((self.static_address(&parts[0])?, self.static_number(&parts[1])?))
+            ExprKind::Tuple { .. } => {
+                let [address, len] = value.pair(self.types())?;
+                Some((self.static_address(address)?, self.static_number(len)?))
             }
             _ => None,
         }
@@ -3180,7 +3216,7 @@ impl<'a> Checker<'a> {
         let slice = matches!(self.types().held(ty), TyKind::Slice { .. });
         // A literal laid out in a cell of its own that stores parts of its
         // own is computed too: its address is stored
-        if value.is_inner_cell() {
+        if value.is_inner_cell(self.types()) {
             let whole = value.clone();
             let lay = self.lay_of(value, at, false, &mut Vec::new())?;
             stores.push((Some(at), whole));
@@ -3211,7 +3247,7 @@ impl<'a> Checker<'a> {
             Expr { kind: ExprKind::Move { base, index, size: 1, back: false, picked: true, within: None }, ty, span }
         };
         let value = Expr { kind, ty: ty.clone(), span };
-        if value.is_inner_cell() {
+        if value.is_inner_cell(self.types()) {
             return value;
         }
         if let Some(address) = self.static_address(&value) {
@@ -3276,7 +3312,7 @@ impl<'a> Checker<'a> {
             align: 1,
             own: false,
             first: false,
-            late: self.cx.test.is_some(),
+            late: self.cx.test.is_some() || self.names().late,
             at: None,
             name: None,
             span,
@@ -3299,7 +3335,7 @@ impl<'a> Checker<'a> {
             align: 1,
             own: true,
             first: false,
-            late: self.cx.test.is_some(),
+            late: self.cx.test.is_some() || self.names().late,
             at: None,
             name: None,
             span,
@@ -3352,12 +3388,7 @@ impl<'a> Checker<'a> {
     pub fn string_given(&mut self, mut value: Expr, want: TyId, prefix: &str) -> Result<Expr, Expr> {
         let around = self.string_prefix.clone();
         let prefix = if prefix.is_empty() { around.as_str() } else { prefix };
-        let ExprKind::Data(id) = value.kind else { return Err(value) };
-        // (a string written here: data that has a name is the type it has)
-        if self.program.data[id.0 as usize].name.is_some() {
-            return Err(value);
-        }
-        let Some(bytes) = self.strings.get(&id).cloned() else { return Err(value) };
+        let Some((id, bytes)) = self.string_itself(&value) else { return Err(value) };
         let span = value.span;
         // (the empty string has nothing to write: the empty slice is `[]`)
         if bytes.is_empty() && matches!(self.types().held(want), TyKind::Slice { mutable: true, .. }) {
@@ -3481,12 +3512,8 @@ impl<'a> Checker<'a> {
     /// laid out with the zero after it, before the other data, as every
     /// array that a zero ends is (reference 9.0).
     pub fn terminated_string(&mut self, value: &Expr, want: TyId, prefix: &str) -> Option<Expr> {
-        let ExprKind::Data(id) = value.kind else { return None };
-        if self.program.data[id.0 as usize].name.is_some() {
-            return None;
-        }
+        let (_, bytes) = self.string_itself(value)?;
         let TyKind::Terminated { elem } = *self.types().held(want) else { return None };
-        let bytes = self.strings.get(&id)?.clone();
         if let Some(refused) = self.string_apart(want, value.span, prefix) {
             return Some(refused);
         }
@@ -3514,7 +3541,7 @@ impl<'a> Checker<'a> {
             align: self.types().align(elem) as u8,
             own: false,
             first: true,
-            late: self.cx.test.is_some(),
+            late: self.cx.test.is_some() || self.names().late,
             at: None,
             name: None,
             span: value.span,
@@ -3576,7 +3603,7 @@ impl<'a> Checker<'a> {
                 match (declared, self.types().present(given)) {
                     (Some(declared), _) => {
                         if !self.types().converts(given, declared) {
-                            let (from, to) = (self.show(given), self.show(declared));
+                            let (from, to) = self.told_apart(given, declared, self.show(given), self.show(declared));
                             self.error(at, format!("cannot assign {from} to {to}"));
                         }
                     }
@@ -3605,7 +3632,7 @@ impl<'a> Checker<'a> {
         let written_string = matches!(ast.expr(literal).kind, ast::ExprKind::Str(_));
         if declared == Some(TyId::ERROR) {
             let was = std::mem::replace(&mut self.in_data, true);
-            self.infer(written);
+            self.elements_alone(written);
             self.in_data = was;
             self.datas[id] = DataState::Refused;
             return;
@@ -3645,7 +3672,8 @@ impl<'a> Checker<'a> {
             _ if !listed && !written_string && !form && !fills => {
                 let value = self.infer(written);
                 let value = self.defaulted(value, Taken::Any);
-                if self.diagnostics.len() == said {
+                // (a def that is refused has said why)
+                if self.diagnostics.len() == said && value.ty() != TyId::ERROR {
                     self.error(span.start, "data value must be a literal (array, string, tuple, or scalar)");
                 }
                 // (`mut` before a call that makes no struct)
@@ -3817,7 +3845,7 @@ impl<'a> Checker<'a> {
             align,
             own: mutable,
             first: terminated,
-            late: self.cx.test.is_some(),
+            late: self.cx.test.is_some() || self.names().late,
             at: None,
             name: Some(d.name.text.clone()),
             // (where its literal is written: what is too large is said there)
@@ -3909,7 +3937,7 @@ impl<'a> Checker<'a> {
             align: 1,
             own: true,
             first: false,
-            late: self.cx.test.is_some(),
+            late: self.cx.test.is_some() || self.names().late,
             at: None,
             name: Some(d.name.text.clone()),
             span: Span::new(at, at),
@@ -3975,7 +4003,7 @@ impl<'a> Checker<'a> {
     /// (reference 2.9).
     fn makes_a_struct(&self, callee: ExprId) -> bool {
         match &self.ast.expr(callee).kind {
-            ast::ExprKind::TypeName(name) => !matches!(self.visible_symbol(&name.text), Some(Symbol::Variant(..))),
+            ast::ExprKind::TypeName(name) => !matches!(self.visible_symbol(name), Some(Symbol::Variant(..))),
             _ => self.constructs(callee),
         }
     }
@@ -4062,16 +4090,19 @@ impl<'a> Checker<'a> {
             let before = self.placed.range(..start).next_back().filter(|(_, (to, ..))| *to > start);
             let other = match size {
                 0 => None,
-                _ => before.into_iter().chain(self.placed.range(start..end)).min_by_key(|(_, (_, turn, _))| *turn),
+                _ => before.into_iter().chain(self.placed.range(start..end)).min_by_key(|(_, (_, turn, ..))| *turn),
             };
-            if let Some((at, (to, _, other))) = other {
-                self.late_errors.push((offset, format!("cannot place {name} at {address}: it overlaps {other}, at {at} to {to}")));
+            if let Some((at, (to, _, other, written))) = other {
+                let file = self.program.in_file(*written, offset);
+                let said = format!("cannot place {name} at {address}: it overlaps {other}, at {at} to {to}{file}");
+                let errors = if file.is_empty() { &mut self.late_errors } else { &mut self.shared_errors };
+                errors.push((offset, said));
             } else {
                 if size > 0 {
                     let turn = self.placed.len() as u32;
-                    self.placed.insert(start, (end, turn, name.to_string()));
+                    self.placed.insert(start, (end, turn, name.to_string(), offset));
                 }
-                self.program.data[data.0 as usize].at = Some(start as u32);
+                self.program.data[data.0 as usize].at = Some((start as u32, offset));
             }
         }
     }
@@ -4300,14 +4331,10 @@ impl<'a> Checker<'a> {
 
     /// The length of data that is a slice, which is known where the
     /// program is compiled: the value is the data's address with it.
-    fn data_len(value: &Expr) -> Option<u32> {
-        match &value.kind {
-            ExprKind::Tuple { parts, literal: None, .. } if parts.len() == 2 && matches!(parts[0].kind, ExprKind::Data(_)) => {
-                match parts[1].number()? {
-                    Const::Int(n) => n.to_u32(),
-                    _ => None,
-                }
-            }
+    fn data_len(types: &Types, value: &Expr) -> Option<u32> {
+        let [_, len] = value.pair(types).filter(|[address, _]| matches!(address.kind, ExprKind::Data(_)))?;
+        match len.number()? {
+            Const::Int(n) => n.to_u32(),
             _ => None,
         }
     }
@@ -4515,9 +4542,10 @@ impl<'a> Checker<'a> {
                 // with its length says so
                 if len.as_ref().is_some_and(|len| self.index_proven(&index, len)) && self.without_test(asked, index.span.start) {
                     let size = self.types().laid(of) as u32;
-                    let (address, within) = match (Self::data_len(&value), value.kind) {
-                        (Some(len), ExprKind::Tuple { mut parts, .. }) => (parts.swap_remove(0), Within::Length(len)),
-                        (_, kind) => (self.part(Expr { kind, ty: value.ty, span: value.span }, 0, span), Within::Slice),
+                    let known = Self::data_len(self.types(), &value).and_then(|len| Some((value.pair(self.types())?[0].clone(), len)));
+                    let (address, within) = match known {
+                        Some((address, len)) => (address, Within::Length(len)),
+                        None => (self.part(value, 0, span), Within::Slice),
                     };
                     let address = within_length(self.moved(address, index, size, None, of, span), within);
                     return Ok(Indexed::Element(self.place_at(address, of, span)));
@@ -4877,10 +4905,18 @@ impl<'a> Checker<'a> {
     /// The bytes of a string literal, where the value is one written here,
     /// by its address or as a slice.
     pub(super) fn written_string(&self, value: &Expr) -> Option<Vec<u8>> {
-        match &self.slice_of_literal(value).unwrap_or(value).kind {
-            ExprKind::Data(id) if self.program.data[id.0 as usize].name.is_none() => self.strings.get(id).cloned(),
-            _ => None,
+        self.string_itself(self.slice_of_literal(value).unwrap_or(value)).map(|(_, bytes)| bytes)
+    }
+
+    /// The string that a value is, and its bytes. Data that has a name has a
+    /// type, and so has a string that one is written on, by a cast or by a
+    /// view (`"abcd".u32`): neither takes one from its place.
+    fn string_itself(&self, value: &Expr) -> Option<(DataId, Vec<u8>)> {
+        let ExprKind::Data(id) = value.kind else { return None };
+        if self.type_written(value) || self.program.data[id.0 as usize].name.is_some() {
+            return None;
         }
+        Some((id, self.strings.get(&id)?.clone()))
     }
 
     /// The elements an address is of: their type, and how many where the
@@ -5526,26 +5562,12 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The type of a variable of a name, asked with nothing said.
-    fn variable_type(&self, name: &str) -> Option<TyId> {
-        if let Some((named, level, _)) = self.scoped(name) {
-            let Named::Local { local, .. } = named else { return None };
-            let locals = if level == 0 { &self.locals } else { &self.outer[self.outer.len() - level].locals };
-            return locals.get(local.0 as usize).map(|l| l.ty);
-        }
-        match self.visible_symbol(name) {
-            Some(Symbol::Global(id)) => Some(self.globals[id.0 as usize].ty),
-            _ => None,
-        }
-    }
-
     /// Whether a name is a variable that holds an address.
     fn name_is_pointer(&mut self, name: &ast::Name) -> bool {
-        let declared = self.scoped(&name.text).is_some_and(|(named, ..)| !matches!(named, super::check::Named::Own(_)));
-        if !declared && matches!(self.visible_symbol(&name.text), Some(Symbol::Data(_))) {
+        if matches!(self.symbol_named(name), Some(Symbol::Data(_))) {
             return true;
         }
-        self.variable_type(&name.text).is_some_and(|ty| self.types().takes_pointer(ty))
+        self.type_of_name(name).is_some_and(|ty| self.types().takes_pointer(ty))
     }
 
     /// Whether a part of a variable, `a.b.c`, is an address held there.
@@ -5558,7 +5580,7 @@ impl<'a> Checker<'a> {
         let ast = self.ast;
         match &ast.expr(e).kind {
             ast::ExprKind::Paren(inner) => self.part_type(*inner),
-            ast::ExprKind::Ident(name) => self.variable_type(&name.text),
+            ast::ExprKind::Ident(name) => self.type_of_name(name),
             ast::ExprKind::Pun { expr, prim } => {
                 let (of, to) = (self.part_type(*expr)?, Types::primitive(&prim.text)?);
                 self.view_type(of, to)
