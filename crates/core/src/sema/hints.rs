@@ -646,11 +646,11 @@ impl<'a> Checker<'a> {
     pub(super) fn compared_side(&mut self, value: &Expr) -> Option<Compares> {
         match self.stand_in(value) {
             Some(stand) => {
-                let typed = match value.ty {
-                    Ty::Is(ty) => self.most_of_type(ty),
-                    Ty::Lit(_) => None,
+                let (typed, signed) = match value.ty {
+                    Ty::Is(ty) => (self.most_of_type(ty), self.width(ty).is_none()),
+                    Ty::Lit(_) => (None, true),
                 };
-                Some(Compares::Place(stand, typed))
+                Some(Compares::Place { stand, typed, signed })
             }
             None => self.side(value).map(Compares::Value),
         }
@@ -660,13 +660,18 @@ impl<'a> Checker<'a> {
     /// `strict`, and one of them is a place that it does not narrow. Of
     /// that place nothing is known but what its type promises: what was
     /// said of it before may be so no more, as a call may have set it. So a
-    /// value below one is below what the type lets it be, and what is said
-    /// of the place is for an error to say.
+    /// value below one is below what the type lets it be, one above it is
+    /// above the least that is, and what is said of the place is for an
+    /// error to say.
     pub(super) fn learn_place(&mut self, flow: &mut Flow, low: &Compares, high: &Compares, strict: bool, shown: (Shown, Shown)) {
         let less = u64::from(strict);
+        // (what is above a number that is not below 0 is above 0)
+        if let (Compares::Place { signed: false, .. }, Compares::Value(Side { id: Some(high), .. })) = (low, high) {
+            flow.facts.at_least(*high, Count::from(less));
+        }
         let most = match high {
             Compares::Value(high) => self.most(high),
-            Compares::Place(_, typed) => typed.clone(),
+            Compares::Place { typed, .. } => typed.clone(),
         };
         let Some(most) = most else { return };
         match low {
@@ -675,7 +680,7 @@ impl<'a> Checker<'a> {
                     flow.facts.at_most(id, most.less(less));
                 }
             }
-            Compares::Place(stand, _) => {
+            Compares::Place { stand, .. } => {
                 flow.facts.compared_at_most(*stand, most.less(less));
                 // (nothing is below 0)
                 if Count::from(less).at_most(most).may() {

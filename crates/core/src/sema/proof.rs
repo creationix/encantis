@@ -264,14 +264,18 @@ impl<'a> Checker<'a> {
         }
         if let ExprKind::At { .. } = value.kind {
             // (what is in memory is not narrowed)
-            if let Some(most) = self.most_written(ty) {
+            if self.most_of_type(ty).is_some() {
                 if let Some((held, 0)) = self.sum(&value).and_then(|sum| sum.one_value()) {
-                    self.holds_at_most(held, most);
+                    self.holds_width(held, ty);
+                    if let Some(most) = self.most_written(ty) {
+                        self.holds_at_most(held, most);
+                    }
                 }
             }
             return value;
         }
         let Some(held) = self.value_read(&value) else { return value };
+        self.holds_width(held, ty);
         let declared = self.declared(&value).and_then(|ty| self.most_written(ty));
         if let Some(most) = Count::least_of(declared.into_iter().chain(self.most_at_start(held))) {
             self.holds_at_most(held, most);
@@ -282,6 +286,18 @@ impl<'a> Checker<'a> {
             value.ty = Ty::Is(self.at_most_in(ty, most));
         }
         value
+    }
+
+    /// A value was read as one of a type, and is no more than the type
+    /// holds: what a narrow type says is no range of the value, and proves
+    /// the more that is computed of it in a wider one.
+    fn holds_width(&mut self, held: Value, ty: TyId) {
+        if self.types().bound(ty).is_some() {
+            return;
+        }
+        if let (Some(most), Some(state)) = (self.most_of_type(ty), &mut self.state) {
+            state.facts.read_as_wide(held, most);
+        }
     }
 
     /// In the check of a generic's declaration: the most that a value may be
@@ -366,7 +382,8 @@ impl<'a> Checker<'a> {
     /// below `x` where `x` is at least `K`, and so below all that `x` is
     /// at most; `x + K` is above `x` where it cannot wrap, and so above
     /// all that is at most `x`. Nothing else is: a fact is used as it was
-    /// compared, and two facts meet only in a number.
+    /// compared, and two facts meet only in a number. Of `x - K` and
+    /// `y + M` both are so, and `x` at most `y` does for the two.
     ///
     /// And a variable that was given a number holds that number
     /// (`Sums::given`): a side is asked again with the number in the
@@ -447,20 +464,25 @@ impl<'a> Checker<'a> {
         if self.at_most_as_is(a, b, strict) {
             return true;
         }
-        if let (None, Some((values, Err(less)))) = (&a.number, a.sum.moved()) {
-            let values = self.side_of(values);
-            if Count::from(less).at_most(self.least_said(values.id)).may() && self.at_most_as_is(&values, b, false) {
-                return true;
-            }
-        }
-        if let (None, Some((values, Ok(more)))) = (&b.number, b.sum.moved()) {
-            let values = self.side_of(values);
-            let fits = self.most_known(values.id, None).is_some_and(|most| most.plus(more).at_most(u32::MAX).may());
-            if fits && self.at_most_as_is(a, &values, false) {
-                return true;
-            }
-        }
-        false
+        let values = |side: &Side| {
+            let (values, by) = side.number.is_none().then(|| side.sum.moved())??;
+            let mut values = self.side_of(values);
+            values.typed = values.id.and_then(|id| self.width_read(id));
+            Some((values, by))
+        };
+        // (`x` for `x - K`, and `x` for `x + K`)
+        let above = values(a).filter(|(x, by)| by.is_err_and(|less| Count::from(less).at_most(self.least_said(x.id)).may()));
+        let below = values(b)
+            .filter(|(x, by)| by.is_ok_and(|more| self.most_proven(x).is_some_and(|most| most.plus(more).at_most(u32::MAX).may())));
+        above.as_ref().is_some_and(|(above, _)| self.at_most_as_is(above, b, false))
+            || below.as_ref().is_some_and(|(below, _)| self.at_most_as_is(a, below, false))
+            || above.zip(below).is_some_and(|((above, _), (below, _))| self.at_most_as_is(&above, &below, false))
+    }
+
+    /// The most a value is by the unsigned type it was read as.
+    fn width_read(&self, value: Value) -> Option<Count> {
+        let known = self.state.as_ref()?.facts.wide(value);
+        known.or_else(|| self.known_at_start(value, Facts::wide))
     }
 
     /// A comparison said that `low` is at most `high`, or less where
@@ -1098,10 +1120,7 @@ impl<'a> Checker<'a> {
                 return self.most_by_width(of);
             }
         }
-        let given = self.value_read(e).and_then(|value| {
-            let known = self.state.as_ref()?.facts.wide(value);
-            known.or_else(|| self.known_at_start(value, Facts::wide))
-        });
+        let given = self.value_read(e).and_then(|value| self.width_read(value));
         Count::least_of(given.into_iter().chain(self.most_of_type(ty)))
     }
 

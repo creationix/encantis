@@ -1399,6 +1399,32 @@ func t(i: u32#4, j: u32#4) -> u8 { return buf[i * 3 + j] + buf[i + j * 2] }
 index type u32#13 may exceed *mut [12]u8 bounds (max index 12 >= 12) — narrow the index range to fit, or use '??'
 ```
 
+A difference is at most what it was taken from, and a sum that cannot wrap at least what was added to, so of one comparison both follow at once. What a number was read as counts for that: a `u8` is no more than 255 in a `u32` too.
+
+```ents
+data t: *[255]u8 = [7; 255]
+func last(n: u8) -> u8 { return 0 when n == 0  return t[n as u32 - 1] }
+func half(p: *[65535]u8, n: u16) -> u8 { return 0 when n == 0  return p[n as u32 - 1] }
+func around(s: []u8, at: u32) -> []u8 { assert at >= 1 && at <= 1000 && at + 4 <= s.len  return s[at - 1..at + 4] }
+func between(s: []u8, a: u32, b: u32) -> []u8 { assert a > 0 && a <= b && b < 99 && b + 1 <= s.len  return s[a - 1..b + 1] }
+test "both ends" {
+  assert last(255) == 7 && last(1) == 7 && last(0) == 0
+  assert around(t[..], 1).len == 5 && between(t[..], 2, 3).len == 3
+}
+```
+
+```ents
+func all(p: *[255]u8, n: u8) -> u8 => p[n as u32 - 1]
+func short(p: *[254]u8, n: u8) -> u8 { assert n > 0  return p[n as u32 - 1] }
+func open(s: []u8, a: u32) -> []u8 { assert a < 99 && a + 1 <= s.len  return s[a - 1..a + 1] }
+```
+
+```errors
+runtime index on *[255]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[254]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+cannot assign ?[]u8 to []u8: it may be none — resolve it with 'if let' or '??' first
+```
+
 ## What ends what is known
 
 An assignment gives a variable a new value, of which nothing is known. A place in memory is known up to the next store or call, and a global is never known: a `let` copies either to a variable that is.
@@ -5431,6 +5457,28 @@ func b(t: u32, s: u32) -> u32 {
   return t
 }
 test "a write before a trap, in a deferred call of a loop" { assert a(1, 12) == 5 && b(1, 12) == 5 }
+```
+
+A number above one of an unsigned type is not 0, whatever the smaller one is read from.
+
+```ents
+data xs = mut [5:u32; 10]
+type R = (n: u32)
+global g: u32 = 0
+func above(n: u32#11) -> u32 { return 0 when g >= n  return xs[n - 1] }
+func field(n: u32#11, p: *R) -> u32 { return 0 when p.n >= n  return xs[n - 1] }
+data r = R(4)
+test "above a global" { assert above(10) == 5 && above(0) == 0 && field(5, r) == 5 && field(4, r) == 0 }
+```
+
+```ents
+data xs = mut [5:u32; 10]
+global g: u32 = 0
+func same(n: u32#11) -> u32 { return 0 when g > n  return xs[n - 1] }
+```
+
+```errors
+runtime index on *mut [10]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
 ## A way out from inside a value

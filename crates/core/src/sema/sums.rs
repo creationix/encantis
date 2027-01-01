@@ -459,8 +459,13 @@ pub struct Side {
 #[derive(Clone, Debug)]
 pub enum Compares {
     Value(Side),
-    /// A place that no comparison narrows, and the most its type lets it be
-    Place(Stand, Option<Count>),
+    /// A place that no comparison narrows, the most its type lets it be,
+    /// and whether it may be below 0
+    Place {
+        stand: Stand,
+        typed: Option<Count>,
+        signed: bool,
+    },
 }
 
 impl Side {
