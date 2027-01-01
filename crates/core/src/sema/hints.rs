@@ -172,8 +172,8 @@ impl Hints {
     /// one before the write (a later one is of another variable, which
     /// holds the same value still) that said enough and is known where the
     /// error is, and of several the one that said most.
-    fn ended_by(&self, fact: Fact, write: Value, enough: impl Fn(Count) -> bool) -> Option<&Compared> {
-        let said = self.compared.get(&fact)?.iter().filter(|said| said.since < write && enough(said.number));
+    fn ended_by(&self, fact: Fact, write: Value, enough: impl Fn(&Count) -> bool) -> Option<&Compared> {
+        let said = self.compared.get(&fact)?.iter().filter(|said| said.since < write && enough(&said.number));
         match fact {
             Fact::Most(_) => said.rev().min_by_key(|said| said.number.known()),
             Fact::Least(_) => said.rev().min_by_key(|said| std::cmp::Reverse(said.number.known())),
@@ -360,7 +360,7 @@ impl<'a> Checker<'a> {
         for held in sum.values() {
             for (before, write) in self.earlier(held).into_iter().chain(self.earlier_read(held)) {
                 let len = sum.replaced(held, before).and_then(|sum| self.sums.id(&sum));
-                if let Some(view) = len.and_then(|len| self.sums.view_as(len, from, to)) {
+                if let Some(view) = len.and_then(|len| self.sums.view_as(len, from.clone(), to.clone())) {
                     out.push((view, write));
                 }
             }
@@ -379,7 +379,7 @@ impl<'a> Checker<'a> {
                 facts.order(pair).filter(|less| *less || !strict).map(|_| Fact::Order(pair))
             }
             (Some(a), None) => {
-                let n = high.number?;
+                let n = high.number.as_ref()?;
                 let below = |most: Option<Count>| most.is_some_and(|most| most.ordered(n, strict).may());
                 if below(facts.most(a)) {
                     return Some(Fact::Most(a));
@@ -387,8 +387,8 @@ impl<'a> Checker<'a> {
                 below(facts.most_proven(a)).then_some(Fact::Filled(a))
             }
             (None, Some(b)) => {
-                let (least, n) = (facts.least(b), low.number?);
-                (n.ordered(least, strict).may() && least.any().may()).then_some(Fact::Least(b))
+                let (least, n) = (facts.least(b), low.number.as_ref()?);
+                (n.ordered(&least, strict).may() && least.any().may()).then_some(Fact::Least(b))
             }
             (None, None) => None,
         }
@@ -505,13 +505,13 @@ impl<'a> Checker<'a> {
             let Some(&write) = writes.iter().min() else { continue };
             // (what is said by a comparison in a branch is not known after it)
             let less = u64::from(strict);
-            let enough = |number: Count| match fact {
+            let enough = |number: &Count| match fact {
                 Fact::Most(a) => {
                     state.facts.most(a).is_some_and(|most| most.at_most(number).may())
-                        && high.number.is_some_and(|n| number.plus(less).at_most(n).may())
+                        && high.number.as_ref().is_some_and(|n| number.plus(less).at_most(n).may())
                 }
                 Fact::Least(b) => {
-                    number.at_most(state.facts.least(b)).may() && low.number.is_some_and(|n| n.plus(less).at_most(number).may())
+                    number.at_most(state.facts.least(b)).may() && low.number.as_ref().is_some_and(|n| n.plus(less).at_most(number).may())
                 }
                 Fact::Order(_) | Fact::Filled(_) => true,
             };
@@ -666,7 +666,7 @@ impl<'a> Checker<'a> {
         let less = u64::from(strict);
         let most = match high {
             Compares::Value(high) => self.most(high),
-            Compares::Place(_, typed) => *typed,
+            Compares::Place(_, typed) => typed.clone(),
         };
         let Some(most) = most else { return };
         match low {
@@ -678,7 +678,7 @@ impl<'a> Checker<'a> {
             Compares::Place(stand, _) => {
                 flow.facts.compared_at_most(*stand, most.less(less));
                 // (nothing is below 0)
-                if Count::Known(less).at_most(most).may() {
+                if Count::from(less).at_most(most).may() {
                     self.place_bounded(shown.0);
                 }
             }
@@ -943,7 +943,7 @@ impl<'a> Checker<'a> {
     /// Why a value isn't known to be below `needed`, where the source
     /// nearly says it is, and what to write instead.
     pub(super) fn range_hint(&mut self, value: &Expr, needed: Count) -> String {
-        let compared = self.compared_hint(value, needed);
+        let compared = self.compared_hint(value, needed.clone());
         if compared.is_empty() {
             self.place_hint(value, needed)
         } else {
@@ -1020,7 +1020,7 @@ impl<'a> Checker<'a> {
         have.len() == want.len()
             && have.iter().zip(&want).all(|(have, want)| match (have, want) {
                 (_, None) => true,
-                (Some(have), Some(want)) => have.at_most(*want).may(),
+                (Some(have), Some(want)) => have.at_most(want).may(),
                 (None, Some(_)) => false,
             })
     }
@@ -1058,7 +1058,7 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let Some(initial) = self.hints.initial.get(&local) else { continue };
-            let Some(Some(most)) = initial.most.get(register as usize).copied() else { continue };
+            let Some(Some(most)) = initial.most.get(register as usize).cloned() else { continue };
             let writes: Vec<(u32, u32, Span, Option<TyId>)> = initial.writes.iter().map(|w| (w.first, w.count, w.text, w.ty)).collect();
             let declared = self.locals[local.0 as usize].ty;
             let name = self.locals[local.0 as usize].name.clone();
@@ -1115,7 +1115,7 @@ impl<'a> Checker<'a> {
     /// constant part written first keeps it.
     pub(super) fn constant_first_hint(&mut self, value: &Expr, want: TyId) -> Option<String> {
         // (the numbers it works out are known ones)
-        let limit = self.most_of_type(want).map_or_else(|| self.width(want).map(|width| (width - 1) as u64), Count::known)?;
+        let limit = self.most_of_type(want).map_or_else(|| self.width(want).map(|width| (width - 1) as u64), |most| most.known())?;
         let ExprKind::Binary(ast::BinOp::Sub, sum, taken) = &value.kind else { return None };
         let k2 = self.side_number(taken)?;
         let ExprKind::Binary(ast::BinOp::Add, a, b) = &sum.kind else { return None };
@@ -1125,7 +1125,9 @@ impl<'a> Checker<'a> {
             // (the range of the other operand: its type's, or what is
             // known of the value it reads)
             let known = self.side(operand).and_then(|side| self.most(&side)).map(|most| most.plus(1u64));
-            let Some(bound) = Count::least(self.types().bound(ty).into_iter().chain(known)).and_then(Count::known) else { continue };
+            let Some(bound) = Count::least_of(self.types().bound(ty).into_iter().chain(known)).and_then(|bound| bound.known()) else {
+                continue;
+            };
             if u128::from(bound) >= self.width(ty).unwrap_or(0) {
                 continue;
             }

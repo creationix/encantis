@@ -18,7 +18,7 @@ use super::hir::{self, FuncId, LocalId, Stmt};
 use super::modules::Called;
 use super::sums::Sums;
 use super::types::TyId;
-use super::writes::{BlockAt, Capturing, Frozen, Setting};
+use super::writes::{BlockAt, Capturing, Frozen, Part, Setting};
 use crate::diag::Diagnostic;
 use crate::span::Span;
 use crate::syntax::ast::{
@@ -285,7 +285,7 @@ fn declared_as(symbol: Symbol) -> Option<&'static str> {
         Symbol::Def(_) => Some("a def"),
         Symbol::Func(_) | Symbol::Generic(_) => Some("a function of the module"),
         Symbol::Data(_) => Some("a data block"),
-        Symbol::Type(_) | Symbol::TypeFunc(_) | Symbol::Given | Symbol::Variant(..) | Symbol::Other => None,
+        Symbol::Type(_) | Symbol::TypeFunc(_) | Symbol::Given | Symbol::Number | Symbol::Variant(..) | Symbol::Other => None,
     }
 }
 
@@ -293,6 +293,7 @@ impl<'a> Checker<'a> {
     /// Sets the function being checked aside, for one declared in it.
     pub fn enter(&mut self, cx: FuncCx, result: TyId) {
         use std::mem::{replace, take};
+        let sums = self.sums.nested();
         let outer = Outer {
             locals: take(&mut self.locals),
             let_values: take(&mut self.let_values),
@@ -302,7 +303,7 @@ impl<'a> Checker<'a> {
             state: self.state.replace(Flow::default()),
             gone: take(&mut self.gone),
             registers: take(&mut self.registers),
-            sums: take(&mut self.sums),
+            sums: replace(&mut self.sums, sums),
             hints: take(&mut self.hints),
             cause: self.cause,
             blocks: take(&mut self.blocks),
@@ -488,7 +489,7 @@ impl<'a> Checker<'a> {
         let (writes, kept) = (callee.writes.clone(), callee.kept.clone());
         let registers = |name: &str, count: u32| match &writes {
             Some(writes) => writes.registers(name, count),
-            None => vec![(0, count)],
+            None => vec![Part::whole(count)],
         };
         // Called in the function that declares it, the variables are that
         // one's own; in a function declared beside it, that one's captures
@@ -499,8 +500,8 @@ impl<'a> Checker<'a> {
             for (theirs, written) in captures {
                 if written {
                     let count = self.types().count(self.locals[theirs.0 as usize].ty) as u32;
-                    for (first, count) in registers(&self.locals[theirs.0 as usize].name, count) {
-                        self.write(theirs, first, count);
+                    for part in registers(&self.locals[theirs.0 as usize].name, count) {
+                        self.write(theirs, part);
                     }
                 }
             }
@@ -516,8 +517,8 @@ impl<'a> Checker<'a> {
                 self.gives_back(local);
                 // (what it held, it holds no more)
                 let count = self.types().count(self.locals[local.0 as usize].ty) as u32;
-                for (first, count) in registers(&self.locals[local.0 as usize].name, count) {
-                    self.write(local, first, count);
+                for part in registers(&self.locals[local.0 as usize].name, count) {
+                    self.write(local, part);
                 }
             }
         }
@@ -608,6 +609,9 @@ impl<'a> Checker<'a> {
             return Some(("a parameter", self.given_at(name.text)));
         }
         let at = self.module_at(name.at).declared(name.text).map(|declared| declared.at);
+        if matches!(self.lookup_symbol(name)?, Symbol::Number) {
+            return Some(("a comptime value parameter", self.given_at(name.text)));
+        }
         declared_as(self.lookup_symbol(name)?).map(|kind| (kind, at))
     }
 
@@ -807,21 +811,23 @@ impl<'a> Checker<'a> {
         // Its wasm function takes its parameters and the registers of what
         // it captures, and gives back its results and those of what it writes
         {
-            let types = self.types();
-            let count = |of: &mut dyn Iterator<Item = TyId>| of.filter(|&ty| ty != TyId::ERROR).map(|ty| types.count(ty)).sum::<u64>();
-            let own = count(&mut params.iter().copied());
-            let results = count(&mut std::iter::once(result));
-            let taken = own + count(&mut captures.iter().map(|c| self.locals[c.outer.0 as usize].ty));
-            let given = results + count(&mut captures.iter().filter(|c| c.written).map(|c| self.locals[c.outer.0 as usize].ty));
+            let count = |mut all: super::values::Registers, of: &mut dyn Iterator<Item = TyId>| {
+                of.filter(|ty| !ty.is_error()).for_each(|ty| all.add(self.registers_of(ty)));
+                all
+            };
+            let own = count(Default::default(), &mut params.iter().copied());
+            let results = count(Default::default(), &mut std::iter::once(result));
+            let taken = count(own, &mut captures.iter().map(|c| self.locals[c.outer.0 as usize].ty));
+            let given = count(results, &mut captures.iter().filter(|c| c.written).map(|c| self.locals[c.outer.0 as usize].ty));
             let most = super::values::MAX_REGISTERS;
             let mut said = Vec::new();
-            if own <= most && taken > most {
+            if own.n <= most && taken.n > most {
                 said.push(format!(
                     "the parameters are {taken} registers with the variables '{}' captures, more than the {most} a wasm function takes — pass a large value by pointer",
                     name.text
                 ));
             }
-            if results <= most && given > most {
+            if results.n <= most && given.n > most {
                 said.push(format!(
                     "the results are {given} registers with the variables '{}' writes, more than the {most} a wasm function gives back — give a large value back through a pointer",
                     name.text
@@ -970,7 +976,7 @@ impl<'a> Checker<'a> {
                     body.push(Stmt::Return { value, when: None });
                 }
                 self.flow_said();
-                if !named && !self.types().is_unit(result) && result != TyId::ERROR && ends {
+                if !named && !self.types().is_unit(result) && !result.is_error() && ends {
                     self.error(span.start, "a block body returns with 'return x'; for a single expression write '=> x'");
                 }
                 body

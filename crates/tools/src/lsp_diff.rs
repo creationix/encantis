@@ -401,6 +401,17 @@ impl Answers<'_> {
             Part::Import(item) if matches!(item.kind, ImportKind::Name(_)) => drop(alone.insert(item.name.bytes.clone())),
             _ => {}
         });
+        // (that is an error, which neither server says where a file that is
+        // imported is not there. The released one then knows one of the two
+        // declarations of the name alone)
+        let (mut names, mut twice) = (HashSet::new(), HashSet::new());
+        twice.extend(ast.decls.iter().flat_map(declared).filter(|name| !names.insert(name.clone())));
+        for decl in &ast.decls {
+            let named = declared(decl).iter().any(|name| twice.contains(name));
+            if named && (decl.span.start as usize..decl.span.end as usize).contains(&at) {
+                why = why.or(Some("a name that is declared twice"));
+            }
+        }
         ast.every(&mut |part| {
             let (span, said) = match part {
                 Part::Import(item) => (item.span, "the names in what an import declares"),

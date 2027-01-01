@@ -84,12 +84,12 @@ impl FuncLower<'_> {
             // (an element that is an optional itself is there where its
             // index is in range and it is: one value, held)
             ExprKind::Element { of, index, len, size, loads: true } if !self.is_optional(value) => {
-                let CheckedIndex { setup, fits, address } = self.checked_index(Some((word, at)), (of, index), *len, *size);
+                let CheckedIndex { setup, fits, address } = self.checked_index(Some((word, at)), (of, index), known_len(len), *size);
                 Tested { setup, fits, value: self.load(value.ty(), address, 0), held: false }
             }
             ExprKind::Element { of, index, len, size, loads: false } => {
                 let names = ("addr", self.program.starts(value));
-                let CheckedIndex { setup, fits, address } = self.checked_index(Some(names), (of, index), *len, *size);
+                let CheckedIndex { setup, fits, address } = self.checked_index(Some(names), (of, index), known_len(len), *size);
                 Tested { setup, fits, value: vec![address], held: false }
             }
             ExprKind::Range { tested: true, .. } => {
@@ -169,7 +169,7 @@ impl FuncLower<'_> {
         let ExprKind::Element { of, index, len, size, loads } = &e.kind else { unreachable!("an element") };
         let result = self.types_of(e.ty());
         let names = (!loads).then_some(("addr", self.program.starts(e)));
-        let CheckedIndex { mut setup, fits, address } = self.checked_index(names, (of, index), *len, *size);
+        let CheckedIndex { mut setup, fits, address } = self.checked_index(names, (of, index), known_len(len), *size);
         let then = if *loads { self.load(e.ty(), address, 0) } else { vec![address] };
         let otherwise = result.iter().map(|_| Instr::I32Const(0)).collect();
         let value = Instr::If { label: None, result: result.clone(), cond: Box::new(fits), then, otherwise };
@@ -191,7 +191,7 @@ impl FuncLower<'_> {
         let otherwise = self.values(fallback);
         let (mut setup, fits, then) = match &of.kind {
             ExprKind::Element { of, index, len, size, .. } if *place => {
-                let CheckedIndex { setup, fits, address } = self.checked_index(Some(names), (of, index), *len, *size);
+                let CheckedIndex { setup, fits, address } = self.checked_index(Some(names), (of, index), known_len(len), *size);
                 (setup, fits, vec![address])
             }
             _ => {

@@ -616,7 +616,7 @@ impl FuncLower<'_> {
         let unsigned = start.as_ref().is_some_and(|bound| self.unsigned(bound));
         let object = self.values(of);
         let bounds = (start.as_ref().map(|bound| self.kept(bound)), end.as_ref().map(|bound| self.kept(bound)));
-        self.kept_parts(self.program.starts(e), slice, object, bounds, (unsigned, *len, *size), until)
+        self.kept_parts(self.program.starts(e), slice, object, bounds, (unsigned, known_len(len), *size), until)
     }
 
     /// The parts of a range from the code of each: what it is a range of,

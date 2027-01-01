@@ -268,7 +268,7 @@ impl FuncLower<'_> {
         match source {
             // An array is as many elements as its type says
             Source::Lies(address, offset) => {
-                let TyKind::Array { len, .. } = *self.program.types.kind(ty) else { return };
+                let TyKind::Array { len, .. } = self.program.types.kind(ty) else { return };
                 self.as_many(tested.lengths, (to.count(), Instr::I32Const(len.number() as i32)), uid, &mut tests);
                 to.set(out);
                 let address = if tests.is_empty() { address } else { self.waits(address, out) };
@@ -276,7 +276,7 @@ impl FuncLower<'_> {
                 self.copy_bytes(ty, (to.at(), 0), (address, offset, Some(value)), out);
             }
             Source::Registers(values) => {
-                let TyKind::Array { len, .. } = *self.program.types.kind(ty) else { return };
+                let TyKind::Array { len, .. } = self.program.types.kind(ty) else { return };
                 self.as_many(tested.lengths, (to.count(), Instr::I32Const(len.number() as i32)), uid, &mut tests);
                 to.set(out);
                 let values = if tests.is_empty() {

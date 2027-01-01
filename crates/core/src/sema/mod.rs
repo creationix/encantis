@@ -1,6 +1,7 @@
 //! From a syntax tree to a checked program (`hir`): names, types, constants
 //! and the flow of control.
 
+pub mod amount;
 mod applied;
 mod brands;
 mod bulk;
@@ -18,6 +19,7 @@ mod memory;
 mod modules;
 mod nested;
 mod noted;
+mod numbers;
 mod optionals;
 mod params;
 mod proof;

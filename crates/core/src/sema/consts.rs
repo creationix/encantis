@@ -6,6 +6,8 @@
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
 
+use super::amount::{Amount, FloatStep, Side, Step};
+use super::count::Count;
 use super::hir::{Builtin, Conversion, Expr, ExprKind};
 use super::types::{TyId, TyKind, Types, ValType};
 use crate::syntax::ast::BinOp;
@@ -15,9 +17,87 @@ pub enum Const {
     Int(BigInt),
     Float(Float),
     Bool(bool),
+    /// In the check of a generic's declaration: one that each instance has
+    /// otherwise, and is as much a constant there. Of what kind it is, its
+    /// type says
+    Open(Amount),
+}
+
+impl From<Side> for Const {
+    fn from(number: Side) -> Const {
+        match number {
+            Side::Known(n) => Const::Int(n),
+            Side::Open(amount) => Const::Open(amount),
+            Side::Real(..) | Side::None => unreachable!("a whole number"),
+        }
+    }
+}
+
+impl From<Count> for Const {
+    fn from(count: Count) -> Const {
+        match count {
+            Count::Known(n) => Const::Int(n.get().into()),
+            Count::Open(amount) => Const::Open(amount),
+        }
+    }
 }
 
 impl Const {
+    pub fn is_open(&self) -> bool {
+        matches!(self, Const::Open(_))
+    }
+
+    /// What a step on numbers gives, one of which each instance has
+    /// otherwise.
+    pub fn stepped(step: Step, a: &Const, b: Option<&Const>) -> Const {
+        Amount::computed(step, [a.operand(), b.map_or(Side::None, Const::operand)]).into()
+    }
+
+    /// What a step on a number that is known gives in the type that a type
+    /// parameter is, `300 as T`. `size`: the size of that type, which is one
+    /// for each type parameter, as the step has the type.
+    pub fn stepped_in(step: Step, number: &Const, size: &Amount) -> Const {
+        Amount::computed(step, [number.operand(), Side::Open(size.clone())]).into()
+    }
+
+    fn operand(&self) -> Side {
+        match self {
+            Const::Int(n) => Side::Known(n.clone()),
+            Const::Float(f) => Side::Real(f.value.to_bits(), f.to_f32().to_bits()),
+            Const::Bool(b) => Side::Known(BigInt::from(*b as u8)),
+            Const::Open(amount) => Side::Open(amount.clone()),
+        }
+    }
+
+    /// The whole number that it is.
+    pub fn side(&self) -> Option<Side> {
+        match self {
+            Const::Int(n) => Some(Side::Known(n.clone())),
+            Const::Open(amount) => Some(Side::Open(amount.clone())),
+            Const::Float(_) | Const::Bool(_) => None,
+        }
+    }
+
+    /// It as an error writes it.
+    pub fn text(&self) -> String {
+        match self {
+            Const::Int(n) => n.to_string(),
+            Const::Float(f) => show_f64(f.value),
+            Const::Bool(b) => b.to_string(),
+            Const::Open(amount) => amount.alone(),
+        }
+    }
+
+    /// The number as one of a type: a length, a bound or a size. None for
+    /// one that no type has: below 0, or no whole number.
+    pub fn count(&self) -> Option<Count> {
+        match self {
+            Const::Int(n) => n.to_u128().map(Count::from),
+            Const::Open(amount) => Some(Count::Open(amount.clone())),
+            Const::Float(_) | Const::Bool(_) => None,
+        }
+    }
+
     /// The bytes it takes in memory, so many.
     pub fn bytes(&self, size: usize) -> Vec<u8> {
         match self {
@@ -30,6 +110,7 @@ impl Const {
                 // look at a declaration lays nothing out)
                 _ => vec![0; size],
             },
+            Const::Open(_) => vec![0; size],
         }
     }
 }
@@ -215,6 +296,10 @@ impl LitSet {
             let mut seen = std::collections::HashSet::new();
             values.filter(|&value| seen.insert(value)).cloned().collect()
         }
+        // (the elements of one array have the set of all of them, each: a
+        // set that is there many times is read once)
+        let mut met = std::collections::HashSet::new();
+        let sets: Vec<&LitSet> = sets.iter().copied().filter(|&set| met.insert(set as *const LitSet)).collect();
         let ints: Option<Vec<&Vec<BigInt>>> = sets.iter().map(|set| if let LitSet::Ints(v) = set { Some(v) } else { None }).collect();
         if let Some(ints) = ints {
             return Some(LitSet::Ints(distinct(ints.into_iter().flatten())));
@@ -250,10 +335,7 @@ impl LitSet {
 
 /// Whether an integer is a value of a type.
 pub fn int_fits(types: &Types, value: &BigInt, ty: TyId) -> bool {
-    match types.int_range(ty) {
-        Some((least, most)) => *value >= BigInt::from(least) && *value <= BigInt::from(most),
-        None => false,
-    }
+    types.is_int(ty) && types.takes(ty, &Side::Known(value.clone())).may()
 }
 
 /// Whether a float constant is a value of a float type. A literal as it is
@@ -381,8 +463,10 @@ pub fn low_bits(value: &BigInt) -> u64 {
 /// conversions included, which a global's value has to be. `convert`: a
 /// constant as another type, where that is known when the program is
 /// compiled.
-pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId) -> Option<Const>) -> Option<Const> {
-    let value = |e: &Expr| constant_value(e, convert);
+pub fn constant_value(e: &Expr, types: &Types, convert: &dyn Fn(Conversion, &Const, TyId, TyId) -> Option<Const>) -> Option<Const> {
+    let value = |e: &Expr| constant_value(e, types, convert);
+    // (of a number that each instance has otherwise)
+    let stepped = |step: Step, a: &Const, b: Option<&Const>| Some(Const::stepped(types.step_in(step, e.ty()), a, b));
     match &e.kind {
         ExprKind::Const(c) => Some(c.clone()),
         ExprKind::Size(_) => e.number(),
@@ -393,6 +477,7 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
             // (an integer that is no constant by itself: a bool counted)
             Const::Int(v) => Some(Const::Int(-v)),
             Const::Bool(_) => None,
+            of @ Const::Open(_) => stepped(Step::Neg, &of, None),
         },
         ExprKind::Binary(op, a, b) => match (value(a)?, value(b)?) {
             (Const::Float(x), Const::Float(y)) => {
@@ -414,6 +499,7 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
             // (integers too: a step on a number that is computed where the
             // program runs, a cast of float arithmetic)
             (Const::Int(x), Const::Int(y)) => int_op(*op, &x, &y).ok().map(Const::Int),
+            (a, b) if a.is_open() || b.is_open() => stepped(Step::Op(*op), &a, Some(&b)),
             _ => None,
         },
         ExprKind::Convert(how, a) => convert(*how, &value(a)?, a.ty(), e.ty()),
@@ -425,15 +511,18 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
             (Const::Float(x), Const::Float(y)) => {
                 Some(Const::Float(Float::computed(float_min_max(*builtin == Builtin::Min, x.value, y.value))))
             }
+            (a, b) if a.is_open() || b.is_open() => stepped(if *builtin == Builtin::Min { Step::Min } else { Step::Max }, &a, Some(&b)),
             _ => None,
         },
         ExprKind::Builtin(Builtin::Abs, operands) => match value(&operands[0])? {
             Const::Int(x) => Some(Const::Int(x.abs())),
             Const::Float(x) => Some(Const::Float(Float::exact(x.value.abs()))),
             Const::Bool(_) => None,
+            of @ Const::Open(_) => stepped(Step::Abs, &of, None),
         },
         ExprKind::Builtin(Builtin::Copysign, operands) => match (value(&operands[0])?, value(&operands[1])?) {
             (Const::Float(x), Const::Float(y)) => Some(Const::Float(Float::exact(x.value.copysign(y.value)))),
+            (a, b) if a.is_open() || b.is_open() => stepped(Step::Float(FloatStep::Copysign, e.ty()), &a, Some(&b)),
             _ => None,
         },
         // A part of a literal of numbers alone is its number where the
@@ -520,6 +609,8 @@ pub fn in_slot(value: &Const, own: ValType, slot: ValType) -> Const {
         (Const::Float(f), _) => f.value.to_bits(),
         (Const::Int(v), _) => low_bits(v) as u32 as u64,
         (Const::Bool(b), _) => *b as u64,
+        // (the look at a declaration lays nothing out)
+        (Const::Open(_), _) => return value.clone(),
     };
     Const::Int(BigInt::from(bits))
 }

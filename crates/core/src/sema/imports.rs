@@ -241,6 +241,9 @@ impl<'a> Checker<'a> {
             match import.what {
                 What::Func(id, sig) => {
                     self.param_names(sig, |_, _| {});
+                    let names = &self.module_at(import.item.span.start).names;
+                    let own = names.iter().find(|declared| matches!(declared.symbol, Symbol::Func(own) if own == id));
+                    self.signing = own.map_or(0, |declared| declared.at);
                     let (params, result) = self.signature_types(sig);
                     self.declared_as_func(id, sig, params, result);
                 }
