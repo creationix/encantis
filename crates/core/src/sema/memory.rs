@@ -373,7 +373,11 @@ impl<'a> Checker<'a> {
         let ast = self.ast;
         match &ast.expr(self.ungrouped(e)).kind {
             ast::ExprKind::Array(elements) => elements.iter().for_each(|&element| self.elements_alone(element)),
-            ast::ExprKind::Tuple(args) => args.iter().filter_map(|arg| arg.value).for_each(|value| self.elements_alone(value)),
+            ast::ExprKind::Tuple(args) => args.iter().for_each(|arg| match (arg.value, &arg.name) {
+                (Some(value), _) => self.elements_alone(value),
+                (None, Some(name)) => drop(self.shorthand(name)),
+                (None, None) => {}
+            }),
             ast::ExprKind::Repeat { value, count } => {
                 self.elements_alone(*value);
                 self.repeat_count(*count);

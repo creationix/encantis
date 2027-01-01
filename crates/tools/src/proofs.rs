@@ -270,7 +270,8 @@ fn made_for(types: &Types, ty: TyId) -> Option<Vec<Made>> {
 
 /// What the fuzzer is told: the wrong proofs, or that there is no run.
 pub fn report(source: &str) -> Value {
-    let tested = sources_in(source, false).map_err(|e| e.message).and_then(|sources| test_program(&sources, false));
+    // (its tests are built with it, so what they import is too)
+    let tested = sources_in(source, true).map_err(|e| e.message).and_then(|sources| test_program(&sources, false));
     match tested {
         Ok(proofs) => {
             json!({ "calls": proofs.ran.calls, "wrong": proofs.wrong, "broken": proofs.broken, "changed": proofs.changed, "endless": proofs.ran.endless })

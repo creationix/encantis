@@ -13818,7 +13818,7 @@ cannot assign to 'width': a global imported from the host is read-only
 
 A module string that starts with `./`, `../` or `/` names another source file: a path from the directory of the importing file (`/`: from the root of the file system), to which `.ents` is added unless it ends in `.ents`. What is imported is what that file exports ([7.2](#72-exports)), and the two are compiled into one wasm module: a call of an imported function is a direct `call`, and an imported global is the other module's global itself, read and written as any global is. Imported under two names it is one variable with two names: what is assigned to one is what the other reads.
 
-Each file is one module, however many modules import it and however they write its path, through a symbolic link too (the module is named by the path it was first read by): its globals and its data exist once in the program.
+Each file is one module, however many modules import it and however they write its path, through a symbolic link too (the module is named by the path it was first read by): its globals and its data exist once in the program. The program's files are found as if it had no tests, and then those that only its tests import ([12.4](#124-declarations-in-a-test)): no test changes what the program is.
 
 An import gives the name of what it takes, in quotes. The name alone, `"calls"`, is all it needs: a function, a global, a def, a generic, a type or a variant is imported as the other file declares it, under its own name. A declaration after the name, as a host import has, gives it another name here:
 

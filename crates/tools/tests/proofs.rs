@@ -4,7 +4,7 @@
 //! found with, `proof-probes.txt`, none of which may come back.
 
 use encantis_tools::fuzz::{edgegen, pathgen, proofgen};
-use encantis_tools::proofs::{edges, spec, test};
+use encantis_tools::proofs::{edges, report, spec, test};
 use encantis_tools::spec::{all_cases, repo_root};
 
 /// The programs of `proof-probes.txt` whose wrong proof is not mended yet. One
@@ -26,6 +26,14 @@ fn what_the_spec_proves_is_so() {
     let found: Vec<String> = [tally.wrong, tally.changed, tally.broken].concat();
     assert!(found.is_empty(), "with each proof tested where the program runs:\n{}", found.join("\n"));
     assert!(tally.tests > 500 && tally.called > 3000, "{} cases with tests, {} functions called", tally.tests, tally.called);
+}
+
+/// What the fuzzer asks for a program is built with its tests, and so with
+/// what they import.
+#[test]
+fn a_program_is_tested_with_what_its_tests_import() {
+    let report = report("export func f(x: u32) -> u32 => x\ntest \"t\" {\n  import \"./lib\" (\"g\")\n  assert f(1) == g()\n}\n//// lib.ents\nexport func g() -> u32 => 1\n");
+    assert!(report["failed"].is_null() && report["calls"][0][0] == "test:t", "{report}");
 }
 
 /// Small functions whose numbers are near what a proof needs, right or

@@ -561,6 +561,74 @@ test "a circle" { assert radius(Circle(2.0)) == area(Circle(1.0)) - 1.0 }
 unknown identifier 'Dot': it is a variant of Shape, and a variant is imported by its name too, as in import "./shapes" ("Dot")
 ```
 
+A type and a variant are seen above their import too, in a constant as anywhere else. What is no type or variant is not, as none is that the file declares there:
+
+```ents
+// colors.ents
+export enum Color { Red, Blue, Mix(u32) }
+export type Size = (w: u32, h: u32)
+export def side = 7
+```
+
+```ents
+global color: Color = Red
+data row = [Red, Blue, Mix(2)]
+def bytes = sizeof(Size)
+import "./colors" ("Color" "Red" "Blue" "Mix" "Size")
+test "above the import" {
+  assert if let Red = color { true } else { false }
+  assert if let Mix(n) = row[2] { n == 2 } else { false }
+  assert bytes == 8
+}
+```
+
+```ents
+global wide: u32 = side
+global green: u32 = Green
+import "./colors" ("side" "Green")
+```
+
+```errors
+'Green' is not exported from './colors'
+unknown identifier 'side'
+```
+
+An enum that its file exports as a type alone has no variants there to import. Another file that is imported from may have them:
+
+```ents
+// hues.ents
+export enum Hue { Warm, Cold }
+```
+
+```ents
+// tints.ents
+import "./hues" ("Hue")
+enum Shade { Light, Dark }
+export type Tint = Hue
+export type Tone = Shade
+```
+
+```ents known-bug=#991
+import "./tints" ("Tint" "Tone")
+func a() -> Tint => Warm
+func b() -> Tone => Dark
+```
+
+```errors
+unknown identifier 'Warm': it is a variant of Hue, which './tints' does not export
+unknown identifier 'Dark': it is a variant of Shade, which './tints' does not export
+```
+
+```ents known-bug=#991
+import "./tints" ("Tint")
+import "./hues" ("Hue")
+func a() -> Tint => Warm
+```
+
+```errors
+unknown identifier 'Warm': it is a variant of Hue, and a variant is imported by its name too, as in import "./hues" ("Warm")
+```
+
 A variant that is left out of its own file is unknown in the others, as any name that they don't import:
 
 ```ents
@@ -1533,6 +1601,40 @@ test "and another's, of the same module" {
 }
 data after = "after"
 export func f() -> []u8 => after
+```
+
+The files that the program has are found as if it had no tests, and those that only tests import after them. So what is wrong with the program's is said first, wherever the test stands:
+
+```ents
+// wrong_there.ents
+export func one() -> u32 => nowhere
+```
+
+```errors
+unknown identifier 'nowhere'
+```
+
+```ents
+// wrong_here.ents
+export func two() -> u32 => nothing
+```
+
+```errors
+unknown identifier 'nothing'
+```
+
+```ents known-bug=#1025
+test "above the program's import" {
+  import "./wrong_there" ("one")
+  assert one() == 1
+}
+import "./wrong_here" ("two")
+export func f() -> u32 => two()
+```
+
+```errors
+unknown identifier 'nothing'
+unknown identifier 'nowhere'
 ```
 
 A global of a file is one wherever it is imported: a part of what it points to is written, the variants of its enum are all there are, and it has no address. So is a function, which is no value.

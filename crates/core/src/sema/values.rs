@@ -841,7 +841,7 @@ impl<'a> Checker<'a> {
 
     /// `x:`, the value of the name `x`. What it is refused for is said where
     /// it is declared, as of a name that is an expression (`reason_given`).
-    fn shorthand(&mut self, name: &ast::Name) -> Expr {
+    pub(super) fn shorthand(&mut self, name: &ast::Name) -> Expr {
         let value = self.name(name);
         self.heard.1 += value.is_error() as u32;
         value

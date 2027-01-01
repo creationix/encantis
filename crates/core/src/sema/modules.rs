@@ -286,7 +286,9 @@ impl<'a> Checker<'a> {
         }
         let declared = self.module_at(name.at).declared(name.text)?;
         let seen = match declared.imported {
-            Some((at, _)) => all || at < self.data_before || self.cx.test.is_some(),
+            // (a type and a variant, which a capital says it is, are seen
+            // wherever they are declared)
+            Some((at, _)) => all || at < self.data_before || self.cx.test.is_some() || name.text.starts_with(char::is_uppercase),
             None => match declared.symbol {
                 Symbol::Def(id) => (all || id < self.defs_above) && !matches!(self.defs[id].state, DefState::Busy),
                 // (nor a global declared below it; one above is no constant)
@@ -316,16 +318,35 @@ impl<'a> Checker<'a> {
     }
 
     /// What to write for a name that nothing declares, where it is a variant
-    /// of an enum that is imported without it.
+    /// of an enum that is imported without it: from a file that exports it,
+    /// or that no file imported from does. (A file may export an enum by the
+    /// name of a type alone, and its variants not.)
     pub fn variant_not_imported(&self, name: &str, at: u32) -> Option<String> {
-        self.module_at(at).names.iter().find_map(|declared| {
-            let (_, import) = declared.imported?;
-            let Symbol::Type(id) = declared.symbol else { return None };
-            let TypeState::Done(ty) = self.type_decls[id] else { return None };
-            let of = self.declared_name(ty).filter(|_| self.types().variants(ty).is_some_and(|all| all.iter().any(|v| v.name == name)))?;
+        let done = |id: usize| match self.type_decls[id] {
+            TypeState::Done(ty) => Some(ty),
+            _ => None,
+        };
+        let mut first = None;
+        for declared in &self.module_at(at).names {
+            let (Some((_, import)), Symbol::Type(id)) = (declared.imported, declared.symbol) else { continue };
+            let Some(ty) = done(id).filter(|&ty| self.types().variants(ty).is_some_and(|all| all.iter().any(|v| v.name == name))) else {
+                continue;
+            };
+            let Some(of) = self.declared_name(ty) else { continue };
             let module = text(&import.module);
-            Some(format!("it is a variant of {of}, and a variant is imported by its name too, as in import \"{module}\" (\"{name}\")"))
-        })
+            let exports = self.sources.imported(import).map(|file| &self.modules[file].exports);
+            let exported = match exports.and_then(|exports| exports.get(name)) {
+                Some(&Symbol::Variant(theirs, _)) => done(theirs).is_some_and(|theirs| self.types().same(theirs, self.types().bare(ty))),
+                _ => false,
+            };
+            if exported {
+                return Some(format!(
+                    "it is a variant of {of}, and a variant is imported by its name too, as in import \"{module}\" (\"{name}\")"
+                ));
+            }
+            first.get_or_insert_with(|| format!("it is a variant of {of}, which '{module}' does not export"));
+        }
+        first
     }
 
     /// What a name is before it is the module's: a test's own, and in a
