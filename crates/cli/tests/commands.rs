@@ -555,6 +555,13 @@ fn a_source_map_is_written_beside_the_module() {
     // No folder of the machine is in either
     let here = whole(&dir, &[]);
     assert!(!map.contains(&here) && !String::from_utf8_lossy(&wasm).contains(&here));
+    // A byte order mark is no part of the text, here or in what an error says
+    std::fs::write(dir.join("a.ents"), format!("\u{feff}{PROGRAM}")).unwrap();
+    assert_eq!(ents(&dir, &["wasm", "a.ents", "--source-map", "-o", "a %b.wasm"]).code, 0);
+    assert_eq!(std::fs::read_to_string(dir.join("a %b.wasm.map")).unwrap(), map);
+    std::fs::write(dir.join("wrong.ents"), "\u{feff}func f() -> u32 => c\n").unwrap();
+    let wrong = ents(&dir, &["check", "wrong.ents"]);
+    assert!(wrong.err.contains("wrong.ents:1:20: "), "{}", wrong.err);
 
     let failed = |args: &[&str]| failed(&dir, args);
     let why = failed(&["wasm", "a.ents", "--source-map", "-o", "-"]);

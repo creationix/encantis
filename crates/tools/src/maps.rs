@@ -34,6 +34,8 @@ pub struct Tally {
     pub other: usize,
     pub other_modules: usize,
     pub unanswered: usize,
+    /// Of cases that the other has a known bug in, and no map for
+    pub bugs: usize,
     pub lines: Vec<String>,
 }
 
@@ -77,17 +79,42 @@ impl Read {
         Some(format!("{}:{}:{}", self.sources[source], line + 1, column + 1))
     }
 
+    /// The source from a place on.
+    fn from(&self, [source, line, column]: [usize; 3]) -> &str {
+        let content = &self.contents[source];
+        let start = if line == 0 { Some(0) } else { content.match_indices('\n').nth(line - 1).map(|(at, _)| at + 1) };
+        let text = start.map_or("", |start| &content[start..]);
+        let mut units = 0;
+        let at = text.char_indices().find(|(_, c)| {
+            units += c.len_utf16();
+            units > column
+        });
+        at.map_or("", |(at, _)| &text[at..])
+    }
+
     /// The source from a place to the end of its line.
-    fn text(&self, [source, line, column]: [usize; 3]) -> String {
-        let units: Vec<u16> = self.contents[source].split('\n').nth(line).unwrap_or("").encode_utf16().skip(column).collect();
-        String::from_utf16_lossy(&units)
+    fn text(&self, place: [usize; 3]) -> &str {
+        self.from(place).lines().next().unwrap_or("")
     }
 
     /// The name at a place, and what comes after it.
-    fn name(&self, place: [usize; 3]) -> (String, String) {
-        let text = self.text(place);
-        let end = text.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(text.len());
-        (text[..end].to_string(), text[end..].split_whitespace().collect())
+    fn name(&self, place: [usize; 3]) -> (&str, &str) {
+        let text = self.from(place);
+        let (name, rest) = text.split_at(text.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(text.len()));
+        (name, past_spaces(rest))
+    }
+}
+
+/// A text past the spaces and the comments it starts with.
+fn past_spaces(mut text: &str) -> &str {
+    loop {
+        text = text.trim_start();
+        let rest = match text.get(..2) {
+            Some("//") => text.split_once('\n'),
+            Some("/*") => text[2..].split_once("*/"),
+            _ => return text,
+        };
+        text = rest.map_or("", |(_, rest)| rest);
     }
 }
 
@@ -156,12 +183,6 @@ pub fn check<'a>(cases: impl Iterator<Item = &'a Case>, modes: usize, oracle: Op
         if unoptimized != emit(&alone) {
             tally.lines.push(format!("{} is another module where its places are asked for", case.id()));
         }
-        // (nor is one that the other refuses or fails on, which is a bug that
-        // the spec has to know)
-        let answered = row.flatten().is_some_and(|row| row.get("plain").is_some());
-        if row.is_some() && !answered && case.block.known_bug.is_none() {
-            tally.unanswered += 1;
-        }
         let mut right = HashSet::new();
         for (key, mode) in MODES.into_iter().take(modes) {
             let (wasm, plan): (Vec<u8>, Option<&'static Plan>) = match mode {
@@ -190,8 +211,17 @@ pub fn check<'a>(cases: impl Iterator<Item = &'a Case>, modes: usize, oracle: Op
                 tally.lines.extend(stray(&wasm, &mapped.map, &names).into_iter().map(|why| format!("{}: {why}", case.id())));
             }
             tally.lines.extend(wrong(&wasm, &mapped).into_iter().map(|why| format!("{} {key}: {why}", case.id())));
-            let theirs = row.flatten().and_then(|row| row.get(key));
-            if let Some(theirs) = theirs {
+            let theirs = row.map(|row| row.and_then(|row| row.get(key)));
+            // (one that the other refuses or fails on is a bug of it, which
+            // the spec has to know by name)
+            if theirs == Some(None) && case.block.known_bug.is_some() {
+                tally.bugs += 1;
+            } else if theirs == Some(None) {
+                tally.unanswered += 1;
+                let why = row.flatten().and_then(|row| row.get("threw")).and_then(Value::as_str).unwrap_or("the oracle has none");
+                tally.lines.push(format!("{} {key}: no map to compare with: {why}", case.id()));
+            }
+            if let Some(theirs) = theirs.flatten() {
                 // (an optimized module may have the code of a call, and not
                 // the call)
                 if mode.is_none() {
@@ -214,22 +244,33 @@ pub fn check<'a>(cases: impl Iterator<Item = &'a Case>, modes: usize, oracle: Op
     tally
 }
 
+/// The words a statement starts with that is not itself what traps in it.
+const STATEMENTS: [&str; 10] = ["let", "set", "if", "elif", "else", "while", "return", "defer", "assert", "func"];
+
 /// The calls of a module, as the compiler writes it, that are not at a name
-/// that is called in the source, but for those of a function that the host's
-/// edge puts around another.
+/// that is called in the source, and what can trap that is at the statement
+/// it is in and not at its own place. Not those of a function that the
+/// host's edge puts around another.
 fn stray(wasm: &[u8], map: &str, names: &[Option<String>]) -> Vec<String> {
     let (Ok(map), Ok(code)) = (read(map), functions(wasm)) else { return Vec::new() };
     let (printed, imports) = (printed(wasm), names.len() - code.len().min(names.len()));
     let name = |n: usize| names.get(n).and_then(Option::as_deref).unwrap_or("");
     let own = code.iter().zip(imports..).filter(|(_, n)| !name(*n).ends_with("%entry"));
-    let calls = own.flat_map(|(function, n)| function.named().map(move |i| (i.at, n))).filter_map(|(at, n)| {
-        let called = name(printed.get(&at)?.strip_prefix("call ")?.parse().ok()?);
+    let traps = |line: &str| [".load", ".div_", ".rem_", ".trunc_f"].iter().any(|op| line.contains(op));
+    let own = own.flat_map(|(function, n)| function.named().map(move |i| (i.at, n)));
+    let strays = own.filter_map(|(at, n)| {
+        let line = printed.get(&at)?;
+        if traps(line) {
+            let word = map.place(at).map_or("", |place| map.name(place).0);
+            return STATEMENTS.contains(&word).then(|| format!("{} has {line} at the {word} it is in", name(n)));
+        }
+        let called = name(line.strip_prefix("call ")?.parse().ok()?);
         let said = map.place(at).map(|place| (map.name(place), map.text(place)));
         let right = said.as_ref().is_some_and(|((name, rest), _)| !name.is_empty() && rest.starts_with('('));
         let text = || said.map_or("nowhere".to_string(), |(_, text)| text.chars().take(40).collect());
         (!right && !called.ends_with("%host")).then(|| format!("{} calls {called} at {}", name(n), text()))
     });
-    calls.collect()
+    strays.collect()
 }
 
 /// The places of a program's calls by the name of what each calls, and of
@@ -334,7 +375,8 @@ fn known(ours: (&Read, [usize; 3]), theirs: (&Read, [usize; 3]), right: &HashSet
     let of_def =
         |(read, [source, line, _]): (&Read, [usize; 3])| read.text([source, line, 0]).split_whitespace().take(2).any(|word| word == "def");
     let (name, rest) = ours.0.name(ours.1);
-    right.contains(&ours.1) || !name.is_empty() && rest.starts_with("()") || name == "unreachable" || of_def(theirs) && !of_def(ours)
+    let no_arguments = rest.strip_prefix('(').is_some_and(|rest| past_spaces(rest).starts_with(')'));
+    right.contains(&ours.1) || !name.is_empty() && no_arguments || name == "unreachable" || of_def(theirs) && !of_def(ours)
 }
 
 /// Whether an instruction that can trap is at what it is for in the source:
@@ -347,7 +389,8 @@ fn traps_there(line: &str, read: &Read, place: [usize; 3]) -> bool {
         _ if op.starts_with("load") => {
             let [source, line, column] = place;
             let after_dot = column > 0 && read.text([source, line, column - 1]).starts_with('.');
-            after_dot || text.starts_with(['[', '*'])
+            // (an element that `??` tests is where it starts, as the choice)
+            after_dot || text.starts_with(['[', '*']) || text.contains("??")
         }
         _ if op.starts_with("div") => text.starts_with('/'),
         _ if op.starts_with("rem") => text.starts_with('%'),

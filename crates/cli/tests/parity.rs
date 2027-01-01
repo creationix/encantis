@@ -253,6 +253,9 @@ const LINES: &[&[&str]] = &[
     &["wasm", "a.ents", "--source-map", "-o", "-"],
     &["wasm", "a.ents", "--source-map", "--size"],
     &["wasm", "a.ents", "--source-map", "--functions"],
+    &["wasm", "marked.ents", "--source-map", "-o", "maps/marked.wasm"],
+    &["check", "marked-err.ents"],
+    &["check", "marked-err.ents", "--json"],
     &["wasm", "a.ents", "--source-map", "--expect", "f.wasm"],
     &["compile", "a.ents", "--source-map"],
     &["lib", "a.ents", "--source-map"],
@@ -295,6 +298,9 @@ fn files(dir: &Path) {
     }
     std::fs::write(dir.join("a.ents"), AREA).unwrap();
     std::fs::write(dir.join("trusted.ents"), TRUSTED).unwrap();
+    // (with a byte order mark)
+    std::fs::write(dir.join("marked.ents"), "\u{feff}export func f(a: u32, b: u32) -> u32 => a / b\n").unwrap();
+    std::fs::write(dir.join("marked-err.ents"), "\u{feff}func f(a: u32) -> u32 => a / c\n").unwrap();
     #[cfg(feature = "binaryen")]
     std::fs::write(dir.join("alike.ents"), ALIKE).unwrap();
     std::fs::write(dir.join("err.ents"), "func f(a: i32) -> i64 => a + nope\n\nfunc g() -> i32 => 1.5\n").unwrap();

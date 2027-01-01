@@ -1991,12 +1991,12 @@ impl<'a> FuncLower<'a> {
                     out.extend(regs.ids.iter().rev().map(|&id| if regs.global { Instr::GlobalTake(id) } else { Instr::LocalTake(id) }));
                 }
             }
-            Stmt::Expr(Expr { kind: ExprKind::Call(id, args), ty, span })
+            Stmt::Expr(e @ Expr { kind: ExprKind::Call(id, args), ty, span })
                 if self.callee(*id).1.is_some_and(|callee| callee.captures.iter().any(|c| c.written)) =>
             {
                 // A call that writes captured variables, as a statement: no block
                 let (call, written) = self.call(*id, args, *span);
-                out.push(call);
+                out.push(self.of_expr(e, call));
                 out.extend(written.iter().rev().map(|&local| Instr::LocalTake(local)));
                 if let Ty::Is(ty) = ty {
                     out.extend((0..self.program.types.count(*ty)).map(|_| Instr::Drop));

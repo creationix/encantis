@@ -20,7 +20,13 @@ type Case = { id: string; rule: string; content: string; checkHost: boolean; pat
 // the folders it shares with the others of its program
 const OUTPUT = '/out/a.wasm'
 
-const [part, parts] = (process.argv[process.argv.indexOf('--part') + 1] ?? '').match(/^(\d+)\/(\d+)$/)?.slice(1).map(Number) ?? [0, 1]
+const at = process.argv.indexOf('--part')
+const asked = at < 0 ? '0/1' : (process.argv[at + 1] ?? '')
+const [part, parts] = asked.match(/^(\d+)\/(\d+)$/)?.slice(1).map(Number) ?? [0, 0]
+if (part >= parts) {
+  console.error(`--part is i/n with i from 0 to n - 1, as in 0/4, not '${asked}'`)
+  process.exit(2)
+}
 const modes = process.argv.includes('--plain') ? [undefined] : ([undefined, 'optimize', 'release'] as const)
 const rows = (await Bun.stdin.text()).split('\n').filter(Boolean)
 for (const row of rows.filter((_, i) => i % parts === part)) {

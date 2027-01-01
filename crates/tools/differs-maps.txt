@@ -8,3 +8,4 @@ spec/modules.md 77580005d405e7bc	the name of an instance that is given a functio
 spec/memory.md 0e08a28ce810a2d3	each + of a sum of u8 over several lines is where it is written, not where the last one is
 spec/memory.md 14d17d5a7b1062cc	the value of a branch that is a string after & is at the string, as an array after & is at the array
 spec/scalars.md 5da6294726eda812	the body of a nested arrow function that gives nothing is a statement of its own, as one that gives a value is
+docs/encantis.md dcbb79719fb668df	the range that an elif let binds is at the range, and not at the if it is a branch of

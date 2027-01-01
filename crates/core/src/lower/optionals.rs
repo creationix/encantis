@@ -196,7 +196,8 @@ impl FuncLower<'_> {
             }
             _ => {
                 let Tested { setup, fits, value, .. } = self.tested(names, of);
-                (setup, fits, value)
+                // (the arms may be taken apart, and with them the `if`)
+                (setup, fits, self.all_of_expr(e, value))
             }
         };
         let test = Instr::If { label: None, result: result.clone(), cond: Box::new(fits), then, otherwise };
@@ -300,15 +301,17 @@ impl FuncLower<'_> {
                     }
                 }
             }
+            self.all_binds(value, &mut body);
             body.extend(rest);
             return Arm { setup: Vec::new(), test: None, body, range: None };
         }
-        let Tested { setup, fits, value, held } = self.tested(("iflet", at), value);
+        let Tested { setup, fits, value: parts, held } = self.tested(("iflet", at), value);
         if held {
-            body.extend(names.iter().zip(value).map(|(&name, part)| Instr::LocalSet(name, Box::new(part))));
+            body.extend(names.iter().zip(parts).map(|(&name, part)| Instr::LocalSet(name, Box::new(part))));
         } else {
-            bind(value, &mut body);
+            bind(parts, &mut body);
         }
+        self.all_binds(value, &mut body);
         body.extend(rest);
         Arm { setup, test: Some(fits), body, range: None }
     }
@@ -337,6 +340,7 @@ impl FuncLower<'_> {
         if reads == Reads::Loops && range.walks() && !self.holding {
             let mut bound = Vec::new();
             self.set_to_range(to, &range, pair.clone(), (reads, false, false), &mut bound);
+            self.all_binds(value, &mut bound);
             let body = branch(self);
             if ![&range.ptr, &range.start, &range.end].into_iter().any(|part| sets_local_of(&body, part)) {
                 let mut named = false;
@@ -357,6 +361,7 @@ impl FuncLower<'_> {
         let around = std::mem::replace(&mut self.holding, true);
         let mut body = Vec::new();
         self.set_to_range(to, &range, pair, (reads, true, false), &mut body);
+        self.all_binds(value, &mut body);
         body.extend(branch(self));
         self.holding = around;
         Arm { setup, test, body, range: None }

@@ -77,6 +77,28 @@ export func never(a: i32) -> i32 {
   if a == 3 { return 1 }
   /*@never*/unreachable
 }
+export func counted(a: i32, b: i32) -> i32 {
+  let n = a
+  func add(m: i32, by: i32) { n += m /*@add*// by }
+  n.
+    /*@counted*/add(b)
+  return n
+}
+export func tested(p: u32, n: u32, i: u32) -> u32 {
+  let xs = (p as [*]u32)[0..n]
+  if i == 100 {
+    return 0
+  } elif let x = xs/*@tested*/[i] {
+    return x
+  }
+  return 1
+}
+export func chosen(p: u32, n: u32, i: u32) -> u64 {
+  let xs = (p as [*](u64, u64))[0..n]
+  let (a, b) =
+    /*@chosen*/xs[i] ?? (1, 2)
+  return a + b
+}
 "#;
 
 const SHAPES: &str = r#"// another file
@@ -105,6 +127,9 @@ const TRAPS: &[(&str, &[Val], &[&str])] = &[
     ("other", &[Val::I32(1), Val::I32(0)], &["ratio", "other"]),
     ("truncated", &[Val::F64(0x7e37_e43c_8800_759c)], &["truncated"]), // 1e300
     ("never", &[Val::I32(1)], &["never"]),
+    ("counted", &[Val::I32(1), Val::I32(0)], &["add", "counted"]),
+    ("tested", &[FAR, Val::I32(5), Val::I32(1)], &["tested"]),
+    ("chosen", &[FAR, Val::I32(5), Val::I32(0)], &["chosen"]),
 ];
 
 fn sources(files: &[(&str, &str)]) -> Sources {
@@ -190,7 +215,7 @@ fn a_trap_is_at_its_place_in_the_source() {
             let names: Vec<&str> = stack.iter().map(|frame| frame.func_name().unwrap()).collect();
             assert_eq!(names.last(), Some(name), "{mode:?}");
             if names.len() > 1 {
-                let inner = ["inner", "at<", "shapes$ratio"];
+                let inner = ["inner", "at<", "shapes$ratio", "counted.add"];
                 assert!(inner.iter().any(|inner| names[0].starts_with(inner)), "{names:?} {mode:?}");
             }
         }

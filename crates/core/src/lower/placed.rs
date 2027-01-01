@@ -29,6 +29,17 @@ impl FuncLower<'_> {
         }
     }
 
+    /// Code that puts the value of an expression somewhere, all that there
+    /// is so far: in an `elif let` it is the value's, and not that of the
+    /// `if` it is a branch of.
+    pub(super) fn all_binds(&self, value: &Expr, code: &mut [Instr]) {
+        if self.places && is_written(value) {
+            for code in code.iter_mut().filter(|code| !matches!(code, Instr::At(..))) {
+                *code = Instr::At(mark(value), Box::new(std::mem::replace(code, Instr::Drop)));
+            }
+        }
+    }
+
     /// The body of an inline function that is put in where it is called:
     /// all that is in it and is no part of a statement of it is the call's.
     pub(super) fn of_call(&self, call: Span, code: Instr) -> Instr {

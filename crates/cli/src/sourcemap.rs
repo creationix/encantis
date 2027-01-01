@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use encantis_core::load::{name_of, Sources};
+use encantis_core::load::Sources;
 use encantis_core::places::{Code, Place};
 use encantis_core::wasm::{Imported, Module};
 use serde_json::json;
@@ -80,7 +80,7 @@ pub fn with_source_map(build: &Build, output: &str) -> Result<Mapped, String> {
     let mut wasm = build.wasm.to_vec();
     let names = imports.into_iter().chain(found.into_iter().map(|found| found.name));
     section(&mut wasm, "name", &name_map(names));
-    section(&mut wasm, "sourceMappingURL", &text(&encoded(&format!("{}.map", name_of(output)))));
+    section(&mut wasm, "sourceMappingURL", &text(&encoded(&format!("{}.map", Whole::of(output).name))));
     Ok(Mapped { wasm, map, partial })
 }
 
@@ -200,12 +200,11 @@ fn json_of(segments: &[(usize, Option<Place>)], sources: &Sources, output: &str)
     }
     let files: Vec<_> = files.into_iter().map(|file| &sources.files[file as usize]).collect();
     let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
-    let content = |span: encantis_core::span::Span| span.text(&sources.text).trim_start_matches('\u{feff}').to_string();
     let map = json!({
         "version": 3,
-        "file": name_of(output),
+        "file": Whole::of(output).name,
         "sources": source_names(&paths, output),
-        "sourcesContent": files.iter().map(|file| content(file.span)).collect::<Vec<_>>(),
+        "sourcesContent": files.iter().map(|file| file.span.text(&sources.text)).collect::<Vec<_>>(),
         "names": [],
         "mappings": mappings,
     });
@@ -222,9 +221,10 @@ struct Whole {
 
 impl Whole {
     fn of(path: &str) -> Whole {
-        // (`C:\`, where there are drives)
-        let drive = matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic());
-        let mut parts: Vec<String> = path.split(|c| c == '/' || c == '\\' && drive).map(str::to_string).collect();
+        // (one that starts with no `/` is of Windows, `C:\a` or `\\server\a`;
+        // elsewhere a `\` is a letter of a name)
+        let windows = !path.starts_with('/');
+        let mut parts: Vec<String> = path.split(|c| c == '/' || c == '\\' && windows).map(str::to_string).collect();
         let disk = parts.remove(0).to_lowercase();
         parts.retain(|part| !part.is_empty());
         let name = parts.pop().unwrap_or_default();
@@ -391,6 +391,11 @@ mod tests {
         assert_eq!(names("/tmp/a.wasm", &["/home/me/app/a.ents", "/home/me/app/lib/b.ents"]), "a.ents lib/b.ents");
         assert_eq!(names("C:\\app\\out\\a.wasm", &["C:\\app\\src\\a.ents"]), "../src/a.ents");
         assert_eq!(names("D:\\out\\a.wasm", &["C:\\app\\src\\a.ents", "C:\\app\\lib\\b.ents"]), "src/a.ents lib/b.ents");
+        assert_eq!(names("\\\\host\\app\\a.wasm", &["\\\\host\\app\\src\\a.ents"]), "src/a.ents");
+        // Where a `\` parts no folders it is a letter of a name
+        assert_eq!(names("/app/out\\a.wasm", &["/app/src\\a.ents"]), "src%5Ca.ents");
+        assert_eq!(Whole::of("/app/out\\a.wasm").name, "out\\a.wasm");
+        assert_eq!(Whole::of("C:\\app\\out\\a.wasm").name, "a.wasm");
     }
 
     /// Where a name leads on a server that has the folder of the map at
