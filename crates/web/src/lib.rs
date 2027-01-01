@@ -5,8 +5,8 @@
 //! One buffer in the memory holds what goes in and what comes out: a message
 //! as JSON, and the messages that go back as a JSON list. The host makes it
 //! as long as its message and writes that there (`buffer`), calls `receive`,
-//! and reads as many bytes as that gives. Where no message waits it calls
-//! `idle`, until that gives an empty list.
+//! and reads as many bytes as that gives: none where nothing goes back. Where
+//! no message waits it calls `idle`, until that gives none.
 //!
 //! A panic ends the module, and so does a text nested deeper than the
 //! worker's stack. The host then starts it with the memory it had before the
@@ -50,6 +50,10 @@ fn call(failed: bool, work: impl FnOnce(&mut Server, &str) -> Vec<Value>) -> usi
     STATE.with_borrow_mut(|(server, buffer)| {
         server.failing = failed;
         let out = work(server, &String::from_utf8_lossy(buffer));
+        // (a call that has nothing to say leaves the memory as it is)
+        if out.is_empty() {
+            return 0;
+        }
         *buffer = Value::from(out).to_string().into_bytes();
         buffer.len()
     })

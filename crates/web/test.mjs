@@ -17,10 +17,14 @@ const [module, ents, documents] = process.argv.slice(2)
 const root = join(import.meta.dirname, '../..')
 const text = (path) => readFileSync(join(root, path), 'utf8')
 
-// A server as its client has it: what is sent to it, and what comes, in order
+// A server as its client has it: what is sent to it, and what comes, in order.
+// It ends with its test, also where that fails.
 class Client {
   #came = []
   #waits = []
+  constructor(t) {
+    t.after(() => this.end())
+  }
   came(message) {
     const wait = this.#waits.shift()
     wait ? wait(message) : this.#came.push(message)
@@ -36,8 +40,8 @@ class Client {
 }
 
 class Page extends Client {
-  constructor() {
-    super()
+  constructor(t) {
+    super(t)
     const host = `const { parentPort } = require('node:worker_threads')
       globalThis.self = { postMessage: (message) => parentPort.postMessage(message), close: () => process.exit() }
       ${text('crates/web/worker.js')}
@@ -54,11 +58,14 @@ class Page extends Client {
     this.worker.postMessage('memory')
     return this.next()
   }
+  end() {
+    return this.worker.terminate()
+  }
 }
 
 class Pipe extends Client {
-  constructor() {
-    super()
+  constructor(t) {
+    super(t)
     this.server = spawn(ents, ['lsp'], { stdio: ['pipe', 'pipe', 'inherit'] })
     let bytes = Buffer.alloc(0)
     this.server.stdout.on('data', (more) => {
@@ -75,6 +82,9 @@ class Pipe extends Client {
   send(message) {
     const body = JSON.stringify({ jsonrpc: '2.0', ...message })
     this.server.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`)
+  }
+  end() {
+    this.server.kill()
   }
 }
 
@@ -95,13 +105,13 @@ async function told(client, uri, version, contentChanges) {
 const failed = (answers) => answers[0].params.diagnostics.some(({ message }) => message.startsWith('the compiler failed on this text'))
 const nested = (depth) => `func f(a: u32) -> u32 => a${' + a'.repeat(depth)}\n`
 
-test('every document of the repository, opened and edited, has the same answers', async () => {
+test('every document of the repository, opened and edited, has the same answers', async (t) => {
   const lines = readFileSync(documents, 'utf8').split('\n').filter(Boolean)
   let texts = 0
   // (a program at the language's limits leaves the memory long, and every call
   // after it copies that: so there is a new pair now and then)
   for (let from = 0; from < lines.length; from += 500) {
-    const [page, pipe] = [new Page(), new Pipe()]
+    const [page, pipe] = [new Page(t), new Pipe(t)]
     assert.deepEqual(await page.initialize(), await pipe.initialize())
     for (const line of lines.slice(from, from + 500)) {
       const { id, uri, steps } = JSON.parse(line)
@@ -121,7 +131,7 @@ test('every document of the repository, opened and edited, has the same answers'
   assert(texts > 10000, `only ${texts} texts`)
 })
 
-test('it asks for the files of the workspace, and finds what the pipe finds', async () => {
+test('it asks for the files of the workspace, and finds what the pipe finds', async (t) => {
   const folder = join(root, 'examples')
   const files = readdirSync(folder, { recursive: true }).filter((name) => name.endsWith('.ents'))
   const answers = {
@@ -129,20 +139,19 @@ test('it asks for the files of the workspace, and finds what the pipe finds', as
     'encantis/readFile': ({ uri }) => readFileSync(new URL(uri), 'utf8'),
   }
   const found = []
-  for (const client of [new Page(), new Pipe()]) {
+  for (const client of [new Page(t), new Pipe(t)]) {
     await client.initialize(folder)
     client.send({ id: 1, method: 'workspace/symbol', params: { query: 'add' } })
     let message = await client.next()
     for (; message.method; message = await client.next()) client.send({ id: message.id, result: answers[message.method](message.params) })
     found.push(message.result.map((symbol) => JSON.stringify(symbol)).sort())
-    client.send({ method: 'exit' })
   }
   assert(found[0].length > 20)
   assert.deepEqual(found[0], found[1])
 })
 
-test('a call that ends the module fails alone', async () => {
-  const [page, pipe] = [new Page(), new Pipe()]
+test('a call that ends the module fails alone', async (t) => {
+  const [page, pipe] = [new Page(t), new Pipe(t)]
   for (const client of [page, pipe]) {
     await client.initialize()
     await told(client, 'file:///other.ents', 0, [{ text: text('examples/calc/calc.ents') }])
@@ -163,11 +172,10 @@ test('a call that ends the module fails alone', async () => {
     const [here, there] = await Promise.all([page, pipe].map((client) => told(client, uri, 200, [change])))
     assert.deepEqual(here, there)
   }
-  for (const client of [page, pipe]) client.send({ method: 'exit' })
 })
 
-test('the memory does not grow with the edits', async () => {
-  const page = new Page()
+test('the memory does not grow with the edits', async (t) => {
+  const page = new Page(t)
   await page.initialize()
   const largest = text('examples/browser/lantern.ents')
   const lines = largest.split('\n').length
@@ -190,5 +198,4 @@ test('the memory does not grow with the edits', async () => {
   const early = await edits(100)
   assert.equal(await edits(400), early)
   console.log(`${early / 1024} KB after ${version} edits of ${largest.length} characters`)
-  page.send({ method: 'exit' })
 })
