@@ -51,6 +51,7 @@ fn each_read_write_length_and_cast_that_nothing_checks() {
         ("func f(x: u32) -> u32#4 => x as u32#4", &[(range, "as")]),
         ("func f(x: f64) -> u32#4 => x to u32#4", &[(range, "to")]),
         ("func f(x: f32) -> u32#4 => x asbits u32#4", &[(range, "asbits")]),
+        ("func f() -> u32#2147483648 => (4294967296.0:f32) asbits u32#2147483648", &[]),
         ("func f(c: bool) -> u32#4 => (if c { 1.0 } else { 2.0 }) to u32#4", &[(range, "to")]),
         ("func f(c: bool) -> u32#4 => (if c { 1 } else { 9 }) as u32#4", &[(range, "as")]),
         // (a known one that traps, as no u32 holds it)

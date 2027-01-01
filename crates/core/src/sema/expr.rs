@@ -2962,7 +2962,7 @@ impl<'a> Checker<'a> {
                 self.error(span.start, message);
             }
         }
-        self.cast_at_word(&value, to, operand, span);
+        self.cast_at_word(&value, how, to, operand, span);
         // A literal takes its default first, and must fit it
         let direct = matches!(value.kind, ExprKind::Const(_));
         let value = self.defaulted(value, Taken::Cast { how, to, direct });

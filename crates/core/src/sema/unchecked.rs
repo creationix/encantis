@@ -42,17 +42,17 @@ impl Checker<'_> {
     }
 
     /// The same of a cast, noted where its `as` or `to` is.
-    pub(super) fn cast_at_word(&mut self, value: &Expr, to: TyId, operand: ExprId, span: Span) {
+    pub(super) fn cast_at_word(&mut self, value: &Expr, how: ast::Conversion, to: TyId, operand: ExprId, span: Span) {
         let types = self.types();
         // (a brand says nothing of the number or the memory)
         let (from, to) = (types.unbranded(value.ty()), types.unbranded(to));
         let address = |ty: TyId| types.is_address(types.there(ty));
         let what = if types.bound(to).is_some() {
             // (a number that is known, or will be once the data is laid out,
-            // is held to the range when the program is compiled; but a float
-            // past every integer of the register traps where it is cast)
+            // is held to the range when the program is compiled; but `to` of a
+            // float past every integer of the register traps where it runs)
             let known = match value.known() {
-                Some((Const::Float(known), _)) => truncated_fits(types, &known, to),
+                Some((Const::Float(known), _)) if how == ast::Conversion::To => truncated_fits(types, &known, to),
                 known => known.is_some() || self.worked(value).is_some(),
             };
             (!known && !self.surely_in(&value.ty, to)).then_some(Unchecked::Range)
