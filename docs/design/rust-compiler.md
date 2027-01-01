@@ -730,7 +730,7 @@ spec --cases | bun crates/tools/map-oracle.ts > maps.jsonl
 spec --maps maps.jsonl
 ```
 
-Where both compilers make the same bytes, the whole map has to be the same, the names too. Of 9027 maps, 2.4 million instructions with a place, 8567 are the same, 245 differ on purpose, 71 are of modules that are other ones here, and 144 are of the 48 cases that the released compiler has a known bug in. Another place is accepted for a reason that the source shows (`known` in `crates/tools/src/maps.rs`: what stands there is the name of the function that is called or the operator that traps, in the statement where the released command has it, or, of what a def computes, a place whose statement names that def), or where `crates/tools/differs-maps.txt` lists the case with why. Anything else fails CI, which compares the plain maps with every change, and the optimized ones on Linux.
+Where both compilers make the same bytes, the whole map has to be the same, the names too. Of 9372 maps, 2.4 million instructions with a place, 8852 are the same, 265 differ on purpose, 72 are of modules that are other ones here, and 183 are of the 61 cases that the released compiler has a known bug in. Another place is accepted for a reason that the source shows (`known` in `crates/tools/src/maps.rs`: what stands there is the name of the function that is called or the operator that traps, in the statement where the released command has it, or, of what a def computes, a place whose statement names that def), or where `crates/tools/differs-maps.txt` lists the case with why. Anything else fails CI, which compares the plain maps with every change, and the optimized ones on Linux.
 
 ## The formatter
 
