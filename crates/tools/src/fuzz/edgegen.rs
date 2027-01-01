@@ -29,9 +29,11 @@ const PARAMETERS: &str =
 /// What it is called with by a function that has the same parameters.
 const ARGUMENTS: &str = "x, y, r, b, h, w, s, u, p, q, e, o, z, c";
 
-/// The parts that a struct is made of (`Edge::given`), a number the most
-/// often. What is given for the others may be held in fewer registers.
-const PARTS: [&str; 9] = ["u32", "u32", "u32", "[]u8", "[]u8", "?[]u8", "E", "u64", "(s: []u8, i: u32)"];
+/// The parts that a struct is made of (`Edge::given`): numbers, some with a
+/// range of their own, and the others. What is given for those may be held
+/// in fewer registers, and two are held in none.
+const PARTS: [&str; 12] =
+    ["u32", "u32#16", "u32#4", "u32", "[]u8", "[]u8", "?[]u8", "E", "u64", "(s: []u8, i: u32)", "[0]u32", "[0](u32, u8)"];
 
 /// The numbers at which a `u8`, a `u16`, an `i32` and a `u32` end, and those
 /// beside them: what is computed with one of them is where a sum wraps, and
@@ -472,24 +474,33 @@ impl Edge<'_> {
         let n = if self.rng.chance(20) { self.number(1) } else { self.one(&["x", "y", "s.len", "(x + 1)"]).into() };
         let k = self.small();
         match kind {
-            0..=2 => match self.rng.below(5) {
+            1 => match self.rng.below(3) {
+                0 => format!("({n} & {})", self.one(&["15", "7", "1"])),
+                _ => self.one(&["(w & 15)", "(w & 1)", "(b & 15)", "1"]).into(),
+            },
+            2 => match self.rng.below(3) {
+                0 => format!("({n} & {})", self.one(&["3", "1"])),
+                _ => self.one(&["(w & 3)", "(w & 1)", "(b & 3)", "1"]).into(),
+            },
+            0 | 3 => match self.rng.below(5) {
                 0 | 1 => format!("({n} & {})", self.one(&["3", "1", "7"])),
-                2 => self.one(&["r", "b", "1"]).into(),
+                2 => self.one(&["r", "b", "1", "(w & 1)", "(w & 3)"]).into(),
                 _ => n,
             },
-            3 | 4 => match self.rng.below(4) {
+            4 | 5 => match self.rng.below(4) {
                 0 if alone => format!("(p.ptr, {n})"),
                 1 if alone => format!("(len: {k}, ptr: p.ptr)"),
                 _ => self.one(&["p", "p", "few", "\"abc\"", "s", "few[..]"]).into(),
             },
-            5 => self.one(&["p", "p", "none", "o", "z", "s"]).into(),
-            6 => match self.rng.below(3) {
+            6 => self.one(&["p", "p", "none", "o", "z", "s"]).into(),
+            7 => match self.rng.below(3) {
                 0 => "Nil".into(),
                 1 => format!("Near({}, {n})", k.min(11)),
                 _ => format!("Far({n}, {k})"),
             },
-            7 => self.one(&["b", "h", "w", "r", "7"]).into(),
-            _ => format!("({}, {})", self.one(&["p", "few", "s"]), self.part(0, alone)),
+            8 => self.one(&["b", "h", "w", "r", "7"]).into(),
+            9 => format!("({}, {})", self.one(&["p", "few", "s"]), self.part(0, alone)),
+            _ => "[]".into(),
         }
     }
 
@@ -524,9 +535,12 @@ impl Edge<'_> {
     /// It comes to a variable in one of many ways, and each number of it is
     /// an index.
     fn given(&mut self) {
-        // (two numbers at least, and one part that is no number)
-        let mut kinds = vec![0, 0];
-        for of in [3..PARTS.len(), 0..PARTS.len()].into_iter().take(1 + self.rng.below(2)) {
+        // (two numbers at least, and one part that is no number. Those in
+        // memory have a range each, which a fallback may widen)
+        let way = self.rng.below(10);
+        let number = |edge: &mut Self| if (4..=6).contains(&way) { 1 + edge.rng.below(2) } else { edge.rng.below(4) };
+        let mut kinds = vec![number(self), number(self)];
+        for of in [4..PARTS.len(), 0..PARTS.len()].into_iter().take(1 + self.rng.below(2)) {
             let kind = of.start + self.rng.below(of.len());
             kinds.insert(self.rng.below(kinds.len() + 1), kind);
         }
@@ -538,7 +552,7 @@ impl Edge<'_> {
             ty = name;
         }
         let name = self.name("j");
-        let of = match self.rng.below(8) {
+        let of = match way {
             0 | 1 => {
                 let value = self.picked(&kinds);
                 self.line(&format!("let {name}: {ty} = {value}"));
@@ -555,19 +569,19 @@ impl Edge<'_> {
                 format!("{name}[{}]", self.rng.below(2))
             }
             // (the fallback beside what lies in memory)
-            4 => {
+            4..=6 => {
                 let (a, b, other, rows) = (self.parts(&kinds, false), self.parts(&kinds, false), self.picked(&kinds), self.name("j"));
                 self.line(&format!("let {rows}: []{ty} = &[{a}, {b}]"));
                 self.line(&format!("let {name} = {rows}[y] ?? ({other})"));
                 name
             }
-            5 => {
+            7 => {
                 let (value, n) = (self.picked(&kinds), self.number(1));
                 self.line(&format!("let {name}: (s: []u8, n: {ty}, z: u32) = (p, {value}, {n})"));
                 format!("{name}.n")
             }
             // (what another function returns is of its parameters alone)
-            6 => {
+            8 => {
                 let own = (std::mem::take(&mut self.vars), std::mem::take(&mut self.counters), std::mem::take(&mut self.signed));
                 self.vars = vec!["x".into(), "y".into()];
                 let value = self.picked(&kinds);
@@ -585,8 +599,8 @@ impl Edge<'_> {
         };
         let field = |i: usize| if of.ends_with('_') { format!("{of}{i}") } else { format!("{of}.f{i}") };
         let numbers = kinds.iter().enumerate().filter_map(|(i, kind)| match kind {
-            0..=2 => Some(field(i)),
-            8 => Some(format!("{}.i", field(i))),
+            0..=3 => Some(field(i)),
+            9 => Some(format!("{}.i", field(i))),
             _ => None,
         });
         // (one that is tested is never refused)

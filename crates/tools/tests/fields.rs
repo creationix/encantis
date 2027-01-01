@@ -235,7 +235,8 @@ fn a_part_has_the_range_of_what_it_is_given() {
         ("let w: (n: u32, t: [2]T) = (t: [if c { A } else { B }; 2], n: x)", "w.t[0]"),
     ];
     // What a part is, and what two literals give it
-    const PARTS: [(&str, &str, &str); 7] = [
+    const PARTS: [(&str, &str, &str); 8] = [
+        ("[0]u32", "empty", "[]"),
         ("[]u8", "four", "\"ab\""),
         ("?[]u8", "four", "none"),
         ("?[]u8", "maybe", "four"),
@@ -255,8 +256,8 @@ fn a_part_has_the_range_of_what_it_is_given() {
                     let program = |part: &str| {
                         format!(
                             "type T = (part: {ty}, at: u32, low: u32)\nenum E {{ Nil, One(n: u32) }}\ndata four: *[4]u8 = [1, 2, 3, 4]\n\
-                             func f(x: u32, b: u8, c: bool, maybe: ?*[4]u8) -> u8 {{\n  {given}\n  return four[{place}.{part}]\n}}\n\
-                             test \"t\" {{ assert f(7, 1, true, none) == 4 }}\n"
+                             func f(x: u32, b: u8, c: bool, maybe: ?*[4]u8, empty: [0]u32) -> u8 {{\n  {given}\n  return four[{place}.{part}]\n}}\n\
+                             test \"t\" {{ assert f(7, 1, true, none, []) == 4 }}\n"
                         )
                     };
                     match bytes_of(&program("low"), true, false).and_then(|bytes| run_tests(&bytes)) {
@@ -266,6 +267,52 @@ fn a_part_has_the_range_of_what_it_is_given() {
                     match bytes_of(&program("at"), true, false) {
                         Err(why) if why.contains("runtime index on *[4]u8 requires") => {}
                         other => wrong.push(format!("{ty}: {given}: the other part gives {:?}", other.map(|_| "a module"))),
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+    });
+}
+
+/// So has each part of what a `??` gives, the larger range of its two sides,
+/// where the fallback's numbers are of another type than those in memory:
+/// beside a part that is held in no register, in several, or in fewer.
+#[test]
+fn a_part_of_a_value_or_its_fallback_has_the_larger_range() {
+    const PARTS: [(&str, &str); 12] = [
+        ("[0]u32", "empty"),
+        ("[0](u32, u8)", "[]"),
+        ("[2][0]u32", "[empty; 2]"),
+        ("(z: [0]u32, n: u32#9)", "(empty, p)"),
+        ("()", "()"),
+        ("[]u8", "four"),
+        ("?[]u8", "none"),
+        ("E", "One(x)"),
+        ("u64", "b"),
+        ("[2]u32#9", "[p, p]"),
+        ("[2](u32#3, u32)", "[(p, x); 2]"),
+        ("[2](s: []u8, n: u32#3)", "[(four, p); 2]"),
+    ];
+    encantis_cli::with_stack(|| {
+        let mut wrong = Vec::new();
+        for (ty, part) in PARTS {
+            for element in [format!("(part: {ty}, at: u32#16, low: u32#4)"), "T".to_string()] {
+                for other in [format!("({part}, p, p)"), format!("(low: p, part: {part}, at: p)")] {
+                    let program = |index: &str| {
+                        format!(
+                            "type T = (part: {ty}, at: u32#16, low: u32#4)\nenum E {{ Nil, One(n: u32) }}\ndata four: *[4]u8 = [1, 2, 3, 4]\n\
+                             func f(rows: []{element}, i: u32, p: u64#2, x: u32, b: u8, empty: [0]u32) -> u8 {{\n  let w = rows[i] ?? {other}\n  \
+                             return four[w.{index}]\n}}\ntest \"t\" {{ assert f(&[], 3, 1, 7, 1, []) == 2 }}\n"
+                        )
+                    };
+                    match bytes_of(&program("low"), true, false).and_then(|bytes| run_tests(&bytes)) {
+                        Ok(1) => {}
+                        found => wrong.push(format!("{element} ?? {other}: the part below 4 gives {found:?}")),
+                    }
+                    match bytes_of(&program("at"), true, false) {
+                        Err(why) if why.contains("index type u32#16 may exceed *[4]u8") => {}
+                        found => wrong.push(format!("{element} ?? {other}: the other part gives {:?}", found.map(|_| "a module"))),
                     }
                 }
             }

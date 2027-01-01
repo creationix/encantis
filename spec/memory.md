@@ -2523,6 +2523,14 @@ a ?? that gives [1001]u8 gives 1001 registers, more than the 1000 a wasm block g
 ```
 
 ```ents
+func f(xs: [][1000000000]u8, i: u32, x: u8) -> u8 => (xs[i] ?? [x; 1000000000])[3]
+```
+
+```errors
+a ?? that gives [1000000000]u8 gives 1000000000 registers, more than the 1000 a wasm block gives back — let it give a pointer to the value instead
+```
+
+```ents
 func a(s: [][1000]u8, q: *[1000]u8) -> u8 {
   let big = s[0] ?? q.*
   return big[999]

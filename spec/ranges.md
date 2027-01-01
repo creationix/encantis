@@ -6367,6 +6367,27 @@ func placed(qs: []Q, i: u32, x: u32) -> u8 => four[(qs[i] ?? (x & 1, (four, 2), 
 index type u32#16 may exceed *[4]u8 bounds (max index 15 >= 4) — narrow the index range to fit, or use '??'
 ```
 
+An array of no elements beside them is held in no number, and takes none from the parts after it.
+
+```ents
+data rows: *[1]([0]u32, u32#16, u32#2) = [([], 15, 1)]
+data two: *[2]u8 = [1, 2]
+func wide(i: u32, z: [0]u32, p: u64#2) -> u32 => if let v = two[(rows[i] ?? (z, p, 0)).1] { v as u32 } else { 0 }
+func narrow(i: u32, z: [0]u32, p: u64#2) -> u8 => two[(rows[i] ?? (z, p, 0)).2]
+test "15 is past the two" { assert wide(0, [], 1) == 0 && wide(5, [], 1) == 2 && narrow(0, [], 1) == 2 && narrow(5, [], 1) == 1 }
+```
+
+```ents
+data two: *[2]u8 = [1, 2]
+func wide(rows: []([0]u32, u32#16, u32#2), i: u32, z: [0]u32, p: u64#2) -> u8 => two[(rows[i] ?? (z, p, 0)).1]
+func deep(rows: [](z: [2][0](u32, u32), at: u32#16, low: u32#2), i: u32, p: u64#2) -> u8 => two[(rows[i] ?? (low: p, z: [[], []], at: p)).at]
+```
+
+```errors
+index type u32#16 may exceed *[2]u8 bounds (max index 15 >= 2) — narrow the index range to fit, or use '??'
+index type u32#16 may exceed *[2]u8 bounds (max index 15 >= 2) — narrow the index range to fit, or use '??'
+```
+
 The two sides of a `??` agree part by part, as the branches of an `if` do: each field of a tuple and the elements of an array have the larger of the two bounds. So a fallback with any number gives any number, and one in the range leaves the range.
 
 ```ents

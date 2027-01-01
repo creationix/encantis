@@ -787,6 +787,25 @@ fn what_is_asked_of_a_long_repeat_writes_none_of_it_out() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A value of a billion elements beside one of other types: what each of the
+/// two gives is asked of their types, and no element is counted out for it
+/// before the value is refused.
+#[test]
+fn a_fallback_of_a_billion_elements_is_refused_before_it_is_counted_out() {
+    const DEEP: &str = "type A = (v: [1000]u32#9, n: u8)\ntype B = (v: [1000]A, n: u8)\ntype C = (v: [1000]B, n: u8)\n";
+    let programs = [
+        "func f(xs: [][1000000000]u8, i: u32, x: u8) -> u8 => (xs[i] ?? [x; 1000000000])[3]",
+        "func f(xs: [][1000000000]u32, i: u32, x: u8) -> u32 => (xs[i] ?? [x; 1000000000])[3]",
+        "func f(xs: [][500000000](u32#9, u8), i: u32, x: u64#5) -> u32 => (xs[i] ?? [(x, 1); 500000000])[3].0",
+        "func f(xs: [][500000000](u32#9, u8), i: u32, p: *[500000000](u8, u8)) -> u32 => (xs[i] ?? p.*)[3].0",
+        "func f(xs: []C, i: u32, x: u64#5) -> u32 => (xs[i] ?? (v: [(v: [(v: [x; 1000], n: 0); 1000], n: 0); 1000], n: 0)).v[3].v[3].v[3]",
+    ];
+    let costs = programs.map(|source| (source, cost(&format!("{DEEP}{source}\n"))));
+    let (most, long) = (1 << 20, Duration::from_secs(1));
+    let wrong: Vec<_> = costs.iter().filter(|(_, now)| now.most > most || now.time > long || now.said.is_none()).collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 // ------------------------------------------------------------------ the nests
 
 /// What the calls of a nest are of: generics that are given a number or a

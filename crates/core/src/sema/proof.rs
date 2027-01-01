@@ -1068,14 +1068,18 @@ impl<'a> Checker<'a> {
     pub(super) fn with_ranges(&mut self, value: &Expr) -> TyId {
         let ty = value.ty();
         match &value.kind {
-            ExprKind::Local(..) | ExprKind::Part { .. } if self.width(ty).is_none() => {
+            // (a variable of more registers than a function has is refused,
+            // and nothing of it is counted)
+            ExprKind::Local(..) | ExprKind::Part { .. }
+                if self.width(ty).is_none() && self.types().count(ty) <= super::size::MAX_FUNCTION_REGISTERS =>
+            {
                 let Some(values) = self.values_read(value) else { return ty };
                 let state = self.state.as_ref();
                 let most: Vec<Option<Count>> = values.map(|held| state?.facts.most(held?)).collect();
                 if most.iter().all(Option::is_none) {
                     return ty;
                 }
-                self.with_most(ty, &mut most.into_iter())
+                self.with_most(ty, &most)
             }
             ExprKind::Repeat(element, n, _) => {
                 let elem = self.with_ranges(element);
@@ -1120,38 +1124,59 @@ impl<'a> Checker<'a> {
     }
 
     /// A type with the range that each register of a value of it has, given
-    /// what each is at most. A type with a name is what its name says, and
-    /// the elements of an array have one range, the largest of theirs.
-    pub(super) fn with_most(&mut self, ty: TyId, most: &mut impl Iterator<Item = Option<Count>>) -> TyId {
-        let count = self.types().count(ty) as usize;
-        if self.is_named(ty) {
-            most.take(count).for_each(drop);
+    /// what each is at most: every part takes the registers that are its own.
+    /// A type with a name is what its name says, and the elements of an array
+    /// have one range, the largest of theirs.
+    fn with_most(&mut self, ty: TyId, most: &[Option<Count>]) -> TyId {
+        if most.is_empty() || self.is_named(ty) {
             return ty;
         }
         match self.types().kind(ty).clone() {
             TyKind::Tuple(fields) => {
-                let fields = fields.with(|field| self.with_most(field.ty, most));
+                let of = |at| self.types().field_registers(ty, at);
+                let parts: Vec<(u32, u32)> = (0..fields.len()).map(of).collect();
+                let mut parts = parts.into_iter().map(|(first, count)| &most[first as usize..][..count as usize]);
+                let fields = fields.with(|field| parts.next().map_or(field.ty, |most| self.with_most(field.ty, most)));
                 self.program.types.tuple(fields)
             }
             TyKind::Array { len, elem } => {
-                let each = self.types().count(elem) as usize;
-                let mut joined: Vec<Option<Count>> = most.take(each).collect();
-                for _ in 1..len.laid() {
-                    for (register, one) in joined.iter_mut().zip(most.take(each)) {
-                        *register = register.take().zip(one).map(|(a, b)| a.max(b));
+                let mut elements = most.chunks(self.types().count(elem) as usize);
+                let mut joined = elements.next().unwrap_or_default().to_vec();
+                for element in elements {
+                    for (register, one) in joined.iter_mut().zip(element) {
+                        *register = register.take().zip(one.clone()).map(|(a, b)| a.max(b));
                     }
                 }
-                let elem = if len.any().no() { elem } else { self.with_most(elem, &mut joined.into_iter()) };
+                let elem = self.with_most(elem, &joined);
                 self.program.types.array(len, elem)
             }
-            _ if self.width(ty).is_some() => match most.next().flatten() {
+            _ => match &most[0] {
+                Some(most) if self.width(ty).is_some() => self.at_most_in(ty, most.clone()),
+                _ => ty,
+            },
+        }
+    }
+
+    /// A type with the range that each number in it is given by a value of
+    /// the type `given`, part by part as `registers_most` has it. No register
+    /// is written out for it: a value that lies in memory may have a billion.
+    pub(super) fn ranged_as(&mut self, given: Option<TyId>, ty: TyId) -> TyId {
+        if self.is_named(ty) {
+            return ty;
+        }
+        let parts = self.types().given_below(given, ty).unwrap_or_default();
+        let mut parts = parts.into_iter().map(|(given, ty, _)| self.ranged_as(given, ty)).collect::<Vec<_>>().into_iter();
+        match self.types().kind(ty).clone() {
+            TyKind::Tuple(fields) => {
+                let fields = fields.with(|field| parts.next().unwrap_or(field.ty));
+                self.program.types.tuple(fields)
+            }
+            TyKind::Array { len, elem } => self.program.types.array(len, parts.next().unwrap_or(elem)),
+            _ if self.width(ty).is_some() => match given.and_then(|given| self.most_written(given)) {
                 Some(most) => self.at_most_in(ty, most),
                 None => ty,
             },
-            _ => {
-                most.take(count).for_each(drop);
-                ty
-            }
+            _ => ty,
         }
     }
 
@@ -1163,16 +1188,30 @@ impl<'a> Checker<'a> {
 
     /// The most that each register of a value of `ty` is, as `given` says
     /// it: the type of what that value is made of, or `ty` itself. Each part
-    /// has the range of the part it comes from (`Types::parts_given`), and a
-    /// slice has none, whatever gives it.
-    pub(super) fn registers_most(&self, given: TyId, ty: TyId) -> Vec<Option<Count>> {
-        let types = self.types();
-        let mut out = Vec::with_capacity(types.count(ty) as usize);
-        for (from, to) in types.parts_given(given, ty) {
-            let most = from.filter(|_| types.count(to) == 1).and_then(|from| self.most_written(from));
-            out.resize(out.len() + types.count(to) as usize, most);
-        }
+    /// has the range of the part it comes from (`Types::given_below`), and a
+    /// slice has none, whatever gives it. Asked of a value that registers
+    /// hold, which a function has so many of (`MAX_FUNCTION_REGISTERS`).
+    fn registers_most(&self, given: TyId, ty: TyId) -> Vec<Option<Count>> {
+        let mut out = Vec::with_capacity(self.types().count(ty) as usize);
+        self.most_given(Some(given), ty, &mut out);
         out
+    }
+
+    fn most_given(&self, given: Option<TyId>, ty: TyId, out: &mut Vec<Option<Count>>) {
+        let count = self.types().count(ty) as usize;
+        let Some(parts) = self.types().given_below(given, ty) else {
+            let most = given.filter(|_| count == 1).and_then(|given| self.most_written(given));
+            return out.resize(out.len() + count, most);
+        };
+        // (what has no register may be there a billion times)
+        for (given, ty, times) in parts.into_iter().filter(|_| count > 0) {
+            let first = out.len();
+            if times > 0 {
+                self.most_given(given, ty, out);
+            }
+            let each = first..out.len();
+            (1..times).filter(|_| !each.is_empty()).for_each(|_| out.extend_from_within(each.clone()));
+        }
     }
 
     /// The most a word is by the width of the unsigned type it had, however

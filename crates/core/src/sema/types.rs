@@ -1728,33 +1728,48 @@ impl Types {
         out
     }
 
-    /// The parts of a value of `to` that are no struct, tuple or array, in
-    /// the order of their registers, each with the type of what it is given
-    /// in a value of `from`: none where that has nothing for it. The two are
-    /// gone through together, as a literal is given to a place part by part,
-    /// so what comes after an address that becomes a slice, or a field that
-    /// is given by its name, is still met by its own. What is said of two
-    /// types by their registers is said by this: the numbers of the
-    /// registers are not the same in both.
+    /// What a struct, a tuple or an array `to` is made of, in the order of its
+    /// registers: each field, and an element with how many of it there are,
+    /// with the type of what it is given in a value of `from`, none where
+    /// that has nothing for it. None for what has no parts.
+    ///
+    /// The two types are gone through together, as a literal is given to a
+    /// place part by part, so what comes after an address that becomes a
+    /// slice, or a field that is given by its name, is still met by its own.
+    /// What is said of two types by their registers is said by this: the
+    /// numbers of the registers are not the same in both.
+    pub fn given_below(&self, from: Option<TyId>, to: TyId) -> Option<Vec<(Option<TyId>, TyId, u64)>> {
+        match self.held(to) {
+            TyKind::Tuple(fields) => {
+                let given = |at| from.and_then(|from| self.field_given(from, to, at));
+                Some(fields.iter().enumerate().map(|(at, field)| (given(at), field.ty, 1)).collect())
+            }
+            TyKind::Array { len, elem } => {
+                let given = match from.map(|from| self.held(from)) {
+                    Some(TyKind::Array { elem, .. }) => Some(*elem),
+                    _ => None,
+                };
+                Some(vec![(given, *elem, len.laid())])
+            }
+            _ => None,
+        }
+    }
+
+    /// The parts of a value of `to` that are no struct, tuple or array, each
+    /// with the type of what it is given in a value of `from`
+    /// (`given_below`). Parts of the same two types are one: what is asked is
+    /// asked of all of them, and an array may have a billion elements.
     pub fn parts_given(&self, from: TyId, to: TyId) -> Vec<(Option<TyId>, TyId)> {
         let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         let mut todo = vec![(Some(from), to)];
         while let Some((from, to)) = todo.pop() {
-            match self.held(to) {
-                TyKind::Tuple(fields) => {
-                    let given = |at| from.and_then(|from| self.field_given(from, to, at));
-                    todo.extend((0..fields.len()).rev().map(|at| (given(at), fields[at].ty)));
-                }
-                TyKind::Array { len, elem } => {
-                    let each = match from.map(|from| self.held(from)) {
-                        Some(TyKind::Array { elem, .. }) => Some(*elem),
-                        _ => None,
-                    };
-                    if self.count(*elem) > 0 {
-                        todo.extend((0..len.laid()).map(|_| (each, *elem)));
-                    }
-                }
-                _ => out.push((from, to)),
+            if !seen.insert((from, to)) {
+                continue;
+            }
+            match self.given_below(from, to) {
+                Some(parts) => todo.extend(parts.into_iter().filter(|(_, _, times)| *times > 0).map(|(from, to, _)| (from, to))),
+                None => out.push((from, to)),
             }
         }
         out

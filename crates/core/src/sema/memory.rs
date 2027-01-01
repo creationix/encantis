@@ -5461,8 +5461,7 @@ impl<'a> Checker<'a> {
             // each number of a literal)
             Ok(agreed) if met(agreed, unranged(elem)) => {
                 let ty = unranged(elem);
-                let most = self.registers_most(agreed, ty);
-                let ty = self.with_most(ty, &mut most.into_iter());
+                let ty = self.ranged_as(Some(agreed), ty);
                 let ty = if self.types().same(ty, elem) { elem } else { ty };
                 (ty, ty)
             }

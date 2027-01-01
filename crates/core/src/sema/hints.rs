@@ -1055,11 +1055,9 @@ impl<'a> Checker<'a> {
     /// Whether a value of one type is a value of another, part by part:
     /// each number is at most what the other takes.
     fn fits_registers(&self, from: TyId, to: TyId) -> bool {
-        let (have, want) = (self.registers_most(from, to), self.registers_most(to, to));
-        have.iter().zip(&want).all(|(have, want)| match (have, want) {
-            (_, None) => true,
-            (Some(have), Some(want)) => have.at_most(want).may(),
-            (None, Some(_)) => false,
+        self.types().parts_given(from, to).into_iter().all(|(from, to)| match self.most_written(to) {
+            Some(want) => from.and_then(|from| self.most_written(from)).is_some_and(|have| have.at_most(&want).may()),
+            None => true,
         })
     }
 
