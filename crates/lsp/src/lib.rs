@@ -55,6 +55,7 @@ enum Code {
     /// A request that is right, of something that cannot be done
     RequestFailed = -32803,
     Cancelled = -32800,
+    ContentModified = -32801,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +85,13 @@ struct Request {
     texts: BTreeMap<String, Option<String>>,
     /// The questions not answered yet, by the ids they went out with
     waits_for: BTreeMap<u64, Question>,
+}
+
+impl Request {
+    /// The document it is about.
+    fn about(&self) -> Option<&str> {
+        ["/textDocument/uri", "/item/uri"].iter().find_map(|path| self.params.pointer(path)?.as_str())
+    }
 }
 
 /// Why a request has no answer.
@@ -201,7 +209,7 @@ impl Server {
             (Phase::Running, "initialize") => (Code::InvalidRequest, "initialize is asked once"),
             (Phase::Running, "shutdown") => {
                 self.phase = Phase::Shut;
-                self.cancel(|_| true, out);
+                self.end(|_| true, Code::Cancelled, "cancelled", out);
                 out.push(response(id, Value::Null));
                 return;
             }
@@ -262,6 +270,11 @@ impl Server {
         }
         let uri = params.pointer("/textDocument/uri").and_then(Value::as_str);
         let version = params.pointer("/textDocument/version").cloned().unwrap_or_default();
+        // (what is asked of a text names places in it, and its answer may
+        // write in it)
+        if uri.is_some() {
+            self.end(|request| request.about() == uri, Code::ContentModified, "the document has changed", out);
+        }
         match (method, uri) {
             ("textDocument/didOpen", Some(uri)) => {
                 let text = params.pointer("/textDocument/text").and_then(Value::as_str).unwrap_or_default();
@@ -283,7 +296,7 @@ impl Server {
             }
             ("$/cancelRequest", _) => {
                 let id = params.get("id");
-                self.cancel(|request| Some(request) == id, out);
+                self.end(|request| Some(&request.id) == id, Code::Cancelled, "cancelled", out);
             }
             ("workspace/didChangeWorkspaceFolders", _) => {
                 let removed = uris(params.pointer("/event/removed"));
@@ -294,15 +307,15 @@ impl Server {
         }
     }
 
-    /// Ends the requests that wait. One that is answered already is no
-    /// longer here, and a cancel of it says nothing.
-    fn cancel(&mut self, which: impl Fn(&Value) -> bool, out: &mut Vec<Value>) {
+    /// Ends requests that wait. One that is answered already is no longer
+    /// here, and a cancel of it says nothing.
+    fn end(&mut self, which: impl Fn(&Request) -> bool, code: Code, why: &str, out: &mut Vec<Value>) {
         self.waiting.retain(|request| {
-            let cancelled = which(&request.id);
-            if cancelled {
-                out.push(refusal(request.id.clone(), Code::Cancelled, "cancelled"));
+            let ended = which(request);
+            if ended {
+                out.push(refusal(request.id.clone(), code, why));
             }
-            !cancelled
+            !ended
         });
     }
 
@@ -333,7 +346,7 @@ impl Server {
     fn answered(&mut self, id: &Value, result: Value, out: &mut Vec<Value>) {
         let mut waiting = self.waiting.iter_mut().enumerate();
         let found = id.as_u64().and_then(|id| waiting.find_map(|(i, request)| Some((i, request.waits_for.remove(&id)?, request))));
-        // (the request it was for may be cancelled)
+        // (the request it was for may have ended)
         let Some((i, question, request)) = found else { return };
         match question {
             Question::Files => {
@@ -373,8 +386,7 @@ impl Server {
             "textDocument/signatureHelp" => |document, params| Ok(calls::signature_help(document, params)),
             method => return Err(Stop::Error(Code::MethodNotFound, format!("there is no {method} here"))),
         };
-        let uri = ["/textDocument/uri", "/item/uri"].iter().find_map(|path| request.params.pointer(path)?.as_str());
-        let Some(uri) = uri else {
+        let Some(uri) = request.about() else {
             return Err(Stop::Error(Code::InvalidParams, "a request about a document names it: textDocument.uri".to_string()));
         };
         // A document that is not open is answered for as an empty one

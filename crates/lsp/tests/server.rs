@@ -258,6 +258,25 @@ fn a_request_that_waits_can_be_cancelled() {
     assert_eq!((code(&sent[..1]), &sent[1]["id"]), (-32800, &json!("end")));
 }
 
+/// A rename that waits is of the text it was asked about, and its place is
+/// another name's in the next one. What is asked of the workspace is asked of
+/// the texts as they are.
+#[test]
+fn a_request_that_waits_ends_with_its_text() {
+    let mut client = Client::with("type P = (x: u32, y: u32)\n");
+    let symbols = client.request("workspace/symbol", json!({ "query": "" }));
+    let position = json!({ "line": 0, "character": 10 });
+    let params = json!({ "textDocument": { "uri": URI }, "position": position, "newName": "k" });
+    let rename = client.request("textDocument/rename", params);
+    assert_eq!(rename[0]["method"], "encantis/findFiles");
+    let at = json!({ "line": 0, "character": 10 });
+    let change = json!([{ "range": { "start": at, "end": at }, "text": "w: u32, " }]);
+    let params = json!({ "textDocument": { "uri": URI, "version": 2 }, "contentChanges": change });
+    assert_eq!(code(&client.notify("textDocument/didChange", params)), -32801);
+    assert!(client.answer(&rename[0], json!([])).is_empty());
+    assert_eq!(names(&client.answer(&symbols[0], json!([]))[0]["result"]), ["P", "w in P", "x in P", "y in P"]);
+}
+
 #[test]
 fn the_folders_of_a_workspace_come_and_go() {
     let mut client = Client::new(json!({}));
