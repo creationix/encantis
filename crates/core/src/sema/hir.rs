@@ -6,12 +6,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use num_bigint::BigInt;
-
 use super::consts::{Const, LitSet};
+use super::count::Count;
 pub use super::flow::When;
 use super::types::{TyId, Types};
 use super::worked::{Promise, Worked};
+use super::writes::Part;
 use crate::span::Span;
 use crate::syntax::ast::BinOp;
 
@@ -65,10 +65,11 @@ impl Program {
     pub(super) fn refused(&self) -> Option<u32> {
         let global = |global: &&Global| {
             let values = if global.from_host { 0 } else { self.types.count(global.ty) };
-            global.ty == TyId::ERROR || global.value.len() as u64 != values
+            global.ty.is_error() || global.value.len() as u64 != values
         };
         let globals = self.globals.iter().find(global).map(|global| global.at);
-        globals.or_else(|| self.funcs.iter().find_map(|func| func.refused())).or_else(|| self.unlaid())
+        let func = |func: &Func| func.refused().or_else(|| func.open(&self.types));
+        globals.or_else(|| self.funcs.iter().find_map(func)).or_else(|| self.unlaid())
     }
 
     /// Where the first literal is written that the program reaches and that
@@ -101,12 +102,30 @@ impl Program {
 impl Func {
     /// Where the first value in it that is an error is.
     pub fn refused(&self) -> Option<u32> {
-        if self.result == TyId::ERROR {
+        if self.result.is_error() {
             return Some(self.span.start);
         }
-        let mut at = self.locals.iter().find(|local| local.ty == TyId::ERROR).map(|local| local.at);
+        let mut at = self.locals.iter().find(|local| local.ty.is_error()).map(|local| local.at);
         each_expr(&self.body, &mut |e| {
             if at.is_none() && (matches!(e.kind, ExprKind::Error | ExprKind::AtFloat) || e.ty == Ty::Is(TyId::ERROR)) {
+                at = Some(e.span.start);
+            }
+        });
+        at
+    }
+
+    /// Where the first literal in it is that has met no type and taken none
+    /// by default: also one that is dropped, which has no register to be
+    /// dropped from. (`None` in every program: each literal is given its
+    /// type where the value that it is in arrives.)
+    pub fn open(&self, types: &Types) -> Option<u32> {
+        let open = |ty: &Ty| match ty {
+            Ty::Lit(_) => true,
+            Ty::Is(ty) => types.literal(*ty),
+        };
+        let mut at = None;
+        each_expr(&self.body, &mut |e| {
+            if at.is_none() && open(&e.ty) {
                 at = Some(e.span.start);
             }
         });
@@ -580,6 +599,98 @@ impl Expr {
         }
     }
 
+    /// The same, to change them: what `visit` says no to is not looked
+    /// into.
+    pub fn each_mut(&mut self, visit: &mut dyn FnMut(&mut Expr) -> bool) {
+        if !visit(self) {
+            return;
+        }
+        match &mut self.kind {
+            ExprKind::Neg(a)
+            | ExprKind::Complement(a)
+            | ExprKind::Not(a)
+            | ExprKind::Convert(_, a)
+            | ExprKind::Repeat(a, ..)
+            | ExprKind::Tag(a) => a.each_mut(visit),
+            ExprKind::Part { of, .. }
+            | ExprKind::Payload { of, .. }
+            | ExprKind::Known { of, .. }
+            | ExprKind::Promised { value: of, .. } => of.each_mut(visit),
+            ExprKind::Held { value, then, .. } => {
+                value.each_mut(visit);
+                then.each_mut(visit);
+            }
+            ExprKind::At { address, .. } => address.each_mut(visit),
+            ExprKind::Offset { base, .. } | ExprKind::View { of: base, .. } => base.each_mut(visit),
+            ExprKind::Move { base, index, .. } => {
+                base.each_mut(visit);
+                index.each_mut(visit);
+            }
+            ExprKind::Element { of, index, .. } => {
+                of.each_mut(visit);
+                index.each_mut(visit);
+            }
+            ExprKind::Coalesce { of, fallback, .. } => {
+                of.each_mut(visit);
+                fallback.each_mut(visit);
+            }
+            ExprKind::IsNone { of, .. } | ExprKind::Bind { value: of, .. } => of.each_mut(visit),
+            ExprKind::Range { of, start, end, .. } => {
+                of.each_mut(visit);
+                for bound in start.iter_mut().chain(end.iter_mut()) {
+                    bound.each_mut(visit);
+                }
+            }
+            ExprKind::Cell { stores, .. } => stores.iter_mut().for_each(|(_, value)| value.each_mut(visit)),
+            ExprKind::Tuple { parts, .. } | ExprKind::Variant { parts, .. } => parts.iter_mut().for_each(|part| part.each_mut(visit)),
+            ExprKind::Binary(_, a, b)
+            | ExprKind::ShrExact(a, b)
+            | ExprKind::Compare(_, a, b)
+            | ExprKind::And(a, b)
+            | ExprKind::Or(a, b)
+            | ExprKind::After(a, b) => {
+                a.each_mut(visit);
+                b.each_mut(visit);
+            }
+            ExprKind::Call(_, args) | ExprKind::Builtin(_, args) => args.iter_mut().for_each(|arg| arg.each_mut(visit)),
+            ExprKind::If { branches, otherwise, .. } => {
+                for (cond, block) in branches {
+                    cond.each_mut(visit);
+                    if let Some(value) = &mut block.value {
+                        value.each_mut(visit);
+                    }
+                }
+                if let Some(value) = otherwise.as_mut().and_then(|block| block.value.as_mut()) {
+                    value.each_mut(visit);
+                }
+            }
+            ExprKind::Error
+            | ExprKind::AtFloat
+            | ExprKind::Const(_)
+            | ExprKind::Local(..)
+            | ExprKind::Global(..)
+            | ExprKind::Size(_)
+            | ExprKind::Data(_)
+            | ExprKind::None
+            | ExprKind::Stored => {}
+        }
+    }
+
+    /// In the value of a store that computes with what its place holds
+    /// (`p.x += 1`): the read of the place is what the place holds at the
+    /// address the store computed (`ExprKind::Stored`). The checker
+    /// computes with the read itself, so that it asks of it what it asks
+    /// where `p.x = p.x + 1` reads it, and says here which read it was.
+    pub fn reads_stored(&mut self, place: Span) {
+        self.each_mut(&mut |e| {
+            let read = matches!(e.kind, ExprKind::At { .. }) && e.span == place;
+            if read {
+                e.kind = ExprKind::Stored;
+            }
+            !read
+        });
+    }
+
     /// The concrete type: every expression has one once its statement is
     /// checked.
     pub fn ty(&self) -> TyId {
@@ -593,8 +704,27 @@ impl Expr {
         Expr { kind: ExprKind::Error, ty: Ty::Is(TyId::ERROR), span }
     }
 
+    /// What is made of values one of which is refused, or is one of which
+    /// nothing is known, as the numbers of a generic decide what it is: then
+    /// nothing is known of this either. (`error` is for what is wrong here,
+    /// and never for what is made of something that is.)
+    pub fn unknown(parts: &[Expr], span: Span) -> Expr {
+        Expr::unknown_if(parts.iter().any(Expr::unsure), span)
+    }
+
+    /// `unknown`, where the parts are no more: whether one was unsure.
+    pub fn unknown_if(unsure: bool, span: Span) -> Expr {
+        let ty = if unsure { TyId::UNSURE } else { TyId::ERROR };
+        Expr { kind: ExprKind::Error, ty: Ty::Is(ty), span }
+    }
+
     pub fn is_error(&self) -> bool {
-        self.ty == Ty::Is(TyId::ERROR)
+        matches!(self.ty, Ty::Is(ty) if ty.is_error())
+    }
+
+    /// Whether the numbers of a generic decide what type it has.
+    pub fn unsure(&self) -> bool {
+        self.ty == Ty::Is(TyId::UNSURE)
     }
 
     /// Whether it is refused, with what is wrong said: also one that has
@@ -610,7 +740,7 @@ impl Expr {
     pub fn known(&self) -> Option<(Const, bool)> {
         match &self.kind {
             ExprKind::Const(c) => Some((c.clone(), true)),
-            ExprKind::Size(n) => Some((Const::Int((*n).into()), true)),
+            ExprKind::Size(n) => Some((n.clone().into(), true)),
             ExprKind::Known { number, idle, .. } => Some((number.clone(), *idle)),
             // (the length of what is computed first; an address of data is
             // known as it stands, so nothing runs for its length)
@@ -665,26 +795,20 @@ impl Expr {
             // A range of constant bounds: its end minus its start, with
             // nothing to run where it is a range of data
             ExprKind::Range { of, start, end, len, .. } => {
-                let bound = |bound: &Option<Box<Expr>>, unwritten: Option<u32>| match bound {
-                    Some(bound) => match bound.number()? {
-                        Const::Int(n) => Some(n),
-                        _ => None,
-                    },
-                    None => unwritten.map(BigInt::from),
+                let bound = |bound: &Option<Box<Expr>>, unwritten: Option<Count>| match bound {
+                    Some(bound) => bound.number()?.count(),
+                    None => unwritten,
                 };
-                let (start, end) = (bound(start, Some(0))?, bound(end, *len)?);
-                (end >= start).then(|| (Const::Int(end - start), matches!(of.kind, ExprKind::Data(_))))
+                let (start, end) = (bound(start, Some(Count::from(0u32)))?, bound(end, len.clone())?);
+                start.at_most(&end).may().then(|| (end.less(start).into(), matches!(of.kind, ExprKind::Data(_))))
             }
             // Data that is a slice: the address of the data with its
             // number of elements
             ExprKind::Tuple { .. } => self.two().filter(|[address, _]| matches!(address.kind, ExprKind::Data(_)))?[1].known(),
-            ExprKind::View { of, from, to } => match of.known_length()? {
-                (Const::Int(n), idle) => {
-                    let len = viewed_length(u32::try_from(n).ok()?, *from, *to)?;
-                    Some((Const::Int(len.into()), idle))
-                }
-                _ => None,
-            },
+            ExprKind::View { of, from, to } => {
+                let (len, idle) = of.known_length()?;
+                Some((viewed_length(&len.count()?, from, to)?.into(), idle))
+            }
             _ => None,
         }
     }
@@ -783,7 +907,7 @@ pub enum ExprKind {
     },
     /// `[v; N]`: the value written out N times, and whether it was written
     /// of an untyped constant (as `constants` of a `Tuple`)
-    Repeat(Box<Expr>, u32, bool),
+    Repeat(Box<Expr>, Count, bool),
     /// A part of a compound value: field or element `index` of it (`p.x`,
     /// `t.0`, `a[2]`)
     Part {
@@ -832,7 +956,7 @@ pub enum ExprKind {
     /// that is a variable or a part of one. Its number is known
     /// (`Expr::known`), and what is computed with it is left as it is
     /// written: `sizeof(T) + 1` is an addition.
-    Size(u32),
+    Size(Count),
     /// An operation on numbers that are known, one of them no plain
     /// constant (`sizeof(T) - 1`, `v.len * 2`, `sizeof(T) to f64`), or an
     /// integer made of a float that is computed from constants: the number
@@ -895,7 +1019,7 @@ pub enum ExprKind {
     Element {
         of: Box<Expr>,
         index: Box<Expr>,
-        len: Option<u32>,
+        len: Option<Count>,
         size: u32,
         /// Whether the element is read, or its address taken
         loads: bool,
@@ -908,7 +1032,7 @@ pub enum ExprKind {
         of: Box<Expr>,
         start: Option<Box<Expr>>,
         end: Option<Box<Expr>>,
-        len: Option<u32>,
+        len: Option<Count>,
         size: u32,
         /// Whether its bounds are tested where it runs: it is an optional
         /// then, and none where they do not fit, and it claims nothing.
@@ -953,8 +1077,8 @@ pub enum ExprKind {
     /// and as many elements as fit in its bytes.
     View {
         of: Box<Expr>,
-        from: u32,
-        to: u32,
+        from: Count,
+        to: Count,
     },
     /// The address `offset` bytes on from `base`: `&p.x`
     Offset {
@@ -1056,7 +1180,7 @@ pub enum Blame {
     Host,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Conversion {
     /// Nothing is lost: implicit, or written `as` or `to`
     Widen,
@@ -1168,6 +1292,14 @@ pub struct Target {
     pub first: u32,
     /// How many are: all of them for the variable itself
     pub count: u32,
+    /// Of these it is some, and which each instance has otherwise (`Part`)
+    pub picked: bool,
+}
+
+impl Target {
+    pub fn part(&self) -> Part {
+        Part { first: self.first, count: self.count, picked: self.picked }
+    }
 }
 
 /// A part of a pattern, for the registers of the value it stands at.
@@ -1446,7 +1578,7 @@ pub fn literal_byte(types: &Types, value: &Expr) -> Option<u8> {
             }
             byte
         }
-        ExprKind::Repeat(element, n, _) if *n > 0 => literal_byte(types, element),
+        ExprKind::Repeat(element, n, _) if n.any().may() => literal_byte(types, element),
         ExprKind::Convert(_, inner) if compound => literal_byte(types, inner),
         ExprKind::Const(c) => {
             let size = types.laid(ty);
@@ -1489,8 +1621,8 @@ pub fn in_source_order(mut stmts: Vec<(u32, u32, u32)>) -> Vec<(u32, u32, u32)> 
 /// more than a length holds: a slice of zero-filled memory would have to
 /// reach past the end of all memory for it, and there the length wraps
 /// (`FuncLower::view_values`).
-pub fn viewed_length(len: u32, from: u32, to: u32) -> Option<u32> {
-    u32::try_from(u64::from(len) * u64::from(from) / u64::from(to)).ok()
+pub fn viewed_length(len: &Count, from: &Count, to: &Count) -> Option<Count> {
+    Some(len.times(from).over(to)).filter(|len| len.at_most(u32::MAX).may())
 }
 
 #[cfg(test)]

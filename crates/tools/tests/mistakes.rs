@@ -84,3 +84,16 @@ fn a_row_of_numbers_fits_beside_a_refused_one() {
     let one = "cannot assign i32 to u8";
     assert_eq!(said("func f(x: i32) -> *[2][2]u8 => &[[x, 1], [2, 3]]\n"), [one, one]);
 }
+
+/// A range that is right for some numbers is wrong in the instance of
+/// another, where the TypeScript compiler refuses the declaration for every
+/// number (#963).
+#[test]
+fn a_range_that_a_number_makes_wrong_is_the_instances() {
+    let source = "func first(comptime n: u32, p: *[n - 1]u8, b: u8) -> u32 { let t = p[..b as u32]  return t.len }\n\
+        func f(p: *[254]u8, b: u8) -> u32 => first(255, p, b)\n";
+    assert_eq!(
+        said(source),
+        ["cannot use .len on ?[]u8: it may be none \u{2014} resolve it with 'if let' or '??' first, in first(n = 255)"]
+    );
+}

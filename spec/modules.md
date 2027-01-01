@@ -1098,6 +1098,108 @@ export func go() -> u32 => ask((1, 2)) + fine(1)
 function 'many' needs more than 50000 registers, the most a wasm function has (here (u32, u32), written out 40000 times, is 80000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0), in many(T = (u32, u32))
 ```
 
+What a type is made of is read the same in every file: a number is found in a type that another file declares, in what its generic type was applied to, and a generic of one file is given what another's generic made. Nothing is computed back from a length that is computed.
+
+```ents
+// kinds.ents
+func R(comptime k: u32) -> type => (p: *[k]u8)
+func Q(comptime k: u32) -> type => (r: R(k), x: u8)
+func Skip(comptime n: u32) -> type => u32
+func f(comptime n: u32, a: Q(n)) -> u32 => n
+func h(comptime n: u32, a: (*[n + 0]u8, *[n]u8)) -> u32 => n
+func plain(comptime n: u32, a: Skip(n), q: *[n]u8) -> u32 => a / 1000000000 + n
+export type Three = Q(3)
+export type Row = (p: *[4]u8)
+data three = [0:u8; 3]
+export func calls(q: Three, p: *[2]u8) -> u32 => f(q) * 100 + h((p, p)) * 10 + plain(4000000000, three)
+```
+
+```ents
+import "./kinds" ("Three" "Row" "calls")
+func R(comptime k: u32) -> type => (p: *[k]u8)
+func own(comptime n: u32, a: R(n)) -> u32 => n
+func theirs(comptime n: u32, a: (r: R(n), x: u8)) -> u32 => n
+func both(q: Three, row: Row) -> u32 => theirs(q) * 10 + own(row)
+export memory 1
+
+test "what a type of another file is made of" {
+  assert calls((r: (p: &[1, 2, 3]), x: 1), &[1, 2]) == 327
+  assert both((r: (p: &[1, 2, 3]), x: 1), (p: &[1, 2, 3, 4])) == 34
+}
+```
+
+```ents
+import "./kinds" ("Three")
+func R(comptime k: u32) -> type => (p: *[k]u8)
+func own(comptime n: u32, a: R(n + 0)) -> u32 => n
+func calls(q: Three) -> u32 => own(q.r)
+```
+
+```errors
+cannot infer n for 'own': 'R(n + 0)' has no length that is n alone; write the value argument
+```
+
+A signature that needs itself is refused where it is written, in the file it is in, and a file that imports it is checked to its end: nothing is asked for again without end, also where a signature needs a function of another file beside itself.
+
+```ents known-bug=#1013
+// loops.ents
+func c(comptime n: u32) -> u32#(c(n + 1)) => 0
+func s(comptime n: u32, p: *[s(n, p)]u8) -> u32 => n
+func d(comptime n: u32) -> u32#(e(n)) => 0
+func e(comptime n: u32) -> u32#((n).d()) => 0
+export func go(p: *[2]u8) -> u32 => c(3) + d(2) + s(2, p)
+export func one() -> u32 => 1
+```
+
+```errors
+range bound must be a compile-time constant
+array length must be a compile-time constant
+range bound must be a compile-time constant
+range bound must be a compile-time constant
+```
+
+```ents known-bug=#1013
+import "./loops" ("go" "one")
+func own(comptime n: u32) -> u32#(one() + own(n)) => 0
+export func g(p: *[2]u8) -> u32 => go(p) + own(1)
+```
+
+```errors
+range bound must be a compile-time constant
+array length must be a compile-time constant
+range bound must be a compile-time constant
+range bound must be a compile-time constant
+range bound must be a compile-time constant
+```
+
+A generic may be named in its own signature where it does not need itself, with a type and a function of another file in it.
+
+```ents
+// links.ents
+export type Link = (value: u32, next: ?*Link)
+export func hash_link(s: *Link, k: u32) -> u32 => k + s.value
+```
+
+```ents
+import "./links" ("Link" "hash_link")
+func Node(comptime T: type) -> type => (value: T, next: ?*Node(T))
+func Bag(comptime K: type, comptime hash: (*Link, K) -> u32) -> type => (n: u32, first: ?*Link)
+func size(comptime K: type, comptime hash: (*Link, K) -> u32, s: *Bag(K, hash), k: K) -> u32 {
+  if let first = s.first { return hash(first, k) }
+  return 0
+}
+func len(comptime T: type, p: *Node(T)) -> (n: u32) {
+  n = 1
+  if let next = p.next { n += len(next) }
+}
+func all(p: *Link, s: *Bag(u32, hash_link)) -> u32 => len(p) * 10 + size(s, 7)
+export memory 1
+
+test "named in its own signature, with another file's" {
+  assert all(&(value: 1, next: &(value: 2, next: none)), &(n: 1, first: &(value: 2, next: none))) == 29
+}
+```
+
 A generic is imported as a function is, and a generic type as a type. Each is made in its own file, once for all that give it the same.
 
 ```ents
@@ -1567,6 +1669,46 @@ two is refused where it is declared (params.ents:4:61): `mut [x, x]` would be a 
 three is refused where it is declared (params.ents:5:19): a type parameter's name starts with an upper-case letter: write 'comptime T: type'
 ```
 
+What is wrong with a generic is told at every call of it, also where the types of the call are not found, or its arguments are wrong beside that. An inline generic that calls itself is refused like any other, and so is one on the way back to it.
+
+```ents
+// calls.ents
+export func lost(comptime T: type, x: Missing(T)) -> u32 => 0
+export func plus(comptime T: type, x: T) -> u32 => y
+export inline func round(comptime T: type, x: T) -> T => round(T, x)
+export inline func there(comptime T: type, x: T) -> T => back(x)
+inline func back(comptime T: type, x: T) -> T => there(x)
+```
+
+```errors
+unknown generic type 'Missing'
+unknown identifier 'y' — did you mean 'x'?
+inline 'round' calls itself: its body would be put in at its own calls without end; declare it without inline
+inline 'there' calls itself through 'back': its body would be put in at its own calls without end; declare it without inline
+```
+
+```ents known-bug=#991
+import "./calls" ("lost" "plus" "round" "there")
+func a() -> u32 => lost(1:u32)
+func b(x: u32) -> u32 => x.plus() + plus(u8, 300) + plus(1, 2, 3)
+func c(x: u32) -> u32 => round(x) + there(x)
+```
+
+```errors
+unknown generic type 'Missing'
+unknown identifier 'y' — did you mean 'x'?
+inline 'round' calls itself: its body would be put in at its own calls without end; declare it without inline
+inline 'there' calls itself through 'back': its body would be put in at its own calls without end; declare it without inline
+lost is refused where it is declared (calls.ents:2:39): unknown generic type 'Missing'
+plus is refused where it is declared (calls.ents:3:52): unknown identifier 'y' — did you mean 'x'?
+plus is refused where it is declared (calls.ents:3:52): unknown identifier 'y' — did you mean 'x'?
+argument 2: cannot assign int(300) to u8
+plus is refused where it is declared (calls.ents:3:52): unknown identifier 'y' — did you mean 'x'?
+'plus' expects 1 argument, or 2 with its type argument written; got 3
+round is refused where it is declared (calls.ents:4:58): inline 'round' calls itself: its body would be put in at its own calls without end; declare it without inline
+there is refused where it is declared (calls.ents:5:58): inline 'there' calls itself through 'back': its body would be put in at its own calls without end; declare it without inline
+```
+
 A type that is imported under two names is one type, and a message has the name that is written there.
 
 ```ents
@@ -1607,6 +1749,7 @@ func f(t: Counted) -> u32 => t.wide()
 
 ```errors
 'hash' is (u64) -> u32, but 'Tally' needs hash: (u32) -> u32
+wide is refused where it is declared (tallies.ents:5:61): 'hash' is (u64) -> u32, but 'Tally' needs hash: (u32) -> u32
 'first' is (u32) -> u32, but 'wide' needs hash: (u64) -> u32
 ```
 
@@ -1623,6 +1766,182 @@ export type NodeId = Id(Node)
 import "./nodes" ("NodeId" type At = Id(Node)  "Id"  "Node" type Node = (next: ?*Node, v: u32))
 func same(a: At, b: Id(Node)) -> bool => a == b
 test "one brand" { assert same(3 as At, 3 as Id(Node)) }
+```
+
+### Numbers
+
+A number parameter is the other file's as a type parameter is: what its type names is found there, whatever has that name here, and the number that is given is computed here. It is written, or the length of an argument decides it.
+
+```ents
+// nums.ents
+type Small = u8
+def size = 4
+data table = [10:u32, 20, 30]
+func twice(x: u32) -> u32 => x * 2
+export func sum(comptime n: u32, xs: *[n]u32) -> u32 {
+  let total: u32 = n * 100
+  for x in xs { total += x }
+  return total
+}
+export func at(comptime n: u32, comptime i: u32#n, xs: *[n]u32) -> u32 => xs[i]
+export func fill(comptime n: u32, p: *mut [n]u8, v: u8) -> u32 {
+  for i in n { p[i] = v }
+  return p[n - 1] as u32
+}
+export func repeated(comptime n: u32, v: u32) -> u32 {
+  let xs = [v; n]
+  return xs[n - 1] + n
+}
+export func small(comptime k: Small, x: u8) -> u8 => x + k
+export func sized(comptime i: u32#size) -> u32 => table[0] + i
+export func picked(comptime i: u32#(table.len)) -> u32 => twice(table[i])
+export func bytes(comptime T: type, comptime n: u32) -> u32 => sizeof([n]T) + sizeof(T) * n
+```
+
+```ents
+import "./nums" (
+  "sum" "at" "fill" "small" "sized" "picked" "bytes"
+  "repeated" func again(comptime times: u32, v: u32) -> u32
+)
+type Small = u32
+type Two = (a: u32, b: u8)
+def size = 2
+data table = mut [1:u8, 2, 3]
+func twice(x: u32) -> u32 => x * 3
+// A number of this file's own goes on to the other
+func all(comptime n: u32, xs: *[n]u32) -> u32 => xs.sum() + sum(n, xs) + at(n, n - 1, xs) + again(n * size, 1)
+test "numbers of another file" {
+  data xs = [5:u32, 6, 7]
+  assert sum(xs) == 318 && sum(3, xs) == 318 && xs.sum() == 318 && sum(&[1, 2]) == 203
+  assert at(3, size, xs) == 7 && at(size + 1, 0, xs) == 5
+  assert fill(table, 9) == 9 && table[0] == 9 && fill(3, table, 4) == 4
+  assert again(4, 1) == 5 && again(size, 3) == 5
+  assert small(200, 5) == 205 && sized(size + 1) == 13 && picked(size) == 60
+  assert bytes(Two, 3) == 30 && bytes(u8, 5) == 10
+  assert all(xs) == 318 + 318 + 7 + 7
+  let s: Small = 300
+  assert twice(s) == 900
+}
+```
+
+A generic type that is given a number is one type, whichever file applies it, and through whichever it comes.
+
+```ents
+// rows.ents
+export func Row(comptime T: type, comptime n: u32) -> type => (v: [n]T, at: u32#n)
+export func next(comptime T: type, comptime n: u32, r: *Row(T, n)) -> T => r.v[r.at]
+export func Slot(comptime n: u32, comptime i: u32#n) -> type => (v: [n]u8, w: [i + 1]u8)
+export func Key(comptime n: u32) -> type => brand u32#n
+```
+
+```ents
+// grids.ents
+import "./rows" ("Row" "next" "Key" "Slot")
+def i = 4
+export type Four = Row(u8, i)
+export type K = Key(8)
+export func Pair(comptime n: u32) -> type => (a: Row(u32, n), b: Row(u32, n + 1))
+export func both(comptime n: u32, p: *Pair(n)) -> u32 => next(&p.a) + p.b.v[p.b.at]
+export func four(p: *Four) -> u8 => next(p)
+export func last(comptime n: u32, s: *Slot(n, n - 1)) -> u32 => s.v[n - 1] as u32 + sizeof(Slot(n, n - 1))
+```
+
+```ents
+import "./rows" ("Row" "next" "Slot" "Key")
+import "./grids" ("Pair" "both" "four" "last" "K")
+def n = 2
+func of(k: K, same: Key(8), t: *[K]u32) -> u32 => t[k] + t[same]
+test "one type" {
+  data p = mut Pair(n)((v: [1, 2], at: 1), (v: [3, 4, 5], at: 2))
+  data r = mut Row(u8, 4)([1, 2, 3, 4], 3)
+  data s = mut Slot(3, 2)([1, 2, 3], [4, 5, 6])
+  data t: *[K]u32 = [1, 2, 3, 4, 5, 6, 7, 8]
+  assert both(p) == 7 && next(&p.a) == 2 && next(u32, 3, &p.b) == 5
+  assert four(r) == 4 && r.next() == 4 && last(3, s) == 9
+  assert of(2 as K, 3 as K, t) == 7
+}
+```
+
+What a number makes wrong is an error of the other file, in the body or in the type of another parameter, and this one is told at its call, once. What is wrong with the number itself is said here.
+
+```ents
+// firsts.ents
+export func first(comptime n: u32, xs: *[n]u32) -> u32 => xs[0]
+export func pick(comptime n: u32, comptime i: u32#n, xs: *[n]u32) -> u32 => xs[i]
+export func Row(comptime n: u32) -> type => (v: [n]u8, at: u32#n)
+export func Slot(comptime n: u32, comptime i: u32#n) -> type => (v: [n]u8, w: [i + 1]u8)
+export func small(comptime k: u8) -> u32 => k as u32
+```
+
+```ents
+import "./firsts" ("first" "pick" "Row" "Slot" "small")
+func a(xs: *[0]u32) -> u32 => first(xs) + first(0, xs)
+func b(xs: *[0]u32) -> u32 => pick(0, 0, xs)
+func c(r: *Row(0), q: *Row(0)) -> u32 => 1
+func d(s: *Slot(0, 0)) -> u32 => 1
+func e(xs: *[3]u32, s: *Slot(3, 3)) -> u32 => pick(3, 3, xs)
+func f(x: u8) -> u32 => small(300) + small(x)
+func g(xs: []u32) -> u32 => first(xs)
+func through(comptime n: u32, xs: *[n]u32) -> u32 => first(xs)
+func h(xs: *[0]u32) -> u32 => through(xs)
+```
+
+```errors
+range bound must be at least 1: u32#0 has no values, in Row(0)
+range bound must be at least 1: u32#0 has no values, in Slot(n = 0)
+range bound must be at least 1: u32#0 has no values, in pick(n = 0)
+index 0 out of bounds for *[0]u32, in first(n = 0)
+Row(0) cannot be applied: range bound must be at least 1: u32#0 has no values (firsts.ents:4:64)
+Slot(n = 0) cannot be applied: range bound must be at least 1: u32#0 has no values (firsts.ents:5:51)
+argument 2 of 'Slot': cannot assign int(3) to u32#3
+pick(n = 0) cannot be instantiated: range bound must be at least 1: u32#0 has no values (firsts.ents:3:51)
+argument 2: cannot assign int(3) to u32#3
+argument 1: cannot assign int(300) to u8
+argument 1 of 'small' must be a compile-time constant: k is a comptime value parameter
+cannot infer n for 'first': a []u32 has no length in its type; write the value argument, as in first(8, ...)
+first(n = 0) cannot be instantiated: index 0 out of bounds for *[0]u32 (firsts.ents:2:62)
+through(n = 0) cannot be instantiated: index 0 out of bounds for *[0]u32, in first(n = 0) (firsts.ents:2:62)
+```
+
+What an import writes of a number parameter is not compared with the export, as nothing of a generic is but the classes of its type parameters: the calls go by what the other file declares, also where a type parameter is written in the number's place.
+
+```ents
+import "./nums" (
+  "sum" func sum(comptime m: u8, xs: *[m]u32) -> u32
+  "at" func at(comptime n: u32, comptime i: u32, xs: *[n]u32) -> u32
+  "small" func small(comptime k: u32, x: u8) -> u8
+)
+import "./rows" (
+  "Row" func R(comptime E: type, comptime m: i8) -> type
+  "next" func next(comptime E: type, comptime m: u8, r: *R(E, m)) -> E
+)
+test "the other file's types" {
+  data xs = mut [1:u32; 300]
+  data r = mut R(u8, 200)([4:u8; 200], 199)
+  assert sum(xs) == 30300 && sum(300, xs) == 30300 && at(300, 299, xs) == 1
+  assert r.next() == 4 && next(u8, 200, r) == 4
+}
+```
+
+```ents
+import "./nums" (
+  "sum" func sum(comptime M: type, xs: *M) -> u32
+  "small" func small(comptime k: u32, x: u8) -> u8
+  "at" func at(comptime n: u32, comptime i: u32#(n + 1), xs: *[n]u32) -> u32
+  "bytes" func bytes(comptime n: u32) -> u32
+  "fill" func fill(p: *mut [3]u8, v: u8) -> u32
+)
+func a(xs: *[3]u32) -> u32 => sum(u32, xs)
+func b() -> u8 => small(300, 1)
+func c(xs: *[3]u32) -> u32 => at(3, 3, xs)
+```
+
+```errors
+import 'bytes' of './nums' writes no comptime T: type, which the module declares
+import 'fill' of './nums' writes no comptime parameters, but the module's 'fill' is generic
+argument 1 of 'sum' must be a compile-time constant: n is a comptime value parameter
+argument 1: cannot assign int(300) to Small
+argument 2: cannot assign int(3) to u32#3
 ```
 
 ## What an import gets wrong

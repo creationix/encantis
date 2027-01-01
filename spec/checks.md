@@ -621,6 +621,39 @@ func size(bits: u32) {
 argument 1: cannot assign i32 to u32: type the literal, (1:u32) << bits
 ```
 
+A literal of one value is a constant only where nothing runs for it. The branches of an `if` that all give the same number are no length, no bound, no count and no constant index.
+
+```ents
+func a(b: bool) -> u32 {
+  let xs: [if b { 1 } else { 1 }]u8 = [7]
+  return xs[0] as u32
+}
+func d(b: bool, x: u32#(if b { 4 } else { 4 })) -> u32 => x
+func e(b: bool) -> u32 {
+  let xs = [7:u8; if b { 2 } else { 2 }]
+  let ys = [7:u8, 8]
+  return (xs[0] as u32) + (ys[if b { 1 } else { 1 }] as u32)
+}
+```
+
+```errors
+range bound must be a compile-time constant
+array length must be a compile-time constant
+repeat count must be a compile-time integer
+dynamic index on value type [2]u8 — use a pointer or slice for dynamic access
+```
+
+What is computed from literals alone is one.
+
+```ents
+func g() -> u32 {
+  let ys = [7:u8, 8, 9]
+  return (ys[(0, 2).1] as u32) + (ys[-(-1)] as u32) + (ys[min(1, 2)] as u32) + (ys[1 << 1] as u32) + (ys[~0 & 1] as u32)
+}
+
+test "a constant index" { assert g() == 42 }
+```
+
 ## Widening
 
 A number widens wherever it meets a declared type of the same kind that holds all its values, including at a `let` with a type, an assignment, an argument, a constructor field, a result.
@@ -1470,6 +1503,27 @@ func e(x: u32) -> u32 => [x, x][2]
 dynamic index on value type [2]u32
 dynamic index on value type [3]int(10|20|30)
 index 2 out of bounds for [2]u32
+```
+
+An index of literals is an `i32`, of an array in registers as of one behind an address: each literal it is computed from has to fit one, whatever the index comes to. So has each that a `let` with no type is computed from, and the message says where to write the type. A shift's count is an `i32` whatever is shifted, and a literal that meets a type is of that type: no type written there would help.
+
+```ents
+func a(x: u32) -> u32 { let vs: [3]u32 = [x, x, x]  return vs[4294967290 % 3] }
+func b(x: u32) -> u32 { let vs: [3]u32 = [x, x, x]  vs[4294967290 % 3] = 1  return vs[0] }
+func c(p: *[3]u32) -> u32 { return p[4294967290 % 3] }
+func d(x: u32) -> u32 { let vs: [3]u32 = [x, x, x]  return vs[4294967290:u32 % 3] + vs[(4294967290 % 3):u32] }
+func e() -> i32 { let x = 4294967290 % 3  return x }
+func f() -> i32 { let x = 1 << (4294967290 % 3)  return x }
+func g(x: i32) -> i32 => x + (4294967290 % 3)
+```
+
+```errors
+4294967290 doesn't fit i32: write a type on the literals it is computed from
+4294967290 doesn't fit i32: write a type on the literals it is computed from
+4294967290 doesn't fit i32: write a type on the literals it is computed from
+4294967290 doesn't fit i32: write a type on the literals it is computed from
+4294967290 doesn't fit i32
+4294967290 doesn't fit i32
 ```
 
 A constant index is any the compiler works out, not only a literal: `(1)`, `0 + 1`, `1 - 1` or a `def`. The elements are the type the literal settles on, as they are in a `let`: strings of different lengths are slices. Laid out in memory with `&`, a literal with no type written is that type too, and is indexed at run time:

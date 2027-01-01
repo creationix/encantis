@@ -9,7 +9,7 @@
 //! is, so the end of one is not taken for the start of the next. What is
 //! compared of a literal is the bytes that the module has there.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use encantis_core::data::lay_out;
@@ -56,6 +56,9 @@ struct Block {
     is: u64,
     /// It is written when the program runs, so two of them are two
     own: bool,
+    /// The literals whose addresses it holds, by where they are among the
+    /// module's, and how far on each address is
+    holds: Vec<(u64, usize)>,
     shown: String,
 }
 
@@ -113,12 +116,18 @@ fn known(sources: &Sources, tests: bool, on: usize) -> Result<Known, String> {
     let layout = lay_out(&program, tests).map_err(first)?;
     let mut blocks = Blocks { program: &program, addresses: &layout.addresses, segments: &module.data, known: HashMap::new() };
     let mut data = Vec::new();
-    for (i, datum) in program.data.iter().enumerate().filter(|(i, _)| layout.addresses[*i] != 0) {
+    let laid = |(i, _): &(usize, &Datum)| layout.addresses[*i] != 0;
+    let place: HashMap<usize, usize> = program.data.iter().enumerate().filter(laid).enumerate().map(|(n, (i, _))| (i, n)).collect();
+    for (i, datum) in program.data.iter().enumerate().filter(laid) {
         let from = layout.addresses[i] as u64;
         let text = datum.span.text(&sources.text);
         let is = blocks.what_is(DataId(i as u32), from, &sources.text)?;
         let shown = text.chars().take(60).collect();
-        data.push((i, Block { from, moved: from, size: datum.bytes.size(), is, own: datum.own, shown }));
+        let mut named = Vec::new();
+        addresses_in(&datum.bytes, 0, &mut named);
+        let to = |(at, named): (u64, Named)| named.ids().into_iter().map(move |id| (at, id.0 as usize));
+        let holds = named.into_iter().flat_map(to).filter_map(|(at, id)| Some((at, *place.get(&id)?))).collect();
+        data.push((i, Block { from, moved: from, size: datum.bytes.size(), is, own: datum.own, holds, shown }));
     }
     if data.is_empty() {
         return Ok(Known { forms: forms(&module, &module)?, data: Vec::new(), apart: true });
@@ -235,7 +244,7 @@ impl Blocks<'_> {
         let datum = &self.program.data[id.0 as usize];
         let size = datum.bytes.size();
         let mut is = DefaultHasher::new();
-        (datum.span.text(source), &datum.name, datum.own, size).hash(&mut is);
+        (datum.span.text(source), &datum.name, datum.own, datum.at.map(|(place, _)| place), size).hash(&mut is);
         let mut named = Vec::new();
         addresses_in(&datum.bytes, 0, &mut named);
         // (both are in the order that they lie in)
@@ -305,6 +314,16 @@ impl Named<'_> {
             _ => 4,
         }
     }
+
+    /// The literals whose addresses are in it.
+    fn ids(self) -> Vec<DataId> {
+        let mut ids = Vec::new();
+        match self {
+            Named::Address(id, _) | Named::Copy(id, _) => ids.push(id),
+            Named::Worked(of, _) => of.named(&mut ids),
+        }
+        ids
+    }
 }
 
 /// The addresses that bytes hold, each with its place among them.
@@ -338,7 +357,7 @@ fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
 }
 
 /// A text with each part of it that is in no quotes as `change` gives it.
-fn unquoted(text: &str, change: impl Fn(&str) -> String) -> String {
+pub(crate) fn unquoted(text: &str, mut change: impl FnMut(&str) -> String) -> String {
     let (mut out, mut from, mut quoted, mut escaped) = (String::new(), 0, false, false);
     for (at, c) in text.char_indices() {
         if c == '"' && !escaped {
@@ -417,10 +436,53 @@ fn form(plain: &str, moved: &str) -> Result<Form, String> {
 impl Known {
     /// The literal that an address is of, and how far into it: one that was
     /// moved as far. (Several are, where all were moved by the same.)
-    fn at(&self, address: Address) -> Vec<(u64, u64)> {
-        let moved = |block: &&Block| block.moved.wrapping_sub(block.from) == address.moved.wrapping_sub(address.here);
-        let there = self.data.iter().filter(moved).filter(|block| (block.from..=block.from + block.size).contains(&address.here));
-        there.map(|block| (block.is, address.here - block.from)).collect()
+    fn at(&self, address: Address) -> impl Iterator<Item = (usize, u64)> + '_ {
+        let moved = move |block: &Block| block.moved.wrapping_sub(block.from) == address.moved.wrapping_sub(address.here);
+        let there = move |block: &Block| moved(block) && (block.from..=block.from + block.size).contains(&address.here);
+        self.data.iter().enumerate().filter(move |(_, block)| there(block)).map(move |(i, block)| (i, address.here - block.from))
+    }
+
+    /// What each literal is, and of one that is written when the program runs
+    /// which of those that are written alike: where the code has its address,
+    /// what it holds the address of, and what holds its own.
+    fn told_apart(&self) -> Vec<u64> {
+        let mut is: Vec<u64> = self.data.iter().map(|block| block.is).collect();
+        let of = |what: &dyn Fn(&mut DefaultHasher)| {
+            let mut is = DefaultHasher::new();
+            what(&mut is);
+            is.finish()
+        };
+        // (the same function may be there twice, and so may constant data)
+        let mut uses = vec![BTreeSet::new(); is.len()];
+        for form in &self.forms {
+            for (i, &address) in form.addresses.iter().enumerate() {
+                for (block, on) in self.at(address) {
+                    uses[block].insert(of(&|hash| (&form.text, i, on).hash(hash)));
+                }
+            }
+        }
+        let mut held = vec![Vec::new(); is.len()];
+        for (i, block) in self.data.iter().enumerate() {
+            block.holds.iter().for_each(|&(at, to)| held[to].push((at, i)));
+        }
+        let own = |i: &usize| self.data[*i].own;
+        for i in (0..is.len()).filter(own) {
+            is[i] = of(&|hash| (is[i], &uses[i]).hash(hash));
+        }
+        // (one is told by another as soon as that one is)
+        let different = |is: &[u64]| is.iter().collect::<HashSet<_>>().len();
+        loop {
+            let told = |i: usize| {
+                let holds: Vec<(u64, u64)> = self.data[i].holds.iter().map(|&(at, to)| (at, is[to])).collect();
+                let held: BTreeSet<(u64, u64)> = held[i].iter().filter(|_| own(&i)).map(|&(at, by)| (at, is[by])).collect();
+                of(&|hash| (is[i], &holds, &held).hash(hash))
+            };
+            let next: Vec<u64> = (0..is.len()).map(told).collect();
+            if different(&next) == different(&is) {
+                return is;
+            }
+            is = next;
+        }
     }
 
     /// Holds this module to another: what they have, and then each address
@@ -428,24 +490,36 @@ impl Known {
     fn same_as(&self, other: &Known) -> Result<Same, String> {
         // (how many there are of each that is written: of constant data one
         // may be the other)
-        let has = |known: &Known| {
+        let has = |known: &Known, is: &[u64]| {
             let mut has: BTreeMap<u64, usize> = BTreeMap::new();
-            for block in &known.data {
-                let of = has.entry(block.is).or_default();
+            for (block, is) in known.data.iter().zip(is) {
+                let of = has.entry(*is).or_default();
                 *of = if block.own { *of + 1 } else { 1 };
             }
             has
         };
-        let (here, there) = (has(self), has(other));
-        let alone = |known: &Known, here: &BTreeMap<u64, usize>, other: &BTreeMap<u64, usize>| -> Vec<String> {
-            let alone = known.data.iter().filter(|block| here.get(&block.is) != other.get(&block.is));
-            alone.map(|block| format!("{} at {}", block.shown, block.from)).collect()
+        let alone = |known: &Known, is: &[u64], other: &BTreeMap<u64, usize>| -> Vec<String> {
+            let here = has(known, is);
+            let alone = known.data.iter().zip(is).filter(|(_, is)| here.get(is) != other.get(is));
+            alone.map(|(block, _)| format!("{} at {}", block.shown, block.from)).collect()
         };
-        if here != there {
-            return Err(format!("the data differs\n  {:?}\n  {:?}", alone(self, &here, &there), alone(other, &there, &here)));
+        let plain = |known: &Known| -> Vec<u64> { known.data.iter().map(|block| block.is).collect() };
+        let (mut is, mut is_there) = (plain(self), plain(other));
+        // (of an address at the end of a literal that was moved as far as the
+        // next it is not known which of the two it is of)
+        let apart = self.apart && other.apart;
+        for told in [false, true] {
+            if told && apart {
+                (is, is_there) = (self.told_apart(), other.told_apart());
+            }
+            let (here, there) = (has(self, &is), has(other, &is_there));
+            if here != there {
+                let what = if told { "the data is used as other data that is written alike" } else { "the data differs" };
+                return Err(format!("{what}\n  {:?}\n  {:?}", alone(self, &is, &there), alone(other, &is_there, &here)));
+            }
         }
-        let mut same = Same { close: !(self.apart && other.apart), ..Same::default() };
-        for (known, other, count) in [(self, other, true), (other, self, false)] {
+        let mut same = Same { close: !apart, ..Same::default() };
+        for (known, other, ids, count) in [(self, other, [&is[..], &is_there], true), (other, self, [&is_there[..], &is], false)] {
             let mut by_text: HashMap<&str, Vec<&Form>> = HashMap::new();
             for form in &other.forms {
                 by_text.entry(&form.text).or_default().push(form);
@@ -454,8 +528,8 @@ impl Known {
                 let Some(like) = by_text.get(form.text.as_str()) else {
                     return Err(format!("one alone has\n{}\n{:?}", form.text, form.addresses));
                 };
-                let found =
-                    like.iter().filter_map(|like| known.same_addresses(form, like, other)).min_by_key(|same| (same.worked, same.moved));
+                let found = like.iter().filter_map(|like| known.same_addresses(form, like, other, ids));
+                let found = found.min_by_key(|same| (same.worked, same.moved));
                 let Some(found) = found else {
                     let others: Vec<_> = like.iter().map(|like| &like.addresses).collect();
                     return Err(format!("an address is another's\n{}\n{:?}\n{others:?}", form.text, form.addresses));
@@ -469,10 +543,14 @@ impl Known {
         Ok(same)
     }
 
-    fn same_addresses(&self, form: &Form, like: &Form, other: &Known) -> Option<Same> {
+    /// `ids`: what each literal of the two is.
+    fn same_addresses(&self, form: &Form, like: &Form, other: &Known, ids: [&[u64]; 2]) -> Option<Same> {
         let mut same = Same::default();
         for (&here, &there) in form.addresses.iter().zip(&like.addresses) {
-            let (found, found_there) = (self.at(here), other.at(there));
+            let of = |known: &Known, address: Address, ids: &[u64]| -> Vec<(u64, u64)> {
+                known.at(address).map(|(block, on)| (ids[block], on)).collect()
+            };
+            let (found, found_there) = (of(self, here, ids[0]), of(other, there, ids[1]));
             if found.is_empty() && found_there.is_empty() {
                 same.worked += 1;
             } else if !found.iter().any(|of| found_there.contains(of)) {
@@ -537,6 +615,34 @@ mod tests {
         assert!(held(&of("&[x, 1]"), &of("p")).is_err_and(|why| why.contains("the data differs")));
     }
 
+    /// Of two that are written alike each is itself, in all of the module.
+    #[test]
+    fn data_that_is_written_alike_is_told_apart() {
+        let of =
+            |last: &str| format!("func f(x: u32) -> u32 {{\n  let p = &[x, 1]\n  let q = &[x, 1]\n  return p[0] + q[0] + {last}[1]\n}}");
+        let export = |last: &str| format!("export {}", of(last));
+        assert!(held(&export("p"), &export("p")).is_ok());
+        assert!(held(&export("p"), &export("q")).is_err_and(|why| why.contains("written alike")));
+        // (by another function too, and by what holds the address of each)
+        let of = |order: &str, a: &str, b: &str| {
+            format!(
+                "data c = mut [1:u32, 2]\n{order}export func f(x: u32) -> u32 {{\n  let p = &[x, 1]\n  let q = &[x, 1]\n  \
+                 let held = &[{a}, {b}]\n  return p[0] + held[0].*[0] + held[1].*[1] + c[0]\n}}"
+            )
+        };
+        let d = "data d = mut [1:u32, 2]\nexport func g() -> u32 => d[0]\n";
+        assert!(held(&of(d, "p", "q"), &of(d, "p", "q")).is_ok());
+        assert!(held(&of(d, "p", "q"), &of(d, "q", "p")).is_err());
+    }
+
+    /// Where `@` places data is the program's own, also where nothing reads it.
+    #[test]
+    fn data_lies_where_it_is_placed() {
+        let of = |at: u32| format!("memory 1\ndata a @ {at} = mut [1:u32, 2]\nexport func f() -> u32 => 1");
+        assert!(held(&of(512), &of(512)).is_ok());
+        assert!(held(&of(512), &of(516)).is_err_and(|why| why.contains("the data differs")));
+    }
+
     #[test]
     fn a_place_is_what_stands_there() {
         let of = |more: &str, n: i32| {
@@ -569,6 +675,7 @@ mod tests {
             assert!(held(&of(other), &of(other)).is_ok());
             assert!(held(&of("\"x\""), &of(other)).is_err(), "{other}");
         }
+        assert!(held(&of("\"$__part_1_end\""), &of("\"$__part_2_end\"")).is_err());
     }
 
     /// What lies before the data far on is none of it, whichever literal the

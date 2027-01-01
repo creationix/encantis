@@ -11,6 +11,7 @@ use num_traits::ToPrimitive;
 
 use crate::diag::Diagnostic;
 use crate::sema::consts::{low_bits, Const};
+use crate::sema::count::Count;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -429,6 +430,12 @@ fn has_return(body: &[Stmt]) -> bool {
     })
 }
 
+/// The length of an array that an element or a range is of: none where it
+/// is of a slice.
+fn known_len(len: &Option<Count>) -> Option<u32> {
+    len.as_ref().map(|len| len.number() as u32)
+}
+
 /// A constant of a type as the instruction that gives it.
 fn constant(program: &Program, value: &Const, ty: TyId) -> Instr {
     match program.types.val_type(ty) {
@@ -444,6 +451,7 @@ fn constant_of(value: &Const, ty: ValType) -> Instr {
         (Const::Bool(b), _) => Instr::I32Const(*b as i32),
         (Const::Float(f), Some(ValType::F32)) => Instr::F32Const(f.to_f32()),
         (Const::Float(f), _) => Instr::F64Const(f.value),
+        (Const::Open(_), _) => unreachable!("a number of a function that is compiled is known"),
     }
 }
 
@@ -1698,7 +1706,7 @@ impl<'a> FuncLower<'a> {
                 values
             }
             ExprKind::Repeat(element, n, _) => {
-                let values = self.repeat_values(element, *n);
+                let values = self.repeat_values(element, n.number() as u32);
                 self.array_written(e, std::slice::from_ref(element));
                 values
             }
@@ -1708,7 +1716,7 @@ impl<'a> FuncLower<'a> {
             ExprKind::None => self.types_of(ty).iter().map(|_| Instr::I32Const(0)).collect(),
             ExprKind::Variant { index, parts, order } => self.variant(ty, *index, parts, order.as_deref()),
             ExprKind::Payload { of, variant, field } => self.payload(of, *variant, *field),
-            ExprKind::View { of, from, to } => self.view_values(of, *from, *to),
+            ExprKind::View { of, from, to } => self.view_values(of, from.number() as u32, to.number() as u32),
             // (a literal given its type is the literal)
             ExprKind::Convert(_, inner) if self.compound(ty) => self.values(inner),
             ExprKind::At { address, offset, .. } if self.compound(ty) => self.loaded(address, *offset, ty),
@@ -2152,7 +2160,7 @@ impl<'a> FuncLower<'a> {
         // A count that is a number of 0 or less is nothing at all
         let nothing = match &written(count).kind {
             ExprKind::Const(Const::Int(n)) => n.to_i64().unwrap_or(0) <= 0,
-            ExprKind::Size(n) => *n == 0,
+            ExprKind::Size(n) => n.number() == 0,
             _ => false,
         };
         if nothing {
@@ -2296,7 +2304,7 @@ impl<'a> FuncLower<'a> {
                 _ => return None,
             };
         };
-        Some(hir::Target { root, first, count })
+        Some(hir::Target { root, first, count, picked: false })
     }
 
     /// Whether statements may change a variable: they assign it, or call a
@@ -2447,7 +2455,7 @@ impl<'a> FuncLower<'a> {
                 if first == 0 || from == to {
                     return part;
                 }
-                part.into_iter().map(|len| Self::viewed(len, *from, *to)).collect()
+                part.into_iter().map(|len| Self::viewed(len, from.number() as u32, to.number() as u32)).collect()
             }
             ExprKind::At { address, offset, .. } if self.is_slice(of.ty()) && count == 1 => {
                 vec![self.read(address, offset + 4 * first as u32, TyId::U32)]
@@ -2559,7 +2567,7 @@ impl<'a> FuncLower<'a> {
     fn leaf(&mut self, e: &Expr) -> Instr {
         match &e.kind {
             ExprKind::Const(c) => constant(self.program, c, e.ty()),
-            ExprKind::Size(bytes) => Instr::I32Const(*bytes as i32),
+            ExprKind::Size(bytes) => Instr::I32Const(bytes.number() as i32),
             // (a variable of a type with no value, `()`, is in no local: a
             // read of it is nothing)
             ExprKind::Local(local, _) => {

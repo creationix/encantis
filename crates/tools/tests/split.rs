@@ -21,7 +21,8 @@ fn a_program_of_two_files_is_the_program_of_one() {
         // a type
         let (mut generic, mut generic_twice, mut given) = (0, 0, [0; 3]);
         let mut others: BTreeMap<&str, usize> = BTreeMap::new();
-        // (the few that are the same with something more said of them)
+        // (the few that are the same with something more said of them, and
+        // those that the compiler does not build yet)
         let mut seen = BTreeSet::new();
         let mut wrong = Vec::new();
         for (i, case) in cases.iter().enumerate().filter(|(_, case)| case.rule() == "Module" && case.files.is_empty()) {
@@ -30,7 +31,7 @@ fn a_program_of_two_files_is_the_program_of_one() {
                 match split.check() {
                     Ok(how) => {
                         *held.entry(how).or_default() += 1;
-                        if matches!(how, Held::Far | Held::Close | Held::Worked) {
+                        if matches!(how, Held::Far | Held::Close | Held::Worked | Held::Unsupported) {
                             seen.insert((how, case.id()));
                         }
                         let right = !matches!(how, Held::Errors | Held::Unsupported);

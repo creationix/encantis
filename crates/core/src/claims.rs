@@ -472,7 +472,7 @@ impl Claims<'_> {
             ExprKind::Const(Const::Int(n)) => n.to_i128(),
             ExprKind::Const(Const::Bool(b)) => Some(i128::from(*b)),
             ExprKind::Const(Const::Float(_)) => return true,
-            ExprKind::Size(n) => Some(i128::from(*n)),
+            ExprKind::Size(n) => Some(i128::from(n.number())),
             _ => return false,
         };
         range(self.types, ty).is_none_or(|(least, most)| number.is_some_and(|n| least <= n && n <= most))
