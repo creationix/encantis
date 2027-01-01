@@ -188,7 +188,11 @@ impl<'a> Checker<'a> {
         if value.is_error() {
             return None;
         }
-        let number = self.constant_value(&value)?.side()?;
+        // (a number is a constant, `number_of`: nothing is refused in silence)
+        let Some(number) = self.constant_value(&value).and_then(|number| number.side()) else {
+            self.error(span.start, format!("{what} must be {constant}"));
+            return None;
+        };
         Some(Given::Number(number.fitting(&self.types().ends(ty)), ty))
     }
 

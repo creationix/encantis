@@ -18,7 +18,7 @@ use std::rc::Rc;
 use num_bigint::BigInt;
 use num_traits::{One, Signed, ToPrimitive};
 
-use super::amount::Ends;
+use super::amount::{Ends, Side};
 use super::applied::{no_constructor, Lead};
 use super::check::{Checker, Symbol, TypeSource, TypeState};
 use super::consts::{Const, LitSet};
@@ -224,6 +224,49 @@ pub(super) fn need_between(id: usize, other: usize, named: impl Fn(usize) -> Vec
         false
     };
     [Need::Whole, Need::Size].into_iter().find(|&least| reached(least))
+}
+
+/// What an array is at most.
+const LONGEST: &str = "an array has at most 4294967295 elements";
+
+/// A place that a type or a literal is made with a number at: what a message
+/// calls it, the numbers it holds, and why one below and one above them is
+/// refused.
+pub(super) struct Numbered<'s> {
+    pub what: &'s str,
+    pub holds: Ends,
+    pub below: &'s str,
+    pub above: &'s str,
+}
+
+impl Numbered<'static> {
+    /// As many elements as an array has.
+    fn elements(what: &'static str) -> Self {
+        let holds = Ends { least: Some(BigInt::ZERO), most: Some(u32::MAX.into()) };
+        Numbered { what, holds, below: "cannot be negative", above: "is too large: an array has at most 4294967295 elements" }
+    }
+}
+
+/// As many elements as a number that was counted for an array is.
+fn elements(n: Side) -> Count {
+    match n {
+        Side::Open(n) => Count::Open(n),
+        Side::Known(n) => n.to_u32().expect("an array has at most 4294967295 elements").into(),
+        Side::Real(..) | Side::None => unreachable!("what is counted is a whole number"),
+    }
+}
+
+/// Why a number is not one that a type or a literal is made with.
+pub(super) enum Miss {
+    /// For what is said of it already
+    Said,
+    /// It is refused: what is wrong in it is said where that is
+    Refused,
+    NoConstant,
+    NoInteger,
+    /// It is known, and less than the place holds, or more
+    Below(BigInt),
+    Above(BigInt),
 }
 
 impl<'a> Checker<'a> {
@@ -752,56 +795,21 @@ impl<'a> Checker<'a> {
         }
         let elem = self.type_part(of);
         let value = self.number_of_type(at, "array length", |checker| checker.infer(written));
-        // (a constant of a brand is no number)
-        if !value.is_error() && self.brand_number("array length", &value, at) {
-            return TyId::ERROR;
-        }
-        let len = match Self::number_of(&value) {
-            _ if value.is_error() || value.refused() || self.holds_refused(value.span) => {
-                // (what is wrong in it is said already, but for a
-                // parameter it names)
-                if std::mem::take(&mut self.unsaid) {
-                    let hint = self.parameter_hint(written);
-                    self.error(at, format!("array length must be a compile-time constant{hint}"));
+        let of = Numbered::elements("array length");
+        let len = match self.numbered(&of, &value, at) {
+            Ok(n) => {
+                if let Side::Open(n) = &n {
+                    n.write(|| self.number_text(written));
                 }
-                return TyId::ERROR;
+                elements(n)
             }
-            Some(Const::Int(n)) if n.is_negative() => {
-                self.error(at, format!("array length cannot be negative: it is {n}"));
-                return TyId::ERROR;
-            }
-            Some(Const::Open(n)) if self.types().is_whole(value.ty()) => {
-                let all = Ends { least: Some(BigInt::ZERO), most: Some(u32::MAX.into()) };
-                if let Some(is) = n.ends().outside(&all) {
-                    let why = match n.ends().most.is_some_and(|most| most.is_negative()) {
-                        true => "cannot be negative",
-                        false => "is too large: an array has at most 4294967295 elements",
-                    };
-                    self.error(at, format!("array length {why}: it is {is} for every number it can be given"));
-                    return TyId::ERROR;
-                }
-                n.write(|| self.number_text(written));
-                Count::Open(n)
-            }
-            Some(Const::Int(n)) => match n.to_u32() {
-                Some(n) => n.into(),
-                None => {
-                    // (a length written in digits is a part of the type, and
-                    // any other an expression in it)
-                    let digits = matches!(self.ast.expr(written).kind, ast::ExprKind::Int { negative: false, radix: 10, .. });
-                    let at = if digits { span.start } else { at };
-                    self.error(at, format!("array length {n} is too large: an array has at most 4294967295 elements"));
-                    return TyId::ERROR;
-                }
-            },
-            Some(Const::Float(_) | Const::Bool(_) | Const::Open(_)) => {
-                let shown = self.show_ty(&value.ty);
-                self.error(at, format!("array length must be an integer: it is {shown}"));
-                return TyId::ERROR;
-            }
-            None => {
-                let hint = self.parameter_hint(written);
-                self.error(at, self.no_constant("array length", &value, &format!("a compile-time constant{hint}")));
+            Err(miss) => {
+                let hint = |checker: &mut Self| checker.parameter_hint(written);
+                // (a length written in digits is a part of the type, and any
+                // other an expression in it)
+                let digits = matches!(self.ast.expr(written).kind, ast::ExprKind::Int { negative: false, radix: 10, .. });
+                let above = |n| (if digits { span.start } else { at }, format!("array length {n} is too large: {LONGEST}"));
+                self.miscounted(&of, miss, &value, at, hint, |n| (at, format!("array length cannot be negative: it is {n}")), above);
                 return TyId::ERROR;
             }
         };
@@ -833,60 +841,27 @@ impl<'a> Checker<'a> {
             ast::Bound::Number(e) | ast::Bound::Expr(e) => checker.infer(*e),
             ast::Bound::Name(named) => checker.name(named),
         });
-        // (a brand is no number: reference 2.13)
-        if !value.is_error() && self.brand_number("range bound", &value, at) {
-            return TyId::ERROR;
-        }
-        let hint = |checker: &mut Self| named.map_or(String::new(), |named| checker.parameter_named_hint(named));
-        let bound = match Self::number_of(&value) {
-            _ if value.is_error() || value.refused() || self.holds_refused(value.span) => {
-                if std::mem::take(&mut self.unsaid) {
-                    let hint = hint(self);
-                    self.error(at, format!("range bound must be a compile-time constant{hint}"));
-                }
-                return TyId::ERROR;
-            }
-            Some(Const::Int(n)) => n,
-            Some(Const::Open(n)) if self.types().is_whole(value.ty()) => {
-                // (one of more than the type has is refused where it is
-                // known, and so is 0)
-                let all = BigInt::from(1u128 << bits);
-                let holds = Ends { least: Some(1.into()), most: Some(all.clone()) };
-                if let Some(is) = n.ends().outside(&holds) {
-                    let why = match n.ends().most.is_some_and(|most| most < 1.into()) {
-                        true => "must be at least 1".to_string(),
-                        false => format!("is too large for {name}, which has {all} values"),
-                    };
-                    self.error(at, format!("range bound {why}: it is {is} for every number it can be given"));
-                    return TyId::ERROR;
-                }
+        let all = BigInt::from(1u128 << bits);
+        let above = format!("is too large for {name}, which has {all} values");
+        let of = Numbered { what: "range bound", holds: Ends { least: Some(1.into()), most: Some(all.clone()) }, below: "must be at least 1", above: &above };
+        let bound = match self.numbered(&of, &value, at) {
+            Ok(Side::Open(n)) => {
                 n.limit(&all);
-                let n = n.fitting(&holds);
+                let n = n.fitting(&of.holds);
                 if let ast::Bound::Expr(e) = bound {
                     n.write(|| self.number_text(*e));
                 }
                 return self.program.types.ranged(prim, Count::Open(n));
             }
-            Some(Const::Float(_) | Const::Bool(_) | Const::Open(_)) => {
-                let shown = self.show_ty(&value.ty);
-                self.error(at, format!("range bound must be an integer: it is {shown}"));
-                return TyId::ERROR;
-            }
-            None => {
-                let hint = hint(self);
-                self.error(at, self.no_constant("range bound", &value, &format!("a compile-time constant{hint}")));
+            Ok(Side::Known(n)) => n,
+            Ok(Side::Real(..) | Side::None) => unreachable!("a bound is a whole number"),
+            Err(miss) => {
+                let hint = |checker: &mut Self| named.map_or(String::new(), |named| checker.parameter_named_hint(named));
+                let below = |n| (at, format!("range bound must be at least 1: {name}#{n} has no values"));
+                self.miscounted(&of, miss, &value, at, hint, below, |n| (at, format!("range bound {n} {above}")));
                 return TyId::ERROR;
             }
         };
-        let all = BigInt::from(1u128 << bits);
-        if bound < BigInt::from(1) {
-            self.error(at, format!("range bound must be at least 1: {name}#{bound} has no values"));
-            return TyId::ERROR;
-        }
-        if bound > all {
-            self.error(at, format!("range bound {bound} is too large for {name}, which has {all} values"));
-            return TyId::ERROR;
-        }
         // (with all of its values it is the type)
         match bound.to_u64() {
             Some(bound) if BigInt::from(bound) < all => self.program.types.ranged(prim, bound),
@@ -902,6 +877,71 @@ impl<'a> Checker<'a> {
             Ty::Lit(set) => set.single().filter(|_| super::expr::literals_alone(value)),
             Ty::Is(_) => value.number(),
         }
+    }
+
+    /// The number that a type or a literal is made with: a length, a bound,
+    /// the count of a repeat. It is a constant and a whole number, and one
+    /// that the place holds: of a number that a generic is given, for some
+    /// number it can be given. Each such place asks here, so that none takes
+    /// what no number makes right.
+    pub(super) fn numbered(&mut self, of: &Numbered, value: &Expr, at: u32) -> Result<Side, Miss> {
+        // (a constant of a brand is no number: reference 2.13)
+        if !value.is_error() && self.brand_number(of.what, value, at) {
+            return Err(Miss::Said);
+        }
+        if value.is_error() || value.refused() || self.holds_refused(value.span) {
+            return Err(Miss::Refused);
+        }
+        let number = match Self::number_of(value) {
+            None => return Err(Miss::NoConstant),
+            Some(Const::Open(_)) if !self.types().is_whole(value.ty()) => return Err(Miss::NoInteger),
+            Some(number) => number.side().ok_or(Miss::NoInteger)?,
+        };
+        let less = |a: &Option<BigInt>, b: &Option<BigInt>| a.as_ref().zip(b.as_ref()).is_some_and(|(a, b)| a < b);
+        match number {
+            Side::Known(n) if less(&Some(n.clone()), &of.holds.least) => Err(Miss::Below(n)),
+            Side::Known(n) if less(&of.holds.most, &Some(n.clone())) => Err(Miss::Above(n)),
+            Side::Open(n) => {
+                let ends = n.ends();
+                let Some(is) = ends.outside(&of.holds) else { return Ok(Side::Open(n)) };
+                let why = if less(&ends.most, &of.holds.least) { of.below } else { of.above };
+                self.error(at, format!("{} {why}: it is {is} for every number it can be given", of.what));
+                Err(Miss::Said)
+            }
+            number => Ok(number),
+        }
+    }
+
+    /// Says why a number is not what a type is made with, as the place
+    /// says it: `hint` for a parameter that it names, and `below` and `above`
+    /// for a number that is known, each with where it is said.
+    #[allow(clippy::too_many_arguments)]
+    fn miscounted(
+        &mut self,
+        of: &Numbered,
+        miss: Miss,
+        value: &Expr,
+        at: u32,
+        hint: impl FnOnce(&mut Self) -> String,
+        below: impl FnOnce(BigInt) -> (u32, String),
+        above: impl FnOnce(BigInt) -> (u32, String),
+    ) {
+        let what = of.what;
+        let (at, message) = match miss {
+            Miss::Said => return,
+            // (what is wrong in it is said already, but for a parameter it
+            // names)
+            Miss::Refused if !std::mem::take(&mut self.unsaid) => return,
+            Miss::Refused => (at, format!("{what} must be a compile-time constant{}", hint(self))),
+            Miss::NoConstant => {
+                let constant = format!("a compile-time constant{}", hint(self));
+                (at, self.no_constant(what, value, &constant))
+            }
+            Miss::NoInteger => (at, format!("{what} must be an integer: it is {}", self.show_ty(&value.ty))),
+            Miss::Below(n) => below(n),
+            Miss::Above(n) => above(n),
+        };
+        self.error(at, message);
     }
 
     /// The parameter of the signature being resolved that has a name.
@@ -1574,35 +1614,27 @@ impl<'a> Checker<'a> {
         let at = self.ast.expr(count).span.start;
         let said = self.diagnostics.len();
         let counted = self.infer(count);
-        if !counted.is_error() && self.brand_number("repeat count", &counted, at) {
-            return None;
-        }
-        let n = match Self::number_of(&counted) {
-            Some(Const::Int(n)) if !counted.is_error() => n,
-            Some(Const::Open(n)) if self.types().is_whole(counted.ty()) => {
-                self.notes.body.repeat_times.insert(count, Count::Open(n.clone()));
-                return Some(Count::Open(n));
-            }
-            _ => {
-                // (a count that is refused has its error, where it is
-                // written or where the def it names is)
+        let of = Numbered::elements("repeat count");
+        let n = match self.numbered(&of, &counted, at) {
+            Ok(n) => elements(n),
+            // (a count that is refused has its error, where it is written
+            // or where the def it names is)
+            Err(Miss::Refused | Miss::NoConstant | Miss::NoInteger) => {
                 if self.diagnostics.len() == said && !counted.is_error() {
                     self.error(at, self.no_constant("repeat count", &counted, "a compile-time integer"));
                 }
                 return None;
             }
-        };
-        if n.is_negative() {
-            self.error(at, "repeat count cannot be negative");
-            return None;
-        }
-        let Some(n) = n.to_u32() else {
-            self.error(at, format!("array length {n} is too large: an array has at most 4294967295 elements"));
-            return None;
+            Err(miss) => {
+                let above = |n| (at, format!("array length {n} is too large: {LONGEST}"));
+                let below = |_| (at, "repeat count cannot be negative".to_string());
+                self.miscounted(&of, miss, &counted, at, |_| String::new(), below, above);
+                return None;
+            }
         };
         // (a function's count writes the value out as many times)
-        self.notes.body.repeat_times.insert(count, n.into());
-        Some(n.into())
+        self.notes.body.repeat_times.insert(count, n.clone());
+        Some(n)
     }
 
     /// `sizeof(T)`: the bytes of the type in memory, a `u32` constant.

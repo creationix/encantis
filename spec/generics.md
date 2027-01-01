@@ -6173,6 +6173,23 @@ range bound must be a compile-time constant
 array length must be a compile-time constant
 ```
 
+The count of a repeat is a length, and is held to what a length is: one that no number makes right is said at the declaration.
+
+```ents known-bug=#1014
+func below(comptime n: i32) { let xs = [0:u8; min(n, -1)] }
+func above(comptime n: u32) { let xs = [0:u8; (n as u64) + 4294967296] }
+func some(comptime n: i32) -> u8 {
+  let xs = [7:u8; n + 1]
+  return xs[0]
+}
+export func main() -> u8 => some(1)
+```
+
+```errors
+repeat count cannot be negative: it is at most -1 for every number it can be given
+repeat count is too large: an array has at most 4294967295 elements: it is at least 4294967296 for every number it can be given
+```
+
 ### Rejected at the call
 
 A value that is not known at compile time, for a value parameter.
@@ -6357,6 +6374,17 @@ argument 1 of 'f' must be a compile-time constant: n is a comptime value paramet
 argument 1 of 'f' must be a compile-time constant: n is a comptime value parameter
 argument 1 of 'w' must be a compile-time constant: n is a comptime value parameter
 argument 1 of 's' must be a compile-time constant: n is a comptime value parameter
+```
+
+The branches of an `if` that give the same number are no constant.
+
+```ents
+func f(comptime n: u32) -> u32 => n
+export func c(b: bool) -> u32 => f(if b { 1 } else { 1 })
+```
+
+```errors
+argument 1 of 'f' must be a compile-time constant: n is a comptime value parameter
 ```
 
 ### Rejected in an instance
