@@ -24,7 +24,7 @@ use super::check::{Checker, Symbol, TypeSource, TypeState};
 use super::consts::{Const, LitSet};
 use super::count::{Answer, Count};
 use super::expr::{edit_distance, Taken};
-use super::hir::{Arrives, Block, Conversion, Expr, ExprKind, Place, Stmt, Taker, Target, Ty};
+use super::hir::{part_of, Arrives, Block, Conversion, Expr, ExprKind, Place, Stmt, Taker, Target, Ty};
 use super::memory::{Fallback, Open};
 use super::types::{Field, Fields, TyId, TyKind, Variant, MAX_PARTS};
 use super::worked::Worked;
@@ -1713,7 +1713,7 @@ impl<'a> Checker<'a> {
         // a number of its default type all the same, which has to hold it)
         if matches!(self.types().kind(of.ty()), TyKind::Tuple(_)) && self.numbers_alone(&of) {
             let ExprKind::Tuple { parts, order, .. } = &of.kind else { unreachable!("a tuple literal") };
-            let at = order.as_ref().map_or(index, |order| order[index] as usize);
+            let at = part_of(order, index);
             let others = || parts.iter().enumerate().filter(|&(i, _)| i != at).map(|(_, part)| part);
             if others().all(|part| !matches!(part.ty, Ty::Is(ty) if self.types().literal(ty))) {
                 let mut others: Vec<Expr> = others().cloned().collect();
@@ -1773,7 +1773,7 @@ impl<'a> Checker<'a> {
         let mut dropped = Vec::new();
         for whole in wholes {
             if let ExprKind::Tuple { parts, order, literal: Some(_), .. } = &whole.kind {
-                let taken = order.as_ref().map_or(taken, |order| order[taken] as usize);
+                let taken = part_of(order, taken);
                 dropped.extend(parts.iter().enumerate().filter(|&(i, _)| i != taken).map(|(_, part)| part.clone()));
             }
         }
@@ -2363,10 +2363,7 @@ impl<'a> Checker<'a> {
     /// in their order. False where it is no constant.
     pub fn initial_values(&self, e: &Expr, out: &mut Vec<super::hir::Init>) -> bool {
         match &e.kind {
-            ExprKind::Tuple { parts, order, .. } => match order {
-                None => parts.iter().all(|part| self.initial_values(part, out)),
-                Some(order) => order.iter().all(|&part| self.initial_values(&parts[part as usize], out)),
-            },
+            ExprKind::Tuple { parts, order, .. } => (0..parts.len()).all(|field| self.initial_values(&parts[part_of(order, field)], out)),
             ExprKind::Repeat(element, n, _) => {
                 let mut one = Vec::new();
                 if !self.initial_values(element, &mut one) {
@@ -2382,10 +2379,7 @@ impl<'a> Checker<'a> {
             // A value of an enum: its tag, and its payload in its slots
             ExprKind::Variant { index, parts, order } => {
                 let mut payload = Vec::new();
-                let constant = match order {
-                    None => parts.iter().all(|part| self.initial_values(part, &mut payload)),
-                    Some(order) => order.iter().all(|&part| self.initial_values(&parts[part as usize], &mut payload)),
-                };
+                let constant = (0..parts.len()).all(|field| self.initial_values(&parts[part_of(order, field)], &mut payload));
                 if constant {
                     self.variant_values(e.ty(), *index, payload, out);
                 }

@@ -793,7 +793,7 @@ impl<'a> Checker<'a> {
         let span = slice.span;
         match &slice.kind {
             // (data that is a slice: its address and its length)
-            ExprKind::Tuple { parts, literal: None, .. } => parts.get(1).and_then(|len| self.sum(len)),
+            ExprKind::Tuple { .. } => self.sum(slice.pair()?[1]),
             // The length of a range is its end less its start, which it
             // is proven to be at most (one that is tested is an optional,
             // and has no length to ask for)

@@ -72,7 +72,7 @@ A struct, a tuple and a fixed array held by value are no object: each is its reg
 
 **The typed tree.** Five forms carry all of it:
 
-- `Tuple { parts, order, literal, constants }` makes a value from its parts. `parts` are in the order written, which is the order they run in; `order` says which part is which field where a literal names its fields in another order than the type; `literal` keeps the names a literal was written with, which a constructor's value has none of; `constants` says that a literal was written of untyped constants alone, noted where it is made, before it agrees with the other members of a set and they take a type.
+- `Tuple { parts, order, literal, constants }` makes a value from its parts. `parts` are in the order written, which is the order they run in; `order` says which part is which field where a literal names its fields in another order than the type (`part_of` is the one reader of it, and `Expr::pair` gives the address and the length of a slice made of the two); `literal` keeps the names a literal was written with, which a constructor's value has none of; `constants` says that a literal was written of untyped constants alone, noted where it is made, before it agrees with the other members of a set and they take a type.
 - `Repeat(element, n, constants)` is `[v; n]`: the element once, as often as the length, and the same mark.
 - `Part { of, index }` is a field or an element at a constant index. It holds the index, not registers: lowering asks the type where the part's registers are.
 - `Stmt::Set(Target, value)` assigns to a place, and a place is a variable or a global with a run of its registers (`Target { root, first, count }`), so `r.origin.x = 1` is one `local.set`.
