@@ -74,7 +74,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2   # which rust-texts takes too
+        with:
+          shared-key: rust-checks
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
@@ -120,6 +122,41 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -q wabt
       - name: Compare the command with the released one
         run: ENTS_PARITY=1 cargo test --release -p encantis-cli --test parity
+
+  # The programs inside the TypeScript compiler's own tests, held to both
+  # compilers (crates/tools/src/texts.rs). The tests run once more here, with
+  # a parser that writes down what it is given; of the programs that a line of
+  # them makes at random 50 are compared. A difference that
+  # crates/tools/texts-differ.txt does not list fails the job. Each job takes
+  # a third of the test files.
+  rust-texts:
+    name: Rust compiler (programs of the tests, ${{ matrix.part }} of 3)
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2   # what rust-checks builds
+        with:
+          shared-key: rust-checks
+          save-if: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - run: cargo build --release -p encantis-tools
+      - name: Write down the programs
+        run: sh crates/tools/test-texts.sh "$RUNNER_TEMP/texts" ${{ matrix.part }} 3
+      - name: Compare with the TypeScript compiler
+        shell: bash   # with pipefail
+        run: |
+          ./target/release/texts --cases "$RUNNER_TEMP/texts" --most 50 > "$RUNNER_TEMP/cases.jsonl"
+          split -n r/4 --filter='bun crates/tools/fuzz-oracle.ts > "$FILE"' "$RUNNER_TEMP/cases.jsonl" "$RUNNER_TEMP/answers-"
+          cat "$RUNNER_TEMP"/answers-* > "$RUNNER_TEMP/answers.jsonl"
+          ./target/release/texts --diff "$RUNNER_TEMP/cases.jsonl" "$RUNNER_TEMP/answers.jsonl" | tail -n 60 | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The command as it is released, with its optimizer (the cargo feature
   # `binaryen`: binaryen 129 built from its source, crates/binaryen), on each

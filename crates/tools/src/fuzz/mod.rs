@@ -168,7 +168,7 @@ fn strings(value: Option<&Value>) -> Vec<String> {
 }
 
 impl Answer {
-    fn read(answer: Result<Value, String>, typescript: bool) -> Answer {
+    pub(crate) fn read(answer: Result<Value, String>, typescript: bool) -> Answer {
         let value = match answer {
             Ok(value) => value,
             Err(why) => return Answer { crash: Some(why), ..Answer::default() },

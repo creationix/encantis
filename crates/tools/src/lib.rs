@@ -2,7 +2,8 @@
 //! (`run`), with each proof tested too (`proofs`), the comparison with the
 //! TypeScript compiler (`diff`) and of the formatter with the released one
 //! (`format_diff`, on programs that `disturb` makes), and the fuzzer that compares the two on
-//! programs of its own (`fuzz`).
+//! programs of its own (`fuzz`), and that on the programs which the TypeScript
+//! compiler's own tests hold (`texts`).
 
 pub mod diff;
 pub mod disturb;
@@ -16,3 +17,4 @@ pub mod proofs;
 pub mod run;
 pub mod spec;
 pub mod syntax_diff;
+pub mod texts;
