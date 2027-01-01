@@ -3593,9 +3593,14 @@ impl<'a> Checker<'a> {
                     self.setting_starts(at, Vec::new(), self.types().set_by_parts(ty));
                     let value = match op {
                         AssignOp::Set => self.check_to(*value, ty, ""),
+                        // (`p op= e` computes with what `p = p op e` reads:
+                        // what was said of what the place holds is said of
+                        // this read, until something is written. The store
+                        // reads it at the address it works out once.)
                         AssignOp::Op(op) => {
-                            let read = hir::Expr { kind: hir::ExprKind::Stored, ty: Ty::Is(ty), span: place.span };
-                            self.compound(*op, read, ty, *value, stmt.span)
+                            let mut value = self.compound(*op, place.clone(), ty, *value, stmt.span);
+                            value.reads_stored(place.span);
+                            value
                         }
                     };
                     self.setting_ends();
