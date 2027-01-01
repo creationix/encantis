@@ -1822,6 +1822,17 @@ test "each is in range" {
 }
 ```
 
+So it is in a generic, where a number of it makes one of two sums the other.
+
+```ents
+func next(comptime n: u32, s: []u8, i: u32) -> u8 { if i + n < s.len { func get() -> u8 => s[i + 1]  return get() }  return 0 }
+func from(comptime n: u32, s: []u8, i: u32) -> []u8 { if i <= s.len { func get() -> []u8 => s[i + n..]  return get() }  return s }
+test "each is in range" {
+  let s: []u8 = &[1, 2, 3, 4]
+  assert next(1, s, 2) == 4 && next(1, s, 3) == 0 && from(0, s, 1).len == 3
+}
+```
+
 Not where a variable is assigned after the declaration, in the function around it or in the body.
 
 ```ents

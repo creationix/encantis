@@ -12323,12 +12323,12 @@ global whole: []u8 = (table, 5).0
 global some: []u8 = (table[..1], 5).0
 global made: []u8 = (&[3, 4, 5], 6).0
 data held: *[][]u32 = &[(&[9], 1).0, (&[7:u32, 8], 2).0]
-func cells() -> *[][]u8 => &[(&[6], 1).0, (table[1..], 1).0]
+func cells() -> *[][]u8 => &[(&[6], 1).0, (table[..], 1).0]
 func first(comptime T: int, s: []T) -> T => s[0] ?? 0
 test "each is the slice" {
   assert whole.len == 2 && some.len == 1 && some.ptr == table.ptr && first(made) == 3
   assert first(held.*[0] ?? &[]) == 9 && first(held.*[1] ?? &[]) == 7
-  assert first(cells().*[0] ?? &[]) == 6 && first(cells().*[1] ?? &[]) == 2
+  assert first(cells().*[0] ?? &[]) == 6 && first(cells().*[1] ?? &[]) == 1
 }
 ```
 

@@ -466,6 +466,7 @@ impl<'a> Checker<'a> {
         let beside = |side: &Side| self.sums.beside(&side.sum).map(|sum| self.moved_from(sum));
         alike(a).any(|a| self.at_most_said(&a, b, strict))
             || self.most_alike_at_start(&a.sum).into_iter().any(|most| most.ordered(self.least_of(b), strict).may())
+            || self.ordered_alike_at_start(&a.sum, &b.sum, strict)
             || alike(b).any(|b| self.at_most_said(a, &b, strict))
             || {
                 let above = beside(a).filter(|x| self.least_said(x.id).any().may());

@@ -1495,9 +1495,23 @@ impl<'a> Checker<'a> {
     /// Whether a comparison there said that `a` is at most `b`, and whether
     /// that it is less.
     pub(super) fn order_at_start(&self, a: &Sum, b: &Sum) -> Option<bool> {
-        let (low, high, outer) = (self.at_start(a)?, self.at_start(b)?, self.outer.last()?);
-        let pair = outer.sums.pair(outer.sums.id(&low)?, outer.sums.id(&high)?)?;
+        self.order_there(&self.at_start(a)?, &self.at_start(b)?)
+    }
+
+    /// The same of two sums there.
+    fn order_there(&self, low: &Sum, high: &Sum) -> Option<bool> {
+        let outer = self.outer.last()?;
+        let pair = outer.sums.pair(outer.sums.id(low)?, outer.sums.id(high)?)?;
         outer.state.as_ref()?.facts.order(pair)
+    }
+
+    /// Whether one said so for some number: of `a`, or of `b`, and a sum
+    /// there that the other may be (`Sums::alike`).
+    pub(super) fn ordered_alike_at_start(&self, a: &Sum, b: &Sum, strict: bool) -> bool {
+        let (Some(low), Some(high), Some(outer)) = (self.at_start(a), self.at_start(b), self.outer.last()) else { return false };
+        let (lows, highs) = (outer.sums.alike(&low), outer.sums.alike(&high));
+        let said = lows.iter().map(|low| (low, &high)).chain(highs.iter().map(|high| (&low, high)));
+        said.filter_map(|(low, high)| self.order_there(low, high)).any(|less| less || !strict)
     }
 
     /// The most of each sum there that one may be for some number

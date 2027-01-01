@@ -3154,7 +3154,6 @@ spec/memory.md b9497f8eceb6bdcd
 spec/memory.md b9721ede407f3ea7
 spec/memory.md b9b5fa1ca2f12707
 spec/memory.md ba0e364f349ce805
-spec/memory.md ba5263e1afe9e0d3
 spec/memory.md ba70adbf11469993
 spec/memory.md ba721f17b58f0f85
 spec/memory.md bab2ff70aa0ab723
@@ -3498,6 +3497,7 @@ spec/memory.md fde778a850b68fc8
 spec/memory.md fdf3c6c543cc98ac
 spec/memory.md fe12175b48cae409
 spec/memory.md fe3949b1de9ce333
+spec/memory.md fe473dc3e15a3ee5
 spec/memory.md fe4d24832233b198
 spec/memory.md fe5381271d905818
 spec/memory.md fe7d43f86dbeeac2
@@ -3727,6 +3727,7 @@ spec/ranges.md 4ff83a699e7fcf37
 spec/ranges.md 501a793c95387f39
 spec/ranges.md 50b72898e18b8717
 spec/ranges.md 51987b5cd5d4c0d0
+spec/ranges.md 51fd3246946868ef
 spec/ranges.md 5274b22f77976804
 spec/ranges.md 5444aef29f05c24d
 spec/ranges.md 57974a50a00478ff
