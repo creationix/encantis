@@ -5572,6 +5572,17 @@ export memory 1
 test "a range of data from a number on" { assert rows(2) == 6 && rows(8) == 0 }
 ```
 
+A number parameter in parentheses is the number it is alone: an element of a literal behind an address is data, and no register of the function.
+
+```ents
+func filled(comptime n: u32) -> []u8 => &[(n); 70000]
+func pair(comptime n: u8) -> *[2]u8 => &[((n)), (n) + 1]
+
+test "a number in parentheses is laid out as it is alone" {
+  assert filled(7).len == 70000 && (filled(7)[69999] ?? 0) == 7 && pair(3)[1] == 4
+}
+```
+
 A bound that is computed is written in one pair of parentheses.
 
 ```ents

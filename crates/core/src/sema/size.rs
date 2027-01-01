@@ -334,8 +334,10 @@ impl<'a> Counter<'_, 'a> {
                 | ast::ExprKind::Bool(_)
                 | ast::ExprKind::Str(_)
         );
-        // (or a constant of a type, which is bytes of the data as well)
-        if literal || self.one(id, &spans) || self.checker.noted(|notes| notes.laid_types.get(&e.span).copied()).is_some() {
+        // (or a constant of a type, which is bytes of the data as well, in
+        // parentheses or not: `(7:u8)`, and `(n)` of a number parameter)
+        let laid = |span: &Span| self.checker.noted(|notes| notes.laid_types.get(span).copied()).is_some();
+        if literal || self.one(id, &spans) || spans.iter().any(laid) {
             return;
         }
         match &e.kind {
