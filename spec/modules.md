@@ -1165,6 +1165,23 @@ test "of another file" {
 }
 ```
 
+A length may come from the size of an imported generic type.
+
+```ents
+// pairs.ents
+export func Two(comptime T: type) -> type => [2]T
+```
+
+```ents
+import "./pairs" ("Two")
+def size = sizeof(Two(u8))
+def most = size * 2
+func Ring(comptime T: type) -> type => (at: u32#most, v: [most]T)
+func push(comptime T: type, r: *mut Ring(T), x: T) { r.v[r.at] = x }
+data ring: *mut Ring(u8) = mut (0, [0; most])
+test "a ring" { ring.push(4)  assert ring.v[0] == 4 }
+```
+
 A declaration that an import writes is held to the export in the classes of the type parameters of a generic function. Nothing else of it is compared, and no name in it has to be one here.
 
 ```ents
@@ -1295,6 +1312,38 @@ Ring(u8) cannot be applied: -1 does not fit u32: a constant does not wrap (rings
 Two(bool) cannot be applied: -1 does not fit u32: a constant does not wrap (rings.ents:2:56)
 ```
 
+It is refused wherever it is used, by the file that declares it or by another: a type that has it in it, and a generic that uses it.
+
+```ents
+// sizes.ents
+func Huge(comptime T: type) -> type => [1073741824]T
+export func Row(comptime T: type) -> type => (at: *Huge(T), n: u32)
+export func size(comptime T: type, x: T) -> u32 => sizeof(Huge(T))
+export func twice(comptime T: type, x: T) -> u32 => size(x) * 2
+export func fixed(comptime T: type, x: T) -> u32 => sizeof(Huge(u32))
+func own(r: *Huge(u32)) -> u32 => 1
+```
+
+```errors
+array [1073741824]u32 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses, in Huge(u32)
+```
+
+```ents known-bug=#991
+import "./sizes" ("Row" "size" "twice" "fixed")
+func a(r: *Row(u32)) -> u32 => 1
+func b() -> u32 => size(1:u32)
+func c() -> u32 => twice(1:u32) + size(1:u8)
+func d() -> u32 => fixed(1:u32)
+```
+
+```errors
+array [1073741824]u32 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses, in Huge(u32)
+Row(u32) cannot be applied: array [1073741824]u32 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses (sizes.ents:2:40)
+fixed is refused where it is declared (sizes.ents:2:40): array [1073741824]u32 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses, in Huge(u32)
+size(T = u32) cannot be instantiated: array [1073741824]u32 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses, in Huge(u32) (sizes.ents:2:40)
+twice(T = u32) cannot be instantiated: array [1073741824]u32 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses, in Huge(u32), in size(T = u32) (sizes.ents:2:40)
+```
+
 A file between the two is told of the other, and the next one of it.
 
 ```ents
@@ -1372,6 +1421,169 @@ Ring(u8) cannot be applied: -1 does not fit u32: a constant does not wrap (rings
 Vec expects 1 type argument, got 2
 Ring(u8) cannot be applied: -1 does not fit u32: a constant does not wrap (rings.ents:2:56)
 last is refused where it is declared (bytes.ents:5:46): Vec expects 1 type argument, got 2
+```
+
+A length names a constant of the file that writes it, and no global of it, whoever applies the type.
+
+```ents
+// rows.ents
+global rows = [1:u32, 2]
+export func Row(comptime T: type) -> type => [rows.len]T
+```
+
+```ents
+import "./rows" ("Row")
+type R = Row(u8)
+func f(p: *Row(u16)) -> u32 => 1
+func g() -> u32 => sizeof(Row(u32))
+```
+
+```errors
+array length must be a compile-time constant, in Row(u8)
+array length must be a compile-time constant, in Row(u16)
+array length must be a compile-time constant, in Row(u32)
+Row(u8) cannot be applied: array length must be a compile-time constant (rows.ents:3:47)
+Row(u16) cannot be applied: array length must be a compile-time constant (rows.ents:3:47)
+Row(u32) cannot be applied: array length must be a compile-time constant (rows.ents:3:47)
+```
+
+What can be told only once every type is known, such as the type of a function that a type is made with, is told to whoever applied the type before.
+
+```ents
+// boxes.ents
+func hash(x: u32) -> u32 => x
+func Box(comptime K: type, comptime h: (K) -> u32) -> type => (key: K)
+export func Keyed(comptime K: type) -> type => (box: Box(K, hash), n: u32)
+export func End(comptime T: type) -> type => (at: *[!]T)
+```
+
+```ents
+import "./boxes" ("Keyed" "End")
+type Good = Keyed(u32)
+type Bad = Keyed(u64)
+func f(p: *Bad) -> u32 => p.n
+func g(p: *End(Later)) -> u32 => 1
+type Later = (x: u32)
+```
+
+```errors
+'hash' is (u32) -> u32, but 'Box' needs h: (u64) -> u32, in Keyed(u64)
+*[!]Later: the elements of a terminated array are integers or pointers, which end it where they are zero, in End(Later)
+Keyed(u64) cannot be applied: 'hash' is (u32) -> u32, but 'Box' needs h: (u64) -> u32 (boxes.ents:4:61)
+End(Later) cannot be applied: *[!]Later: the elements of a terminated array are integers or pointers, which end it where they are zero (boxes.ents:5:51)
+```
+
+It is told once of each application, whichever of its types came to it first.
+
+```ents
+import "./rings" ("Ring")
+func Rope(comptime T: type) -> type => (ring: Ring(T), n: u32)
+func f(r: *Rope(u8)) -> u32 => r.n
+func g(r: *Ring(u8)) -> u32 => 1
+```
+
+```errors
+-1 does not fit u32: a constant does not wrap, in Ring(u8)
+Ring(u8) cannot be applied: -1 does not fit u32: a constant does not wrap (rings.ents:2:56), in Rope(u8)
+```
+
+So is whoever applied one of two types that name each other, where the other is refused.
+
+```ents
+// knots.ents
+export func Ring(comptime K: type) -> type => (items: [sizeof(K) - 2]u8, next: ?*Link(K))
+export func Link(comptime K: type) -> type => (ring: *Ring(K))
+export func first(r: *Ring(u8)) -> u32 => 1
+```
+
+```errors
+-1 does not fit u32: a constant does not wrap, in Ring(u8)
+```
+
+```ents known-bug=#991
+import "./knots" ("Link" "first")
+func f(l: *Link(u8)) -> u32 => 1
+```
+
+```errors
+-1 does not fit u32: a constant does not wrap, in Ring(u8)
+Link(u8) cannot be applied: -1 does not fit u32: a constant does not wrap (knots.ents:2:56)
+```
+
+A place that a message names is one of its file, which another file is told.
+
+```ents
+// names.ents
+global n: u32 = 3
+export func kept(comptime T: type, x: T) -> T {
+  let n = x
+  return n
+}
+```
+
+```errors
+'n' is already declared in this scope (first declared at 2:8)
+```
+
+```ents
+import "./names" ("kept")
+func f(x: u8) -> u8 => kept(x)
+```
+
+```errors
+'n' is already declared in this scope (first declared at 2:8)
+kept is refused where it is declared (names.ents:4:7): 'n' is already declared in this scope (first declared at names.ents:2:8)
+```
+
+What is wrong with the parameters of a generic is told like what is wrong in its body, and so is a literal that would be a writable cell.
+
+```ents
+// params.ents
+def n = 3
+export func one(comptime T: type, n: T) -> T => n
+export func two(comptime T: type, x: T) -> *mut [2]T => mut [x, x]
+export func three(comptime t: type, x: u8) -> u8 => x
+```
+
+```errors
+'n' is already declared: a parameter cannot reuse the name of a def (first declared at 2:5)
+a type parameter's name starts with an upper-case letter: write 'comptime T: type'
+`mut [x, x]` would be a writable cell, which only `data` declares: declare a `data` cell, store the values into it and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+```
+
+```ents known-bug=#991
+import "./params" ("one" "two" "three")
+func f(x: u8) -> u8 => one(x)
+func g(x: u8) -> *mut [2]u8 => two(x)
+func h(x: u8) -> u8 => three(x)
+```
+
+```errors
+'n' is already declared: a parameter cannot reuse the name of a def (first declared at 2:5)
+a type parameter's name starts with an upper-case letter: write 'comptime T: type'
+`mut [x, x]` would be a writable cell, which only `data` declares: declare a `data` cell, store the values into it and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+one is refused where it is declared (params.ents:3:35): 'n' is already declared: a parameter cannot reuse the name of a def (first declared at params.ents:2:5)
+two is refused where it is declared (params.ents:4:61): `mut [x, x]` would be a writable cell, which only `data` declares: declare a `data` cell, store the values into it and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+three is refused where it is declared (params.ents:5:19): a type parameter's name starts with an upper-case letter: write 'comptime T: type'
+```
+
+A type that is imported under two names is one type, and a message has the name that is written there.
+
+```ents
+// cells.ents
+export func Cell(comptime T: type) -> type => (v: T)
+```
+
+```ents
+import "./cells" ("Cell" "Cell" func Case(comptime T: type) -> type)
+func f(p: *Cell(u32), q: *Case(u32)) -> *Cell(u32) => if p.v == 0 { p } else { q }
+func g(p: *Cell(u32)) -> u8 => p
+func h(q: *Case(u32)) -> u8 => q
+```
+
+```errors
+cannot assign *Cell(u32) to u8
+cannot assign *Case(u32) to u8
 ```
 
 A function that a type is made with has its own name in a message, also where another file reads the type.

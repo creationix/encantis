@@ -864,8 +864,11 @@ impl<'a> Checker<'a> {
     /// told of each that is.
     pub(super) fn param_names(&mut self, sig: &'a ast::FuncSig, mut once: impl FnMut(&mut Self, &'a ast::Name)) {
         let mut names = HashSet::new();
-        // (the parameters of a generic have rules of their own: `generics`)
-        let generic = sig.params.iter().any(|p| p.comptime || matches!(p.kind, ParamKind::Type { .. }));
+        // (of two that are not both known where the program runs the one that
+        // is a constant says it: `generics`)
+        let comptime = |of: &str| {
+            sig.params.iter().any(|p| p.comptime && matches!(&p.kind, ParamKind::Value { name: Some(name), .. } if name.text == of))
+        };
         for param in &sig.params {
             let ParamKind::Value { name: Some(name), ty } = &param.kind else { continue };
             let first = names.insert(name.text.as_str());
@@ -874,7 +877,7 @@ impl<'a> Checker<'a> {
             }
             if first {
                 once(self, name);
-            } else if !generic {
+            } else if !comptime(&name.text) {
                 self.error(name.span.start, format!("parameter '{}' is declared twice", name.text));
             }
         }

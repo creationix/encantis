@@ -104,11 +104,20 @@ impl<'a> Module<'a> {
 pub(super) struct Wrong {
     pub at: u32,
     pub message: String,
+    /// The application of a generic type whose body it is in, where the
+    /// message does not name it
+    pub within: Option<String>,
 }
 
 impl Wrong {
     pub fn of(said: &Diagnostic) -> Self {
-        Wrong { at: said.span.start, message: said.message.clone() }
+        Wrong { at: said.span.start, message: said.message.clone(), within: None }
+    }
+
+    /// With the application that it is in, as the error says it.
+    pub fn named(self) -> Self {
+        let within = self.within.map_or(String::new(), |shown| format!(", in {shown}"));
+        Wrong { message: self.message + &within, within: None, ..self }
     }
 }
 
@@ -171,6 +180,7 @@ impl<'a> Checker<'a> {
             written[file] = (std::mem::take(&mut self.program.funcs), std::mem::take(&mut self.program.imports));
         }
         self.put_in();
+        self.told_once_put_in();
         let (mut funcs, imports): (Vec<_>, Vec<_>) = written.into_iter().unzip();
         self.program.imports = imports.into_iter().flatten().collect();
         let instances = self.place_instances(&mut funcs);
@@ -224,9 +234,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// What `check` finds in the module that a place is in. One that was
-    /// checked before this one is seen whole: none of it is below the code
-    /// that is checked.
+    /// What `check` finds in the module that a place is in: the body or the
+    /// types of a generic, which see all of it, as no constant is looked at
+    /// there that sees only what is above it.
     pub fn in_file<T>(&mut self, at: u32, check: impl FnOnce(&mut Self) -> T) -> T {
         use std::mem::replace;
         if self.is_here(at) {
@@ -234,13 +244,7 @@ impl<'a> Checker<'a> {
         }
         let file = self.sources.file_at(at);
         let around = (replace(&mut self.current, file), replace(&mut self.declaring, false));
-        let above = (replace(&mut self.defs_above, usize::MAX), replace(&mut self.globals_above, u32::MAX));
-        let others = (replace(&mut self.funcs_above, u32::MAX), replace(&mut self.generics_above, usize::MAX));
-        let before = replace(&mut self.data_before, u32::MAX);
         let found = check(self);
-        self.data_before = before;
-        (self.funcs_above, self.generics_above) = others;
-        (self.defs_above, self.globals_above) = above;
         (self.current, self.declaring) = around;
         found
     }
@@ -305,7 +309,7 @@ impl<'a> Checker<'a> {
 
     /// What was said in another module, as this one is told: a place that it
     /// names has that file, and after it where it was said.
-    pub(super) fn said_elsewhere(&self, Wrong { at, message }: &Wrong) -> (String, String) {
+    pub(super) fn said_elsewhere(&self, Wrong { at, message, .. }: &Wrong) -> (String, String) {
         const FIRST: &str = "(first declared at ";
         let file = self.sources.file_at(*at);
         let mut told = String::new();

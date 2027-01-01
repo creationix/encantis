@@ -3,42 +3,59 @@
 //! and data, each constant the same number or the address of the same data.
 //!
 //! What is an address is not guessed. The program is compiled again with its
-//! data moved on: a number of its code that is another then is worked out
-//! from an address, and every other number is the program's own. What lies at
-//! an address is known from the layout, and what is compared of it is the
-//! bytes that the module has there.
+//! data moved on, each literal further than the one before it: a number of its
+//! code that is another then is worked out from an address, and every other
+//! number is the program's own. How far on it is then is how far its literal
+//! is, so the end of one is not taken for the start of the next. What is
+//! compared of a literal is the bytes that the module has there.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use encantis_core::data::lay_out;
-use encantis_core::diag::Severity;
+use encantis_core::diag::{Diagnostic, Severity};
 use encantis_core::load::Sources;
-use encantis_core::lower::{lower, Build};
+use encantis_core::lower::{lower, Build, ASSERT_FAIL};
 use encantis_core::sema::hir::{DataId, Datum, Lay, Program};
+use encantis_core::sema::worked::Worked;
 use encantis_core::sema::{check, Options};
-use encantis_core::wasm::{wat, Data, Module};
+use encantis_core::span::Span;
+use encantis_core::wasm::{wat, Data, Imported, Instr, Module};
 
 /// A module, and what each number in it is.
 struct Known {
     forms: Vec<Form>,
     data: Vec<Block>,
+    /// Each literal was moved by another amount, so an address is known to be
+    /// of one of them. Where the code is other code then, all were moved by
+    /// the same, and an address at the end of one may be the next one's.
+    apart: bool,
 }
 
 /// A function, a global, an export or the memory as the text writes it, its
 /// addresses taken out.
 struct Form {
     text: String,
-    addresses: Vec<u64>,
+    addresses: Vec<Address>,
 }
 
-/// A literal where it lies.
+/// An address as it is in the code, and with the data moved on.
+#[derive(Clone, Copy, Debug)]
+struct Address {
+    here: u64,
+    moved: u64,
+}
+
+/// A literal where it lies, and where it does moved on.
 struct Block {
     from: u64,
+    moved: u64,
     size: u64,
     /// What it is: its text, its name and the bytes that the module has
     /// there, an address among them by what lies at it
     is: u64,
+    /// It is written when the program runs, so two of them are two
+    own: bool,
     shown: String,
 }
 
@@ -54,15 +71,20 @@ pub struct Same {
     /// every address takes as many bytes in the code. (An address that is
     /// needed twice is kept in a local where it takes more than one.)
     pub far: bool,
+    /// Of an address at the end of a literal it is not known whether it is the
+    /// next one's
+    pub close: bool,
 }
 
 /// Holds the module of a program that is right to another's.
 pub fn same(one: &Sources, other: &Sources, tests: bool) -> Result<Same, String> {
     let held = |from: usize| known(one, tests, from)?.same_as(&known(other, tests, from)?);
-    held(0).or_else(|why| match held(FAR) {
-        Ok(same) => Ok(Same { far: true, ..same }),
-        Err(_) => Err(why),
-    })
+    match held(0) {
+        Ok(same) if !same.close => Ok(same),
+        // (the code is the same, and far on each address takes as many bytes)
+        Ok(same) => held(FAR).map(|far| Same { worked: far.worked, close: far.close, ..same }),
+        Err(why) => held(FAR).map(|same| Same { far: true, ..same }).map_err(|_| why),
+    }
 }
 
 /// From here on an address takes 3 bytes, up to 1 MiB.
@@ -78,12 +100,16 @@ fn known(sources: &Sources, tests: bool, on: usize) -> Result<Known, String> {
         }
         checked.program
     };
+    let pages = program.memory.as_ref().map(|memory| memory.pages);
     if on > 0 {
-        move_on(&mut program, on);
+        move_on(&mut program, on, false);
     }
     let build = Build { tests, proofs: false, check_host: false, as_released: false };
-    let first = |errors: Vec<encantis_core::diag::Diagnostic>| errors[0].message.clone();
-    let module = lower(&program, &build).map_err(first)?;
+    let mut module = lower(&program, &build).map_err(first)?;
+    name_places(&mut module, &sources.text);
+    if let (Some(memory), Some(pages), true) = (&mut module.memory, pages, on > 0) {
+        memory.pages = pages;
+    }
     let layout = lay_out(&program, tests).map_err(first)?;
     let mut blocks = Blocks { program: &program, addresses: &layout.addresses, segments: &module.data, known: HashMap::new() };
     let mut data = Vec::new();
@@ -91,38 +117,101 @@ fn known(sources: &Sources, tests: bool, on: usize) -> Result<Known, String> {
         let from = layout.addresses[i] as u64;
         let text = datum.span.text(&sources.text);
         let is = blocks.what_is(DataId(i as u32), from, &sources.text)?;
-        data.push(Block { from, size: datum.bytes.size(), is, shown: text.chars().take(60).collect() });
+        let shown = text.chars().take(60).collect();
+        data.push((i, Block { from, moved: from, size: datum.bytes.size(), is, own: datum.own, shown }));
     }
-    let forms = if data.is_empty() { forms(&module, &module)? } else { forms_moved(&module, &mut program, &build)? };
-    Ok(Known { forms, data })
+    if data.is_empty() {
+        return Ok(Known { forms: forms(&module, &module)?, data: Vec::new(), apart: true });
+    }
+    let (forms, addresses, apart) = forms_moved(&module, &mut program, &build, &sources.text)?;
+    let moved = |(i, block): (usize, Block)| Block { moved: addresses[i] as u64, ..block };
+    Ok(Known { forms, data: data.into_iter().map(moved).collect(), apart })
+}
+
+fn first(errors: Vec<Diagnostic>) -> String {
+    errors[0].message.clone()
 }
 
 /// Moves the data of a program on, by a block of our own that is laid out
-/// first.
-fn move_on(program: &mut Program, size: usize) {
+/// first, and with `apart` by more behind each literal. The memory has room
+/// for it.
+fn move_on(program: &mut Program, size: usize, apart: bool) {
     let Some(like) = program.data.first().cloned() else { return };
-    for datum in &mut program.data {
+    for (i, datum) in program.data.iter_mut().enumerate() {
         datum.order += 1;
+        // (what `@` places stays where it is, and no bytes have no place)
+        if !apart || datum.at.is_some() || datum.bytes.size() == 0 {
+            continue;
+        }
+        // (constant data is found in other data that has its bytes: with
+        // bytes behind it that no other has, it lies by itself)
+        let alone = !datum.own && datum.bytes.size() <= 65536;
+        let behind = if alone { Lay::Bytes([(i as u32).to_le_bytes(), *b"next"].concat()) } else { Lay::Zeros(8) };
+        datum.bytes = Lay::Seq(vec![std::mem::replace(&mut datum.bytes, Lay::Zeros(0)), behind]);
     }
     let (bytes, name) = (Lay::Bytes(vec![1; size]), Some("moved".to_string()));
-    program.data.push(Datum { bytes, align: 8, own: true, first: true, late: false, at: None, name, order: 0, ..like });
+    // (no literal of the program is its text)
+    let span = Span::new(0, 0);
+    program.data.push(Datum { bytes, align: 8, own: true, first: true, late: false, at: None, name, order: 0, span, ..like });
+    if let Some(memory) = &mut program.memory {
+        memory.pages = 65536;
+    }
 }
 
-/// The forms of a module, its addresses found by moving its data on.
-fn forms_moved(module: &Module, program: &mut Program, build: &Build) -> Result<Vec<Form>, String> {
+/// The forms of a module, its addresses found by moving its data on, with
+/// where each literal is then, and whether each was moved by another amount.
+fn forms_moved(module: &Module, program: &mut Program, build: &Build, source: &str) -> Result<(Vec<Form>, Vec<u32>, bool), String> {
+    let data = program.data.clone();
     let mut why = String::new();
-    // (the code may be other code where an address takes more bytes, so it
-    // is moved by little at first)
-    for size in [16, 8, 24, 40, 64, 128, 1024, 8192] {
-        move_on(program, size);
-        let moved = lower(program, build).map_err(|errors| errors[0].message.clone());
-        match moved.and_then(|moved| forms(module, &moved)) {
-            Ok(forms) => return Ok(forms),
-            Err(other) => why = other,
+    for apart in [true, false] {
+        // (the code may be other code where an address takes more bytes, so
+        // it is moved by little at first)
+        for size in [16, 8, 24, 40, 64, 128, 1024, 8192] {
+            program.data = data.clone();
+            move_on(program, size, apart);
+            let moved = || -> Result<_, String> {
+                let mut moved = lower(program, build).map_err(first)?;
+                name_places(&mut moved, source);
+                Ok((forms(module, &moved)?, lay_out(program, build.tests).map_err(first)?.addresses))
+            };
+            match moved() {
+                Ok((forms, addresses)) => return Ok((forms, addresses, apart)),
+                Err(other) => why = other,
+            }
         }
-        program.data.pop();
     }
     Err(format!("what is an address is not known, as {why}"))
+}
+
+/// Puts what stands at a place in the place's stead, in each call that is
+/// given one: what says where a test build fails, and what tests a cast. (A
+/// place is an offset in the source, or the number of one that is checked.)
+fn name_places(module: &mut Module, source: &str) {
+    let imported = module.imports.iter().filter_map(|import| match &import.what {
+        Imported::Func { name, .. } => Some((name.as_str(), import.module == "test")),
+        Imported::Global { .. } => None,
+    });
+    let named = imported.chain(module.funcs.iter().map(|func| (func.name.as_str(), true)));
+    let is_given = |(name, ours): (&str, bool)| ours && (name == ASSERT_FAIL || name.starts_with("__cast_"));
+    let given: Vec<bool> = named.map(is_given).collect();
+    let sites = &module.report.sites;
+    let what_is = |place: i32| {
+        let site = if place < 0 { sites.get(!place as usize) } else { None };
+        let (offset, fault) = (site.map_or(place as usize, |site| site.offset as usize), site.map(|site| format!("{:?}", site.fault)));
+        let line = source.get(offset..).unwrap_or_default().lines().next();
+        let mut is = DefaultHasher::new();
+        (line, fault).hash(&mut is);
+        is.finish() as i32
+    };
+    for instr in module.funcs.iter_mut().flat_map(|func| &mut func.body) {
+        instr.walk_mut(&mut |instr| {
+            if let Instr::Call(n, args) = instr {
+                if let (true, Some(Instr::I32Const(place))) = (given[*n as usize], args.last_mut()) {
+                    *place = what_is(*place);
+                }
+            }
+        });
+    }
 }
 
 struct Blocks<'a> {
@@ -149,14 +238,34 @@ impl Blocks<'_> {
         (datum.span.text(source), &datum.name, datum.own, size).hash(&mut is);
         let mut named = Vec::new();
         addresses_in(&datum.bytes, 0, &mut named);
-        let mut bytes = self.bytes(from, size);
+        // (both are in the order that they lie in)
+        let mut bytes = self.bytes(from, size).into_iter().peekable();
         for (at, named) in named {
-            let (word, rest): (Vec<_>, Vec<_>) = bytes.into_iter().partition(|(i, _)| (at..at + named.size()).contains(i));
-            bytes = rest;
-            let number = word.iter().rev().fold(0u64, |number, (i, byte)| number | (*byte as u64) << (8 * (i - at).min(7)));
+            while let Some(byte) = bytes.next_if(|(i, _)| *i < at) {
+                byte.hash(&mut is);
+            }
+            let mut there = vec![0; named.size() as usize];
+            while let Some((i, byte)) = bytes.next_if(|(i, _)| *i < at + named.size()) {
+                there[(i - at) as usize] = byte;
+            }
             match named {
-                Named::Worked(_) => (at, "worked out").hash(&mut is),
+                // (how it is worked out, and what lies at each address in it)
+                Named::Worked(of, size) => {
+                    if of.number(&|data| self.addresses[data.0 as usize]).bytes(size as usize) != there {
+                        return Err(format!("the data at {from} has {there:?} at {at}, which is not what is worked out"));
+                    }
+                    let how = format!("{of:?}");
+                    let mut parts = how.split("DataId(");
+                    (at, parts.next()).hash(&mut is);
+                    let mut ids = Vec::new();
+                    of.named(&mut ids);
+                    for (part, id) in parts.zip(ids) {
+                        (part.split_once(')').map(|(_, rest)| rest), self.what_is(id, self.addresses[id.0 as usize] as u64, source)?)
+                            .hash(&mut is);
+                    }
+                }
                 Named::Address(of, more) | Named::Copy(of, more) => {
+                    let number = there.iter().rev().fold(0, |number, byte| number << 8 | *byte as u64);
                     let there = number.wrapping_sub(more as u64);
                     if matches!(named, Named::Address(..)) && there != self.addresses[of.0 as usize] as u64 {
                         return Err(format!("the data at {from} has {number} at {at}, which is not where the literal lies"));
@@ -165,7 +274,7 @@ impl Blocks<'_> {
                 }
             }
         }
-        bytes.hash(&mut is);
+        bytes.for_each(|byte| byte.hash(&mut is));
         let is = is.finish();
         self.known.insert((id.0, from), Some(is));
         Ok(is)
@@ -181,25 +290,25 @@ impl Blocks<'_> {
     }
 }
 
-/// An address that a literal holds.
+/// An address that a literal holds, or a number that is worked out from some.
 #[derive(Clone, Copy)]
-enum Named {
+enum Named<'a> {
     Address(DataId, u32),
     Copy(DataId, u32),
-    Worked(u64),
+    Worked(&'a Worked, u64),
 }
 
-impl Named {
+impl Named<'_> {
     fn size(self) -> u64 {
         match self {
-            Named::Worked(size) => size,
+            Named::Worked(_, size) => size,
             _ => 4,
         }
     }
 }
 
 /// The addresses that bytes hold, each with its place among them.
-fn addresses_in(bytes: &Lay, at: u64, out: &mut Vec<(u64, Named)>) {
+fn addresses_in<'a>(bytes: &'a Lay, at: u64, out: &mut Vec<(u64, Named<'a>)>) {
     match bytes {
         Lay::Bytes(_) | Lay::Zeros(_) => {}
         Lay::Seq(parts) => {
@@ -218,7 +327,7 @@ fn addresses_in(bytes: &Lay, at: u64, out: &mut Vec<(u64, Named)>) {
         }
         Lay::Address(id, more) => out.push((at, Named::Address(*id, *more))),
         Lay::Copy(id, more) => out.push((at, Named::Copy(*id, *more))),
-        Lay::Worked(_, size) => out.push((at, Named::Worked(*size))),
+        Lay::Worked(of, size) => out.push((at, Named::Worked(of, *size))),
     }
 }
 
@@ -228,14 +337,32 @@ fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
     text.split(move |c: char| !is_in(c)).filter(|word| !word.is_empty()).map(|word| (word.as_ptr() as usize - text.as_ptr() as usize, word))
 }
 
+/// A text with each part of it that is in no quotes as `change` gives it.
+fn unquoted(text: &str, change: impl Fn(&str) -> String) -> String {
+    let (mut out, mut from, mut quoted, mut escaped) = (String::new(), 0, false, false);
+    for (at, c) in text.char_indices() {
+        if c == '"' && !escaped {
+            let part = &text[from..at];
+            out += &if quoted { part.to_string() } else { change(part) };
+            (from, quoted) = (at, !quoted);
+        }
+        escaped = quoted && c == '\\' && !escaped;
+    }
+    out + &change(&text[from..])
+}
+
 /// The forms of a module, by the names that they have in a program of one
-/// file, with no data. `moved`: the module with its data moved on.
+/// file, with no data. `moved`: the module with its data moved on. (It may
+/// need more memory: how much the program has is in its own module.)
 fn forms(module: &Module, moved: &Module) -> Result<Vec<Form>, String> {
     let text = |module: &Module| -> Vec<String> {
-        let mut text = wat::print(module).replace("~main.ents:", "~:").replace("@main", "");
-        for file in ["lib", "mid"] {
-            text = text.replace(&format!("{file}$"), "").replace(&format!("@{file}"), "").replace(&format!("~{file}.ents:"), "~:");
-        }
+        let text = unquoted(&wat::print(module), |names| {
+            let mut names = names.replace("~main.ents:", "~:").replace("@main", "");
+            for file in ["lib", "mid"] {
+                names = names.replace(&format!("{file}$"), "").replace(&format!("@{file}"), "").replace(&format!("~{file}.ents:"), "~:");
+            }
+            names
+        });
         let mut forms: Vec<String> = Vec::new();
         for line in text.lines().skip(1).filter(|line| *line != ")" && !line.starts_with("  (data ")) {
             match forms.last_mut() {
@@ -252,13 +379,12 @@ fn forms(module: &Module, moved: &Module) -> Result<Vec<Form>, String> {
     if plain.len() != moved.len() {
         return Err("with its data moved on it has other functions".to_string());
     }
-    let sites = module.report.sites.len() as i64;
-    plain.iter().zip(&moved).map(|(plain, moved)| form(plain, moved, sites)).collect()
+    let of_memory = |form: &str| form.starts_with("  (memory ");
+    let pairs = plain.iter().zip(&moved);
+    pairs.map(|(plain, moved)| form(plain, if of_memory(plain) && of_memory(moved) { plain } else { moved })).collect()
 }
 
-/// `sites`: how many places a test build checks, which it gives the numbers
-/// -1, -2 and so on. A build without tests has none.
-fn form(plain: &str, moved: &str, sites: i64) -> Result<Form, String> {
+fn form(plain: &str, moved: &str) -> Result<Form, String> {
     let (here, there): (Vec<_>, Vec<_>) = (words(plain).collect(), words(moved).collect());
     let mut text = String::new();
     let mut addresses = Vec::new();
@@ -268,51 +394,57 @@ fn form(plain: &str, moved: &str, sites: i64) -> Result<Form, String> {
         return Err(other());
     }
     for (i, (&(at, word), &(_, word_there))) in here.iter().zip(&there).enumerate() {
-        // (where an assert is written is of the source, and the number of a
-        // place that is checked is one of their order)
-        let is_site = word.parse().is_ok_and(|number: i64| (-sites..0).contains(&number));
-        let is_place = i > 1 && here[i - 1].1 == "i32.const" && (is_site || here[i - 2].1 == "$__assert_fail");
-        if word == word_there && !is_place {
+        if word == word_there {
             continue;
         }
-        let number = word.strip_prefix("offset=").unwrap_or(word);
-        text.push_str(&plain[from..at]);
-        from = at + word.len();
-        if is_place {
-            text.push_str("place");
-            continue;
-        }
-        if number.len() == word.len() && !(i > 0 && here[i - 1].1.ends_with(".const")) {
+        let is_offset = word.starts_with("offset=");
+        if !is_offset && !(i > 0 && here[i - 1].1.ends_with(".const")) {
             return Err(other());
         }
-        text.push_str(if number.len() == word.len() { "@" } else { "offset=@" });
+        text.push_str(&plain[from..at]);
+        from = at + word.len();
+        text.push_str(if is_offset { "offset=@" } else { "@" });
         // (an address in an i32 is written with its sign)
-        addresses.push(number.parse::<i64>().map_or(0, |number| if number < 0 { number as u32 as u64 } else { number as u64 }));
+        let number = |word: &str| word.strip_prefix("offset=").unwrap_or(word).parse::<i64>().ok();
+        let number = |word: &str| number(word).map(|number| if number < 0 { number as u32 as u64 } else { number as u64 });
+        let (Some(here), Some(moved)) = (number(word), number(word_there)) else { return Err(other()) };
+        addresses.push(Address { here, moved });
     }
     text.push_str(&plain[from..]);
     Ok(Form { text: crate::split::without_offsets(&text), addresses })
 }
 
 impl Known {
-    /// What may lie at an address: each literal that is there, and how far
-    /// into it. (One may lie in another, which has its bytes.)
-    fn at(&self, address: u64) -> Vec<(u64, u64)> {
-        let there = self.data.iter().filter(|block| (block.from..=block.from + block.size).contains(&address));
-        there.map(|block| (block.is, address - block.from)).collect()
+    /// The literal that an address is of, and how far into it: one that was
+    /// moved as far. (Several are, where all were moved by the same.)
+    fn at(&self, address: Address) -> Vec<(u64, u64)> {
+        let moved = |block: &&Block| block.moved.wrapping_sub(block.from) == address.moved.wrapping_sub(address.here);
+        let there = self.data.iter().filter(moved).filter(|block| (block.from..=block.from + block.size).contains(&address.here));
+        there.map(|block| (block.is, address.here - block.from)).collect()
     }
 
     /// Holds this module to another: what they have, and then each address
     /// in the one to the one that is there in the other.
     fn same_as(&self, other: &Known) -> Result<Same, String> {
-        let has = |known: &Known| known.data.iter().map(|block| block.is).collect::<BTreeSet<_>>();
+        // (how many there are of each that is written: of constant data one
+        // may be the other)
+        let has = |known: &Known| {
+            let mut has: BTreeMap<u64, usize> = BTreeMap::new();
+            for block in &known.data {
+                let of = has.entry(block.is).or_default();
+                *of = if block.own { *of + 1 } else { 1 };
+            }
+            has
+        };
         let (here, there) = (has(self), has(other));
-        let alone = |known: &Known, other: &BTreeSet<u64>| -> Vec<String> {
-            known.data.iter().filter(|block| !other.contains(&block.is)).map(|block| format!("{} at {}", block.shown, block.from)).collect()
+        let alone = |known: &Known, here: &BTreeMap<u64, usize>, other: &BTreeMap<u64, usize>| -> Vec<String> {
+            let alone = known.data.iter().filter(|block| here.get(&block.is) != other.get(&block.is));
+            alone.map(|block| format!("{} at {}", block.shown, block.from)).collect()
         };
         if here != there {
-            return Err(format!("the data differs\n  {:?}\n  {:?}", alone(self, &there), alone(other, &here)));
+            return Err(format!("the data differs\n  {:?}\n  {:?}", alone(self, &here, &there), alone(other, &there, &here)));
         }
-        let mut same = Same::default();
+        let mut same = Same { close: !(self.apart && other.apart), ..Same::default() };
         for (known, other, count) in [(self, other, true), (other, self, false)] {
             let mut by_text: HashMap<&str, Vec<&Form>> = HashMap::new();
             for form in &other.forms {
@@ -346,7 +478,7 @@ impl Known {
             } else if !found.iter().any(|of| found_there.contains(of)) {
                 return None;
             }
-            same.moved += usize::from(here != there);
+            same.moved += usize::from(here.here != there.here);
         }
         Some(same)
     }
@@ -357,8 +489,12 @@ mod tests {
     use super::*;
 
     fn held(one: &str, other: &str) -> Result<Same, String> {
+        held_with(one, other, false)
+    }
+
+    fn held_with(one: &str, other: &str, tests: bool) -> Result<Same, String> {
         let sources = |text: &str| Sources::of("main.ents", text).unwrap();
-        same(&sources(one), &sources(other), false)
+        same(&sources(one), &sources(other), tests)
     }
 
     const TWO: &str = "data a = [1:u32, 2]\ndata b = [3:u32, 4]\n";
@@ -382,6 +518,88 @@ mod tests {
         assert!(held(&of(TWO, "a"), &of(TWO, "b")).is_err());
         let field = |i: u32| format!("{TWO}export func f() -> u32 => a[{i}] + b[0]");
         assert!(held(&field(0), &field(1)).is_err());
+    }
+
+    /// The end of one literal is where the next begins.
+    #[test]
+    fn the_start_of_data_is_not_the_end_of_what_is_before_it() {
+        let of = |last: &str, name: &str| format!("data a = [1:u32, 2]\n{last}export func f() -> u32 => {name}[0]");
+        let (b, c) = ("data b = [3:u32, 4]\n", "data c = [5:u32, 6]\n");
+        assert!(held(&of(&format!("{b}{c}"), "b"), &of(&format!("{c}{b}"), "b")).is_ok_and(|same| !same.close));
+        assert!(held(&of(&format!("{b}{c}"), "b"), &of(&format!("{c}{b}"), "c")).is_err());
+    }
+
+    /// Two literals that are written are two, though they have the same bytes.
+    #[test]
+    fn data_that_is_written_is_not_shared() {
+        let of = |q: &str| format!("export func f(x: u32) -> bool {{\n  let p = &[x, 1]\n  let q = {q}\n  return p[0] == q[1]\n}}");
+        assert!(held(&of("&[x, 1]"), &of("&[x, 1]")).is_ok());
+        assert!(held(&of("&[x, 1]"), &of("p")).is_err_and(|why| why.contains("the data differs")));
+    }
+
+    #[test]
+    fn a_place_is_what_stands_there() {
+        let of = |more: &str, n: i32| {
+            format!("{more}func f(x: u32) -> i32 {{\n  let y = x as u32#9\n  return {n} when y == 1\n  return 3\n}}\ntest \"a\" {{ assert f(1) == 1 }}")
+        };
+        let more = "func g(x: u32) -> u32 => (x as u32#5) as u32\n";
+        let moved = |n: i32| format!("{}\n{more}", of("", n));
+        assert!(held_with(&of(more, -1), &moved(-1), true).is_ok());
+        // (-1 is a number here, though the first place has it too)
+        assert!(held_with(&of(more, -1), &moved(-2), true).is_err());
+        // Another cast, and another assert
+        let other = moved(-1).replace("as u32#9\n", "as u32#9  // no\n");
+        assert!(held_with(&of(more, -1), &other, true).is_err());
+        assert!(held_with(&of(more, -1), &moved(-1).replace("assert f(1) == 1", "assert  f(1) == 1"), true).is_err());
+    }
+
+    #[test]
+    fn many_addresses_are_read_once() {
+        let of = |n: u32| format!("data d: *[65536]*u8 = [&{n}; 65536]\nexport func f() -> u8 => d[1].*");
+        assert!(held(&of(1), &of(1)).is_ok());
+        assert!(held(&of(1), &of(2)).is_err());
+    }
+
+    /// A name from outside is the program's own, whatever it looks like.
+    #[test]
+    fn a_quoted_name_is_held_as_it_is() {
+        let of = |name: &str| format!("import {name} (\"n\" global n: u32)\nexport {name} func f() -> u32 => n");
+        assert!(held(&of("\"x\""), &of("\"x\"")).is_ok());
+        for other in ["\"x@main\"", "\"lib$x\"", "\"x\\\"@lib\""] {
+            assert!(held(&of(other), &of(other)).is_ok());
+            assert!(held(&of("\"x\""), &of(other)).is_err(), "{other}");
+        }
+    }
+
+    /// What lies before the data far on is none of it, whichever literal the
+    /// program begins with.
+    #[test]
+    fn far_on_the_data_may_begin_with_another() {
+        let far = |text: &str| known(&Sources::of("main.ents", text).unwrap(), false, FAR).unwrap();
+        let of = |data: &str| format!("{data}export func f() -> u32 => a[0] + b[0]");
+        let other = "data b = [3:u32, 4]\ndata a = [1:u32, 2]\n";
+        assert!(far(&of(TWO)).same_as(&far(&of(other))).is_ok());
+    }
+
+    #[test]
+    fn a_number_worked_out_in_data_is_held() {
+        let of = |order: &str, n: u32, name: &str| {
+            format!("{order}data held = [(({name} as u32) * {n}) as u32]\nexport func f() -> u32 => held[0] + a[0] + b[0]")
+        };
+        let other = "data b = [3:u32, 4]\ndata a = [1:u32, 2]\n";
+        assert!(held(&of(TWO, 2, "a"), &of(TWO, 2, "a")).is_ok_and(|same| same.worked == 0));
+        assert!(held(&of(TWO, 2, "a"), &of(other, 2, "a")).is_ok());
+        assert!(held(&of(TWO, 2, "a"), &of(TWO, 3, "a")).is_err());
+        assert!(held(&of(TWO, 2, "a"), &of(TWO, 2, "b")).is_err());
+    }
+
+    /// Moved on, its data needs a page more than the program has.
+    #[test]
+    fn data_may_fill_the_memory() {
+        let of = |pages: u32, n: u32| format!("memory {pages}\ndata d = mut [0:u8; 65528]\nexport func f() -> u8 => d[{n}]");
+        assert_eq!(held(&of(1, 9), &of(1, 9)), Ok(Same::default()));
+        assert!(held(&of(1, 9), &of(1, 8)).is_err());
+        assert!(held(&of(1, 9), &of(2, 9)).is_err());
     }
 
     #[test]

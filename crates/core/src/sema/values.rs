@@ -884,7 +884,7 @@ impl<'a> Checker<'a> {
     pub(super) fn sized(&mut self, ty: TyId, span: Span) -> TyId {
         // (one that holds a type being resolved is looked at once that is)
         if self.types().open(ty) {
-            self.sized_checks.push((ty, span));
+            self.sized_checks.push((self.within(), ty, span));
             return ty;
         }
         let bytes = self.types().size(ty);
@@ -1811,7 +1811,7 @@ impl<'a> Checker<'a> {
         // no constant)
         // (the address of data is one, and so is the length of what lies
         // there)
-        let module = self.constant || self.declaring;
+        let module = self.constant || self.of_declaration;
         let placed = |len: Expr, of_global: bool| Expr {
             kind: ExprKind::Known { number, idle: !(module && of_global), placed: true, of: Box::new(len) },
             ty: is(TyId::U32),

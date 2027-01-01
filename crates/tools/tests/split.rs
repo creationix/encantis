@@ -30,7 +30,7 @@ fn a_program_of_two_files_is_the_program_of_one() {
                 match split.check() {
                     Ok(how) => {
                         *held.entry(how).or_default() += 1;
-                        if matches!(how, Held::Far | Held::Worked) {
+                        if matches!(how, Held::Far | Held::Close | Held::Worked) {
                             seen.insert((how, case.id()));
                         }
                         let right = !matches!(how, Held::Errors | Held::Unsupported);

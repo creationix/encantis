@@ -1972,7 +1972,7 @@ impl<'a> Checker<'a> {
             // function is: the type that reads it says so. (In a body a
             // global has its type, and the length of an array it holds is
             // a constant: `[g.len]u8`.)
-            Some(Symbol::Global(_)) if self.length_at.is_some() && (self.declaring || self.constant) => {
+            Some(Symbol::Global(_)) if self.length_at.is_some() && (self.of_declaration || self.constant) => {
                 self.unsaid = true;
                 Expr::error(span)
             }
@@ -2043,6 +2043,12 @@ impl<'a> Checker<'a> {
                 Expr::error(span)
             }
         }
+    }
+
+    /// Whether a constant is read before every name is declared and functions
+    /// have signatures: a length, or the `def` or `data` that one names.
+    fn early_constant(&self) -> bool {
+        self.declaring && (self.length_at.is_some() || self.constant)
     }
 
     /// A call of a name that is a value: no value is a function.
@@ -2124,7 +2130,7 @@ impl<'a> Checker<'a> {
     /// has ended, or the nearest name there is.
     pub fn unknown_identifier(&self, name: &str, at: u32) -> String {
         // (a length of a declaration is read before anything has a name to offer)
-        if self.declaring && self.length_at.is_some() {
+        if self.early_constant() || (self.declaring && self.applied.typing) {
             return format!("unknown identifier '{name}'");
         }
         if let Some(unseen) = self.unseen_name(name, at) {
@@ -3316,8 +3322,8 @@ impl<'a> Checker<'a> {
         }
         match self.visible_symbol(name) {
             // (no function has its signature yet: the call is no constant,
-            // which the length says)
-            Some(Symbol::Func(_) | Symbol::Generic(_)) if self.declaring && self.length_at.is_some() => {
+            // which the length says, or the def)
+            Some(Symbol::Func(_) | Symbol::Generic(_)) if self.early_constant() => {
                 self.unsaid = true;
                 Expr::error(span)
             }
