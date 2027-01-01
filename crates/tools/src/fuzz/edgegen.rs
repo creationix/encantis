@@ -72,6 +72,7 @@ pub fn program(rng: &mut Rng) -> String {
         match edge.rng.below(20) {
             0..=2 => edge.together(),
             3..=5 => edge.held_sum(),
+            6 => edge.later(),
             _ => edge.stands(&mut |edge| edge.goal(2)),
         }
     }
@@ -268,6 +269,26 @@ impl Edge<'_> {
             } else {
                 *line = ["return 0", "return 1", "return 2"].iter().fold(line.clone(), |line, out| line.replace(out, "unreachable"));
             }
+        }
+    }
+
+    /// An access in the value of a deferred call that is in the value of
+    /// another, which is later still: the variable may be written after
+    /// either.
+    fn later(&mut self) {
+        let var = self.rng.pick(&self.vars).clone();
+        let (of, len) = if self.rng.chance(50) { ("s", "s.len") } else { ("p", "12") };
+        let (within, after) = (self.rng.chance(10), self.rng.chance(40));
+        let (op, k) = (self.one(&["+", "-"]), self.constant());
+        self.line(&format!("return 0 when !({var} < {len})"));
+        self.deferred(&mut |edge| {
+            edge.deferred(&mut |edge| edge.line(&format!("t += {of}[{var}]")));
+            if within {
+                edge.moved(&var, op, &k.to_string());
+            }
+        });
+        if after {
+            self.moved(&var, op, &k.to_string());
         }
     }
 
