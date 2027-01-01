@@ -18,7 +18,6 @@
 //! are, wrapped or not. That one is less than another is never told from
 //! the sums alone: `sema/proof.rs` has those rules.
 
-use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -155,7 +154,9 @@ struct Read {
     memory: Value,
 }
 
-/// The sums of a function, and what its values are by their types.
+/// The sums of a function and of those nested in it, and what their values
+/// are by their types. A value has one number in all of them, so what is said
+/// here of one is so wherever it is held.
 #[derive(Default)]
 pub struct Sums {
     /// The number of each sum of more than one value
@@ -211,7 +212,7 @@ pub struct Sums {
     /// a plain variable is read for does not grow with the function
     moving: BTreeSet<Value>,
     moving_reads: BTreeSet<Value>,
-    /// What is known of the optionals that registers hold
+    /// What stands for an optional's being there, by the optional
     pub(super) present: super::optionals::Presence,
 }
 
@@ -223,49 +224,37 @@ pub enum Asked {
 }
 
 /// In the check of a generic's declaration: the value that stands in a sum
-/// for each number that each instance has otherwise. It is one for a function
-/// and those nested in it, so that what is known of a sum there is found
-/// where a nested function asks.
-#[derive(Clone, Default)]
-struct Amounts(Rc<RefCell<Standing>>);
-
-type Standing = (HashMap<Amount, Value>, HashMap<Value, Amount>);
+/// for each number that each instance has otherwise.
+#[derive(Default)]
+struct Amounts {
+    values: HashMap<Amount, Value>,
+    of: HashMap<Value, Amount>,
+}
 
 impl Amounts {
     fn value(&self, amount: &Amount) -> Option<Value> {
-        self.0.borrow().0.get(amount).copied()
+        self.values.get(amount).copied()
     }
 
     fn of(&self, value: Value) -> Option<Amount> {
-        self.0.borrow().1.get(&value).cloned()
+        self.of.get(&value).cloned()
     }
 
     fn has(&self, value: Value) -> bool {
-        self.0.borrow().1.contains_key(&value)
+        self.of.contains_key(&value)
     }
 
     fn is_empty(&self) -> bool {
-        self.0.borrow().0.is_empty()
+        self.of.is_empty()
     }
 
-    fn add(&self, amount: &Amount, value: Value) {
-        let mut both = self.0.borrow_mut();
-        both.0.insert(amount.clone(), value);
-        both.1.insert(value, amount.clone());
+    fn add(&mut self, amount: &Amount, value: Value) {
+        self.values.insert(amount.clone(), value);
+        self.of.insert(value, amount.clone());
     }
 }
 
 impl Sums {
-    /// What a nested function starts with.
-    pub fn nested(&self) -> Sums {
-        Sums { amounts: self.amounts.clone(), ..Sums::default() }
-    }
-
-    /// Whether a value stands for a number that each instance has otherwise.
-    pub fn is_amount(&self, value: Value) -> bool {
-        self.amounts.has(value)
-    }
-
     /// The number of a pair of sums, low then high: none where no
     /// comparison was of it.
     pub fn pair(&self, low: Value, high: Value) -> Option<u32> {
@@ -318,9 +307,7 @@ impl Sums {
     }
 
     /// A value is a number: one that was made for it, which a variable
-    /// given a constant holds, or the value that the register of a
-    /// captured variable holds where a nested function starts, where the
-    /// variable held the number at every call (`captured`).
+    /// given a constant holds.
     pub fn is_number(&mut self, value: Value, n: Count) {
         self.given.insert(value, n);
     }

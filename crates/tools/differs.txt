@@ -45,6 +45,7 @@ spec/views.md 81c1f0d61e71bce8	a decision (docs/design/rust-compiler.md): of a s
 spec/views.md b0c94d3762fdc680	a decision (docs/design/rust-compiler.md): of a slice in memory, and of a view, the part that nothing takes is not loaded or computed (#952)
 docs/encantis.md aec73958a8cf3faf	a decision (docs/design/rust-compiler.md): of a slice in memory, and of a view, the part that nothing takes is not loaded or computed (#952)
 docs/encantis.md ab7d6e2846862b59	a decision (docs/design/rust-compiler.md): of a slice in memory, and of a view, the part that nothing takes is not loaded or computed (#952)
+spec/ranges.md 8d7b94b5374f9f55	a decision (docs/design/rust-compiler.md): of a slice in memory, and of a view, the part that nothing takes is not loaded or computed (#952)
 docs/encantis.md fc6dd89b42815545	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
 docs/encantis.md 27b4400ab2a208b0	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
 docs/encantis.md 8f101b23eeb60ff1	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)

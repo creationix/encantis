@@ -16,7 +16,6 @@ use super::flow::{Flow, Registers};
 use super::hints::{Cause, Hints};
 use super::hir::{self, FuncId, LocalId, Stmt};
 use super::modules::Called;
-use super::sums::Sums;
 use super::types::TyId;
 use super::writes::{BlockAt, Capturing, Frozen, Part, Setting};
 use crate::diag::Diagnostic;
@@ -80,7 +79,6 @@ pub struct Outer<'a> {
     pub(super) state: Assigned,
     gone: Flow,
     pub(super) registers: Registers,
-    pub(super) sums: Sums,
     hints: Hints,
     cause: Cause,
     blocks: Vec<BlockAt<'a>>,
@@ -291,10 +289,12 @@ fn declared_as(symbol: Symbol) -> Option<&'static str> {
 }
 
 impl<'a> Checker<'a> {
-    /// Sets the function being checked aside, for one declared in it.
+    /// Sets the function being checked aside, for one declared in it. What
+    /// is known here of a value is known in that one too (`captured`).
     pub fn enter(&mut self, cx: FuncCx, result: TyId) {
         use std::mem::{replace, take};
-        let sums = self.sums.nested();
+        let inside = self.state.as_ref().map_or_else(Flow::default, |state| state.inside(self.make(), self.make()));
+        let registers = self.registers.nested();
         let outer = Outer {
             locals: take(&mut self.locals),
             let_values: take(&mut self.let_values),
@@ -302,10 +302,9 @@ impl<'a> Checker<'a> {
             scopes: take(&mut self.scopes),
             frames: take(&mut self.frames),
             deferring: self.deferring.take(),
-            state: self.state.replace(Flow::default()),
+            state: self.state.replace(inside),
             gone: take(&mut self.gone),
-            registers: take(&mut self.registers),
-            sums: replace(&mut self.sums, sums),
+            registers: replace(&mut self.registers, registers),
             hints: take(&mut self.hints),
             cause: self.cause,
             blocks: take(&mut self.blocks),
@@ -326,7 +325,7 @@ impl<'a> Checker<'a> {
     pub fn leave_nested(&mut self) -> (Vec<hir::Local>, FuncCx) {
         use std::mem::replace;
         self.finish_range_hints();
-        let outer = self.outer.pop().expect("a function around the nested one");
+        let mut outer = self.outer.pop().expect("a function around the nested one");
         let locals = replace(&mut self.locals, outer.locals);
         self.let_values = outer.let_values;
         self.copies = outer.copies;
@@ -335,8 +334,8 @@ impl<'a> Checker<'a> {
         self.deferring = outer.deferring;
         self.state = outer.state;
         self.gone = outer.gone;
+        outer.registers.goes_on_after(&self.registers);
         self.registers = outer.registers;
-        self.sums = outer.sums;
         self.hints = outer.hints;
         self.cause = outer.cause;
         self.blocks = outer.blocks;

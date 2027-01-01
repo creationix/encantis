@@ -26,13 +26,12 @@ use super::count::Count;
 use super::expr::{ungrouped, Taken};
 use super::flow::{Flow, Value};
 use super::hir::{Expr, ExprKind, GlobalId, LocalId, Place, Target, Ty};
-use super::nested::FuncCx;
 use super::types::{TyId, TyKind};
-use super::writes::Capturing;
 use crate::span::Span;
 use crate::syntax::ast::{self, BinOp, ExprId, UnOp};
 
-/// What comparisons with `none` said of the variables of a function.
+/// What stands for the presence of the optionals that were compared with
+/// `none`, by the value that each is.
 ///
 /// A comparison is of the variable that is written in it, and not of what
 /// it holds: a copy of it made before is still an optional (reference 2.5).
@@ -42,16 +41,11 @@ use crate::syntax::ast::{self, BinOp, ExprId, UnOp};
 /// (`sema/flow.rs`) where it is. It is no more once the register is
 /// written, as it holds another value then, and paths and loops join it as
 /// they do any fact.
-#[derive(Clone, Debug, Default)]
-pub struct Presence {
-    of: HashMap<Value, Value>,
-    /// What was compared with `none`, for an error to say so
-    asked: Vec<Asked>,
-}
+#[derive(Debug, Default)]
+pub struct Presence(HashMap<Value, Value>);
 
-/// An optional that was compared with `none`.
-#[derive(Clone, Debug)]
-struct Asked {
+/// An optional that was compared with `none`, for an error to say so.
+pub(super) struct Asked {
     text: String,
     place: AskedOf,
     /// What stands for its being there
@@ -61,7 +55,7 @@ struct Asked {
 impl Presence {
     /// Whether a value was compared on every path to a place, and is there.
     fn known(&self, value: Value, state: Option<&Flow>) -> bool {
-        let stands = self.of.get(&value);
+        let stands = self.0.get(&value);
         stands.zip(state).is_some_and(|(stands, state)| state.facts.least(*stands).any().may())
     }
 
@@ -69,11 +63,10 @@ impl Presence {
     /// one that each instance has otherwise (`open`) may be any.
     fn may_be_known(&self, value: Value, state: Option<&Flow>, open: impl Fn(Value) -> bool) -> bool {
         let any = open(value);
-        self.of.keys().any(|&other| (any || open(other)) && self.known(other, state))
+        self.0.keys().any(|&other| (any || open(other)) && self.known(other, state))
     }
 }
 
-#[derive(Clone, Debug)]
 enum AskedOf {
     /// A register of a variable, and the value it held
     Variable(LocalId, u32, Value),
@@ -337,7 +330,7 @@ impl<'a> Checker<'a> {
             return;
         };
         let text = super::expr::ungrouped_span(self.source, optional.span).text(self.source).to_string();
-        self.sums.present.asked.push(Asked { text, place, there: stands });
+        self.hints.asked.push(Asked { text, place, there: stands });
         let (Some(mut present), Some(none)) = (self.state.clone(), self.state.clone()) else { return };
         present.facts.at_least(stands, Count::from(1u32));
         self.said = Some(if there { (Some(present), Some(none)) } else { (Some(none), Some(present)) });
@@ -351,42 +344,24 @@ impl<'a> Checker<'a> {
 
     /// The value that stands for a register's being there with a value.
     fn stands_for(&mut self, value: Value) -> Value {
-        if let Some(&stands) = self.sums.present.of.get(&value) {
+        if let Some(&stands) = self.sums.present.0.get(&value) {
             return stands;
         }
         let stands = self.make();
-        self.sums.present.of.insert(value, stands);
+        self.sums.present.0.insert(value, stands);
         stands
     }
 
     /// Whether an optional read from a variable was compared with `none`
     /// on every path to here, and is there.
     pub(super) fn is_there(&self, optional: &Expr) -> bool {
-        let Some((place, value)) = self.register_read(optional).zip(self.value_read(optional)) else { return false };
-        self.register_there(place, value)
+        self.value_read(optional).is_some_and(|value| self.value_there(value))
     }
 
-    /// The same of a register of a variable that holds a value.
-    fn register_there(&self, (local, index): (LocalId, u32), value: Value) -> bool {
-        let Some(register) = self.registers.of(local, index) else { return false };
-        self.sums.present.known(value, self.state.as_ref())
-            || (self.look
-                && self.sums.present.may_be_known(value, self.state.as_ref(), |value| self.sums.open_value(value)))
-            // (it holds what it did where the function started)
-            || (value == register && self.there_at_start(self.outer.len(), self.capturing.as_ref(), &self.cx, (local, index)))
-    }
-
-    /// Whether a variable that a nested function takes from the function
-    /// around it, the `level`th, is there in all of the nested function:
-    /// it was there at the declaration, and holds the same at each call
-    /// (`Capturing::held_at_start`).
-    fn there_at_start(&self, level: usize, capturing: Option<&Capturing>, cx: &FuncCx, (local, index): (LocalId, u32)) -> bool {
-        let Some(outer) = level.checked_sub(1).and_then(|at| self.outer.get(at)) else { return false };
-        let Some(theirs) = cx.captures.iter().find(|c| c.local == local).map(|c| c.outer) else { return false };
-        let Some(held) = capturing.and_then(|capturing| capturing.held_at_start(theirs, index)) else { return false };
-        let Some(register) = outer.registers.of(theirs, index) else { return false };
-        outer.sums.present.known(held, outer.state.as_ref())
-            || (held == register && self.there_at_start(level - 1, outer.capturing.as_ref(), &outer.cx, (theirs, index)))
+    /// The same of a value that a register holds.
+    fn value_there(&self, value: Value) -> bool {
+        let (present, state) = (&self.sums.present, self.state.as_ref());
+        present.known(value, state) || (self.look && present.may_be_known(value, state, |value| self.sums.open_value(value)))
     }
 
     // --------------------------------------------------- what reads through
@@ -420,7 +395,7 @@ impl<'a> Checker<'a> {
         let written = &self.source[at as usize..];
         let begins =
             |text: &str| written.strip_prefix(text).is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'));
-        let known = self.sums.present.asked.iter().filter(|asked| state.facts.least(asked.there).any().may() && begins(&asked.text));
+        let known = self.hints.asked.iter().filter(|asked| state.facts.least(asked.there).any().may() && begins(&asked.text));
         let Some(Asked { text, place, .. }) = known.max_by_key(|asked| asked.text.len()) else { return String::new() };
         let copied = "could change it: copy it to a local before the comparison, and compare that";
         match place {
@@ -445,7 +420,7 @@ impl<'a> Checker<'a> {
 
     /// A global is assigned: what was compared of it is no more.
     pub(super) fn asked_global_written(&mut self, global: GlobalId) {
-        self.sums.present.asked.retain(|asked| !matches!(asked.place, AskedOf::Global(of) if of == global));
+        self.hints.asked.retain(|asked| !matches!(asked.place, AskedOf::Global(of) if of == global));
     }
 
     /// The type that a part of an assignment's target is picked of: an
@@ -454,9 +429,7 @@ impl<'a> Checker<'a> {
     pub(super) fn target_there(&mut self, target: Option<Target>, ty: TyId, at: u32, what: &str) -> TyId {
         let Some(there) = self.types().present(ty) else { return ty };
         let known = target.is_some_and(|target| match target.root {
-            Place::Local(local) => {
-                self.holds_now(local, target.first).is_some_and(|(.., value)| self.register_there((local, target.first), value))
-            }
+            Place::Local(local) => self.holds_now(local, target.first).is_some_and(|(.., value)| self.value_there(value)),
             Place::Global(_) => false,
         });
         if !known {

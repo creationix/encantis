@@ -4489,6 +4489,182 @@ func b(x: u32) -> u8 {
 test "read where it runs, and before" { assert b(3) == 1 && seen == 8 }
 ```
 
+## What a nested function knows of two variables
+
+A captured variable that nothing writes, neither the nested function nor what follows it in its block, is in the nested function what it was where that is declared (reference, How long it lasts). So is all that was known there of two of them: that a variable holds the length of a slice, that it holds what another holds, that one was compared with the other, or that it is at least a number.
+
+```ents
+func first(xs: []i32) -> i32 {
+  let n = xs.len
+  func at(i: u32) -> i32 => if i < n { xs[i] } else { 0 }
+  return at(0)
+}
+func ranged(p: [*]i32, n: u32) -> i32 {
+  let xs = p[..n]
+  func at(i: u32) -> i32 => if i < n { xs[i] } else { 0 }
+  return at(1)
+}
+func copied(buf: *[12]i32, x: u32) -> i32 {
+  let (a, b) = (x, x)
+  let c = x
+  func at() -> i32 => if x < 12 { buf[c] } else { 0 }
+  return at()
+}
+func ordered(xs: []i32, a: u32, b: u32) -> u32 {
+  return 0 when b > xs.len || a > b
+  func part() -> []i32 => xs[a..b]
+  return part().len
+}
+func before(buf: *[12]i32, x: u32) -> i32 {
+  return 0 when x == 0 || x > 12
+  func last() -> i32 => buf[x - 1]
+  return last()
+}
+func twice(buf: *[12]i32, x: u32) -> i32 {
+  return 0 when x + x >= 12
+  func at() -> i32 => buf[x + x]
+  return at()
+}
+func total(xs: []i32) -> (sum: i32) {
+  sum = 0
+  for i in xs.len {
+    func here() -> i32 => xs[i]
+    sum += here()
+  }
+}
+test "one value, and two that were compared" {
+  let xs = &[3:i32, 5, 7, 0, 0, 0, 0, 0, 0, 0, 0, 9]
+  assert first(xs) == 3 && ranged(xs, 2) == 5 && ranged(xs, 1) == 0
+  assert copied(xs, 2) == 7 && copied(xs, 12) == 0
+  assert ordered(xs, 1, 4) == 3 && ordered(xs, 4, 1) == 0
+  assert before(xs, 12) == 9 && before(xs, 0) == 0
+  assert twice(xs, 1) == 7 && twice(xs, 6) == 0
+  assert total(xs) == 24
+}
+```
+
+The length of a view is a number of its slice's length, and is the same one inside.
+
+```ents
+func bytes(xs: []u32, i: u32) -> u8 {
+  let n = xs.u8.len
+  func at() -> u8 => if i < n { xs.u8[i] } else { 0 }
+  return at()
+}
+test "a view" { assert bytes(&[1, 0x203], 5) == 2 && bytes(&[1], 4) == 0 }
+```
+
+In a generic it is so for each type and each number.
+
+```ents
+func after(comptime T: type, comptime k: u32, xs: []T, other: T) -> T {
+  let n = xs.len
+  func at(i: u32) -> T => if i + k < n { xs[i + k] } else { other }
+  return at(0)
+}
+test "of two types" { assert after(u8, 1, "abc", 0) == 98 && after(u32, 2, &[1, 2], 7) == 7 }
+```
+
+It is so wherever the function is called: by itself, by one declared after it, and in a deferred call.
+
+```ents
+global seen: i32 = 0
+func summed(xs: []i32) -> i32 {
+  let n = xs.len
+  func from(i: u32) -> i32 {
+    return 0 when i >= n
+    return xs[i] + from(i + 1)
+  }
+  return from(0)
+}
+func beside(xs: []i32) -> i32 {
+  let n = xs.len
+  func at(i: u32) -> i32 => if i < n { xs[i] } else { 0 }
+  func both(i: u32) -> i32 => at(i) + (if i < n { xs[i] } else { 0 })
+  return both(1)
+}
+func left(xs: []i32) {
+  let n = xs.len
+  func note(i: u32) { if i < n { seen += xs[i] } }
+  defer note(1)
+  note(0)
+}
+test "called from elsewhere" {
+  let xs = &[3:i32, 5, 7]
+  assert summed(xs) == 15 && beside(xs) == 10
+  left(xs)
+  assert seen == 8
+}
+```
+
+Where the nested function, one declared beside it, or a statement after it writes one of the two, they are two values. So they are where the write is of the slice, where it stands after the call, and where the function calls itself before it.
+
+```ents
+func own(xs: []i32) -> i32 {
+  let n = xs.len
+  func at(i: u32) -> i32 {
+    let v = if i < n { xs[i] } else { 0 }
+    n += 1
+    return v
+  }
+  return at(0)
+}
+func after(xs: []i32) -> i32 {
+  let n = xs.len
+  func at(i: u32) -> i32 => if i < n { xs[i] } else { 0 }
+  n = 5
+  return at(0)
+}
+func slice(xs: []i32) -> i32 {
+  let n = xs.len
+  func at(i: u32) -> i32 => if i < n { xs[i] } else { 0 }
+  let first = at(0)
+  xs = &[1]
+  return first
+}
+func length(xs: []i32) -> i32 {
+  let n = xs.len
+  func at(i: u32) -> i32 => if i < n { xs[i] } else { 0 }
+  let first = at(0)
+  xs.len = 0
+  return first
+}
+func beside(xs: []i32) -> i32 {
+  let n = xs.len
+  func at(i: u32) -> i32 => if i < n { xs[i] } else { 0 }
+  func more() { n += 1 }
+  more()
+  return at(2)
+}
+func again(xs: []i32) -> i32 {
+  let n = xs.len
+  func from(i: u32) -> i32 {
+    return 0 when i >= n
+    let v = xs[i] + from(i + 1)
+    n = 9
+    return v
+  }
+  return from(0)
+}
+func ordered(xs: []i32, a: u32, b: u32) -> u32 {
+  return 0 when b > xs.len || a > b
+  func part() -> []i32 => xs[a..b]
+  let n = part().len
+  a += 1
+  return n
+}
+```
+
+```errors
+runtime index on []i32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on []i32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on []i32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on []i32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on []i32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on []i32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+cannot assign ?[]i32 to []i32: it may be none — resolve it with 'if let' or '??' first
+```
+
 ## A difference, and a number below zero
 
 A difference is at most what is above it less what it takes away, where what it takes away is known to be the smaller: by a comparison, or by what each side is at least and at most.

@@ -42,11 +42,10 @@ use std::rc::Rc;
 use super::check::{Checker, Named, Symbol};
 use super::consts::{int_op, parse_int, Const};
 use super::count::{Answer, Count};
-use super::flow::{Facts, Held, Value};
+use super::flow::{Held, Value};
 use super::hints::Cause;
 use super::hir::{Builtin, LocalId, Place, Target};
 use super::modules::Called;
-use super::sums::Sum;
 use super::types::{TyId, TyKind};
 use crate::syntax::ast::{self, BinOp, Body, Cond, DeclKind, ExprId, ExprKind, PatternElem, PatternKind, StmtId, StmtKind, UnOp};
 
@@ -290,10 +289,6 @@ pub struct Capturing {
     /// taken, each with the value it held at the declaration: what each
     /// call is held to
     kept: Kept,
-    /// What a register of this function starts as, as a sum of the values
-    /// of the function around it: a register of a captured variable that
-    /// nothing writes between the declaration and a call
-    starts: HashMap<Value, Sum>,
 }
 
 /// The registers of variables that hold a value, each with that value.
@@ -307,12 +302,6 @@ impl Capturing {
 
     pub(super) fn kept(self) -> Kept {
         self.kept
-    }
-
-    /// The value that a register of the function around it held at the
-    /// declaration, which it holds at each call.
-    pub(super) fn held_at_start(&self, theirs: LocalId, index: u32) -> Option<Value> {
-        self.kept.get(&(theirs, index)).copied()
     }
 }
 
@@ -1394,96 +1383,42 @@ impl<'a> Checker<'a> {
     /// What a nested function declared here may find written when it is
     /// called: what its own body writes, and the rest of its block.
     pub(super) fn capturing(&mut self, body: &'a Body) -> Capturing {
-        Capturing { own: self.body_writes(body), later: self.later(), kept: Kept::new(), starts: HashMap::new() }
+        Capturing { own: self.body_writes(body), later: self.later(), kept: Kept::new() }
     }
 
-    /// A nested function takes a variable of the function around it: each
-    /// of its registers that nothing can have written between the
-    /// declaration and a call is below what it is there.
+    /// A nested function takes a variable of the function around it. A
+    /// register of it that nothing can have written between the declaration
+    /// and a call, and that this function does not write, is the register
+    /// that it is there: it holds the value that it held at the declaration,
+    /// and all that was known there of the value is known here, also of it
+    /// beside another. Any other holds a value of which nothing is known.
     pub(super) fn captured(&mut self, theirs: LocalId, local: LocalId) {
         // (of a variable that nothing asked of nothing is known)
         if self.outer.last().is_none_or(|outer| outer.registers.of(theirs, 0).is_none()) || self.register(local, 0).is_none() {
             return;
         }
         let Some(outer) = self.outer.last() else { return };
-        let name = &outer.locals[theirs.0 as usize].name;
-        let Some(Capturing { own, later: Some(later), .. }) = &self.capturing else { return };
+        let variable = &outer.locals[theirs.0 as usize];
         let Some(state) = outer.state.as_ref() else { return };
-        let count = self.types().count(outer.locals[theirs.0 as usize].ty) as u32;
-        let mut starts = Vec::new();
-        let mut kept = Vec::new();
+        let count = self.types().count(variable.ty) as u32;
+        let Some(Capturing { own, later: Some(later), kept }) = &mut self.capturing else { return };
         for index in 0..count {
             let Some(register) = outer.registers.of(theirs, index) else { continue };
-            let held = state.facts.value(register);
-            let (sum, open) = (outer.sums.sum_of(held), outer.sums.open_value(held));
-            match (own.says(name, index, 1), later.touches(name, index)) {
+            match (own.says(&variable.name, index, 1), later.touches(&variable.name, index)) {
                 (Answer::Yes, _) | (_, Answer::Yes) => {}
+                // (what is taken is held to at each call: `calls_nested`)
                 (Answer::No, Answer::No) => {
-                    kept.push(((theirs, index), held));
-                    starts.push((index, Some(sum), outer.sums.given(held).cloned(), open));
+                    kept.insert((theirs, index), state.facts.value(register));
+                    self.registers.share(local, index, register);
                 }
                 // (it is what it was, or another)
-                _ => starts.push((index, None, None, true)),
+                _ => {
+                    if let Some(register) = self.registers.of(local, index) {
+                        self.sums.is_open(register);
+                    }
+                }
             }
         }
-        // (what is taken is held to at each call: `calls_nested`)
-        if let Some(capturing) = &mut self.capturing {
-            capturing.kept.extend(kept);
-        }
-        // (the value it has where the nested function starts is one that
-        // the variable had at a call, on every path)
-        for (index, sum, number, open) in starts {
-            let Some(register) = self.register(local, index) else { continue };
-            if open {
-                self.sums.is_open(register);
-            }
-            if let Some(n) = number {
-                self.holds_number(register, n);
-            }
-            if let (Some(capturing), Some(sum)) = (&mut self.capturing, sum) {
-                capturing.starts.insert(register, sum);
-            }
-        }
-    }
-
-    /// The most that a sum is known to be since the nested function
-    /// started.
-    pub(super) fn most_at_start(&self, id: Value) -> Option<Count> {
-        self.known_at_start(id, Facts::most)
-    }
-
-    /// What was known of a sum where the nested function was declared.
-    pub(super) fn known_at_start(&self, id: Value, known: impl Fn(&Facts, Value) -> Option<Count>) -> Option<Count> {
-        let there = self.at_start(&self.sums.sum_of(id))?;
-        let outer = self.outer.last()?;
-        known(&outer.state.as_ref()?.facts, outer.sums.id(&there)?)
-    }
-
-    /// The most of each sum there that one may be for some number
-    /// (`Sums::alike`).
-    pub(super) fn most_alike_at_start(&self, sum: &Sum) -> Vec<Count> {
-        let alike = || {
-            let (there, outer) = (self.at_start(sum)?, self.outer.last()?);
-            let facts = &outer.state.as_ref()?.facts;
-            Some(outer.sums.alike(&there).iter().filter_map(|sum| facts.most(outer.sums.id(sum)?)).collect())
-        };
-        alike().unwrap_or_default()
-    }
-
-    /// A sum where the nested function was declared: the sum there of what
-    /// its values started as.
-    fn at_start(&self, sum: &Sum) -> Option<Sum> {
-        let capturing = self.capturing.as_ref()?;
-        let (values, constant) = sum.parts();
-        let mut there = Sum::number(constant);
-        for &(value, times) in values {
-            there = match capturing.starts.get(&value) {
-                Some(start) => there.add(start, times)?,
-                None if self.sums.is_amount(value) => there.add(&Sum::value(value), times)?,
-                None => return None,
-            };
-        }
-        Some(there)
     }
 
     /// A deferred call starts: it reads each variable as it is where the
@@ -1689,6 +1624,18 @@ export {f}
             "func f(x: u32) { assert x < 12  func g() { keep(buf[x]) }  x = 2000  g() }",
             "func f(x: u32) { assert x < 12  func g() { keep(buf[x])  x += 2000 }  g()  g() }",
             "func f(x: u32) { assert x < 12  func g(n: u32) { keep(buf[x])  x = 2000  if n > 0 { g(n - 1) } }  g(2) }",
+            "func f(x: u32) { assert x < 12  func g() { keep(buf[x]) }  func h() { x = 2000  g() }  h() }",
+        ]);
+    }
+
+    /// The same of what was known of two values.
+    #[test]
+    fn a_write_of_one_of_two_before_a_call_is_found_out_at_the_call() {
+        found_out(&[
+            "func f(y: u32) { let x = y  func g() { if y < 12 { keep(buf[x]) } }  x = 2000  g() }",
+            "func f(y: u32) { let x = y  func g() { if y < 12 { keep(buf[x]) } }  y = 0  g() }",
+            "func f(y: u32) { let x = y  func g() { if y < 12 { keep(buf[x]) }  x += 2000 }  g()  g() }",
+            "func f(x: u32, y: u32) { assert x + y < 12  func g() { keep(buf[x + y]) }  y = 2000  g() }",
         ]);
     }
 

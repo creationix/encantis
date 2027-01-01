@@ -30,7 +30,7 @@ use super::amount::Ends;
 use super::check::Checker;
 use super::consts::{Const, LitSet};
 use super::count::{Answer, Count};
-use super::flow::{Facts, Flow, Value, When};
+use super::flow::{Flow, Value, When};
 use super::hints::{Fact, Shown};
 use super::hir::{part_of, Expr, ExprKind, LocalId, Ty};
 use super::sums::{Asked, Compares, Side, Sum};
@@ -273,7 +273,7 @@ impl<'a> Checker<'a> {
         }
         let Some(held) = self.value_read(&value) else { return value };
         let declared = self.declared(&value).and_then(|ty| self.most_written(ty));
-        if let Some(most) = Count::least_of(declared.into_iter().chain(self.most_at_start(held))) {
+        if let Some(most) = declared {
             self.holds_at_most(held, most);
         }
         let known = self.state.as_ref().and_then(|state| state.facts.most(held));
@@ -304,7 +304,7 @@ impl<'a> Checker<'a> {
         let few = if open || !self.sums.has_open() { None } else { facts.most_of_few(self.sums.asked_of(&sum)) };
         let alike = if open { Vec::new() } else { self.sums.alike_among(&sum, few.as_deref()) };
         let mosts = alike.iter().filter_map(|sum| facts.most(self.sums.id(sum)?));
-        let least = Count::least_of(mosts.chain(self.most_alike_at_start(&sum)).chain(any))?;
+        let least = Count::least_of(mosts.chain(any))?;
         let less = known.is_none_or(|known| known.at_most(&least) != Answer::Yes);
         less.then(|| self.sums.unknown(held, Asked::Most(least.clone())).max(least))
     }
@@ -315,10 +315,7 @@ impl<'a> Checker<'a> {
     /// types of its values say.
     fn most_said(&self, id: Option<Value>, typed: Option<Count>) -> Option<Count> {
         let said = id.and_then(|id| self.state.as_ref().and_then(|state| state.facts.most(id)));
-        // (and what a sum of a captured variable was at most at every
-        // call of the nested function)
-        let entered = id.and_then(|id| self.most_at_start(id));
-        Count::least_of(said.into_iter().chain(typed).chain(entered))
+        Count::least_of(said.into_iter().chain(typed))
     }
 
     fn least_said(&self, id: Option<Value>) -> Count {
@@ -485,7 +482,6 @@ impl<'a> Checker<'a> {
             above.any(|&(above, pair)| high(above) && said(pair))
         };
         as_a.iter().any(|a| self.at_most_said(a, b, strict))
-            || self.most_alike_at_start(&a.sum).into_iter().any(|most| most.ordered(self.least_of(b), strict).may())
             || as_b.iter().any(|b| self.at_most_said(a, b, strict))
             || both()
             || beside(a).is_some_and(|a| self.least_said(a.id).any().may() && self.at_most_as_is(&a, b, false))
@@ -1161,10 +1157,7 @@ impl<'a> Checker<'a> {
                 return self.most_by_width(of);
             }
         }
-        let given = self.value_read(e).and_then(|value| {
-            let known = self.state.as_ref()?.facts.wide(value);
-            known.or_else(|| self.known_at_start(value, Facts::wide))
-        });
+        let given = self.value_read(e).and_then(|value| self.state.as_ref()?.facts.wide(value));
         Count::least_of(given.into_iter().chain(self.most_of_type(ty)))
     }
 
