@@ -7,9 +7,10 @@
 //! answers, and of what one is given (reference 9.6, At the host).
 
 use encantis_core::host::{from_host, named, to_host, Check, Wrong};
+use encantis_core::load::Sources;
 use encantis_core::sema::{self, types::Types};
 use encantis_core::wasm::{emit::emit, ExportKind, Imported, ValType};
-use encantis_core::{compile, syntax, Options};
+use encantis_core::{compile, Options};
 
 /// The memory that addresses are given in: one page.
 const MEMORY: u64 = 65536;
@@ -368,8 +369,8 @@ fn picks(edges: &[Vec<u64>]) -> Vec<Vec<u64>> {
 }
 
 fn checked(source: &str) -> (Types, sema::types::TyId) {
-    let ast = syntax::parse(source).unwrap_or_else(|e| panic!("{}\n{source}", e.message));
-    let checked = sema::check(&ast, source, &sema::Options { tests: false, tested: &[] });
+    let sources = Sources::of("main.ents", source).unwrap_or_else(|e| panic!("{}\n{source}", e.message));
+    let checked = sema::check(&sources, &sema::Options { tests: false, tested: &[] });
     let ty = checked.program.funcs[0].locals[1].ty;
     (checked.program.types, ty)
 }

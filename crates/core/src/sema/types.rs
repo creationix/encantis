@@ -27,13 +27,16 @@ pub struct TyId(u32);
 pub enum Brand {
     /// The type is the one it names
     No,
-    /// `type Name = brand T`
-    Declared,
+    /// `type Name = brand T`: the number of the declaration, which tells
+    /// the brands of one name of two modules apart. Another module may have
+    /// a name of its own for it.
+    Declared(u32),
     /// What a generic type whose body is a brand gives for a list of
-    /// arguments, which the type holds as a tuple. A function given is a
-    /// unit made with it, and a number is as many units as it is more than
-    /// the least one that a type has (`BELOW`).
-    Applied(TyId),
+    /// arguments, which the type holds as a tuple: the number of the generic
+    /// type, and that tuple. A function given is a unit made with it, and a
+    /// number is as many units as it is more than the least one that a type
+    /// has (`BELOW`).
+    Applied(u32, TyId),
     /// `[Name]T`: the brand is what indexes the table
     Table(TyId),
 }
@@ -45,6 +48,23 @@ const BELOW: u64 = 1 << 63;
 pub enum Has<'t> {
     Type(TyId),
     Number(&'t Count),
+    Func(FuncId),
+}
+
+/// What a type stands in for inside itself: a declared type by its number,
+/// or an application of a generic type by its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Itself {
+    Declared(u32),
+    Applied(u32),
+}
+
+/// What a type is known by that another module may have one of under the
+/// same name: a brand that is declared, one that a generic type gives, by
+/// the number of either, and a function that a type is made with.
+pub enum Home {
+    Declared(u32),
+    Applied(u32),
     Func(FuncId),
 }
 
@@ -205,7 +225,7 @@ pub enum TyKind {
     /// inside itself is one too: `of` tells it from another of its name.
     Rec {
         name: String,
-        of: u32,
+        of: Itself,
     },
     /// A generic type made with functions (reference 8.5), `Tally(u32,
     /// exact)`, under its name: held as `of` is, and one type with what is
@@ -447,6 +467,8 @@ pub struct Types {
     /// For the plain form of a declared type that names itself: the name's
     /// own stand-in (`TyKind::Rec`), which a pointer to that form points to
     folded: HashMap<TyId, TyId>,
+    /// The name each brand is declared by, by the number of its declaration
+    brands: HashMap<u32, String>,
     /// The type each stand-in is, once that is known
     closed: HashMap<TyId, TyId>,
     /// The types that are open, in the order they are made: each is of
@@ -490,6 +512,7 @@ impl Default for Types {
             ids: HashMap::new(),
             wide: HashMap::new(),
             enums: HashMap::new(),
+            brands: HashMap::new(),
             folded: HashMap::new(),
             closed: HashMap::new(),
             waiting: Vec::new(),
@@ -674,7 +697,7 @@ impl Types {
             TyKind::Named { name, of, brand } if *brand != Brand::No => {
                 let mut facts = self.facts[of.0 as usize];
                 let (mut named, mut plain_brand) = (None, *brand);
-                if let Brand::Applied(ty) | Brand::Table(ty) = &mut plain_brand {
+                if let Brand::Applied(_, ty) | Brand::Table(ty) = &mut plain_brand {
                     named = Some(self.facts[ty.0 as usize]);
                     *ty = self.plain(*ty);
                 }
@@ -684,13 +707,17 @@ impl Types {
                     facts.made |= named.made;
                     facts.unsure |= named.unsure;
                 }
-                // A brand keeps its name where names are taken out, and
-                // its range where a variable holds it: it is the brand of
-                // the plain type it is of
-                let plain = if (facts.plain, plain_brand) == (*of, *brand) {
+                // A brand keeps its name where names are taken out, the one
+                // it is declared by, and its range where a variable holds
+                // it: it is the brand of the plain type it is of
+                let declared = match brand {
+                    Brand::Declared(id) => &self.brands[id],
+                    _ => name,
+                };
+                let plain = if (declared, facts.plain, plain_brand) == (name, *of, *brand) {
                     id
                 } else {
-                    self.intern(TyKind::Named { name: name.clone(), of: facts.plain, brand: plain_brand })
+                    self.intern(TyKind::Named { name: declared.clone(), of: facts.plain, brand: plain_brand })
                 };
                 // (a brand of an optional is there as that brand of what is there)
                 let present = facts.present.map(|of| self.intern(TyKind::Named { name: name.clone(), of, brand: *brand }));
@@ -891,8 +918,8 @@ impl Types {
     }
 
     /// The stand-in of a declared type that names itself, while it is
-    /// resolved. `of` is 0, or an application's own number.
-    pub fn rec(&mut self, name: &str, of: u32) -> TyId {
+    /// resolved. `of`: what it is the stand-in of.
+    pub fn rec(&mut self, name: &str, of: Itself) -> TyId {
         self.intern(TyKind::Rec { name: name.to_string(), of })
     }
 
@@ -1722,11 +1749,22 @@ impl Types {
         self.intern(TyKind::Named { name: name.to_string(), of, brand: Brand::No })
     }
     /// `type Name = brand T`: a type of its own, held as `of` is.
-    pub fn branded(&mut self, name: &str, of: TyId) -> TyId {
-        self.intern(TyKind::Named { name: name.to_string(), of, brand: Brand::Declared })
+    /// `declared`: the number of the declaration, among those of types.
+    pub fn branded(&mut self, name: &str, of: TyId, declared: u32) -> TyId {
+        self.brands.insert(declared, name.to_string());
+        self.intern(TyKind::Named { name: name.to_string(), of, brand: Brand::Declared(declared) })
     }
-    /// The brand that the generic type `name` gives for these arguments.
-    pub fn applied(&mut self, name: &str, of: TyId, args: Vec<BrandArg>) -> TyId {
+    /// A declared type under another name, which another module has for it.
+    pub fn known_as(&mut self, ty: TyId, name: &str) -> TyId {
+        let (of, brand) = match *self.written(ty) {
+            TyKind::Named { of, brand, .. } => (of, brand),
+            _ => (ty, Brand::No),
+        };
+        self.intern(TyKind::Named { name: name.to_string(), of, brand })
+    }
+    /// The brand that a generic type, `name`, gives for these arguments.
+    /// `number`: which generic type.
+    pub fn applied(&mut self, name: &str, number: u32, of: TyId, args: Vec<BrandArg>) -> TyId {
         let args = args.into_iter().map(|arg| match arg {
             BrandArg::Type(ty) => ty,
             BrandArg::Func(id, name) => self.made(TyId::UNIT, vec![(id, name)]),
@@ -1740,7 +1778,7 @@ impl Types {
         });
         let args = args.map(|ty| Field { name: None, ty }).collect();
         let args = self.tuple(Fields::packed(args));
-        self.intern(TyKind::Named { name: name.to_string(), of, brand: Brand::Applied(args) })
+        self.intern(TyKind::Named { name: name.to_string(), of, brand: Brand::Applied(number, args) })
     }
 
     /// `[Name]T`, the table that the brand `index` indexes: a brand too, of
@@ -1767,7 +1805,7 @@ impl Types {
         };
         match (self.written(a), self.written(b)) {
             (TyKind::Named { brand: Brand::Table(a), .. }, TyKind::Named { brand: Brand::Table(b), .. }) => Some(vec![(*a, *b)]),
-            (TyKind::Named { name: x, brand: Brand::Applied(a), .. }, TyKind::Named { name: y, brand: Brand::Applied(b), .. }) => {
+            (TyKind::Named { brand: Brand::Applied(x, a), .. }, TyKind::Named { brand: Brand::Applied(y, b), .. }) => {
                 (x == y).then(|| vec![(*a, *b)])
             }
             _ => (self.plain(a) == self.plain(b)).then(Vec::new),
@@ -1790,6 +1828,48 @@ impl Types {
     /// brand. None for a type that is no brand.
     pub fn brand(&self, ty: TyId) -> Option<TyId> {
         self.facts[ty.0 as usize].brand
+    }
+
+    /// The number of the declaration of the brand that a type is, and its
+    /// name there: none for one that a generic type gives, or a table.
+    pub fn declared_brand(&self, ty: TyId) -> Option<(u32, &str)> {
+        match self.written(self.brand(ty)?) {
+            TyKind::Named { brand: Brand::Declared(id), .. } => Some((*id, &self.brands[id])),
+            _ => None,
+        }
+    }
+
+    /// The first two declared brands, at one place of two types, that are
+    /// two brands and read alike: the `RopeId` of two files.
+    pub fn brands_alike(&self, a: TyId, b: TyId) -> Option<(TyId, TyId)> {
+        let mut todo = vec![(a, b)];
+        let mut met = std::collections::HashSet::new();
+        while let Some((a, b)) = todo.pop() {
+            if a == b || !met.insert((a, b)) {
+                continue;
+            }
+            if let (Some((x, _)), Some((y, _))) = (self.declared_brand(a), self.declared_brand(b)) {
+                if x != y && self.show(a) == self.show(b) {
+                    return Some((a, b));
+                }
+            }
+            if self.brand(a).is_some() || self.brand(b).is_some() {
+                continue;
+            }
+            match (self.kind(a), self.kind(b)) {
+                (TyKind::Pointer { to: a, .. }, TyKind::Pointer { to: b, .. })
+                | (TyKind::Many { to: a, .. }, TyKind::Many { to: b, .. })
+                | (TyKind::Terminated { elem: a }, TyKind::Terminated { elem: b })
+                | (TyKind::Slice { of: a, .. }, TyKind::Slice { of: b, .. })
+                | (TyKind::Array { elem: a, .. }, TyKind::Array { elem: b, .. })
+                | (TyKind::Optional(a), TyKind::Optional(b)) => todo.push((*a, *b)),
+                (TyKind::Tuple(a), TyKind::Tuple(b)) if a.len() == b.len() => {
+                    todo.extend(a.iter().zip(b).rev().map(|(a, b)| (a.ty, b.ty)));
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     /// Whether a value of the type is of a brand, or is a struct or an
@@ -2372,7 +2452,7 @@ impl Types {
     /// A type that names itself ends where it comes round again, in how deep
     /// that was (`@0`). The text of a type may be far longer than the type:
     /// it is cut where nothing can come of the rest (`MAX_KEY`).
-    pub fn key(&self, ty: TyId) -> String {
+    pub fn key(&self, ty: TyId, home: &dyn Fn(Home) -> String) -> String {
         const MAX_KEY: usize = 1 << 20;
         // What is still to write: a type and how deep it is in the whole,
         // text, or the end of the last name that was opened
@@ -2431,11 +2511,14 @@ impl Types {
                 TyKind::Named { name, of, brand } => {
                     // (neither has a name of its own that what is in it may
                     // be known by)
-                    if let Brand::Applied(by) | Brand::Table(by) = *brand {
-                        let table = matches!(brand, Brand::Table(_));
-                        todo.push(Piece::Text(if table { "'" } else { "" }.into()));
+                    if let Brand::Applied(_, by) | Brand::Table(by) = *brand {
+                        let (end, begin) = match *brand {
+                            Brand::Applied(id, _) => ("", format!("~{}:{name}", home(Home::Applied(id)))),
+                            _ => ("'", "~'".into()),
+                        };
+                        todo.push(Piece::Text(end.into()));
                         todo.push(Piece::Type(by, 0));
-                        todo.push(Piece::Text(if table { "~'".into() } else { format!("~:{name}") }));
+                        todo.push(Piece::Text(begin));
                         todo.push(Piece::Type(*of, depth));
                         continue;
                     }
@@ -2448,15 +2531,15 @@ impl Types {
                         out.push_str(&format!("@{depth}"));
                         continue;
                     }
-                    if *brand == Brand::Declared {
-                        todo.push(Piece::Text(format!("~:{}", in_key(name))));
+                    if let Brand::Declared(_) = brand {
+                        todo.push(Piece::Text(self.brand_in_key(*brand, name, home)));
                     }
                     todo.push(Piece::Close);
                     todo.push(Piece::Type(*of, depth));
                     open.push((name, depth));
                 }
                 TyKind::Made { of, with } => {
-                    let with: Vec<String> = with.iter().map(|(_, name)| format!(":{name}")).collect();
+                    let with: Vec<String> = with.iter().map(|(id, name)| format!("{}:{name}", home(Home::Func(*id)))).collect();
                     todo.push(Piece::Text(format!("~{}", with.join("|"))));
                     todo.push(Piece::Type(*of, depth));
                 }
@@ -2468,8 +2551,8 @@ impl Types {
                             out.push_str(&format!("@{name}"));
                             continue;
                         }
-                        if self.brand(ty).is_some() {
-                            todo.push(Piece::Text(format!("~:{}", in_key(name))));
+                        if let Some(TyKind::Named { brand, .. }) = self.brand(ty).map(|brand| self.written(brand)) {
+                            todo.push(Piece::Text(self.brand_in_key(*brand, name, home)));
                         }
                         todo.push(Piece::Close);
                         todo.push(Piece::Type(of, depth));
@@ -2560,8 +2643,8 @@ impl Types {
             TyKind::Int { bound, .. } => bound.iter().map(Has::Number).collect(),
             TyKind::Array { len, elem } => vec![Has::Number(len), Has::Type(*elem)],
             TyKind::Named { of, brand, .. } => match brand {
-                Brand::No | Brand::Declared => types(&[*of]),
-                Brand::Applied(given) | Brand::Table(given) => types(&[*of, *given]),
+                Brand::No | Brand::Declared(_) => types(&[*of]),
+                Brand::Applied(_, given) | Brand::Table(given) => types(&[*of, *given]),
             },
             TyKind::Made { of, with } => with.iter().map(|&(id, _)| Has::Func(id)).chain([Has::Type(*of)]).collect(),
             TyKind::Either(of) | TyKind::Unlaid(of) | TyKind::Optional(of) | TyKind::Slice { of, .. } => types(&[*of]),
@@ -2570,6 +2653,17 @@ impl Types {
             TyKind::Tuple(of) => fields(of).collect(),
             TyKind::Func { params, results } => fields(params).chain(fields(results)).collect(),
             TyKind::Enum(variants) => variants.iter().filter_map(|variant| variant.payload).map(Has::Type).collect(),
+        }
+    }
+
+    /// What follows a type that is a brand in the name of an instance: where
+    /// the brand is declared, and the name it has there. `name`: the one it
+    /// is written by.
+    fn brand_in_key(&self, brand: Brand, name: &str, home: &dyn Fn(Home) -> String) -> String {
+        match brand {
+            Brand::Declared(id) => format!("~{}:{}", home(Home::Declared(id)), self.brands[&id]),
+            Brand::Applied(id, _) => format!("~{}:{}", home(Home::Applied(id)), in_key(name)),
+            _ => format!("~:{}", in_key(name)),
         }
     }
 
@@ -2637,7 +2731,7 @@ impl Types {
                     }
                 }
                 TyKind::Lit(set) => out.push_str(&set.show()),
-                TyKind::Named { name, brand: Brand::Applied(args), .. } => {
+                TyKind::Named { name, brand: Brand::Applied(_, args), .. } => {
                     out.push_str(name);
                     if let TyKind::Tuple(args) = self.written(*args) {
                         out.push('(');

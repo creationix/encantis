@@ -120,11 +120,11 @@ impl<'a> Checker<'a> {
         }
         if refused {
             // (one that holds itself has said so, and is no enum to anything)
-            let itself =
-                matches!(self.lookup_symbol(&decl.name.text), Some(Symbol::Type(id)) if matches!(self.type_decls[id], TypeState::Done(_)));
-            if !itself {
-                let names: Vec<String> = decl.variants.iter().map(|v| v.name.text.clone()).collect();
-                self.payload_refused.insert(&decl.name.text, spoken_with(&names, "or"));
+            if let Some(Symbol::Type(id)) = self.lookup_symbol(&decl.name) {
+                if !matches!(self.type_decls[id], TypeState::Done(_)) {
+                    let names: Vec<String> = decl.variants.iter().map(|v| v.name.text.clone()).collect();
+                    self.payload_refused.insert(id, spoken_with(&names, "or"));
+                }
             }
             return TyId::ERROR;
         }
@@ -140,11 +140,11 @@ impl<'a> Checker<'a> {
     }
 
     /// The name an enum is declared with, whatever names it has since.
-    fn declared_name(&self, mut ty: TyId) -> Option<&str> {
+    pub(super) fn declared_name(&self, mut ty: TyId) -> Option<&str> {
         let mut found = None;
         while let TyKind::Named { name, of, brand } = self.types().written(ty) {
             // (an application is known by its name with its arguments)
-            if !matches!(brand, Brand::Applied(_)) {
+            if !matches!(brand, Brand::Applied(..)) {
                 found = Some(name.as_str());
             }
             ty = *of;
@@ -165,7 +165,8 @@ impl<'a> Checker<'a> {
     /// The same of the name of an enum that is refused for the type of a
     /// payload's field: its variants are the ones it is written with.
     pub fn refused_enum_as_value(&self, name: &ast::Name) -> Option<String> {
-        let variants = self.payload_refused.get(name.text.as_str())?;
+        let Some(Symbol::Type(id)) = self.visible_symbol(name) else { return None };
+        let variants = self.payload_refused.get(&id)?;
         Some(format!("'{}' is an enum: a value of it is one of its variants ({variants})", name.text))
     }
 
@@ -383,8 +384,7 @@ impl<'a> Checker<'a> {
         let _ = self.take_branches();
         let after = self.state.clone();
         let span = value.span;
-        let unknown =
-            value.is_error() && matches!(self.lookup_symbol(&name.text), Some(Symbol::Variant(of, _)) if self.type_decl(of).is_error());
+        let unknown = value.is_error() && matches!(self.lookup_symbol(name), Some(Symbol::Variant(of, _)) if self.type_decl(of).is_error());
         // The names it binds, in the order written
         let names: Vec<&ast::Name> = elems
             .iter()
@@ -400,7 +400,7 @@ impl<'a> Checker<'a> {
                 clashed.insert(&name.text);
                 // (the variable that has the name is not asked for a value
                 // after the branch: what is assigned in it is the binding)
-                if let Some((Named::Local { local, .. }, 0, _)) = self.scoped(&name.text) {
+                if let Some((Named::Local { local, .. }, 0, _)) = self.scoped(name) {
                     self.assign(local);
                 }
             }
@@ -499,7 +499,7 @@ impl<'a> Checker<'a> {
         let Some(ty) = of else {
             // A struct's constructor as a pattern would compare fields,
             // which nothing does yet
-            let of_struct = match self.lookup_symbol(&name.text) {
+            let of_struct = match self.lookup_symbol(name) {
                 Some(Symbol::Type(id)) if called => {
                     let named = self.type_decl(id);
                     self.types().fields(named).is_some()
@@ -521,7 +521,7 @@ impl<'a> Checker<'a> {
                     at,
                     format!("if let cannot compare a struct pattern yet: take it apart with let ({}) = {subject}", parts.join(", ")),
                 );
-            } else if !self.of_left_out(value.ty(), &name.text) {
+            } else if !self.of_left_out(value.ty(), name) {
                 let behind = matches!(*self.types().kind(value.ty()), TyKind::Pointer { to, .. } if self.types().variants(to).is_some());
                 let fix = if behind {
                     let subject = self.written_text(written).unwrap_or_else(|| "...".to_string());
@@ -534,7 +534,7 @@ impl<'a> Checker<'a> {
             return none;
         };
         let Some(index) = self.types().variant_named(ty, &name.text) else {
-            if !self.of_left_out(ty, &name.text) {
+            if !self.of_left_out(ty, name) {
                 let names: Vec<String> = self.types().variants(ty).unwrap_or_default().iter().map(|v| v.name.clone()).collect();
                 self.error(at, format!("{shown} has no variant '{}': its variants are {}", name.text, spoken(&names)));
             }
@@ -604,8 +604,9 @@ impl<'a> Checker<'a> {
     /// Whether a pattern names a variant of an enum that is left out, its
     /// name being declared already, on a value of the type that has the
     /// name: that is its one error.
-    fn of_left_out(&self, ty: TyId, variant: &str) -> bool {
-        self.left_out.contains(variant) && self.declared_name(ty).is_some_and(|of| self.left_out_enums.contains(of))
+    fn of_left_out(&self, ty: TyId, variant: &ast::Name) -> bool {
+        let module = self.module_at(variant.span.start);
+        module.left_out.contains(variant.text.as_str()) && self.declared_name(ty).is_some_and(|of| module.left_out_enums.contains(of))
     }
 
     /// The value an `if let` takes apart, as a place its tag and its fields
@@ -657,7 +658,7 @@ impl<'a> Checker<'a> {
             return true;
         }
         // (a function of the module has no value, and the name hides it)
-        let Some((kind, first)) = self.taken(&name.text).filter(|(kind, _)| *kind != "a function of the module") else { return false };
+        let Some((kind, first)) = self.taken(name).filter(|(kind, _)| *kind != "a function of the module") else { return false };
         let first = first.map_or(String::new(), |first| format!(" (first declared at {})", self.line_col(first)));
         let article = if word == "if let" { "an" } else { "a" };
         self.error(at, format!("'{}' is already declared: {article} {word} binding cannot reuse the name of {kind}{first}", name.text));
@@ -669,7 +670,7 @@ impl<'a> Checker<'a> {
     fn bind_let(&mut self, name: &ast::Name, local: LocalId) {
         let variable = &mut self.locals[local.0 as usize];
         (variable.bound, variable.plain_if_one) = (true, true);
-        let first = self.taken(&name.text).filter(|(kind, _)| *kind != "a function of the module");
+        let first = self.taken(name).filter(|(kind, _)| *kind != "a function of the module");
         let binding = Binding { name: name.text.clone(), local, at: name.span.start, loop_var: false, param: false, own: None, first };
         let scope = self.scopes.last_mut().expect("the scope of the branch");
         // (a def's name is its value wherever it is read)
@@ -683,7 +684,7 @@ impl<'a> Checker<'a> {
     /// Whether a name is, where it is read, one an `if let` around it
     /// gives: it is that variable, also where a nested function has the
     /// name, which was said where the pattern is.
-    pub fn bound_here(&self, name: &str) -> bool {
+    pub fn bound_here(&self, name: &ast::Name) -> bool {
         matches!(self.scoped(name), Some((Named::Local { local, .. }, 0, _)) if self.locals[local.0 as usize].bound)
     }
 
@@ -708,7 +709,7 @@ impl<'a> Checker<'a> {
                 Some((first, ty)) if first == of.text => ty,
                 Some(_) => return None,
                 None => {
-                    let ty = self.type_of_name(&of.text)?;
+                    let ty = self.type_of_name(of)?;
                     self.types().variants(ty)?;
                     subject = Some((&of.text, ty));
                     ty

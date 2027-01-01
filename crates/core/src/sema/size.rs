@@ -134,14 +134,10 @@ impl<'a> Checker<'a> {
         };
         // (a def's name is its value, written out where it is used)
         let def = match &self.ast.expr(id).kind {
-            ast::ExprKind::Ident(name) if self.lookup_nested(&name.text).is_none() => {
-                let named = match self.scoped(&name.text) {
-                    Some((super::check::Named::Own(super::check::Symbol::Def(id)), ..)) => Some(id),
-                    Some(_) => None,
-                    None => match self.visible_symbol(&name.text) {
-                        Some(super::check::Symbol::Def(id)) => Some(id),
-                        _ => None,
-                    },
+            ast::ExprKind::Ident(name) => {
+                let named = match self.symbol_named(name) {
+                    Some(super::check::Symbol::Def(id)) => Some(id),
+                    _ => None,
                 };
                 // (one that has a value: what is refused is written out nowhere)
                 let valued = named.filter(|&id| matches!(self.defs[id].state, super::check::DefState::Done(Some(_))));

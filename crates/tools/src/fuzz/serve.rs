@@ -10,14 +10,14 @@ use std::sync::Mutex;
 
 use encantis_core::diag::Severity;
 use encantis_core::span::LineIndex;
-use encantis_core::syntax::{parse_rule, Rule};
 use encantis_core::wasm::emit::emit;
-use encantis_core::{compile, Options};
+use encantis_core::{compile_sources, Options};
 use serde_json::{json, Value};
 
 use super::hostgen;
 use crate::execute::{host, run, Which};
 use crate::proofs;
+use crate::split::{place_in, sources_in};
 
 pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -26,17 +26,20 @@ pub(super) fn hex(bytes: &[u8]) -> String {
 /// The Rust compiler's answer for a source.
 pub fn answer(source: &str, run_it: bool, with_wat: bool) -> Value {
     let mut out = serde_json::Map::new();
-    if let Err(e) = parse_rule(source, Rule::Module) {
-        let (line, col) = LineIndex::new(source).line_col(source, e.span.start);
-        out.insert("parse".into(), json!({ "message": e.message, "line": line, "col": col }));
-        return Value::Object(out);
-    }
+    let index = LineIndex::new(source);
+    let (tested, sources) = match (sources_in(source, true), sources_in(source, false)) {
+        (Ok(tested), Ok(sources)) => (tested, sources),
+        (Err(e), _) | (_, Err(e)) => {
+            let (line, col) = index.line_col(source, e.span.start);
+            out.insert("parse".into(), json!({ "message": e.message, "line": line, "col": col }));
+            return Value::Object(out);
+        }
+    };
     out.insert("parse".into(), Value::Null);
     let options = hostgen::options(source);
-    let compiled = compile(source, Options { tests: true, ..options });
-    let index = LineIndex::new(source);
+    let compiled = compile_sources(&tested, Options { tests: true, ..options });
     let place = |d: &encantis_core::diag::Diagnostic| {
-        let (line, col) = index.line_col(source, d.span.start);
+        let (line, col) = index.line_col(source, place_in(source, &tested, d.span.start));
         json!({ "message": d.message, "line": line, "col": col })
     };
     let errors: Vec<Value> = compiled.diagnostics.iter().filter(|d| d.severity == Severity::Error).map(place).collect();
@@ -48,7 +51,7 @@ pub fn answer(source: &str, run_it: bool, with_wat: bool) -> Value {
         return Value::Object(out);
     }
     // The module as `ents wasm` builds it, without its tests
-    let plain = compile(source, options);
+    let plain = compile_sources(&sources, options);
     let Some(module) = &plain.module else {
         let why =
             plain.diagnostics.iter().find(|d| d.severity != Severity::Warning).map_or("no module and no error", |d| d.message.as_str());

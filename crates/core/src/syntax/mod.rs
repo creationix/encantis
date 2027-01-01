@@ -4,6 +4,7 @@
 pub mod advice;
 pub mod ast;
 pub mod format;
+mod join;
 pub mod lexer;
 pub mod parser;
 pub mod walk;

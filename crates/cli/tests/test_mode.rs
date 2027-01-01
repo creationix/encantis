@@ -1,8 +1,9 @@
 //! What a test build checks that no other build does (reference 12.5), and
 //! what the runner says of a test that fails: the reference's own lines.
 
+use encantis_core::load::Sources;
 use encantis_core::wasm::emit::emit;
-use encantis_core::{compile, Options};
+use encantis_core::{compile, compile_sources, Options};
 
 /// The lines `ents test` prints for the tests of a file.
 fn run(source: &str) -> Vec<String> {
@@ -10,14 +11,16 @@ fn run(source: &str) -> Vec<String> {
 }
 
 fn run_with(source: &str, options: Options) -> Vec<String> {
-    let compiled = compile(source, options);
+    let sources = Sources::of("t.ents", source).expect("it parses");
+    let compiled = compile_sources(&sources, options);
     let said: Vec<&str> = compiled.diagnostics.iter().map(|d| d.message.as_str()).collect();
     let module = compiled.module.as_ref().unwrap_or_else(|| panic!("no module: {said:?}"));
     let bytes = emit(module);
     encantis_cli::validate(&bytes).expect("a valid module");
     let (ran, failed) = encantis_cli::run_tests(&bytes).expect("the tests run");
+    let named = |_: usize| "t.ents".to_string();
     let failure = |name: &String| failed.iter().find(|failure| &failure.test == name);
-    let printed = ran.iter().map(|name| encantis_cli::report(name, failure(name), "t.ents", source, &module.report));
+    let printed = ran.iter().map(|name| encantis_cli::report(name, failure(name), &sources, &named, &module.report));
     printed.collect::<Vec<_>>().join("\n").lines().map(String::from).collect()
 }
 
@@ -610,10 +613,12 @@ fn an_error_in_an_instance_names_the_calls_it_was_required_from() {
     );
     let compiled = compile(source, Options::default());
     let index = encantis_core::span::LineIndex::new(source);
-    let said: Vec<String> = compiled.diagnostics.iter().map(|d| d.render("t.ents", source, &index)).collect();
-    assert_eq!(said.len(), 1, "{said:?}");
-    let lines: Vec<&str> = said[0].lines().collect();
-    assert!(lines[0].starts_with("t.ents:1:44: function 'many' needs more than 50000 registers"), "{}", lines[0]);
-    assert!(lines[0].ends_with(", in many(T = (u32, u32))"), "{}", lines[0]);
-    assert_eq!(lines[1..], ["  required from t.ents:2:44", "  required from t.ents:3:33"]);
+    let place = |at: u32| index.line_col(source, at);
+    let [said] = &compiled.diagnostics[..] else { panic!("{:?}", compiled.diagnostics) };
+    assert!(said.message.starts_with("function 'many' needs more than 50000 registers"), "{}", said.message);
+    assert!(said.message.ends_with(", in many(T = (u32, u32))"), "{}", said.message);
+    assert_eq!(
+        (place(said.span.start), &said.required_from.iter().map(|&at| place(at)).collect::<Vec<_>>()[..]),
+        ((1, 44), &[(2, 44), (3, 33)][..])
+    );
 }

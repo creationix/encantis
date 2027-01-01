@@ -2654,6 +2654,8 @@ mod tests {
         all_say(&[
             ("func f(a: u32) -> u32 => a | || a", 1, 29, "Expected not \"|\""),
             ("func f(a: u32) -> u32 => a & &= a", 1, 29, "Expected not \"&\""),
+            ("func f(s: P) {\n  (a:, b:) = = s\n}", 2, 13, "Expected not \"=\""),
+            ("func f(s: P) {\n  (a, b: c) =\n  => s\n}", 2, 14, "Expected not \"=\""),
             ("func f() { if let Box(min:, max: break ) = s { } }", 1, 34, "'break' is a keyword: choose another name"),
         ]);
         let place = |source: &str| (says(source).0, says(source).1);

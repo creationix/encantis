@@ -6,7 +6,7 @@ use std::cell::OnceCell;
 use encantis_core::diag::{Diagnostic, Severity};
 use encantis_core::span::Span;
 use encantis_core::syntax::{format::format, read, Reading};
-use encantis_core::{compile_tree, Options};
+use encantis_core::{compile, Options};
 use serde_json::{json, Value};
 
 use crate::text::{Encoding, Text};
@@ -50,7 +50,7 @@ impl Document {
         let reading = self.reading();
         let mut found = match &reading.error {
             Some(error) => vec![Diagnostic::error(error.span, &error.message)],
-            None => compile_tree(&reading.ast, self.source(), Options { tests: true, ..Options::default() }).diagnostics,
+            None => compile(self.source(), Options { tests: true, ..Options::default() }).diagnostics,
         };
         let unsupported = |diagnostic: &Diagnostic| diagnostic.severity == Severity::Unsupported;
         if found.iter().any(unsupported) {

@@ -36,9 +36,22 @@ pub struct Program {
     /// Where an expression starts inside the parentheses that its span
     /// begins and ends with
     pub grouped: HashMap<Span, u32>,
+    /// Where each of its files starts, and how a message names it, in the
+    /// order of their places
+    pub files: Vec<(u32, String)>,
 }
 
 impl Program {
+    /// The file that a place is in, as a message of another file names it:
+    /// nothing in one that is in the same.
+    pub fn in_file(&self, at: u32, said_at: u32) -> String {
+        let file = |at: u32| self.files.partition_point(|(from, _)| *from <= at).saturating_sub(1);
+        match self.files.get(file(at)) {
+            Some((_, name)) if file(at) != file(said_at) => format!(", in {name}"),
+            _ => String::new(),
+        }
+    }
+
     /// Where an expression is written, the parentheses around it left out:
     /// what lowering names the locals it adds for one after.
     pub fn starts(&self, e: &Expr) -> u32 {
@@ -160,8 +173,8 @@ pub struct Datum {
     pub first: bool,
     /// Of a test: after all of the program's
     pub late: bool,
-    /// Where `@` places it
-    pub at: Option<u32>,
+    /// Where `@` places it, and where that is written
+    pub at: Option<(u32, u32)>,
     /// What a message names it by: the name of the `data`
     pub name: Option<String>,
     /// Where it is written
@@ -490,6 +503,20 @@ impl Expr {
                     && parts[1].constant().is_some()
             }
             _ => false,
+        }
+    }
+
+    /// Puts a constant at a place, with all that it is computed from.
+    pub fn place(&mut self, at: Span) {
+        self.span = at;
+        match &mut self.kind {
+            ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Convert(_, a) | ExprKind::Known { of: a, .. } => a.place(at),
+            ExprKind::Binary(_, a, b) | ExprKind::ShrExact(a, b) | ExprKind::After(a, b) => {
+                a.place(at);
+                b.place(at);
+            }
+            ExprKind::Builtin(_, args) => args.iter_mut().for_each(|arg| arg.place(at)),
+            _ => {}
         }
     }
 
@@ -1516,8 +1543,8 @@ func f(c: bool, x: u32) -> u32 {
 func h(x: u32) { }
 ";
         let checked = || {
-            let ast = crate::syntax::parser::parse(source).expect("it reads");
-            let checked = crate::sema::check::check(&ast, source, &crate::sema::check::Options { tests: false, tested: &[] });
+            let sources = crate::load::Sources::of("main.ents", source).expect("it reads");
+            let checked = crate::sema::check::check(&sources, &crate::sema::check::Options { tests: false, tested: &[] });
             assert!(checked.diagnostics.iter().all(|d| d.severity == crate::diag::Severity::Warning), "{:?}", checked.diagnostics);
             checked.program
         };

@@ -3700,6 +3700,22 @@ func f(v: *Vec(u32), w: Vec) -> u32 => v.len
 'Vec' is already declared (first declared at 1:6)
 ```
 
+What the second would have made is refused with it, and says nothing more.
+
+```ents
+type Box = (a: u32)
+func Box(comptime T: type) -> type => (a: T)
+
+func f() -> u32 {
+  let b = Box(u32)(1)
+  return b.a + Box(u8)(2).a
+}
+```
+
+```errors
+'Box' is already declared (first declared at 1:6)
+```
+
 Inside a test.
 
 ```ents

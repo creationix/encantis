@@ -5,17 +5,18 @@
 //! Data is laid out from address 8 up, each entry at a multiple of its
 //! alignment. First the terminated arrays, then the rest in the order
 //! written, a literal inside another before the one it is in; what tests lay
-//! out comes after all of the program's. Constant bytes are shared: an entry
-//! whose bytes already lie in constant data, at a multiple of its alignment,
-//! is given that address. An entry is one segment, of its bytes up to the
-//! last that is not zero.
+//! out comes after all of the program's, which lies where it does without
+//! them: what they place with `@` on it is refused. Constant bytes are
+//! shared: an entry whose bytes already lie in constant data, at a multiple
+//! of its alignment, is given that address. An entry is one segment, of its
+//! bytes up to the last that is not zero.
 //!
 //! What a literal takes is counted on its tree of bytes before any of it is
 //! written (`Need`): a repeat costs what its one value does, also where
 //! each of its copies is a cell of its own, so what is over a limit by
 //! itself, or with the other writable data, is never copied out.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::diag::Diagnostic;
 use crate::sema::hir::{self, DataId, Datum, ExprKind, Lay, Program};
@@ -540,6 +541,14 @@ struct Entry {
     head: Vec<u8>,
 }
 
+/// Data of the program: its name, where it is written, and where it lies.
+struct Lies {
+    name: Option<String>,
+    at: u32,
+    from: u64,
+    end: u64,
+}
+
 #[derive(Default)]
 struct Builder {
     entries: Vec<Entry>,
@@ -555,6 +564,12 @@ struct Builder {
     placed_end: u64,
     bytes: u64,
     segments: u64,
+    /// The ranges that tests place data in, in the order of their
+    /// addresses: none overlaps another
+    of_tests: Vec<(u64, u64, DataId)>,
+    /// Of those, each that the program's data lies in, with the first of
+    /// that data
+    hit: BTreeMap<u32, Lies>,
 }
 
 impl Builder {
@@ -571,6 +586,14 @@ impl Builder {
         self.segments += (used > 0) as u64;
     }
 
+    /// The program's data lies here: what tests place there is refused.
+    fn lies(&mut self, datum: &Datum, from: u64, end: u64) {
+        let first = self.of_tests.partition_point(|(_, to, _)| *to <= from);
+        for (_, _, theirs) in self.of_tests[first..].iter().take_while(|(start, ..)| *start < end) {
+            self.hit.entry(theirs.0).or_insert_with(|| Lies { name: datum.name.clone(), at: datum.span.start, from, end });
+        }
+    }
+
     fn known_at(&self, key: (u64, usize, u64, u64), head: &[u8]) -> Option<&Entry> {
         self.known.get(&key)?.iter().map(|&i| &self.entries[i]).find(|e| e.head == head)
     }
@@ -578,7 +601,7 @@ impl Builder {
     /// The address of bytes laid out: `head` and zeros after it up to `size`.
     fn intern(&mut self, datum: &Datum, head: Vec<u8>, size: u64) -> Result<u64, String> {
         let align = datum.align.max(1) as u64;
-        if let Some(at) = datum.at {
+        if let Some((at, _)) = datum.at {
             let at = at as u64;
             if let Some(over) = self.over(head.len() as u64, at + size) {
                 return Err(over);
@@ -623,6 +646,9 @@ impl Builder {
             return Err(over);
         }
         self.take(head.len() as u64);
+        if !datum.late {
+            self.lies(datum, ptr, ptr + size);
+        }
         self.next = ptr + size;
         self.any = true;
         if !datum.own {
@@ -931,6 +957,23 @@ impl<'a> Laying<'a> {
     }
 }
 
+/// What is wrong with the data that tests place where the program's lies.
+fn tests_in_the_way(program: &Program, hit: &BTreeMap<u32, Lies>) -> Vec<Diagnostic> {
+    let said = |(&theirs, lies): (&u32, &Lies)| {
+        let theirs = &program.data[theirs as usize];
+        let (address, at) = theirs.at?;
+        let (name, file) = (theirs.name.as_deref().unwrap_or_default(), program.in_file(lies.at, at));
+        let (other, from, end) = (lies.name.as_deref().unwrap_or("a literal"), lies.from, lies.end);
+        let why = format!(
+            "cannot place {name} at {address}: it overlaps {other}, at {from} to {end}{file}, and the program's data keeps its addresses"
+        );
+        Some(Diagnostic::error(Span::new(at, at), why))
+    };
+    let mut errors: Vec<Diagnostic> = hit.iter().filter_map(said).collect();
+    errors.sort_by_key(|error| error.span.start);
+    errors
+}
+
 /// Lays out the data of a program: with `tests`, what its tests lay out too.
 pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>> {
     let data = &program.data;
@@ -1022,21 +1065,27 @@ pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>
         let at = data[i].span.start;
         return Err(vec![Diagnostic::error(Span::new(at, at), over)]);
     }
-    // What `@` places is kept clear of everything else
+    // What `@` places is kept clear: what the program places of all data,
+    // and what tests place of the tests' own, as nothing that tests have
+    // moves the program's data
     let mut reserved = Vec::new();
-    let mut placed_end = 0;
+    let mut of_tests = Vec::new();
     for (i, datum) in data.iter().enumerate() {
-        if let Some(at) = datum.at {
-            let size = datum.bytes.size();
-            if laid(i) && size > 0 {
-                reserved.push((at as u64, at as u64 + size));
-                placed_end = placed_end.max(at as u64 + size);
+        if let Some((at, _)) = datum.at {
+            let (at, size) = (at as u64, datum.bytes.size());
+            if laid(i) && size > 0 && datum.late {
+                of_tests.push((at, at + size, DataId(i as u32)));
+            } else if laid(i) && size > 0 {
+                reserved.push((at, at + size));
             }
         }
     }
+    of_tests.sort_unstable_by_key(|(at, ..)| *at);
+    let mut all = reserved.iter().copied().chain(of_tests.iter().map(|&(at, end, _)| (at, end))).collect();
+    let placed_end = reserved.iter().map(|(_, end)| *end).max().unwrap_or(0);
     let mut laying = Laying {
         program,
-        builder: Builder { next: DATA_START, reserved: Reserved::new(reserved), placed_end, ..Builder::default() },
+        builder: Builder { next: DATA_START, reserved: Reserved::new(reserved), placed_end, of_tests, ..Builder::default() },
         addresses: vec![0; data.len()],
         done: vec![false; data.len()],
         placed: vec![false; data.len()],
@@ -1045,8 +1094,12 @@ pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>
         errors: Vec::new(),
     };
     for late in [false, true] {
-        if late && !tests {
-            break;
+        if late {
+            if !tests || !laying.errors.is_empty() {
+                break;
+            }
+            laying.errors = tests_in_the_way(program, &laying.builder.hit);
+            laying.builder.reserved = Reserved::new(std::mem::take(&mut all));
         }
         for first in [true, false] {
             for &i in &turns {

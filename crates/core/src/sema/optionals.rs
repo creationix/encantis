@@ -110,7 +110,7 @@ impl<'a> Checker<'a> {
                 let named = if names == Some(false) { TyId::ERROR } else { self.named_type(name) };
                 // (a name that names no type says that, and no more)
                 if names == Some(false) || (names.is_none() && !named.is_error() && !self.types().takes_pointer(named)) {
-                    let shown = self.given_type(&name.text).map_or(name.text.clone(), |given| self.show(given));
+                    let shown = self.given_type(name).map_or(name.text.clone(), |given| self.show(given));
                     self.error(span.start, no_none(&shown));
                     return TyId::ERROR;
                 }
@@ -141,7 +141,7 @@ impl<'a> Checker<'a> {
         let (mut name, mut met) = (name, HashSet::new());
         let mut undone = None;
         loop {
-            let Some(Symbol::Type(id)) = self.by_name.get(&name.text).map(|&i| self.symbols[i].1) else { return undone };
+            let Some(Symbol::Type(id)) = self.module_symbol(name) else { return undone };
             let mut ty = match &self.type_decls[id] {
                 TypeState::Done(ty) => return undone.map(|_| self.types().takes_pointer(*ty)),
                 TypeState::Pending(TypeSource::Type(decl), _) | TypeState::Busy(TypeSource::Type(decl), _) => decl.ty,
@@ -480,7 +480,7 @@ impl<'a> Checker<'a> {
         }
         let wanted = self.program.types.optional(ty);
         let Some((name, whole)) = self.with_part(target, wanted) else { return String::new() };
-        let Some((Named::Local { local, .. }, 0, _)) = self.scoped(&name) else { return String::new() };
+        let Some((Named::Local { local, .. }, 0, _)) = self.scoped(self.here(&name)) else { return String::new() };
         if !self.hints.placed.contains(&local) {
             return String::new();
         }

@@ -175,7 +175,9 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
     // (and for each wasm global: the name of a plain pointer that has no
     // value until the program sets it)
     let mut unset: Vec<Option<hir::Unset>> = vec![None; imported_globals as usize];
-    for (id, global) in program.globals.iter().enumerate().filter(|(_, global)| !global.from_host) {
+    let mut globals: Vec<(usize, &hir::Global)> = program.globals.iter().enumerate().filter(|(_, global)| !global.from_host).collect();
+    globals.sort_by_key(|(_, global)| global.at);
+    for (id, global) in globals {
         global_first[id] = global_types.len() as u32;
         let registers = program.types.val_types(global.ty);
         global_types.extend(&registers);
@@ -260,7 +262,8 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
         let (lowered, wide) = FuncLower::new(program, func, known, imports, build, &mut helpers, &mut sites).lower();
         let what = match &func.test {
             Some(export) => format!("test '{}'", export.trim_start_matches("test:")),
-            None => format!("function '{}'", func.name),
+            // (without the name of its file, which is said beside it)
+            None => format!("function '{}'", func.name.split_once('$').map_or(func.name.as_str(), |(_, name)| name)),
         };
         if let Some(ty) = wide {
             let (shown, registers) = (program.types.show(ty), program.types.count(ty) - 1);

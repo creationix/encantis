@@ -13,6 +13,7 @@ use super::consts::Const;
 use super::count::Count;
 use super::generics::{shortened, Given, GivenName, SHOWN_TYPE};
 use super::hir::{Expr, ExprKind, Ty};
+use super::modules::Called;
 use super::types::TyId;
 use crate::diag::Severity;
 use crate::span::Span;
@@ -108,7 +109,7 @@ impl<'a> Checker<'a> {
         if twice.contains(name.text.as_str()) {
             return Some(format!("parameter '{}' is declared twice", name.text));
         }
-        if matches!(self.module_symbol(&name.text), Some(Symbol::Def(_))) {
+        if matches!(self.module_symbol(name), Some(Symbol::Def(_))) {
             return Some(format!("comptime parameter '{}' has the name of a def declared in this module", name.text));
         }
         (!ordered).then(|| format!("the type of comptime parameter '{}' needs its own number", name.text))
@@ -164,7 +165,7 @@ impl<'a> Checker<'a> {
         let (said, span) = (self.diagnostics.len(), self.ast.expr(written).span);
         // (a name that nothing declares says that, also one with a capital)
         let unknown = match &self.ast.expr(self.ungrouped(written)).kind {
-            ast::ExprKind::TypeName(name) | ast::ExprKind::Ident(name) => self.names_nothing(&name.text),
+            ast::ExprKind::TypeName(name) | ast::ExprKind::Ident(name) => self.names_nothing(name),
             _ => false,
         };
         let value = (!self.reads_as_type(written) || unknown).then(|| {
@@ -232,7 +233,7 @@ impl<'a> Checker<'a> {
         let mut at = span.start;
         for name in names {
             let Used::Value(name) = name else { continue };
-            let Some(Const::Open(given)) = self.given_number(&name.text) else { continue };
+            let Some(Const::Open(given)) = self.given_number(name) else { continue };
             text.push_str(&self.source[at as usize..name.span.start as usize]);
             text.push_str(&given.as_bound().unwrap_or("_".into()));
             at = name.span.end;
@@ -281,13 +282,13 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether a name is one that nothing declares.
-    pub(super) fn names_nothing(&self, name: &str) -> bool {
-        self.lookup_symbol(name).is_none() && self.scoped(name).is_none() && !crate::syntax::parser::is_primitive(name)
+    pub(super) fn names_nothing(&self, name: &ast::Name) -> bool {
+        self.lookup_symbol(name).is_none() && self.scoped(name).is_none() && !crate::syntax::parser::is_primitive(&name.text)
     }
 
     /// In a generic: the number that the parameter of this name is given.
-    pub(super) fn given_number(&self, name: &str) -> Option<Const> {
-        match &self.given.named(name)?.given {
+    pub(super) fn given_number<'n>(&self, name: impl Into<Called<'n>>) -> Option<Const> {
+        match self.given(name)? {
             Given::Number(number, _) => Some(number.clone().into()),
             _ => None,
         }
@@ -295,14 +296,15 @@ impl<'a> Checker<'a> {
 
     /// Whether an expression's name is that of a number parameter: a literal
     /// of its type, wherever a literal is asked for.
-    pub(super) fn names_number(&self, name: &str) -> bool {
+    pub(super) fn names_number<'n>(&self, name: impl Into<Called<'n>>) -> bool {
+        let name = name.into();
         self.scoped(name).is_none() && self.given_number(name).is_some()
     }
 
     /// The value that the name of a number parameter is: its number, as a
     /// constant of the type that it declares.
-    pub(super) fn number_named(&self, name: &str, span: Span) -> Option<Expr> {
-        match &self.given.named(name)?.given {
+    pub(super) fn number_named<'n>(&self, name: impl Into<Called<'n>>, span: Span) -> Option<Expr> {
+        match self.given(name)? {
             Given::Number(number, ty) => Some(Expr { kind: ExprKind::Const(number.clone().into()), ty: Ty::Is(*ty), span }),
             _ => None,
         }
