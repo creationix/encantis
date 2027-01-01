@@ -69,10 +69,10 @@ pub fn program(rng: &mut Rng) -> String {
         if edge.rng.chance(40) {
             edge.other();
         }
-        if edge.rng.chance(15) {
-            edge.together();
-        } else {
-            edge.stands(&mut |edge| edge.goal(2));
+        match edge.rng.below(20) {
+            0..=2 => edge.together(),
+            3..=5 => edge.held_sum(),
+            _ => edge.stands(&mut |edge| edge.goal(2)),
         }
     }
     edge.line("return t");
@@ -192,6 +192,13 @@ impl Edge<'_> {
     /// was said before it is then known there too, where nothing that the
     /// function or the rest of its block does ends it.
     fn stands(&mut self, body: &mut dyn FnMut(&mut Self)) {
+        if self.rng.chance(8) {
+            self.deferred(&mut |edge| edge.stands(body));
+            if self.rng.chance(60) {
+                self.other();
+            }
+            return;
+        }
         if self.nested || self.rng.chance(85) {
             return body(self);
         }
@@ -234,6 +241,33 @@ impl Edge<'_> {
         self.line(&format!("t += {called}(1)"));
         if self.rng.chance(20) {
             self.other();
+        }
+    }
+
+    /// Something is written in the value of a deferred call, which runs
+    /// where the block is left: what the rest of the block writes, it reads
+    /// as it is then. Nothing leaves such a value, so each way out of the
+    /// function is a trap there, but for those of a function nested in it.
+    fn deferred(&mut self, body: &mut dyn FnMut(&mut Self)) {
+        let from = self.lines.len();
+        self.block("defer drop(if y < 9 {", &mut |edge| {
+            body(edge);
+            edge.line("1");
+        });
+        self.lines.pop();
+        self.line("} else { 0 })");
+        let mut nested: Option<String> = None;
+        for line in &mut self.lines[from..] {
+            let indent = " ".repeat(line.len() - line.trim_start().len());
+            if nested.is_some() {
+                nested = nested.filter(|end| line != end);
+            } else if line.trim_start().starts_with("func ") {
+                nested = (!line.ends_with('}')).then(|| format!("{indent}}}"));
+            } else if let Some((_, cond)) = line.trim_start().strip_prefix("return ").and_then(|rest| rest.split_once(" when ")) {
+                *line = format!("{indent}assert !({cond})");
+            } else {
+                *line = ["return 0", "return 1", "return 2"].iter().fold(line.clone(), |line, out| line.replace(out, "unreachable"));
+            }
         }
     }
 
@@ -308,6 +342,53 @@ impl Edge<'_> {
         writes(self, 25);
         self.line(&format!("t += {call}"));
         writes(self, 15);
+    }
+
+    /// A variable that holds a sum is compared itself, and then used with a
+    /// constant: what it holds may have wrapped, and so may what is taken
+    /// from it or added to it, and either number may be one less than it
+    /// takes. The access is in a nested function too.
+    fn held_sum(&mut self) {
+        let (held, from, by) = (self.name("m"), self.place(), self.constant());
+        let (k, other) = (self.small().min(4), self.place());
+        let sum = match self.rng.below(5) {
+            0 | 1 => format!("{from} + {by}"),
+            2 => format!("{from} - {by}"),
+            3 => format!("{from} + {other} - {by}"),
+            _ => format!("{from} * 3 + {k}"),
+        };
+        self.line(&format!("let {held}: u32 = {sum}"));
+        // (the same value under another name)
+        let asked = if self.rng.chance(25) { format!("({sum})") } else { held.clone() };
+        let (of, len) = if self.rng.chance(50) { ("s", "s.len") } else { ("p", "12") };
+        let (lost, added) = (self.rng.chance(15), self.rng.chance(40));
+        let near = if self.rng.chance(20) { k.saturating_sub(1) } else { k };
+        let (bound, limit) =
+            if added { (format!("{asked} + {k} <= {len}"), "1000".into()) } else { (format!("{asked} <= {len}"), near.to_string()) };
+        let wraps = if added { format!("{asked} > {limit}") } else { format!("{asked} < {limit}") };
+        if self.rng.chance(50) {
+            self.line(&format!("return 0 when {asked} > {len}"));
+        }
+        self.line(&format!("return 0 when !({bound})"));
+        if !lost {
+            self.line(&format!("return 0 when {wraps}"));
+        }
+        if self.rng.chance(20) {
+            self.other();
+        }
+        let used = if added { held.clone() } else { format!("{held} - {k}") };
+        self.stands(&mut |edge| {
+            let last = edge.name("l");
+            match edge.rng.below(4) {
+                0 => {
+                    edge.line(&format!("let {last} = {used}"));
+                    edge.line(&format!("t += {of}[{last}]"));
+                }
+                1 if added => edge.line(&format!("t += {of}[{held}..{held} + {k}].len")),
+                2 if !added => edge.line(&format!("t += {of}[{used}..{held}].len")),
+                _ => edge.line(&format!("t += {of}[{used}]")),
+            }
+        });
     }
 
     /// What is said holds for what comes after, or in what `then` writes.
