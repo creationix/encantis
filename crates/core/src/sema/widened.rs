@@ -112,12 +112,10 @@ impl Checker<'_> {
         self.watched.typed.contains(&ungrouped_span(self.source, e.span))
     }
 
-    /// The values of the branches of an `if`, where one is such arithmetic:
-    /// it is a part of the arithmetic that the `if` is an operand of.
-    fn computed_in_branches<'e>(&self, e: &'e Expr, from: TyId) -> Option<Vec<&'e Expr>> {
-        if !matches!(e.kind, ExprKind::If { .. } | ExprKind::Held { .. }) {
-            return None;
-        }
+    /// What gives the value of an `if` or of a part of a literal, where that
+    /// is such arithmetic: it is a part of the arithmetic that this is an
+    /// operand of.
+    fn computed_inside<'e>(&self, e: &'e Expr, from: TyId) -> Option<Vec<&'e Expr>> {
         let mut made = Vec::new();
         self.producers(e, &mut made);
         made.iter().any(|made| self.computed(made, from)).then_some(made)
@@ -131,7 +129,7 @@ impl Checker<'_> {
     fn exact(&self, e: &Expr, own: Bounds, from: TyId, to: TyId) -> Bounds {
         let exact = |e: &Expr| self.exact(e, own, from, to);
         if !self.computed(e, from) {
-            return match self.computed_in_branches(e, from) {
+            return match self.computed_inside(e, from) {
                 Some(made) => {
                     let each = made.into_iter().map(exact);
                     each.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).unwrap_or(own)
@@ -228,7 +226,7 @@ impl Checker<'_> {
     /// follows.
     fn widened_first(&self, e: &Expr, from: TyId, to: &str) -> Vec<(Span, String)> {
         if !self.computed(e, from) {
-            if let Some(made) = self.computed_in_branches(e, from) {
+            if let Some(made) = self.computed_inside(e, from) {
                 let computed = made.into_iter().filter(|made| self.computed(made, from));
                 return computed.flat_map(|made| self.widened_first(made, from, to)).collect();
             }
@@ -262,7 +260,7 @@ impl Checker<'_> {
             ExprKind::Binary(_, a, b) => vec![a, b],
             _ => unreachable!("it is computed"),
         };
-        let inner = operands.iter().copied().filter(|e| self.computed(e, from) || self.computed_in_branches(e, from).is_some());
+        let inner = operands.iter().copied().filter(|e| self.computed(e, from) || self.computed_inside(e, from).is_some());
         let mut widened: Vec<&Expr> = inner.collect();
         if widened.is_empty() {
             widened.push(operands.iter().copied().find(|e| e.known().is_none()).unwrap_or(operands[0]));

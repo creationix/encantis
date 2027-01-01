@@ -72,6 +72,9 @@ const LOST: &[(&str, &str, &str, &str)] = &[
         "if c { (a * a) as u8 } else { x }",
     ),
     ("(a: u8) -> u32", "(a * a)", "((a as u32) * a)", "((a * a) as u8)"),
+    // In a part of a literal that is an operand
+    ("(a: u8, b: u8) -> u32", "((a * b, 1).0) * 6", "(((a as u32) * b, 1).0) * 6", "(((a * b, 1).0) * 6) as u8"),
+    ("(a: u8, b: u8) -> u32", "b + [a * b, 1][0]", "b + [(a as u32) * b, 1][0]", "(b + [a * b, 1][0]) as u8"),
 ];
 
 /// Each says what it is computed as and what to write. Either thing written
