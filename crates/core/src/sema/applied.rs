@@ -1292,10 +1292,7 @@ impl<'a> Checker<'a> {
     /// What `check` finds of the text of a generic type, in its module, with
     /// these of its parameters meaning what they are given.
     fn in_type_func<T>(&mut self, id: usize, named: Vec<GivenName>, check: impl FnOnce(&mut Self) -> T) -> T {
-        let around = std::mem::replace(&mut self.given, named.into());
-        let found = self.in_file(self.type_funcs[id].at, |checker| checker.in_module(None, check));
-        self.given = around;
-        found
+        self.read_with(named, self.type_funcs[id].at, |checker| checker.in_module(None, check))
     }
 
     /// The type that a parameter of a generic type declares. One that applies

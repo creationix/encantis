@@ -876,9 +876,17 @@ impl<'a> Checker<'a> {
         let params = self.generics[g].params.iter().filter(|p| !matches!(p.kind, Kind::Value(..)));
         let names: Vec<GivenName> =
             params.zip(given).map(|(p, given)| GivenName { name: p.name.clone(), at: p.at, given: given.clone() }).collect();
-        let around = std::mem::replace(&mut self.given, names.into());
-        let found = self.in_file(self.generics[g].decl.span.start, check);
-        self.given = around;
+        self.read_with(names, self.generics[g].decl.span.start, check)
+    }
+
+    /// What `check` finds of a text that is written at `place`, where these
+    /// names mean what they are given. The same text is read again for each
+    /// thing that is given: a constant in it that is refused this time, which
+    /// is noted by where it is, may be right the next.
+    pub(super) fn read_with<T>(&mut self, given: Vec<GivenName>, place: u32, check: impl FnOnce(&mut Self) -> T) -> T {
+        let around = (std::mem::replace(&mut self.given, given.into()), std::mem::take(&mut self.notes.body.refused));
+        let found = self.in_file(place, check);
+        (self.given, self.notes.body.refused) = around;
         found
     }
 
@@ -2521,12 +2529,14 @@ impl<'a> Checker<'a> {
                 // (what the declaration's check warned of is said)
                 Severity::Warning => continue,
                 Severity::Error if self.said_by_declaration(g, diagnostic.span.start) => continue,
-                // (that of a generic type says whose it is)
+                // (that of a generic type says whose it is, and so does that
+                // of the signature of another instance that this one calls)
                 Severity::Error if diagnostic.whole => {}
                 Severity::Error => {
                     wrong.get_or_insert_with(|| Wrong::of(&diagnostic));
                     diagnostic.of(label);
                     diagnostic.required_from.clone_from(&asked);
+                    diagnostic.whole = true;
                 }
                 // (what is not supported is so for every instance)
                 Severity::Unsupported

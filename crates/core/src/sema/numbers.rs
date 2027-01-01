@@ -132,9 +132,7 @@ impl<'a> Checker<'a> {
         let named = given.iter().filter(|given| self.type_names(ty, &given.name));
         let shown: Vec<String> = named.map(|named| format!("{} = {}", named.name, self.given_shown(&named.given))).collect();
         let (since, place) = (self.so_far(), self.ast.ty(ty).span.start);
-        let around = std::mem::replace(&mut self.given, given.into());
-        let of = self.in_file(place, |checker| checker.in_module(None, |checker| checker.resolve_type(ty)));
-        self.given = around;
+        let of = self.read_with(given, place, |checker| checker.in_module(None, |checker| checker.resolve_type(ty)));
         if shown.is_empty() {
             return of;
         }

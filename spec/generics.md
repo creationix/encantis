@@ -6908,6 +6908,43 @@ array length 4294967296 is too large: an array has at most 4294967295 elements, 
 array [536870912]u64 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses, in wide(n = 536870912)
 ```
 
+What is wrong for one number hides nothing of another: each is read by itself, in a signature, in the type of another parameter and in a generic type.
+
+```ents
+func Ring(comptime n: u32) -> type => (v: [n - 1]u8, at: u32)
+func ring(comptime n: u32, r: *Ring(n)) -> u32 => n
+func at(comptime n: u32, r: *[n - 1]u8) -> u32 => n
+func pick(comptime n: u32, comptime m: u32#(n - 1), x: u32) -> u32 => x + m
+
+func a(r: *Ring(0), x: u32) -> u32 => pick(0, 0, x)
+func b(r: *Ring(4294967294), s: *Ring(2), x: u32) -> u32 => ring(3, s) + pick(3, 2, x)
+func c(p: *[2]u8) -> u32 => at(0, p) + at(5, p)
+```
+
+```errors
+-1 does not fit u32: a constant does not wrap. To wrap, compute it in i64 and write to u32 after it, in Ring(0)
+type (v: [4294967293]u8, at: u32) is too large: 4294967297 bytes, more than the 4294967295 a 32-bit memory addresses, in Ring(4294967294)
+-1 does not fit u32: a constant does not wrap. To wrap, compute it in i64 and write to u32 after it, in pick(n = 0)
+argument 2: cannot assign *Ring(2) to *Ring(3)
+argument 2: cannot assign int(2) to u32#2
+-1 does not fit u32: a constant does not wrap. To wrap, compute it in i64 and write to u32 after it, in at(n = 0)
+argument 2: cannot assign *[2]u8 to *[4]u8
+```
+
+The signature of an instance that another one calls is its own: the error has its name, and the calls that led there.
+
+```ents
+func below(comptime n: u32, x: u32) -> u32#n => x % n
+func both(comptime n: u32, x: u32) -> u32 => below(n + 1, x) + below(n, x)
+func last(comptime n: u32, x: u32) -> u32 => both(n, x)
+
+export func f(x: u32) -> u32 => both(3, x) + last(0, x)
+```
+
+```errors
+range bound must be at least 1: u32#0 has no values, in below(n = 0)
+```
+
 `n` is no variable: it cannot be assigned to, and its name cannot be bound again.
 
 ```ents
