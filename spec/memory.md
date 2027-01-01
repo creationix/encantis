@@ -4436,6 +4436,25 @@ global g: *u32 = &a[1]
 test "t" { assert g.* == 2 }
 ```
 
+A string that is cast to an address of its bytes is that address from there on, which moves as any other. A string itself is no number.
+
+```ents
+global rest = ("abcdef" as [*]u8) + 2
+func from(n: u32) -> [*]u8 => ("0123456789" as [*]u8) + n
+func back(n: u32) -> [*]u8 => ("0123456789" as [*]u8) + 9 - n
+test "moved" { assert rest[0] == 'c' && from(3)[0] == '3' && back(3)[0] == '6' }
+```
+
+```ents
+func f(n: u32) -> u32 => "0123456789" + n
+func g(n: u32) -> *u8 => ("0123456789" as *u8) + n
+```
+
+```errors
+'+' cannot be applied to a string and u32 — a string is bytes in memory, not a character
+'+' cannot be applied to *u8 and u32: only a many-pointer moves (cast it, as [*]u8)
+```
+
 ## A memory of no pages
 
 Address 0 is null and lies in the first page, so a module that holds a pointer or a slice, in a function's types or in a value, needs a memory of at least one page. One that only names a pointer type, or asks its size, does not.

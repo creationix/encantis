@@ -1724,7 +1724,7 @@ impl<'a> Checker<'a> {
             return Expr::unknown(&[value], span);
         }
         // A literal is constant unless `mut` says otherwise
-        if writes && !cell && self.covering == 0 {
+        if writes && !cell && self.covering == 0 && !self.nothing_to_write(literal, want) {
             self.needs_mut(literal, want, prefix);
             return Expr::error(span);
         }
@@ -4353,12 +4353,17 @@ impl<'a> Checker<'a> {
         DataState::Done(pointer, data)
     }
 
+    /// Whether a literal is the empty slice, `[]`, which is one of a
+    /// `[]mut T` as of a `[]T`: it has no element to write.
+    fn nothing_to_write(&self, literal: ExprId, want: TyId) -> bool {
+        let empty = matches!(&self.ast.expr(self.ungrouped(literal)).kind, ast::ExprKind::Array(elements) if elements.is_empty());
+        empty && matches!(self.types().held(want), TyKind::Slice { .. })
+    }
+
     /// Whether a value is written `mut` where the type written writes it.
     fn data_writes(&mut self, declared: Option<TyId>, mutable: bool, written: ExprId) -> bool {
         let Some(declared) = declared else { return true };
-        // (the empty array has no element to write)
-        let empty = matches!(&self.ast.expr(self.ungrouped(written)).kind, ast::ExprKind::Array(elements) if elements.is_empty());
-        if !self.types().writable(declared) || mutable || (empty && self.types().is_slice(declared)) {
+        if !self.types().writable(declared) || mutable || self.nothing_to_write(written, declared) {
             return true;
         }
         let (text, shown) = (self.written_literal(written), self.show(declared));
@@ -5599,7 +5604,15 @@ impl<'a> Checker<'a> {
         let pointer = |ty: &Ty| matches!(ty, Ty::Is(ty) if self.types().takes_pointer(*ty));
         // A string is bytes in memory, never a character: next to a number
         // its value would be its address
-        let lone = match (self.written_string(&a), self.written_string(&b)) {
+        // (one that is cast to an address of its bytes is that address)
+        let string = |value: &Expr| {
+            let bytes = |ty: TyId| match *self.types().held(ty) {
+                TyKind::Pointer { to, .. } => self.types().is_array(to),
+                _ => self.types().is_slice(ty),
+            };
+            self.written_string(value).filter(|_| !matches!(value.ty, Ty::Is(ty) if !bytes(ty)))
+        };
+        let lone = match (string(&a), string(&b)) {
             (Some(bytes), None) if !pointer(&b.ty) => Some((bytes, true)),
             (None, Some(bytes)) if !pointer(&a.ty) => Some((bytes, false)),
             _ => None,

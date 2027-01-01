@@ -7609,6 +7609,51 @@ runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x =
 runtime index on *[20]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }), in back(n = 1)
 ```
 
+## An optional element that a number picks
+
+What is said of `a[i]` for a number `i` is said of an element that is another one in each instance. So another element of the array may be there after it, and may be none, whatever was known of a third before: the instance says which.
+
+```ents
+func second(comptime i: u32, a: [2]?*u8) -> u8 {
+  assert a[0] != none
+  assert a[i] != none
+  return a[1].*
+}
+func length(comptime i: u32, a: [2]?[]u8) -> u32 {
+  assert a[0] != none
+  if a[i] == none { return 0 }
+  return a[1].len
+}
+func kept(comptime i: u32, a: [2]?*u8) -> bool {
+  assert a[i] != none
+  let b = a[1]
+  b = none
+  return b == none
+}
+func itself(comptime i: u32, a: [3]?*u8) -> u8 {
+  assert a[0] != none
+  return a[i].*
+}
+test "right for the number that is given" {
+  let p = &7:u8
+  assert second(1, [p, p]) == 7 && kept(0, [p, none]) && itself(0, [p, none, none]) == 7
+  assert length(1, ["ab", "abc"]) == 3 && length(1, ["ab", none]) == 0
+}
+```
+
+```ents
+func second(comptime i: u32, a: [3]?*u8) -> u8 {
+  assert a[0] != none
+  assert a[i] != none
+  return a[1].*
+}
+func f(a: [3]?*u8) -> u8 => second(2, a)
+```
+
+```errors
+cannot dereference ?*u8: it may be none — resolve it with 'if let' or '??' first, in second(i = 2)
+```
+
 ## Imported generics
 
 A block here is checked on its own, as the editor checks a file it cannot read the imports of: a generic function imported from a source module is then known by the signature the import writes. Its calls are checked against that signature with the types filled in. What its body requires of them is found out when the program is checked, which the fixtures under `packages/compiler/tests/fixtures/generics` and `loader.test.ts` do. A block with a source import is never compiled.

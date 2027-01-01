@@ -254,8 +254,11 @@ impl<'a> Checker<'a> {
     pub(super) fn narrowed(&mut self, mut value: Expr) -> Expr {
         let Ty::Is(ty) = value.ty else { return value };
         if let Some(there) = self.types().present(ty) {
-            if self.is_there(&value) {
-                value.ty = Ty::Is(there);
+            match self.is_there(&value) {
+                Answer::Yes => value.ty = Ty::Is(there),
+                // (of those of a generic that is looked at)
+                Answer::Some => value.ty = Ty::Is(self.program.types.either(there)),
+                Answer::No => {}
             }
             return value;
         }

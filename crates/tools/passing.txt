@@ -1202,6 +1202,7 @@ spec/checks.md b0a6c7f73fcc513d
 spec/checks.md b3b170d0aac797b4
 spec/checks.md b40bace90193fec5
 spec/checks.md b64c7029646d7d6c
+spec/checks.md b68832ca8085a709
 spec/checks.md b918b22d3d9991aa
 spec/checks.md b9baaa4de3fb5c50
 spec/checks.md ba607957ad3e74c5
@@ -1226,6 +1227,7 @@ spec/checks.md caa57cfdb176e7e3
 spec/checks.md cbbffab42ec33868
 spec/checks.md ccaea685997b840b
 spec/checks.md ccc88b7b072bc644
+spec/checks.md cf3e6baa4f255361
 spec/checks.md d081e04401de7fa6
 spec/checks.md d165834271735a1e
 spec/checks.md d1d87b69229a0fea
@@ -2013,6 +2015,7 @@ spec/generics.md 75b49c7b606cf39c
 spec/generics.md 762aaf9c3473d50c
 spec/generics.md 786b46e8844bb13c
 spec/generics.md 7883dc373865e796
+spec/generics.md 78ab5f8593aef290
 spec/generics.md 78db4957e8610aa9
 spec/generics.md 790a2512c785a9ce
 spec/generics.md 792510a6d03e7bb2
@@ -2222,6 +2225,7 @@ spec/generics.md e474ec35f5b58d16
 spec/generics.md e4d57bcdd4628f87
 spec/generics.md e66c700429fdd5f0
 spec/generics.md e7a1ddf20573b1e8
+spec/generics.md e7a42a03218d4bfc
 spec/generics.md e7b5ba64f904f499
 spec/generics.md e83e15cd011100b0
 spec/generics.md e8e8fd3cbefffa49
@@ -2383,6 +2387,7 @@ spec/memory.md 0e1c9df9abc051f3
 spec/memory.md 0e6cf2835a96758d
 spec/memory.md 0e72f205104b1ba8
 spec/memory.md 0ee03c6f66fe7819
+spec/memory.md 0f22ce7bdedfb384
 spec/memory.md 0f2316a2bcec79f4
 spec/memory.md 0f8b6211e1dcd994
 spec/memory.md 10402f65345c75e2
@@ -2448,6 +2453,7 @@ spec/memory.md 1d19ed55c9363f3d
 spec/memory.md 1d1cca878f7eab20
 spec/memory.md 1d7519be52451299
 spec/memory.md 1d89aaa7e7a75ed7
+spec/memory.md 1db9c4620c6492b9
 spec/memory.md 1dba763c880f9071
 spec/memory.md 1dc8243d3d8524d6
 spec/memory.md 1e0d06633be9d551
@@ -2787,6 +2793,8 @@ spec/memory.md 5a503333daa4ce66
 spec/memory.md 5aaa2a6bdf2d088d
 spec/memory.md 5b64a23752b5a31a
 spec/memory.md 5ca10a942061daab
+spec/memory.md 5cfa556d038b50ab
+spec/memory.md 5d3ab2ba45b56c88
 spec/memory.md 5d454fbc44aa98a1
 spec/memory.md 5d4fef2a2a804d17
 spec/memory.md 5d611fb0c4f6d409
@@ -3885,6 +3893,7 @@ spec/optionals.md f170bd705de13b08
 spec/optionals.md f29abb0397d20c57
 spec/optionals.md f4ccc7e67f54e175
 spec/optionals.md f6783305c18b97fc
+spec/optionals.md fd239cb118dff907
 spec/optionals.md ff10dd14d6f26fa6
 spec/ranges.md 019ef89883b57b1a
 spec/ranges.md 024c30d12060995f
@@ -3954,6 +3963,7 @@ spec/ranges.md 2ff6fab596f5fcad
 spec/ranges.md 303846a348a712ad
 spec/ranges.md 30f233cb183bce1a
 spec/ranges.md 319f2daf0f09780f
+spec/ranges.md 321ada156c2ae5cf
 spec/ranges.md 33738c98e6a1e996
 spec/ranges.md 34055d882fe7bdb2
 spec/ranges.md 34ae8bc218b0f227
@@ -4131,12 +4141,14 @@ spec/ranges.md c2181b8b3b2ac536
 spec/ranges.md c22562f227df05ec
 spec/ranges.md c26eeaa41b145c77
 spec/ranges.md c3f5cc93adfb6859
+spec/ranges.md c48f8c71c5bc7213
 spec/ranges.md c4ffd688ef1ead9e
 spec/ranges.md c517b2e785ae3073
 spec/ranges.md c6cdc0a986d04c58
 spec/ranges.md c6e2f886d0dd2014
 spec/ranges.md c70f4cb0632e1db1
 spec/ranges.md c79fa31c9b97cb8a
+spec/ranges.md c7f79e42122ab86c
 spec/ranges.md c8676239677906c6
 spec/ranges.md ca62acea88acca50
 spec/ranges.md cb2a847d4940053a
@@ -4193,6 +4205,7 @@ spec/ranges.md f4fdfc91f1d9adc1
 spec/ranges.md f53a16498c71ad12
 spec/ranges.md f54ff7a0f368dc68
 spec/ranges.md f58d5cbc401d4159
+spec/ranges.md f5f87c8691839d5d
 spec/ranges.md f6e022901918e480
 spec/ranges.md f8033ea9e5281557
 spec/ranges.md f812fa23a1eb8378

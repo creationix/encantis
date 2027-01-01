@@ -1748,6 +1748,33 @@ receiver: a literal is constant, and a []mut u8 is writable: declare a cell, `da
 a literal is constant, and a []mut []u8 is writable: declare a `data` cell, store the values into it
 ```
 
+That holds of an `[]` wherever it is written: an element of an array, in data and in a function, and where the slice is an optional one.
+
+```ents
+data texts: *[3][]mut u8 = [mut "ab", [], mut "c"]
+data rows: [][]mut u32 = [[]]
+data maybe: *[3]?[]mut u8 = [[], none, mut "abc"]
+func rows_of() -> u32 {
+  let s: [][]mut u8 = &[[], []]
+  let held: [2][]mut u8 = [[], texts[0]]
+  return s.len * 10 + held[0].len + held[1].len
+}
+test "no element, so nothing to write" {
+  assert texts[1].len == 0 && texts[2].len == 1 && rows.len == 1 && rows_of() == 22
+  assert maybe[0] != none && maybe[1] == none
+}
+```
+
+```ents
+data texts: *[3][]mut u8 = [mut "ab", [], "c"]
+data rows: [][]mut u32 = [[], [1]]
+```
+
+```errors
+a literal is constant: write `mut "c"` for a []mut u8
+a literal is constant: write `mut [1]` for a []mut u32
+```
+
 Outside a data value, `mut` before a literal is an error wherever it stands, in a `test` too: a function writes to a cell declared with `data`, or to memory it allocates.
 
 ```ents
