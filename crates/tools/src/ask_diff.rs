@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 
 use encantis_core::diag::Severity;
+use encantis_core::load::is_source;
 use encantis_core::sema::hir::Builtin;
 use encantis_core::sema::names::{is_literal, is_read, Kind, Thing};
 use encantis_core::span::Span;
@@ -390,14 +391,16 @@ impl Asked<'_> {
             let (fill, opened) = (before.rfind("; "), before.rfind(['[', '\n']));
             fill > opened && !before[fill.unwrap_or(0)..].contains(']')
         };
+        // (`[row.len]u8` and `u32#(row.len)`)
+        let length = |at: usize| {
+            let apart = |c: char| !is_ident_char(c as u8) && c != '.';
+            let end = at + text[at..].find(apart).unwrap_or(0);
+            let of_type = text[..text[..at].rfind(apart).map_or(0, |before| before + 1)].ends_with("#(");
+            text[..end].ends_with(".len") && (text[end..].starts_with(']') || of_type && text[end..].starts_with(')'))
+        };
         if all(&|at| of(&globals, at)) {
             Some("the name of an exported global is none there, where it is declared (#993, 3)")
-        } else if all(&|at| {
-            text[at..]
-                .split(']')
-                .next()
-                .is_some_and(|rest| rest.ends_with("len") && !rest.contains(|c: char| !is_ident_char(c as u8) && c != '.'))
-        }) {
+        } else if all(&length) {
             Some("the length of an array that a type names is not shown there")
         } else if all(&counted) {
             Some("a name in how often a fill repeats is none there (#993, 4)")
@@ -443,9 +446,19 @@ impl Asked<'_> {
             (errors > 0 && !said.contains(&format!("'{new}'"))).then_some(AN_ERROR)
         } else if theirs.is_null() || theirs.is_string() {
             self.left_out(vec![at])
+        } else if refused(ours, "the program would not check: ") && self.imports_a_file() {
+            Some("a program with a file that is not found is not checked there after a rename")
         } else {
             self.known_places(at, ours, theirs)
         }
+    }
+
+    fn imports_a_file(&self) -> bool {
+        let mut found = false;
+        self.reading.ast.every(&mut |part| {
+            found |= matches!(part, Part::Decl(Decl { kind: DeclKind::Import(import), .. }) if is_source(&import.module.bytes));
+        });
+        found
     }
 
     /// The same of who calls whom, where a generic is given a function: that
