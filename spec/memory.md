@@ -11053,6 +11053,19 @@ func f(v: *f32) {
 cannot assign *f32 to *f64
 ```
 
+An element that holds an array of no elements holds nothing there to agree on, whatever the numbers beside it are of.
+
+```ents
+type Row = (a: u32, empty: [0]u32, n: u64)
+data table: *[2]Row = [(7:u8, [], 1:u8), (n: 2, a: 200, empty: [])]
+func at(rows: []Row, i: u32) -> u64 => if let row = rows[i] { (row.a to u64) * 10 + row.n } else { 0 }
+func given(b: u8, w: u32, i: u32) -> u64 => at(&[(b, [], 1), (w, [], b), (empty: [], a: 1, n: 3)], i)
+test "each number in its place" {
+  assert at(table, 0) == 71 && at(table, 1) == 2002
+  assert given(5, 700, 0) == 51 && given(5, 700, 1) == 7005 && given(5, 700, 2) == 13 && given(5, 700, 3) == 0
+}
+```
+
 ## A literal is laid out as the type it meets last
 
 A literal behind an address that is written with no type is laid out for what it is read as. It may agree with other literals first, where a narrower number among them decides what they are, and meet the type of its place after: as the receiver of a method, as an element that is picked, in a set of sets. It is laid out as that type, however deep it stands, also where the type it would have by itself is the one that is wanted.

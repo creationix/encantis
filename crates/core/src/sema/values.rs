@@ -3008,8 +3008,9 @@ impl<'a> Checker<'a> {
         let own = self.notes.body.own_types.get(&span).copied();
         let Ty::Is(ty) = value.ty else { return value.clone() };
         match (&value.kind, own) {
-            // (the bytes of a string have the type of their place)
-            (ExprKind::Tuple { parts, .. }, _) if parts.first().is_some_and(|part| part.span == span) => value.clone(),
+            // (the bytes of a string have the type of their place, and so
+            // has an array of no elements)
+            (ExprKind::Tuple { parts, .. }, _) if parts.first().is_none_or(|part| part.span == span) => value.clone(),
             (ExprKind::Tuple { parts, order, literal: Some(names), constants }, _) if self.is_compound(ty) => {
                 let parts: Vec<Expr> = parts.iter().map(|part| self.as_written(part)).collect();
                 let types: Vec<TyId> = parts.iter().map(|part| self.id_of(&part.ty)).collect();

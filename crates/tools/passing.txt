@@ -2273,6 +2273,7 @@ spec/host.md 1da9acd7b7734711
 spec/host.md 2ead478e6cad8457
 spec/host.md 316a9424d0b85889
 spec/host.md 38708ca6e7acf95f
+spec/host.md 3b196e8aaf224170
 spec/host.md 53d8de0c76119191
 spec/host.md 5cf7a668e2996b96
 spec/host.md 65fad89c768f4948
@@ -2288,6 +2289,7 @@ spec/host.md cfdda6998ad5a3bd
 spec/host.md e01c0a1576d1a2ec
 spec/host.md eea80c3b4149ff26
 spec/host.md f1d48c053d0700bf
+spec/host.md f2cb6939b293326b
 spec/imports.md 02d6c9aa9c545006
 spec/imports.md 086ccd7be893122a
 spec/imports.md 0c4bc1592645ac11
@@ -2437,6 +2439,7 @@ spec/memory.md 19d2f05e47733eff
 spec/memory.md 19d91c486411ca64
 spec/memory.md 1a376a09c4dc3c3a
 spec/memory.md 1a41e217bc68b1a1
+spec/memory.md 1a51044563f182a3
 spec/memory.md 1a6e0c8455d72a07
 spec/memory.md 1a9007145b9d6dcc
 spec/memory.md 1b2aabed3bcf9822
@@ -2790,6 +2793,7 @@ spec/memory.md 59c3686537d0d08f
 spec/memory.md 5a4e16503d8cb810
 spec/memory.md 5a503333daa4ce66
 spec/memory.md 5aaa2a6bdf2d088d
+spec/memory.md 5b0e33ace10920c3
 spec/memory.md 5b64a23752b5a31a
 spec/memory.md 5ca10a942061daab
 spec/memory.md 5cfa556d038b50ab
@@ -3195,6 +3199,7 @@ spec/memory.md abf13b532c5d5db8
 spec/memory.md ac3ac1ab635eeedb
 spec/memory.md ac5bc8250cfa2faf
 spec/memory.md ac71ee81b53ae4f3
+spec/memory.md ac959f11059b3a78
 spec/memory.md ace55f0a736f200c
 spec/memory.md acf4774f90a88bee
 spec/memory.md ad115db526663bb4
@@ -3974,6 +3979,7 @@ spec/ranges.md 39732c53c6416fd2
 spec/ranges.md 397a224fb3452383
 spec/ranges.md 3a352299c4621562
 spec/ranges.md 3a5600a1639d8fde
+spec/ranges.md 3a98b7c556bca9f9
 spec/ranges.md 3af151ae570ecb8e
 spec/ranges.md 3c86965ce3ba9bd7
 spec/ranges.md 3d433af7db7ad04e
@@ -4091,6 +4097,7 @@ spec/ranges.md 9b895e6a2513b6c0
 spec/ranges.md 9b91b82bb7f07c09
 spec/ranges.md 9c101ad367f144dc
 spec/ranges.md 9c3200ba2215d6ca
+spec/ranges.md 9cdc9cf5c7f420e4
 spec/ranges.md 9cf98d41cb5ae4b5
 spec/ranges.md 9d03ec6b40f14053
 spec/ranges.md 9d58e0b43c9eb824
