@@ -3625,14 +3625,31 @@ func held(x: Two) -> u8 => x.a
 func row(x: Two) -> [1]Two => [x]
 ```
 
-An address of one that the host gives is checked to be one, and no more.
+An address of one that the host gives is checked to be one, and no more. Of a slice that is that one of some elements is not at address 0, as of any slice (7.2), which needs no size. The released compiler checks the address of a slice of them not at all.
 
 ```ents
 type Two = (a: u8, f: (u8) -> u8)
 export memory
 export func one(t: *Two) -> bool => t as u32 > 8
-export func some(t: []Two) -> u32 => t.len
 export func maybe(t: ?*Two) -> bool => t == none
+export func few(t: ?[]Two) -> bool => t == none
+```
+
+```ents known-bug=#1005
+type Two = (a: u8, f: (u8) -> u8)
+export memory 1
+export func some(t: []Two) -> u32 => t.len
+```
+
+```wat same-wasm
+(module
+  (memory 1)
+  (func $some (param i32 i32) (result i32) (local.get 1))
+  (func $some%entry (param i32 i32) (result i32)
+    (if (i32.and (i32.eqz (local.get 0)) (i32.ne (local.get 1) (i32.const 0))) (then (unreachable)))
+    (call $some (local.get 0) (local.get 1)))
+  (export "memory" (memory 0))
+  (export "some" (func $some%entry)))
 ```
 
 No operator takes a value of a function type: it is no number, and nothing compares two of them. The released compiler takes them as numbers (#948). A cast says what number one is.
