@@ -213,6 +213,32 @@ export func f() -> u8 => first() + there[0]
 cannot place there at 257: it overlaps low, at 256 to 259, in placed.ents
 ```
 
+An inline function that a file has, and that nothing in the program calls, leaves none of its literals there:
+
+```ents
+// names.ents
+export inline func filled() -> []u8 => &[7; 70000]
+export inline func named(k: u32) -> []u8 => if k == 0 { "none" } else { "some" }
+export func one() -> u32 => 1
+data own = [5:u8]
+export func last() -> u32 => own as u32
+```
+
+```ents
+import "./names" ("one" "last")
+memory 1
+export func f() -> u32 => one()
+test "the data of the file is the first" { assert last() == 8 }
+```
+
+```ents
+import "./names" ("last" "named")
+test "what only a test calls is a test's" {
+  assert last() == 8
+  assert (named(0).ptr as u32) == 9
+}
+```
+
 ## The memory
 
 A program has one memory, whichever file declares it, and it is as that file says: its pages, and whether it is exported.

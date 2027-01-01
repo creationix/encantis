@@ -2009,10 +2009,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The functions that these come to, through the inline functions they
-    /// take in and the instances they ask for: which instances are among
-    /// them.
-    fn asked_from(&self, from: Vec<u32>, asked: &mut [bool]) {
+    /// The functions that these come to, themselves among them, through the
+    /// inline functions they take in and the instances they ask for.
+    fn asked_from(&self, from: Vec<u32>) -> HashSet<u32> {
         let mut met: HashSet<u32> = from.iter().copied().collect();
         let mut todo = from;
         while let Some(id) = todo.pop() {
@@ -2031,29 +2030,26 @@ impl<'a> Checker<'a> {
                 }
                 todo.push(id);
                 if let Some(i) = self.funcs[id as usize].instance {
-                    asked[i] = true;
                     todo.extend(self.instances.all[i].funcs.iter().skip(1).map(|nested| nested.id.0));
                 }
             }
         }
+        met
     }
 
     /// The instances take their places among the functions and the data of
     /// the program: those of a generic stand where it does, in the order of
     /// their names, so that a program is the bytes of the one with its
     /// instances written out by hand. One that nothing in the build asks for
-    /// (an inline function that is never called does) is left out, and what
-    /// one that tests alone ask for lays out is the tests'.
+    /// is left out, and so is an inline function that nothing takes in, which
+    /// is no function of the module, with all that it alone asks for
+    /// (reference 3.5). What one that tests alone ask for or take in lays out
+    /// is the tests'.
     ///
     /// `written`: the functions of each file of the program. Gives of each
     /// instance after how many turns of data its own come, and which of the
     /// instances it is there.
     pub(super) fn place_instances(&mut self, written: &mut [Vec<Func>]) -> Vec<(u32, u32)> {
-        if self.instances.all.is_empty() {
-            return Vec::new();
-        }
-        let count = self.instances.all.len();
-        let mut asked = vec![false; count];
         // (a file that only tests import is of the tests)
         let (mut program, mut tests) = (Vec::new(), Vec::new());
         for (funcs, module) in written.iter().zip(&self.modules) {
@@ -2061,13 +2057,16 @@ impl<'a> Checker<'a> {
                 if func.of_test || module.late { &mut tests } else { &mut program }.push(func.id.0);
             }
         }
-        self.asked_from(program, &mut asked);
-        let mut tested = vec![false; count];
-        self.asked_from(tests, &mut tested);
+        let (program, tests) = (self.asked_from(program), self.asked_from(tests));
+        let count = self.instances.all.len();
+        let asked: Vec<bool> = self.instances.all.iter().map(|instance| program.contains(&instance.id.0)).collect();
         for i in (0..count).filter(|&i| !asked[i]) {
             for datum in &mut self.program.data[self.instances.all[i].data.clone()] {
                 datum.late = true;
             }
+        }
+        for func in written.iter().flatten().filter(|func| func.inline && !program.contains(&func.id.0)) {
+            self.laid_late(func);
         }
         let mut rank = vec![(0, 0); count];
         let mut files: Vec<_> = written.iter_mut().map(|funcs| (std::mem::take(funcs).into_iter(), 0)).collect();
@@ -2083,15 +2082,33 @@ impl<'a> Checker<'a> {
                 rank[i] = (generic.turn, next);
                 next += 1;
                 let funcs = std::mem::take(&mut self.instances.all[i].funcs);
-                if asked[i] || tested[i] {
+                if asked[i] || tests.contains(&self.instances.all[i].id.0) {
                     written[file].extend(funcs);
                 }
             }
         }
         for (funcs, (rest, _)) in written.iter_mut().zip(files) {
             funcs.extend(rest);
+            funcs.retain(|func| !func.inline || program.contains(&func.id.0) || tests.contains(&func.id.0));
         }
         rank
+    }
+
+    /// What the literals of a function's body lay out is the tests'.
+    fn laid_late(&mut self, func: &Func) {
+        let mut todo = Vec::new();
+        hir::each_expr(&func.body, &mut |e| {
+            if let ExprKind::Data(id) | ExprKind::Cell { data: id, .. } = &e.kind {
+                todo.push(*id);
+            }
+        });
+        while let Some(id) = todo.pop() {
+            let datum = &mut self.program.data[id.0 as usize];
+            if datum.name.is_none() && !std::mem::replace(&mut datum.late, true) {
+                datum.bytes.named(&mut todo);
+                datum.bytes.copied(&mut todo);
+            }
+        }
     }
 
     /// The turns of the data of the program: those of a module together, the

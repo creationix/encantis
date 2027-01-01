@@ -58,7 +58,7 @@ A `test` is checked the same way: a test is a function, a group of tests is a co
 
 ### Inline functions
 
-A call of an inline function is its body where the call is (`FuncLower::put_in`): the arguments go into locals of the caller, one for each parameter, in order, and the body's variables are locals of the caller too. The body is in a block only where a `return` before its end has to leave it. An inline function is a function of the module only where it is exported.
+A call of an inline function is its body where the call is (`FuncLower::put_in`): the arguments go into locals of the caller, one for each parameter, in order, and the body's variables are locals of the caller too. The body is in a block only where a `return` before its end has to leave it. An inline function is a function of the module only where the entry exports it: one of a file that is imported is none, exported or not. One that no function of the module takes in is no part of the program, nor is what its literals lay out (`place_instances`), and what only a test takes in is laid out with what tests have.
 
 ### The order of a function's locals
 

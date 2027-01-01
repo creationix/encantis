@@ -2318,6 +2318,47 @@ inline func cmp(a: i8, b: i8) -> bool => a < b
 func f(a: u8, b: u32) -> u32 => get(a) + get(b as u8) + (if cmp(-1, 3) { 1 } else { 0 })
 ```
 
+One that nothing calls leaves nothing in the module, no literal of its body either. Nor does one that only such a function calls, or only a generic that nothing asks for.
+
+```ents
+inline func name(k: u32) -> []u8 => if k == 0 { "nobody" } else { other() }
+inline func other() -> []u8 => "another"
+inline func of(k: u32) -> *[2]u32 => &[k, 2]
+func wrapped(comptime T: type, x: T) -> []u8 => name(1)
+inline func here() -> []u8 => "here"
+func used() -> []u8 => "used"
+export func f() -> []u8 => here()
+```
+
+```ents same-wasm
+inline func here() -> []u8 => "here"
+func used() -> []u8 => "used"
+export func f() -> []u8 => here()
+```
+
+So a program whose only data is such a literal has none, and no memory for it.
+
+```ents
+inline func name() -> []u8 => "nobody"
+export func f() -> u32 => 1
+```
+
+```ents same-wasm
+export func f() -> u32 => 1
+```
+
+What only a test takes in lies after the program's data.
+
+```ents
+inline func name() -> []u8 => "nobody"
+data own = [1:u8, 2]
+func used() -> []u8 => "used"
+test "the program's data is the first" {
+  assert (own as u32) == 8 && name().len == 6
+  assert (used().ptr as u32) == 10 && (name().ptr as u32) == 14
+}
+```
+
 ## The order of a function's locals
 
 A function's locals are in the order a walk of its body finds them: a `let`'s variable, then what its value keeps; a loop's count, then its variable. The locals of a body put in at a call go where a `let` written at the call would be declared: before the first variable declared after it.
