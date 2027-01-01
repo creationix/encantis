@@ -464,6 +464,19 @@ impl Sums {
         self.of.get(&value).cloned().unwrap_or_else(|| Sum::value(value))
     }
 
+    /// A register starts with a value that is a sum of others.
+    pub fn stands_for(&mut self, register: Value, sum: Sum) {
+        if sum.as_value() != Some(register) {
+            self.of.insert(register, sum);
+        }
+    }
+
+    /// The value that one is, by which what is known of it is found: one
+    /// that a register starts with is a sum of others (`stands_for`).
+    pub fn known_by(&self, value: Value) -> Value {
+        self.of.get(&value).and_then(|sum| self.id(sum)).unwrap_or(value)
+    }
+
     /// A `let` or an assignment gave a register this value.
     pub fn gave(&mut self, register: u32, value: Value) {
         self.gave.insert((register, value));

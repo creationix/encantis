@@ -289,10 +289,13 @@ pub struct Capturing {
     /// taken, each with the value it held at the declaration: what each
     /// call is held to
     kept: Kept,
-    /// What a register of this function starts as, as a sum of the values
-    /// of the function around it: a register of a captured variable that
-    /// nothing writes between the declaration and a call
-    starts: HashMap<Value, Sum>,
+    /// Which value of the function around it each value here is that a
+    /// captured variable starts with, where nothing writes that variable
+    /// between the declaration and a call
+    starts: HashMap<Value, Value>,
+    /// The same from the value there: it has one here, so what two
+    /// variables held of it there they hold of it here
+    here: HashMap<Value, Value>,
 }
 
 /// The registers of variables that hold a value, each with that value.
@@ -1389,7 +1392,7 @@ impl<'a> Checker<'a> {
     /// What a nested function declared here may find written when it is
     /// called: what its own body writes, and the rest of its block.
     pub(super) fn capturing(&mut self, body: &'a Body) -> Capturing {
-        Capturing { own: self.body_writes(body), later: self.later(), kept: Kept::new(), starts: HashMap::new() }
+        Capturing { own: self.body_writes(body), later: self.later(), kept: Kept::new(), starts: HashMap::new(), here: HashMap::new() }
     }
 
     /// A nested function takes a variable of the function around it: each
@@ -1415,10 +1418,10 @@ impl<'a> Checker<'a> {
                 (Answer::Yes, _) | (_, Answer::Yes) => {}
                 (Answer::No, Answer::No) => {
                     kept.push(((theirs, index), held));
-                    starts.push((index, Some(sum), outer.sums.given(held).cloned(), open));
+                    starts.push((index, Some((sum, outer.sums.given(held).cloned(), open))));
                 }
                 // (it is what it was, or another)
-                _ => starts.push((index, None, None, true)),
+                _ => starts.push((index, None)),
             }
         }
         // (what is taken is held to at each call: `calls_nested`)
@@ -1427,18 +1430,48 @@ impl<'a> Checker<'a> {
         }
         // (the value it has where the nested function starts is one that
         // the variable had at a call, on every path)
-        for (index, sum, number, open) in starts {
+        for (index, start) in starts {
             let Some(register) = self.register(local, index) else { continue };
-            if open {
+            let Some((there, number, open)) = start else {
                 self.sums.is_open(register);
+                continue;
+            };
+            let held = self.starts_with(register, &there);
+            if open {
+                self.sums.is_open(held);
             }
             if let Some(n) = number {
-                self.holds_number(register, n);
-            }
-            if let (Some(capturing), Some(sum)) = (&mut self.capturing, sum) {
-                capturing.starts.insert(register, sum);
+                self.holds_number(held, n);
             }
         }
+    }
+
+    /// A register starts with what the sum `there` was: gives the value it
+    /// holds, which is the same sum of the values here.
+    fn starts_with(&mut self, register: Value, there: &Sum) -> Value {
+        let (values, constant) = there.parts();
+        let mut here = Sum::number(constant);
+        for &(value, times) in values {
+            let own = if self.sums.is_amount(value) { Some(value) } else { self.here(value, (values, constant), register) };
+            let Some(sum) = own.and_then(|own| here.add(&Sum::value(own), times)) else { return register };
+            here = sum;
+        }
+        let held = self.sum_id(&here);
+        self.sums.stands_for(register, here);
+        held
+    }
+
+    /// The value here of one of the function around: that of a register
+    /// that holds nothing else, or one of its own.
+    fn here(&mut self, value: Value, (values, constant): (&[(Value, u32)], u32), register: Value) -> Option<Value> {
+        if let Some(&own) = self.capturing.as_ref()?.here.get(&value) {
+            return Some(own);
+        }
+        let own = if values == [(value, 1)] && constant == 0 { register } else { self.make() };
+        let capturing = self.capturing.as_mut()?;
+        capturing.here.insert(value, own);
+        capturing.starts.insert(own, value);
+        Some(own)
     }
 
     /// The most that a sum is known to be since the nested function
@@ -1452,6 +1485,19 @@ impl<'a> Checker<'a> {
         let there = self.at_start(&self.sums.sum_of(id))?;
         let outer = self.outer.last()?;
         known(&outer.state.as_ref()?.facts, outer.sums.id(&there)?)
+    }
+
+    /// The least that a sum was known to be there.
+    pub(super) fn least_at_start(&self, id: Value) -> Option<Count> {
+        self.known_at_start(id, |facts, sum| Some(facts.least(sum)))
+    }
+
+    /// Whether a comparison there said that `a` is at most `b`, and whether
+    /// that it is less.
+    pub(super) fn order_at_start(&self, a: &Sum, b: &Sum) -> Option<bool> {
+        let (low, high, outer) = (self.at_start(a)?, self.at_start(b)?, self.outer.last()?);
+        let pair = outer.sums.pair(outer.sums.id(&low)?, outer.sums.id(&high)?)?;
+        outer.state.as_ref()?.facts.order(pair)
     }
 
     /// The most of each sum there that one may be for some number
@@ -1473,7 +1519,7 @@ impl<'a> Checker<'a> {
         let mut there = Sum::number(constant);
         for &(value, times) in values {
             there = match capturing.starts.get(&value) {
-                Some(start) => there.add(start, times)?,
+                Some(&start) => there.add(&Sum::value(start), times)?,
                 None if self.sums.is_amount(value) => there.add(&Sum::value(value), times)?,
                 None => return None,
             };

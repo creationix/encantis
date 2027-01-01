@@ -241,7 +241,7 @@ impl<'a> Checker<'a> {
         let (local, first, when) = self.read_when(read)?;
         let held = self.moments.held(when);
         let count = self.types().count(read.ty()) as u32;
-        Some((first..first + count).map(move |index| Some(held?.value(self.registers.of(local, index)?))))
+        Some((first..first + count).map(move |index| Some(self.sums.known_by(held?.value(self.registers.of(local, index)?)))))
     }
 
     /// A value has just been read, from a register or from memory. Every
@@ -332,7 +332,8 @@ impl<'a> Checker<'a> {
     }
 
     fn least_said(&self, id: Option<Value>) -> Count {
-        id.and_then(|id| self.state.as_ref().map(|state| state.facts.least(id))).unwrap_or(Count::from(0u32))
+        let least = id.and_then(|id| self.state.as_ref().map(|state| state.facts.least(id))).unwrap_or(Count::from(0u32));
+        id.and_then(|id| self.least_at_start(id)).into_iter().fold(least, |a, b| a.max(b))
     }
 
     /// The most a side can be: the number it is, or what was said of its
@@ -366,7 +367,8 @@ impl<'a> Checker<'a> {
                 return !strict;
             }
             let said = self.sums.pair(a, b).and_then(|pair| self.state.as_ref().and_then(|state| state.facts.order(pair)));
-            if said.is_some_and(|less| less || !strict) {
+            let there = || self.order_at_start(&self.sums.sum_of(a), &self.sums.sum_of(b));
+            if said.into_iter().chain(there()).any(|less| less || !strict) {
                 return true;
             }
         }

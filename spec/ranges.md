@@ -1787,6 +1787,58 @@ func d(s: []u8, t: []u8, i: u32) -> u8 {
 runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'i' and 's.len' were compared, but 's.len' is assigned on line 4: compare them again before this index
 ```
 
+What is known of the variables where a nested function is declared is known in its body (8.6): how two of them compare, the least and the most that a sum of them is, and that two of them hold one value, which a comparison in the body may then be about.
+
+```ents
+data four = [1:u8, 2, 3, 4]
+func below(s: []u8, i: u32) -> u8 { if i < s.len { func get() -> u8 => s[i]  return get() }  return 0 }
+func next(s: []u8, i: u32) -> u8 { if i + 1 < s.len { func get() -> u8 => s[i + 1]  return get() }  return 0 }
+func rest(s: []u8, i: u32) -> u32 { if i <= s.len { func get() -> []u8 => s[i..]  return get().len }  return 9 }
+func least(s: []u8, n: u32) -> u8 {
+  if s.len < 4 || n > 1 { return 0 }
+  func get() -> u8 => s[n + 2]
+  return get()
+}
+func back(n: u32) -> u8 {
+  if n < 2 { return 0 }
+  func get() -> u8 { return 0 when n > 5  return four[n - 2] }
+  return get()
+}
+func same(x: u32) -> u8 {
+  let k = x
+  func get() -> u8 { return 0 when k > 3  return four[x] }
+  return get()
+}
+func length(s: []u8, at: u32) -> u8 {
+  let n = s.len
+  func get(i: u32) -> u8 { if i < n { return s[i] }  return 0 }
+  return get(at)
+}
+test "each is in range" {
+  let s = four:[]u8
+  assert below(s, 3) == 4 && below(s, 4) == 0 && next(s, 2) == 4 && next(s, 3) == 0
+  assert rest(s, 1) == 3 && rest(s, 4) == 0 && least(s, 1) == 4 && back(5) == 4 && back(6) == 0
+  assert same(3) == 4 && same(4) == 0 && length(s, 3) == 4 && length(s, 4) == 0
+}
+```
+
+Not where a variable is assigned after the declaration, in the function around it or in the body.
+
+```ents
+data four = [1:u8, 2, 3, 4]
+func after(s: []u8, i: u32) -> u8 { if i < s.len { func get() -> u8 => s[i]  i = 9  return get() }  return 0 }
+func inside(s: []u8, i: u32) -> u8 { if i < s.len { func get() -> u8 { i += 1  return s[i] }  return get() }  return 0 }
+func other(s: []u8, t: []u8, i: u32) -> u8 { if i < s.len { func get() -> u8 => s[i]  s = t  return get() }  return 0 }
+func same(x: u32) -> u8 { let k = x  func get() -> u8 { return 0 when k > 3  return four[x] }  k = 1  return get() }
+```
+
+```errors
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
 ## Deferred calls
 
 A deferred call runs where its block is left. What it assigns is not known from the `defer` on.
