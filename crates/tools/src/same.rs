@@ -17,7 +17,9 @@ use encantis_core::diag::{Diagnostic, Severity};
 use encantis_core::load::Sources;
 use encantis_core::lower::{lower, Build, ASSERT_FAIL};
 use encantis_core::sema::hir::{DataId, Datum, Lay, Program};
+use encantis_core::sema::worked::Worked;
 use encantis_core::sema::{check, Options};
+use encantis_core::span::Span;
 use encantis_core::wasm::{wat, Data, Imported, Instr, Module};
 
 /// A module, and what each number in it is.
@@ -148,7 +150,9 @@ fn move_on(program: &mut Program, size: usize, apart: bool) {
         datum.bytes = Lay::Seq(vec![std::mem::replace(&mut datum.bytes, Lay::Zeros(0)), behind]);
     }
     let (bytes, name) = (Lay::Bytes(vec![1; size]), Some("moved".to_string()));
-    program.data.push(Datum { bytes, align: 8, own: true, first: true, late: false, at: None, name, order: 0, ..like });
+    // (no literal of the program is its text)
+    let span = Span::new(0, 0);
+    program.data.push(Datum { bytes, align: 8, own: true, first: true, late: false, at: None, name, order: 0, span, ..like });
     if let Some(memory) = &mut program.memory {
         memory.pages = 65536;
     }
@@ -240,13 +244,28 @@ impl Blocks<'_> {
             while let Some(byte) = bytes.next_if(|(i, _)| *i < at) {
                 byte.hash(&mut is);
             }
-            let mut number = 0;
+            let mut there = vec![0; named.size() as usize];
             while let Some((i, byte)) = bytes.next_if(|(i, _)| *i < at + named.size()) {
-                number |= (byte as u64) << (8 * (i - at).min(7));
+                there[(i - at) as usize] = byte;
             }
             match named {
-                Named::Worked(_) => (at, "worked out").hash(&mut is),
+                // (how it is worked out, and what lies at each address in it)
+                Named::Worked(of, size) => {
+                    if of.number(&|data| self.addresses[data.0 as usize]).bytes(size as usize) != there {
+                        return Err(format!("the data at {from} has {there:?} at {at}, which is not what is worked out"));
+                    }
+                    let how = format!("{of:?}");
+                    let mut parts = how.split("DataId(");
+                    (at, parts.next()).hash(&mut is);
+                    let mut ids = Vec::new();
+                    of.named(&mut ids);
+                    for (part, id) in parts.zip(ids) {
+                        (part.split_once(')').map(|(_, rest)| rest), self.what_is(id, self.addresses[id.0 as usize] as u64, source)?)
+                            .hash(&mut is);
+                    }
+                }
                 Named::Address(of, more) | Named::Copy(of, more) => {
+                    let number = there.iter().rev().fold(0, |number, byte| number << 8 | *byte as u64);
                     let there = number.wrapping_sub(more as u64);
                     if matches!(named, Named::Address(..)) && there != self.addresses[of.0 as usize] as u64 {
                         return Err(format!("the data at {from} has {number} at {at}, which is not where the literal lies"));
@@ -271,25 +290,25 @@ impl Blocks<'_> {
     }
 }
 
-/// An address that a literal holds.
+/// An address that a literal holds, or a number that is worked out from some.
 #[derive(Clone, Copy)]
-enum Named {
+enum Named<'a> {
     Address(DataId, u32),
     Copy(DataId, u32),
-    Worked(u64),
+    Worked(&'a Worked, u64),
 }
 
-impl Named {
+impl Named<'_> {
     fn size(self) -> u64 {
         match self {
-            Named::Worked(size) => size,
+            Named::Worked(_, size) => size,
             _ => 4,
         }
     }
 }
 
 /// The addresses that bytes hold, each with its place among them.
-fn addresses_in(bytes: &Lay, at: u64, out: &mut Vec<(u64, Named)>) {
+fn addresses_in<'a>(bytes: &'a Lay, at: u64, out: &mut Vec<(u64, Named<'a>)>) {
     match bytes {
         Lay::Bytes(_) | Lay::Zeros(_) => {}
         Lay::Seq(parts) => {
@@ -308,7 +327,7 @@ fn addresses_in(bytes: &Lay, at: u64, out: &mut Vec<(u64, Named)>) {
         }
         Lay::Address(id, more) => out.push((at, Named::Address(*id, *more))),
         Lay::Copy(id, more) => out.push((at, Named::Copy(*id, *more))),
-        Lay::Worked(_, size) => out.push((at, Named::Worked(*size))),
+        Lay::Worked(of, size) => out.push((at, Named::Worked(of, *size))),
     }
 }
 
@@ -318,15 +337,32 @@ fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
     text.split(move |c: char| !is_in(c)).filter(|word| !word.is_empty()).map(|word| (word.as_ptr() as usize - text.as_ptr() as usize, word))
 }
 
+/// A text with each part of it that is in no quotes as `change` gives it.
+fn unquoted(text: &str, change: impl Fn(&str) -> String) -> String {
+    let (mut out, mut from, mut quoted, mut escaped) = (String::new(), 0, false, false);
+    for (at, c) in text.char_indices() {
+        if c == '"' && !escaped {
+            let part = &text[from..at];
+            out += &if quoted { part.to_string() } else { change(part) };
+            (from, quoted) = (at, !quoted);
+        }
+        escaped = quoted && c == '\\' && !escaped;
+    }
+    out + &change(&text[from..])
+}
+
 /// The forms of a module, by the names that they have in a program of one
 /// file, with no data. `moved`: the module with its data moved on. (It may
 /// need more memory: how much the program has is in its own module.)
 fn forms(module: &Module, moved: &Module) -> Result<Vec<Form>, String> {
     let text = |module: &Module| -> Vec<String> {
-        let mut text = wat::print(module).replace("~main.ents:", "~:").replace("@main", "");
-        for file in ["lib", "mid"] {
-            text = text.replace(&format!("{file}$"), "").replace(&format!("@{file}"), "").replace(&format!("~{file}.ents:"), "~:");
-        }
+        let text = unquoted(&wat::print(module), |names| {
+            let mut names = names.replace("~main.ents:", "~:").replace("@main", "");
+            for file in ["lib", "mid"] {
+                names = names.replace(&format!("{file}$"), "").replace(&format!("@{file}"), "").replace(&format!("~{file}.ents:"), "~:");
+            }
+            names
+        });
         let mut forms: Vec<String> = Vec::new();
         for line in text.lines().skip(1).filter(|line| *line != ")" && !line.starts_with("  (data ")) {
             match forms.last_mut() {
@@ -522,6 +558,39 @@ mod tests {
         let of = |n: u32| format!("data d: *[65536]*u8 = [&{n}; 65536]\nexport func f() -> u8 => d[1].*");
         assert!(held(&of(1), &of(1)).is_ok());
         assert!(held(&of(1), &of(2)).is_err());
+    }
+
+    /// A name from outside is the program's own, whatever it looks like.
+    #[test]
+    fn a_quoted_name_is_held_as_it_is() {
+        let of = |name: &str| format!("import {name} (\"n\" global n: u32)\nexport {name} func f() -> u32 => n");
+        assert!(held(&of("\"x\""), &of("\"x\"")).is_ok());
+        for other in ["\"x@main\"", "\"lib$x\"", "\"x\\\"@lib\""] {
+            assert!(held(&of(other), &of(other)).is_ok());
+            assert!(held(&of("\"x\""), &of(other)).is_err(), "{other}");
+        }
+    }
+
+    /// What lies before the data far on is none of it, whichever literal the
+    /// program begins with.
+    #[test]
+    fn far_on_the_data_may_begin_with_another() {
+        let far = |text: &str| known(&Sources::of("main.ents", text).unwrap(), false, FAR).unwrap();
+        let of = |data: &str| format!("{data}export func f() -> u32 => a[0] + b[0]");
+        let other = "data b = [3:u32, 4]\ndata a = [1:u32, 2]\n";
+        assert!(far(&of(TWO)).same_as(&far(&of(other))).is_ok());
+    }
+
+    #[test]
+    fn a_number_worked_out_in_data_is_held() {
+        let of = |order: &str, n: u32, name: &str| {
+            format!("{order}data held = [(({name} as u32) * {n}) as u32]\nexport func f() -> u32 => held[0] + a[0] + b[0]")
+        };
+        let other = "data b = [3:u32, 4]\ndata a = [1:u32, 2]\n";
+        assert!(held(&of(TWO, 2, "a"), &of(TWO, 2, "a")).is_ok_and(|same| same.worked == 0));
+        assert!(held(&of(TWO, 2, "a"), &of(other, 2, "a")).is_ok());
+        assert!(held(&of(TWO, 2, "a"), &of(TWO, 3, "a")).is_err());
+        assert!(held(&of(TWO, 2, "a"), &of(TWO, 2, "b")).is_err());
     }
 
     /// Moved on, its data needs a page more than the program has.
