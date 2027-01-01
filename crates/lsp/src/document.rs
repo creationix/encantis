@@ -9,6 +9,7 @@ use encantis_core::diag::{Diagnostic, Fix, Severity};
 use encantis_core::order::sort_by_key;
 use encantis_core::sema::hir::Builtin;
 use encantis_core::sema::names::{Declared, Kind, Named, Names, Thing};
+use encantis_core::sema::types::{TyId, Types};
 use encantis_core::span::Span;
 use encantis_core::syntax::ast::*;
 use encantis_core::syntax::lexer::Token;
@@ -21,6 +22,11 @@ use serde_json::{json, Value};
 use crate::hover;
 use crate::scope;
 use crate::text::{Encoding, Text};
+
+/// A type as it may be written: a message says `func(u32) -> u32`.
+pub fn type_written(types: &Types, ty: TyId) -> String {
+    types.show(ty).replace("func(", "(")
+}
 
 pub struct Document {
     pub uri: String,
@@ -95,6 +101,10 @@ impl Document {
     /// What the compiler makes of what reads.
     pub fn compiled(&self) -> &Compiled {
         self.compiled.get_or_init(|| compile_tree(&self.reading().ast, self.source(), Options { tests: true, ..Options::default() }))
+    }
+
+    pub fn type_written(&self, ty: TyId) -> String {
+        type_written(&self.compiled().program.types, ty)
     }
 
     /// What each name of what reads stands for, by its place. Beside an error

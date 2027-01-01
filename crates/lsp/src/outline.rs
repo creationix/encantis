@@ -6,7 +6,6 @@ use std::collections::HashSet;
 
 use encantis_core::order::sort_by_key;
 use encantis_core::sema::names::Kind as Declares;
-use encantis_core::sema::types::TyId;
 use encantis_core::span::Span;
 use encantis_core::syntax::ast::*;
 use encantis_core::syntax::format::format;
@@ -90,7 +89,7 @@ pub fn symbols(document: &Document) -> Value {
 /// What the checker knows of a name that is declared with no type.
 fn known(document: &Document, at: u32) -> String {
     let names = document.names();
-    let ty = names.type_at(at).filter(|&ty| ty != TyId::ERROR).map(|ty| document.compiled().program.types.show(ty));
+    let ty = names.type_at(at).map(|ty| document.type_written(ty));
     let value = || names.values.iter().find(|(def, _)| *def == at).map(|(_, value)| value.clone());
     ty.or_else(value).unwrap_or_default()
 }

@@ -656,6 +656,11 @@ fn what_a_name_is_shown_as() {
     assert_eq!(at("z = "), "let z: f64");
     assert_eq!(at("ord"), "");
 
+    // (what is refused has no type)
+    assert_eq!(hover("func f() { let $n = nope(1) }\n"), "let n");
+    // (and its own, whatever its place makes of it)
+    assert_eq!(hover("func f(n: i32) -> i64 {\n  let wide: *[3]i64 = &[$n; 3]\n  return wide[0]\n}\n"), "input n: i32");
+
     let text = "enum Shape { Empty, Circle(r: f32) }\ndata digits = \"0123\"\ndef k = 2 * 3\nfunc f(s: Shape) -> u32 {\n  func g() -> u32 => digits.len + k\n  return if let Circle(r) = s { r as u32 } else { g() }\n}\n";
     let at = |from: &str| hover(&text.replacen(from, &format!("${from}"), 1));
     assert_eq!(at("Shape {"), "enum Shape { Empty, Circle(r: f32) }");
@@ -666,6 +671,12 @@ fn what_a_name_is_shown_as() {
     assert_eq!(at("k\n"), "def k = 6");
     assert_eq!(at("g() ->"), "func g() -> u32 / nested in `f`");
     assert_eq!(at("u32 {"), "32-bit unsigned integer");
+    assert_eq!(
+        hover("func f(a: u32) {\n  let t = 0:u32\n  func $g() { t += a }\n}\n"),
+        "func g() / nested in `f`; captures a, t (writes t)"
+    );
+    // (the type of a function as it may be written)
+    assert_eq!(hover("func f(g: (u32) -> u32) -> u32 {\n  let $h = g\n  return h(1)\n}\n"), "let h: (u32) -> u32");
     // A result is a variable where the function computes it, and a part of
     // what a call gives
     assert_eq!(hover("func f(x: u8) -> (n: u8) { $n = x }\n"), "let n: u8");
@@ -825,6 +836,13 @@ fn what_is_known_is_written_beside_the_source() {
     let range = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 3, "character": 0 } });
     let found = asked(&format!("${text}"), "inlayHint", json!({ "range": range })).unwrap();
     assert_eq!(found.as_array().unwrap().iter().map(shown).collect::<Vec<_>>(), ["2:36 x:", "2:72 x:"]);
+    // What is refused has no type. One with a long type has all of it where
+    // the client shows more, and one right at the end of the range is in it
+    let text = "func f(a: (u32, u32, u32, u32, u32, u32, u32, u32, u32, u32)) {\n  let n = nope(1)\n  let b = a\n}\n";
+    let range = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 2, "character": 7 } });
+    let found = asked(&format!("${text}"), "inlayHint", json!({ "range": range })).unwrap();
+    assert_eq!(found.as_array().unwrap().iter().map(shown).collect::<Vec<_>>(), ["2:7 : (u32, u32, u32, u32, u32, u32, u32, u32, u32, u…"]);
+    assert_eq!(found[0]["tooltip"], "(u32, u32, u32, u32, u32, u32, u32, u32, u32, u32)");
 }
 
 /// The calls that are asked for of what is at a place, each with the name of

@@ -402,6 +402,11 @@ impl<'a> Checker<'a> {
         let mut declared: Vec<Declared> = own.chain(declared).collect();
         last_of_each(&mut declared, |declared| declared.at.start);
         last_of_each(&mut types, |(at, _)| *at);
+        // (what is refused has no type that says anything, nor has a part of
+        // a literal that no place decides)
+        let says = |ty: TyId| ty != TyId::ERROR && !self.types().literal(ty);
+        types.retain(|(_, ty)| says(*ty));
+        in_instances.retain(|(.., ty)| says(*ty));
         sort_by_key(&mut values, |(at, _)| *at);
         last_of_each(&mut in_instances, |&(at, instance, _)| (at, instance));
         sort(&mut calls);

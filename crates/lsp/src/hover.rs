@@ -41,7 +41,7 @@ fn name(document: &Document, token: Span) -> Option<(Span, String)> {
     let here = |at: Span| at.start <= token.start && token.end <= at.end || at == Span::new(token.start + 1, token.end - 1);
     let name = names.all.iter().find(|name| here(name.at))?;
     let text = &document.named(name.at);
-    let typed = |at: u32| names.type_at(at).map(|ty| document.compiled().program.types.show(ty));
+    let typed = |at: u32| names.type_at(at).map(|ty| document.type_written(ty));
     let Thing::Declared(declared) = name.thing else {
         let member = typed(name.at.start).filter(|_| name.thing == Thing::Builtin)?;
         return Some((name.at, code(&format!("{text}: {member}"))));
@@ -61,7 +61,7 @@ fn name(document: &Document, token: Span) -> Option<(Span, String)> {
 pub fn line(document: &Document, text: &str, at: u32, declared: u32) -> Option<String> {
     let names = document.names();
     let ty = names.type_at(at).or_else(|| names.type_at(declared));
-    let ty = ty.map_or(String::new(), |ty| format!(": {}", document.compiled().program.types.show(ty)));
+    let ty = ty.map_or(String::new(), |ty| format!(": {}", document.type_written(ty)));
     // (`f().n`, of a result n)
     let member = document.before(at).is_some_and(|token| token.kind == Tok::P(P::Dot));
     let written = || document.written().get(&declared).cloned();
@@ -243,7 +243,7 @@ fn value(document: &Document, token: Span) -> Option<(Span, String)> {
         found = Some((e, at));
     });
     let (e, at) = found?;
-    let ty = document.compiled().program.types.show(document.names().type_at(at)?);
+    let ty = document.type_written(document.names().type_at(at)?);
     let said = match e.kind {
         ExprKind::Str(_) | ExprKind::Unit | ExprKind::Tuple(_) | ExprKind::Array(_) | ExprKind::Repeat { .. } => ty,
         ExprKind::Codepoint(number) => format!("{}: {ty} = {number}", e.span.text(source)),

@@ -1458,6 +1458,10 @@ impl<'a> Checker<'a> {
         }
         self.saw(id, &value);
         if let Ty::Is(ty) = value.ty {
+            // (and not what its place makes of it)
+            if let ast::ExprKind::Ident(name) | ast::ExprKind::Field { name, .. } = &self.ast.expr(id).kind {
+                self.name_typed(name, ty);
+            }
             self.addressed |= self.types().holds_address(ty);
         }
         // (what a global's value is asked, once it is all checked)

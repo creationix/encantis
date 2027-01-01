@@ -13,7 +13,7 @@ use encantis_core::syntax::walk::Part;
 use encantis_core::{compile_tree, Options};
 use serde_json::{json, Value};
 
-use crate::document::Document;
+use crate::document::{type_written, Document};
 use crate::hover::{comment, line};
 use crate::scope;
 use crate::words::{BUILTINS, MEANT};
@@ -101,7 +101,7 @@ fn members(document: &Document, at: u32) -> Option<Items> {
     let (types, offered) = (&compiled.program.types, compiled.offered?);
     let mut items = Items::default();
     for (name, part, ty) in &offered.parts {
-        let ty = types.show(*ty);
+        let ty = type_written(types, *ty);
         match part {
             offered::Part::Field => items.add(0, name, Shown::Field, Some(ty), None),
             offered::Part::Whole => items.add(1, name, Shown::Operator, Some(ty), None),
