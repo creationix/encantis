@@ -196,7 +196,7 @@ pub fn rename(document: &Document, params: &Value) -> Result<Value, String> {
         text.replace_range(at.start as usize..at.end as usize, written);
     }
     let after = document.with(text);
-    means_the_same(document, &after, &edits, new)?;
+    means_the_same(document, &after, &edits, name, new)?;
     let (before, after) = (host_names(document), host_names(&after));
     if let Some((before, after)) = before.iter().zip(&after).find(|(before, after)| before != after) {
         return Err(format!("renamed to '{new}', the global that the host knows as '{before}' would be '{after}'"));
@@ -280,7 +280,7 @@ fn edits(document: &Document, known: &Known, new: &str) -> Vec<(Span, String)> {
 
 /// Whether the text after a rename means what it meant: nothing more is
 /// refused, and every name in it stands for what it did.
-fn means_the_same(before: &Document, after: &Document, edits: &[(Span, String)], new: &str) -> Result<(), String> {
+fn means_the_same(before: &Document, after: &Document, edits: &[(Span, String)], name: &str, new: &str) -> Result<(), String> {
     // Where a place of the text is, once what is before it is written
     let moved = |at: u32| {
         let before = edits.iter().filter(|(edit, _)| edit.start < at);
@@ -290,9 +290,14 @@ fn means_the_same(before: &Document, after: &Document, edits: &[(Span, String)],
         let all = &document.compiled().diagnostics;
         all.iter().filter(|said| said.severity != Severity::Warning).cloned().collect()
     };
-    let known: Vec<i64> = refused(before).iter().map(|said| moved(said.span.start)).collect();
+    // (the same may be said of it by its old name and by its new one)
+    let without = |said: &str| -> Vec<String> {
+        let words = said.split(|c: char| !(c.is_ascii() && is_ident_char(c as u8)));
+        words.filter(|word| ![name, new].contains(word)).map(String::from).collect()
+    };
+    let known: Vec<(i64, Vec<String>)> = refused(before).iter().map(|said| (moved(said.span.start), without(&said.message))).collect();
     let refused = refused(after);
-    let added = refused.iter().find(|said| !known.contains(&said.span.start.into()));
+    let added = refused.iter().find(|said| !known.contains(&(said.span.start.into(), without(&said.message))));
     if let Some(said) = added.or(refused.first().filter(|_| refused.len() > known.len())) {
         return Err(format!("renamed to '{new}', the program would not check: {}", said.message));
     }

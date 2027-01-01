@@ -590,6 +590,16 @@ fn a_rename_leaves_the_program_as_it_was() {
     assert_eq!(why(text, "u8"), "'u8' is a type");
     assert_eq!(why(text, "B"), "'B' is not a name: it starts with a lower case letter, followed by letters, digits and _");
     assert_eq!(why(text, "a"), "renamed to 'a', the program would not check: parameter 'a' is declared twice");
+    // (only an instance of this one is checked)
+    let text = "func has(comptime $w: u32, b: *[w]u32, i: u32#(w * 32)) -> bool => b[i >> 5] == 1\n";
+    assert_eq!(why(text, "i"), "renamed to 'i', the program would not check: parameter 'i' is declared twice");
+    assert!(renamed(text, "k").is_ok());
+    let text = "func f(c: bool) -> u32 {\n  if c { let $a = 1:u32  return a }\n  let b = 2:u32\n  return b\n}\n";
+    assert!(renamed(text, "b").is_ok());
+    // (one error in the place of another is a new one)
+    let text = "func $f(x: u32) -> u32 => x\ndata x = mut f(1)\n";
+    assert_eq!(why(text, "x"), "renamed to 'x', the program would not check: 'x' is already declared");
+    assert!(renamed("func f($a: Nope) -> u32 => a + b\n", "k").is_ok());
     // The host knows a global of several values by the names of its fields
     for global in ["export global size: Size = (1, 2)", "import \"env\" \"size\" global size: Size"] {
         let text = format!("type Size = ($w: u32, h: u32)\n{global}\nfunc f() -> u32 => size.w\n");
