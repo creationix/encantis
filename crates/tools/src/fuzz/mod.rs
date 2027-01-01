@@ -792,6 +792,23 @@ fn first_as_there(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)]) ->
     (ours.1, ours.2) == (theirs.1, theirs.2) && (ours.0 == theirs.0 || alike(&named) || alike(&cast))
 }
 
+const CAST_NO_CONSTANT: &str = "a bug of the TypeScript compiler: a constant cast to a type parameter is no constant in a type (#973)";
+
+/// Whether the TypeScript compiler alone says that a number of a type is no
+/// constant, on a line that casts to a type parameter (`[300 as T]u8`), and
+/// all else is the same.
+fn cast_to_a_parameter(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)], source: &str) -> bool {
+    let lines: Vec<&str> = source.lines().collect();
+    let to_parameter = |text: &str, word: &str| text.split(word).skip(1).any(|after| after.starts_with(|c: char| c.is_ascii_uppercase()));
+    let cast = |(message, line, _): &(String, u32, u32)| {
+        let text = line.checked_sub(1).and_then(|line| lines.get(line as usize)).copied().unwrap_or("");
+        message.contains("must be a compile-time constant") && (to_parameter(text, " as ") || to_parameter(text, " to "))
+    };
+    let mut rest = theirs.iter();
+    let alone: Vec<&(String, u32, u32)> = theirs.iter().filter(|said| !ours.contains(said)).collect();
+    !alone.is_empty() && ours.iter().all(|said| rest.any(|theirs| theirs == said)) && alone.into_iter().all(cast)
+}
+
 /// Whether two programs of numbers are refused at the same places: which of
 /// the errors is the declaration's, and which each call's own, is a
 /// compiler's own (reference 8.7), and the numbers in one are shown so.
@@ -948,6 +965,9 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         }
         if let Some(why) = settled(&ours.errors, &theirs.errors, source) {
             return Verdict::Skip(why);
+        }
+        if cast_to_a_parameter(&ours.errors, &theirs.errors, source) {
+            return Verdict::Skip(CAST_NO_CONSTANT);
         }
         if source.starts_with(genericgen::MARK) && first_as_there(&ours.errors, &theirs.errors) {
             return Verdict::Skip("generics: refused by both, with the same first error");
@@ -1420,6 +1440,19 @@ mod tests {
         let errors: Vec<(String, u32, u32)> = errors.iter().map(|message| (message.to_string(), 3, 1)).collect();
         let tests = errors.is_empty().then(|| (vec!["test:f0_run_0".to_string()], failed.iter().map(|name| name.to_string()).collect()));
         Answer { errors, tests, ..Answer::default() }
+    }
+
+    #[test]
+    fn a_cast_to_a_type_parameter_is_the_known_bug() {
+        let source = "func Box(comptime T: type) -> type => (item: T)\nfunc Wide(comptime T: int) -> type => (b: Box([300 as T]u8))\n";
+        let said = |message: &str, line: u32| (message.to_string(), line, 48);
+        let theirs = [said("array length must be a compile-time constant, in Wide(T)", 2)];
+        assert!(cast_to_a_parameter(&[], &theirs, source));
+        // (no other error of theirs alone, none of ours alone, and no other line)
+        assert!(!cast_to_a_parameter(&[], &[said("cannot assign u32 to u8", 2)], source));
+        assert!(!cast_to_a_parameter(&[said("cannot assign u32 to u8", 1)], &theirs, source));
+        assert!(!cast_to_a_parameter(&[], &[said("array length must be a compile-time constant", 1)], source));
+        assert!(!cast_to_a_parameter(&[], &[], source));
     }
 
     #[test]
