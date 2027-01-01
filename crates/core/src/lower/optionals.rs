@@ -249,9 +249,14 @@ impl FuncLower<'_> {
     #[inline(never)]
     pub(super) fn arm(&mut self, cond: &Expr, branch: &mut dyn FnMut(&mut Self) -> Vec<Instr>) -> Arm {
         if let ExprKind::Bind { value, to } = &cond.kind {
-            return self.let_arm(cond.span.start, value, *to, branch);
+            let mut arm = self.let_arm(cond.span.start, value, *to, branch);
+            let at = value.span.start;
+            self.all_of_statement(at, 0, &mut arm.setup);
+            arm.test = arm.test.map(|test| self.of_statement(at, test));
+            return arm;
         }
-        let test = Some(self.kept(cond));
+        let test = self.kept(cond);
+        let test = Some(self.of_statement(cond.span.start, test));
         Arm { setup: Vec::new(), test, body: branch(self), range: None }
     }
 
@@ -364,7 +369,7 @@ impl FuncLower<'_> {
         // empty
         if let (true, [Arm { range: Some(range), body, setup, .. }]) = (otherwise.is_empty(), arms.as_mut_slice()) {
             let walked = range.is_walked();
-            if let [Instr::If { label: Some(label), cond, .. }] = body.as_mut_slice() {
+            if let (1, Some(Instr::If { label: Some(label), cond, .. })) = (body.len(), body.first_mut().map(Instr::bare_mut)) {
                 if label == "break" && same_code(cond, &walked) {
                     **cond = range.fits_walked();
                     setup.append(body);

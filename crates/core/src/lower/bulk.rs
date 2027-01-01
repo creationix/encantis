@@ -272,7 +272,7 @@ impl FuncLower<'_> {
                 to.set(out);
                 let address = if tests.is_empty() { address } else { self.waits(address, out) };
                 tests.trap(out);
-                self.copy_bytes(ty, (to.at(), 0), (address, offset), out);
+                self.copy_bytes(ty, (to.at(), 0), (address, offset, None), out);
             }
             Source::Registers(values) => {
                 let TyKind::Array { len, .. } = *self.program.types.kind(ty) else { return };

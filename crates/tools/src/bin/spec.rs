@@ -12,6 +12,12 @@
 //!   spec --release ORACLE   compare the optimized modules and their compressed
 //!                           sizes with the released command's (an oracle
 //!                           written with --release, or programs.ts's rows)
+//!   spec --maps [ORACLE]    the source map of every module, held to what has
+//!                           to hold of each, and compared with the released
+//!                           command's (map-oracle.ts); with the optimizer in
+//!                           the build, of the optimized modules too. With
+//!                           --plain only of the others, and with --part i/n
+//!                           of every n-th case from the i-th
 //!   spec --cases            the cases as JSON lines, for oracle.ts
 //!   spec --parse            which sources the parser reads
 //!   spec --format-cases     every program as JSON lines, for
@@ -194,6 +200,33 @@ fn run() {
                 differ += tally.other;
             }
             if differ > 0 {
+                std::process::exit(1);
+            }
+        }
+        Some("--maps") => {
+            let value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
+            let part = value("--part").unwrap_or("0/1".to_string());
+            let (part, parts) = part.split_once('/').and_then(|(i, n)| Some((i.parse().ok()?, n.parse().ok()?))).unwrap_or((0, 1));
+            let modes = if args.iter().any(|arg| arg == "--plain") { 1 } else { 3 };
+            let oracle = args.get(1).filter(|path| !path.starts_with("--")).map(|path| {
+                let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
+                    eprintln!("{path}: {e}");
+                    std::process::exit(1);
+                });
+                read_oracle(&text)
+            });
+            let tally = encantis_tools::maps::check(cases.iter().skip(part).step_by(parts), modes, oracle.as_ref());
+            for line in &tally.lines {
+                println!("{line}");
+            }
+            println!("{} maps, of {} instructions with a place and {} with none", tally.maps, tally.placed, tally.nowhere);
+            if oracle.is_some() {
+                println!(
+                    "beside the released command's: the same {}, other {}, of other modules {}, not answered {}",
+                    tally.same, tally.other, tally.other_modules, tally.unanswered
+                );
+            }
+            if !tally.lines.is_empty() {
                 std::process::exit(1);
             }
         }

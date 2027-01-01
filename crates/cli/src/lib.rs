@@ -2,16 +2,20 @@
 //! core compiled. `command` is the command itself; the rest is what it is
 //! made of, which the tools use too: validating a module and running its
 //! tests (here), the optimizer (`optimize`), the compressed sizes
-//! (`sizes`), the C library (`clib`), WASI (`wasi`) and the language server's
-//! pipes (`lsp`).
+//! (`sizes`), the sizes of a module's functions (`functions`), the source map
+//! (`sourcemap`), the C library (`clib`), WASI (`wasi`) and the language
+//! server's pipes (`lsp`).
 
 pub mod args;
 pub mod clib;
+pub mod code;
 pub mod command;
+pub mod functions;
 pub mod lsp;
 pub mod optimize;
 pub mod program;
 pub mod sizes;
+pub mod sourcemap;
 pub mod wasi;
 
 use encantis_core::load::Sources;

@@ -179,13 +179,9 @@ pub(super) fn alters(code: &[Instr], read: &Instr) -> bool {
 /// Whether a slice's two values are read from one place in memory, its
 /// address and then its length 4 bytes on.
 fn is_slice_in_memory(ptr: &Instr, len: &Instr) -> bool {
-    match (ptr, len) {
+    match (ptr.bare(), len.bare()) {
         (Instr::Mem(MemOp::I32Load, at, a), Instr::Mem(MemOp::I32Load, next, b)) => {
-            *next == at.wrapping_add(4)
-                && a.len() == 1
-                && b.len() == 1
-                && is_repeatable(&a[0])
-                && format!("{:?}", a[0]) == format!("{:?}", b[0])
+            *next == at.wrapping_add(4) && a.len() == 1 && b.len() == 1 && is_repeatable(&a[0]) && as_written(&a[0]) == as_written(&b[0])
         }
         _ => false,
     }
@@ -330,13 +326,19 @@ pub(super) fn is_simple(code: &Instr) -> bool {
     matches!(code, Instr::LocalGet(_) | Instr::I32Const(_))
 }
 
+/// A piece of code as text: two that are the same have the same text,
+/// wherever in the source each is from.
+fn as_written(code: &Instr) -> String {
+    format!("{:?}", code.clone().without_places())
+}
+
 /// Whether two pieces of code are the same as they are written.
 pub(super) fn same_code(a: &Instr, b: &Instr) -> bool {
     match (a, b) {
         (Instr::LocalGet(a), Instr::LocalGet(b)) => a == b,
         (Instr::I32Const(a), Instr::I32Const(b)) => a == b,
         (Instr::LocalGet(_) | Instr::I32Const(_), _) | (_, Instr::LocalGet(_) | Instr::I32Const(_)) => false,
-        _ => format!("{a:?}") == format!("{b:?}"),
+        _ => as_written(a) == as_written(b),
     }
 }
 
@@ -685,7 +687,7 @@ impl FuncLower<'_> {
         };
         // An end that is the start plus a count, `p[at..at + n]`, has that
         // count, as wrapping arithmetic gives it
-        let added = match (&written, &given) {
+        let added = match (&written, given.as_ref().map(Instr::bare)) {
             (Some(written), Some(Instr::Op(Op::I32Add, sum))) if same_code(written, &start) && sum.len() == 2 => {
                 if same_code(&sum[0], &start) {
                     Some(sum[1].clone())
@@ -1205,7 +1207,7 @@ impl FuncLower<'_> {
                     let (from, from_offset) = (&**from, *from_offset);
                     let to = base(self);
                     let from = self.address(from);
-                    self.copy_bytes(ty, (to, offset), (from, from_offset), out);
+                    self.copy_bytes(ty, (to, offset), (from, from_offset, Some(value)), out);
                     return;
                 }
             }
@@ -1259,15 +1261,19 @@ impl FuncLower<'_> {
 
     /// The bytes of a value of a type, from one place in memory to
     /// another: by loads and stores as wide as they can be, or by one
-    /// `memory.copy`, where it has more parts than are moved so.
-    pub(super) fn copy_bytes(&mut self, ty: TyId, to: (Instr, u32), from: (Instr, u32), out: &mut Vec<Instr>) {
+    /// `memory.copy`, where it has more parts than are moved so. With the
+    /// place that is read goes the expression that reads it, if it is one.
+    pub(super) fn copy_bytes(&mut self, ty: TyId, to: (Instr, u32), from: (Instr, u32, Option<&Expr>), out: &mut Vec<Instr>) {
         let size = self.program.types.size(ty).number();
         if self.parts_up_to(ty, MOST_MOVED + 1) > MOST_MOVED && wide_count(size) > 1 {
             out.push(Instr::Bulk(BulkOp::Copy, vec![address_of(to.0, to.1), address_of(from.0, from.1), Instr::I32Const(size as i32)]));
             return;
         }
         let wide = self.wide_accesses(size);
-        let loaded = self.load_accesses(&wide, false, true, from.0, from.1);
+        let mut loaded = self.load_accesses(&wide, false, true, from.0, from.1);
+        if let Some(source) = from.2 {
+            loaded = self.all_of_expr(source, loaded);
+        }
         self.store_accesses(&wide, false, to.0, to.1, loaded, out);
     }
 
@@ -1395,6 +1401,7 @@ fn narrow_store(op: MemOp, value: Instr) -> (MemOp, Instr) {
     let low: i64 = (1i64 << width) - 1;
     let mut inner = &value;
     loop {
+        inner = inner.bare();
         match inner {
             Instr::Op(Op::I32And, operands) if operands.len() == 2 => match &operands[1] {
                 Instr::I32Const(mask) if (*mask as u32 as i64) & low == low => inner = &operands[0],
