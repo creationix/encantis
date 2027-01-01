@@ -175,7 +175,9 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
     // (and for each wasm global: the name of a plain pointer that has no
     // value until the program sets it)
     let mut unset: Vec<Option<hir::Unset>> = vec![None; imported_globals as usize];
-    for (id, global) in program.globals.iter().enumerate().filter(|(_, global)| !global.from_host) {
+    let mut globals: Vec<(usize, &hir::Global)> = program.globals.iter().enumerate().filter(|(_, global)| !global.from_host).collect();
+    globals.sort_by_key(|(_, global)| global.at);
+    for (id, global) in globals {
         global_first[id] = global_types.len() as u32;
         let registers = program.types.val_types(global.ty);
         global_types.extend(&registers);
@@ -263,7 +265,8 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
         put_in.extend(inlined);
         let what = match &func.test {
             Some(export) => format!("test '{}'", export.trim_start_matches("test:")),
-            None => format!("function '{}'", func.name),
+            // (without the name of its file, which is said beside it)
+            None => format!("function '{}'", func.name.split_once('$').map_or(func.name.as_str(), |(_, name)| name)),
         };
         if let Some(ty) = wide {
             let (shown, registers) = (program.types.show(ty), program.types.count(ty) - 1);
@@ -304,12 +307,11 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
                 TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } | TyKind::Slice { .. }
             )
         };
-        // (a name that a variant's pattern gives is a part of a value that
-        // is there without it, and one that a nested function takes in is
-        // the variable of the function around it)
+        // (one that a nested function takes in is the variable of the
+        // function around it)
         let variable = |func: &hir::Func| {
             let captured: std::collections::HashSet<usize> = func.captures.iter().map(|c| c.local.0 as usize).collect();
-            let mut own = func.locals.iter().enumerate().filter(|(i, l)| !l.name.is_empty() && !l.part && !captured.contains(i));
+            let mut own = func.locals.iter().enumerate().filter(|(i, l)| !l.name.is_empty() && !captured.contains(i));
             own.any(|(_, l)| address(l.ty))
         };
         // (one of the host's is an address in a memory of its own)

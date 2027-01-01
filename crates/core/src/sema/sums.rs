@@ -168,6 +168,8 @@ pub struct Sums {
     view_of: HashMap<Value, (Value, Count, Count)>,
     /// The number of each pair of sums that a comparison was of
     pairs: HashMap<(Value, Value), u32>,
+    /// (the sums of each pair, by its number)
+    pair_of: Vec<(Value, Value)>,
     /// The same by the lower one, and by the higher one
     above: HashMap<Value, Vec<(Value, u32)>>,
     below: HashMap<Value, Vec<(Value, u32)>>,
@@ -254,10 +256,22 @@ impl Sums {
         self.pairs.get(&(low, high)).copied()
     }
 
+    /// The sums of a pair, low then high.
+    pub fn pair_of(&self, pair: u32) -> Option<(Value, Value)> {
+        self.pair_of.get(pair as usize).copied()
+    }
+
+    /// Whether a value is another in each instance, or a number is: only
+    /// then is anything so for some number alone.
+    pub fn has_open(&self) -> bool {
+        !(self.amounts.is_empty() && self.open.is_empty())
+    }
+
     pub fn pair_made(&mut self, low: Value, high: Value) -> u32 {
         let next = self.pairs.len() as u32;
         let pair = *self.pairs.entry((low, high)).or_insert(next);
         if pair == next {
+            self.pair_of.push((low, high));
             self.above.entry(low).or_default().push((high, pair));
             self.below.entry(high).or_default().push((low, pair));
         }
@@ -832,6 +846,10 @@ impl<'a> Checker<'a> {
                         // (of a length that a variable was given as a
                         // number, it is one for the same uses)
                         match self.number_given(id).and_then(viewed) {
+                            // (the length of what each instance has
+                            // otherwise is another in each, whatever it is
+                            // counted in)
+                            _ if self.sums.open(&len) => self.sums.is_open(value),
                             Some(len) => self.holds_number(value, len),
                             // (a length of which nothing is known, counted
                             // in elements of a size that is not known)

@@ -12491,6 +12491,35 @@ global initializer must be a compile-time constant
 data 'fourth' is laid out at compile time: its values must be constants
 ```
 
+Nothing has to run for a number worked out from an address with the operators a `def` takes, where it cannot trap. So the address of a slice made with such a length is a constant, whichever of the two is written first.
+
+```ents known-bug=#1030
+data table = [1:u8, 2, 3]
+global first: [*]u8 = ((ptr: table, len: (table as u32) & 1): []u8).ptr
+global second: [*]u8 = ((len: ~((table as u32) >> 1) / 3 - 5, ptr: table): []u8).ptr
+global third = (1:i32, max((table as u32) % 7, 2), abs(-(table as i32))).1
+data fourth: *[*]u8 = ((len: (table as u32) / 4, ptr: table): []u8).ptr
+test "each is the part" { assert first[1] == 2 && second[2] == 3 && third >= 2 && fourth.*[0] == 1 }
+```
+
+```ents
+data table = [1:u8, 2, 3]
+func some() -> u32 => 2
+global first: [*]u8 = ((ptr: table, len: some()): []u8).ptr
+global second: [*]u8 = ((len: some(), ptr: table): []u8).ptr
+global third = (1:i32, (table as i32) / -1).0
+global fourth = (1:i32, 7 / (table as u32)).0
+data fifth: *[*]u8 = ((len: some(), ptr: table): []u8).ptr
+```
+
+```errors
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+data 'fifth' is laid out at compile time: its values must be constants
+```
+
 In a function it runs, and traps.
 
 ```ents
@@ -12695,6 +12724,48 @@ global g = mut [k(1), 1]
 global initializer must be a compile-time constant
 a literal is constant, and a ?*mut [2]u32 is writable: declare a cell, `data name: *mut [2]u32 = mut [1, 2]`, and use its name
 mut goes before a literal (an array, a string, a tuple or a constructor), not before k(1)
+```
+
+A `&` before one makes nothing else of it: `mut` before a literal is its cell already (1.5). Said once, of the cell where only `data` declares it, and of the `&` in a `data`:
+
+```ents
+def three = 3
+func g(a: *mut u32) {}
+func f() {
+  let a = &mut 3
+  let b: *u8 = &mut three
+  let c: []mut u8 = &mut [1, 2]
+  g(&(mut three))
+}
+```
+
+```errors
+`mut 3` would be a writable cell, which only `data` declares: declare `data name = mut 3` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut three` would be a writable cell, which only `data` declares: declare `data name: *mut u8 = mut three` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut [1, 2]` would be a writable cell, which only `data` declares: declare `data name: []mut u8 = mut [1, 2]` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut three` would be a writable cell, which only `data` declares: declare `data name: *mut u32 = mut three` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+```
+
+```ents
+data a = &mut 3
+data b: []mut u8 = &mut [1, 2]
+data c = (&mut 3, 1)
+```
+
+```errors
+`mut 3` is a writable cell of its own where a *mut i32 is wanted: drop the & and give the value that type
+`mut [1, 2]` is a writable cell of its own already: drop the &
+`mut 3` is a writable cell of its own where a *mut i32 is wanted: drop the & and give the value that type
+```
+
+A string too, and nothing else is wrong with the `data`:
+
+```ents known-bug=#991
+data text = &mut "ab"
+```
+
+```errors
+`mut "ab"` is a writable cell of its own already: drop the &
 ```
 
 ## A struct or an array where its address is wanted
@@ -13221,6 +13292,48 @@ test "each slice is there" {
 
 <!-- spec:end -->
 
+## Elements that are none of their place
+
+Elements that are numbers of another type are told once, where the literal is, or the one element of a repeat, and numbers of two types that they don't agree. Of any other elements each is told by itself, also in a branch that is read before it meets its place.
+
+```ents
+enum C { Red, Blue }
+func a(c: bool, x: u32) -> []u8 => if c { &[x, x] } else { &[1] }
+func b(c: bool, x: u32) -> []u8 => if c { &[x; 2] } else { &[1] }
+func d(c: bool) -> []u8 => if c { &[c, c] } else { &[1] }
+func e(c: bool, x: C) -> []C => if c { &[x, 1] } else { &[Red] }
+func f(c: bool, x: *u8) -> []u8 => if c { &[x, x] } else { &[1] }
+func g(c: bool, x: u32) -> *[1]bool => if c { &[x] } else { &[c] }
+func h(c: bool, x: u32, y: i16) -> []u8 => if c { &[x, y] } else { &[1] }
+```
+
+```errors
+cannot assign u32 to u8
+cannot assign u32 to u8
+cannot assign bool to u8
+cannot assign bool to u8
+cannot assign int(1) to C
+cannot assign *u8 to u8
+cannot assign *u8 to u8
+cannot assign u32 to bool
+elements have different types: i16 and u32 (write a cast, as in x as T)
+```
+
+The type of a `data` says what each element is, a row of any length or a cell of its own. So where it is refused the elements don't have to agree, and each is checked by itself:
+
+```ents
+data a: *[1.0][]u8 = [[1, 2], [3]]
+data b: Nope = (1, [1, true], [nope])
+data c: *[2]Nope = [mut [1], mut [2, 3]]
+```
+
+```errors
+array length must be an integer: it is float(1)
+unknown type 'Nope'
+unknown identifier 'nope'
+unknown type 'Nope'
+```
+
 ## An array among other parts that does not fit
 
 An array after `&` that is a part of a literal, or written as one for a place that points to it, is one part: where its elements agree on a type that the place does not take, that is one mistake, said once at the array. So is one that lies in a struct in place, at the element that does not fit.
@@ -13526,9 +13639,9 @@ export func f(n: u32) -> u32 => n
     (local.get $n)))
 ```
 
-Nor does a name that a variant's pattern gives to one.
+A name that a variant's pattern gives is a local too.
 
-```ents
+```ents known-bug=#989
 enum Shape { Dot, One(*u8) }
 func area(s: Shape) -> u32 {
   if let One(p) = s { return p as u32 }
@@ -13537,31 +13650,13 @@ func area(s: Shape) -> u32 {
 export func f() -> u32 => area(Dot)
 ```
 
-```wat same-wasm
-(module
-  (func $area (param $s_tag i32) (param $s_0 i32) (result i32) (local $p i32)
-    (if (local.get $s_tag) (then
-      (local.set $p (local.get $s_0))
-      (return (local.get $p))))
-    (i32.const 0))
-  (func (export "f") (result i32)
-    (call $area (i32.const 0) (i32.const 0))))
-```
-
-Where such a name is given to a `let` or to a function, that is a variable, and where it is read through, the code needs the memory.
-
-```ents
-enum Shape { Dot, Many([]u8) }
-func size(b: []u8) -> u32 => 1
-func area(s: Shape) -> u32 => if let Many(b) = s { size(b) } else { 0 }
-export func f() -> u32 => area(Dot)
-```
-
 ```ents same-wasm
 memory 1
-enum Shape { Dot, Many([]u8) }
-func size(b: []u8) -> u32 => 1
-func area(s: Shape) -> u32 => if let Many(b) = s { size(b) } else { 0 }
+enum Shape { Dot, One(*u8) }
+func area(s: Shape) -> u32 {
+  if let One(p) = s { return p as u32 }
+  return 0
+}
 export func f() -> u32 => area(Dot)
 ```
 

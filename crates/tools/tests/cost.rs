@@ -82,10 +82,13 @@ enum Becomes {
     Refused(&'static str),
 }
 
+/// What writes a program of so many steps, or so long.
+type Writes = Box<dyn Fn(usize) -> String + Send>;
+
 /// A program by how many steps the chain in it has.
 struct Program {
     name: String,
-    chain: Box<dyn Fn(usize) -> String + Send>,
+    chain: Writes,
     becomes: Becomes,
 }
 
@@ -118,16 +121,59 @@ fn problem(Program { chain, becomes, .. }: &Program) -> Option<String> {
     None
 }
 
+/// The lengths that something long is tried at.
+const LONG: [usize; 3] = [1000, 2000, 4000];
+
+/// What is wrong with what a long program costs: one that is four times as
+/// long may take about four times the time and the memory, and not the
+/// sixteen times that looking at all of it once for each part of it takes.
+fn problem_of_length(Program { chain, becomes, .. }: &Program) -> Option<String> {
+    let mut costs = Vec::new();
+    for length in LONG {
+        let source = chain(length);
+        // (the least of three: what else the machine does is in the others)
+        let now = (0..3).map(|_| cost(&source)).min_by_key(|cost| cost.time).expect("one of three");
+        match (&now.said, becomes) {
+            (None, Becomes::Accepted) => {}
+            (Some(said), Becomes::Refused(part)) if said.contains(part) => {}
+            (said, _) => return Some(format!("of {length}: {said:?}")),
+        }
+        if now.time > Duration::from_secs(2) || now.most > 256 << 20 {
+            return Some(format!("{length} took {:?} and {} bytes", now.time, now.most));
+        }
+        costs.push(now);
+    }
+    let (short, long) = (&costs[0], &costs[2]);
+    let (few, many) = (LONG[0], LONG[2]);
+    if long.taken > 6 * short.taken {
+        return Some(format!("{few} ask for {} bytes, and {many} for {}", short.taken, long.taken));
+    }
+    if long.most > 6 * short.most {
+        return Some(format!("{few} hold {} bytes, and {many} {}", short.most, long.most));
+    }
+    // (a time this short is not told from none, and a machine that does
+    // other things takes twice as long)
+    if long.time > Duration::from_millis(50) && long.time > 10 * short.time {
+        return Some(format!("{few} take {:?}, and {many} {:?}", short.time, long.time));
+    }
+    None
+}
+
 /// Tries each of these programs on a thread of its own, which is left behind
 /// where one does not end.
 fn try_all(programs: Vec<Program>) {
+    try_each(programs, problem);
+}
+
+fn try_each(programs: Vec<Program>, problem: fn(&Program) -> Option<String>) {
     let count = programs.len();
     let (says, said) = mpsc::channel();
     let tries = move || {
         for program in programs {
             let _ = says.send((program.name.clone(), None));
             if let Some(problem) = problem(&program) {
-                let _ = says.send((format!("{}: {problem}\n{}", program.name, (program.chain)(2)), Some(())));
+                let shown: String = (program.chain)(2).chars().take(2000).collect();
+                let _ = says.send((format!("{}: {problem}\n{shown}", program.name), Some(())));
             }
         }
     };
@@ -535,7 +581,8 @@ fn a_chain_of_types_made_of_types_costs_what_its_steps_do() {
 }
 
 /// Each function calls the one before it twice, for a number or a type that is
-/// computed from its own: there is one instance for each.
+/// computed from its own: there is one instance for each. (They are `s0` to
+/// `s40`: an `f32` is a name that no function takes.)
 #[test]
 fn a_chain_of_generic_calls_costs_what_its_steps_do() {
     let mut programs: Vec<Program> = Vec::new();
@@ -545,12 +592,12 @@ fn a_chain_of_generic_calls_costs_what_its_steps_do() {
         for number in constants(instance) {
             let chain = move |steps: usize| {
                 let params = "comptime n: u32, comptime T: int, comptime F: float, x: u32";
-                let mut source = format!("func f0({params}) -> u32 => x + n\n");
+                let mut source = format!("func s0({params}) -> u32 => x + n\n");
                 for i in 1..=steps {
-                    let before = format!("f{}({number}, T, F, x)", i - 1);
-                    source += &format!("func f{i}({params}) -> u32 => {before} + {before}\n");
+                    let before = format!("s{}({number}, T, F, x)", i - 1);
+                    source += &format!("func s{i}({params}) -> u32 => {before} + {before}\n");
                 }
-                source + &if instance { format!("export func g(x: u32) -> u32 => f{steps}(1, i64, f32, x)\n") } else { String::new() }
+                source + &if instance { format!("export func g(x: u32) -> u32 => s{steps}(1, i64, f32, x)\n") } else { String::new() }
             };
             add(format!("{}, instance {instance}", chain(1).lines().nth(1).unwrap_or_default()), Becomes::Accepted, Box::new(chain));
         }
@@ -564,12 +611,12 @@ fn a_chain_of_generic_calls_costs_what_its_steps_do() {
         let class = if arg.contains("min") { "int" } else { "type" };
         for instance in [false, true] {
             let chain = move |steps: usize| {
-                let mut source = format!("func f0(comptime {found}: {class}, x: T) -> u32 => 1\n");
+                let mut source = format!("func s0(comptime {found}: {class}, x: T) -> u32 => 1\n");
                 for i in 1..=steps {
-                    let before = format!("f{}({arg})", i - 1);
-                    source += &format!("func f{i}(comptime {found}: {class}, x: T) -> u32 => {before} + {before}\n");
+                    let before = format!("s{}({arg})", i - 1);
+                    source += &format!("func s{i}(comptime {found}: {class}, x: T) -> u32 => {before} + {before}\n");
                 }
-                source + &if instance { format!("export func g(x: u32) -> u32 => f{steps}(x)\n") } else { String::new() }
+                source + &if instance { format!("export func g(x: u32) -> u32 => s{steps}(x)\n") } else { String::new() }
             };
             add(format!("found in {arg}, instance {instance}"), if instance { becomes } else { Becomes::Accepted }, Box::new(chain));
         }
@@ -647,7 +694,7 @@ fn a_generic_type_that_names_itself_comes_to_an_end() {
 /// is asked of them: whether they are constants, how many, which one. That is
 /// one element and a number, and none of them is written out to answer. (Data
 /// of zeros is no bytes.)
-const LONG: [(&str, &str); 12] = [
+const REPEATS: [(&str, &str); 12] = [
     ("a data", "data d = (a: $)"),
     ("a part taken of a tuple, in a data", "data d = (a: ($, true).0)"),
     ("one in it again", "data d = (a: (($, 0), true).0)"),
@@ -664,8 +711,323 @@ const LONG: [(&str, &str); 12] = [
 
 #[test]
 fn what_is_asked_of_a_long_repeat_writes_none_of_it_out() {
-    let costs = LONG.map(|(name, source)| (name, cost(&source.replace('$', "[0:u8; 100000000]"))));
+    let costs = REPEATS.map(|(name, source)| (name, cost(&source.replace('$', "[0:u8; 100000000]"))));
     let (most, long) = (1 << 20, Duration::from_secs(1));
     let wrong: Vec<_> = costs.iter().filter(|(_, now)| now.most > most || now.time > long || now.said.is_some()).collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// ------------------------------------------------------------------ the nests
+
+/// What the calls of a nest are of: generics that are given a number or a
+/// type, or find it in what they are given.
+const CALLED: &str = "\
+func f(comptime n: u32, p: *[n]u8, x: u32) -> u32 => x + n
+func w(comptime n: u32, a: [n]u8, x: u32) -> u32 => x + n
+func S(comptime n: u32) -> type => (a: [n]u8)
+func s(comptime n: u32, p: *S(n), x: u32) -> u32 => x + n
+func v(comptime n: u32, q: S(n), x: u32) -> u32 => x + n
+func t(comptime T: int, a: T, b: T) -> T => a + b
+func k(comptime T: int, comptime n: u32, a: T, p: *[n]u8) -> T => a
+func m(comptime T: type, ps: [2](x: u32, y: T), x: u32) -> u32 => ps[0].x + x
+func c(comptime h: (u32) -> u32, x: u32) -> u32 => h(x)
+func hu(x: u32) -> u32 => x
+func plain(p: *[1]u8, x: u32) -> u32 => x
+func fn(comptime n: u32, p: *[n]u8) -> u32 => n
+func wn(comptime n: u32, a: [n]u8) -> u32 => n
+func sn(comptime n: u32, p: *S(n)) -> u32 => n
+func vn(comptime n: u32, q: S(n)) -> u32 => n
+func tn(comptime T: type, comptime n: u32, a: T) -> u32 => n
+export memory 1
+";
+
+/// A call that has a call of its own kind among its arguments, `$`: by the
+/// function's name and as a method, with what the generic is given written
+/// out and left out, of each kind of receiver, and with the call in a literal.
+const NESTS: [&str; 39] = [
+    // (a number, which a length decides)
+    "f(p, $)",
+    "f(1, p, $)",
+    "p.f($)",
+    "p.f(1, $)",
+    "[p, p][0].f($)",
+    "[p, p][0].f(1, $)",
+    "(p, 2).0.f($)",
+    "w([7], $)",
+    "w(1, [7], $)",
+    "[7].w($)",
+    "[7].w(1, $)",
+    "s(q, $)",
+    "q.s($)",
+    "q.s(1, $)",
+    "v(r, $)",
+    "r.v($)",
+    "r.v(1, $)",
+    "(a: [7]).v($)",
+    // (a type, which the arguments agree on)
+    "t($, 1)",
+    "t(u32, $, 1)",
+    "$.t(1)",
+    "$.t(u32, 1)",
+    "(1).t($)",
+    "k($, p)",
+    "k(u32, 1, $, p)",
+    "$.k(p)",
+    "$.k(u32, 1, p)",
+    "[(x: x, y: 1.0:f32), (y: 2.0:f32, x: 7)].m($)",
+    "[(x, y: 1.0:f32), (y: 2.0:f32, x: 7)].m(f32, $)",
+    "m([(x: x, y: 1.0:f32), (y: 2.0:f32, x: 7)], $)",
+    // (a function)
+    "c(hu, $)",
+    "$.c(hu)",
+    // (the call in a literal, and in what is no call of a generic)
+    "p.f([$, 1][0])",
+    "p.f(($, 1).0)",
+    "p.f((a: $).a)",
+    "p.f(plain(p, $))",
+    "p.plain($)",
+    // (what is refused at each level)
+    "p.f(n: $)",
+    "p.f(1, 1, $)",
+];
+
+/// The same where the call inside is what the generic is given for its
+/// number, as a method call writes it: a call is no constant, so each is
+/// refused from the second level on, and is read once all the same.
+const NESTS_OF_NUMBERS: [&str; 14] = [
+    "p.fn($)",
+    "fn($, p)",
+    "[p, p][0].fn($)",
+    "(p, 2).0.fn($)",
+    "[7].wn($)",
+    "wn($, [7])",
+    "q.sn($)",
+    "sn($, q)",
+    "r.vn($)",
+    "(a: [7]).vn($)",
+    "x.tn($)",
+    "x.tn(u32, $)",
+    "tn(u32, $, x)",
+    "p.fn(n: $)",
+];
+
+/// What the innermost is: a value, and three that are wrong.
+const INNERMOST: [(&str, bool); 4] = [("x", true), ("true", false), ("nope", false), ("p.f()", false)];
+
+/// Each level of a nest is looked at once for the level around it, and not
+/// once for each way there is to read that one: what is read to find what a
+/// call is of is kept, and never read again.
+#[test]
+fn a_nest_of_calls_costs_what_its_levels_do() {
+    let mut programs = Vec::new();
+    for (nest, number) in NESTS.iter().map(|nest| (*nest, false)).chain(NESTS_OF_NUMBERS.iter().map(|nest| (*nest, true))) {
+        for (innermost, right) in INNERMOST.into_iter().chain([("1", true)].into_iter().filter(|_| number)) {
+            let chain = move |levels: usize| {
+                let value = (0..levels).fold(innermost.to_string(), |inside, _| nest.replace('$', &inside));
+                format!("{CALLED}export func g(p: *[1]u8, q: *S(1), r: S(1), x: u32) -> u32 => {value}\n")
+            };
+            let refused = !right || number || nest.contains("n: $") || nest.contains("1, 1, $");
+            let becomes = if refused { Becomes::Refused("") } else { Becomes::Accepted };
+            programs.push(Program { name: format!("{nest} around {innermost}"), chain: Box::new(chain), becomes });
+        }
+    }
+    try_all(programs);
+}
+
+// ------------------------------------------------------------------ the length
+
+/// So many numbers, none of them large.
+fn numbers(count: usize, each: impl Fn(usize) -> String) -> String {
+    (0..count).map(each).collect::<Vec<_>>().join(", ")
+}
+
+/// Each thing that a program may have many of, by how many it has: the
+/// elements of an array and the bytes of a string, given to a generic that
+/// finds its type or its number in them and to one that is told, and as they
+/// lie in a `data`; the arguments of a call; the variants of an enum; the
+/// branches of an `if`; the statements of a body.
+fn long_things() -> Vec<(&'static str, Writes)> {
+    const GIVEN: &str = "\
+func count(comptime T: type, s: []T) -> u32 => s.len
+func many(comptime n: u32, comptime T: type, s: *[n]T) -> u32 => n
+func plain(s: []u32) -> u32 => s.len
+func field(comptime n: u32, comptime T: type, p: *(xs: [n]T, k: u32)) -> u32 => n + p.k
+export memory 4
+";
+    let small = |i: usize| (i % 200).to_string();
+    let given = |call: &'static str, elements: fn(usize) -> String| -> Writes {
+        Box::new(move |length| {
+            let call = call.replace('$', &elements(length)).replace('#', &length.to_string());
+            match call.starts_with('{') {
+                true => format!("{GIVEN}export func g(x: u32) -> u32 {call}\n"),
+                false => format!("{GIVEN}export func g(x: u32) -> u32 => {call}\n"),
+            }
+        })
+    };
+    // (each number another, as a literal of no type yet is one of those it may be)
+    let list = |length: usize| format!("[{}]", numbers(length, |i| i.to_string()));
+    let rows = |length: usize| format!("[{}]", numbers(length, |i| format!("[{i}, {}]", i % 7)));
+    let tuples = |length: usize| format!("[{}]", numbers(length, |i| format!("({i}, {})", i % 7)));
+    let structs = |length: usize| format!("[{}]", numbers(length, |i| format!("(a: {i}, b: {})", i % 7)));
+    let runs = |length: usize| format!("[{}]", numbers(length, |i| format!("x + {}", i % 200)));
+    let text = |length: usize| format!("\"{}\"", "abcdefghij".repeat(length / 10));
+    let repeat = |length: usize| format!("[7:u32; {length}]");
+    // (`$` is what is long, and `#` its length)
+    let mut all: Vec<(&'static str, Writes)> = vec![
+        ("elements, their type found", given("count(&$)", list)),
+        ("elements, their type written", given("count(u32, &$)", list)),
+        ("elements, their number found", given("many(&$)", list)),
+        ("elements, their number written", given("many(#, u32, &$)", list)),
+        ("elements, for no generic", given("plain(&$)", list)),
+        ("elements that run", given("count(&$)", runs)),
+        ("elements of a variable", given("{ let a: []u32 = &$\n  return count(a) + a[x % 7] }", list)),
+        ("rows", given("count(&$)", rows)),
+        ("tuples", given("count(&$)", tuples)),
+        ("structs", given("count(&$)", structs)),
+        ("a field", given("field(&(xs: $, k: 3))", list)),
+        ("the bytes of a string", given("count($)", text)),
+        ("the bytes of a string, written", given("count(u8, $)", text)),
+        ("a repeat", given("many(&$)", repeat)),
+        ("a repeat, written", given("many(#, u32, &$)", repeat)),
+    ];
+    let data = |of: fn(usize) -> String| -> Writes {
+        Box::new(move |length| format!("{GIVEN}data table = {}\nexport func g(x: u32) -> u32 => many(table)\n", of(length)))
+    };
+    all.push(("a data", data(|length| format!("[0:u32, {}]", numbers(length.max(2) - 1, |i| (i % 200).to_string())))));
+    all.push(("a data of rows", data(|length| format!("[{}]", numbers(length, |i| format!("[{}:u8, {}]", i % 200, i % 7))))));
+    all.push(("a data of a string", data(|length| format!("\"{}\"", "abcdefghij".repeat(length / 10)))));
+    all.push(("a data of a repeat", data(|length| format!("[0:u8; {length}]"))));
+    // (a function takes at most 1000 registers: a quarter of the length)
+    all.push((
+        "the arguments of a call",
+        Box::new(move |length| {
+            let count = (length / 4).max(2);
+            let (params, args) = (numbers(count, |i| format!("a{i}: u32")), numbers(count, small));
+            format!("func f({params}) -> u32 => a0 + a{}\nexport func g() -> u32 => f({args})\n", count - 1)
+        }),
+    ));
+    all.push((
+        "the arguments of a call, their type found",
+        Box::new(move |length| {
+            let count = (length / 4).max(2);
+            let (params, args) = (numbers(count, |i| format!("a{i}: T")), numbers(count, small));
+            format!("func f(comptime T: int, {params}) -> T => a0 + a{}\nexport func g() -> i32 => f({args})\n", count - 1)
+        }),
+    ));
+    all.push((
+        "the numbers given to a generic",
+        Box::new(move |length| {
+            let count = (length / 4).max(2);
+            let (params, args) = (numbers(count, |i| format!("comptime a{i}: u32")), numbers(count, small));
+            format!("func f({params}) -> u32 => a0 + a{}\nexport func g() -> u32 => f({args})\n", count - 1)
+        }),
+    ));
+    all.push((
+        "the variants of an enum",
+        Box::new(|length| {
+            let length = length.max(2);
+            let variants = numbers(length, |i| if i % 2 == 0 { format!("V{i}") } else { format!("V{i}(a: u32)") });
+            format!(
+                "enum E {{ {variants} }}\nfunc f(e: E) -> u32 => if let V{}(a) = e {{ a }} else {{ 0 }}\n\
+                 export func g(x: u32) -> u32 => f(V{}(x)) + f(V{})\n",
+                length - 1,
+                length - 1,
+                length - 2
+            )
+        }),
+    ));
+    all.push((
+        "the branches of an if",
+        Box::new(|length| {
+            let branches: String = (1..length).map(|i| format!("  elif x == {i} {{ r = {} }}\n", i % 9)).collect();
+            format!("export func g(x: u32) -> u32 {{\n  let r: u32 = 0\n  if x == 0 {{ r = 1 }}\n{branches}  else {{ r = 2 }}\n  return r\n}}\n")
+        }),
+    ));
+    all.push((
+        "the branches of an if that take an enum apart",
+        Box::new(|length| {
+            let count = (length / 4).max(2);
+            let variants = numbers(count, |i| format!("V{i}(a: u32)"));
+            let branches: String = (1..count).map(|i| format!("  elif let V{i}(a) = e {{ r = a + {} }}\n", i % 9)).collect();
+            format!(
+                "enum E {{ {variants} }}\nexport func g(x: u32) -> u32 {{\n  let e: E = V1(x)\n  let r: u32 = 0\n  \
+                 if let V0(a) = e {{ r = a }}\n{branches}  return r\n}}\n"
+            )
+        }),
+    ));
+    all.push((
+        "the statements of a body",
+        Box::new(|length| {
+            let statements: String = (0..length).map(|i| format!("  r += x ^ {}\n", i % 200)).collect();
+            format!("export func g(x: u32) -> u32 {{\n  let r: u32 = 0\n{statements}  return r\n}}\n")
+        }),
+    ));
+    all.push((
+        "the variables of a body",
+        Box::new(|length| {
+            let length = length.max(2);
+            let statements: String = (1..length).map(|i| format!("  let a{i} = a{} ^ {}\n", i - 1, i % 200)).collect();
+            format!("export func g(x: u32) -> u32 {{\n  let a0 = x\n{statements}  return a{}\n}}\n", length - 1)
+        }),
+    ));
+    all.push((
+        "the functions of a module",
+        Box::new(|length| {
+            let count = (length / 4).max(2);
+            let functions: String = (1..count).map(|i| format!("func fn{i}(x: u32) -> u32 => fn{}(x) + {}\n", i - 1, i % 9)).collect();
+            format!("func fn0(x: u32) -> u32 => x\n{functions}export func g(x: u32) -> u32 => fn{}(x)\n", count - 1)
+        }),
+    ));
+    all
+}
+
+/// What a program costs grows as its length does: nothing is looked at, or
+/// kept, once for each part of what is long.
+#[test]
+fn what_is_long_costs_what_its_length_does() {
+    let programs = long_things().into_iter().map(|(name, chain)| Program { name: name.to_string(), chain, becomes: Becomes::Accepted });
+    try_each(programs.collect(), problem_of_length);
+}
+
+/// Comptime parameters that each name the one before it, in the type that a
+/// number parameter has, in a length and in what a generic type is given:
+/// the order they are resolved in is found once, and each type is resolved
+/// with the names it names.
+#[test]
+fn parameters_that_name_each_other_cost_what_their_number_does() {
+    let chains: [(&str, &str, &str); 5] = [
+        ("comptime a$: u32#a%", "func", "u32 => a0"),
+        ("comptime a$: u32#(a% + 1)", "func", "u32 => a0"),
+        ("comptime a$: u32#(sizeof([a%]u8) + 1)", "func", "u32 => a0"),
+        ("comptime a$: u32#a%", "type", "type => (v: [a0]u8)"),
+        ("comptime a$: u32#(a% + 1)", "type", "type => (v: [a0]u8)"),
+    ];
+    let mut programs = Vec::new();
+    for (param, kind, gives) in chains {
+        for instance in [false, true] {
+            let chain = move |length: usize| {
+                let count = (length / 4).max(2);
+                let params = numbers(count - 1, |i| param.replace('$', &(i + 1).to_string()).replace('%', &i.to_string()));
+                // (each is less than the one before it)
+                let given = numbers(count, |i| (count - i).to_string());
+                let mut source = match kind {
+                    "func" => format!("func f(comptime a0: u32, {params}) -> {gives}\n"),
+                    _ => format!("func F(comptime a0: u32, {params}) -> {gives}\nfunc f(comptime n: u32, p: *[n]u8) -> u32 => n\n"),
+                };
+                if instance {
+                    source += &match kind {
+                        "func" => format!("export func g() -> u32 => f({given})\n"),
+                        _ => format!("export memory 1\nexport func g(p: *F({given})) -> u32 => f(&p.v)\n"),
+                    };
+                }
+                source
+            };
+            programs.push(Program {
+                name: format!("{kind} ({param}), instance {instance}"),
+                chain: Box::new(chain),
+                becomes: Becomes::Accepted,
+            });
+        }
+    }
+    try_each(programs, problem_of_length);
 }

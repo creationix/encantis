@@ -4980,6 +4980,58 @@ runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if 
 runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
+A number is below itself and one more only where that sum does not wrap. For a `y` of 0xFFFFFFFF, `y + 1` is 0: the range `s[..y + 1]` is empty, and `r[y]` would read `s[0xFFFFFFFF]`. Where `y` is known to be less, the sum is more than `y`, and the index is proven.
+
+```ents
+func f(s: []u8, y: u32) -> u8 {
+  return 0 when y + 1 > s.len
+  let r = s[..y + 1]
+  return r[y]
+}
+```
+
+```errors
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents
+func f(s: []u8, y: u32) -> u8 {
+  return 0 when y >= 1000 || y + 1 > s.len
+  let r = s[..y + 1]
+  return r[y]
+}
+func above(y: u32) -> u32 => y + 1
+
+test "a sum above a number that is known" { assert f("abc", 2) == 'c' && f("abc", 3) == 0 && above(0xFFFFFFFF) == 0 }
+```
+
+What is computed in a narrow type is no sum of its operands: it wraps where that type ends. For an `a` of 0, `a - 1` is 255 in a `u8`, and one more in a `u32` is 256 and not `a`: the index would read `p[256]` of twelve bytes. So what is known of `a` says nothing of it.
+
+```ents
+func g(a: u8, p: *[12]u8) -> u8 {
+  return 0 when a >= 12
+  return p[((a - 1) as u32) + 1]
+}
+```
+
+```errors
+runtime index on *[12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents
+func wrapped(a: u8) -> u32 {
+  let i: u32 = a - 1
+  return i + 1
+}
+func g(a: u32, p: *[12]u8) -> u8 {
+  return 0 when a >= 12 || a < 1
+  return p[(a - 1) + 1]
+}
+data abc = "abcdefghijkl"
+
+test "a difference in a narrow type, and one in a u32" { assert wrapped(0) == 256 && wrapped(5) == 5 && g(3, abc) == 'd' && g(0, abc) == 0 }
+```
+
 ## Which comparison an error names
 
 The one that was made of the value before the write, and is known where the error is; of several, the one that said most.

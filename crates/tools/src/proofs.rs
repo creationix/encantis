@@ -7,16 +7,17 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use encantis_core::diag::Severity;
+use encantis_core::load::Sources;
 use encantis_core::sema::hir::{calls_among, each_expr, Blame, ExprKind, Program, Stmt, Ty};
 use encantis_core::sema::types::{TyId, TyKind, Types};
-use encantis_core::span::LineIndex;
 use encantis_core::wasm::{emit::emit, ExportKind, Fault, Module, ValType};
-use encantis_core::{claims, compile, lower, sema, syntax, Options};
+use encantis_core::{claims, compile, compile_sources, lower, sema, Options};
 use serde_json::{json, Value};
 
 use crate::execute::{run, try_out, Claimed, Made, Ran, Which};
 use crate::fuzz::{named::named, plain, rng::Rng};
 use crate::spec::{passing_path, Case};
+use crate::split::sources_in;
 
 /// How many programs are run at a time.
 const THREADS: usize = 5;
@@ -40,7 +41,12 @@ pub struct Proofs {
 /// Builds and runs a program that has a module. The error is why it cannot
 /// be: no module, or one that no engine takes.
 pub fn test(source: &str, check_host: bool) -> Result<Proofs, String> {
-    let compiled = compile(source, Options { test_proofs: true, check_host, ..Options::default() });
+    test_program(&Sources::of("main.ents", source).map_err(|e| format!("no module: {}", e.message))?, check_host)
+}
+
+/// The same of the files of a program.
+pub fn test_program(sources: &Sources, check_host: bool) -> Result<Proofs, String> {
+    let compiled = compile_sources(sources, Options { test_proofs: true, check_host, ..Options::default() });
     let Some(module) = &compiled.module else {
         return Err(format!("no module: {}", compiled.diagnostics.first().map_or("", |d| d.message.as_str())));
     };
@@ -50,25 +56,28 @@ pub fn test(source: &str, check_host: bool) -> Result<Proofs, String> {
     if module.exports.iter().any(|export| matches!(export.kind, ExportKind::Func(_))) {
         proofs.ran = run(&bytes, Which::All)?;
     }
-    let index = LineIndex::new(source);
     for (name, claimed) in &proofs.ran.said {
-        let (whose, said) = shown(source, &index, module, name, *claimed);
+        let (whose, said) = shown(sources, module, name, *claimed);
         if whose == Some(Blame::Proof) {
             proofs.wrong.push(said)
         } else {
             proofs.broken.push(said)
         }
     }
-    try_functions(source, &index, &mut proofs)?;
+    try_functions(sources, &mut proofs)?;
     Ok(proofs)
 }
 
 /// A place of a module's list that failed, and whose word it was where it
 /// is a claim.
-fn shown(source: &str, index: &LineIndex, module: &Module, name: &str, (at, with): Claimed) -> (Option<Blame>, String) {
+fn shown(sources: &Sources, module: &Module, name: &str, (at, with): Claimed) -> (Option<Blame>, String) {
     let site = &module.report.sites[(-(at as i64) - 1) as usize];
-    let line = index.line_col(source, site.offset).0;
-    let said = format!("{} in {name}, at line {line}: {}", site.fault.said(with), index.line_text(source, line).unwrap_or("").trim());
+    let line = sources.line_col(site.offset).0;
+    let file = match sources.file_at(site.offset) {
+        0 => String::new(),
+        file => format!(" of {}", sources.shown(file)),
+    };
+    let said = format!("{} in {name}, at line {line}{file}: {}", site.fault.said(with), sources.line_text(site.offset).trim());
     let whose = if let Fault::Claim { blame, .. } = site.fault { Some(blame) } else { None };
     (whose, said)
 }
@@ -80,10 +89,10 @@ fn shown(source: &str, index: &LineIndex, module: &Module, name: &str, (at, with
 /// more of an address than its type says: that is not listed. The same calls
 /// do the same with no proof tested, and leave the same in memory, but
 /// where an assignment is left halfway.
-fn try_functions(source: &str, index: &LineIndex, proofs: &mut Proofs) -> Result<(), String> {
+fn try_functions(sources: &Sources, proofs: &mut Proofs) -> Result<(), String> {
     const MEMORY: &str = "proof:memory";
-    let Ok(ast) = syntax::parse(source) else { return Ok(()) };
-    let checked = || sema::check(&ast, source, &sema::Options { tests: true, tested: &[] }).program;
+    let source = sources.text.as_str();
+    let checked = || sema::check(sources, &sema::Options { tests: true, tested: &[] }).program;
     let mut program = checked();
     let half = half_assigned(&program);
     let mut funcs = Vec::new();
@@ -140,7 +149,7 @@ fn try_functions(source: &str, index: &LineIndex, proofs: &mut Proofs) -> Result
         });
     }
     for (name, claimed) in tested.said {
-        let (whose, said) = shown(source, index, &module, &name, claimed);
+        let (whose, said) = shown(sources, &module, &name, claimed);
         if whose == Some(Blame::Proof) {
             proofs.wrong.push(said);
         }
@@ -261,7 +270,8 @@ fn made_for(types: &Types, ty: TyId) -> Option<Vec<Made>> {
 
 /// What the fuzzer is told: the wrong proofs, or that there is no run.
 pub fn report(source: &str) -> Value {
-    match test(source, false) {
+    let tested = sources_in(source, false).map_err(|e| e.message).and_then(|sources| test_program(&sources, false));
+    match tested {
         Ok(proofs) => {
             json!({ "calls": proofs.ran.calls, "wrong": proofs.wrong, "broken": proofs.broken, "changed": proofs.changed, "endless": proofs.ran.endless })
         }
@@ -336,7 +346,8 @@ impl Tally {
     fn add(&mut self, case: &Case) {
         self.cases += 1;
         let of_case = |said: String| format!("{}: {said}", case.id());
-        let proofs = match test(&case.block.content, case.block.check_host) {
+        let sources = case.sources(&case.block.content, true).map_err(|errors| errors[0].message.clone());
+        let proofs = match sources.and_then(|sources| test_program(&sources, case.block.check_host)) {
             Ok(proofs) => proofs,
             Err(why) => return self.changed.push(of_case(why)),
         };

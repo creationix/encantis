@@ -14,6 +14,7 @@
 
 use std::collections::HashMap;
 
+use encantis_core::load::Sources;
 use encantis_core::sema::hir::{each_expr, ExprKind as Typed};
 use encantis_core::sema::types::{TyId, TyKind, Types};
 use encantis_core::sema::{self};
@@ -28,8 +29,8 @@ const SLICE: [&str; 2] = ["ptr", "len"];
 /// The program with some of its literals written by name. As it was, where
 /// it does not parse.
 pub fn named(source: &str, rng: &mut Rng) -> String {
-    let Ok(ast) = syntax::parse(source) else { return source.to_string() };
-    let program = sema::check(&ast, source, &sema::Options { tests: true, tested: &[] }).program;
+    let (Ok(ast), Ok(sources)) = (syntax::parse(source), Sources::of("main.ents", source)) else { return source.to_string() };
+    let program = sema::check(&sources, &sema::Options { tests: true, tested: &[] }).program;
     let mut found = Found { ast: &ast, fields: HashMap::new() };
     let mut slices = HashMap::new();
     for func in &program.funcs {

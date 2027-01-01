@@ -2,7 +2,7 @@
 //! warnings, which don't. A diagnostic is data; the command line and the
 //! editor each print it their way.
 
-use crate::span::{LineIndex, Span};
+use crate::span::Span;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
@@ -31,9 +31,12 @@ pub struct Diagnostic {
 
 impl Diagnostic {
     /// Names what it is an error of, an instance: `, in f(n = 2)`.
+    /// (A number of its name that is written nowhere is a `_`, with what
+    /// it depends on, as one in the message is.)
     pub fn of(&mut self, instance: &str) {
         let at = self.hint.unwrap_or(self.message.len());
         self.message.insert_str(at, &format!(", in {instance}"));
+        self.message = crate::sema::amount::depends(std::mem::take(&mut self.message));
     }
 
     pub fn error(span: Span, message: impl Into<String>) -> Diagnostic {
@@ -47,18 +50,5 @@ impl Diagnostic {
     pub fn unsupported(span: Span, what: impl AsRef<str>) -> Diagnostic {
         let message = format!("{} is not supported by the new compiler yet", what.as_ref());
         Diagnostic { severity: Severity::Unsupported, span, message, required_from: Vec::new(), whole: false, hint: None }
-    }
-
-    /// `file:line:col: message`, as the command line prints it, with a line
-    /// for each call it was required from.
-    pub fn render(&self, file: &str, source: &str, index: &LineIndex) -> String {
-        let (line, col) = index.line_col(source, self.span.start);
-        let kind = if self.severity == Severity::Warning { "warning: " } else { "" };
-        let mut text = format!("{file}:{line}:{col}: {kind}{}", self.message);
-        for &at in &self.required_from {
-            let (line, col) = index.line_col(source, at);
-            text.push_str(&format!("\n  required from {file}:{line}:{col}"));
-        }
-        text
     }
 }

@@ -502,7 +502,13 @@ impl<'a> Checker<'a> {
         });
         match number {
             Some(number) => Expr { kind: ExprKind::Const(number), ty: is(to), span },
-            _ => Expr { kind: ExprKind::Convert(Conversion::Convert, Box::new(value)), ty: is(to), span },
+            // (a float `to` an integer may trap, in the instances that are)
+            _ => {
+                let float = |ty: TyId| self.types().is_float(ty) || self.types().in_class(ty, Class::Float);
+                let whole = how == ast::Conversion::To && float(from) && !float(to);
+                let conversion = if whole { Conversion::Whole } else { Conversion::Convert };
+                Expr { kind: ExprKind::Convert(conversion, Box::new(value)), ty: is(to), span }
+            }
         }
     }
 

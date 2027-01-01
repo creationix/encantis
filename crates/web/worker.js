@@ -57,7 +57,7 @@ function call(name) {
     start(memory)
     length = wasm[name](true)
   }
-  const messages = JSON.parse(decoder.decode(buffer(length)))
+  const messages = length ? JSON.parse(decoder.decode(buffer(length))) : []
   for (const message of messages) self.postMessage(message)
   return messages.length
 }

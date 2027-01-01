@@ -1,6 +1,6 @@
 //! The differential fuzzer's command (docs/design/rust-compiler.md).
 //!
-//!   fuzz --seed S --count N [--workers W] [--mutants P] [--proofs P] [--paths P] [--once P] [--sets P] [--cells P] [--generics P] [--numbers P] [--memory P] [--names P] [--host P] [--out FILE] [--keep]
+//!   fuzz --seed S --count N [--workers W] [--mutants P] [--proofs P] [--paths P] [--once P] [--sets P] [--cells P] [--generics P] [--numbers P] [--memory P] [--names P] [--host P] [--split P] [--out FILE] [--keep]
 //!                           write N programs from seed S, compare both
 //!                           compilers on each, and list each difference once,
 //!                           with the smallest program that shows it
@@ -49,13 +49,15 @@
 //! `--names P`: in P of a hundred of all of them literals give their fields
 //! by name, in any order (30), and `--host P`: in P of a hundred the host
 //! calls the functions, with registers made up near what is checked (20).
+//! `--split P`: P of a hundred of all of them are written as two files, one
+//! that imports the other (10): `//// lib.ents` is the line between them.
 
 use std::io::Write;
 
 use encantis_tools::fuzz::{self, Config, Mix, Pair, Verdict};
 
 fn usage() -> ! {
-    eprintln!("usage: fuzz --seed S --count N [--workers W] [--mutants P] [--proofs P] [--paths P] [--once P] [--sets P] [--cells P] [--generics P] [--numbers P] [--memory P] [--names P] [--host P] [--out FILE] [--keep] | --show S I | --file FILE... | --probes FILE [--all] | --reduce FILE [--workers W] | --edges [--of proofs|paths] --seed S --count N [--workers W] | --judge --seed S --count N [--workers W] | --serve");
+    eprintln!("usage: fuzz --seed S --count N [--workers W] [--mutants P] [--proofs P] [--paths P] [--once P] [--sets P] [--cells P] [--generics P] [--numbers P] [--memory P] [--names P] [--host P] [--split P] [--out FILE] [--keep] | --show S I | --file FILE... | --probes FILE [--all] | --reduce FILE [--workers W] | --edges [--of proofs|paths] --seed S --count N [--workers W] | --judge --seed S --count N [--workers W] | --serve");
     std::process::exit(2);
 }
 
@@ -111,6 +113,7 @@ fn run() {
             memory: share("--memory", mix.memory),
             names: share("--names", mix.names),
             host: share("--host", mix.host),
+            split: share("--split", mix.split),
         }
     };
     match args.first().map(String::as_str) {

@@ -239,6 +239,11 @@ pub struct Facts {
     /// That one sum is at most another, by the number of the pair: and
     /// whether it is known to be less
     order: Trie<bool>,
+    /// The same of a pair for some number, in the look at a generic's
+    /// declaration: what one of two paths that met said, and the other
+    /// knows for some number (`x + n < len` on one and `x + 2 < len` on
+    /// the other)
+    some: Trie<bool>,
     /// The most a sum is known to be since a fill or a copy of as many
     /// elements ran, which tests that or was proven it: what a proof may
     /// use, and no range of a variable
@@ -441,6 +446,16 @@ impl Facts {
         self.order.set(pair, Some(strict));
     }
 
+    /// The same where it is so for some number alone (`some`).
+    pub fn order_for_some(&self, pair: u32) -> Option<bool> {
+        self.some.get(pair).copied()
+    }
+
+    pub fn ordered_for_some(&mut self, pair: u32, strict: bool) {
+        let strict = strict || self.order_for_some(pair) == Some(true);
+        self.some.set(pair, Some(strict));
+    }
+
     /// The most the sum is by what comparisons said and what a fill or a
     /// copy of so many elements did.
     pub fn most_proven(&self, sum: Value) -> Option<Count> {
@@ -513,6 +528,7 @@ impl Facts {
         self.most = earlier.most.clone();
         self.least = earlier.least.clone();
         self.order = earlier.order.clone();
+        self.some = earlier.some.clone();
         self.filled = earlier.filled.clone();
         self.compared = earlier.compared.clone();
     }
@@ -520,7 +536,10 @@ impl Facts {
     /// What is known where either of two paths may have been taken: what
     /// both paths know of a sum, as the wider of what they say. `made`
     /// gives the number of the value held where the paths hold two.
-    fn meet(&self, other: &Self, made: &impl Fn(Value, Value) -> Value) -> Self {
+    /// `one_sided`: the pairs of which only one path knows an order, each
+    /// with whether that is known to be less, and whether this path is the
+    /// one: the other may know it for some number (`Checker::join`).
+    fn meet(&self, other: &Self, made: &impl Fn(Value, Value) -> Value, one_sided: &mut Vec<(u32, bool, bool)>) -> Self {
         // A register that holds one value on one path and another on the
         // other holds a new one: (the new, this path's, the other's)
         let new = std::cell::RefCell::new(Vec::new());
@@ -537,7 +556,12 @@ impl Facts {
         );
         let mut most = self.most.meet(&other.most, &mut |a, b| Some(a.max(b)), &mut |_, _, _| None);
         let mut least = self.least.meet(&other.least, &mut |a, b| Some(a.min(b)), &mut |_, _, _| None);
-        let order = self.order.meet(&other.order, &mut |a, b| Some(*a && *b), &mut |_, _, _| None);
+        let mut one = |pair: u32, strict: &bool, ours: bool| {
+            one_sided.push((pair, *strict, ours));
+            None
+        };
+        let order = self.order.meet(&other.order, &mut |a, b| Some(*a && *b), &mut one);
+        let some = self.some.meet(&other.some, &mut |a, b| Some(*a && *b), &mut one);
         // (what a fill tested on one path, a comparison may have said on
         // the other)
         let mut filled = self.filled.meet(&other.filled, &mut |a, b| Some(a.max(b)), &mut |sum, most, ours| {
@@ -569,7 +593,7 @@ impl Facts {
         }
         let memory = if self.memory == other.memory { self.memory } else { made(self.memory, other.memory) };
         let globals = if self.globals == other.globals { self.globals } else { made(self.globals, other.globals) };
-        Facts { values, most, least, order, filled, wide, lengths, compared, memory, globals }
+        Facts { values, most, least, order, some, filled, wide, lengths, compared, memory, globals }
     }
 }
 
@@ -627,6 +651,11 @@ impl Flow {
     /// What holds where either path may have been taken: one on which
     /// nothing runs is none.
     pub fn meet(self, other: Flow, made: &impl Fn(Value, Value) -> Value) -> Flow {
+        self.meet_noting(other, made, &mut Vec::new())
+    }
+
+    /// The same, with the orders that one path alone knows (`Facts::meet`).
+    pub fn meet_noting(self, other: Flow, made: &impl Fn(Value, Value) -> Value, one_sided: &mut Vec<(u32, bool, bool)>) -> Flow {
         if self.reached() != other.reached() {
             return if self.reached() { self } else { other };
         }
@@ -635,7 +664,7 @@ impl Flow {
             (0..n).map(|i| self.assigned.get(i).copied().unwrap_or(false) && other.assigned.get(i).copied().unwrap_or(false)).collect();
         // (of two on which nothing runs, nothing does either)
         let (trapped, unreached) = (self.trapped || other.trapped, self.unreached || other.unreached);
-        Flow { assigned, facts: self.facts.meet(&other.facts, made), trapped, unreached }
+        Flow { assigned, facts: self.facts.meet(&other.facts, made, one_sided), trapped, unreached }
     }
 }
 
@@ -737,11 +766,22 @@ mod tests {
         b.ordered(8, true);
         b.at_least(b.value(1), known(1));
         b.write(2, 77);
-        let met = a.meet(&b, &made);
+        let mut one_sided = Vec::new();
+        let mut met = a.meet(&b, &made, &mut one_sided);
         assert_eq!(met.most(met.value(1)), Some(known(11)));
         assert_eq!(met.least(met.value(1)), known(1));
         assert_eq!(met.most(met.value(3)), None);
         assert_eq!((met.order(9), met.order(8)), (Some(false), None));
+        // (what one path alone said is told, with the path: what is kept of
+        // it for some number is no order that is known, and is kept by
+        // paths that both have it so)
+        assert_eq!(one_sided, [(8, true, false)]);
+        met.ordered_for_some(8, true);
+        assert_eq!((met.order(8), met.order_for_some(8)), (None, Some(true)));
+        let again = met.meet(&met.clone(), &made, &mut one_sided);
+        assert_eq!((again.order_for_some(8), one_sided.len()), (Some(true), 1));
+        assert_eq!(met.meet(&b, &made, &mut one_sided).order_for_some(8), None);
+        assert_eq!(one_sided[1..], [(8, true, false), (8, true, true)]);
         assert_ne!(met.value(2), 2);
         assert_ne!(met.value(2), 77);
         assert_eq!(met.most(met.value(2)), None);
@@ -751,12 +791,12 @@ mod tests {
         a.at_most(80, known(3));
         b.write(5, 81);
         b.at_most(81, known(8));
-        let met = a.meet(&b, &made);
+        let met = a.meet(&b, &made, &mut Vec::new());
         assert_eq!(met.most(met.value(5)), Some(known(8)));
         b.write(6, 82);
         b.at_most(82, known(2));
         a.at_most(6, known(6));
-        let met = a.meet(&b, &made);
+        let met = a.meet(&b, &made, &mut Vec::new());
         assert_eq!(met.most(met.value(6)), Some(known(6)));
         // What was said since an earlier place is said no more
         let mut later = before.clone();
@@ -771,13 +811,13 @@ mod tests {
         a.is_length(41, 8);
         b.at_most(40, known(7));
         b.is_length(41, 4);
-        let met = a.meet(&b, &made);
+        let met = a.meet(&b, &made, &mut Vec::new());
         assert_eq!((met.most(40), met.most_proven(40), met.length_of(41)), (None, Some(known(100)), 4));
         a.known_as(&before);
         assert_eq!((a.most_proven(40), a.length_of(41)), (None, 8));
         // Memory that one path wrote is another memory
         b.memory_written(90);
-        assert_ne!(a.meet(&b, &made).memory(), 90);
-        assert_eq!(b.clone().meet(&b, &made).memory(), 90);
+        assert_ne!(a.meet(&b, &made, &mut Vec::new()).memory(), 90);
+        assert_eq!(b.clone().meet(&b, &made, &mut Vec::new()).memory(), 90);
     }
 }

@@ -10422,3 +10422,127 @@ data d = [1:u8, 2]
 data et: *mut T = mut (k: 1, e: A, n: 2)
 export func f(x: u32) { et.* = T(1, e: C(d, x to f64), n: 2) }
 export func g(x: u32) { et.* = T(1, C(d, x to f64), 2) }
+--- two-files
+import "./lib" (
+  "count" global seen: u32
+  "bump"
+  "Step" "Go" "Stay"
+)
+export func go(n: u32) -> u32 => bump(if n > 2 { Go(n) } else { Stay })
+export func left() -> u32 => seen + twice(2)
+func twice(n: u32) -> u32 => n * 2
+test "both" { assert go(3) == 3 && go(1) == 3 && seen == 3 }
+test "wrong" { assert go(3) == 3 }
+//// lib.ents
+export global count: u32 = 0
+export enum Step { Stay, Go(n: u32) }
+func twice(n: u32) -> u32 => n
+export func bump(s: Step) -> u32 {
+  if let Go(n) = s { count += twice(n) }
+  return count
+}
+--- two-files-called-by-the-host
+// host: go(3, 4)
+// host: go(65532, 9)
+import "./lib" ("sum")
+export func go(p: *[2]u32, n: u32) -> u32 => sum(p) + n
+//// lib.ents
+data more = [5:u32, 6]
+export func sum(p: *[2]u32) -> u32 => p[0] + p[1] + more[1]
+--- two-files-with-errors
+import "./lib" ("one" "two")
+func f() -> bool => one()
+func g() -> u32 => 1.5
+//// lib.ents
+export func one() -> u32 => 1
+
+func h() -> bool => 3
+--- two-files-one-does-not-parse
+import "./lib" ("one")
+func f() -> u32 => one()
+//// lib.ents
+export func one() -> u32 => 1
+
+func h( -> bool => 3
+--- settled-constant-beside-a-brand
+type B5 = brand u16
+func f20(c: bool) -> B5 => if c { 9 } else { (2:u8) as B5 }
+--- settled-optional-of-a-later-type
+import "./lib" ("Ht" type Ht = (up: ?Tt)
+  "Tt")
+func f(h: Ht) -> bool => true
+//// lib.ents
+export type Ht = (up: ?Tt)
+export type Tt = [*]u16
+--- settled-range-in-a-message
+func f(b: u8) -> bool { let v: u32 = b  return v }
+func g(b: u8) { let v: u32 = b  let x = if true { (true, 8) } else { (true, v, 1) } }
+--- settled-empty-tuple-of-a-call
+func g() {}
+func f(c: bool) { let (a, b) = g() let (d, e) = if c { } }
+--- settled-global-under-another-name
+import "./lib" ("the g1" global g1: i8)
+export func f() -> i32 => g1
+//// lib.ents
+export "the g1" global g1: i8 = 1
+--- settled-row-and-count on purpose: a string that is refused is an element all the same, so the count is said too
+func f(n: u32, p: *[0]*[2]i16) -> u32 => n
+func g() -> u32 => f(1, &["ab"])
+--- settled-set-with-a-refused-member on purpose: a set does not have to agree where one of its members is refused
+type B2 = brand bool
+global g5 = [true as B2, true as B2, true as B2]
+func t(c: bool) {
+  g5 = [g5[1], if c { 1 } else { true }, if 1 { false } else { true }]
+}
+--- settled-numbers-with-a-refused-member on purpose: a set does not have to agree where one of its members is refused
+func three(a: f64, c: u8) -> [3]u16 => [c, nope, a]
+--- settled-set-refused-for-its-place on purpose: what follows from an error in a literal is not said too
+func f() -> [3]u32 => [0x1:u8, 1.0, 4294967295]
+--- settled-refused-cast on purpose: a cast that is refused says nothing of its type
+func a(p: *[4]u64) { let x: u8 = &p[1] as u32 }
+--- settled-refused-comparison
+func p() -> i8 => p < q
+--- settled-literal-of-a-refused-branch on purpose: a set does not have to agree where one of its members is refused
+func f(d: bool) -> ([1]u32, f64) => if d { ([0:u16], 1.0) } else { ([4294967295], 1) }
+--- settled-value-of-a-refused-type on purpose: a type with a part that is refused is refused whole
+func a(x: u8) -> *(s: []u8, s: u32) => &([x, 1], 9223372036854775807)
+global g6: (i64, (lo: i8, lo: i32), u64) = (1:i32, (1, 5:i32))
+--- settled-global-under-another-name-in-a-test
+import "./lib" ("the g1" global g1: i64)
+test "t7" { let v24 = g1 }
+//// lib.ents
+export "the g1" global g1: i64 = 1
+--- settled-name-of-a-body
+import "./lib" ("B5" "f15")
+global g9 = k1
+//// lib.ents
+export func f15(k1: i64) -> i64 => k1
+--- export-name-of-a-generic on purpose: an export name is used once, whatever has it (reference 7.2)
+export func h(comptime T: type, a: T) -> T => a
+export "h" func g() -> u32 => 1
+export "Pair" func k() -> u32 => 1
+export func Pair(comptime T: type) -> type => (x: T, y: T)
+--- primitive-name-imported-in-a-test on purpose: a function takes no primitive type's name, wherever it is declared (reference, Explicit Casts)
+test "t" { import "env" "a" func u32()  assert true }
+--- address-of-a-def-whose-bound-is-below on purpose: a use of a def is taken as the value written there would be, wherever what it names is declared
+func f() -> *u32 => &m
+def m = 2:u32#n
+def n = 8
+--- placed-on-two-blocks on purpose: what is placed is held to all of the program's data at once, so each is told of the first that is in its way, in the order written
+import "./lib" ("g")
+data m @ 0x100 = [1:u8]
+data m2 @ 0x100 = [1:u8]
+export func e() -> u32 => g()
+//// lib.ents
+data m @ 0x100 = [1:u8]
+export func g() -> u32 => 1
+--- def-wrong-at-each-name
+import "./lib" ("k1")
+func f5() -> u32 => max(k1, k1)
+//// lib.ents
+export def k1 = -(-2)
+--- generic-written-for-a-plain-function on purpose: what is wrong is that the export is no generic, and not how the import is written
+import "./lib" ("k" func k(comptime T: type, x: T) -> T)
+export func e() -> u32 => 1
+//// lib.ents
+export func k(x: u32) -> u32 => x

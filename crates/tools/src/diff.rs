@@ -6,11 +6,9 @@
 
 use std::collections::HashMap;
 
-use encantis_core::diag::Severity;
-use encantis_core::span::LineIndex;
 use encantis_core::syntax::Rule;
 use encantis_core::wasm::emit::emit;
-use encantis_core::{compile, Options};
+use encantis_core::{compile_sources, Compiled, Options};
 use serde_json::Value;
 
 use crate::spec::Case;
@@ -29,7 +27,7 @@ pub struct Tally {
     /// Other bytes that `differs.txt` lists, with why
     pub listed: usize,
     /// Cases the oracle has no answer for: no row, or one that says the
-    /// TypeScript compiler threw
+    /// TypeScript compiler threw, where that is no known bug of it
     pub unanswered: usize,
     /// Modules only this compiler builds: the TypeScript one has no errors
     /// for them and writes none
@@ -76,11 +74,17 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
         // or is of another tree than this one
         let answer = oracle.get(&case.id()).filter(|row| row.get("threw").is_none());
         let Some((theirs, parse)) = answer.and_then(|row| Some((row, row.get("parse")?))) else {
-            tally.unanswered += 1;
             let why = match oracle.get(&case.id()).and_then(|row| row.get("threw")) {
+                // (a known bug of it may be that it throws: a signature
+                // that needs itself overflows its stack)
+                Some(_) if case.block.known_bug.is_some() => {
+                    tally.known_bugs += 1;
+                    continue;
+                }
                 Some(threw) => format!("the TypeScript compiler threw: {threw}"),
                 None => "the oracle has no row for it".to_string(),
             };
+            tally.unanswered += 1;
             tally.lines.push(format!("{} is not answered: {why}", case.id()));
             continue;
         };
@@ -98,27 +102,33 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
             continue;
         }
         tally.compared += 1;
-        let source = &case.block.content;
-        let compiled = compile(source, Options { tests: true, check_host: case.block.check_host, ..Options::default() });
-        if compiled.unsupported().next().is_some() {
-            tally.unsupported += 1;
-            continue;
-        }
-        let index = LineIndex::new(source);
-        let ours: Vec<(String, u32, u32)> = compiled
-            .diagnostics
-            .iter()
-            .filter(|d| d.severity == Severity::Error)
-            .map(|d| {
-                let (line, col) = index.line_col(source, d.span.start);
-                (d.message.clone(), line, col)
-            })
-            .collect();
-        let theirs_list: Vec<(String, u32, u32)> = their_errors
+        let own = Options { check_host: case.block.check_host, ..Options::default() };
+        // What is said, and where: in which file, by its whole path, since
+        // two files may have one name
+        type Said = (String, String, u32, u32);
+        let ours: Vec<Said> = match case.sources(&case.block.content, true) {
+            Err(errors) => errors.into_iter().map(|e| (e.message, e.path, 0, 0)).collect(),
+            Ok(sources) => {
+                let compiled = compile_sources(&sources, Options { tests: true, ..own });
+                if compiled.unsupported().next().is_some() {
+                    tally.unsupported += 1;
+                    continue;
+                }
+                let said = |d: &encantis_core::diag::Diagnostic| {
+                    let (line, col) = sources.line_col(d.span.start);
+                    (d.message.clone(), sources.files[sources.file_at(d.span.start)].path.clone(), line, col)
+                };
+                compiled.errors().map(said).collect()
+            }
+        };
+        let theirs_list: Vec<Said> = their_errors
             .iter()
             .map(|e| {
                 let n = |k: &str| e.get(k).and_then(Value::as_u64).unwrap_or(0) as u32;
-                (e.get("message").and_then(Value::as_str).unwrap_or("").to_string(), n("line"), n("col"))
+                let text = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or("");
+                // (of a program of one file it says no file)
+                let file = if text("file").is_empty() { &case.path } else { text("file") };
+                (text("message").to_string(), file.to_string(), n("line"), n("col"))
             })
             .collect();
         let same_messages = ours.len() == theirs_list.len() && ours.iter().zip(&theirs_list).all(|(a, b)| a.0 == b.0);
@@ -136,8 +146,7 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
         if !ours.is_empty() {
             continue;
         }
-        let plain = compile(source, Options { tests: false, check_host: case.block.check_host, ..Options::default() });
-        let Some(module) = &plain.module else { continue };
+        let Some(module) = &built(case, own).and_then(|plain| plain.module) else { continue };
         let Some(their_wasm) = theirs.get("wasm").and_then(Value::as_str) else {
             // (a difference as any other: listed with why, or a failure)
             if listed.contains_key(&case.key()) {
@@ -163,13 +172,18 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
             let wat = encantis_core::wasm::wat::print(module);
             let their_wat = theirs.get("wat").and_then(Value::as_str).unwrap_or("");
             // (whether that is all there is to it, for who lists it)
-            let options = Options { check_host: case.block.check_host, as_released: true, ..Options::default() };
-            let known = compile(source, options).module.is_some_and(|module| hex(&emit(&module)) == their_wasm);
+            let released = built(case, Options { as_released: true, ..own }).and_then(|released| released.module);
+            let known = released.is_some_and(|module| hex(&emit(&module)) == their_wasm);
             let known = if known { ", and is the same as_released (#946, #952)" } else { "" };
             tally.lines.push(format!("{} wasm differs (key {}){known}\n--- rust\n{wat}--- ts\n{their_wat}\n", case.id(), case.key()));
         }
     }
     tally
+}
+
+/// The program of a case, where its files can all be read.
+fn built(case: &Case, options: Options) -> Option<Compiled> {
+    Some(compile_sources(&case.sources(&case.block.content, options.tests).ok()?, options))
 }
 
 /// How the optimized modules compare with the released command's.
@@ -245,13 +259,14 @@ pub fn diff_release(cases: &[Case], oracle: &HashMap<String, Value>, mode: encan
         tally.modules += 1;
         // Whether this compiler builds the module to the same bytes
         let case = by_id.get(id).filter(|case| Rule::named(case.rule()) == Some(Rule::Module));
-        let alike = case.is_some_and(|case| {
-            let plain = compile(&case.block.content, Options { tests: false, ..Options::default() });
-            plain.module.as_ref().is_some_and(|module| emit(module) == wasm)
-        });
+        let alike = case
+            .is_some_and(|case| built(case, Options::default()).and_then(|plain| plain.module).is_some_and(|module| emit(&module) == wasm));
         tally.built_alike += usize::from(alike);
         tally.built_alike_tested += usize::from(
-            alike && case.is_some_and(|case| compile(&case.block.content, Options { tests: true, ..Options::default() }).module.is_some()),
+            alike
+                && case.is_some_and(|case| {
+                    built(case, Options { tests: true, ..Options::default() }).is_some_and(|with| with.module.is_some())
+                }),
         );
         let size = |of: &str, i: usize| row.get("sizes").and_then(|s| s.get(of)).and_then(|s| s.get(i)).and_then(Value::as_u64);
         if mode == Mode::Release {

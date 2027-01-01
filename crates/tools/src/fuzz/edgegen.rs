@@ -23,7 +23,28 @@ func put(q: *mut Q, v: u32) -> u32 {
 }
 ";
 
-const PARAMETERS: &str = "x: u32, y: u32, r: u32#12, b: u8, w: u64, s: []u8, u: []u8, p: *[12]u8, q: *mut Q, e: E, o: ?[]u8, z: ?*[12]u8";
+const PARAMETERS: &str =
+    "x: u32, y: u32, r: u32#12, b: u8, h: u16, w: u64, s: []u8, u: []u8, p: *[12]u8, q: *mut Q, e: E, o: ?[]u8, z: ?*[12]u8";
+
+/// The numbers at which a `u8`, a `u16`, an `i32` and a `u32` end, and those
+/// beside them: what is computed with one of them is where a sum wraps, and
+/// 12 less than the most is what a number below 12 still fits under.
+const WIDE: [u64; 14] = [
+    255,
+    256,
+    257,
+    65535,
+    65536,
+    65537,
+    (1 << 31) - 1,
+    1 << 31,
+    (1 << 31) + 1,
+    (1 << 32) - 13,
+    (1 << 32) - 12,
+    (1 << 32) - 2,
+    (1 << 32) - 1,
+    1 << 32,
+];
 
 struct Edge<'r> {
     rng: &'r mut Rng,
@@ -71,6 +92,16 @@ impl Edge<'_> {
         *self.rng.pick(&[0, 1, 1, 2, 3, 4, 7, 8, 11, 12, 13])
     }
 
+    /// A constant that a number is computed with: a small one, or one at
+    /// the end of a type.
+    fn constant(&mut self) -> u64 {
+        if self.rng.chance(25) {
+            *self.rng.pick(&WIDE)
+        } else {
+            self.small() as u64
+        }
+    }
+
     /// Something that is written down: a variable, a field, a length.
     fn place(&mut self) -> String {
         let of: Vec<String> = self.vars.iter().chain(&self.counters).cloned().collect();
@@ -79,7 +110,7 @@ impl Edge<'_> {
             1 => "s.len".into(),
             2 => "r".into(),
             3 => "q.end".into(),
-            4 => "b".into(),
+            4 => self.one(&["b", "b", "h"]).into(),
             5 => "q.s.len".into(),
             6 if !self.signed.is_empty() => format!("({} as u32)", self.rng.pick(&self.signed)),
             _ => self.rng.pick(&of).clone(),
@@ -92,17 +123,17 @@ impl Edge<'_> {
             return self.place();
         }
         let a = self.number(depth - 1);
-        let k = self.small();
+        let (k, c) = (self.small(), self.constant());
         match self.rng.below(16) {
-            0 | 1 => format!("({a} + {k})"),
-            2 | 3 => format!("({a} - {k})"),
-            4 => format!("({k} - {a})"),
-            5 => format!("({a} & {k})"),
-            6 => format!("({a} % {})", k + 1),
+            0 | 1 => format!("({a} + {c})"),
+            2 | 3 => format!("({a} - {c})"),
+            4 => format!("({c} - {a})"),
+            5 => format!("({a} & {c})"),
+            6 => format!("({a} % {})", c + 1),
             7 => format!("({a} >> {})", k % 5),
-            8 => format!("({a} / {})", k + 1),
-            9 => format!("({a} * {k})"),
-            10 => format!("min({a}, {k})"),
+            8 => format!("({a} / {})", c + 1),
+            9 => format!("({a} * {c})"),
+            10 => format!("min({a}, {c})"),
             11 => {
                 let other = self.number(depth - 1);
                 format!("({a} {} {other})", self.rng.pick(&["+", "-", "%", "*", "/"]))
@@ -254,7 +285,7 @@ impl Edge<'_> {
                 self.line(&format!("{var} = {value}"));
             }
             2 => {
-                let (op, k) = (self.one(&["+=", "-="]), self.small());
+                let (op, k) = (self.one(&["+=", "-="]), self.constant());
                 self.line(&format!("{var} {op} {k}"));
             }
             3 => {
@@ -426,7 +457,44 @@ impl Edge<'_> {
             _ => self.made(),
         };
         let (length, of) = (length.as_str(), of.as_str());
-        match self.rng.below(10) {
+        match self.rng.below(13) {
+            // A number that is said to be in range, and an index that is
+            // that number by a way round: less a constant and as much more,
+            // or one off, computed in its own type or in a wider one. It is
+            // the same number only where nothing wraps on the way.
+            10 | 11 => {
+                let place = self.one(&["x", "y", "b", "b", "h", "h", "r", "q.at"]).to_string();
+                let k = self.constant();
+                let back = match self.rng.below(6) {
+                    0 => k + 1,
+                    1 => k.saturating_sub(1),
+                    _ => k,
+                };
+                let (there, again) = if self.rng.chance(50) { ("-", "+") } else { ("+", "-") };
+                let name = self.name("z");
+                let ty = self.one(&[": u32", ": u32", "", ": u64"]);
+                let index = match ty {
+                    ": u64" => format!("({name} {again} {back}) to u32"),
+                    _ => format!("{name} {again} {back}"),
+                };
+                self.holds(&place, length, &mut |edge| {
+                    edge.line(&format!("let {name}{ty} = {place} {there} {k}"));
+                    edge.line(&format!("t += {of}[{index}]"));
+                });
+            }
+            // A range that ends at a number and so much more, and an index
+            // of it at the number and as much less one, or at its end
+            12 => {
+                let place = self.one(&["x", "y", "b", "h", "q.at"]).to_string();
+                let k = self.constant().max(1);
+                let at = if self.rng.chance(70) { k - 1 } else { k };
+                let name = self.name("v");
+                let end = format!("{place} + {k}");
+                self.holds(&format!("({end})"), &format!("({length} + 1)"), &mut |edge| {
+                    edge.line(&format!("let {name} = {of}[..{end}]"));
+                    edge.line(&format!("t += {name}[{place} + {at}]"));
+                });
+            }
             // An index of a range of it
             8 | 9 => {
                 let (start, end, name) = (self.small().min(3), 6 + self.rng.below(6), self.name("v"));

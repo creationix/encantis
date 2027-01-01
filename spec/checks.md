@@ -621,6 +621,39 @@ func size(bits: u32) {
 argument 1: cannot assign i32 to u32: type the literal, (1:u32) << bits
 ```
 
+A literal of one value is a constant only where nothing runs for it. The branches of an `if` that all give the same number are no length, no bound, no count and no constant index.
+
+```ents
+func a(b: bool) -> u32 {
+  let xs: [if b { 1 } else { 1 }]u8 = [7]
+  return xs[0] as u32
+}
+func d(b: bool, x: u32#(if b { 4 } else { 4 })) -> u32 => x
+func e(b: bool) -> u32 {
+  let xs = [7:u8; if b { 2 } else { 2 }]
+  let ys = [7:u8, 8]
+  return (xs[0] as u32) + (ys[if b { 1 } else { 1 }] as u32)
+}
+```
+
+```errors
+range bound must be a compile-time constant
+array length must be a compile-time constant
+repeat count must be a compile-time integer
+dynamic index on value type [2]u8 — use a pointer or slice for dynamic access
+```
+
+What is computed from literals alone is one.
+
+```ents
+func g() -> u32 {
+  let ys = [7:u8, 8, 9]
+  return (ys[(0, 2).1] as u32) + (ys[-(-1)] as u32) + (ys[min(1, 2)] as u32) + (ys[1 << 1] as u32) + (ys[~0 & 1] as u32)
+}
+
+test "a constant index" { assert g() == 42 }
+```
+
 ## Widening
 
 A number widens wherever it meets a declared type of the same kind that holds all its values, including at a `let` with a type, an assignment, an argument, a constructor field, a result.

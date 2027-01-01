@@ -36,11 +36,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use encantis_core::wasm::emit::emit;
-use encantis_core::{compile, compile_testing, Options};
+use encantis_core::{compile_sources, compile_testing, Options};
 use serde_json::{json, Value};
 
 use self::serve::hex;
 use crate::spec::repo_root;
+use crate::split::{files_in, sources_in, split};
 use crate::syntax_diff::their_error;
 
 /// One compiler, answering in its own process.
@@ -265,12 +266,13 @@ fn line_shape(source: &str, line: u32) -> String {
 fn but_for_tests(source: &str, wasm: &str) -> bool {
     encantis_cli::with_stack(|| {
         let options = hostgen::options(source);
+        let Ok(sources) = sources_in(source, false) else { return false };
         let module = |tested: &[u32], as_released: bool| {
-            compile_testing(source, Options { as_released, ..options }, tested).module.map(|module| hex(&emit(&module)))
+            compile_testing(&sources, Options { as_released, ..options }, tested).module.map(|module| hex(&emit(&module)))
         };
         // (left out where a test changes nothing, and where the program is
         // refused with it: a global's value has none)
-        let (mut proven, untested) = (compile(source, options).untested, module(&[], false));
+        let (mut proven, untested) = (compile_sources(&sources, options).untested, module(&[], false));
         proven.retain(|&at| module(&[at], false).is_some_and(|tested| Some(tested) != untested));
         // (all of them where there are too many to try each choice)
         let choices = if proven.len() > 7 { 1..2 } else { 1..1 << proven.len() };
@@ -282,6 +284,7 @@ fn but_for_tests(source: &str, wasm: &str) -> bool {
     })
 }
 
+const GLOBAL_UNFOUND: &str = "a bug of the TypeScript compiler: a global exported under another name is not found (#988)";
 const VARIANT_LEFT: &str = "a bug of the TypeScript compiler: an enum is left with its tag set where a field of the variant leaves (#925)";
 
 /// Whether a field of a variant that is made leaves: a `return`, a `break`
@@ -388,7 +391,7 @@ fn writes_anywhere(source: &str) -> bool {
 
 /// The parts of the language that this compiler does not have yet, as it
 /// names them.
-const TO_COME: [&str; 4] = ["import", "export", "the type u", "in an inline function"];
+const TO_COME: [&str; 4] = ["a generic function of another file", "a generic type of another file", "the type u", "in an inline function"];
 
 /// What a run with each proof tested found (`crate::proofs`): a claim that
 /// is false where the program runs is a wrong proof, whether or not a
@@ -797,6 +800,23 @@ fn first_as_there(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)]) ->
     (ours.1, ours.2) == (theirs.1, theirs.2) && (ours.0 == theirs.0 || alike(&named) || alike(&cast))
 }
 
+const CAST_NO_CONSTANT: &str = "a bug of the TypeScript compiler: a constant cast to a type parameter is no constant in a type (#973)";
+
+/// Whether the TypeScript compiler alone says that a number of a type is no
+/// constant, on a line that casts to a type parameter (`[300 as T]u8`), and
+/// all else is the same.
+fn cast_to_a_parameter(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)], source: &str) -> bool {
+    let lines: Vec<&str> = source.lines().collect();
+    let to_parameter = |text: &str, word: &str| text.split(word).skip(1).any(|after| after.starts_with(|c: char| c.is_ascii_uppercase()));
+    let cast = |(message, line, _): &(String, u32, u32)| {
+        let text = line.checked_sub(1).and_then(|line| lines.get(line as usize)).copied().unwrap_or("");
+        message.contains("must be a compile-time constant") && (to_parameter(text, " as ") || to_parameter(text, " to "))
+    };
+    let mut rest = theirs.iter();
+    let alone: Vec<&(String, u32, u32)> = theirs.iter().filter(|said| !ours.contains(said)).collect();
+    !alone.is_empty() && ours.iter().all(|said| rest.any(|theirs| theirs == said)) && alone.into_iter().all(cast)
+}
+
 /// Whether two programs of numbers are refused at the same places: which of
 /// the errors is the declaration's, and which each call's own, is a
 /// compiler's own (reference 8.7), and the numbers in one are shown so.
@@ -818,6 +838,57 @@ fn type_refused_whole(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)]
     let in_a_type = ours.iter().any(|(_, line, _)| *line > 0 && declares(*line));
     let mut rest = theirs.iter();
     in_a_type && theirs.len() > ours.len() && ours.iter().all(|e| rest.any(|t| t == e))
+}
+
+/// A message with the ranges of its types left out: `u32#256` is `u32`.
+fn without_ranges(message: &str) -> String {
+    let mut parts = message.split('#');
+    let mut out = parts.next().unwrap_or("").to_string();
+    for part in parts {
+        out.push_str(part.trim_start_matches(|c: char| c.is_ascii_digit()));
+    }
+    out
+}
+
+/// Whether the errors differ only by a few that are settled each, and
+/// which: what the TypeScript compiler alone refuses, and what the two say
+/// in other words at one place.
+fn settled(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)], source: &str) -> Option<&'static str> {
+    let mut why = None;
+    let alone = |message: &str| {
+        let brand = |name: &str| source.contains(&format!("type {name} = brand "));
+        let to = message.strip_prefix("cannot assign ").and_then(|rest| rest.split_once(" to "));
+        if to.is_some_and(|(from, to)| brand(from) && to.contains('#') && !to.contains(' ')) {
+            return Some("a bug of the TypeScript compiler: a constant beside a constant of a brand is refused (#929)");
+        }
+        let later = message.starts_with("cannot make ") && message.ends_with(" optional: only a pointer or a slice has a none");
+        later.then_some("a bug of the TypeScript compiler: a type does not see what one declared after it is (#921)")
+    };
+    let mut rest = Vec::new();
+    for error in theirs {
+        match alone(&error.0).filter(|_| !ours.contains(error)) {
+            Some(bug) => why = Some(bug),
+            None => rest.push(error),
+        }
+    }
+    if rest.len() != ours.len() {
+        return None;
+    }
+    for (own, their) in ours.iter().zip(rest) {
+        if own == their {
+            continue;
+        }
+        why = Some(if (own.1, own.2) != (their.1, their.2) {
+            return None;
+        } else if without_ranges(&own.0) == their.0 {
+            "on purpose: a message shows the range that is known here alone"
+        } else if own.0.starts_with("tuple has 0 fields, ") && their.0 == "cannot destructure non-tuple type: ()" {
+            "on purpose: () is the empty tuple, whatever gives it"
+        } else {
+            return None;
+        });
+    }
+    why
 }
 
 pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
@@ -861,6 +932,11 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         }
     }
     if let Some(what) = ours.unsupported.first() {
+        // (the other takes what the import says of it where it is asked
+        // for the one file alone)
+        if what.contains("an import of another file") && files_in(source).len() == 1 {
+            return Verdict::Skip("it imports a file that is not among those given");
+        }
         // (where the other compiler builds it, that is a fault, unless it
         // is a part of the language that is still to come)
         let to_come = TO_COME.iter().any(|part| what.contains(part));
@@ -910,6 +986,12 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if type_refused_whole(&ours.errors, &theirs.errors, source) {
             return Verdict::Skip("on purpose: a type with a part that is refused is refused whole");
         }
+        if let Some(why) = settled(&ours.errors, &theirs.errors, source) {
+            return Verdict::Skip(why);
+        }
+        if cast_to_a_parameter(&ours.errors, &theirs.errors, source) {
+            return Verdict::Skip(CAST_NO_CONSTANT);
+        }
         if source.starts_with(genericgen::MARK) && first_as_there(&ours.errors, &theirs.errors) {
             return Verdict::Skip("generics: refused by both, with the same first error");
         }
@@ -932,7 +1014,11 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
     if !ours.errors.is_empty() {
         return Verdict::Same("refused by both, with the same errors");
     }
+    let unfound = |why: &String| why.contains("undefined global variable") && source.contains("export \"");
     if let Some(why) = &theirs.build {
+        if unfound(why) {
+            return Verdict::Skip(GLOBAL_UNFOUND);
+        }
         return Verdict::Differ(format!("ts builds no module: {}", plain(why)), format!("ts: {why}\n"));
     }
     if ours.wasm != theirs.wasm {
@@ -954,7 +1040,8 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         // length and drops it (issue 952). And a slice from the host has one
         // check (issue 946). The rest of the module is compared with it as
         // it writes them
-        let more = compile(source, Options { as_released: true, ..hostgen::options(source) }).module.map(|module| hex(&emit(&module)));
+        let released = |sources| compile_sources(&sources, Options { as_released: true, ..hostgen::options(source) }).module;
+        let more = sources_in(source, false).ok().and_then(released).map(|module| hex(&emit(&module)));
         if more.is_some() && more != ours.wasm && !other_results {
             if more == theirs.wasm {
                 return Verdict::Skip("on purpose: less is loaded of a slice (#952), or it has one check where it comes in (#946)");
@@ -1068,6 +1155,9 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
             return Verdict::Differ(kind.into(), format!("rust: ran {:?}, failed {:?}\nts:   ran {:?}, failed {:?}\n", a.0, a.1, b.0, b.1));
         }
         _ => {
+            if ours.test_build.is_none() && theirs.test_build.as_ref().is_some_and(unfound) {
+                return Verdict::Skip(GLOBAL_UNFOUND);
+            }
             if ours.test_build.is_some() || theirs.test_build.is_some() {
                 let said = |t: &Option<String>| t.clone().unwrap_or_else(|| "builds".into());
                 let kind = format!("test build: {} / {}", plain(&said(&ours.test_build)), plain(&said(&theirs.test_build)));
@@ -1178,11 +1268,26 @@ pub struct Mix {
     pub names: u32,
     /// Those whose functions the host calls (`hostgen`)
     pub host: u32,
+    /// And those that are written as two files (`crate::split`)
+    pub split: u32,
 }
 
 impl Default for Mix {
     fn default() -> Mix {
-        Mix { mutants: 25, proofs: 0, paths: 0, once: 0, sets: 0, cells: 0, generics: 25, numbers: 0, memory: 30, names: 30, host: 20 }
+        Mix {
+            mutants: 25,
+            proofs: 0,
+            paths: 0,
+            once: 0,
+            sets: 0,
+            cells: 0,
+            generics: 25,
+            numbers: 0,
+            memory: 30,
+            names: 30,
+            host: 20,
+            split: 10,
+        }
     }
 }
 
@@ -1245,6 +1350,12 @@ pub fn program(seed: u64, index: u64, mix: Mix, cases: &[String]) -> (String, St
                 source = changed;
                 from.push_str(how);
             }
+        }
+    }
+    // (one of proofs says where its data lies, which two files change)
+    if mix.split > 0 && rng.chance(mix.split) && !of_proofs(&source) {
+        if let Some(split) = split(&source, &mut rng) {
+            (source, from) = (split.text(), from + ", in two files");
         }
     }
     (source, from)
@@ -1374,6 +1485,19 @@ mod tests {
     }
 
     #[test]
+    fn a_cast_to_a_type_parameter_is_the_known_bug() {
+        let source = "func Box(comptime T: type) -> type => (item: T)\nfunc Wide(comptime T: int) -> type => (b: Box([300 as T]u8))\n";
+        let said = |message: &str, line: u32| (message.to_string(), line, 48);
+        let theirs = [said("array length must be a compile-time constant, in Wide(T)", 2)];
+        assert!(cast_to_a_parameter(&[], &theirs, source));
+        // (no other error of theirs alone, none of ours alone, and no other line)
+        assert!(!cast_to_a_parameter(&[], &[said("cannot assign u32 to u8", 2)], source));
+        assert!(!cast_to_a_parameter(&[said("cannot assign u32 to u8", 1)], &theirs, source));
+        assert!(!cast_to_a_parameter(&[], &[said("array length must be a compile-time constant", 1)], source));
+        assert!(!cast_to_a_parameter(&[], &[], source));
+    }
+
+    #[test]
     fn a_field_that_leaves_is_told_by_its_parentheses() {
         assert!(variant_left("loop { e = Pick(if c { break } else { f(1) }, 2)  break }"));
         assert!(!variant_left("loop { e = Pick(if c { f(1) } else { 1 }, 2)  break }"));
@@ -1426,10 +1550,11 @@ mod tests {
         };
         let (source, other) = (read("4"), read("5"));
         let options = Options::default();
-        let proven = compile(&source, options).untested;
+        let program = |source: &str| sources_in(source, false).unwrap();
+        let proven = compile_sources(&program(&source), options).untested;
         assert_eq!(proven, [source.find("i] {").unwrap() as u32]);
         let built = |source: &str, tested: &[u32]| {
-            let module = compile_testing(source, options, tested).module.unwrap();
+            let module = compile_testing(&program(source), options, tested).module.unwrap();
             Answer { wasm: Some(serve::hex(&emit(&module))), tests: Some((vec![], vec![])), ..Answer::default() }
         };
         let ours = built(&source, &[]);

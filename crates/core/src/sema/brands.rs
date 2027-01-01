@@ -22,10 +22,10 @@
 //! Where a brand is compared it is read as its type (`read`), and the
 //! comparison is the one its type has.
 
-use super::check::{Checker, Symbol};
+use super::check::{Checker, Symbol, TypeState};
 use super::expr::{as_operand, cast_named, cast_rule, shown, Taken};
 use super::hir::{Builtin, Expr, ExprKind, Ty};
-use super::types::TyId;
+use super::types::{TyId, TyKind};
 use crate::span::Span;
 use crate::syntax::ast::{self, BinOp, ExprId};
 
@@ -50,6 +50,92 @@ impl<'a> Checker<'a> {
     /// Whether two types are of one brand, or neither is of any.
     pub fn same_brand(&self, a: TyId, b: TyId) -> bool {
         self.types().same_brand(a, b)
+    }
+
+    /// Two types as a message shows them beside each other, one given where
+    /// the other is wanted. Where they read alike for the brands of two
+    /// files, each brand is said as this file knows it, with whose it is,
+    /// and the brands of a part after the types. Any other two that read
+    /// alike are said with what each stands for, `Id (i32)` and `Id (u64)`.
+    pub(super) fn told_apart(&self, have: TyId, want: TyId, from: String, to: String) -> (String, String) {
+        if from != to || self.types().same(have, want) {
+            return (from, to);
+        }
+        let Some((mine, theirs)) = self.types().brands_alike(have, want) else {
+            let stands_for = |ty: TyId, shown: String| match self.show(self.types().bare(ty)) {
+                bare if bare == shown => shown,
+                bare => format!("{shown} ({bare})"),
+            };
+            return (stands_for(have, from), stands_for(want, to));
+        };
+        let ((known, whose), (as_known, of)) = (self.brand_known(mine), self.brand_known(theirs));
+        if (mine, theirs) == (have, want) {
+            return (format!("{known} ({whose})"), format!("{as_known} ({of})"));
+        }
+        let shown = self.show(mine);
+        let wanted = if as_known == shown { of } else { format!("{as_known} ({of})") };
+        let to = format!("{to}: the {shown} here is {whose}, and the one wanted is {wanted}");
+        (from, to)
+    }
+
+    /// A declared brand by the name that this file has for it, and whose it
+    /// is: the file that declares it, with its name there where that is
+    /// another.
+    fn brand_known(&self, ty: TyId) -> (String, String) {
+        let declared = |ty: TyId| self.types().declared_brand(ty);
+        let is = declared(ty);
+        let here = self.names().names.iter().find(|name| match name.symbol {
+            Symbol::Type(id) => matches!(self.type_decls[id], TypeState::Done(ty) if declared(ty) == is),
+            _ => false,
+        });
+        let known = here.map_or_else(|| self.show(ty), |name| name.name.to_string());
+        let whose = match is {
+            Some((_, name)) if name != known => format!("{} {name}", self.brands_file(ty)),
+            _ => self.brands_file(ty),
+        };
+        (known, whose)
+    }
+
+    /// Whose a declared brand is, `ropes.ents's`.
+    fn brands_file(&self, ty: TyId) -> String {
+        let id = self.types().declared_brand(ty).map_or(0, |(id, _)| id);
+        format!("{}'s", self.sources.shown(self.file_of_type(id)))
+    }
+
+    /// What is said of a function or a global that an import writes as it
+    /// reads where it is exported, with brands that are others: what each is
+    /// of, or whose.
+    pub(super) fn brands_written(&self, mine: TyId, theirs: TyId) -> String {
+        let types = self.types();
+        if self.show(mine) != self.show(theirs) {
+            return String::new();
+        }
+        let parts = |ty: TyId| match types.kind(ty) {
+            TyKind::Func { params, results } => params.iter().chain(results).map(|part| part.ty).collect(),
+            _ => vec![ty],
+        };
+        let pairs: Vec<(TyId, TyId)> = parts(mine).into_iter().zip(parts(theirs)).collect();
+        for &(mine, theirs) in &pairs {
+            if let (Some(here), Some(there)) = (self.brand_of_file(mine), self.brand_of_file(theirs)) {
+                if !types.same(here, there) {
+                    let (mine, here, there) = (self.show(mine), self.show(here), self.show(there));
+                    return format!(": {mine} is a brand of {here} here, and of {there} there");
+                }
+            }
+        }
+        // (of one type, and of two files: each is its file's own)
+        for &(mine, theirs) in &pairs {
+            let (Some((a, _)), Some((b, _))) = (types.declared_brand(mine), types.declared_brand(theirs)) else { continue };
+            if a != b {
+                let (shown, of) = (self.show(mine), self.brand_of_file(theirs).map_or_else(String::new, |of| self.show(of)));
+                return format!(
+                    ": the {shown} written here is {}, and the one it exports is {}. A brand is its module's own, and another module uses it by importing it, as in \"{shown}\" type {shown} = brand {of}",
+                    self.brands_file(mine),
+                    self.brands_file(theirs)
+                );
+            }
+        }
+        String::new()
     }
 
     /// An operand as a hint writes it before ` as T`: a name or a field of
@@ -82,13 +168,7 @@ impl<'a> Checker<'a> {
         let text = value.span.text(self.source).trim_matches(|c: char| c == '(' || c == ')' || c.is_whitespace());
         match text {
             "true" | "false" => true,
-            name => match self.visible_symbol(name) {
-                Some(Symbol::Def(id)) => {
-                    let local = matches!(self.scoped(name), Some((super::check::Named::Local { .. }, ..)));
-                    !local && self.defs[id].written_bool
-                }
-                _ => false,
-            },
+            name => matches!(self.symbol_named((name, value.span.start)), Some(Symbol::Def(id)) if self.defs[id].written_bool),
         }
     }
 

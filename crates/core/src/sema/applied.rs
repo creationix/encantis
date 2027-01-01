@@ -20,7 +20,7 @@ use super::check::{Checker, Symbol, TypeSource, TypeState};
 use super::generics::{joined_class, Given, GivenName};
 use super::hir::{Builtin, Expr, FuncId};
 use super::numbers::ForNumber;
-use super::types::{BrandArg, Class, TyId, TyKind, MAX_PARTS};
+use super::types::{BrandArg, Class, Itself, TyId, TyKind, MAX_PARTS};
 use super::values::{need_between, Need};
 use crate::diag::{Diagnostic, Severity};
 use crate::span::Span;
@@ -45,10 +45,44 @@ pub(super) struct TypeFunc<'a> {
     named: bool,
     /// What the type needs each argument for
     needs: Vec<Need>,
-    /// Which arguments are found again in the type that it is (`type_decides`)
-    decides: Vec<bool>,
     /// Its comptime parameters, each after those that its type names
     order: Vec<usize>,
+    /// Which of them the type of each names: what it is resolved with
+    names: Vec<Vec<usize>>,
+}
+
+/// Where the type written for a parameter has a length that is the name
+/// alone of a number parameter: only such a length decides the number
+/// (reference 8.7). `[n + 0]u8` is the type that `[n]u8` is, so nothing of the
+/// type says which it was written as: this is read from what is written, and
+/// kept by the place of each part in the type, as `lay_over` comes to it.
+#[derive(Default)]
+pub(super) struct Lengths {
+    /// The number parameter that the length of this array names
+    pub alone: Option<usize>,
+    /// What this is of, each by its place: an element or what an address
+    /// is of at 0, a field at its own, what a function takes and then what
+    /// it gives
+    parts: Vec<(usize, Lengths)>,
+}
+
+impl Lengths {
+    pub fn part(&self, at: usize) -> Option<&Lengths> {
+        self.parts.iter().find(|(place, _)| *place == at).map(|(_, part)| part)
+    }
+
+    /// Whether a length in it is that number parameter.
+    pub fn decides(&self, number: usize) -> bool {
+        self.alone == Some(number) || self.parts.iter().any(|(_, part)| part.decides(number))
+    }
+}
+
+/// The application of a generic type whose body a type is written in: the
+/// arguments as they are written, and what is around them in turn.
+struct Inside<'e> {
+    of: usize,
+    args: &'e [TypeArg],
+    around: Option<&'e Inside<'e>>,
 }
 
 /// What a parameter of a generic type is given.
@@ -153,8 +187,8 @@ pub(super) struct Applied<'a> {
     /// What is wrong with the types that the module declares, each by where
     /// its declaration is
     pub said_by_type: Vec<(u32, Diagnostic)>,
-    /// The parameters whose types are being resolved, each with its generic type
-    resolving: Vec<(usize, usize)>,
+    /// What is being resolved because something asked for it (`under_way`)
+    resolving: Vec<Work>,
     /// For each generic type any number at all: what it is given for a
     /// parameter inside itself, where that is computed from what it was given
     /// (`given_inside`)
@@ -164,6 +198,16 @@ pub(super) struct Applied<'a> {
     quiet: u32,
     /// The errors of declarations, which are said once, that were found in one
     declared: Vec<Diagnostic>,
+}
+
+/// What is resolved where it is asked for, and so may be asked for by itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Work {
+    /// The type that a parameter of a generic type declares
+    Param(usize, usize),
+    /// The types that a generic function declares, whatever it is given: those
+    /// of its comptime parameters, and its signature
+    Generic(usize),
 }
 
 /// Why a type cannot be made at all.
@@ -207,11 +251,20 @@ impl<'a> TypeFunc<'a> {
         &self.f.name.text
     }
 
+    /// Where it is declared.
+    pub(super) fn declared_at(&self) -> u32 {
+        self.at
+    }
+
     fn param_name(&self, i: usize) -> &'a str {
         match &self.f.params[i].kind {
             ParamKind::Type { name, .. } | ParamKind::Value { name: Some(name), .. } => &name.text,
             ParamKind::Value { name: None, .. } => "",
         }
+    }
+
+    fn param_named(&self, name: &str) -> Option<usize> {
+        (0..self.params.len()).find(|&i| self.param_name(i) == name)
     }
 
     fn has_param(&self, name: &str) -> bool {
@@ -237,26 +290,30 @@ impl Written {
 impl<'a> Checker<'a> {
     // ------------------------------------------------------- the declarations
 
-    /// A generic type among the names of the module.
-    pub(super) fn type_func_named(&mut self, f: &'a ast::TypeFuncDecl, at: u32) {
+    /// A generic type among the names of the module, where its name is not
+    /// taken: whether it is.
+    pub(super) fn type_func_named(&mut self, f: &'a ast::TypeFuncDecl, at: u32) -> bool {
         let number = self.type_funcs.len();
-        if self.declare(&f.name, Symbol::TypeFunc(number), f.name.span.start).is_none() {
-            let (needs, decides) = (vec![Need::Behind; f.params.len()], vec![false; f.params.len()]);
-            let order = self.in_type_order(&f.params);
-            let generic = TypeFunc { f, at, params: Vec::new(), valid: true, named: false, needs, decides, order };
+        let is_new = self.declare(&f.name, Symbol::TypeFunc(number), f.name.span.start).is_none();
+        if is_new {
+            let needs = vec![Need::Behind; f.params.len()];
+            let (order, names) = (self.in_type_order(&f.params), self.named_by_params(&f.params));
+            let generic = TypeFunc { f, at, params: Vec::new(), valid: true, named: false, needs, order, names };
             self.type_funcs.push(generic);
         }
+        is_new
     }
 
     /// What is wrong with the declarations of the generic types, once every
     /// type of the module has its name: their parameters, and whether
     /// applying one comes to an end.
-    pub(super) fn type_funcs_declared(&mut self) {
-        for id in 0..self.type_funcs.len() {
+    /// `first`: those of the modules before it are up to that one.
+    pub(super) fn type_funcs_declared(&mut self, first: usize) {
+        for id in first..self.type_funcs.len() {
             self.type_func_declared(id);
         }
-        self.growing_types();
-        self.params_needed();
+        self.growing_types(first);
+        self.params_needed(first);
     }
 
     fn type_func_declared(&mut self, id: usize) {
@@ -290,13 +347,14 @@ impl<'a> Checker<'a> {
                 format!("generic type '{}' takes comptime type, integer and function parameters only, as (comptime n: u32, comptime T: type, comptime hash: (T) -> u32)", f.name.text),
             );
         } else {
+            let named_twice = super::numbers::named_twice(&f.params);
+            let mut ordered = vec![false; f.params.len()];
+            self.type_funcs[id].order.iter().for_each(|&i| ordered[i] = true);
+            // (the names before each)
+            let mut met = HashSet::new();
             for (i, (param, kind)) in f.params.iter().zip(&params).enumerate() {
                 let (ParamKind::Type { name, .. } | ParamKind::Value { name: Some(name), .. }) = &param.kind else { continue };
-                let same = |other: &ast::Param| match &other.kind {
-                    ParamKind::Type { name: other, .. } | ParamKind::Value { name: Some(other), .. } => other.text == name.text,
-                    ParamKind::Value { name: None, .. } => false,
-                };
-                let twice = f.params[..i].iter().any(same);
+                let twice = !met.insert(name.text.as_str());
                 let at = param.span.start;
                 match (&param.kind, kind) {
                     (ParamKind::Type { classes, .. }, _) => {
@@ -304,12 +362,12 @@ impl<'a> Checker<'a> {
                             self.error(classes[0].span.start, problem);
                         } else if twice {
                             self.error(at, format!("type parameter '{}' is declared twice", name.text));
-                        } else if let Some(problem) = self.param_name_taken(&name.text) {
+                        } else if let Some(problem) = self.param_name_taken(name) {
                             self.error(at, problem);
                         }
                     }
                     (_, TypeParam::Number(_)) => {
-                        if let Some(problem) = self.number_param_problem(&f.params, i, self.type_funcs[id].order.contains(&i)) {
+                        if let Some(problem) = self.number_param_problem(param, &named_twice, ordered[i]) {
                             self.error(at, problem);
                         }
                     }
@@ -340,19 +398,19 @@ impl<'a> Checker<'a> {
     /// The generic types that apply themselves, through others too, to a type
     /// that their parameters are a part of. A type has no conditions, so each
     /// would be another at every level, without end. Said once for each round.
-    fn growing_types(&mut self) {
+    fn growing_types(&mut self, first: usize) {
         // What each applies, and where a type its parameters are part of is
         // given: (which, that it grows, where)
         let count = self.type_funcs.len();
-        let mut applies: Vec<Vec<(usize, bool, Span)>> = Vec::with_capacity(count);
-        for generic in &self.type_funcs {
+        let mut applies: Vec<Vec<(usize, bool, Span)>> = vec![Vec::new(); first];
+        for generic in &self.type_funcs[first..] {
             let mut used = Vec::new();
             if generic.valid {
                 self.names_used(generic.f.body, &mut used);
             }
             let applied = used.iter().filter_map(|used| {
                 let Used::Applied(name, args, span) = used else { return None };
-                let Some(Symbol::TypeFunc(id)) = self.module_symbol(&name.text) else { return None };
+                let Some(Symbol::TypeFunc(id)) = self.module_symbol(*name) else { return None };
                 let grows = args.iter().any(|arg| {
                     let TypeArg::Type(ty) = arg else { return false };
                     let mut inside = Vec::new();
@@ -420,8 +478,8 @@ impl<'a> Checker<'a> {
 
     /// Finds what each generic type needs its parameters for: a value of the
     /// argument where one is written in a field, or given to another that
-    /// needs one. And which of them its type says again.
-    fn params_needed(&mut self) {
+    /// needs one.
+    fn params_needed(&mut self, first: usize) {
         let count = self.type_funcs.len();
         let written = |checker: &Self, id: usize| {
             let (mut names, mut applied) = (Vec::new(), Vec::new());
@@ -429,25 +487,21 @@ impl<'a> Checker<'a> {
             (names, applied)
         };
         let mut users = vec![Vec::new(); count];
-        for id in 0..count {
+        for id in first..count {
             for (other, _) in written(self, id).1 {
                 users[other].push(id);
             }
         }
-        let mut todo: VecDeque<usize> = (0..count).collect();
+        let mut todo: VecDeque<usize> = (first..count).collect();
         let mut waits = vec![true; count];
         while let Some(id) = todo.pop_front() {
             waits[id] = false;
             let (names, _) = written(self, id);
-            let of = &self.type_funcs[id];
-            let found = (0..of.params.len()).filter(|&i| !of.decides[i] && self.type_decides(of.f.body, of.param_name(i)));
-            let found: Vec<usize> = found.collect();
-            let mut more = !found.is_empty();
+            let mut more = false;
             let generic = &mut self.type_funcs[id];
-            found.into_iter().for_each(|i| generic.decides[i] = true);
             for (name, need) in names {
                 for i in 0..generic.needs.len() {
-                    if generic.param_name(i) == name && need > generic.needs[i] {
+                    if generic.param_name(i) == name.text && need > generic.needs[i] {
                         generic.needs[i] = need;
                         more = true;
                     }
@@ -463,7 +517,7 @@ impl<'a> Checker<'a> {
 
     /// The number of a generic type of the module, where nothing is wrong
     /// with its declaration.
-    pub(super) fn type_func_of(&self, name: &str) -> Option<usize> {
+    pub(super) fn type_func_of(&self, name: &ast::Name) -> Option<usize> {
         match self.module_symbol(name) {
             Some(Symbol::TypeFunc(id)) if self.type_funcs[id].valid => Some(id),
             _ => None,
@@ -481,12 +535,6 @@ impl<'a> Checker<'a> {
         let funcs =
             generic.params.iter().filter_map(|param| if let TypeParam::Func(ty) = param { Some((*ty, Need::Behind)) } else { None });
         std::iter::once((generic.f.body, Need::Whole)).chain(funcs)
-    }
-
-    /// The symbol a name has in the module, whatever is around the code that
-    /// is checked.
-    pub(super) fn module_symbol(&self, name: &str) -> Option<Symbol> {
-        self.by_name.get(name).map(|&i| self.symbols[i].1)
     }
 
     /// The names a written type holds, in the order written.
@@ -525,34 +573,127 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether a written type says what a comptime parameter is where it is
-    /// laid over another: a type parameter is a type in it, and a number
-    /// parameter a length that is its name alone (reference 8.7), also in
-    /// the body of a generic type that is given it by its name alone. The
-    /// value of `n + 0` is that of `n`, but it is no name.
-    pub(super) fn type_decides(&self, ty: ast::TypeId, name: &str) -> bool {
-        let ast = self.ast;
-        let inside = |ty: ast::TypeId| self.type_decides(ty, name);
-        let alone = |e: ExprId| matches!(&ast.expr(self.ungrouped(e)).kind, ast::ExprKind::Ident(of) if of.text == name);
-        match &ast.ty(ty).kind {
-            TypeKind::Prim { .. } => false,
-            TypeKind::Named(of) => of.text == name,
-            TypeKind::Array { len, of, .. } => matches!(len, ast::ArrayLen::Expr(len) if alone(*len)) || inside(*of),
-            TypeKind::Apply { name: of, args } => {
-                let Some(id) = self.type_func_of(&of.text) else { return false };
-                args.iter().zip(&self.type_funcs[id].decides).any(|(arg, decides)| {
-                    *decides
-                        && match arg {
-                            TypeArg::Type(ty) => inside(*ty),
-                            TypeArg::Value(e) => alone(*e),
-                        }
-                })
+    /// Where a written type has a length that is the name alone of a number
+    /// parameter of the signature it is in (`Lengths`). `pattern` is the type
+    /// it is there, and `numbers` says which parameter a name is.
+    pub(super) fn lengths_alone(&self, numbers: &dyn Fn(&str) -> Option<usize>, ty: ast::TypeId, pattern: TyId) -> Lengths {
+        self.lengths_in(numbers, ty, None, pattern)
+    }
+
+    /// The same of a type that is written in the body of a generic type,
+    /// `inside` an application of it: a name there is what the application
+    /// gives for it, as that is written where the application is.
+    fn lengths_in(&self, numbers: &dyn Fn(&str) -> Option<usize>, ty: ast::TypeId, inside: Option<&Inside>, pattern: TyId) -> Lengths {
+        let (ast, types) = (self.ast, self.types());
+        let written = &ast.ty(ty).kind;
+        // What is the type of something else written: the same place
+        match written {
+            TypeKind::Named(name) => {
+                let given = inside.and_then(|inside| Some((inside, self.type_funcs[inside.of].param_named(&name.text)?)));
+                return match given.map(|(inside, param)| (inside, &inside.args[param])) {
+                    Some((inside, TypeArg::Type(arg))) => self.lengths_in(numbers, *arg, inside.around, pattern),
+                    // (a type that is declared names no parameter)
+                    _ => Lengths::default(),
+                };
             }
-            TypeKind::Optional(of) | TypeKind::Slice { of, .. } => inside(*of),
-            TypeKind::Pointer { to, .. } | TypeKind::ManyPointer { to, .. } => inside(*to),
-            TypeKind::Composite(fields) => fields.iter().any(|field| inside(field.ty)),
-            TypeKind::Func { param, result } => inside(*param) || inside(*result),
+            TypeKind::Apply { name, args } => {
+                let applied = self.type_func_of(name).filter(|&id| self.type_funcs[id].params.len() == args.len());
+                // (one that is applied inside itself has the same lengths
+                // where it is come to first)
+                let around = std::iter::successors(inside, |inside| inside.around);
+                return match applied.filter(|&id| around.clone().all(|inside| inside.of != id)) {
+                    Some(id) => {
+                        self.lengths_in(numbers, self.type_funcs[id].f.body, Some(&Inside { of: id, args, around: inside }), pattern)
+                    }
+                    None => Lengths::default(),
+                };
+            }
+            TypeKind::Composite(fields) => {
+                if let [one] = fields.as_slice() {
+                    if one.name.is_none() {
+                        return self.lengths_in(numbers, one.ty, inside, pattern);
+                    }
+                }
+            }
+            _ => {}
         }
+        let mut found = Lengths::default();
+        let mut part = |at: usize, ty: ast::TypeId, pattern: TyId| {
+            let part = self.lengths_in(numbers, ty, inside, pattern);
+            if part.alone.is_some() || !part.parts.is_empty() {
+                found.parts.push((at, part));
+            }
+        };
+        let mut alone = None;
+        match (written, types.kind(pattern)) {
+            (TypeKind::Optional(of), TyKind::Optional(held)) => part(0, *of, *held),
+            (TypeKind::Pointer { to, .. }, TyKind::Pointer { to: held, .. })
+            | (TypeKind::ManyPointer { to, .. }, TyKind::Many { to: held, .. })
+            | (TypeKind::Slice { of: to, .. }, TyKind::Slice { of: held, .. }) => part(0, *to, *held),
+            // (`*[!]T`)
+            (TypeKind::Pointer { to, .. }, TyKind::Terminated { elem }) => {
+                if let TypeKind::Array { of, .. } = &ast.ty(*to).kind {
+                    part(0, *of, *elem);
+                }
+            }
+            (TypeKind::Array { len, of, .. }, TyKind::Array { elem, .. }) => {
+                if let ast::ArrayLen::Expr(len) = len {
+                    alone = self.length_alone(numbers, *len, inside);
+                }
+                part(0, *of, *elem);
+            }
+            (TypeKind::Composite(fields), TyKind::Tuple(held)) if fields.len() == held.len() => {
+                fields.iter().zip(held.iter()).enumerate().for_each(|(at, (field, held))| part(at, field.ty, held.ty));
+            }
+            // (what it takes, then what it gives: `func_type`)
+            (TypeKind::Func { param, result }, TyKind::Func { params, results }) => {
+                for (first, written, held) in [(0, param, params), (params.len(), result, results)] {
+                    let parts: Vec<ast::TypeId> = match &ast.ty(*written).kind {
+                        TypeKind::Composite(fields) => fields.iter().map(|field| field.ty).collect(),
+                        _ => vec![*written],
+                    };
+                    if parts.len() == held.len() {
+                        parts.iter().zip(held.iter()).enumerate().for_each(|(at, (part_of, held))| part(first + at, *part_of, held.ty));
+                    }
+                }
+            }
+            _ => {}
+        }
+        found.alone = alone;
+        found
+    }
+
+    /// The number parameter of the signature that a length is the name of,
+    /// by itself: in the body of a generic type its own parameter, which is
+    /// the signature's where the application is given that one's name alone.
+    /// The value of `n + 0` is that of `n`, but it is no name.
+    fn length_alone(&self, numbers: &dyn Fn(&str) -> Option<usize>, mut len: ExprId, mut inside: Option<&Inside>) -> Option<usize> {
+        loop {
+            let ast::ExprKind::Ident(name) = super::check::ungrouped(self.ast, len) else { return None };
+            let Some(applied) = inside else { return numbers(&name.text) };
+            let TypeArg::Value(given) = &applied.args[self.type_funcs[applied.of].param_named(&name.text)?] else { return None };
+            (len, inside) = (*given, applied.around);
+        }
+    }
+
+    /// Which of some parameters the type written for each names, among the
+    /// comptime ones: what it is resolved with. Each type is read once.
+    pub(super) fn named_by_params(&self, params: &'a [ast::Param]) -> Vec<Vec<usize>> {
+        let comptime = params.iter().enumerate().filter(|(_, param)| param.comptime);
+        let mut index: HashMap<&str, usize> = HashMap::new();
+        for (i, param) in comptime {
+            index.entry(super::numbers::param_name(param)).or_insert(i);
+        }
+        let named = |param: &ast::Param| {
+            let ParamKind::Value { ty, .. } = &param.kind else { return Vec::new() };
+            let mut used = Vec::new();
+            self.names_used(*ty, &mut used);
+            let mut named: Vec<usize> = used.iter().filter_map(|used| index.get(used.name()).copied()).collect();
+            named.sort_unstable();
+            named.dedup();
+            named
+        };
+        params.iter().map(named).collect()
     }
 
     /// Whether a written type names something, and whether a length, a bound
@@ -656,7 +797,7 @@ impl<'a> Checker<'a> {
                         (ty, scope) = bound;
                         continue;
                     }
-                    let Some(Symbol::Type(id)) = self.module_symbol(&name.text) else { return Lead::Nothing };
+                    let Some(Symbol::Type(id)) = self.module_symbol(name) else { return Lead::Nothing };
                     match &self.type_decls[id] {
                         TypeState::Done(ty) => return Lead::Known(*ty),
                         TypeState::Pending(TypeSource::Type(decl), _) | TypeState::Busy(TypeSource::Type(decl), _) => {
@@ -667,7 +808,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 TypeKind::Apply { name, args } => {
-                    let Some(Symbol::TypeFunc(id)) = self.module_symbol(&name.text) else { return Lead::Nothing };
+                    let Some(Symbol::TypeFunc(id)) = self.module_symbol(name) else { return Lead::Nothing };
                     let generic = &self.type_funcs[id];
                     let given = args.iter().zip(&generic.f.params).filter_map(|(arg, param)| match (arg, &param.kind) {
                         (TypeArg::Type(ty), ParamKind::Type { name, .. }) => Some((name.text.as_str(), *ty)),
@@ -732,7 +873,7 @@ impl<'a> Checker<'a> {
     /// arguments.
     pub(super) fn type_func_alone(&mut self, id: usize, at: u32) {
         let generic = &self.type_funcs[id];
-        if generic.valid && !self.contested_types.contains(generic.name()) {
+        if generic.valid && !self.module_at(generic.at).contested_types.contains(generic.name()) {
             let message = format!("'{}' is a generic type: write {}", generic.name(), generic.form());
             self.error(at, message);
         }
@@ -763,7 +904,7 @@ impl<'a> Checker<'a> {
     /// written and by what the name is: what a comptime function parameter is
     /// given is no type. None for a call of something else.
     fn reads_as_applied(&self, name: &ast::Name, args: &[ast::Arg]) -> Option<Vec<Written>> {
-        let params = match self.lookup_symbol(&name.text) {
+        let params = match self.lookup_symbol(name) {
             Some(Symbol::Variant(..)) => return None,
             Some(Symbol::TypeFunc(id)) => &self.type_funcs[id].params[..],
             _ => &[],
@@ -812,11 +953,11 @@ impl<'a> Checker<'a> {
         if self.applied.attempt.as_ref().is_some_and(|attempt| attempt.failed) {
             return TyId::ERROR;
         }
-        if self.given_type(&name.text).is_some() {
+        if self.given_type(name).is_some() {
             self.error(span.start, "a type parameter cannot be applied");
             return TyId::ERROR;
         }
-        let symbol = self.module_symbol(&name.text);
+        let symbol = self.module_symbol(name);
         let generic = if let Some(Symbol::TypeFunc(id)) = symbol { Some(id) } else { None };
         if let Some(id) = generic {
             self.names_declared(id);
@@ -832,8 +973,9 @@ impl<'a> Checker<'a> {
                         self.argument_type(*arg, Need::Behind);
                     }
                 }
-                if let Some(problem) = self.no_application(name, symbol, valid, args.len()) {
-                    self.error(span.start, problem);
+                match self.no_application(name, symbol, valid, args.len()) {
+                    Some(problem) => self.error(span.start, problem),
+                    None => self.heard.1 += 1,
                 }
                 None
             }
@@ -884,8 +1026,8 @@ impl<'a> Checker<'a> {
     }
 
     /// What is wrong with how a name is applied to so many arguments.
-    fn no_application(&self, name: &ast::Name, symbol: Option<Symbol>, valid: Option<usize>, got: usize) -> Option<String> {
-        let name = &name.text;
+    fn no_application(&self, written: &ast::Name, symbol: Option<Symbol>, valid: Option<usize>, got: usize) -> Option<String> {
+        let name = &written.text;
         match symbol {
             Some(Symbol::TypeFunc(_)) => {
                 let generic = &self.type_funcs[valid?];
@@ -895,12 +1037,12 @@ impl<'a> Checker<'a> {
                 Some(format!("{name} expects {count} {kind}{}, got {got}", if count == 1 { "" } else { "s" }))
             }
             Some(Symbol::Other) => None,
-            _ if self.contested_types.contains(name.as_str()) => None,
+            _ if self.module_at(written.span.start).contested_types.contains(name.as_str()) => None,
             // (one that a body declares, and is refused there)
-            None if self.lookup_nested(name).is_some() => None,
+            None if self.lookup_nested(written).is_some() => None,
             Some(Symbol::Type(_)) => Some(format!("'{name}' is not a generic type")),
             _ => {
-                let hint = self.similar_type(name).map_or(String::new(), |similar| format!(" — did you mean '{similar}'?"));
+                let hint = self.similar_type(written).map_or(String::new(), |similar| format!(" — did you mean '{similar}'?"));
                 Some(format!("unknown generic type '{name}'{hint}"))
             }
         }
@@ -944,7 +1086,7 @@ impl<'a> Checker<'a> {
                         prefix: &format!("{place}: "),
                         of_type: true,
                     };
-                    let named = self.params_named(id, &given);
+                    let named = self.params_named(id, &given, Some(i));
                     let declared = |checker: &mut Self| checker.param_type(id, i, |checker| checker.number_type(callee, ty, named, at));
                     let number = self.number_written(of, e, declared);
                     wrong |= number.is_none();
@@ -954,7 +1096,7 @@ impl<'a> Checker<'a> {
                 (TypeParam::Number(_), _) => {
                     if let Written::Type(ty) = arg {
                         if let TypeKind::Named(name) = &ast.ty(ty).kind {
-                            if self.names_nothing(&name.text) {
+                            if self.names_nothing(name) {
                                 let unknown = self.unknown_identifier(&name.text, at);
                                 self.error(at, unknown);
                                 wrong = true;
@@ -988,8 +1130,8 @@ impl<'a> Checker<'a> {
             let func = self.function_written(callee, name, &format!("argument {}", i + 1), Some(e), ast.expr(e).span);
             self.below_seen = below;
             let func = func?;
-            let named = self.params_named(id, &found);
-            let around = std::mem::replace(&mut self.given, named);
+            let named = self.params_named(id, &found, Some(i));
+            let around = std::mem::replace(&mut self.given, named.into());
             let want = self.param_type(id, i, |checker| checker.in_module(None, |checker| checker.resolve_type(*ty)));
             self.given = around;
             if want.is_error() {
@@ -1012,23 +1154,35 @@ impl<'a> Checker<'a> {
     /// the generic type itself would be asked for again to find it, without
     /// end.
     fn param_type(&mut self, id: usize, param: usize, resolve: impl FnOnce(&mut Self) -> TyId) -> TyId {
-        if self.applied.resolving.contains(&(id, param)) {
+        self.under_way(Work::Param(id, param), resolve).unwrap_or_else(|| {
             let name = self.type_funcs[id].param_name(param);
             self.generic_contains_itself(id, &format!("the type of its parameter '{name}' applies it"));
-            return TyId::ERROR;
+            TyId::ERROR
+        })
+    }
+
+    /// What `resolve` finds of something that is resolved where it is asked
+    /// for. None where it is being resolved already: it needs itself, and
+    /// would be asked for again without end. Each such thing is resolved
+    /// through here, so that none has a way round.
+    pub(super) fn under_way<T>(&mut self, work: Work, resolve: impl FnOnce(&mut Self) -> T) -> Option<T> {
+        if self.applied.resolving.contains(&work) {
+            return None;
         }
-        self.applied.resolving.push((id, param));
-        let ty = resolve(self);
+        self.applied.resolving.push(work);
+        let found = resolve(self);
         self.applied.resolving.pop();
-        ty
+        Some(found)
     }
 
     /// The type and the number parameters of a generic type by what they are
-    /// given.
-    fn params_named(&self, id: usize, given: &[Option<Given>]) -> Vec<GivenName> {
+    /// given: all of them, or those that the type of one parameter names,
+    /// which is what that type is resolved with.
+    fn params_named(&self, id: usize, given: &[Option<Given>], of: Option<usize>) -> Vec<GivenName> {
         let generic = &self.type_funcs[id];
         let named = given.iter().enumerate().filter_map(|(i, given)| {
             let given = given.clone().filter(|given| !matches!(given, Given::Func(_)))?;
+            of.is_none_or(|of| generic.names[of].contains(&i)).then_some(())?;
             Some(GivenName { name: generic.param_name(i).to_string(), at: generic.f.params[i].span.start, given })
         });
         named.collect()
@@ -1221,7 +1375,7 @@ impl<'a> Checker<'a> {
 
     /// What stands in for an application inside itself.
     fn application_itself(&mut self, app: usize) -> TyId {
-        let rec = self.program.types.rec(&self.applied.all[app].shown, app as u32 + 1);
+        let rec = self.program.types.rec(&self.applied.all[app].shown, Itself::Applied(app as u32));
         self.applied.all[app].rec = Some(rec);
         rec
     }
@@ -1329,8 +1483,8 @@ impl<'a> Checker<'a> {
             self.applied.all[top].state = State::Busy;
             self.applied.attempt = Some(Attempt { app: top, need, missing: Vec::new(), failed: false });
             let given: Vec<Option<Given>> = self.applied.all[top].args.iter().cloned().map(Some).collect();
-            let named = self.params_named(of, &given);
-            let around = std::mem::replace(&mut self.given, named);
+            let named = self.params_named(of, &given, None);
+            let around = std::mem::replace(&mut self.given, named.into());
             let body = self.type_funcs[of].f.body;
             let ty = self.in_module(None, |checker| checker.type_part(body));
             self.given = around;
@@ -1418,7 +1572,7 @@ impl<'a> Checker<'a> {
     fn application_type(&mut self, app: usize, body: TyId) -> TyId {
         let Application { of, args, shown, .. } = &self.applied.all[app];
         let (name, brand) = (self.type_funcs[*of].name(), self.type_funcs[*of].f.brand);
-        let (args, shown) = (args.clone(), shown.clone());
+        let (args, shown, number) = (args.clone(), shown.clone(), *of as u32);
         let with = args.iter().filter_map(|arg| if let Given::Func(id) = *arg { Some(id) } else { None });
         let with: Vec<(FuncId, String)> = with.map(|id| (id, self.funcs[id.0 as usize].name.clone())).collect();
         let mut ty = if with.is_empty() { body } else { self.program.types.made(body, with) };
@@ -1429,7 +1583,7 @@ impl<'a> Checker<'a> {
                 Given::Number(number, _) => BrandArg::Number(number.clone()),
             });
             let args = args.collect();
-            ty = self.program.types.applied(name, ty, args);
+            ty = self.program.types.applied(name, number, ty, args);
         }
         self.program.types.named(&shown, ty)
     }
@@ -1471,11 +1625,11 @@ impl<'a> Checker<'a> {
         for used in &used {
             match used {
                 Used::Type(name) if !generic.has_param(&name.text) => {
-                    if !matches!(self.module_symbol(&name.text), Some(Symbol::Type(_) | Symbol::TypeFunc(_) | Symbol::Other)) {
-                        unknown.push((name.span.start, self.unknown_type(&name.text)));
+                    if !matches!(self.module_symbol(*name), Some(Symbol::Type(_) | Symbol::TypeFunc(_) | Symbol::Other)) {
+                        unknown.push((name.span.start, self.unknown_type(name)));
                     }
                 }
-                Used::Value(name) if !generic.has_param(&name.text) && self.module_symbol(&name.text).is_none() => {
+                Used::Value(name) if !generic.has_param(&name.text) && self.module_symbol(*name).is_none() => {
                     unknown.push((name.span.start, self.unknown_identifier(&name.text, name.span.start)));
                 }
                 _ => {}
@@ -1561,7 +1715,7 @@ impl<'a> Checker<'a> {
                 _ => None,
             },
             TypeKind::Apply { name, args } => {
-                let Some(Symbol::TypeFunc(id)) = self.module_symbol(&name.text) else { return None };
+                let Some(Symbol::TypeFunc(id)) = self.module_symbol(name) else { return None };
                 let at = args.iter().position(|arg| self.names_ident(arg, func))?;
                 let params = &self.type_funcs[id].params;
                 let nth = params.get(..at)?.iter().filter(|param| matches!(param, TypeParam::Func(_))).count();

@@ -13,10 +13,12 @@ use super::consts::Const;
 use super::count::Count;
 use super::generics::{shortened, Given, GivenName, SHOWN_TYPE};
 use super::hir::{Expr, ExprKind, Ty};
+use super::modules::Called;
 use super::types::TyId;
 use crate::diag::Severity;
 use crate::span::Span;
 use crate::syntax::ast::{self, BinOp, ExprId, ParamKind, TypeKind};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 /// An argument for a number parameter, for what is said of it.
@@ -43,6 +45,20 @@ pub struct NumberAt {
     pub of_type: bool,
 }
 
+/// The names that more than one of these parameters has, the type parameters
+/// left out: each is looked at once.
+pub(super) fn named_twice(params: &[ast::Param]) -> HashSet<&str> {
+    let (mut met, mut twice) = (HashSet::new(), HashSet::new());
+    for param in params {
+        if let ParamKind::Value { name: Some(name), .. } = &param.kind {
+            if !met.insert(name.text.as_str()) {
+                twice.insert(name.text.as_str());
+            }
+        }
+    }
+    twice
+}
+
 /// The name of a parameter.
 pub(super) fn param_name(param: &ast::Param) -> &str {
     match &param.kind {
@@ -57,33 +73,43 @@ impl<'a> Checker<'a> {
     /// once `n` is known. One whose type needs its own number is not among
     /// them.
     pub(super) fn in_type_order(&self, params: &'a [ast::Param]) -> Vec<usize> {
-        let mut left: Vec<usize> = (0..params.len()).filter(|&i| params[i].comptime).collect();
-        let mut order = Vec::with_capacity(left.len());
-        loop {
-            let (next, rest): (Vec<usize>, Vec<usize>) = left.iter().partition(|&&i| {
-                let ParamKind::Value { ty, .. } = &params[i].kind else { return true };
-                !left.iter().any(|&other| self.type_names(*ty, param_name(&params[other])))
-            });
-            if next.is_empty() {
-                return order;
-            }
-            order.extend(next);
-            left = rest;
+        let named = self.named_by_params(params);
+        // (how many each still waits for, and which wait for each)
+        let mut waits: Vec<usize> = named.iter().map(Vec::len).collect();
+        let mut waited = vec![Vec::new(); params.len()];
+        for (i, named) in named.iter().enumerate().filter(|&(i, _)| params[i].comptime) {
+            named.iter().for_each(|&of| waited[of].push(i));
         }
+        let mut next: Vec<usize> = (0..params.len()).filter(|&i| params[i].comptime && waits[i] == 0).collect();
+        let mut order = Vec::with_capacity(params.len());
+        while !next.is_empty() {
+            let known = std::mem::take(&mut next);
+            for &of in &known {
+                for &i in &waited[of] {
+                    waits[i] -= 1;
+                    if waits[i] == 0 {
+                        next.push(i);
+                    }
+                }
+            }
+            next.sort_unstable();
+            order.extend(known);
+        }
+        order
     }
 
-    /// What is wrong with a number parameter as it is declared: the `i`th of
-    /// these. `ordered`: its type does without its own number.
-    pub(super) fn number_param_problem(&self, params: &[ast::Param], i: usize, ordered: bool) -> Option<String> {
-        let ParamKind::Value { name: Some(name), ty } = &params[i].kind else { return None };
+    /// What is wrong with a number parameter as it is declared. `twice`: the
+    /// names that more than one of the parameters has (`named_twice`).
+    /// `ordered`: its type does without its own number.
+    pub(super) fn number_param_problem(&self, param: &ast::Param, twice: &HashSet<&str>, ordered: bool) -> Option<String> {
+        let ParamKind::Value { name: Some(name), ty } = &param.kind else { return None };
         if name.text.starts_with(|c: char| c.is_ascii_uppercase()) {
             return Some(self.lower_case("value", name, *ty));
         }
-        let of_name = |param: &&ast::Param| matches!(&param.kind, ParamKind::Value { name: Some(other), .. } if other.text == name.text);
-        if params.iter().filter(of_name).count() > 1 {
+        if twice.contains(name.text.as_str()) {
             return Some(format!("parameter '{}' is declared twice", name.text));
         }
-        if matches!(self.module_symbol(&name.text), Some(Symbol::Def(_))) {
+        if matches!(self.module_symbol(name), Some(Symbol::Def(_))) {
             return Some(format!("comptime parameter '{}' has the name of a def declared in this module", name.text));
         }
         (!ordered).then(|| format!("the type of comptime parameter '{}' needs its own number", name.text))
@@ -104,7 +130,7 @@ impl<'a> Checker<'a> {
         let named = given.iter().filter(|given| self.type_names(ty, &given.name));
         let shown: Vec<String> = named.map(|named| format!("{} = {}", named.name, self.given_shown(&named.given))).collect();
         let said = self.diagnostics.len();
-        let around = std::mem::replace(&mut self.given, given);
+        let around = std::mem::replace(&mut self.given, given.into());
         let of = self.in_module(None, |checker| checker.resolve_type(ty));
         self.given = around;
         if !shown.is_empty() && self.diagnostics.len() > said {
@@ -139,7 +165,7 @@ impl<'a> Checker<'a> {
         let (said, span) = (self.diagnostics.len(), self.ast.expr(written).span);
         // (a name that nothing declares says that, also one with a capital)
         let unknown = match &self.ast.expr(self.ungrouped(written)).kind {
-            ast::ExprKind::TypeName(name) | ast::ExprKind::Ident(name) => self.names_nothing(&name.text),
+            ast::ExprKind::TypeName(name) | ast::ExprKind::Ident(name) => self.names_nothing(name),
             _ => false,
         };
         let value = (!self.reads_as_type(written) || unknown).then(|| {
@@ -188,7 +214,11 @@ impl<'a> Checker<'a> {
         if value.is_error() {
             return None;
         }
-        let number = self.constant_value(&value)?.side()?;
+        // (a number is a constant, `number_of`: nothing is refused in silence)
+        let Some(number) = self.constant_value(&value).and_then(|number| number.side()) else {
+            self.error(span.start, format!("{what} must be {constant}"));
+            return None;
+        };
         Some(Given::Number(number.fitting(&self.types().ends(ty)), ty))
     }
 
@@ -203,7 +233,7 @@ impl<'a> Checker<'a> {
         let mut at = span.start;
         for name in names {
             let Used::Value(name) = name else { continue };
-            let Some(Const::Open(given)) = self.given_number(&name.text) else { continue };
+            let Some(Const::Open(given)) = self.given_number(name) else { continue };
             text.push_str(&self.source[at as usize..name.span.start as usize]);
             text.push_str(&given.as_bound().unwrap_or("_".into()));
             at = name.span.end;
@@ -252,13 +282,13 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether a name is one that nothing declares.
-    pub(super) fn names_nothing(&self, name: &str) -> bool {
-        self.lookup_symbol(name).is_none() && self.scoped(name).is_none() && !crate::syntax::parser::is_primitive(name)
+    pub(super) fn names_nothing(&self, name: &ast::Name) -> bool {
+        self.lookup_symbol(name).is_none() && self.scoped(name).is_none() && !crate::syntax::parser::is_primitive(&name.text)
     }
 
     /// In a generic: the number that the parameter of this name is given.
-    pub(super) fn given_number(&self, name: &str) -> Option<Const> {
-        match &self.given.iter().find(|param| param.name == name)?.given {
+    pub(super) fn given_number<'n>(&self, name: impl Into<Called<'n>>) -> Option<Const> {
+        match self.given(name)? {
             Given::Number(number, _) => Some(number.clone().into()),
             _ => None,
         }
@@ -266,14 +296,15 @@ impl<'a> Checker<'a> {
 
     /// Whether an expression's name is that of a number parameter: a literal
     /// of its type, wherever a literal is asked for.
-    pub(super) fn names_number(&self, name: &str) -> bool {
+    pub(super) fn names_number<'n>(&self, name: impl Into<Called<'n>>) -> bool {
+        let name = name.into();
         self.scoped(name).is_none() && self.given_number(name).is_some()
     }
 
     /// The value that the name of a number parameter is: its number, as a
     /// constant of the type that it declares.
-    pub(super) fn number_named(&self, name: &str, span: Span) -> Option<Expr> {
-        match &self.given.iter().find(|param| param.name == name)?.given {
+    pub(super) fn number_named<'n>(&self, name: impl Into<Called<'n>>, span: Span) -> Option<Expr> {
+        match self.given(name)? {
             Given::Number(number, ty) => Some(Expr { kind: ExprKind::Const(number.clone().into()), ty: Ty::Is(*ty), span }),
             _ => None,
         }

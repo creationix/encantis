@@ -2914,6 +2914,20 @@ test "a tree in a table" {
 
 <!-- spec:end -->
 
+## A constant beside a constant of a brand
+
+A number written out beside a value of a brand is a value of the brand (2.13), also where that is a constant itself:
+
+```ents known-bug=#929
+type Port = brand u16
+func pick(c: bool) -> Port => if c { 9 } else { 80 as Port }
+func last(c: bool) -> Port => [9, (7:u8) as Port][1]
+test "both are ports" {
+  assert pick(true) as u16 == 9 && pick(false) as u16 == 80
+  assert last(true) as u16 == 7
+}
+```
+
 ## A brand that a generic type makes
 
 It is one brand for each list of arguments, as each of them is the type that it is: a field's name, or another name for a type that names itself, makes no other brand.

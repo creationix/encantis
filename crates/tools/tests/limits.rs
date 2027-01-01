@@ -4,8 +4,9 @@ use encantis_cli::with_stack;
 use encantis_core::lower::MAX_NESTING;
 use encantis_core::sema::{MAX_PUT_IN, MAX_TAKEN_IN};
 use encantis_core::syntax::parser::MAX_DEPTH;
-use encantis_core::{compile, Options};
+use encantis_core::{compile, compile_sources, Options};
 use encantis_tools::run::{bytes_of, run_tests};
+use encantis_tools::split::sources_in;
 
 fn chain(arms: u32, value: bool) -> String {
     let mut source = String::from(if value {
@@ -49,6 +50,21 @@ fn code_nests_as_deep_as_the_limit_and_no_deeper() {
         "function 'code' nests its code 10001 deep in wasm: its ifs, blocks and loops are at most 10000 one inside another"
     );
     assert_eq!(over.diagnostics[0].span.start, 0);
+}
+
+/// A function is named as its own file writes it, whichever file of the
+/// program that is: the place that is said beside it names the file.
+#[test]
+fn a_function_of_another_file_is_named_as_it_is_there() {
+    let lib = chain(MAX_NESTING + 1, false);
+    let text = format!("import \"./lib\" (\"code\")\nexport func e(d: u32) -> u32 => code(d)\n//// lib.ents\n{lib}");
+    let sources = sources_in(&text, false).expect("the program parses");
+    let over = compile_sources(&sources, Options::default());
+    assert_eq!(
+        over.diagnostics[0].message,
+        "function 'code' nests its code 10001 deep in wasm: its ifs, blocks and loops are at most 10000 one inside another"
+    );
+    assert_eq!(sources.shown(sources.file_at(over.diagnostics[0].span.start)), "lib.ents");
 }
 
 /// The count of a function's registers looks at the typed body once, not
@@ -1035,8 +1051,8 @@ fn no_data_holds_its_own_address() {
         "data d: *[2]*mut *mut [1]u8 = [mut [5]; 2]\n",
     ] {
         for tests in [false, true] {
-            let ast = encantis_core::syntax::parse(source).expect("it parses");
-            let checked = encantis_core::sema::check(&ast, source, &encantis_core::sema::Options { tests, tested: &[] });
+            let sources = encantis_core::load::Sources::of("main.ents", source).expect("it parses");
+            let checked = encantis_core::sema::check(&sources, &encantis_core::sema::Options { tests, tested: &[] });
             for (id, datum) in checked.program.data.iter().enumerate() {
                 assert!(!datum.bytes.names(encantis_core::sema::hir::DataId(id as u32)), "{source}");
             }

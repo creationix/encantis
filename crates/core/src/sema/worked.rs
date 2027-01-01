@@ -5,9 +5,9 @@
 //! worked out, and the layout works it out (`Worked::number`).
 
 use super::check::Checker;
-use super::consts::{self, Const, Float};
+use super::consts::{self, Const, Float, LitSet};
 use super::expr::wrap;
-use super::hir::{Builtin, Conversion, DataId, Expr, ExprKind, Ty};
+use super::hir::{Builtin, Claim, Conversion, DataId, Expr, ExprKind, Ty};
 use super::types::{TyId, TyKind, ValType};
 use crate::diag::Diagnostic;
 use crate::span::Span;
@@ -128,6 +128,31 @@ impl Held {
         }
     }
 
+    /// Whether an operator that computes one of these always has a result,
+    /// with `by` the constant on its right: a shift is by a constant, and a
+    /// division of integers by one that is not 0, nor the -1 that the least
+    /// number has no quotient by.
+    fn takes(self, op: BinOp, by: Option<&BigInt>) -> bool {
+        match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => true,
+            BinOp::Shl | BinOp::Shr => by.is_some(),
+            BinOp::Div | BinOp::Rem if !matches!(self, Held::Int { .. }) => true,
+            BinOp::Div | BinOp::Rem => by.is_some_and(|n| !n.is_zero() && *n != BigInt::from(-1)),
+            _ => false,
+        }
+    }
+
+    /// What an operator of a type computes, as `takes` asks it: of a type
+    /// parameter, whose numbers another instance has otherwise, what holds
+    /// for an integer.
+    fn computed_in(ty: &Ty) -> Held {
+        match ty {
+            Ty::Is(TyId::F32) => Held::F32,
+            Ty::Is(TyId::F64) | Ty::Lit(LitSet::Floats(_)) => Held::F64,
+            _ => Held::Int { bits: 64, signed: true },
+        }
+    }
+
     fn float(self, number: f64) -> Const {
         Const::Float(Float::computed(match self {
             Held::F32 => consts::widen_f32(consts::narrow_f64(number)),
@@ -158,10 +183,46 @@ impl Promise {
     }
 }
 
+impl Expr {
+    /// Whether nothing has to run for a value: a constant, the address of
+    /// data, and what is computed from them with no load, no call and no
+    /// trap, by the rules of `Checker::worked`, which computes it. Here each
+    /// part is looked at once, however deep addresses and the lengths
+    /// beside them lie in one another. What is left out is taken to run.
+    pub(super) fn settled(&self) -> bool {
+        let bound = |bound: &Option<Box<Expr>>| bound.as_ref().is_none_or(|bound| bound.number().is_some());
+        match &self.kind {
+            ExprKind::Data(_) => true,
+            // (a `Conversion::Whole` with no number may trap)
+            ExprKind::Neg(of) | ExprKind::Complement(of) | ExprKind::Convert(Conversion::Widen | Conversion::Convert, of) => of.settled(),
+            ExprKind::Binary(op, a, b) => {
+                let by = match b.number() {
+                    Some(Const::Int(n)) => Some(n),
+                    _ => None,
+                };
+                Held::computed_in(&self.ty).takes(*op, by.as_ref()) && a.settled() && b.settled()
+            }
+            ExprKind::ShrExact(a, b) => a.settled() && b.settled(),
+            ExprKind::Builtin(Builtin::Min | Builtin::Max | Builtin::Abs, operands) => operands.iter().all(Expr::settled),
+            ExprKind::Move { base, index, .. } => index.number().is_some() && base.settled(),
+            ExprKind::Element { of, index, loads: false, .. } => index.number().is_some() && of.settled(),
+            ExprKind::Offset { base: of, .. } | ExprKind::Part { of, .. } | ExprKind::View { of, .. } | ExprKind::Repeat(of, ..) => {
+                of.settled()
+            }
+            ExprKind::Range { of, start, end, .. } => of.settled() && bound(start) && bound(end),
+            ExprKind::Tuple { parts, .. } => parts.iter().all(Expr::settled),
+            // (that it is not below its bound is an error before the
+            // program runs; that an address is 0 is seen where it runs)
+            ExprKind::Promised { value, claim: Claim::Below(_), .. } => value.settled(),
+            _ => self.number().is_some(),
+        }
+    }
+}
+
 impl<'a> Checker<'a> {
     /// The part that is taken of a tuple or a slice written out, where
-    /// nothing has to run for the others. An element of an array is no constant, also of
-    /// one that is written out.
+    /// nothing has to run for the others. An element of an array is no
+    /// constant, also of one that is written out.
     pub(super) fn field_alone<'e>(&self, value: &'e Expr) -> Option<&'e Expr> {
         let ExprKind::Part { of, .. } = &value.kind else { return None };
         let array = matches!(of.ty, Ty::Is(ty) if matches!(self.types().held(ty), TyKind::Array { .. }));
@@ -199,13 +260,7 @@ impl<'a> Checker<'a> {
                     Worked::Number(Const::Int(n)) => Some(n),
                     _ => None,
                 };
-                let taken = match op {
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => true,
-                    BinOp::Shl | BinOp::Shr => by.is_some(),
-                    BinOp::Div | BinOp::Rem if !matches!(held, Held::Int { .. }) => true,
-                    BinOp::Div | BinOp::Rem => by.is_some_and(|n| !n.is_zero() && *n != BigInt::from(-1)),
-                    _ => false,
-                };
+                let taken = held.takes(*op, by);
                 taken.then_some(Worked::Binary(*op, a, b, held))
             }
             ExprKind::Builtin(builtin @ (Builtin::Min | Builtin::Max), operands) => {
