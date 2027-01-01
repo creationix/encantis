@@ -352,12 +352,31 @@ impl<'a> Counter<'_, 'a> {
                 let times = self.repeats(id, *count);
                 self.in_memory(*value, n.saturating_mul(times));
             }
-            ast::ExprKind::Tuple(args) => {
-                for value in args.iter().filter_map(|arg| arg.value) {
-                    self.in_memory(value, n);
-                }
+            ast::ExprKind::Tuple(args) => self.fields_in_memory(args, n),
+            // (a constructor with names is the tuple of them)
+            ast::ExprKind::Call { callee, args }
+                if args.iter().any(|a| a.name.is_some()) && self.checker.constructs(self.inner(*callee).0) =>
+            {
+                self.fields_in_memory(args, n)
             }
             _ => self.value(id, n, false, false),
+        }
+    }
+
+    fn fields_in_memory(&mut self, args: &[ast::Arg], n: u64) {
+        for arg in args {
+            match arg.value {
+                Some(value) => self.in_memory(value, n),
+                // (the name of a constant is data too)
+                None => {
+                    let runs = self.checker.noted(|notes| notes.shorthand.get(&arg.span.start).copied()).is_some();
+                    let spans = [Some(arg.span), arg.name.as_ref().map(|name| name.span)];
+                    let data = self.checker.noted(|notes| spans.iter().flatten().find_map(|span| notes.laid_types.get(span).copied()));
+                    if runs && data.is_none() {
+                        self.shorthand(arg, n, false);
+                    }
+                }
+            }
         }
     }
 
@@ -623,18 +642,20 @@ impl<'a> Counter<'_, 'a> {
                     self.meets = meets;
                     self.value(value, n, false, held)
                 }
-                // `x:` is the variable of that name
-                None => {
-                    if arg.span.start >= self.span.start && arg.span.start < self.span.end && !self.foreign {
-                        self.site = arg.span.start;
-                    }
-                    if !held {
-                        let ty = self.checker.noted(|notes| notes.shorthand.get(&arg.span.start).copied()).unwrap_or(TyId::ERROR);
-                        let registers = if ty.is_error() { 1 } else { self.checker.types().count(ty) };
-                        self.count(&[arg.span], Seen { ty, registers, literal: false, def: None, typed: false }, n);
-                    }
-                }
+                None => self.shorthand(arg, n, held),
             }
+        }
+    }
+
+    /// `x:` is the variable of that name.
+    fn shorthand(&mut self, arg: &ast::Arg, n: u64, held: bool) {
+        if arg.span.start >= self.span.start && arg.span.start < self.span.end && !self.foreign {
+            self.site = arg.span.start;
+        }
+        if !held {
+            let ty = self.checker.noted(|notes| notes.shorthand.get(&arg.span.start).copied()).unwrap_or(TyId::ERROR);
+            let registers = if ty.is_error() { 1 } else { self.checker.types().count(ty) };
+            self.count(&[arg.span], Seen { ty, registers, literal: false, def: None, typed: false }, n);
         }
     }
 

@@ -2589,6 +2589,40 @@ func c() -> u8 {
 function 'c' needs more than 50000 registers, the most a wasm function has (here v: [60000]u8 is 60000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
 ```
 
+A field that is given by its name alone is that variable, as one that is given a value is: a constant by that name is data, and nothing else is.
+
+```ents
+func a(q: *[20000]u8) -> u8 {
+  let a: [20000]u8 = q.*
+  let p = &[(a:), (a:)]
+  return p[1].a[0]
+}
+```
+
+```errors
+function 'a' needs more than 50000 registers, the most a wasm function has (here [20000]u8 is 20000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+type P = (a: u8, b: u8)
+def a = 1:u8
+export func f(b: u8) -> u8 {
+  let p = &[(a:, b:); 30000]
+  let q = &[P(a:, b:); 15000]
+  return p[1].b + q[2].b
+}
+```
+
+```ents same-wasm
+type P = (a: u8, b: u8)
+def a = 1:u8
+export func f(b: u8) -> u8 {
+  let p = &[(a: a, b: b); 30000]
+  let q = &[P(a: a, b: b); 15000]
+  return p[1].b + q[2].b
+}
+```
+
 ## Literals in literals
 
 A literal after `&` inside a literal that is laid out is a cell of its own, laid out before the one it is in, which holds its address. Its computed parts are stored where it is written, and an element that has any is stored again.
