@@ -3252,7 +3252,7 @@ impl<'a> FuncLower<'a> {
                 };
                 (Instr::op1(op, value), true)
             }
-            Conversion::Widen | Conversion::Convert => match (from_vt, to_vt) {
+            Conversion::Widen | Conversion::Convert | Conversion::Whole => match (from_vt, to_vt) {
                 (I32, I32) => {
                     if how == Conversion::Widen {
                         // Every value of the one type is a value of the other

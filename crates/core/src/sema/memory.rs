@@ -3163,7 +3163,7 @@ impl<'a> Checker<'a> {
         }
         // (so is a part of a tuple written out that has registers of its
         // own, where nothing runs for the others: as in a global)
-        if let Some(part) = self.field_alone(&value).filter(|part| self.initial_values(part, &mut Vec::new())) {
+        if let Some(part) = self.field_alone(&value).filter(|part| self.is_initial(part)) {
             return self.lay_of(part.clone(), at, top, stores);
         }
         // (a none is zeros, also one that is the range of data or the
@@ -4302,7 +4302,7 @@ impl<'a> Checker<'a> {
     fn computed_parts<'e>(&self, of: impl Iterator<Item = &'e Expr>) -> Vec<&'e Expr> {
         let mut computed = Vec::new();
         of.for_each(|part| self.computed_in(part, &mut computed));
-        computed.retain(|part| self.casts.contains(&part.span) || !self.initial_values(part, &mut Vec::new()));
+        computed.retain(|part| self.casts.contains(&part.span) || !self.is_initial(part));
         computed
     }
 

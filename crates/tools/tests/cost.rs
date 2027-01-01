@@ -640,3 +640,32 @@ fn a_generic_type_that_names_itself_comes_to_an_end() {
     }
     try_all(programs);
 }
+
+// ------------------------------------------------------------- what is long
+
+/// A hundred million elements written as a repeat, each time where something
+/// is asked of them: whether they are constants, how many, which one. That is
+/// one element and a number, and none of them is written out to answer. (Data
+/// of zeros is no bytes.)
+const LONG: [(&str, &str); 12] = [
+    ("a data", "data d = (a: $)"),
+    ("a part taken of a tuple, in a data", "data d = (a: ($, true).0)"),
+    ("one in it again", "data d = (a: (($, 0), true).0)"),
+    ("one given a type", "type S = (v: [100000000]u8, b: bool)\ndata d = (a: (($, true): S).v)"),
+    ("one in a variant", "enum E { A(v: [100000000]u8), B }\ndata d = (a: (A($), true).0)"),
+    ("one in a cell", "data d = (p: &[($, true).0], n: 0:u8)"),
+    ("the part beside it, in a data", "data d = (a: ($, 1:u8).1)"),
+    ("the part beside it, in a global", "global g = ($, 1:u8).1"),
+    ("its length, in a def", "def d = $.len"),
+    ("its length, in a global", "global g = $.len"),
+    ("the length of a part", "global g = ($, 1:u8).0.len"),
+    ("the length of a type", "type S = (v: [($, 1:u8).0.len]u8)\nglobal g = sizeof(S)"),
+];
+
+#[test]
+fn what_is_asked_of_a_long_repeat_writes_none_of_it_out() {
+    let costs = LONG.map(|(name, source)| (name, cost(&source.replace('$', "[0:u8; 100000000]"))));
+    let (most, long) = (1 << 20, Duration::from_secs(1));
+    let wrong: Vec<_> = costs.iter().filter(|(_, now)| now.most > most || now.time > long || now.said.is_some()).collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

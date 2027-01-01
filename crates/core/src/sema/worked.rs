@@ -212,15 +212,8 @@ impl<'a> Checker<'a> {
                 Some(Worked::Pick(*builtin == Builtin::Min, of(&operands[0])?, of(&operands[1])?))
             }
             ExprKind::Builtin(Builtin::Abs, operands) => Some(Worked::Abs(of(&operands[0])?, held)),
-            // (a float has no integer of every type)
-            ExprKind::Convert(Conversion::Widen | Conversion::Convert, a) => {
-                let from = match a.ty {
-                    Ty::Is(ty) => self.held_as(ty)?,
-                    Ty::Lit(_) => return None,
-                };
-                let whole = matches!((from, held), (Held::F32 | Held::F64, Held::Int { .. }));
-                (!whole).then_some(Worked::Convert(of(a)?, held))
-            }
+            // (a float has no integer of every type: `Conversion::Whole`)
+            ExprKind::Convert(Conversion::Widen | Conversion::Convert, a) => Some(Worked::Convert(of(a)?, held)),
             ExprKind::Promised { value, .. } => self.worked(value),
             ExprKind::Part { .. } => self.worked(self.field_alone(value)?),
             _ => None,

@@ -711,7 +711,8 @@ impl Expr {
 
     /// Whether nothing has to run for a value: constants, the address of
     /// data, an address that a number is, and what is a constant number of
-    /// bytes on from one.
+    /// bytes on from one. What may trap has to run, whatever it is of: it
+    /// has a number only where that is known not to (`known`).
     fn settled(&self) -> bool {
         let bound = |bound: &Option<Box<Expr>>| bound.as_ref().is_none_or(|bound| bound.number().is_some());
         match &self.kind {
@@ -719,6 +720,7 @@ impl Expr {
             ExprKind::Offset { base, .. } => base.settled(),
             ExprKind::Move { base, index, .. } => index.number().is_some() && base.settled(),
             ExprKind::Element { of, index, loads: false, .. } => index.number().is_some() && of.settled(),
+            // (a `Conversion::Whole` with no number traps)
             ExprKind::Convert(Conversion::Widen | Conversion::Convert, of) => of.settled(),
             ExprKind::Part { of, .. } | ExprKind::View { of, .. } => of.settled(),
             ExprKind::Range { of, start, end, .. } => of.settled() && bound(start) && bound(end),
@@ -1103,6 +1105,10 @@ pub enum Conversion {
     /// To a number, losing what the target does not hold: `to`, or `as`
     /// within 32 bits
     Convert,
+    /// A float `to` an integer: truncated. It traps where the register of
+    /// the integer holds no such number, so it is no value that nothing
+    /// runs for
+    Whole,
     /// The same bits as the other kind of number
     Bits,
     /// Truncated and saturated

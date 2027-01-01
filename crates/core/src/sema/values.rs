@@ -24,7 +24,7 @@ use super::check::{Checker, Symbol, TypeSource, TypeState};
 use super::consts::{Const, LitSet};
 use super::count::{Answer, Count};
 use super::expr::{edit_distance, Taken};
-use super::hir::{part_of, Arrives, Block, Conversion, Expr, ExprKind, Place, Stmt, Taker, Target, Ty};
+use super::hir::{part_of, Arrives, Block, Conversion, Expr, ExprKind, Init, Place, Stmt, Taker, Target, Ty};
 use super::memory::{Fallback, Open};
 use super::types::{Field, Fields, TyId, TyKind, Variant, MAX_PARTS};
 use super::worked::Worked;
@@ -2361,70 +2361,75 @@ impl<'a> Checker<'a> {
 
     /// The numbers of a compound value of constants, one for each register,
     /// in their order. False where it is no constant.
-    pub fn initial_values(&self, e: &Expr, out: &mut Vec<super::hir::Init>) -> bool {
+    pub fn initial_values(&self, e: &Expr, out: &mut Vec<Init>) -> bool {
+        self.initial(e, Some(out))
+    }
+
+    /// Whether it is one, with no number made: of a repeat its element is
+    /// looked at once, however often the value has it.
+    pub fn is_initial(&self, e: &Expr) -> bool {
+        self.initial(e, None)
+    }
+
+    fn initial(&self, e: &Expr, mut out: Option<&mut Vec<Init>>) -> bool {
+        let number = |n: u32| Init::Const(Const::Int(n.into()));
         match &e.kind {
-            ExprKind::Tuple { parts, order, .. } => (0..parts.len()).all(|field| self.initial_values(&parts[part_of(order, field)], out)),
+            ExprKind::Tuple { parts, order, .. } => {
+                (0..parts.len()).all(|field| self.initial(&parts[part_of(order, field)], out.as_deref_mut()))
+            }
             ExprKind::Repeat(element, n, _) => {
+                let Some(out) = out else { return self.is_initial(element) };
                 let mut one = Vec::new();
-                if !self.initial_values(element, &mut one) {
-                    return false;
-                }
-                for _ in 0..n.laid() {
-                    out.extend(one.iter().cloned());
-                }
-                true
+                let constant = self.initial_values(element, &mut one);
+                (0..if constant { n.laid() } else { 0 }).for_each(|_| out.extend(one.iter().cloned()));
+                constant
             }
             // (a literal given its type is the literal)
-            ExprKind::Convert(_, inner) if matches!(e.ty, Ty::Is(ty) if self.is_compound(ty)) => self.initial_values(inner, out),
+            ExprKind::Convert(_, inner) if matches!(e.ty, Ty::Is(ty) if self.is_compound(ty)) => self.initial(inner, out),
             // A value of an enum: its tag, and its payload in its slots
             ExprKind::Variant { index, parts, order } => {
-                let mut payload = Vec::new();
-                let constant = (0..parts.len()).all(|field| self.initial_values(&parts[part_of(order, field)], &mut payload));
-                if constant {
+                let mut payload = out.is_some().then(Vec::new);
+                let constant = (0..parts.len()).all(|field| self.initial(&parts[part_of(order, field)], payload.as_mut()));
+                if let (true, Some(payload), Some(out)) = (constant, payload, out) {
                     self.variant_values(e.ty(), *index, payload, out);
                 }
                 constant
             }
-            // The address of data, and what is worked out from one, is
-            // known once the data is laid out
-            _ if matches!(self.static_address(e), Some((Some(_), _))) => {
-                let Some((Some(id), more)) = self.static_address(e) else { return false };
-                out.push(super::hir::Init::Address(id, more));
-                true
-            }
-            // (and so is a none, written or of data)
+            // (a none is zeros, written or of data)
             _ if self.static_none(e) => {
-                let zero = super::hir::Init::Const(Const::Int(num_bigint::BigInt::from(0)));
-                out.extend((0..self.types().count(e.ty())).map(|_| zero.clone()));
+                if let Some(out) = out {
+                    out.extend((0..self.types().count(e.ty())).map(|_| number(0)));
+                }
                 true
             }
-            // (and so is a range of data)
-            ExprKind::Range { .. } | ExprKind::View { .. } => match self.static_slice(e) {
-                Some(((id, more), len)) => {
-                    use super::hir::Init;
-                    let number = |n: u32| Init::Const(Const::Int(num_bigint::BigInt::from(n)));
-                    out.push(id.map_or_else(|| number(more), |id| Init::Address(id, more)));
-                    out.push(number(len));
-                    true
-                }
-                None => false,
-            },
-            // (and a part of a tuple written out that has registers of
-            // its own, where nothing runs for the others)
+            // (a part of a tuple written out that has registers of its own,
+            // where nothing runs for the others)
             ExprKind::Part { .. } if matches!(e.ty, Ty::Is(ty) if self.is_compound(ty) || self.types().is_slice(self.types().there(ty))) => {
-                self.field_alone(e).is_some_and(|part| self.initial_values(part, out))
+                self.field_alone(e).is_some_and(|part| self.initial(part, out))
             }
-            _ => match self.worked(e) {
-                Some(Worked::Number(c)) => {
-                    out.push(super::hir::Init::Const(c));
-                    true
+            _ => {
+                let values = match &e.kind {
+                    // The address of data, and what is worked out from one, is
+                    // known once the data is laid out
+                    _ if matches!(self.static_address(e), Some((Some(_), _))) => {
+                        self.static_address(e).and_then(|(id, more)| Some(vec![Init::Address(id?, more)]))
+                    }
+                    // (and so is a range of data)
+                    ExprKind::Range { .. } | ExprKind::View { .. } => self
+                        .static_slice(e)
+                        .map(|((id, more), len)| vec![id.map_or_else(|| number(more), |id| Init::Address(id, more)), number(len)]),
+                    _ => self.worked(e).map(|worked| match worked {
+                        Worked::Number(c) => vec![Init::Const(c)],
+                        worked => vec![Init::Worked(worked)],
+                    }),
+                };
+                match (values, out) {
+                    (Some(values), Some(out)) => out.extend(values),
+                    (None, _) => return false,
+                    _ => {}
                 }
-                Some(worked) => {
-                    out.push(super::hir::Init::Worked(worked));
-                    true
-                }
-                None => false,
-            },
+                true
+            }
         }
     }
 

@@ -12416,6 +12416,42 @@ test "each is the slice" {
 }
 ```
 
+Something has to run for what may trap, whatever it is of: a float `to` an integer that holds no such number (2.10). One that is a number the integer holds is that number.
+
+```ents
+data table = [1:u8, 2]
+global first = (1:i32, (1.0e9:f64) to i32).0
+global second = (1:i32, (1.0e100:f64) within i32).1
+global third = (1:i32, ((table as u32) to f32) to f64).0
+test "each is the part" { assert first == 1 && second == 0x7fffffff && third == 1 }
+```
+
+```ents
+data table = [1:u8, 2]
+global first = (1:i32, (1.0e100:f64) to i32).0
+global second: []u8 = (table, (1.0e10:f64) to i32).0
+global third = (1:i32, ((table as u32) to f32) to u8).0
+data fourth = [(1:i32, (1.0e100:f64) to i32).0]
+```
+
+```errors
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+data 'fourth' is laid out at compile time: its values must be constants
+```
+
+In a function it runs, and traps.
+
+```ents
+export func first() -> i32 => (1:i32, (1.0e100:f64) to i32).0
+```
+
+```wat
+(func $first (result i32)
+  (block (result i32) (i32.const 1) (i32.trunc_f64_s (f64.const 1e100)) (drop)))
+```
+
 What reads memory is no constant, and neither is what a call gives.
 
 ```ents

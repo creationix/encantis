@@ -2571,10 +2571,8 @@ impl<'a> Checker<'a> {
                 // (an address that is known where the program is compiled
                 // is a constant too; a variant that is refused is a value of
                 // its enum all the same, and has its error)
-                runs = !value.is_error()
-                    && matches!(value.ty, Ty::Is(_))
-                    && !self.constants_but_refused(&value)
-                    && !self.initial_values(&value, &mut Vec::new());
+                runs =
+                    !value.is_error() && matches!(value.ty, Ty::Is(_)) && !self.constants_but_refused(&value) && !self.is_initial(&value);
                 self.coerce(value, ty, "")
             }
             (None, _) => {

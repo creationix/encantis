@@ -1227,7 +1227,7 @@ impl<'a> Checker<'a> {
         let single = |ty: TyId| matches!(types.kind(ty), TyKind::F32);
         match (how, c) {
             // (a cast to a range is tested where it is written)
-            (Conversion::Convert | Conversion::Within, Const::Open(_)) if types.bound(to).is_some() => None,
+            (Conversion::Convert | Conversion::Whole | Conversion::Within, Const::Open(_)) if types.bound(to).is_some() => None,
             // (what a type is given it holds)
             (Conversion::Widen, Const::Open(n)) if types.is_int(to) => Some(Const::Open(n.fitting(&types.ends(to)))),
             (Conversion::Widen, Const::Open(_)) => Some(c.clone()),
@@ -1274,7 +1274,7 @@ impl<'a> Checker<'a> {
             // A float to an integer: truncated, in the register of the
             // type, and a narrow one keeps its low bits. What that register
             // cannot hold traps, and is left to
-            (Conversion::Convert, Const::Float(f)) if types.is_int(to) => {
+            (Conversion::Whole, Const::Float(f)) if types.is_int(to) => {
                 let (bits, signed) = types.int(to)?;
                 let truncated = BigInt::from_f64(f.value.trunc())?;
                 let register = bits.max(32);
@@ -5044,6 +5044,8 @@ pub fn cast_rule(
                 Err(NoCast::new(format!("the target of 'to' must be a number or pointer type, got {shown_to}"), ""))
             } else if from == to || types.widens(from, to) {
                 Ok(Some(Conversion::Widen))
+            } else if from_float && to_int.is_some() {
+                Ok(Some(Conversion::Whole))
             } else {
                 Ok(Some(Conversion::Convert))
             }
