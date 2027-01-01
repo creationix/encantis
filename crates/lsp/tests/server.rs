@@ -682,6 +682,21 @@ fn what_a_value_with_no_name_is_shown_as() {
     // instance
     let text = "func one(comptime T: int, x: T) -> T => x + $1\nfunc f(x: u8) -> u64 { return one(x, 1) as u64 }\n";
     assert_eq!(hover(&text.replace("one(x, 1)", "one(x)")), "1: T / - in `one(T = u8)`: `u8`");
+    // What the comments right above it say, but one that heads a section, one
+    // behind something else, and what is said above a field
+    for (above, said) in [
+        ("// One.\n  // Two.\n", " / One.\nTwo."),
+        ("/* One.\n   Two. */\n", " / One.\nTwo."),
+        ("/* One. */\n// Two.\n", " / One.\nTwo."),
+        ("// --- Numbers\n// One.\n", " / One."),
+        ("/* --- Numbers */\n", ""),
+        ("// One.\n\n", ""),
+        ("type C = u32 // of C\n", ""),
+        ("type C = u32 /* of\n C */\n", ""),
+    ] {
+        assert_eq!(hover(&format!("{above}type $D = u32\n")), format!("type D = u32{said}"), "{above}");
+    }
+    assert_eq!(hover("type P = (\n  // The first.\n  x: u32\n)\nfunc f(p: P) -> u32 => p.$x\n"), "x: u32");
 }
 
 #[test]

@@ -192,14 +192,24 @@ fn nested(document: &Document, at: u32, declared: u32) -> Option<String> {
     Some(format!("nested in `{}`{taken}{written}", shown(outer)))
 }
 
-/// The lines of comment right above a declaration. One that starts with a
-/// rule, `// ---`, heads a section of the file.
+/// What the comments right above a declaration say, each on lines of its
+/// own. One that starts with a rule, `// ---`, heads a section of the file.
 pub fn comment(document: &Document, declared: u32) -> Option<String> {
-    let above = &document.source()[..declared as usize];
-    let above = &above[..above.rfind('\n')?];
-    let line = |line: &'_ str| Some(line.trim().strip_prefix("//")?.trim().to_string());
-    let rule = |line: &String| ["---", "===", "***", "###", "~~~", "___", "+++", "///"].iter().any(|rule| line.starts_with(rule));
-    let mut lines: Vec<String> = above.split('\n').rev().map_while(line).take_while(|line| !rule(line)).collect();
+    let (source, comments) = (document.source(), &document.reading().comments);
+    let rule = |said: &str| ["---", "===", "***", "###", "~~~", "___", "+++", "///"].iter().any(|rule| said.starts_with(rule));
+    let blank = |from: usize, to: usize| source[from..to].bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r'));
+    let mut end = source[..declared as usize].rfind('\n')?;
+    let mut lines = Vec::new();
+    for comment in comments[..comments.partition_point(|comment| comment.end as usize <= end)].iter().rev() {
+        let line = source[..comment.start as usize].rfind('\n').map_or(0, |above| above + 1);
+        let text = comment.text(source);
+        let said = text.strip_prefix("//").unwrap_or_else(|| text.trim_start_matches("/*").trim_end_matches("*/")).trim();
+        if !blank(line, comment.start as usize) || !blank(comment.end as usize, end) || rule(said) {
+            break;
+        }
+        lines.extend(said.rsplit('\n').map(str::trim));
+        end = line.saturating_sub(1);
+    }
     lines.reverse();
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
