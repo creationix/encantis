@@ -748,7 +748,7 @@ impl<'a> Checker<'a> {
                     Some((n, leaf_at, part)) if fits_i64 => {
                         // (an argument is of the type that all the literals
                         // given for it decide)
-                        let (values, taken) = match self.notes.body.given_alone.get(&value.span) {
+                        let (values, taken): (&[BigInt], _) = match self.notes.body.given_alone.get(&value.span) {
                             Some(all) => (all, Taken::Any),
                             None => (values, taken),
                         };

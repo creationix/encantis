@@ -8,6 +8,7 @@
 //! names a def counts the def's value.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use num_bigint::BigInt;
 
@@ -38,8 +39,10 @@ pub(super) struct Noted {
     /// with no type, by where the number is
     pub met_first: HashMap<Span, TyId>,
     /// The numbers that the literals given for a type parameter may be,
-    /// where they alone decide it, by where each of them is
-    pub given_alone: HashMap<Span, Vec<BigInt>>,
+    /// where they alone decide it, by where each of them is. (The numbers
+    /// are kept once for all the literals of one parameter: a table of
+    /// many numbers is as many literals.)
+    pub given_alone: HashMap<Span, Rc<[BigInt]>>,
     /// The type of its own that a member of a set had, or a part of one,
     /// before it was given the one that the set agreed on, by where it is
     pub own_types: HashMap<Span, TyId>,

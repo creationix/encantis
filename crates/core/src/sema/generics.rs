@@ -1492,7 +1492,8 @@ impl<'a> Checker<'a> {
                 Ok(ty) if self.empty_array_in(ty, true) => {}
                 Ok(ty) => {
                     if let TyKind::Lit(LitSet::Ints(values)) = self.types().written(ty) {
-                        let (values, sites) = (values.clone(), members.iter().filter_map(|(_, site)| *site));
+                        let values: Rc<[num_bigint::BigInt]> = values.as_slice().into();
+                        let sites = members.iter().filter_map(|(_, site)| *site);
                         self.notes.body.given_alone.extend(sites.map(|site| (site.span, values.clone())));
                     }
                     let ty = self.default_of(ty);

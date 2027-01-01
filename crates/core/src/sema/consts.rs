@@ -296,6 +296,10 @@ impl LitSet {
             let mut seen = std::collections::HashSet::new();
             values.filter(|&value| seen.insert(value)).cloned().collect()
         }
+        // (the elements of one array have the set of all of them, each: a
+        // set that is there many times is read once)
+        let mut met = std::collections::HashSet::new();
+        let sets: Vec<&LitSet> = sets.iter().copied().filter(|&set| met.insert(set as *const LitSet)).collect();
         let ints: Option<Vec<&Vec<BigInt>>> = sets.iter().map(|set| if let LitSet::Ints(v) = set { Some(v) } else { None }).collect();
         if let Some(ints) = ints {
             return Some(LitSet::Ints(distinct(ints.into_iter().flatten())));
