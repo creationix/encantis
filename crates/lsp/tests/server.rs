@@ -552,6 +552,30 @@ fn a_rename_leaves_the_program_as_it_was() {
     assert_eq!(renamed(text, "y").unwrap(), ["1:7-1:8 \"y\"", "1:44-1:44 \" y\""]);
     let text = "type P = ($x: u32)\nfunc f(x: u32) -> P => (x /* in : units */ :)\n";
     assert_eq!(renamed(text, "y").unwrap(), ["0:10-0:11 \"y\"", "1:24-1:44 \"y /* in : units */ : x\""]);
+    // ...also where the compiler does not say what the field is: in a
+    // generic that is given a number, and of a value that is refused
+    let struct_of = "type P = (x: u32, y: u32, z: u32)\n";
+    let text = format!("{struct_of}func f(comptime n: u32, p: *[n]P) -> u32 {{\n  let ($x:, y:) = p[0]\n  return x + y\n}}\n");
+    assert_eq!(renamed(&text, "z").unwrap(), ["2:9-2:9 \" z\"", "3:9-3:10 \"z\""]);
+    let text = "func f(s: u32) -> u32 => if let Rect($w:, h:) = s { w + h } else { 0 }\n";
+    assert_eq!(renamed(text, "h2").unwrap(), ["0:39-0:39 \" h2\"", "0:51-0:52 \"h2\""]);
+    // (and there no name of a field is known to be all)
+    let unsure = |name: &str| Err(format!("'{name}' is also written where the text does not parse yet, or is refused"));
+    for body in ["let (x:, y:) = nope(p)  return p.x + x", "let q = nope(x: 1)  return p.x"] {
+        let text = format!("type P = ($x: u32, y: u32)\nfunc f(p: P) -> u32 {{ {body} }}\n");
+        assert_eq!(renamed(&text, "k"), unsure("x"), "{body}");
+    }
+    let text = "func $help(a: u32) -> u32 => a + 1\nfunc f(comptime n: u32, a: u32) -> u32 => a.help() + n\n";
+    assert_eq!(renamed(text, "k"), unsure("help"));
+    // (the word of a type is the type)
+    let text = "global $u8 = mut 1:u32\nfunc f(a: u8) -> u32 => u8\n";
+    assert_eq!(renamed(text, "k").unwrap(), ["0:7-0:9 \"k\"", "1:24-1:26 \"k\""]);
+    // A variable that has the name of a def is refused, and its uses go with
+    // it, whether it is that or the def that gets another name
+    let text = "def size = 7\nfunc f($size: u32) -> u32 {\n  let n = size\n  return n + size\n}\nfunc g() -> u32 => size\n";
+    assert_eq!(renamed(text, "k").unwrap(), ["1:7-1:11 \"k\"", "2:10-2:14 \"k\"", "3:13-3:17 \"k\""]);
+    let text = text.replacen('$', "", 1).replacen("size", "$size", 1);
+    assert_eq!(renamed(&text, "k").unwrap(), ["0:4-0:8 \"k\"", "5:19-5:23 \"k\""]);
     // What is exported goes on being exported by the name it has
     assert_eq!(renamed("export func $f() {}\n", "g").unwrap(), ["0:7-0:7 \"\\\"f\\\" \"", "0:12-0:13 \"g\""]);
 
@@ -571,6 +595,19 @@ fn a_rename_leaves_the_program_as_it_was() {
     // (`b` is declared nowhere)
     let text = "func f($a: u32) -> u32 => a + b\n";
     assert_eq!(why(text, "b"), "'b' is a name here already: renamed to it, some of its uses would mean another thing");
+}
+
+/// A single value may have a name in its type, which is that of no field.
+#[test]
+fn a_name_that_nothing_uses_is_a_name() {
+    let text = "type Box = (x: u32)\nfunc one(a: u32) -> ($total: u32) => a\nfunc two(comptime make: () -> (x: u32)) { make() }\n";
+    assert_eq!(hover(text), "total: u32");
+    assert_eq!(renamed(text, "k").unwrap(), ["1:21-1:26 \"k\""]);
+    let text = text.replacen('$', "", 1).replacen("x: u32", "$x: u32", 1);
+    assert_eq!(renamed(&text, "k").unwrap(), ["0:12-0:13 \"k\""]);
+    // (what an import takes, where the compiler does not read it yet)
+    let text = "import \"./other\" \"f\" func f(x: u32) -> u32\ntype P = ($x: u32, y: u32)\nfunc g(p: P) -> u32 => p.x\n";
+    assert_eq!(renamed(text, "k").unwrap(), ["1:10-1:11 \"k\"", "2:25-2:26 \"k\""]);
 }
 
 #[test]

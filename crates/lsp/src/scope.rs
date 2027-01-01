@@ -160,6 +160,17 @@ impl<'a> Scopes<'a> {
                     _ => {}
                 }
             }
+            // (and what an import takes only where it is declared)
+            Part::Import(item) => {
+                let params = match &item.kind {
+                    ImportKind::Func { sig, .. } => &sig.params[..],
+                    ImportKind::TypeFunc { params, .. } => params,
+                    _ => &[],
+                };
+                for (param, name) in params.iter().filter_map(|param| Some((param, param.name()?))) {
+                    self.add(name, Kind::Param, if param.comptime { item.span } else { name.span });
+                }
+            }
             Part::Block(inner) => block = inner.span,
             Part::Stmt(stmt) => match &stmt.kind {
                 StmtKind::Item(decl) => self.declared(decl, Span::new(decl.span.start, block.end)),

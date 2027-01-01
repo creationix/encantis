@@ -111,6 +111,7 @@ impl Document {
                 names.all.push(Named { at: name.span, thing: Thing::Declared(name.span.start), label: false });
                 names.declared.push(Declared { at: name.span, kind: *kind });
             }
+            let (mut labels, mut fields) = (Vec::new(), Vec::new());
             ast.every(&mut |part| {
                 let mut used = |name: &Name| {
                     if left(name) {
@@ -125,17 +126,48 @@ impl Document {
                 match part {
                     Part::Expr(Expr { kind: ExprKind::Ident(name) | ExprKind::TypeName(name), .. }) => used(name),
                     Part::Type(TypeExpr { kind: TypeKind::Named(name) | TypeKind::Apply { name, .. }, .. }) => used(name),
+                    Part::Type(TypeExpr { kind: TypeKind::Composite(list), .. }) => {
+                        fields.extend(list.iter().filter_map(|field| field.name.as_ref()).filter(|name| left(name)));
+                    }
                     Part::Expr(Expr { kind: ExprKind::Tuple(args) | ExprKind::Call { args, .. }, .. }) => {
                         args.iter().filter(|arg| arg.value.is_none()).filter_map(|arg| arg.name.as_ref()).for_each(&mut used);
-                        // (`(x: u32)` may be a type, which declares it)
-                        let field = |name: &&Name| self.compiled().names.kind(name.span.start) == Some(Kind::Field);
-                        let labels = args.iter().filter_map(|arg| arg.name.as_ref());
-                        let labels = labels.filter(|name| !known.contains(&(name.span.start, true)) && !field(name));
-                        names.all.extend(labels.map(|name| Named { at: name.span, thing: Thing::Unknown, label: true }));
+                        labels.extend(args.iter().filter_map(|arg| arg.name.as_ref()));
+                    }
+                    Part::Pattern(Pattern { kind: PatternKind::Tuple(elems), .. }) => {
+                        labels.extend(elems.iter().filter_map(|elem| match elem {
+                            PatternElem::Named { field, .. } => Some(field),
+                            PatternElem::Positional(_) => None,
+                        }))
+                    }
+                    Part::LetPattern(LetPattern { kind: LetPatternKind::Constructor { elems, .. }, .. }) => {
+                        labels.extend(elems.iter().filter_map(|elem| match elem {
+                            LetPatternElem::Named { field, .. } => Some(field),
+                            LetPatternElem::Positional(_) => None,
+                        }));
                     }
                     _ => {}
                 }
             });
+            // (a single value may have a name in its type, which is no field)
+            let named: HashSet<u32> = names.declared.iter().map(|name| name.at.start).collect();
+            for name in fields.into_iter().filter(|name| !named.contains(&name.span.start)) {
+                names.all.push(Named { at: name.span, thing: Thing::Declared(name.span.start), label: false });
+                names.declared.push(Declared { at: name.span, kind: Kind::Field });
+            }
+            // A field that the compiler says nothing of. (`(x: u32)` may be a
+            // type, which declares it)
+            let kind = |at: u32| self.compiled().names.kind(at);
+            labels.retain(|name| !known.contains(&(name.span.start, true)) && kind(name.span.start) != Some(Kind::Field));
+            names.all.extend(labels.into_iter().map(|name| Named { at: name.span, thing: Thing::Unknown, label: true }));
+            // A variable that has a def's name is refused, and where it is
+            // read the compiler takes the def. The variable is meant
+            let def = |name: &&mut Named| matches!(name.thing, Thing::Declared(at) if kind(at) == Some(Kind::Def));
+            for name in names.all.iter_mut().filter(def) {
+                let seen = scope::seen(&scopes, name.at.text(self.source()), name.at.start);
+                if let Some(scope::Seen { name: meant, kind: Kind::Param | Kind::Variable, .. }) = seen {
+                    name.thing = Thing::Declared(meant.span.start);
+                }
+            }
             sort_by_key(&mut names.all, |name| (name.at.start, name.label));
             sort_by_key(&mut names.declared, |declared| declared.at.start);
             names
