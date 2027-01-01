@@ -4442,7 +4442,12 @@ A string that is cast to an address of its bytes is that address from there on, 
 global rest = ("abcdef" as [*]u8) + 2
 func from(n: u32) -> [*]u8 => ("0123456789" as [*]u8) + n
 func back(n: u32) -> [*]u8 => ("0123456789" as [*]u8) + 9 - n
-test "moved" { assert rest[0] == 'c' && from(3)[0] == '3' && back(3)[0] == '6' }
+func first() -> u8 => ("abc" as [*]u8)[0]
+func past(s: [*]u8, n: u32) -> u8 => (s + n)[0]
+test "moved" {
+  assert rest[0] == 'c' && from(3)[0] == '3' && back(3)[0] == '6'
+  assert first() == 'a' && past("abc" as [*]u8, 1) == 'b' && past(("abc" as [*]u8) + 1, 1) == 'c'
+}
 ```
 
 ```ents
