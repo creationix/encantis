@@ -169,7 +169,7 @@ type Offered = BTreeMap<String, u64>;
 impl Asked<'_> {
     fn of(text: &str) -> Asked<'_> {
         let reading = read(text);
-        let compiled = compile_tree(&reading.ast, text, Options { tests: true, ..Options::default() });
+        let compiled = compile_tree(reading.ast.clone(), text, Options { tests: true, ..Options::default() });
         Asked { text, reading, compiled }
     }
 
@@ -524,7 +524,7 @@ impl Asked<'_> {
     /// The text with something else in the place of a word.
     fn with(&self, at: usize, written: &str) -> Compiled {
         let text = format!("{}{written}{}", &self.text[..at], &self.text[at + self.word(at).len()..]);
-        compile_tree(&read(&text).ast, &text, Options { tests: true, ..Options::default() })
+        compile_tree(read(&text).ast, &text, Options { tests: true, ..Options::default() })
     }
 
     /// What a name is that is written at a place, or in the length of an
@@ -583,7 +583,7 @@ impl Asked<'_> {
         let compiled = match statement {
             Some(Span { start, end }) => {
                 let text = format!("{}{receiver}.{call}{}", &self.text[..start as usize], &self.text[end as usize..]);
-                compile_tree(&read(&text).ast, &text, Options { tests: true, ..Options::default() })
+                compile_tree(read(&text).ast, &text, Options { tests: true, ..Options::default() })
             }
             None => self.with(at, &call),
         };
@@ -810,9 +810,9 @@ impl Asked<'_> {
         let same = |one: &str, other: &str| {
             let text = format!("{}\nfunc same_type(p: *mut {one}) -> *mut {other} => p\n", self.text);
             let (ast, behind) = (read(&text).ast, |span: Span| span.start as usize > self.text.len());
-            let said = compile_tree(&ast, &text, Options::default()).diagnostics;
             // (what is no type does not read)
             let reads = ast.decls.last().is_some_and(|decl| behind(decl.span));
+            let said = compile_tree(ast, &text, Options::default()).diagnostics;
             reads && !said.iter().any(|one| one.severity == Severity::Error && behind(one.span))
         };
         one == other || same(one, other) || same(&self.spelled(one, 3), &self.spelled(other, 3))

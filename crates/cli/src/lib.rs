@@ -10,11 +10,12 @@ pub mod clib;
 pub mod command;
 pub mod lsp;
 pub mod optimize;
+pub mod program;
 pub mod sizes;
 pub mod wasi;
 
+use encantis_core::load::Sources;
 use encantis_core::lower::{ASSERT_FAIL, CLAIM_FALSE};
-use encantis_core::span::LineIndex;
 use encantis_core::wasm::{Report, Site};
 
 /// The command's name, in what it says of itself: `encantis` at the flip.
@@ -59,24 +60,24 @@ impl Failure {
 
     /// Where it failed, with that source line, and what was wrong where the
     /// line does not say it.
-    fn place(&self, file: &str, source: &str, build: &Report) -> String {
+    fn place(&self, sources: &Sources, named: &dyn Fn(usize) -> String, build: &Report) -> String {
         let site = self.site(build);
         let offset = site.map(|site| site.offset).or(self.at.and_then(|at| u32::try_from(at).ok()));
         let Some(offset) = offset else { return self.trap.clone() };
-        let index = LineIndex::new(source);
-        let (line, _) = index.line_col(source, offset);
+        let (line, _) = sources.line_col(offset);
         let said = site.map_or(String::new(), |_| format!("{}: ", self.error(build)));
-        format!("{file}:{line}: {said}{}", index.line_text(source, line).unwrap_or("").trim())
+        format!("{}:{line}: {said}{}", named(sources.file_at(offset)), sources.line_text(offset).trim())
     }
 }
 
 /// What is printed of a test that ran, by its export (reference 12.5): a
-/// line, and under a failed one where it failed and why.
-pub fn report(export: &str, failure: Option<&Failure>, file: &str, source: &str, build: &Report) -> String {
+/// line, and under a failed one where it failed and why, with the name that
+/// `named` gives the file it failed in.
+pub fn report(export: &str, failure: Option<&Failure>, sources: &Sources, named: &dyn Fn(usize) -> String, build: &Report) -> String {
     let title = build.title(export);
     match failure {
         None => format!("  pass: {title}"),
-        Some(failure) => format!("  FAIL: {title}\n         {}", failure.place(file, source, build)),
+        Some(failure) => format!("  FAIL: {title}\n         {}", failure.place(sources, named, build)),
     }
 }
 

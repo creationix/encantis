@@ -58,6 +58,19 @@ examples/data/trie/trie.ents e853c07f55d82208	a decision (docs/design/rust-compi
 examples/types/enums.ents 8a50a5a4a64a6a31	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
 examples/types/for-continue.ents 5924376fef260f0b	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
 examples/types/linked-list.ents 87c17e2b0fb3e19a	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+examples/types/host-strings.ents 76829363d71797ea	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)
+spec/memory.md 7ff2e8c433f4160c	the reference (2.11, Assigning): a `u32` that is given a `u8` is below 256, so no mask cuts it to a `u8` again (#964)
+spec/memory.md 38757bb3348da923	the reference (2.11, Assigning): a `u32` that is given a `u8` is below 256, so no check is written where the program runs, and no mask (#964)
+lib/wasi.ents 35ea9d508240efb5	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+spec/memory.md 92e9bf5325f215fa	a decision (docs/design/rust-compiler.md): what a variable is given of an array, another element of which is dropped, has no block around it
+docs/encantis.md 58f4d81f0d87c07d	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+examples/aoc/day1.ents 81c8d5dad35d1d8f	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+examples/wasi/tee/tee.ents 4ca4cd8d72001b60	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+lib/io.ents 4ca1624a58c701a3	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+docs/encantis.md 1c7fe8f821c2843d	the reference (7.3): a program in which a value holds a slice has a memory, also where only the variable of a pattern has one
+devlog/0.9.5.md 41165fa72d2300e5	the reference (7.3): a program in which a value holds a slice has a memory, also where only the variable of a pattern has one
+docs/encantis.md 05904860acd9f07d	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
+devlog/0.9.5.md 12a0a769dc3a0584	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
 spec/generics.md d69148b3dd2b436b	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
 spec/generics.md 98877c673ec296ed	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
 spec/generics.md 2a41f433613b8f47	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
@@ -67,12 +80,10 @@ docs/encantis.md 666bc2b29cde88a7	a decision (docs/design/rust-compiler.md): the
 docs/encantis.md 8bdd6e1d879ed6e3	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
 examples/generics/slices.ents 684825a1a1521b21	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
 examples/generics/sort.ents 4a7ec3c2d7ab2300	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
-examples/types/host-strings.ents 76829363d71797ea	the reference (9.0): every array that a zero ends lies before the other data, also one in an array or a struct (#934)
 spec/warnings.md 07929409cb3adadf	a decision (docs/design/rust-compiler.md): of a slice in memory, and of a view, the part that nothing takes is not loaded or computed (#952)
 spec/warnings.md 0724b4bc1b7555a5	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
 docs/encantis.md 151ae51605208085	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
-spec/memory.md 7ff2e8c433f4160c	the reference (2.11, Assigning): a `u32` that is given a `u8` is below 256, so no mask cuts it to a `u8` again (#964)
-spec/memory.md 38757bb3348da923	the reference (2.11, Assigning): a `u32` that is given a `u8` is below 256, so no check is written where the program runs, and no mask (#964)
-lib/wasi.ents 35ea9d508240efb5	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
-spec/memory.md 92e9bf5325f215fa	a decision (docs/design/rust-compiler.md): what a variable is given of an array, another element of which is dropped, has no block around it
+spec/modules.md 3c656f43d6181487	the reference (8.4): an instance is the function written by hand; the released compiler does not see that a function of another file which one is given writes no memory, and keeps its value in a local
+devlog/0.9.5.md 7ccf3c468b5d6a42	a decision (docs/design/rust-compiler.md): the elements of a slice from the host are checked to end in memory, which says that they are less than 4 GiB too (#946)
 spec/memory.md 86f5e8bd534d4f0d	a decision (docs/design/rust-compiler.md): a string after & in a literal of a set, for a cell that holds it as a slice, lies in another place among the literals
+spec/host.md a9c7cf98d38440c5	a decision (docs/design/rust-compiler.md): the length of a slice of extern structs that goes out is itself the condition, with no != 0 after it

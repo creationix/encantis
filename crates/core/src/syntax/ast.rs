@@ -22,7 +22,7 @@ id!(TypeId);
 id!(StmtId);
 id!(BlockId);
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Ast {
     pub decls: Vec<Decl>,
     /// What stands among the declarations and does not read, as in `Block`

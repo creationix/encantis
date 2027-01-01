@@ -95,7 +95,7 @@ fn brands(types: &Types, ty: TyId) -> Vec<Option<String>> {
     let of = types.unbranded(ty);
     let number = types.count(ty) == 1 && (types.is_number(of) || types.is_bool(of));
     let name = types.brand(ty).filter(|_| number).and_then(|brand| match types.written(brand) {
-        TyKind::Named { name, brand: Brand::Declared, .. } => Some(name.clone()),
+        TyKind::Named { name, brand: Brand::Declared(_), .. } => Some(name.clone()),
         _ => None,
     });
     vec![name; types.count(ty) as usize]

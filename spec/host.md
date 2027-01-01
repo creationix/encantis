@@ -330,6 +330,17 @@ enum E { A(p: *u8), B }
 export func f(e: E) -> u32 => if let B = e { 1 } else { 0 }
 ```
 
+## What goes out
+
+The address of an `extern` struct that a function of the host is given is a multiple of its alignment, or the call traps. A slice of none has no address to ask that of, and its length is itself the condition, as it is for a slice of numbers that comes in.
+
+```ents
+type Part = extern (at: u32, len: u32)
+import "w" "write" func write(rows: []Part) -> u32
+export memory
+export func f(rows: *[2]Part) -> u32 => write(rows)
+```
+
 ## Every value, where the build asks it
 
 The host is trusted for a number to be one of its type. A module built with `--check-host` checks that as well, in the same place: a number is not above the most its type holds, a signed one is its own sign extension, and a tag is one of a variant.

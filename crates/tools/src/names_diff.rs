@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use encantis_core::diag::Severity;
+use encantis_core::load::Sources;
 use encantis_core::sema::names::Thing;
 use encantis_core::sema::{check, Options};
 use encantis_core::span::LineIndex;
@@ -23,13 +24,13 @@ type Unchecked = Vec<(u32, String)>;
 /// What the checker says, of a program that has no error and imports
 /// nothing.
 fn ours(source: &str) -> Option<(Places, Unchecked)> {
-    let ast = parse(source).ok()?;
-    if ast.decls.iter().any(|decl| matches!(decl.kind, DeclKind::Import(_))) {
+    let sources = Sources::of("main.ents", source).ok()?;
+    if sources.ast.decls.iter().any(|decl| matches!(decl.kind, DeclKind::Import(_))) {
         return None;
     }
-    let checked = |ast: &Ast, tests: bool| check(ast, source, &Options { tests, tested: &[], asked: None });
-    let unchecked = checked(&ast, false).unchecked.iter().map(|(at, what)| (*at, what.text().to_string())).collect();
-    let checked = checked(&ast, true);
+    let checked = |tests: bool| check(&sources, &Options { tests, tested: &[], asked: None });
+    let unchecked = checked(false).unchecked.iter().map(|(at, what)| (*at, what.text().to_string())).collect();
+    let checked = checked(true);
     if checked.diagnostics.iter().any(|one| one.severity != Severity::Warning) {
         return None;
     }

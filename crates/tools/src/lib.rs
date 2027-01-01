@@ -3,8 +3,9 @@
 //! TypeScript compiler (`diff`), of the formatter with the released one
 //! (`format_diff`, on programs that `disturb` makes) and of the language
 //! server with its (`lsp_diff`, `ask_diff`, `names_diff`), what every program
-//! has to have (`comments`, `edited`, `fixes`), and the fuzzer that compares
-//! the two compilers on programs of its own (`fuzz`).
+//! has to have (`comments`, `edited`, `fixes`), a program of one file beside
+//! the same one of two (`split`), and the fuzzer that compares the two
+//! compilers on programs of its own (`fuzz`).
 
 pub mod ask_diff;
 pub mod comments;
@@ -23,4 +24,5 @@ mod net;
 pub mod proofs;
 pub mod run;
 pub mod spec;
+pub mod split;
 pub mod syntax_diff;

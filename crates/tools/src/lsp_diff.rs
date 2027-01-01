@@ -2,12 +2,12 @@
 //! repository, opened and then edited (`spec --lsp-cases`,
 //! `spec --lsp ORACLE.jsonl`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, BufReader};
 
 use encantis_core::diag::{Diagnostic, Severity};
 use encantis_core::span::{LineIndex, Span};
-use encantis_core::syntax::ast::{DataDecl, Decl, DeclKind, Expr, Stmt, StmtKind};
+use encantis_core::syntax::ast::{DataDecl, Decl, DeclKind, Expr, ImportKind, Stmt, StmtKind};
 use encantis_core::syntax::lexer::{lex, lex_noting, Tok};
 use encantis_core::syntax::walk::Part;
 use encantis_core::syntax::{parse, read};
@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use crate::format_diff::programs;
 use crate::fuzz::rng::Rng;
 use crate::spec::{hash, repo_root};
+use crate::split::declared;
 
 /// What is written into a text at a place, as somebody who writes would, or
 /// as somebody who is not done.
@@ -766,15 +767,34 @@ impl Answers<'_> {
             (7, 0) => Some("a variant of an enum of another file"),
             _ => None,
         };
-        parse(self.text).ok()?.every(&mut |part| {
+        let ast = parse(self.text).ok()?;
+        let mut alone = HashSet::new();
+        ast.every(&mut |part| match part {
+            Part::Import(item) if matches!(item.kind, ImportKind::Name(_)) => drop(alone.insert(item.name.bytes.clone())),
+            _ => {}
+        });
+        ast.every(&mut |part| {
             let (span, said) = match part {
                 Part::Import(item) => (item.span, "the names in what an import declares"),
                 Part::Decl(decl) => match &decl.kind {
+                    DeclKind::Import(_) => return,
+                    _ if declared(decl).iter().any(|name| alone.contains(name.as_bytes())) => {
+                        (decl.span, "a declaration whose name is imported alone too")
+                    }
                     DeclKind::Func(func) if func.sig.params.iter().any(|param| param.comptime) => {
                         (decl.span, "the variables of a generic function that nothing calls")
                     }
                     DeclKind::Export { item, .. } if matches!(item.kind, DeclKind::Global { .. }) => {
                         (decl.span, "the name of an exported global")
+                    }
+                    _ => return,
+                },
+                // (the variables of a pattern are told with their types)
+                Part::Stmt(stmt) => match &stmt.kind {
+                    StmtKind::Let { value: Some(value), .. }
+                        if words(ast.expr(*value).span.text(self.text)).iter().any(|word| alone.contains(word.as_bytes())) =>
+                    {
+                        (stmt.span, UNNAMED)
                     }
                     _ => return,
                 },

@@ -3,10 +3,11 @@
 //! none where it lists none; its warnings, where it lists them; in a compile region a valid module whose tests
 //! pass, with the bytes of its `same-wasm` twin.
 
-use encantis_core::diag::{Diagnostic, Severity};
+use encantis_core::diag::Severity;
+use encantis_core::load::Sources;
 use encantis_core::syntax::{parse_rule, Rule};
 use encantis_core::wasm::emit::emit;
-use encantis_core::{compile, Compiled, Options};
+use encantis_core::{compile_sources, Compiled, Options};
 
 use crate::spec::Case;
 
@@ -22,7 +23,7 @@ pub enum Outcome {
 #[derive(Default)]
 struct Said {
     errors: Vec<String>,
-    /// In the order of the source, as the command prints them
+    /// In the order that the command prints them
     warnings: Vec<String>,
 }
 
@@ -38,22 +39,18 @@ fn messages(compiled: &Compiled) -> Result<Said, String> {
         let what: Vec<&str> = missing.iter().map(|m| m.strip_suffix(suffix).unwrap_or(m)).collect();
         return Err(format!("{}{suffix}", what.join(" | ")));
     }
-    let mut warned: Vec<&Diagnostic> = compiled.diagnostics.iter().filter(|d| d.severity == Severity::Warning).collect();
-    warned.sort_by_key(|d| d.span.start);
-    Ok(Said {
-        errors: compiled.errors().map(|d| d.message.clone()).collect(),
-        warnings: warned.into_iter().map(|d| d.message.clone()).collect(),
-    })
+    let warnings = compiled.diagnostics.iter().filter(|d| d.severity == Severity::Warning);
+    Ok(Said { errors: compiled.errors().map(|d| d.message.clone()).collect(), warnings: warnings.map(|d| d.message.clone()).collect() })
 }
 
-/// What is said of a source, as the spec compares it: a syntax error is one
-/// message, with its place and the line it is on.
-fn said_of(source: &str, rule: Rule, check_host: bool) -> Result<Said, String> {
-    let syntax = parse_rule(source, rule).err().map(|e| e.render(source));
-    if rule != Rule::Module || syntax.is_some() {
-        return Ok(Said { errors: syntax.into_iter().collect(), ..Said::default() });
+/// What is said of a source of a case, as the spec compares it: a syntax
+/// error is one message, with its place and the line it is on. What is wrong
+/// with a file that it imports is before what is wrong with it.
+fn said_of(case: &Case, source: &str, check_host: bool) -> Result<Said, String> {
+    match case.sources(source, true) {
+        Ok(sources) => messages(&compile_sources(&sources, Options { tests: true, check_host, ..Options::default() })),
+        Err(errors) => Ok(Said { errors: errors.into_iter().map(|error| error.message).collect(), ..Said::default() }),
     }
-    messages(&compile(source, Options { tests: true, check_host, ..Options::default() }))
 }
 
 pub fn run_case(case: &Case) -> Outcome {
@@ -62,9 +59,13 @@ pub fn run_case(case: &Case) -> Outcome {
     };
     let source = &case.block.content;
     let host = case.block.check_host;
-    let Said { errors, warnings } = match said_of(source, rule, host) {
-        Ok(said) => said,
-        Err(what) => return Outcome::Unsupported(what),
+    let Said { errors, warnings } = if rule == Rule::Module {
+        match said_of(case, source, host) {
+            Ok(said) => said,
+            Err(what) => return Outcome::Unsupported(what),
+        }
+    } else {
+        Said { errors: parse_rule(source, rule).err().map(|e| e.render(source)).into_iter().collect(), ..Said::default() }
     };
     for (kind, said, wanted) in [("error", &errors, case.errors()), ("warning", &warnings, case.warnings())] {
         let Some(wanted) = wanted else { continue };
@@ -87,18 +88,22 @@ pub fn run_case(case: &Case) -> Outcome {
         return Outcome::Pass;
     }
     // A compile region: a valid module, the bytes of its twin, tests that pass
-    let plain = match bytes_of(source, false, host) {
+    let built = |source: &str, tests: bool, check_host: bool| {
+        let sources = case.sources(source, tests).map_err(|errors| errors[0].message.clone())?;
+        bytes_of_program(&sources, Options { tests, check_host, ..Options::default() })
+    };
+    let plain = match built(source, false, host) {
         Ok(bytes) => bytes,
         Err(why) => return Outcome::Fail(why),
     };
     if let Some(twin) = case.twin() {
         let twin_bytes = if twin.lang == "ents" {
-            match said_of(&twin.content, Rule::Module, twin.check_host) {
+            match said_of(case, &twin.content, twin.check_host) {
                 Err(what) => return Outcome::Unsupported(format!("in the same-wasm twin: {what}")),
                 Ok(Said { errors, .. }) if !errors.is_empty() => {
                     return Outcome::Fail(format!("the same-wasm twin has errors: {errors:?}"))
                 }
-                Ok(_) => bytes_of(&twin.content, false, twin.check_host),
+                Ok(_) => built(&twin.content, false, twin.check_host),
             }
         } else {
             // (the assembler adds a section of names, which is no part of the module)
@@ -112,7 +117,7 @@ pub fn run_case(case: &Case) -> Outcome {
             Err(why) => return Outcome::Fail(why),
         }
     }
-    match bytes_of(source, true, host).and_then(|bytes| run_tests(&bytes)) {
+    match built(source, true, host).and_then(|bytes| run_tests(&bytes)) {
         Ok(_) => Outcome::Pass,
         Err(why) => Outcome::Fail(why),
     }
@@ -146,7 +151,13 @@ pub fn without_custom_sections(bytes: &[u8]) -> Vec<u8> {
 
 /// A source's wasm, validated.
 pub fn bytes_of(source: &str, tests: bool, check_host: bool) -> Result<Vec<u8>, String> {
-    let compiled = compile(source, Options { tests, check_host, ..Options::default() });
+    let sources = Sources::of("main.ents", source).map_err(|e| format!("no module: {}", e.message))?;
+    bytes_of_program(&sources, Options { tests, check_host, ..Options::default() })
+}
+
+/// A program's wasm, validated.
+pub fn bytes_of_program(sources: &Sources, options: Options) -> Result<Vec<u8>, String> {
+    let compiled = compile_sources(sources, options);
     let Some(module) = &compiled.module else {
         let first = compiled.diagnostics.iter().find(|d| d.severity != Severity::Warning);
         return Err(format!("no module: {}", first.map_or("", |d| d.message.as_str())));

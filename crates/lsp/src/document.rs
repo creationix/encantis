@@ -100,7 +100,7 @@ impl Document {
 
     /// What the compiler makes of what reads.
     pub fn compiled(&self) -> &Compiled {
-        self.compiled.get_or_init(|| compile_tree(&self.reading().ast, self.source(), Options { tests: true, ..Options::default() }))
+        self.compiled.get_or_init(|| compile_tree(self.reading().ast.clone(), self.source(), Options { tests: true, ..Options::default() }))
     }
 
     pub fn type_written(&self, ty: TyId) -> String {

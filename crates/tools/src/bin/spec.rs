@@ -73,6 +73,7 @@ fn run() {
                     json!({
                         "id": case.id(), "rule": case.rule(), "content": case.block.content,
                         "compile": case.block.compile, "checkHost": case.block.check_host, "twin": twin,
+                        "path": case.path, "files": case.files,
                     })
                 );
             }

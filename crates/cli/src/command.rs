@@ -8,11 +8,11 @@ use std::process::ExitCode;
 
 use encantis_core::crosses::shared;
 use encantis_core::diag::Severity;
-use encantis_core::sema::hir::Program;
-use encantis_core::span::LineIndex;
+use encantis_core::load::{path_from, Sources};
+use encantis_core::sema::{hir::Program, unchecked::Unchecked};
 use encantis_core::syntax::ast::{Ast, Decl, DeclKind, StmtKind};
 use encantis_core::wasm::{emit::emit, wat, Module};
-use encantis_core::{compile, syntax, Options};
+use encantis_core::{compile_sources, syntax, Options};
 use serde_json::json;
 
 use crate::args::{edit_distance, Args};
@@ -164,7 +164,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
         "test" => test(&args),
         "fmt" => fmt(&args),
         _ => {
-            if let Err(ended) = Source::read(&input) {
+            if let Err(ended) = is_there(&input) {
                 return ended;
             }
             eprintln!("Error: Unknown command: {command}");
@@ -190,96 +190,105 @@ fn resolve(path: &str) -> String {
     clib::join(&[&whole])
 }
 
-/// A source file: its path, whole, and its text.
-struct Source {
-    path: String,
-    text: String,
-}
-
-impl Source {
-    /// The file's text, or the error that there is no such file.
-    fn read(input: &str) -> Result<Source, ExitCode> {
-        if !Path::new(input).is_file() {
-            return Err(fail(format!("File not found: {input}")));
-        }
-        match std::fs::read(input) {
-            Ok(bytes) => Ok(Source { path: resolve(input), text: String::from_utf8_lossy(&bytes).into_owned() }),
-            Err(e) => Err(fail(format!("couldn't read {input}: {e}"))),
-        }
+/// That there is such a file, or the error that there is none.
+fn is_there(input: &str) -> Result<(), ExitCode> {
+    match Path::new(input).is_file() {
+        true => Ok(()),
+        false => Err(fail(format!("File not found: {input}"))),
     }
 }
 
-/// What is said of a program at a place: its line and column, and the
-/// message.
-type Said = (u32, u32, String);
-
-/// What is said of a source that is no program.
-enum Refused {
-    /// A syntax error, which stops the program at its file: the first one
-    /// only, with its place and the source line
-    Syntax(String),
-    /// Its errors, and what the new compiler does not support yet, in the
-    /// order found
-    Errors(Vec<Said>),
+/// What is said of a program: the file, the line and column in it where the
+/// files could all be read, and the message.
+struct Said {
+    file: String,
+    place: Option<(u32, u32)>,
+    message: String,
+    /// Of an error in an instance of a generic, the calls it was required
+    /// from: the file, the line and the column of each
+    from: Vec<(String, (u32, u32))>,
 }
 
-/// What a program with no error gives.
+impl Said {
+    /// As a line of the report, with what the message begins with, and a
+    /// line for each call that it was required from.
+    fn print(&self, kind: &str) {
+        match self.place {
+            Some((line, col)) => eprintln!("{}:{line}:{col}: {kind}{}", self.file, self.message),
+            None => eprintln!("{}: {kind}{}", self.file, self.message),
+        }
+        for (file, (line, col)) in &self.from {
+            eprintln!("  required from {file}:{line}:{col}");
+        }
+    }
+
+    fn json(&self) -> serde_json::Value {
+        let mut said = match self.place {
+            Some((line, col)) => json!({ "file": self.file, "line": line, "col": col, "message": self.message }),
+            None => json!({ "file": self.file, "message": self.message }),
+        };
+        if !self.from.is_empty() {
+            let call =
+                |(file, (line, col)): &(String, (u32, u32))| json!({ "file": file, "line": line, "col": col, "message": "required from" });
+            said["notes"] = self.from.iter().map(call).collect();
+        }
+        said
+    }
+}
+
+/// A program that has a module.
 struct Built {
+    sources: Sources,
     module: Module,
     program: Program,
-    /// In the order of the source its warnings, and where it is taken at
-    /// its word
+    /// Its warnings: those of a file in the order of its text, after those of
+    /// the files it imports
     warnings: Vec<Said>,
-    unchecked: Vec<Said>,
+    /// Where it is taken at its word
+    unchecked: Vec<(u32, Unchecked)>,
 }
 
-fn checked(source: &Source, options: Options) -> Result<Built, Refused> {
-    if let Err(e) = syntax::parse(&source.text) {
-        return Err(Refused::Syntax(e.render(&source.text)));
-    }
-    let compiled = compile(&source.text, options);
-    let index = LineIndex::new(&source.text);
-    let place = |at: u32, message: String| {
-        let (line, col) = index.line_col(&source.text, at);
-        (line, col, message)
-    };
+/// What the compiler makes of the program of an entry. Or what is wrong with
+/// its files; and where they can all be read its errors, and what the new
+/// compiler does not support yet, in the order found.
+fn checked(entry: &str, options: Options) -> Result<Built, Vec<Said>> {
+    let sources = crate::program::load(&resolve(entry), options.tests || options.test_proofs).map_err(|errors| {
+        errors.into_iter().map(|e| Said { file: e.path, place: None, message: e.message, from: Vec::new() }).collect::<Vec<_>>()
+    })?;
+    let compiled = compile_sources(&sources, options);
     let said = |warnings: bool| -> Vec<Said> {
-        let mut found: Vec<_> = compiled.diagnostics.iter().filter(|d| (d.severity == Severity::Warning) == warnings).collect();
-        if warnings {
-            found.sort_by_key(|d| d.span.start);
-        }
-        found.iter().map(|d| place(d.span.start, d.message.clone())).collect()
+        let found = compiled.diagnostics.iter().filter(|d| (d.severity == Severity::Warning) == warnings);
+        let place = |at: u32| (sources.files[sources.file_at(at)].path.clone(), sources.line_col(at));
+        let found = found.map(|d| {
+            let (file, at) = place(d.span.start);
+            let from = d.required_from.iter().map(|&at| place(at)).collect();
+            Said { file, place: Some(at), message: d.message.clone(), from }
+        });
+        found.collect()
     };
-    let errors = said(false);
+    let (errors, warnings) = (said(false), said(true));
     match compiled.module {
         Some(module) if errors.is_empty() => {
-            let unchecked = compiled.unchecked.iter().map(|(at, what)| place(*at, what.text().to_string())).collect();
-            let warnings = said(true);
-            Ok(Built { module, program: compiled.program, warnings, unchecked })
+            Ok(Built { sources, module, program: compiled.program, warnings, unchecked: compiled.unchecked })
         }
-        _ => Err(Refused::Errors(errors)),
+        _ => Err(errors),
     }
 }
 
-/// What a source gives, with its errors or its warnings printed to
+/// The program of an entry, with its errors or its warnings printed to
 /// standard error: `file:line:col: message`. Warnings never fail the
 /// command, and are left out where there are errors.
-fn built(source: &Source, options: Options) -> Option<Built> {
-    match checked(source, options) {
-        Err(Refused::Syntax(message)) => eprintln!("{}: {message}", source.path),
-        Err(Refused::Errors(errors)) => {
-            for (line, col, message) in errors {
-                eprintln!("{}:{line}:{col}: {message}", source.path);
-            }
-        }
+fn built(entry: &str, options: Options) -> Result<Built, ExitCode> {
+    match checked(entry, options) {
         Ok(built) => {
-            for (line, col, message) in &built.warnings {
-                eprintln!("{}:{line}:{col}: warning: {message}", source.path);
-            }
-            return Some(built);
+            built.warnings.iter().for_each(|said| said.print("warning: "));
+            Ok(built)
+        }
+        Err(errors) => {
+            errors.iter().for_each(|said| said.print(""));
+            Err(ExitCode::FAILURE)
         }
     }
-    None
 }
 
 /// A whole path as it is from the directory the command runs in. One on
@@ -296,61 +305,63 @@ fn relative(path: &str) -> String {
 }
 
 fn check(input: &str, args: &Args) -> ExitCode {
-    let as_json = args.json;
-    let source = match Source::read(input) {
-        Ok(source) => source,
-        Err(ended) => return ended,
-    };
+    if let Err(ended) = is_there(input) {
+        return ended;
+    }
+    let all = |said: &[Said]| said.iter().map(Said::json).collect::<Vec<_>>();
     // (what a program is taken at its word for is the program's, without its
     // tests)
-    let options = Options { tests: !args.unchecked, ..Options::default() };
-    let places = |said: Vec<Said>| -> Vec<serde_json::Value> {
-        said.into_iter().map(|(line, col, message)| json!({ "file": source.path, "line": line, "col": col, "message": message })).collect()
-    };
-    let (warnings, unchecked) = match checked(&source, options) {
-        Ok(Built { warnings, unchecked, .. }) => (warnings, unchecked),
-        Err(Refused::Syntax(message)) if as_json => {
-            println!("{}", json!([{ "file": source.path, "message": message }]));
-            return ExitCode::FAILURE;
-        }
-        Err(Refused::Errors(errors)) if as_json => {
-            println!("{}", json!(places(errors)));
-            return ExitCode::FAILURE;
-        }
-        _ => {
-            built(&source, options);
+    let built = match checked(input, Options { tests: !args.unchecked, ..Options::default() }) {
+        Ok(built) => built,
+        Err(errors) => {
+            if args.json {
+                println!("{}", json!(all(&errors)));
+            } else {
+                errors.iter().for_each(|said| said.print(""));
+            }
             return ExitCode::FAILURE;
         }
     };
     if args.unchecked {
-        let lines: Vec<&str> = source.text.split('\n').collect();
-        let text = |line: u32| lines[line as usize - 1].trim();
-        if as_json {
-            let place =
-                |(line, col, what): &Said| json!({ "file": source.path, "line": line, "col": col, "what": what, "text": text(*line) });
-            println!("{}", json!(unchecked.iter().map(place).collect::<Vec<_>>()));
-            return ExitCode::SUCCESS;
-        }
-        for (line, col, what) in &unchecked {
-            println!("{}:{line}:{col}: {what}: {}", relative(&source.path), text(*line));
-        }
-        match unchecked.len() {
-            0 => println!("Nothing is unchecked"),
-            1 => println!("1 unchecked place in 1 file"),
-            n => println!("{n} unchecked places in 1 file"),
-        }
+        list_unchecked(&built, args.json);
         return ExitCode::SUCCESS;
     }
-    let declarations = syntax::parse(&source.text).map_or(0, |ast| ast.decls.len());
-    if as_json {
-        println!("{}", json!({ "ok": true, "modules": 1, "declarations": declarations, "warnings": places(warnings) }));
+    let (modules, declarations) = (built.sources.files.len(), built.sources.ast.decls.len());
+    if args.json {
+        println!("{}", json!({ "ok": true, "modules": modules, "declarations": declarations, "warnings": all(&built.warnings) }));
     } else {
-        for (line, col, message) in warnings {
-            eprintln!("{}:{line}:{col}: warning: {message}", source.path);
-        }
-        println!("OK: {declarations} declarations across 1 module");
+        built.warnings.iter().for_each(|said| said.print("warning: "));
+        println!("OK: {declarations} declarations across {modules} module{}", if modules > 1 { "s" } else { "" });
     }
     ExitCode::SUCCESS
+}
+
+/// Where a program is taken at its word: in the entry, and then in the files
+/// it imports, each after those it imports itself.
+fn list_unchecked(built: &Built, as_json: bool) {
+    let Built { sources, unchecked, .. } = built;
+    let (mut listed, mut files) = (Vec::new(), 0);
+    for file in std::iter::once(0).chain(sources.in_order(false).into_iter().filter(|file| *file != 0)) {
+        let before = listed.len();
+        listed.extend(unchecked.iter().filter(|(at, _)| sources.file_at(*at) == file).map(|(at, what)| {
+            let (line, col) = sources.line_col(*at);
+            (sources.files[file].path.as_str(), line, col, what.text(), sources.line_text(*at).trim())
+        }));
+        files += usize::from(listed.len() > before);
+    }
+    if as_json {
+        let place = |(file, line, col, what, text): &(&str, u32, u32, &str, &str)| json!({ "file": file, "line": line, "col": col, "what": what, "text": text });
+        println!("{}", json!(listed.iter().map(place).collect::<Vec<_>>()));
+        return;
+    }
+    for (file, line, col, what, text) in &listed {
+        println!("{}:{line}:{col}: {what}: {text}", relative(file));
+    }
+    let s = |n: usize| if n > 1 { "s" } else { "" };
+    match listed.len() {
+        0 => println!("Nothing is unchecked"),
+        n => println!("{n} unchecked place{} in {files} file{}", s(n), s(files)),
+    }
 }
 
 /// Writes a file the user asked for, in a directory that is made where there
@@ -379,18 +390,18 @@ fn build(input: &str, args: &Args) -> ExitCode {
         },
         _ => None,
     };
-    let source = match Source::read(input) {
-        Ok(source) => source,
-        Err(ended) => return ended,
-    };
+    if let Err(ended) = is_there(input) {
+        return ended;
+    }
     // (ENTS_TESTS: the test build, to read what a test compiles to, and with
     // `proofs` the one that tests its proofs. This command's own, for the
     // work on the compiler.)
     let shown = std::env::var_os("ENTS_TESTS");
     let test_proofs = shown.as_ref().is_some_and(|which| which == "proofs");
     let options = Options { tests: shown.is_some(), test_proofs, check_host: args.check_host, ..Options::default() };
-    let Some(Built { module, program, .. }) = built(&source, options) else {
-        return ExitCode::FAILURE;
+    let Built { module, program, .. } = match built(input, options) {
+        Ok(built) => built,
+        Err(ended) => return ended,
     };
     if command == "compile" {
         let text = wat::print(&module);
@@ -512,13 +523,10 @@ fn run(input: &str, args: &Args) -> ExitCode {
             Err(e) => return fail(format!("couldn't read {input}: {e}")),
         }
     } else {
-        let source = match Source::read(input) {
-            Ok(source) => source,
+        let options = Options { check_host: args.check_host, ..Options::default() };
+        match is_there(input).and_then(|()| built(input, options)) {
+            Ok(built) => emit(&built.module),
             Err(ended) => return ended,
-        };
-        match built(&source, Options { check_host: args.check_host, ..Options::default() }) {
-            Some(built) => emit(&built.module),
-            None => return ExitCode::FAILURE,
         }
     };
     let own: Vec<String> = std::iter::once(input.to_string()).chain(args.rest.iter().cloned()).collect();
@@ -686,22 +694,21 @@ fn test(args: &Args) -> ExitCode {
     }
 
     let options = Options { tests: true, test_proofs: args.test_proofs, check_host: args.check_host, ..Options::default() };
+    let here = resolve(".");
     let (mut passed, mut failed) = (0usize, 0usize);
     let mut results: Vec<serde_json::Value> = Vec::new();
     for file in &files {
-        let path = resolve(file);
-        let source = match std::fs::read(file) {
-            Ok(bytes) => Source { path, text: String::from_utf8_lossy(&bytes).into_owned() },
-            Err(_) => {
-                eprintln!("{path}: Module not found: {path}");
-                failed += 1;
-                continue;
-            }
-        };
-        // A file that does not check prints its errors and counts as one failure
-        let Some(Built { module, .. }) = built(&source, options) else {
+        // A file that is not there or does not check prints its errors and
+        // counts as one failure
+        let Ok(Built { sources, module, .. }) = built(file, options) else {
             failed += 1;
             continue;
+        };
+        // (the file is named as it was asked for, and one that it imports
+        // from where the command runs)
+        let named = |of: usize| match of {
+            0 => file.clone(),
+            of => path_from(&here, &sources.files[of].path),
         };
         let build = &module.report;
         if build.tests.is_empty() {
@@ -710,7 +717,7 @@ fn test(args: &Args) -> ExitCode {
         let bytes = emit(&module);
         let ran = crate::validate(&bytes).and_then(|_| {
             crate::run_tests_each(&bytes, None, &mut |export| asked(build.title(export)), &mut |export, failure| {
-                println!("{}", crate::report(export, failure.as_ref(), file, &source.text, build));
+                println!("{}", crate::report(export, failure.as_ref(), &sources, &named, build));
                 let name = build.title(export);
                 results.push(match failure {
                     None => {

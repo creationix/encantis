@@ -4,8 +4,8 @@
 //!
 //! A body has notes of its own, made new for it (`begin_function`): one that
 //! is checked again, as the instances of a generic are, finds nothing of the
-//! time before. The notes of the module's constants stay, as a function that
-//! names a def counts the def's value.
+//! time before. The notes of the constants of a module stay, as a function
+//! that names a def, its own module's or another's, counts the def's value.
 
 use std::collections::{HashMap, HashSet};
 
@@ -56,16 +56,19 @@ pub(super) struct Noted {
     pub refused_nested: HashMap<u32, Option<(&'static str, Option<u32>)>>,
 }
 
-/// The notes of the module's constants, among those of its bodies.
+/// The notes of the constants of modules, among those of the bodies.
 const MODULE: u32 = 0;
 
-/// The notes of the body being checked, and those of the module's constants.
+/// The notes of the body being checked, and those of the constants of the
+/// modules checked so far.
 pub(super) struct Notes {
     pub body: Noted,
     pub module: Noted,
     /// What each expression was inferred to be, and in which body. (One
     /// table for all of them: there is a note of each expression.)
     seen: Vec<Option<(u32, Seen)>>,
+    /// How many bodies were checked, of all modules
+    bodies: u32,
     /// The body being checked: its number, and where it is written
     number: u32,
     whole: Span,
@@ -73,7 +76,22 @@ pub(super) struct Notes {
 
 impl Notes {
     pub fn new(exprs: usize) -> Notes {
-        Notes { body: Noted::default(), module: Noted::default(), seen: vec![None; exprs], number: MODULE, whole: Span::new(0, 0) }
+        Notes {
+            body: Noted::default(),
+            module: Noted::default(),
+            seen: vec![None; exprs],
+            bodies: 0,
+            number: MODULE,
+            whole: Span::new(0, 0),
+        }
+    }
+
+    /// The constants of a module are checked next, from the first that a
+    /// type or a signature names on: what is noted of them goes with what
+    /// was of those of the modules before it.
+    pub fn constants_begin(&mut self) {
+        self.body = std::mem::take(&mut self.module);
+        self.number = MODULE;
     }
 
     /// The module's constants are checked: what was noted of them stays.
@@ -84,7 +102,8 @@ impl Notes {
     /// Another body is checked, which is written at `whole`.
     pub fn begin(&mut self, whole: Span) {
         self.body = Noted::default();
-        self.number += 1;
+        self.bodies += 1;
+        self.number = self.bodies;
         self.whole = whole;
     }
 

@@ -13,7 +13,7 @@
 // The TypeScript compiler is scaffolding, not truth (devlog/rewrite-rules.md).
 
 import { typecheck, typecheckProgram } from '@encantis/compiler/checker'
-import { moduleToWat, programToWatWithTests } from '@encantis/compiler/codegen'
+import { moduleToWat, programToWat, programToWatWithTests } from '@encantis/compiler/codegen'
 import { parse } from '@encantis/compiler/parser'
 import { createTestHost } from '@encantis/compiler/test-host'
 import { loadFiles, wasmOfWat } from '@encantis/compiler/test-utils'
@@ -26,7 +26,12 @@ const lineCol = (text: string, offset: number) => {
   return { line, col: offset - (before.lastIndexOf('\n') + 1) + 1 }
 }
 
-const first = (e: unknown) => String((e as Error)?.message ?? e).split('\n')[0]
+// What went wrong, in a line. (Of a module that wabt does not take, that line
+// says nothing yet, and what is wrong follows.)
+const first = (e: unknown) => {
+  const [said, next] = String((e as Error)?.message ?? e).split('\n')
+  return said.endsWith('failed:') && next ? `${said} ${next}` : said
+}
 
 // A result as the Rust side writes it: an i64 in decimal, any other number
 // by the bits of the f64 it is, so that -0.0 is not 0 and a NaN is one NaN.
@@ -47,12 +52,14 @@ const registers = (list: string) =>
     .filter(Boolean)
     .map((said) => (said.endsWith('n') ? BigInt(said.slice(0, -1)) : Number(said)))
 
-// What the host gives a module: for each import that a comment of the
-// program names, `// host gives f: (5, 7n) (1, 2n)`, those answers, one each
-// time that the program calls the host, and the stand-in of a test for the
-// rest. `asked` gets the first of those calls.
-const hostOf = (source: string, module: WebAssembly.Module, bytes: Uint8Array, asked: string[]) => {
-  const { imports } = createTestHost(module, () => {}, () => {}, bytes)
+// An instance of a module, and what the host gives it: for each import that
+// a comment of the program names, `// host gives f: (5, 7n) (1, 2n)`, those
+// answers, one each time that the program calls the host, and the stand-in of
+// a test for the rest, which reads the instance's memory. `asked` gets the
+// first of those calls.
+const instanceOf = (source: string, module: WebAssembly.Module, bytes: Uint8Array, asked: string[]) => {
+  const host = createTestHost(module, () => {}, () => {}, bytes)
+  const { imports } = host
   let times = 0
   for (const { module: from, name, kind } of WebAssembly.Module.imports(module)) {
     const start = `// host gives ${name}: (`
@@ -69,7 +76,9 @@ const hostOf = (source: string, module: WebAssembly.Module, bytes: Uint8Array, a
       return answer.length > 1 ? answer : answer[0]
     }
   }
-  return imports as never
+  const instance = new WebAssembly.Instance(module, imports as never)
+  host.attach(instance)
+  return instance
 }
 
 // The calls that the comments of a program say the host makes, each on an
@@ -81,7 +90,7 @@ const hostCalls = (source: string, module: WebAssembly.Module, bytes: Uint8Array
     const [, call, name, list] = /^\/\/ host: (([^(]+)\((.*)\))$/.exec(line) ?? []
     if (!call) continue
     const asked: string[] = []
-    const instance = new WebAssembly.Instance(module, hostOf(source, module, bytes, asked))
+    const instance = instanceOf(source, module, bytes, asked)
     const f = instance.exports[name] as ((...args: unknown[]) => unknown) | undefined
     const args = registers(list)
     if (typeof f !== 'function' || f.length !== args.length) continue
@@ -104,27 +113,67 @@ const hostCalls = (source: string, module: WebAssembly.Module, bytes: Uint8Array
   return calls
 }
 
+// The line between the files of a program that is written as one text
+// (`split.rs`): what is after it is the file that the rest imports.
+const BETWEEN = '\n//// lib.ents\n'
+
+const filesOf = (source: string): Record<string, string> => {
+  const [main, lib] = source.split(BETWEEN)
+  return lib === undefined ? { 'main.ents': source } : { 'main.ents': `${main}\n`, 'lib.ents': lib }
+}
+
+// What the errors of a program of two files are, by their places in the one
+// text, and its module without its tests. Null where a file does not parse,
+// which is said of the text.
+const ofTwo = async (source: string, out: Record<string, unknown>) => {
+  const files = filesOf(source)
+  const start = (file: string) => (file.endsWith('lib.ents') ? source.indexOf(BETWEEN) + BETWEEN.length : 0)
+  for (const [name, text] of Object.entries(files)) {
+    const { errors } = parse(text)
+    if (errors.length === 0) continue
+    const above = source.slice(0, start(name)).split('\n').length - 1
+    out.parse = errors[0].message.replace(/^Line (\d+)/, (_, line) => `Line ${Number(line) + above}`)
+    return null
+  }
+  out.parse = null
+  const { load, path } = await loadFiles(files, { includeTests: true })
+  const { results } = typecheckProgram(load.modules, path, { includeTests: true })
+  out.errors = [...results].flatMap(([file, { errors }]) => errors.map((e) => ({ message: e.message, ...lineCol(source, e.offset + start(file)) })))
+  return async (checkHost: boolean) => {
+    const { load, path } = await loadFiles(files, { includeTests: false })
+    const check = typecheckProgram(load.modules, path, { includeTests: false })
+    if (check.errors.length > 0) throw new Error(`without its tests: ${check.errors[0].message}`)
+    return programToWat(load.modules, check.results, path, { checkHost })
+  }
+}
+
+const ofOne = async (source: string, out: Record<string, unknown>) => {
+  const parsed = parse(source)
+  out.parse = parsed.errors.length > 0 ? parsed.errors[0].message : null
+  if (parsed.errors.length > 0 || !parsed.module) return null
+  const check = typecheck(parsed.module as never, { source })
+  // (it cannot tell, without the file that a name is imported from)
+  out.partial = check.partial
+  out.errors = check.errors.map((e: { message: string; offset: number }) => ({ message: e.message, ...lineCol(source, e.offset) }))
+  return async (checkHost: boolean) => {
+    // (a module that has no test is checked the same without them)
+    const plain = /\btest\b/.test(source) ? typecheck(parsed.module as never, { includeTests: false }) : check
+    if (plain.errors.length > 0) throw new Error(`without its tests: ${plain.errors[0].message}`)
+    return moduleToWat(parsed.module as never, plain, { checkHost })
+  }
+}
+
 async function answer(ask: Ask): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = { id: ask.id }
   const source = ask.content
   try {
-    const parsed = parse(source)
-    out.parse = parsed.errors.length > 0 ? parsed.errors[0].message : null
-    if (parsed.errors.length > 0 || !parsed.module) return out
-    const check = typecheck(parsed.module as never, { source })
-    // (it cannot tell, without the file that a name is imported from)
-    out.partial = check.partial
+    const written = await (source.includes(BETWEEN) ? ofTwo : ofOne)(source, out)
+    if (!written || (out.errors as unknown[]).length > 0) return out
     const hasTests = /\btest\b/.test(source)
-    out.errors = check.errors.map((e: { message: string; offset: number }) => ({ message: e.message, ...lineCol(source, e.offset) }))
-    if (check.errors.length > 0) return out
     // The module as `encantis compile` builds it, without its tests
     let bytes: Uint8Array
     try {
-      // (a module that has no test is checked the same without them)
-      const plain = hasTests ? typecheck(parsed.module as never, { includeTests: false }) : check
-      if (plain.errors.length > 0) throw new Error(`without its tests: ${plain.errors[0].message}`)
-      const checkHost = source.split('\n').includes('// host: --check-host')
-      const wat = moduleToWat(parsed.module as never, plain, { checkHost })
+      const wat = await written(source.split('\n').includes('// host: --check-host'))
       if (ask.wat) out.wat = wat
       bytes = await wasmOfWat(wat, 'fuzz.wat')
       out.wasm = Buffer.from(bytes).toString('hex')
@@ -135,7 +184,7 @@ async function answer(ask: Ask): Promise<Record<string, unknown>> {
     if (!ask.run) return out
     try {
       const module = new WebAssembly.Module(bytes)
-      const instance = new WebAssembly.Instance(module, hostOf('', module, bytes, []))
+      const instance = instanceOf('', module, bytes, [])
       const calls: [string, string][] = []
       for (const { name, kind } of WebAssembly.Module.exports(module)) {
         if (kind !== 'function') continue
@@ -157,7 +206,7 @@ async function answer(ask: Ask): Promise<Record<string, unknown>> {
       return out
     }
     try {
-      const { load, path } = await loadFiles({ 'module.ents': source }, { includeTests: true }, 'module.ents')
+      const { load, path } = await loadFiles(filesOf(source), { includeTests: true })
       const program = typecheckProgram(load.modules, path, { includeTests: true })
       if (program.errors.length > 0) throw new Error(`as a program: ${program.errors[0].message}`)
       const { wat, testExports } = programToWatWithTests(load.modules, program.results, path, undefined, {})

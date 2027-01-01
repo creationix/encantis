@@ -97,7 +97,7 @@ fn reads(document: &Document, at: u32) -> bool {
 /// What is seen after the dot before the name that is written at a place.
 fn members(document: &Document, at: u32) -> Option<Items> {
     let options = Options { tests: true, asked: Some(at), ..Options::default() };
-    let compiled = compile_tree(&document.reading().ast, document.source(), options);
+    let compiled = compile_tree(document.reading().ast.clone(), document.source(), options);
     let (types, offered) = (&compiled.program.types, compiled.offered?);
     let mut items = Items::default();
     for (name, part, ty) in &offered.parts {
