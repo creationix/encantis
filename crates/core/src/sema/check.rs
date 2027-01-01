@@ -1824,6 +1824,20 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether the length of an array written out is read in the value of a
+    /// def.
+    fn measures(&self, e: ExprId) -> bool {
+        use ast::ExprKind::*;
+        match &self.ast.expr(e).kind {
+            Field { expr, name, .. } if name.text == "len" => {
+                matches!(self.ast.expr(self.ungrouped(*expr)).kind, Array(_) | Repeat { .. })
+            }
+            Paren(a) | Unary { operand: a, .. } | Cast { expr: a, .. } | Annotation { expr: a, .. } => self.measures(*a),
+            Binary { lhs, rhs, .. } => self.measures(*lhs) || self.measures(*rhs),
+            _ => false,
+        }
+    }
+
     /// Whether a constant's value holds a part refused where it is.
     pub(super) fn holds_refused(&self, value: Span) -> bool {
         let inside = |notes: &Noted| notes.refused.iter().any(|part| part.start >= value.start && part.end <= value.end).then_some(());
@@ -2404,11 +2418,11 @@ impl<'a> Checker<'a> {
         if let (true, Ty::Is(_), Some(number)) = (named, &expr.ty, self.constant_value(&expr)) {
             expr.kind = hir::ExprKind::Const(number);
         }
-        // A def that reads the length of a literal in memory is the
-        // number: the literal is looked at for it, and is not laid out
-        let mut names_data = false;
-        expr.each(&mut |e| names_data |= matches!(e.kind, hir::ExprKind::Data(_) | hir::ExprKind::Cell { .. }));
-        let expr = match expr.number().filter(|_| names_data && matches!(expr.ty, Ty::Is(_))) {
+        // A def that reads the length of a literal is the number: the
+        // literal is looked at for it, and is neither laid out nor written
+        let mut measures = self.measures(value);
+        expr.each(&mut |e| measures |= matches!(e.kind, hir::ExprKind::Data(_) | hir::ExprKind::Cell { .. }));
+        let expr = match expr.number().filter(|_| measures && matches!(expr.ty, Ty::Is(_))) {
             Some(number) => hir::Expr { kind: hir::ExprKind::Const(number), ty: expr.ty, span: expr.span },
             None => expr,
         };

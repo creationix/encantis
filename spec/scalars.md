@@ -4796,6 +4796,17 @@ def k = (2.5:f32 * 0.1) to f64
 func f() -> f64 => k
 ```
 
+A def that reads the length of an array written out is the number, and is folded with the constants it stands among.
+
+```ents
+def n = [5, 6].len
+def m = n + 1
+func f() -> u32 => 1 + n
+func g() -> u32 => 1 + m
+func h(x: u32) -> u32 => x % n
+func i(x: u32) -> u32 => max((60 >> 2, 0).0, 1)
+```
+
 ## Float constants under an operator
 
 A float operator on constants is computed where the program is compiled, and a bool converted to a float is a number there.

@@ -312,21 +312,24 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The address of a place in memory: `&p.x`. An element a constant
-    /// picks from an array is that many bytes on from the array's address.
+    /// The address of a place in memory, so many bytes on from the one it is
+    /// reached by.
     fn address_of(&mut self, place: Expr, span: Span) -> Expr {
+        self.address_on(place, span, 0)
+    }
+
+    /// The same where the last `apart` of those bytes are added on their own.
+    fn address_on(&mut self, place: Expr, span: Span, apart: u32) -> Expr {
         let ty = place.ty();
-        let ExprKind::At { address, offset, element, .. } = place.kind else { return Expr::error(span) };
+        let ExprKind::At { address, offset, .. } = place.kind else { return Expr::error(span) };
         let mutable = self.types().writable(address.ty());
         let pointer = self.program.types.pointer(mutable, ty);
-        let inner = offset - element;
-        let base =
-            if inner == 0 { *address } else { Expr { kind: ExprKind::Offset { base: address, offset: inner }, ty: is(pointer), span } };
-        let mut value = if element == 0 {
-            base
-        } else {
-            Expr { kind: ExprKind::Offset { base: Box::new(base), offset: element }, ty: is(pointer), span }
-        };
+        let mut value = *address;
+        for bytes in [offset - apart, apart] {
+            if bytes > 0 {
+                value = Expr { kind: ExprKind::Offset { base: Box::new(value), offset: bytes }, ty: is(pointer), span };
+            }
+        }
         value.ty = is(pointer);
         value.span = span;
         value
@@ -544,7 +547,9 @@ impl<'a> Checker<'a> {
         }
         let place = self.written_place(operand);
         match value.kind {
-            ExprKind::At { .. } if place => return self.address_of(value, span),
+            // (an element that a constant picks from an array is that many
+            // bytes on from the array's address)
+            ExprKind::At { element, .. } if place => return self.address_on(value, span, element),
             ExprKind::Element { loads: false, .. } => return Expr { span, ..value },
             _ => {}
         }

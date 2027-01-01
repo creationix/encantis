@@ -12333,6 +12333,26 @@ data a: *[2]u16#4 = "\x01\x01\x01\x00"
 byte 0 value 0x1 exceeds u16#4 range
 ```
 
+The constant bytes of a way through nested arrays are added up into the offset of what is read or written there. The address of an element, which nothing reads, is computed where it is taken.
+
+```ents
+type P = (n: u32, rows: [4][8]u8, grid: [2][3][]u8, cube: [2][3][4]u8)
+func read(p: *P, j: u32#2) -> u8 => p.cube[1][j][2]
+func store(p: *mut P, j: u32#2) { p.cube[1][j] = [1; 4] }
+func slice(p: *P, j: u32#2) -> []u8 => p.grid[1][j]
+func row(m: *[4][8]u8, j: u32#8) -> u8 => m[1][j]
+func range(p: *P, a: u32) -> []u8 { assert a < 8  return p.rows[1][a..] }
+func address(p: *mut P, j: u32#2) -> *mut [4]u8 => &p.cube[1][j]
+data one: *mut P = mut (0, [[0; 8]; 4], [[&[]; 3]; 2], [[[0; 4]; 3]; 2])
+test "where each lies" {
+  store(one, 1)
+  assert read(one, 1) == 1 && read(one, 0) == 0 && range(one, 3).len == 5
+  let at = address(one, 0)
+  at[2] = 9
+  assert read(one, 0) == 9
+}
+```
+
 ## A number is no pointer in a cell that holds one
 
 ```ents known-bug=#944

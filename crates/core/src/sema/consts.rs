@@ -505,6 +505,10 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
             (a, b) if a.is_open() || b.is_open() => Some(Const::stepped(Step::Op(*op), &a, Some(&b))),
             _ => None,
         },
+        ExprKind::ShrExact(a, b) => match (value(a)?, value(b)?) {
+            (Const::Int(x), Const::Int(y)) => int_op(BinOp::Shr, &x, &y).ok().map(Const::Int),
+            _ => None,
+        },
         ExprKind::Convert(how, a) => convert(*how, &value(a)?, a.ty(), e.ty()),
         ExprKind::Promised { value: of, .. } => value(of),
         // (these pick one of their operands, or its sign: nothing is
@@ -540,12 +544,7 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
         // (a value of an enum is no number, and its tag is read where it runs)
         ExprKind::Variant { .. } | ExprKind::Tag(_) | ExprKind::Payload { .. } | ExprKind::Held { .. } => None,
         // (what gives a bool is computed where the tree is made, or runs)
-        ExprKind::Complement(_)
-        | ExprKind::Not(_)
-        | ExprKind::ShrExact(..)
-        | ExprKind::Compare(..)
-        | ExprKind::And(..)
-        | ExprKind::Or(..) => None,
+        ExprKind::Complement(_) | ExprKind::Not(_) | ExprKind::Compare(..) | ExprKind::And(..) | ExprKind::Or(..) => None,
         // (an address, and what lies at one, is known where the program runs)
         ExprKind::At { .. }
         | ExprKind::Move { .. }

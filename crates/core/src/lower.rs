@@ -3167,15 +3167,24 @@ impl<'a> FuncLower<'a> {
                 let address = self.address(address);
                 return Some((Instr::load(op, *offset, address), true));
             }
-            if let ExprKind::Convert(Conversion::Convert, inner) = &a.kind {
+            if let ExprKind::Convert(narrows @ (Conversion::Convert | Conversion::Widen), inner) = &a.kind {
                 let inner = written(inner);
-                if self.val_type(inner.ty()) == Some(ValType::I64) {
+                if self.val_type(inner.ty()) == Some(ValType::I64) && types.int(from).is_some() {
+                    // (a value masked already to bits of the type is the number)
+                    let low = |value: Instr, bits: i64| match &value {
+                        Instr::Op(Op::I64And, operands) if matches!(operands[1], Instr::I64Const(mask) if (0..=bits).contains(&mask)) => {
+                            value
+                        }
+                        _ => Instr::op2(Op::I64And, value, Instr::I64Const(bits)),
+                    };
                     let narrowed = match types.int(from) {
+                        // (every value it can be is one of the narrow type)
+                        _ if *narrows == Conversion::Widen => Some(self.kept(inner)),
                         Some((8, true)) => Some(Instr::op1(Op::I64Extend8S, self.kept(inner))),
                         Some((16, true)) => Some(Instr::op1(Op::I64Extend16S, self.kept(inner))),
                         Some((32, true)) => Some(Instr::op1(Op::I64Extend32S, self.kept(inner))),
-                        Some((8, false)) => Some(Instr::op2(Op::I64And, self.kept(inner), Instr::I64Const(255))),
-                        Some((16, false)) => Some(Instr::op2(Op::I64And, self.kept(inner), Instr::I64Const(65535))),
+                        Some((8, false)) => Some(low(self.kept(inner), 255)),
+                        Some((16, false)) => Some(low(self.kept(inner), 65535)),
                         _ => None,
                     };
                     if let Some(narrowed) = narrowed {
