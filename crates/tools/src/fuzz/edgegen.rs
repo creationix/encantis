@@ -34,12 +34,19 @@ struct Edge<'r> {
     /// And those of a signed type, which are compared as unsigned numbers
     signed: Vec<String>,
     names: usize,
+    /// Whether there are parameters wider than 64 bits: `v`, a `u128`, and
+    /// `k`, a `u256#12`
+    wide: bool,
 }
+
+/// The lowest 32 bits of the wide parameter, as they are an index.
+const LOW: &str = "(v to u32)";
 
 /// A program of one function, `f`.
 pub fn program(rng: &mut Rng) -> String {
     let vars = ["x", "y"].map(String::from).to_vec();
-    let mut edge = Edge { rng, lines: Vec::new(), depth: 1, vars, counters: Vec::new(), signed: Vec::new(), names: 0 };
+    let wide = rng.chance(20);
+    let mut edge = Edge { rng, lines: Vec::new(), depth: 1, vars, counters: Vec::new(), signed: Vec::new(), names: 0, wide };
     edge.line("let t: u32 = 0");
     for _ in 0..1 + edge.rng.below(2) {
         if edge.rng.chance(40) {
@@ -48,7 +55,8 @@ pub fn program(rng: &mut Rng) -> String {
         edge.goal(2);
     }
     edge.line("return t");
-    format!("{PRELUDE}func f({PARAMETERS}) -> u32 {{\n{}\n}}\n", edge.lines.join("\n"))
+    let more = if wide { ", v: u128, k: u256#12" } else { "" };
+    format!("{PRELUDE}func f({PARAMETERS}{more}) -> u32 {{\n{}\n}}\n", edge.lines.join("\n"))
 }
 
 impl Edge<'_> {
@@ -71,6 +79,9 @@ impl Edge<'_> {
 
     /// Something that is written down: a variable, a field, a length.
     fn place(&mut self) -> String {
+        if self.wide && self.rng.chance(40) {
+            return self.one(&[LOW, LOW, LOW, "(k to u32)", "((v >> 64) to u32)", "((v to u64) to u32)"]).into();
+        }
         let of: Vec<String> = self.vars.iter().chain(&self.counters).cloned().collect();
         match self.rng.below(12) {
             0 => "q.at".into(),
@@ -120,6 +131,17 @@ impl Edge<'_> {
 
     /// A comparison that says, or nearly says, that `a` is below `b`.
     fn said(&mut self, a: &str, b: &str) -> String {
+        if a == "v" || a == LOW && self.rng.chance(70) {
+            // (of all its limbs, and now and then with a number that only
+            // they hold)
+            let past = format!("(1:u128 << 64) + {b}");
+            let b = if b.parse::<u32>().is_ok() && self.rng.chance(30) { &past } else { b };
+            return self.compared("v", b);
+        }
+        self.compared(a, b)
+    }
+
+    fn compared(&mut self, a: &str, b: &str) -> String {
         let more = b.parse::<u32>().map_or(format!("{b} + 1"), |n| (n + 1).to_string());
         let less = b.parse::<u32>().map_or(format!("{b} - 1"), |n| n.saturating_sub(1).to_string());
         match self.rng.below(16) {
@@ -187,6 +209,21 @@ impl Edge<'_> {
 
     /// Something that may end what was said, or say more.
     fn other(&mut self) {
+        if self.wide && self.rng.chance(25) {
+            let (number, k) = (self.number(1), self.small());
+            let value = match self.rng.below(9) {
+                0 => number,
+                1 => format!("v + {k}"),
+                2 => format!("v - {k}"),
+                3 => format!("v * {k}"),
+                4 => "v << 64".into(),
+                5 => "v >> 64".into(),
+                6 => format!("v & {k}"),
+                7 => format!("min(v, {k})"),
+                _ => "k to u128".into(),
+            };
+            return self.line(&format!("v = {value}"));
+        }
         let var = self.rng.pick(&self.vars).clone();
         match self.rng.below(17) {
             12 => {
@@ -347,10 +384,21 @@ impl Edge<'_> {
         }
     }
 
+    /// A variable of one of some types, given the value.
+    fn taken_in(&mut self, types: &[&str], value: &str) -> String {
+        let (name, ty) = (self.name("w"), self.one(types));
+        self.line(&format!("let {name}: {ty} = {value}"));
+        name
+    }
+
     /// A number as an index or a bound is written: in a signed type too.
     fn used(&mut self, index: &str) -> String {
         match index.strip_prefix('(').and_then(|rest| rest.strip_suffix(" as u32)")) {
             Some(name) if self.signed.iter().any(|signed| signed == name) => name.to_string(),
+            // (a range of the wide integer it is of is given to an index
+            // by a variable, as a cast to a plain type has none)
+            _ if index == LOW && self.rng.chance(70) => self.taken_in(&["u32", "u32", "u32#12", "u8"], "v"),
+            _ if index == "(k to u32)" => self.taken_in(&["u32", "u32#12", "u8"], "k"),
             _ if self.rng.chance(20) => format!("{index} as i32"),
             _ => index.to_string(),
         }
@@ -418,6 +466,7 @@ impl Edge<'_> {
             _ => {
                 let (ty, bound) = *self.rng.pick(&[("u8", "256"), ("u32#12", "12"), ("u16", "65536"), ("i8", "128"), ("u8#200", "200")]);
                 let name = self.name("n");
+                let index = if index == LOW { "v".to_string() } else { index };
                 self.holds(&index, bound, &mut |edge| {
                     edge.line(&format!("let {name}: {ty} = {index}"));
                     edge.line(&format!("t += {name} to u32"));

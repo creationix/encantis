@@ -302,7 +302,7 @@ pub enum Compares {
 impl Side {
     pub fn of_number(n: impl Into<Whole>) -> Side {
         let n = n.into();
-        Side { number: Some(n.into()), sum: Sum::number(n.narrow() as u32), id: None, typed: None }
+        Side { number: Some(n.into()), sum: Sum::number(n.low()), id: None, typed: None }
     }
 }
 

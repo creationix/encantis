@@ -243,8 +243,7 @@ impl Gen<'_> {
             self.arrays.push(Array { name, elem, len, writable: true });
         }
         if self.rng.chance(60) {
-            let (a, b, c, len) =
-                (self.elem(), self.elem(), self.elem(), self.rng.range(1, 5) as u32);
+            let (a, b, c, len) = (self.elem(), self.elem(), self.elem(), self.rng.range(1, 5) as u32);
             let laid = self.laid();
             self.out.push_str(&format!("type S = {laid}(a: {}, b: {}, c: [{len}]{})\n", self.ty(a), self.ty(b), self.ty(c)));
             let (x, y) = (self.number(a), self.number(b));

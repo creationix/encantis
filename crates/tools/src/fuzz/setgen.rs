@@ -196,7 +196,7 @@ impl Gen<'_> {
     fn reads(&self, shape: &Shape, at: &str, out: &mut Vec<String>) {
         match shape {
             // (a number of several registers is no float's yet)
-            Shape::Number("u256") => out.push(format!("(({at} ^ {at} >> 192) to u64 to f64)")),
+            Shape::Number("u256") => out.push(format!("((({at} ^ {at} >> 192) to u64) to f64)")),
             Shape::Number(_) => out.push(format!("({at} to f64)")),
             Shape::Array(n, elem) => (0..*n).for_each(|i| self.reads(elem, &format!("{at}[{i}]"), out)),
             Shape::Fields(fields) => {

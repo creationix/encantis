@@ -20,7 +20,11 @@ const BOOL: Int = Int("bool");
 
 impl Int {
     fn bits(self) -> usize {
-        if self == BOOL { 1 } else { self.0[1..].parse().expect("a width") }
+        if self == BOOL {
+            1
+        } else {
+            self.0[1..].parse().expect("a width")
+        }
     }
 
     fn signed(self) -> bool {
@@ -35,7 +39,11 @@ impl Int {
     fn wrap(self, n: &BigInt) -> BigInt {
         let all = BigInt::from(1) << self.bits();
         let low = ((n % &all) + &all) % &all;
-        if self.signed() && low >= &all >> 1 { low - all } else { low }
+        if self.signed() && low >= &all >> 1 {
+            low - all
+        } else {
+            low
+        }
     }
 
     fn holds(self, n: &BigInt) -> bool {
@@ -444,10 +452,79 @@ fn what_is_known_is_what_the_numbers_are() {
     assert!(said > 300 && known > 1500, "{said} refused, {known} known");
 }
 
-/// A cast to a range, and a promise, hold where the value is below it
-/// (reference 2.10 and 12.5): a test build stops at any other.
+/// An operation of literals, each one of two that the program picks, is exact
+/// (reference 3.3), a shift by the width and more too: what a wide type is
+/// given is one of four numbers, which the program computes.
 #[test]
-fn a_cast_to_a_range_is_tested_over_all_the_limbs() {
+fn literals_that_the_program_picks_are_exact() {
+    let ops: [(&str, Gives); 8] = [
+        ("+", |x, y, _| x + y),
+        ("-", |x, y, _| x - y),
+        ("*", |x, y, _| x * y),
+        ("&", |x, y, _| x & y),
+        ("|", |x, y, _| x | y),
+        ("^", |x, y, _| x ^ y),
+        ("<<", |x, y, _| x << usize::try_from(y).unwrap()),
+        (">>", |x, y, _| x >> usize::try_from(y).unwrap()),
+    ];
+    let (mut wrong, mut calls) = (Vec::new(), 0);
+    for w in WIDE {
+        let (mut rng, mut source, mut asked) = (Rng::of(17, w.bits() as u64), String::new(), Vec::new());
+        let counts: Vec<BigInt> = edges(Int("u16")).into_iter().filter(|n| *n <= BigInt::from(2 * w.bits() + 1)).collect();
+        for (op, number) in ops {
+            let (mut made, shift) = (0, op.len() == 2);
+            while made < 60 {
+                let mut pick = || {
+                    let n = if rng.chance(50) { rng.pick(&edges(w)).clone() } else { random(w, &mut rng) };
+                    // (so that sums, products and what is shifted up fit)
+                    if matches!(op, "*" | "+" | "<<") {
+                        n >> (1 + rng.below(w.bits()))
+                    } else {
+                        n
+                    }
+                };
+                let (a, b, c, d) = (pick(), pick(), pick(), pick());
+                let (c, d) = if shift { (rng.pick(&counts).clone(), rng.pick(&counts).clone()) } else { (c, d) };
+                let all = [(1, 1), (1, 0), (0, 1), (0, 0)].map(|(p, q)| {
+                    let (x, y) = (if p == 1 { &a } else { &b }, if q == 1 { &c } else { &d });
+                    (p, q, number(x, y, w.bits()))
+                });
+                if all.iter().any(|(.., n)| !w.holds(n)) {
+                    continue;
+                }
+                made += 1;
+                let name = format!("l{}", asked.len());
+                writeln!(
+                    source,
+                    "export \"{name}\" func {name}(p: bool, q: bool) -> {} => (if p {{ {a} }} else {{ {b} }}) {op} (if q {{ {c} }} else {{ {d} }})",
+                    w.0
+                )
+                .unwrap();
+                asked.push((name, all, format!("{{{a}, {b}}} {op} {{{c}, {d}}}")));
+            }
+        }
+        let mut machine = Machine::new(&source, Options::default());
+        for (name, all, text) in asked {
+            for (p, q, expected) in all {
+                calls += 1;
+                let gave = machine.call(&name, &[wasmtime::Val::I32(p), wasmtime::Val::I32(q)], w);
+                if gave.as_ref() != Some(&expected) {
+                    wrong.push(format!("{text} as {}, {p} and {q}: {gave:?}, and is {expected}", w.0));
+                }
+            }
+        }
+    }
+    wrong.truncate(20);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(calls == 3 * 8 * 60 * 4, "{calls} calls");
+}
+
+/// A cast to a range, and a promise, hold where the value is below it
+/// (reference 2.10 and 12.5): a test build stops at any other. So does one
+/// that tests its proofs where a place in memory holds a number that its type
+/// has not.
+#[test]
+fn a_range_is_tested_over_all_the_limbs() {
     let one = || BigInt::from(1);
     let (mut wrong, mut taken, mut stopped) = (Vec::new(), 0, 0);
     for w in WIDE {
@@ -456,16 +533,25 @@ fn a_cast_to_a_range_is_tested_over_all_the_limbs() {
         let mut bounds = vec![one(), BigInt::from(10), one() << 64, (one() << 64) + 1, (one() << 64) - 1, &most - 1, one() << (bits - 1)];
         bounds.extend((0..6).map(|_| random(w, &mut rng) + 1).filter(|n| *n < most));
         for bound in bounds {
-            let source = format!("export \"f\" func f(x: {0}) -> {0} => x to {0}#({bound})\ntest \"t\" {{ assert true }}\n", w.0);
-            let mut machine = Machine::new(&source, Options { tests: true, ..Options::default() });
+            let cast = format!("export \"f\" func f(x: {0}) -> {0} => x to {0}#({bound})\ntest \"t\" {{ assert true }}\n", w.0);
+            let read = format!(
+                "data cells = mut [0:{0}; 1]\nexport \"f\" func f(x: {0}) -> {0}#({bound}) {{\n  cells[0] = x\n  return (cells as *{0}#({bound})).*\n}}\n",
+                w.0
+            );
+            let mut machines = [
+                Machine::new(&cast, Options { tests: true, ..Options::default() }),
+                Machine::new(&read, Options { test_proofs: true, ..Options::default() }),
+            ];
             let near = [&bound - 1, bound.clone(), &bound + 1, &bound ^ one(), &bound ^ (one() << 64), &bound ^ (one() << (bits - 1))];
             let numbers = near.into_iter().chain(edges(w)).chain((0..40).map(|_| random(w, &mut rng))).filter(|n| w.holds(n));
             for n in numbers.collect::<Vec<_>>() {
-                let gave = machine.call("f", &w.values(&n), w);
                 let expected = (n < bound).then(|| n.clone());
                 *(if expected.is_some() { &mut taken } else { &mut stopped }) += 1;
-                if gave != expected {
-                    wrong.push(format!("{n} to {}#({bound}): {gave:?}", w.0));
+                for (way, machine) in ["cast", "read"].into_iter().zip(&mut machines) {
+                    let gave = machine.call("f", &w.values(&n), w);
+                    if gave != expected {
+                        wrong.push(format!("{n} {way} as {}#({bound}): {gave:?}", w.0));
+                    }
                 }
             }
         }
@@ -494,7 +580,7 @@ fn a_chain_costs_what_its_length_is() {
         |n| format!("{}  return x", "  p.* = x * p.*\n".repeat(n)),
         |n| format!("{}  return x", "  x += y\n  p.* ^= x\n".repeat(n)),
         |n| format!("  return x{}", " >> (y to u32) << 3".repeat(n)),
-        |n| format!("  return {}x{}", "((".repeat(n / 16), " ^ y) to u256 as u512)".repeat(n / 16)),
+        |n| format!("  return {}x{}", "(((".repeat(n / 40), " ^ y) to u256) as u512)".repeat(n / 40)),
     ];
     for (i, chain) in chains.into_iter().enumerate() {
         let (small, twice, more) = (of(chain(200)), of(chain(400)), of(chain(800)));

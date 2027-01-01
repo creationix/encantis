@@ -42,6 +42,11 @@ impl Whole {
         self.small().unwrap_or(u64::MAX)
     }
 
+    /// Its lowest 32 bits: the number as a sum has it.
+    pub fn low(self) -> u32 {
+        self.0[0] as u32
+    }
+
     pub fn is_zero(self) -> bool {
         self == Whole::ZERO
     }

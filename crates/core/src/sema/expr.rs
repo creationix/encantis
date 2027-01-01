@@ -721,9 +721,7 @@ impl<'a> Checker<'a> {
             return Some(format!("'{text}' cannot be applied to bool: cast it to an integer first"));
         }
         match ty {
-            Ty::Is(ty) if matches!(op, BinOp::Div | BinOp::Rem) && self.types().limbs(*ty).is_some() => {
-                Some(self.no_operator(op, *ty))
-            }
+            Ty::Is(ty) if matches!(op, BinOp::Div | BinOp::Rem) && self.types().limbs(*ty).is_some() => Some(self.no_operator(op, *ty)),
             _ => None,
         }
     }

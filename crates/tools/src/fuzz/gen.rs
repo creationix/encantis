@@ -1094,7 +1094,8 @@ impl Gen<'_> {
         match pick {
             0 => self.leaf(t),
             1 | 2 => {
-                let mut op = if pick == 1 { *self.rng.pick(&["+", "+", "-", "*", "*", "/", "%"]) } else { *self.rng.pick(&["&", "|", "^"]) };
+                let mut op =
+                    if pick == 1 { *self.rng.pick(&["+", "+", "-", "*", "*", "/", "%"]) } else { *self.rng.pick(&["&", "|", "^"]) };
                 let x = self.exact(t, d - 1);
                 // (there is no division of them yet: only by mistake)
                 if t.wide() && matches!(op, "/" | "%") && !self.fault(Fault::ZeroDivisor) {
@@ -1926,7 +1927,9 @@ impl Gen<'_> {
         let mut op = *self.rng.pick(&["+=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "<<<=", ">>>="]);
         // (the TypeScript compiler calls a function for the operators that
         // are an instruction for each limb here: few, as above)
-        if v.t.wide() && (matches!(op, "&=" | "|=" | "^=") && self.rng.chance(90) || matches!(op, "/=" | "%=") && !self.fault(Fault::ZeroDivisor)) {
+        if v.t.wide()
+            && (matches!(op, "&=" | "|=" | "^=") && self.rng.chance(90) || matches!(op, "/=" | "%=") && !self.fault(Fault::ZeroDivisor))
+        {
             op = "-=";
         }
         let bits = v.t.bits() as i128;

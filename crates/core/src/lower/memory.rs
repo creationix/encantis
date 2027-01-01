@@ -1303,7 +1303,15 @@ impl FuncLower<'_> {
     /// it, all the parts go on the stack, each above its address, before
     /// the stores run. A value that arrives on the stack in one piece
     /// waits in locals of the compiler's own.
-    pub(super) fn store_accesses(&mut self, accesses: &[Access], slice: bool, ptr: Instr, base: u32, values: Vec<Instr>, out: &mut Vec<Instr>) {
+    pub(super) fn store_accesses(
+        &mut self,
+        accesses: &[Access],
+        slice: bool,
+        ptr: Instr,
+        base: u32,
+        values: Vec<Instr>,
+        out: &mut Vec<Instr>,
+    ) {
         let n = accesses.len();
         if n == 0 {
             self.unused_address(ptr, out);

@@ -1242,9 +1242,7 @@ impl<'a> Checker<'a> {
     fn bound_of(&self, ty: TyId, site: Option<&Expr>) -> Option<Whole> {
         if let TyKind::Lit(set) = self.types().written(ty) {
             return match set {
-                LitSet::Ints(values) => {
-                    values.iter().try_fold(Whole::ZERO, |most, v| Some(most.max(Whole::of(v)?.plus(Whole::ONE))))
-                }
+                LitSet::Ints(values) => values.iter().try_fold(Whole::ZERO, |most, v| Some(most.max(Whole::of(v)?.plus(Whole::ONE)))),
                 LitSet::Floats(_) => None,
             };
         }

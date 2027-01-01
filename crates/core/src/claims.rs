@@ -733,12 +733,10 @@ impl Claims<'_> {
             // A constant is looked at here: it is one of its type, or the
             // test of it fails wherever it is computed
             ExprKind::Const(_) | ExprKind::Size(_) => (!self.constant_of(e, ty)).then_some(Claim::Holds(ty, Blame::Proof)),
-            ExprKind::Known { number, .. } => {
-                match (number, range(self.types, ty)) {
-                    (Const::Int(n), Some((least, most))) if *n < least || *n > most => Some(Claim::Holds(ty, Blame::Proof)),
-                    _ => None,
-                }
-            }
+            ExprKind::Known { number, .. } => match (number, range(self.types, ty)) {
+                (Const::Int(n), Some((least, most))) if *n < least || *n > most => Some(Claim::Holds(ty, Blame::Proof)),
+                _ => None,
+            },
             // A call gives what its function returns, which is tested there,
             // but for one of the host, whose word it is
             ExprKind::Call(func, _) => {

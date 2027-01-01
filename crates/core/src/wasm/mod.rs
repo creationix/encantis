@@ -7,8 +7,8 @@ pub mod emit;
 pub mod wat;
 
 use crate::sema::hir::Blame;
-use crate::sema::whole::Whole;
 pub use crate::sema::types::ValType;
+use crate::sema::whole::Whole;
 
 #[derive(Debug, Default)]
 pub struct Module {

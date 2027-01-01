@@ -453,7 +453,13 @@ impl Gen<'_> {
         }
         let a = if wide { self.read(scope, ty)? } else { self.value(scope, ty, depth, true)? };
         if self.rng.chance(15) {
-            let name = if wide && !any { "abs" } else if float { *self.rng.pick(&["abs", "floor", "sqrt"]) } else { *self.rng.pick(&["abs", "popcnt", "clz"]) };
+            let name = if wide && !any {
+                "abs"
+            } else if float {
+                *self.rng.pick(&["abs", "floor", "sqrt"])
+            } else {
+                *self.rng.pick(&["abs", "popcnt", "clz"])
+            };
             return Some(format!("{name}({a})"));
         }
         let b = self.value(scope, ty, depth, false)?;
