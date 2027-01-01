@@ -1058,6 +1058,36 @@ func pick(p: (a: i64, b: u8)) -> i64 => p.a
 export func named(x: i64, y: u8) -> i64 => pick((b: y, a: x))
 ```
 
+The address of a literal that has its type written on it is memory of that type: `T` is that, as it is for the address of a `data`, and not what the two agree on.
+
+```ents
+func has(comptime T: eq, xs: []T, x: T) -> u32 {
+  for i in xs.len { return sizeof(T) when xs[i] == x }
+  return 0
+}
+func typed() -> u32 => has(&[1, 2]:*[2]u8, 2:u32)
+func after() -> u32 => has(&"ab":*[2]u8, 'b')
+func open() -> u32 => has(&[1, 2], 2:u32)
+test "the type that is written" { assert typed() == 1 && after() == 1 && open() == 4 }
+```
+
+What a `??` gives for a `[]T` or a `*T` is for reading, so its fallback may be a literal also where the left side is writable (reference 4.7).
+
+```ents
+func count(comptime T: type, xs: []T) -> u32 => xs.len
+func first(comptime T: type, p: *T) -> T => p.*
+func length(comptime n: u32, p: *[n]u8) -> u32 => n
+func rest(xs: []mut u8, i: u32) -> u32 => count(xs[i..] ?? "ab")
+func other(xs: []mut u8, ys: []u8, i: u32) -> u32 => count(xs[i..] ?? ys)
+func at(p: ?*mut u8) -> u8 => first(p ?? &4)
+func row(p: ?*mut [2]u8) -> u32 => length(p ?? &"cd")
+data bytes = mut [1:u8, 2, 3]
+test "the fallback" {
+  assert rest(bytes[..], 1) == 2 && rest(bytes[..], 4) == 2 && other(bytes[..], "abcd", 9) == 4
+  assert at(none) == 4 && at(&bytes[2]) == 3 && row(none) == 2
+}
+```
+
 ## What an instance is
 
 A generic is compiled once for each set of types it is given, and a type is known by what it is: a name for a struct, a field's place in it and a range under a name say nothing of which instance a call is of.
@@ -1674,6 +1704,58 @@ func method(n: u32) -> u32 { let i = (n, 5:u32)  return i.first(if i.0 < 4 { row
 ```errors
 argument 1: cannot assign (u32, u32) to (u32#4, u32)
 receiver: cannot assign (u32, u32) to (u32#4, u32)
+```
+
+A literal that has its type written on it decides `T` by itself, and the other argument has to fit that.
+
+```ents
+func f(comptime T: type, s: []T, x: T) -> u32 => s.len
+export func main(x: u32) -> u32 => f(&[1, 2]:*[2]u8, x) + f(&[1, 2]:*[2]u8, 300:u32) + f(&"ab":*[2]u8, x)
+```
+
+```errors
+argument 2: cannot assign u32 to u8
+argument 2: cannot assign u32 to u8: 300 does not fit
+argument 2: cannot assign u32 to u8
+```
+
+Where a parameter writes, the fallback of a writable left side has to be writable, and so it has where a `T` takes the whole.
+
+```ents
+func fill(comptime T: type, xs: []mut T) -> u32 => xs.len
+func id(comptime T: type, x: T) -> T => x
+export func main(xs: []mut u8, p: ?*mut u8, i: u32) -> u32 => fill(xs[i..] ?? "") + id(p ?? &4).*
+```
+
+```errors
+a literal is constant: write `[]` for an empty []mut u8
+a literal is constant, and a *mut u8 is writable: declare a cell, `data name: *mut u8 = mut 4`, and use its name, or allocate the memory (lib/stack.ents)
+```
+
+Where literals alone decide `T` it is their default, and one that is too large for that is told a type that holds all of them.
+
+```ents
+func same(comptime T: type, a: T, b: T) -> T => a
+func pair(comptime T: type, a: T, b: []T) -> T => a
+func id(comptime T: type, a: T) -> T => a
+def all = 0xffffffff
+export func main() {
+  let a = same(all, 1)
+  let b = same(-1, 0xffffffff)
+  let c = same(1, if true { 5000000000 } else { -1 })
+  let d = pair(5000000000, &[-1, 2])
+  let e = id(5000000000)
+  let f = id(i32, 5000000000)
+}
+```
+
+```errors
+argument 1: 4294967295 doesn't fit i32: write the type it is used as, 4294967295:u32 or 4294967295:i64
+argument 2: 4294967295 doesn't fit i32: write 4294967295:i64
+argument 2: 5000000000 doesn't fit i32: write 5000000000:i64
+argument 1: 5000000000 doesn't fit i32: write 5000000000:i64
+argument 1: 5000000000 doesn't fit i32: write the type it is used as, 5000000000:i64 or 5000000000:u64
+argument 2: 5000000000 doesn't fit i32
 ```
 
 ## Rejected where it is declared
@@ -5219,6 +5301,47 @@ func f(p: *[44]u16) -> u32 => size(u16, p)
 argument 2: cannot assign *[44]u16 to *[300]u16
 ```
 
+Cast to two type parameters it is two numbers, which a call may make one. A generic type that is given one is the same type at each use.
+
+```ents known-bug=#973
+func Two(comptime T: int, comptime U: int) -> type => (a: *[300 as T]u8, b: *[300 as U]u8)
+func lengths(comptime T: int, comptime U: int, t: *Two(T, U)) -> u32 => t.a.len * 1000 + t.b.len
+func more(comptime T: int, comptime U: int, p: *[((300 as T) to u32) + 256]u8) -> *[(300 as U) to u32]u8 => p
+data small: *[44]u8 = [0; 44]
+data large: *[300]u8 = [0; 300]
+data first: *Two(u8, u16) = (small, large)
+data second: *Two(i64, i64) = (large, large)
+test "each is its own" {
+  assert lengths(u8, u16, first) == 44300 && lengths(i64, i64, second) == 300300
+  assert more(u8, u16, large).len == 300
+}
+```
+
+```ents known-bug=#973
+func more(comptime T: int, comptime U: int, p: *[((300 as T) to u32) + 256]u8) -> *[(300 as U) to u32]u8 => p
+func f(p: *[556]u8) -> *[300]u8 => more(u16, u16, p)
+```
+
+```errors
+cannot assign *[556]u8 to *[300]u8, in more(T = u16, U = u16)
+```
+
+```ents known-bug=#973
+func Box(comptime T: type) -> type => (item: T)
+func Wide(comptime T: int) -> type => (b: Box([300 as T]u8))
+func size(comptime T: int, p: *Wide(T)) -> u32 => sizeof(Wide(T))
+data box: *Wide(u8) = (b: (item: [0; 44]))
+test "it is the same type" { assert size(u8, box) == 44 }
+```
+
+So is a constant cast to a float type.
+
+```ents known-bug=#973
+func tenth(comptime F: float, p: *[((1.1 to F) * (10 to F)) to u32]u8) -> u32 => p.len
+func odd(comptime F: float, p: *[((16777217 to F) - 16777216.0) to u32]u8) -> u32 => p.len
+test "each has its own" { assert tenth(f64, "0123456789a") == 11 && odd(f32, "") == 0 && odd(f64, "0") == 1 }
+```
+
 A bound that a cast widens keeps what its narrow type says, and some `n - 1` is as much.
 
 ```ents known-bug=#963
@@ -5246,6 +5369,34 @@ test "the numbers that are right" {
   assert picked(2, 3, 8, &[1, 2, 3, 4]) == 4
   assert one(2, [9, 3], &[1, 2, 3, 4]) == 4
 }
+```
+
+What a cast or a `~` gives depends on the type it is computed in: `~(n as u16)` is not `(~n) as u16`. An address is 0 only where it is 0 for every number.
+
+```ents
+func apart(comptime n: u8, p: *[(~(n as u16)) - ((~n) as u16)]u8) -> u32 => p.len
+func address(comptime n: i32) -> *u8 => min(n, 0) as *u8
+export func f(p: *[65280]u8) -> u32 => apart(3, p)
+export func last() -> *u8 => address(-1)
+```
+
+```ents
+func address(comptime n: i32) -> *u8 => min(n, 0) as *u8
+func none_of(comptime n: i32) -> *u8 => (n * 0) as *u8
+export func first() -> *u8 => address(3)
+```
+
+```errors
+cannot cast (n * 0) to *u8: a plain pointer is never 0
+cannot cast min(n, 0) to *u8: a plain pointer is never 0: use ?*u8 with none, or a real address such as a data cell, in address(n = 3)
+```
+
+A float computed from a number is one number where it is written twice, and a constant.
+
+```ents
+func same(comptime n: u32, p: *[((n to f64) * 2.5) to u32]u8) -> *[((n to f64) * 2.5) to u32]u8 => p
+func zero(comptime n: u32, p: *[((n to f64) - (n to f64)) to u32]u8) -> *[0]u8 => p
+func f(p: *[7]u8, q: *[0]u8) -> u32 => same(3, p).len + zero(3, q).len
 ```
 
 Such an error is each instance's own.
@@ -5308,6 +5459,319 @@ func g(comptime n: u32, p: *[n]u8) -> u8 => p[same(n)] ?? 0
 
 ```errors
 runtime index on *[n]u8 requires 'if let' or '??'
+```
+
+The type of a number may name another that is declared after it, which decides what the first may be, whichever way each is found.
+
+```ents
+func row(comptime m: u32#n, comptime n: u32, a: *[m]u8, b: *[n]u8) -> u32 => m * 10 + n
+func three(comptime m: u32#n, comptime n: u32#k, comptime k: u32, a: *[m]u8, b: *[n]u8, c: *[k]u8) -> u32 => m + n * 10 + k * 100
+func sized(comptime m: u32#(sizeof(T)), comptime T: type, a: *[m]u8, b: T) -> u32 => m
+test "each is found" {
+  assert row("a", "ab") == 12 && row(1, 2, "a", "ab") == 12 && "a".row("ab") == 12
+  assert three("a", "ab", "abc") == 321
+  assert sized("ab", 1:u32) == 2
+}
+```
+
+```ents
+func row(comptime m: u32#n, comptime n: u32, a: *[m]u8, b: *[n]u8) -> u32 => m * 10 + n
+func sized(comptime m: u32#(sizeof(T)), comptime T: type, a: *[m]u8, b: T) -> u32 => m
+func f() -> u32 => row("abc", "ab") + row(3, 2, "abc", "ab") + sized("abc", 1:u16)
+```
+
+```errors
+cannot infer m for 'row': the argument gives 3, which is not a u32#2
+argument 1: cannot assign int(3) to u32#2
+cannot infer m for 'sized': the argument gives 3, which is not a u32#2
+```
+
+The name may stand anywhere in what the type is computed from.
+
+```ents
+func picked(comptime i: u32#((n, 1).0), comptime n: u32) -> u32 => i
+func named(comptime i: u32#((a: 1, b: n).b), comptime n: u32) -> u32 => i
+func typed(comptime i: u32#((1:u32#n) + 1), comptime n: u32) -> u32 => i
+func sized(comptime i: u32#(sizeof([n]u8)), comptime n: u32) -> u32 => i
+test "each waits for n" { assert picked(1, 4) + named(3, 4) + typed(1, 2) + sized(3, 4) == 8 }
+```
+
+```ents
+func picked(comptime i: u32#((n, 1).0), comptime n: u32) -> u32 => i
+func f() -> u32 => picked(4, 4)
+```
+
+```errors
+argument 1: cannot assign int(4) to u32#4
+```
+
+A number may be the receiver of a method call: of a function all of whose parameters are comptime ones it is the first, and else it is the first that is not.
+
+```ents
+func twice(comptime n: u32) -> u32 => n * 2
+func pad(comptime n: u32, x: u32) -> u32 => n * 2 + x
+func add(x: u32, comptime n: u32) -> u32 => x + n
+def k = 21
+test "it is the number" {
+  assert (21).twice() == 42 && k.twice() == 42 && (3).twice().add(1) == 7
+  assert "abc".len.twice() == 6 && sizeof(u16).twice() == 4
+  assert (5).pad(3) == 11 && (5).add(3) == 8
+}
+```
+
+```ents
+func twice(comptime n: u32) -> u32 => n * 2
+func small(comptime n: u8) -> u32 => n * 2
+func f(x: u32) -> u32 => x.twice() + (300).small() + (30:u32).small() + "abc".twice() + (3).twice(4)
+```
+
+```errors
+receiver of 'twice' must be a compile-time constant: n is a comptime value parameter
+receiver: cannot assign int(300) to u8
+receiver of 'twice' must be a compile-time constant: n is a comptime value parameter
+'twice' expects 0 arguments, or 1 with its value argument written; got 2: the receiver is one
+```
+
+A string among the elements of an array of bytes is spread in it, and counts for as many as it gives, in a repeat too. So in the rows of an array.
+
+```ents
+func size(comptime n: u32, xs: *[n]u8) -> u32 => n
+func rows(comptime n: u32, comptime m: u32, xs: *[n][m]u8) -> u32 => n * 10 + m
+func pair(comptime n: u32, xs: (*[n]u8, u32)) -> u32 => n
+func each(comptime n: u32, xs: []*[n]u8) -> u32 => n
+test "they are counted as they are laid out" {
+  assert size(&["ab", "cd"]) == 4 && size(&["ab"; 2]) == 4
+  assert (&["ab", "cd"]).size() == 4 && (&["ab"; 3]).size() == 6
+  assert rows(&[["abc", "cde"], ["f", "ghijk"]]) == 26 && rows(&[["abc"; 2]; 3]) == 36
+  assert pair((&["ab", "cd"], 1)) == 4 && each(&[&["ab", "cd"], &["abc", "d"]]) == 4
+}
+func branches(c: bool) -> u32 => size(if c { &["ab", "cd"] } else { "abcd" })
+test "in a branch" { assert branches(true) == 4 }
+```
+
+```ents
+func size(comptime n: u32, xs: *[n]u8) -> u32 => n
+func f(c: bool) -> u32 => size(if c { &["ab", "cd"] } else { &["abc"] })
+```
+
+```errors
+branches have different types: *[1]*[3]u8 and *[2]*[2]u8: give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+A number is a literal as one written is, so its address is taken as that of a literal is: the number is laid out in constant data.
+
+```ents
+func cell(comptime n: u32) -> *u32 => &n
+func pair(comptime n: u32) -> *(u32, u8) => &(n, 1)
+func small(comptime n: u32) -> *u8 => &n
+func either(comptime n: u32, c: bool) -> u32 {
+  let p = if c { &n } else { &1 }
+  let ps = &[&n, &(n)]
+  return p.* + ps[1].*
+}
+func at(p: *u32) -> u32 => p.*
+func method(comptime n: u32) -> u32 => (&n).at()
+test "each is laid out" {
+  assert cell(7).* == 7 && pair(7).*.0 == 7 && small(7).* == 7
+  assert either(7, true) == 14 && method(7) == 7
+}
+```
+
+```ents
+func g(comptime n: u32) -> *u8 => &n
+func h() -> u8 => g(300).*
+```
+
+```errors
+cannot assign u32 to u8: 300 does not fit, in g(n = 300)
+```
+
+A length says what a number is where it is that number and nothing else, also in what a generic type is made of. Nothing is computed back from one that is computed.
+
+```ents
+func R(comptime k: u32) -> type => (p: *[k]u8)
+func Q(comptime k: u32) -> type => (r: R(k), x: u8)
+func S(comptime T: type) -> type => (p: *T)
+func f(comptime n: u32, a: Q(n)) -> u32 => n
+func g(comptime n: u32, a: S([n]u8)) -> u32 => n
+func h(comptime n: u32, a: (*[n + 0]u8, *[n]u8)) -> u32 => n
+func calls(q: Q(3), s: S([4]u8), p: *[2]u8) -> u32 => f(q) + g(s) + h((p, p))
+```
+
+```ents
+func R(comptime k: u32) -> type => (p: *[k]u8)
+func f(comptime n: u32, a: [n + 0]u8) -> u32 => n
+func h(comptime n: u32, a: R(n + 0)) -> u32 => n
+func calls(a: [3]u8, r: R(3)) -> u32 => f(a) + h(r)
+```
+
+```errors
+cannot infer n for 'f': [n + 0] does not decide n, only a length that is n alone does; write the value argument, as in f(8, ...)
+cannot infer n for 'h': 'R(n + 0)' has no length that is n alone; write the value argument
+```
+
+So it does in an argument of a generic type that is given that generic type itself, or comes back to it.
+
+```ents
+func Box(comptime T: type) -> type => (item: T)
+func Two(comptime T: type) -> type => (a: Box(T), b: *Box(Box(T)))
+func There(comptime T: type) -> type => (v: T, back: ?*Back(T))
+func Back(comptime T: type) -> type => (there: *There(T))
+func twice(comptime n: u32, p: *Box(Box([n]u8))) -> u32 => n
+func both(comptime n: u32, comptime m: u32, p: *Two(Two([n]u8)), q: *[m]u8) -> u32 => n * 10 + m
+func round(comptime n: u32, p: *Back([n]u8)) -> u32 => n
+data box = (item: (item: [1:u8, 2, 3, 4]))
+func f(p: *Two(Two([2]u8)), q: *Back([5]u8)) -> u32 => both(p, "abc") + round(q)
+test "the length is found" { assert twice(box) == 4 }
+```
+
+A sum is the same number each time it is written, whatever else is made with it, so a generic type that is given one is the same type at each use.
+
+```ents
+func Buf(comptime n: u32) -> type => (len: u32, items: [n]u8)
+func Three(comptime a: u32, comptime b: u32, comptime c: u32) -> type => Buf(a + b + c)
+func Padded(comptime n: u32) -> type => Buf(n + n / 4 + n % 4)
+func used(comptime a: u32, comptime b: u32, comptime c: u32, x: *Three(a, b, c), y: *Three(a, b, c)) -> u32 => x.len + y.len
+func padded(comptime n: u32, x: *Padded(n), y: Padded(n)) -> u32 => x.len + y.len
+export func main(x: *Three(1, 2, 3), y: *Padded(9)) -> u32 => used(1, 2, 3, x, x) + padded(9, y, y.*)
+```
+
+Addresses of a number of bytes each, where one number says how many for one and another for the other, are addresses of one type only where the two are the same, and slices where they are not. What is made of them is checked for both.
+
+```ents
+func rows(comptime n: u32, comptime m: u32, a: *[n]u8, b: *[m]u8, c: bool) -> (t: u32) {
+  t = 0
+  let r = &[a, b]
+  t += r.len + r[1].len
+  for s in r { t += s.len }
+  for s in &[a, b] { t += s.len }
+  for s in r[1..] ?? r[..] { t += s.len }
+  let (x, y) = ([a, b], 1:u32)
+  t += x[0].len + y
+  x = [b, a]
+  let z = if c { [a, b] } else { [b, a] }
+  t += z[0].len + [&[a, b], &[b, a]].len
+  if [a, b][0] == [b, a][1] { t += 100 }
+}
+func two(comptime T: type, x: [2]T) -> u32 => 2
+func size(comptime T: type, x: T) -> u32 => 1
+func slices(x: [][]u8) -> u32 => x.len
+func given(comptime n: u32, comptime m: u32, a: *[n]u8, b: *[m]u8) -> u32 => [a, b].two() + size([a, b]) + size(&[a, b]) + slices(&[a, b]) + (&[a, b]).slices()
+func typed(comptime n: u32, comptime m: u32, a: *[n]u8, b: *[m]u8) -> [2][]u8 => [a, b]
+func nested(comptime n: u32) -> [2]*[]*[]*[n]u8 => [&[&[&[1; n], &[1; n]]; n + 1], &[&[&[1; n]; n + 1], &[&[1; n], &[0; n], &[1; n]]]]
+test "for two lengths, and for one" {
+  let (a, b) = (&[1:u8, 2], &[3:u8, 4, 5])
+  assert rows(2, 3, a, b, true) == 125 && rows(2, 2, a, a, true) == 121
+  assert given(2, 3, a, b) == 8 && typed(2, 3, a, b)[1].len == 3
+  assert nested(2)[0].*.len == 3 && nested(2)[1].*.len == 2
+}
+```
+
+The length of a slice that a nested function takes is the same there, where it is counted from a number too.
+
+```ents
+func sum(comptime n: u32, w: *[n]u8) -> (t: u32) {
+  t = 0
+  let s = w[1..n]
+  func add(z: u32#(n - 1)) { t += s[2] + s[z] }
+  add(0)
+  func each() { for i in n - 1 { t += s[i] } }
+  each()
+}
+func middle(comptime n: u32#5, w: *[8]u8) -> (t: u32) {
+  t = 0
+  let s = w[n..8]
+  func add() { t += s[2] }
+  add()
+}
+test "sum" {
+  let w = &[1:u8, 2, 3, 4, 5, 6, 7, 8]
+  assert sum(8, w) == 4 + 2 + 35 && middle(3, w) == 6
+}
+```
+
+What is known of `x * n` is known of it wherever it is written, for as long as `x` holds what it held.
+
+```ents
+func read(comptime n: u32, xs: *[16]u8, x: u32) -> u8 {
+  let a = x * n
+  if a < 16 { return xs[x * n] + xs[n * x] }
+  return 0
+}
+test "it is one number" { assert read(3, "0123456789abcdef", 2) == 108 }
+```
+
+```ents
+func assigned(comptime n: u32, xs: *[16]u8, x: u32) -> u8 {
+  let a = x * n
+  x += 1
+  if a < 16 { return xs[x * n] }
+  return 0
+}
+func in_a_loop(comptime n: u32, xs: *[16]u8, x: u32) -> u8 {
+  let sum: u8 = 0
+  if x * n < 16 {
+    for _ in 4 { sum += xs[x * n]  x += 1 }
+  }
+  return sum
+}
+func in_a_pass(comptime n: u32, xs: *[16]u8, x: u32) -> u8 {
+  let sum: u8 = 0
+  for _ in 4 {
+    let a = x * n
+    x += 1
+    if a < 16 { sum += xs[x * n] }
+  }
+  return sum
+}
+func by_a_function(comptime n: u32, xs: *[16]u8, x: u32) -> u8 {
+  func next() { x += 1 }
+  let a = x * n
+  next()
+  if a < 16 { return xs[x * n] }
+  return 0
+}
+func f(xs: *[16]u8, x: u32) -> u8 => assigned(3, xs, x) + in_a_loop(3, xs, x) + in_a_pass(3, xs, x) + by_a_function(3, xs, x)
+```
+
+```errors
+runtime index on *[16]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }), in assigned(n = 3)
+'x * n' and '16' were compared, but the loop on line 10 assigns 'x': compare them again before this index, in in_a_loop(n = 3)
+runtime index on *[16]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }), in in_a_pass(n = 3)
+runtime index on *[16]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }), in by_a_function(n = 3)
+```
+
+A comparison with a number leaves what the type of the value holds: a byte is an index of 300 elements whatever it was compared with.
+
+```ents
+func mark(comptime m: u32, q: *mut [m]u8, e: u8) {
+  return when e > m
+  q[e] = 1
+}
+func next(comptime m: u32, q: *mut [m]u8, e: u8) {
+  return when e > m
+  q[e + 1] = 1
+}
+func loops(comptime m: u32, q: *mut [m]u8, e: u8) {
+  let k = e
+  while k < m - 1 { q[k] = 1  k += 1 }
+}
+func wide(comptime m: u32, q: *mut [m]u8, e: u16) {
+  let k = e
+  return when k > m
+  q[k] = 1
+}
+func within_m(comptime m: u32, e: u8) -> u32#m {
+  return 0 when e > m
+  return e
+}
+export func main(q: *mut [300]u8, r: *mut [70000]u8, e: u8) -> u32 {
+  mark(300, q, e)
+  next(300, q, e)
+  loops(300, q, e)
+  wide(70000, r, e)
+  return within_m(300, e)
+}
 ```
 
 ### Rejected at the declaration
@@ -5427,6 +5891,22 @@ func f(comptime n: u32, x: u32#(2 / 3)) -> u32 => x + n
 range bound must be at least 1: u32#0 has no values
 ```
 
+A bound that no number brings into its type, and a length that is never one.
+
+```ents known-bug=#974
+func f(comptime n: u32, x: u8#(n + 257)) {}
+func g(comptime n: u32, x: u8#(n - n)) {}
+func h(comptime n: i32, p: *[min(n, -1)]u8) {}
+func k(comptime n: u32, p: *[(n as u64) + 4294967296]u8) {}
+```
+
+```errors
+range bound is too large for u8, which has 256 values: it is at least 257 for every number it can be given
+range bound must be at least 1: u8#0 has no values
+array length cannot be negative: it is at most -1 for every number it can be given
+array length is too large: an array has at most 4294967295 elements: it is at least 4294967296 for every number it can be given
+```
+
 More registers than a function takes, whatever each holds.
 
 ```ents known-bug=#974
@@ -5501,6 +5981,142 @@ cannot assign u32#_ to T (_ depends on n or m or sizeof(T))
 cannot assign u32#_ to bool (_ depends on n)
 cannot assign u32#(n + 1) to bool
 index _ out of bounds for *[4]u8 (_ depends on n or m)
+```
+
+The registers of parameters and results are counted as the fewest that they are for any numbers and types: a function is refused at its declaration where the fewest are too many, and else in the instance.
+
+```ents
+func many(comptime n: u32, a: [n]u32, b: [1000]u32) -> u32 => b[0]
+func none_of(comptime T: type, a: [2]T, b: [1000]u32) -> u32 => b[0]
+func f(b: [1000]u32) -> u32 => many(0, [], b) + none_of([0]u32, [[], []], b)
+```
+
+```ents
+func many(comptime n: u32, a: [n]u32, b: [1000]u32) -> u32 => b[0]
+func f(b: [1000]u32) -> u32 => many(1, [2], b)
+```
+
+```errors
+the parameters are 1001 registers, more than the 1000 a wasm function takes — pass a large value by pointer, in many(n = 1)
+```
+
+```ents known-bug=#974
+func many(comptime n: u32, a: [n + 1]u32, b: [1000]u32) -> u32 => b[0]
+func given(comptime n: u32) -> [n + 1001]u32 => [0; n + 1001]
+```
+
+```errors
+the parameters are at least 1001 registers, more than the 1000 a wasm function takes — pass a large value by pointer
+the results are at least 1001 registers, more than the 1000 a wasm function gives back — give a large value back through a pointer
+```
+
+A cast to a range that no value of the number is in, whatever the number is.
+
+```ents
+func f(comptime n: u32) -> u32#n => n as u32#n
+func g(comptime n: u32) -> u32#n => (n + 1) as u32#n
+func h(comptime n: u32) -> u32#3 => (n + 5) as u32#3
+func i(comptime n: u32, x: [n]u8) -> u32#n => x.len as u32#n
+func right(comptime n: u32#8, m: u32) -> u32 => (n as u32#8) + ((m & 3) as u32#(n + 4))
+test "one that is in it" { assert right(3, 6) == 5 }
+```
+
+```errors
+cannot cast n to u32#n: no value it may have is in the range
+cannot cast (n + 1) to u32#n: no value it may have is in the range
+cannot cast (n + 5) to u32#3: no value it may have is in the range
+cannot cast x.len to u32#n: no value it may have is in the range
+```
+
+A generic given a set that is one type for one number and another for another: nothing is known of what it gives, and nothing is wrong with it.
+
+```ents
+func id(comptime T: type, x: T) -> T => x
+func f(comptime n: u32, p: *[2]u8, q: *[n]u8) -> u32 {
+  let r: [2][]u8 = id([p, q])
+  return r[1].len
+}
+func g(comptime n: u32, p: *[2]u8, q: *[n]u8) -> u32 {
+  let r: [2]*[2]u8 = id([p, q])
+  return r[1].len
+}
+test "each way" { assert f(&[1, 2], &[3, 4, 5]) == 3 && g(&[1, 2], &[3, 4]) == 2 }
+```
+
+What is wrong with a cell is said of the declaration, once, however many instances there are, and no `data` is shown for a type of the generic.
+
+```ents
+func cell(comptime T: int, x: T) -> *mut T {
+  let p: *mut T = mut 0
+  p.* = x
+  return p
+}
+func f() -> u32 => cell(1:u32).* + cell(2:u16).*
+```
+
+```errors
+`mut 0` would be a writable cell, which only `data` declares: declare a `data` cell, store the values into it and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+```
+
+What no number makes right is refused, whatever the number is computed with.
+
+```ents
+func apart(comptime n: u32#10, p: *[4]u8, x: u32) -> u8 {
+  if x + n < 4 { return p[x + 20] }
+  return 0
+}
+func least(comptime n: u32, p: *[8]u8) -> u8 => p[min(n, 9) + 8] + p[max(n, 9)]
+func bits(comptime n: u32#4, p: *[8]u8) -> u8 => p[(n ^ 5) + 8] + p[(n | 5) + 8]
+func rest(comptime n: u32, c: []u8, x: u32) -> u8 {
+  if let w = c[..n] { return w[x % n] }
+  return 0
+}
+func wide(comptime n: u64, p: *[n]u8, x: u32) -> u8 => p[x]
+func rows(comptime n: u32, p: *[1]u8) -> u8 {
+  let i: u32 = 0
+  let a = [if p[0] > 3 { i = 2  1:u8 } else { 0 }; n]
+  return p[i]
+}
+```
+
+```errors
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+index min(n, 9) + 8 out of bounds for *[8]u8
+index max(n, 9) out of bounds for *[8]u8
+index (n ^ 5) + 8 out of bounds for *[8]u8
+index (n | 5) + 8 out of bounds for *[8]u8
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[n]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[1]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+What a number computes from numbers below 0 is at least what each of the two can make it.
+
+```ents
+func size(comptime n: i32, p: *[4]u8) -> u8 => p[abs(n) + 4]
+func times(comptime n: i32, comptime m: i32, p: *[4]u8) -> u8 => p[min(max(n, -10), 10) * min(max(m, -10), 10) + 200]
+func half(comptime n: i32, p: *[4]u8) -> u8 => p[min(max(n, -10), 10) / 2 + 200]
+func none_left(comptime n: u32#10, comptime m: u32#10) -> u32 => (n + m) - n - 10
+```
+
+```errors
+index abs(n) + 4 out of bounds for *[4]u8
+index _ out of bounds for *[4]u8 (_ depends on n or m)
+index _ out of bounds for *[4]u8 (_ depends on n)
+this is at most -1 for every number it can be given, which does not fit u32
+```
+
+A comparison of one value says nothing of another, whatever number is in it.
+
+```ents known-bug=#974
+func product(comptime n: u32, p: *[4]u8, x: u32, y: u32) -> u8 {
+  if x * n < 4 { return p[y] }
+  return 0
+}
+```
+
+```errors
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
 ### Rejected at the call
@@ -5814,6 +6430,40 @@ export func a(p: *[8]u8) -> u32 => chunk(0, p)
 array length divides by zero, in chunk(n = 0)
 ```
 
+In an instance the numbers are known, so what to write for a constant that wraps is shown there as in any function.
+
+```ents
+func last(comptime n: u32, x: u32) -> u32 => if x > 3 { n - 1 } else { x }
+func less(comptime n: u32) -> u32 => n - 2
+func f() -> u32 => less(1) + last(0, 5)
+```
+
+```errors
+-1 does not fit u32: a constant does not wrap. To wrap, compute it in i64 and write to u32 after it, in less(n = 1)
+-1 does not fit u32: a constant does not wrap. To wrap, compute it in i64 and write to u32 after it, in last(n = 0)
+```
+
+What the numbers of an instance make wrong in its signature is said, also where the body is refused at the declaration, and nothing more of what is refused there.
+
+```ents
+func sized(comptime m: u32, e: u8#(m + 2)) -> u8#(m) => e
+func stated(comptime m: u32, e: u8#(m + 2)) -> u8 {
+  let x: u8#(m + 1) = e
+  return x
+}
+func at(comptime m: u32, p: *[4]u8) -> u8 => p[m + 4] + (1:u8#(m + 1))
+export func main(p: *[4]u8) -> u8 => sized(300, 2) + stated(300, 2) + at(300, p)
+```
+
+```errors
+cannot assign u8#(m + 2) to u8#m
+cannot assign u8#(m + 2) to u8#(m + 1)
+index m + 4 out of bounds for *[4]u8
+range bound 302 is too large for u8, which has 256 values, in sized(m = 300)
+range bound 300 is too large for u8, which has 256 values, in sized(m = 300)
+range bound 302 is too large for u8, which has 256 values, in stated(m = 300)
+```
+
 ### Rejected in any type
 
 A length or a bound is a constant, an integer, and within its limits, also written by hand.
@@ -5871,6 +6521,93 @@ An array of the addresses of literals of two lengths is an array of slices, whet
 ```ents known-bug=#954
 func c(comptime n: i32, s: []i64) -> bool => s == [&[1], &[n, 3]][0]
 test "one is picked" { assert c(2, &[1]) && !c(2, &[1, 2]) }
+```
+
+A length, a bound and the number of a generic type are read alike: each is a constant, and sees a `def` that is declared below it, from any declaration.
+
+```ents
+func Ring(comptime n: u32) -> type => (items: [n]u8)
+data ring: *mut Ring(cap) = mut (items: [1; 8])
+global g: u32#cap = 7
+type Low = u32#(cap + 1)
+type Row = [cap]u8
+func f(r: *Ring(cap), i: Low) -> u32 => r.items.len + i + sizeof(Row)
+def bytes = sizeof(Ring(cap))
+def cap = 8
+test "each is 8" { assert f(ring, 8) == 24 && g == 7 && bytes == 8 }
+```
+
+```ents
+func size() -> u32 => 4
+func f(p: *[size]u8, i: u32#size) {}
+```
+
+```errors
+array length must be a compile-time constant
+range bound must be a compile-time constant
+```
+
+```ents
+func Ring(comptime n: u32) -> type => (items: [n]u8)
+func a(r: *Ring(8 / 0)) {}
+func b(r: *[8 % 0]u8) {}
+func c(r: u32#(8 / 0)) {}
+func d(x: u32) { let r: *[x / 0]u8 = none }
+```
+
+```errors
+argument 1 of 'Ring' divides by zero
+array length divides by zero
+range bound divides by zero
+array length must be a compile-time constant
+```
+
+Of a constant that is refused it is not said too that it is none.
+
+```ents
+def one = ((4:u32) - 9) as u8
+global two = (4294967290 as i64) + 1
+func f(p: *[(4:u32) - 9]u8, q: *[(4294967290 as i64) + 1]u8, i: u32#((4:u32) - 9)) {}
+```
+
+```errors
+-5 does not fit u32: a constant does not wrap. To wrap, write 4294967291:u32
+4294967290 doesn't fit i32: write 4294967290:i64, with no cast
+-5 does not fit u32: a constant does not wrap. To wrap, write 4294967291:u32
+4294967290 doesn't fit i32: write 4294967290:i64, with no cast
+-5 does not fit u32: a constant does not wrap. To wrap, write 4294967291:u32
+```
+
+A name that is not declared is offered what is above the function that names it, in its signature too.
+
+```ents
+func Ring(comptime n: u32) -> type => (items: [n]u8)
+def cap = 8
+func e() {}
+func f(x: u32#caq, r: *Ring(caq), cat: u32) {}
+func g(x: *[h]u8) {}
+def m = 3
+```
+
+```errors
+unknown identifier 'caq' — did you mean 'cap'?
+unknown identifier 'caq' — did you mean 'cap'?
+unknown identifier 'h' — did you mean 'e'?
+```
+
+What is made of a type that is refused says nothing more.
+
+```ents
+func T0(comptime k: u32) -> type => (a: [k]u8)
+func T1(comptime n: u32) -> type => T0(1 - 3)
+func f(comptime n: u32, p: *T1(n)) -> u32 => 0 + sizeof(T1(n))
+func g(p: *T1(4)) -> T1(4) => p.*
+func h(p: *T1(4)) -> u32 => p.a.len + f(4, p)
+```
+
+```errors
+argument 1 of 'T0': cannot assign int(-2) to u32, in T1(4)
+argument 1 of 'T0': cannot assign int(-2) to u32, in T1(n)
 ```
 
 ### Where a number decides between two ways to go on
@@ -6193,6 +6930,149 @@ test "the other length" {
 ```errors
 cannot assign [2][]u8 to [2]*[2]u8, in same(n = 3)
 cannot convert [2]*[2]u8 to [2][]u8 implicitly: convert its fields, in apart(n = 2)
+```
+
+What a range or an address gives that some number proves and another does not is there for the first and may be missing for the other. It is taken for either, wherever it is, until its place says which.
+
+```ents
+func rest(comptime n: u32, s: []u8) -> u32 {
+  assert s.len >= 4
+  let p = s[n..]
+  let there: []u8 = p
+  p = s[1..]
+  return p.len + there.len
+}
+func maybe(comptime n: u32, s: []u8) -> u32 {
+  assert s.len >= 4
+  let p = s[n..]
+  let q = (&s[n], [p, none])
+  p = none
+  if let r = q.1[0] { return r.len }
+  return if q.0 == none { 100 } else { 200 }
+}
+func at(comptime n: u32, r: *[8]u8, i: u32#4) -> ?*u8 {
+  let p = &r[i + n]
+  if p == none { return none }
+  return p
+}
+test "one that is proven, and one that is not" {
+  let s: []u8 = &[1, 2, 3, 4]
+  assert rest(2, s) == 5
+  assert maybe(5, s) == 100 && maybe(5, &[1, 2, 3, 4, 5, 6]) == 1
+  assert at(5, &[0; 8], 3) == none && at(5, &[0; 8], 2) != none
+}
+```
+
+```ents
+func rest(comptime n: u32, s: []u8) -> u32 {
+  assert s.len >= 4
+  let p = s[n..]
+  let there: []u8 = p
+  p = s[1..]
+  return p.len + there.len
+}
+func maybe(comptime n: u32, s: []u8) -> u32 {
+  assert s.len >= 4
+  let p = s[n..]
+  p = none
+  return 1
+}
+func f(s: []u8) -> u32 => rest(5, s) + maybe(2, s)
+```
+
+```errors
+cannot assign ?[]u8 to []u8: it may be none — resolve it with 'if let' or '??' first, in rest(n = 5)
+cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first, in rest(n = 5)
+cannot assign none to []u8: only an optional (?*T, ?[]T) has a none, in maybe(n = 2). 'p' is a []u8, the type of what its let gives it, which is always there: for one that may be none, write let p: ?[]u8 = ...
+```
+
+```ents
+func id(comptime T: type, x: T) -> T => x
+func f(comptime n: u32, s: []u8) {
+  assert s.len >= 4
+  let p = id(&s[n])
+  p = none
+  let q = [&s[n], &s[0]]
+  q[0] = none
+  let wrong: u32 = p
+}
+```
+
+```errors
+cannot assign *u8 to u32
+```
+
+What is known of a value, of a length and of a variable is known in an instance as in the function by hand, and the declaration refuses nothing that some number proves.
+
+```ents
+func length(comptime n: u32, s: []u8) -> u8 {
+  return 0 when s.len + n < 4
+  return s[3]
+}
+func from_end(comptime n: u32, s: []u8) -> u8 {
+  return 0 when s.len < 3
+  return s[s.len - n]
+}
+func at_start(comptime n: u32, p: *[4]u8, x: u32) -> u8 {
+  if x + n < 4 {
+    func g() -> u8 => p[x]
+    return g()
+  }
+  return 0
+}
+func two(comptime n: u32, p: *[4]u8, x: u32, y: u32) -> u8 {
+  if x + y + n < 4 {
+    func g() -> u8 => p[x + y]
+    return g()
+  }
+  return 0
+}
+func picked(comptime n: u32#2, p: *[4]u8, x: u32) -> u8 {
+  let v: [2]u32 = [x & 3, x & 3]
+  v[n] = x
+  return p[v[1]]
+}
+func back(comptime n: u32, p: *[20]u8, x: u32) -> u8 {
+  let i = x - n
+  if i + n < 20 { return p[i] }
+  return 0
+}
+func cut(comptime n: u32#5, s: []u8, x: u32, y: u32#100) -> u8 {
+  return 0 when s.len < 200
+  let w = s[..y + n + 1]
+  return 0 when x > y
+  return w[x]
+}
+func Link(comptime n: u32) -> type => (v: u32, next: ?*Link(n % 8))
+func linked(comptime n: u32, p: *Link(n)) -> u32 => p.v
+
+export func main(s: []u8, p: *[4]u8, q: *[20]u8, r: *Link(9), x: u32, y: u32#100) -> u32 {
+  let t = length(0, s) + from_end(1, s) + at_start(0, p, x) + two(0, p, x, y)
+  return t + picked(0, p, x) + back(0, q, x) + cut(3, s, x, y) + linked(9, r)
+}
+```
+
+```ents
+func length(comptime n: u32, s: []u8) -> u8 {
+  return 0 when s.len + n < 4
+  return s[3]
+}
+func from_end(comptime n: u32, s: []u8) -> u8 {
+  return 0 when s.len < 3
+  return s[s.len - n]
+}
+func back(comptime n: u32, p: *[20]u8, x: u32) -> u8 {
+  let i = x - n
+  if i + n < 20 { return p[i] }
+  return 0
+}
+export func main(s: []u8, q: *[20]u8, x: u32) -> u32 => length(1, s) + from_end(4, s) + back(1, q, x)
+```
+
+```errors
+index 3 on []u8 requires 'if let' or '??': a slice's length is only known at run time (as in xs[i] ?? v, or if let x = xs[i] { ... }), in length(n = 1)
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }), in from_end(n = 4)
+runtime index on *[20]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }), in back(n = 1)
 ```
 
 ## Imported generics

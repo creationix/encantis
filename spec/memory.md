@@ -11465,6 +11465,59 @@ func g(c: bool) -> f64 { let v = [if c { P(1.0, 2.0) } else { (3.0, 4.0) }, P(5.
 test "the last" { assert f(true).x == 5.0 && f(false).y == 6.0 && g(true) == 5.0 }
 ```
 
+Where such a string is beside other literals, and where branches are, the data lie in the order in which each meets its type.
+
+```ents
+func rows(c: bool) -> *[1]*[]u8 => &[[&"f", if c { if c { [&"a", &[7, 3, 2]][1] } else { &[1] } } else { &"bffe" }][0]]
+test "the f of what a branch lays out before it" {
+  let one = rows(true)[0].*
+  let before = (one.ptr as u32 - 1) as [*]u8
+  assert one.len == 1 && before[0] == 'b' && before[3] == 'e'
+}
+
+func two() -> [2]*[]u8 => [&"xy", &"zw"]
+test "the cell of the first before the bytes of the second" {
+  let both = two()
+  assert (both[0] as u32) < (both[1].*.ptr as u32) && both[1].len == 2
+}
+```
+
+```ents
+func part() -> *[]u8 => (1, &"cd").1
+func element() -> *[]u8 => [&"ab", &"cde"][1]
+func deep() -> *[]u8 => ((1, &"cd").1, 2).0
+func among() -> *[]u8 => [&"ab", (&"cde", 1).0][1]
+func sliced() -> []u8 => (1, "cd").1
+func numbers() -> *[2]i8 => ((1, "ef").1, 2).0
+func beside(c: bool) -> [2]*[]u8 => [if c { (&"ab", 1).0 } else { &"cde" }, (&"fg", 1).0]
+test "through a part" {
+  assert (part().*[1] ?? 0) == 'd' && element().*.len == 3
+  assert deep().*.len == 2 && among().*.len == 3 && sliced().len == 2 && numbers()[1] == 102
+  assert beside(true)[0].*.len == 2 && beside(false)[0].*.len == 3 && (beside(true)[1].*[1] ?? 0) == 'g'
+}
+```
+
+A part that is not taken is a literal all the same, and has its type by default.
+
+```ents
+export func first(c: i16) -> *[1]*[1]i16 => [&[(&[c], 1).0], &[&[1]]][1]
+export func second(c: i16) -> *[1]*[1]i16 => [&[(&[c], [1, 2]).0], &[&[1]]][1]
+export func third(c: i16) -> *[1]*[1]i16 => [&[(&[c], "ab").0], &[&[1]]][1]
+export func fourth(c: i16) -> *[1]i16 => [((&[c], 1.5).0, 5).0, &[1]][1]
+test "the one that is taken" { assert first(9).*[0].*[0] == 1 && fourth(9).*[0] == 1 }
+```
+
+The rows of a repeat in an array are spread as the rows beside them are.
+
+```ents
+func rows() -> *[2][2][2]u8 => &[["ab"; 2], [[4, 1], [2, 3]]]
+func g(p: [][2][2]u8) -> u32 => p.len
+test "rows" {
+  let r = rows()
+  assert r[0][1][1] == 'b' && r[1][0][1] == 1 && (&[["ab"; 2], [[4, 1], [2, 3]]]).g() == 2
+}
+```
+
 ## The numbers of a set inside a set
 
 The members of a set may be sets themselves, and a number in one of those keeps every value it may be until the whole has its type, though the set that it is in has agreed (reference 3.3: an addressed literal "that has agreed with the others of its set can still meet, with them, the type the whole set does"). So `300` is no `u8` in these, whose rows agree on `u32`.
@@ -11491,6 +11544,42 @@ func f(c: bool, d: bool, u: u8, n: u32) -> u32 {
   return if d { v[0][0] } else { v[1][0] }
 }
 test "in branches" { assert f(true, true, 5, 70000) == 300 && f(true, false, 5, 70000) == 5 && f(false, true, 5, 70000) == 70000 }
+```
+
+So where an address is no member of a set in its place, beside a row that is there, in a comparison, and in what a generic is given:
+
+```ents known-bug=#980
+func f() -> i64 {
+  let v = [[&300, &(7:i8)], [&1, &(9:i64)]]
+  return v[0][0].* + v[0][1].* * 1000 + v[1][1].* * 1000000
+}
+test "a number by itself" { assert f() == 9007300 }
+```
+
+```ents known-bug=#980
+func f(q: *[2]*i64) -> i64 {
+  let v = [&[&5000000000, &(7:i8)], q]
+  return v[0][0].* + v[0][1].* + v[1][1].*
+}
+data t: *[2]*i64 = [&1, &20]
+test "beside one that is there" { assert f(t) == 5000000027 }
+```
+
+```ents known-bug=#980
+func f(q: *[2]*i64) -> bool => q == &[&5000000000, &(7:i8)]
+data t: *[2]*i64 = [&1, &20]
+test "compared" { assert !f(t) }
+```
+
+```ents known-bug=#980
+func sum(comptime T: int, p: *[2]*T, x: T) -> T => p[0].* + p[1].* + x
+func f(x: i64) -> i64 => sum(&[&5000000000, &(7:i8)], x)
+test "given to a generic" { assert f(1) == 5000000008 }
+```
+
+```ents known-bug=#980
+func f() -> i64 => (&[[&5000000000, &(7:i8)], [&1, &(9:i64)]])[0][0].*
+test "one that is taken" { assert f() == 5000000000 }
 ```
 
 As tuples, and where a type is written, no such number was held to its row:
@@ -12952,6 +13041,22 @@ a literal is constant, and a []mut u8 is writable
 a literal is constant, and a []mut u8 is writable
 cannot assign *[2]u8 to *[]u8
 cannot assign a string of 3 bytes to *[2]u8
+```
+
+A string that has its type written on it is of that type: no place makes other elements of its bytes.
+
+```ents
+export func first() -> *[2]i8 => (&"ab"):*[2]u8
+export func second() -> []i8 => "ab":*[2]u8
+export func third(c: bool) -> *[2]i8 => if c { (&"ab"):*[2]u8 } else { &"cd" }
+export func fourth() -> *[2]i8 => (if true { &"ab" } else { &"cd" }):*[2]u8
+```
+
+```errors
+cannot assign *[2]u8 to *[2]i8
+cannot assign *[2]u8 to []i8
+cannot assign *[2]u8 to *[2]i8
+cannot assign *[2]u8 to *[2]i8
 ```
 
 ## A number wanted where parentheses stand

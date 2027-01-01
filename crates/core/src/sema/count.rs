@@ -176,7 +176,7 @@ impl Count {
             (a, b) => match Amount::computed(step, [Side::from(a), Side::from(&b)]) {
                 Side::Known(n) => n.to_u128().unwrap_or(0).into(),
                 Side::Open(amount) => Count::Open(amount),
-                Side::None => unreachable!("a step gives a number"),
+                Side::Real(..) | Side::None => unreachable!("a step gives a whole number"),
             },
         }
     }

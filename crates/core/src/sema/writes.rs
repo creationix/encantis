@@ -1209,16 +1209,6 @@ impl<'a> Checker<'a> {
         Some(Start { locals: self.locals.len() as u32, held, renewed, memory: written.memory })
     }
 
-    /// Code that runs again has run here, or has not, as each instance has it.
-    pub(super) fn may_have_run(&mut self, start: &Option<Start>) {
-        let Some(start) = start else { return };
-        for (&local, parts) in &start.renewed.0 {
-            for part in parts {
-                self.holds_either(local, part.first, part.count);
-            }
-        }
-    }
-
     /// Control goes back from here to where code that runs again starts:
     /// what is there was assumed to be what was there at first.
     pub(super) fn confirms_start(&mut self, start: &Option<Start>) {
@@ -1386,7 +1376,7 @@ impl<'a> Checker<'a> {
             | ExprKind::Bool(_)
             | ExprKind::None
             | ExprKind::Unit => true,
-            ExprKind::Ident(name) => self.scoped(&name.text).is_none() && self.given_number(&name.text).is_some(),
+            ExprKind::Ident(name) => self.names_number(&name.text),
             ExprKind::Annotation { expr, .. } => self.written_out(*expr, depth),
             ExprKind::Unary { op: UnOp::Neg, operand } => self.written_out(*operand, depth),
             ExprKind::Tuple(args) => args.iter().all(|arg| arg.value.is_some_and(|value| self.written_out(value, depth))),
@@ -1420,7 +1410,7 @@ impl<'a> Checker<'a> {
         for index in 0..count {
             let Some(register) = outer.registers.of(theirs, index) else { continue };
             let held = state.facts.value(register);
-            let (sum, open) = (outer.sums.sum_of(held), outer.sums.open(&Sum::value(held)));
+            let (sum, open) = (outer.sums.sum_of(held), outer.sums.open_value(held));
             match (own.says(name, index, 1), later.touches(name, index)) {
                 (Answer::Yes, _) | (_, Answer::Yes) => {}
                 (Answer::No, Answer::No) => {

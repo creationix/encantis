@@ -199,6 +199,8 @@ impl<'a> Checker<'a> {
             match import.what {
                 What::Func(id, sig) => {
                     self.param_names(sig, |_, _| {});
+                    let own = self.symbols.iter().find(|(_, symbol, _)| matches!(symbol, Symbol::Func(own) if *own == id));
+                    self.signing = own.map_or(0, |&(.., at)| at);
                     let (params, result) = self.signature_types(sig);
                     self.declared_as_func(id, sig, params, result);
                 }

@@ -124,7 +124,7 @@ impl<'a> Checker<'a> {
     pub(super) fn type_view(&mut self, of: ExprId, name: &ast::Name, span: Span) -> Expr {
         let value = self.infer(of);
         if value.is_error() {
-            return Expr::error(span);
+            return Expr::unknown(&[value], span);
         }
         let Some(to) = Types::primitive(&name.text) else {
             self.unsupported(span, &format!("the type {}", name.text));
@@ -211,7 +211,7 @@ impl<'a> Checker<'a> {
         };
         let value = self.infer(of);
         if to.is_error() || value.is_error() {
-            return Expr::error(span);
+            return Expr::unknown(&[value], span);
         }
         let value = self.in_place(value);
         let seen = self.show(to);

@@ -27,7 +27,6 @@ use super::expr::{ungrouped, Taken};
 use super::flow::{Flow, Value};
 use super::hir::{Expr, ExprKind, GlobalId, LocalId, Place, Target, Ty};
 use super::nested::FuncCx;
-use super::sums::Sum;
 use super::types::{TyId, TyKind};
 use super::writes::Capturing;
 use crate::span::Span;
@@ -176,7 +175,7 @@ impl<'a> Checker<'a> {
         if want == TyId::NONE {
             return self.none_alone(at, span);
         }
-        if self.types().present(want).is_some() {
+        if self.types().has_none(want) {
             return Expr { kind: ExprKind::None, ty: Ty::Is(want), span };
         }
         // (a place of a refused type has said what is wrong with it)
@@ -197,7 +196,7 @@ impl<'a> Checker<'a> {
         let ExprKind::If { branches, otherwise, .. } = &mut value.kind else {
             return self.none_to(ungrouped(self.source, span), span, want, prefix);
         };
-        if self.program.types.present(want).is_none() {
+        if !self.program.types.has_none(want) {
             return self.nones_alone(&value);
         }
         for block in branches.iter_mut().map(|(_, block)| block).chain(otherwise.iter_mut()) {
@@ -294,7 +293,7 @@ impl<'a> Checker<'a> {
         let other = self.infer(if left.is_some() { rhs } else { lhs });
         let other = self.no_none(other);
         if other.is_error() {
-            return refused;
+            return self.typed_unknown(&[other], TyId::BOOL, span);
         }
         if !matches!(other.ty, Ty::Is(ty) if self.types().takes_pointer(ty)) {
             let shown = self.show_ty(&other.ty);
@@ -372,7 +371,7 @@ impl<'a> Checker<'a> {
         let Some(register) = self.registers.of(local, index) else { return false };
         self.sums.present.known(value, self.state.as_ref())
             || (self.look
-                && self.sums.present.may_be_known(value, self.state.as_ref(), |value| self.sums.open(&Sum::value(value))))
+                && self.sums.present.may_be_known(value, self.state.as_ref(), |value| self.sums.open_value(value)))
             // (it holds what it did where the function started)
             || (value == register && self.there_at_start(self.outer.len(), self.capturing.as_ref(), &self.cx, (local, index)))
     }

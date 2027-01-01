@@ -217,7 +217,7 @@ impl<'a> Checker<'a> {
             }
             // (a float that an f32 rounds to zero is a zero for some T)
             let narrowest = if class == Some(Class::Float) { TyId::F32 } else { ty };
-            if on_left && matches!(op, BinOp::Div | BinOp::Rem) && self.zero_divisor(text, other, Some(narrowest)) {
+            if on_left && matches!(op, BinOp::Div | BinOp::Rem) && self.zero_divisor(text, None, other, Some(narrowest)) {
                 return refused;
             }
             let (mut a, mut b) = (a, b);
@@ -250,7 +250,7 @@ impl<'a> Checker<'a> {
         let Some((name, class)) = self.param_of(&b.ty) else { return Expr::error(span) };
         let a = self.defaulted(a, Taken::Any);
         if a.is_error() {
-            return Expr::error(span);
+            return Expr::unknown(&[a], span);
         }
         let needed = Needs::Class(Class::Int);
         if !needed.met(class) {
@@ -312,7 +312,7 @@ impl<'a> Checker<'a> {
         }
         let value = self.infer(value);
         if value.is_error() {
-            return Expr::error(span);
+            return Expr::unknown(&[value], span);
         }
         if is_shift(op) {
             let count = match &value.ty {
@@ -327,14 +327,17 @@ impl<'a> Checker<'a> {
                 );
                 return Expr::error(span);
             }
-            let refused = self.param_count_problem(&value, &name, value.span.start, span.start);
-            return if refused { Expr::error(span) } else { self.param_computed(op, target, value, is(ty), span) };
+            if self.param_count_problem(&value, &name, value.span.start, span.start) {
+                return Expr::error(span);
+            }
+            let value = self.defaulted(value, Taken::Nothing);
+            return self.param_computed(op, target, value, is(ty), span);
         }
         let written = value.clone();
         let value = self.coerce(value, ty, "");
         let narrowest = if class == Some(Class::Float) { TyId::F32 } else { ty };
         let divides = matches!(op, BinOp::Div | BinOp::Rem);
-        if value.is_error() || (divides && self.zero_divisor(op.text(), &written, Some(narrowest))) {
+        if value.is_error() || (divides && self.zero_divisor(op.text(), None, &written, Some(narrowest))) {
             return Expr::error(span);
         }
         self.param_computed(op, target, value, is(ty), span)
@@ -401,7 +404,7 @@ impl<'a> Checker<'a> {
         for value in values {
             let value = self.coerce(value, common, &prefix);
             if value.is_error() {
-                return Expr::error(span);
+                return Expr::unknown(&[value], span);
             }
             operands.push(value);
         }
@@ -477,9 +480,9 @@ impl<'a> Checker<'a> {
             return Expr::error(span);
         }
         // A number is known where it is the same for every type it is cast
-        // from and to. Else an integer is another in each instance
+        // from and to. Else it is another in each instance
         let known = self.constant_value(&value).filter(|number| !matches!(number, Const::Bool(_)));
-        let whole = self.types().in_class(to, Class::Int).then(|| known.clone()).flatten();
+        let other = known.clone().filter(|_| self.types().in_class(to, Class::Int) || self.types().in_class(to, Class::Float));
         let each = |ty: TyId, numbers: Option<Option<&'static [TyId]>>| numbers.flatten().map_or(vec![ty], <[TyId]>::to_vec);
         let number = known.and_then(|number| {
             let pairs = each(from, of_from).into_iter().flat_map(|a| each(to, of_to).into_iter().map(move |b| (a, b)));
@@ -490,9 +493,15 @@ impl<'a> Checker<'a> {
             let first = all.next()??;
             all.all(|other| other.as_ref() == Some(&first)).then_some(first)
         });
-        let number = number.or_else(|| Some(Const::stepped(Step::Cast(Conversion::Convert, to), &whole?, None)));
+        let number = number.or_else(|| {
+            let step = Step::Cast(Conversion::Convert, self.types().plain(to));
+            match other? {
+                number @ Const::Open(_) => Some(Const::stepped(step, &number, None)),
+                number => self.in_param(step, &number),
+            }
+        });
         match number {
-            Some(number @ (Const::Int(_) | Const::Open(_))) => Expr { kind: ExprKind::Const(number), ty: is(to), span },
+            Some(number) => Expr { kind: ExprKind::Const(number), ty: is(to), span },
             _ => Expr { kind: ExprKind::Convert(Conversion::Convert, Box::new(value)), ty: is(to), span },
         }
     }

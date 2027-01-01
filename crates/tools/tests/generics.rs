@@ -44,6 +44,24 @@ fn a_type_for_a_length_is_named_as_it_is_written() {
     assert_eq!(said(source), ["'T' is a type; a type can only be passed for a comptime parameter, in Rows(u32)"]);
 }
 
+/// The type of a parameter may ask for the type that is given it, by itself
+/// or through another, and no number is there to find it with. The TypeScript
+/// compiler runs out of stack.
+#[test]
+fn a_parameter_whose_type_applies_its_own_generic_type_is_one_error() {
+    let itself = |name: &str, own: &str| format!("generic type '{name}' contains itself: the type of its parameter '{own}' applies it");
+    let source = "func Box(comptime n: u32#(sizeof(Box(1)))) -> type => (value: u32)\nfunc f(p: *Box(1)) -> u32 => p.value\n";
+    assert_eq!(said(source), [itself("Box", "n")]);
+    let source = "func Box(comptime n: u32#(sizeof(Jar(1)))) -> type => (value: u32)\n\
+        func Jar(comptime m: u32) -> type => (value: u32#(sizeof(Box(1))))\n\
+        func f(p: *Jar(1)) -> u32 => p.value\n";
+    assert_eq!(said(source).len(), 1, "{:?}", said(source));
+    let source = "func given(x: *u8) -> u32 => 1\n\
+        func Box(comptime n: u32, comptime h: (*Box(1, given)) -> u32) -> type => (value: u32)\n\
+        func f(p: *Box(1, given)) -> u32 => p.value\n";
+    assert_eq!(said(source), [itself("Box", "h")]);
+}
+
 /// Types whose lengths ask for each other's sizes in a ring are one error,
 /// in the first that is written.
 #[test]
@@ -64,6 +82,23 @@ fn a_number_that_is_known_is_shown_as_it_is() {
     let source = "func f(comptime n: u32, p: *[4]u8, i: u32#4, j: u32#9) -> u8 => p[[i, j][n]]";
     let error = "index type u32#9 may exceed *[4]u8 bounds (max index 8 >= 4) \u{2014} narrow the index range to fit, or use '??'";
     assert_eq!(said(source), [error]);
+}
+
+/// A length, a bound and the number of a generic type are constants, and
+/// each says of a global or a function named there that it is none. The
+/// TypeScript compiler says that a global is unknown, wherever it is
+/// declared, and of a function another thing for the number of a type.
+#[test]
+fn a_number_of_a_type_is_no_global_and_no_function() {
+    let no_number = "argument 1 of 'Ring' must be a compile-time constant: n is a comptime value parameter";
+    let (no_length, no_bound) = ("array length must be a compile-time constant", "range bound must be a compile-time constant");
+    for four in ["global four: u32 = 4", "func four() -> u32 => 4"] {
+        let source = format!(
+            "func Ring(comptime n: u32) -> type => (items: [n]u8)\n\
+             func f(r: *Ring(four), p: *[four]u8, i: u32#four) {{}}\n{four}\n"
+        );
+        assert_eq!(said(&source), [no_number, no_length, no_bound]);
+    }
 }
 
 /// A type of a function or of a type made a parameter of it changes nothing,
@@ -108,6 +143,53 @@ fn what_some_number_proves_is_left_to_the_instances() {
     let errors = said(&program(1, 2, 1, 2));
     let of = |error: &String| error.rsplit(", in ").next().unwrap_or_default().to_string();
     assert_eq!(errors.iter().map(of).collect::<Vec<_>>(), ["apart(n = 1)", "times(n = 2)", "picked(n = 1)", "rows(n = 2)"]);
+}
+
+/// A value written where a number says may be in the place that is read, so
+/// nothing is known there for some number, and what is computed from it may
+/// be right. The TypeScript compiler refuses this where it is declared.
+#[test]
+fn what_is_computed_from_a_place_that_may_be_written_may_be_right() {
+    let source = "func f(comptime n: u32, x: u32, y: u32, s: []u8) -> u8 {\n\
+        let v: [2]u32 = [x, y]\nif x >= s.len { return 0 }\nv[n] = 1000\nreturn s[v[0] * n]\n}\n\
+        func g(s: []u8) -> u8 => f(1, 2, 3, s)\n";
+    assert!(compile(source, Options::default()).module.is_some());
+}
+
+/// What is known of a value in the function written out is known where the
+/// function is given the number: what a nested function takes, a view of an
+/// element of no known size, and what is computed from a variable. The
+/// TypeScript compiler refuses the declaration of each.
+#[test]
+fn a_number_is_known_in_an_instance_as_written_out() {
+    let accepted = [
+        "func f(comptime n: u32, p: *[4]u8, x: u32) -> u8 {\nlet k = x * n\n\
+         func g() -> u8 { return 0 when x > k  return p[x] }\nreturn g()\n}\n\
+         func main(p: *[4]u8, x: u32) -> u8 => f(0, p, x)\n",
+        "func f(comptime T: int, s: []u8, x: u32) -> u8 {\nlet a = view(T, s)\nlet b = view(u8, s)\n\
+         return 0 when x >= a.len\nreturn b[x]\n}\n\
+         func main(s: []u8, x: u32) -> u8 => f(u8, s, x)\n",
+        "func f(comptime n: u32, p: *[4]u8) -> u8 {\nlet i: u32 = 1\nlet k = n + 4294967295\nreturn p[i + k]\n}\n\
+         func main(p: *[4]u8) -> u8 => f(0, p)\n",
+        "func f(comptime n: i32, p: *[4]u8) -> u8 {\nlet a = n\nlet k = a * 2\nreturn p[k to i8]\n}\n\
+         func main(p: *[4]u8) -> u8 => f(1, p)\n",
+        "func f(comptime n: u32, p: *[4]u8, x: u32, y: u32) -> u8 {\nlet k = x * n\nif y < k { return p[y] }\nreturn 0\n}\n\
+         func main(p: *[4]u8, x: u32, y: u32) -> u8 => f(0, p, x, y)\n",
+        "func f(comptime m: u32, q: *mut [m]u8, e: u8) {\nlet k = e as u32\nreturn when k > m\nq[k] = 1\n}\n\
+         func main(q: *mut [300]u8, e: u8) { f(300, q, e) }\n",
+    ];
+    for source in accepted {
+        let compiled = compile(source, Options::default());
+        assert!(compiled.module.is_some(), "{source}{:?}", compiled.diagnostics);
+    }
+}
+
+/// A bound that is one of the numbers it is computed from, whatever they
+/// are, is shown as that one. The TypeScript compiler shows `u32#(...)`.
+#[test]
+fn a_bound_that_is_one_of_two_is_shown_as_that_one() {
+    let source = "func f(comptime n: u32, v: u32#(n + 1)) { let x: u32#(min(n, n + 1)) = v }\n";
+    assert_eq!(said(source), ["cannot assign u32#(n + 1) to u32#n"]);
 }
 
 /// A function that is given numbers is refused where it is declared only

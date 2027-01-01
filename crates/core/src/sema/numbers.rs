@@ -17,6 +17,7 @@ use super::types::TyId;
 use crate::diag::Severity;
 use crate::span::Span;
 use crate::syntax::ast::{self, BinOp, ExprId, ParamKind, TypeKind};
+use std::rc::Rc;
 
 /// An argument for a number parameter, for what is said of it.
 pub(super) struct ForNumber<'n> {
@@ -27,6 +28,19 @@ pub(super) struct ForNumber<'n> {
     pub place: &'n str,
     /// What stands before what is said of any argument: `argument 1: `
     pub prefix: &'n str,
+    /// Whether the generic is a type
+    pub of_type: bool,
+}
+
+/// A number that is being read, which has to be a constant.
+#[derive(Clone)]
+pub struct NumberAt {
+    /// Where it is written: what is wrong with all of it is said there
+    pub at: u32,
+    /// What it is: `array length`
+    pub what: Rc<str>,
+    /// Whether it is a number of a type
+    pub of_type: bool,
 }
 
 /// The name of a parameter.
@@ -98,7 +112,7 @@ impl<'a> Checker<'a> {
             uses.extend(self.asked_for(self.instance_checked()));
             for diagnostic in &mut self.diagnostics[said..] {
                 if diagnostic.severity == Severity::Error && !diagnostic.whole {
-                    diagnostic.message.push_str(&format!(", in {callee}({})", shown.join(", ")));
+                    diagnostic.of(&format!("{callee}({})", shown.join(", ")));
                     diagnostic.required_from.clone_from(&uses);
                     diagnostic.whole = true;
                 }
@@ -128,12 +142,36 @@ impl<'a> Checker<'a> {
             ast::ExprKind::TypeName(name) | ast::ExprKind::Ident(name) => self.names_nothing(&name.text),
             _ => false,
         };
-        let value = if self.reads_as_type(written) && !unknown { None } else { Some(self.infer(written)) };
+        let value = (!self.reads_as_type(written) || unknown).then(|| {
+            let what = format!("{} of '{}'", of.place, of.callee);
+            if of.of_type {
+                return self.number_of_type(span.start, &what, |checker| checker.infer(written));
+            }
+            let around = self.number_at.replace(NumberAt { at: span.start, what: what.into(), of_type: false });
+            let value = self.infer(written);
+            self.number_at = around;
+            value
+        });
         let not_known = std::mem::take(&mut self.unsaid);
         if value.as_ref().is_some_and(Expr::is_error) && !not_known || self.errors_since(said) {
             return None;
         }
-        let value = value.filter(|value| !value.is_error());
+        self.number_read(of, value.filter(|value| !value.is_error()), span, declared)
+    }
+
+    /// `number_written`, of an argument that has been read: none where it is
+    /// no value.
+    pub(super) fn number_read(
+        &mut self,
+        of: ForNumber,
+        value: Option<Expr>,
+        span: Span,
+        declared: impl FnOnce(&mut Self) -> TyId,
+    ) -> Option<Given> {
+        if let Some(none) = value.as_ref().filter(|value| value.ty == Ty::Is(TyId::NONE)) {
+            self.nones_alone(none);
+            return None;
+        }
         let ForNumber { callee, param, place, .. } = of;
         let (what, constant) =
             (format!("{place} of '{callee}'"), format!("a compile-time constant: {param} is a comptime value parameter"));
@@ -224,6 +262,12 @@ impl<'a> Checker<'a> {
             Given::Number(number, _) => Some(number.clone().into()),
             _ => None,
         }
+    }
+
+    /// Whether an expression's name is that of a number parameter: a literal
+    /// of its type, wherever a literal is asked for.
+    pub(super) fn names_number(&self, name: &str) -> bool {
+        self.scoped(name).is_none() && self.given_number(name).is_some()
     }
 
     /// The value that the name of a number parameter is: its number, as a

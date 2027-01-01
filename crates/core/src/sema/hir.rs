@@ -56,7 +56,8 @@ impl Program {
             global.ty.is_error() || global.value.len() as u64 != values
         };
         let globals = self.globals.iter().find(global).map(|global| global.at);
-        globals.or_else(|| self.funcs.iter().find_map(|func| func.refused())).or_else(|| self.unlaid())
+        let func = |func: &Func| func.refused().or_else(|| func.open(&self.types));
+        globals.or_else(|| self.funcs.iter().find_map(func)).or_else(|| self.unlaid())
     }
 
     /// Where the first literal is written that the program reaches and that
@@ -101,12 +102,22 @@ impl Func {
         at
     }
 
-    /// Whether the numbers of a generic decide the type of something in it:
-    /// that is no mistake, and what is computed from it is not known either.
-    pub fn unsure(&self) -> bool {
-        let mut unsure = self.result == TyId::UNSURE || self.locals.iter().any(|local| local.ty == TyId::UNSURE);
-        each_expr(&self.body, &mut |e| unsure |= e.unsure());
-        unsure
+    /// Where the first literal in it is that has met no type and taken none
+    /// by default: also one that is dropped, which has no register to be
+    /// dropped from. (`None` in every program: each literal is given its
+    /// type where the value that it is in arrives.)
+    pub fn open(&self, types: &Types) -> Option<u32> {
+        let open = |ty: &Ty| match ty {
+            Ty::Lit(_) => true,
+            Ty::Is(ty) => types.literal(*ty),
+        };
+        let mut at = None;
+        each_expr(&self.body, &mut |e| {
+            if at.is_none() && open(&e.ty) {
+                at = Some(e.span.start);
+            }
+        });
+        at
     }
 }
 
@@ -573,10 +584,17 @@ impl Expr {
         Expr { kind: ExprKind::Error, ty: Ty::Is(TyId::ERROR), span }
     }
 
-    /// A literal with a part of which nothing is known, or what is made of
-    /// such a value.
+    /// What is made of values one of which is refused, or is one of which
+    /// nothing is known, as the numbers of a generic decide what it is: then
+    /// nothing is known of this either. (`error` is for what is wrong here,
+    /// and never for what is made of something that is.)
     pub fn unknown(parts: &[Expr], span: Span) -> Expr {
-        let ty = if parts.iter().any(Expr::unsure) { TyId::UNSURE } else { TyId::ERROR };
+        Expr::unknown_if(parts.iter().any(Expr::unsure), span)
+    }
+
+    /// `unknown`, where the parts are no more: whether one was unsure.
+    pub fn unknown_if(unsure: bool, span: Span) -> Expr {
+        let ty = if unsure { TyId::UNSURE } else { TyId::ERROR };
         Expr { kind: ExprKind::Error, ty: Ty::Is(ty), span }
     }
 
