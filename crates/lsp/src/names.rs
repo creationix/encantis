@@ -312,9 +312,11 @@ fn means_the_same(before: &Document, after: &Document, edits: &[(Span, String)],
         let all = &document.compiled().diagnostics;
         all.iter().filter(|said| said.severity != Severity::Warning).cloned().collect()
     };
-    // (the same may be said of it by its old name and by its new one)
+    // (the same may be said of it by its old name and by its new one, and a
+    // place that it tells, `the let at 2:14`, may have moved along its line)
     let without = |said: &str| -> Vec<String> {
-        let words = said.split(|c: char| !(c.is_ascii() && is_ident_char(c as u8)));
+        let words = said.split(|c: char| c != ':' && !(c.is_ascii() && is_ident_char(c as u8)));
+        let words = words.filter_map(|word| word.split(':').next());
         words.filter(|word| ![name, new].contains(word)).map(String::from).collect()
     };
     let known: Vec<(i64, Vec<String>)> = refused(before).iter().map(|said| (moved(said.span.start), without(&said.message))).collect();

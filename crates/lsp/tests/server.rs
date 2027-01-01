@@ -628,6 +628,8 @@ fn a_rename_leaves_the_program_as_it_was() {
     let text = "func $f(x: u32) -> u32 => x\ndata x = mut f(1)\n";
     assert_eq!(why(text, "x"), "renamed to 'x', the program would not check: 'x' is already declared");
     assert!(renamed("func f($a: Nope) -> u32 => a + b\n", "k").is_ok());
+    // (and one that tells a place is the same where the name moves that)
+    assert!(renamed("func f($c: bool) -> u32 {\n  if c { let a = 1 }\n  return a\n}\n", "chosen").is_ok());
     // The host knows a global of several values by the names of its fields
     for global in ["export global size: Size = (1, 2)", "import \"env\" \"size\" global size: Size"] {
         let text = format!("type Size = ($w: u32, h: u32)\n{global}\nfunc f() -> u32 => size.w\n");
