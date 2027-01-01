@@ -5,6 +5,7 @@
 //! programs of its own (`fuzz`).
 
 pub mod ask_diff;
+pub mod comments;
 pub mod diff;
 pub mod disturb;
 pub mod execute;

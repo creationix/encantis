@@ -107,8 +107,14 @@ pub(crate) struct Opened {
 
 impl Opened {
     pub(crate) fn new(uri: &str, text: &Value) -> Opened {
+        Opened::speaking("utf-16", uri, text)
+    }
+
+    /// The places in a line counted as a client asks for.
+    pub(crate) fn speaking(encoding: &str, uri: &str, text: &Value) -> Opened {
         let mut server = Server::new();
-        server.handle(json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "capabilities": {} } }));
+        let capabilities = json!({ "general": { "positionEncodings": [encoding] } });
+        server.handle(json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "capabilities": capabilities } }));
         let document = json!({ "uri": uri, "languageId": "encantis", "version": 0, "text": text });
         server.handle(json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument": document } }));
         Opened { server, uri: uri.to_string() }
