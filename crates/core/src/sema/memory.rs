@@ -389,9 +389,13 @@ impl<'a> Checker<'a> {
             }
         }
         // (a string that is refused among the elements is said already)
-        let refused = matches!(&value.kind, ExprKind::Tuple { parts, .. } if parts.iter().any(Expr::is_error))
-            || matches!(&value.kind, ExprKind::Repeat(element, ..) if element.is_error());
-        let counted = !refused || !matches!(self.types().kind(to), &TyKind::Array { elem, .. } if self.types().int(elem).is_some());
+        let parts = match &value.kind {
+            ExprKind::Tuple { parts, .. } => &parts[..],
+            ExprKind::Repeat(element, ..) => std::slice::from_ref(&**element),
+            _ => &[],
+        };
+        let refused = parts.iter().any(Expr::is_error).then(|| Expr::unknown(parts, value.span));
+        let counted = refused.is_none() || !matches!(self.types().kind(to), &TyKind::Array { elem, .. } if self.types().int(elem).is_some());
         let types = self.types();
         if let (TyKind::Array { len, .. }, &TyKind::Array { len: ref asked, elem }) = (types.kind(from), types.kind(to)) {
             if len.is(asked).no() && counted && matches!(value.kind, ExprKind::Tuple { literal: Some(_), .. } | ExprKind::Repeat(..)) {
@@ -405,8 +409,8 @@ impl<'a> Checker<'a> {
                 return Expr::error(value.span);
             }
         }
-        if refused {
-            return Expr::error(value.span);
+        if let Some(refused) = refused {
+            return refused;
         }
         // (an array has its turn before what its elements hold the address
         // of: that is laid out with it, in the order written. And an element
@@ -527,7 +531,7 @@ impl<'a> Checker<'a> {
             if typed {
                 self.error(span.start, "& requires a literal, a value in memory, or an element of an array, slice or many-pointer");
             }
-            return Expr::error(span);
+            return Expr::unknown(&[value], span);
         }
         // (a place on whose way an index was refused is somewhere, and its
         // address has its type)
@@ -558,7 +562,7 @@ impl<'a> Checker<'a> {
                 let span = super::expr::ungrouped_span(self.source, value.span);
                 let value = self.coerce(Expr { span, ..value }, want, prefix);
                 if value.is_error() {
-                    return Expr::error(span);
+                    return Expr::unknown(&[value], span);
                 }
                 value
             }
@@ -1092,7 +1096,7 @@ impl<'a> Checker<'a> {
                 let value = self.laid(*operand, to, to);
                 self.covering -= 1;
                 if value.is_error() {
-                    return Expr::error(span);
+                    return Expr::unknown(&[value], span);
                 }
                 let cell = self.inner_cell(value, true, span);
                 // (in an element of an array laid out it waits for the array)
@@ -1189,7 +1193,7 @@ impl<'a> Checker<'a> {
                 }
                 (self.noting_own, self.noted_other) = (around_noting.0, around_noting.1 || self.noted_other);
                 if !counted {
-                    return Expr::error(span);
+                    return Expr::unknown(&parts, span);
                 }
                 // (where the elements do not agree, their number is another
                 // mistake)
@@ -1198,7 +1202,7 @@ impl<'a> Checker<'a> {
                     return count(self, written as u64);
                 }
                 if !agreed || refused {
-                    return Expr::error(span);
+                    return Expr::unknown(&parts, span);
                 }
                 Expr {
                     kind: ExprKind::Tuple { literal: Some(vec![None; parts.len()]), parts, order: None, constants: false },
@@ -1233,7 +1237,7 @@ impl<'a> Checker<'a> {
                     return count(self, n_of.laid());
                 }
                 if refused {
-                    return Expr::error(span);
+                    return Expr::unknown(&one, span);
                 }
                 if each == 1 {
                     let element = one.pop().unwrap_or_else(|| Expr::error(span));
@@ -1585,7 +1589,7 @@ impl<'a> Checker<'a> {
         };
         self.covering -= covers as u32;
         if value.is_error() {
-            return Expr::error(span);
+            return Expr::unknown(&[value], span);
         }
         // A literal is constant unless `mut` says otherwise
         if writes && !cell && self.covering == 0 {
@@ -1968,7 +1972,7 @@ impl<'a> Checker<'a> {
         let ptr = self.coerce(ptr, many, &format!("{prefix}slice pointer: "));
         let len = self.coerce(len, TyId::U32, &format!("{prefix}slice length: "));
         if ptr.is_error() || len.is_error() {
-            return Ok(Expr::error(span));
+            return Ok(Expr::unknown(&[ptr, len], span));
         }
         // (the parts are computed in the order written)
         let (parts, order) = if swapped { (vec![len, ptr], Some(vec![1, 0])) } else { (vec![ptr, len], None) };
@@ -2235,15 +2239,15 @@ impl<'a> Checker<'a> {
         branch_values(&value, &mut members);
         self.set_waits(&members, want);
         let ExprKind::If { branches, otherwise, .. } = &mut value.kind else { return self.coerce(value, want, prefix) };
-        let mut refused = false;
+        let (mut refused, mut unsure) = (false, false);
         for value in branches.iter_mut().map(|(_, block)| block).chain(otherwise).filter_map(|block| block.value.as_deref_mut()) {
             let given = std::mem::replace(value, Expr::error(span));
             *value = self.coerce_inner(given, want, prefix);
-            refused |= value.is_error();
+            (refused, unsure) = (refused | value.is_error(), unsure | value.unsure());
         }
         value.ty = is(want);
         if refused {
-            Expr::error(span)
+            Expr::unknown_if(unsure, span)
         } else {
             value
         }
@@ -2338,7 +2342,7 @@ impl<'a> Checker<'a> {
         // (its own, and not that of a literal in it)
         self.laid_ranged = ranged;
         if laid.is_error() {
-            return Ok(Expr::error(span));
+            return Ok(Expr::unknown(&[laid], span));
         }
         let cell = self.cell(laid, false, span);
         if let ExprKind::Data(id) | ExprKind::Cell { data: id, .. } = &cell.kind {
@@ -2481,7 +2485,7 @@ impl<'a> Checker<'a> {
         let literal = self.strings_spread(value, to);
         let laid = self.laid_as_elements(literal, to, want, prefix);
         if laid.is_error() {
-            return Ok(Expr::error(span));
+            return Ok(Expr::unknown(&[laid], span));
         }
         let cell = self.inner_cell(laid, false, span);
         Ok(if cell.is_error() { cell } else { self.coerce(cell, want, prefix) })
@@ -2561,9 +2565,9 @@ impl<'a> Checker<'a> {
                     Some(parts) => {
                         let len = parts.len() as u32;
                         let row = self.program.types.array(len, elem);
-                        let refused = parts.iter().any(Expr::is_error);
+                        let refused = parts.iter().any(Expr::is_error).then(|| Expr::unknown(&parts, span));
                         let kind = ExprKind::Tuple { literal: Some(vec![None; parts.len()]), parts, order: None, constants: false };
-                        **repeated = if refused { Expr::error(span) } else { Expr { kind, ty: is(row), span } };
+                        **repeated = if let Some(refused) = refused { refused } else { Expr { kind, ty: is(row), span } };
                         literal.ty = is(self.program.types.array(n.times(len), elem));
                     }
                     None => {
@@ -4915,7 +4919,7 @@ impl<'a> Checker<'a> {
                 let here = self.state.clone();
                 self.join(before, here)
             };
-            return Expr::error(span);
+            return Expr::unknown(&[left], span);
         }
         // The fallback is given for the type without its ranges
         let elem = self.types().there(left.ty());
@@ -5160,7 +5164,7 @@ impl<'a> Checker<'a> {
         };
         let (a, b) = (self.decided(a), self.decided(b));
         if a.is_error() || b.is_error() {
-            return Ok(Expr::error(span));
+            return Ok(Expr::unknown(&[a, b], span));
         }
         Ok(self.pointer_arithmetic(op, a, b, span))
     }
@@ -5217,7 +5221,7 @@ impl<'a> Checker<'a> {
                 }
                 let value = self.laid_elements(*operand, of, want, prefix);
                 if value.is_error() || writes {
-                    return Some(Expr::error(span));
+                    return Some(Expr::unknown(&[value], span));
                 }
                 // (written with `&`, it may compute parts of its own, in a
                 // literal laid out as well)
@@ -5371,7 +5375,7 @@ impl<'a> Checker<'a> {
             if integer {
                 let b = self.defaulted(b, Taken::Nothing);
                 if b.is_error() {
-                    return Expr::error(span);
+                    return Expr::unknown(&[b], span);
                 }
                 let size = self.types().laid(to) as u32;
                 let mut moved = self.moved(a, b, size, Some(op == ast::BinOp::Sub), to, span);

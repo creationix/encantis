@@ -1138,12 +1138,6 @@ impl Types {
         self.alike(a, b) || (self.apart(a, b) && self.holds(Asked::Exact, a, b))
     }
 
-    /// Whether two types are one for some numbers and two for others.
-    pub fn may_differ(&self, a: TyId, b: TyId) -> bool {
-        let unsure = |ty: TyId| self.facts[ty.0 as usize].unsure;
-        !self.alike(a, b) && (unsure(a) || unsure(b)) && self.same(a, b)
-    }
-
     /// Whether two types may be one that are written apart: both name
     /// themselves, one is made with functions, or a number in one is not
     /// known.

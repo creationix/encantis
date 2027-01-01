@@ -645,6 +645,11 @@ pub(super) struct Checker<'a> {
     /// the `data` is declared that has it, or where it is in a generic, as
     /// that was checked where it is declared
     pub refused_apart: Option<u32>,
+    /// The numbers of the generic whose declaration is checked decide the
+    /// type of something in it (`TyId::UNSURE`): that is no mistake, and
+    /// what is made of it may be refused with nothing said, as each
+    /// instance says it
+    pub unsure: bool,
     /// Whether what is given a type is given it by a set
     pub noting_own: bool,
     /// Whether what is given a type is given it by no place: by a set
@@ -941,6 +946,7 @@ impl<'a> Checker<'a> {
             silent: Vec::new(),
             heard: (Span::new(0, 0), 0),
             refused_apart: None,
+            unsure: false,
             writing_part: false,
             sequence_checks: Some(Vec::new()),
             sized_checks: Vec::new(),
@@ -3349,7 +3355,7 @@ impl<'a> Checker<'a> {
                         let Some(value) = value else {
                             self.error(pattern.span.start, "a declaration without a value needs one variable name");
                             // (its names are variables all the same)
-                            self.refused_pattern(pattern);
+                            self.refused_pattern(pattern, false);
                             return;
                         };
                         let written = *value;
@@ -3365,7 +3371,7 @@ impl<'a> Checker<'a> {
                         // where the value is refused)
                         let ty = match declared {
                             Some(ty) if value.is_error() => ty,
-                            None if value.is_error() => self.refused_shape(written, pattern),
+                            None if value.is_error() => self.refused_shape(&value, written, pattern),
                             Some(_) => value.ty(),
                             None => {
                                 let ty = if value.is_error() { TyId::ERROR } else { self.with_ranges(&value) };

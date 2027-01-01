@@ -293,7 +293,7 @@ impl<'a> Checker<'a> {
         let other = self.infer(if left.is_some() { rhs } else { lhs });
         let other = self.no_none(other);
         if other.is_error() {
-            return refused;
+            return self.typed_unknown(&[other], TyId::BOOL, span);
         }
         if !matches!(other.ty, Ty::Is(ty) if self.types().takes_pointer(ty)) {
             let shown = self.show_ty(&other.ty);

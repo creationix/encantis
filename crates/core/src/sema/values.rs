@@ -1400,12 +1400,11 @@ impl<'a> Checker<'a> {
         let n = count(self);
         // An array of no elements computes none: its element is checked
         // as code that is written, and what it would compare, assign or
-        // leave by is not so after it
-        match n.as_ref().map(Count::any) {
-            Some(Answer::No) => self.state = unrun,
-            // (what it writes it writes for some numbers)
-            Some(Answer::Some) => self.may_have_run(&start),
-            Some(Answer::Yes) | None => {}
+        // leave by is not so after it (where a number says how many there
+        // are, more is known after one: of what it writes nothing is known
+        // in either case but what it wrote)
+        if n.as_ref().is_some_and(|n| n.any().no()) {
+            self.state = unrun;
         }
         // (and one that has none reads nothing)
         if n.as_ref().is_some_and(|n| n.any() != Answer::Yes) {
@@ -1445,11 +1444,14 @@ impl<'a> Checker<'a> {
             // is laid out nothing more is said)
             let place = layout.is_some() || self.laying > 0;
             let elem = if place { None } else { self.others_agree(parts.iter_mut().collect(), Set::Elements, None) };
+            let whole = Expr::unknown(&parts, span);
             let met = vec![layout; parts.len()];
             self.parts_alone(parts, met);
             self.agreeing -= 1;
-            let ty = elem.map_or(TyId::ERROR, |elem| self.array_of(len, elem));
-            return Expr { kind: ExprKind::Error, ty: is(ty), span };
+            return match elem {
+                Some(elem) => Expr { ty: is(self.array_of(len, elem)), ..whole },
+                None => whole,
+            };
         }
         let elem = if parts.is_empty() {
             Some(self.program.types.lit(LitSet::Ints(Vec::new())))
@@ -1675,7 +1677,7 @@ impl<'a> Checker<'a> {
         let of = if self.types().literal(of.ty()) && !self.types().literal(ty) {
             let of = self.defaulted(of, Taken::Nothing);
             if of.is_error() {
-                return Expr::error(span);
+                return Expr::unknown(&[of], span);
             }
             // (a part that is written there as a tuple or an array is still
             // that literal, for the type it is given to, and one that is the
@@ -1967,6 +1969,16 @@ impl<'a> Checker<'a> {
         self.holds_either(local, 0, count);
         let when = self.now();
         self.narrowed(Expr { kind: ExprKind::Local(local, when), ty: is(ty), span })
+    }
+
+    /// What is made of `parts`, which are refused or unsure, where it has a
+    /// type all the same: the bool of a test, the type of a cast. Made of
+    /// one of which nothing is known it is any value of that type.
+    pub(super) fn typed_unknown(&mut self, parts: &[Expr], ty: TyId, span: Span) -> Expr {
+        if parts.iter().any(Expr::unsure) {
+            return self.any_value(ty, span);
+        }
+        Expr { kind: ExprKind::Error, ty: is(ty), span }
     }
 
     /// The constant an index of an array held by value is, or what is
@@ -2296,7 +2308,7 @@ impl<'a> Checker<'a> {
             }
         }
         if parts.iter().any(Expr::is_error) || of_field.iter().any(|args| args.len() != 1) {
-            return Expr::error(span);
+            return Expr::unknown(&parts, span);
         }
         let order: Vec<u32> = of_field.iter().map(|args| args[0] as u32).collect();
         let in_place = order.iter().enumerate().all(|(field, &part)| field as u32 == part);
@@ -2580,18 +2592,18 @@ impl<'a> Checker<'a> {
         if by_parts && (!self.types().literal(have) || branded) {
             if let ExprKind::If { branches, otherwise, .. } = &mut value.kind {
                 let said = self.diagnostics.len();
-                let mut refused = false;
+                let (mut refused, mut unsure) = (false, false);
                 for block in branches.iter_mut().map(|(_, block)| block).chain(otherwise.iter_mut()) {
                     if let Some(part) = block.value.take() {
                         // (said where the branch's value starts, as of a
                         // part of a literal)
                         let part = self.coerce_part(*part, want, prefix);
-                        refused |= part.is_error();
+                        (refused, unsure) = (refused | part.is_error(), unsure | part.unsure());
                         block.value = Some(Box::new(part));
                     }
                 }
                 if self.diagnostics.len() > said || refused {
-                    return Expr::error(span);
+                    return Expr::unknown_if(unsure, span);
                 }
                 // (one with no `else`, or with a branch that is such an
                 // `if`, gives nothing, whatever its other branches are)
@@ -2918,13 +2930,8 @@ impl<'a> Checker<'a> {
             Ty::Is(have) => *have,
             Ty::Lit(_) => TyId::ERROR,
         };
-        let done = |kind: ExprKind, refused: bool| {
-            if refused {
-                Ok(Expr::error(span))
-            } else {
-                Ok(Expr { kind, ty: is(want), span })
-            }
-        };
+        let done = |kind: ExprKind, refused: Option<Expr>| Ok(refused.unwrap_or(Expr { kind, ty: is(want), span }));
+        let refused = |parts: &[Expr]| parts.iter().any(Expr::is_error).then(|| Expr::unknown(parts, span));
         match kind {
             ExprKind::Tuple { parts, order, literal: Some(names), constants } => {
                 match (self.types().kind(have).clone(), self.types().kind(want).clone()) {
@@ -2965,24 +2972,25 @@ impl<'a> Checker<'a> {
                                 part
                             })
                             .collect();
-                        let refused = parts.iter().any(Expr::is_error);
+                        let refused = refused(&parts);
                         done(ExprKind::Tuple { parts, order, literal: Some(names), constants }, refused)
                     }
                     (TyKind::Array { .. }, TyKind::Array { elem, .. }) => {
                         let mut out = Vec::with_capacity(parts.len());
-                        let mut refused = false;
+                        let mut stop = false;
                         self.set_waits(&parts.iter().collect::<Vec<_>>(), elem);
                         for part in parts {
                             // (one element that is refused says it for all,
                             // but in a row of an array that is laid out)
-                            if refused && self.placing == 0 {
+                            if stop && self.placing == 0 {
                                 out.push(Expr::error(part.span));
                                 continue;
                             }
                             let part = self.coerce_part(part, elem, prefix);
-                            refused |= part.is_error();
+                            stop |= part.is_error();
                             out.push(part);
                         }
+                        let refused = refused(&out);
                         done(ExprKind::Tuple { parts: out, order, literal: Some(names), constants }, refused)
                     }
                     _ => Err(Expr { kind: ExprKind::Tuple { parts, order, literal: Some(names), constants }, ty, span }),
@@ -2991,7 +2999,7 @@ impl<'a> Checker<'a> {
             ExprKind::Repeat(element, n, constants) => match *self.types().kind(want) {
                 TyKind::Array { elem, .. } => {
                     let element = self.coerce_part(*element, elem, prefix);
-                    let refused = element.is_error();
+                    let refused = refused(std::slice::from_ref(&element));
                     done(ExprKind::Repeat(Box::new(element), n, constants), refused)
                 }
                 _ => Err(Expr { kind: ExprKind::Repeat(element, n, constants), ty, span }),
@@ -3020,7 +3028,7 @@ impl<'a> Checker<'a> {
                 self.no_place = no_place;
                 match followed {
                     Ok(of) => {
-                        let refused = of.is_error();
+                        let refused = refused(std::slice::from_ref(&of));
                         done(ExprKind::Part { of: Box::new(of), index }, refused)
                     }
                     Err(of) => Err(Expr { kind: ExprKind::Part { of: Box::new(of), index }, ty, span }),
@@ -3028,7 +3036,7 @@ impl<'a> Checker<'a> {
             }
             ExprKind::After(first, second) => match self.follow(*second, want, prefix) {
                 Ok(second) => {
-                    let refused = second.is_error();
+                    let refused = refused(std::slice::from_ref(&second));
                     done(ExprKind::After(first, Box::new(second)), refused)
                 }
                 Err(second) => Err(Expr { kind: ExprKind::After(first, second.into()), ty, span }),
@@ -3305,7 +3313,9 @@ impl<'a> Checker<'a> {
         // does: what they are is the place's to say, and with none it is
         // not known here
         if set != Set::Branches && self.rows_may_differ(&members) {
-            return Ok(layout.filter(|&want| types.takes_pointer(want)).unwrap_or(TyId::UNSURE));
+            let given = layout.filter(|&want| types.takes_pointer(want));
+            self.unsure |= given.is_none();
+            return Ok(given.unwrap_or(TyId::UNSURE));
         }
         // In a literal that is laid out, an array that is written where an
         // address is wanted is laid out with it, whatever is beside it
@@ -3317,10 +3327,12 @@ impl<'a> Checker<'a> {
         }
         // One type has nothing to agree on. Not so where a literal is among
         // its members and the type has no name: its fields are still held
-        // to the names a layout gives them, part by part. And not so where
-        // the parts are of one type for some numbers alone
+        // to the names a layout gives them, part by part. (Two that are one
+        // for some numbers alone are refused for the others, as what is held
+        // converts to nothing. Only a range widens, and what they agree on
+        // has no less of one than the first has.)
         let first = members[0].0;
-        let undecided = members.iter().any(|&(ty, _)| types.undecided(ty) || (self.is_compound(first) && types.may_differ(ty, first)));
+        let undecided = members.iter().any(|&(ty, _)| types.undecided(ty));
         if !undecided && members.iter().all(|&(ty, _)| types.same(ty, first)) {
             let named = matches!(types.written(first), TyKind::Named { .. });
             let in_place = members.iter().any(|&(_, site)| site.is_some_and(Self::open));
@@ -3598,7 +3610,7 @@ impl<'a> Checker<'a> {
             let ty = self.agree_types(&column, set.within(), inner.map(|field| field.ty).filter(|&ty| ty != TyId::ERROR))?;
             // (each field that does not agree says so)
             if ty.is_error() {
-                refused = refused.filter(|&before| before == TyId::UNSURE).or(Some(ty));
+                refused = Some(ty);
                 continue;
             }
             // (a number that is known has its bound in a literal that has no
@@ -4435,7 +4447,7 @@ impl<'a> Checker<'a> {
                 let shown = self.show(ty);
                 self.error(at, format!("cannot destructure non-tuple type: {shown}"));
             }
-            self.refused_pattern(pattern);
+            self.refused_pattern(pattern, ty == TyId::UNSURE);
             return;
         };
         let shown = self.show(ty);
@@ -4486,12 +4498,14 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The variables of a pattern whose value is refused: each is known,
-    /// so that its uses say nothing more.
-    pub fn refused_pattern(&mut self, pattern: &'a ast::Pattern) {
+    /// The variables of a pattern whose value is refused, or is one of which
+    /// nothing is known (`unsure`): each is known, so that its uses say
+    /// nothing more.
+    pub fn refused_pattern(&mut self, pattern: &'a ast::Pattern, unsure: bool) {
+        let ty = if unsure { TyId::UNSURE } else { TyId::ERROR };
         match &pattern.kind {
             PatternKind::Name(name) => {
-                self.bind_part(name, TyId::ERROR);
+                self.bind_part(name, ty);
             }
             PatternKind::Discard => {}
             PatternKind::Tuple(elems) => {
@@ -4500,11 +4514,11 @@ impl<'a> Checker<'a> {
                         PatternElem::Named { binding, .. } => {
                             if let Some(variable) = binding {
                                 self.bind_at = Some(pattern.span.start);
-                                self.bind_part(variable, TyId::ERROR);
+                                self.bind_part(variable, ty);
                                 self.bind_at = None;
                             }
                         }
-                        PatternElem::Positional(inner) => self.refused_pattern(inner),
+                        PatternElem::Positional(inner) => self.refused_pattern(inner, unsure),
                     }
                 }
             }
@@ -4664,17 +4678,18 @@ impl<'a> Checker<'a> {
 
     /// What a pattern takes apart where its value is refused: a literal
     /// written by position has as many parts as are written, so a pattern
-    /// by position is still held to their number.
-    pub fn refused_shape(&mut self, written: ExprId, pattern: &ast::Pattern) -> TyId {
-        let PatternKind::Tuple(elems) = &pattern.kind else { return TyId::ERROR };
+    /// by position is still held to their number. `value`: what it is.
+    pub fn refused_shape(&mut self, value: &Expr, written: ExprId, pattern: &ast::Pattern) -> TyId {
+        let ty = value.ty();
+        let PatternKind::Tuple(elems) = &pattern.kind else { return ty };
         match super::check::ungrouped(self.ast, written) {
             ast::ExprKind::Tuple(args)
                 if args.iter().all(|arg| arg.name.is_none()) && elems.iter().all(|e| matches!(e, PatternElem::Positional(_))) =>
             {
-                let fields = args.iter().map(|_| Field { name: None, ty: TyId::ERROR }).collect();
+                let fields = args.iter().map(|_| Field { name: None, ty }).collect();
                 self.program.types.tuple(Fields::packed(fields))
             }
-            _ => TyId::ERROR,
+            _ => ty,
         }
     }
 
@@ -4819,7 +4834,7 @@ impl<'a> Checker<'a> {
                 if !self.choice_fits(&branches, &otherwise, have, result, span.start, "") {
                     return Expr::error(span);
                 }
-                let mut refused = false;
+                let (mut refused, mut unsure) = (false, false);
                 for block in branches.iter_mut().map(|(_, block)| block).chain(otherwise.iter_mut()) {
                     if let Some(value) = block.value.take() {
                         // (said where the branch's value starts, as of a
@@ -4827,12 +4842,12 @@ impl<'a> Checker<'a> {
                         let around = std::mem::replace(&mut self.part_of_literal, true);
                         let value = self.give_back(*value, result);
                         self.part_of_literal = around;
-                        refused |= value.is_error();
+                        (refused, unsure) = (refused | value.is_error(), unsure | value.unsure());
                         block.value = Some(Box::new(value));
                     }
                 }
                 if refused {
-                    return Expr::error(span);
+                    return Expr::unknown_if(unsure, span);
                 }
                 return Expr { kind: ExprKind::If { branches, otherwise, arrives }, ty: is(result), span };
             }

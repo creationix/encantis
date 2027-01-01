@@ -1209,16 +1209,6 @@ impl<'a> Checker<'a> {
         Some(Start { locals: self.locals.len() as u32, held, renewed, memory: written.memory })
     }
 
-    /// Code that runs again has run here, or has not, as each instance has it.
-    pub(super) fn may_have_run(&mut self, start: &Option<Start>) {
-        let Some(start) = start else { return };
-        for (&local, parts) in &start.renewed.0 {
-            for part in parts {
-                self.holds_either(local, part.first, part.count);
-            }
-        }
-    }
-
     /// Control goes back from here to where code that runs again starts:
     /// what is there was assumed to be what was there at first.
     pub(super) fn confirms_start(&mut self, start: &Option<Start>) {

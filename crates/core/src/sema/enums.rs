@@ -360,7 +360,7 @@ impl<'a> Checker<'a> {
             local
         });
         let cond = if value.is_error() || !testable {
-            Expr::error(value.span)
+            Expr::unknown_if(value.unsure(), value.span)
         } else {
             let span = Span::new(at, value.span.end);
             Expr { kind: ExprKind::Bind { value: Box::new(value), to }, ty: is(TyId::BOOL), span }

@@ -305,7 +305,7 @@ impl<'a> Checker<'a> {
             return self.any_value(want, value.span);
         }
         if value.is_error() || want.is_error() || matches!(value.kind, ExprKind::AtFloat) {
-            return Expr::error(value.span);
+            return Expr::unknown_if(value.unsure() || want == TyId::UNSURE, value.span);
         }
         let span = value.span;
         // (a literal that meets a literal type is still one, and so is the
@@ -2509,8 +2509,8 @@ impl<'a> Checker<'a> {
 
     fn binary_of(&mut self, op: BinOp, a: Expr, b: Expr, span: Span) -> Expr {
         let value = self.binary_operator(op, a, b, span);
-        if value.is_error() && (op.is_test() || !value.unsure()) {
-            return refused_operator(op, span);
+        if value.is_error() && op.is_test() {
+            return self.typed_unknown(&[value], TyId::BOOL, span);
         }
         value
     }
@@ -2530,7 +2530,7 @@ impl<'a> Checker<'a> {
                 }
             }
             if refused {
-                return Expr::error(span);
+                return Expr::unknown(&[a, b], span);
             }
             let kind = if op == BinOp::And { ExprKind::And(Box::new(a), Box::new(b)) } else { ExprKind::Or(Box::new(a), Box::new(b)) };
             return Expr { kind, ty: is(TyId::BOOL), span };
@@ -2643,7 +2643,7 @@ impl<'a> Checker<'a> {
                     // Two literal types default before they are compared
                     let (a, b) = (self.defaulted(a, Taken::Nothing), self.defaulted(b, Taken::Nothing));
                     if a.is_error() || b.is_error() {
-                        return Expr::error(span);
+                        return Expr::unknown(&[a, b], span);
                     }
                     return Expr { kind: ExprKind::Compare(op, Box::new(a), Box::new(b)), ty: is(TyId::BOOL), span };
                 }
@@ -2885,7 +2885,7 @@ impl<'a> Checker<'a> {
         let literal = matches!(a.ty, Ty::Lit(_)) && (rotation || !matches!(b.ty, Ty::Lit(_)));
         let a = if literal { self.defaulted(a, Taken::Any) } else { a };
         if a.is_error() {
-            return Expr::error(span);
+            return Expr::unknown(&[a], span);
         }
         // (an address is shifted as little as it is multiplied)
         let (a, b) = match self.pointer_operands(op, a, b, span) {
@@ -2935,7 +2935,7 @@ impl<'a> Checker<'a> {
         }
         let b = self.defaulted(b, Taken::Nothing);
         if b.is_error() {
-            return Expr::error(span);
+            return Expr::unknown(&[b], span);
         }
         let operands = (self.operand(&a), self.operand(&b));
         let a = self.agreed(a, ty);
@@ -3044,7 +3044,7 @@ impl<'a> Checker<'a> {
             if constant {
                 self.notes.body.refused.push(span);
             }
-            return Expr { kind: ExprKind::Error, ty: is(to), span };
+            return self.typed_unknown(&[value], to, span);
         }
         let said = self.diagnostics.len();
         let cast = self.cast_to(value, to, (operand, how, ty), span);
@@ -3731,6 +3731,13 @@ impl<'a> Checker<'a> {
                 .is_some_and(|&first| self.types().same(*have, first) || self.types().converts(*have, first)),
             _ => false,
         };
+        // (one whose type the numbers of a generic decide is any value of the
+        // type that the function takes)
+        let first = func.and_then(|id| self.funcs[id.0 as usize].params.first().copied());
+        let value = match first.filter(|_| value.unsure()) {
+            Some(first) => self.any_value(first, value.span),
+            None => value,
+        };
         let refused = value.is_error() || value.refused() || self.holds_refused(value.span) || (wrong && !taken);
         if refused || matches!(symbol, Some(Symbol::Other)) || (func.is_none() && generic.is_none() && builtin.is_none()) {
             self.heard.1 += matches!(symbol, Some(Symbol::Other)) as u32;
@@ -3749,7 +3756,7 @@ impl<'a> Checker<'a> {
                 };
                 self.requirement(at, message);
             }
-            return Expr::error(span);
+            return Expr::unknown(&[value], span);
         }
         // A value has no address, and none is taken for it
         let first = match (func, generic) {
@@ -3857,7 +3864,7 @@ impl<'a> Checker<'a> {
             values.push(self.infer(arg.value.unwrap()));
         }
         if values.iter().any(Expr::is_error) {
-            return Expr::error(span);
+            return Expr::unknown(&values, span);
         }
         // (a brand is compared, never computed with: `min` and `max` compare)
         if values.iter().any(|v| self.brand_ty(&v.ty).is_some()) {
@@ -3884,7 +3891,7 @@ impl<'a> Checker<'a> {
                 let ty = ty.unwrap_or(TyId::F64);
                 let values: Vec<Expr> = values.into_iter().map(|v| self.coerce(v, ty, &format!("{name}: "))).collect();
                 if values.iter().any(Expr::is_error) {
-                    return Expr::error(span);
+                    return Expr::unknown(&values, span);
                 }
                 let mut value = Expr { kind: ExprKind::Builtin(builtin, values), ty: is(ty), span };
                 if !self.fold(&mut value) {
@@ -3895,7 +3902,7 @@ impl<'a> Checker<'a> {
             Builtin::Clz | Builtin::Ctz | Builtin::Popcnt => {
                 let value = self.defaulted(values.remove(0), Taken::Nothing);
                 if value.is_error() {
-                    return Expr::error(span);
+                    return Expr::unknown(&[value], span);
                 }
                 let ty = value.ty();
                 match self.types().int(ty) {
@@ -4037,7 +4044,7 @@ impl<'a> Checker<'a> {
         for value in values.drain(..) {
             let value = self.coerce(value, common, &prefix);
             if value.is_error() {
-                return Expr::error(span);
+                return Expr::unknown(&[value], span);
             }
             operands.push(value);
         }
@@ -4214,7 +4221,7 @@ impl<'a> Checker<'a> {
         let ty = if unit {
             // (where a condition is refused that is what is wrong with it)
             if out[..out.len() - 1].iter().any(|(cond, ..)| cond.is_error()) {
-                return Expr::error(span);
+                return Expr::unknown_if(out.iter().any(|(cond, ..)| cond.unsure()), span);
             }
             for (_, block, _) in out.iter_mut() {
                 if let Some(value) = block.value.take() {
@@ -4403,16 +4410,16 @@ impl<'a> Checker<'a> {
             return self.coerce(value, ty, "");
         }
         let ExprKind::If { branches, otherwise: Some(otherwise), .. } = &mut value.kind else { unreachable!() };
-        let mut refused = false;
+        let (mut refused, mut unsure) = (false, false);
         for block in branches.iter_mut().map(|(_, block)| block).chain(std::iter::once(otherwise)) {
             if let Some(member) = block.value.take() {
                 let member = self.joined(*member, ty);
-                refused |= member.is_error();
+                (refused, unsure) = (refused | member.is_error(), unsure | member.unsure());
                 block.value = Some(Box::new(member));
             }
         }
         if refused {
-            return Expr::error(value.span);
+            return Expr::unknown_if(unsure, value.span);
         }
         value.ty = is(ty);
         value

@@ -245,7 +245,7 @@ impl<'a> Checker<'a> {
         let Some((name, class)) = self.param_of(&b.ty) else { return Expr::error(span) };
         let a = self.defaulted(a, Taken::Any);
         if a.is_error() {
-            return Expr::error(span);
+            return Expr::unknown(&[a], span);
         }
         let needed = Needs::Class(Class::Int);
         if !needed.met(class) {
@@ -307,7 +307,7 @@ impl<'a> Checker<'a> {
         }
         let value = self.infer(value);
         if value.is_error() {
-            return Expr::error(span);
+            return Expr::unknown(&[value], span);
         }
         if is_shift(op) {
             let count = match &value.ty {
@@ -396,7 +396,7 @@ impl<'a> Checker<'a> {
         for value in values {
             let value = self.coerce(value, common, &prefix);
             if value.is_error() {
-                return Expr::error(span);
+                return Expr::unknown(&[value], span);
             }
             operands.push(value);
         }

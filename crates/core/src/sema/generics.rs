@@ -790,15 +790,16 @@ impl<'a> Checker<'a> {
         let given = self.own(g);
         let signature = self.signature_given(g, given.clone());
         let id = self.func_for(g, self.generics[g].name.clone(), &signature);
-        self.look = true;
+        (self.look, self.unsure) = (true, false);
         self.instances.said = from;
         let func = self.with_given(g, &given, |checker| checker.function(id, decl, None, decl.span));
         let mut funcs = self.nested_done.split_off(mark.nested);
         funcs.push(func);
-        self.refused_apart = self.refused_apart.or_else(|| {
+        if !self.unsure {
             let types = &self.program.types;
-            funcs.iter().filter(|func| !func.unsure()).find_map(|func| func.refused().or_else(|| func.open(types)))
-        });
+            let refused = funcs.iter().find_map(|func| func.refused().or_else(|| func.open(types)));
+            self.refused_apart = self.refused_apart.or(refused);
+        }
         self.generics[g].calls = {
             let called = |used: &Use| match used.what {
                 Take::Inline(callee) => self.funcs[callee.0 as usize].generic.map(|callee| (callee, used.at)),
